@@ -3,6 +3,7 @@ import type {
   BuiltinPluginDescriptor,
   CachedPluginInfo,
   PluginActionHistoryEntry,
+  PluginArgDefinition,
   SitePluginsResponse,
 } from '@/types';
 
@@ -20,11 +21,19 @@ export const BUILTIN_SIDEBAR_PLUGIN_IDS = new Set<string>([
   'net.recon',
 ]);
 
+// Plugins that remain in backend builtins[] for API/MCP compatibility but have dedicated
+// workbench tabs, so they are deduplicated out of the PluginsView extension/custom catalog.
+export const WORKBENCH_PLUGIN_OWNERS = {
+  'java.bytecode': 'java_exec',
+  'java.memory_dump': 'java_inspector',
+  'archive.pack': 'files',
+} as const;
+
+export type WorkbenchOwnedPluginId = keyof typeof WORKBENCH_PLUGIN_OWNERS;
+export type WorkbenchPluginOwner = (typeof WORKBENCH_PLUGIN_OWNERS)[WorkbenchOwnedPluginId];
+
 export const EXTENSION_PLUGIN_IDS = [
-  'java.memory_dump',
   'java.shiro_key',
-  'java.bytecode',
-  'archive.pack',
   'desktop.screenshot',
   'net.http_download',
 ] as const;
@@ -39,29 +48,11 @@ export interface ExtensionPluginMeta {
 }
 
 export const EXTENSION_PLUGIN_META: Record<ExtensionPluginId, ExtensionPluginMeta> = {
-  'java.memory_dump': {
-    id: 'java.memory_dump',
-    titleKey: 'plugins.ext_memdump_name',
-    descKey: 'plugins.ext_memdump_desc',
-    defaultTimeoutMS: 180000,
-  },
   'java.shiro_key': {
     id: 'java.shiro_key',
     titleKey: 'plugins.ext_shiro_name',
     descKey: 'plugins.ext_shiro_desc',
     defaultTimeoutMS: 15000,
-  },
-  'java.bytecode': {
-    id: 'java.bytecode',
-    titleKey: 'plugins.ext_bytecode_name',
-    descKey: 'plugins.ext_bytecode_desc',
-    defaultTimeoutMS: 30000,
-  },
-  'archive.pack': {
-    id: 'archive.pack',
-    titleKey: 'plugins.ext_archive_name',
-    descKey: 'plugins.ext_archive_desc',
-    defaultTimeoutMS: 60000,
   },
   'desktop.screenshot': {
     id: 'desktop.screenshot',
@@ -76,6 +67,78 @@ export const EXTENSION_PLUGIN_META: Record<ExtensionPluginId, ExtensionPluginMet
     defaultTimeoutMS: 30000,
   },
 };
+
+// Lightweight fallback for offline/cached snapshots saved before backend args_schema rollout.
+export const SHIRO_KEY_FALLBACK_SCHEMA: PluginArgDefinition[] = [
+  {
+    key: 'action',
+    type: 'select',
+    label: 'plugins.schema.shiro_action',
+    description: 'plugins.schema.shiro_action_desc',
+    required: true,
+    default: 'show',
+    options: [
+      { value: 'show', label: 'plugins.schema.shiro_action_show' },
+      { value: 'set', label: 'plugins.schema.shiro_action_set' },
+    ],
+  },
+  {
+    key: 'key',
+    type: 'string',
+    label: 'plugins.schema.shiro_key',
+    description: 'plugins.schema.shiro_key_desc',
+    placeholder: 'kPH+bIxk5D2deZiIxcaaaA==',
+    required: true,
+    visible_when: [{ key: 'action', equals: ['set'] }],
+  },
+];
+
+export function generateRandomAes128Base64(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+export interface ConnectorCacheWatermark {
+  used: number;
+  cap: number;
+  percent: number;
+  warning: boolean;
+  bytes: number;
+  maxBytes: number;
+}
+
+export function computeConnectorCacheWatermark(
+  data: Pick<
+    SitePluginsResponse,
+    | 'cache_mode'
+    | 'cache_count'
+    | 'connector_cache_count'
+    | 'cache_cap'
+    | 'cache_bytes'
+    | 'cache_max_bytes'
+  > | null
+): ConnectorCacheWatermark | null {
+  if (!data || data.cache_mode === 'ephemeral' || data.cache_cap <= 0) {
+    return null;
+  }
+  const used = Math.max(0, data.connector_cache_count ?? data.cache_count);
+  const cap = data.cache_cap;
+  const percent = Math.min(100, Math.max(0, Math.round((used / cap) * 100)));
+  const warning = used * 4 >= cap * 3;
+  return {
+    used,
+    cap,
+    percent,
+    warning,
+    bytes: Math.max(0, data.cache_bytes),
+    maxBytes: Math.max(0, data.cache_max_bytes),
+  };
+}
 
 export function unsupportedReasonKey(reason?: string): I18nKey {
   switch (reason) {
@@ -94,11 +157,22 @@ export function isBuiltinSidebarPlugin(pluginId: string): boolean {
   return BUILTIN_SIDEBAR_PLUGIN_IDS.has(pluginId);
 }
 
+export function isWorkbenchOwnedPlugin(pluginId: string): pluginId is WorkbenchOwnedPluginId {
+  return Object.prototype.hasOwnProperty.call(WORKBENCH_PLUGIN_OWNERS, pluginId);
+}
+
+export function getWorkbenchPluginOwner(pluginId: string): WorkbenchPluginOwner | undefined {
+  return isWorkbenchOwnedPlugin(pluginId) ? WORKBENCH_PLUGIN_OWNERS[pluginId] : undefined;
+}
+
 export function isExtensionPluginId(pluginId: string): pluginId is ExtensionPluginId {
-  return pluginId in EXTENSION_PLUGIN_META;
+  return Object.prototype.hasOwnProperty.call(EXTENSION_PLUGIN_META, pluginId);
 }
 
 export function isExtensionDescriptor(desc: BuiltinPluginDescriptor): boolean {
+  if (isBuiltinSidebarPlugin(desc.plugin_id) || isWorkbenchOwnedPlugin(desc.plugin_id)) {
+    return false;
+  }
   if (desc.category === 'extension') return true;
   if (desc.category === 'builtin') return false;
   return isExtensionPluginId(desc.plugin_id);
@@ -108,7 +182,12 @@ export function getExtensionPlugins(data: SitePluginsResponse | null): BuiltinPl
   if (!data) return [];
   const order = new Map<string, number>(EXTENSION_PLUGIN_IDS.map((id, index) => [id, index]));
   return data.builtins
-    .filter((item) => isExtensionDescriptor(item) && !isBuiltinSidebarPlugin(item.plugin_id))
+    .filter(
+      (item) =>
+        isExtensionDescriptor(item) &&
+        !isBuiltinSidebarPlugin(item.plugin_id) &&
+        !isWorkbenchOwnedPlugin(item.plugin_id)
+    )
     .sort((a, b) => {
       const ai = order.get(a.plugin_id);
       const bi = order.get(b.plugin_id);
@@ -133,7 +212,11 @@ export function getCustomPlugins(
   const byId = new Map<string, ManagedCustomPlugin>();
 
   for (const loaded of data?.plugins ?? []) {
-    if (isBuiltinSidebarPlugin(loaded.PluginID) || isExtensionPluginId(loaded.PluginID)) {
+    if (
+      isBuiltinSidebarPlugin(loaded.PluginID) ||
+      isExtensionPluginId(loaded.PluginID) ||
+      isWorkbenchOwnedPlugin(loaded.PluginID)
+    ) {
       continue;
     }
     byId.set(loaded.PluginID, {
@@ -146,7 +229,13 @@ export function getCustomPlugins(
 
   for (const item of history) {
     const pid = item.plugin_id;
-    if (!pid || pid === '*' || isBuiltinSidebarPlugin(pid) || isExtensionPluginId(pid)) {
+    if (
+      !pid ||
+      pid === '*' ||
+      isBuiltinSidebarPlugin(pid) ||
+      isExtensionPluginId(pid) ||
+      isWorkbenchOwnedPlugin(pid)
+    ) {
       continue;
     }
     if (!byId.has(pid)) {

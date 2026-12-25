@@ -1829,6 +1829,7 @@ export interface SitePluginsResponse {
   runtime: string;
   cache_mode: string;
   cache_count: number;
+  connector_cache_count?: number;
   cache_cap: number;
   cache_bytes: number;
   cache_max_bytes: number;

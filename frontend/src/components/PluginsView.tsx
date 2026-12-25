@@ -17,17 +17,18 @@ import { formatBytes } from '@/components/diagnostics/formatters';
 import { EmptyState, type EmptyAction, type EmptyStateProps } from '@/components/empty/EmptyState';
 import { PluginsWireframe } from '@/components/empty/EmptyWireframes';
 import { FailedState } from '@/components/empty/FailedState';
-import { BytecodeLoaderForm } from '@/components/plugins/BytecodeLoaderForm';
 import { CustomPluginArgsForm } from '@/components/plugins/CustomPluginArgsForm';
 import { HttpDownloadPanel } from '@/components/plugins/HttpDownloadPanel';
 import { PluginActionHistoryList } from '@/components/plugins/PluginActionHistoryList';
 import { PluginExecutionResultCard } from '@/components/plugins/PluginExecutionResultCard';
 import { PluginLiveRunStatus, PluginRunLogPanel } from '@/components/plugins/PluginRunLogPanel';
 import { PluginSchemaForm } from '@/components/plugins/PluginSchemaForm';
-import { ShiroKeyForm } from '@/components/plugins/ShiroKeyForm';
 import {
   EXTENSION_PLUGIN_META,
+  SHIRO_KEY_FALLBACK_SCHEMA,
+  computeConnectorCacheWatermark,
   filterManagedHistory,
+  generateRandomAes128Base64,
   getCustomPlugins,
   getExtensionPlugins,
   isExtensionPluginId,
@@ -56,6 +57,7 @@ import {
 } from '@/components/ui/dialog';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
+import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { pushToast } from '@/components/ui/toast';
@@ -136,6 +138,11 @@ export const PluginsView: React.FC<Props> = ({
   const [lastResultByPlugin, setLastResultByPlugin] = useState<Record<string, PluginExecResponse>>(
     {}
   );
+  const [shiroAction, setShiroAction] = useState<'show' | 'set'>('show');
+  const [shiroGeneratedKey, setShiroGeneratedKey] = useState('');
+  const [shiroFormNonce, setShiroFormNonce] = useState(0);
+  const [pendingShiroSetPayload, setPendingShiroSetPayload] =
+    useState<PluginFormSubmitPayload | null>(null);
   const execAbortRef = useRef<AbortController | null>(null);
   // Load Custom Plugin dialog
   const [loadOpen, setLoadOpen] = useState(false);
@@ -205,6 +212,10 @@ export const PluginsView: React.FC<Props> = ({
     setExecErrorByPlugin({});
     setExecCancelledByPlugin({});
     setLastResultByPlugin({});
+    setShiroAction('show');
+    setShiroGeneratedKey('');
+    setShiroFormNonce(0);
+    setPendingShiroSetPayload(null);
     setErrorRaw(null);
     void loadPlugins(true);
     return () => {
@@ -239,6 +250,32 @@ export const PluginsView: React.FC<Props> = ({
     () => customPlugins.find((item) => item.pluginId === selectedPluginId) ?? null,
     [customPlugins, selectedPluginId]
   );
+
+  useEffect(() => {
+    if (selectedPluginId !== 'java.shiro_key') {
+      setShiroAction('show');
+      setShiroGeneratedKey('');
+      setShiroFormNonce(0);
+      setPendingShiroSetPayload(null);
+    }
+  }, [selectedPluginId]);
+
+  const effectiveShiroSchema = useMemo(() => {
+    const base =
+      selectedExtension?.plugin_id === 'java.shiro_key' &&
+      selectedExtension.args_schema &&
+      selectedExtension.args_schema.length > 0
+        ? selectedExtension.args_schema
+        : SHIRO_KEY_FALLBACK_SCHEMA;
+    if (shiroFormNonce === 0) return base;
+    return base.map((field) => {
+      if (field.key === 'action') return { ...field, default: shiroAction };
+      if (field.key === 'key') return { ...field, default: shiroGeneratedKey };
+      return field;
+    });
+  }, [selectedExtension, shiroAction, shiroFormNonce, shiroGeneratedKey]);
+
+  const cacheWatermark = useMemo(() => computeConnectorCacheWatermark(data), [data]);
 
   const visibleHistory = useMemo(
     () => filterManagedHistory(actionHistory, selectedPluginId, historyScope),
@@ -455,6 +492,34 @@ export const PluginsView: React.FC<Props> = ({
     }
   }
 
+  function handleShiroFormChange(event: React.FormEvent<HTMLDivElement>) {
+    const target = event.target;
+    if (
+      target instanceof HTMLSelectElement &&
+      (target.dataset.testid === 'plugin-schema-input-action' || target.id.endsWith('-action'))
+    ) {
+      setShiroAction(target.value === 'set' ? 'set' : 'show');
+    }
+  }
+
+  function handleGenerateShiroKey() {
+    setShiroAction('set');
+    setShiroGeneratedKey(generateRandomAes128Base64());
+    setShiroFormNonce((nonce) => nonce + 1);
+  }
+
+  function handleShiroExecute(payload: PluginFormSubmitPayload) {
+    const withTimeout: PluginFormSubmitPayload = {
+      ...payload,
+      timeoutMS: payload.timeoutMS ?? EXTENSION_PLUGIN_META['java.shiro_key'].defaultTimeoutMS,
+    };
+    if (withTimeout.args.action === 'set') {
+      setPendingShiroSetPayload(withTimeout);
+      return;
+    }
+    void handleExecutePlugin(withTimeout);
+  }
+
   function renderSelectedForm() {
     if (!selectedPluginId) return null;
     const isExecuting = executingPluginId === selectedPluginId;
@@ -463,21 +528,31 @@ export const PluginsView: React.FC<Props> = ({
       switch (selectedExtension.plugin_id) {
         case 'java.shiro_key':
           return (
-            <ShiroKeyForm
-              key={selectedExtension.plugin_id}
-              disabled={formDisabled}
-              executing={isExecuting}
-              onExecute={handleExecutePlugin}
-            />
-          );
-        case 'java.bytecode':
-          return (
-            <BytecodeLoaderForm
-              key={selectedExtension.plugin_id}
-              disabled={formDisabled}
-              executing={isExecuting}
-              onExecute={handleExecutePlugin}
-            />
+            <div className="flex flex-col gap-3" onChange={handleShiroFormChange}>
+              <PluginSchemaForm
+                key={`${selectedExtension.plugin_id}-${shiroFormNonce}`}
+                pluginId={selectedExtension.plugin_id}
+                schema={effectiveShiroSchema}
+                disabled={formDisabled}
+                executing={isExecuting}
+                onExecute={handleShiroExecute}
+              />
+              {shiroAction === 'set' && (
+                <div className="flex items-center justify-end">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={formDisabled || isExecuting}
+                    data-testid="plugin-shiro-generate-btn"
+                    onClick={handleGenerateShiroKey}
+                  >
+                    <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                    {t('plugins.shiroGenerateKey')}
+                  </Button>
+                </div>
+              )}
+            </div>
           );
         case 'net.http_download':
           return (
@@ -644,6 +719,79 @@ export const PluginsView: React.FC<Props> = ({
           )}
         </div>
       </div>
+
+      {cacheWatermark && (
+        <div
+          data-testid="plugins-cache-watermark"
+          data-warning={cacheWatermark.warning ? '1' : '0'}
+          className={cn(
+            'flex flex-col gap-2 rounded-xl border p-3',
+            cacheWatermark.warning
+              ? 'border-status-warn-border bg-status-warn-subtle'
+              : 'border-border/70 bg-muted/20'
+          )}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              {cacheWatermark.warning && (
+                <HugeiconsIcon
+                  icon={Alert02Icon}
+                  strokeWidth={2}
+                  className="size-4 shrink-0 text-status-warn-fg"
+                />
+              )}
+              <span
+                className={cn(
+                  'font-medium',
+                  cacheWatermark.warning ? 'text-status-warn-fg' : 'text-foreground'
+                )}
+              >
+                {t('plugins.cache_slots_label')}
+              </span>
+              {cacheWatermark.warning && (
+                <span className="text-2xs text-status-warn-fg">
+                  {t('plugins.cache_slots_near_cap')}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-3 font-mono text-2xs tabular-nums">
+              <span
+                data-testid="plugins-cache-slots-count"
+                className={cn(
+                  'font-semibold',
+                  cacheWatermark.warning ? 'text-status-warn-fg' : 'text-foreground'
+                )}
+              >
+                {t('plugins.cache_slots_value', {
+                  used: cacheWatermark.used,
+                  cap: cacheWatermark.cap,
+                })}
+              </span>
+              {(cacheWatermark.maxBytes > 0 || cacheWatermark.bytes > 0) && (
+                <span
+                  data-testid="plugins-cache-bytes-usage"
+                  className={cn(
+                    cacheWatermark.warning ? 'text-status-warn-fg' : 'text-muted-foreground'
+                  )}
+                >
+                  {cacheWatermark.maxBytes > 0
+                    ? t('plugins.cache_bytes_usage', {
+                        used: formatBytes(cacheWatermark.bytes),
+                        max: formatBytes(cacheWatermark.maxBytes),
+                      })
+                    : formatBytes(cacheWatermark.bytes)}
+                </span>
+              )}
+            </div>
+          </div>
+          <Progress
+            value={cacheWatermark.percent}
+            aria-label={t('plugins.cache_slots_label')}
+            data-testid="plugins-cache-slots-progress"
+            indicatorClassName={cacheWatermark.warning ? 'bg-status-warn' : 'bg-primary'}
+          />
+        </div>
+      )}
 
       {loading && !data && !error ? (
         <div className="flex flex-col gap-2 py-4" data-testid="plugins-loading">
@@ -1102,6 +1250,43 @@ export const PluginsView: React.FC<Props> = ({
             >
               {Boolean(busyKey) && <Spinner data-icon="inline-start" />}
               {t('plugins.unload')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Shiro Key Set Confirmation */}
+      <AlertDialog
+        open={Boolean(pendingShiroSetPayload)}
+        onOpenChange={(open) => {
+          if (!open && executingPluginId !== 'java.shiro_key') {
+            setPendingShiroSetPayload(null);
+          }
+        }}
+      >
+        <AlertDialogContent data-testid="plugin-shiro-set-confirm-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('plugins.shiro_set_confirm_title')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('plugins.shiro_set_confirm_desc')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={executingPluginId === 'java.shiro_key'}
+              onClick={() => setPendingShiroSetPayload(null)}
+            >
+              {t('common.cancel')}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={executingPluginId === 'java.shiro_key' || !pendingShiroSetPayload}
+              data-testid="plugin-shiro-set-confirm-btn"
+              onClick={() => {
+                const payload = pendingShiroSetPayload;
+                setPendingShiroSetPayload(null);
+                if (payload) void handleExecutePlugin(payload);
+              }}
+            >
+              {t('plugins.shiro_set_confirm_action')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
