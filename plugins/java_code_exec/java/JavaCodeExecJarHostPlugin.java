@@ -442,7 +442,12 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         String parentKind = argString(args, "parent_kind", "jdk_only").trim().toLowerCase();
         if (parentKind.length() == 0) parentKind = "jdk_only";
         String parentJarId = argString(args, "parent_jar_id", "").trim();
-        ClassLoader parent = resolveParent(host, parentKind, parentJarId, allowedRootsRaw, out);
+        if (parentJarId.length() == 0) {
+            parentJarId = argString(args, "parent_jar_ids", "").trim();
+        }
+        String parentLoaderId = argString(args, "parent_loader_id", "").trim();
+        String parentRef = "loader".equals(parentKind) ? parentLoaderId : parentJarId;
+        ClassLoader parent = resolveParent(host, parentKind, parentRef, allowedRootsRaw, out);
         if (parent == null) return;
 
         int jvmFeat = detectJvmFeatureVersion();
@@ -532,7 +537,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             host.equals(new Object[]{"register_jar", newJarId, meta});
             okCommit = true;
 
-            putLoadResponse(out, newJarId, "disk", label, canonPath, sha, size, classes.size(), resources.size(), manifestMain, isMultiRelease, parentKind, parentJarId, jvmFeat);
+            putLoadResponse(out, newJarId, "disk", label, canonPath, sha, size, classes.size(), resources.size(), manifestMain, isMultiRelease, parentKind, parentJarId, parentLoaderId, jvmFeat);
         } finally {
             if (!okCommit) {
                 try { zf.close(); } catch (IOException ignored) {}
@@ -569,7 +574,12 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         String parentKind = argString(args, "parent_kind", "jdk_only").trim().toLowerCase();
         if (parentKind.length() == 0) parentKind = "jdk_only";
         String parentJarId = argString(args, "parent_jar_id", "").trim();
-        ClassLoader parent = resolveParent(host, parentKind, parentJarId, allowedRootsRaw, out);
+        if (parentJarId.length() == 0) {
+            parentJarId = argString(args, "parent_jar_ids", "").trim();
+        }
+        String parentLoaderId = argString(args, "parent_loader_id", "").trim();
+        String parentRef = "loader".equals(parentKind) ? parentLoaderId : parentJarId;
+        ClassLoader parent = resolveParent(host, parentKind, parentRef, allowedRootsRaw, out);
         if (parent == null) return;
 
         Map parsedEntries = parseZipCentralDirectory(jarBytes, out);
@@ -622,11 +632,11 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         };
         host.equals(new Object[]{"register_jar", newJarId, meta});
 
-        putLoadResponse(out, newJarId, "memory", label, "", sha, jarBytes.length, classes.size(), resources.size(), manifestMain, isMultiRelease, parentKind, parentJarId, jvmFeat);
+        putLoadResponse(out, newJarId, "memory", label, "", sha, jarBytes.length, classes.size(), resources.size(), manifestMain, isMultiRelease, parentKind, parentJarId, parentLoaderId, jvmFeat);
     }
 
     private void putLoadResponse(Map out, String newJarId, String mode, String label, String path, String sha,
-            long size, int clsCount, int resCount, String mainClass, boolean mr, String parentKind, String parentJarId, int jvmFeat) {
+            long size, int clsCount, int resCount, String mainClass, boolean mr, String parentKind, String parentJarId, String parentLoaderId, int jvmFeat) {
         out.put("ok", "1");
         out.put("jar_id", newJarId);
         out.put("mode", mode);
@@ -641,6 +651,9 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         out.put("jvm_feature_version", String.valueOf(jvmFeat));
         out.put("parent_kind", parentKind);
         out.put("parent_jar_id", parentJarId);
+        if (parentLoaderId != null && parentLoaderId.length() > 0) {
+            out.put("parent_loader_id", parentLoaderId);
+        }
     }
 
     private void handleListClasses(Object host, Map args, Map out) {
@@ -1325,23 +1338,28 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         return null;
     }
 
-    private static ClassLoader resolveParent(Object host, String kind, String parentJarId, String allowedRootsRaw, Map out) {
-        if ("jar".equalsIgnoreCase(kind) && parentJarId != null && parentJarId.trim().length() > 0 && hasAllowedRoots(allowedRootsRaw)) {
-            Object[] jHolder = new Object[1];
-            if (host.equals(new Object[]{"get_jar", parentJarId.trim(), jHolder}) && jHolder[0] instanceof Object[]) {
-                Object[] meta = (Object[]) jHolder[0];
-                if (meta.length > 3 && "disk".equals(String.valueOf(meta[1]))) {
-                    String diskPath = String.valueOf(meta[3]);
-                    if (canonicalizeWithinAllowedRoots(diskPath, allowedRootsRaw) == null) {
-                        setErr(out, "path_not_allowed", "parent JAR handle path outside allowed_roots: " + parentJarId);
-                        return null;
+    private static ClassLoader resolveParent(Object host, String kind, String parentRef, String allowedRootsRaw, Map out) {
+        if (("jar".equalsIgnoreCase(kind) || "jars".equalsIgnoreCase(kind)) && parentRef != null && parentRef.trim().length() > 0 && hasAllowedRoots(allowedRootsRaw)) {
+            String[] parts = parentRef.split("[,\\r\\n]+");
+            for (int i = 0; i < parts.length; i++) {
+                String singleId = parts[i].trim();
+                if (singleId.length() == 0) continue;
+                Object[] jHolder = new Object[1];
+                if (host.equals(new Object[]{"get_jar", singleId, jHolder}) && jHolder[0] instanceof Object[]) {
+                    Object[] meta = (Object[]) jHolder[0];
+                    if (meta.length > 3 && "disk".equals(String.valueOf(meta[1]))) {
+                        String diskPath = String.valueOf(meta[3]);
+                        if (canonicalizeWithinAllowedRoots(diskPath, allowedRootsRaw) == null) {
+                            setErr(out, "path_not_allowed", "parent JAR handle path outside allowed_roots: " + singleId);
+                            return null;
+                        }
                     }
                 }
             }
         }
         Object[] holder = new Object[1];
         Object[] errHolder = new Object[1];
-        boolean ok = host.equals(new Object[]{"resolve_parent_loader", kind, parentJarId, holder, errHolder});
+        boolean ok = host.equals(new Object[]{"resolve_parent_loader", kind, parentRef, holder, errHolder});
         if (!ok || !(holder[0] instanceof ClassLoader)) {
             String rawErr = errHolder[0] != null ? String.valueOf(errHolder[0]) : "handle_not_found:failed to resolve parent loader";
             int colon = rawErr.indexOf(':');

@@ -90,8 +90,54 @@ func IsInternalPluginID(pluginID string) bool {
 }
 
 type ParentSpec struct {
-	Kind  string `json:"kind"`
-	JarID string `json:"jar_id,omitempty"`
+	Kind     string   `json:"kind"`
+	JarID    string   `json:"jar_id,omitempty"`
+	JarIDs   []string `json:"jar_ids,omitempty"`
+	LoaderID string   `json:"loader_id,omitempty"`
+}
+
+func SplitJarIDRefs(raw string, list []string) []string {
+	seen := make(map[string]struct{}, len(list)+2)
+	out := make([]string, 0, len(list)+1)
+	addRaw := func(s string) {
+		for _, tok := range strings.FieldsFunc(s, func(r rune) bool {
+			return r == ',' || r == '\r' || r == '\n'
+		}) {
+			trimmed := strings.TrimSpace(tok)
+			if trimmed == "" {
+				continue
+			}
+			if _, ok := seen[trimmed]; ok {
+				continue
+			}
+			seen[trimmed] = struct{}{}
+			out = append(out, trimmed)
+		}
+	}
+	for _, item := range list {
+		addRaw(item)
+	}
+	if strings.TrimSpace(raw) != "" {
+		addRaw(raw)
+	}
+	return out
+}
+
+func (p ParentSpec) EffectiveJarIDs() []string {
+	return SplitJarIDRefs(p.JarID, p.JarIDs)
+}
+
+func (p ParentSpec) WireJarRef() string {
+	return strings.Join(p.EffectiveJarIDs(), ",")
+}
+
+func (p ParentSpec) RequiresHost() bool {
+	switch strings.ToLower(strings.TrimSpace(p.Kind)) {
+	case "jar", "jars", "loader":
+		return true
+	default:
+		return false
+	}
 }
 
 func NormalizeParentSpec(spec *ParentSpec) (ParentSpec, error) {
@@ -99,20 +145,35 @@ func NormalizeParentSpec(spec *ParentSpec) (ParentSpec, error) {
 		return ParentSpec{Kind: "tccl"}, nil
 	}
 	kind := strings.ToLower(strings.TrimSpace(spec.Kind))
-	jarID := strings.TrimSpace(spec.JarID)
 	if kind == "" {
 		kind = "tccl"
 	}
 	switch kind {
-	case "tccl", "jdk_only":
+	case "tccl", "target_tccl", "system", "target_system", "jdk_only":
 		return ParentSpec{Kind: kind}, nil
 	case "jar":
-		if jarID == "" {
+		ids := SplitJarIDRefs(spec.JarID, spec.JarIDs)
+		if len(ids) == 0 {
 			return ParentSpec{}, &Error{Code: "invalid_argument", Message: "parent.jar_id is required when parent.kind is 'jar'"}
 		}
-		return ParentSpec{Kind: "jar", JarID: jarID}, nil
+		if len(ids) == 1 {
+			return ParentSpec{Kind: "jar", JarID: ids[0]}, nil
+		}
+		return ParentSpec{Kind: "jar", JarID: strings.Join(ids, ","), JarIDs: ids}, nil
+	case "jars":
+		ids := SplitJarIDRefs(spec.JarID, spec.JarIDs)
+		if len(ids) == 0 {
+			return ParentSpec{}, &Error{Code: "invalid_argument", Message: "parent.jar_ids is required when parent.kind is 'jars'"}
+		}
+		return ParentSpec{Kind: "jars", JarID: strings.Join(ids, ","), JarIDs: ids}, nil
+	case "loader":
+		loaderID := strings.TrimSpace(spec.LoaderID)
+		if loaderID == "" {
+			return ParentSpec{}, &Error{Code: "invalid_argument", Message: "parent.loader_id is required when parent.kind is 'loader'"}
+		}
+		return ParentSpec{Kind: "loader", LoaderID: loaderID}, nil
 	default:
-		return ParentSpec{}, &Error{Code: "invalid_argument", Message: fmt.Sprintf("unsupported parent.kind %q (expected tccl, jdk_only, or jar)", kind)}
+		return ParentSpec{}, &Error{Code: "invalid_argument", Message: fmt.Sprintf("unsupported parent.kind %q (expected tccl, target_tccl, system, target_system, jdk_only, jar, jars, or loader)", kind)}
 	}
 }
 
@@ -121,7 +182,6 @@ func NormalizeJARParentSpec(spec *ParentSpec) (ParentSpec, error) {
 		return ParentSpec{Kind: "jdk_only"}, nil
 	}
 	kind := strings.ToLower(strings.TrimSpace(spec.Kind))
-	jarID := strings.TrimSpace(spec.JarID)
 	if kind == "" {
 		kind = "jdk_only"
 	}
@@ -133,12 +193,28 @@ func NormalizeJARParentSpec(spec *ParentSpec) (ParentSpec, error) {
 	case "system", "target_system":
 		return ParentSpec{Kind: "target_system"}, nil
 	case "jar":
-		if jarID == "" {
+		ids := SplitJarIDRefs(spec.JarID, spec.JarIDs)
+		if len(ids) == 0 {
 			return ParentSpec{}, &Error{Code: "invalid_argument", Message: "parent.jar_id is required when parent.kind is 'jar'"}
 		}
-		return ParentSpec{Kind: "jar", JarID: jarID}, nil
+		if len(ids) == 1 {
+			return ParentSpec{Kind: "jar", JarID: ids[0]}, nil
+		}
+		return ParentSpec{Kind: "jar", JarID: strings.Join(ids, ","), JarIDs: ids}, nil
+	case "jars":
+		ids := SplitJarIDRefs(spec.JarID, spec.JarIDs)
+		if len(ids) == 0 {
+			return ParentSpec{}, &Error{Code: "invalid_argument", Message: "parent.jar_ids is required when parent.kind is 'jars'"}
+		}
+		return ParentSpec{Kind: "jars", JarID: strings.Join(ids, ","), JarIDs: ids}, nil
+	case "loader":
+		loaderID := strings.TrimSpace(spec.LoaderID)
+		if loaderID == "" {
+			return ParentSpec{}, &Error{Code: "invalid_argument", Message: "parent.loader_id is required when parent.kind is 'loader'"}
+		}
+		return ParentSpec{Kind: "loader", LoaderID: loaderID}, nil
 	default:
-		return ParentSpec{}, &Error{Code: "invalid_argument", Message: fmt.Sprintf("unsupported JAR parent.kind %q (expected jdk_only, target_tccl, target_system, or jar)", kind)}
+		return ParentSpec{}, &Error{Code: "invalid_argument", Message: fmt.Sprintf("unsupported JAR parent.kind %q (expected jdk_only, target_tccl, target_system, jar, jars, or loader)", kind)}
 	}
 }
 

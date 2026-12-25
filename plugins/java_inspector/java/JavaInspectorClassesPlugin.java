@@ -44,6 +44,7 @@ public final class JavaInspectorClassesPlugin {
     private static final long MAX_CLASSPATH_SCAN_MS = 4000L;
     private static final int MAX_BYTECODE_HARD_CAP = 262144;
     private static final char[] HEX = "0123456789abcdef".toCharArray();
+    private volatile Object hostBridge;
 
     public boolean equals(Object obj) {
         if (obj == this) return true;
@@ -51,23 +52,27 @@ public final class JavaInspectorClassesPlugin {
         Object[] ctx = (Object[]) obj;
         if (ctx.length < 1 || !(ctx[0] instanceof String)) return false;
         String action = (String) ctx[0];
+        if ("host_bind".equals(action)) {
+            if (ctx.length >= 2) this.hostBridge = ctx[1];
+            return true;
+        }
         if ("close".equals(action)) return true;
         if (!"exec".equals(action)) return false;
         if (ctx.length < 3 || !(ctx[1] instanceof Map) || !(ctx[2] instanceof Map)) return false;
-        runExec((Map) ctx[1], (Map) ctx[2]);
+        runExec((Map) ctx[1], (Map) ctx[2], this.hostBridge);
         return true;
     }
 
-    private static void runExec(Map args, Map out) {
+    private static void runExec(Map args, Map out, Object hostBridge) {
         String action = argStr(args, "action", "search").trim().toLowerCase(Locale.ENGLISH);
         if (action.length() == 0) action = "search";
         try {
             if ("search".equals(action)) {
-                handleSearch(args, out);
+                handleSearch(args, out, hostBridge);
             } else if ("info".equals(action)) {
-                handleInfo(args, out);
+                handleInfo(args, out, hostBridge);
             } else if ("bytecode".equals(action)) {
-                handleBytecode(args, out);
+                handleBytecode(args, out, hostBridge);
             } else {
                 setErr(out, "invalid_action", "unsupported classes action: " + action);
             }
@@ -76,7 +81,7 @@ public final class JavaInspectorClassesPlugin {
         }
     }
 
-    private static void handleSearch(Map args, Map out) {
+    private static void handleSearch(Map args, Map out, Object hostBridge) {
         String pattern = argStr(args, "pattern", "").trim();
         if (pattern.length() == 0) {
             setErr(out, "invalid_argument", "pattern is required");
@@ -88,7 +93,8 @@ public final class JavaInspectorClassesPlugin {
         int page = clamp(argInt(args, "page", 1), 1, 10000);
         int pageSize = clamp(argInt(args, "page_size", 50), 1, 200);
 
-        List loaders = discoverLoaders();
+        IdentityHashMap jarMetaByLoader = new IdentityHashMap();
+        List loaders = discoverLoaders(hostBridge, jarMetaByLoader);
         ClassLoader restrictedLoader = null;
         if (wantLoaderId.length() > 0) {
             List matched = findLoadersById(loaders, wantLoaderId);
@@ -219,6 +225,18 @@ public final class JavaInspectorClassesPlugin {
                         }
                     } catch (Throwable ignored) {}
                 }
+                String[] jarMeta = (String[]) jarMetaByLoader.get(cl);
+                if (jarMeta != null) {
+                    String jarId = jarMeta[0];
+                    String jarLabel = jarMeta[1];
+                    String jarMode = jarMeta[2];
+                    String jarPath = jarMeta[3];
+                    if ("disk".equals(jarMode) && jarPath.length() > 0) {
+                        cpTargets.add(new Object[] { new File(jarPath), cl });
+                    } else {
+                        scanMountedJarLoaderClasses(cl, jarId, jarLabel, pattern, matchMode, seenKeys, rows, counter);
+                    }
+                }
             }
 
             for (int i = 0; i < cpTargets.size(); i++) {
@@ -318,7 +336,7 @@ public final class JavaInspectorClassesPlugin {
         writeGzipJson(out, json.toString(), truncated, truncatedReason);
     }
 
-    private static void handleInfo(Map args, Map out) {
+    private static void handleInfo(Map args, Map out, Object hostBridge) {
         String className = argStr(args, "class_name", "").trim();
         String wantLoaderId = argStr(args, "loader_id", "").trim();
         int maxMembers = clamp(argInt(args, "max_members", 200), 1, 500);
@@ -327,7 +345,7 @@ public final class JavaInspectorClassesPlugin {
             return;
         }
 
-        Class cls = resolveClass(className, wantLoaderId, out);
+        Class cls = resolveClass(className, wantLoaderId, out, hostBridge);
         if (cls == null) return;
 
         ClassLoader cl = safeClassLoader(cls);
@@ -461,7 +479,7 @@ public final class JavaInspectorClassesPlugin {
         writeGzipJson(out, json.toString(), false, "");
     }
 
-    private static void handleBytecode(Map args, Map out) {
+    private static void handleBytecode(Map args, Map out, Object hostBridge) {
         String className = argStr(args, "class_name", "").trim();
         String wantLoaderId = argStr(args, "loader_id", "").trim();
         int maxBytes = clamp(argInt(args, "max_bytes", 65536), 1, MAX_BYTECODE_HARD_CAP);
@@ -470,7 +488,7 @@ public final class JavaInspectorClassesPlugin {
             return;
         }
 
-        Class cls = resolveClass(className, wantLoaderId, out);
+        Class cls = resolveClass(className, wantLoaderId, out, hostBridge);
         if (cls == null) return;
 
         ClassLoader cl = safeClassLoader(cls);
@@ -559,8 +577,8 @@ public final class JavaInspectorClassesPlugin {
         out.put("bytes", bos.toByteArray());
     }
 
-    private static Class resolveClass(String className, String wantLoaderId, Map out) {
-        List loaders = discoverLoaders();
+    private static Class resolveClass(String className, String wantLoaderId, Map out, Object hostBridge) {
+        List loaders = discoverLoaders(hostBridge, null);
         if (wantLoaderId.length() > 0) {
             if ("bootstrap@0:0".equals(wantLoaderId)) {
                 try { return Class.forName(className, false, null); } catch (Throwable t) {
@@ -580,7 +598,7 @@ public final class JavaInspectorClassesPlugin {
             ClassLoader cl = (ClassLoader) matched.get(0);
             try { return Class.forName(className, false, cl); } catch (Throwable t) {
                 // Fallback to loaded_vector or observed class on that loader (e.g. dynamic classes)
-                Class found = findInLoadedOrObserved(className, cl);
+                Class found = findInLoadedOrObserved(className, cl, hostBridge);
                 if (found != null) return found;
                 setErr(out, "class_not_found", "class not found in loader " + wantLoaderId + ": " + className);
                 return null;
@@ -600,14 +618,14 @@ public final class JavaInspectorClassesPlugin {
             ClassLoader cl = (ClassLoader) loaders.get(i);
             try { return Class.forName(className, false, cl); } catch (Throwable ignored) {}
         }
-        Class found = findInLoadedOrObserved(className, null);
+        Class found = findInLoadedOrObserved(className, null, hostBridge);
         if (found != null) return found;
         try { return Class.forName(className, false, null); } catch (Throwable ignored) {}
         setErr(out, "class_not_found", "class not found: " + className);
         return null;
     }
 
-    private static Class findInLoadedOrObserved(String className, ClassLoader restrict) {
+    private static Class findInLoadedOrObserved(String className, ClassLoader restrict, Object hostBridge) {
         List observed = collectObservedClasses(restrict);
         for (int i = 0; i < observed.size(); i++) {
             Class c = (Class) observed.get(i);
@@ -616,7 +634,7 @@ public final class JavaInspectorClassesPlugin {
         try {
             Field f = ClassLoader.class.getDeclaredField("classes");
             f.setAccessible(true);
-            List loaders = restrict != null ? new ArrayList() : discoverLoaders();
+            List loaders = restrict != null ? new ArrayList() : discoverLoaders(hostBridge, null);
             if (restrict != null) loaders.add(restrict);
             for (int i = 0; i < loaders.size(); i++) {
                 ClassLoader cl = (ClassLoader) loaders.get(i);
@@ -824,8 +842,58 @@ public final class JavaInspectorClassesPlugin {
         }
     }
 
-    private static List discoverLoaders() {
+    private static void scanMountedJarLoaderClasses(ClassLoader cl, String jarId, String jarLabel,
+            String pattern, String matchMode, Map seenKeys, List rows, int[] counter) {
+        try {
+            Field f = cl.getClass().getDeclaredField("classNames");
+            f.setAccessible(true);
+            Object val = f.get(cl);
+            if (!(val instanceof List)) return;
+            List snap;
+            synchronized (cl) {
+                snap = new ArrayList((List) val);
+            }
+            String lid = loaderId(cl);
+            String lcls = cl.getClass().getName();
+            String cs = "jar:" + jarId + (jarLabel != null && jarLabel.length() > 0 ? " (" + jarLabel + ")" : "");
+            for (int i = 0; i < snap.size(); i++) {
+                if (counter[0] >= MAX_CLASSPATH_ENTRIES) break;
+                counter[0]++;
+                Object item = snap.get(i);
+                if (!(item instanceof String)) continue;
+                String cn = (String) item;
+                if (!matchText(cn, pattern, matchMode)) continue;
+                String key = cn + "|" + lid;
+                if (seenKeys.containsKey(key)) continue;
+                seenKeys.put(key, Boolean.TRUE);
+                rows.add(new Object[] { cn, lid, lcls, classToRes(cn), cs, "jar_host", Boolean.FALSE, cl });
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static List discoverLoaders(Object hostBridge, IdentityHashMap jarMetaByLoader) {
         IdentityHashMap all = new IdentityHashMap();
+        if (hostBridge != null) {
+            List jarLoaders = new ArrayList();
+            try {
+                hostBridge.equals(new Object[]{"list_jar_loaders", jarLoaders});
+            } catch (Throwable ignored) {}
+            for (int i = 0; i < jarLoaders.size(); i++) {
+                Object item = jarLoaders.get(i);
+                if (!(item instanceof Object[])) continue;
+                Object[] rec = (Object[]) item;
+                if (rec.length < 5 || !(rec[4] instanceof ClassLoader)) continue;
+                ClassLoader jcl = (ClassLoader) rec[4];
+                addChain(jcl, all);
+                if (jarMetaByLoader != null) {
+                    String jid = rec[0] != null ? String.valueOf(rec[0]) : "";
+                    String jlabel = rec[1] != null ? String.valueOf(rec[1]) : "";
+                    String jmode = rec[2] != null ? String.valueOf(rec[2]) : "";
+                    String jpath = rec[3] != null ? String.valueOf(rec[3]) : "";
+                    jarMetaByLoader.put(jcl, new String[]{jid, jlabel, jmode, jpath});
+                }
+            }
+        }
         try {
             Method m = ClassLoader.class.getMethod("getPlatformClassLoader", new Class[0]);
             Object pl = m.invoke(null, new Object[0]);

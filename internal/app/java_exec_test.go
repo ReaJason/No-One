@@ -29,6 +29,7 @@ import (
 	"noone/internal/comm/sessiontest"
 	"noone/internal/javaexec"
 	"noone/internal/javagen"
+	"noone/internal/javainspector"
 	"noone/internal/store"
 )
 
@@ -1205,6 +1206,122 @@ func TestJavaCodeExecPhases2To4RealJVM(t *testing.T) {
 	}
 	if parentUnload, uerr := svc.UnloadJavaJAR(ctx, app.AdminActor(), site.ID, app.JavaJARUnloadInput{JarID: memJarID}); uerr != nil || parentUnload == nil || parentUnload.Status != "ok" {
 		t.Fatalf("UnloadJavaJAR(parent) failed: env=%+v err=%v", parentUnload, uerr)
+	}
+
+	// Multi-JAR composite parent (kind="jars" & kind="jar" CSV) + host_bind jar_host visibility in java.inspector
+	alphaData := compileJavaExecClass(t, ctx, svc, site.ID, `package exta; public class AlphaUtil { public static String tag() { return "alpha"; } }`, "")
+	alphaJarBytes := writeJavaExecTestJAR(t, "Manifest-Version: 1.0\r\n\r\n", []javaExecJarEntry{
+		{Name: "exta/AlphaUtil.class", Data: compiledJavaExecClassBytes(t, alphaData, "exta.AlphaUtil")},
+	})
+	betaData := compileJavaExecClass(t, ctx, svc, site.ID, `package extb; public class BetaUtil { public static String tag() { return "beta"; } }`, "")
+	betaJarBytes := writeJavaExecTestJAR(t, "Manifest-Version: 1.0\r\n\r\n", []javaExecJarEntry{
+		{Name: "extb/BetaUtil.class", Data: compiledJavaExecClassBytes(t, betaData, "extb.BetaUtil")},
+	})
+	alphaLoadEnv, err := svc.LoadJavaJAR(ctx, app.AdminActor(), site.ID, app.JavaJARLoadInput{
+		Action:      "load_memory",
+		JarBytesB64: base64.StdEncoding.EncodeToString(alphaJarBytes),
+		Label:       "alpha-jar",
+	})
+	if err != nil || alphaLoadEnv == nil || alphaLoadEnv.Status != "ok" {
+		t.Fatalf("LoadJavaJAR(alpha) failed: env=%+v err=%v", alphaLoadEnv, err)
+	}
+	alphaJarID := javaExecMapString(javaExecDataMap(t, alphaLoadEnv), "jar_id")
+	betaLoadEnv, err := svc.LoadJavaJAR(ctx, app.AdminActor(), site.ID, app.JavaJARLoadInput{
+		Action:      "load_memory",
+		JarBytesB64: base64.StdEncoding.EncodeToString(betaJarBytes),
+		Label:       "beta-jar",
+	})
+	if err != nil || betaLoadEnv == nil || betaLoadEnv.Status != "ok" {
+		t.Fatalf("LoadJavaJAR(beta) failed: env=%+v err=%v", betaLoadEnv, err)
+	}
+	betaJarID := javaExecMapString(javaExecDataMap(t, betaLoadEnv), "jar_id")
+
+	multiJarSnip, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+		Template: "body",
+		Imports:  []string{"exta.AlphaUtil", "extb.BetaUtil"},
+		Body:     `return AlphaUtil.tag() + ":" + BetaUtil.tag();`,
+		Parent:   &javaexec.ParentSpec{Kind: "jars", JarIDs: []string{alphaJarID, betaJarID}},
+	})
+	if err != nil || multiJarSnip == nil || multiJarSnip.Status != "ok" {
+		t.Fatalf("RunJavaSnippet(parent kind=jars) failed: env=%+v err=%v", multiJarSnip, err)
+	}
+	if d, ok := multiJarSnip.Data.(app.JavaSnippetRunData); !ok || d.Result != "alpha:beta" || d.ParentKind != "jars" {
+		t.Fatalf("RunJavaSnippet(parent kind=jars) unexpected data: %+v", multiJarSnip.Data)
+	}
+
+	multiJarBcCompile, err := svc.CompileJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetCompileInput{
+		Template:     "class",
+		Source:       `public class MultiJarBc { public String run() { return exta.AlphaUtil.tag() + "+" + extb.BetaUtil.tag(); } }`,
+		ParentJarIDs: []string{alphaJarID, betaJarID},
+	})
+	if err != nil || multiJarBcCompile == nil || multiJarBcCompile.Status != "ok" {
+		t.Fatalf("CompileJavaSnippet(ParentJarIDs) failed: env=%+v err=%v", multiJarBcCompile, err)
+	}
+	multiJarBcCompileData, _ := multiJarBcCompile.Data.(*app.JavaSnippetCompileData)
+	multiJarBcRun, err := svc.RunJavaBytecode(ctx, app.AdminActor(), site.ID, app.JavaBytecodeRunInput{
+		ArtifactID: multiJarBcCompileData.ArtifactID,
+		ClassName:  "MultiJarBc",
+		Method:     "run",
+		Parent:     &javaexec.ParentSpec{Kind: "jar", JarID: alphaJarID + "," + betaJarID},
+	})
+	if err != nil || multiJarBcRun == nil || multiJarBcRun.Status != "ok" {
+		t.Fatalf("RunJavaBytecode(parent jar CSV) failed: env=%+v err=%v", multiJarBcRun, err)
+	}
+	if bd, ok := multiJarBcRun.Data.(app.JavaBytecodeRunData); !ok || bd.Result != "alpha+beta" {
+		t.Fatalf("RunJavaBytecode(parent jar CSV) unexpected data: %+v", multiJarBcRun.Data)
+	}
+
+	// Verify mounted JAR appears in java.inspector classloaders tree with jar_id/jar_label and is searchable in java.inspector classes.
+	clTreeEnv, err := svc.InspectJavaClassloaders(ctx, app.AdminActor(), site.ID, javainspector.ClassloadersTreeRequest{})
+	if err != nil || clTreeEnv == nil || clTreeEnv.Status != "ok" {
+		t.Fatalf("InspectJavaClassloaders(with mounted JARs) failed: env=%+v err=%v", clTreeEnv, err)
+	}
+	clTreeMap := toJSONMap(t, clTreeEnv.Data)
+	clRoots, _ := clTreeMap["roots"].([]any)
+	alphaLoaderNode := findLoaderNodeInTree(clRoots, func(node map[string]any) bool {
+		return node["jar_id"] == alphaJarID && node["jar_label"] == "alpha-jar"
+	})
+	if alphaLoaderNode == nil {
+		t.Fatalf("mounted JAR %s (alpha-jar) missing from InspectJavaClassloaders tree: %+v", alphaJarID, clTreeMap)
+	}
+	alphaLoaderID, _ := alphaLoaderNode["loader_id"].(string)
+	if alphaLoaderID == "" {
+		t.Fatalf("alpha JAR loader node missing loader_id: %+v", alphaLoaderNode)
+	}
+	jarClsSearch, err := svc.SearchJavaClasses(ctx, app.AdminActor(), site.ID, javainspector.ClassesSearchRequest{
+		Pattern:  "exta.AlphaUtil",
+		Match:    "exact",
+		LoaderID: alphaLoaderID,
+	})
+	if err != nil || jarClsSearch == nil || jarClsSearch.Status != "ok" {
+		t.Fatalf("SearchJavaClasses(jar loader_id=%s) failed: env=%+v err=%v", alphaLoaderID, jarClsSearch, err)
+	}
+	if hits, _ := toJSONMap(t, jarClsSearch.Data)["classes"].([]any); len(hits) == 0 {
+		t.Fatalf("SearchJavaClasses(jar loader_id) returned no hits for exta.AlphaUtil: %+v", jarClsSearch.Data)
+	}
+	if jarClsBC, berr := svc.GetJavaClassBytecode(ctx, app.AdminActor(), site.ID, javainspector.ClassesBytecodeRequest{
+		ClassName: "exta.AlphaUtil",
+		LoaderID:  alphaLoaderID,
+	}); berr != nil || jarClsBC == nil || jarClsBC.Status != "ok" {
+		t.Fatalf("GetJavaClassBytecode(exta.AlphaUtil on jar loader) failed: env=%+v err=%v", jarClsBC, berr)
+	}
+	jarViaLoaderSnip, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+		Template: "body",
+		Body:     `Class c = Class.forName("exta.AlphaUtil", true, this.getClass().getClassLoader()); return String.valueOf(c.getMethod("tag").invoke(null));`,
+		Parent:   &javaexec.ParentSpec{Kind: "loader", LoaderID: alphaLoaderID},
+	})
+	if err != nil || jarViaLoaderSnip == nil || jarViaLoaderSnip.Status != "ok" {
+		t.Fatalf("RunJavaSnippet(parent kind=loader -> mounted JAR) failed: env=%+v err=%v", jarViaLoaderSnip, err)
+	}
+	if sd, ok := jarViaLoaderSnip.Data.(app.JavaSnippetRunData); !ok || sd.Result != "alpha" {
+		t.Fatalf("RunJavaSnippet(parent kind=loader -> mounted JAR) unexpected data: %+v", jarViaLoaderSnip.Data)
+	}
+
+	if _, uerr := svc.UnloadJavaJAR(ctx, app.AdminActor(), site.ID, app.JavaJARUnloadInput{JarID: alphaJarID}); uerr != nil {
+		t.Fatalf("UnloadJavaJAR(alpha) failed: %v", uerr)
+	}
+	if _, uerr := svc.UnloadJavaJAR(ctx, app.AdminActor(), site.ID, app.JavaJARUnloadInput{JarID: betaJarID}); uerr != nil {
+		t.Fatalf("UnloadJavaJAR(beta) failed: %v", uerr)
 	}
 
 	// Multi-class snippet artifact loaded as memory JAR and invoked

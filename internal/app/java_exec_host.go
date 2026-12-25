@@ -18,6 +18,7 @@ import (
 	"noone/internal/comm/session"
 	"noone/internal/javaclass"
 	"noone/internal/javaexec"
+	"noone/internal/javainspector"
 	"noone/internal/store"
 )
 
@@ -355,9 +356,14 @@ func (s *Service) invokeJavaExecHostLayer(
 ) (*session.PluginExecResponse, error) {
 	var layerPayload []byte
 	var err error
-	if layerID == assets.PluginIDBytecodeLoader {
+	switch {
+	case layerID == assets.PluginIDBytecodeLoader:
 		layerPayload, _, _, _, err = s.resolveBuiltinPluginArtifact(ctx, site, keys, pc, assets.PluginIDBytecodeLoader)
-	} else {
+	case layerID == assets.PluginIDMemoryDump:
+		layerPayload, _, _, _, err = s.resolveBuiltinPluginArtifact(ctx, site, keys, pc, assets.PluginIDMemoryDump)
+	case javainspector.IsInternalPluginID(layerID):
+		layerPayload, _, err = s.resolveJavaInspectorLayerPayload(site, keys, layerID)
+	default:
 		layerPayload, err = s.resolveCodeExecLayerPayload(site, keys, layerID)
 	}
 	if err != nil {
@@ -396,7 +402,12 @@ func (s *Service) invokeJavaExecHostLayer(
 			return nil, err
 		}
 	}
-	if resp.OK && ntlv.ScalarString(resp.Data["error_code"]) != "layer_not_staged" {
+	errCode := strings.TrimSpace(ntlv.ScalarString(resp.Data["error_code"]))
+	if resp.OK &&
+		errCode != "layer_not_staged" &&
+		errCode != "payload_too_large" &&
+		errCode != "digest_mismatch" &&
+		errCode != "abi_mismatch" {
 		s.mu.Lock()
 		cur := s.ensureCachedPluginClientLocked(site, kh)
 		cur.stagedHostLayers[layerID] = layerSHA
@@ -1182,8 +1193,15 @@ func (s *Service) LoadJavaJAR(ctx context.Context, actor Actor, siteID string, i
 		"parent_kind": []byte(parent.Kind),
 	}
 	applyAllowedRootsArg(layerArgs, allowedRoots)
-	if parent.JarID != "" {
-		layerArgs["parent_jar_id"] = []byte(parent.JarID)
+	switch parent.Kind {
+	case "jar", "jars":
+		if wireRef := parent.WireJarRef(); wireRef != "" {
+			layerArgs["parent_jar_id"] = []byte(wireRef)
+		}
+	case "loader":
+		if parent.LoaderID != "" {
+			layerArgs["parent_loader_id"] = []byte(parent.LoaderID)
+		}
 	}
 	if strings.TrimSpace(in.Label) != "" {
 		layerArgs["label"] = []byte(strings.TrimSpace(in.Label))

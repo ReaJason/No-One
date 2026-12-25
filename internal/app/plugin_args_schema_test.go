@@ -207,3 +207,61 @@ func TestMemoryDumpArgSchemaAndNormalization(t *testing.T) {
 		t.Fatalf("expected timeout_ms < 10000 rejection, got %v", err)
 	}
 }
+
+func TestShiroKeyArgSchemaAndNormalization(t *testing.T) {
+	schema := pluginArgsSchemaFor(assets.PluginIDShiroKey)
+	if len(schema) != 2 {
+		t.Fatalf("java.shiro_key schema len = %d, want 2: %+v", len(schema), schema)
+	}
+	actionField := schema[0]
+	if actionField.Key != "action" || actionField.Type != PluginArgTypeSelect || !actionField.Required || actionField.Default != "show" || len(actionField.Options) != 2 {
+		t.Fatalf("unexpected shiro action field: %+v", actionField)
+	}
+	if actionField.Options[0].Value != "show" || actionField.Options[0].Label != "plugins.schema.shiro_action_show" ||
+		actionField.Options[1].Value != "set" || actionField.Options[1].Label != "plugins.schema.shiro_action_set" {
+		t.Fatalf("unexpected shiro action options: %+v", actionField.Options)
+	}
+	keyField := schema[1]
+	if keyField.Key != "key" || keyField.Type != PluginArgTypeString || !keyField.Required ||
+		keyField.Placeholder != "kPH+bIxk5D2deZiIxcaaaA==" ||
+		len(keyField.VisibleWhen) != 1 || keyField.VisibleWhen[0].Key != "action" ||
+		len(keyField.VisibleWhen[0].Equals) != 1 || keyField.VisibleWhen[0].Equals[0] != "set" {
+		t.Fatalf("unexpected shiro key field: %+v", keyField)
+	}
+
+	showArgs, err := normalizePluginArgs(assets.PluginIDShiroKey, map[string]string{
+		"key": "stale-key-should-be-omitted",
+	})
+	if err != nil {
+		t.Fatalf("default show args rejected: %v", err)
+	}
+	if showArgs["action"] != "show" {
+		t.Fatalf("expected default action=show, got %+v", showArgs)
+	}
+	if _, exists := showArgs["key"]; exists {
+		t.Fatalf("hidden key must be stripped when action=show: %+v", showArgs)
+	}
+
+	setArgs, err := normalizePluginArgs(assets.PluginIDShiroKey, map[string]string{
+		"action": "SET",
+		"key":    "kPH+bIxk5D2deZiIxcaaaA==",
+	})
+	if err != nil {
+		t.Fatalf("valid set args rejected: %v", err)
+	}
+	if setArgs["action"] != "set" || setArgs["key"] != "kPH+bIxk5D2deZiIxcaaaA==" {
+		t.Fatalf("unexpected normalized set args: %+v", setArgs)
+	}
+
+	if _, err := normalizePluginArgs(assets.PluginIDShiroKey, map[string]string{
+		"action": "set",
+	}); err == nil || !strings.Contains(err.Error(), `argument "key" is required`) {
+		t.Fatalf("expected missing key error for action=set, got %v", err)
+	}
+
+	if _, err := normalizePluginArgs(assets.PluginIDShiroKey, map[string]string{
+		"action": "bogus",
+	}); err == nil || !strings.Contains(err.Error(), "must be one of") {
+		t.Fatalf("expected invalid action error, got %v", err)
+	}
+}

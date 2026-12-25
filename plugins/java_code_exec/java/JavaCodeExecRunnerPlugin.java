@@ -500,18 +500,28 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
 
         String parentKind = argString(args, "parent_kind", "tccl").trim().toLowerCase();
         String parentJarId = argString(args, "parent_jar_id", "").trim();
+        if (parentJarId.length() == 0) {
+            parentJarId = argString(args, "parent_jar_ids", "").trim();
+        }
+        String parentLoaderId = argString(args, "parent_loader_id", "").trim();
         if (parentKind.length() == 0) parentKind = "tccl";
         out.put("parent_kind", parentKind);
 
         ClassLoader parentLoader;
-        if ("tccl".equals(parentKind)) {
+        if ("tccl".equals(parentKind) || "target_tccl".equals(parentKind)) {
             parentLoader = Thread.currentThread().getContextClassLoader();
+            if (parentLoader == null) parentLoader = JavaCodeExecRunnerPlugin.class.getClassLoader();
+        } else if ("system".equals(parentKind) || "target_system".equals(parentKind)) {
+            parentLoader = ClassLoader.getSystemClassLoader();
             if (parentLoader == null) parentLoader = JavaCodeExecRunnerPlugin.class.getClassLoader();
         } else if ("jdk_only".equals(parentKind)) {
             parentLoader = resolveJdkOnlyClassLoader();
-        } else if ("jar".equals(parentKind)) {
-            if (parentJarId.length() == 0) {
-                setErr(out, "invalid_argument", "parent jar_id is required when parent kind is 'jar'");
+        } else if ("jar".equals(parentKind) || "jars".equals(parentKind)) {
+            List jarIds = splitParentJarIds(parentJarId);
+            if (jarIds.isEmpty()) {
+                setErr(out, "invalid_argument", "jars".equals(parentKind)
+                        ? "parent jar_ids is required when parent kind is 'jars'"
+                        : "parent jar_id is required when parent kind is 'jar'");
                 return;
             }
             Object host = this.hostRef;
@@ -522,39 +532,84 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
             Object[] hidHolder = new Object[1];
             try { host.equals(new Object[]{"host_id", hidHolder}); } catch (Throwable ignored) {}
             if (hidHolder[0] != null) out.put("host_id", String.valueOf(hidHolder[0]));
-            Object[] jarHolder = new Object[1];
-            boolean found = host.equals(new Object[]{"get_jar", parentJarId, jarHolder});
-            if (!found || !(jarHolder[0] instanceof Object[])) {
-                setErr(out, "handle_not_found", "JAR handle not found on host " + String.valueOf(hidHolder[0]) + ": " + parentJarId);
-                return;
-            }
-            Object[] meta = (Object[]) jarHolder[0];
-            String expectedSha = argString(args, "expected_parent_jar_sha256", "").trim().toLowerCase();
-            String loadedSha = meta.length > 4 && meta[4] != null ? String.valueOf(meta[4]).toLowerCase() : "";
-            String actualSha = loadedSha;
-            if (meta.length > 3 && "disk".equals(String.valueOf(meta[1]))) {
-                String diskPath = String.valueOf(meta[3]);
-                if (hasAllowedRoots(allowedRootsRaw) && canonicalizeWithinAllowedRoots(diskPath, allowedRootsRaw) == null) {
-                    setErr(out, "path_not_allowed", "parent disk JAR path outside allowed_roots: " + parentJarId);
+
+            String expectedShaRaw = argString(args, "expected_parent_jar_sha256", "").trim().toLowerCase();
+            String[] expectedShas = expectedShaRaw.length() > 0 ? expectedShaRaw.split(",", -1) : new String[0];
+            StringBuffer joinedIds = new StringBuffer();
+            for (int i = 0; i < jarIds.size(); i++) {
+                String singleJarId = (String) jarIds.get(i);
+                if (i > 0) joinedIds.append(',');
+                joinedIds.append(singleJarId);
+                Object[] jarHolder = new Object[1];
+                boolean found = host.equals(new Object[]{"get_jar", singleJarId, jarHolder});
+                if (!found || !(jarHolder[0] instanceof Object[])) {
+                    setErr(out, "handle_not_found", "JAR handle not found on host " + String.valueOf(hidHolder[0]) + ": " + singleJarId);
                     return;
                 }
-                File diskFile = new File(diskPath);
-                String liveSha = diskFile.isFile() ? fileSha256Hex(diskFile) : "";
-                if (liveSha.length() == 0 || (loadedSha.length() > 0 && !loadedSha.equals(liveSha))) {
-                    setErr(out, "jar_digest_mismatch", "disk JAR changed on target since load (expected " + loadedSha + ", got " + liveSha + ")");
+                Object[] meta = (Object[]) jarHolder[0];
+                String expectedSha = i < expectedShas.length ? expectedShas[i].trim() : "";
+                String loadedSha = meta.length > 4 && meta[4] != null ? String.valueOf(meta[4]).toLowerCase() : "";
+                String actualSha = loadedSha;
+                if (meta.length > 3 && "disk".equals(String.valueOf(meta[1]))) {
+                    String diskPath = String.valueOf(meta[3]);
+                    if (hasAllowedRoots(allowedRootsRaw) && canonicalizeWithinAllowedRoots(diskPath, allowedRootsRaw) == null) {
+                        setErr(out, "path_not_allowed", "parent disk JAR path outside allowed_roots: " + singleJarId);
+                        return;
+                    }
+                    File diskFile = new File(diskPath);
+                    String liveSha = diskFile.isFile() ? fileSha256Hex(diskFile) : "";
+                    if (liveSha.length() == 0 || (loadedSha.length() > 0 && !loadedSha.equals(liveSha))) {
+                        setErr(out, "jar_digest_mismatch", "disk JAR changed on target since load (expected " + loadedSha + ", got " + liveSha + ")");
+                        return;
+                    }
+                    actualSha = liveSha;
+                }
+                if (expectedSha.length() > 0 && !expectedSha.equals(actualSha)) {
+                    setErr(out, "jar_digest_mismatch", "loaded JAR sha256 " + actualSha + " differs from compile-time sha256 " + expectedSha);
                     return;
                 }
-                actualSha = liveSha;
+                if (!(meta[0] instanceof ClassLoader)) {
+                    setErr(out, "handle_not_found", "JAR handle loader unavailable: " + singleJarId);
+                    return;
+                }
             }
-            if (expectedSha.length() > 0 && !expectedSha.equals(actualSha)) {
-                setErr(out, "jar_digest_mismatch", "loaded JAR sha256 " + actualSha + " differs from compile-time sha256 " + expectedSha);
+            Object[] loaderHolder = new Object[1];
+            Object[] errHolder = new Object[1];
+            boolean resolved = host.equals(new Object[]{"resolve_parent_loader", parentKind, joinedIds.toString(), loaderHolder, errHolder});
+            if (!resolved || !(loaderHolder[0] instanceof ClassLoader)) {
+                String rawErr = errHolder[0] != null ? String.valueOf(errHolder[0]) : ("handle_not_found:JAR handle not found: " + parentJarId);
+                int colon = rawErr.indexOf(':');
+                String ec = colon > 0 ? rawErr.substring(0, colon) : "handle_not_found";
+                String em = colon > 0 ? rawErr.substring(colon + 1) : rawErr;
+                setErr(out, ec, em);
                 return;
             }
-            if (!(meta[0] instanceof ClassLoader)) {
-                setErr(out, "handle_not_found", "JAR handle loader unavailable: " + parentJarId);
+            parentLoader = (ClassLoader) loaderHolder[0];
+        } else if ("loader".equals(parentKind)) {
+            if (parentLoaderId.length() == 0) {
+                setErr(out, "invalid_argument", "parent loader_id is required when parent kind is 'loader'");
                 return;
             }
-            parentLoader = (ClassLoader) meta[0];
+            Object host = this.hostRef;
+            if (host == null) {
+                setErr(out, "loader_not_found", "ClassLoader host is not bound: " + parentLoaderId);
+                return;
+            }
+            Object[] hidHolder = new Object[1];
+            try { host.equals(new Object[]{"host_id", hidHolder}); } catch (Throwable ignored) {}
+            if (hidHolder[0] != null) out.put("host_id", String.valueOf(hidHolder[0]));
+            Object[] loaderHolder = new Object[1];
+            Object[] errHolder = new Object[1];
+            boolean resolved = host.equals(new Object[]{"resolve_parent_loader", "loader", parentLoaderId, loaderHolder, errHolder});
+            if (!resolved || !(loaderHolder[0] instanceof ClassLoader)) {
+                String rawErr = errHolder[0] != null ? String.valueOf(errHolder[0]) : ("loader_not_found:ClassLoader not found: " + parentLoaderId);
+                int colon = rawErr.indexOf(':');
+                String ec = colon > 0 ? rawErr.substring(0, colon) : "loader_not_found";
+                String em = colon > 0 ? rawErr.substring(colon + 1) : rawErr;
+                setErr(out, ec, em);
+                return;
+            }
+            parentLoader = (ClassLoader) loaderHolder[0];
         } else {
             setErr(out, "invalid_argument", "unsupported parent kind: " + preview(parentKind, 64));
             return;
@@ -1065,6 +1120,19 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         } catch (Throwable ignored) {
             return DEFAULT_TIMEOUT_MS;
         }
+    }
+
+    private static List splitParentJarIds(String raw) {
+        List out = new ArrayList();
+        if (raw == null) return out;
+        String[] parts = raw.split("[,\\r\\n]+");
+        for (int i = 0; i < parts.length; i++) {
+            String item = parts[i].trim();
+            if (item.length() > 0 && !out.contains(item)) {
+                out.add(item);
+            }
+        }
+        return out;
     }
 
     private static ClassLoader resolveJdkOnlyClassLoader() {

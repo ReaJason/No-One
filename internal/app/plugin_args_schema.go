@@ -459,6 +459,32 @@ func memoryDumpArgsSchema() []PluginArgDefinition {
 	}
 }
 
+func shiroKeyArgsSchema() []PluginArgDefinition {
+	return []PluginArgDefinition{
+		{
+			Key:         "action",
+			Type:        PluginArgTypeSelect,
+			Label:       "plugins.schema.shiro_action",
+			Description: "plugins.schema.shiro_action_desc",
+			Required:    true,
+			Default:     "show",
+			Options: []PluginArgOption{
+				{Value: "show", Label: "plugins.schema.shiro_action_show"},
+				{Value: "set", Label: "plugins.schema.shiro_action_set"},
+			},
+		},
+		{
+			Key:         "key",
+			Type:        PluginArgTypeString,
+			Label:       "plugins.schema.shiro_key",
+			Description: "plugins.schema.shiro_key_desc",
+			Placeholder: "kPH+bIxk5D2deZiIxcaaaA==",
+			Required:    true,
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"set"}}},
+		},
+	}
+}
+
 // pluginArgsSchemaFor returns the declarative argument schema for built-in plugins
 // that support schema-driven rendering. Plugins without an entry retain their
 // bespoke form or the generic key/value custom-argument fallback.
@@ -472,6 +498,8 @@ func pluginArgsSchemaFor(pluginID string) []PluginArgDefinition {
 		return desktopScreenshotArgsSchema()
 	case assets.PluginIDMemoryDump:
 		return memoryDumpArgsSchema()
+	case assets.PluginIDShiroKey:
+		return shiroKeyArgsSchema()
 	default:
 		return nil
 	}

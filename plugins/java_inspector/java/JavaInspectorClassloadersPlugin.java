@@ -28,6 +28,7 @@ public final class JavaInspectorClassloadersPlugin {
 
     private static final int MAX_JSON_CHARS = 700000;
     private static final String BOOTSTRAP_ID = "bootstrap@0:0";
+    private volatile Object hostBridge;
 
     public boolean equals(Object obj) {
         if (obj == this) return true;
@@ -35,14 +36,18 @@ public final class JavaInspectorClassloadersPlugin {
         Object[] ctx = (Object[]) obj;
         if (ctx.length < 1 || !(ctx[0] instanceof String)) return false;
         String action = (String) ctx[0];
+        if ("host_bind".equals(action)) {
+            if (ctx.length >= 2) this.hostBridge = ctx[1];
+            return true;
+        }
         if ("close".equals(action)) return true;
         if (!"exec".equals(action)) return false;
         if (ctx.length < 3 || !(ctx[1] instanceof Map) || !(ctx[2] instanceof Map)) return false;
-        runExec((Map) ctx[1], (Map) ctx[2]);
+        runExec((Map) ctx[1], (Map) ctx[2], this.hostBridge);
         return true;
     }
 
-    private static void runExec(Map args, Map out) {
+    private static void runExec(Map args, Map out, Object hostBridge) {
         String action = argStr(args, "action", "tree").trim().toLowerCase(Locale.ENGLISH);
         if (action.length() == 0) action = "tree";
         if (!"tree".equals(action)) {
@@ -50,13 +55,13 @@ public final class JavaInspectorClassloadersPlugin {
             return;
         }
         try {
-            handleTree(args, out);
+            handleTree(args, out, hostBridge);
         } catch (Throwable t) {
             setErr(out, "classloaders_error", t.getClass().getName() + ": " + safeMsg(t));
         }
     }
 
-    private static void handleTree(Map args, Map out) {
+    private static void handleTree(Map args, Map out, Object hostBridge) {
         String focusId = argStr(args, "focus_loader_id", "").trim();
         boolean includeUrls = boolArg(args, "include_urls", true);
         boolean includeThreadRefs = boolArg(args, "include_thread_refs", true);
@@ -68,7 +73,29 @@ public final class JavaInspectorClassloadersPlugin {
         IdentityHashMap sourcesByLoader = new IdentityHashMap();
         IdentityHashMap threadRefsByLoader = new IdentityHashMap();
         IdentityHashMap contextRefsByLoader = new IdentityHashMap();
+        IdentityHashMap jarInfoByLoader = new IdentityHashMap();
         Set discoverySources = new HashSet();
+
+        // 0. Mounted JAR classloaders via hostBridge
+        if (hostBridge != null) {
+            List jarLoaders = new ArrayList();
+            try {
+                hostBridge.equals(new Object[]{"list_jar_loaders", jarLoaders});
+            } catch (Throwable ignored) {}
+            for (int i = 0; i < jarLoaders.size(); i++) {
+                Object item = jarLoaders.get(i);
+                if (!(item instanceof Object[])) continue;
+                Object[] rec = (Object[]) item;
+                if (rec.length < 5 || !(rec[4] instanceof ClassLoader)) continue;
+                ClassLoader jcl = (ClassLoader) rec[4];
+                String jid = rec[0] != null ? String.valueOf(rec[0]) : "";
+                String jlabel = rec[1] != null ? String.valueOf(rec[1]) : "";
+                String jmode = rec[2] != null ? String.valueOf(rec[2]) : "";
+                String jpath = rec[3] != null ? String.valueOf(rec[3]) : "";
+                jarInfoByLoader.put(jcl, new String[]{jid, jlabel, jmode, jpath});
+                registerLoader(jcl, "jar_host", sourcesByLoader, discoverySources);
+            }
+        }
 
         // 1. Platform classloader (JDK 9+)
         try {
@@ -207,11 +234,11 @@ public final class JavaInspectorClassloadersPlugin {
         if (focusLoader != null && !focusBootstrap) {
             appendLoaderNode(json, focusLoader, 0, maxDepth, maxNodes, maxUrls, includeUrls,
                     includeThreadRefs, includeContextRefs, sourcesByLoader, threadRefsByLoader,
-                    contextRefsByLoader, childrenByLoader, classesField, new IdentityHashMap(), state, reasonBuf);
+                    contextRefsByLoader, jarInfoByLoader, childrenByLoader, classesField, new IdentityHashMap(), state, reasonBuf);
         } else {
             appendBootstrapNode(json, bootstrapChildren, maxDepth, maxNodes, maxUrls, includeUrls,
                     includeThreadRefs, includeContextRefs, sourcesByLoader, threadRefsByLoader,
-                    contextRefsByLoader, childrenByLoader, classesField, state, reasonBuf);
+                    contextRefsByLoader, jarInfoByLoader, childrenByLoader, classesField, state, reasonBuf);
         }
         json.append("],\"discovery\":{");
         json.append("\"sources\":[");
@@ -236,14 +263,17 @@ public final class JavaInspectorClassloadersPlugin {
             int maxDepth, int maxNodes, int maxUrls, boolean includeUrls,
             boolean includeThreadRefs, boolean includeContextRefs,
             IdentityHashMap sourcesByLoader, IdentityHashMap threadRefsByLoader,
-            IdentityHashMap contextRefsByLoader, IdentityHashMap childrenByLoader,
-            java.lang.reflect.Field classesField, int[] state, StringBuffer reasonBuf) {
+            IdentityHashMap contextRefsByLoader, IdentityHashMap jarInfoByLoader,
+            IdentityHashMap childrenByLoader, java.lang.reflect.Field classesField,
+            int[] state, StringBuffer reasonBuf) {
         state[0]++;
         json.append('{');
         json.append("\"loader_id\":"); appendJsonStr(json, BOOTSTRAP_ID);
         json.append(",\"class_name\":\"bootstrap\"");
         json.append(",\"name\":\"bootstrap\"");
         json.append(",\"display_name\":\"Bootstrap ClassLoader (JVM)\"");
+        json.append(",\"jar_id\":\"\"");
+        json.append(",\"jar_label\":\"\"");
         json.append(",\"parent_id\":\"\"");
         json.append(",\"parent_class\":\"\"");
         json.append(",\"depth\":0");
@@ -270,7 +300,7 @@ public final class JavaInspectorClassloadersPlugin {
             first = false;
             appendLoaderNode(json, child, 1, maxDepth, maxNodes, maxUrls, includeUrls,
                     includeThreadRefs, includeContextRefs, sourcesByLoader, threadRefsByLoader,
-                    contextRefsByLoader, childrenByLoader, classesField, new IdentityHashMap(), state, reasonBuf);
+                    contextRefsByLoader, jarInfoByLoader, childrenByLoader, classesField, new IdentityHashMap(), state, reasonBuf);
         }
         json.append("]}");
     }
@@ -279,8 +309,9 @@ public final class JavaInspectorClassloadersPlugin {
             int maxDepth, int maxNodes, int maxUrls, boolean includeUrls,
             boolean includeThreadRefs, boolean includeContextRefs,
             IdentityHashMap sourcesByLoader, IdentityHashMap threadRefsByLoader,
-            IdentityHashMap contextRefsByLoader, IdentityHashMap childrenByLoader,
-            java.lang.reflect.Field classesField, IdentityHashMap visiting, int[] state, StringBuffer reasonBuf) {
+            IdentityHashMap contextRefsByLoader, IdentityHashMap jarInfoByLoader,
+            IdentityHashMap childrenByLoader, java.lang.reflect.Field classesField,
+            IdentityHashMap visiting, int[] state, StringBuffer reasonBuf) {
         visiting.put(cl, Boolean.TRUE);
         state[0]++;
         ClassLoader parent = safeParent(cl);
@@ -288,13 +319,25 @@ public final class JavaInspectorClassloadersPlugin {
         String parentId = parent != null ? loaderId(parent) : BOOTSTRAP_ID;
         String clsName = cl.getClass().getName();
         String name = safeLoaderName(cl);
-        String display = name.length() > 0 ? name + " (" + simpleName(clsName) + ")" : simpleName(clsName);
+        String[] jarInfo = jarInfoByLoader != null ? (String[]) jarInfoByLoader.get(cl) : null;
+        String jarId = jarInfo != null ? jarInfo[0] : "";
+        String jarLabel = jarInfo != null ? jarInfo[1] : "";
+        String display;
+        if (name.length() > 0) {
+            display = name + " (" + simpleName(clsName) + ")";
+        } else if (jarLabel.length() > 0) {
+            display = jarLabel + " (" + simpleName(clsName) + ")";
+        } else {
+            display = simpleName(clsName);
+        }
 
         json.append('{');
         json.append("\"loader_id\":"); appendJsonStr(json, id);
         json.append(",\"class_name\":"); appendJsonStr(json, clsName);
         json.append(",\"name\":"); appendJsonStr(json, name);
         json.append(",\"display_name\":"); appendJsonStr(json, display);
+        json.append(",\"jar_id\":"); appendJsonStr(json, jarId);
+        json.append(",\"jar_label\":"); appendJsonStr(json, jarLabel);
         json.append(",\"parent_id\":"); appendJsonStr(json, parentId);
         json.append(",\"parent_class\":"); appendJsonStr(json, parent != null ? parent.getClass().getName() : "bootstrap");
         json.append(",\"depth\":").append(depth);
@@ -397,7 +440,7 @@ public final class JavaInspectorClassloadersPlugin {
                     first = false;
                     appendLoaderNode(json, child, depth + 1, maxDepth, maxNodes, maxUrls, includeUrls,
                             includeThreadRefs, includeContextRefs, sourcesByLoader, threadRefsByLoader,
-                            contextRefsByLoader, childrenByLoader, classesField, visiting, state, reasonBuf);
+                            contextRefsByLoader, jarInfoByLoader, childrenByLoader, classesField, visiting, state, reasonBuf);
                 }
             }
         }

@@ -3,18 +3,34 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.lang.management.ManagementFactory;
+import java.lang.management.RuntimeMXBean;
+import java.lang.management.ThreadMXBean;
 import java.lang.reflect.Array;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.URL;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import javax.management.MBeanInfo;
+import javax.management.MBeanOperationInfo;
+import javax.management.MBeanServer;
+import javax.management.ObjectName;
 
 /**
  * NoOne Java Code Execution resident shared host plugin (java.code_exec.host v1.0.0) for Java 5+.
@@ -29,6 +45,10 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
     private static final long UPLOAD_TTL_MS = 10L * 60L * 1000L;
     private static final int MAX_LAYER_PAYLOAD_BYTES = 262144;
     private static final String HEX = "0123456789abcdef";
+    private static final String BOOTSTRAP_LOADER_ID = "bootstrap@0:0";
+    private static final String DIAG_CMD_NAME = "com.sun.management:type=DiagnosticCommand";
+    private static final String HOTSPOT_DIAG_NAME = "com.sun.management:type=HotSpotDiagnostic";
+    private static final String HOTSPOT_DIAG_IFACE = "com.sun.management.HotSpotDiagnosticMXBean";
 
     private static final Method NIO_FILE_TO_PATH;
     private static final Method NIO_PATH_TO_REAL;
@@ -63,6 +83,7 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
     private final Map toolProviders;
     private final Map toolLeases;
     private final List tempDirs;
+    private final ClassLoader[] compositeDelegates;
 
     public JavaCodeExecHostPlugin() {
         super();
@@ -73,6 +94,7 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
         this.toolProviders = new LinkedHashMap();
         this.toolLeases = new LinkedHashMap();
         this.tempDirs = new ArrayList();
+        this.compositeDelegates = null;
     }
 
     JavaCodeExecHostPlugin(ClassLoader parent) {
@@ -84,6 +106,88 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
         this.toolProviders = null;
         this.toolLeases = null;
         this.tempDirs = null;
+        this.compositeDelegates = null;
+    }
+
+    JavaCodeExecHostPlugin(ClassLoader parent, ClassLoader[] delegates) {
+        super(parent);
+        this.hostId = null;
+        this.layers = null;
+        this.uploads = null;
+        this.jarHandles = null;
+        this.toolProviders = null;
+        this.toolLeases = null;
+        this.tempDirs = null;
+        this.compositeDelegates = delegates;
+    }
+
+    protected Class findClass(String name) throws ClassNotFoundException {
+        if (compositeDelegates != null) {
+            ClassLoader parent = safeLoaderParent(this);
+            for (int i = 0; i < compositeDelegates.length; i++) {
+                ClassLoader d = compositeDelegates[i];
+                if (d == null || d == this || d == parent) continue;
+                try {
+                    return d.loadClass(name);
+                } catch (ClassNotFoundException ignored) {}
+            }
+        }
+        throw new ClassNotFoundException(name);
+    }
+
+    protected URL findResource(String name) {
+        if (compositeDelegates != null) {
+            ClassLoader parent = safeLoaderParent(this);
+            for (int i = 0; i < compositeDelegates.length; i++) {
+                ClassLoader d = compositeDelegates[i];
+                if (d == null || d == this || d == parent) continue;
+                try {
+                    URL u = d.getResource(name);
+                    if (u != null) return u;
+                } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
+    protected Enumeration findResources(String name) throws IOException {
+        List urls = new ArrayList();
+        if (compositeDelegates != null) {
+            Set seen = new HashSet();
+            ClassLoader parent = safeLoaderParent(this);
+            for (int i = 0; i < compositeDelegates.length; i++) {
+                ClassLoader d = compositeDelegates[i];
+                if (d == null || d == this || d == parent) continue;
+                try {
+                    Enumeration en = d.getResources(name);
+                    while (en != null && en.hasMoreElements()) {
+                        URL u = (URL) en.nextElement();
+                        if (u == null) continue;
+                        if (seen.add(u.toExternalForm())) {
+                            urls.add(u);
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        return Collections.enumeration(urls);
+    }
+
+    public InputStream getResourceAsStream(String name) {
+        InputStream base = super.getResourceAsStream(name);
+        if (base != null) return base;
+        if (compositeDelegates != null) {
+            ClassLoader parent = safeLoaderParent(this);
+            for (int i = 0; i < compositeDelegates.length; i++) {
+                ClassLoader d = compositeDelegates[i];
+                if (d == null || d == this || d == parent) continue;
+                try {
+                    InputStream is = d.getResourceAsStream(name);
+                    if (is != null) return is;
+                } catch (Throwable ignored) {}
+            }
+        }
+        return null;
     }
 
     private Class defineLayerClass(byte[] bytecode) {
@@ -133,6 +237,10 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
         }
         if ("list_jars".equals(cmd) && ctx.length >= 2 && ctx[1] instanceof List) {
             listJarEntries((List) ctx[1]);
+            return true;
+        }
+        if ("list_jar_loaders".equals(cmd) && ctx.length >= 2 && ctx[1] instanceof List) {
+            listJarLoaders((List) ctx[1]);
             return true;
         }
         if ("resolve_parent_loader".equals(cmd) && ctx.length >= 5 && ctx[3] instanceof Object[] && ctx[4] instanceof Object[]) {
@@ -231,6 +339,7 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
         String javaVmVersion = System.getProperty("java.vm.version", "");
         String javaVendor = System.getProperty("java.vendor", "");
         String javaVmName = System.getProperty("java.vm.name", "");
+        String javaHome = System.getProperty("java.home", "");
         String classVersion = System.getProperty("java.class.version", "");
         int major = parseTargetMajor(classVersion);
         String osName = System.getProperty("os.name", "");
@@ -238,6 +347,16 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
         String bits = detectBits(osArch);
         String endian = java.nio.ByteOrder.nativeOrder().equals(java.nio.ByteOrder.BIG_ENDIAN) ? "big" : "little";
         String pid = detectPid();
+        long startTimeMs = 0L;
+        long uptimeMs = 0L;
+        try {
+            RuntimeMXBean rt = ManagementFactory.getRuntimeMXBean();
+            if (rt != null) {
+                startTimeMs = rt.getStartTime();
+                uptimeMs = rt.getUptime();
+            }
+        } catch (Throwable ignored) {}
+        String capabilitiesJson = buildInspectorCapabilitiesJson();
         String tmpDir = System.getProperty("java.io.tmpdir", "");
         String workDir = System.getProperty("user.dir", "");
         String explicitStaging = argString(args, "staging_path", "").trim();
@@ -336,9 +455,13 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
         out.put("java_vm_version", javaVmVersion);
         out.put("java_vendor", javaVendor);
         out.put("java_vm_name", javaVmName);
+        out.put("java_home", javaHome);
         out.put("class_version", classVersion);
         out.put("class_major", String.valueOf(major));
         out.put("pid", pid);
+        out.put("start_time_ms", String.valueOf(startTimeMs));
+        out.put("uptime_ms", String.valueOf(uptimeMs));
+        out.put("capabilities_json", capabilitiesJson);
         out.put("os_name", osName);
         out.put("os_arch", osArch);
         out.put("bits", bits);
@@ -720,6 +843,23 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
         }
     }
 
+    private void listJarLoaders(List outList) {
+        synchronized (jarHandles) {
+            for (Iterator it = jarHandles.entrySet().iterator(); it.hasNext();) {
+                Map.Entry e = (Map.Entry) it.next();
+                Object[] meta = (Object[]) e.getValue();
+                if (meta == null || meta.length < 4 || !(meta[0] instanceof ClassLoader)) continue;
+                outList.add(new Object[]{
+                    String.valueOf(e.getKey()),
+                    String.valueOf(meta[2]),
+                    String.valueOf(meta[1]),
+                    String.valueOf(meta[3]),
+                    meta[0]
+                });
+            }
+        }
+    }
+
     private boolean removeJarEntry(String jarId, boolean force, Map out) {
         Object[] target;
         synchronized (jarHandles) {
@@ -734,7 +874,7 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
                     String otherId = String.valueOf(e.getKey());
                     if (otherId.equals(jarId)) continue;
                     Object[] meta = (Object[]) e.getValue();
-                    if (jarId.equals(String.valueOf(meta[11]))) {
+                    if (meta.length > 11 && refListContains(String.valueOf(meta[11]), jarId)) {
                         setErr(out, "handle_in_use", "JAR handle " + jarId + " is referenced as parent by " + otherId);
                         return false;
                     }
@@ -756,7 +896,29 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
         return true;
     }
 
-    private boolean resolveParentLoader(String kind, String jarId, Object[] outHolder, Object[] errHolder) {
+    private static boolean refListContains(String rawRef, String targetId) {
+        if (rawRef == null || targetId == null || rawRef.length() == 0) return false;
+        List ids = splitJarIds(rawRef);
+        for (int i = 0; i < ids.size(); i++) {
+            if (targetId.equals(ids.get(i))) return true;
+        }
+        return false;
+    }
+
+    private static List splitJarIds(String raw) {
+        List out = new ArrayList();
+        if (raw == null) return out;
+        String[] parts = raw.split("[,\\r\\n]+");
+        for (int i = 0; i < parts.length; i++) {
+            String item = parts[i].trim();
+            if (item.length() > 0 && !out.contains(item)) {
+                out.add(item);
+            }
+        }
+        return out;
+    }
+
+    private boolean resolveParentLoader(String kind, String ref, Object[] outHolder, Object[] errHolder) {
         String k = kind == null ? "tccl" : kind.trim().toLowerCase();
         if (k.length() == 0 || "tccl".equals(k) || "target_tccl".equals(k)) {
             ClassLoader tccl = Thread.currentThread().getContextClassLoader();
@@ -772,33 +934,315 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
             outHolder[0] = resolveJdkOnlyParent();
             return true;
         }
-        if ("jar".equals(k)) {
-            if (jarId == null || jarId.trim().length() == 0) {
-                errHolder[0] = "invalid_argument:parent.jar_id is required";
+        if ("jar".equals(k) || "jars".equals(k)) {
+            List ids = splitJarIds(ref);
+            if (ids.isEmpty()) {
+                errHolder[0] = "invalid_argument:" + ("jars".equals(k) ? "parent.jar_ids is required" : "parent.jar_id is required");
                 return false;
             }
-            Object[] entry;
-            synchronized (jarHandles) {
-                entry = (Object[]) jarHandles.get(jarId.trim());
-            }
-            if (entry == null || !(entry[0] instanceof ClassLoader)) {
-                errHolder[0] = "handle_not_found:JAR handle not found on host " + hostId + ": " + jarId;
-                return false;
-            }
-            if (entry.length > 4 && "disk".equals(String.valueOf(entry[1]))) {
-                String expectedSha = entry[4] != null ? String.valueOf(entry[4]).trim().toLowerCase() : "";
-                File diskFile = new File(String.valueOf(entry[3]));
-                String liveSha = diskFile.isFile() ? fileSha256Hex(diskFile) : "";
-                if (liveSha.length() == 0 || (expectedSha.length() > 0 && !expectedSha.equals(liveSha))) {
-                    errHolder[0] = "jar_digest_mismatch:disk JAR file changed since load (expected " + expectedSha + ", got " + liveSha + ")";
+            List delegatesList = new ArrayList();
+            for (int i = 0; i < ids.size(); i++) {
+                String singleId = (String) ids.get(i);
+                Object[] entry;
+                synchronized (jarHandles) {
+                    entry = (Object[]) jarHandles.get(singleId);
+                }
+                if (entry == null || !(entry[0] instanceof ClassLoader)) {
+                    errHolder[0] = "handle_not_found:JAR handle not found on host " + hostId + ": " + singleId;
                     return false;
                 }
+                if (entry.length > 4 && "disk".equals(String.valueOf(entry[1]))) {
+                    String expectedSha = entry[4] != null ? String.valueOf(entry[4]).trim().toLowerCase() : "";
+                    File diskFile = new File(String.valueOf(entry[3]));
+                    String liveSha = diskFile.isFile() ? fileSha256Hex(diskFile) : "";
+                    if (liveSha.length() == 0 || (expectedSha.length() > 0 && !expectedSha.equals(liveSha))) {
+                        errHolder[0] = "jar_digest_mismatch:disk JAR file changed since load (expected " + expectedSha + ", got " + liveSha + ")";
+                        return false;
+                    }
+                }
+                delegatesList.add(entry[0]);
             }
-            outHolder[0] = entry[0];
+            if (delegatesList.size() == 1) {
+                outHolder[0] = delegatesList.get(0);
+                return true;
+            }
+            ClassLoader[] delegates = (ClassLoader[]) delegatesList.toArray(new ClassLoader[delegatesList.size()]);
+            ClassLoader firstParent = safeLoaderParent(delegates[0]);
+            outHolder[0] = new JavaCodeExecHostPlugin(firstParent, delegates);
+            return true;
+        }
+        if ("loader".equals(k)) {
+            String wantId = ref == null ? "" : ref.trim();
+            if (wantId.length() == 0) {
+                errHolder[0] = "invalid_argument:parent.loader_id is required";
+                return false;
+            }
+            if (BOOTSTRAP_LOADER_ID.equals(wantId)) {
+                outHolder[0] = resolveJdkOnlyParent();
+                return true;
+            }
+            ClassLoader found = findLoaderById(wantId);
+            if (found == null) {
+                errHolder[0] = "loader_not_found:ClassLoader not found: " + wantId;
+                return false;
+            }
+            outHolder[0] = found;
             return true;
         }
         errHolder[0] = "invalid_argument:unsupported parent.kind " + k;
         return false;
+    }
+
+    private ClassLoader findLoaderById(String wantId) {
+        IdentityHashMap all = new IdentityHashMap();
+        synchronized (jarHandles) {
+            for (Iterator it = jarHandles.values().iterator(); it.hasNext();) {
+                Object[] meta = (Object[]) it.next();
+                if (meta != null && meta.length > 0 && meta[0] instanceof ClassLoader) {
+                    addLoaderChain((ClassLoader) meta[0], all);
+                }
+            }
+        }
+        try {
+            Method m = ClassLoader.class.getMethod("getPlatformClassLoader", new Class[0]);
+            Object pl = m.invoke(null, new Object[0]);
+            if (pl instanceof ClassLoader) addLoaderChain((ClassLoader) pl, all);
+        } catch (Throwable ignored) {}
+        try {
+            ClassLoader sys = ClassLoader.getSystemClassLoader();
+            if (sys != null) addLoaderChain(sys, all);
+        } catch (Throwable ignored) {}
+        addLoaderChain(getClass().getClassLoader(), all);
+        addLoaderChain(this, all);
+        synchronized (layers) {
+            for (Iterator it = layers.entrySet().iterator(); it.hasNext();) {
+                Map.Entry e = (Map.Entry) it.next();
+                if (String.valueOf(e.getKey()).startsWith("__sha__:")) continue;
+                Object layerObj = e.getValue();
+                if (layerObj != null) {
+                    addLoaderChain(layerObj.getClass().getClassLoader(), all);
+                }
+            }
+        }
+        try {
+            ClassLoader currTccl = Thread.currentThread().getContextClassLoader();
+            if (currTccl != null) addLoaderChain(currTccl, all);
+        } catch (Throwable ignored) {}
+        List threads = collectAllThreads();
+        for (int i = 0; i < threads.size(); i++) {
+            Thread t = (Thread) threads.get(i);
+            ClassLoader tccl = null;
+            try { tccl = t.getContextClassLoader(); } catch (Throwable ignored) {}
+            if (tccl != null) {
+                addLoaderChain(tccl, all);
+                discoverWebAppLoadersFromLoader(tccl, all);
+            }
+        }
+        discoverShutdownHookLoaders(all);
+
+        for (Iterator it = all.keySet().iterator(); it.hasNext();) {
+            ClassLoader cl = (ClassLoader) it.next();
+            if (wantId.equals(computeLoaderId(cl))) {
+                return cl;
+            }
+        }
+        return null;
+    }
+
+    private static void addLoaderChain(ClassLoader cl, IdentityHashMap all) {
+        ClassLoader cur = cl;
+        for (int i = 0; cur != null && i < 64; i++) {
+            if (all.containsKey(cur)) break;
+            all.put(cur, Boolean.TRUE);
+            cur = safeLoaderParent(cur);
+        }
+    }
+
+    private static void discoverWebAppLoadersFromLoader(ClassLoader cl, IdentityHashMap all) {
+        try {
+            Method flc = ClassLoader.class.getDeclaredMethod("findLoadedClass", new Class[]{String.class});
+            flc.setAccessible(true);
+            Object clClsObj = flc.invoke(cl, new Object[]{"org.springframework.web.context.ContextLoader"});
+            if (clClsObj instanceof Class) {
+                Field f = ((Class) clClsObj).getDeclaredField("currentContext");
+                f.setAccessible(true);
+                Object ac = f.get(null);
+                if (ac != null) {
+                    ClassLoader acl = ac.getClass().getClassLoader();
+                    if (acl != null) addLoaderChain(acl, all);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void discoverShutdownHookLoaders(IdentityHashMap all) {
+        try {
+            Class ash = Class.forName("java.lang.ApplicationShutdownHooks", false, null);
+            Field f = ash.getDeclaredField("hooks");
+            f.setAccessible(true);
+            Object hooks = f.get(null);
+            if (hooks instanceof Map) {
+                Iterator it = ((Map) hooks).keySet().iterator();
+                while (it.hasNext()) {
+                    Object hook = it.next();
+                    if (hook == null || hook.getClass().getName().indexOf("SpringApplicationShutdownHook") < 0) continue;
+                    Object ctxs = getFieldByName(hook, "contexts");
+                    if (ctxs instanceof java.util.Collection) {
+                        Iterator cit = ((java.util.Collection) ctxs).iterator();
+                        while (cit.hasNext()) {
+                            Object ac = cit.next();
+                            if (ac == null) continue;
+                            ClassLoader acl = ac.getClass().getClassLoader();
+                            if (acl != null) addLoaderChain(acl, all);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static Object getFieldByName(Object obj, String fieldName) {
+        Class cls = obj.getClass();
+        for (int depth = 0; cls != null && depth < 8; depth++) {
+            try {
+                Field f = cls.getDeclaredField(fieldName);
+                f.setAccessible(true);
+                return f.get(obj);
+            } catch (NoSuchFieldException ignored) {
+                cls = cls.getSuperclass();
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static List collectAllThreads() {
+        Map byId = new HashMap();
+        try {
+            ThreadGroup g = Thread.currentThread().getThreadGroup();
+            while (g != null && g.getParent() != null) g = g.getParent();
+            if (g != null) {
+                int cap = Math.max(64, g.activeCount() * 2 + 32);
+                Thread[] buf = new Thread[cap];
+                int n = g.enumerate(buf, true);
+                for (int i = 0; i < n; i++) {
+                    if (buf[i] != null) byId.put(new Long(buf[i].getId()), buf[i]);
+                }
+            }
+        } catch (Throwable ignored) {}
+        try {
+            Map traces = Thread.getAllStackTraces();
+            Iterator it = traces.keySet().iterator();
+            while (it.hasNext()) {
+                Thread t = (Thread) it.next();
+                if (t != null) byId.put(new Long(t.getId()), t);
+            }
+        } catch (Throwable ignored) {}
+        return new ArrayList(byId.values());
+    }
+
+    private static ClassLoader safeLoaderParent(ClassLoader cl) {
+        if (cl == null) return null;
+        try { return cl.getParent(); } catch (Throwable ignored) { return null; }
+    }
+
+    private static String computeLoaderId(ClassLoader cl) {
+        if (cl == null) return BOOTSTRAP_LOADER_ID;
+        int hash = System.identityHashCode(cl);
+        ClassLoader p = safeLoaderParent(cl);
+        int parentHash = p != null ? System.identityHashCode(p) : 0;
+        return cl.getClass().getName() + "@" + Integer.toHexString(hash) + ":" + Integer.toHexString(parentHash);
+    }
+
+    private static String buildInspectorCapabilitiesJson() {
+        boolean hasThreadMXBean = false;
+        boolean hasDeadlock = false;
+        boolean hasLockDetails = false;
+        boolean hasCpuTime = false;
+        try {
+            ThreadMXBean tb = ManagementFactory.getThreadMXBean();
+            if (tb != null) {
+                hasThreadMXBean = true;
+                Class tc = tb.getClass();
+                hasDeadlock = hasMethod(tc, "findDeadlockedThreads", new Class[0])
+                        || hasMethod(tc, "findMonitorDeadlockedThreads", new Class[0]);
+                hasLockDetails = hasMethod(tc, "getThreadInfo",
+                        new Class[]{long[].class, Boolean.TYPE, Boolean.TYPE});
+                try {
+                    hasCpuTime = tb.isThreadCpuTimeSupported() && tb.isThreadCpuTimeEnabled();
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+
+        boolean hasDiagCmd = probeDiagnosticCommand();
+        boolean hasHeapDump = probeHeapDump();
+        boolean clClassesReadable = probeFieldAccessible(ClassLoader.class, "classes");
+        boolean threadLocalsReadable = probeFieldAccessible(Thread.class, "threadLocals");
+        boolean hasModuleApi = hasMethod(Class.class, "getModule", new Class[0]);
+        boolean moduleRestricted = hasModuleApi && (!clClassesReadable || !threadLocalsReadable);
+
+        StringBuffer sb = new StringBuffer(256);
+        sb.append('{');
+        sb.append("\"thread_mxbean\":").append(hasThreadMXBean);
+        sb.append(",\"deadlock_detection\":").append(hasDeadlock);
+        sb.append(",\"lock_details\":").append(hasLockDetails);
+        sb.append(",\"thread_cpu_time\":").append(hasCpuTime);
+        sb.append(",\"diagnostic_command\":").append(hasDiagCmd);
+        sb.append(",\"heap_dump\":").append(hasHeapDump);
+        sb.append(",\"module_access_restricted\":").append(moduleRestricted);
+        sb.append(",\"classloader_classes_readable\":").append(clClassesReadable);
+        sb.append(",\"thread_locals_readable\":").append(threadLocalsReadable);
+        sb.append('}');
+        return sb.toString();
+    }
+
+    private static boolean probeDiagnosticCommand() {
+        try {
+            MBeanServer server = ManagementFactory.getPlatformMBeanServer();
+            ObjectName name = new ObjectName(DIAG_CMD_NAME);
+            if (!server.isRegistered(name)) return false;
+            MBeanInfo info = server.getMBeanInfo(name);
+            if (info == null) return false;
+            MBeanOperationInfo[] ops = info.getOperations();
+            if (ops == null) return false;
+            for (int i = 0; i < ops.length; i++) {
+                if ("gcClassHistogram".equals(ops[i].getName())) return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static boolean probeHeapDump() {
+        try {
+            MBeanServer server = ManagementFactory.getPlatformMBeanServer();
+            ObjectName name = new ObjectName(HOTSPOT_DIAG_NAME);
+            if (server.isRegistered(name)) return true;
+        } catch (Throwable ignored) {}
+        try {
+            Class.forName(HOTSPOT_DIAG_IFACE, false, ManagementFactory.class.getClassLoader());
+            return true;
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static boolean probeFieldAccessible(Class owner, String fieldName) {
+        try {
+            Field f = owner.getDeclaredField(fieldName);
+            f.setAccessible(true);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean hasMethod(Class owner, String name, Class[] params) {
+        try {
+            owner.getMethod(name, params);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static ClassLoader resolveJdkOnlyParent() {

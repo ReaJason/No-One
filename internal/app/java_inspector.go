@@ -78,18 +78,7 @@ func (s *Service) resolveJavaInspectorLayerPayload(site *store.Site, keys envelo
 	}
 
 	s.mu.Lock()
-	cur := s.pluginClients[site.ID]
-	if cur == nil || cur.keyHash != kh || cur.ep != site.Endpoint {
-		cur = &cachedPluginClient{
-			keyHash:      kh,
-			ep:           site.Endpoint,
-			javaPayloads: make(map[string]cachedPluginPayload),
-		}
-		s.pluginClients[site.ID] = cur
-	}
-	if cur.javaPayloads == nil {
-		cur.javaPayloads = make(map[string]cachedPluginPayload)
-	}
+	cur := s.ensureCachedPluginClientLocked(site, kh)
 	if existing, ok := cur.javaPayloads[layerID]; ok && existing.variantID == variantID && len(existing.payload) > 0 {
 		out := append([]byte(nil), existing.payload...)
 		s.mu.Unlock()
@@ -256,66 +245,100 @@ func (s *Service) runJavaInspectorLayer(ctx context.Context, actor Actor, siteID
 	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
 
 	var (
-		payload   []byte
-		entry     string
-		variantID string
+		resp      *session.PluginExecResponse
+		execStart time.Time
+		decodeFn  = spec.Decode
 	)
-	if spec.PluginID == assets.PluginIDMemoryDump {
-		payload, entry, spec.PluginVer, variantID, err = s.resolveBuiltinPluginArtifact(reqCtx, site, keys, pc, assets.PluginIDMemoryDump)
-	} else {
-		payload, variantID, err = s.resolveJavaInspectorLayerPayload(site, keys, spec.LayerID)
-	}
-	if err != nil {
-		trace.add("error", "error", "Failed to resolve plugin artifact", map[string]any{"error_code": errorCodeOf(err), "error_message": err.Error()})
-		failEnv := &JavaInspectorEnvelope{
-			Panel:        spec.Panel,
-			Action:       spec.Action,
-			PluginID:     spec.PluginID,
-			LayerID:      spec.LayerID,
-			PluginVer:    spec.PluginVer,
-			RunID:        trace.runID,
-			Status:       "error",
-			StartedAt:    trace.startedAtText(),
-			FinishedAt:   trace.finishedAtText(),
-			ErrorCode:    errorCodeOf(err),
-			ErrorMessage: err.Error(),
-			Logs:         trace.logs(),
+	if spec.ForceInline {
+		kh := hex.EncodeToString(keys.Magic[:])
+		s.mu.Lock()
+		cur := s.pluginClients[site.ID]
+		hostResident := cur != nil && cur.keyHash == kh && cur.ep == site.Endpoint && cur.codeExecHostID != ""
+		s.mu.Unlock()
+
+		if hostResident {
+			trace.add("artifact", "info", "Reusing resident java.code_exec.host for inspector probe", map[string]any{
+				"plugin_id":  spec.PluginID,
+				"layer_id":   assets.PluginIDJavaCodeExecHost,
+				"plugin_ver": spec.PluginVer,
+				"inline":     false,
+			})
+			trace.add("dispatch", "info", "Dispatching inspector probe via resident host", map[string]any{
+				"layer_id":   assets.PluginIDJavaCodeExecHost,
+				"timeout_ms": spec.TimeoutMS,
+			})
+			decodeFn = decodeHostProbeForInspector
+			execStart = time.Now()
+			resp, err = s.invokeJavaExecHost(reqCtx, site, keys, pc, map[string]any{"action": []byte("probe")}, spec.TimeoutMS)
+		} else {
+			payload, variantID, pErr := s.resolveJavaInspectorLayerPayload(site, keys, spec.LayerID)
+			if pErr != nil {
+				trace.add("error", "error", "Failed to resolve plugin artifact", map[string]any{"error_code": errorCodeOf(pErr), "error_message": pErr.Error()})
+				failEnv := &JavaInspectorEnvelope{
+					Panel:        spec.Panel,
+					Action:       spec.Action,
+					PluginID:     spec.PluginID,
+					LayerID:      spec.LayerID,
+					PluginVer:    spec.PluginVer,
+					RunID:        trace.runID,
+					Status:       "error",
+					StartedAt:    trace.startedAtText(),
+					FinishedAt:   trace.finishedAtText(),
+					ErrorCode:    errorCodeOf(pErr),
+					ErrorMessage: pErr.Error(),
+					Logs:         trace.logs(),
+				}
+				s.persistJavaInspectorHistory(site.ID, failEnv, spec.TargetSummary, spec.RequestBody)
+				s.logActivityWithDetails(ctx, actor, spec.ActivityName, site.ID, spec.TargetSummary, "allow", errorCodeOf(pErr), &store.ActivityDetails{
+					Summary:   fmt.Sprintf("Java Inspector %s.%s artifact error", spec.Panel, spec.Action),
+					Params:    map[string]any{"panel": spec.Panel, "action": spec.Action, "layer_id": spec.LayerID},
+					AuthScope: authScope,
+					Result:    errorResultDetails(pErr),
+					HighRisk:  spec.HighRisk,
+				})
+				return failEnv, pErr
+			}
+			trace.add("artifact", "info", "Plugin artifact ready", map[string]any{
+				"plugin_id":     spec.PluginID,
+				"layer_id":      spec.LayerID,
+				"plugin_ver":    spec.PluginVer,
+				"variant":       variantID,
+				"payload_bytes": len(payload),
+				"cache":         false,
+			})
+			trace.add("dispatch", "info", "Dispatching inspector request to target JVM", map[string]any{
+				"layer_id":   spec.LayerID,
+				"timeout_ms": spec.TimeoutMS,
+				"inline":     true,
+			})
+			execStart = time.Now()
+			resp, err = pc.InvokePlugin(reqCtx, session.PluginExecRequest{
+				PluginID:    spec.LayerID,
+				PluginVer:   spec.PluginVer,
+				Payload:     payload,
+				ForceInline: true,
+				Args:        spec.Args,
+				TimeoutMS:   spec.TimeoutMS,
+			})
 		}
-		s.persistJavaInspectorHistory(site.ID, failEnv, spec.TargetSummary, spec.RequestBody)
-		s.logActivityWithDetails(ctx, actor, spec.ActivityName, site.ID, spec.TargetSummary, "allow", errorCodeOf(err), &store.ActivityDetails{
-			Summary:   fmt.Sprintf("Java Inspector %s.%s artifact error", spec.Panel, spec.Action),
-			Params:    map[string]any{"panel": spec.Panel, "action": spec.Action, "layer_id": spec.LayerID},
-			AuthScope: authScope,
-			Result:    errorResultDetails(err),
-			HighRisk:  spec.HighRisk,
+	} else {
+		if spec.PluginID == assets.PluginIDMemoryDump && spec.PluginVer == "" {
+			spec.PluginVer = javainspector.MemoryDumpPluginVer
+		}
+		trace.add("artifact", "info", "Staging inspector layer inside java.code_exec.host", map[string]any{
+			"plugin_id":  spec.PluginID,
+			"layer_id":   spec.LayerID,
+			"plugin_ver": spec.PluginVer,
+			"cache":      true,
 		})
-		return failEnv, err
+		trace.add("dispatch", "info", "Dispatching inspector layer request via java.code_exec.host", map[string]any{
+			"layer_id":   spec.LayerID,
+			"timeout_ms": spec.TimeoutMS,
+			"inline":     false,
+		})
+		execStart = time.Now()
+		resp, err = s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, spec.LayerID, spec.PluginVer, spec.Args, spec.TimeoutMS)
 	}
-
-	trace.add("artifact", "info", "Plugin artifact ready", map[string]any{
-		"plugin_id":     spec.PluginID,
-		"layer_id":      spec.LayerID,
-		"plugin_ver":    spec.PluginVer,
-		"variant":       variantID,
-		"payload_bytes": len(payload),
-		"cache":         !spec.ForceInline,
-	})
-	trace.add("dispatch", "info", "Dispatching inspector request to target JVM", map[string]any{
-		"layer_id":   spec.LayerID,
-		"timeout_ms": spec.TimeoutMS,
-		"inline":     spec.ForceInline,
-	})
-
-	execStart := time.Now()
-	resp, err := pc.InvokePlugin(reqCtx, session.PluginExecRequest{
-		PluginID:    spec.LayerID,
-		PluginVer:   spec.PluginVer,
-		Payload:     payload,
-		ForceInline: spec.ForceInline,
-		Entry:       entry,
-		Args:        spec.Args,
-		TimeoutMS:   spec.TimeoutMS,
-	})
 	wallMS := time.Since(execStart).Milliseconds()
 
 	env := &JavaInspectorEnvelope{
@@ -349,7 +372,7 @@ func (s *Service) runJavaInspectorLayer(ctx context.Context, actor Actor, siteID
 		return env, err
 	}
 
-	env.CacheHit = resp.CacheHit
+	env.CacheHit = strings.TrimSpace(ntlv.ScalarString(resp.Data["layer_cache_hit"])) == "1" || resp.CacheHit
 	if resp.DurationMS > 0 {
 		env.DurationMS = resp.DurationMS
 	}
@@ -375,7 +398,7 @@ func (s *Service) runJavaInspectorLayer(ctx context.Context, actor Actor, siteID
 		return env, pErr
 	}
 
-	decoded, trunc, truncReason, decErr := spec.Decode(resp.Data)
+	decoded, trunc, truncReason, decErr := decodeFn(resp.Data)
 	if decErr != nil {
 		errCode := errorCodeOf(decErr)
 		errMsg := decErr.Error()
@@ -446,6 +469,38 @@ func (s *Service) runJavaInspectorLayer(ctx context.Context, actor Actor, siteID
 
 func decodeInspectorJSON(data map[string]any) (any, bool, string, error) {
 	return javainspector.DecodeJSONPayload(data)
+}
+
+func decodeHostProbeForInspector(data map[string]any) (any, bool, string, error) {
+	if data == nil {
+		return nil, false, "", &javainspector.Error{Code: "empty_response", Message: "target host returned empty probe data"}
+	}
+	if strings.TrimSpace(ntlv.ScalarString(data["ok"])) == "0" {
+		code := firstNonEmpty(strings.TrimSpace(ntlv.ScalarString(data["error_code"])), "probe_failed")
+		msg := firstNonEmpty(strings.TrimSpace(ntlv.ScalarString(data["error_message"])), code)
+		return nil, false, "", &javainspector.Error{Code: code, Message: msg}
+	}
+	classMajor, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(data["class_major"])))
+	startTimeMS, _ := strconv.ParseInt(strings.TrimSpace(ntlv.ScalarString(data["start_time_ms"])), 10, 64)
+	uptimeMS, _ := strconv.ParseInt(strings.TrimSpace(ntlv.ScalarString(data["uptime_ms"])), 10, 64)
+	caps := map[string]any{}
+	if capRaw := strings.TrimSpace(ntlv.ScalarString(data["capabilities_json"])); capRaw != "" {
+		_ = json.Unmarshal([]byte(capRaw), &caps)
+	}
+	out := map[string]any{
+		"java_version":    ntlv.ScalarString(data["java_version"]),
+		"java_vm_name":    ntlv.ScalarString(data["java_vm_name"]),
+		"java_vm_version": ntlv.ScalarString(data["java_vm_version"]),
+		"java_vendor":     ntlv.ScalarString(data["java_vendor"]),
+		"java_home":       ntlv.ScalarString(data["java_home"]),
+		"class_version":   ntlv.ScalarString(data["class_version"]),
+		"class_major":     classMajor,
+		"pid":             ntlv.ScalarString(data["pid"]),
+		"start_time_ms":   startTimeMS,
+		"uptime_ms":       uptimeMS,
+		"capabilities":    caps,
+	}
+	return out, false, "", nil
 }
 
 func (s *Service) inspectorActivityName(actor Actor, webName, mcpName string) string {

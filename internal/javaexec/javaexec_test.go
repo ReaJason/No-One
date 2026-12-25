@@ -79,8 +79,28 @@ func TestNormalizeParentSpecs(t *testing.T) {
 	if _, err := NormalizeParentSpec(&ParentSpec{Kind: "jar"}); err == nil {
 		t.Fatal("expected error for jar parent without jar_id")
 	}
-	if p, err := NormalizeParentSpec(&ParentSpec{Kind: "jar", JarID: " jar_1 "}); err != nil || p.JarID != "jar_1" {
+	if p, err := NormalizeParentSpec(&ParentSpec{Kind: "jar", JarID: " jar_1 "}); err != nil || p.JarID != "jar_1" || !p.RequiresHost() {
 		t.Fatalf("NormalizeParentSpec(jar) = (%+v, %v)", p, err)
+	}
+	if p, err := NormalizeParentSpec(&ParentSpec{Kind: "jar", JarID: "jar_a, jar_b\njar_a"}); err != nil || p.Kind != "jar" || p.WireJarRef() != "jar_a,jar_b" || len(p.JarIDs) != 2 {
+		t.Fatalf("NormalizeParentSpec(jar csv) = (%+v, %v)", p, err)
+	}
+	if p, err := NormalizeParentSpec(&ParentSpec{Kind: "jars", JarIDs: []string{"jar_1", "jar_2", "jar_1"}}); err != nil || p.Kind != "jars" || p.WireJarRef() != "jar_1,jar_2" || len(p.EffectiveJarIDs()) != 2 || !p.RequiresHost() {
+		t.Fatalf("NormalizeParentSpec(jars) = (%+v, %v)", p, err)
+	}
+	if _, err := NormalizeParentSpec(&ParentSpec{Kind: "jars"}); err == nil {
+		t.Fatal("expected error for jars parent without jar_ids")
+	}
+	if p, err := NormalizeParentSpec(&ParentSpec{Kind: "loader", LoaderID: " bootstrap@0:0 "}); err != nil || p.Kind != "loader" || p.LoaderID != "bootstrap@0:0" || !p.RequiresHost() {
+		t.Fatalf("NormalizeParentSpec(loader) = (%+v, %v)", p, err)
+	}
+	if _, err := NormalizeParentSpec(&ParentSpec{Kind: "loader"}); err == nil {
+		t.Fatal("expected error for loader parent without loader_id")
+	}
+	for _, k := range []string{"tccl", "target_tccl", "system", "target_system", "jdk_only"} {
+		if p, err := NormalizeParentSpec(&ParentSpec{Kind: k}); err != nil || p.Kind != k || p.RequiresHost() {
+			t.Fatalf("NormalizeParentSpec(%s) = (%+v, %v)", k, p, err)
+		}
 	}
 	if _, err := NormalizeParentSpec(&ParentSpec{Kind: "bogus"}); err == nil {
 		t.Fatal("expected error for invalid parent kind")
@@ -96,8 +116,20 @@ func TestNormalizeParentSpecs(t *testing.T) {
 	if jp, err := NormalizeJARParentSpec(&ParentSpec{Kind: "system"}); err != nil || jp.Kind != "target_system" {
 		t.Fatalf("NormalizeJARParentSpec(system) = (%+v, %v), want target_system", jp, err)
 	}
+	if jp, err := NormalizeJARParentSpec(&ParentSpec{Kind: "jars", JarIDs: []string{"jar_x", "jar_y"}}); err != nil || jp.Kind != "jars" || jp.WireJarRef() != "jar_x,jar_y" {
+		t.Fatalf("NormalizeJARParentSpec(jars) = (%+v, %v)", jp, err)
+	}
+	if jp, err := NormalizeJARParentSpec(&ParentSpec{Kind: "loader", LoaderID: "app@1a:2b"}); err != nil || jp.Kind != "loader" || jp.LoaderID != "app@1a:2b" {
+		t.Fatalf("NormalizeJARParentSpec(loader) = (%+v, %v)", jp, err)
+	}
 	if _, err := NormalizeJARParentSpec(&ParentSpec{Kind: "jar"}); err == nil {
 		t.Fatal("expected error for JAR parent without jar_id")
+	}
+	if _, err := NormalizeJARParentSpec(&ParentSpec{Kind: "jars"}); err == nil {
+		t.Fatal("expected error for JAR jars parent without jar_ids")
+	}
+	if _, err := NormalizeJARParentSpec(&ParentSpec{Kind: "loader"}); err == nil {
+		t.Fatal("expected error for JAR loader parent without loader_id")
 	}
 	if _, err := NormalizeJARParentSpec(&ParentSpec{Kind: "invalid"}); err == nil {
 		t.Fatal("expected error for invalid JAR parent kind")

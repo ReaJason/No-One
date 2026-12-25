@@ -19,6 +19,8 @@ import (
 
 	"noone/internal/app"
 	"noone/internal/assets"
+	"noone/internal/javaexec"
+	"noone/internal/javagen"
 	"noone/internal/javainspector"
 	"noone/internal/store"
 )
@@ -383,6 +385,43 @@ public class RealInspectorServer extends ClassLoader {
 	}
 }
 
+func findLoaderNodeInTree(nodes []any, match func(map[string]any) bool) map[string]any {
+	for _, raw := range nodes {
+		node, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if match(node) {
+			return node
+		}
+		if children, ok := node["children"].([]any); ok && len(children) > 0 {
+			if found := findLoaderNodeInTree(children, match); found != nil {
+				return found
+			}
+		}
+	}
+	return nil
+}
+
+func compileInspectorBytecodeHelper(t *testing.T, javaHome, className, source string) []byte {
+	t.Helper()
+	javacBin := filepath.Join(javaHome, "bin", jdkExeName("javac"))
+	tmpDir := t.TempDir()
+	srcFile := filepath.Join(tmpDir, className+".java")
+	if err := os.WriteFile(srcFile, []byte(source), 0o600); err != nil {
+		t.Fatalf("write %s.java: %v", className, err)
+	}
+	cmd := exec.Command(javacBin, "-d", tmpDir, srcFile)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("compile %s.java failed: %v\n%s", className, err, string(out))
+	}
+	raw, err := os.ReadFile(filepath.Join(tmpDir, className+".class"))
+	if err != nil {
+		t.Fatalf("read %s.class: %v", className, err)
+	}
+	return raw
+}
+
 func TestJavaInspectorRealJVM(t *testing.T) {
 	jdk8Home := os.Getenv("JDK8_HOME")
 	jdk17Home := os.Getenv("JAVA_HOME")
@@ -451,8 +490,9 @@ func TestJavaInspectorRealJVM(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ListSitePlugins after probe: %v", err)
 			}
-			if listedAfterProbe.CacheCount != 0 {
-				t.Fatalf("probe must run inline without occupying cache slots, got cache_count=%d", listedAfterProbe.CacheCount)
+			if listedAfterProbe.CacheCount != 0 || listedAfterProbe.ConnectorCacheCount != 0 {
+				t.Fatalf("probe must run inline without occupying cache slots, got cache_count=%d connector_cache_count=%d",
+					listedAfterProbe.CacheCount, listedAfterProbe.ConnectorCacheCount)
 			}
 			for _, b := range listedAfterProbe.Builtins {
 				if javainspector.IsInternalPluginID(b.PluginID) {
@@ -801,6 +841,154 @@ func TestJavaInspectorRealJVM(t *testing.T) {
 				t.Fatalf("dump sha256 mismatch: got %q want %q", gotSHA, hex.EncodeToString(sum[:]))
 			}
 
+			// 7b. Warm probe reuses java.code_exec.host, single connector slot holds all inspector+memdump+java_exec layers,
+			// and loader_id from java.inspector works directly as java_exec parent.kind="loader".
+			warmProbe, err := svc.ProbeJavaInspector(ctx, actor, site.ID)
+			if err != nil || warmProbe.Status != "ok" {
+				t.Fatalf("warm ProbeJavaInspector: env=%+v err=%v", warmProbe, err)
+			}
+			warmProbeMap := toJSONMap(t, warmProbe.Data)
+			warmCaps, _ := warmProbeMap["capabilities"].(map[string]any)
+			for _, capKey := range []string{
+				"thread_mxbean", "deadlock_detection", "lock_details", "thread_cpu_time",
+				"diagnostic_command", "heap_dump", "module_access_restricted",
+				"classloader_classes_readable", "thread_locals_readable",
+			} {
+				if _, ok := warmCaps[capKey].(bool); !ok {
+					t.Fatalf("warm ProbeJavaInspector missing bool capability %q: %+v", capKey, warmProbeMap)
+				}
+			}
+			if warmProbeMap["java_home"] == "" {
+				t.Fatalf("warm ProbeJavaInspector missing java_home: %+v", warmProbeMap)
+			}
+
+			clTreeMap := toJSONMap(t, clTree.Data)
+			clRoots, _ := clTreeMap["roots"].([]any)
+			targetLoaderNode := findLoaderNodeInTree(clRoots, func(node map[string]any) bool {
+				lid, _ := node["loader_id"].(string)
+				if lid == "" || lid == "bootstrap@0:0" {
+					return false
+				}
+				srcs, _ := node["sources"].([]any)
+				for _, s := range srcs {
+					if str, ok := s.(string); ok && str == "system" {
+						return true
+					}
+				}
+				return false
+			})
+			if targetLoaderNode == nil {
+				targetLoaderNode = findLoaderNodeInTree(clRoots, func(node map[string]any) bool {
+					lid, _ := node["loader_id"].(string)
+					return lid != "" && lid != "bootstrap@0:0"
+				})
+			}
+			if targetLoaderNode == nil {
+				t.Fatalf("no non-bootstrap classloader node found in tree: %+v", clTreeMap)
+			}
+			targetLoaderID, _ := targetLoaderNode["loader_id"].(string)
+
+			loaderProbeClass := compileInspectorBytecodeHelper(t, target.javaHome, "LoaderParentProbe", `
+public class LoaderParentProbe {
+    public String run() {
+        ClassLoader parent = LoaderParentProbe.class.getClassLoader().getParent();
+        if (parent == null) return "bootstrap@0:0";
+        ClassLoader gp = parent.getParent();
+        int h = System.identityHashCode(parent);
+        int ph = gp != null ? System.identityHashCode(gp) : 0;
+        return parent.getClass().getName() + "@" + Integer.toHexString(h) + ":" + Integer.toHexString(ph);
+    }
+}
+`)
+			bcLoaderEnv, err := svc.RunJavaBytecode(ctx, actor, site.ID, app.JavaBytecodeRunInput{
+				ClassBytesB64: base64.StdEncoding.EncodeToString(loaderProbeClass),
+				ClassName:     "LoaderParentProbe",
+				Method:        "run",
+				Parent:        &javaexec.ParentSpec{Kind: "loader", LoaderID: targetLoaderID},
+			})
+			if err != nil || bcLoaderEnv == nil || bcLoaderEnv.Status != "ok" {
+				t.Fatalf("RunJavaBytecode(parent.kind=loader %q): env=%+v err=%v", targetLoaderID, bcLoaderEnv, err)
+			}
+			if bcData, ok := bcLoaderEnv.Data.(app.JavaBytecodeRunData); !ok || bcData.Result != targetLoaderID {
+				t.Fatalf("RunJavaBytecode(parent.kind=loader) got %+v, want loader_id=%q", bcLoaderEnv.Data, targetLoaderID)
+			}
+			bcMissingLoader, err := svc.RunJavaBytecode(ctx, actor, site.ID, app.JavaBytecodeRunInput{
+				ClassBytesB64: base64.StdEncoding.EncodeToString(loaderProbeClass),
+				ClassName:     "LoaderParentProbe",
+				Method:        "run",
+				Parent:        &javaexec.ParentSpec{Kind: "loader", LoaderID: "missing.Loader@deadbeef:0"},
+			})
+			if err != nil || bcMissingLoader == nil || bcMissingLoader.Status != "error" || bcMissingLoader.ErrorCode != "loader_not_found" {
+				t.Fatalf("RunJavaBytecode(missing loader_id) expected loader_not_found: env=%+v err=%v", bcMissingLoader, err)
+			}
+
+			javagenDir := strings.TrimSpace(os.Getenv("NOONE_JAVAGEN_DIR"))
+			if javagenDir == "" {
+				candidate := filepath.Join(repoRootForJavaExecTest(t), "build", "javagen")
+				if _, statErr := os.Stat(filepath.Join(candidate, "javagen-cli.jar")); statErr == nil {
+					javagenDir = candidate
+				}
+			}
+			if javagenDir != "" {
+				t.Setenv("NOONE_JAVAGEN_DIR", javagenDir)
+				if javagen.DefaultRunner().Status().Available {
+					snipLoaderEnv, serr := svc.RunJavaSnippet(ctx, actor, site.ID, app.JavaSnippetRunInput{
+						Template: "body",
+						Body: `ClassLoader p = this.getClass().getClassLoader().getParent();
+if (p == null) return "bootstrap@0:0";
+ClassLoader gp = p.getParent();
+return p.getClass().getName() + "@" + Integer.toHexString(System.identityHashCode(p)) + ":" + Integer.toHexString(gp != null ? System.identityHashCode(gp) : 0);`,
+						Parent: &javaexec.ParentSpec{Kind: "loader", LoaderID: targetLoaderID},
+					})
+					if serr != nil || snipLoaderEnv == nil || snipLoaderEnv.Status != "ok" {
+						t.Fatalf("RunJavaSnippet(parent.kind=loader %q): env=%+v err=%v", targetLoaderID, snipLoaderEnv, serr)
+					}
+					if sd, ok := snipLoaderEnv.Data.(app.JavaSnippetRunData); !ok || sd.Result != targetLoaderID {
+						t.Fatalf("RunJavaSnippet(parent.kind=loader) got %+v, want loader_id=%q", snipLoaderEnv.Data, targetLoaderID)
+					}
+					snipBootEnv, serr := svc.RunJavaSnippet(ctx, actor, site.ID, app.JavaSnippetRunInput{
+						Template: "body",
+						Body:     `return "boot-ok";`,
+						Parent:   &javaexec.ParentSpec{Kind: "loader", LoaderID: "bootstrap@0:0"},
+					})
+					if serr != nil || snipBootEnv == nil || snipBootEnv.Status != "ok" {
+						t.Fatalf("RunJavaSnippet(parent.kind=loader bootstrap@0:0): env=%+v err=%v", snipBootEnv, serr)
+					}
+					snipMissingEnv, serr := svc.RunJavaSnippet(ctx, actor, site.ID, app.JavaSnippetRunInput{
+						Template: "body",
+						Body:     `return "x";`,
+						Parent:   &javaexec.ParentSpec{Kind: "loader", LoaderID: "missing.Loader@deadbeef:0"},
+					})
+					if serr != nil || snipMissingEnv == nil || snipMissingEnv.Status != "error" || snipMissingEnv.ErrorCode != "loader_not_found" {
+						t.Fatalf("RunJavaSnippet(missing loader_id) expected loader_not_found: env=%+v err=%v", snipMissingEnv, serr)
+					}
+				}
+			}
+
+			listedSingleSlot, err := svc.ListSitePlugins(ctx, actor, site.ID)
+			if err != nil {
+				t.Fatalf("ListSitePlugins after inspector + java_exec: %v", err)
+			}
+			if listedSingleSlot.ConnectorCacheCount != 1 {
+				t.Fatalf("expected all inspector + memdump + java_exec layers consolidated into 1 connector slot, got connector_cache_count=%d (cache_count=%d)",
+					listedSingleSlot.ConnectorCacheCount, listedSingleSlot.CacheCount)
+			}
+			var sawInspLoaded, sawMemLoaded, sawBcLoaded bool
+			for _, b := range listedSingleSlot.Builtins {
+				switch b.PluginID {
+				case assets.PluginIDJavaInspector:
+					sawInspLoaded = b.Loaded
+				case assets.PluginIDMemoryDump:
+					sawMemLoaded = b.Loaded
+				case assets.PluginIDBytecodeLoader:
+					sawBcLoaded = b.Loaded
+				}
+			}
+			if !sawInspLoaded || !sawMemLoaded || !sawBcLoaded {
+				t.Fatalf("expected inspector/memdump/bytecode Loaded=true via host layers, got inspector=%v memdump=%v bytecode=%v",
+					sawInspLoaded, sawMemLoaded, sawBcLoaded)
+			}
+
 			// 8. Cascade unload java.inspector MUST leave java.memory_dump loaded.
 			if _, err := svc.UnloadSitePlugin(ctx, actor, site.ID, assets.PluginIDJavaInspector); err != nil {
 				t.Fatalf("UnloadSitePlugin(java.inspector): %v", err)
@@ -810,13 +998,41 @@ func TestJavaInspectorRealJVM(t *testing.T) {
 				t.Fatalf("ListSitePlugins after unload: %v", err)
 			}
 			foundMemDump := false
+			foundInsp := false
 			for _, b := range listedAfterUnload.Builtins {
 				if b.PluginID == assets.PluginIDMemoryDump && b.Loaded {
 					foundMemDump = true
 				}
+				if b.PluginID == assets.PluginIDJavaInspector && b.Loaded {
+					foundInsp = true
+				}
 			}
 			if !foundMemDump {
 				t.Fatal("UnloadSitePlugin(java.inspector) unexpectedly evicted java.memory_dump")
+			}
+			if foundInsp {
+				t.Fatal("UnloadSitePlugin(java.inspector) left java.inspector marked Loaded=true")
+			}
+			if listedAfterUnload.ConnectorCacheCount != 1 {
+				t.Fatalf("expected host retained while java.memory_dump still loaded, got connector_cache_count=%d", listedAfterUnload.ConnectorCacheCount)
+			}
+
+			// Unloading remaining host layers reclaims the empty java.code_exec.host slot cleanly.
+			if _, err := svc.UnloadSitePlugin(ctx, actor, site.ID, javaexec.SnippetPluginID); err != nil {
+				t.Fatalf("UnloadSitePlugin(java.snippet): %v", err)
+			}
+			if _, err := svc.UnloadSitePlugin(ctx, actor, site.ID, assets.PluginIDBytecodeLoader); err != nil {
+				t.Fatalf("UnloadSitePlugin(java.bytecode): %v", err)
+			}
+			if _, err := svc.UnloadSitePlugin(ctx, actor, site.ID, assets.PluginIDMemoryDump); err != nil {
+				t.Fatalf("UnloadSitePlugin(java.memory_dump): %v", err)
+			}
+			listedAfterReclaim, err := svc.ListSitePlugins(ctx, actor, site.ID)
+			if err != nil {
+				t.Fatalf("ListSitePlugins after empty-host reclaim: %v", err)
+			}
+			if listedAfterReclaim.ConnectorCacheCount != 0 {
+				t.Fatalf("expected empty java.code_exec.host reclaimed after unloading last layer, got connector_cache_count=%d", listedAfterReclaim.ConnectorCacheCount)
 			}
 
 			// 9. History persisted, entry_id filter works, and site cache summary incremented.

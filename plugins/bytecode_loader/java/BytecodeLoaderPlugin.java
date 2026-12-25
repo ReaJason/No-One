@@ -454,17 +454,24 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
         String[] parentSpec = parseParentSpec(args);
         String parentKind = parentSpec[0];
         String parentJarId = parentSpec[1];
+        String parentLoaderId = parentSpec[2];
         out.put("parent_kind", parentKind);
 
         ClassLoader callerTccl = Thread.currentThread().getContextClassLoader();
         ClassLoader parentLoader;
-        if ("tccl".equals(parentKind)) {
+        if ("tccl".equals(parentKind) || "target_tccl".equals(parentKind)) {
             parentLoader = callerTccl != null ? callerTccl : BytecodeLoaderPlugin.class.getClassLoader();
+        } else if ("system".equals(parentKind) || "target_system".equals(parentKind)) {
+            ClassLoader sys = ClassLoader.getSystemClassLoader();
+            parentLoader = sys != null ? sys : BytecodeLoaderPlugin.class.getClassLoader();
         } else if ("jdk_only".equals(parentKind)) {
             parentLoader = resolveJdkOnlyClassLoader();
-        } else if ("jar".equals(parentKind)) {
-            if (parentJarId.length() == 0) {
-                setErr(out, "invalid_argument", "parent jar_id is required when parent kind is 'jar'");
+        } else if ("jar".equals(parentKind) || "jars".equals(parentKind)) {
+            List jarIds = splitParentJarIds(parentJarId);
+            if (jarIds.isEmpty()) {
+                setErr(out, "invalid_argument", "jars".equals(parentKind)
+                        ? "parent jar_ids is required when parent kind is 'jars'"
+                        : "parent jar_id is required when parent kind is 'jar'");
                 return;
             }
             Object host = this.hostRef;
@@ -472,9 +479,14 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
                 setErr(out, "handle_not_found", "JAR host is not loaded or handle not found: " + parentJarId);
                 return;
             }
+            StringBuffer joinedIds = new StringBuffer();
+            for (int i = 0; i < jarIds.size(); i++) {
+                if (i > 0) joinedIds.append(',');
+                joinedIds.append((String) jarIds.get(i));
+            }
             Object[] loaderHolder = new Object[1];
             Object[] errHolder = new Object[1];
-            boolean resolved = host.equals(new Object[]{"resolve_parent_loader", "jar", parentJarId, loaderHolder, errHolder});
+            boolean resolved = host.equals(new Object[]{"resolve_parent_loader", parentKind, joinedIds.toString(), loaderHolder, errHolder});
             if (!resolved || !(loaderHolder[0] instanceof ClassLoader)) {
                 String rawErr = errHolder[0] != null ? String.valueOf(errHolder[0]) : ("handle_not_found:JAR handle not found: " + parentJarId);
                 int colon = rawErr.indexOf(':');
@@ -486,20 +498,51 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
                 setErr(out, ec, em);
                 return;
             }
-            String expectedJarSha = argString(args, "expected_parent_jar_sha256", "").trim().toLowerCase();
-            if (expectedJarSha.length() > 0) {
-                Object[] jarHolder = new Object[1];
-                if (host.equals(new Object[]{"get_jar", parentJarId, jarHolder}) && jarHolder[0] instanceof Object[]) {
-                    Object[] meta = (Object[]) jarHolder[0];
-                    String actualSha = (meta.length > 4 && meta[4] != null) ? String.valueOf(meta[4]).trim().toLowerCase() : "";
-                    if (!expectedJarSha.equals(actualSha)) {
-                        Object[] hidHolder = new Object[1];
-                        try { host.equals(new Object[]{"host_id", hidHolder}); } catch (Throwable ignored) {}
-                        if (hidHolder[0] != null) out.put("host_id", String.valueOf(hidHolder[0]));
-                        setErr(out, "jar_digest_mismatch", "loaded JAR sha256 " + actualSha + " differs from expected sha256 " + expectedJarSha);
-                        return;
+            String expectedJarShaRaw = argString(args, "expected_parent_jar_sha256", "").trim().toLowerCase();
+            if (expectedJarShaRaw.length() > 0) {
+                String[] expectedShas = expectedJarShaRaw.split(",", -1);
+                for (int i = 0; i < jarIds.size() && i < expectedShas.length; i++) {
+                    String expectedJarSha = expectedShas[i].trim();
+                    if (expectedJarSha.length() == 0) continue;
+                    String singleJarId = (String) jarIds.get(i);
+                    Object[] jarHolder = new Object[1];
+                    if (host.equals(new Object[]{"get_jar", singleJarId, jarHolder}) && jarHolder[0] instanceof Object[]) {
+                        Object[] meta = (Object[]) jarHolder[0];
+                        String actualSha = (meta.length > 4 && meta[4] != null) ? String.valueOf(meta[4]).trim().toLowerCase() : "";
+                        if (!expectedJarSha.equals(actualSha)) {
+                            Object[] hidHolder = new Object[1];
+                            try { host.equals(new Object[]{"host_id", hidHolder}); } catch (Throwable ignored) {}
+                            if (hidHolder[0] != null) out.put("host_id", String.valueOf(hidHolder[0]));
+                            setErr(out, "jar_digest_mismatch", "loaded JAR sha256 " + actualSha + " differs from expected sha256 " + expectedJarSha);
+                            return;
+                        }
                     }
                 }
+            }
+            parentLoader = (ClassLoader) loaderHolder[0];
+        } else if ("loader".equals(parentKind)) {
+            if (parentLoaderId.length() == 0) {
+                setErr(out, "invalid_argument", "parent loader_id is required when parent kind is 'loader'");
+                return;
+            }
+            Object host = this.hostRef;
+            if (host == null) {
+                setErr(out, "loader_not_found", "ClassLoader host is not bound: " + parentLoaderId);
+                return;
+            }
+            Object[] loaderHolder = new Object[1];
+            Object[] errHolder = new Object[1];
+            boolean resolved = host.equals(new Object[]{"resolve_parent_loader", "loader", parentLoaderId, loaderHolder, errHolder});
+            if (!resolved || !(loaderHolder[0] instanceof ClassLoader)) {
+                String rawErr = errHolder[0] != null ? String.valueOf(errHolder[0]) : ("loader_not_found:ClassLoader not found: " + parentLoaderId);
+                int colon = rawErr.indexOf(':');
+                String ec = colon > 0 ? rawErr.substring(0, colon) : "loader_not_found";
+                String em = colon > 0 ? rawErr.substring(colon + 1) : rawErr;
+                Object[] hidHolder = new Object[1];
+                try { host.equals(new Object[]{"host_id", hidHolder}); } catch (Throwable ignored) {}
+                if (hidHolder[0] != null) out.put("host_id", String.valueOf(hidHolder[0]));
+                setErr(out, ec, em);
+                return;
             }
             parentLoader = (ClassLoader) loaderHolder[0];
         } else {
@@ -837,21 +880,78 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
         }
     }
 
+    private static List splitParentJarIds(String raw) {
+        List out = new ArrayList();
+        if (raw == null) return out;
+        String[] parts = raw.split("[,\\r\\n]+");
+        for (int i = 0; i < parts.length; i++) {
+            String item = parts[i].trim();
+            if (item.length() > 0 && !out.contains(item)) {
+                out.add(item);
+            }
+        }
+        return out;
+    }
+
     private static String[] parseParentSpec(Map args) {
         String kind = argString(args, "parent_kind", "").trim().toLowerCase();
         String jarId = argString(args, "parent_jar_id", "").trim();
+        if (jarId.length() == 0) {
+            jarId = argString(args, "parent_jar_ids", "").trim();
+        }
+        String loaderId = argString(args, "parent_loader_id", "").trim();
         String rawParent = argString(args, "parent", "").trim();
         if (kind.length() == 0 && rawParent.length() > 0) {
             if (rawParent.startsWith("{")) {
                 kind = extractJsonStringField(rawParent, "kind").trim().toLowerCase();
                 String extractedJar = extractJsonStringField(rawParent, "jar_id").trim();
-                if (extractedJar.length() > 0) jarId = extractedJar;
+                if (extractedJar.length() > 0 && jarId.length() == 0) jarId = extractedJar;
+                String extractedJars = extractJsonStringArrayAsCsv(rawParent, "jar_ids").trim();
+                if (extractedJars.length() > 0 && jarId.length() == 0) jarId = extractedJars;
+                String extractedLoader = extractJsonStringField(rawParent, "loader_id").trim();
+                if (extractedLoader.length() > 0 && loaderId.length() == 0) loaderId = extractedLoader;
             } else {
                 kind = rawParent.toLowerCase();
             }
         }
         if (kind.length() == 0) kind = "tccl";
-        return new String[]{kind, jarId};
+        return new String[]{kind, jarId, loaderId};
+    }
+
+    private static String extractJsonStringArrayAsCsv(String json, String field) {
+        String needle = "\"" + field + "\"";
+        int idx = json.indexOf(needle);
+        if (idx < 0) return "";
+        int colon = json.indexOf(':', idx + needle.length());
+        if (colon < 0) return "";
+        int i = colon + 1;
+        while (i < json.length() && isAsciiSpace(json.charAt(i))) i++;
+        if (i >= json.length() || json.charAt(i) != '[') return "";
+        i++;
+        StringBuilder out = new StringBuilder();
+        while (i < json.length()) {
+            while (i < json.length() && (isAsciiSpace(json.charAt(i)) || json.charAt(i) == ',')) i++;
+            if (i >= json.length() || json.charAt(i) == ']') break;
+            if (json.charAt(i) != '"') break;
+            i++;
+            StringBuilder item = new StringBuilder();
+            while (i < json.length()) {
+                char c = json.charAt(i++);
+                if (c == '\\' && i < json.length()) {
+                    item.append(json.charAt(i++));
+                } else if (c == '"') {
+                    break;
+                } else {
+                    item.append(c);
+                }
+            }
+            String s = item.toString().trim();
+            if (s.length() > 0) {
+                if (out.length() > 0) out.append(',');
+                out.append(s);
+            }
+        }
+        return out.toString();
     }
 
     private static String extractJsonStringField(String json, String field) {
