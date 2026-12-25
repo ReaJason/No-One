@@ -7,25 +7,16 @@ NoOne（无名）是面向异构 Web 运行时（Java、PHP、.NET、Node.js、C
 - [子系统运维参考索引](docs/subsystems/README.md)：低频发布签名、共享靶场锁与 Windows IIS 提权实验台边界说明。
 - [编码 Agent 工作约定](AGENTS.md)：零脱敏策略、关键边界指针与常用构建验证命令。
 
-## 下载与安装（预发布 / 正式版）
+## 安装
 
-每个发布版本按系统与硬件架构提供 5 组产物，每组同时提供**标准版**（推荐，内置最小化 `jlink` JRE，零外部依赖）与 **轻量版**（`-no-jre` 后缀，体积约减半，需本机 JDK 8+，启动时自动探测或可在「设置 -> 工作区」手动指定路径）：
+从 [GitHub Releases](https://github.com/ReaJason/No-One/releases) 下载对应平台安装包。标准版内置最小化 JRE，`-no-jre` 变体使用本机 JDK 8+；已安装的 NoOne 支持应用内自更新。
 
-| 系统与硬件架构 | 推荐下载（标准版，内置 JRE） | 轻量版（宿主机 JDK 8+） | 安装与启动方式 |
-| --- | --- | --- | --- |
-| macOS（Apple Silicon M1–M4，`arm64`） | `noone-<version>-arm64.dmg` | `noone-<version>-arm64-no-jre.dmg` | 双击挂载 DMG 并将 `NoOne.app` 拖入 `/Applications` |
-| macOS（Intel x86_64，`amd64`） | `noone-<version>-amd64.dmg` | `noone-<version>-amd64-no-jre.dmg` | 双击挂载 DMG 并将 `NoOne.app` 拖入 `/Applications` |
-| Windows 10/11（x64 桌面便携版） | `noone-<version>-windows-amd64.zip` | `noone-<version>-windows-amd64-no-jre.zip` | 解压到任意可写目录后双击 `NoOne.exe` 启动（依赖系统内置 Edge WebView2） |
-| Linux（x86_64 / `amd64`） | `noone-<version>-linux-amd64.tar.gz` | `noone-<version>-linux-amd64-no-jre.tar.gz` | 解压到任意可写目录后运行 `./noone` 启动桌面端（依赖 GTK 4.14+ 与 WebKitGTK 6.0） |
-| Linux（ARM64 / `aarch64`） | `noone-<version>-linux-arm64.tar.gz` | `noone-<version>-linux-arm64-no-jre.tar.gz` | 解压到任意可写目录后运行 `./noone` 启动桌面端（依赖 GTK 4.14+ 与 WebKitGTK 6.0） |
+- **macOS（Apple Silicon）**：`noone-<version>-arm64.dmg`（不含 JRE：`noone-<version>-arm64-no-jre.dmg`）
+- **macOS（Intel）**：`noone-<version>-amd64.dmg`（不含 JRE：`noone-<version>-amd64-no-jre.dmg`）
+- **Windows**：`noone-<version>-windows-amd64.zip`（不含 JRE：`noone-<version>-windows-amd64-no-jre.zip`，需 Edge WebView2）
+- **Linux**：`noone-<version>-linux-amd64.tar.gz` / `noone-<version>-linux-arm64.tar.gz`（不含 JRE：`-no-jre.tar.gz`，需 GTK 4.14+ 与 WebKitGTK 6.0）
 
-若当前版本在 macOS 上采用 ad-hoc 签名且通过浏览器下载了 `.dmg`，在将 `NoOne.app` 拖入 `/Applications` 后执行以下命令清除隔离属性：
-
-```bash
-xattr -cr /Applications/NoOne.app
-```
-
-应用内更新通道（`Stable` / `Preview`）、更新代理与自定义 Java 路径可在桌面端「设置」页面配置。
+若 macOS 阻止首次启动，将 `NoOne.app` 拖入 `/Applications` 后执行 `xattr -cr /Applications/NoOne.app`。
 
 ## 常用命令
 
