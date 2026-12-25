@@ -32,7 +32,11 @@ func runMuxStateMachineSeed(t *testing.T, seed uint64) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	client, server := newTestPair(t, nil, func(cfg *Config) {
+	const smInitialWindow = 256 * 1024
+	client, server := newTestPair(t, func(cfg *Config) {
+		cfg.InitialWindow = smInitialWindow
+	}, func(cfg *Config) {
+		cfg.InitialWindow = smInitialWindow
 		cfg.UnaryHandler = func(_ context.Context, req map[string]any) (map[string]any, uint8, error) {
 			seq, _ := ntlv.GetInt64(req, "seq")
 			return map[string]any{"status": "ok", "seq": seq}, 0, nil
@@ -80,7 +84,7 @@ func runMuxStateMachineSeed(t *testing.T, seed uint64) {
 		switch {
 		case roll == 0:
 			// Crosses the 256 KiB window credit boundary to exercise StreamWindow refills under concurrency.
-			payloadSize = DefaultInitialWindow + 32*1024 + rng.IntN(16*1024)
+			payloadSize = smInitialWindow + 32*1024 + rng.IntN(16*1024)
 		case roll < 4:
 			payloadSize = 8*1024 + rng.IntN(16*1024)
 		default:

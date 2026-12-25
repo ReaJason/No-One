@@ -34,15 +34,15 @@ const (
 	DefaultMaxTotalStreams       = 128
 	DefaultReservedAdminStreams  = 8
 	DefaultMaxTunnelStreams      = 64
-	DefaultInitialWindow         = 512 * 1024
-	DefaultMaxWindow             = 4 * 1024 * 1024
-	MaxAllowedWindow             = 8 * 1024 * 1024
-	DefaultSessionBufferBytes    = 64 * 1024 * 1024
+	DefaultInitialWindow         = 16 * 1024 * 1024
+	DefaultMaxWindow             = 32 * 1024 * 1024
+	MaxAllowedWindow             = 32 * 1024 * 1024
+	DefaultSessionBufferBytes    = 1024 * 1024 * 1024
 	DefaultMaxConnectConcurrency = 16
 	DefaultMaxChunkBytes         = 64 * 1024
-	DefaultStreamSendBufLimit    = 512 * 1024
-	MaxStreamSendBufLimit        = 2 * 1024 * 1024
-	DefaultSessionSendBufLimit   = 16 * 1024 * 1024
+	DefaultStreamSendBufLimit    = 1024 * 1024
+	MaxStreamSendBufLimit        = 16 * 1024 * 1024
+	DefaultSessionSendBufLimit   = 64 * 1024 * 1024
 )
 
 const (

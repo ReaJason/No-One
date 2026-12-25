@@ -62,21 +62,21 @@ const MUX_HELLO_FLAGS = 0x001F;
 const DEF_MAX_TOTAL = 128;
 const DEF_RESERVED_ADMIN = 8;
 const DEF_MAX_TUNNEL = 64;
-const DEF_INIT_WIN = 524288;
-const DEF_MAX_WIN = 4194304;
-const MAX_WIN_HARD = 8388608;
-const DEF_SESSION_BUF = 67108864;
+const DEF_INIT_WIN = 16777216;
+const DEF_MAX_WIN = 33554432;
+const MAX_WIN_HARD = 33554432;
+const DEF_SESSION_BUF = 1073741824;
 const DEF_MAX_CONNECT = 16;
 const DEF_MAX_CHUNK = 65536;
-const UPLOAD_RECEIVE_WINDOW = 4 * 1024 * 1024;
+const UPLOAD_RECEIVE_WINDOW = 32 * 1024 * 1024;
 const UPLOAD_WINDOW_THRESHOLD = 1024 * 1024;
 
-const PUMP_BUDGET_BYTES = 512 * 1024;
+const PUMP_BUDGET_BYTES = 1024 * 1024;
 const PUMP_BUDGET_NS = 2000000n;
-const SOCKET_PAUSE_HI = 1024 * 1024;
-const SOCKET_RESUME_LO = 512 * 1024;
+const SOCKET_PAUSE_HI = 8 * 1024 * 1024;
+const SOCKET_RESUME_LO = 4 * 1024 * 1024;
 const MAX_RESET_MSG = 8192;
-const DUPLEX_REORDER_CAP = 8;
+const DUPLEX_REORDER_CAP = 24;
 const DUPLEX_CLOSE_SEQ = 0xffffffffffffffffn;
 const SLAB_SIZE = 1024 * 1024;
 
@@ -1052,7 +1052,7 @@ class MuxSession {
     this.maxTunnelStreams = clamp(Math.min(reqMaxTunnel || DEF_MAX_TUNNEL, maxAllowedTunnel), 1, maxAllowedTunnel);
     this.initialWindow = clamp(reqInitWin || DEF_INIT_WIN, 16384, MAX_WIN_HARD);
     this.maxWindow = clamp(Math.max(this.initialWindow, reqMaxWin || DEF_MAX_WIN), this.initialWindow, MAX_WIN_HARD);
-    this.sessionBufferBytes = clamp(reqSessBuf || DEF_SESSION_BUF, this.initialWindow, 268435456);
+    this.sessionBufferBytes = clamp(reqSessBuf || DEF_SESSION_BUF, this.initialWindow, 1073741824);
     this.maxConnectConcurrency = clamp(reqMaxConn || DEF_MAX_CONNECT, 1, 64);
     this.maxChunkBytes = clamp(reqMaxChunk || DEF_MAX_CHUNK, 4096, 262144);
 
@@ -1463,10 +1463,11 @@ class TunnelStream {
     this.idleTimer = null;
 
     this.receiveWindow = session.initialWindow;
-    this.windowThreshold = Math.max(65536, session.initialWindow >>> 2);
+    this.windowThreshold = Math.min(524288, Math.max(65536, session.initialWindow >>> 3));
     this.inboundQueue = [];
     this.inboundBytes = 0;
     this.consumed = 0;
+    this.consumedSinceExpand = 0;
 
     this.sendWindow = session.initialWindow;
     this.outbound = [];
@@ -1666,6 +1667,20 @@ class TunnelStream {
     if (drained > 0) {
       this._touchIdle();
       this.consumed += drained;
+      this.consumedSinceExpand += drained;
+      if (this.receiveWindow < this.session.maxWindow && this.inboundBytes <= (this.receiveWindow >>> 1)
+          && this.consumedSinceExpand >= Math.min(this.receiveWindow >>> 1, 524288)) {
+        const nextWin = Math.min(this.session.maxWindow, this.receiveWindow * 2);
+        const delta = nextWin - this.receiveWindow;
+        if (delta > 0 && this.session.sessionBufUsed + delta <= this.session.sessionBufferBytes) {
+          this.receiveWindow = nextWin;
+          this.reservedBudget += delta;
+          this.session.sessionBufUsed += delta;
+          this.windowThreshold = Math.min(524288, Math.max(65536, this.receiveWindow >>> 3));
+          this.consumedSinceExpand = 0;
+          this.consumed += delta;
+        }
+      }
       if (this.consumed >= this.windowThreshold && !this.closed && !this.remoteEnded) {
         const creditBuf = allocPooled(4);
         creditBuf.writeUInt32BE(this.consumed, 0);
@@ -2216,8 +2231,11 @@ function handleBinaryDuplexUplink(wire, res, format) {
     session.close();
     return reject();
   }
-  if (batchSeq < session.nextBatchSeq || batchSeq >= session.nextBatchSeq + BigInt(DUPLEX_REORDER_CAP) || session.reorderBuf.has(batchSeq)) {
+  if (batchSeq >= session.nextBatchSeq + BigInt(DUPLEX_REORDER_CAP)) {
     return reject();
+  }
+  if (batchSeq < session.nextBatchSeq || session.reorderBuf.has(batchSeq)) {
+    return okResp();
   }
   const now = Math.floor(Date.now() / 1000);
   if (batchSeq === session.nextBatchSeq) {

@@ -106,7 +106,7 @@ func (t *proxyIntegrationDuplexTransport) pushBatch(batchSeq uint64, rawFrames [
 	if batchSeq < t.nextSeq {
 		return nil
 	}
-	if batchSeq >= t.nextSeq+8 {
+	if batchSeq >= t.nextSeq+24 {
 		return errors.New("reorder overflow")
 	}
 	t.reorderBuf[batchSeq] = frames

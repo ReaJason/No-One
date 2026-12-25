@@ -14,6 +14,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,17 +30,19 @@ import (
 )
 
 type profileDuplexTestBackend struct {
-	profile          traffic.TrafficProfile
-	channels         sync.Map
-	upStatus         int
-	jsonBody         bool
-	payload          []byte
-	upDelay          time.Duration
-	downlinkHold     chan struct{}
-	requestHook      func(*http.Request)
-	onUplinkBatch    func(int)
-	onBinaryUplink   func()
-	expandRecvWindow int
+	profile              traffic.TrafficProfile
+	channels             sync.Map
+	upStatus             int
+	jsonBody             bool
+	payload              []byte
+	upDelay              time.Duration
+	downlinkHold         chan struct{}
+	requestHook          func(*http.Request)
+	onUplinkBatch        func(int)
+	onUplinkBatchSeq     func(uint64)
+	onBinaryUplink       func()
+	missingChannelStatus int
+	expandRecvWindow     int
 }
 
 type serverDuplexChannel struct {
@@ -92,8 +96,11 @@ func (c *serverDuplexChannel) pushBatch(batchSeq uint64, raw []byte) (int, error
 	if batchSeq < c.nextSeq {
 		return len(frames), nil
 	}
-	if batchSeq >= c.nextSeq+8 {
+	if batchSeq >= c.nextSeq+24 {
 		return 0, errors.New("reorder overflow")
+	}
+	if _, dup := c.reorderBuf[batchSeq]; dup {
+		return len(frames), nil
 	}
 	c.reorderBuf[batchSeq] = frames
 	for {
@@ -177,6 +184,28 @@ func (c *serverDuplexChannel) detachWriter() {
 }
 
 func decodeProfileTestRequest(r *http.Request, profile traffic.TrafficProfile) ([]byte, error) {
+	if profile.Request.Carrier.Type == traffic.CarrierHeader {
+		val := r.Header.Get(profile.Request.Carrier.FieldName)
+		if val == "" {
+			return nil, errors.New("missing request header carrier")
+		}
+		raw := []byte(val)
+		if profile.Request.Carrier.LeftAnchor != "" {
+			start := bytes.Index(raw, []byte(profile.Request.Carrier.LeftAnchor))
+			if start < 0 {
+				return nil, errors.New("missing request header prefix")
+			}
+			raw = raw[start+len(profile.Request.Carrier.LeftAnchor):]
+		}
+		if profile.Request.Carrier.RightAnchor != "" {
+			end := bytes.Index(raw, []byte(profile.Request.Carrier.RightAnchor))
+			if end < 0 {
+				return nil, errors.New("missing request header suffix")
+			}
+			raw = raw[:end]
+		}
+		return traffic.DecodePayload(raw, profile.Request.Encoding)
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, int64(profile.MaxEncodedRequestBytes())+1))
 	if err != nil {
 		return nil, err
@@ -242,9 +271,16 @@ func newProfileDuplexTestBackend(t *testing.T, keys envelope.DerivedKeys, endpoi
 			}
 			channelHex := hex.EncodeToString(wire[:16])
 			batchSeq := binary.BigEndian.Uint64(wire[16:24])
+			if backend.onUplinkBatchSeq != nil {
+				backend.onUplinkBatchSeq(batchSeq)
+			}
 			val, ok := backend.channels.Load(channelHex)
 			if !ok {
-				w.WriteHeader(http.StatusNotFound)
+				status := backend.missingChannelStatus
+				if status == 0 {
+					status = http.StatusNotFound
+				}
+				w.WriteHeader(status)
 				return
 			}
 			ch, ok := val.(*serverDuplexChannel)
@@ -521,6 +557,9 @@ func TestHTTPDuplexNonBodyBatchLimitAndMaxFrameBytes(t *testing.T) {
 	if got := c.MaxFrameBytes(); got != duplexNonBodyBatchMax {
 		t.Fatalf("non-body MaxFrameBytes=%d, want %d", got, duplexNonBodyBatchMax)
 	}
+	if got := c.concurrency; got != duplexNonBodyDefaultConcurrency {
+		t.Fatalf("non-body default concurrency=%d, want %d", got, duplexNonBodyDefaultConcurrency)
+	}
 
 	rawProfile := traffic.DefaultTrafficProfile()
 	cRaw, err := NewHTTPDuplexCarrier(EndpointConfig{Endpoint: "http://127.0.0.1:8080/ep", TrafficProfile: &rawProfile, Keys: keys, EndpointID: ep})
@@ -529,6 +568,9 @@ func TestHTTPDuplexNonBodyBatchLimitAndMaxFrameBytes(t *testing.T) {
 	}
 	if got := cRaw.MaxFrameBytes(); got != envelope.MaxFramePayloadBytes {
 		t.Fatalf("raw body MaxFrameBytes=%d, want %d", got, envelope.MaxFramePayloadBytes)
+	}
+	if got := cRaw.concurrency; got != duplexDefaultConcurrency {
+		t.Fatalf("raw body default concurrency=%d, want %d", got, duplexDefaultConcurrency)
 	}
 }
 
@@ -673,5 +715,225 @@ func TestHTTPDuplexMuxKeepaliveWaitForAck(t *testing.T) {
 	defer cancel()
 	if err := sess.SendKeepalive(ctx); err == nil {
 		t.Fatal("expected SendKeepalive to synchronously fail when binary uplink returns HTTP 500")
+	}
+}
+
+func TestHTTPDuplexSequenceWindowPreventsReorderOverflow(t *testing.T) {
+	keys, endpointID := testCarrierKeys(t)
+	profile := builtinTrafficProfileForTest(t, "nnep-get-header-v1")
+	var delayedOnce atomic.Bool
+	var maxBatchSeq atomic.Uint64
+	downlinkHold := make(chan struct{})
+
+	backend := newProfileDuplexTestBackend(t, keys, endpointID, profile, func(b *profileDuplexTestBackend) {
+		b.downlinkHold = downlinkHold
+		b.onUplinkBatchSeq = func(seq uint64) {
+			for {
+				prev := maxBatchSeq.Load()
+				if seq <= prev || maxBatchSeq.CompareAndSwap(prev, seq) {
+					break
+				}
+			}
+			if seq == 1 && delayedOnce.CompareAndSwap(false, true) {
+				time.Sleep(60 * time.Millisecond)
+			}
+		}
+	})
+	defer backend.Close()
+	defer close(downlinkHold)
+
+	c, err := NewHTTPDuplexCarrier(EndpointConfig{
+		Endpoint:          backend.URL,
+		TrafficProfile:    &profile,
+		Keys:              keys,
+		EndpointID:        endpointID,
+		DuplexConcurrency: duplexDefaultConcurrency,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialed, err := c.Dial(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dialed.Transport.Close()
+
+	sess, err := mux.NewSession(dialed.Transport, mux.Config{Role: mux.RoleClient, Codec: dialed.Codec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st, err := sess.OpenStream(ctx, "test.echo", nil)
+	if err != nil {
+		t.Fatalf("OpenStream: %v", err)
+	}
+
+	// Non-body header profile caps each uplink batch at 2 KiB, producing >64 batches for 128 KiB
+	// so delaying batchSeq=1 would trigger reorder overflow without sliding sequence windowing.
+	const chunkCount = 64
+	const chunkSize = 2048
+	expected := make([]byte, 0, chunkCount*chunkSize)
+	for i := range chunkCount {
+		chunk := bytes.Repeat([]byte{byte('a' + (i % 26))}, chunkSize)
+		expected = append(expected, chunk...)
+		if _, err := st.Write(chunk); err != nil {
+			t.Fatalf("Write chunk %d: %v", i, err)
+		}
+	}
+	if err := st.CloseWrite(); err != nil {
+		t.Fatalf("CloseWrite: %v", err)
+	}
+	got, err := io.ReadAll(st)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	want := append([]byte("duplex-echo:"), expected...)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("echo payload mismatch: got %d bytes, want %d bytes", len(got), len(want))
+	}
+	if maxBatchSeq.Load() < 24 {
+		t.Fatalf("expected at least 24 uplink batches to exercise reorder window, got maxBatchSeq=%d", maxBatchSeq.Load())
+	}
+}
+
+func TestHTTPDuplexLeastConnMultiNodeReverseProxy(t *testing.T) {
+	keys, endpointID := testCarrierKeys(t)
+	profile := traffic.DefaultTrafficProfile()
+	downlinkHoldA := make(chan struct{})
+	downlinkHoldB := make(chan struct{})
+
+	nodeA := newProfileDuplexTestBackend(t, keys, endpointID, profile, func(b *profileDuplexTestBackend) {
+		b.missingChannelStatus = http.StatusForbidden
+		b.upDelay = 2 * time.Millisecond
+		b.downlinkHold = downlinkHoldA
+	})
+	defer nodeA.Close()
+	defer close(downlinkHoldA)
+
+	nodeB := newProfileDuplexTestBackend(t, keys, endpointID, profile, func(b *profileDuplexTestBackend) {
+		b.missingChannelStatus = http.StatusForbidden
+		b.upDelay = 2 * time.Millisecond
+		b.downlinkHold = downlinkHoldB
+	})
+	defer nodeB.Close()
+	defer close(downlinkHoldB)
+
+	urlA, err := url.Parse(nodeA.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	urlB, err := url.Parse(nodeB.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyA := httputil.NewSingleHostReverseProxy(urlA)
+	proxyA.FlushInterval = -1
+	proxyB := httputil.NewSingleHostReverseProxy(urlB)
+	proxyB.FlushInterval = -1
+
+	var (
+		activeA, activeB int64
+		selectMu         sync.Mutex
+		opened           bool
+		tiePreferA       bool
+	)
+	lb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		selectMu.Lock()
+		var pickA bool
+		switch {
+		case !opened:
+			opened = true
+			pickA = true
+		case activeA < activeB:
+			pickA = true
+		case activeB < activeA:
+			pickA = false
+		default:
+			pickA = tiePreferA
+			tiePreferA = !tiePreferA
+		}
+		if pickA {
+			activeA++
+		} else {
+			activeB++
+		}
+		selectMu.Unlock()
+
+		defer func() {
+			selectMu.Lock()
+			if pickA {
+				activeA--
+			} else {
+				activeB--
+			}
+			selectMu.Unlock()
+		}()
+		if pickA {
+			proxyA.ServeHTTP(w, r)
+			return
+		}
+		proxyB.ServeHTTP(w, r)
+	}))
+	defer lb.Close()
+
+	c, err := NewHTTPDuplexCarrier(EndpointConfig{
+		Endpoint:       lb.URL,
+		TrafficProfile: &profile,
+		Keys:           keys,
+		EndpointID:     endpointID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialed, err := c.Dial(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dialed.Transport.Close()
+
+	sess, err := mux.NewSession(dialed.Transport, mux.Config{Role: mux.RoleClient, Codec: dialed.Codec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	st, err := sess.OpenStream(ctx, "test.echo", nil)
+	if err != nil {
+		t.Fatalf("OpenStream: %v", err)
+	}
+	payload := bytes.Repeat([]byte("least-conn-duplex-payload-012345"), 8*1024) // 256 KiB
+	var kaErr atomic.Value
+	var kaWG sync.WaitGroup
+	kaWG.Go(func() {
+		for range 5 {
+			if err := sess.SendKeepalive(ctx); err != nil {
+				kaErr.Store(err)
+				return
+			}
+		}
+	})
+	if _, err := st.Write(payload); err != nil {
+		t.Fatalf("Write 256KiB: %v", err)
+	}
+	if err := st.CloseWrite(); err != nil {
+		t.Fatalf("CloseWrite: %v", err)
+	}
+	got, err := io.ReadAll(st)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	kaWG.Wait()
+	if v := kaErr.Load(); v != nil {
+		t.Fatalf("SendKeepalive under least_conn failed: %v", v)
+	}
+	want := append([]byte("duplex-echo:"), payload...)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("echo mismatch under least_conn: got %d bytes, want %d bytes", len(got), len(want))
 	}
 }

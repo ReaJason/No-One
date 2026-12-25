@@ -37,8 +37,8 @@ func DirectPoolOptions() PoolOptions {
 	return PoolOptions{
 		DialTimeout:           10 * time.Second,
 		KeepAlive:             30 * time.Second,
-		MaxIdleConns:          32,
-		MaxIdleConnsPerHost:   8,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   16,
 		MaxConnsPerHost:       0,
 		IdleConnTimeout:       60 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,

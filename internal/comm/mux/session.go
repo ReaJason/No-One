@@ -20,7 +20,7 @@ const (
 	DefaultKeepaliveInterval = 25 * time.Second
 
 	pumpBatchMaxDuration = 2 * time.Millisecond
-	pumpBatchMaxBytes    = 512 * 1024
+	pumpBatchMaxBytes    = 1024 * 1024
 )
 
 var (

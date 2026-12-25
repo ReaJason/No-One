@@ -495,7 +495,8 @@ func (s *Stream) maybeAdaptiveExpandLocked() bool {
 	if s.recvWindow >= s.maxWindow {
 		return false
 	}
-	if s.consumedSinceExpand < s.recvWindow/2 || s.peakQueued < (s.recvWindow*3)/4 {
+	expandTrigger := min(s.recvWindow/2, 512*1024)
+	if s.consumedSinceExpand < expandTrigger || s.recvQueued > s.recvWindow/2 {
 		return false
 	}
 	nextWin := min(s.recvWindow*2, s.maxWindow)
@@ -505,7 +506,7 @@ func (s *Stream) maybeAdaptiveExpandLocked() bool {
 	}
 	s.recvWindow = nextWin
 	s.reservedBudget += delta
-	s.windowThreshold = min(max(WindowUpdateThreshold, s.recvWindow/4), 256*1024)
+	s.windowThreshold = min(max(WindowUpdateThreshold, s.recvWindow/8), 512*1024)
 	s.consumedSinceExpand = 0
 	s.peakQueued = s.recvQueued
 	s.pendingWinCredit += uint32(delta)
@@ -898,7 +899,7 @@ func (s *Stream) handleRemoteReset(err error) {
 	s.sess.removeStream(s.id, s.IsTunnel())
 }
 
-const maxSendWindowLimit int64 = 32 * 1024 * 1024
+const maxSendWindowLimit int64 = 128 * 1024 * 1024
 
 func (s *Stream) addSendWindow(increment uint32) error {
 	if increment == 0 {

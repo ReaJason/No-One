@@ -16,7 +16,7 @@ public sealed class NoOneDotNetCoreStreamBridge
     private const int MinStatelessFrame = 64;
     private const int MinSessionFrame = 25;
     private const int MaxWireFrame = 1048640;
-    private const int ReorderCap = 8;
+    private const int ReorderCap = 24;
     private const long HighWaterBytes = 4 * 1024 * 1024;
     private const long LowWaterBytes = 2 * 1024 * 1024;
 
@@ -247,9 +247,14 @@ public sealed class NoOneDotNetCoreStreamBridge
 
         lock (downlink.UplinkLock)
         {
-            if (batchSeq < downlink.NextBatchSeq || batchSeq >= downlink.NextBatchSeq + ReorderCap)
+            if (batchSeq >= downlink.NextBatchSeq + ReorderCap)
             {
                 if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return Task.CompletedTask;
+            }
+            if (batchSeq < downlink.NextBatchSeq || downlink.Reorder.ContainsKey(batchSeq))
+            {
+                if (!context.Response.HasStarted) context.Response.StatusCode = okStatus;
                 return Task.CompletedTask;
             }
             if (batchSeq == downlink.NextBatchSeq)
@@ -274,7 +279,7 @@ public sealed class NoOneDotNetCoreStreamBridge
             }
             else
             {
-                if (downlink.Reorder.ContainsKey(batchSeq) || downlink.Reorder.Count >= ReorderCap)
+                if (downlink.Reorder.Count >= ReorderCap)
                 {
                     if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status403Forbidden;
                     return Task.CompletedTask;

@@ -20,9 +20,11 @@ import (
 )
 
 const (
-	wsMaxReadMessageBytes = 4 * 1024 * 1024
-	wsCoalesceMaxBytes    = 256 * 1024
-	wsWriteQueueDepth     = 256
+	wsMaxReadMessageBytes  = 4 * 1024 * 1024
+	wsCoalesceMaxBytes     = 256 * 1024
+	wsCoalesceBulkMinBytes = 32 * 1024
+	wsCoalesceWaitWindow   = 200 * time.Microsecond
+	wsWriteQueueDepth      = 256
 )
 
 type WebSocketCarrier struct {
@@ -168,6 +170,7 @@ func (c *WebSocketCarrier) Dial(ctx context.Context) (*DialedStream, error) {
 		Transport:      tr,
 		Codec:          res.codec,
 		Suite:          res.suite,
+		EndpointID:     res.endpointID,
 		PeerMuxHello:   res.peerHello,
 		PolicyEpoch:    res.policyEpoch,
 		HasPolicyEpoch: res.hasPolicyEpoch,
@@ -362,7 +365,21 @@ func (t *wsFrameTransport) writeLoop() {
 		pending     *wsWriteItem
 		coalesceBuf []byte
 		batch       = make([]wsWriteItem, 0, 16)
+		coalesceTmr *time.Timer
 	)
+	stopCoalesceTmr := func() {
+		if coalesceTmr != nil && !coalesceTmr.Stop() {
+			select {
+			case <-coalesceTmr.C:
+			default:
+			}
+		}
+	}
+	defer func() {
+		if coalesceTmr != nil {
+			coalesceTmr.Stop()
+		}
+	}()
 	for {
 		batch = batch[:0]
 		var first wsWriteItem
@@ -397,6 +414,39 @@ func (t *wsFrameTransport) writeLoop() {
 			default:
 				break drain
 			}
+		}
+
+		if canCoalesce && pending == nil && len(batch) == 1 && len(first.wire) >= wsCoalesceBulkMinBytes && total < wsCoalesceMaxBytes {
+			if coalesceTmr == nil {
+				coalesceTmr = time.NewTimer(wsCoalesceWaitWindow)
+			} else {
+				stopCoalesceTmr()
+				coalesceTmr.Reset(wsCoalesceWaitWindow)
+			}
+		coalesceWait:
+			for total < wsCoalesceMaxBytes {
+				select {
+				case next := <-t.writeCh:
+					if total+len(next.wire) > wsCoalesceMaxBytes {
+						cp := next
+						pending = &cp
+						break coalesceWait
+					}
+					batch = append(batch, next)
+					total += len(next.wire)
+				case <-coalesceTmr.C:
+					break coalesceWait
+				case <-t.doneCh:
+					for i := range batch {
+						if batch[i].slab != nil {
+							batch[i].slab.Release()
+						}
+						batch[i].errCh <- io.ErrClosedPipe
+					}
+					return
+				}
+			}
+			stopCoalesceTmr()
 		}
 
 		if canCoalesce && len(batch) > 1 {

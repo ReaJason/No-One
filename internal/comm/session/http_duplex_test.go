@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -10,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"sync"
+	"testing"
 	"time"
 
 	"noone/internal/comm/envelope"
@@ -316,7 +319,7 @@ func (s *testDuplexSrv) pushUplinkBatch(seq uint64, raw []byte) error {
 	if seq < s.nextSeq {
 		return nil
 	}
-	if seq >= s.nextSeq+8 {
+	if seq >= s.nextSeq+24 {
 		return errors.New("batch seq exceeds reorder window")
 	}
 	s.reorderBuf[seq] = frames
@@ -378,4 +381,198 @@ func (s *testDuplexSrv) Close() error {
 		close(s.done)
 	})
 	return nil
+}
+
+func TestHTTPDuplexMultiWorkerEndpointIDSyncPreservesActiveMux(t *testing.T) {
+	psk := make([]byte, 32)
+	var base [envelope.SiteBaseIDSize]byte
+	for i := range psk {
+		psk[i] = byte(i + 7)
+	}
+	for i := range base {
+		base[i] = byte(0x50 + i)
+	}
+	keys, err := envelope.DeriveKeys(psk, base)
+	if err != nil {
+		t.Fatalf("DeriveKeys: %v", err)
+	}
+	var epNodeA, epNodeB [envelope.EndpointIDSize]byte
+	copy(epNodeA[:12], base[:])
+	copy(epNodeA[12:], []byte{0x01, 0x00, 0x00, 0x01})
+	copy(epNodeB[:12], base[:])
+	copy(epNodeB[12:], []byte{0x02, 0x00, 0x00, 0x02})
+
+	capsMap := func(bootID string) map[string]any {
+		return map[string]any{
+			"status":           "ok",
+			"boot_instance_id": bootID,
+			"runtime": map[string]any{
+				"language":     "nodejs",
+				"worker_model": "resident",
+			},
+			"capabilities": map[string]any{
+				"memory_resident":   true,
+				"local_cache_store": string(handshake.CacheVMContext),
+				"websocket_upgrade": true,
+				"chunked_streaming": true,
+				"stream_staged":     true,
+				"host_track":        "nodejs_http",
+			},
+		}
+	}
+	encodeCaps := func(bootID string) []byte {
+		b, encErr := ntlv.EncodeMap(capsMap(bootID))
+		if encErr != nil {
+			t.Fatalf("EncodeMap: %v", encErr)
+		}
+		return b
+	}
+
+	var duplexChannels sync.Map
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, control, isDuplex := decodeTestDuplexControl(r, keys)
+		if isDuplex {
+			handleTestHTTPDuplex(w, r, &duplexChannels, keys, epNodeA, control, func(r *http.Request, tr mux.FrameTransport, codec *envelope.SessionCodec) {
+				srvMux, mErr := mux.NewSession(tr, mux.Config{
+					Role:  mux.RoleServer,
+					Codec: codec,
+					UnaryHandler: func(_ context.Context, req map[string]any) (map[string]any, uint8, error) {
+						if op, _ := ntlv.GetString(req, "op"); op == "handshake" {
+							return capsMap("boot-node-a"), 0, nil
+						}
+						return map[string]any{"status": "ok", "boot_instance_id": "boot-node-a"}, 0, nil
+					},
+				})
+				if mErr != nil {
+					return
+				}
+				defer func() {
+					_ = srvMux.Close()
+					srvMux.Wait()
+				}()
+				go func() {
+					for {
+						st, aErr := srvMux.AcceptStream(r.Context())
+						if aErr != nil {
+							return
+						}
+						go func(stream *mux.Stream) {
+							defer stream.Close()
+							buf := make([]byte, 4096)
+							for {
+								n, rErr := stream.Read(buf)
+								if n > 0 {
+									if _, wErr := stream.Write(buf[:n]); wErr != nil {
+										return
+									}
+								}
+								if rErr != nil {
+									return
+								}
+							}
+						}(st)
+					}
+				}()
+				<-r.Context().Done()
+			})
+			return
+		}
+
+		hdr, plain, uErr := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{
+			NowUnix:            uint32(time.Now().Unix()),
+			SkipTimestampCheck: true,
+		})
+		if uErr != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		var respPlain []byte
+		if hdr.Mode == envelope.ModeHandshake {
+			respPlain = encodeCaps("boot-node-b")
+		} else {
+			reqMap, _ := ntlv.DecodeMap(plain)
+			if op, _ := ntlv.GetString(reqMap, "op"); op == "transport_stage" {
+				respPlain, _ = ntlv.EncodeMap(map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-node-b",
+					"stream_staged":    true,
+				})
+			} else {
+				respPlain, _ = ntlv.EncodeMap(map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-node-b",
+				})
+			}
+		}
+		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		respWire, _ := envelope.PackFrame(keys, envelope.Header{
+			Mode:        hdr.Mode,
+			Flags:       envelope.FlagResponse,
+			CipherSuite: hdr.CipherSuite,
+			EndpointID:  epNodeB,
+			Nonce:       nonce,
+			TraceID:     hdr.TraceID,
+		}, respPlain)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(respWire)
+	}))
+	defer srv.Close()
+
+	mgr := NewManager()
+	defer mgr.Close()
+	sess, err := mgr.RegisterSite(SiteSpec{
+		SiteID:     "site-lb-sync",
+		SiteBaseID: base,
+		PSK:        psk,
+		Endpoint:   srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("RegisterSite: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Stateless handshake lands on worker B (epNodeB / boot-node-b).
+	ecB, err := sess.Handshake(ctx)
+	if err != nil {
+		t.Fatalf("initial Handshake: %v", err)
+	}
+	if ecB.BootInstanceID != "boot-node-b" {
+		t.Fatalf("initial BootInstanceID = %q, want boot-node-b", ecB.BootInstanceID)
+	}
+
+	// HTTPDuplex dial lands on worker A (epNodeA / boot-node-a).
+	if _, err := sess.UpgradeTransport(ctx, handshake.TransportHTTPDuplex); err != nil {
+		t.Fatalf("UpgradeTransport(http_duplex): %v", err)
+	}
+	st, err := sess.OpenStream(ctx, "test.echo", nil)
+	if err != nil {
+		t.Fatalf("OpenStream: %v", err)
+	}
+	defer st.Close()
+
+	// Subsequent Handshake over active mux returns worker A's boot-node-a and must NOT evict activeMux.
+	ecA, err := sess.Handshake(ctx)
+	if err != nil {
+		t.Fatalf("mux Handshake: %v", err)
+	}
+	if ecA.BootInstanceID != "boot-node-a" {
+		t.Fatalf("mux BootInstanceID = %q, want boot-node-a", ecA.BootInstanceID)
+	}
+	if got := sess.ActiveTransport(); got != handshake.TransportHTTPDuplex {
+		t.Fatalf("ActiveTransport after mux Handshake = %s, want %s", got, handshake.TransportHTTPDuplex)
+	}
+
+	payload := []byte("still-alive-after-worker-sync")
+	if _, err := st.Write(payload); err != nil {
+		t.Fatalf("stream Write after mux Handshake: %v", err)
+	}
+	got := make([]byte, len(payload))
+	if _, err := io.ReadFull(st, got); err != nil {
+		t.Fatalf("stream Read after mux Handshake: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("echo payload = %q, want %q", got, payload)
+	}
 }

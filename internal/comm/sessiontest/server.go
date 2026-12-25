@@ -933,7 +933,7 @@ func (c *duplexChannel) pushUplinkBatch(batchSeq uint64, rawFrames []byte) error
 	if batchSeq < c.nextSeq {
 		return nil
 	}
-	if batchSeq >= c.nextSeq+8 {
+	if batchSeq >= c.nextSeq+24 {
 		return errors.New("duplex reorder window overflow")
 	}
 	c.reorderBuf[batchSeq] = frames
