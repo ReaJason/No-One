@@ -384,11 +384,11 @@ const WORKSPACE_TAB_ORDER: readonly SiteTab[] = [
   'portscan',
   'procnet',
   'http_repeater',
+  'recon',
   'container',
   'java_exec',
   'java_inspector',
   'plugins',
-  'recon',
 ];
 
 const MAX_WORKSPACE_NUMERIC_SHORTCUT = 9;
@@ -2594,8 +2594,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             </SidebarGroupContent>
           </SidebarGroup>
 
-          <SidebarGroup data-scroll-group={t('nav.site_tools')} data-testid="site-nav-group-tools">
-            <SidebarGroupLabel>{t('nav.site_tools')}</SidebarGroupLabel>
+          <SidebarGroup
+            data-scroll-group={t('nav.site_network')}
+            data-testid="site-nav-group-network"
+          >
+            <SidebarGroupLabel>{t('nav.site_network')}</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
                 <SidebarMenuItem>
@@ -2698,34 +2701,107 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     </SidebarMenuBadge>
                   )}
                 </SidebarMenuItem>
-                {(site?.runtime === 'java' || site?.runtime === 'dotnet') && (
+                <SidebarMenuItem>
+                  {(() => {
+                    const reconShortcutNum = getWorkspaceTabShortcutNumber(site?.runtime, 'recon');
+                    const reconShortcutLabel =
+                      reconShortcutNum !== null ? `${modKeyLabel}${reconShortcutNum}` : null;
+                    return (
+                      <SidebarMenuButton
+                        isActive={!gateActive && tab === 'recon'}
+                        aria-current={!gateActive && tab === 'recon' ? 'page' : undefined}
+                        aria-keyshortcuts={
+                          reconShortcutNum !== null
+                            ? `${ariaModKey}+${reconShortcutNum}`
+                            : undefined
+                        }
+                        disabled={!liveToolsEnabled}
+                        tooltip={
+                          cachedMode
+                            ? t('ws.cached_tool_tooltip')
+                            : liveToolsEnabled
+                              ? reconShortcutLabel
+                                ? {
+                                    children: renderShortcutTooltip(
+                                      t('nav.recon'),
+                                      reconShortcutLabel
+                                    ),
+                                  }
+                                : t('nav.recon')
+                              : t('recon.offline')
+                        }
+                        data-testid="site-nav-recon"
+                        onClick={() => switchTab('recon')}
+                      >
+                        <HugeiconsIcon icon={BinocularsIcon} strokeWidth={2} />
+                        <span>{t('nav.recon')}</span>
+                        {reconShortcutLabel &&
+                          renderSidebarKbd(reconShortcutLabel, liveToolsEnabled)}
+                      </SidebarMenuButton>
+                    );
+                  })()}
+                </SidebarMenuItem>
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+
+          {(site?.runtime === 'java' || site?.runtime === 'dotnet') && (
+            <SidebarGroup
+              data-scroll-group={t('nav.site_runtime')}
+              data-testid="site-nav-group-runtime"
+            >
+              <SidebarGroupLabel>{t('nav.site_runtime')}</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenu>
                   <SidebarMenuItem>
-                    <SidebarMenuButton
-                      isActive={!gateActive && tab === 'container'}
-                      aria-current={!gateActive && tab === 'container' ? 'page' : undefined}
-                      aria-keyshortcuts={`${ariaModKey}+8`}
-                      disabled={!liveToolsEnabled}
-                      tooltip={
-                        cachedMode
-                          ? t('ws.cached_tool_tooltip')
-                          : liveToolsEnabled
-                            ? {
-                                children: renderShortcutTooltip(
-                                  t('nav.container'),
-                                  `${modKeyLabel}8`
-                                ),
-                              }
-                            : site.runtime === 'java'
-                              ? t('jc.offline')
-                              : t('dc.offline')
-                      }
-                      data-testid="site-nav-container"
-                      onClick={() => switchTab('container')}
-                    >
-                      <HugeiconsIcon icon={Database01Icon} strokeWidth={2} />
-                      <span>{t('nav.container')}</span>
-                      {renderSidebarKbd(`${modKeyLabel}8`, liveToolsEnabled && !showContainerBadge)}
-                    </SidebarMenuButton>
+                    {(() => {
+                      const containerShortcutNum = getWorkspaceTabShortcutNumber(
+                        site?.runtime,
+                        'container'
+                      );
+                      const containerShortcutLabel =
+                        containerShortcutNum !== null
+                          ? `${modKeyLabel}${containerShortcutNum}`
+                          : null;
+                      return (
+                        <SidebarMenuButton
+                          isActive={!gateActive && tab === 'container'}
+                          aria-current={!gateActive && tab === 'container' ? 'page' : undefined}
+                          aria-keyshortcuts={
+                            containerShortcutNum !== null
+                              ? `${ariaModKey}+${containerShortcutNum}`
+                              : undefined
+                          }
+                          disabled={!liveToolsEnabled}
+                          tooltip={
+                            cachedMode
+                              ? t('ws.cached_tool_tooltip')
+                              : liveToolsEnabled
+                                ? containerShortcutLabel
+                                  ? {
+                                      children: renderShortcutTooltip(
+                                        t('nav.container'),
+                                        containerShortcutLabel
+                                      ),
+                                    }
+                                  : t('nav.container')
+                                : site.runtime === 'java'
+                                  ? t('jc.offline')
+                                  : t('dc.offline')
+                          }
+                          data-testid="site-nav-container"
+                          onClick={() => switchTab('container')}
+                        >
+                          <HugeiconsIcon icon={Database01Icon} strokeWidth={2} />
+                          <span>{t('nav.container')}</span>
+                          {containerShortcutLabel &&
+                            renderSidebarKbd(
+                              containerShortcutLabel,
+                              liveToolsEnabled && !showContainerBadge
+                            )}
+                        </SidebarMenuButton>
+                      );
+                    })()}
                     {showContainerBadge && (
                       <SidebarMenuBadge
                         aria-label={t('ws.badge_cached_count', {
@@ -2737,129 +2813,140 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                       </SidebarMenuBadge>
                     )}
                   </SidebarMenuItem>
-                )}
-                {site?.runtime === 'java' && (
-                  <SidebarMenuItem>
-                    {(() => {
-                      const javaExecShortcutNum = getWorkspaceTabShortcutNumber(
-                        site?.runtime,
-                        'java_exec'
-                      );
-                      const javaExecShortcutLabel =
-                        javaExecShortcutNum !== null
-                          ? `${modKeyLabel}${javaExecShortcutNum}`
-                          : null;
-                      return (
-                        <SidebarMenuButton
-                          isActive={!gateActive && tab === 'java_exec'}
-                          aria-current={!gateActive && tab === 'java_exec' ? 'page' : undefined}
-                          aria-keyshortcuts={
-                            javaExecShortcutNum !== null
-                              ? `${ariaModKey}+${javaExecShortcutNum}`
-                              : undefined
-                          }
-                          disabled={!liveToolsEnabled}
-                          tooltip={
-                            cachedMode
-                              ? t('ws.cached_tool_tooltip')
-                              : liveToolsEnabled
-                                ? javaExecShortcutLabel
-                                  ? {
-                                      children: renderShortcutTooltip(
-                                        t('nav.java_exec'),
-                                        javaExecShortcutLabel
-                                      ),
-                                    }
-                                  : t('nav.java_exec')
-                                : t('je.offline')
-                          }
-                          data-testid="site-nav-java-exec"
-                          onClick={() => switchTab('java_exec')}
+                  {site?.runtime === 'java' && (
+                    <SidebarMenuItem>
+                      {(() => {
+                        const javaExecShortcutNum = getWorkspaceTabShortcutNumber(
+                          site?.runtime,
+                          'java_exec'
+                        );
+                        const javaExecShortcutLabel =
+                          javaExecShortcutNum !== null
+                            ? `${modKeyLabel}${javaExecShortcutNum}`
+                            : null;
+                        return (
+                          <SidebarMenuButton
+                            isActive={!gateActive && tab === 'java_exec'}
+                            aria-current={!gateActive && tab === 'java_exec' ? 'page' : undefined}
+                            aria-keyshortcuts={
+                              javaExecShortcutNum !== null
+                                ? `${ariaModKey}+${javaExecShortcutNum}`
+                                : undefined
+                            }
+                            disabled={!liveToolsEnabled}
+                            tooltip={
+                              cachedMode
+                                ? t('ws.cached_tool_tooltip')
+                                : liveToolsEnabled
+                                  ? javaExecShortcutLabel
+                                    ? {
+                                        children: renderShortcutTooltip(
+                                          t('nav.java_exec'),
+                                          javaExecShortcutLabel
+                                        ),
+                                      }
+                                    : t('nav.java_exec')
+                                  : t('je.offline')
+                            }
+                            data-testid="site-nav-java-exec"
+                            onClick={() => switchTab('java_exec')}
+                          >
+                            <HugeiconsIcon icon={CodeIcon} strokeWidth={2} />
+                            <span>{t('nav.java_exec')}</span>
+                            {javaExecShortcutLabel &&
+                              renderSidebarKbd(
+                                javaExecShortcutLabel,
+                                liveToolsEnabled && !showJavaExecBadge
+                              )}
+                          </SidebarMenuButton>
+                        );
+                      })()}
+                      {showJavaExecBadge && (
+                        <SidebarMenuBadge
+                          aria-label={t('ws.badge_cached_count', {
+                            count: cacheSummary?.java_exec ?? 0,
+                          })}
+                          data-testid="site-nav-java-exec-cache-count"
                         >
-                          <HugeiconsIcon icon={CodeIcon} strokeWidth={2} />
-                          <span>{t('nav.java_exec')}</span>
-                          {javaExecShortcutLabel &&
-                            renderSidebarKbd(
-                              javaExecShortcutLabel,
-                              liveToolsEnabled && !showJavaExecBadge
-                            )}
-                        </SidebarMenuButton>
-                      );
-                    })()}
-                    {showJavaExecBadge && (
-                      <SidebarMenuBadge
-                        aria-label={t('ws.badge_cached_count', {
-                          count: cacheSummary?.java_exec ?? 0,
-                        })}
-                        data-testid="site-nav-java-exec-cache-count"
-                      >
-                        {cacheSummary?.java_exec}
-                      </SidebarMenuBadge>
-                    )}
-                  </SidebarMenuItem>
-                )}
-                {site?.runtime === 'java' && (
-                  <SidebarMenuItem>
-                    {(() => {
-                      const javaInspectorShortcutNum = getWorkspaceTabShortcutNumber(
-                        site?.runtime,
-                        'java_inspector'
-                      );
-                      const javaInspectorShortcutLabel =
-                        javaInspectorShortcutNum !== null
-                          ? `${modKeyLabel}${javaInspectorShortcutNum}`
-                          : null;
-                      return (
-                        <SidebarMenuButton
-                          isActive={!gateActive && tab === 'java_inspector'}
-                          aria-current={
-                            !gateActive && tab === 'java_inspector' ? 'page' : undefined
-                          }
-                          aria-keyshortcuts={
-                            javaInspectorShortcutNum !== null
-                              ? `${ariaModKey}+${javaInspectorShortcutNum}`
-                              : undefined
-                          }
-                          disabled={!liveToolsEnabled}
-                          tooltip={
-                            cachedMode
-                              ? t('ws.cached_tool_tooltip')
-                              : liveToolsEnabled
-                                ? javaInspectorShortcutLabel
-                                  ? {
-                                      children: renderShortcutTooltip(
-                                        t('nav.java_inspector'),
-                                        javaInspectorShortcutLabel
-                                      ),
-                                    }
-                                  : t('nav.java_inspector')
-                                : t('ji.offline')
-                          }
-                          data-testid="site-nav-java-inspector"
-                          onClick={() => switchTab('java_inspector')}
+                          {cacheSummary?.java_exec}
+                        </SidebarMenuBadge>
+                      )}
+                    </SidebarMenuItem>
+                  )}
+                  {site?.runtime === 'java' && (
+                    <SidebarMenuItem>
+                      {(() => {
+                        const javaInspectorShortcutNum = getWorkspaceTabShortcutNumber(
+                          site?.runtime,
+                          'java_inspector'
+                        );
+                        const javaInspectorShortcutLabel =
+                          javaInspectorShortcutNum !== null
+                            ? `${modKeyLabel}${javaInspectorShortcutNum}`
+                            : null;
+                        return (
+                          <SidebarMenuButton
+                            isActive={!gateActive && tab === 'java_inspector'}
+                            aria-current={
+                              !gateActive && tab === 'java_inspector' ? 'page' : undefined
+                            }
+                            aria-keyshortcuts={
+                              javaInspectorShortcutNum !== null
+                                ? `${ariaModKey}+${javaInspectorShortcutNum}`
+                                : undefined
+                            }
+                            disabled={!liveToolsEnabled}
+                            tooltip={
+                              cachedMode
+                                ? t('ws.cached_tool_tooltip')
+                                : liveToolsEnabled
+                                  ? javaInspectorShortcutLabel
+                                    ? {
+                                        children: renderShortcutTooltip(
+                                          t('nav.java_inspector'),
+                                          javaInspectorShortcutLabel
+                                        ),
+                                      }
+                                    : t('nav.java_inspector')
+                                  : t('ji.offline')
+                            }
+                            data-testid="site-nav-java-inspector"
+                            onClick={() => switchTab('java_inspector')}
+                          >
+                            <HugeiconsIcon icon={Activity01Icon} strokeWidth={2} />
+                            <span>{t('nav.java_inspector')}</span>
+                            {javaInspectorShortcutLabel &&
+                              renderSidebarKbd(
+                                javaInspectorShortcutLabel,
+                                liveToolsEnabled && !showJavaInspectorBadge
+                              )}
+                          </SidebarMenuButton>
+                        );
+                      })()}
+                      {showJavaInspectorBadge && (
+                        <SidebarMenuBadge
+                          aria-label={t('ws.badge_cached_count', {
+                            count: cacheSummary?.java_inspector ?? 0,
+                          })}
+                          data-testid="site-nav-java-inspector-cache-count"
                         >
-                          <HugeiconsIcon icon={Activity01Icon} strokeWidth={2} />
-                          <span>{t('nav.java_inspector')}</span>
-                          {javaInspectorShortcutLabel &&
-                            renderSidebarKbd(
-                              javaInspectorShortcutLabel,
-                              liveToolsEnabled && !showJavaInspectorBadge
-                            )}
-                        </SidebarMenuButton>
-                      );
-                    })()}
-                    {showJavaInspectorBadge && (
-                      <SidebarMenuBadge
-                        aria-label={t('ws.badge_cached_count', {
-                          count: cacheSummary?.java_inspector ?? 0,
-                        })}
-                        data-testid="site-nav-java-inspector-cache-count"
-                      >
-                        {cacheSummary?.java_inspector}
-                      </SidebarMenuBadge>
-                    )}
-                  </SidebarMenuItem>
-                )}
+                          {cacheSummary?.java_inspector}
+                        </SidebarMenuBadge>
+                      )}
+                    </SidebarMenuItem>
+                  )}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          )}
+
+          <SidebarGroup
+            data-scroll-group={t('nav.site_extensions')}
+            data-testid="site-nav-group-extensions"
+          >
+            <SidebarGroupLabel>{t('nav.site_extensions')}</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
                 <SidebarMenuItem>
                   {(() => {
                     const pluginsShortcutNum = getWorkspaceTabShortcutNumber(
@@ -2913,46 +3000,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                       {pluginsBadgeCount}
                     </SidebarMenuBadge>
                   )}
-                </SidebarMenuItem>
-                <SidebarMenuItem>
-                  {(() => {
-                    const reconShortcutNum = getWorkspaceTabShortcutNumber(site?.runtime, 'recon');
-                    const reconShortcutLabel =
-                      reconShortcutNum !== null ? `${modKeyLabel}${reconShortcutNum}` : null;
-                    return (
-                      <SidebarMenuButton
-                        isActive={!gateActive && tab === 'recon'}
-                        aria-current={!gateActive && tab === 'recon' ? 'page' : undefined}
-                        aria-keyshortcuts={
-                          reconShortcutNum !== null
-                            ? `${ariaModKey}+${reconShortcutNum}`
-                            : undefined
-                        }
-                        disabled={!liveToolsEnabled}
-                        tooltip={
-                          cachedMode
-                            ? t('ws.cached_tool_tooltip')
-                            : liveToolsEnabled
-                              ? reconShortcutLabel
-                                ? {
-                                    children: renderShortcutTooltip(
-                                      t('nav.recon'),
-                                      reconShortcutLabel
-                                    ),
-                                  }
-                                : t('nav.recon')
-                              : t('recon.offline')
-                        }
-                        data-testid="site-nav-recon"
-                        onClick={() => switchTab('recon')}
-                      >
-                        <HugeiconsIcon icon={BinocularsIcon} strokeWidth={2} />
-                        <span>{t('nav.recon')}</span>
-                        {reconShortcutLabel &&
-                          renderSidebarKbd(reconShortcutLabel, liveToolsEnabled)}
-                      </SidebarMenuButton>
-                    );
-                  })()}
                 </SidebarMenuItem>
               </SidebarMenu>
             </SidebarGroupContent>

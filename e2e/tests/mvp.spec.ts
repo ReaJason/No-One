@@ -579,34 +579,37 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     'aria-keyshortcuts',
     /(Meta|Control)\+4/
   );
-  await expect(phpPage.getByTestId('site-nav-recon')).toHaveAttribute(
-    'aria-keyshortcuts',
-    /(Meta|Control)\+9/
-  );
-  await expect(phpPage.getByTestId('site-nav-container')).toHaveCount(0);
-  await expect(phpPage.getByTestId('site-nav-plugins')).toHaveAttribute(
+  await expect(phpPage.getByTestId('site-nav-group-network').getByTestId('site-nav-recon')).toHaveAttribute(
     'aria-keyshortcuts',
     /(Meta|Control)\+8/
+  );
+  await expect(phpPage.getByTestId('site-nav-group-runtime')).toHaveCount(0);
+  await expect(phpPage.getByTestId('site-nav-container')).toHaveCount(0);
+  await expect(phpPage.getByTestId('site-nav-group-extensions').getByTestId('site-nav-plugins')).toHaveAttribute(
+    'aria-keyshortcuts',
+    /(Meta|Control)\+9/
   );
   await expect(javaPage.getByTestId('site-nav-group-core').getByTestId('site-nav-database')).toBeVisible();
   await expect(javaPage.getByTestId('site-nav-database')).toHaveAttribute(
     'aria-keyshortcuts',
     /(Meta|Control)\+4/
   );
-  await expect(javaPage.getByTestId('site-nav-container')).toBeVisible();
-  await expect(javaPage.getByTestId('site-nav-container')).toHaveAttribute(
+  await expect(javaPage.getByTestId('site-nav-group-network').getByTestId('site-nav-recon')).toHaveAttribute(
     'aria-keyshortcuts',
     /(Meta|Control)\+8/
   );
-  await expect(javaPage.getByTestId('site-nav-java-exec')).toHaveAttribute(
+  await expect(javaPage.getByTestId('site-nav-group-runtime').getByTestId('site-nav-container')).toBeVisible();
+  await expect(javaPage.getByTestId('site-nav-container')).toHaveAttribute(
     'aria-keyshortcuts',
     /(Meta|Control)\+9/
   );
+  await expect(javaPage.getByTestId('site-nav-java-exec')).not.toHaveAttribute('aria-keyshortcuts');
   await expect(javaPage.getByTestId('site-nav-java-inspector')).not.toHaveAttribute(
     'aria-keyshortcuts'
   );
-  await expect(javaPage.getByTestId('site-nav-plugins')).not.toHaveAttribute('aria-keyshortcuts');
-  await expect(javaPage.getByTestId('site-nav-recon')).not.toHaveAttribute('aria-keyshortcuts');
+  await expect(
+    javaPage.getByTestId('site-nav-group-extensions').getByTestId('site-nav-plugins')
+  ).not.toHaveAttribute('aria-keyshortcuts');
 
   await javaPage.getByTestId('site-nav-container').click();
   await expect(javaPage.getByTestId('java-container-scan-btn')).toBeVisible();

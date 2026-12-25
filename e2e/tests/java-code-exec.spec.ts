@@ -274,25 +274,50 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
     expect(createNodeRes.status).toBe(201);
     const nodeSite = ((await createNodeRes.json()) as { site: { id: string } }).site;
 
-    // 1. Non-Java site hides site-nav-java-exec; Java site shows it, preserves ⌘9 on plugins, and renders JavaExecView
+    // 1. Non-Java site hides Runtime group and keeps Extensions (Plugins) at bottom with ⌘9;
+    // Java site renders 4 sidebar groups in order (Core -> Network & Recon -> Runtime -> Extensions) with Plugins at bottom.
     await page.goto(`${server.baseURL}/sites/${nodeSite.id}`);
     await expect(page.getByTestId('site-nav-diagnostics')).toBeVisible();
+    await expect(page.getByTestId('site-nav-group-runtime')).toHaveCount(0);
     await expect(page.getByTestId('site-nav-java-exec')).toHaveCount(0);
+    await expect(
+      page.getByTestId('site-nav-group-extensions').getByTestId('site-nav-plugins')
+    ).toHaveAttribute('aria-keyshortcuts', /^(Meta|Control)\+9$/);
+    const nodeGroupIds = await page
+      .locator('[data-testid^="site-nav-group-"]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')));
+    expect(nodeGroupIds).toEqual([
+      'site-nav-group-core',
+      'site-nav-group-network',
+      'site-nav-group-extensions',
+    ]);
 
     await page.goto(`${server.baseURL}/sites/${javaSite.id}`);
-    const navBtn = page.getByTestId('site-nav-java-exec');
+    const navBtn = page.getByTestId('site-nav-group-runtime').getByTestId('site-nav-java-exec');
     await expect(navBtn).toBeVisible();
-    await expect(page.getByTestId('site-nav-container')).toHaveAttribute(
-      'aria-keyshortcuts',
-      /^(Meta|Control)\+8$/
-    );
-    await expect(navBtn).toHaveAttribute('aria-keyshortcuts', /^(Meta|Control)\+9$/);
+    const javaGroupIds = await page
+      .locator('[data-testid^="site-nav-group-"]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')));
+    expect(javaGroupIds).toEqual([
+      'site-nav-group-core',
+      'site-nav-group-network',
+      'site-nav-group-runtime',
+      'site-nav-group-extensions',
+    ]);
+    await expect(
+      page.getByTestId('site-nav-group-network').getByTestId('site-nav-recon')
+    ).toHaveAttribute('aria-keyshortcuts', /^(Meta|Control)\+8$/);
+    await expect(
+      page.getByTestId('site-nav-group-runtime').getByTestId('site-nav-container')
+    ).toHaveAttribute('aria-keyshortcuts', /^(Meta|Control)\+9$/);
+    await expect(navBtn).not.toHaveAttribute('aria-keyshortcuts');
     await expect(page.getByTestId('site-nav-java-inspector')).not.toHaveAttribute(
       'aria-keyshortcuts'
     );
-    await expect(page.getByTestId('site-nav-plugins')).not.toHaveAttribute('aria-keyshortcuts');
-    await expect(page.getByTestId('site-nav-recon')).not.toHaveAttribute('aria-keyshortcuts');
-    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Digit9' : 'Control+Digit9');
+    await expect(
+      page.getByTestId('site-nav-group-extensions').getByTestId('site-nav-plugins')
+    ).not.toHaveAttribute('aria-keyshortcuts');
+    await navBtn.click();
     await expect(navBtn).toHaveAttribute('aria-current', 'page');
     const view = page.getByTestId('java-exec-view');
     await expect(view).toBeVisible();

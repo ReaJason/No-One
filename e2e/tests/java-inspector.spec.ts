@@ -251,9 +251,13 @@ test('Java Inspector workbench: 4 auto-loading views, CFR decompile, static fiel
     });
     expect(collectRes.ok).toBe(true);
 
-    // 1. Non-Java site hides nav item & shows unsupported-runtime empty state on direct URL.
+    // 1. Non-Java site hides Runtime group & shows unsupported-runtime empty state on direct URL, with Plugins at bottom.
     await page.goto(`${server.baseURL}/sites/${phpSite.id}?tab=java_inspector&mode=cached`);
+    await expect(page.getByTestId('site-nav-group-runtime')).toHaveCount(0);
     await expect(page.getByTestId('site-nav-java-inspector')).toHaveCount(0);
+    await expect(
+      page.getByTestId('site-nav-group-extensions').getByTestId('site-nav-plugins')
+    ).toBeVisible();
     await expect(page.getByTestId('java-inspector-unsupported-runtime')).toBeVisible();
 
     // 1b. System Diagnostics owns JVM environment & introspection probing (shown under Capabilities tab).
@@ -281,16 +285,19 @@ test('Java Inspector workbench: 4 auto-loading views, CFR decompile, static fiel
       await expect(page.getByTestId(navId)).toBeVisible();
     }
 
-    // 3. Sidebar numeric-only shortcuts: mod+8 opens container, mod+9 opens java_exec, items 10+ have no letter shortcut.
+    // 3. Sidebar numeric-only shortcuts: mod+8 opens recon, mod+9 opens container, items 10+ (java_exec, java_inspector, bottom plugins) have no shortcut.
+    await expect(page.getByTestId('site-nav-java-exec')).not.toHaveAttribute('aria-keyshortcuts');
     await expect(page.getByTestId('site-nav-java-inspector')).not.toHaveAttribute(
       'aria-keyshortcuts'
     );
-    await expect(page.getByTestId('site-nav-plugins')).not.toHaveAttribute('aria-keyshortcuts');
+    await expect(
+      page.getByTestId('site-nav-group-extensions').getByTestId('site-nav-plugins')
+    ).not.toHaveAttribute('aria-keyshortcuts');
     const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     await page.keyboard.press(`${mod}+8`);
-    await expect(page.getByTestId('site-nav-container')).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByTestId('site-nav-recon')).toHaveAttribute('aria-current', 'page');
     await page.keyboard.press(`${mod}+9`);
-    await expect(page.getByTestId('site-nav-java-exec')).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByTestId('site-nav-container')).toHaveAttribute('aria-current', 'page');
     await page.getByTestId('site-nav-java-inspector').click();
     await expect(page.getByTestId('site-nav-java-inspector')).toHaveAttribute('aria-current', 'page');
 
