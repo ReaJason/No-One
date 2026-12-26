@@ -871,10 +871,14 @@ func (s *Service) inspectJavaContainerAllLayers(ctx context.Context, site *store
 			extras = append(extras, layerSnap)
 		}
 	}
-	if len(extras) == 0 {
-		return primarySnap, nil
+	base := primarySnap
+	if len(extras) > 0 {
+		base = javacontainer.MergeSnapshots(primarySnap, extras...)
 	}
-	return javacontainer.MergeSnapshots(primarySnap, extras...), nil
+	if ctxFilter == "" {
+		base = s.MergeJavaContainerWithInstrumentTransformers(ctx, site, keys, pc, base)
+	}
+	return base, nil
 }
 
 // siteConnectionPreferences loads classified endpoint routing for a site.
@@ -5935,30 +5939,54 @@ func (s *Service) RemoveJavaComponent(ctx context.Context, actor Actor, siteID s
 		isAuxLayer = true
 	}
 
-	payload, entry, err := s.resolveJavaContainerVariantPayload(site, keys, targetSlot, targetVariant)
-	if err != nil {
-		s.logActivityWithDetails(ctx, actor, "java.container.remove", site.ID, targetLabel, "allow", errorCodeOf(err), &store.ActivityDetails{
-			Summary:   "Java container component removal failed to resolve layer artifact",
-			Params:    params,
-			AuthScope: authScope,
-			Result:    errorResultDetails(err),
-		})
-		return nil, err
+	var resp *javacontainer.SnapshotResponse
+	handledViaInstrumentHost := false
+	if norm.Type == "transformer" && s.HasActiveJavaExecHost(site.ID) {
+		instResp, instErr := s.RemoveJavaInstrumentTransformer(reqCtx, site, keys, pc, norm)
+		if instErr == nil {
+			resp = instResp
+			handledViaInstrumentHost = true
+		} else {
+			jcErr, isJCErr := errors.AsType[*javacontainer.Error](instErr)
+			if !isJCErr || (jcErr.Code != "instrumentation_required" && jcErr.Code != "capability_unavailable" && jcErr.Code != "component_not_found") {
+				s.recordJavaContainerHistory(site.ID, "remove", targetLabel, nil, instErr)
+				s.logActivityWithDetails(ctx, actor, "java.container.remove", site.ID, targetLabel, "allow", errorCodeOf(instErr), &store.ActivityDetails{
+					Summary:   "Java container component removal failed",
+					Params:    params,
+					AuthScope: authScope,
+					Result:    errorResultDetails(instErr),
+				})
+				return nil, instErr
+			}
+		}
 	}
 
-	cli := javacontainer.NewLayerClient(pc, targetSlot, payload, entry, isAuxLayer)
-	resp, err := cli.Remove(reqCtx, norm)
-	if err != nil {
-		s.recordJavaContainerHistory(site.ID, "remove", targetLabel, nil, err)
-		s.logActivityWithDetails(ctx, actor, "java.container.remove", site.ID, targetLabel, "allow", errorCodeOf(err), &store.ActivityDetails{
-			Summary:   "Java container component removal failed",
-			Params:    params,
-			AuthScope: authScope,
-			Result:    errorResultDetails(err),
-		})
-		return nil, err
+	if !handledViaInstrumentHost {
+		payload, entry, err := s.resolveJavaContainerVariantPayload(site, keys, targetSlot, targetVariant)
+		if err != nil {
+			s.logActivityWithDetails(ctx, actor, "java.container.remove", site.ID, targetLabel, "allow", errorCodeOf(err), &store.ActivityDetails{
+				Summary:   "Java container component removal failed to resolve layer artifact",
+				Params:    params,
+				AuthScope: authScope,
+				Result:    errorResultDetails(err),
+			})
+			return nil, err
+		}
+
+		cli := javacontainer.NewLayerClient(pc, targetSlot, payload, entry, isAuxLayer)
+		resp, err = cli.Remove(reqCtx, norm)
+		if err != nil {
+			s.recordJavaContainerHistory(site.ID, "remove", targetLabel, nil, err)
+			s.logActivityWithDetails(ctx, actor, "java.container.remove", site.ID, targetLabel, "allow", errorCodeOf(err), &store.ActivityDetails{
+				Summary:   "Java container component removal failed",
+				Params:    params,
+				AuthScope: authScope,
+				Result:    errorResultDetails(err),
+			})
+			return nil, err
+		}
 	}
-	if isAuxLayer || len(target.JavaLayers) > 0 {
+	if isAuxLayer || len(target.JavaLayers) > 0 || handledViaInstrumentHost {
 		if merged, merr := s.inspectJavaContainerAllLayers(reqCtx, site, keys, pc, target, javacontainer.InspectRequest{ContextPath: norm.FilterCtx}); merr == nil && merged != nil {
 			merged.Removed = resp.Removed
 			merged.DurationMS += resp.DurationMS
@@ -8201,4 +8229,14 @@ func minInt64(a, b int64) int64 {
 		return a
 	}
 	return b
+}
+
+// SetCodeExecLayerOverrideForTest overrides code-exec layer payload resolution during tests
+// and returns a restore callback.
+func SetCodeExecLayerOverrideForTest(fn func(layerID string) ([]byte, error)) func() {
+	prev := resolveCodeExecLayerOverride
+	resolveCodeExecLayerOverride = fn
+	return func() {
+		resolveCodeExecLayerOverride = prev
+	}
 }

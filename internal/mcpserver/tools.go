@@ -1532,7 +1532,7 @@ type listJavaComponentsArgs struct {
 	SiteID         string   `json:"site_id" jsonschema:"Target Java site ID (requires per-site container:read authorization)"`
 	ContextPath    string   `json:"context_path,omitempty" jsonschema:"Optional context path filter (e.g. '/' or '/app'); empty lists all contexts"`
 	SuspiciousOnly bool     `json:"suspicious_only,omitempty" jsonschema:"When true, return only components flagged as suspicious"`
-	Types          []string `json:"types,omitempty" jsonschema:"Optional list of component types to include (e.g. filter, servlet, listener, controller, agent)"`
+	Types          []string `json:"types,omitempty" jsonschema:"Optional list of component types to include (e.g. filter, servlet, listener, controller, agent, transformer)"`
 	Query          string   `json:"query,omitempty" jsonschema:"Optional case-insensitive substring filter across component name, class, path, loader, and metadata"`
 }
 
@@ -1593,20 +1593,21 @@ func javaComponentMatchesQuery(comp javacontainer.ComponentEntry, lowerQuery str
 }
 
 type removeJavaComponentArgs struct {
-	SiteID      string `json:"site_id" jsonschema:"Target Java site ID (requires per-site container:manage authorization)"`
-	Type        string `json:"type" jsonschema:"Component type: servlet, filter, listener, valve, customizer, websocket, interceptor, controller, webflux_filter, webflux_handler_method, webflux_handler_function, netty_handler, or agent"`
-	ContextPath string `json:"context_path" jsonschema:"Context path (e.g. '/' or '/app')"`
-	Scope       string `json:"scope,omitempty" jsonschema:"Optional pipeline scope: context, host, engine, connector, pipeline, application, or jvm"`
-	Name        string `json:"name,omitempty" jsonschema:"Component name (required for servlet and filter)"`
-	ClassName   string `json:"class_name,omitempty" jsonschema:"Fully qualified component class name"`
-	Force       bool   `json:"force,omitempty" jsonschema:"Force removal even when the component is serving the active NoOne session (warning: disconnects the endpoint)"`
+	SiteID             string   `json:"site_id" jsonschema:"Target Java site ID (requires per-site container:manage authorization)"`
+	Type               string   `json:"type" jsonschema:"Component type: servlet, filter, listener, valve, customizer, websocket, interceptor, controller, webflux_filter, webflux_handler_method, webflux_handler_function, netty_handler, agent, or transformer"`
+	ContextPath        string   `json:"context_path" jsonschema:"Context path (e.g. '/' or '/app')"`
+	Scope              string   `json:"scope,omitempty" jsonschema:"Optional pipeline scope: context, host, engine, connector, pipeline, application, or jvm"`
+	Name               string   `json:"name,omitempty" jsonschema:"Component name (required for servlet and filter)"`
+	ClassName          string   `json:"class_name,omitempty" jsonschema:"Fully qualified component class name"`
+	RetransformClasses []string `json:"retransform_classes,omitempty" jsonschema:"Optional class FQCNs to retransform after removing a transformer component"`
+	Force              bool     `json:"force,omitempty" jsonschema:"Force removal even when the component is serving the active NoOne session (warning: disconnects the endpoint)"`
 }
 
 func (s *Server) javaContainerTools() []ToolSpec {
 	return []ToolSpec{
 		newToolSpec(
 			"list_java_components",
-			"List active Java web container and framework components (Servlets, Filters, Listeners, Valves, Jetty Customizers, WebSockets, Spring MVC Interceptors/Controllers, Spring WebFlux WebFilters/Handlers, Netty Handlers, and JVM Agents) via the split java.container plugin (requires container:read authorization).",
+			"List active Java web container and framework components (Servlets, Filters, Listeners, Valves, Jetty Customizers, WebSockets, Spring MVC Interceptors/Controllers, Spring WebFlux WebFilters/Handlers, Netty Handlers, JVM Agents, and ClassFileTransformers) via the split java.container plugin (requires container:read authorization).",
 			"java_container",
 			app.ScopeJavaContainerRead,
 			[]string{"java.container.list", "mcp.list_java_components"},
@@ -1652,7 +1653,7 @@ func (s *Server) javaContainerTools() []ToolSpec {
 		),
 		newToolSpec(
 			"remove_java_component",
-			"Unregister and remove a live Java container or framework component (Servlet, Filter, Listener, non-basic Valve, Jetty Customizer, WebSocket, Spring MVC Interceptor/Controller, Spring WebFlux WebFilter/Handler, Netty Handler, or Instrumentation Agent) via the split java.container plugin (requires container:manage authorization).",
+			"Unregister and remove a live Java container or framework component (Servlet, Filter, Listener, non-basic Valve, Jetty Customizer, WebSocket, Spring MVC Interceptor/Controller, Spring WebFlux WebFilter/Handler, Netty Handler, Instrumentation Agent, or ClassFileTransformer) via the split java.container plugin (requires container:manage authorization).",
 			"java_container",
 			app.ScopeJavaContainerWrite,
 			[]string{"java.container.remove", "mcp.remove_java_component"},
@@ -1665,12 +1666,13 @@ func (s *Server) javaContainerTools() []ToolSpec {
 					return denied, nil, nil
 				}
 				resp, err := s.app.RemoveJavaComponent(ctx, actor, args.SiteID, javacontainer.RemoveRequest{
-					Type:        args.Type,
-					ContextPath: args.ContextPath,
-					Scope:       args.Scope,
-					Name:        args.Name,
-					ClassName:   args.ClassName,
-					Force:       args.Force,
+					Type:               args.Type,
+					ContextPath:        args.ContextPath,
+					Scope:              args.Scope,
+					Name:               args.Name,
+					ClassName:          args.ClassName,
+					RetransformClasses: args.RetransformClasses,
+					Force:              args.Force,
 				})
 				if err != nil {
 					if errors.Is(err, store.ErrNotFound) {
@@ -1818,6 +1820,7 @@ type runJavaSnippetArgs struct {
 	ClasspathJarB64      string               `json:"classpath_jar_b64,omitempty" jsonschema:"Optional base64-encoded compile-time classpath JAR"`
 	TargetRelease        int                  `json:"target_release,omitempty" jsonschema:"Optional bytecode target release (5, 6, 7, 8, 11, 17, 21); auto-aligned to target JVM when omitted"`
 	AllowDefaultToString *bool                `json:"allow_default_to_string,omitempty" jsonschema:"Allow class mode snippets that do not override Object.toString()"`
+	AutoStub             *bool                `json:"auto_stub,omitempty" jsonschema:"Automatically fetch missing remote class signatures and synthesize ECJ stub JARs (default true)"`
 	CompileOnly          bool                 `json:"compile_only,omitempty" jsonschema:"When true, compile locally with ECJ and cache the artifact without executing on the target"`
 	TimeoutMS            uint32               `json:"timeout_ms,omitempty" jsonschema:"Execution timeout in milliseconds (default 10000, max 60000)"`
 }
@@ -1986,6 +1989,54 @@ type executeNativePEArgs struct {
 	TimeoutMS   uint32 `json:"timeout_ms,omitempty" jsonschema:"Timeout in milliseconds (default 10000, max 60000)"`
 }
 
+type inspectJavaInstrumentationArgs struct {
+	SiteID      string `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:read authorization)"`
+	StagingPath string `json:"staging_path,omitempty" jsonschema:"Optional target staging directory path hint checked against allowed_roots"`
+}
+
+type manageJavaInstrumentationArgs struct {
+	SiteID             string   `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:manage authorization)"`
+	Action             string   `json:"action" jsonschema:"Instrumentation action: bootstrap, jpms_open, hotswap (or redefine), transformers_list, or transformers_remove"`
+	Channel            string   `json:"channel,omitempty" jsonschema:"Bootstrap channel: auto (default), attach, or jvmti_jna"`
+	StagingPath        string   `json:"staging_path,omitempty" jsonschema:"Optional staging directory path for bootstrap Agent JAR (checked against allowed_roots)"`
+	Module             string   `json:"module,omitempty" jsonschema:"Target JPMS module name for jpms_open (e.g. java.base)"`
+	Package            string   `json:"package,omitempty" jsonschema:"Target JPMS package name for jpms_open (e.g. java.lang)"`
+	Packages           []string `json:"packages,omitempty" jsonschema:"Optional list of JPMS packages to open for jpms_open"`
+	TargetClass        string   `json:"target_class,omitempty" jsonschema:"Optional target class FQCN whose module is opened in jpms_open"`
+	ClassName          string   `json:"class_name,omitempty" jsonschema:"Target class FQCN for hotswap or transformer class name for transformers_remove"`
+	Name               string   `json:"name,omitempty" jsonschema:"Optional transformer component name for transformers_remove"`
+	LoaderID           string   `json:"loader_id,omitempty" jsonschema:"Optional ClassLoader ID disambiguator for hotswap"`
+	ClassBytesB64      string   `json:"class_bytes_b64,omitempty" jsonschema:"Base64-encoded replacement .class bytes for hotswap"`
+	ClassBytesHex      string   `json:"class_bytes_hex,omitempty" jsonschema:"Hex-encoded replacement .class bytes for hotswap"`
+	ArtifactID         string   `json:"artifact_id,omitempty" jsonschema:"Cached snippet artifact ID containing compiled replacement .class bytes for hotswap"`
+	TransformerHash    string   `json:"transformer_hash,omitempty" jsonschema:"Optional identity hash of the ClassFileTransformer to remove"`
+	RetransformClasses []string `json:"retransform_classes,omitempty" jsonschema:"Optional class FQCNs to retransform after removing a ClassFileTransformer"`
+	Force              bool     `json:"force,omitempty" jsonschema:"Force transformer removal when applicable"`
+	TimeoutMS          uint32   `json:"timeout_ms,omitempty" jsonschema:"Execution timeout in milliseconds (default 30000, max 180000)"`
+}
+
+type harvestJavaSecretsArgs struct {
+	SiteID     string   `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:read authorization)"`
+	Categories []string `json:"categories,omitempty" jsonschema:"Optional categories to scan: env, config_center, jwt, session, cloud_aksk, redis (defaults to all)"`
+	MaxItems   int      `json:"max_items,omitempty" jsonschema:"Maximum secret items to return (default 500, max 2000)"`
+	Filter     string   `json:"filter,omitempty" jsonschema:"Optional case-insensitive substring filter across secret keys, values, and sources"`
+	TimeoutMS  uint32   `json:"timeout_ms,omitempty" jsonschema:"Scan timeout in milliseconds (default 25000, max 180000)"`
+}
+
+type javaRedisExecArgs struct {
+	SiteID        string   `json:"site_id" jsonschema:"Target Java site ID"`
+	RedisHandleID string   `json:"redis_handle_id,omitempty" jsonschema:"Optional live Redis handle ID discovered by harvest_java_secrets for credential-free reuse"`
+	Host          string   `json:"host,omitempty" jsonschema:"Redis host when redis_handle_id is omitted (default 127.0.0.1)"`
+	Port          int      `json:"port,omitempty" jsonschema:"Redis port when redis_handle_id is omitted (default 6379)"`
+	Username      string   `json:"username,omitempty" jsonschema:"Optional Redis ACL username for direct RESP2 socket connection"`
+	Password      string   `json:"password,omitempty" jsonschema:"Optional Redis password for direct RESP2 socket connection"`
+	Database      int      `json:"database,omitempty" jsonschema:"Redis logical database index (default 0)"`
+	SSL           bool     `json:"ssl,omitempty" jsonschema:"Use TLS/SSL for direct RESP2 socket connection"`
+	Command       string   `json:"command" jsonschema:"Redis command name or command line (read-only allowlist enforced by inspect_java_redis)"`
+	Args          []string `json:"args,omitempty" jsonschema:"Optional explicit Redis command arguments"`
+	TimeoutMS     uint32   `json:"timeout_ms,omitempty" jsonschema:"Command timeout in milliseconds (default 5000, max 30000)"`
+}
+
 var allowedJNABridgeToolActions = map[string]bool{
 	"status":          true,
 	"list_handles":    true,
@@ -2142,6 +2193,7 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 						TargetRelease:   args.TargetRelease,
 						ClasspathJarB64: args.ClasspathJarB64,
 						Parent:          parent,
+						AutoStub:        args.AutoStub,
 					})
 					if err != nil {
 						if errors.Is(err, store.ErrNotFound) {
@@ -2166,6 +2218,7 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 					TargetRelease:   args.TargetRelease,
 					ClasspathJarB64: args.ClasspathJarB64,
 					ObjectHandle:    args.ObjectHandle,
+					AutoStub:        args.AutoStub,
 					TimeoutMS:       args.TimeoutMS,
 				}
 				if args.AllowDefaultToString != nil {
@@ -2584,6 +2637,206 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 				return nil, toMap(resp), nil
 			},
 		),
+		newToolSpec(
+			"inspect_java_instrumentation",
+			"Inspect target JVM runtime instrumentation state (Instrumentation/JVMTI availability, channel, capabilities, and active ClassFileTransformers) without triggering disk bootstrap. Requires codeexec:read authorization.",
+			"java_code_exec",
+			app.ScopeCodeExecRead,
+			[]string{"java.code_exec.instrument.status", "mcp.inspect_java_instrumentation"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args inspectJavaInstrumentationArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				staging := strings.TrimSpace(args.StagingPath)
+				allowedRoots, denied := s.authorizePluginTool(ctx, actor, "inspect_java_instrumentation", args.SiteID, staging, app.ScopeCodeExecRead)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				if staging != "" && len(allowedRoots) > 0 {
+					if err := checkJavaExecMCPAllowedRoots(staging, allowedRoots); err != nil {
+						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.inspect_java_instrumentation", args.SiteID, staging, "path_not_allowed", &store.ActivityDetails{
+							Summary:    "MCP instrumentation staging_path denied outside allowed_roots",
+							TargetPath: staging,
+							Params:     map[string]any{"staging_path": staging},
+							AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeCodeExecRead, AllowedRoots: allowedRoots},
+							Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
+						})
+						return errToolResult(err), nil, nil
+					}
+				}
+				resp, err := s.app.InspectJavaInstrumentation(ctx, actor, args.SiteID, app.JavaInstrumentStatusInput{StagingPath: staging})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"manage_java_instrumentation",
+			"Bootstrap dual-channel JVM Instrumentation/JVMTI (attach or jvmti_jna), open JPMS modules, list/remove ClassFileTransformers, or HotSwap live classes via redefineClasses. Requires codeexec:manage authorization.",
+			"java_code_exec",
+			app.ScopeCodeExecManage,
+			[]string{
+				"java.code_exec.instrument.bootstrap",
+				"java.code_exec.instrument.jpms_open",
+				"java.code_exec.instrument.hotswap",
+				"java.code_exec.instrument.transformers_list",
+				"java.code_exec.instrument.transformers_remove",
+				"mcp.manage_java_instrumentation",
+			},
+			func(ctx context.Context, req *mcp.CallToolRequest, args manageJavaInstrumentationArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				staging := strings.TrimSpace(args.StagingPath)
+				target := staging
+				if target == "" {
+					target = firstNonEmptyStr(strings.TrimSpace(args.ClassName), strings.TrimSpace(args.Module), strings.TrimSpace(args.Action))
+				}
+				allowedRoots, denied := s.authorizePluginTool(ctx, actor, "manage_java_instrumentation", args.SiteID, target, app.ScopeCodeExecManage)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				if staging != "" && len(allowedRoots) > 0 {
+					if err := checkJavaExecMCPAllowedRoots(staging, allowedRoots); err != nil {
+						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.manage_java_instrumentation", args.SiteID, staging, "path_not_allowed", &store.ActivityDetails{
+							Summary:    "MCP instrumentation staging_path denied outside allowed_roots",
+							TargetPath: staging,
+							Params:     map[string]any{"staging_path": staging, "action": args.Action},
+							AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeCodeExecManage, AllowedRoots: allowedRoots},
+							Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
+							HighRisk:   true,
+						})
+						return errToolResult(err), nil, nil
+					}
+				}
+				resp, err := s.app.ManageJavaInstrumentation(ctx, actor, args.SiteID, app.JavaInstrumentActionInput{
+					Action:             args.Action,
+					Channel:            args.Channel,
+					StagingPath:        staging,
+					Module:             args.Module,
+					Package:            args.Package,
+					Packages:           args.Packages,
+					TargetClass:        args.TargetClass,
+					ClassName:          args.ClassName,
+					Name:               args.Name,
+					LoaderID:           args.LoaderID,
+					ClassBytesB64:      args.ClassBytesB64,
+					ClassBytesHex:      args.ClassBytesHex,
+					ArtifactID:         args.ArtifactID,
+					TransformerHash:    args.TransformerHash,
+					RetransformClasses: args.RetransformClasses,
+					Force:              args.Force,
+					TimeoutMS:          args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"harvest_java_secrets",
+			"Harvest plaintext secrets from target JVM memory across Spring Environment, Nacos/Apollo/ConfigServer/Consul, JWT/Sa-Token, active Sessions, cloud AK/SK/STS, and Redis handles (full plaintext visibility; requires codeexec:read authorization).",
+			"java_code_exec",
+			app.ScopeCodeExecRead,
+			[]string{"java.code_exec.secrets.scan", "mcp.harvest_java_secrets"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args harvestJavaSecretsArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "harvest_java_secrets", args.SiteID, strings.TrimSpace(args.Filter), app.ScopeCodeExecRead); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.HarvestJavaSecrets(ctx, actor, args.SiteID, app.JavaSecretsScanInput{
+					Categories: args.Categories,
+					MaxItems:   args.MaxItems,
+					Filter:     args.Filter,
+					TimeoutMS:  args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"inspect_java_redis",
+			"Execute read-only Redis inspection commands via live in-memory Redis handle reuse (RedisConnectionFactory/JedisPool/RedissonClient) or direct RESP2 socket. Rejects write/admin commands with read_only_violation. Requires codeexec:read authorization.",
+			"java_code_exec",
+			app.ScopeCodeExecRead,
+			[]string{"java.code_exec.redis.read", "mcp.inspect_java_redis"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args javaRedisExecArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "inspect_java_redis", args.SiteID, strings.TrimSpace(args.Command), app.ScopeCodeExecRead); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.InspectJavaRedis(ctx, actor, args.SiteID, app.JavaRedisExecInput{
+					RedisHandleID: args.RedisHandleID,
+					Host:          args.Host,
+					Port:          args.Port,
+					Username:      args.Username,
+					Password:      args.Password,
+					Database:      args.Database,
+					SSL:           args.SSL,
+					Command:       args.Command,
+					Args:          args.Args,
+					TimeoutMS:     args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"exec_java_redis",
+			"Execute any Redis command (including mutating and administrative commands) via live in-memory Redis handle reuse or direct RESP2 socket. Requires codeexec:manage authorization.",
+			"java_code_exec",
+			app.ScopeCodeExecManage,
+			[]string{"java.code_exec.redis.exec", "mcp.exec_java_redis"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args javaRedisExecArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "exec_java_redis", args.SiteID, strings.TrimSpace(args.Command), app.ScopeCodeExecManage); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.ExecJavaRedis(ctx, actor, args.SiteID, app.JavaRedisExecInput{
+					RedisHandleID: args.RedisHandleID,
+					Host:          args.Host,
+					Port:          args.Port,
+					Username:      args.Username,
+					Password:      args.Password,
+					Database:      args.Database,
+					SSL:           args.SSL,
+					Command:       args.Command,
+					Args:          args.Args,
+					TimeoutMS:     args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
 	}
 }
 
@@ -2640,19 +2893,24 @@ type searchJavaObjectsArgs struct {
 }
 
 type searchJavaClassesArgs struct {
-	SiteID     string `json:"site_id" jsonschema:"Target Java site ID (requires inspector:read authorization)"`
-	Action     string `json:"action,omitempty" jsonschema:"Operation: search (default), info, bytecode, or decompile"`
-	Pattern    string `json:"pattern,omitempty" jsonschema:"Class name pattern for search"`
-	Match      string `json:"match,omitempty" jsonschema:"Match mode: contains (default), exact, prefix, or glob"`
-	ClassName  string `json:"class_name,omitempty" jsonschema:"Fully qualified class name for info/bytecode/decompile"`
-	LoaderID   string `json:"loader_id,omitempty" jsonschema:"Optional ClassLoader ID disambiguator"`
-	Source     string `json:"source,omitempty" jsonschema:"Search source: all (default), loaded, observed, or classpath"`
-	Page       int    `json:"page,omitempty" jsonschema:"1-indexed page number for search"`
-	PageSize   int    `json:"page_size,omitempty" jsonschema:"Page size for search"`
-	MaxMembers int    `json:"max_members,omitempty" jsonschema:"Max fields/methods for info"`
-	MaxBytes   int    `json:"max_bytes,omitempty" jsonschema:"Max raw bytecode size in bytes for bytecode/decompile"`
-	Offset     int    `json:"offset,omitempty" jsonschema:"Optional byte offset for chunked bytecode retrieval"`
-	ChunkBytes int    `json:"chunk_bytes,omitempty" jsonschema:"Optional chunk size in bytes (up to 196608) for chunked bytecode retrieval"`
+	SiteID         string   `json:"site_id" jsonschema:"Target Java site ID (requires inspector:read authorization)"`
+	Action         string   `json:"action,omitempty" jsonschema:"Operation: search (default), info, bytecode, decompile, tamper_check, or stub_metadata"`
+	Pattern        string   `json:"pattern,omitempty" jsonschema:"Class name pattern for search"`
+	Match          string   `json:"match,omitempty" jsonschema:"Match mode: contains (default), exact, prefix, or glob"`
+	ClassName      string   `json:"class_name,omitempty" jsonschema:"Fully qualified class name for info/bytecode/decompile/tamper_check/stub_metadata"`
+	ClassNames     []string `json:"class_names,omitempty" jsonschema:"Optional list of fully qualified class names for stub_metadata"`
+	LoaderID       string   `json:"loader_id,omitempty" jsonschema:"Optional ClassLoader ID disambiguator"`
+	Source         string   `json:"source,omitempty" jsonschema:"Search source: all (default), loaded, observed, or classpath"`
+	BytecodeSource string   `json:"bytecode_source,omitempty" jsonschema:"Bytecode source for bytecode/decompile: auto (default), memory, or disk"`
+	TamperCheck    bool     `json:"tamper_check,omitempty" jsonschema:"When true, compare live JVM memory bytecode against disk bytecode (SHA-256 and CFR diff)"`
+	Page           int      `json:"page,omitempty" jsonschema:"1-indexed page number for search"`
+	PageSize       int      `json:"page_size,omitempty" jsonschema:"Page size for search"`
+	MaxMembers     int      `json:"max_members,omitempty" jsonschema:"Max fields/methods for info"`
+	MaxBytes       int      `json:"max_bytes,omitempty" jsonschema:"Max raw bytecode size in bytes for bytecode/decompile/tamper_check"`
+	Offset         int      `json:"offset,omitempty" jsonschema:"Optional byte offset for chunked bytecode retrieval"`
+	ChunkBytes     int      `json:"chunk_bytes,omitempty" jsonschema:"Optional chunk size in bytes (up to 196608) for chunked bytecode retrieval"`
+	MaxDepth       int      `json:"max_depth,omitempty" jsonschema:"Optional superclass/interface closure depth for stub_metadata (0-2)"`
+	MaxClasses     int      `json:"max_classes,omitempty" jsonschema:"Optional maximum stub classes returned for stub_metadata (1-128)"`
 }
 
 type inspectJavaClassloadersArgs struct {
@@ -2906,7 +3164,7 @@ func (s *Server) javaInspectorTools() []ToolSpec {
 		),
 		newToolSpec(
 			"search_java_classes",
-			"Search loaded/classpath classes, inspect class metadata (including safe static field previews), fetch raw class bytecode (base64, optionally chunked), or decompile classes via local CFR 0.152. Requires inspector:read authorization.",
+			"Search loaded/classpath classes, inspect class metadata (including safe static field previews), fetch raw class bytecode (auto/memory/disk, optionally chunked), decompile via local CFR 0.152, run memory-vs-disk tamper_check, or extract stub_metadata. Requires inspector:read authorization.",
 			"java_inspector",
 			app.ScopeJavaInspectorRead,
 			[]string{"java.inspector.classes", "mcp.search_java_classes"},
@@ -2926,7 +3184,11 @@ func (s *Server) javaInspectorTools() []ToolSpec {
 				}
 				action := strings.ToLower(strings.TrimSpace(args.Action))
 				if action == "" {
-					action = "search"
+					if args.TamperCheck && strings.TrimSpace(args.ClassName) != "" && strings.TrimSpace(args.Pattern) == "" {
+						action = "tamper_check"
+					} else {
+						action = "search"
+					}
 				}
 				var (
 					resp *app.JavaInspectorEnvelope
@@ -2950,17 +3212,33 @@ func (s *Server) javaInspectorTools() []ToolSpec {
 					})
 				case "bytecode":
 					resp, err = s.app.GetJavaClassBytecode(ctx, actor, args.SiteID, javainspector.ClassesBytecodeRequest{
-						ClassName:  args.ClassName,
-						LoaderID:   args.LoaderID,
-						MaxBytes:   args.MaxBytes,
-						Offset:     args.Offset,
-						ChunkBytes: args.ChunkBytes,
+						ClassName:      args.ClassName,
+						LoaderID:       args.LoaderID,
+						BytecodeSource: args.BytecodeSource,
+						MaxBytes:       args.MaxBytes,
+						Offset:         args.Offset,
+						ChunkBytes:     args.ChunkBytes,
 					})
 				case "decompile":
 					resp, err = s.app.DecompileJavaClass(ctx, actor, args.SiteID, javainspector.ClassesDecompileRequest{
+						ClassName:      args.ClassName,
+						LoaderID:       args.LoaderID,
+						BytecodeSource: args.BytecodeSource,
+						MaxBytes:       args.MaxBytes,
+					})
+				case "tamper_check":
+					resp, err = s.app.CompareJavaClassBytecode(ctx, actor, args.SiteID, javainspector.ClassesTamperCheckRequest{
 						ClassName: args.ClassName,
 						LoaderID:  args.LoaderID,
 						MaxBytes:  args.MaxBytes,
+					})
+				case "stub_metadata":
+					resp, err = s.app.GetJavaClassStubMetadata(ctx, actor, args.SiteID, javainspector.ClassesStubMetadataRequest{
+						ClassName:  args.ClassName,
+						ClassNames: args.ClassNames,
+						LoaderID:   args.LoaderID,
+						MaxDepth:   args.MaxDepth,
+						MaxClasses: args.MaxClasses,
 					})
 				default:
 					s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.search_java_classes", args.SiteID, action, "invalid_action", &store.ActivityDetails{
@@ -2969,12 +3247,22 @@ func (s *Server) javaInspectorTools() []ToolSpec {
 						AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeJavaInspectorRead},
 						Result:     map[string]any{"error_code": "invalid_action"},
 					})
-					return errToolResult(&javainspector.Error{Code: "invalid_action", Message: "action must be search, info, bytecode, or decompile"}), nil, nil
+					return errToolResult(&javainspector.Error{Code: "invalid_action", Message: "action must be search, info, bytecode, decompile, tamper_check, or stub_metadata"}), nil, nil
 				}
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}
-				return nil, toMap(resp), nil
+				out := toMap(resp)
+				if args.TamperCheck && (action == "bytecode" || action == "decompile") {
+					if tcResp, tcErr := s.app.CompareJavaClassBytecode(ctx, actor, args.SiteID, javainspector.ClassesTamperCheckRequest{
+						ClassName: args.ClassName,
+						LoaderID:  args.LoaderID,
+						MaxBytes:  args.MaxBytes,
+					}); tcErr == nil && tcResp != nil {
+						out["tamper_check"] = tcResp.Data
+					}
+				}
+				return nil, out, nil
 			},
 		),
 		newToolSpec(
@@ -4224,7 +4512,7 @@ func (s *Server) databaseTools() []ToolSpec {
 		),
 		newToolSpec(
 			"db_inspect",
-			"Inspect database catalog metadata, table schemas, DDL, capabilities, target drivers for a saved site connection (db.manager plugin), or discover target site database pools, configs, env credentials, and local files via action=site_connections/discover (db.inspector plugin; requires per-site db:read authorization).",
+			"Inspect database catalog metadata, table schemas, DDL, capabilities, target drivers for a saved site connection (db.manager plugin, transparently supporting borrow_from_pool/pool_locator), or discover target site database pools, decrypted configs, env credentials, and local files via action=site_connections/discover (db.inspector plugin; requires per-site db:read authorization).",
 			"database",
 			app.ScopeDBRead,
 			[]string{"database.inspect", "database.site_inspect", "mcp.db_inspect"},
@@ -4260,7 +4548,7 @@ func (s *Server) databaseTools() []ToolSpec {
 		),
 		newToolSpec(
 			"db_query",
-			"Execute a read-only SQL query or fetch the next cursor page against a saved site database connection (db.manager plugin; rejects write/DDL/side-effect statements; requires per-site db:read authorization).",
+			"Execute a read-only SQL query or fetch the next cursor page against a saved site database connection (db.manager plugin, transparently supporting borrow_from_pool/pool_locator; rejects write/DDL/side-effect statements; requires per-site db:read authorization).",
 			"database",
 			app.ScopeDBRead,
 			[]string{"database.query", "mcp.db_query"},
@@ -4289,7 +4577,7 @@ func (s *Server) databaseTools() []ToolSpec {
 		),
 		newToolSpec(
 			"db_execute",
-			"Execute write SQL, DDL, stored procedures, or atomic batch scripts against a saved site database connection (db.manager plugin; high-risk; requires per-site db:write authorization).",
+			"Execute write SQL, DDL, stored procedures, or atomic batch scripts against a saved site database connection (db.manager plugin, transparently supporting borrow_from_pool/pool_locator; high-risk; requires per-site db:write authorization).",
 			"database",
 			app.ScopeDBWrite,
 			[]string{"database.exec", "mcp.db_execute"},
@@ -4326,4 +4614,13 @@ func toAnySlice[T any](items []T) []any {
 		return []any{}
 	}
 	return out
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }

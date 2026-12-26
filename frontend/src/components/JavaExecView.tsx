@@ -26,12 +26,14 @@ import {
   JavaExecConfirmDialog,
   type JavaExecConfirmState,
 } from '@/components/java-exec/JavaExecConfirmDialog';
+import { JavaExecInstrumentBar } from '@/components/java-exec/JavaExecInstrumentBar';
 import { JavaExecJarPanel, type JarInvokePrefill } from '@/components/java-exec/JavaExecJarPanel';
 import { JavaExecJnaPanel } from '@/components/java-exec/JavaExecJnaPanel';
 import {
   JavaExecNativePanel,
   type NativePanelPrefill,
 } from '@/components/java-exec/JavaExecNativePanel';
+import { JavaExecSecretsPanel } from '@/components/java-exec/JavaExecSecretsPanel';
 import {
   JavaWorkbenchShell,
   type JavaWorkbenchHistoryItem,
@@ -55,6 +57,7 @@ import { Kbd } from '@/components/ui/kbd';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
+import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
 import { useI18n } from '@/lib/i18n';
@@ -100,6 +103,7 @@ import type {
 } from '@/types';
 
 type JavaExecWorkbenchParentMode = JavaExecUiParentMode | 'object';
+type JavaExecWorkbenchTab = JavaExecPanelId | 'secrets';
 
 interface ScriptPluginParamDraft {
   key: string;
@@ -146,7 +150,7 @@ export const JavaExecView: React.FC<Props> = ({
   const isMac = useMemo(() => /mac/i.test(navigator.platform || navigator.userAgent), []);
   const runShortcutLabel = isMac ? '⌘↵' : 'Ctrl+↵';
 
-  const [panel, setPanel] = useState<JavaExecPanelId>(initialPanel);
+  const [panel, setPanel] = useState<JavaExecWorkbenchTab>(initialPanel);
   const [nativeSubTab, setNativeSubTab] = useState<'jna' | 'shellcode' | 'pe'>('jna');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [infoNotice, setInfoNotice] = useState<{
@@ -190,6 +194,7 @@ export const JavaExecView: React.FC<Props> = ({
   const [manualJarIds, setManualJarIds] = useState('');
   const [parentLoaderId, setParentLoaderId] = useState('');
   const [objectHandle, setObjectHandle] = useState('');
+  const [autoStub, setAutoStub] = useState(true);
   const [targetRelease, setTargetRelease] = useState<string>('auto');
   const [timeoutMS, setTimeoutMS] = useState('10000');
   const [methodName, setMethodName] = useState('');
@@ -244,9 +249,11 @@ export const JavaExecView: React.FC<Props> = ({
   }, [site.id]);
 
   const selectPanel = useCallback(
-    (next: JavaExecPanelId, action?: string) => {
+    (next: JavaExecWorkbenchTab, action?: string) => {
       setPanel(next);
-      onPanelChange?.(next, action);
+      if (next !== 'secrets') {
+        onPanelChange?.(next, action);
+      }
     },
     [onPanelChange]
   );
@@ -378,7 +385,10 @@ export const JavaExecView: React.FC<Props> = ({
     if (actionHandledRef.current) return;
     actionHandledRef.current = true;
 
-    const resolved = resolveJavaExecInitialAction(panel, initialAction);
+    const resolved = resolveJavaExecInitialAction(
+      panel === 'secrets' ? 'code' : panel,
+      initialAction
+    );
     if (resolved.targetPanel !== panel) {
       setPanel(resolved.targetPanel);
     }
@@ -540,6 +550,7 @@ export const JavaExecView: React.FC<Props> = ({
         source: codeSource,
         source_name: codeSourceFileName || undefined,
         target_release: targetRel > 0 ? targetRel : undefined,
+        auto_stub: autoStub,
         parent_jar_id:
           parentMode === 'jars' && effectiveSelectedJarIds.length === 1
             ? effectiveSelectedJarIds[0]
@@ -575,6 +586,7 @@ export const JavaExecView: React.FC<Props> = ({
       }
     }
   }, [
+    autoStub,
     codeSource,
     codeSourceFileName,
     controlsDisabled,
@@ -613,6 +625,7 @@ export const JavaExecView: React.FC<Props> = ({
         params: parsedParams.params,
         parent: resolvedParent.spec,
         object_handle: objectHandle.trim() || undefined,
+        auto_stub: autoStub,
         target_release: targetRel > 0 ? targetRel : undefined,
         timeout_ms: Number.isFinite(timeoutVal) && timeoutVal > 0 ? timeoutVal : undefined,
       });
@@ -639,6 +652,7 @@ export const JavaExecView: React.FC<Props> = ({
     }
   }, [
     argsText,
+    autoStub,
     codeSource,
     codeSourceFileName,
     controlsDisabled,
@@ -1043,7 +1057,7 @@ export const JavaExecView: React.FC<Props> = ({
   );
   const recommendedRel = targetEnv.recommendedTargetRelease;
 
-  const navTabs = useMemo<JavaWorkbenchNavTab<JavaExecPanelId>[]>(
+  const navTabs = useMemo<JavaWorkbenchNavTab<JavaExecWorkbenchTab>[]>(
     () => [
       {
         id: 'code',
@@ -1063,6 +1077,12 @@ export const JavaExecView: React.FC<Props> = ({
         label: t('je.tab_native'),
         icon: Wrench01Icon,
         testId: 'java-exec-tab-native',
+      },
+      {
+        id: 'secrets',
+        label: t('je.tab_secrets'),
+        icon: Settings01Icon,
+        testId: 'java-exec-tab-secrets',
       },
     ],
     [jarHandles.length, t]
@@ -1107,6 +1127,8 @@ export const JavaExecView: React.FC<Props> = ({
       { value: 'jar', label: t('je.panel_jar') },
       { value: 'jna', label: t('je.panel_jna') },
       { value: 'native', label: t('je.panel_native') },
+      { value: 'instrument', label: t('je.history_filter_instrument') },
+      { value: 'secrets', label: t('je.history_filter_secrets') },
       { value: 'probe', label: t('je.panel_probe') },
     ],
     [t]
@@ -1211,7 +1233,7 @@ export const JavaExecView: React.FC<Props> = ({
 
   return (
     <>
-      <JavaWorkbenchShell<JavaExecPanelId>
+      <JavaWorkbenchShell<JavaExecWorkbenchTab>
         testId="java-exec-view"
         tabs={navTabs}
         activeTab={panel}
@@ -1250,6 +1272,13 @@ export const JavaExecView: React.FC<Props> = ({
         }
         labels={shellLabels}
       >
+        <JavaExecInstrumentBar
+          key={site.id}
+          siteId={site.id}
+          offlineCachedMode={offlineCachedMode}
+          onEnvelope={handlePanelEnvelope}
+          onError={setErrorBanner}
+        />
         {infoNotice && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-status-ok-border bg-status-ok-subtle px-3 py-2 text-xs text-status-ok-fg">
             <div className="flex items-center gap-2">
@@ -1765,6 +1794,25 @@ export const JavaExecView: React.FC<Props> = ({
                       </Field>
                     </div>
 
+                    {codeMode === 'source' && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-background px-3 py-2">
+                        <div className="flex flex-col gap-1">
+                          <span className="text-xs font-medium text-foreground">
+                            {t('je.auto_stub_label')}
+                          </span>
+                          <span className="text-2xs text-muted-foreground">
+                            {t('je.auto_stub_hint')}
+                          </span>
+                        </div>
+                        <Switch
+                          checked={autoStub}
+                          onCheckedChange={setAutoStub}
+                          disabled={controlsDisabled}
+                          data-testid="java-exec-auto-stub-switch"
+                        />
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <Field>
                         <FieldLabel htmlFor="je-args">{t('je.snippet_args')}</FieldLabel>
@@ -2129,6 +2177,30 @@ export const JavaExecView: React.FC<Props> = ({
                   </div>
                 )}
 
+                {(activeCompile.generated_stub_classes?.length ?? 0) > 0 && (
+                  <div
+                    className="flex flex-col gap-1 rounded-md border border-status-info-border bg-status-info-subtle p-2 text-2xs text-status-info-fg"
+                    data-testid="java-exec-generated-stubs"
+                  >
+                    <div className="flex flex-wrap items-center gap-2 font-semibold">
+                      <span>
+                        {t('je.stub_classes_badge', {
+                          count: activeCompile.generated_stub_classes!.length,
+                          ms: activeCompile.stub_fetch_ms ?? 0,
+                        })}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1 font-mono text-3xs">
+                      <span className="text-muted-foreground">{t('je.stub_classes_list')}:</span>
+                      {activeCompile.generated_stub_classes!.map((stubName) => (
+                        <Badge key={stubName} variant="outline" className="font-mono text-3xs">
+                          <span>{stubName}</span>
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {activeCompile.diagnostics.length > 0 && (
                   <div className="flex flex-col gap-1">
                     <span className="font-semibold text-foreground">
@@ -2242,6 +2314,18 @@ export const JavaExecView: React.FC<Props> = ({
               />
             )}
           </div>
+        )}
+
+        {/* MAIN VIEW 4: SECRETS & REDIS */}
+        {panel === 'secrets' && (
+          <JavaExecSecretsPanel
+            key={site.id}
+            siteId={site.id}
+            offlineCachedMode={offlineCachedMode}
+            onEnvelope={handlePanelEnvelope}
+            onError={setErrorBanner}
+            onAfterRun={() => void loadHistory(historyFilter)}
+          />
         )}
       </JavaWorkbenchShell>
 

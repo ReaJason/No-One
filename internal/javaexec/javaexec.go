@@ -25,20 +25,28 @@ const (
 	JARPluginVer         = "1.0.0"
 	JNAPluginID          = "java.jna"
 	JNAPluginVer         = "1.0.0"
+	InstrumentPluginID   = "java.instrument"
+	InstrumentPluginVer  = "1.0.0"
+	SecretsPluginID      = "java.secrets"
+	SecretsPluginVer     = "1.0.0"
 	NativeLoaderPluginID = "native.loader"
 	NativeLoaderVer      = "1.0.0"
 	HostPluginID         = "java.code_exec.host"
 	RunnerLayerID        = "java.code_exec.snippet.runner"
 	JARHostLayerID       = "java.code_exec.jar.host"
 	JNAAdapterLayerID    = "java.code_exec.jna.adapter"
+	InstrumentLayerID    = "java.code_exec.instrument"
+	SecretsLayerID       = "java.code_exec.secrets"
 	NativeHelperID       = "native.loader.helper"
 
-	PanelBytecode = "bytecode"
-	PanelSnippet  = "snippet"
-	PanelJNA      = "jna"
-	PanelJAR      = "jar"
-	PanelNative   = "native"
-	PanelHistory  = "history"
+	PanelBytecode   = "bytecode"
+	PanelSnippet    = "snippet"
+	PanelJNA        = "jna"
+	PanelJAR        = "jar"
+	PanelInstrument = "instrument"
+	PanelSecrets    = "secrets"
+	PanelNative     = "native"
+	PanelHistory    = "history"
 
 	MaxBytecodeInlineBytes    = 512 * 1024
 	MaxBytecodeTotalBytes     = 2 * 1024 * 1024
@@ -84,6 +92,19 @@ func IsErrorCode(err error) (string, bool) {
 		return je.Code, true
 	}
 	return "", false
+}
+
+func NormalizeInstrumentChannel(raw string) (string, error) {
+	ch := strings.ToLower(strings.TrimSpace(raw))
+	if ch == "" {
+		return "auto", nil
+	}
+	switch ch {
+	case "auto", "attach", "jvmti_jna":
+		return ch, nil
+	default:
+		return "", &Error{Code: "invalid_argument", Message: fmt.Sprintf("unsupported bootstrap channel %q (expected auto, attach, or jvmti_jna)", ch)}
+	}
 }
 
 func IsInternalPluginID(pluginID string) bool {

@@ -139,6 +139,8 @@ compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecHos
 compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecRunnerPlugin.java" "$dist_dir/codeexec/JavaCodeExecRunnerPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecJarHostPlugin.java" "$dist_dir/codeexec/JavaCodeExecJarHostPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecJnaAdapterPlugin.java" "$dist_dir/codeexec/JavaCodeExecJnaAdapterPlugin.class"
+compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecInstrumentPlugin.java" "$dist_dir/codeexec/JavaCodeExecInstrumentPlugin.class"
+compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecSecretsPlugin.java" "$dist_dir/codeexec/JavaCodeExecSecretsPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecNativeHelperPlugin.java" "$dist_dir/codeexec/JavaCodeExecNativeHelperPlugin.class"
 
 # 1b. Build JDK 8 (major 52.0) and JDK 11 (major 55.0) specialized Java business plugin variants

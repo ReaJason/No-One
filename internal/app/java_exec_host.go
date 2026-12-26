@@ -165,6 +165,8 @@ type JavaNativePEInput struct {
 
 // ==================== Host & Layer Staging Helpers ====================
 
+var resolveCodeExecLayerOverride func(layerID string) ([]byte, error)
+
 func (s *Service) resolveCodeExecLayerPayload(site *store.Site, keys envelope.DerivedKeys, layerID string) ([]byte, error) {
 	kh := hex.EncodeToString(keys.Magic[:])
 	s.mu.Lock()
@@ -177,7 +179,14 @@ func (s *Service) resolveCodeExecLayerPayload(site *store.Site, keys envelope.De
 	}
 	s.mu.Unlock()
 
-	raw, err := assets.ResolveCodeExecLayer(layerID)
+	var raw []byte
+	var err error
+	if resolveCodeExecLayerOverride != nil {
+		raw, err = resolveCodeExecLayerOverride(layerID)
+	}
+	if len(raw) == 0 && err == nil {
+		raw, err = assets.ResolveCodeExecLayer(layerID)
+	}
 	if err != nil {
 		return nil, err
 	}

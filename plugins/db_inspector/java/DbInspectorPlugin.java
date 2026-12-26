@@ -163,8 +163,11 @@ public final class DbInspectorPlugin {
             warnings.add("driver discovery: " + formatThrowable(t));
         }
 
+        Map decryptCtx = new LinkedHashMap();
+        initDecryptContext(decryptCtx, loaders);
+
         try {
-            inspectSpringAndMemoryDataSources(loaders, servletContexts, candidates, warnings);
+            inspectSpringAndMemoryDataSources(loaders, servletContexts, candidates, decryptCtx, warnings);
         } catch (Throwable t) {
             warnings.add("memory pool inspection: " + formatThrowable(t));
         }
@@ -176,7 +179,7 @@ public final class DbInspectorPlugin {
         }
 
         try {
-            inspectEnvAndSysProps(candidates);
+            inspectEnvAndSysProps(candidates, decryptCtx);
         } catch (Throwable t) {
             warnings.add("env/sysprop inspection: " + formatThrowable(t));
         }
@@ -189,13 +192,13 @@ public final class DbInspectorPlugin {
         int[] visitedCount = new int[]{0};
 
         try {
-            inspectClasspathConfigs(loaders, roots, maxFiles, scannedCount, candidates, warnings);
+            inspectClasspathConfigs(loaders, roots, maxFiles, scannedCount, candidates, decryptCtx, warnings);
         } catch (Throwable t) {
             warnings.add("classpath config inspection: " + formatThrowable(t));
         }
 
         try {
-            inspectFilesystem(roots, webappDirs, maxFiles, maxVisited, scannedCount, visitedCount, candidates, warnings);
+            inspectFilesystem(roots, webappDirs, maxFiles, maxVisited, scannedCount, visitedCount, candidates, decryptCtx, warnings);
         } catch (Throwable t) {
             warnings.add("filesystem inspection: " + formatThrowable(t));
         }
@@ -206,6 +209,12 @@ public final class DbInspectorPlugin {
             } catch (Throwable t) {
                 warnings.add("embedded driver fallback: " + formatThrowable(t));
             }
+        }
+
+        try {
+            decryptCandidates(candidates, decryptCtx);
+        } catch (Throwable t) {
+            warnings.add("credential decryption: " + formatThrowable(t));
         }
 
         List finalCandidates = finalizeCandidates(candidates, availableDrivers, driverJarByClass, roots);
@@ -318,7 +327,75 @@ public final class DbInspectorPlugin {
                             }
                         }
                     } catch (Throwable ignored) {}
+                    try {
+                        Object ctxPat = objNameCls.getConstructor(new Class[]{String.class}).newInstance(new Object[]{"*:type=Context,*"});
+                        Set names = (Set) queryNames.invoke(mbs, new Object[]{ctxPat, null});
+                        if (names != null) {
+                            for (Iterator it = names.iterator(); it.hasNext();) {
+                                Object on = it.next();
+                                try {
+                                    Object managed = getAttr.invoke(mbs, new Object[]{on, "managedResource"});
+                                    if (managed != null) {
+                                        Object sc = invokeNoArg(managed, "getServletContext");
+                                        if (sc != null) addUniqueObj(servletContexts, sc);
+                                        Object ldr = invokeNoArg(managed, "getLoader");
+                                        Object cl = ldr != null ? invokeNoArg(ldr, "getClassLoader") : null;
+                                        if (cl instanceof ClassLoader) addUniqueLoader(loaders, (ClassLoader) cl);
+                                    }
+                                } catch (Throwable ignored) {}
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                    try {
+                        Object jettyPat = objNameCls.getConstructor(new Class[]{String.class}).newInstance(new Object[]{"org.eclipse.jetty.*:*"});
+                        Set names = (Set) queryNames.invoke(mbs, new Object[]{jettyPat, null});
+                        if (names != null) {
+                            for (Iterator it = names.iterator(); it.hasNext();) {
+                                Object on = it.next();
+                                try {
+                                    Object cl = getAttr.invoke(mbs, new Object[]{on, "classLoader"});
+                                    if (cl instanceof ClassLoader) addUniqueLoader(loaders, (ClassLoader) cl);
+                                } catch (Throwable ignored) {}
+                                try {
+                                    Object sc = getAttr.invoke(mbs, new Object[]{on, "servletContext"});
+                                    if (sc != null) addUniqueObj(servletContexts, sc);
+                                } catch (Throwable ignored) {}
+                                try {
+                                    Object managed = getAttr.invoke(mbs, new Object[]{on, "managedResource"});
+                                    if (managed != null) {
+                                        Object sc = invokeNoArg(managed, "getServletContext");
+                                        if (sc != null) addUniqueObj(servletContexts, sc);
+                                        Object cl = invokeNoArg(managed, "getClassLoader");
+                                        if (cl instanceof ClassLoader) addUniqueLoader(loaders, (ClassLoader) cl);
+                                    }
+                                } catch (Throwable ignored) {}
+                            }
+                        }
+                    } catch (Throwable ignored) {}
                 }
+            }
+        } catch (Throwable ignored) {}
+
+        // Tomcat/Jetty/Undertow embedded ServletContexts from ClassLoaders and threads
+        for (int i = 0; i < loaders.size(); i++) {
+            harvestLoaderServletContexts((ClassLoader) loaders.get(i), servletContexts, loaders);
+        }
+        try {
+            for (int i = 0; i < loaders.size(); i++) {
+                ClassLoader cl = (ClassLoader) loaders.get(i);
+                if (cl == null) continue;
+                try {
+                    Class jch = Class.forName("org.eclipse.jetty.server.handler.ContextHandler", false, cl);
+                    Object sc = jch.getMethod("getCurrentContext", new Class[0]).invoke(null, new Object[0]);
+                    if (sc != null) addUniqueObj(servletContexts, sc);
+                } catch (Throwable ignored) {}
+                try {
+                    Class usrc = Class.forName("io.undertow.servlet.handlers.ServletRequestContext", false, cl);
+                    Object cur = usrc.getMethod("current", new Class[0]).invoke(null, new Object[0]);
+                    Object dep = cur != null ? invokeNoArg(cur, "getDeployment") : null;
+                    Object sc = dep != null ? invokeNoArg(dep, "getServletContext") : null;
+                    if (sc != null) addUniqueObj(servletContexts, sc);
+                } catch (Throwable ignored) {}
             }
         } catch (Throwable ignored) {}
 
@@ -502,12 +579,107 @@ public final class DbInspectorPlugin {
 
     // ==================== Live Memory Inspection (Spring / Pools / JPA / MyBatis) ====================
 
-    private static void inspectSpringAndMemoryDataSources(List loaders, List servletContexts, List candidates, List warnings) {
+    private static void inspectSpringAndMemoryDataSources(List loaders, List servletContexts, List candidates, Map decryptCtx, List warnings) {
         List appContexts = new ArrayList();
         IdentityHashMap seenCtx = new IdentityHashMap();
         IdentityHashMap seenDs = new IdentityHashMap();
+        Map ctxLabels = new IdentityHashMap();
 
-        // 1. ContextLoader.getCurrentWebApplicationContext() and static map
+        // 1. Embedded Spring Boot ApplicationShutdownHooks (contexts / closedContexts)
+        try {
+            Class ash = Class.forName("java.lang.ApplicationShutdownHooks", false, null);
+            Field f = ash.getDeclaredField("hooks");
+            f.setAccessible(true);
+            Object hooks = f.get(null);
+            if (hooks instanceof Map) {
+                for (Iterator it = ((Map) hooks).keySet().iterator(); it.hasNext();) {
+                    Object hook = it.next();
+                    if (hook == null || hook.getClass().getName().indexOf("SpringApplicationShutdownHook") < 0) {
+                        continue;
+                    }
+                    IdentityHashMap closedMap = new IdentityHashMap();
+                    Object closedObj = readFieldValue(hook, "closedContexts");
+                    if (closedObj instanceof java.util.Collection) {
+                        for (Iterator cit = ((java.util.Collection) closedObj).iterator(); cit.hasNext();) {
+                            Object cc = cit.next();
+                            if (cc != null) closedMap.put(cc, Boolean.TRUE);
+                        }
+                    }
+                    Object ctxsObj = readFieldValue(hook, "contexts");
+                    if (ctxsObj instanceof java.util.Collection) {
+                        for (Iterator cit = ((java.util.Collection) ctxsObj).iterator(); cit.hasNext();) {
+                            Object ac = cit.next();
+                            if (ac == null || closedMap.containsKey(ac)) continue;
+                            if (Boolean.FALSE.equals(invokeNoArg(ac, "isActive"))) continue;
+                            addSpringAppContext(ac, "embedded-springboot", seenCtx, appContexts, ctxLabels, loaders);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        // 1b. SpringApplication.shutdownHook static field + LiveBeansView
+        for (int i = 0; i < loaders.size(); i++) {
+            ClassLoader cl = (ClassLoader) loaders.get(i);
+            if (cl == null) continue;
+            try {
+                Class sa = Class.forName("org.springframework.boot.SpringApplication", false, cl);
+                Field shField = sa.getDeclaredField("shutdownHook");
+                shField.setAccessible(true);
+                Object hook = shField.get(null);
+                if (hook != null) {
+                    IdentityHashMap closedMap = new IdentityHashMap();
+                    Object closedObj = readFieldValue(hook, "closedContexts");
+                    if (closedObj instanceof java.util.Collection) {
+                        for (Iterator cit = ((java.util.Collection) closedObj).iterator(); cit.hasNext();) {
+                            Object cc = cit.next();
+                            if (cc != null) closedMap.put(cc, Boolean.TRUE);
+                        }
+                    }
+                    Object ctxsObj = readFieldValue(hook, "contexts");
+                    if (ctxsObj instanceof java.util.Collection) {
+                        for (Iterator cit = ((java.util.Collection) ctxsObj).iterator(); cit.hasNext();) {
+                            Object ac = cit.next();
+                            if (ac == null || closedMap.containsKey(ac)) continue;
+                            if (Boolean.FALSE.equals(invokeNoArg(ac, "isActive"))) continue;
+                            addSpringAppContext(ac, "embedded-springboot", seenCtx, appContexts, ctxLabels, loaders);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+            try {
+                Class lbv = Class.forName("org.springframework.context.support.LiveBeansView", false, cl);
+                Object inst = lbv.newInstance();
+                Object ctxsObj = readFieldValue(inst, "applicationContexts");
+                if (ctxsObj instanceof java.util.Collection) {
+                    for (Iterator cit = ((java.util.Collection) ctxsObj).iterator(); cit.hasNext();) {
+                        Object ac = cit.next();
+                        if (ac != null) addSpringAppContext(ac, "spring-livebeans", seenCtx, appContexts, ctxLabels, loaders);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        // 1c. RequestContextHolder (Spring WebMVC)
+        for (int i = 0; i < loaders.size(); i++) {
+            ClassLoader cl = (ClassLoader) loaders.get(i);
+            if (cl == null) continue;
+            try {
+                Class rch = Class.forName("org.springframework.web.context.request.RequestContextHolder", false, cl);
+                Object attrs = rch.getMethod("getRequestAttributes", new Class[0]).invoke(null, new Object[0]);
+                Object req = attrs != null ? invokeNoArg(attrs, "getRequest") : null;
+                if (req != null) {
+                    Object dispCtx = invokeOneStr(req, "getAttribute", "org.springframework.web.servlet.DispatcherServlet.CONTEXT");
+                    if (dispCtx != null) {
+                        addSpringAppContext(dispCtx, "spring-request", seenCtx, appContexts, ctxLabels, loaders);
+                    }
+                    Object sc = invokeNoArg(req, "getServletContext");
+                    if (sc != null) addUniqueObj(servletContexts, sc);
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        // 1d. ContextLoader.getCurrentWebApplicationContext() and static map
         for (int i = 0; i < loaders.size(); i++) {
             ClassLoader cl = (ClassLoader) loaders.get(i);
             if (cl == null) continue;
@@ -516,9 +688,8 @@ public final class DbInspectorPlugin {
                 try {
                     Method m = clCls.getMethod("getCurrentWebApplicationContext", new Class[0]);
                     Object wac = m.invoke(null, new Object[0]);
-                    if (wac != null && !seenCtx.containsKey(wac)) {
-                        seenCtx.put(wac, Boolean.TRUE);
-                        appContexts.add(wac);
+                    if (wac != null) {
+                        addSpringAppContext(wac, "spring-web", seenCtx, appContexts, ctxLabels, loaders);
                     }
                 } catch (Throwable ignored) {}
                 try {
@@ -528,9 +699,8 @@ public final class DbInspectorPlugin {
                     if (mapObj instanceof Map) {
                         for (Iterator it = ((Map) mapObj).values().iterator(); it.hasNext();) {
                             Object wac = it.next();
-                            if (wac != null && !seenCtx.containsKey(wac)) {
-                                seenCtx.put(wac, Boolean.TRUE);
-                                appContexts.add(wac);
+                            if (wac != null) {
+                                addSpringAppContext(wac, "spring-web", seenCtx, appContexts, ctxLabels, loaders);
                             }
                         }
                     }
@@ -539,18 +709,22 @@ public final class DbInspectorPlugin {
                     Field f2 = clCls.getDeclaredField("currentContext");
                     f2.setAccessible(true);
                     Object wac = f2.get(null);
-                    if (wac != null && !seenCtx.containsKey(wac)) {
-                        seenCtx.put(wac, Boolean.TRUE);
-                        appContexts.add(wac);
+                    if (wac != null) {
+                        addSpringAppContext(wac, "spring-web", seenCtx, appContexts, ctxLabels, loaders);
                     }
                 } catch (Throwable ignored) {}
             } catch (Throwable ignored) {}
         }
 
+        // 1e. Embedded Tomcat / Jetty / Undertow / Netty WebFlux threads
+        discoverEmbeddedWebServerContexts(servletContexts, seenCtx, appContexts, ctxLabels, loaders);
+
         // 2. ServletContext attributes
         for (int i = 0; i < servletContexts.size(); i++) {
             Object sc = servletContexts.get(i);
             if (sc == null) continue;
+            String scPath = strVal(invokeNoArg(sc, "getContextPath")).trim();
+            String scLabel = scPath.length() > 0 ? ("servlet:" + scPath) : "servlet:/";
             try {
                 Object enObj = invokeNoArg(sc, "getAttributeNames");
                 if (enObj instanceof Enumeration) {
@@ -561,31 +735,216 @@ public final class DbInspectorPlugin {
                         if (val == null) continue;
                         String cn = val.getClass().getName();
                         if (attrName.indexOf("WebApplicationContext") >= 0 || attrName.indexOf("FrameworkServlet.CONTEXT") >= 0
-                            || cn.indexOf("ApplicationContext") >= 0) {
-                            if (!seenCtx.containsKey(val)) {
-                                seenCtx.put(val, Boolean.TRUE);
-                                appContexts.add(val);
-                            }
+                            || cn.indexOf("ApplicationContext") >= 0 || implementsInterface(val.getClass(), "org.springframework.context.ApplicationContext")) {
+                            addSpringAppContext(val, scLabel, seenCtx, appContexts, ctxLabels, loaders);
                         } else if (val instanceof javax.sql.DataSource) {
-                            inspectDataSourceObject(val, "memory_pool", "servletContext:" + attrName, attrName, seenDs, candidates, 0);
+                            inspectDataSourceObject(val, "memory_pool", "servletContext:" + attrName, attrName, seenDs, candidates, 0,
+                                "servlet_context", scLabel, attrName);
                         }
                     }
                 }
             } catch (Throwable ignored) {}
         }
 
-        // 3. Inspect each discovered ApplicationContext
+        // 3. Collect Jasypt / Druid decryptors from discovered ApplicationContexts first
+        for (int i = 0; i < appContexts.size(); i++) {
+            collectContextDecryptors(appContexts.get(i), decryptCtx);
+        }
+
+        // 4. Inspect each discovered ApplicationContext
         for (int i = 0; i < appContexts.size(); i++) {
             Object ctx = appContexts.get(i);
+            String label = strVal(ctxLabels.get(ctx));
             try {
-                inspectApplicationContext(ctx, seenDs, candidates);
+                inspectApplicationContext(ctx, label, seenDs, candidates, decryptCtx);
             } catch (Throwable t) {
                 warnings.add("spring context inspection: " + formatThrowable(t));
             }
         }
     }
 
-    private static void inspectApplicationContext(Object ctx, IdentityHashMap seenDs, List candidates) {
+    private static void addSpringAppContext(Object ctx, String labelPrefix, IdentityHashMap seenCtx, List appContexts, Map ctxLabels, List loaders) {
+        if (ctx == null || seenCtx.containsKey(ctx)) return;
+        seenCtx.put(ctx, Boolean.TRUE);
+        appContexts.add(ctx);
+        try {
+            addUniqueLoader(loaders, ctx.getClass().getClassLoader());
+        } catch (Throwable ignored) {}
+        String appName = deriveSpringContextLabel(ctx, labelPrefix);
+        ctxLabels.put(ctx, appName);
+        Object parent = invokeNoArg(ctx, "getParent");
+        if (parent != null) {
+            addSpringAppContext(parent, labelPrefix + ":parent", seenCtx, appContexts, ctxLabels, loaders);
+        }
+    }
+
+    private static String deriveSpringContextLabel(Object ctx, String prefix) {
+        String pfx = (prefix != null && prefix.length() > 0) ? prefix : "spring";
+        String scPath = "";
+        try {
+            Object sc = invokeNoArg(ctx, "getServletContext");
+            if (sc != null) {
+                scPath = strVal(invokeNoArg(sc, "getContextPath")).trim();
+            }
+        } catch (Throwable ignored) {}
+        if (scPath.length() > 0) {
+            return pfx + ":" + scPath;
+        }
+        String appName = strVal(invokeNoArg(ctx, "getApplicationName")).trim();
+        if (appName.length() > 0) {
+            return pfx + ":" + appName;
+        }
+        String id = strVal(invokeNoArg(ctx, "getId")).trim();
+        if (id.length() > 0) {
+            return pfx + ":" + id;
+        }
+        return pfx;
+    }
+
+    private static void harvestLoaderServletContexts(ClassLoader cl, List servletContexts, List loaders) {
+        IdentityHashMap visited = new IdentityHashMap();
+        int hops = 0;
+        while (cl != null && !visited.containsKey(cl) && hops++ < 12) {
+            visited.put(cl, Boolean.TRUE);
+            try {
+                Object res = invokeNoArg(cl, "getResources");
+                if (res == null) res = readFieldValue(cl, "resources");
+                Object ctx = res != null ? invokeNoArg(res, "getContext") : null;
+                if (ctx == null && res != null) ctx = readFieldValue(res, "context");
+                if (ctx == null) ctx = invokeNoArg(cl, "getContext");
+                if (ctx == null) ctx = readFieldValue(cl, "_context");
+                if (ctx != null) {
+                    Object sc = invokeNoArg(ctx, "getServletContext");
+                    if (sc != null) addUniqueObj(servletContexts, sc);
+                }
+            } catch (Throwable ignored) {}
+            try { cl = cl.getParent(); } catch (Throwable ignored) { cl = null; }
+        }
+    }
+
+    private static void discoverEmbeddedWebServerContexts(List servletContexts, IdentityHashMap seenCtx, List appContexts, Map ctxLabels, List loaders) {
+        try {
+            ThreadGroup group = Thread.currentThread().getThreadGroup();
+            while (group != null && group.getParent() != null) group = group.getParent();
+            if (group == null) return;
+            int est = group.activeCount() + 16;
+            if (est > 512) est = 512;
+            Thread[] threads = new Thread[est];
+            int n = group.enumerate(threads, true);
+            IdentityHashMap visitedGraph = new IdentityHashMap();
+            for (int i = 0; i < n; i++) {
+                Thread t = threads[i];
+                if (t == null) continue;
+                try {
+                    harvestLoaderServletContexts(t.getContextClassLoader(), servletContexts, loaders);
+                } catch (Throwable ignored) {}
+                String tn = t.getName();
+                String cn = t.getClass().getName();
+                if (tn != null && tn.indexOf("ContainerBackgroundProcessor") >= 0) {
+                    Object target = readFieldValue(t, "target");
+                    if (target == null) target = readFieldValue(t, "runnable");
+                    Object outer = target != null ? readFieldValue(target, "this$0") : null;
+                    walkCatalinaContexts(outer, servletContexts, seenCtx, appContexts, ctxLabels, loaders, 0);
+                }
+                if (cn.indexOf("NettyWebServer") >= 0 || (tn != null && (tn.indexOf("NettyWebServer") >= 0 || tn.indexOf("http-nio") >= 0 || tn.indexOf("XNIO") >= 0))) {
+                    walkObjectForSpringContexts(t, seenCtx, appContexts, ctxLabels, loaders, visitedGraph, 0);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void walkCatalinaContexts(Object container, List servletContexts, IdentityHashMap seenCtx, List appContexts, Map ctxLabels, List loaders, int depth) {
+        if (container == null || depth > 6) return;
+        Object sc = invokeNoArg(container, "getServletContext");
+        if (sc != null) {
+            addUniqueObj(servletContexts, sc);
+            Object children = invokeNoArg(container, "findChildren");
+            if (children instanceof Object[]) {
+                Object[] wrappers = (Object[]) children;
+                for (int i = 0; i < wrappers.length; i++) {
+                    Object svl = readFieldValue(wrappers[i], "instance");
+                    if (svl != null) {
+                        Object wac = invokeNoArg(svl, "getWebApplicationContext");
+                        if (wac != null) addSpringAppContext(wac, "embedded-tomcat", seenCtx, appContexts, ctxLabels, loaders);
+                    }
+                }
+            }
+            return;
+        }
+        Object children = invokeNoArg(container, "findChildren");
+        if (children instanceof Object[]) {
+            Object[] arr = (Object[]) children;
+            for (int i = 0; i < arr.length; i++) {
+                walkCatalinaContexts(arr[i], servletContexts, seenCtx, appContexts, ctxLabels, loaders, depth + 1);
+            }
+        }
+    }
+
+    private static void walkObjectForSpringContexts(Object obj, IdentityHashMap seenCtx, List appContexts, Map ctxLabels, List loaders, IdentityHashMap visited, int depth) {
+        if (obj == null || depth > 10 || visited.containsKey(obj)) return;
+        visited.put(obj, Boolean.TRUE);
+        Class cls = obj.getClass();
+        String cn = cls.getName();
+        if (implementsInterface(cls, "org.springframework.context.ApplicationContext")) {
+            addSpringAppContext(obj, "embedded-webserver", seenCtx, appContexts, ctxLabels, loaders);
+            return;
+        }
+        if (cls.isArray()) {
+            if (!cls.getComponentType().isPrimitive()) {
+                int len = java.lang.reflect.Array.getLength(obj);
+                for (int i = 0; i < len && i < 64; i++) {
+                    walkObjectForSpringContexts(java.lang.reflect.Array.get(obj, i), seenCtx, appContexts, ctxLabels, loaders, visited, depth + 1);
+                }
+            }
+            return;
+        }
+        if (obj instanceof java.util.Collection) {
+            int cnt = 0;
+            for (Iterator it = ((java.util.Collection) obj).iterator(); it.hasNext() && cnt < 64; cnt++) {
+                walkObjectForSpringContexts(it.next(), seenCtx, appContexts, ctxLabels, loaders, visited, depth + 1);
+            }
+            return;
+        }
+        if (obj instanceof Map) {
+            int cnt = 0;
+            for (Iterator it = ((Map) obj).values().iterator(); it.hasNext() && cnt < 64; cnt++) {
+                walkObjectForSpringContexts(it.next(), seenCtx, appContexts, ctxLabels, loaders, visited, depth + 1);
+            }
+            return;
+        }
+        if (!(obj instanceof Thread) && cn.indexOf("springframework") < 0 && cn.indexOf("netty") < 0
+            && cn.indexOf("tomcat") < 0 && cn.indexOf("jetty") < 0 && cn.indexOf("undertow") < 0) {
+            return;
+        }
+        Class cur = cls;
+        while (cur != null && cur != Object.class) {
+            Field[] fs = cur.getDeclaredFields();
+            for (int i = 0; i < fs.length; i++) {
+                if (java.lang.reflect.Modifier.isStatic(fs[i].getModifiers()) || fs[i].getType().isPrimitive()) continue;
+                try {
+                    fs[i].setAccessible(true);
+                    walkObjectForSpringContexts(fs[i].get(obj), seenCtx, appContexts, ctxLabels, loaders, visited, depth + 1);
+                } catch (Throwable ignored) {}
+            }
+            cur = cur.getSuperclass();
+        }
+    }
+
+    private static boolean implementsInterface(Class cls, String targetIface) {
+        if (cls == null) return false;
+        Class cur = cls;
+        while (cur != null) {
+            if (targetIface.equals(cur.getName())) return true;
+            Class[] ifaces = cur.getInterfaces();
+            for (int i = 0; i < ifaces.length; i++) {
+                if (implementsInterface(ifaces[i], targetIface)) return true;
+            }
+            cur = cur.getSuperclass();
+        }
+        return false;
+    }
+
+    private static void inspectApplicationContext(Object ctx, String contextLabel, IdentityHashMap seenDs, List candidates, Map decryptCtx) {
         ClassLoader cl = ctx.getClass().getClassLoader();
         // a. DataSource beans
         try {
@@ -596,7 +955,8 @@ public final class DbInspectorPlugin {
                     String beanName = String.valueOf(e.getKey());
                     Object bean = e.getValue();
                     if (bean != null) {
-                        inspectDataSourceObject(bean, "memory_pool", "spring:bean:" + beanName, beanName, seenDs, candidates, 0);
+                        inspectDataSourceObject(bean, "memory_pool", "spring:bean:" + beanName, beanName, seenDs, candidates, 0,
+                            "spring_bean", contextLabel, beanName);
                     }
                 }
             }
@@ -616,7 +976,8 @@ public final class DbInspectorPlugin {
                     Object env = cfg != null ? invokeNoArg(cfg, "getEnvironment") : null;
                     Object ds = env != null ? invokeNoArg(env, "getDataSource") : null;
                     if (ds != null) {
-                        inspectDataSourceObject(ds, "memory_pool", "mybatis:" + beanName, beanName, seenDs, candidates, 0);
+                        inspectDataSourceObject(ds, "memory_pool", "mybatis:" + beanName, beanName, seenDs, candidates, 0,
+                            "spring_bean", contextLabel, beanName);
                     }
                 }
             }
@@ -645,13 +1006,14 @@ public final class DbInspectorPlugin {
                                 Map.Entry pe = (Map.Entry) pit.next();
                                 if (pe.getKey() != null && pe.getValue() != null) {
                                     if (pe.getValue() instanceof javax.sql.DataSource) {
-                                        inspectDataSourceObject(pe.getValue(), "memory_pool", "jpa:" + beanName + ":" + pe.getKey(), beanName, seenDs, candidates, 0);
+                                        inspectDataSourceObject(pe.getValue(), "memory_pool", "jpa:" + beanName + ":" + pe.getKey(), beanName, seenDs, candidates, 0,
+                                            "spring_bean", contextLabel, beanName);
                                     } else {
                                         strProps.put(String.valueOf(pe.getKey()), String.valueOf(pe.getValue()));
                                     }
                                 }
                             }
-                            extractCandidatesFromFlatProperties(strProps, "memory_pool", "jpa:" + beanName, "high", candidates);
+                            extractCandidatesFromFlatProperties(strProps, "memory_pool", "jpa:" + beanName, "high", candidates, decryptCtx);
                         }
                     }
                 }
@@ -662,9 +1024,11 @@ public final class DbInspectorPlugin {
         try {
             Object env = invokeNoArg(ctx, "getEnvironment");
             if (env != null) {
+                harvestJasyptAndDruidPropsFromEnv(env, decryptCtx);
                 Object pss = invokeNoArg(env, "getPropertySources");
                 if (pss != null) {
                     Map merged = new LinkedHashMap();
+                    Map rawEncrypted = new LinkedHashMap();
                     Object iterObj = invokeNoArg(pss, "iterator");
                     if (iterObj instanceof Iterator) {
                         Iterator it = (Iterator) iterObj;
@@ -680,15 +1044,23 @@ public final class DbInspectorPlugin {
                                 String[] pNames = (String[]) namesObj;
                                 for (int pi = 0; pi < pNames.length; pi++) {
                                     String k = pNames[pi];
-                                    if (k == null || merged.containsKey(k)) continue;
+                                    if (k == null) continue;
+                                    harvestDecryptPropPair(k, strVal(invokeOneStr(env, "getProperty", k)), decryptCtx);
+                                    if (merged.containsKey(k)) continue;
                                     if (!isDbRelatedPropKey(k)) continue;
                                     try {
-                                        Object v = invokeOneStr(env, "getProperty", k);
-                                        if (v == null) {
-                                            v = invokeOneStr(ps, "getProperty", k);
-                                        }
+                                        Object rawV = invokeOneStr(ps, "getProperty", k);
+                                        Object resolvedV = invokeOneStr(env, "getProperty", k);
+                                        Object v = resolvedV != null ? resolvedV : rawV;
                                         if (v != null) {
-                                            merged.put(k, String.valueOf(v));
+                                            String vStr = String.valueOf(v);
+                                            merged.put(k, vStr);
+                                            if (rawV != null) {
+                                                String rawStr = String.valueOf(rawV).trim();
+                                                if (isJasyptWrapped(rawStr) && !isJasyptWrapped(vStr.trim()) && vStr.trim().length() > 0) {
+                                                    rawEncrypted.put(k.toLowerCase(Locale.ENGLISH), rawStr);
+                                                }
+                                            }
                                         }
                                     } catch (Throwable ignored) {}
                                 }
@@ -696,7 +1068,27 @@ public final class DbInspectorPlugin {
                         }
                     }
                     if (!merged.isEmpty()) {
-                        extractCandidatesFromFlatProperties(merged, "framework_config", "spring:environment", "high", candidates);
+                        int before = candidates.size();
+                        extractCandidatesFromFlatProperties(merged, "framework_config", "spring:environment", "high", candidates, decryptCtx);
+                        if (!rawEncrypted.isEmpty()) {
+                            for (int ci = before; ci < candidates.size(); ci++) {
+                                Map c = (Map) candidates.get(ci);
+                                String sd = strVal(c.get("source_detail"));
+                                String pfx = "";
+                                int hash = sd.indexOf('#');
+                                if (hash > 0) pfx = sd.substring(hash + 1).toLowerCase(Locale.ENGLISH);
+                                for (Iterator rit = rawEncrypted.entrySet().iterator(); rit.hasNext();) {
+                                    Map.Entry re = (Map.Entry) rit.next();
+                                    String rk = (String) re.getKey();
+                                    if (pfx.length() == 0 || rk.startsWith(pfx + ".")) {
+                                        if (strVal(c.get("decrypted_via")).length() == 0 && strVal(c.get("password")).length() > 0) {
+                                            c.put("decrypted_via", "jasypt");
+                                            c.put("raw_encrypted_value", re.getValue());
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -706,6 +1098,7 @@ public final class DbInspectorPlugin {
     private static Map getBeansOfTypeSafe(Object ctx, Class targetType) {
         try {
             Method m = ctx.getClass().getMethod("getBeansOfType", new Class[]{Class.class, Boolean.TYPE, Boolean.TYPE});
+            m.setAccessible(true);
             Object res = m.invoke(ctx, new Object[]{targetType, Boolean.FALSE, Boolean.FALSE});
             if (res instanceof Map) {
                 return (Map) res;
@@ -715,7 +1108,8 @@ public final class DbInspectorPlugin {
     }
 
     private static void inspectDataSourceObject(Object ds, String sourceType, String sourceDetail, String nameHint,
-                                                IdentityHashMap seen, List candidates, int depth) {
+                                                IdentityHashMap seen, List candidates, int depth,
+                                                String locatorSourceType, String contextLabel, String beanName) {
         if (ds == null || depth > 6 || candidates.size() >= MAX_CANDIDATES) {
             return;
         }
@@ -730,7 +1124,8 @@ public final class DbInspectorPlugin {
             if (ts != null) {
                 Object target = invokeNoArg(ts, "getTarget");
                 if (target != null && target != ds) {
-                    inspectDataSourceObject(target, sourceType, sourceDetail, nameHint, seen, candidates, depth + 1);
+                    inspectDataSourceObject(target, sourceType, sourceDetail, nameHint, seen, candidates, depth + 1,
+                        locatorSourceType, contextLabel, beanName);
                     return;
                 }
             }
@@ -750,14 +1145,16 @@ public final class DbInspectorPlugin {
                     if (e.getValue() != null) {
                         expandedRouting = true;
                         inspectDataSourceObject(e.getValue(), sourceType, sourceDetail + "[" + k + "]",
-                            nameHint.length() > 0 ? nameHint + ":" + k : k, seen, candidates, depth + 1);
+                            nameHint.length() > 0 ? nameHint + ":" + k : k, seen, candidates, depth + 1,
+                            locatorSourceType, contextLabel, beanName.length() > 0 ? (beanName + ":" + k) : k);
                     }
                 }
             }
             Object defDs = readFieldValue(ds, "resolvedDefaultDataSource");
             if (defDs != null && defDs != ds) {
                 expandedRouting = true;
-                inspectDataSourceObject(defDs, sourceType, sourceDetail + "[default]", nameHint, seen, candidates, depth + 1);
+                inspectDataSourceObject(defDs, sourceType, sourceDetail + "[default]", nameHint, seen, candidates, depth + 1,
+                    locatorSourceType, contextLabel, beanName.length() > 0 ? (beanName + ":default") : "default");
             }
         } catch (Throwable ignored) {}
 
@@ -770,7 +1167,8 @@ public final class DbInspectorPlugin {
                     if (e.getValue() != null) {
                         expandedRouting = true;
                         inspectDataSourceObject(e.getValue(), sourceType, sourceDetail + "[" + k + "]",
-                            nameHint.length() > 0 ? nameHint + ":" + k : k, seen, candidates, depth + 1);
+                            nameHint.length() > 0 ? nameHint + ":" + k : k, seen, candidates, depth + 1,
+                            locatorSourceType, contextLabel, beanName.length() > 0 ? (beanName + ":" + k) : k);
                     }
                 }
             }
@@ -785,7 +1183,8 @@ public final class DbInspectorPlugin {
             targetDs = invokeNoArg(ds, "getDataSource");
         }
         if (targetDs != null && targetDs != ds && targetDs instanceof javax.sql.DataSource) {
-            inspectDataSourceObject(targetDs, sourceType, sourceDetail, nameHint, seen, candidates, depth + 1);
+            inspectDataSourceObject(targetDs, sourceType, sourceDetail, nameHint, seen, candidates, depth + 1,
+                locatorSourceType, contextLabel, beanName);
             if (expandedRouting) {
                 return;
             }
@@ -850,6 +1249,8 @@ public final class DbInspectorPlugin {
                     extraProps.put(String.valueOf(pe.getKey()), String.valueOf(pe.getValue()));
                 }
             }
+        } else if (propsObj instanceof String) {
+            parseSemicolonPropsInto((String) propsObj, extraProps);
         }
 
         if (url.length() == 0 && extraProps.containsKey("url")) {
@@ -879,6 +1280,17 @@ public final class DbInspectorPlugin {
         if (password.length() > 0) cand.put("password", password);
         if (driverClass.length() > 0) cand.put("driver_class", driverClass);
         if (!extraProps.isEmpty()) cand.put("properties", extraProps);
+
+        Map locator = new LinkedHashMap();
+        locator.put("source_type", locatorSourceType != null && locatorSourceType.length() > 0 ? locatorSourceType : "spring_bean");
+        locator.put("context_label", contextLabel != null ? contextLabel : "");
+        locator.put("bean_name", beanName != null && beanName.length() > 0 ? beanName : nameHint);
+        locator.put("pool_class", clsName);
+        if (url.length() > 0) locator.put("jdbc_url", url);
+        if (driverClass.length() > 0) locator.put("driver_class", driverClass);
+        locator.put("identity_hash", Integer.toHexString(System.identityHashCode(ds)));
+        cand.put("pool_locator", locator);
+        cand.put("borrowable", Boolean.TRUE);
         candidates.add(cand);
     }
 
@@ -932,7 +1344,8 @@ public final class DbInspectorPlugin {
                 if (bObj == null) continue;
                 String full = prefix.endsWith("/") ? (prefix + bName) : (prefix + "/" + bName);
                 if (bObj instanceof javax.sql.DataSource) {
-                    inspectDataSourceObject(bObj, "jndi", "jndi:" + full, bName, seen, candidates, 0);
+                    inspectDataSourceObject(bObj, "jndi", "jndi:" + full, bName, seen, candidates, 0,
+                        "jndi", "jndi", full);
                 } else if (bObj.getClass().getName().indexOf("Context") >= 0 && bName.length() > 0 && depth < 2) {
                     probeJndiContext(ic, full, seen, candidates, depth + 1);
                 }
@@ -947,7 +1360,7 @@ public final class DbInspectorPlugin {
 
     // ==================== Environment Variables & System Properties ====================
 
-    private static void inspectEnvAndSysProps(List candidates) {
+    private static void inspectEnvAndSysProps(List candidates, Map decryptCtx) {
         Map envMap = new LinkedHashMap();
         try {
             Map rawEnv = System.getenv();
@@ -955,6 +1368,10 @@ public final class DbInspectorPlugin {
                 envMap.putAll(rawEnv);
             }
         } catch (Throwable ignored) {}
+        for (Iterator it = envMap.entrySet().iterator(); it.hasNext();) {
+            Map.Entry e = (Map.Entry) it.next();
+            harvestDecryptPropPair(strVal(e.getKey()), strVal(e.getValue()), decryptCtx);
+        }
         extractCandidatesFromEnvMap(envMap, "env_var", "env:", "high", candidates);
 
         Map sysMap = new LinkedHashMap();
@@ -966,11 +1383,12 @@ public final class DbInspectorPlugin {
                     String v = sp.getProperty(k);
                     if (v != null) {
                         sysMap.put(k, v);
+                        harvestDecryptPropPair(k, v, decryptCtx);
                     }
                 }
             }
         } catch (Throwable ignored) {}
-        extractCandidatesFromFlatProperties(sysMap, "env_var", "sysprop:", "medium", candidates);
+        extractCandidatesFromFlatProperties(sysMap, "env_var", "sysprop:", "medium", candidates, decryptCtx);
         extractCandidatesFromEnvMap(sysMap, "env_var", "sysprop:", "medium", candidates);
     }
 
@@ -1149,7 +1567,7 @@ public final class DbInspectorPlugin {
 
     // ==================== Classpath & Filesystem Config Inspection ====================
 
-    private static void inspectClasspathConfigs(List loaders, List roots, int maxFiles, int[] scannedCount, List candidates, List warnings) {
+    private static void inspectClasspathConfigs(List loaders, List roots, int maxFiles, int[] scannedCount, List candidates, Map decryptCtx, List warnings) {
         Map seenUrls = new HashMap();
         for (int ci = 0; ci < CLASSPATH_CONFIGS.length && scannedCount[0] < maxFiles; ci++) {
             String resName = CLASSPATH_CONFIGS[ci];
@@ -1174,14 +1592,14 @@ public final class DbInspectorPlugin {
                         String content = readStreamBounded(u.openStream(), MAX_CONFIG_FILE_BYTES);
                         if (content.length() == 0) continue;
                         String detail = fsPath.length() > 0 ? fsPath : ("classpath:" + resName);
-                        parseConfigContent(resName, content, "framework_config", detail, candidates);
+                        parseConfigContent(resName, content, "framework_config", detail, candidates, decryptCtx);
                     }
                 } catch (Throwable ignored) {}
             }
         }
     }
 
-    private static void inspectFilesystem(List roots, List webappDirs, int maxFiles, int maxVisited, int[] scannedCount, int[] visitedCount, List candidates, List warnings) {
+    private static void inspectFilesystem(List roots, List webappDirs, int maxFiles, int maxVisited, int[] scannedCount, int[] visitedCount, List candidates, Map decryptCtx, List warnings) {
         List scanRoots = new ArrayList();
         if (!roots.isEmpty()) {
             for (int i = 0; i < roots.size(); i++) {
@@ -1214,7 +1632,7 @@ public final class DbInspectorPlugin {
         Map visitedDirs = new HashMap();
         for (int i = 0; i < scanRoots.size() && scannedCount[0] < maxFiles && visitedCount[0] < maxVisited; i++) {
             File root = (File) scanRoots.get(i);
-            walkFsBounded(root, 0, maxFiles, maxVisited, scannedCount, visitedCount, visitedDirs, candidates);
+            walkFsBounded(root, 0, maxFiles, maxVisited, scannedCount, visitedCount, visitedDirs, candidates, decryptCtx);
         }
     }
 
@@ -1237,13 +1655,13 @@ public final class DbInspectorPlugin {
         }
     }
 
-    private static void walkFsBounded(File node, int depth, int maxFiles, int maxVisited, int[] scannedCount, int[] visitedCount, Map visitedDirs, List candidates) {
+    private static void walkFsBounded(File node, int depth, int maxFiles, int maxVisited, int[] scannedCount, int[] visitedCount, Map visitedDirs, List candidates, Map decryptCtx) {
         if (node == null || !node.exists() || scannedCount[0] >= maxFiles || visitedCount[0] >= maxVisited || candidates.size() >= MAX_CANDIDATES) {
             return;
         }
         visitedCount[0]++;
         if (node.isFile()) {
-            inspectSingleFile(node, scannedCount, candidates);
+            inspectSingleFile(node, scannedCount, candidates, decryptCtx);
             return;
         }
         if (!node.isDirectory() || depth > MAX_SCAN_DEPTH) {
@@ -1266,16 +1684,16 @@ public final class DbInspectorPlugin {
             if (ch == null) continue;
             if (ch.isFile()) {
                 visitedCount[0]++;
-                inspectSingleFile(ch, scannedCount, candidates);
+                inspectSingleFile(ch, scannedCount, candidates, decryptCtx);
             } else if (ch.isDirectory() && depth < MAX_SCAN_DEPTH) {
-                walkFsBounded(ch, depth + 1, maxFiles, maxVisited, scannedCount, visitedCount, visitedDirs, candidates);
+                walkFsBounded(ch, depth + 1, maxFiles, maxVisited, scannedCount, visitedCount, visitedDirs, candidates, decryptCtx);
             } else {
                 visitedCount[0]++;
             }
         }
     }
 
-    private static void inspectSingleFile(File f, int[] scannedCount, List candidates) {
+    private static void inspectSingleFile(File f, int[] scannedCount, List candidates, Map decryptCtx) {
         String name = f.getName();
         String low = name.toLowerCase(Locale.ENGLISH);
         if (isLocalDbFilename(low)) {
@@ -1297,7 +1715,7 @@ public final class DbInspectorPlugin {
                 || low.indexOf("hibernate") >= 0 || low.indexOf("persistence") >= 0
                 || low.indexOf("mybatis") >= 0 || low.equals("context.xml"))
                 ? "framework_config" : "config_file";
-            parseConfigContent(name, content, st, cp, candidates);
+            parseConfigContent(name, content, st, cp, candidates, decryptCtx);
         } catch (Throwable ignored) {}
     }
 
@@ -1395,20 +1813,24 @@ public final class DbInspectorPlugin {
 
     // ==================== Config Parsers (.properties / .env / .yml / .xml) ====================
 
-    private static void parseConfigContent(String filename, String content, String sourceType, String detail, List candidates) {
+    private static void parseConfigContent(String filename, String content, String sourceType, String detail, List candidates, Map decryptCtx) {
         String low = filename.toLowerCase(Locale.ENGLISH);
         if (low.endsWith(".xml")) {
-            parseXmlConfig(content, sourceType, detail, candidates);
+            parseXmlConfig(content, sourceType, detail, candidates, decryptCtx);
         } else if (low.endsWith(".yml") || low.endsWith(".yaml")) {
             Map flat = parseYamlFlat(content);
-            extractCandidatesFromFlatProperties(flat, sourceType, detail, "high", candidates);
+            extractCandidatesFromFlatProperties(flat, sourceType, detail, "high", candidates, decryptCtx);
         } else if (low.equals(".env") || low.startsWith(".env.")) {
             Map kv = parseKeyValueLines(content, true);
+            for (Iterator it = kv.entrySet().iterator(); it.hasNext();) {
+                Map.Entry e = (Map.Entry) it.next();
+                harvestDecryptPropPair(strVal(e.getKey()), strVal(e.getValue()), decryptCtx);
+            }
             extractCandidatesFromEnvMap(kv, sourceType, detail, "high", candidates);
-            extractCandidatesFromFlatProperties(kv, sourceType, detail, "high", candidates);
+            extractCandidatesFromFlatProperties(kv, sourceType, detail, "high", candidates, decryptCtx);
         } else {
             Map kv = parseKeyValueLines(content, false);
-            extractCandidatesFromFlatProperties(kv, sourceType, detail, "high", candidates);
+            extractCandidatesFromFlatProperties(kv, sourceType, detail, "high", candidates, decryptCtx);
             extractCandidatesFromEnvMap(kv, sourceType, detail, "medium", candidates);
         }
     }
@@ -1525,7 +1947,7 @@ public final class DbInspectorPlugin {
         return s;
     }
 
-    private static void extractCandidatesFromFlatProperties(Map props, String sourceType, String detail, String conf, List candidates) {
+    private static void extractCandidatesFromFlatProperties(Map props, String sourceType, String detail, String conf, List candidates, Map decryptCtx) {
         if (props == null || props.isEmpty()) return;
         Map groups = new LinkedHashMap();
 
@@ -1541,6 +1963,7 @@ public final class DbInspectorPlugin {
             if (val.startsWith("${") && val.endsWith("}") && val.indexOf(':') > 0) {
                 val = val.substring(val.indexOf(':') + 1, val.length() - 1);
             }
+            harvestDecryptPropPair(rawKey, val, decryptCtx);
 
             String low = rawKey.toLowerCase(Locale.ENGLISH);
             String field = normalizeDottedField(low);
@@ -1576,6 +1999,8 @@ public final class DbInspectorPlugin {
             String driver = strVal(g.get("driver"));
             String portStr = strVal(g.get("port"));
             String schema = strVal(g.get("schema"));
+            String connProps = strVal(g.get("connection_properties"));
+            String pubKey = strVal(g.get("public_key"));
 
             if (url.length() == 0 && host.length() == 0) continue;
             if (url.length() > 0 && !looksLikeDbUrl(url) && driver.length() == 0) continue;
@@ -1591,6 +2016,13 @@ public final class DbInspectorPlugin {
             if (user.length() > 0) cand.put("username", user);
             if (pass.length() > 0) cand.put("password", pass);
             if (driver.length() > 0) cand.put("driver_class", driver);
+            Map extraProps = (Map) cand.get("properties");
+            if (connProps.length() > 0) {
+                parseSemicolonPropsInto(connProps, extraProps);
+            }
+            if (pubKey.length() > 0) {
+                extraProps.put("config.decrypt.key", pubKey);
+            }
             candidates.add(cand);
         }
     }
@@ -1613,6 +2045,8 @@ public final class DbInspectorPlugin {
         if ("port".equals(cleanLeaf) || "portnumber".equals(cleanLeaf)) return "port";
         if ("database".equals(cleanLeaf) || "dbname".equals(cleanLeaf) || "databasename".equals(cleanLeaf)) return "database";
         if ("schema".equals(cleanLeaf)) return "schema";
+        if ("connectionproperties".equals(cleanLeaf) || "connectproperties".equals(cleanLeaf)) return "connection_properties";
+        if ("publickey".equals(cleanLeaf)) return "public_key";
         return null;
     }
 
@@ -1627,7 +2061,7 @@ public final class DbInspectorPlugin {
             || low.indexOf("hikari") >= 0 || low.indexOf("hibernate.connection") >= 0 || low.indexOf("database") >= 0;
     }
 
-    private static void parseXmlConfig(String content, String sourceType, String detail, List candidates) {
+    private static void parseXmlConfig(String content, String sourceType, String detail, List candidates, Map decryptCtx) {
         // 1. <Resource ... url="..." username="..." password="..." driverClassName="..." />
         Matcher rm = XML_RESOURCE_PAT.matcher(content);
         while (rm.find()) {
@@ -1662,7 +2096,7 @@ public final class DbInspectorPlugin {
             }
         }
         if (!xmlProps.isEmpty()) {
-            extractCandidatesFromFlatProperties(xmlProps, sourceType, detail, "high", candidates);
+            extractCandidatesFromFlatProperties(xmlProps, sourceType, detail, "high", candidates, decryptCtx);
         }
     }
 
@@ -1772,9 +2206,14 @@ public final class DbInspectorPlugin {
                 }
             }
 
+            String beanKey = "";
+            Object locObj = c.get("pool_locator");
+            if (locObj instanceof Map) {
+                beanKey = "|" + strVal(((Map) locObj).get("bean_name")) + "|" + strVal(((Map) locObj).get("identity_hash"));
+            }
             String dedup = strVal(c.get("engine")) + "|" + strVal(c.get("url")) + "|" + strVal(c.get("host"))
                 + "|" + strVal(c.get("port")) + "|" + strVal(c.get("database")) + "|" + strVal(c.get("path"))
-                + "|" + strVal(c.get("username")) + "|" + strVal(c.get("source_type"));
+                + "|" + strVal(c.get("username")) + "|" + strVal(c.get("source_type")) + beanKey;
             if (seenKeys.containsKey(dedup)) {
                 continue;
             }
@@ -2252,6 +2691,310 @@ public final class DbInspectorPlugin {
         return parsePort(strVal(v));
     }
 
+    // ==================== Jasypt & Druid Decryption ====================
+
+    private static void initDecryptContext(Map decryptCtx, List loaders) {
+        decryptCtx.put("loaders", loaders);
+        decryptCtx.put("string_encryptors", new ArrayList());
+        decryptCtx.put("property_resolvers", new ArrayList());
+        decryptCtx.put("jasypt_passwords", new ArrayList());
+        decryptCtx.put("jasypt_props", new LinkedHashMap());
+        decryptCtx.put("druid_public_keys", new ArrayList());
+        decryptCtx.put("seen_objs", new IdentityHashMap());
+    }
+
+    private static void collectContextDecryptors(Object ctx, Map decryptCtx) {
+        if (ctx == null) return;
+        ClassLoader cl = ctx.getClass().getClassLoader();
+        List loaders = (List) decryptCtx.get("loaders");
+        addUniqueLoader(loaders, cl);
+        IdentityHashMap seenObjs = (IdentityHashMap) decryptCtx.get("seen_objs");
+        List encryptors = (List) decryptCtx.get("string_encryptors");
+        List resolvers = (List) decryptCtx.get("property_resolvers");
+
+        String[] encClsNames = new String[]{"org.jasypt.encryption.StringEncryptor"};
+        for (int i = 0; i < encClsNames.length; i++) {
+            try {
+                Class encCls = Class.forName(encClsNames[i], false, cl);
+                Map beans = getBeansOfTypeSafe(ctx, encCls);
+                if (beans != null) {
+                    for (Iterator it = beans.values().iterator(); it.hasNext();) {
+                        Object b = it.next();
+                        if (b != null && !seenObjs.containsKey(b)) {
+                            seenObjs.put(b, Boolean.TRUE);
+                            encryptors.add(b);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        String[] resClsNames = new String[]{"com.ulisesbocchio.jasyptspringboot.EncryptablePropertyResolver"};
+        for (int i = 0; i < resClsNames.length; i++) {
+            try {
+                Class resCls = Class.forName(resClsNames[i], false, cl);
+                Map beans = getBeansOfTypeSafe(ctx, resCls);
+                if (beans != null) {
+                    for (Iterator it = beans.values().iterator(); it.hasNext();) {
+                        Object b = it.next();
+                        if (b != null && !seenObjs.containsKey(b)) {
+                            seenObjs.put(b, Boolean.TRUE);
+                            resolvers.add(b);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void harvestJasyptAndDruidPropsFromEnv(Object env, Map decryptCtx) {
+        if (env == null) return;
+        String[] keys = new String[]{
+            "jasypt.encryptor.password",
+            "jasypt.encryptor.algorithm",
+            "jasypt.encryptor.iv-generator-classname",
+            "jasypt.encryptor.salt-generator-classname",
+            "jasypt.encryptor.key-obtention-iterations",
+            "config.decrypt.key",
+            "spring.datasource.druid.public-key",
+            "spring.datasource.druid.connection-properties"
+        };
+        for (int i = 0; i < keys.length; i++) {
+            try {
+                Object v = invokeOneStr(env, "getProperty", keys[i]);
+                if (v != null) {
+                    harvestDecryptPropPair(keys[i], String.valueOf(v), decryptCtx);
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void harvestDecryptPropPair(String rawKey, String val, Map decryptCtx) {
+        if (rawKey == null || val == null || decryptCtx == null) return;
+        String v = val.trim();
+        if (v.length() == 0) return;
+        String low = rawKey.toLowerCase(Locale.ENGLISH).trim();
+        String norm = low.replace('_', '.').replace('-', '.');
+
+        if ("jasypt.encryptor.password".equals(norm) || "jasypt.encryptor.password".equals(low)) {
+            List pws = (List) decryptCtx.get("jasypt_passwords");
+            if (!pws.contains(v)) pws.add(v);
+        } else if (norm.startsWith("jasypt.encryptor.")) {
+            Map jp = (Map) decryptCtx.get("jasypt_props");
+            jp.put(norm, v);
+        } else if ("config.decrypt.key".equals(norm) || norm.endsWith(".public.key") || "publickey".equals(norm) || norm.endsWith(".publickey")) {
+            List pks = (List) decryptCtx.get("druid_public_keys");
+            if (!pks.contains(v)) pks.add(v);
+        } else if (norm.endsWith(".connection.properties") || "connectionproperties".equals(norm) || "connection.properties".equals(norm)) {
+            Map tmp = new LinkedHashMap();
+            parseSemicolonPropsInto(v, tmp);
+            Object k = tmp.get("config.decrypt.key");
+            if (k != null && strVal(k).trim().length() > 0) {
+                List pks = (List) decryptCtx.get("druid_public_keys");
+                String ks = strVal(k).trim();
+                if (!pks.contains(ks)) pks.add(ks);
+            }
+        }
+    }
+
+    private static void parseSemicolonPropsInto(String raw, Map dst) {
+        if (raw == null || raw.length() == 0 || dst == null) return;
+        String[] parts = raw.split(";");
+        for (int i = 0; i < parts.length; i++) {
+            String part = parts[i].trim();
+            if (part.length() == 0) continue;
+            int eq = part.indexOf('=');
+            if (eq > 0) {
+                String k = part.substring(0, eq).trim();
+                String v = part.substring(eq + 1).trim();
+                if (k.length() > 0 && v.length() > 0) {
+                    dst.put(k, v);
+                }
+            }
+        }
+    }
+
+    private static boolean isJasyptWrapped(String val) {
+        if (val == null) return false;
+        String t = val.trim();
+        return t.startsWith("ENC(") && t.endsWith(")") && t.length() > 5;
+    }
+
+    private static void decryptCandidates(List candidates, Map decryptCtx) {
+        if (candidates == null || candidates.isEmpty()) return;
+        for (int i = 0; i < candidates.size(); i++) {
+            Map cand = (Map) candidates.get(i);
+            String pass = strVal(cand.get("password")).trim();
+            if (pass.length() == 0) continue;
+
+            if (isJasyptWrapped(pass)) {
+                String plain = tryDecryptJasypt(pass, decryptCtx);
+                if (plain != null && plain.length() > 0 && !isJasyptWrapped(plain)) {
+                    cand.put("password", plain);
+                    cand.put("decrypted_via", "jasypt");
+                    cand.put("raw_encrypted_value", pass);
+                    continue;
+                }
+            }
+
+            if (shouldAttemptDruidDecrypt(cand, pass, decryptCtx)) {
+                String plain = tryDecryptDruid(cand, pass, decryptCtx);
+                if (plain != null && plain.length() > 0 && !plain.equals(pass)) {
+                    cand.put("password", plain);
+                    cand.put("decrypted_via", "druid_config_tools");
+                    cand.put("raw_encrypted_value", pass);
+                }
+            }
+        }
+    }
+
+    private static String tryDecryptJasypt(String rawVal, Map decryptCtx) {
+        String inner = rawVal.substring(4, rawVal.length() - 1);
+        List resolvers = (List) decryptCtx.get("property_resolvers");
+        for (int i = 0; i < resolvers.size(); i++) {
+            Object r = resolvers.get(i);
+            try {
+                Method m = r.getClass().getMethod("resolvePropertyValue", new Class[]{String.class});
+                m.setAccessible(true);
+                Object res = m.invoke(r, new Object[]{rawVal});
+                if (res instanceof String && ((String) res).length() > 0 && !isJasyptWrapped((String) res)) {
+                    return (String) res;
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        List encryptors = (List) decryptCtx.get("string_encryptors");
+        for (int i = 0; i < encryptors.size(); i++) {
+            Object enc = encryptors.get(i);
+            try {
+                Method m = enc.getClass().getMethod("decrypt", new Class[]{String.class});
+                m.setAccessible(true);
+                Object res = m.invoke(enc, new Object[]{inner});
+                if (res instanceof String && ((String) res).length() > 0) {
+                    return (String) res;
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        List pws = (List) decryptCtx.get("jasypt_passwords");
+        if (!pws.isEmpty()) {
+            List loaders = (List) decryptCtx.get("loaders");
+            Map jp = (Map) decryptCtx.get("jasypt_props");
+            for (int pi = 0; pi < pws.size(); pi++) {
+                String secret = (String) pws.get(pi);
+                for (int li = 0; li < loaders.size(); li++) {
+                    ClassLoader cl = (ClassLoader) loaders.get(li);
+                    if (cl == null) continue;
+                    try {
+                        Class pbeCls = Class.forName("org.jasypt.encryption.pbe.StandardPBEStringEncryptor", false, cl);
+                        Object enc = pbeCls.newInstance();
+                        invokeOneStr(enc, "setPassword", secret);
+                        String alg = strVal(jp.get("jasypt.encryptor.algorithm"));
+                        if (alg.length() > 0) invokeOneStr(enc, "setAlgorithm", alg);
+                        String ivClsName = strVal(jp.get("jasypt.encryptor.iv.generator.classname"));
+                        if (ivClsName.length() > 0) {
+                            try {
+                                Class ivCls = Class.forName(ivClsName, false, cl);
+                                Method setIv = pbeCls.getMethod("setIvGenerator", new Class[]{Class.forName("org.jasypt.iv.IvGenerator", false, cl)});
+                                setIv.invoke(enc, new Object[]{ivCls.newInstance()});
+                            } catch (Throwable ignored) {}
+                        }
+                        Method decM = pbeCls.getMethod("decrypt", new Class[]{String.class});
+                        Object res = decM.invoke(enc, new Object[]{inner});
+                        if (res instanceof String && ((String) res).length() > 0) {
+                            return (String) res;
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean shouldAttemptDruidDecrypt(Map cand, String pass, Map decryptCtx) {
+        String poolType = strVal(cand.get("pool_type")).toLowerCase(Locale.ENGLISH);
+        String detail = strVal(cand.get("source_detail")).toLowerCase(Locale.ENGLISH);
+        Map props = (Map) cand.get("properties");
+        boolean hasDecryptFlag = props != null && (
+            "true".equalsIgnoreCase(strVal(props.get("config.decrypt")))
+            || strVal(props.get("config.decrypt.key")).length() > 0
+            || strVal(props.get("publicKey")).length() > 0
+        );
+        if (hasDecryptFlag || "druid".equals(poolType) || detail.indexOf("druid") >= 0) {
+            return true;
+        }
+        List globalKeys = (List) decryptCtx.get("druid_public_keys");
+        if (globalKeys != null && !globalKeys.isEmpty() && looksLikeBase64Cipher(pass)) {
+            return true;
+        }
+        return pass.length() >= 44 && looksLikeBase64Cipher(pass);
+    }
+
+    private static boolean looksLikeBase64Cipher(String s) {
+        if (s == null || s.length() < 24) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String tryDecryptDruid(Map cand, String cipher, Map decryptCtx) {
+        List pubKeys = new ArrayList();
+        Map props = (Map) cand.get("properties");
+        if (props != null) {
+            String k1 = strVal(props.get("config.decrypt.key")).trim();
+            if (k1.length() > 0) pubKeys.add(k1);
+            String k2 = strVal(props.get("publicKey")).trim();
+            if (k2.length() > 0 && !pubKeys.contains(k2)) pubKeys.add(k2);
+        }
+        List globalKeys = (List) decryptCtx.get("druid_public_keys");
+        if (globalKeys != null) {
+            for (int i = 0; i < globalKeys.size(); i++) {
+                String gk = strVal(globalKeys.get(i)).trim();
+                if (gk.length() > 0 && !pubKeys.contains(gk)) pubKeys.add(gk);
+            }
+        }
+
+        List loaders = (List) decryptCtx.get("loaders");
+        for (int li = 0; li < loaders.size(); li++) {
+            ClassLoader cl = (ClassLoader) loaders.get(li);
+            if (cl == null) continue;
+            Class cfgToolsCls = null;
+            try {
+                cfgToolsCls = Class.forName("com.alibaba.druid.filter.config.ConfigTools", false, cl);
+            } catch (Throwable ignored) {}
+            if (cfgToolsCls == null) continue;
+
+            // 1. Two-arg ConfigTools.decrypt(publicKey, cipher)
+            if (!pubKeys.isEmpty()) {
+                try {
+                    Method dec2 = cfgToolsCls.getMethod("decrypt", new Class[]{String.class, String.class});
+                    for (int ki = 0; ki < pubKeys.size(); ki++) {
+                        try {
+                            Object res = dec2.invoke(null, new Object[]{pubKeys.get(ki), cipher});
+                            if (res instanceof String && ((String) res).length() > 0) {
+                                return (String) res;
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                } catch (Throwable ignored) {}
+            }
+
+            // 2. One-arg ConfigTools.decrypt(cipher) using Druid's built-in default public key
+            try {
+                Method dec1 = cfgToolsCls.getMethod("decrypt", new Class[]{String.class});
+                Object res = dec1.invoke(null, new Object[]{cipher});
+                if (res instanceof String && ((String) res).length() > 0) {
+                    return (String) res;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
     // ==================== JSON Encoding & NNEP Output ====================
 
     private static void appendCandidateJson(StringBuilder sb, Map c) {
@@ -2288,6 +3031,23 @@ public final class DbInspectorPlugin {
         appendJsonStringList(sb, (List) c.get("driver_libs"));
         sb.append(",\"pool_type\":");
         appendJsonStr(sb, strVal(c.get("pool_type")));
+        if (Boolean.TRUE.equals(c.get("borrowable"))) {
+            sb.append(",\"borrowable\":true");
+        }
+        if (c.get("pool_locator") instanceof Map) {
+            sb.append(",\"pool_locator\":");
+            appendStringMapJson(sb, (Map) c.get("pool_locator"));
+        }
+        String decVia = strVal(c.get("decrypted_via"));
+        if (decVia.length() > 0) {
+            sb.append(",\"decrypted_via\":");
+            appendJsonStr(sb, decVia);
+        }
+        String rawEnc = strVal(c.get("raw_encrypted_value"));
+        if (rawEnc.length() > 0) {
+            sb.append(",\"raw_encrypted_value\":");
+            appendJsonStr(sb, rawEnc);
+        }
         sb.append(",\"properties\":");
         appendStringMapJson(sb, (Map) c.get("properties"));
         sb.append('}');

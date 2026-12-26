@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"noone/internal/assets"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/sessiontest"
+	"noone/internal/dbmanager"
 	"noone/internal/javaexec"
 	"noone/internal/javagen"
 	"noone/internal/javainspector"
@@ -3567,13 +3569,13 @@ func TestJavaExecHardeningJakartaUnloadAndScriptedPlugins(t *testing.T) {
 		t.Fatalf("app.Open: %v", err)
 	}
 
-	// 1. Built-in 6 recipes are seeded once with fixed timestamp so user plugins sort ahead.
+	// 1. Built-in 8 recipes are seeded once with fixed timestamp so user plugins sort ahead.
 	seeded, err := svc.ListJavaScriptedPlugins(ctx, "")
 	if err != nil {
 		t.Fatalf("ListJavaScriptedPlugins: %v", err)
 	}
-	if len(seeded) != 6 {
-		t.Fatalf("seeded builtin scripted plugins = %d, want 6", len(seeded))
+	if len(seeded) != 8 {
+		t.Fatalf("seeded builtin scripted plugins = %d, want 8", len(seeded))
 	}
 	wantIDs := map[string]bool{
 		"recipe_code_source_locator":         true,
@@ -3582,6 +3584,8 @@ func TestJavaExecHardeningJakartaUnloadAndScriptedPlugins(t *testing.T) {
 		"recipe_spring_env_reader":           true,
 		"recipe_classloader_webcontext_enum": true,
 		"recipe_top_cpu_blocked_threads":     true,
+		"recipe_memory_secrets_quick":        true,
+		"recipe_redis_probe":                 true,
 	}
 	for _, p := range seeded {
 		if !wantIDs[p.ID] {
@@ -3622,8 +3626,8 @@ func TestJavaExecHardeningJakartaUnloadAndScriptedPlugins(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListJavaScriptedPlugins(reopen): %v", err)
 	}
-	if len(afterReopen) != 6 || afterReopen[0].ID != userPlugin.ID {
-		t.Fatalf("after reopen expected 6 plugins with user plugin first, got len=%d first=%+v", len(afterReopen), afterReopen[0].ID)
+	if len(afterReopen) != 8 || afterReopen[0].ID != userPlugin.ID {
+		t.Fatalf("after reopen expected 8 plugins with user plugin first, got len=%d first=%+v", len(afterReopen), afterReopen[0].ID)
 	}
 	for _, p := range afterReopen {
 		if p.ID == "recipe_agent_detector" {
@@ -4180,5 +4184,120 @@ func TestJavaExecHardeningJakartaUnloadAndScriptedPlugins(t *testing.T) {
 				t.Fatalf("seeded recipe %s failed to compile: env=%+v err=%v", recipe.ID, rcEnv, rcErr)
 			}
 		}
+	}
+}
+
+func TestDatabasePoolLocatorAllowedRootsDistinction(t *testing.T) {
+	ctx := context.Background()
+	wsDir := evalRealTempDir(t)
+	svc, err := app.Open(app.Options{WorkspaceDir: wsDir})
+	if err != nil {
+		t.Fatalf("app.Open: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:    "Java-PoolLocator-AllowedRoots",
+		Runtime: "java",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+
+	rootBase := evalRealTempDir(t)
+	allowedRoot := filepath.Join(rootBase, "allowed")
+	outsideRoot := filepath.Join(rootBase, "outside")
+	if err := os.MkdirAll(allowedRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	allowed := []string{allowedRoot}
+
+	cases := []struct {
+		name           string
+		engine         string
+		jdbcURL        string
+		wantDeniedRoot bool
+	}{
+		{
+			name:           "network_mysql_pool_url_allowed",
+			engine:         dbmanager.EngineMySQL,
+			jdbcURL:        "jdbc:mysql://10.0.0.5:3306/appdb",
+			wantDeniedRoot: false,
+		},
+		{
+			name:           "network_generic_postgresql_pool_url_allowed",
+			engine:         dbmanager.EngineGeneric,
+			jdbcURL:        "jdbc:postgresql://10.0.0.5:5432/appdb",
+			wantDeniedRoot: false,
+		},
+		{
+			name:           "file_h2_outside_allowed_roots_denied",
+			engine:         dbmanager.EngineGeneric,
+			jdbcURL:        "jdbc:h2:file:" + filepath.Join(outsideRoot, "app"),
+			wantDeniedRoot: true,
+		},
+		{
+			name:           "file_h2_inside_allowed_roots_allowed",
+			engine:         dbmanager.EngineGeneric,
+			jdbcURL:        "jdbc:h2:file:" + filepath.Join(allowedRoot, "app"),
+			wantDeniedRoot: false,
+		},
+		{
+			name:           "file_sqlite_outside_allowed_roots_denied",
+			engine:         dbmanager.EngineGeneric,
+			jdbcURL:        "jdbc:sqlite:" + filepath.Join(outsideRoot, "app.db"),
+			wantDeniedRoot: true,
+		},
+		{
+			name:           "h2_mem_init_runscript_outside_denied",
+			engine:         dbmanager.EngineGeneric,
+			jdbcURL:        "jdbc:h2:mem:test;INIT=RUNSCRIPT FROM '/etc/passwd'",
+			wantDeniedRoot: true,
+		},
+		{
+			name:           "h2_mem_init_escaped_semicolon_runscript_outside_denied",
+			engine:         dbmanager.EngineGeneric,
+			jdbcURL:        "jdbc:h2:mem:test;INIT=CREATE TABLE t(id INT)\\;RUNSCRIPT FROM '/etc/passwd'",
+			wantDeniedRoot: true,
+		},
+		{
+			name:           "h2_mem_init_create_table_allowed",
+			engine:         dbmanager.EngineGeneric,
+			jdbcURL:        "jdbc:h2:mem:test;INIT=CREATE TABLE t(id INT)",
+			wantDeniedRoot: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, err := svc.CreateDatabaseConnection(ctx, app.AdminActor(), site.ID, dbmanager.ConnectionConfig{
+				Name:   tc.name,
+				Engine: tc.engine,
+				Java: &dbmanager.JavaConnectionOptions{
+					BorrowFromPool: true,
+					PoolLocator: &dbmanager.PoolLocator{
+						BeanName: "dataSource",
+						JDBCURL:  tc.jdbcURL,
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("CreateDatabaseConnection: %v", err)
+			}
+			_, qErr := svc.MCPQueryDatabase(ctx, app.AdminActor(), site.ID, conn.ID, dbmanager.QueryRequest{
+				SQL: "SELECT 1",
+			}, allowed)
+			if qErr == nil {
+				t.Fatal("expected error without remote site endpoint, got nil")
+			}
+			dbErr, isDBErr := errors.AsType[*dbmanager.Error](qErr)
+			gotDeniedRoot := isDBErr && dbErr.Code == dbmanager.CodePathOutsideAllowedRoots
+			if gotDeniedRoot != tc.wantDeniedRoot {
+				t.Fatalf("MCPQueryDatabase(%s) err = %v (deniedRoot=%v), want deniedRoot=%v", tc.jdbcURL, qErr, gotDeniedRoot, tc.wantDeniedRoot)
+			}
+		})
 	}
 }

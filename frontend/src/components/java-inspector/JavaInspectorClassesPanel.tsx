@@ -5,6 +5,7 @@ import {
   ArrowDown01Icon,
   ArrowRight01Icon,
   Cancel01Icon,
+  CheckmarkCircle02Icon,
   CodeIcon,
   Copy01Icon,
   Download01Icon,
@@ -19,6 +20,15 @@ import { cn } from 'cn';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -33,6 +43,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
 import { useVirtualTableRows } from '@/hooks/useVirtualTableRows';
 import { copyText } from '@/lib/clipboard';
@@ -49,6 +60,7 @@ import type {
   JavaInspectorClassDecompileData,
   JavaInspectorClassInfoData,
   JavaInspectorClassItem,
+  JavaInspectorClassTamperCheckData,
   JavaInspectorClassloaderNode,
   JavaInspectorClassloadersTreeData,
   JavaInspectorStaticFieldItem,
@@ -56,7 +68,32 @@ import type {
 
 import { asArray, asRecord, asStr, formatContextRef, simpleClassName } from './shared';
 
-export type ClassDetailTab = 'overview' | 'bytecode' | 'decompile' | 'statics';
+export type ClassDetailTab = 'overview' | 'bytecode' | 'decompile' | 'statics' | 'tamper';
+
+interface SourceDiffRow {
+  lineNumber: number;
+  diskLine: string;
+  memoryLine: string;
+  changed: boolean;
+}
+
+function buildSourceDiffRows(diskSource?: string, memorySource?: string): SourceDiffRow[] {
+  const diskLines = (diskSource ?? '').replace(/\r\n/g, '\n').split('\n');
+  const memLines = (memorySource ?? '').replace(/\r\n/g, '\n').split('\n');
+  const maxLen = Math.max(diskLines.length, memLines.length);
+  const rows: SourceDiffRow[] = [];
+  for (let i = 0; i < maxLen; i += 1) {
+    const diskLine = diskLines[i] ?? '';
+    const memoryLine = memLines[i] ?? '';
+    rows.push({
+      lineNumber: i + 1,
+      diskLine,
+      memoryLine,
+      changed: diskLine !== memoryLine,
+    });
+  }
+  return rows;
+}
 
 interface Props {
   siteId: string;
@@ -87,14 +124,21 @@ interface Props {
   clsInfo: JavaInspectorClassInfoData | null;
   clsBytecode: JavaInspectorClassBytecodeData | null;
   clsDecompile: JavaInspectorClassDecompileData | null;
+  clsTamper: JavaInspectorClassTamperCheckData | null;
+  bytecodeSource: 'auto' | 'memory' | 'disk';
+  onChangeBytecodeSource: (src: 'auto' | 'memory' | 'disk') => void;
   loadingBytecode: boolean;
   loadingDecompile: boolean;
+  loadingTamper: boolean;
+  hotswapping: boolean;
   downloadingClass: boolean;
   detailTabRequest?: { tab: ClassDetailTab; nonce: number } | null;
   onSelectClass: (item: JavaInspectorClassItem) => void;
   onInspectClassName: (className: string, loaderId?: string) => void;
   onFetchBytecode: () => void;
   onDecompileClass: () => void;
+  onTamperCheck: () => void;
+  onHotSwap: (payload: { source?: string; classBytesB64?: string }) => Promise<boolean>;
   onDownloadDecompiledJava: () => void;
   onDownloadClass: () => void;
   onSearchObjectsForClass: (className: string) => void;
@@ -147,14 +191,21 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
   clsInfo,
   clsBytecode,
   clsDecompile,
+  clsTamper,
+  bytecodeSource,
+  onChangeBytecodeSource,
   loadingBytecode,
   loadingDecompile,
+  loadingTamper,
+  hotswapping,
   downloadingClass,
   detailTabRequest,
   onSelectClass,
   onInspectClassName,
   onFetchBytecode,
   onDecompileClass,
+  onTamperCheck,
+  onHotSwap,
   onDownloadDecompiledJava,
   onDownloadClass,
   onSearchObjectsForClass,
@@ -165,6 +216,11 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
   const [loaderFilter, setLoaderFilter] = useState('');
   const [clMetaOpen, setClMetaOpen] = useState(false);
   const [detailTab, setDetailTab] = useState<ClassDetailTab>('overview');
+  const [diffOnlyChanges, setDiffOnlyChanges] = useState(true);
+  const [hotswapOpen, setHotswapOpen] = useState(false);
+  const [hotswapMode, setHotswapMode] = useState<'source' | 'bytecode'>('source');
+  const [hotswapSource, setHotswapSource] = useState('');
+  const [hotswapB64, setHotswapB64] = useState('');
   const autoDecompileKeyRef = useRef('');
   const bytecodeUnavailable = asRecord(clsInfo).bytecode_available === false;
 
@@ -250,6 +306,22 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
     return activeDecompile.source_code.replace(/\r\n/g, '\n').split('\n');
   }, [activeDecompile?.source_code]);
 
+  const activeTamper = useMemo(() => {
+    if (!selectedClass || !clsTamper) return null;
+    if (clsTamper.class_name !== selectedClass.class_name) return null;
+    return clsTamper;
+  }, [clsTamper, selectedClass]);
+
+  const tamperDiffRows = useMemo(() => {
+    if (!activeTamper) return [];
+    return buildSourceDiffRows(activeTamper.disk_source, activeTamper.memory_source);
+  }, [activeTamper]);
+
+  const visibleTamperDiffRows = useMemo(
+    () => (diffOnlyChanges ? tamperDiffRows.filter((row) => row.changed) : tamperDiffRows),
+    [diffOnlyChanges, tamperDiffRows]
+  );
+
   const staticFieldRows = useMemo<JavaInspectorStaticFieldItem[]>(() => {
     if (Array.isArray(clsInfo?.static_fields)) {
       return clsInfo.static_fields;
@@ -270,7 +342,8 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
       nextVal !== 'overview' &&
       nextVal !== 'bytecode' &&
       nextVal !== 'decompile' &&
-      nextVal !== 'statics'
+      nextVal !== 'statics' &&
+      nextVal !== 'tamper'
     ) {
       return;
     }
@@ -285,6 +358,31 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
     ) {
       onDecompileClass();
     }
+  };
+
+  const handleOpenHotswap = () => {
+    setHotswapSource(activeDecompile?.source_code ?? '');
+    setHotswapB64(clsBytecode?.bytes_base64 ?? activeDecompile?.bytes_base64 ?? '');
+    setHotswapMode(activeDecompile?.source_code ? 'source' : 'bytecode');
+    setHotswapOpen(true);
+  };
+
+  const handleSubmitHotswap = async () => {
+    if (hotswapMode === 'source') {
+      if (!hotswapSource.trim()) {
+        pushToast(t('ji.classes_hotswap_empty_input'), 'error', 2600);
+        return;
+      }
+      const ok = await onHotSwap({ source: hotswapSource });
+      if (ok) setHotswapOpen(false);
+      return;
+    }
+    if (!hotswapB64.trim()) {
+      pushToast(t('ji.classes_hotswap_empty_input'), 'error', 2600);
+      return;
+    }
+    const ok = await onHotSwap({ classBytesB64: hotswapB64.trim() });
+    if (ok) setHotswapOpen(false);
   };
 
   const handleCopy = async (text: string) => {
@@ -878,6 +976,60 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                   <HugeiconsIcon icon={Search01Icon} strokeWidth={2} data-icon="inline-start" />
                   <span>{t('ji.classes_search_objects')}</span>
                 </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid="ji-class-tamper-check-btn"
+                  disabled={liveDisabled || loadingTamper}
+                  onClick={onTamperCheck}
+                >
+                  {loadingTamper ? (
+                    <Spinner data-icon="inline-start" />
+                  ) : (
+                    <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} data-icon="inline-start" />
+                  )}
+                  <span>
+                    {loadingTamper ? t('ji.classes_tamper_running') : t('ji.classes_tamper_btn')}
+                  </span>
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid="ji-class-hotswap-btn"
+                  disabled={liveDisabled || hotswapping}
+                  onClick={handleOpenHotswap}
+                >
+                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                  <span>{t('ji.classes_hotswap_btn')}</span>
+                </Button>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-2xs text-muted-foreground">
+                  {t('ji.classes_source_label')}
+                </span>
+                <SegmentedControl
+                  size="sm"
+                  value={bytecodeSource}
+                  onValueChange={(val) => {
+                    if (val === 'auto' || val === 'memory' || val === 'disk') {
+                      onChangeBytecodeSource(val);
+                    }
+                  }}
+                  aria-label={t('ji.classes_source_label')}
+                  data-testid="ji-class-bytecode-source-control"
+                >
+                  <SegmentedControlItem value="auto">
+                    {t('ji.classes_source_auto')}
+                  </SegmentedControlItem>
+                  <SegmentedControlItem value="memory">
+                    {t('ji.classes_source_memory')}
+                  </SegmentedControlItem>
+                  <SegmentedControlItem value="disk">
+                    {t('ji.classes_source_disk')}
+                  </SegmentedControlItem>
+                </SegmentedControl>
               </div>
             </div>
 
@@ -898,6 +1050,9 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                 </TabsTrigger>
                 <TabsTrigger value="bytecode" data-testid="ji-class-tab-bytecode">
                   <span>{t('ji.classes_tab_bytecode')}</span>
+                </TabsTrigger>
+                <TabsTrigger value="tamper" data-testid="ji-class-tab-tamper">
+                  <span>{t('ji.classes_tab_tamper')}</span>
                 </TabsTrigger>
               </TabsList>
 
@@ -1118,6 +1273,24 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                         <span className="truncate">{activeDecompile.sha256.slice(0, 12)}</span>
                       </Badge>
                     )}
+                    {activeDecompile.effective_source && (
+                      <Badge variant="outline" className="font-mono text-3xs">
+                        <span>
+                          {t('ji.classes_effective_source', {
+                            source: activeDecompile.effective_source,
+                          })}
+                        </span>
+                      </Badge>
+                    )}
+                    {activeDecompile.memory_engine && (
+                      <Badge variant="outline" className="font-mono text-3xs">
+                        <span>
+                          {t('ji.classes_memory_engine', {
+                            engine: activeDecompile.memory_engine,
+                          })}
+                        </span>
+                      </Badge>
+                    )}
                     {(activeDecompile.inner_classes?.length ?? 0) > 0 && (
                       <Badge variant="info" className="font-mono text-3xs">
                         <span>
@@ -1127,6 +1300,13 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                         </span>
                       </Badge>
                     )}
+                  </div>
+                )}
+                {activeDecompile?.memory_unavailable_reason && (
+                  <div className="rounded-md border border-status-warn-border bg-status-warn-subtle p-2 text-2xs text-status-warn-fg">
+                    {t('ji.classes_memory_unavailable', {
+                      reason: activeDecompile.memory_unavailable_reason,
+                    })}
                   </div>
                 )}
 
@@ -1329,6 +1509,31 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                               SHA-256: {clsBytecode.sha256}
                             </div>
                           )}
+                          {(clsBytecode.effective_source || clsBytecode.memory_engine) && (
+                            <div className="flex flex-wrap gap-2 text-3xs text-muted-foreground">
+                              {clsBytecode.effective_source && (
+                                <span>
+                                  {t('ji.classes_effective_source', {
+                                    source: clsBytecode.effective_source,
+                                  })}
+                                </span>
+                              )}
+                              {clsBytecode.memory_engine && (
+                                <span>
+                                  {t('ji.classes_memory_engine', {
+                                    engine: clsBytecode.memory_engine,
+                                  })}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {clsBytecode.memory_unavailable_reason && (
+                            <div className="text-3xs text-status-warn-fg">
+                              {t('ji.classes_memory_unavailable', {
+                                reason: clsBytecode.memory_unavailable_reason,
+                              })}
+                            </div>
+                          )}
                         </div>
                         {bytecodeHex && (
                           <pre className="rounded-md bg-muted/40 p-2 font-mono text-3xs whitespace-pre overflow-hidden text-foreground">
@@ -1344,12 +1549,266 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                   </div>
                 </ScrollArea>
               </TabsContent>
+
+              <TabsContent
+                value="tamper"
+                className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden"
+                data-testid="ji-class-tamper-panel"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    data-testid="ji-class-tamper-rerun-btn"
+                    disabled={liveDisabled || loadingTamper}
+                    onClick={onTamperCheck}
+                  >
+                    {loadingTamper ? (
+                      <Spinner data-icon="inline-start" />
+                    ) : (
+                      <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} data-icon="inline-start" />
+                    )}
+                    <span>
+                      {loadingTamper ? t('ji.classes_tamper_running') : t('ji.classes_tamper_btn')}
+                    </span>
+                  </Button>
+                  {activeTamper && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => setDiffOnlyChanges((v) => !v)}
+                    >
+                      <span>
+                        {diffOnlyChanges
+                          ? t('ji.classes_tamper_diff_all_lines')
+                          : t('ji.classes_tamper_diff_only_changes')}
+                      </span>
+                    </Button>
+                  )}
+                </div>
+
+                {loadingTamper && !activeTamper ? (
+                  <div className="flex items-center gap-2 rounded-md border border-border bg-muted/20 p-4 text-xs text-muted-foreground">
+                    <Spinner className="size-4" />
+                    <span>{t('ji.classes_tamper_running')}</span>
+                  </div>
+                ) : activeTamper ? (
+                  <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {activeTamper.tampered ? (
+                        <Badge variant="destructive" className="gap-1 text-2xs">
+                          <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3" />
+                          <span>{t('ji.classes_tamper_status_tampered')}</span>
+                        </Badge>
+                      ) : activeTamper.memory_available && activeTamper.disk_available ? (
+                        <Badge variant="success" className="gap-1 text-2xs">
+                          <HugeiconsIcon
+                            icon={CheckmarkCircle02Icon}
+                            strokeWidth={2}
+                            className="size-3"
+                          />
+                          <span>{t('ji.classes_tamper_status_clean')}</span>
+                        </Badge>
+                      ) : (
+                        <Badge variant="warning" className="text-2xs">
+                          <span>{t('ji.classes_tamper_status_partial')}</span>
+                        </Badge>
+                      )}
+                      {activeTamper.memory_engine && (
+                        <Badge variant="outline" className="font-mono text-3xs">
+                          <span>
+                            {t('ji.classes_memory_engine', { engine: activeTamper.memory_engine })}
+                          </span>
+                        </Badge>
+                      )}
+                    </div>
+
+                    <div className="flex flex-col gap-1 rounded-md border border-border bg-muted/30 p-2 font-mono text-3xs">
+                      <div className="break-all">
+                        <span className="font-semibold text-foreground">
+                          {t('ji.classes_tamper_memory_sha', {
+                            bytes: activeTamper.memory_bytes_len ?? 0,
+                          })}
+                          {': '}
+                        </span>
+                        <span className="text-muted-foreground">
+                          {activeTamper.memory_available
+                            ? activeTamper.memory_sha256 || '-'
+                            : t('ji.classes_tamper_unavailable')}
+                        </span>
+                      </div>
+                      <div className="break-all">
+                        <span className="font-semibold text-foreground">
+                          {t('ji.classes_tamper_disk_sha', {
+                            bytes: activeTamper.disk_bytes_len ?? 0,
+                          })}
+                          {': '}
+                        </span>
+                        <span className="text-muted-foreground">
+                          {activeTamper.disk_available
+                            ? activeTamper.disk_sha256 || '-'
+                            : t('ji.classes_tamper_unavailable')}
+                        </span>
+                      </div>
+                      {activeTamper.memory_unavailable_reason && (
+                        <div className="text-status-warn-fg">
+                          {t('ji.classes_memory_unavailable', {
+                            reason: activeTamper.memory_unavailable_reason,
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {(activeTamper.memory_source || activeTamper.disk_source) && (
+                      <ScrollArea
+                        orientation="both"
+                        className="min-h-0 flex-1 rounded-md border border-border bg-background"
+                        viewportClassName="p-4"
+                      >
+                        {visibleTamperDiffRows.length === 0 ? (
+                          <div className="text-2xs text-muted-foreground">
+                            {t('ji.classes_tamper_diff_identical')}
+                          </div>
+                        ) : (
+                          <div className="flex min-w-[640px] flex-col gap-1 font-mono text-2xs">
+                            <div className="grid grid-cols-2 gap-2 border-b border-border pb-1 font-sans text-2xs font-semibold text-muted-foreground">
+                              <span>{t('ji.classes_tamper_diff_disk')}</span>
+                              <span>{t('ji.classes_tamper_diff_memory')}</span>
+                            </div>
+                            {visibleTamperDiffRows.map((row) => (
+                              <div
+                                key={row.lineNumber}
+                                className={cn(
+                                  'grid grid-cols-2 gap-2 rounded-xs px-1',
+                                  row.changed && 'bg-status-warn-subtle/40'
+                                )}
+                              >
+                                <div
+                                  className={cn(
+                                    'flex items-start gap-2 whitespace-pre',
+                                    row.changed && 'text-status-danger-fg'
+                                  )}
+                                >
+                                  <span className="w-7 shrink-0 text-right tabular-nums text-muted-foreground/70">
+                                    {row.lineNumber}
+                                  </span>
+                                  <span>{row.diskLine || ' '}</span>
+                                </div>
+                                <div
+                                  className={cn(
+                                    'flex items-start gap-2 whitespace-pre',
+                                    row.changed && 'text-status-ok-fg'
+                                  )}
+                                >
+                                  <span className="w-7 shrink-0 text-right tabular-nums text-muted-foreground/70">
+                                    {row.lineNumber}
+                                  </span>
+                                  <span>{row.memoryLine || ' '}</span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </ScrollArea>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-2xs text-muted-foreground">{t('ji.classes_tamper_empty')}</p>
+                )}
+              </TabsContent>
             </Tabs>
           </>
         ) : (
           <p className="text-xs text-muted-foreground">{t('ji.classes_detail_empty')}</p>
         )}
       </div>
+
+      <Dialog open={hotswapOpen} onOpenChange={setHotswapOpen}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>
+              {t('ji.classes_hotswap_title', {
+                className: selectedClass?.class_name ?? '',
+              })}
+            </DialogTitle>
+            <DialogDescription>{t('ji.classes_hotswap_desc')}</DialogDescription>
+          </DialogHeader>
+
+          <div className="flex flex-col gap-3">
+            <SegmentedControl
+              size="sm"
+              value={hotswapMode}
+              onValueChange={(val) => {
+                if (val === 'source' || val === 'bytecode') setHotswapMode(val);
+              }}
+            >
+              <SegmentedControlItem value="source">
+                {t('ji.classes_hotswap_mode_source')}
+              </SegmentedControlItem>
+              <SegmentedControlItem value="bytecode">
+                {t('ji.classes_hotswap_mode_bytecode')}
+              </SegmentedControlItem>
+            </SegmentedControl>
+
+            {hotswapMode === 'source' ? (
+              <Field>
+                <FieldLabel htmlFor="ji-hotswap-source">
+                  {t('ji.classes_hotswap_source_label')}
+                </FieldLabel>
+                <Textarea
+                  id="ji-hotswap-source"
+                  value={hotswapSource}
+                  onChange={(e) => setHotswapSource(e.target.value)}
+                  rows={14}
+                  className="font-mono text-xs"
+                  data-testid="ji-hotswap-source-input"
+                />
+              </Field>
+            ) : (
+              <Field>
+                <FieldLabel htmlFor="ji-hotswap-b64">
+                  {t('ji.classes_hotswap_b64_label')}
+                </FieldLabel>
+                <Textarea
+                  id="ji-hotswap-b64"
+                  value={hotswapB64}
+                  onChange={(e) => setHotswapB64(e.target.value)}
+                  placeholder={t('ji.classes_hotswap_b64_ph')}
+                  rows={8}
+                  className="font-mono text-xs"
+                  data-testid="ji-hotswap-b64-input"
+                />
+              </Field>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={hotswapping}
+              onClick={() => setHotswapOpen(false)}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={hotswapping || liveDisabled}
+              data-testid="ji-hotswap-submit-btn"
+              onClick={() => void handleSubmitHotswap()}
+            >
+              {hotswapping && <Spinner data-icon="inline-start" />}
+              <span>
+                {hotswapping ? t('ji.classes_hotswap_running') : t('ji.classes_hotswap_submit')}
+              </span>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

@@ -239,9 +239,13 @@ func TestJavaSingleClassAndBytecodeVersions(t *testing.T) {
 		{"internal/assets/dist/codeexec/JavaCodeExecRunnerPlugin.class", 49, 0},
 		{"internal/assets/dist/codeexec/JavaCodeExecJarHostPlugin.class", 49, 0},
 		{"internal/assets/dist/codeexec/JavaCodeExecJnaAdapterPlugin.class", 49, 0},
+		{"internal/assets/dist/codeexec/JavaCodeExecInstrumentPlugin.class", 49, 0},
+		{"internal/assets/dist/codeexec/JavaCodeExecSecretsPlugin.class", 49, 0},
 		{"internal/assets/dist/codeexec/JavaCodeExecNativeHelperPlugin.class", 49, 0},
 	}
+	expectedCoreMap := make(map[string]bool, len(expectedCoreVersions))
 	for _, tc := range expectedCoreVersions {
+		expectedCoreMap[tc.rel] = true
 		data, err := os.ReadFile(filepath.Join(root, tc.rel))
 		if err != nil {
 			t.Fatalf("read %s: %v", tc.rel, err)
@@ -254,6 +258,33 @@ func TestJavaSingleClassAndBytecodeVersions(t *testing.T) {
 		if major != tc.major || minor != tc.minor {
 			t.Errorf("%s bytecode version = %d.%d, want %d.%d", tc.rel, major, minor, tc.major, tc.minor)
 		}
+		if strings.HasPrefix(tc.rel, "internal/assets/dist/codeexec/") {
+			if len(data) > assets.JavaCodeExecMaxClassBytes {
+				t.Errorf("%s size = %d, exceeds limit %d", tc.rel, len(data), assets.JavaCodeExecMaxClassBytes)
+			}
+			renamed, fqcn, err := javaclass.RandomizeClassName(data, "Plugin")
+			if err != nil || len(renamed) == 0 || !strings.HasSuffix(fqcn, "Plugin") {
+				t.Errorf("%s failed RandomizeClassName: %v", tc.rel, err)
+			}
+		}
+	}
+
+	codeexecDistDir := filepath.Join(distDir, "codeexec")
+	if err := filepath.WalkDir(codeexecDistDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".class") {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		if !expectedCoreMap[rel] {
+			t.Errorf("unregistered codeexec Java classfile in dist: %s", rel)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk %s: %v", codeexecDistDir, err)
 	}
 
 	// 2b. Per-variant Java plugin bytecode & class randomization check:
@@ -290,6 +321,13 @@ func TestJavaSingleClassAndBytecodeVersions(t *testing.T) {
 		renamed, fqcn, err := javaclass.RandomizeClassName(data, "Plugin")
 		if err != nil || len(renamed) == 0 || !strings.HasSuffix(fqcn, "Plugin") {
 			t.Errorf("%s (%s) failed RandomizeClassName: %v", relDist, spec.VariantID, err)
+		}
+		maxBytes := assets.JavaCodeExecMaxClassBytes
+		if strings.Contains(filepath.Base(relDist), "Container") {
+			maxBytes = 28672
+		}
+		if len(data) > maxBytes {
+			t.Errorf("%s (%s) size = %d, exceeds limit %d", relDist, spec.VariantID, len(data), maxBytes)
 		}
 	}
 

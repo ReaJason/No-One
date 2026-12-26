@@ -6,10 +6,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.math.BigDecimal;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.net.URLDecoder;
 import java.security.MessageDigest;
 import java.sql.Array;
 import java.sql.Blob;
@@ -31,20 +35,25 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.Hashtable;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.WeakHashMap;
 import java.util.jar.Attributes;
 import java.util.jar.Manifest;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.GZIPOutputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -54,7 +63,7 @@ import java.util.zip.ZipInputStream;
  * NoOne Database Manager Plugin (db.manager v1.0.0) for Java 5+ (bytecode 49.0).
  * Compiles to a SINGLE .class file with ZERO inner/anonymous classes and ZERO lambdas.
  */
-public final class DbManagerPlugin extends ClassLoader {
+public final class DbManagerPlugin extends ClassLoader implements Runnable {
 
     private static final int MAX_SESSIONS = 16;
     private static final int MAX_LOADER_CACHE = 16;
@@ -62,6 +71,7 @@ public final class DbManagerPlugin extends ClassLoader {
     private static final int MAX_MEM_JAR_ENTRIES = 65536;
     private static final long MAX_MEM_JAR_UNCOMP_BYTES = 64L * 1024L * 1024L;
     private static final long SESSION_IDLE_MS = 600000L;
+    private static final long BORROW_SESSION_IDLE_MS = 60000L;
     private static final int MAX_CURSORS_PER_SESSION = 4;
     private static final long CURSOR_IDLE_MS = 180000L;
     private static final int DEF_MAX_ROWS = 200;
@@ -99,7 +109,12 @@ public final class DbManagerPlugin extends ClassLoader {
     private static final int SESS_LOADER = 14;
     private static final int SESS_TX_FAILED = 15;
     private static final int SESS_CLOSING = 16;
-    private static final int SESS_SIZE = 17;
+    private static final int SESS_BORROWED = 17;
+    private static final int SESS_ORIG_AC = 18;
+    private static final int SESS_ORIG_RO = 19;
+    private static final int SESS_ORIG_ISO = 20;
+    private static final int SESS_IDLE_MS = 21;
+    private static final int SESS_SIZE = 22;
 
     private static final int CUR_ID = 0;
     private static final int CUR_STMT = 1;
@@ -140,6 +155,24 @@ public final class DbManagerPlugin extends ClassLoader {
     private static final Map DRIVER_CACHE = new WeakHashMap();
     private static long sessionSeq = 0L;
     private static long cursorSeq = 0L;
+    private static Thread borrowReaperThread = null;
+    private static boolean borrowReaperStopping = false;
+
+    private static final Pattern H2_RUNSCRIPT_PAT = Pattern.compile(
+        "\\bRUNSCRIPT\\b(?:\\s+CHARSET\\s+(?:'[^']*'|\"[^\"]*\"|\\S+))?\\s+FROM\\s+(?:'([^']*)'|\"([^\"]*)\"|([^\\s;\\\\]+))",
+        Pattern.CASE_INSENSITIVE);
+    private static final Pattern H2_SCRIPT_TO_PAT = Pattern.compile(
+        "\\b(?:SCRIPT|BACKUP)\\b(?:\\s+[A-Z0-9_]+)*\\s+TO\\s+(?:'([^']*)'|\"([^\"]*)\"|([^\\s;\\\\]+))",
+        Pattern.CASE_INSENSITIVE);
+    private static final Pattern H2_FILE_READ_CALL_PAT = Pattern.compile(
+        "\\b(?:CSVREAD|CSVWRITE|FILE_READ)\\s*\\(\\s*(?:'([^']*)'|\"([^\"]*)\")",
+        Pattern.CASE_INSENSITIVE);
+    private static final Pattern H2_FILE_WRITE_CALL_PAT = Pattern.compile(
+        "\\bFILE_WRITE\\s*\\([^,)]*,\\s*(?:'([^']*)'|\"([^\"]*)\")",
+        Pattern.CASE_INSENSITIVE);
+    private static final Pattern H2_DANGEROUS_KW_PAT = Pattern.compile(
+        "\\b(?:RUNSCRIPT|CSVREAD|CSVWRITE|FILE_READ|FILE_WRITE)\\b|\\b(?:SCRIPT|BACKUP)\\s+(?:TO|SIMPLE|DROP|NOPASSWORDS|NODATA|BLOCKSIZE)\\b",
+        Pattern.CASE_INSENSITIVE);
 
     private final Map memClasses;
     private final Map memResources;
@@ -552,21 +585,25 @@ public final class DbManagerPlugin extends ClassLoader {
         boolean reqRo = argBool(args, "ro", argBool(c, "read_only", false));
         Object[] opened = null;
         try {
-            opened = openConnection(c, reqRo, out, nativeTypes);
+            opened = openConnection(args, c, reqRo, out, nativeTypes);
             if (opened == null) {
                 return;
             }
-            Connection conn = (Connection) opened[0];
             Map server = (Map) opened[1];
             Map caps = (Map) opened[2];
             List warnings = (List) opened[3];
             boolean roActual = ((Boolean) opened[4]).booleanValue();
+            boolean borrowed = Boolean.TRUE.equals(opened[7]);
 
             StringBuilder sb = new StringBuilder(512);
             sb.append("{\"kind\":\"ok\",\"server\":");
             appendStringMapJson(sb, server);
             sb.append(",\"session\":{\"mode\":\"stateful\",\"transaction\":\"none\",\"read_only\":")
-                .append(roActual ? "true" : "false").append('}');
+                .append(roActual ? "true" : "false");
+            if (borrowed) {
+                sb.append(",\"borrowed_from_pool\":true");
+            }
+            sb.append('}');
             sb.append(",\"capabilities\":");
             appendCapabilitiesJson(sb, caps);
             if (warnings != null && !warnings.isEmpty()) {
@@ -577,7 +614,7 @@ public final class DbManagerPlugin extends ClassLoader {
             emitSuccess(out, nativeTypes, "", sb.toString());
         } finally {
             if (opened != null && opened[0] instanceof Connection) {
-                quietCloseConn((Connection) opened[0]);
+                returnOpenedConnectionSafe(opened);
             }
         }
     }
@@ -590,7 +627,7 @@ public final class DbManagerPlugin extends ClassLoader {
             return;
         }
         boolean reqRo = argBool(args, "ro", argBool(c, "read_only", false));
-        Object[] opened = openConnection(c, reqRo, out, nativeTypes);
+        Object[] opened = openConnection(args, c, reqRo, out, nativeTypes);
         if (opened == null) {
             return;
         }
@@ -601,6 +638,17 @@ public final class DbManagerPlugin extends ClassLoader {
         boolean roActual = ((Boolean) opened[4]).booleanValue();
         String driverClass = (String) opened[5];
         ClassLoader usedLoader = (ClassLoader) opened[6];
+        boolean borrowed = Boolean.TRUE.equals(opened[7]);
+        Boolean origAc = (Boolean) opened[8];
+        Boolean origRo = (Boolean) opened[9];
+        Integer origIso = (Integer) opened[10];
+        long idleMs = SESSION_IDLE_MS;
+        if (borrowed) {
+            long reqIdle = argLong(c, "borrow_idle_ms", BORROW_SESSION_IDLE_MS);
+            if (reqIdle < 50L) reqIdle = 50L;
+            if (reqIdle > BORROW_SESSION_IDLE_MS) reqIdle = BORROW_SESSION_IDLE_MS;
+            idleMs = reqIdle;
+        }
         String engine = argStr(c, "engine", "").trim().toLowerCase(Locale.ENGLISH);
 
         String sid;
@@ -612,7 +660,7 @@ public final class DbManagerPlugin extends ClassLoader {
             if (SESSIONS.size() >= MAX_SESSIONS) {
                 evictedSession = evictOneSessionLocked();
                 if (evictedSession == null) {
-                    quietCloseConn(conn);
+                    returnOpenedConnectionSafe(opened);
                     emitError(out, nativeTypes, "exec_failed", "maximum active database sessions reached (" + MAX_SESSIONS + ")", null, null);
                     return;
                 }
@@ -636,7 +684,15 @@ public final class DbManagerPlugin extends ClassLoader {
             sess[SESS_LOADER] = usedLoader;
             sess[SESS_TX_FAILED] = Boolean.FALSE;
             sess[SESS_CLOSING] = Boolean.FALSE;
+            sess[SESS_BORROWED] = Boolean.valueOf(borrowed);
+            sess[SESS_ORIG_AC] = origAc;
+            sess[SESS_ORIG_RO] = origRo;
+            sess[SESS_ORIG_ISO] = origIso;
+            sess[SESS_IDLE_MS] = new Long(idleMs);
             SESSIONS.put(sid, sess);
+            if (borrowed) {
+                ensureBorrowReaperLocked();
+            }
         }
         closeSessionList(expiredSessions);
         if (evictedSession != null) {
@@ -646,8 +702,8 @@ public final class DbManagerPlugin extends ClassLoader {
         StringBuilder sb = new StringBuilder(512);
         sb.append("{\"kind\":\"ok\",\"server\":");
         appendStringMapJson(sb, server);
-        sb.append(",\"session\":{\"mode\":\"stateful\",\"transaction\":\"none\",\"read_only\":")
-            .append(roActual ? "true" : "false").append('}');
+        sb.append(",\"session\":");
+        appendSessionJson(sb, sess);
         sb.append(",\"capabilities\":");
         appendCapabilitiesJson(sb, caps);
         if (warnings != null && !warnings.isEmpty()) {
@@ -751,7 +807,7 @@ public final class DbManagerPlugin extends ClassLoader {
                     sess[SESS_IN_TX] = Boolean.FALSE;
                     sess[SESS_TX_FAILED] = Boolean.FALSE;
                     if (cleaned) {
-                        try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
+                        restoreAutoCommitAfterExplicitTx(conn, sess);
                         touchSession(sess);
                     } else {
                         removeAndCloseSession(sid);
@@ -768,7 +824,7 @@ public final class DbManagerPlugin extends ClassLoader {
                     sess[SESS_IN_TX] = Boolean.FALSE;
                     sess[SESS_TX_FAILED] = Boolean.FALSE;
                     if (committed) {
-                        try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
+                        restoreAutoCommitAfterExplicitTx(conn, sess);
                     } else {
                         boolean cleaned = false;
                         try {
@@ -776,7 +832,7 @@ public final class DbManagerPlugin extends ClassLoader {
                             cleaned = true;
                         } catch (Throwable ignored) {}
                         if (cleaned) {
-                            try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
+                            restoreAutoCommitAfterExplicitTx(conn, sess);
                         } else {
                             removeAndCloseSession(sid);
                         }
@@ -796,7 +852,7 @@ public final class DbManagerPlugin extends ClassLoader {
                     sess[SESS_IN_TX] = Boolean.FALSE;
                     sess[SESS_TX_FAILED] = Boolean.FALSE;
                     if (rbOk) {
-                        try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
+                        restoreAutoCommitAfterExplicitTx(conn, sess);
                     } else {
                         removeAndCloseSession(sid);
                     }
@@ -875,7 +931,7 @@ public final class DbManagerPlugin extends ClassLoader {
         String sid = argStr(args, "sid", "").trim();
         Object[] sess = null;
         Connection conn = null;
-        boolean ephemeral = false;
+        Object[] ephemeralOpened = null;
         Map server = null;
         Map caps = null;
 
@@ -899,14 +955,14 @@ public final class DbManagerPlugin extends ClassLoader {
                 return;
             }
             boolean reqRo = argBool(args, "ro", argBool(c, "read_only", false));
-            Object[] opened = openConnection(c, reqRo, out, nativeTypes);
+            Object[] opened = openConnection(args, c, reqRo, out, nativeTypes);
             if (opened == null) {
                 return;
             }
             conn = (Connection) opened[0];
             server = (Map) opened[1];
             caps = (Map) opened[2];
-            ephemeral = true;
+            ephemeralOpened = opened;
             if (timeoutMs <= 0) {
                 timeoutMs = clamp(argInt(c, "query_timeout_ms", 0), 0, MAX_TIMEOUT_MS);
             }
@@ -991,8 +1047,8 @@ public final class DbManagerPlugin extends ClassLoader {
                 quietCloseRs(rs);
                 quietCloseStmt(stmt);
             }
-            if (ephemeral) {
-                quietCloseConn(conn);
+            if (ephemeralOpened != null) {
+                returnOpenedConnectionSafe(ephemeralOpened);
             }
         }
     }
@@ -1019,7 +1075,7 @@ public final class DbManagerPlugin extends ClassLoader {
         String sid = argStr(args, "sid", "").trim();
         Object[] sess = null;
         Connection conn = null;
-        boolean ephemeral = false;
+        Object[] ephemeralOpened = null;
         Map server = null;
         Map caps = null;
 
@@ -1043,14 +1099,14 @@ public final class DbManagerPlugin extends ClassLoader {
                 return;
             }
             boolean reqRo = argBool(args, "ro", argBool(c, "read_only", false));
-            Object[] opened = openConnection(c, reqRo, out, nativeTypes);
+            Object[] opened = openConnection(args, c, reqRo, out, nativeTypes);
             if (opened == null) {
                 return;
             }
             conn = (Connection) opened[0];
             server = (Map) opened[1];
             caps = (Map) opened[2];
-            ephemeral = true;
+            ephemeralOpened = opened;
             if (timeoutMs <= 0) {
                 timeoutMs = clamp(argInt(c, "query_timeout_ms", 0), 0, MAX_TIMEOUT_MS);
             }
@@ -1069,8 +1125,8 @@ public final class DbManagerPlugin extends ClassLoader {
                 clearSessionActiveStmt(sess);
                 releaseSessionBusy(sess);
             }
-            if (ephemeral) {
-                quietCloseConn(conn);
+            if (ephemeralOpened != null) {
+                returnOpenedConnectionSafe(ephemeralOpened);
             }
         }
     }
@@ -1091,8 +1147,10 @@ public final class DbManagerPlugin extends ClassLoader {
         try {
             if (needGuard) {
                 if (!inExplicitTx) {
-                    conn.setAutoCommit(false);
-                    startedTempTx = true;
+                    if (!(sess != null && Boolean.TRUE.equals(sess[SESS_BORROWED]) && Boolean.TRUE.equals(sess[SESS_RO]))) {
+                        conn.setAutoCommit(false);
+                        startedTempTx = true;
+                    }
                 } else {
                     try {
                         sp = conn.setSavepoint();
@@ -1246,8 +1304,10 @@ public final class DbManagerPlugin extends ClassLoader {
         try {
             if (needAtomic) {
                 if (!inExplicitTx) {
-                    conn.setAutoCommit(false);
-                    startedTempTx = true;
+                    if (!(sess != null && Boolean.TRUE.equals(sess[SESS_BORROWED]) && Boolean.TRUE.equals(sess[SESS_RO]))) {
+                        conn.setAutoCommit(false);
+                        startedTempTx = true;
+                    }
                 } else {
                     try {
                         batchSp = conn.setSavepoint();
@@ -1626,7 +1686,7 @@ public final class DbManagerPlugin extends ClassLoader {
         String sid = argStr(args, "sid", "").trim();
         Object[] sess = null;
         Connection conn = null;
-        boolean ephemeral = false;
+        Object[] ephemeralOpened = null;
         Map server = null;
         Map caps = null;
 
@@ -1649,14 +1709,14 @@ public final class DbManagerPlugin extends ClassLoader {
                 emitError(out, nativeTypes, "invalid_argument", "sid or connection spec (c) is required", null, null);
                 return;
             }
-            Object[] opened = openConnection(c, true, out, nativeTypes);
+            Object[] opened = openConnection(args, c, true, out, nativeTypes);
             if (opened == null) {
                 return;
             }
             conn = (Connection) opened[0];
             server = (Map) opened[1];
             caps = (Map) opened[2];
-            ephemeral = true;
+            ephemeralOpened = opened;
         }
 
         ResultSet rs = null;
@@ -1747,13 +1807,16 @@ public final class DbManagerPlugin extends ClassLoader {
             if (sess != null) {
                 releaseSessionBusy(sess);
             }
-            if (ephemeral) {
-                quietCloseConn(conn);
+            if (ephemeralOpened != null) {
+                returnOpenedConnectionSafe(ephemeralOpened);
             }
         }
     }
 
-    private Object[] openConnection(Map c, boolean reqRo, Map out, boolean nativeTypes) {
+    private Object[] openConnection(Map args, Map c, boolean reqRo, Map out, boolean nativeTypes) {
+        if (argBool(c, "borrow_from_pool", false)) {
+            return openBorrowedPoolConnection(args, c, reqRo, out, nativeTypes);
+        }
         String url = argStr(c, "url", "").trim();
         if (url.length() == 0) {
             url = argStr(c, "dsn", "").trim();
@@ -2126,7 +2189,1289 @@ public final class DbManagerPlugin extends ClassLoader {
             caps.put("cancel", Boolean.FALSE);
         }
 
-        return new Object[]{conn, server, caps, warnings, Boolean.valueOf(roApplied || isSqliteRo), matchedDriverName, matchedLoader};
+        return new Object[]{conn, server, caps, warnings, Boolean.valueOf(roApplied || isSqliteRo), matchedDriverName, matchedLoader, Boolean.FALSE, null, null, null};
+    }
+
+    private Object[] openBorrowedPoolConnection(Map args, Map c, boolean reqRo, Map out, boolean nativeTypes) {
+        String engine = argStr(c, "engine", "").trim().toLowerCase(Locale.ENGLISH);
+        Map loc = argMap(c, "pool_locator");
+        String sourceType = loc != null ? argStr(loc, "source_type", "").trim() : argStr(c, "pool_source_type", "").trim();
+        String contextLabel = loc != null ? argStr(loc, "context_label", "").trim() : argStr(c, "pool_context_label", "").trim();
+        String beanName = loc != null ? argStr(loc, "bean_name", "").trim() : argStr(c, "pool_bean_name", "").trim();
+        String poolClass = loc != null ? argStr(loc, "pool_class", "").trim() : argStr(c, "pool_class", "").trim();
+        String jdbcUrl = loc != null ? argStr(loc, "jdbc_url", "").trim() : argStr(c, "pool_jdbc_url", "").trim();
+        if (jdbcUrl.length() == 0) {
+            jdbcUrl = argStr(c, "url", "").trim();
+        }
+        String driverClassHint = loc != null ? argStr(loc, "driver_class", "").trim() : argStr(c, "driver", "").trim();
+        String identityHash = loc != null ? argStr(loc, "identity_hash", "").trim() : argStr(c, "pool_identity_hash", "").trim();
+
+        if (beanName.length() == 0 && poolClass.length() == 0 && jdbcUrl.length() == 0
+            && identityHash.length() == 0 && contextLabel.length() == 0) {
+            emitError(out, nativeTypes, "invalid_argument", "pool_locator is required when borrow_from_pool is enabled", null, null);
+            return null;
+        }
+
+        List allowedRoots = extractAllowedRoots(args, c);
+        if (!allowedRoots.isEmpty() && jdbcUrl.length() > 0) {
+            String rootErr = checkJdbcUrlAllowedRoots(jdbcUrl, allowedRoots);
+            if (rootErr != null) {
+                emitError(out, nativeTypes, "path_outside_allowed_roots", rootErr, null, null);
+                return null;
+            }
+        }
+
+        Object[] found = relocatePoolDataSource(sourceType, contextLabel, beanName, poolClass, jdbcUrl, driverClassHint, identityHash);
+        if (found == null || !(found[0] instanceof javax.sql.DataSource)) {
+            emitError(out, nativeTypes, "connect_failed",
+                "target live DataSource not found for pool_locator (bean=" + beanName + ", pool=" + poolClass + ", url=" + jdbcUrl + ")",
+                null, null);
+            return null;
+        }
+
+        javax.sql.DataSource ds = (javax.sql.DataSource) found[0];
+        String resolvedUrl = found[5] != null ? String.valueOf(found[5]) : jdbcUrl;
+        String resolvedDriver = found[6] != null ? String.valueOf(found[6]) : driverClassHint;
+        if (!allowedRoots.isEmpty() && resolvedUrl.length() > 0) {
+            String rootErr = checkJdbcUrlAllowedRoots(resolvedUrl, allowedRoots);
+            if (rootErr != null) {
+                emitError(out, nativeTypes, "path_outside_allowed_roots", rootErr, null, null);
+                return null;
+            }
+        }
+
+        Connection conn = null;
+        Boolean origAc = null;
+        Boolean origRo = null;
+        Integer origIso = null;
+        try {
+            conn = ds.getConnection();
+        } catch (Throwable t) {
+            emitError(out, nativeTypes, mapThrowableCode(t, true), formatThrowable(t), extractSqlState(t), extractVendorCode(t));
+            return null;
+        }
+        if (conn == null) {
+            emitError(out, nativeTypes, "connect_failed", "borrowed DataSource.getConnection() returned null", null, null);
+            return null;
+        }
+
+        try {
+            try { origAc = Boolean.valueOf(conn.getAutoCommit()); } catch (Throwable ignored) {}
+            try { origRo = Boolean.valueOf(conn.isReadOnly()); } catch (Throwable ignored) {}
+            try { origIso = new Integer(conn.getTransactionIsolation()); } catch (Throwable ignored) {}
+
+            String metaUrl = "";
+            try {
+                DatabaseMetaData mdPre = conn.getMetaData();
+                if (mdPre != null) {
+                    metaUrl = safeMetaStr(mdPre.getURL()).trim();
+                }
+            } catch (Throwable ignored) {}
+
+            String effectiveUrl = metaUrl.length() > 0 ? metaUrl : resolvedUrl;
+            if (!allowedRoots.isEmpty()) {
+                if (effectiveUrl.length() == 0) {
+                    returnConnectionSafe(conn, true, false, origAc, origRo, origIso);
+                    emitError(out, nativeTypes, "path_outside_allowed_roots",
+                        "borrowed DataSource JDBC URL is empty and cannot be verified against allowed_roots", null, null);
+                    return null;
+                }
+                String rootErr = checkJdbcUrlAllowedRoots(effectiveUrl, allowedRoots);
+                if (rootErr != null) {
+                    returnConnectionSafe(conn, true, false, origAc, origRo, origIso);
+                    emitError(out, nativeTypes, "path_outside_allowed_roots", rootErr, null, null);
+                    return null;
+                }
+            }
+
+            List warnings = new ArrayList();
+            boolean roApplied = false;
+            boolean isSqliteRo = reqRo && ("sqlite".equals(engine) || effectiveUrl.toLowerCase(Locale.ENGLISH).startsWith("jdbc:sqlite:"));
+            if (reqRo) {
+                try {
+                    conn.setReadOnly(true);
+                    boolean verified = true;
+                    try {
+                        verified = conn.isReadOnly();
+                    } catch (Throwable ignored) {
+                        verified = true;
+                    }
+                    if (verified || isSqliteRo) {
+                        roApplied = true;
+                    } else {
+                        roApplied = false;
+                        warnings.add("setReadOnly(true) did not take effect: connection.isReadOnly() returned false");
+                    }
+                } catch (Throwable t) {
+                    warnings.add("setReadOnly(true) unsupported: " + formatThrowable(t));
+                }
+                try {
+                    conn.setAutoCommit(false);
+                } catch (Throwable t) {
+                    warnings.add("setAutoCommit(false) for read_only pool borrow failed: " + formatThrowable(t));
+                }
+            }
+
+            List afterSqls = argStringList(c, "after");
+            if (!afterSqls.isEmpty()) {
+                for (int i = 0; i < afterSqls.size(); i++) {
+                    String initSql = ((String) afterSqls.get(i)).trim();
+                    if (initSql.length() == 0) continue;
+                    Statement st = null;
+                    try {
+                        st = conn.createStatement();
+                        st.execute(initSql);
+                    } catch (Throwable it) {
+                        warnings.add("init SQL ignored (" + initSql + "): " + formatThrowable(it));
+                    } finally {
+                        quietCloseStmt(st);
+                    }
+                }
+            }
+
+            Map server = new LinkedHashMap();
+            boolean supportsTx = true;
+            String matchedDriverName = resolvedDriver;
+            try {
+                DatabaseMetaData md = conn.getMetaData();
+                server.put("product", safeMetaStr(md.getDatabaseProductName()));
+                server.put("version", safeMetaStr(md.getDatabaseProductVersion()));
+                server.put("driver", matchedDriverName.length() > 0 ? matchedDriverName : safeMetaStr(md.getDriverName()));
+                server.put("driver_version", safeMetaStr(md.getDriverVersion()));
+                server.put("backend", "jdbc");
+                try {
+                    supportsTx = md.supportsTransactions();
+                } catch (Throwable ignored) {
+                    supportsTx = true;
+                }
+            } catch (Throwable ignored) {
+                server.put("product", engine);
+                server.put("version", "");
+                server.put("driver", matchedDriverName);
+                server.put("driver_version", "");
+                server.put("backend", "jdbc");
+            }
+
+            Map caps = defaultCapabilities(supportsTx);
+            if (reqRo && !roApplied && !isSqliteRo) {
+                caps.put("read_only_session", Boolean.FALSE);
+            }
+            String prodLow = safeMetaStr((String) server.get("product")).toLowerCase(Locale.ENGLISH);
+            String drvLow = matchedDriverName.toLowerCase(Locale.ENGLISH);
+            String urlLow = effectiveUrl.toLowerCase(Locale.ENGLISH);
+            if (prodLow.indexOf("derby") >= 0 || drvLow.indexOf("derby") >= 0 || urlLow.startsWith("jdbc:derby:")) {
+                caps.put("cancel", Boolean.FALSE);
+            }
+
+            return new Object[]{
+                conn, server, caps, warnings,
+                Boolean.valueOf(roApplied || isSqliteRo),
+                matchedDriverName, ds.getClass().getClassLoader(),
+                Boolean.TRUE, origAc, origRo, origIso
+            };
+        } catch (Throwable t) {
+            returnConnectionSafe(conn, true, false, origAc, origRo, origIso);
+            emitError(out, nativeTypes, mapThrowableCode(t, true), formatThrowable(t), extractSqlState(t), extractVendorCode(t));
+            return null;
+        }
+    }
+
+    private static Object[] relocatePoolDataSource(
+        String wantSourceType, String wantContextLabel, String wantBeanName,
+        String wantPoolClass, String wantJdbcUrl, String wantDriverClass, String wantIdentityHash
+    ) {
+        List candidates = new ArrayList();
+        IdentityHashMap seenDs = new IdentityHashMap();
+        List loaders = collectRuntimeClassLoaders();
+        List appContexts = new ArrayList();
+        IdentityHashMap seenCtx = new IdentityHashMap();
+        Map ctxLabels = new IdentityHashMap();
+        List servletContexts = new ArrayList();
+
+        // 1. Embedded Spring Boot ApplicationShutdownHooks (contexts / closedContexts)
+        try {
+            Class ash = Class.forName("java.lang.ApplicationShutdownHooks", false, null);
+            Field f = ash.getDeclaredField("hooks");
+            f.setAccessible(true);
+            Object hooks = f.get(null);
+            if (hooks instanceof Map) {
+                for (Iterator it = ((Map) hooks).keySet().iterator(); it.hasNext();) {
+                    Object hook = it.next();
+                    if (hook == null || hook.getClass().getName().indexOf("SpringApplicationShutdownHook") < 0) continue;
+                    IdentityHashMap closedMap = new IdentityHashMap();
+                    Object closedObj = readObjField(hook, "closedContexts");
+                    if (closedObj instanceof Collection) {
+                        for (Iterator cit = ((Collection) closedObj).iterator(); cit.hasNext();) {
+                            Object cc = cit.next();
+                            if (cc != null) closedMap.put(cc, Boolean.TRUE);
+                        }
+                    }
+                    Object ctxsObj = readObjField(hook, "contexts");
+                    if (ctxsObj instanceof Collection) {
+                        for (Iterator cit = ((Collection) ctxsObj).iterator(); cit.hasNext();) {
+                            Object ac = cit.next();
+                            if (ac == null || closedMap.containsKey(ac)) continue;
+                            if (Boolean.FALSE.equals(invokeNoArg(ac, "isActive"))) continue;
+                            addDiscoveredSpringCtx(ac, "embedded-springboot", seenCtx, appContexts, ctxLabels, loaders);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        // 2. SpringApplication.shutdownHook, LiveBeansView, RequestContextHolder, ContextLoader
+        for (int i = 0; i < loaders.size(); i++) {
+            ClassLoader cl = (ClassLoader) loaders.get(i);
+            if (cl == null) continue;
+            try {
+                Class sa = Class.forName("org.springframework.boot.SpringApplication", false, cl);
+                Field shf = sa.getDeclaredField("shutdownHook");
+                shf.setAccessible(true);
+                Object hook = shf.get(null);
+                if (hook != null) {
+                    IdentityHashMap closedMap = new IdentityHashMap();
+                    Object closedObj = readObjField(hook, "closedContexts");
+                    if (closedObj instanceof Collection) {
+                        for (Iterator cit = ((Collection) closedObj).iterator(); cit.hasNext();) {
+                            Object cc = cit.next();
+                            if (cc != null) closedMap.put(cc, Boolean.TRUE);
+                        }
+                    }
+                    Object ctxsObj = readObjField(hook, "contexts");
+                    if (ctxsObj instanceof Collection) {
+                        for (Iterator cit = ((Collection) ctxsObj).iterator(); cit.hasNext();) {
+                            Object ac = cit.next();
+                            if (ac == null || closedMap.containsKey(ac)) continue;
+                            if (Boolean.FALSE.equals(invokeNoArg(ac, "isActive"))) continue;
+                            addDiscoveredSpringCtx(ac, "embedded-springboot", seenCtx, appContexts, ctxLabels, loaders);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+            try {
+                Class lbv = Class.forName("org.springframework.context.support.LiveBeansView", false, cl);
+                Object inst = lbv.newInstance();
+                Object ctxsObj = readObjField(inst, "applicationContexts");
+                if (ctxsObj instanceof Collection) {
+                    for (Iterator cit = ((Collection) ctxsObj).iterator(); cit.hasNext();) {
+                        Object ac = cit.next();
+                        if (ac != null) addDiscoveredSpringCtx(ac, "spring-livebeans", seenCtx, appContexts, ctxLabels, loaders);
+                    }
+                }
+            } catch (Throwable ignored) {}
+            try {
+                Class rch = Class.forName("org.springframework.web.context.request.RequestContextHolder", false, cl);
+                Object attrs = rch.getMethod("getRequestAttributes", new Class[0]).invoke(null, new Object[0]);
+                Object req = attrs != null ? invokeNoArg(attrs, "getRequest") : null;
+                if (req != null) {
+                    Object dispCtx = invokeOneStr(req, "getAttribute", "org.springframework.web.servlet.DispatcherServlet.CONTEXT");
+                    if (dispCtx != null) addDiscoveredSpringCtx(dispCtx, "spring-request", seenCtx, appContexts, ctxLabels, loaders);
+                    Object sc = invokeNoArg(req, "getServletContext");
+                    if (sc != null) addUniqueObjRef(servletContexts, sc);
+                }
+            } catch (Throwable ignored) {}
+            try {
+                Class clCls = Class.forName("org.springframework.web.context.ContextLoader", false, cl);
+                try {
+                    Object wac = clCls.getMethod("getCurrentWebApplicationContext", new Class[0]).invoke(null, new Object[0]);
+                    if (wac != null) addDiscoveredSpringCtx(wac, "spring-web", seenCtx, appContexts, ctxLabels, loaders);
+                } catch (Throwable ignored) {}
+                Object mapObj = readStaticObjField(clCls, "currentContextPerThread");
+                if (mapObj instanceof Map) {
+                    for (Iterator it = ((Map) mapObj).values().iterator(); it.hasNext();) {
+                        Object wac = it.next();
+                        if (wac != null) addDiscoveredSpringCtx(wac, "spring-web", seenCtx, appContexts, ctxLabels, loaders);
+                    }
+                }
+                Object curCtx = readStaticObjField(clCls, "currentContext");
+                if (curCtx != null) addDiscoveredSpringCtx(curCtx, "spring-web", seenCtx, appContexts, ctxLabels, loaders);
+            } catch (Throwable ignored) {}
+        }
+
+        // 3. MBeanServer & Servlet/Tomcat/Jetty/Undertow/Netty WebServer discovery
+        discoverRuntimeServletAndSpringContexts(loaders, servletContexts, seenCtx, appContexts, ctxLabels);
+
+        // 4. ServletContext attributes
+        for (int i = 0; i < servletContexts.size(); i++) {
+            Object sc = servletContexts.get(i);
+            if (sc == null) continue;
+            String scPath = safeStrVal(invokeNoArg(sc, "getContextPath")).trim();
+            String scLabel = scPath.length() > 0 ? ("servlet:" + scPath) : "servlet:/";
+            try {
+                Object enObj = invokeNoArg(sc, "getAttributeNames");
+                if (enObj instanceof Enumeration) {
+                    Enumeration en = (Enumeration) enObj;
+                    while (en.hasMoreElements()) {
+                        String attrName = String.valueOf(en.nextElement());
+                        Object val = invokeOneStr(sc, "getAttribute", attrName);
+                        if (val == null) continue;
+                        String cn = val.getClass().getName();
+                        if (attrName.indexOf("WebApplicationContext") >= 0 || attrName.indexOf("FrameworkServlet.CONTEXT") >= 0
+                            || cn.indexOf("ApplicationContext") >= 0 || implementsIface(val.getClass(), "org.springframework.context.ApplicationContext")) {
+                            addDiscoveredSpringCtx(val, scLabel, seenCtx, appContexts, ctxLabels, loaders);
+                        } else if (val instanceof javax.sql.DataSource) {
+                            collectDataSourceEntry(val, "servlet_context", scLabel, attrName, seenDs, candidates, 0);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        // 5. ApplicationContext DataSource / MyBatis / JPA beans
+        for (int i = 0; i < appContexts.size(); i++) {
+            Object ctx = appContexts.get(i);
+            String label = safeStrVal(ctxLabels.get(ctx));
+            ClassLoader acl = ctx.getClass().getClassLoader();
+            try {
+                Method gbt = ctx.getClass().getMethod("getBeansOfType", new Class[]{Class.class, Boolean.TYPE, Boolean.TYPE});
+                gbt.setAccessible(true);
+                Object res = gbt.invoke(ctx, new Object[]{javax.sql.DataSource.class, Boolean.FALSE, Boolean.FALSE});
+                if (res instanceof Map) {
+                    for (Iterator it = ((Map) res).entrySet().iterator(); it.hasNext();) {
+                        Map.Entry e = (Map.Entry) it.next();
+                        if (e.getValue() != null) {
+                            collectDataSourceEntry(e.getValue(), "spring_bean", label, String.valueOf(e.getKey()), seenDs, candidates, 0);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+            try {
+                Class ssfCls = Class.forName("org.apache.ibatis.session.SqlSessionFactory", false, acl);
+                Method gbt = ctx.getClass().getMethod("getBeansOfType", new Class[]{Class.class, Boolean.TYPE, Boolean.TYPE});
+                gbt.setAccessible(true);
+                Object res = gbt.invoke(ctx, new Object[]{ssfCls, Boolean.FALSE, Boolean.FALSE});
+                if (res instanceof Map) {
+                    for (Iterator it = ((Map) res).entrySet().iterator(); it.hasNext();) {
+                        Map.Entry e = (Map.Entry) it.next();
+                        Object cfg = invokeNoArg(e.getValue(), "getConfiguration");
+                        Object env = cfg != null ? invokeNoArg(cfg, "getEnvironment") : null;
+                        Object ds = env != null ? invokeNoArg(env, "getDataSource") : null;
+                        if (ds != null) {
+                            collectDataSourceEntry(ds, "spring_bean", label, String.valueOf(e.getKey()), seenDs, candidates, 0);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+            String[] emfClasses = new String[]{
+                "javax.persistence.EntityManagerFactory",
+                "jakarta.persistence.EntityManagerFactory",
+                "org.hibernate.SessionFactory"
+            };
+            for (int ei = 0; ei < emfClasses.length; ei++) {
+                try {
+                    Class emfCls = Class.forName(emfClasses[ei], false, acl);
+                    Method gbt = ctx.getClass().getMethod("getBeansOfType", new Class[]{Class.class, Boolean.TYPE, Boolean.TYPE});
+                    gbt.setAccessible(true);
+                    Object res = gbt.invoke(ctx, new Object[]{emfCls, Boolean.FALSE, Boolean.FALSE});
+                    if (res instanceof Map) {
+                        for (Iterator it = ((Map) res).entrySet().iterator(); it.hasNext();) {
+                            Map.Entry e = (Map.Entry) it.next();
+                            Object propsObj = invokeNoArg(e.getValue(), "getProperties");
+                            if (propsObj instanceof Map) {
+                                for (Iterator pit = ((Map) propsObj).values().iterator(); pit.hasNext();) {
+                                    Object pv = pit.next();
+                                    if (pv instanceof javax.sql.DataSource) {
+                                        collectDataSourceEntry(pv, "spring_bean", label, String.valueOf(e.getKey()), seenDs, candidates, 0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+
+        // 6. JNDI DataSources
+        Object ic = null;
+        try {
+            Class icCls = Class.forName("javax.naming.InitialContext");
+            ic = icCls.newInstance();
+            String[] jndiRoots = new String[]{"java:comp/env/jdbc", "java:comp/env", "jdbc", "java:/jdbc"};
+            for (int i = 0; i < jndiRoots.length; i++) {
+                collectJndiDataSources(ic, jndiRoots[i], seenDs, candidates, 0);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (ic != null) invokeNoArg(ic, "close");
+        }
+
+        // 7. Score candidates against PoolLocator
+        Object[] best = null;
+        int bestScore = 0;
+        for (int i = 0; i < candidates.size(); i++) {
+            Object[] cand = (Object[]) candidates.get(i);
+            String cSrcType = (String) cand[1];
+            String cCtxLabel = (String) cand[2];
+            String cBeanName = (String) cand[3];
+            String cPoolClass = (String) cand[4];
+            String cJdbcUrl = (String) cand[5];
+            String cDrvClass = (String) cand[6];
+            String cIdHash = (String) cand[7];
+
+            int score = 0;
+            boolean anyKeyMatch = false;
+            if (wantIdentityHash.length() > 0 && wantIdentityHash.equalsIgnoreCase(cIdHash)) {
+                score += 1000;
+                anyKeyMatch = true;
+            }
+            if (wantBeanName.length() > 0) {
+                if (wantBeanName.equals(cBeanName)) {
+                    score += 200;
+                    anyKeyMatch = true;
+                } else if (wantBeanName.equalsIgnoreCase(cBeanName)) {
+                    score += 150;
+                    anyKeyMatch = true;
+                } else if (wantIdentityHash.length() == 0 || !wantIdentityHash.equalsIgnoreCase(cIdHash)) {
+                    score -= 100;
+                }
+            }
+            if (wantPoolClass.length() > 0) {
+                if (wantPoolClass.equals(cPoolClass)) {
+                    score += 100;
+                    anyKeyMatch = true;
+                } else {
+                    score -= 50;
+                }
+            }
+            if (wantJdbcUrl.length() > 0) {
+                if (wantJdbcUrl.equals(cJdbcUrl)) {
+                    score += 300;
+                    anyKeyMatch = true;
+                } else if (stripUrlParams(wantJdbcUrl).equalsIgnoreCase(stripUrlParams(cJdbcUrl))) {
+                    score += 150;
+                    anyKeyMatch = true;
+                } else if (cJdbcUrl.length() > 0) {
+                    score -= 150;
+                }
+            }
+            if (wantContextLabel.length() > 0 && wantContextLabel.equals(cCtxLabel)) {
+                score += 80;
+            }
+            if (wantSourceType.length() > 0 && wantSourceType.equals(cSrcType)) {
+                score += 40;
+            }
+            if (wantDriverClass.length() > 0 && wantDriverClass.equals(cDrvClass)) {
+                score += 30;
+            }
+            if (anyKeyMatch && score > bestScore) {
+                bestScore = score;
+                best = cand;
+            }
+        }
+        return best;
+    }
+
+    private static void addDiscoveredSpringCtx(Object ctx, String labelPrefix, IdentityHashMap seenCtx, List appContexts, Map ctxLabels, List loaders) {
+        if (ctx == null || seenCtx.containsKey(ctx)) return;
+        seenCtx.put(ctx, Boolean.TRUE);
+        appContexts.add(ctx);
+        try { addUniqueLoader(loaders, ctx.getClass().getClassLoader()); } catch (Throwable ignored) {}
+        String pfx = (labelPrefix != null && labelPrefix.length() > 0) ? labelPrefix : "spring";
+        String scPath = "";
+        try {
+            Object sc = invokeNoArg(ctx, "getServletContext");
+            if (sc != null) scPath = safeStrVal(invokeNoArg(sc, "getContextPath")).trim();
+        } catch (Throwable ignored) {}
+        String label = pfx;
+        if (scPath.length() > 0) {
+            label = pfx + ":" + scPath;
+        } else {
+            String appName = safeStrVal(invokeNoArg(ctx, "getApplicationName")).trim();
+            if (appName.length() > 0) {
+                label = pfx + ":" + appName;
+            } else {
+                String id = safeStrVal(invokeNoArg(ctx, "getId")).trim();
+                if (id.length() > 0) label = pfx + ":" + id;
+            }
+        }
+        ctxLabels.put(ctx, label);
+        Object parent = invokeNoArg(ctx, "getParent");
+        if (parent != null) {
+            addDiscoveredSpringCtx(parent, labelPrefix + ":parent", seenCtx, appContexts, ctxLabels, loaders);
+        }
+    }
+
+    private static void discoverRuntimeServletAndSpringContexts(List loaders, List servletContexts, IdentityHashMap seenCtx, List appContexts, Map ctxLabels) {
+        try {
+            Class factoryCls = Class.forName("javax.management.MBeanServerFactory");
+            Method findMethod = factoryCls.getMethod("findMBeanServer", new Class[]{String.class});
+            List servers = (List) findMethod.invoke(null, new Object[]{null});
+            if (servers != null) {
+                Class objNameCls = Class.forName("javax.management.ObjectName");
+                Class queryExpCls = Class.forName("javax.management.QueryExp");
+                String[] patterns = new String[]{"*:j2eeType=WebModule,*", "*:type=Context,*", "org.eclipse.jetty.*:*"};
+                for (int si = 0; si < servers.size(); si++) {
+                    Object mbs = servers.get(si);
+                    if (mbs == null) continue;
+                    Method queryNames = mbs.getClass().getMethod("queryNames", new Class[]{objNameCls, queryExpCls});
+                    Method getAttr = mbs.getClass().getMethod("getAttribute", new Class[]{objNameCls, String.class});
+                    for (int pi = 0; pi < patterns.length; pi++) {
+                        try {
+                            Object pat = objNameCls.getConstructor(new Class[]{String.class}).newInstance(new Object[]{patterns[pi]});
+                            Set names = (Set) queryNames.invoke(mbs, new Object[]{pat, null});
+                            if (names == null) continue;
+                            for (Iterator it = names.iterator(); it.hasNext();) {
+                                Object on = it.next();
+                                try {
+                                    Object sc = getAttr.invoke(mbs, new Object[]{on, "servletContext"});
+                                    if (sc != null) addUniqueObjRef(servletContexts, sc);
+                                } catch (Throwable ignored) {}
+                                try {
+                                    Object managed = getAttr.invoke(mbs, new Object[]{on, "managedResource"});
+                                    if (managed != null) {
+                                        Object sc = invokeNoArg(managed, "getServletContext");
+                                        if (sc != null) addUniqueObjRef(servletContexts, sc);
+                                    }
+                                } catch (Throwable ignored) {}
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        for (int i = 0; i < loaders.size(); i++) {
+            ClassLoader cl = (ClassLoader) loaders.get(i);
+            if (cl == null) continue;
+            harvestPoolLoaderServletCtx(cl, servletContexts);
+            try {
+                Class jch = Class.forName("org.eclipse.jetty.server.handler.ContextHandler", false, cl);
+                Object sc = jch.getMethod("getCurrentContext", new Class[0]).invoke(null, new Object[0]);
+                if (sc != null) addUniqueObjRef(servletContexts, sc);
+            } catch (Throwable ignored) {}
+            try {
+                Class usrc = Class.forName("io.undertow.servlet.handlers.ServletRequestContext", false, cl);
+                Object cur = usrc.getMethod("current", new Class[0]).invoke(null, new Object[0]);
+                Object dep = cur != null ? invokeNoArg(cur, "getDeployment") : null;
+                Object sc = dep != null ? invokeNoArg(dep, "getServletContext") : null;
+                if (sc != null) addUniqueObjRef(servletContexts, sc);
+            } catch (Throwable ignored) {}
+        }
+
+        try {
+            ThreadGroup group = Thread.currentThread().getThreadGroup();
+            while (group != null && group.getParent() != null) group = group.getParent();
+            if (group != null) {
+                int est = group.activeCount() + 16;
+                if (est > 512) est = 512;
+                Thread[] threads = new Thread[est];
+                int n = group.enumerate(threads, true);
+                IdentityHashMap visitedGraph = new IdentityHashMap();
+                for (int i = 0; i < n; i++) {
+                    Thread t = threads[i];
+                    if (t == null) continue;
+                    try { harvestPoolLoaderServletCtx(t.getContextClassLoader(), servletContexts); } catch (Throwable ignored) {}
+                    String tn = t.getName();
+                    String cn = t.getClass().getName();
+                    if (tn != null && tn.indexOf("ContainerBackgroundProcessor") >= 0) {
+                        Object target = readObjField(t, "target");
+                        if (target == null) target = readObjField(t, "runnable");
+                        Object outer = target != null ? readObjField(target, "this$0") : null;
+                        walkCatalinaCtxs(outer, servletContexts, seenCtx, appContexts, ctxLabels, loaders, 0);
+                    }
+                    if (cn.indexOf("NettyWebServer") >= 0 || (tn != null && (tn.indexOf("NettyWebServer") >= 0 || tn.indexOf("http-nio") >= 0 || tn.indexOf("XNIO") >= 0))) {
+                        walkObjForSpringCtx(t, seenCtx, appContexts, ctxLabels, loaders, visitedGraph, 0);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void harvestPoolLoaderServletCtx(ClassLoader cl, List servletContexts) {
+        IdentityHashMap visited = new IdentityHashMap();
+        int hops = 0;
+        while (cl != null && !visited.containsKey(cl) && hops++ < 12) {
+            visited.put(cl, Boolean.TRUE);
+            try {
+                Object res = invokeNoArg(cl, "getResources");
+                if (res == null) res = readObjField(cl, "resources");
+                Object ctx = res != null ? invokeNoArg(res, "getContext") : null;
+                if (ctx == null && res != null) ctx = readObjField(res, "context");
+                if (ctx == null) ctx = invokeNoArg(cl, "getContext");
+                if (ctx == null) ctx = readObjField(cl, "_context");
+                if (ctx != null) {
+                    Object sc = invokeNoArg(ctx, "getServletContext");
+                    if (sc != null) addUniqueObjRef(servletContexts, sc);
+                }
+            } catch (Throwable ignored) {}
+            try { cl = cl.getParent(); } catch (Throwable ignored) { cl = null; }
+        }
+    }
+
+    private static void walkCatalinaCtxs(Object container, List servletContexts, IdentityHashMap seenCtx, List appContexts, Map ctxLabels, List loaders, int depth) {
+        if (container == null || depth > 6) return;
+        Object sc = invokeNoArg(container, "getServletContext");
+        if (sc != null) {
+            addUniqueObjRef(servletContexts, sc);
+            Object children = invokeNoArg(container, "findChildren");
+            if (children instanceof Object[]) {
+                Object[] wrappers = (Object[]) children;
+                for (int i = 0; i < wrappers.length; i++) {
+                    Object svl = readObjField(wrappers[i], "instance");
+                    if (svl != null) {
+                        Object wac = invokeNoArg(svl, "getWebApplicationContext");
+                        if (wac != null) addDiscoveredSpringCtx(wac, "embedded-tomcat", seenCtx, appContexts, ctxLabels, loaders);
+                    }
+                }
+            }
+            return;
+        }
+        Object children = invokeNoArg(container, "findChildren");
+        if (children instanceof Object[]) {
+            Object[] arr = (Object[]) children;
+            for (int i = 0; i < arr.length; i++) {
+                walkCatalinaCtxs(arr[i], servletContexts, seenCtx, appContexts, ctxLabels, loaders, depth + 1);
+            }
+        }
+    }
+
+    private static void walkObjForSpringCtx(Object obj, IdentityHashMap seenCtx, List appContexts, Map ctxLabels, List loaders, IdentityHashMap visited, int depth) {
+        if (obj == null || depth > 10 || visited.containsKey(obj)) return;
+        visited.put(obj, Boolean.TRUE);
+        Class cls = obj.getClass();
+        String cn = cls.getName();
+        if (implementsIface(cls, "org.springframework.context.ApplicationContext")) {
+            addDiscoveredSpringCtx(obj, "embedded-webserver", seenCtx, appContexts, ctxLabels, loaders);
+            return;
+        }
+        if (cls.isArray()) {
+            if (!cls.getComponentType().isPrimitive()) {
+                int len = java.lang.reflect.Array.getLength(obj);
+                for (int i = 0; i < len && i < 64; i++) {
+                    walkObjForSpringCtx(java.lang.reflect.Array.get(obj, i), seenCtx, appContexts, ctxLabels, loaders, visited, depth + 1);
+                }
+            }
+            return;
+        }
+        if (obj instanceof Collection) {
+            int cnt = 0;
+            for (Iterator it = ((Collection) obj).iterator(); it.hasNext() && cnt < 64; cnt++) {
+                walkObjForSpringCtx(it.next(), seenCtx, appContexts, ctxLabels, loaders, visited, depth + 1);
+            }
+            return;
+        }
+        if (obj instanceof Map) {
+            int cnt = 0;
+            for (Iterator it = ((Map) obj).values().iterator(); it.hasNext() && cnt < 64; cnt++) {
+                walkObjForSpringCtx(it.next(), seenCtx, appContexts, ctxLabels, loaders, visited, depth + 1);
+            }
+            return;
+        }
+        if (!(obj instanceof Thread) && cn.indexOf("springframework") < 0 && cn.indexOf("netty") < 0
+            && cn.indexOf("tomcat") < 0 && cn.indexOf("jetty") < 0 && cn.indexOf("undertow") < 0) {
+            return;
+        }
+        Class cur = cls;
+        while (cur != null && cur != Object.class) {
+            Field[] fs = cur.getDeclaredFields();
+            for (int i = 0; i < fs.length; i++) {
+                if (Modifier.isStatic(fs[i].getModifiers()) || fs[i].getType().isPrimitive()) continue;
+                try {
+                    fs[i].setAccessible(true);
+                    walkObjForSpringCtx(fs[i].get(obj), seenCtx, appContexts, ctxLabels, loaders, visited, depth + 1);
+                } catch (Throwable ignored) {}
+            }
+            cur = cur.getSuperclass();
+        }
+    }
+
+    private static void collectJndiDataSources(Object ic, String prefix, IdentityHashMap seenDs, List candidates, int depth) {
+        if (depth > 2) return;
+        Object ne = null;
+        try {
+            Method listBindings = ic.getClass().getMethod("listBindings", new Class[]{String.class});
+            ne = listBindings.invoke(ic, new Object[]{prefix});
+            if (ne == null) return;
+            Method hasMore = ne.getClass().getMethod("hasMore", new Class[0]);
+            Method next = ne.getClass().getMethod("next", new Class[0]);
+            while (Boolean.TRUE.equals(hasMore.invoke(ne, new Object[0]))) {
+                Object binding = next.invoke(ne, new Object[0]);
+                if (binding == null) continue;
+                String bName = safeStrVal(invokeNoArg(binding, "getName"));
+                Object bObj = invokeNoArg(binding, "getObject");
+                if (bObj == null) continue;
+                String full = prefix.endsWith("/") ? (prefix + bName) : (prefix + "/" + bName);
+                if (bObj instanceof javax.sql.DataSource) {
+                    collectDataSourceEntry(bObj, "jndi", "jndi", full, seenDs, candidates, 0);
+                } else if (bObj.getClass().getName().indexOf("Context") >= 0 && bName.length() > 0 && depth < 2) {
+                    collectJndiDataSources(ic, full, seenDs, candidates, depth + 1);
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (ne != null) invokeNoArg(ne, "close");
+        }
+    }
+
+    private static void collectDataSourceEntry(Object ds, String sourceType, String contextLabel, String beanName,
+                                               IdentityHashMap seen, List candidates, int depth) {
+        if (ds == null || depth > 6 || seen.containsKey(ds)) return;
+        seen.put(ds, Boolean.TRUE);
+
+        // Unwrap Spring AOP proxy
+        try {
+            Object ts = invokeNoArg(ds, "getTargetSource");
+            if (ts != null) {
+                Object target = invokeNoArg(ts, "getTarget");
+                if (target != null && target != ds) {
+                    collectDataSourceEntry(target, sourceType, contextLabel, beanName, seen, candidates, depth + 1);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        // Unwrap AbstractRoutingDataSource / DynamicRoutingDataSource
+        boolean expanded = false;
+        try {
+            Object rMap = invokeNoArg(ds, "getResolvedDataSources");
+            if (rMap == null) rMap = readObjField(ds, "resolvedDataSources");
+            if (rMap instanceof Map) {
+                for (Iterator it = ((Map) rMap).entrySet().iterator(); it.hasNext();) {
+                    Map.Entry e = (Map.Entry) it.next();
+                    String k = String.valueOf(e.getKey());
+                    if (e.getValue() != null) {
+                        expanded = true;
+                        collectDataSourceEntry(e.getValue(), sourceType, contextLabel,
+                            beanName.length() > 0 ? (beanName + ":" + k) : k, seen, candidates, depth + 1);
+                    }
+                }
+            }
+            Object defDs = readObjField(ds, "resolvedDefaultDataSource");
+            if (defDs != null && defDs != ds) {
+                expanded = true;
+                collectDataSourceEntry(defDs, sourceType, contextLabel,
+                    beanName.length() > 0 ? (beanName + ":default") : "default", seen, candidates, depth + 1);
+            }
+        } catch (Throwable ignored) {}
+        try {
+            Object dynMap = invokeNoArg(ds, "getDataSources");
+            if (dynMap instanceof Map) {
+                for (Iterator it = ((Map) dynMap).entrySet().iterator(); it.hasNext();) {
+                    Map.Entry e = (Map.Entry) it.next();
+                    String k = String.valueOf(e.getKey());
+                    if (e.getValue() != null) {
+                        expanded = true;
+                        collectDataSourceEntry(e.getValue(), sourceType, contextLabel,
+                            beanName.length() > 0 ? (beanName + ":" + k) : k, seen, candidates, depth + 1);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        Object targetDs = invokeNoArg(ds, "getTargetDataSource");
+        if (targetDs == null) targetDs = invokeNoArg(ds, "getRealDataSource");
+        if (targetDs == null) targetDs = invokeNoArg(ds, "getDataSource");
+        if (targetDs != null && targetDs != ds && targetDs instanceof javax.sql.DataSource) {
+            collectDataSourceEntry(targetDs, sourceType, contextLabel, beanName, seen, candidates, depth + 1);
+            if (expanded) return;
+        }
+
+        if (!(ds instanceof javax.sql.DataSource)) return;
+        String clsName = ds.getClass().getName();
+        String url = firstGetterValue(ds, new String[]{"getJdbcUrl", "getUrl", "getURL", "getConnectionUrl", "getConnectionURL"});
+        String driverClass = firstGetterValue(ds, new String[]{"getDriverClassName", "getDriverClass", "getDataSourceClassName"});
+        if (url.length() == 0) {
+            Object pp = invokeNoArg(ds, "getPoolProperties");
+            if (pp != null) {
+                url = firstGetterValue(pp, new String[]{"getUrl", "getJdbcUrl"});
+                if (driverClass.length() == 0) driverClass = firstGetterValue(pp, new String[]{"getDriverClassName"});
+            }
+        }
+        if (url.length() == 0) url = firstFieldValueStr(ds, new String[]{"jdbcUrl", "url", "URL", "connectionUrl"});
+        if (driverClass.length() == 0) driverClass = firstFieldValueStr(ds, new String[]{"driverClassName", "driverClass"});
+
+        candidates.add(new Object[]{
+            ds, sourceType, contextLabel != null ? contextLabel : "",
+            beanName != null ? beanName : "", clsName, url, driverClass,
+            Integer.toHexString(System.identityHashCode(ds))
+        });
+    }
+
+    private static List extractAllowedRoots(Map args, Map c) {
+        List raw = new ArrayList();
+        if (args != null && args.get("allowed_roots") != null) {
+            raw.addAll(argStringList(args, "allowed_roots"));
+        }
+        if (raw.isEmpty() && c != null && c.get("allowed_roots") != null) {
+            raw.addAll(argStringList(c, "allowed_roots"));
+        }
+        List out = new ArrayList();
+        for (int i = 0; i < raw.size(); i++) {
+            String r = ((String) raw.get(i)).trim();
+            if (r.length() == 0) continue;
+            String cp = canonicalPath(new File(r));
+            if (!out.contains(cp)) out.add(cp);
+        }
+        return out;
+    }
+
+    private static String checkJdbcUrlAllowedRoots(String rawUrl, List allowedRoots) {
+        if (allowedRoots == null || allowedRoots.isEmpty()) return null;
+        String trimmed = rawUrl != null ? rawUrl.trim() : "";
+        if (trimmed.length() == 0) {
+            return "empty JDBC URL cannot be validated against allowed_roots";
+        }
+        String low = trimmed.toLowerCase(Locale.ENGLISH);
+        List pathsToCheck = new ArrayList();
+
+        if (low.startsWith("jdbc:sqlite:")) {
+            String sub = trimmed.substring("jdbc:sqlite:".length()).trim();
+            if (!extractSqliteTargetPaths(sub, pathsToCheck)) {
+                return "SQLite URL path cannot be resolved inside allowed_roots: " + trimmed;
+            }
+        } else if (low.startsWith("jdbc:h2:")) {
+            String sub = trimmed.substring("jdbc:h2:".length()).trim();
+            int semi = sub.indexOf(';');
+            String mainPart = (semi >= 0 ? sub.substring(0, semi) : sub).trim();
+            String lowMain = mainPart.toLowerCase(Locale.ENGLISH);
+            if (!lowMain.startsWith("mem:") && !lowMain.startsWith("tcp://") && !lowMain.startsWith("ssl://")) {
+                String target = mainPart;
+                if (lowMain.startsWith("file:")) {
+                    target = mainPart.substring(5).trim();
+                } else if (lowMain.startsWith("nio:") || lowMain.startsWith("zip:") || lowMain.startsWith("split:")
+                    || lowMain.startsWith("async:") || lowMain.startsWith("retry:")) {
+                    int col = mainPart.indexOf(':');
+                    target = col >= 0 ? mainPart.substring(col + 1).trim() : "";
+                    if (target.toLowerCase(Locale.ENGLISH).startsWith("file:")) {
+                        target = target.substring(5).trim();
+                    }
+                }
+                if (target.length() == 0 || target.startsWith("~")) {
+                    return "H2 URL path cannot be resolved inside allowed_roots: " + trimmed;
+                }
+                pathsToCheck.add(target);
+            }
+        } else if (low.startsWith("jdbc:hsqldb:")) {
+            String sub = trimmed.substring("jdbc:hsqldb:".length()).trim();
+            int semi = sub.indexOf(';');
+            String mainPart = (semi >= 0 ? sub.substring(0, semi) : sub).trim();
+            String lowMain = mainPart.toLowerCase(Locale.ENGLISH);
+            if (!lowMain.startsWith("mem:") && !lowMain.startsWith("hsql://") && !lowMain.startsWith("hsqls://")
+                && !lowMain.startsWith("http://") && !lowMain.startsWith("https://")) {
+                if (!lowMain.startsWith("file:")) {
+                    return "HSQLDB URL path cannot be resolved inside allowed_roots: " + trimmed;
+                }
+                String target = mainPart.substring(5).trim();
+                if (target.length() == 0 || target.startsWith("~")) {
+                    return "HSQLDB URL path cannot be resolved inside allowed_roots: " + trimmed;
+                }
+                pathsToCheck.add(target);
+            }
+        } else if (low.startsWith("jdbc:derby:")) {
+            String sub = trimmed.substring("jdbc:derby:".length()).trim();
+            int semi = sub.indexOf(';');
+            String mainPart = (semi >= 0 ? sub.substring(0, semi) : sub).trim();
+            String lowMain = mainPart.toLowerCase(Locale.ENGLISH);
+            if (!lowMain.startsWith("memory:") && !":memory:".equals(lowMain) && !lowMain.startsWith("//")) {
+                if (lowMain.startsWith("jar:") || lowMain.startsWith("classpath:")) {
+                    return "Derby URL path cannot be resolved inside allowed_roots: " + trimmed;
+                }
+                String target = lowMain.startsWith("directory:") ? mainPart.substring("directory:".length()).trim() : mainPart;
+                if (target.length() == 0 || target.startsWith("~")) {
+                    return "Derby URL path cannot be resolved inside allowed_roots: " + trimmed;
+                }
+                pathsToCheck.add(target);
+            }
+        } else if (low.startsWith("file:")) {
+            if (!extractSqliteTargetPaths(trimmed, pathsToCheck)) {
+                return "file URI cannot be resolved inside allowed_roots: " + trimmed;
+            }
+        } else if (low.startsWith("jdbc:")) {
+            String rest = trimmed.substring(5);
+            int col = rest.indexOf(':');
+            if (col > 0) {
+                String subproto = rest.substring(0, col).trim().toLowerCase(Locale.ENGLISH);
+                String after = rest.substring(col + 1).trim().toLowerCase(Locale.ENGLISH);
+                boolean isSingleSlash = after.startsWith("/") && !after.startsWith("//");
+                boolean isTripleSlash = after.startsWith("///");
+                boolean isFileSubproto = "ucanaccess".equals(subproto) || "duckdb".equals(subproto)
+                    || "csv".equals(subproto) || "dbf".equals(subproto) || "xls".equals(subproto);
+                if (after.startsWith("file:") || after.startsWith("directory:") || isSingleSlash || isTripleSlash
+                    || after.startsWith("./") || after.startsWith("../") || after.indexOf("file:") >= 0
+                    || (isFileSubproto && !after.startsWith("mem:") && !after.startsWith(":memory:"))) {
+                    return "JDBC URL cannot be safely resolved inside allowed_roots: " + trimmed;
+                }
+            }
+        }
+
+        // Check query/semicolon file properties (e.g. attachDbFilename, sslrootcert, trustCertificateKeyStoreUrl)
+        int qIdx = trimmed.indexOf('?');
+        if (qIdx >= 0 && qIdx + 1 < trimmed.length()) {
+            String[] qPairs = trimmed.substring(qIdx + 1).split("&");
+            for (int i = 0; i < qPairs.length; i++) {
+                int eq = qPairs[i].indexOf('=');
+                if (eq <= 0) continue;
+                String k = urlDecodeSafe(qPairs[i].substring(0, eq)).trim().toLowerCase(Locale.ENGLISH);
+                String v = urlDecodeSafe(qPairs[i].substring(eq + 1)).trim();
+                if (isFilePropKey(k) && v.length() > 0) {
+                    if (v.toLowerCase(Locale.ENGLISH).startsWith("file:")) {
+                        if (!extractSqliteTargetPaths(v, pathsToCheck)) {
+                            return "URL property " + k + " cannot be resolved inside allowed_roots";
+                        }
+                    } else {
+                        pathsToCheck.add(v);
+                    }
+                }
+            }
+        }
+        int semiIdx = trimmed.indexOf(';');
+        if (semiIdx >= 0 && semiIdx + 1 < trimmed.length()) {
+            String semiTail = trimmed.substring(semiIdx + 1);
+            String scriptErr = checkJdbcScriptAndFileSuffix(semiTail, pathsToCheck);
+            if (scriptErr != null) {
+                return scriptErr;
+            }
+            String[] sPairs = semiTail.split(";");
+            for (int i = 0; i < sPairs.length; i++) {
+                int eq = sPairs[i].indexOf('=');
+                if (eq <= 0) continue;
+                String k = sPairs[i].substring(0, eq).trim().toLowerCase(Locale.ENGLISH);
+                String v = sPairs[i].substring(eq + 1).trim();
+                if (v.length() == 0) continue;
+                boolean isPathAttr = "attachdbfilename".equals(k) || "initial file name".equals(k) || "dbq".equals(k)
+                    || "filename".equals(k) || "script".equals(k) || "createfrom".equals(k)
+                    || "restorefrom".equals(k) || "rollforwardrecoveryfrom".equals(k)
+                    || "backup".equals(k) || "trace_file".equals(k) || "log_file".equals(k)
+                    || ("trace_level_file".equals(k) && !isDigitsOnly(v))
+                    || isFilePropKey(k);
+                if (isPathAttr) {
+                    if (v.toLowerCase(Locale.ENGLISH).startsWith("file:")) {
+                        if (!extractSqliteTargetPaths(v, pathsToCheck)) {
+                            return "URL attribute " + k + " cannot be resolved inside allowed_roots";
+                        }
+                    } else {
+                        pathsToCheck.add(v);
+                    }
+                }
+            }
+        }
+
+        for (int i = 0; i < pathsToCheck.size(); i++) {
+            String p = String.valueOf(pathsToCheck.get(i)).trim();
+            if (p.length() == 0 || ":memory:".equalsIgnoreCase(p)) continue;
+            if (!isPathUnderAllowedRoots(p, allowedRoots)) {
+                return "borrowed DataSource file path \"" + p + "\" is outside site allowed_roots";
+            }
+        }
+        return null;
+    }
+
+    private static boolean isDigitsOnly(String s) {
+        if (s == null || s.length() == 0) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+
+    private static String checkJdbcScriptAndFileSuffix(String semiTail, List pathsToCheck) {
+        if (semiTail == null || semiTail.length() == 0) return null;
+        int matchedPaths = 0;
+        Matcher m1 = H2_RUNSCRIPT_PAT.matcher(semiTail);
+        while (m1.find()) {
+            String p = firstMatcherGroup(m1, 3);
+            if (!appendUrlOrFileTarget(p, pathsToCheck)) {
+                return "JDBC INIT RUNSCRIPT target cannot be resolved inside allowed_roots";
+            }
+            matchedPaths++;
+        }
+        Matcher m2 = H2_SCRIPT_TO_PAT.matcher(semiTail);
+        while (m2.find()) {
+            String p = firstMatcherGroup(m2, 3);
+            if (!appendUrlOrFileTarget(p, pathsToCheck)) {
+                return "JDBC INIT SCRIPT/BACKUP target cannot be resolved inside allowed_roots";
+            }
+            matchedPaths++;
+        }
+        Matcher m3 = H2_FILE_READ_CALL_PAT.matcher(semiTail);
+        while (m3.find()) {
+            String p = firstMatcherGroup(m3, 2);
+            if (!appendUrlOrFileTarget(p, pathsToCheck)) {
+                return "JDBC file-access function target cannot be resolved inside allowed_roots";
+            }
+            matchedPaths++;
+        }
+        Matcher m4 = H2_FILE_WRITE_CALL_PAT.matcher(semiTail);
+        while (m4.find()) {
+            String p = firstMatcherGroup(m4, 2);
+            if (!appendUrlOrFileTarget(p, pathsToCheck)) {
+                return "JDBC FILE_WRITE target cannot be resolved inside allowed_roots";
+            }
+            matchedPaths++;
+        }
+        if (matchedPaths == 0 && H2_DANGEROUS_KW_PAT.matcher(semiTail).find()) {
+            return "JDBC URL file script directive cannot be reliably resolved inside allowed_roots";
+        }
+        return null;
+    }
+
+    private static String firstMatcherGroup(Matcher m, int maxGroup) {
+        for (int g = 1; g <= maxGroup; g++) {
+            String val = m.group(g);
+            if (val != null && val.trim().length() > 0) {
+                return val.trim();
+            }
+        }
+        return "";
+    }
+
+    private static boolean appendUrlOrFileTarget(String target, List pathsToCheck) {
+        if (target == null || target.trim().length() == 0) return false;
+        String t = target.trim();
+        String low = t.toLowerCase(Locale.ENGLISH);
+        if (low.startsWith("classpath:") || low.startsWith("http:") || low.startsWith("https:")
+            || low.startsWith("ftp:") || low.startsWith("jar:") || low.startsWith("zip:")) {
+            return false;
+        }
+        if (low.startsWith("file:")) {
+            return extractSqliteTargetPaths(t, pathsToCheck);
+        }
+        pathsToCheck.add(t);
+        return true;
+    }
+
+    private static boolean extractSqliteTargetPaths(String raw, List outPaths) {
+        String val = raw != null ? raw.trim() : "";
+        if (val.length() == 0) return false;
+        String low = val.toLowerCase(Locale.ENGLISH);
+        if (":memory:".equals(low)) return true;
+        if (low.startsWith(":resource:")) return false;
+        if (low.startsWith("file:")) {
+            try {
+                URI u = new URI(val);
+                if (u.getHost() != null && u.getHost().length() > 0 && !"localhost".equalsIgnoreCase(u.getHost())) {
+                    return false;
+                }
+                String target = u.getPath();
+                if (target == null || target.length() == 0) {
+                    target = u.getSchemeSpecificPart();
+                    int q = target != null ? target.indexOf('?') : -1;
+                    if (q >= 0) target = target.substring(0, q);
+                }
+                if (target == null) return false;
+                target = target.trim();
+                if (":memory:".equalsIgnoreCase(target)) return true;
+                if (target.length() == 0) {
+                    String qry = u.getRawQuery();
+                    return qry != null && qry.toLowerCase(Locale.ENGLISH).indexOf("mode=memory") >= 0;
+                }
+                if (target.length() >= 3 && target.charAt(0) == '/' && target.charAt(2) == ':') {
+                    target = target.substring(1);
+                }
+                outPaths.add(target);
+                return true;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+        int qIdx = val.indexOf('?');
+        if (qIdx >= 0) val = val.substring(0, qIdx).trim();
+        if (":memory:".equalsIgnoreCase(val)) return true;
+        if (val.length() == 0) return false;
+        outPaths.add(val);
+        return true;
+    }
+
+    private static boolean isFilePropKey(String k) {
+        return "sslrootcert".equals(k) || "sslcert".equals(k) || "sslkey".equals(k) || "sslca".equals(k)
+            || "ssl_ca".equals(k) || "ssl_cert".equals(k) || "ssl_key".equals(k)
+            || "ca_cert_path".equals(k) || "trustcertificatekeystoreurl".equals(k)
+            || "clientcertificatekeystoreurl".equals(k) || "keystore".equals(k) || "truststore".equals(k);
+    }
+
+    private static boolean isPathUnderAllowedRoots(String candidatePath, List allowedRoots) {
+        String normCand = canonicalPath(new File(candidatePath));
+        boolean win = File.separatorChar == '\\';
+        String cmpCand = win ? normCand.toLowerCase(Locale.ENGLISH) : normCand;
+        for (int i = 0; i < allowedRoots.size(); i++) {
+            String r = (String) allowedRoots.get(i);
+            String cmpRoot = win ? r.toLowerCase(Locale.ENGLISH) : r;
+            if (cmpCand.equals(cmpRoot)) return true;
+            String prefix = cmpRoot.endsWith(File.separator) ? cmpRoot : (cmpRoot + File.separator);
+            if (cmpCand.startsWith(prefix)) return true;
+        }
+        return false;
+    }
+
+    private static String stripUrlParams(String url) {
+        if (url == null) return "";
+        int q = url.indexOf('?');
+        int s = url.indexOf(';');
+        int cut = url.length();
+        if (q >= 0 && q < cut) cut = q;
+        if (s >= 0 && s < cut) cut = s;
+        return url.substring(0, cut).trim();
+    }
+
+    private static Object invokeNoArg(Object target, String methodName) {
+        if (target == null) return null;
+        try {
+            Method m = target.getClass().getMethod(methodName, new Class[0]);
+            m.setAccessible(true);
+            return m.invoke(target, new Object[0]);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Object invokeOneStr(Object target, String methodName, String arg) {
+        if (target == null) return null;
+        try {
+            Method m = target.getClass().getMethod(methodName, new Class[]{String.class});
+            m.setAccessible(true);
+            return m.invoke(target, new Object[]{arg});
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Object readObjField(Object target, String fieldName) {
+        if (target == null) return null;
+        Class cls = target.getClass();
+        while (cls != null && cls != Object.class) {
+            try {
+                Field f = cls.getDeclaredField(fieldName);
+                f.setAccessible(true);
+                return f.get(target);
+            } catch (Throwable ignored) {
+                cls = cls.getSuperclass();
+            }
+        }
+        return null;
+    }
+
+    private static Object readStaticObjField(Class cls, String fieldName) {
+        if (cls == null) return null;
+        try {
+            Field f = cls.getDeclaredField(fieldName);
+            f.setAccessible(true);
+            return f.get(null);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String firstGetterValue(Object target, String[] methods) {
+        for (int i = 0; i < methods.length; i++) {
+            Object v = invokeNoArg(target, methods[i]);
+            if (v != null) {
+                String s = String.valueOf(v).trim();
+                if (s.length() > 0) return s;
+            }
+        }
+        return "";
+    }
+
+    private static String firstFieldValueStr(Object target, String[] fields) {
+        for (int i = 0; i < fields.length; i++) {
+            Object v = readObjField(target, fields[i]);
+            if (v instanceof String) {
+                String s = ((String) v).trim();
+                if (s.length() > 0) return s;
+            }
+        }
+        return "";
+    }
+
+    private static boolean implementsIface(Class cls, String targetIface) {
+        if (cls == null) return false;
+        Class cur = cls;
+        while (cur != null) {
+            if (targetIface.equals(cur.getName())) return true;
+            Class[] ifaces = cur.getInterfaces();
+            for (int i = 0; i < ifaces.length; i++) {
+                if (implementsIface(ifaces[i], targetIface)) return true;
+            }
+            cur = cur.getSuperclass();
+        }
+        return false;
+    }
+
+    private static void addUniqueObjRef(List list, Object obj) {
+        if (obj == null) return;
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i) == obj) return;
+        }
+        list.add(obj);
+    }
+
+    private static String safeStrVal(Object v) {
+        return v == null ? "" : String.valueOf(v);
+    }
+
+    private static String urlDecodeSafe(String s) {
+        try {
+            return URLDecoder.decode(s, "UTF-8");
+        } catch (Throwable ignored) {
+            return s;
+        }
+    }
+
+    private static void restoreAutoCommitAfterExplicitTx(Connection conn, Object[] sess) {
+        if (conn == null) return;
+        if (sess != null && Boolean.TRUE.equals(sess[SESS_BORROWED]) && Boolean.TRUE.equals(sess[SESS_RO])) {
+            try { conn.setAutoCommit(false); } catch (Throwable ignored) {}
+            return;
+        }
+        try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
+    }
+
+    private static void returnOpenedConnectionSafe(Object[] opened) {
+        if (opened == null || !(opened[0] instanceof Connection)) return;
+        Connection conn = (Connection) opened[0];
+        boolean borrowed = opened.length > 7 && Boolean.TRUE.equals(opened[7]);
+        Boolean origAc = opened.length > 8 ? (Boolean) opened[8] : null;
+        Boolean origRo = opened.length > 9 ? (Boolean) opened[9] : null;
+        Integer origIso = opened.length > 10 ? (Integer) opened[10] : null;
+        returnConnectionSafe(conn, borrowed, false, origAc, origRo, origIso);
+    }
+
+    private static void returnConnectionSafe(Connection conn, boolean borrowed, boolean wasInTx,
+                                             Boolean origAc, Boolean origRo, Integer origIso) {
+        if (conn == null) return;
+        if (!borrowed) {
+            if (wasInTx) {
+                try { conn.rollback(); } catch (Throwable ignored) {}
+            }
+            quietCloseConn(conn);
+            return;
+        }
+        // Strict return sequence for borrowed DataSource connections:
+        // 1) rollback active/uncommitted transaction -> 2) restore original connection attributes -> 3) close (return to pool)
+        try {
+            if (!conn.getAutoCommit()) {
+                conn.rollback();
+            } else if (wasInTx) {
+                conn.rollback();
+            }
+        } catch (Throwable ignored) {
+            if (wasInTx) {
+                try { conn.rollback(); } catch (Throwable ignored2) {}
+            }
+        }
+        if (origAc != null) {
+            try {
+                if (conn.getAutoCommit() != origAc.booleanValue()) {
+                    conn.setAutoCommit(origAc.booleanValue());
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (origRo != null) {
+            try {
+                if (conn.isReadOnly() != origRo.booleanValue()) {
+                    conn.setReadOnly(origRo.booleanValue());
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (origIso != null) {
+            try {
+                if (conn.getTransactionIsolation() != origIso.intValue()) {
+                    conn.setTransactionIsolation(origIso.intValue());
+                }
+            } catch (Throwable ignored) {}
+        }
+        quietCloseConn(conn);
     }
 
     private static Object[] loadDriverInstance(String className, ClassLoader libsLoader, List runtimeLoaders, boolean preferContainer) {
@@ -4873,9 +6218,12 @@ public final class DbManagerPlugin extends ClassLoader {
             Object[] s = (Object[]) SESSIONS.get(sid);
             if (s != null) {
                 long last = ((Long) s[SESS_LAST_USED]).longValue();
-                if (System.currentTimeMillis() - last > SESSION_IDLE_MS
-                    && !Boolean.TRUE.equals(s[SESS_BUSY])
-                    && !Boolean.TRUE.equals(s[SESS_IN_TX])) {
+                long idleLimit = (s.length > SESS_IDLE_MS && s[SESS_IDLE_MS] instanceof Long)
+                    ? ((Long) s[SESS_IDLE_MS]).longValue()
+                    : (Boolean.TRUE.equals(s[SESS_BORROWED]) ? BORROW_SESSION_IDLE_MS : SESSION_IDLE_MS);
+                boolean allowExpire = !Boolean.TRUE.equals(s[SESS_BUSY]) && !Boolean.TRUE.equals(s[SESS_CLOSING])
+                    && (Boolean.TRUE.equals(s[SESS_BORROWED]) || !Boolean.TRUE.equals(s[SESS_IN_TX]));
+                if (allowExpire && System.currentTimeMillis() - last > idleLimit) {
                     SESSIONS.remove(sid);
                     expired = s;
                 } else {
@@ -5028,6 +6376,7 @@ public final class DbManagerPlugin extends ClassLoader {
         Object[] sess;
         synchronized (STATE_LOCK) {
             sess = (Object[]) SESSIONS.remove(sid);
+            STATE_LOCK.notifyAll();
         }
         if (sess == null) {
             return;
@@ -5051,16 +6400,95 @@ public final class DbManagerPlugin extends ClassLoader {
         closeSessionResources(sess);
     }
 
+    private static void ensureBorrowReaperLocked() {
+        borrowReaperStopping = false;
+        if (borrowReaperThread != null) {
+            STATE_LOCK.notifyAll();
+            return;
+        }
+        Thread t = new Thread(new DbManagerPlugin(), "db-borrow-reaper");
+        t.setDaemon(true);
+        borrowReaperThread = t;
+        t.start();
+    }
+
+    private static long computeNextBorrowReaperSleepLocked() {
+        long now = System.currentTimeMillis();
+        long minPeriod = 2000L;
+        long minRemaining = Long.MAX_VALUE;
+        boolean hasBorrowed = false;
+        for (Iterator it = SESSIONS.values().iterator(); it.hasNext();) {
+            Object[] s = (Object[]) it.next();
+            if (s == null || Boolean.TRUE.equals(s[SESS_CLOSING])) continue;
+            if (s.length <= SESS_BORROWED || !Boolean.TRUE.equals(s[SESS_BORROWED])) continue;
+            hasBorrowed = true;
+            long idleLimit = (s.length > SESS_IDLE_MS && s[SESS_IDLE_MS] instanceof Long)
+                ? ((Long) s[SESS_IDLE_MS]).longValue()
+                : BORROW_SESSION_IDLE_MS;
+            long period = idleLimit / 2L;
+            if (period < 20L) period = 20L;
+            if (period > 2000L) period = 2000L;
+            if (period < minPeriod) minPeriod = period;
+            long last = ((Long) s[SESS_LAST_USED]).longValue();
+            long rem = idleLimit - (now - last);
+            if (rem < 10L) rem = 10L;
+            if (rem < minRemaining) minRemaining = rem;
+        }
+        if (!hasBorrowed) {
+            return -1L;
+        }
+        return minRemaining < minPeriod ? minRemaining : minPeriod;
+    }
+
+    public void run() {
+        try {
+            while (true) {
+                long sleepMs;
+                List expired;
+                synchronized (STATE_LOCK) {
+                    if (borrowReaperStopping) {
+                        return;
+                    }
+                    expired = collectExpiredIdleSessionsLocked();
+                    sleepMs = computeNextBorrowReaperSleepLocked();
+                }
+                closeSessionList(expired);
+                if (sleepMs < 0L) {
+                    return;
+                }
+                synchronized (STATE_LOCK) {
+                    if (borrowReaperStopping) {
+                        return;
+                    }
+                    try {
+                        STATE_LOCK.wait(sleepMs);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    } catch (Throwable ignored) {}
+                }
+            }
+        } finally {
+            synchronized (STATE_LOCK) {
+                if (borrowReaperThread == Thread.currentThread()) {
+                    borrowReaperThread = null;
+                }
+            }
+        }
+    }
+
     private static List collectExpiredIdleSessionsLocked() {
         long now = System.currentTimeMillis();
         List expired = null;
         for (Iterator it = SESSIONS.entrySet().iterator(); it.hasNext();) {
             Map.Entry e = (Map.Entry) it.next();
             Object[] s = (Object[]) e.getValue();
-            if (!Boolean.TRUE.equals(s[SESS_BUSY])
-                && !Boolean.TRUE.equals(s[SESS_IN_TX])
-                && !Boolean.TRUE.equals(s[SESS_CLOSING])
-                && now - ((Long) s[SESS_LAST_USED]).longValue() > SESSION_IDLE_MS) {
+            long idleLimit = (s.length > SESS_IDLE_MS && s[SESS_IDLE_MS] instanceof Long)
+                ? ((Long) s[SESS_IDLE_MS]).longValue()
+                : (Boolean.TRUE.equals(s[SESS_BORROWED]) ? BORROW_SESSION_IDLE_MS : SESSION_IDLE_MS);
+            boolean allowExpire = !Boolean.TRUE.equals(s[SESS_BUSY]) && !Boolean.TRUE.equals(s[SESS_CLOSING])
+                && (Boolean.TRUE.equals(s[SESS_BORROWED]) || !Boolean.TRUE.equals(s[SESS_IN_TX]));
+            if (allowExpire && now - ((Long) s[SESS_LAST_USED]).longValue() > idleLimit) {
                 if (expired == null) {
                     expired = new ArrayList();
                 }
@@ -5112,6 +6540,10 @@ public final class DbManagerPlugin extends ClassLoader {
         Statement active;
         Connection conn;
         boolean wasInTx;
+        boolean borrowed;
+        Boolean origAc;
+        Boolean origRo;
+        Integer origIso;
         synchronized (sess[SESS_LOCK]) {
             sess[SESS_CLOSING] = Boolean.TRUE;
             active = (Statement) sess[SESS_ACTIVE_STMT];
@@ -5121,16 +6553,17 @@ public final class DbManagerPlugin extends ClassLoader {
             wasInTx = Boolean.TRUE.equals(sess[SESS_IN_TX]);
             sess[SESS_IN_TX] = Boolean.FALSE;
             sess[SESS_TX_FAILED] = Boolean.FALSE;
+            borrowed = sess.length > SESS_BORROWED && Boolean.TRUE.equals(sess[SESS_BORROWED]);
+            origAc = sess.length > SESS_ORIG_AC ? (Boolean) sess[SESS_ORIG_AC] : null;
+            origRo = sess.length > SESS_ORIG_RO ? (Boolean) sess[SESS_ORIG_RO] : null;
+            origIso = sess.length > SESS_ORIG_ISO ? (Integer) sess[SESS_ORIG_ISO] : null;
         }
         if (active != null) {
             try { active.cancel(); } catch (Throwable ignored) {}
             quietCloseStmt(active);
         }
         if (conn != null) {
-            if (wasInTx) {
-                try { conn.rollback(); } catch (Throwable ignored) {}
-            }
-            quietCloseConn(conn);
+            returnConnectionSafe(conn, borrowed, wasInTx, origAc, origRo, origIso);
         }
     }
 
@@ -5138,10 +6571,12 @@ public final class DbManagerPlugin extends ClassLoader {
         List sessionsToClose = new ArrayList();
         List loadersToClose = new ArrayList();
         synchronized (STATE_LOCK) {
+            borrowReaperStopping = true;
             for (Iterator it = SESSIONS.values().iterator(); it.hasNext();) {
                 sessionsToClose.add(it.next());
             }
             SESSIONS.clear();
+            STATE_LOCK.notifyAll();
             for (Iterator it = LOADER_CACHE.values().iterator(); it.hasNext();) {
                 Object[] entry = (Object[]) it.next();
                 if (entry != null && entry[0] instanceof ClassLoader) {
@@ -5217,10 +6652,15 @@ public final class DbManagerPlugin extends ClassLoader {
         boolean inTx = Boolean.TRUE.equals(sess[SESS_IN_TX]);
         boolean txFailed = Boolean.TRUE.equals(sess[SESS_TX_FAILED]);
         boolean ro = Boolean.TRUE.equals(sess[SESS_RO]);
+        boolean borrowed = sess.length > SESS_BORROWED && Boolean.TRUE.equals(sess[SESS_BORROWED]);
         String txState = txFailed ? "failed" : (inTx ? "active" : "none");
         sb.append("{\"mode\":\"stateful\",\"transaction\":\"")
             .append(txState)
-            .append("\",\"read_only\":").append(ro ? "true" : "false").append('}');
+            .append("\",\"read_only\":").append(ro ? "true" : "false");
+        if (borrowed) {
+            sb.append(",\"borrowed_from_pool\":true");
+        }
+        sb.append('}');
     }
 
     private static void appendCapabilitiesJson(StringBuilder sb, Map caps) {

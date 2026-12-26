@@ -60,11 +60,43 @@ type OracleConnectionOptions struct {
 	LoginMode   string `json:"login_mode,omitempty"`   // normal | sysdba | sysoper
 }
 
+type PoolLocator struct {
+	SourceType   string `json:"source_type,omitempty"`
+	ContextLabel string `json:"context_label,omitempty"`
+	BeanName     string `json:"bean_name,omitempty"`
+	PoolClass    string `json:"pool_class,omitempty"`
+	JDBCURL      string `json:"jdbc_url,omitempty"`
+	DriverClass  string `json:"driver_class,omitempty"`
+	IdentityHash string `json:"identity_hash,omitempty"`
+}
+
+func (p PoolLocator) Normalized() PoolLocator {
+	return PoolLocator{
+		SourceType:   strings.TrimSpace(p.SourceType),
+		ContextLabel: strings.TrimSpace(p.ContextLabel),
+		BeanName:     strings.TrimSpace(p.BeanName),
+		PoolClass:    strings.TrimSpace(p.PoolClass),
+		JDBCURL:      strings.TrimSpace(p.JDBCURL),
+		DriverClass:  strings.TrimSpace(p.DriverClass),
+		IdentityHash: strings.TrimSpace(p.IdentityHash),
+	}
+}
+
+func (p PoolLocator) HasIdentifyingFields() bool {
+	return strings.TrimSpace(p.BeanName) != "" ||
+		strings.TrimSpace(p.JDBCURL) != "" ||
+		strings.TrimSpace(p.PoolClass) != "" ||
+		strings.TrimSpace(p.IdentityHash) != "" ||
+		strings.TrimSpace(p.ContextLabel) != ""
+}
+
 type JavaConnectionOptions struct {
-	DriverClass       string   `json:"driver_class,omitempty"`
-	DriverLibs        []string `json:"driver_libs,omitempty"`
-	OracleLoginMode   string   `json:"oracle_login_mode,omitempty"`   // deprecated: use Oracle.LoginMode
-	OracleAddressMode string   `json:"oracle_address_mode,omitempty"` // deprecated: use Oracle.AddressMode
+	DriverClass       string       `json:"driver_class,omitempty"`
+	DriverLibs        []string     `json:"driver_libs,omitempty"`
+	OracleLoginMode   string       `json:"oracle_login_mode,omitempty"`   // deprecated: use Oracle.LoginMode
+	OracleAddressMode string       `json:"oracle_address_mode,omitempty"` // deprecated: use Oracle.AddressMode
+	BorrowFromPool    bool         `json:"borrow_from_pool,omitempty"`
+	PoolLocator       *PoolLocator `json:"pool_locator,omitempty"`
 }
 
 type PHPConnectionOptions struct {
@@ -195,6 +227,15 @@ func (c ConnectionConfig) Normalized() ConnectionConfig {
 			LoginMode:   loginMode,
 		}
 	}
+	if out.Java != nil {
+		javaCopy := *out.Java
+		javaCopy.DriverClass = strings.TrimSpace(javaCopy.DriverClass)
+		if javaCopy.PoolLocator != nil {
+			loc := javaCopy.PoolLocator.Normalized()
+			javaCopy.PoolLocator = &loc
+		}
+		out.Java = &javaCopy
+	}
 	if out.NodeJS != nil && len(out.NodeJS.CLIArgs) > 0 {
 		cp := *out.NodeJS
 		cleaned := make([]string, 0, len(cp.CLIArgs))
@@ -235,22 +276,30 @@ func (c ConnectionConfig) Validate() error {
 	if err := ValidateSSLModeForEngine(norm.Engine, norm.SSLMode); err != nil {
 		return err
 	}
-	switch norm.Engine {
-	case EngineSQLite:
-		if norm.Path == "" && norm.Database == "" && norm.URLOverride == "" && norm.ConnectionStringOverride == "" {
-			return NewError(CodeInvalidArgument, "sqlite connection requires path, database, or url_override")
+	borrowFromPool := norm.Java != nil && norm.Java.BorrowFromPool
+	if borrowFromPool {
+		hasLocator := norm.Java.PoolLocator != nil && norm.Java.PoolLocator.HasIdentifyingFields()
+		if !hasLocator && norm.URLOverride == "" {
+			return NewError(CodeInvalidArgument, "borrow_from_pool requires pool_locator or url_override")
 		}
-	case EngineGeneric:
-		if norm.URLOverride == "" && norm.ConnectionStringOverride == "" && norm.Host == "" && norm.Path == "" &&
-			(norm.ASP == nil || strings.TrimSpace(norm.ASP.ConnectionStringOverride) == "") &&
-			(norm.PHP == nil || strings.TrimSpace(norm.PHP.ODBCDSN) == "") {
-			return NewError(CodeInvalidArgument, "generic connection requires url_override, connection_string_override, host, or path")
-		}
-	default:
-		if norm.Host == "" && norm.URLOverride == "" && norm.ConnectionStringOverride == "" &&
-			(norm.ASP == nil || strings.TrimSpace(norm.ASP.ConnectionStringOverride) == "") &&
-			(norm.PHP == nil || strings.TrimSpace(norm.PHP.ODBCDSN) == "") {
-			return NewError(CodeInvalidArgument, "host or url_override/connection_string_override is required")
+	} else {
+		switch norm.Engine {
+		case EngineSQLite:
+			if norm.Path == "" && norm.Database == "" && norm.URLOverride == "" && norm.ConnectionStringOverride == "" {
+				return NewError(CodeInvalidArgument, "sqlite connection requires path, database, or url_override")
+			}
+		case EngineGeneric:
+			if norm.URLOverride == "" && norm.ConnectionStringOverride == "" && norm.Host == "" && norm.Path == "" &&
+				(norm.ASP == nil || strings.TrimSpace(norm.ASP.ConnectionStringOverride) == "") &&
+				(norm.PHP == nil || strings.TrimSpace(norm.PHP.ODBCDSN) == "") {
+				return NewError(CodeInvalidArgument, "generic connection requires url_override, connection_string_override, host, or path")
+			}
+		default:
+			if norm.Host == "" && norm.URLOverride == "" && norm.ConnectionStringOverride == "" &&
+				(norm.ASP == nil || strings.TrimSpace(norm.ASP.ConnectionStringOverride) == "") &&
+				(norm.PHP == nil || strings.TrimSpace(norm.PHP.ODBCDSN) == "") {
+				return NewError(CodeInvalidArgument, "host or url_override/connection_string_override is required")
+			}
 		}
 	}
 	if norm.Oracle != nil {
@@ -311,6 +360,13 @@ type PluginConnectionSpec struct {
 	QueryTimeoutMS   int               `json:"query_timeout_ms,omitempty"`
 	ReadOnly         bool              `json:"read_only,omitempty"`
 	PreviewBytes     int               `json:"preview_bytes,omitempty"`
+	BorrowFromPool   bool              `json:"borrow_from_pool,omitempty"`
+	PoolSourceType   string            `json:"pool_source_type,omitempty"`
+	PoolContextLabel string            `json:"pool_context_label,omitempty"`
+	PoolBeanName     string            `json:"pool_bean_name,omitempty"`
+	PoolClass        string            `json:"pool_class,omitempty"`
+	PoolJDBCURL      string            `json:"pool_jdbc_url,omitempty"`
+	PoolIdentityHash string            `json:"pool_identity_hash,omitempty"`
 }
 
 func (s *PluginConnectionSpec) ToMap() map[string]any {
@@ -378,6 +434,34 @@ func (s *PluginConnectionSpec) ToMap() map[string]any {
 	if s.PreviewBytes > 0 {
 		m["preview_bytes"] = s.PreviewBytes
 	}
+	if s.BorrowFromPool {
+		m["borrow_from_pool"] = true
+		locator := map[string]any{}
+		if s.PoolSourceType != "" {
+			locator["source_type"] = s.PoolSourceType
+		}
+		if s.PoolContextLabel != "" {
+			locator["context_label"] = s.PoolContextLabel
+		}
+		if s.PoolBeanName != "" {
+			locator["bean_name"] = s.PoolBeanName
+		}
+		if s.PoolClass != "" {
+			locator["pool_class"] = s.PoolClass
+		}
+		if s.PoolJDBCURL != "" {
+			locator["jdbc_url"] = s.PoolJDBCURL
+		}
+		if s.Driver != "" {
+			locator["driver_class"] = s.Driver
+		}
+		if s.PoolIdentityHash != "" {
+			locator["identity_hash"] = s.PoolIdentityHash
+		}
+		if len(locator) > 0 {
+			m["pool_locator"] = locator
+		}
+	}
 	return m
 }
 
@@ -401,12 +485,13 @@ type OpenSessionOptions struct {
 }
 
 type SessionState struct {
-	SessionID   string `json:"session_id,omitempty"`
-	Mode        string `json:"mode,omitempty"`        // stateful | stateless
-	Transaction string `json:"transaction,omitempty"` // none | active | failed
-	ReadOnly    bool   `json:"read_only,omitempty"`
-	Database    string `json:"database,omitempty"`
-	Schema      string `json:"schema,omitempty"`
+	SessionID        string `json:"session_id,omitempty"`
+	Mode             string `json:"mode,omitempty"`        // stateful | stateless
+	Transaction      string `json:"transaction,omitempty"` // none | active | failed
+	ReadOnly         bool   `json:"read_only,omitempty"`
+	BorrowedFromPool bool   `json:"borrowed_from_pool,omitempty"`
+	Database         string `json:"database,omitempty"`
+	Schema           string `json:"schema,omitempty"`
 }
 
 type Capabilities struct {

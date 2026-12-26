@@ -2,6 +2,7 @@ package com.noone.javagen;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonSyntaxException;
 import com.noone.javagen.decompile.CfrDecompiler;
 import com.reajason.javaweb.memshell.MemShellGenerator;
 import com.reajason.javaweb.memshell.MemShellResult;
@@ -95,6 +96,9 @@ public class Main {
                 }
                 SnippetCompiler.CompileRequest req = GSON.fromJson(inputJson, SnippetCompiler.CompileRequest.class);
                 writeUtf8Line(System.out, GSON.toJson(SnippetCompiler.compile(req)));
+            } catch (JsonSyntaxException t) {
+                String msg = t.getMessage() != null ? t.getMessage() : "invalid compile JSON request";
+                writeUtf8Line(System.out, GSON.toJson(SnippetCompiler.CompileResponse.error("invalid_input", msg)));
             } catch (Throwable t) {
                 String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
                 writeUtf8Line(System.out, GSON.toJson(SnippetCompiler.CompileResponse.error("compile_failed", msg)));

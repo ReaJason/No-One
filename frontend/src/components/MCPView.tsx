@@ -567,6 +567,41 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     required_scope: 'native:execute',
   },
   {
+    name: 'inspect_java_instrumentation',
+    description:
+      'Inspect target JVM runtime instrumentation state (Instrumentation/JVMTI availability, channel, capabilities, and active ClassFileTransformers) without triggering disk bootstrap. Requires codeexec:read authorization.',
+    category: 'java_code_exec',
+    required_scope: 'codeexec:read',
+  },
+  {
+    name: 'manage_java_instrumentation',
+    description:
+      'Bootstrap dual-channel JVM Instrumentation/JVMTI (attach or jvmti_jna), open JPMS modules, list/remove ClassFileTransformers, or HotSwap live classes via redefineClasses. Requires codeexec:manage authorization.',
+    category: 'java_code_exec',
+    required_scope: 'codeexec:manage',
+  },
+  {
+    name: 'harvest_java_secrets',
+    description:
+      'Harvest plaintext secrets from target JVM memory across Spring Environment, Nacos/Apollo/ConfigServer/Consul, JWT/Sa-Token, active Sessions, cloud AK/SK/STS, and Redis handles (full plaintext visibility; requires codeexec:read authorization).',
+    category: 'java_code_exec',
+    required_scope: 'codeexec:read',
+  },
+  {
+    name: 'inspect_java_redis',
+    description:
+      'Execute read-only Redis inspection commands via live in-memory Redis handle reuse (RedisConnectionFactory/JedisPool/RedissonClient) or direct RESP2 socket. Rejects write/admin commands with read_only_violation. Requires codeexec:read authorization.',
+    category: 'java_code_exec',
+    required_scope: 'codeexec:read',
+  },
+  {
+    name: 'exec_java_redis',
+    description:
+      'Execute any Redis command (including mutating and administrative commands) via live in-memory Redis handle reuse or direct RESP2 socket. Requires codeexec:manage authorization.',
+    category: 'java_code_exec',
+    required_scope: 'codeexec:manage',
+  },
+  {
     name: 'inspect_java_runtime',
     description:
       'Probe a Java target JVM for Java Inspector capabilities (inline, does not consume LRU cache slots)',

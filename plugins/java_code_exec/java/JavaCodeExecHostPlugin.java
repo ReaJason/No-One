@@ -9,15 +9,19 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.PrintStream;
+import java.lang.instrument.ClassFileTransformer;
+import java.lang.instrument.Instrumentation;
 import java.lang.ref.WeakReference;
 import java.lang.management.ManagementFactory;
 import java.lang.management.RuntimeMXBean;
 import java.lang.management.ThreadMXBean;
+import java.lang.reflect.AccessibleObject;
 import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.security.ProtectionDomain;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -41,7 +45,7 @@ import javax.management.ObjectName;
  *
  * Single top-level class, Java 1.5 source/target (major 49.0), zero inner/anonymous/synthetic classes.
  */
-public final class JavaCodeExecHostPlugin extends ClassLoader {
+public final class JavaCodeExecHostPlugin extends ClassLoader implements ClassFileTransformer {
 
     private static final int MAX_UPLOAD_SESSIONS = 4;
     private static final int MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
@@ -116,6 +120,14 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
     private Object outRouterObj;
     private Object errRouterObj;
     private Class streamRouterClass;
+    private final Object runtimeControlLock = new Object();
+    private String runtimeControlKind = "none";
+    private Object runtimeInstrumentation = null;
+    private long runtimeJvmtiEnvPtr = 0L;
+    private String runtimeControlChannel = "";
+    private final Map runtimeControlCapabilities = new LinkedHashMap();
+    private final Class captureTargetClass;
+    private final byte[][] captureResultHolder;
 
     public JavaCodeExecHostPlugin() {
         super();
@@ -127,6 +139,8 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
         this.toolLeases = new LinkedHashMap();
         this.tempDirs = new ArrayList();
         this.compositeDelegates = null;
+        this.captureTargetClass = null;
+        this.captureResultHolder = null;
     }
 
     JavaCodeExecHostPlugin(ClassLoader parent) {
@@ -139,6 +153,8 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
         this.toolLeases = null;
         this.tempDirs = null;
         this.compositeDelegates = null;
+        this.captureTargetClass = null;
+        this.captureResultHolder = null;
     }
 
     JavaCodeExecHostPlugin(ClassLoader parent, ClassLoader[] delegates) {
@@ -151,6 +167,41 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
         this.toolLeases = null;
         this.tempDirs = null;
         this.compositeDelegates = delegates;
+        this.captureTargetClass = null;
+        this.captureResultHolder = null;
+    }
+
+    JavaCodeExecHostPlugin(Class captureTargetClass, byte[][] captureResultHolder) {
+        super();
+        this.hostId = null;
+        this.layers = null;
+        this.uploads = null;
+        this.jarHandles = null;
+        this.toolProviders = null;
+        this.toolLeases = null;
+        this.tempDirs = null;
+        this.compositeDelegates = null;
+        this.captureTargetClass = captureTargetClass;
+        this.captureResultHolder = captureResultHolder;
+    }
+
+    public byte[] transform(ClassLoader loader, String className, Class classBeingRedefined,
+            ProtectionDomain protectionDomain, byte[] classfileBuffer) {
+        if (captureTargetClass != null && captureResultHolder != null && classfileBuffer != null) {
+            boolean matched = (classBeingRedefined == captureTargetClass);
+            if (!matched && classBeingRedefined == null && className != null) {
+                String targetInternal = captureTargetClass.getName().replace('.', '/');
+                if (targetInternal.equals(className) && loader == captureTargetClass.getClassLoader()) {
+                    matched = true;
+                }
+            }
+            if (matched) {
+                byte[] copy = new byte[classfileBuffer.length];
+                System.arraycopy(classfileBuffer, 0, copy, 0, classfileBuffer.length);
+                captureResultHolder[0] = copy;
+            }
+        }
+        return null;
     }
 
     protected Class findClass(String name) throws ClassNotFoundException {
@@ -347,6 +398,33 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
         }
         if ("stream_capture_finish".equals(cmd) && ctx.length >= 3 && ctx[1] instanceof Object[] && ctx[2] instanceof Object[]) {
             return finishStreamCapture((Object[]) ctx[1], (Object[]) ctx[2]);
+        }
+        if ("get_runtime_control".equals(cmd) && ctx.length >= 2 && ctx[1] instanceof Object[]) {
+            return getRuntimeControl((Object[]) ctx[1]);
+        }
+        if ("set_runtime_control".equals(cmd) && ctx.length >= 2) {
+            String kind = stringVal(ctx[1]);
+            Object instObj = ctx.length >= 3 ? ctx[2] : null;
+            long jvmtiPtr = (ctx.length >= 4 && ctx[3] instanceof Number) ? ((Number) ctx[3]).longValue() : 0L;
+            Map meta = (ctx.length >= 5 && ctx[4] instanceof Map) ? (Map) ctx[4] : null;
+            return setRuntimeControl(kind, instObj, jvmtiPtr, meta);
+        }
+        if ("capture_class_bytecode".equals(cmd) && ctx.length >= 3 && ctx[1] instanceof Class && ctx[2] instanceof Object[]) {
+            return captureClassBytecode((Class) ctx[1], (Object[]) ctx[2]);
+        }
+        if ("jpms_open".equals(cmd) && ctx.length >= 5) {
+            Object target = ctx[1];
+            String pkgName = ctx[2] != null ? stringVal(ctx[2]) : "";
+            Object opener = ctx[3];
+            return handleJpmsOpen(target, pkgName, opener, ctx[4]);
+        }
+        if ("get_tool_provider".equals(cmd) && ctx.length >= 3 && ctx[2] instanceof Object[]) {
+            Object[] holder = (Object[]) ctx[2];
+            if (holder.length > 0) {
+                holder[0] = getProvider(stringVal(ctx[1]));
+                return holder[0] != null;
+            }
+            return false;
         }
         return false;
     }
@@ -1925,6 +2003,475 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
         out.put("ok", "1");
         out.put("reclaimed_leases", String.valueOf(active));
         return true;
+    }
+
+    private boolean getRuntimeControl(Object[] outHolder) {
+        if (outHolder == null || outHolder.length < 1) return false;
+        Map snap = new LinkedHashMap();
+        synchronized (runtimeControlLock) {
+            snap.put("kind", runtimeControlKind);
+            snap.put("instrumentation", runtimeInstrumentation);
+            snap.put("jvmti_env_ptr", new Long(runtimeJvmtiEnvPtr));
+            snap.put("channel", runtimeControlChannel);
+            snap.put("capabilities", new LinkedHashMap(runtimeControlCapabilities));
+        }
+        outHolder[0] = snap;
+        return true;
+    }
+
+    private boolean setRuntimeControl(String kind, Object instObj, long jvmtiEnvPtr, Map meta) {
+        String normKind = kind == null ? "none" : kind.trim().toLowerCase();
+        if (!"instrumentation".equals(normKind) && !"jvmti_jna".equals(normKind)) {
+            normKind = "none";
+        }
+        synchronized (runtimeControlLock) {
+            this.runtimeControlKind = normKind;
+            this.runtimeInstrumentation = "instrumentation".equals(normKind) ? instObj : null;
+            this.runtimeJvmtiEnvPtr = "jvmti_jna".equals(normKind) ? jvmtiEnvPtr : 0L;
+            this.runtimeControlChannel = (meta != null && meta.get("channel") != null) ? stringVal(meta.get("channel")) : "";
+            this.runtimeControlCapabilities.clear();
+            if (meta != null) {
+                Object caps = meta.get("capabilities");
+                if (caps instanceof Map) {
+                    this.runtimeControlCapabilities.putAll((Map) caps);
+                } else {
+                    for (Iterator it = meta.entrySet().iterator(); it.hasNext();) {
+                        Map.Entry e = (Map.Entry) it.next();
+                        if (!"channel".equals(String.valueOf(e.getKey()))) {
+                            this.runtimeControlCapabilities.put(e.getKey(), e.getValue());
+                        }
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    private boolean captureClassBytecode(Class targetClass, Object[] outHolder) {
+        if (targetClass == null || outHolder == null || outHolder.length < 1) return false;
+        outHolder[0] = null;
+        if (targetClass.isArray() || targetClass.isPrimitive()) {
+            if (outHolder.length >= 2) outHolder[1] = "class_not_modifiable";
+            return false;
+        }
+        String kind;
+        Object instObj;
+        long jvmtiPtr;
+        synchronized (runtimeControlLock) {
+            kind = this.runtimeControlKind;
+            instObj = this.runtimeInstrumentation;
+            jvmtiPtr = this.runtimeJvmtiEnvPtr;
+        }
+        if (instObj instanceof Instrumentation) {
+            Instrumentation inst = (Instrumentation) instObj;
+            try {
+                Method isRetrans = Instrumentation.class.getMethod("isRetransformClassesSupported", new Class[0]);
+                if (!Boolean.TRUE.equals(isRetrans.invoke(inst, new Object[0]))) {
+                    if (outHolder.length >= 2) outHolder[1] = "retransform_not_supported";
+                    return false;
+                }
+                Method isMod = Instrumentation.class.getMethod("isModifiableClass", new Class[]{Class.class});
+                if (!Boolean.TRUE.equals(isMod.invoke(inst, new Object[]{targetClass}))) {
+                    if (outHolder.length >= 2) outHolder[1] = "class_not_modifiable";
+                    return false;
+                }
+                byte[][] bytesHolder = new byte[1][];
+                JavaCodeExecHostPlugin transformer = new JavaCodeExecHostPlugin(targetClass, bytesHolder);
+                Method addM = Instrumentation.class.getMethod("addTransformer", new Class[]{ClassFileTransformer.class, Boolean.TYPE});
+                Method retM = Instrumentation.class.getMethod("retransformClasses", new Class[]{Class[].class});
+                addM.invoke(inst, new Object[]{transformer, Boolean.TRUE});
+                try {
+                    retM.invoke(inst, new Object[]{new Class[]{targetClass}});
+                } finally {
+                    try { inst.removeTransformer(transformer); } catch (Throwable ignored) {}
+                }
+                if (bytesHolder[0] != null && bytesHolder[0].length > 0) {
+                    outHolder[0] = bytesHolder[0];
+                    if (outHolder.length >= 2) outHolder[1] = "instrumentation";
+                    return true;
+                }
+                if (outHolder.length >= 2) outHolder[1] = "capture_empty";
+                return false;
+            } catch (Throwable t) {
+                Throwable cause = t.getCause() != null ? t.getCause() : t;
+                if (outHolder.length >= 2) {
+                    outHolder[1] = cause.getClass().getName() + ": " + String.valueOf(cause.getMessage());
+                }
+                return false;
+            }
+        }
+        if ("jvmti_jna".equals(kind) || jvmtiPtr != 0L) {
+            Object instLayer = null;
+            if (layers != null) {
+                synchronized (layers) {
+                    instLayer = layers.get("java.code_exec.instrument");
+                }
+            }
+            if (instLayer != null) {
+                try {
+                    return instLayer.equals(new Object[]{"capture_class_bytecode", targetClass, outHolder});
+                } catch (Throwable t) {
+                    if (outHolder.length >= 2) outHolder[1] = t.getClass().getName() + ": " + String.valueOf(t.getMessage());
+                    return false;
+                }
+            }
+            if (outHolder.length >= 2) outHolder[1] = "instrument_layer_not_staged";
+            return false;
+        }
+        if (outHolder.length >= 2) outHolder[1] = "runtime_control_not_initialized";
+        return false;
+    }
+
+    private boolean handleJpmsOpen(Object targetSpec, String packageSpec, Object openerRef, Object outObj) {
+        Map resMap = outObj instanceof Map ? (Map) outObj : new LinkedHashMap();
+        try {
+            Method getModuleMethod = null;
+            try {
+                getModuleMethod = Class.class.getMethod("getModule", new Class[0]);
+            } catch (Throwable ignored) {}
+            if (getModuleMethod == null) {
+                resMap.put("ok", "1");
+                resMap.put("supported", "0");
+                resMap.put("reason", "pre_jpms_jdk");
+                writeJpmsOut(outObj, resMap);
+                return true;
+            }
+
+            Class moduleClass = Class.forName("java.lang.Module", false, null);
+            Method isNamedM = moduleClass.getMethod("isNamed", new Class[0]);
+            Method getNameM = moduleClass.getMethod("getName", new Class[0]);
+            Method getPackagesM = moduleClass.getMethod("getPackages", new Class[0]);
+
+            List recipientModules = resolveRecipientModules(openerRef, getModuleMethod);
+            List openPairs = resolveJpmsPairs(targetSpec, packageSpec, moduleClass, getModuleMethod, getPackagesM);
+            if (openPairs.isEmpty()) {
+                resMap.put("ok", "0");
+                resMap.put("error_code", "module_not_found");
+                resMap.put("error_message", "no matching JPMS module or package resolved");
+                writeJpmsOut(outObj, resMap);
+                return false;
+            }
+
+            Object instObj;
+            synchronized (runtimeControlLock) {
+                instObj = this.runtimeInstrumentation;
+            }
+            Method redefineModuleM = null;
+            if (instObj instanceof Instrumentation) {
+                try {
+                    redefineModuleM = Instrumentation.class.getMethod("redefineModule",
+                            new Class[]{moduleClass, Set.class, Map.class, Map.class, Set.class, Map.class});
+                } catch (Throwable ignored) {}
+            }
+
+            List openedList = new ArrayList();
+            List errorList = new ArrayList();
+            String usedMethod = "";
+
+            for (int i = 0; i < openPairs.size(); i++) {
+                Object[] pair = (Object[]) openPairs.get(i);
+                Object mod = pair[0];
+                String pkg = (String) pair[1];
+                if (!Boolean.TRUE.equals(isNamedM.invoke(mod, new Object[0]))) {
+                    continue;
+                }
+                String modName = String.valueOf(getNameM.invoke(mod, new Object[0]));
+                boolean done = false;
+                if (redefineModuleM != null) {
+                    try {
+                        Set recSet = new HashSet(recipientModules);
+                        Map extraMap = new HashMap();
+                        extraMap.put(pkg, recSet);
+                        redefineModuleM.invoke(instObj, new Object[]{
+                            mod,
+                            Collections.emptySet(),
+                            extraMap,
+                            extraMap,
+                            Collections.emptySet(),
+                            Collections.emptyMap()
+                        });
+                        if (usedMethod.length() == 0) usedMethod = "instrumentation_redefine_module";
+                        openedList.add(modName + "/" + pkg);
+                        done = true;
+                        // Also open to all unnamed modules (covers ephemeral snippet/JAR classloaders).
+                        openModulePackageToAllUnnamedViaUnsafe(moduleClass, mod, pkg);
+                    } catch (Throwable ignored) {}
+                }
+                if (!done) {
+                    String err = openModulePackageViaUnsafe(moduleClass, mod, pkg, recipientModules);
+                    if (err == null) {
+                        if (usedMethod.length() == 0) usedMethod = "unsafe_impl_add_opens";
+                        openedList.add(modName + "/" + pkg);
+                    } else {
+                        errorList.add(modName + "/" + pkg + ": " + err);
+                    }
+                }
+            }
+
+            resMap.put("ok", (openedList.isEmpty() && !errorList.isEmpty()) ? "0" : "1");
+            resMap.put("supported", "1");
+            resMap.put("method", usedMethod.length() > 0 ? usedMethod : "noop");
+            resMap.put("opened", openedList);
+            resMap.put("opened_count", String.valueOf(openedList.size()));
+            if (!errorList.isEmpty()) {
+                resMap.put("errors", errorList);
+                if (openedList.isEmpty()) {
+                    resMap.put("error_code", "jpms_open_failed");
+                    resMap.put("error_message", String.valueOf(errorList.get(0)));
+                }
+            }
+            writeJpmsOut(outObj, resMap);
+            return !"0".equals(resMap.get("ok"));
+        } catch (Throwable t) {
+            resMap.put("ok", "0");
+            resMap.put("error_code", "jpms_open_failed");
+            resMap.put("error_message", t.getClass().getName() + ": " + String.valueOf(t.getMessage()));
+            writeJpmsOut(outObj, resMap);
+            return false;
+        }
+    }
+
+    private static void writeJpmsOut(Object outObj, Map resMap) {
+        if (outObj instanceof Object[]) {
+            Object[] arr = (Object[]) outObj;
+            if (arr.length > 0) arr[0] = resMap;
+        }
+    }
+
+    private List resolveRecipientModules(Object openerRef, Method getModuleMethod) throws Exception {
+        List mods = new ArrayList();
+        addRecipientModule(openerRef, getModuleMethod, mods);
+        addRecipientModule(JavaCodeExecHostPlugin.class, getModuleMethod, mods);
+        try {
+            ClassLoader tccl = Thread.currentThread().getContextClassLoader();
+            addRecipientModule(tccl, getModuleMethod, mods);
+        } catch (Throwable ignored) {}
+        try {
+            addRecipientModule(ClassLoader.getSystemClassLoader(), getModuleMethod, mods);
+        } catch (Throwable ignored) {}
+        if (layers != null) {
+            synchronized (layers) {
+                for (Iterator it = layers.entrySet().iterator(); it.hasNext();) {
+                    Map.Entry e = (Map.Entry) it.next();
+                    if (String.valueOf(e.getKey()).startsWith("__sha__:")) continue;
+                    Object layerObj = e.getValue();
+                    if (layerObj != null) {
+                        addRecipientModule(layerObj.getClass().getClassLoader(), getModuleMethod, mods);
+                    }
+                }
+            }
+        }
+        return mods;
+    }
+
+    private static void addRecipientModule(Object ref, Method getModuleMethod, List mods) {
+        if (ref == null) return;
+        try {
+            Object mod = null;
+            if (ref instanceof Class) {
+                mod = getModuleMethod.invoke(ref, new Object[0]);
+            } else if (ref instanceof ClassLoader) {
+                Method um = ClassLoader.class.getMethod("getUnnamedModule", new Class[0]);
+                mod = um.invoke(ref, new Object[0]);
+            } else if ("java.lang.Module".equals(ref.getClass().getName())) {
+                mod = ref;
+            } else {
+                mod = getModuleMethod.invoke(ref.getClass(), new Object[0]);
+            }
+            if (mod != null && !mods.contains(mod)) {
+                mods.add(mod);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static List resolveJpmsPairs(Object targetSpec, String packageSpec,
+            Class moduleClass, Method getModuleMethod, Method getPackagesM) throws Exception {
+        List pairs = new ArrayList();
+        Class layerCls = Class.forName("java.lang.ModuleLayer", false, null);
+        Method bootM = layerCls.getMethod("boot", new Class[0]);
+        Object bootLayer = bootM.invoke(null, new Object[0]);
+        Method findModuleM = layerCls.getMethod("findModule", new Class[]{String.class});
+        Class optCls = Class.forName("java.util.Optional", false, null);
+        Method isPresentM = optCls.getMethod("isPresent", new Class[0]);
+        Method getM = optCls.getMethod("get", new Class[0]);
+
+        String targetStr = targetSpec == null ? "" : (targetSpec instanceof String ? ((String) targetSpec).trim() : "");
+        String pkgTrim = packageSpec == null ? "" : packageSpec.trim();
+
+        if (targetSpec == null && pkgTrim.length() == 0) {
+            String[][] defaults = new String[][]{
+                {"java.base", "java.lang"},
+                {"java.base", "java.lang.reflect"},
+                {"java.base", "java.io"},
+                {"java.base", "jdk.internal.misc"},
+                {"java.instrument", "sun.instrument"},
+                {"java.management", "sun.management"}
+            };
+            for (int i = 0; i < defaults.length; i++) {
+                Object opt = findModuleM.invoke(bootLayer, new Object[]{defaults[i][0]});
+                if (Boolean.TRUE.equals(isPresentM.invoke(opt, new Object[0]))) {
+                    Object m = getM.invoke(opt, new Object[0]);
+                    Set pkgs = (Set) getPackagesM.invoke(m, new Object[0]);
+                    if (pkgs != null && pkgs.contains(defaults[i][1])) {
+                        pairs.add(new Object[]{m, defaults[i][1]});
+                    }
+                }
+            }
+            return pairs;
+        }
+
+        Object resolvedMod = null;
+        String inferredPkg = "";
+        if (targetSpec != null && moduleClass.isInstance(targetSpec)) {
+            resolvedMod = targetSpec;
+        } else if (targetSpec instanceof Class) {
+            Class tc = (Class) targetSpec;
+            resolvedMod = getModuleMethod.invoke(tc, new Object[0]);
+            String cn = tc.getName();
+            int dot = cn.lastIndexOf('.');
+            if (dot > 0) inferredPkg = cn.substring(0, dot);
+        } else if (targetStr.length() > 0) {
+            Object opt = findModuleM.invoke(bootLayer, new Object[]{targetStr});
+            if (Boolean.TRUE.equals(isPresentM.invoke(opt, new Object[0]))) {
+                resolvedMod = getM.invoke(opt, new Object[0]);
+            } else {
+                Class tc = null;
+                try { tc = Class.forName(targetStr, false, Thread.currentThread().getContextClassLoader()); } catch (Throwable ignored) {}
+                if (tc == null) {
+                    try { tc = Class.forName(targetStr, false, ClassLoader.getSystemClassLoader()); } catch (Throwable ignored) {}
+                }
+                if (tc != null) {
+                    resolvedMod = getModuleMethod.invoke(tc, new Object[0]);
+                    int dot = targetStr.lastIndexOf('.');
+                    if (dot > 0) inferredPkg = targetStr.substring(0, dot);
+                }
+            }
+        }
+        if (resolvedMod == null) return pairs;
+
+        Set modPkgs = (Set) getPackagesM.invoke(resolvedMod, new Object[0]);
+        if (pkgTrim.length() > 0) {
+            String[] parts = pkgTrim.split(",");
+            for (int i = 0; i < parts.length; i++) {
+                String p = parts[i].trim();
+                if (p.length() > 0 && (modPkgs == null || modPkgs.contains(p))) {
+                    pairs.add(new Object[]{resolvedMod, p});
+                }
+            }
+        } else if (inferredPkg.length() > 0) {
+            pairs.add(new Object[]{resolvedMod, inferredPkg});
+        } else if (modPkgs != null) {
+            for (Iterator it = modPkgs.iterator(); it.hasNext();) {
+                pairs.add(new Object[]{resolvedMod, String.valueOf(it.next())});
+            }
+        }
+        return pairs;
+    }
+
+    private static void openModulePackageToAllUnnamedViaUnsafe(Class moduleClass, Object targetMod, String pkg) {
+        try {
+            Class sunUnsafeClass = Class.forName("sun.misc.Unsafe", false, null);
+            Field uf = sunUnsafeClass.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object sunUnsafe = uf.get(null);
+            if (sunUnsafe == null) return;
+            try {
+                Method baseM = sunUnsafeClass.getMethod("staticFieldBase", new Class[]{Field.class});
+                Method offsetM = sunUnsafeClass.getMethod("staticFieldOffset", new Class[]{Field.class});
+                Method getObjM = sunUnsafeClass.getMethod("getObject", new Class[]{Object.class, Long.TYPE});
+                Class lookupClass = Class.forName("java.lang.invoke.MethodHandles$Lookup", false, null);
+                Object lookup = readStaticObjectViaUnsafe(sunUnsafe, baseM, offsetM, getObjM, lookupClass, "IMPL_LOOKUP");
+                if (lookup != null) {
+                    Class methodTypeClass = Class.forName("java.lang.invoke.MethodType", false, null);
+                    Method mtM = methodTypeClass.getMethod("methodType", new Class[]{Class.class, Class[].class});
+                    Object mt = mtM.invoke(null, new Object[]{Void.TYPE, new Class[]{String.class}});
+                    Method findVirtual = lookupClass.getMethod("findVirtual", new Class[]{Class.class, String.class, methodTypeClass});
+                    Class mhClass = Class.forName("java.lang.invoke.MethodHandle", false, null);
+                    Method invokeWithArgs = mhClass.getMethod("invokeWithArguments", new Class[]{Object[].class});
+                    Object opensAll = findVirtual.invoke(lookup, new Object[]{moduleClass, "implAddOpensToAllUnnamed", mt});
+                    invokeWithArgs.invoke(opensAll, new Object[]{new Object[]{targetMod, pkg}});
+                    try {
+                        Object expAll = findVirtual.invoke(lookup, new Object[]{moduleClass, "implAddExportsToAllUnnamed", mt});
+                        invokeWithArgs.invoke(expAll, new Object[]{new Object[]{targetMod, pkg}});
+                    } catch (Throwable ignored) {}
+                    return;
+                }
+            } catch (Throwable ignored) {}
+            Method objOffsetM = sunUnsafeClass.getMethod("objectFieldOffset", new Class[]{Field.class});
+            Method putBoolM = sunUnsafeClass.getMethod("putBoolean", new Class[]{Object.class, Long.TYPE, Boolean.TYPE});
+            Field overrideField = AccessibleObject.class.getDeclaredField("override");
+            long off = ((Number) objOffsetM.invoke(sunUnsafe, new Object[]{overrideField})).longValue();
+            Method mOpens = moduleClass.getDeclaredMethod("implAddOpensToAllUnnamed", new Class[]{String.class});
+            putBoolM.invoke(sunUnsafe, new Object[]{mOpens, new Long(off), Boolean.TRUE});
+            mOpens.invoke(targetMod, new Object[]{pkg});
+            try {
+                Method mExp = moduleClass.getDeclaredMethod("implAddExportsToAllUnnamed", new Class[]{String.class});
+                putBoolM.invoke(sunUnsafe, new Object[]{mExp, new Long(off), Boolean.TRUE});
+                mExp.invoke(targetMod, new Object[]{pkg});
+            } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {}
+    }
+
+    private static String openModulePackageViaUnsafe(Class moduleClass, Object targetMod, String pkg, List recipients) {
+        try {
+            Class sunUnsafeClass = Class.forName("sun.misc.Unsafe", false, null);
+            Field uf = sunUnsafeClass.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object sunUnsafe = uf.get(null);
+            if (sunUnsafe == null) return "sun.misc.Unsafe unavailable";
+
+            try {
+                Method baseM = sunUnsafeClass.getMethod("staticFieldBase", new Class[]{Field.class});
+                Method offsetM = sunUnsafeClass.getMethod("staticFieldOffset", new Class[]{Field.class});
+                Method getObjM = sunUnsafeClass.getMethod("getObject", new Class[]{Object.class, Long.TYPE});
+                Class lookupClass = Class.forName("java.lang.invoke.MethodHandles$Lookup", false, null);
+                Object lookup = readStaticObjectViaUnsafe(sunUnsafe, baseM, offsetM, getObjM, lookupClass, "IMPL_LOOKUP");
+                if (lookup != null) {
+                    Class methodTypeClass = Class.forName("java.lang.invoke.MethodType", false, null);
+                    Method mtM = methodTypeClass.getMethod("methodType", new Class[]{Class.class, Class[].class});
+                    Object mt = mtM.invoke(null, new Object[]{Void.TYPE, new Class[]{String.class, moduleClass}});
+                    Method findVirtual = lookupClass.getMethod("findVirtual", new Class[]{Class.class, String.class, methodTypeClass});
+                    Object opensHandle = findVirtual.invoke(lookup, new Object[]{moduleClass, "implAddOpens", mt});
+                    Object exportsHandle = null;
+                    try { exportsHandle = findVirtual.invoke(lookup, new Object[]{moduleClass, "implAddExports", mt}); } catch (Throwable ignored) {}
+                    Class mhClass = Class.forName("java.lang.invoke.MethodHandle", false, null);
+                    Method invokeWithArgs = mhClass.getMethod("invokeWithArguments", new Class[]{Object[].class});
+                    for (int i = 0; i < recipients.size(); i++) {
+                        Object rec = recipients.get(i);
+                        invokeWithArgs.invoke(opensHandle, new Object[]{new Object[]{targetMod, pkg, rec}});
+                        if (exportsHandle != null) {
+                            try { invokeWithArgs.invoke(exportsHandle, new Object[]{new Object[]{targetMod, pkg, rec}}); } catch (Throwable ignored) {}
+                        }
+                    }
+                    openModulePackageToAllUnnamedViaUnsafe(moduleClass, targetMod, pkg);
+                    return null;
+                }
+            } catch (Throwable ignored) {}
+
+            Method objOffsetM = sunUnsafeClass.getMethod("objectFieldOffset", new Class[]{Field.class});
+            Method putBoolM = sunUnsafeClass.getMethod("putBoolean", new Class[]{Object.class, Long.TYPE, Boolean.TYPE});
+            Field overrideField = AccessibleObject.class.getDeclaredField("override");
+            long off = ((Number) objOffsetM.invoke(sunUnsafe, new Object[]{overrideField})).longValue();
+            Method implOpens = moduleClass.getDeclaredMethod("implAddOpens", new Class[]{String.class, moduleClass});
+            putBoolM.invoke(sunUnsafe, new Object[]{implOpens, new Long(off), Boolean.TRUE});
+            Method implExports = null;
+            try {
+                implExports = moduleClass.getDeclaredMethod("implAddExports", new Class[]{String.class, moduleClass});
+                putBoolM.invoke(sunUnsafe, new Object[]{implExports, new Long(off), Boolean.TRUE});
+            } catch (Throwable ignored) {}
+            for (int i = 0; i < recipients.size(); i++) {
+                Object rec = recipients.get(i);
+                implOpens.invoke(targetMod, new Object[]{pkg, rec});
+                if (implExports != null) {
+                    try { implExports.invoke(targetMod, new Object[]{pkg, rec}); } catch (Throwable ignored) {}
+                }
+            }
+            openModulePackageToAllUnnamedViaUnsafe(moduleClass, targetMod, pkg);
+            return null;
+        } catch (Throwable t) {
+            Throwable c = t.getCause() != null ? t.getCause() : t;
+            return c.getClass().getName() + ": " + String.valueOf(c.getMessage());
+        }
     }
 
     private void closeHost() {

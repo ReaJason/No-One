@@ -121,6 +121,10 @@ import type {
   JavaExecEnvelope,
   JavaExecHistoryEntry,
   JavaExecProbeData,
+  JavaInstrumentActionData,
+  JavaInstrumentActionRequest,
+  JavaInstrumentStatusData,
+  JavaInstrumentStatusRequest,
   JavaJARInspectRequest,
   JavaJARInvokeRequest,
   JavaJARLoadRequest,
@@ -130,11 +134,16 @@ import type {
   JavaNativePERequest,
   JavaNativeProbeRequest,
   JavaNativeShellcodeRequest,
+  JavaRedisExecData,
+  JavaRedisExecRequest,
+  JavaSecretsScanData,
+  JavaSecretsScanRequest,
   JavaInspectorClassBytecodeData,
   JavaInspectorClassDecompileData,
   JavaInspectorClassDecompileRequest,
   JavaInspectorClassInfoData,
   JavaInspectorClassItem,
+  JavaInspectorClassTamperCheckData,
   JavaInspectorClassloadersTreeData,
   JavaInspectorDeadlockData,
   JavaInspectorEnvelope,
@@ -1934,6 +1943,47 @@ export const api = {
       body: JSON.stringify(body),
       signal,
     }),
+  inspectJavaExecInstrumentStatus: (
+    siteId: string,
+    body?: JavaInstrumentStatusRequest,
+    signal?: AbortSignal
+  ) =>
+    req<JavaExecEnvelope<JavaInstrumentStatusData>>(
+      sitePath(siteId, '/java-exec/instrument/status'),
+      {
+        method: 'POST',
+        body: JSON.stringify(body ?? {}),
+        signal,
+      }
+    ),
+  manageJavaExecInstrument: (
+    siteId: string,
+    body: JavaInstrumentActionRequest,
+    signal?: AbortSignal
+  ) =>
+    req<JavaExecEnvelope<JavaInstrumentActionData>>(sitePath(siteId, '/java-exec/instrument'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  harvestJavaExecSecrets: (siteId: string, body?: JavaSecretsScanRequest, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<JavaSecretsScanData>>(sitePath(siteId, '/java-exec/secrets'), {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+      signal,
+    }),
+  inspectJavaExecRedis: (siteId: string, body: JavaRedisExecRequest, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<JavaRedisExecData>>(sitePath(siteId, '/java-exec/redis/read'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  execJavaExecRedis: (siteId: string, body: JavaRedisExecRequest, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<JavaRedisExecData>>(sitePath(siteId, '/java-exec/redis/exec'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
   listJavaExecHistory: (
     siteId: string,
     options?: {
@@ -2024,12 +2074,26 @@ export const api = {
         | JavaInspectorClassInfoData
         | JavaInspectorClassBytecodeData
         | JavaInspectorClassDecompileData
+        | JavaInspectorClassTamperCheckData
       >
     >(sitePath(siteId, '/java-inspector/classes'), {
       method: 'POST',
       body: JSON.stringify(body),
       signal,
     }),
+  tamperCheckJavaClass: (
+    siteId: string,
+    body: { class_name: string; loader_id?: string; max_bytes?: number },
+    signal?: AbortSignal
+  ) =>
+    req<JavaInspectorEnvelope<JavaInspectorClassTamperCheckData>>(
+      sitePath(siteId, '/java-inspector/classes'),
+      {
+        method: 'POST',
+        body: JSON.stringify({ action: 'tamper_check', ...body }),
+        signal,
+      }
+    ),
   decompileJavaClass: (
     siteId: string,
     body: JavaInspectorClassDecompileRequest,

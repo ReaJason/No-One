@@ -1,5 +1,6 @@
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -13,6 +14,8 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.net.URL;
+import java.net.URLStreamHandler;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -100,6 +103,8 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
     private final boolean multiRelease;
     private final int jvmFeature;
     private volatile boolean closed;
+    private volatile URLStreamHandler memUrlHandler;
+    private volatile boolean memUrlHandlerDenied;
 
     // Worker role
     private final JavaCodeExecJarHostPlugin rootOwner;
@@ -247,11 +252,44 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             runExec((Map) ctx[1], (Map) ctx[2]);
             return true;
         }
+        if ("memjar_stream".equals(cmd) && ctx.length >= 3) {
+            if (closed) return false;
+            Object h = this.hostRef;
+            if (h != null && jarId != null) {
+                try {
+                    if (!h.equals(new Object[]{"get_jar", jarId, new Object[1]})) {
+                        return false;
+                    }
+                } catch (Throwable ignored) {
+                    return false;
+                }
+            }
+            String reqPath = stringVal(ctx[1]);
+            String clean = reqPath;
+            while (clean.startsWith("/")) clean = clean.substring(1);
+            if (jarId != null && clean.startsWith(jarId + "/")) {
+                clean = clean.substring(jarId.length() + 1);
+            }
+            try {
+                byte[] data = readLogicalEntryChecked(clean);
+                if (data != null) {
+                    if (ctx[2] instanceof Object[]) {
+                        Object[] arr = (Object[]) ctx[2];
+                        if (arr.length > 0) arr[0] = data;
+                    } else {
+                        ctx[2] = data;
+                    }
+                    return true;
+                }
+            } catch (Throwable ignored) {}
+            return false;
+        }
         return false;
     }
 
     private synchronized void closeJar() {
         closed = true;
+        this.hostRef = null;
         this.memZipBytes = null;
         if (diskZip != null) {
             try { diskZip.close(); } catch (IOException ignored) {}
@@ -296,6 +334,411 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             if (data != null) return new ByteArrayInputStream(data);
         } catch (Throwable ignored) {}
         return super.getResourceAsStream(name);
+    }
+
+    protected URL findResource(String name) {
+        if (name == null || closed || logicalToPhysical == null) return null;
+        String clean = name;
+        while (clean.startsWith("/")) clean = clean.substring(1);
+        if (clean.length() == 0) return null;
+        String physical = resolvePhysicalEntry(clean);
+        if (physical == null) return null;
+        try {
+            boolean hasEntry = false;
+            synchronized (this) {
+                if (!closed) {
+                    if (diskZip != null) {
+                        hasEntry = diskZip.getEntry(physical) != null;
+                    } else if (memZipBytes != null && memEntries != null) {
+                        hasEntry = memEntries.get(physical) != null;
+                    }
+                }
+            }
+            if (!hasEntry) return null;
+            if (memUrlHandlerDenied) return null;
+            URLStreamHandler handler = getOrCreateMemUrlHandler();
+            if (handler == null) return null;
+            try {
+                return new URL("memjar", "", -1, "/" + jarId + "/" + clean, handler);
+            } catch (SecurityException se) {
+                this.memUrlHandlerDenied = true;
+                return null;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    protected Enumeration findResources(String name) throws IOException {
+        List urls = new ArrayList();
+        URL u = findResource(name);
+        if (u != null) {
+            urls.add(u);
+        }
+        return Collections.enumeration(urls);
+    }
+
+    private synchronized URLStreamHandler getOrCreateMemUrlHandler() {
+        if (memUrlHandler != null) return memUrlHandler;
+        if (memUrlHandlerDenied) return null;
+        try {
+            String base = getClass().getName().replace('.', '/');
+            String connInternal = base + "UrlConn";
+            String handlerInternal = base + "UrlHandler";
+            byte[] connBytes = buildMemJarConnClassBytes(connInternal);
+            byte[] handlerBytes = buildMemJarHandlerClassBytes(handlerInternal, connInternal);
+            defineClass(null, connBytes, 0, connBytes.length);
+            Class handlerCls = defineClass(null, handlerBytes, 0, handlerBytes.length);
+            Object handlerObj = handlerCls.newInstance();
+            Field hostField = handlerCls.getField("host");
+            hostField.set(handlerObj, this);
+            memUrlHandler = (URLStreamHandler) handlerObj;
+            return memUrlHandler;
+        } catch (SecurityException se) {
+            memUrlHandlerDenied = true;
+            return null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static byte[] buildMemJarConnClassBytes(String connInternal) throws IOException {
+        ByteArrayOutputStream cpBuf = new ByteArrayOutputStream();
+        DataOutputStream cp = new DataOutputStream(cpBuf);
+        int next = 1;
+        int uClass = next++; cpUtf8(cp, connInternal);
+        int cClass = next++; cpClass(cp, uClass);
+        int uSuper = next++; cpUtf8(cp, "java/net/URLConnection");
+        int cSuper = next++; cpClass(cp, uSuper);
+        int uInit = next++; cpUtf8(cp, "<init>");
+        int uUrlCtorDesc = next++; cpUtf8(cp, "(Ljava/net/URL;)V");
+        int ntSuperInit = next++; cpNameAndType(cp, uInit, uUrlCtorDesc);
+        int mrSuperInit = next++; cpMethodref(cp, cSuper, ntSuperInit);
+        int uCode = next++; cpUtf8(cp, "Code");
+        int uHost = next++; cpUtf8(cp, "host");
+        int uObjDesc = next++; cpUtf8(cp, "Ljava/lang/Object;");
+        int ntHost = next++; cpNameAndType(cp, uHost, uObjDesc);
+        int frHost = next++; cpFieldref(cp, cClass, ntHost);
+        int uData = next++; cpUtf8(cp, "data");
+        int uBytesDesc = next++; cpUtf8(cp, "[B");
+        int ntData = next++; cpNameAndType(cp, uData, uBytesDesc);
+        int frData = next++; cpFieldref(cp, cClass, ntData);
+        int uConnected = next++; cpUtf8(cp, "connected");
+        int uBoolDesc = next++; cpUtf8(cp, "Z");
+        int ntConnected = next++; cpNameAndType(cp, uConnected, uBoolDesc);
+        int frConnected = next++; cpFieldref(cp, cSuper, ntConnected);
+        int uConnect = next++; cpUtf8(cp, "connect");
+        int uVoidDesc = next++; cpUtf8(cp, "()V");
+        int ntOwnConnect = next++; cpNameAndType(cp, uConnect, uVoidDesc);
+        int mrOwnConnect = next++; cpMethodref(cp, cClass, ntOwnConnect);
+        int uGetIs = next++; cpUtf8(cp, "getInputStream");
+        int uGetIsDesc = next++; cpUtf8(cp, "()Ljava/io/InputStream;");
+        int uGetLen = next++; cpUtf8(cp, "getContentLength");
+        int uGetLenDesc = next++; cpUtf8(cp, "()I");
+        int uGetURL = next++; cpUtf8(cp, "getURL");
+        int uGetURLDesc = next++; cpUtf8(cp, "()Ljava/net/URL;");
+        int ntGetURL = next++; cpNameAndType(cp, uGetURL, uGetURLDesc);
+        int mrGetURL = next++; cpMethodref(cp, cSuper, ntGetURL);
+        int uURL = next++; cpUtf8(cp, "java/net/URL");
+        int cURL = next++; cpClass(cp, uURL);
+        int uGetPath = next++; cpUtf8(cp, "getPath");
+        int uStrDesc = next++; cpUtf8(cp, "()Ljava/lang/String;");
+        int ntGetPath = next++; cpNameAndType(cp, uGetPath, uStrDesc);
+        int mrGetPath = next++; cpMethodref(cp, cURL, ntGetPath);
+        int uObj = next++; cpUtf8(cp, "java/lang/Object");
+        int cObj = next++; cpClass(cp, uObj);
+        int uEquals = next++; cpUtf8(cp, "equals");
+        int uEqualsDesc = next++; cpUtf8(cp, "(Ljava/lang/Object;)Z");
+        int ntEquals = next++; cpNameAndType(cp, uEquals, uEqualsDesc);
+        int mrObjEquals = next++; cpMethodref(cp, cObj, ntEquals);
+        int cBytesArr = next++; cpClass(cp, uBytesDesc);
+        int uIOE = next++; cpUtf8(cp, "java/io/IOException");
+        int cIOE = next++; cpClass(cp, uIOE);
+        int uStrInitDesc = next++; cpUtf8(cp, "(Ljava/lang/String;)V");
+        int ntIOEInit = next++; cpNameAndType(cp, uInit, uStrInitDesc);
+        int mrIOEInit = next++; cpMethodref(cp, cIOE, ntIOEInit);
+        int uBAIS = next++; cpUtf8(cp, "java/io/ByteArrayInputStream");
+        int cBAIS = next++; cpClass(cp, uBAIS);
+        int uBAISInitDesc = next++; cpUtf8(cp, "([B)V");
+        int ntBAISInit = next++; cpNameAndType(cp, uInit, uBAISInitDesc);
+        int mrBAISInit = next++; cpMethodref(cp, cBAIS, ntBAISInit);
+        int uTag = next++; cpUtf8(cp, "memjar_stream");
+        int sTag = next++; cpString(cp, uTag);
+        int uErrHost = next++; cpUtf8(cp, "memory jar host unavailable");
+        int sErrHost = next++; cpString(cp, uErrHost);
+        int uErrEntry = next++; cpUtf8(cp, "memory jar entry not found");
+        int sErrEntry = next++; cpString(cp, uErrEntry);
+
+        // <init>(URL)
+        ByteArrayOutputStream ctorBuf = new ByteArrayOutputStream();
+        DataOutputStream ctor = new DataOutputStream(ctorBuf);
+        ctor.writeByte(0x2a); // aload_0
+        ctor.writeByte(0x2b); // aload_1
+        ctor.writeByte(0xb7); ctor.writeShort(mrSuperInit);
+        ctor.writeByte(0xb1); // return
+        byte[] ctorCode = ctorBuf.toByteArray();
+
+        // connect()
+        ByteArrayOutputStream cnBuf = new ByteArrayOutputStream();
+        DataOutputStream cn = new DataOutputStream(cnBuf);
+        cn.writeByte(0x2a); // aload_0
+        cn.writeByte(0xb4); cn.writeShort(frData);
+        int cnIfDataNull = cnBuf.size();
+        cn.writeByte(0xc6); cn.writeShort(0); // ifnull
+        cn.writeByte(0xb1); // return
+        int cnCheckHost = cnBuf.size();
+        cn.writeByte(0x2a); // aload_0
+        cn.writeByte(0xb4); cn.writeShort(frHost);
+        int cnIfHostNonNull = cnBuf.size();
+        cn.writeByte(0xc7); cn.writeShort(0); // ifnonnull
+        cn.writeByte(0xbb); cn.writeShort(cIOE);
+        cn.writeByte(0x59); // dup
+        cn.writeByte(0x13); cn.writeShort(sErrHost);
+        cn.writeByte(0xb7); cn.writeShort(mrIOEInit);
+        cn.writeByte(0xbf); // athrow
+        int cnBuildReq = cnBuf.size();
+        cn.writeByte(0x06); // iconst_3
+        cn.writeByte(0xbd); cn.writeShort(cObj); // anewarray Object
+        cn.writeByte(0x59); // dup
+        cn.writeByte(0x03); // iconst_0
+        cn.writeByte(0x13); cn.writeShort(sTag); // ldc_w "memjar_stream"
+        cn.writeByte(0x53); // aastore
+        cn.writeByte(0x59); // dup
+        cn.writeByte(0x04); // iconst_1
+        cn.writeByte(0x2a); // aload_0
+        cn.writeByte(0xb6); cn.writeShort(mrGetURL);
+        cn.writeByte(0xb6); cn.writeShort(mrGetPath);
+        cn.writeByte(0x53); // aastore
+        cn.writeByte(0x4c); // astore_1
+        cn.writeByte(0x2a); // aload_0
+        cn.writeByte(0xb4); cn.writeShort(frHost);
+        cn.writeByte(0x2b); // aload_1
+        cn.writeByte(0xb6); cn.writeShort(mrObjEquals);
+        int cnIfEqFail = cnBuf.size();
+        cn.writeByte(0x99); cn.writeShort(0); // ifeq fail
+        cn.writeByte(0x2b); // aload_1
+        cn.writeByte(0x05); // iconst_2
+        cn.writeByte(0x32); // aaload
+        cn.writeByte(0xc1); cn.writeShort(cBytesArr); // instanceof [B
+        int cnIfNotBytes = cnBuf.size();
+        cn.writeByte(0x99); cn.writeShort(0); // ifeq fail
+        cn.writeByte(0x2a); // aload_0
+        cn.writeByte(0x2b); // aload_1
+        cn.writeByte(0x05); // iconst_2
+        cn.writeByte(0x32); // aaload
+        cn.writeByte(0xc0); cn.writeShort(cBytesArr); // checkcast [B
+        cn.writeByte(0xb5); cn.writeShort(frData);
+        cn.writeByte(0x2a); // aload_0
+        cn.writeByte(0x04); // iconst_1
+        cn.writeByte(0xb5); cn.writeShort(frConnected);
+        cn.writeByte(0xb1); // return
+        int cnFail = cnBuf.size();
+        cn.writeByte(0xbb); cn.writeShort(cIOE);
+        cn.writeByte(0x59); // dup
+        cn.writeByte(0x13); cn.writeShort(sErrEntry);
+        cn.writeByte(0xb7); cn.writeShort(mrIOEInit);
+        cn.writeByte(0xbf); // athrow
+        byte[] cnCode = cnBuf.toByteArray();
+        patchBranchOffset(cnCode, cnIfDataNull, cnCheckHost);
+        patchBranchOffset(cnCode, cnIfHostNonNull, cnBuildReq);
+        patchBranchOffset(cnCode, cnIfEqFail, cnFail);
+        patchBranchOffset(cnCode, cnIfNotBytes, cnFail);
+
+        // getInputStream()
+        ByteArrayOutputStream gisBuf = new ByteArrayOutputStream();
+        DataOutputStream gis = new DataOutputStream(gisBuf);
+        gis.writeByte(0x2a); // aload_0
+        gis.writeByte(0xb6); gis.writeShort(mrOwnConnect);
+        gis.writeByte(0xbb); gis.writeShort(cBAIS);
+        gis.writeByte(0x59); // dup
+        gis.writeByte(0x2a); // aload_0
+        gis.writeByte(0xb4); gis.writeShort(frData);
+        gis.writeByte(0xb7); gis.writeShort(mrBAISInit);
+        gis.writeByte(0xb0); // areturn
+        byte[] gisCode = gisBuf.toByteArray();
+
+        // getContentLength()
+        ByteArrayOutputStream gclBuf = new ByteArrayOutputStream();
+        DataOutputStream gcl = new DataOutputStream(gclBuf);
+        gcl.writeByte(0x2a); // aload_0
+        gcl.writeByte(0xb4); gcl.writeShort(frData);
+        int gclIfNonNull = gclBuf.size();
+        gcl.writeByte(0xc7); gcl.writeShort(0); // ifnonnull hasData
+        gcl.writeByte(0x2a); // aload_0
+        gcl.writeByte(0xb6); gcl.writeShort(mrOwnConnect);
+        int gclHasData = gclBuf.size();
+        gcl.writeByte(0x2a); // aload_0
+        gcl.writeByte(0xb4); gcl.writeShort(frData);
+        int gclIfNull = gclBuf.size();
+        gcl.writeByte(0xc6); gcl.writeShort(0); // ifnull retNeg
+        gcl.writeByte(0x2a); // aload_0
+        gcl.writeByte(0xb4); gcl.writeShort(frData);
+        gcl.writeByte(0xbe); // arraylength
+        gcl.writeByte(0xac); // ireturn
+        int gclEndTry = gclBuf.size();
+        int gclCatch = gclBuf.size();
+        gcl.writeByte(0x4c); // astore_1
+        int gclRetNeg = gclBuf.size();
+        gcl.writeByte(0x02); // iconst_m1
+        gcl.writeByte(0xac); // ireturn
+        byte[] gclCode = gclBuf.toByteArray();
+        patchBranchOffset(gclCode, gclIfNonNull, gclHasData);
+        patchBranchOffset(gclCode, gclIfNull, gclRetNeg);
+
+        ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(outBuf);
+        out.writeInt(0xCAFEBABE);
+        out.writeShort(0);
+        out.writeShort(49);
+        out.writeShort(next);
+        out.write(cpBuf.toByteArray());
+        out.writeShort(0x0021); // ACC_PUBLIC | ACC_SUPER
+        out.writeShort(cClass);
+        out.writeShort(cSuper);
+        out.writeShort(0); // interfaces
+        out.writeShort(2); // fields
+        out.writeShort(0x0001); out.writeShort(uHost); out.writeShort(uObjDesc); out.writeShort(0);
+        out.writeShort(0x0002); out.writeShort(uData); out.writeShort(uBytesDesc); out.writeShort(0);
+        out.writeShort(4); // methods
+        out.writeShort(0x0001); out.writeShort(uInit); out.writeShort(uUrlCtorDesc); out.writeShort(1);
+        writeCodeAttr(out, uCode, 2, 2, ctorCode, null);
+        out.writeShort(0x0001); out.writeShort(uConnect); out.writeShort(uVoidDesc); out.writeShort(1);
+        writeCodeAttr(out, uCode, 4, 2, cnCode, null);
+        out.writeShort(0x0001); out.writeShort(uGetIs); out.writeShort(uGetIsDesc); out.writeShort(1);
+        writeCodeAttr(out, uCode, 3, 1, gisCode, null);
+        out.writeShort(0x0001); out.writeShort(uGetLen); out.writeShort(uGetLenDesc); out.writeShort(1);
+        writeCodeAttr(out, uCode, 2, 2, gclCode, new int[]{0, gclEndTry, gclCatch, cIOE});
+        out.writeShort(0); // class attrs
+        out.flush();
+        return outBuf.toByteArray();
+    }
+
+    private static byte[] buildMemJarHandlerClassBytes(String handlerInternal, String connInternal) throws IOException {
+        ByteArrayOutputStream cpBuf = new ByteArrayOutputStream();
+        DataOutputStream cp = new DataOutputStream(cpBuf);
+        int next = 1;
+        int uClass = next++; cpUtf8(cp, handlerInternal);
+        int cClass = next++; cpClass(cp, uClass);
+        int uSuper = next++; cpUtf8(cp, "java/net/URLStreamHandler");
+        int cSuper = next++; cpClass(cp, uSuper);
+        int uConn = next++; cpUtf8(cp, connInternal);
+        int cConn = next++; cpClass(cp, uConn);
+        int uInit = next++; cpUtf8(cp, "<init>");
+        int uVoidDesc = next++; cpUtf8(cp, "()V");
+        int ntSuperInit = next++; cpNameAndType(cp, uInit, uVoidDesc);
+        int mrSuperInit = next++; cpMethodref(cp, cSuper, ntSuperInit);
+        int uUrlCtorDesc = next++; cpUtf8(cp, "(Ljava/net/URL;)V");
+        int ntConnInit = next++; cpNameAndType(cp, uInit, uUrlCtorDesc);
+        int mrConnInit = next++; cpMethodref(cp, cConn, ntConnInit);
+        int uCode = next++; cpUtf8(cp, "Code");
+        int uHost = next++; cpUtf8(cp, "host");
+        int uObjDesc = next++; cpUtf8(cp, "Ljava/lang/Object;");
+        int ntHandlerHost = next++; cpNameAndType(cp, uHost, uObjDesc);
+        int frHandlerHost = next++; cpFieldref(cp, cClass, ntHandlerHost);
+        int frConnHost = next++; cpFieldref(cp, cConn, ntHandlerHost);
+        int uOpenConn = next++; cpUtf8(cp, "openConnection");
+        int uOpenConnDesc = next++; cpUtf8(cp, "(Ljava/net/URL;)Ljava/net/URLConnection;");
+
+        ByteArrayOutputStream ctorBuf = new ByteArrayOutputStream();
+        DataOutputStream ctor = new DataOutputStream(ctorBuf);
+        ctor.writeByte(0x2a); // aload_0
+        ctor.writeByte(0xb7); ctor.writeShort(mrSuperInit);
+        ctor.writeByte(0xb1); // return
+        byte[] ctorCode = ctorBuf.toByteArray();
+
+        ByteArrayOutputStream ocBuf = new ByteArrayOutputStream();
+        DataOutputStream oc = new DataOutputStream(ocBuf);
+        oc.writeByte(0xbb); oc.writeShort(cConn);
+        oc.writeByte(0x59); // dup
+        oc.writeByte(0x2b); // aload_1
+        oc.writeByte(0xb7); oc.writeShort(mrConnInit);
+        oc.writeByte(0x59); // dup
+        oc.writeByte(0x2a); // aload_0
+        oc.writeByte(0xb4); oc.writeShort(frHandlerHost);
+        oc.writeByte(0xb5); oc.writeShort(frConnHost);
+        oc.writeByte(0xb0); // areturn
+        byte[] ocCode = ocBuf.toByteArray();
+
+        ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(outBuf);
+        out.writeInt(0xCAFEBABE);
+        out.writeShort(0);
+        out.writeShort(49);
+        out.writeShort(next);
+        out.write(cpBuf.toByteArray());
+        out.writeShort(0x0021);
+        out.writeShort(cClass);
+        out.writeShort(cSuper);
+        out.writeShort(0);
+        out.writeShort(1); // fields
+        out.writeShort(0x0001); out.writeShort(uHost); out.writeShort(uObjDesc); out.writeShort(0);
+        out.writeShort(2); // methods
+        out.writeShort(0x0001); out.writeShort(uInit); out.writeShort(uVoidDesc); out.writeShort(1);
+        writeCodeAttr(out, uCode, 1, 1, ctorCode, null);
+        out.writeShort(0x0004); out.writeShort(uOpenConn); out.writeShort(uOpenConnDesc); out.writeShort(1);
+        writeCodeAttr(out, uCode, 3, 2, ocCode, null);
+        out.writeShort(0);
+        out.flush();
+        return outBuf.toByteArray();
+    }
+
+    private static void patchBranchOffset(byte[] code, int opcodePos, int targetPos) {
+        int offset = targetPos - opcodePos;
+        code[opcodePos + 1] = (byte) ((offset >>> 8) & 0xff);
+        code[opcodePos + 2] = (byte) (offset & 0xff);
+    }
+
+    private static void writeCodeAttr(DataOutputStream out, int codeIdx, int maxStack, int maxLocals,
+            byte[] code, int[] exEntry) throws IOException {
+        int exLen = exEntry != null ? 8 : 0;
+        out.writeShort(codeIdx);
+        out.writeInt(12 + code.length + exLen);
+        out.writeShort(maxStack);
+        out.writeShort(maxLocals);
+        out.writeInt(code.length);
+        out.write(code);
+        if (exEntry != null) {
+            out.writeShort(1);
+            out.writeShort(exEntry[0]);
+            out.writeShort(exEntry[1]);
+            out.writeShort(exEntry[2]);
+            out.writeShort(exEntry[3]);
+        } else {
+            out.writeShort(0);
+        }
+        out.writeShort(0);
+    }
+
+    private static void cpUtf8(DataOutputStream out, String value) throws IOException {
+        out.writeByte(1);
+        out.writeUTF(value);
+    }
+
+    private static void cpClass(DataOutputStream out, int nameIdx) throws IOException {
+        out.writeByte(7);
+        out.writeShort(nameIdx);
+    }
+
+    private static void cpString(DataOutputStream out, int utf8Idx) throws IOException {
+        out.writeByte(8);
+        out.writeShort(utf8Idx);
+    }
+
+    private static void cpMethodref(DataOutputStream out, int classIdx, int natIdx) throws IOException {
+        out.writeByte(10);
+        out.writeShort(classIdx);
+        out.writeShort(natIdx);
+    }
+
+    private static void cpFieldref(DataOutputStream out, int classIdx, int natIdx) throws IOException {
+        out.writeByte(9);
+        out.writeShort(classIdx);
+        out.writeShort(natIdx);
+    }
+
+    private static void cpNameAndType(DataOutputStream out, int nameIdx, int descIdx) throws IOException {
+        out.writeByte(12);
+        out.writeShort(nameIdx);
+        out.writeShort(descIdx);
     }
 
     private synchronized String resolvePhysicalEntry(String logicalName) {
@@ -530,6 +973,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
 
             JavaCodeExecJarHostPlugin jarLoader = new JavaCodeExecJarHostPlugin(
                     parent, "disk", newJarId, zf, null, null, logicalMap, classes, resources, manifestMain, isMultiRelease, jvmFeat);
+            jarLoader.hostRef = host;
             long loadedAt = System.currentTimeMillis();
             Object[] meta = new Object[]{
                 jarLoader, "disk", label, canonPath, sha, String.valueOf(size),
@@ -624,6 +1068,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
 
         JavaCodeExecJarHostPlugin jarLoader = new JavaCodeExecJarHostPlugin(
                 parent, "memory", newJarId, null, jarBytes, parsedEntries, logicalMap, classes, resources, manifestMain, isMultiRelease, jvmFeat);
+        jarLoader.hostRef = host;
         long loadedAt = System.currentTimeMillis();
         Object[] meta = new Object[]{
             jarLoader, "memory", label, "", sha, String.valueOf(jarBytes.length),
