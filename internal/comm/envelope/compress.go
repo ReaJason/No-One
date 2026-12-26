@@ -251,7 +251,7 @@ func DecompressGzipSlabLimited(compressed []byte, maxBytes int) (*Slab, []byte, 
 		if n < len(dst) {
 			rn, rErr := pr.zr.Read(dst[n:])
 			n += rn
-			if rErr == io.EOF {
+			if errors.Is(rErr, io.EOF) {
 				break
 			}
 			if rErr != nil {
@@ -277,7 +277,7 @@ func DecompressGzipSlabLimited(compressed []byte, maxBytes int) (*Slab, []byte, 
 			slab = nextSlab
 			dst = nextDst
 		}
-		if pErr == io.EOF {
+		if errors.Is(pErr, io.EOF) {
 			break
 		}
 		if pErr != nil {
@@ -327,7 +327,7 @@ func DecompressGzipLimited(compressed []byte, maxBytes int) ([]byte, error) {
 		if n < len(out) {
 			rn, rErr := pr.zr.Read(out[n:])
 			n += rn
-			if rErr == io.EOF {
+			if errors.Is(rErr, io.EOF) {
 				break
 			}
 			if rErr != nil {
@@ -343,10 +343,7 @@ func DecompressGzipLimited(compressed []byte, maxBytes int) ([]byte, error) {
 				readErr = ErrGzipDecompressLimit
 				break
 			}
-			nextCap := len(out) * 2
-			if nextCap < 1024 {
-				nextCap = 1024
-			}
+			nextCap := max(len(out)*2, 1024)
 			if nextCap > maxBytes || nextCap <= len(out) {
 				nextCap = maxBytes
 			}
@@ -356,7 +353,7 @@ func DecompressGzipLimited(compressed []byte, maxBytes int) ([]byte, error) {
 			n++
 			out = nextOut
 		}
-		if pErr == io.EOF {
+		if errors.Is(pErr, io.EOF) {
 			break
 		}
 		if pErr != nil {
