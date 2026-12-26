@@ -1513,3 +1513,461 @@ func TestUnaryWebSocketCarrierUpgradeMatchesRequestCipherSuite(t *testing.T) {
 		t.Fatalf("response suite=%d plain=%q, want GCM ping", respHdr.CipherSuite, respPlain)
 	}
 }
+
+func testSessionCodecPair(t *testing.T) (clientCodec, serverCodec *envelope.SessionCodec) {
+	t.Helper()
+	keys, _ := testCarrierKeys(t)
+	var cSalt, sSalt [envelope.SessionSaltSize]byte
+	for i := range cSalt {
+		cSalt[i] = byte(0x10 + i)
+		sSalt[i] = byte(0x40 + i)
+	}
+	sk, err := envelope.DeriveSessionKeys(keys.PRK, envelope.SuiteAES128GCM, cSalt, sSalt)
+	if err != nil {
+		t.Fatalf("DeriveSessionKeys: %v", err)
+	}
+	clientCodec, err = envelope.NewSessionCodec(sk, true)
+	if err != nil {
+		t.Fatalf("NewSessionCodec client: %v", err)
+	}
+	serverCodec, err = envelope.NewSessionCodec(sk, false)
+	if err != nil {
+		t.Fatalf("NewSessionCodec server: %v", err)
+	}
+	return clientCodec, serverCodec
+}
+
+func dialRawTestWS(t *testing.T, handler func(conn *websocket.Conn, r *http.Request)) (*wsFrameTransport, func()) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		handler(conn, r)
+	}))
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	dialCtx, dialCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer dialCancel()
+	conn, _, err := websocket.Dial(dialCtx, wsURL, nil)
+	if err != nil {
+		srv.Close()
+		t.Fatalf("websocket.Dial: %v", err)
+	}
+	tr := NewWebSocketFrameTransport(conn, "test").(*wsFrameTransport)
+	cleanup := func() {
+		_ = tr.Close()
+		srv.Close()
+	}
+	return tr, cleanup
+}
+
+func TestWebSocketReadFrameSlabCancellationAndContextSwitch(t *testing.T) {
+	clientCodec, serverCodec := testSessionCodecPair(t)
+	sendFrame := make(chan []byte, 4)
+	releaseServer := make(chan struct{})
+	tr, cleanup := dialRawTestWS(t, func(conn *websocket.Conn, r *http.Request) {
+		for {
+			select {
+			case frame := <-sendFrame:
+				if err := conn.Write(r.Context(), websocket.MessageBinary, frame); err != nil {
+					return
+				}
+			case <-releaseServer:
+				return
+			case <-r.Context().Done():
+				return
+			}
+		}
+	})
+	defer func() {
+		close(releaseServer)
+		cleanup()
+	}()
+
+	f1, err := serverCodec.SealFrame(envelope.ModeStreamData, 0, 1, []byte("frame-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f2, err := serverCodec.SealFrame(envelope.ModeStreamData, 0, 1, []byte("frame-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Read frame 1 with cancellable ctx1 (no deadline).
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	sendFrame <- f1
+	slab1, wire1, err := tr.ReadFrameSlab(ctx1)
+	if err != nil {
+		t.Fatalf("ReadFrameSlab(ctx1): %v", err)
+	}
+	_, plain1, err := clientCodec.OpenFrame(wire1)
+	slab1.Release()
+	if err != nil || string(plain1) != "frame-1" {
+		t.Fatalf("frame-1 mismatch: plain=%q err=%v", plain1, err)
+	}
+
+	// Switch to ctx2 and read frame 2; cancelling old ctx1 must NOT close the connection.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	sendFrame <- f2
+	slab2, wire2, err := tr.ReadFrameSlab(ctx2)
+	if err != nil {
+		t.Fatalf("ReadFrameSlab(ctx2): %v", err)
+	}
+	_, plain2, err := clientCodec.OpenFrame(wire2)
+	slab2.Release()
+	if err != nil || string(plain2) != "frame-2" {
+		t.Fatalf("frame-2 mismatch: plain=%q err=%v", plain2, err)
+	}
+
+	// Cancel old ctx1; tr must still be alive and able to read frame 3 under ctx2.
+	cancel1()
+	f3, err := serverCodec.SealFrame(envelope.ModeStreamData, 0, 1, []byte("frame-3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sendFrame <- f3
+	slab3, wire3, err := tr.ReadFrameSlab(ctx2)
+	if err != nil {
+		t.Fatalf("ReadFrameSlab(ctx2) after cancel1: %v", err)
+	}
+	_, plain3, err := clientCodec.OpenFrame(wire3)
+	slab3.Release()
+	if err != nil || string(plain3) != "frame-3" {
+		t.Fatalf("frame-3 mismatch: plain=%q err=%v", plain3, err)
+	}
+
+	// Now block in ReadFrameSlab(ctx2) and cancel ctx2 without calling Close().
+	errCh := make(chan error, 1)
+	go func() {
+		slab, _, rErr := tr.ReadFrameSlab(ctx2)
+		if slab != nil {
+			slab.Release()
+		}
+		errCh <- rErr
+	}()
+	time.Sleep(25 * time.Millisecond)
+	cancel2()
+	select {
+	case rErr := <-errCh:
+		if !errors.Is(rErr, context.Canceled) {
+			t.Fatalf("ReadFrameSlab after cancel2 = %v, want context.Canceled", rErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ReadFrameSlab did not unblock after cancelling ctx2")
+	}
+}
+
+func TestWebSocketReadFrameSlabDeadlineBehavior(t *testing.T) {
+	clientCodec, serverCodec := testSessionCodecPair(t)
+	sendFrame := make(chan []byte, 4)
+	releaseServer := make(chan struct{})
+	tr, cleanup := dialRawTestWS(t, func(conn *websocket.Conn, r *http.Request) {
+		for {
+			select {
+			case frame := <-sendFrame:
+				if err := conn.Write(r.Context(), websocket.MessageBinary, frame); err != nil {
+					return
+				}
+			case <-releaseServer:
+				return
+			case <-r.Context().Done():
+				return
+			}
+		}
+	})
+	defer func() {
+		close(releaseServer)
+		cleanup()
+	}()
+
+	f1, _ := serverCodec.SealFrame(envelope.ModeStreamData, 0, 1, []byte("deadline-1"))
+	f2, _ := serverCodec.SealFrame(envelope.ModeStreamData, 0, 1, []byte("deadline-2"))
+
+	// Per-call deadline that succeeds must NOT close the connection prematurely.
+	dlCtx1, dlCancel1 := context.WithTimeout(context.Background(), 2*time.Second)
+	defer dlCancel1()
+	sendFrame <- f1
+	slab1, wire1, err := tr.ReadFrameSlab(dlCtx1)
+	if err != nil {
+		t.Fatalf("ReadFrameSlab(deadline1): %v", err)
+	}
+	_, plain1, err := clientCodec.OpenFrame(wire1)
+	slab1.Release()
+	if err != nil || string(plain1) != "deadline-1" {
+		t.Fatalf("deadline-1 mismatch: plain=%q err=%v", plain1, err)
+	}
+
+	// Connection must remain usable for a subsequent non-deadline read.
+	sessCtx, sessCancel := context.WithCancel(context.Background())
+	defer sessCancel()
+	sendFrame <- f2
+	slab2, wire2, err := tr.ReadFrameSlab(sessCtx)
+	if err != nil {
+		t.Fatalf("ReadFrameSlab(sessCtx) after deadline read: %v", err)
+	}
+	_, plain2, err := clientCodec.OpenFrame(wire2)
+	slab2.Release()
+	if err != nil || string(plain2) != "deadline-2" {
+		t.Fatalf("deadline-2 mismatch: plain=%q err=%v", plain2, err)
+	}
+
+	// Short per-call deadline when peer is idle must return context.DeadlineExceeded promptly.
+	shortCtx, shortCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer shortCancel()
+	start := time.Now()
+	slab3, _, err := tr.ReadFrameSlab(shortCtx)
+	if slab3 != nil {
+		slab3.Release()
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ReadFrameSlab(shortCtx) = %v, want context.DeadlineExceeded", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("ReadFrameSlab(shortCtx) took too long: %v", time.Since(start))
+	}
+}
+
+func TestWebSocketCloseUnblocksBlockedReadAndWrite(t *testing.T) {
+	t.Run("unblocks_blocked_read", func(t *testing.T) {
+		releaseServer := make(chan struct{})
+		tr, cleanup := dialRawTestWS(t, func(conn *websocket.Conn, r *http.Request) {
+			select {
+			case <-releaseServer:
+			case <-r.Context().Done():
+			}
+		})
+		defer func() {
+			close(releaseServer)
+			cleanup()
+		}()
+
+		readDone := make(chan error, 1)
+		go func() {
+			slab, _, err := tr.ReadFrameSlab(context.Background())
+			if slab != nil {
+				slab.Release()
+			}
+			readDone <- err
+		}()
+		time.Sleep(25 * time.Millisecond)
+
+		closeDone := make(chan error, 1)
+		go func() {
+			closeDone <- tr.Close()
+		}()
+
+		select {
+		case err := <-readDone:
+			if err == nil {
+				t.Fatal("expected error from ReadFrameSlab after Close")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("ReadFrameSlab did not unblock after Close")
+		}
+		select {
+		case <-closeDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Close did not return promptly while ReadFrameSlab was blocked")
+		}
+	})
+
+	t.Run("unblocks_blocked_write", func(t *testing.T) {
+		releaseServer := make(chan struct{})
+		tr, cleanup := dialRawTestWS(t, func(conn *websocket.Conn, r *http.Request) {
+			// Intentionally do not read from conn so the TCP receive/send buffers fill up
+			// and client writeLoop blocks inside t.conn.Write.
+			select {
+			case <-releaseServer:
+			case <-r.Context().Done():
+			}
+		})
+		defer func() {
+			close(releaseServer)
+			cleanup()
+		}()
+
+		payload := bytes.Repeat([]byte{0x5a}, 64*1024)
+		writeBlocked := make(chan struct{})
+		writeDone := make(chan error, 1)
+		go func() {
+			for i := range 256 {
+				if i == 8 {
+					close(writeBlocked)
+				}
+				if err := tr.WriteFrame(context.Background(), payload); err != nil {
+					writeDone <- err
+					return
+				}
+			}
+			writeDone <- nil
+		}()
+
+		select {
+		case <-writeBlocked:
+		case <-time.After(2 * time.Second):
+			// Even if the very first few writes already saturated the buffer, proceed to Close.
+		}
+		time.Sleep(25 * time.Millisecond)
+
+		closeDone := make(chan error, 1)
+		go func() {
+			closeDone <- tr.Close()
+		}()
+
+		select {
+		case <-closeDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Close did not return promptly while writeLoop was blocked")
+		}
+		select {
+		case err := <-writeDone:
+			if err == nil {
+				t.Fatal("expected write error after Close")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("WriteFrame did not unblock after Close")
+		}
+	})
+}
+
+func TestEnqueueSlabFrameNeedAckWebSocketAndHTTPDuplex(t *testing.T) {
+	t.Run("websocket", func(t *testing.T) {
+		clientCodec, serverCodec := testSessionCodecPair(t)
+		received := make(chan string, 4)
+		tr, cleanup := dialRawTestWS(t, func(conn *websocket.Conn, r *http.Request) {
+			srvTr := NewWebSocketFrameTransport(conn, "server").(*wsFrameTransport)
+			defer srvTr.Close()
+			for range 2 {
+				slab, wire, err := srvTr.ReadFrameSlab(r.Context())
+				if err != nil {
+					return
+				}
+				_, plain, err := serverCodec.OpenFrame(wire)
+				slab.Release()
+				if err != nil {
+					return
+				}
+				received <- string(plain)
+			}
+		})
+		defer cleanup()
+
+		// needAck=false: must return nil channel and still deliver the frame.
+		slab1 := envelope.AcquireSlab(len("no-ack"))
+		copy(slab1.PayloadSlice(len("no-ack")), "no-ack")
+		wire1, err := clientCodec.SealInPlace(slab1, envelope.ModeStreamData, 0, 1, len("no-ack"))
+		if err != nil {
+			slab1.Release()
+			t.Fatal(err)
+		}
+		errCh1, err := tr.EnqueueSlabFrame(context.Background(), slab1, wire1, false)
+		slab1.Release()
+		if err != nil {
+			t.Fatalf("EnqueueSlabFrame(needAck=false): %v", err)
+		}
+		if errCh1 != nil {
+			t.Fatalf("EnqueueSlabFrame(needAck=false) returned non-nil errCh")
+		}
+
+		// needAck=true: must return non-nil channel and receive nil on completion.
+		slab2 := envelope.AcquireSlab(len("with-ack"))
+		copy(slab2.PayloadSlice(len("with-ack")), "with-ack")
+		wire2, err := clientCodec.SealInPlace(slab2, envelope.ModeStreamData, 0, 1, len("with-ack"))
+		if err != nil {
+			slab2.Release()
+			t.Fatal(err)
+		}
+		errCh2, err := tr.EnqueueSlabFrame(context.Background(), slab2, wire2, true)
+		slab2.Release()
+		if err != nil {
+			t.Fatalf("EnqueueSlabFrame(needAck=true): %v", err)
+		}
+		if errCh2 == nil {
+			t.Fatalf("EnqueueSlabFrame(needAck=true) returned nil errCh")
+		}
+		select {
+		case wErr := <-errCh2:
+			if wErr != nil {
+				t.Fatalf("EnqueueSlabFrame(needAck=true) ack error: %v", wErr)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for needAck=true ack")
+		}
+
+		for _, want := range []string{"no-ack", "with-ack"} {
+			select {
+			case got := <-received:
+				if got != want {
+					t.Fatalf("server received %q, want %q", got, want)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("timed out waiting for %q on server", want)
+			}
+		}
+	})
+
+	t.Run("http_duplex", func(t *testing.T) {
+		keys, ep := testCarrierKeys(t)
+		srv := newProfileDuplexTestBackend(t, keys, ep, traffic.DefaultTrafficProfile(), nil)
+		defer srv.Close()
+
+		c, err := NewHTTPDuplexCarrier(EndpointConfig{Endpoint: srv.URL, Keys: keys, EndpointID: ep})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dialed, err := c.Dial(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dialed.Transport.Close()
+
+		qst, ok := dialed.Transport.(mux.QueuedSlabTransport)
+		if !ok {
+			t.Fatal("httpDuplexTransport does not implement mux.QueuedSlabTransport")
+		}
+
+		slab1 := envelope.AcquireSlab(len("duplex-no-ack"))
+		copy(slab1.PayloadSlice(len("duplex-no-ack")), "duplex-no-ack")
+		wire1, err := dialed.Codec.SealInPlace(slab1, envelope.ModeStreamData, 0, 1, len("duplex-no-ack"))
+		if err != nil {
+			slab1.Release()
+			t.Fatal(err)
+		}
+		errCh1, err := qst.EnqueueSlabFrame(context.Background(), slab1, wire1, false)
+		slab1.Release()
+		if err != nil {
+			t.Fatalf("httpDuplex EnqueueSlabFrame(needAck=false): %v", err)
+		}
+		if errCh1 != nil {
+			t.Fatalf("httpDuplex EnqueueSlabFrame(needAck=false) returned non-nil errCh")
+		}
+
+		slab2 := envelope.AcquireSlab(len("duplex-with-ack"))
+		copy(slab2.PayloadSlice(len("duplex-with-ack")), "duplex-with-ack")
+		wire2, err := dialed.Codec.SealInPlace(slab2, envelope.ModeStreamData, 0, 1, len("duplex-with-ack"))
+		if err != nil {
+			slab2.Release()
+			t.Fatal(err)
+		}
+		errCh2, err := qst.EnqueueSlabFrame(context.Background(), slab2, wire2, true)
+		slab2.Release()
+		if err != nil {
+			t.Fatalf("httpDuplex EnqueueSlabFrame(needAck=true): %v", err)
+		}
+		if errCh2 == nil {
+			t.Fatalf("httpDuplex EnqueueSlabFrame(needAck=true) returned nil errCh")
+		}
+		select {
+		case wErr := <-errCh2:
+			if wErr != nil {
+				t.Fatalf("httpDuplex EnqueueSlabFrame(needAck=true) ack error: %v", wErr)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for httpDuplex needAck=true ack")
+		}
+	})
+}
+
