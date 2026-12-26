@@ -116,6 +116,8 @@ func (s *Server) toolsForOpsec(opsecEnabled bool) []ToolSpec {
 	specs = append(specs, s.httpDownloadTools()...)
 	specs = append(specs, s.javaContainerTools()...)
 	specs = append(specs, s.dotnetContainerTools()...)
+	specs = append(specs, s.dotNetConfigAuditTools()...)
+	specs = append(specs, s.dotNetNativeTools()...)
 	specs = append(specs, s.javaCodeExecTools()...)
 	specs = append(specs, s.javaInspectorTools()...)
 	specs = append(specs, s.targetToolkitTools()...)
@@ -1766,6 +1768,259 @@ func (s *Server) dotnetContainerTools() []ToolSpec {
 	}
 }
 
+type auditDotNetConfigArgs struct {
+	SiteID       string `json:"site_id" jsonschema:"Target .NET site ID (requires per-site plugin:manage authorization)"`
+	Action       string `json:"action,omitempty" jsonschema:"Audit dimension: audit (default), aspnetcore_config, protected_config, machine_key, data_protection, iis_config, or cloud_k8s"`
+	AppPath      string `json:"app_path,omitempty" jsonschema:"Optional IIS virtual application path for web.config resolution"`
+	ConfigPath   string `json:"config_path,omitempty" jsonschema:"Optional physical web.config or applicationHost.config path (checked against allowed_roots)"`
+	IncludeCloud *bool  `json:"include_cloud,omitempty" jsonschema:"Include cloud IMDS and Kubernetes ServiceAccount probes when action is audit (default true)"`
+	TimeoutMS    uint32 `json:"timeout_ms,omitempty" jsonschema:"Execution timeout in milliseconds (1000-30000, default 10000)"`
+}
+
+func (s *Server) dotNetConfigAuditTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"audit_dotnet_config",
+			"Run pure-managed .NET configuration, ProtectedConfigurationSection, machineKey, IDataProtection KeyRing, IIS APP_POOL_CONFIG, and cloud IMDS/Kubernetes posture audit on a .NET target site (dotnet.config_audit). Requires per-site plugin:manage authorization.",
+			"dotnet_config_audit",
+			app.ScopePluginManage,
+			[]string{"plugin.exec", "mcp.audit_dotnet_config"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args auditDotNetConfigArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				configPath := strings.TrimSpace(args.ConfigPath)
+				roots, denied := s.authorizePluginTool(ctx, actor, "audit_dotnet_config", args.SiteID, configPath, app.ScopePluginManage)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				site, err := s.app.GetSite(ctx, args.SiteID)
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				if !strings.EqualFold(site.Runtime, "dotnet") {
+					return errToolResult(&javaexec.Error{
+						Code:    "unsupported_runtime",
+						Message: fmt.Sprintf("dotnet.config_audit is only available for dotnet sites (got %q)", site.Runtime),
+					}), nil, nil
+				}
+				rawArgs := map[string]string{}
+				if act := strings.TrimSpace(args.Action); act != "" {
+					rawArgs["action"] = act
+				}
+				if appPath := strings.TrimSpace(args.AppPath); appPath != "" {
+					rawArgs["app_path"] = appPath
+				}
+				if configPath != "" {
+					rawArgs["config_path"] = configPath
+				}
+				if args.IncludeCloud != nil {
+					if *args.IncludeCloud {
+						rawArgs["include_cloud"] = "1"
+					} else {
+						rawArgs["include_cloud"] = "0"
+					}
+				}
+				if args.TimeoutMS > 0 {
+					rawArgs["timeout_ms"] = strconv.FormatUint(uint64(args.TimeoutMS), 10)
+				}
+				effectiveArgs, deniedPath, pathErr := enforceBuiltinPluginAllowedRoots(assets.PluginIDDotNetConfigAudit, rawArgs, roots)
+				if pathErr != nil {
+					return s.denyBuiltinPluginPath(ctx, actor, "audit_dotnet_config", args.SiteID, app.ScopePluginManage, assets.PluginIDDotNetConfigAudit, deniedPath, pathErr), nil, nil
+				}
+				resp, err := s.app.ExecBuiltinPlugin(ctx, actor, args.SiteID, assets.PluginIDDotNetConfigAudit, effectiveArgs, args.TimeoutMS)
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+	}
+}
+
+type inspectDotNetNativeArgs struct {
+	SiteID       string `json:"site_id" jsonschema:"Target .NET site ID (requires codeexec:read authorization)"`
+	StagingPath  string `json:"staging_path,omitempty" jsonschema:"Optional target directory path to inspect for writability and Linux noexec mount flag (checked against allowed_roots)"`
+	VerifyHelper bool   `json:"verify_helper,omitempty" jsonschema:"When true, stage and run the platform native helper probe"`
+}
+
+type executeDotNetNativeShellcodeArgs struct {
+	SiteID       string `json:"site_id" jsonschema:"Target .NET site ID (requires native:execute authorization)"`
+	PayloadB64   string `json:"payload_b64,omitempty" jsonschema:"Base64 shellcode bytes (max 256 KiB inline)"`
+	PayloadHex   string `json:"payload_hex,omitempty" jsonschema:"Hex shellcode bytes (max 256 KiB inline)"`
+	PayloadPath  string `json:"payload_path,omitempty" jsonschema:"Target filesystem shellcode path (max 16 MiB, checked against allowed_roots)"`
+	DeclaredOS   string `json:"declared_os" jsonschema:"Declared payload OS: linux, darwin, or windows"`
+	DeclaredArch string `json:"declared_arch" jsonschema:"Declared payload arch: x86_64, aarch64, or x86"`
+	DeclaredBits string `json:"declared_bits" jsonschema:"Declared payload bitness: 64 or 32"`
+	EntryOffset  int    `json:"entry_offset,omitempty" jsonschema:"Entry offset within payload"`
+	ArgText      string `json:"arg_text,omitempty" jsonschema:"Optional argument text passed to shellcode"`
+	StagingPath  string `json:"staging_path,omitempty" jsonschema:"Optional writable non-noexec staging directory (checked against allowed_roots)"`
+	TimeoutMS    uint32 `json:"timeout_ms,omitempty" jsonschema:"Timeout in milliseconds (default 10000, max 60000)"`
+}
+
+type executeDotNetNativePEArgs struct {
+	SiteID      string `json:"site_id" jsonschema:"Target .NET site ID (requires native:execute authorization)"`
+	PayloadB64  string `json:"payload_b64,omitempty" jsonschema:"Base64 Windows PE (.exe/.dll) bytes (max 256 KiB inline)"`
+	PayloadHex  string `json:"payload_hex,omitempty" jsonschema:"Hex Windows PE bytes (max 256 KiB inline)"`
+	PayloadPath string `json:"payload_path,omitempty" jsonschema:"Target filesystem PE path (max 16 MiB, checked against allowed_roots)"`
+	ExportName  string `json:"export_name,omitempty" jsonschema:"Optional DLL export function name to invoke after DllMain"`
+	ArgText     string `json:"arg_text,omitempty" jsonschema:"Optional compatibility argument text (not forwarded by Helper v1 PE mode)"`
+	StagingPath string `json:"staging_path,omitempty" jsonschema:"Optional writable non-noexec staging directory (checked against allowed_roots)"`
+	TimeoutMS   uint32 `json:"timeout_ms,omitempty" jsonschema:"Timeout in milliseconds (default 10000, max 60000)"`
+}
+
+func (s *Server) dotNetNativeTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"inspect_dotnet_native",
+			"Probe a .NET target host for native helper OS/architecture, staging directory writability, Linux noexec mount status, and optional helper binary verification. Requires codeexec:read authorization.",
+			"dotnet_native",
+			app.ScopeCodeExecRead,
+			[]string{"dotnet.native.probe", "mcp.inspect_dotnet_native"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args inspectDotNetNativeArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				staging := strings.TrimSpace(args.StagingPath)
+				allowedRoots, denied := s.authorizePluginTool(ctx, actor, "inspect_dotnet_native", args.SiteID, staging, app.ScopeCodeExecRead)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				if staging != "" && len(allowedRoots) > 0 {
+					if err := checkJavaExecMCPAllowedRoots(staging, allowedRoots); err != nil {
+						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.inspect_dotnet_native", args.SiteID, staging, "path_not_allowed", &store.ActivityDetails{
+							Summary:    "MCP .NET native staging_path denied outside allowed_roots",
+							TargetPath: staging,
+							Params:     map[string]any{"staging_path": staging},
+							AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeCodeExecRead, AllowedRoots: allowedRoots},
+							Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
+						})
+						return errToolResult(err), nil, nil
+					}
+				}
+				resp, err := s.app.ProbeDotNetNative(ctx, actor, args.SiteID, app.DotNetNativeProbeInput{
+					StagingPath:  staging,
+					VerifyHelper: args.VerifyHelper,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"execute_dotnet_native_shellcode",
+			"Execute platform-matched shellcode via the isolated 6-platform native helper process on a .NET target site. Requires native:execute authorization.",
+			"dotnet_native",
+			app.ScopeNativeExecute,
+			[]string{"dotnet.native.payload", "mcp.execute_dotnet_native_shellcode"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args executeDotNetNativeShellcodeArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				payloadPath := strings.TrimSpace(args.PayloadPath)
+				stagingPath := strings.TrimSpace(args.StagingPath)
+				allowedRoots, denied := s.authorizePluginTool(ctx, actor, "execute_dotnet_native_shellcode", args.SiteID, payloadPath, app.ScopeNativeExecute)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				for _, p := range []struct{ key, val string }{{"payload_path", payloadPath}, {"staging_path", stagingPath}} {
+					if p.val != "" && len(allowedRoots) > 0 {
+						if err := checkJavaExecMCPAllowedRoots(p.val, allowedRoots); err != nil {
+							s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.execute_dotnet_native_shellcode", args.SiteID, p.val, "path_not_allowed", &store.ActivityDetails{
+								Summary:    "MCP .NET shellcode " + p.key + " denied outside allowed_roots",
+								TargetPath: p.val,
+								Params:     map[string]any{p.key: p.val},
+								AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeNativeExecute, AllowedRoots: allowedRoots},
+								Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
+								HighRisk:   true,
+							})
+							return errToolResult(err), nil, nil
+						}
+					}
+				}
+				resp, err := s.app.ExecuteDotNetNativeShellcode(ctx, actor, args.SiteID, app.DotNetNativeShellcodeInput{
+					PayloadB64:   args.PayloadB64,
+					PayloadHex:   args.PayloadHex,
+					PayloadPath:  payloadPath,
+					DeclaredOS:   args.DeclaredOS,
+					DeclaredArch: args.DeclaredArch,
+					DeclaredBits: args.DeclaredBits,
+					EntryOffset:  args.EntryOffset,
+					ArgText:      args.ArgText,
+					StagingPath:  stagingPath,
+					TimeoutMS:    args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"execute_dotnet_native_pe",
+			"Execute a Windows x86/x64 PE (.exe or .dll with optional export) inside the isolated Windows native helper process on a .NET target site. Requires native:execute authorization.",
+			"dotnet_native",
+			app.ScopeNativeExecute,
+			[]string{"dotnet.native.payload", "mcp.execute_dotnet_native_pe"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args executeDotNetNativePEArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				payloadPath := strings.TrimSpace(args.PayloadPath)
+				stagingPath := strings.TrimSpace(args.StagingPath)
+				allowedRoots, denied := s.authorizePluginTool(ctx, actor, "execute_dotnet_native_pe", args.SiteID, payloadPath, app.ScopeNativeExecute)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				for _, p := range []struct{ key, val string }{{"payload_path", payloadPath}, {"staging_path", stagingPath}} {
+					if p.val != "" && len(allowedRoots) > 0 {
+						if err := checkJavaExecMCPAllowedRoots(p.val, allowedRoots); err != nil {
+							s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.execute_dotnet_native_pe", args.SiteID, p.val, "path_not_allowed", &store.ActivityDetails{
+								Summary:    "MCP .NET PE " + p.key + " denied outside allowed_roots",
+								TargetPath: p.val,
+								Params:     map[string]any{p.key: p.val},
+								AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeNativeExecute, AllowedRoots: allowedRoots},
+								Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
+								HighRisk:   true,
+							})
+							return errToolResult(err), nil, nil
+						}
+					}
+				}
+				resp, err := s.app.ExecuteDotNetNativePE(ctx, actor, args.SiteID, app.DotNetNativePEInput{
+					PayloadB64:  args.PayloadB64,
+					PayloadHex:  args.PayloadHex,
+					PayloadPath: payloadPath,
+					ExportName:  args.ExportName,
+					ArgText:     args.ArgText,
+					StagingPath: stagingPath,
+					TimeoutMS:   args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+	}
+}
+
 type inspectJavaCodeExecArgs struct {
 	SiteID           string `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:read authorization)"`
 	Action           string `json:"action,omitempty" jsonschema:"Action: probe (default), jar_list, jar_classes, jar_describe, or native_probe"`
@@ -3137,8 +3392,8 @@ func enforceBuiltinPluginAllowedRoots(pluginID string, rawArgs map[string]string
 	pid := strings.ToLower(strings.TrimSpace(pluginID))
 	if pid != assets.PluginIDArchivePack && pid != assets.PluginIDMemoryDump &&
 		pid != assets.PluginIDHTTPDownload && pid != assets.PluginIDDesktopScreenshot &&
-		pid != fsmanager.PluginID && pid != assets.PluginIDDBInspector &&
-		pid != dbmanager.PluginID {
+		pid != assets.PluginIDDotNetConfigAudit && pid != fsmanager.PluginID &&
+		pid != assets.PluginIDDBInspector && pid != dbmanager.PluginID {
 		return rawArgs, "", nil
 	}
 	effective := make(map[string]string, len(rawArgs)+1)
@@ -3222,6 +3477,12 @@ func enforceBuiltinPluginAllowedRoots(pluginID string, rawArgs map[string]string
 		target := strings.TrimSpace(effective["output_path"])
 		if err := desktopscreenshot.ValidateCaptureAllowedRoots(effective["action"], target, roots); err != nil {
 			return nil, target, err
+		}
+	case assets.PluginIDDotNetConfigAudit:
+		if target := strings.TrimSpace(effective["config_path"]); target != "" {
+			if err := checkPath(target); err != nil {
+				return nil, target, err
+			}
 		}
 	case fsmanager.PluginID:
 		for _, key := range []string{"path", "new_path", "dest_path"} {

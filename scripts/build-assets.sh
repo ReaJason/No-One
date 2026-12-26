@@ -235,6 +235,8 @@ build_all_dotnet() {
   build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePlugin.csproj" "DotNetContainerAspNetCorePlugin" "" "$dist_dir/plugins/DotNetContainerAspNetCorePlugin.dll"
   build_dotnet_plugin "plugins/http_download/dotnet/HttpDownloadPlugin.csproj" "HttpDownloadPlugin" "" "$dist_dir/plugins/HttpDownloadPlugin.dll"
   build_dotnet_plugin "plugins/desktop_screenshot/dotnet/DesktopScreenshotPlugin.csproj" "DesktopScreenshotPlugin" "" "$dist_dir/plugins/DesktopScreenshotPlugin.dll"
+  build_dotnet_plugin "plugins/dotnet_config_audit/dotnet/DotNetConfigAuditPlugin.csproj" "DotNetConfigAuditPlugin" "" "$dist_dir/plugins/DotNetConfigAuditPlugin.dll"
+  build_dotnet_plugin "plugins/dotnet_native_helper/dotnet/DotNetNativeHelperPlugin.csproj" "DotNetNativeHelperPlugin" "" "$dist_dir/codeexec/DotNetNativeHelperPlugin.dll"
 
   # 2b. .NET 8 OS-targeted modern business plugins
   build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_unix" "unix"    "$dist_dir/plugins/FsManagerPlugin_net8_unix.dll"
@@ -255,6 +257,8 @@ build_all_dotnet() {
   build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePluginModern.csproj" "DotNetContainerAspNetCorePlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerAspNetCorePlugin_net8.dll"
   build_dotnet_plugin "plugins/http_download/dotnet/HttpDownloadPluginModern.csproj" "HttpDownloadPlugin_net8" "universal" "$dist_dir/plugins/HttpDownloadPlugin_net8.dll"
   build_dotnet_plugin "plugins/desktop_screenshot/dotnet/DesktopScreenshotPluginModern.csproj" "DesktopScreenshotPlugin_net8_win" "windows" "$dist_dir/plugins/DesktopScreenshotPlugin_net8_win.dll"
+  build_dotnet_plugin "plugins/dotnet_config_audit/dotnet/DotNetConfigAuditPluginModern.csproj" "DotNetConfigAuditPlugin_net8" "universal" "$dist_dir/plugins/DotNetConfigAuditPlugin_net8.dll"
+  build_dotnet_plugin "plugins/dotnet_native_helper/dotnet/DotNetNativeHelperPluginModern.csproj" "DotNetNativeHelperPlugin_net8" "universal" "$dist_dir/codeexec/DotNetNativeHelperPlugin_net8.dll"
 
   build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_linux" "linux"   "$dist_dir/plugins/ProcNetPlugin_net8_linux.dll"
   build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_unix"  "unix"    "$dist_dir/plugins/ProcNetPlugin_net8_unix.dll"
@@ -327,6 +331,8 @@ elif command -v docker >/dev/null 2>&1; then
       build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePlugin.csproj" "DotNetContainerAspNetCorePlugin" "" "$dist_dir/plugins/DotNetContainerAspNetCorePlugin.dll"
       build_dotnet_plugin "plugins/http_download/dotnet/HttpDownloadPlugin.csproj" "HttpDownloadPlugin" "" "$dist_dir/plugins/HttpDownloadPlugin.dll"
       build_dotnet_plugin "plugins/desktop_screenshot/dotnet/DesktopScreenshotPlugin.csproj" "DesktopScreenshotPlugin" "" "$dist_dir/plugins/DesktopScreenshotPlugin.dll"
+      build_dotnet_plugin "plugins/dotnet_config_audit/dotnet/DotNetConfigAuditPlugin.csproj" "DotNetConfigAuditPlugin" "" "$dist_dir/plugins/DotNetConfigAuditPlugin.dll"
+      build_dotnet_plugin "plugins/dotnet_native_helper/dotnet/DotNetNativeHelperPlugin.csproj" "DotNetNativeHelperPlugin" "" "$dist_dir/codeexec/DotNetNativeHelperPlugin.dll"
 
       build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_unix" "unix" "$dist_dir/plugins/FsManagerPlugin_net8_unix.dll"
       build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_win" "windows" "$dist_dir/plugins/FsManagerPlugin_net8_win.dll"
@@ -346,6 +352,8 @@ elif command -v docker >/dev/null 2>&1; then
       build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePluginModern.csproj" "DotNetContainerAspNetCorePlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerAspNetCorePlugin_net8.dll"
       build_dotnet_plugin "plugins/http_download/dotnet/HttpDownloadPluginModern.csproj" "HttpDownloadPlugin_net8" "universal" "$dist_dir/plugins/HttpDownloadPlugin_net8.dll"
       build_dotnet_plugin "plugins/desktop_screenshot/dotnet/DesktopScreenshotPluginModern.csproj" "DesktopScreenshotPlugin_net8_win" "windows" "$dist_dir/plugins/DesktopScreenshotPlugin_net8_win.dll"
+      build_dotnet_plugin "plugins/dotnet_config_audit/dotnet/DotNetConfigAuditPluginModern.csproj" "DotNetConfigAuditPlugin_net8" "universal" "$dist_dir/plugins/DotNetConfigAuditPlugin_net8.dll"
+      build_dotnet_plugin "plugins/dotnet_native_helper/dotnet/DotNetNativeHelperPluginModern.csproj" "DotNetNativeHelperPlugin_net8" "universal" "$dist_dir/codeexec/DotNetNativeHelperPlugin_net8.dll"
 
       build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_linux" "linux" "$dist_dir/plugins/ProcNetPlugin_net8_linux.dll"
       build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_unix" "unix" "$dist_dir/plugins/ProcNetPlugin_net8_unix.dll"
@@ -382,6 +390,9 @@ check_asset_size "$dist_dir/priv/PrivChainEfs.dll" 49152
 check_asset_size "$dist_dir/priv/PrivChainPrint.dll" 49152
 check_asset_size "$dist_dir/priv/PrivChainAppx.dll" 49152
 for ce_bin in "$dist_dir"/codeexec/*.class; do
+  check_asset_size "$ce_bin" 262144
+done
+for ce_bin in "$dist_dir"/codeexec/*.dll; do
   check_asset_size "$ce_bin" 262144
 done
 if [[ ! -f "$dist_dir/native_helper/SHA256SUMS" ]]; then

@@ -47,6 +47,7 @@ test('extension plugin catalog deduplicates workbench-owned plugins and preserve
   assert.deepEqual(EXTENSION_PLUGIN_IDS, [
     'java.shiro_key',
     'desktop.screenshot',
+    'dotnet.config_audit',
     'net.http_download',
   ]);
   assert.deepEqual(WORKBENCH_PLUGIN_OWNERS, {
@@ -73,6 +74,7 @@ test('extension plugin catalog deduplicates workbench-owned plugins and preserve
     descriptor('java.bytecode'),
     descriptor('archive.pack'),
     descriptor('desktop.screenshot'),
+    descriptor('dotnet.config_audit'),
     descriptor('java.unknown_extension'),
   ];
   const response = {
@@ -84,6 +86,7 @@ test('extension plugin catalog deduplicates workbench-owned plugins and preserve
   assert.deepEqual(before, [
     'java.shiro_key',
     'desktop.screenshot',
+    'dotnet.config_audit',
     'net.http_download',
     'java.unknown_extension',
   ]);
@@ -117,6 +120,7 @@ test('extension descriptors exclude workbench-owned plugins and fall back to kno
   assert.equal(isExtensionDescriptor(withoutCategory('archive.pack')), false);
   assert.equal(isExtensionDescriptor(withoutCategory('java.shiro_key')), true);
   assert.equal(isExtensionDescriptor(withoutCategory('desktop.screenshot')), true);
+  assert.equal(isExtensionDescriptor(withoutCategory('dotnet.config_audit')), true);
   assert.equal(isExtensionDescriptor(withoutCategory('net.http_download')), true);
   assert.equal(isExtensionDescriptor(withoutCategory('cmd.exec')), false);
   assert.equal(isExtensionDescriptor(descriptor('cmd.exec', { category: 'builtin' })), false);
@@ -320,6 +324,15 @@ test('desktop screenshot extension metadata matches its catalog contract', () =>
     titleKey: 'plugins.ext_desktop_name',
     descKey: 'plugins.ext_desktop_desc',
     defaultTimeoutMS: 60000,
+  });
+});
+
+test('dotnet config audit extension metadata matches its catalog contract', () => {
+  assert.deepEqual(EXTENSION_PLUGIN_META['dotnet.config_audit'], {
+    id: 'dotnet.config_audit',
+    titleKey: 'plugins.ext_dotnet_config_audit_name',
+    descKey: 'plugins.ext_dotnet_config_audit_desc',
+    defaultTimeoutMS: 30000,
   });
 });
 

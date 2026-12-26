@@ -569,7 +569,7 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 		if (spec.Category == "target_toolkit" || spec.Category == "java_container" || spec.Category == "java_code_exec" || spec.Category == "java_inspector") && !allowJava {
 			continue
 		}
-		if spec.Category == "dotnet_container" && !allowDotNet {
+		if (spec.Category == "dotnet_container" || spec.Category == "dotnet_config_audit" || spec.Category == "dotnet_native") && !allowDotNet {
 			continue
 		}
 		if spec.Name == "capture_desktop" && !allowDesktopScreenshot {
@@ -790,7 +790,11 @@ func projectedToolsForSite(st store.Site, activeTransport string) []string {
 		tools = append(tools, "capture_desktop")
 	}
 	if st.Runtime == "dotnet" {
-		tools = append(tools, "list_dotnet_components", "remove_dotnet_component")
+		tools = append(tools,
+			"list_dotnet_components", "remove_dotnet_component",
+			"audit_dotnet_config",
+			"inspect_dotnet_native", "execute_dotnet_native_shellcode", "execute_dotnet_native_pe",
+		)
 	}
 	if siteSupportsWindowsPrivilegeProjection(st) {
 		tools = append(tools, "get_site_privilege_status", "elevate_site", "unelevate_site")

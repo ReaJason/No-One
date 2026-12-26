@@ -398,6 +398,8 @@ func builtinPluginVersion(pluginID string) (string, error) {
 		dotnetcontainer.InternalMVCID,
 		dotnetcontainer.InternalAspNetCoreID:
 		return dotnetcontainer.PluginVer, nil
+	case assets.PluginIDDotNetConfigAudit:
+		return "1.0.0", nil
 	case javainspector.PluginID:
 		return javainspector.PluginVer, nil
 	case assets.PluginIDArchivePack:
@@ -6127,7 +6129,8 @@ func BuiltinPluginCategory(pluginID string) string {
 		assets.PluginIDShiroKey,
 		assets.PluginIDArchivePack,
 		assets.PluginIDHTTPDownload,
-		assets.PluginIDDesktopScreenshot:
+		assets.PluginIDDesktopScreenshot,
+		assets.PluginIDDotNetConfigAudit:
 		return PluginCategoryExtension
 	default:
 		return PluginCategoryBuiltin
@@ -6257,6 +6260,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		{assets.PluginIDHTTPDownload, httpdownload.PluginVer, "Stream downloads to target disk with progress, cancellation, resume, proxy, TLS control, and SHA-256 verification across Java, PHP, .NET, and Node.js"},
 		{javacontainer.PluginID, javacontainer.PluginVer, "Per-middleware Java container & framework component inspector and live unloader across Servlet containers, Spring MVC/WebFlux, Netty, and JVM Agents"},
 		{dotnetcontainer.PluginID, dotnetcontainer.PluginVer, "Layered .NET IIS, ASP.NET Core, and MVC container component inspector and runtime remover"},
+		{assets.PluginIDDotNetConfigAudit, "1.0.0", "Pure-managed .NET configuration, ProtectedConfiguration, machineKey, IDataProtection KeyRing, IIS app pool, and cloud/K8s posture audit"},
 		{javainspector.PluginID, javainspector.PluginVer, "Java runtime inspector for threads, bounded object graph search, classes & bytecode, heap diagnostics, and classloader hierarchy"},
 		{assets.PluginIDArchivePack, ArchivePackPluginVer, "Compress, list, and safely extract ZIP archives across Java, PHP, .NET, and Node.js"},
 		{assets.PluginIDDesktopScreenshot, desktopscreenshot.PluginVer, "Probe target graphical sessions and capture desktop PNG screenshots on Java and Windows .NET"},
@@ -6320,7 +6324,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 	var hiddenBytes int64
 	plugins := make([]session.CachedPluginInfo, 0, len(resp.Plugins))
 	for _, plugin := range resp.Plugins {
-		if privilege.IsInternalPluginID(plugin.PluginID) || javacontainer.IsInternalPluginID(plugin.PluginID) || dotnetcontainer.IsInternalPluginID(plugin.PluginID) || javaexec.IsInternalPluginID(plugin.PluginID) || javainspector.IsInternalPluginID(plugin.PluginID) {
+		if privilege.IsInternalPluginID(plugin.PluginID) || javacontainer.IsInternalPluginID(plugin.PluginID) || dotnetcontainer.IsInternalPluginID(plugin.PluginID) || javaexec.IsInternalPluginID(plugin.PluginID) || javainspector.IsInternalPluginID(plugin.PluginID) || isInternalDotNetNativePluginID(plugin.PluginID) {
 			hiddenCount++
 			hiddenBytes += plugin.SizeBytes
 			continue
@@ -6382,6 +6386,11 @@ func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string
 	if javaexec.IsInternalPluginID(bid) || javaexec.IsInternalPluginID(pid) {
 		err := &javaexec.Error{Code: "invalid_input", Message: "internal java.code_exec layer plugin cannot be loaded directly"}
 		s.logActivity(ctx, actor, "plugin.load", siteID, pid, "deny", errorCodeOf(err))
+		return nil, err
+	}
+	if isInternalDotNetNativePluginID(bid) || isInternalDotNetNativePluginID(pid) {
+		err := fmt.Errorf("%w: internal dotnet.native_loader plugin cannot be loaded directly", ErrInvalidInput)
+		s.logActivity(ctx, actor, "plugin.load", siteID, firstNonEmpty(pid, bid), "deny", errorCodeOf(err))
 		return nil, err
 	}
 	if bid == "" && strings.TrimSpace(in.PayloadBase64) == "" && isKnownBuiltinPlugin(pid) {
@@ -6536,6 +6545,11 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 		s.logActivity(ctx, actor, "plugin.unload", siteID, pid, "deny", errorCodeOf(err))
 		return nil, err
 	}
+	if pid == assets.PluginIDDotNetNativeHelper {
+		err := fmt.Errorf("%w: internal dotnet.native_loader.helper plugin cannot be unloaded directly", ErrInvalidInput)
+		s.logActivity(ctx, actor, "plugin.unload", siteID, pid, "deny", errorCodeOf(err))
+		return nil, err
+	}
 	call, err := s.newRemotePluginClient(ctx, siteID, s.pingTimeout)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "plugin.unload", siteID, pid, "deny", errorCodeOf(err), &store.ActivityDetails{
@@ -6581,6 +6595,7 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 			for _, auxID := range dotnetcontainer.AllInternalPluginIDs {
 				_, _ = pc.PluginUnload(reqCtx, auxID)
 			}
+			_, _ = pc.PluginUnload(reqCtx, assets.PluginIDDotNetNativeHelper)
 			for _, auxID := range javainspector.AllInternalPluginIDs {
 				_, _ = pc.PluginUnload(reqCtx, auxID)
 			}
@@ -6638,6 +6653,10 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 			}
 		case assets.PluginIDBytecodeLoader:
 			resp.Unloaded += s.unloadJavaExecHostLayersAndReclaimIfEmpty(reqCtx, site, keys, pc, hadHost, []string{assets.PluginIDBytecodeLoader})
+		case assets.PluginIDDotNetNativeLoader:
+			if auxResp, aerr := pc.PluginUnload(reqCtx, assets.PluginIDDotNetNativeHelper); aerr == nil && auxResp != nil {
+				resp.Unloaded += auxResp.Unloaded
+			}
 		default:
 			if pid != "*" && strings.EqualFold(site.Runtime, "java") && hadHost {
 				s.notifyJavaExecConsumerUnloaded(reqCtx, site, keys, pc, pid)
@@ -6679,6 +6698,9 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 				delete(cached.javaPayloads, pid)
 				delete(cached.javaPayloads, javaexec.NativeHelperID)
 				delete(cached.stagedHostLayers, javaexec.NativeHelperID)
+			case assets.PluginIDDotNetNativeLoader:
+				delete(cached.dotnetPayloads, assets.PluginIDDotNetNativeLoader)
+				delete(cached.dotnetPayloads, assets.PluginIDDotNetNativeHelper)
 			case assets.PluginIDBytecodeLoader, javainspector.PluginID, assets.PluginIDMemoryDump:
 				// Handled above with conditional empty-host reclamation.
 			default:
@@ -6831,6 +6853,11 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 			s.logActivity(ctx, actor, "plugin.exec", siteID, bid, "deny", errorCodeOf(err))
 			return nil, err
 		}
+		if isInternalDotNetNativePluginID(bid) {
+			err := fmt.Errorf("%w: internal dotnet.native_loader plugin cannot be executed directly", ErrInvalidInput)
+			s.logActivity(ctx, actor, "plugin.exec", siteID, bid, "deny", errorCodeOf(err))
+			return nil, err
+		}
 		if pid == "" {
 			pid = bid
 		} else if pid != bid {
@@ -6862,6 +6889,11 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	}
 	if javainspector.IsInternalPluginID(pid) {
 		err := &javainspector.Error{Code: "invalid_input", Message: "internal java.inspector layer plugin cannot be executed directly"}
+		s.logActivity(ctx, actor, "plugin.exec", siteID, pid, "deny", errorCodeOf(err))
+		return nil, err
+	}
+	if isInternalDotNetNativePluginID(pid) {
+		err := fmt.Errorf("%w: internal dotnet.native_loader plugin cannot be executed directly", ErrInvalidInput)
 		s.logActivity(ctx, actor, "plugin.exec", siteID, pid, "deny", errorCodeOf(err))
 		return nil, err
 	}
@@ -7015,6 +7047,33 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 				pathErr,
 			)
 			return nil, pathErr
+		}
+	}
+	if pid == assets.PluginIDDotNetConfigAudit {
+		configPath := strings.TrimSpace(in.Args["config_path"])
+		if configPath != "" && strings.TrimSpace(in.Args["allowed_roots"]) != "" {
+			allowedRoots := parseCommaNewlineAllowedRoots(in.Args["allowed_roots"])
+			if len(allowedRoots) > 0 {
+				if pathErr := fsmanager.CheckAllowedRoots(configPath, allowedRoots); pathErr != nil {
+					trace.add("error", "error", ".NET config audit config_path rejected before target dispatch", map[string]any{
+						"builtin_id":    bid,
+						"config_path":   configPath,
+						"error_code":    errorCodeOf(pathErr),
+						"error_message": pathErr.Error(),
+					})
+					recordRejectedExec(
+						configPath,
+						".NET config audit config_path rejected by allowed_roots boundary",
+						s.buildActivityAuthScope(ctx, actor, siteID, ScopePluginManage, allowedRoots),
+						map[string]any{
+							"config_path":   configPath,
+							"error_message": pathErr.Error(),
+						},
+						pathErr,
+					)
+					return nil, pathErr
+				}
+			}
 		}
 	}
 	execParams := map[string]any{
@@ -7436,6 +7495,8 @@ func builtinPluginExecDefaultTimeoutMS(pluginID string) uint32 {
 		return 30000
 	case assets.PluginIDShiroKey:
 		return 15000
+	case assets.PluginIDDotNetConfigAudit:
+		return 30000
 	case recon.PluginID:
 		return 30000
 	default:

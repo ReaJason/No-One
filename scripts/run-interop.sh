@@ -518,7 +518,23 @@ if command -v dotnet >/dev/null; then
     internal/assets/dist/plugins/DbInspectorPlugin.dll internal/assets/dist/plugins/DbInspectorPlugin_net8.dll \
     internal/assets/dist/plugins/ArchivePackPlugin.dll internal/assets/dist/plugins/ArchivePackPlugin_net8.dll \
     internal/assets/dist/plugins/ReconPlugin.dll internal/assets/dist/plugins/ReconPlugin_net8.dll \
-    internal/assets/dist/plugins/DesktopScreenshotPlugin.dll internal/assets/dist/plugins/DesktopScreenshotPlugin_net8_win.dll
+    internal/assets/dist/plugins/DesktopScreenshotPlugin.dll internal/assets/dist/plugins/DesktopScreenshotPlugin_net8_win.dll \
+    internal/assets/dist/plugins/DotNetConfigAuditPlugin.dll internal/assets/dist/plugins/DotNetConfigAuditPlugin_net8.dll
+  native_helper_bin=""
+  case "$(uname -s)/$(uname -m)" in
+    Darwin/arm64) native_helper_bin="internal/assets/dist/native_helper/noone-native-helper-darwin-arm64" ;;
+    Darwin/x86_64) native_helper_bin="internal/assets/dist/native_helper/noone-native-helper-darwin-x86_64" ;;
+    Linux/x86_64) native_helper_bin="internal/assets/dist/native_helper/noone-native-helper-linux-x86_64" ;;
+    Linux/aarch64|Linux/arm64) native_helper_bin="internal/assets/dist/native_helper/noone-native-helper-linux-aarch64" ;;
+  esac
+  if [[ -n "$native_helper_bin" && -f "$native_helper_bin" ]]; then
+    dotnet_harness tests/interop/dotnet/test/DotNetNativeHelperHarness.csproj \
+      internal/assets/dist/NoOneConnector.dll internal/assets/dist/NoOneConnector_net8.dll \
+      internal/assets/dist/codeexec/DotNetNativeHelperPlugin.dll internal/assets/dist/codeexec/DotNetNativeHelperPlugin_net8.dll \
+      "$native_helper_bin"
+  else
+    echo "No matching native helper binary for $(uname -s)/$(uname -m); skipped DotNetNativeHelperHarness." >&2
+  fi
   dotnet_harness tests/interop/dotnet/test/StageHarness.csproj \
     internal/assets/dist/NoOneConnector.dll internal/assets/dist/mux/NoOneMuxEngine.dll
   dotnet_harness tests/interop/dotnet/test/MuxHarness.csproj \

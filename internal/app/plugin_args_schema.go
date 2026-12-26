@@ -485,6 +485,61 @@ func shiroKeyArgsSchema() []PluginArgDefinition {
 	}
 }
 
+func dotNetConfigAuditArgsSchema() []PluginArgDefinition {
+	return []PluginArgDefinition{
+		{
+			Key:         "action",
+			Type:        PluginArgTypeSelect,
+			Label:       "plugins.schema.dotnet_config_action",
+			Description: "plugins.schema.dotnet_config_action_desc",
+			Required:    true,
+			Default:     "audit",
+			Options: []PluginArgOption{
+				{Value: "audit", Label: "plugins.schema.dotnet_config_action_audit"},
+				{Value: "aspnetcore_config", Label: "plugins.schema.dotnet_config_action_aspnetcore_config"},
+				{Value: "protected_config", Label: "plugins.schema.dotnet_config_action_protected_config"},
+				{Value: "machine_key", Label: "plugins.schema.dotnet_config_action_machine_key"},
+				{Value: "data_protection", Label: "plugins.schema.dotnet_config_action_data_protection"},
+				{Value: "iis_config", Label: "plugins.schema.dotnet_config_action_iis_config"},
+				{Value: "cloud_k8s", Label: "plugins.schema.dotnet_config_action_cloud_k8s"},
+			},
+		},
+		{
+			Key:         "app_path",
+			Type:        PluginArgTypeString,
+			Label:       "plugins.schema.dotnet_config_app_path",
+			Description: "plugins.schema.dotnet_config_app_path_desc",
+			Placeholder: "/",
+		},
+		{
+			Key:         "config_path",
+			Type:        PluginArgTypeString,
+			Label:       "plugins.schema.dotnet_config_path",
+			Description: "plugins.schema.dotnet_config_path_desc",
+			Placeholder: `C:\inetpub\wwwroot\web.config`,
+		},
+		{
+			Key:         "include_cloud",
+			Type:        PluginArgTypeBoolean,
+			Label:       "plugins.schema.dotnet_config_include_cloud",
+			Description: "plugins.schema.dotnet_config_include_cloud_desc",
+			Default:     "1",
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"audit"}}},
+		},
+		{
+			Key:         "timeout_ms",
+			Type:        PluginArgTypeNumber,
+			Label:       "plugins.schema.dotnet_config_timeout_ms",
+			Description: "plugins.schema.dotnet_config_timeout_ms_desc",
+			Default:     "10000",
+			Minimum:     pluginArgNumber(1000),
+			Maximum:     pluginArgNumber(30000),
+			Step:        pluginArgNumber(1000),
+			Integer:     true,
+		},
+	}
+}
+
 // pluginArgsSchemaFor returns the declarative argument schema for built-in plugins
 // that support schema-driven rendering. Plugins without an entry retain their
 // bespoke form or the generic key/value custom-argument fallback.
@@ -500,6 +555,8 @@ func pluginArgsSchemaFor(pluginID string) []PluginArgDefinition {
 		return memoryDumpArgsSchema()
 	case assets.PluginIDShiroKey:
 		return shiroKeyArgsSchema()
+	case assets.PluginIDDotNetConfigAudit:
+		return dotNetConfigAuditArgsSchema()
 	default:
 		return nil
 	}

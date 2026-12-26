@@ -89,6 +89,13 @@ namespace NoOne.Management
                 {
                     return rootProvider;
                 }
+                FieldInfo rootField = services.GetType().GetField(
+                    "_root",
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (rootField != null && rootField.GetValue(services) is IServiceProvider rootFieldProvider)
+                {
+                    return rootFieldProvider;
+                }
             }
             catch { }
             try
@@ -108,7 +115,12 @@ namespace NoOne.Management
         private static IServiceProvider ResolveActiveServices()
         {
             HttpContext context = CurrentContext.Value;
-            IServiceProvider requestServices = context == null ? null : context.RequestServices;
+            IServiceProvider requestServices = null;
+            if (context != null)
+            {
+                try { requestServices = context.RequestServices; }
+                catch { requestServices = null; }
+            }
             if (requestServices != null)
             {
                 CacheServiceProvider(requestServices);
@@ -267,10 +279,14 @@ namespace NoOne.Management
         {
             if (context == null) throw new ArgumentNullException(nameof(context));
             if (next == null) throw new InvalidOperationException("NoOne middleware pipeline is not configured");
-            if (context.RequestServices != null)
+            try
             {
-                CacheServiceProvider(context.RequestServices);
+                if (context.RequestServices != null)
+                {
+                    CacheServiceProvider(context.RequestServices);
+                }
             }
+            catch { }
             HttpContext previous = CurrentContext.Value;
             CurrentContext.Value = context;
             try
