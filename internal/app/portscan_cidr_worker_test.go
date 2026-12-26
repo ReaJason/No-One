@@ -46,7 +46,7 @@ func openCIDRUpdateAuditDB(tb testing.TB, workspaceDir string) *sql.DB {
 	return rawDB
 }
 
-func queryCIDRUpdateStats(tb testing.TB, rawDB *sql.DB, taskID string) (count int64, totalBytes int64) {
+func queryCIDRUpdateStats(tb testing.TB, rawDB *sql.DB, taskID string) (count, totalBytes int64) {
 	tb.Helper()
 	if err := rawDB.QueryRow(
 		`SELECT COUNT(*), COALESCE(SUM(results_bytes), 0) FROM test_cidr_update_audit WHERE task_id = ?`,
@@ -91,7 +91,7 @@ func TestAppPortScanCIDRSlash24BoundedConcurrencyDeterministicOrderAndThrottledU
 		// Vary delay by last octet so hosts complete out of order.
 		parts := strings.Split(ip, ".")
 		delay := time.Millisecond
-		if len(parts) == 4 && len(parts[3]) > 0 {
+		if len(parts) == 4 && parts[3] != "" {
 			last := int(parts[3][len(parts[3])-1] - '0')
 			delay = time.Duration((9-last)%4+1) * time.Millisecond
 		}
