@@ -90,10 +90,7 @@ type snapshotSummaryBackfillRow struct {
 	bodyJSON  string
 }
 
-// backfillSiteSnapshotSummaries idempotently populates site_snapshot_summaries for any site
-// that has rows in snapshots without a corresponding summary row. It reads body_json only for
-// the single latest snapshot per site via idx_snapshots_site_received.
-func (s *Store) backfillSiteSnapshotSummaries() error {
+func (s *Store) queryPendingSnapshotSummaryBackfill() ([]snapshotSummaryBackfillRow, error) {
 	rows, err := s.db.Query(
 		`SELECT agg.site_id, agg.cnt, agg.latest_at, latest.run_id, COALESCE(latest.body_json, '')
 		 FROM (
@@ -113,25 +110,33 @@ func (s *Store) backfillSiteSnapshotSummaries() error {
 		   )`,
 	)
 	if err != nil {
-		return fmt.Errorf("query site_snapshot_summaries backfill: %w", err)
+		return nil, fmt.Errorf("query site_snapshot_summaries backfill: %w", err)
 	}
+	defer rows.Close()
+
 	var pending []snapshotSummaryBackfillRow
 	for rows.Next() {
 		var r snapshotSummaryBackfillRow
 		var latestAt sql.NullString
 		if err := rows.Scan(&r.siteID, &r.count, &latestAt, &r.latestRun, &r.bodyJSON); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("scan site_snapshot_summaries backfill: %w", err)
+			return nil, fmt.Errorf("scan site_snapshot_summaries backfill: %w", err)
 		}
 		r.latestAt = latestAt.String
 		pending = append(pending, r)
 	}
 	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return fmt.Errorf("iterate site_snapshot_summaries backfill: %w", err)
+		return nil, fmt.Errorf("iterate site_snapshot_summaries backfill: %w", err)
 	}
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("close site_snapshot_summaries backfill rows: %w", err)
+	return pending, nil
+}
+
+// backfillSiteSnapshotSummaries idempotently populates site_snapshot_summaries for any site
+// that has rows in snapshots without a corresponding summary row. It reads body_json only for
+// the single latest snapshot per site via idx_snapshots_site_received.
+func (s *Store) backfillSiteSnapshotSummaries() error {
+	pending, err := s.queryPendingSnapshotSummaryBackfill()
+	if err != nil {
+		return err
 	}
 	if len(pending) == 0 {
 		return nil

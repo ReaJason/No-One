@@ -22,7 +22,7 @@ func seedBenchmarkSnapshots(b *testing.B, siteCount, snapshotsPerSite int) (*Sto
 	const groupCount = 5
 	groupIDs := make([]string, groupCount)
 	now := time.Now().UTC()
-	for g := 0; g < groupCount; g++ {
+	for g := range groupCount {
 		gid := fmt.Sprintf("grp-%d", g)
 		groupIDs[g] = gid
 		if _, err := s.db.ExecContext(ctx,
@@ -38,56 +38,62 @@ func seedBenchmarkSnapshots(b *testing.B, siteCount, snapshotsPerSite int) (*Sto
 	bodyTemplate := `{"schema_version":"1.0","host":{"os_family":"linux","os_name":"Debian GNU/Linux 12 (bookworm)","os_version":"6.8.0-45-generic","kernel_version":"6.8.0-45-generic","arch":"amd64"},"container":{"is_container":true,"runtime":"docker","k8s_detected":false},"runtime":{"language":"php","language_version":"8.3.6","container":"php-fpm","sapi_or_host":"fpm-fcgi"},"env":[` + padding + `"end"]}`
 
 	// Seed sites and historical snapshots in a single transaction for fast fixture setup.
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		b.Fatalf("BeginTx: %v", err)
-	}
-	siteStmt, err := tx.PrepareContext(ctx,
-		`INSERT INTO sites (id, group_id, name, runtime, endpoint, credential_ref, created_at)
-		 VALUES (?, ?, ?, 'php', ?, ?, ?)`,
-	)
-	if err != nil {
-		b.Fatalf("prepare site: %v", err)
-	}
-	runStmt, err := tx.PrepareContext(ctx,
-		`INSERT INTO collection_runs (id, site_id, client_id, status, started_at, finished_at)
-		 VALUES (?, ?, 'bench', 'succeeded', ?, ?)`,
-	)
-	if err != nil {
-		b.Fatalf("prepare run: %v", err)
-	}
-	snapStmt, err := tx.PrepareContext(ctx,
-		`INSERT INTO snapshots (run_id, site_id, observed_at, received_at, schema_version, collector_version, runtime, summary_text, body_json)
-		 VALUES (?, ?, ?, ?, '1.0', '1.0.0', 'php', 'ok', ?)`,
-	)
-	if err != nil {
-		b.Fatalf("prepare snap: %v", err)
-	}
+	func() {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			b.Fatalf("BeginTx: %v", err)
+		}
+		defer func() { _ = tx.Rollback() }()
 
-	baseTime := now.Add(-time.Duration(snapshotsPerSite) * time.Minute)
-	for i := 0; i < siteCount; i++ {
-		siteID := fmt.Sprintf("site-%03d", i)
-		gid := groupIDs[i%groupCount]
-		if _, err := siteStmt.ExecContext(ctx, siteID, gid, fmt.Sprintf("Site %03d", i), fmt.Sprintf("https://site-%03d.local/api", i), "cred-"+siteID, baseTime.Format(time.RFC3339Nano)); err != nil {
-			b.Fatalf("insert site %s: %v", siteID, err)
+		siteStmt, err := tx.PrepareContext(ctx,
+			`INSERT INTO sites (id, group_id, name, runtime, endpoint, credential_ref, created_at)
+		 VALUES (?, ?, ?, 'php', ?, ?, ?)`,
+		)
+		if err != nil {
+			b.Fatalf("prepare site: %v", err)
 		}
-		for j := 0; j < snapshotsPerSite; j++ {
-			ts := baseTime.Add(time.Duration(j) * time.Minute).Format(time.RFC3339Nano)
-			runID := fmt.Sprintf("run-%03d-%04d", i, j)
-			if _, err := runStmt.ExecContext(ctx, runID, siteID, ts, ts); err != nil {
-				b.Fatalf("insert run %s: %v", runID, err)
+		defer siteStmt.Close()
+
+		runStmt, err := tx.PrepareContext(ctx,
+			`INSERT INTO collection_runs (id, site_id, client_id, status, started_at, finished_at)
+		 VALUES (?, ?, 'bench', 'succeeded', ?, ?)`,
+		)
+		if err != nil {
+			b.Fatalf("prepare run: %v", err)
+		}
+		defer runStmt.Close()
+
+		snapStmt, err := tx.PrepareContext(ctx,
+			`INSERT INTO snapshots (run_id, site_id, observed_at, received_at, schema_version, collector_version, runtime, summary_text, body_json)
+		 VALUES (?, ?, ?, ?, '1.0', '1.0.0', 'php', 'ok', ?)`,
+		)
+		if err != nil {
+			b.Fatalf("prepare snap: %v", err)
+		}
+		defer snapStmt.Close()
+
+		baseTime := now.Add(-time.Duration(snapshotsPerSite) * time.Minute)
+		for i := range siteCount {
+			siteID := fmt.Sprintf("site-%03d", i)
+			gid := groupIDs[i%groupCount]
+			if _, err := siteStmt.ExecContext(ctx, siteID, gid, fmt.Sprintf("Site %03d", i), fmt.Sprintf("https://site-%03d.local/api", i), "cred-"+siteID, baseTime.Format(time.RFC3339Nano)); err != nil {
+				b.Fatalf("insert site %s: %v", siteID, err)
 			}
-			if _, err := snapStmt.ExecContext(ctx, runID, siteID, ts, ts, bodyTemplate); err != nil {
-				b.Fatalf("insert snap %s: %v", runID, err)
+			for j := range snapshotsPerSite {
+				ts := baseTime.Add(time.Duration(j) * time.Minute).Format(time.RFC3339Nano)
+				runID := fmt.Sprintf("run-%03d-%04d", i, j)
+				if _, err := runStmt.ExecContext(ctx, runID, siteID, ts, ts); err != nil {
+					b.Fatalf("insert run %s: %v", runID, err)
+				}
+				if _, err := snapStmt.ExecContext(ctx, runID, siteID, ts, ts, bodyTemplate); err != nil {
+					b.Fatalf("insert snap %s: %v", runID, err)
+				}
 			}
 		}
-	}
-	_ = siteStmt.Close()
-	_ = runStmt.Close()
-	_ = snapStmt.Close()
-	if err := tx.Commit(); err != nil {
-		b.Fatalf("commit seed: %v", err)
-	}
+		if err := tx.Commit(); err != nil {
+			b.Fatalf("commit seed: %v", err)
+		}
+	}()
 
 	// Reopen so any startup backfill runs against the seeded database.
 	if err := s.Close(); err != nil {
