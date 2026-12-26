@@ -1544,7 +1544,7 @@ func dialRawTestWS(t *testing.T, handler func(conn *websocket.Conn, r *http.Requ
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer func() { _ = conn.CloseNow() }()
 		handler(conn, r)
 	}))
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
@@ -1555,7 +1555,12 @@ func dialRawTestWS(t *testing.T, handler func(conn *websocket.Conn, r *http.Requ
 		srv.Close()
 		t.Fatalf("websocket.Dial: %v", err)
 	}
-	tr := NewWebSocketFrameTransport(conn, "test").(*wsFrameTransport)
+	tr, ok := NewWebSocketFrameTransport(conn, "test").(*wsFrameTransport)
+	if !ok {
+		_ = conn.CloseNow()
+		srv.Close()
+		t.Fatal("NewWebSocketFrameTransport did not return *wsFrameTransport")
+	}
 	cleanup := func() {
 		_ = tr.Close()
 		srv.Close()
@@ -1754,9 +1759,10 @@ func TestWebSocketCloseUnblocksBlockedReadAndWrite(t *testing.T) {
 		}()
 		time.Sleep(25 * time.Millisecond)
 
-		closeDone := make(chan error, 1)
+		closeDone := make(chan struct{})
 		go func() {
-			closeDone <- tr.Close()
+			_ = tr.Close()
+			close(closeDone)
 		}()
 
 		select {
@@ -1812,9 +1818,10 @@ func TestWebSocketCloseUnblocksBlockedReadAndWrite(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 
-		closeDone := make(chan error, 1)
+		closeDone := make(chan struct{})
 		go func() {
-			closeDone <- tr.Close()
+			_ = tr.Close()
+			close(closeDone)
 		}()
 
 		select {
@@ -1838,8 +1845,11 @@ func TestEnqueueSlabFrameNeedAckWebSocketAndHTTPDuplex(t *testing.T) {
 		clientCodec, serverCodec := testSessionCodecPair(t)
 		received := make(chan string, 4)
 		tr, cleanup := dialRawTestWS(t, func(conn *websocket.Conn, r *http.Request) {
-			srvTr := NewWebSocketFrameTransport(conn, "server").(*wsFrameTransport)
-			defer srvTr.Close()
+			srvTr, ok := NewWebSocketFrameTransport(conn, "server").(*wsFrameTransport)
+			if !ok {
+				return
+			}
+			defer func() { _ = srvTr.Close() }()
 			for range 2 {
 				slab, wire, err := srvTr.ReadFrameSlab(r.Context())
 				if err != nil {
@@ -1970,4 +1980,3 @@ func TestEnqueueSlabFrameNeedAckWebSocketAndHTTPDuplex(t *testing.T) {
 		}
 	})
 }
-
