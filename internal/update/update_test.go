@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -434,4 +436,119 @@ func TestMacOSDMGInstall(t *testing.T) {
 	}
 	got, rErr := os.ReadFile(oldExe)
 	t.Fatalf("timed out waiting for macOS DMG swap: content=%q err=%v", string(got), rErr)
+}
+
+func TestManagerChannelSwitchInvalidationAndConcurrentCheckCoalescing(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+
+	previewVersion := "9.8.0-rc.1"
+	sums := strings.Repeat("a", 64) + "  noone-" + previewVersion + "-arm64.dmg\n" +
+		strings.Repeat("b", 64) + "  noone-" + previewVersion + "-arm64-no-jre.dmg\n" +
+		strings.Repeat("c", 64) + "  noone-" + previewVersion + "-amd64.dmg\n" +
+		strings.Repeat("d", 64) + "  noone-" + previewVersion + "-amd64-no-jre.dmg\n" +
+		strings.Repeat("e", 64) + "  noone-" + previewVersion + "-linux-amd64.tar.gz\n" +
+		strings.Repeat("f", 64) + "  noone-" + previewVersion + "-linux-amd64-no-jre.tar.gz\n" +
+		strings.Repeat("1", 64) + "  noone-" + previewVersion + "-linux-arm64.tar.gz\n" +
+		strings.Repeat("2", 64) + "  noone-" + previewVersion + "-linux-arm64-no-jre.tar.gz\n" +
+		strings.Repeat("3", 64) + "  noone-" + previewVersion + "-windows-amd64.zip\n" +
+		strings.Repeat("4", 64) + "  noone-" + previewVersion + "-windows-amd64-no-jre.zip\n"
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, SignedSumsMessage(previewVersion, sums)))
+
+	var manifestHits atomic.Int32
+	gateEntered := make(chan struct{})
+	gateRelease := make(chan struct{})
+	var gateOnce sync.Once
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/channels/preview.json":
+			manifestHits.Add(1)
+			gateOnce.Do(func() {
+				close(gateEntered)
+				<-gateRelease
+			})
+			_ = json.NewEncoder(w).Encode(ChannelManifest{
+				Channel:    ChannelPreview,
+				Version:    previewVersion,
+				Tag:        "v" + previewVersion,
+				Prerelease: true,
+				URL:        "https://github.com/ReaJason/No-One/releases/tag/v" + previewVersion,
+			})
+		case "/releases/v" + previewVersion + ".json":
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName:    "v" + previewVersion,
+				Body:       "Preview notes",
+				Prerelease: true,
+				HTMLURL:    "https://github.com/ReaJason/No-One/releases/tag/v" + previewVersion,
+			})
+		case "/download/v" + previewVersion + "/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(sums))
+		case "/download/v" + previewVersion + "/SHA256SUMS.txt.sig":
+			_, _ = w.Write([]byte(sig + "\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("NOONE_UPDATE_FEED", srv.URL)
+	t.Setenv("NOONE_UPDATE_PUBLIC_KEY", pubB64)
+
+	mgr := NewManager(filepath.Join(t.TempDir(), "noone"), false)
+
+	var (
+		resAuto   *CheckResult
+		errAuto   error
+		resManual *CheckResult
+		errManual error
+		wg        sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		resAuto, errAuto = mgr.CheckWithManual(context.Background(), ChannelPreview, false)
+	}()
+	<-gateEntered
+	go func() {
+		defer wg.Done()
+		resManual, errManual = mgr.CheckWithManual(context.Background(), ChannelPreview, true)
+	}()
+	time.Sleep(40 * time.Millisecond)
+	close(gateRelease)
+	wg.Wait()
+
+	if errAuto != nil || errManual != nil {
+		t.Fatalf("coalesced checks failed: errAuto=%v errManual=%v", errAuto, errManual)
+	}
+	if resAuto == nil || resManual == nil || resManual.LatestVersion != previewVersion {
+		t.Fatalf("expected coalesced CheckResult for %s, got auto=%+v manual=%+v", previewVersion, resAuto, resManual)
+	}
+	if gotHits := manifestHits.Load(); gotHits != 1 {
+		t.Fatalf("manifest hits = %d, want 1 (concurrent identical checks must coalesce)", gotHits)
+	}
+
+	previewSnap := mgr.Snapshot(ChannelPreview, true)
+	if !previewSnap.AutoCheck || previewSnap.LastCheck == nil || !previewSnap.LastCheck.UpdateAvailable || previewSnap.Progress.Phase != "available" {
+		t.Fatalf("unexpected preview snapshot: %+v", previewSnap)
+	}
+	if !previewSnap.Progress.Manual {
+		t.Fatalf("expected coalesced manual check to mark progress.Manual=true")
+	}
+
+	// Snapshot on a different channel must never leak preview LastCheck/available phase.
+	stableSnapBeforeReset := mgr.Snapshot(ChannelStable, false)
+	if stableSnapBeforeReset.AutoCheck || stableSnapBeforeReset.LastCheck != nil || stableSnapBeforeReset.Progress.Phase != "idle" {
+		t.Fatalf("stable snapshot leaked preview check: %+v", stableSnapBeforeReset)
+	}
+
+	// OnSettingsChanged invalidates stale channel state cleanly.
+	mgr.OnSettingsChanged(ChannelStable)
+	previewSnapAfterReset := mgr.Snapshot(ChannelPreview, true)
+	if previewSnapAfterReset.LastCheck != nil || previewSnapAfterReset.Progress.Phase != "idle" {
+		t.Fatalf("expected OnSettingsChanged(stable) to clear stale preview state, got %+v", previewSnapAfterReset)
+	}
 }

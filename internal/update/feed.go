@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -76,24 +75,7 @@ type githubAsset struct {
 	Size               int64  `json:"size"`
 }
 
-func ValidateProxyURL(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", nil
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil || u.Host == "" {
-		return "", fmt.Errorf("invalid proxy URL %q", trimmed)
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "http", "https", "socks5", "socks5h":
-		return trimmed, nil
-	default:
-		return "", fmt.Errorf("unsupported proxy scheme %q (expected http, https, socks5, or socks5h)", u.Scheme)
-	}
-}
-
-func newHTTPClient(proxyURL string, totalTimeout time.Duration) (*http.Client, error) {
+func newHTTPClient(totalTimeout time.Duration) *http.Client {
 	base, ok := http.DefaultTransport.(*http.Transport)
 	var tr *http.Transport
 	if ok {
@@ -102,19 +84,11 @@ func newHTTPClient(proxyURL string, totalTimeout time.Duration) (*http.Client, e
 		tr = &http.Transport{}
 	}
 	tr.ResponseHeaderTimeout = downloadHdrWait
-	if trimmed := strings.TrimSpace(proxyURL); trimmed != "" {
-		u, err := url.Parse(trimmed)
-		if err != nil {
-			return nil, fmt.Errorf("parse update proxy URL: %w", err)
-		}
-		tr.Proxy = http.ProxyURL(u)
-	} else {
-		tr.Proxy = http.ProxyFromEnvironment
-	}
+	tr.Proxy = http.ProxyFromEnvironment
 	return &http.Client{
 		Timeout:   totalTimeout,
 		Transport: tr,
-	}, nil
+	}
 }
 
 func fetchBytes(ctx context.Context, client *http.Client, targetURL, accept string) ([]byte, int, error) {
@@ -144,7 +118,6 @@ func fetchBytes(ctx context.Context, client *http.Client, targetURL, accept stri
 type CheckOptions struct {
 	CurrentVersion string
 	Channel        string
-	ProxyURL       string
 	Target         InstallTarget
 	FeedOverride   string
 	PublicKey      string
@@ -156,10 +129,7 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 		ctx = context.Background()
 	}
 	channel := NormalizeChannel(opts.Channel, opts.CurrentVersion)
-	client, err := newHTTPClient(opts.ProxyURL, metadataTimeout)
-	if err != nil {
-		return nil, err
-	}
+	client := newHTTPClient(metadataTimeout)
 	repo := strings.TrimSpace(opts.Repo)
 	if repo == "" {
 		repo = EffectiveRepo()
@@ -173,9 +143,12 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 		pubKey = EffectivePublicKey()
 	}
 
-	var manifest *ChannelManifest
-	var relMeta *githubRelease
-	var noteEntries []ReleaseNoteEntry
+	var (
+		manifest    *ChannelManifest
+		relMeta     *githubRelease
+		noteEntries []ReleaseNoteEntry
+		err         error
+	)
 
 	if feedOverride != "" {
 		manifest, relMeta, noteEntries, err = resolveFromCustomFeed(ctx, client, feedOverride, channel)

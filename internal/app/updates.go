@@ -49,7 +49,10 @@ func (s *Service) StartUpdateAutoCheck(ctx context.Context) {
 		}
 		for {
 			checkCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-			_, _ = s.CheckForUpdatesWithMode(checkCtx, false)
+			autoCheck, err := s.store.GetUpdateAutoCheck(checkCtx)
+			if err == nil && autoCheck {
+				_, _ = s.CheckForUpdatesWithMode(checkCtx, false)
+			}
 			cancel()
 			if !wait(6 * time.Hour) {
 				return
@@ -63,46 +66,60 @@ func (s *Service) GetUpdateStatus(ctx context.Context) (*update.Status, error) {
 	if err != nil {
 		return nil, err
 	}
-	proxyURL, err := s.store.GetUpdateProxyURL(ctx)
+	autoCheck, err := s.store.GetUpdateAutoCheck(ctx)
 	if err != nil {
 		return nil, err
 	}
-	st := s.updater.Snapshot(channel, proxyURL)
+	st := s.updater.Snapshot(channel, autoCheck)
 	return &st, nil
 }
 
-func (s *Service) SaveUpdateSettings(ctx context.Context, actor Actor, channel, proxyURL string) (*update.Status, error) {
-	validChannel, err := update.ValidateChannel(channel)
-	if err != nil {
-		s.logActivityWithDetails(ctx, actor, "settings.updates.update", "", "", "deny", "invalid_input", &store.ActivityDetails{
-			Params: map[string]any{"channel": channel, "proxy_url": proxyURL},
-			Result: map[string]any{"error_message": err.Error()},
-		})
-		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+func (s *Service) SaveUpdateSettings(ctx context.Context, actor Actor, channel string, autoCheck *bool) (*update.Status, error) {
+	var validChannel string
+	if strings.TrimSpace(channel) == "" && autoCheck != nil {
+		existing, err := s.store.GetUpdateChannel(ctx)
+		if err != nil {
+			s.logActivity(ctx, actor, "settings.updates.update", "", "", "deny", errorCodeOf(err))
+			return nil, err
+		}
+		validChannel = update.NormalizeChannel(existing, buildinfo.EffectiveVersion())
+	} else {
+		var err error
+		validChannel, err = update.ValidateChannel(channel)
+		if err != nil {
+			s.logActivityWithDetails(ctx, actor, "settings.updates.update", "", "", "deny", "invalid_input", &store.ActivityDetails{
+				Params: map[string]any{"channel": channel},
+				Result: map[string]any{"error_message": err.Error()},
+			})
+			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+		}
 	}
-	validProxy, err := update.ValidateProxyURL(proxyURL)
+	nextAutoCheck, err := s.store.GetUpdateAutoCheck(ctx)
 	if err != nil {
-		s.logActivityWithDetails(ctx, actor, "settings.updates.update", "", "", "deny", "invalid_input", &store.ActivityDetails{
-			Params: map[string]any{"channel": validChannel, "proxy_url": proxyURL},
-			Result: map[string]any{"error_message": err.Error()},
-		})
-		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+		s.logActivity(ctx, actor, "settings.updates.update", "", "", "deny", errorCodeOf(err))
+		return nil, err
+	}
+	if autoCheck != nil {
+		nextAutoCheck = *autoCheck
 	}
 	if err := s.store.SetUpdateChannel(ctx, validChannel); err != nil {
 		s.logActivity(ctx, actor, "settings.updates.update", "", "", "deny", errorCodeOf(err))
 		return nil, err
 	}
-	if err := s.store.SetUpdateProxyURL(ctx, validProxy); err != nil {
-		s.logActivity(ctx, actor, "settings.updates.update", "", "", "deny", errorCodeOf(err))
-		return nil, err
+	if autoCheck != nil {
+		if err := s.store.SetUpdateAutoCheck(ctx, nextAutoCheck); err != nil {
+			s.logActivity(ctx, actor, "settings.updates.update", "", "", "deny", errorCodeOf(err))
+			return nil, err
+		}
 	}
 	s.logActivityWithDetails(ctx, actor, "settings.updates.update", "", "", "allow", "ok", &store.ActivityDetails{
 		Params: map[string]any{
-			"channel":   validChannel,
-			"proxy_url": validProxy,
+			"channel":    validChannel,
+			"auto_check": nextAutoCheck,
 		},
 	})
-	st := s.updater.Snapshot(validChannel, validProxy)
+	s.updater.OnSettingsChanged(validChannel)
+	st := s.updater.Snapshot(validChannel, nextAutoCheck)
 	return &st, nil
 }
 
@@ -115,14 +132,14 @@ func (s *Service) CheckForUpdatesWithMode(ctx context.Context, manual bool) (*up
 	if err != nil {
 		return nil, err
 	}
-	proxyURL, err := s.store.GetUpdateProxyURL(ctx)
+	autoCheck, err := s.store.GetUpdateAutoCheck(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.updater.CheckWithManual(ctx, channel, proxyURL, manual); err != nil {
+	if _, err := s.updater.CheckWithManual(ctx, channel, manual); err != nil {
 		return nil, err
 	}
-	st := s.updater.Snapshot(channel, proxyURL)
+	st := s.updater.Snapshot(channel, autoCheck)
 	return &st, nil
 }
 
@@ -149,12 +166,12 @@ func (s *Service) StartInstallUpdate(ctx context.Context, actor Actor, targetVer
 		s.logActivity(ctx, actor, "updates.install", "", ver, "deny", errorCodeOf(err))
 		return nil, err
 	}
-	proxyURL, err := s.store.GetUpdateProxyURL(ctx)
+	autoCheck, err := s.store.GetUpdateAutoCheck(ctx)
 	if err != nil {
 		s.logActivity(ctx, actor, "updates.install", "", ver, "deny", errorCodeOf(err))
 		return nil, err
 	}
-	st := s.updater.StartInstall(channel, proxyURL, ver)
+	st := s.updater.StartInstall(channel, autoCheck, ver)
 	s.logActivityWithDetails(ctx, actor, "updates.install", "", ver, "allow", "ok", &store.ActivityDetails{
 		Params: map[string]any{"version": ver, "async": true},
 		Result: map[string]any{"phase": st.Progress.Phase},
@@ -185,12 +202,7 @@ func (s *Service) InstallUpdate(ctx context.Context, actor Actor, targetVersion 
 		s.logActivity(ctx, actor, "updates.install", "", ver, "deny", errorCodeOf(err))
 		return nil, err
 	}
-	proxyURL, err := s.store.GetUpdateProxyURL(ctx)
-	if err != nil {
-		s.logActivity(ctx, actor, "updates.install", "", ver, "deny", errorCodeOf(err))
-		return nil, err
-	}
-	res, err := s.updater.Install(ctx, channel, proxyURL, ver, relaunch)
+	res, err := s.updater.Install(ctx, channel, ver, relaunch)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "updates.install", "", ver, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Params: map[string]any{"version": ver, "relaunch": relaunch},

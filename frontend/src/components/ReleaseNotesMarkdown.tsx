@@ -22,7 +22,7 @@ function renderInlineTokens(
         return <React.Fragment key={key}>{token.text}</React.Fragment>;
       case 'code':
         return (
-          <code key={key} className="rounded-xs bg-muted px-1 font-mono text-foreground">
+          <code key={key} className="rounded-xs bg-muted px-1 font-mono text-2xs text-foreground">
             {token.text}
           </code>
         );
@@ -98,7 +98,7 @@ export function ReleaseNotesMarkdown({ content, className, testId }: Props) {
     <div
       data-testid={testId}
       className={cn(
-        'flex max-w-prose flex-col gap-2 text-1xs leading-relaxed font-prose text-foreground/90',
+        'flex max-w-prose flex-col gap-2 text-xs leading-relaxed font-prose text-foreground/90',
         className
       )}
     >
@@ -106,27 +106,18 @@ export function ReleaseNotesMarkdown({ content, className, testId }: Props) {
         const key = `rn-block-${idx}`;
         switch (block.type) {
           case 'heading': {
-            const headingClasses =
-              block.level === 1
-                ? 'font-heading text-sm font-semibold text-foreground'
-                : 'font-heading text-1xs font-semibold text-foreground';
             return (
-              <div key={key} className={cn('flex items-baseline gap-2', idx > 0 && 'mt-3')}>
-                <span className={headingClasses}>
+              <div key={key} className={cn('flex items-baseline gap-2', idx > 0 && 'mt-2')}>
+                <span className="font-heading text-xs font-semibold text-foreground">
                   {renderInlineTokens(parseInlineMarkdown(block.text), key)}
                 </span>
-                {block.itemCount !== undefined && (
-                  <span className="font-mono text-2xs tabular-nums text-muted-foreground">
-                    {block.itemCount}
-                  </span>
-                )}
               </div>
             );
           }
 
           case 'paragraph':
             return (
-              <p key={key} className="text-1xs leading-relaxed text-muted-foreground">
+              <p key={key} className="text-xs leading-relaxed text-muted-foreground">
                 {block.lines.map((line, lineIdx) => (
                   <React.Fragment key={`${key}-line-${lineIdx}`}>
                     {lineIdx > 0 && <br />}
@@ -141,7 +132,7 @@ export function ReleaseNotesMarkdown({ content, className, testId }: Props) {
               return (
                 <ol
                   key={key}
-                  className="flex list-decimal flex-col gap-2 pl-4 text-1xs leading-relaxed text-foreground/90 marker:text-muted-foreground"
+                  className="flex list-decimal flex-col gap-1 pl-4 text-xs leading-relaxed text-foreground/85 marker:text-muted-foreground/70"
                 >
                   {block.items.map((item, itemIdx) => (
                     <li key={`${key}-item-${itemIdx}`} className="pl-1">
@@ -154,7 +145,7 @@ export function ReleaseNotesMarkdown({ content, className, testId }: Props) {
             return (
               <ul
                 key={key}
-                className="flex list-disc flex-col gap-2 pl-4 text-1xs leading-relaxed text-foreground/90 marker:text-muted-foreground/80"
+                className="flex list-disc flex-col gap-1 pl-4 text-xs leading-relaxed text-foreground/85 marker:text-muted-foreground/70"
               >
                 {block.items.map((item, itemIdx) => (
                   <li key={`${key}-item-${itemIdx}`} className="pl-1">
@@ -168,7 +159,7 @@ export function ReleaseNotesMarkdown({ content, className, testId }: Props) {
             return (
               <blockquote
                 key={key}
-                className="border-l-2 border-border pl-3 text-1xs leading-relaxed text-muted-foreground"
+                className="border-l-2 border-border pl-3 text-xs leading-relaxed text-muted-foreground"
               >
                 {block.lines.map((line, lineIdx) => (
                   <React.Fragment key={`${key}-q-${lineIdx}`}>

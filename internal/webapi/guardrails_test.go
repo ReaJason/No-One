@@ -1283,7 +1283,7 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 			}
 		},
 		"PUT /api/updates/settings": func() {
-			rec := send(http.MethodPut, "/api/updates/settings", []byte(`{"channel":"preview","proxy_url":""}`), "application/json")
+			rec := send(http.MethodPut, "/api/updates/settings", []byte(`{"channel":"preview","auto_check":true}`), "application/json")
 			if rec.Code != http.StatusOK {
 				t.Fatalf("PUT /api/updates/settings status = %d: %s", rec.Code, rec.Body.String())
 			}

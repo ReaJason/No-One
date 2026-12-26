@@ -743,7 +743,7 @@ export const api = {
     }),
 
   getUpdateStatus: () => req<UpdateStatus>('/api/updates/status'),
-  saveUpdateSettings: (body: { channel: UpdateChannel; proxy_url: string }) =>
+  saveUpdateSettings: (body: { channel: UpdateChannel; auto_check?: boolean }) =>
     req<UpdateStatus>('/api/updates/settings', {
       method: 'PUT',
       body: JSON.stringify(body),

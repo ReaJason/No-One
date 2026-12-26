@@ -17,14 +17,14 @@ func (s *Server) handleGetUpdateStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSaveUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Channel  string `json:"channel"`
-		ProxyURL string `json:"proxy_url"`
+		Channel   string `json:"channel"`
+		AutoCheck *bool  `json:"auto_check"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
 	}
-	status, err := s.app.SaveUpdateSettings(r.Context(), app.AdminActor(), body.Channel, body.ProxyURL)
+	status, err := s.app.SaveUpdateSettings(r.Context(), app.AdminActor(), body.Channel, body.AutoCheck)
 	if err != nil {
 		writeErr(w, err)
 		return

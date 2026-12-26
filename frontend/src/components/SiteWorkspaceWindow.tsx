@@ -58,6 +58,7 @@ import type {
 import { DeferredSiteConfigModal as SiteConfigModal } from '@/components/DeferredSiteConfigModal';
 import { ConnectionInspectorPopover } from '@/components/sites/ConnectionInspectorPopover';
 import { formatTransportLabel } from '@/components/sites/siteBadges';
+import { UpdateHeaderButton } from '@/components/UpdateHeaderButton';
 import {
   TerminalView,
   createInitialTerminalSession,
@@ -114,6 +115,7 @@ import {
   pushNotification,
   useDocumentTitleWithNotifications,
 } from '@/components/ui/notifications';
+import { syncUpdateStatusFromServer } from '@/lib/appUpdateStore';
 import { listCachedDirs } from '@/lib/fsCache';
 import { isEditableKeyboardTarget } from '@/lib/keyboard';
 import { useI18n, type TranslateFn } from '@/lib/i18n';
@@ -652,6 +654,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     fileEditorDirtyRef.current = { dirty, path: activeFilePath };
   }, []);
 
+  const handleBeforeUpdateRestart = useCallback(async () => {
+    if (fileEditorDirtyRef.current.dirty) {
+      throw new Error('unsaved_file_edits');
+    }
+  }, []);
+
   const commitSwitchTab = useCallback(
     (next: SiteTab, fromUser = true, nextFilesView?: FileManagerSubView) => {
       if (fromUser) {
@@ -979,6 +987,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         setGroups(grpRes.groups || []);
         setAllSites(sitesRes.sites || []);
         setWorkspace(wsRes);
+        void syncUpdateStatusFromServer();
         setSiteDeleted(false);
         setLoadErrorRaw(null);
         setLoadError('');
@@ -1131,6 +1140,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         if (!deletedRef.current) {
           fetchSite(true).catch(() => {});
         }
+      } else if (msg.type === 'app-update-changed') {
+        void syncUpdateStatusFromServer();
       } else if (msg.type === 'site-window-query') {
         postSyncMessage({ type: 'site-window-hello', siteId });
       } else if (msg.type === 'site-window-ping') {
@@ -3107,6 +3118,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             </div>
 
             <TooltipGroup side="bottom" sideOffset={4} className="flex shrink-0 items-center gap-2">
+              <UpdateHeaderButton
+                currentVersion={workspace?.app_version}
+                beforeRestart={handleBeforeUpdateRestart}
+              />
               {site && (
                 <ConnectionInspectorPopover
                   site={site}

@@ -31,21 +31,17 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await page.goto(server.baseURL);
     await expect(page.getByTestId('home-view')).toBeVisible();
 
-    // Header no longer displays GitHub, locale switcher, or theme switcher
+    // Header no longer displays GitHub, locale switcher, theme switcher, or duplicate Settings button
     await expect(page.getByTestId('github-link')).toHaveCount(0);
     await expect(page.getByTestId('locale-switcher')).toHaveCount(0);
     await expect(page.getByTestId('theme-switcher')).toHaveCount(0);
+    await expect(page.getByTestId('header-settings-btn')).toHaveCount(0);
 
-    // Verify Settings navigation button lives inside SidebarFooter
+    // Verify Settings navigation button lives inside SidebarFooter and opens Settings
     const footerSettings = page.locator('[data-slot="sidebar-footer"] [data-testid="nav-settings"]');
     await expect(footerSettings).toBeVisible();
-
-    // Open Settings via top-right Settings button
-    const headerSettingsBtn = page.getByTestId('header-settings-btn');
-    await expect(headerSettingsBtn).toBeVisible();
-    await headerSettingsBtn.click();
+    await footerSettings.click();
     await expect(page.getByTestId('settings-view')).toBeVisible();
-    await expect(headerSettingsBtn).toHaveAttribute('aria-pressed', 'true');
     await expect(footerSettings).toHaveAttribute('aria-current', 'page');
     await expect(page.getByTestId('settings-pane-appearance')).toBeVisible();
 
@@ -876,6 +872,37 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       ]);
       await expect(page.getByTestId('settings-updates-section')).toBeVisible();
       await expect(page.getByTestId('about-version-value')).not.toBeEmpty();
+      await expect(page.getByTestId('settings-about-meta')).not.toContainText('Version');
+
+      // Update proxy controls are removed; auto-check defaults to On and persists Off/On toggles.
+      await expect(page.getByTestId('settings-updates-proxy-input')).toHaveCount(0);
+      await expect(page.getByTestId('settings-updates-proxy-toggle')).toHaveCount(0);
+      await expect(page.getByTestId('settings-updates-autocheck-on')).toHaveAttribute(
+        'aria-checked',
+        'true'
+      );
+      await Promise.all([
+        page.waitForResponse(
+          (res) =>
+            res.url().includes('/api/updates/settings') && res.request().method() === 'PUT' && res.ok()
+        ),
+        page.getByTestId('settings-updates-autocheck-off').click(),
+      ]);
+      await expect(page.getByTestId('settings-updates-autocheck-off')).toHaveAttribute(
+        'aria-checked',
+        'true'
+      );
+      await Promise.all([
+        page.waitForResponse(
+          (res) =>
+            res.url().includes('/api/updates/settings') && res.request().method() === 'PUT' && res.ok()
+        ),
+        page.getByTestId('settings-updates-autocheck-on').click(),
+      ]);
+      await expect(page.getByTestId('settings-updates-autocheck-on')).toHaveAttribute(
+        'aria-checked',
+        'true'
+      );
 
       // Ensure stable channel reports no release, then switch to preview channel and verify v9.9.0-rc.1.
       const stableItem = page.getByTestId('settings-updates-channel-stable');
@@ -906,18 +933,20 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       await expect(page.getByTestId('settings-updates-result')).toContainText('v9.9.0-rc.1');
       await expect(page.getByTestId('settings-updates-result')).not.toContainText('Install');
       await expect(page.getByTestId('settings-updates-result')).not.toContainText('xattr -cr');
-      await expect(page.getByTestId('settings-updates-release-link')).toHaveAttribute(
-        'href',
-        'https://github.com/ReaJason/No-One/releases/tag/v9.9.0-rc.1'
-      );
+      await expect(page.getByTestId('settings-updates-release-link')).toHaveCount(0);
 
-      // Header update button appears with target + current version and rendered Markdown changelog.
+      // Header update button appears with target version + current version and rendered Markdown changelog.
       const headerUpdateBtn = page.getByTestId('header-update-btn');
       await expect(headerUpdateBtn).toBeVisible();
+      await expect(headerUpdateBtn).toContainText('v9.9.0-rc.1');
       await headerUpdateBtn.click();
       await expect(page.getByTestId('header-update-popover')).toBeVisible();
       await expect(page.getByTestId('header-update-title')).toContainText('v9.9.0-rc.1');
       await expect(page.getByTestId('header-update-current-version')).not.toBeEmpty();
+      await expect(page.getByTestId('header-update-release-link')).toHaveAttribute(
+        'href',
+        'https://github.com/ReaJason/No-One/releases/tag/v9.9.0-rc.1'
+      );
       const headerNotes = page.getByTestId('header-update-notes');
       await expect(headerNotes).toContainText('rendered update popover');
       await expect(headerNotes).not.toContainText('Install');
@@ -941,6 +970,17 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       await expect(headerNotes).not.toContainText('安装');
       await page.getByTestId('header-update-later-btn').click();
       await page.getByTestId('locale-option-system').click();
+
+      // Switching back from preview to stable immediately clears stale preview results and header pill.
+      await page.getByTestId('settings-tab-about').click();
+      await Promise.all([
+        page.waitForResponse(
+          (res) => res.url().includes('/api/updates/settings') && res.request().method() === 'PUT' && res.ok()
+        ),
+        page.getByTestId('settings-updates-channel-stable').click(),
+      ]);
+      await expect(page.getByTestId('settings-updates-result')).toHaveCount(0);
+      await expect(page.getByTestId('header-update-btn')).toHaveCount(0);
 
       expect(pageErrors).toEqual([]);
       expect(unexpectedConsoleErrors).toEqual([]);

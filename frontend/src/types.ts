@@ -960,7 +960,7 @@ export interface UpdateStatus {
   prerelease: boolean;
   released: boolean;
   channel: UpdateChannel;
-  proxy_url: string;
+  auto_check: boolean;
   public_key_configured: boolean;
   target: UpdateInstallTarget;
   last_check?: UpdateCheckResult;

@@ -22,7 +22,7 @@ import {
 import { cn } from 'cn';
 
 import { api, classifyError, formatErrorMessage, type SessionSource } from '@/api';
-import { ReleaseNotesMarkdown } from '@/components/ReleaseNotesMarkdown';
+import { formatBytes } from '@/components/diagnostics/formatters';
 import { OpsecSettingsPane } from '@/components/settings/OpsecSettingsPane';
 import { ProcessTagRulesPane } from '@/components/settings/ProcessTagRulesPane';
 import { ProxyPresetsPane } from '@/components/settings/ProxyPresetsPane';
@@ -78,6 +78,7 @@ import {
 } from '@/lib/appUpdateStore';
 import { useI18n, type I18nKey } from '@/lib/i18n';
 import type { SettingsTab } from '@/lib/settingsTabs';
+import { formatRelativeTime } from '@/lib/time';
 import { exportWorkspaceDatabase } from '@/lib/workspaceExport';
 import {
   CHUNK_MAX_RETRIES_PRESETS,
@@ -95,7 +96,7 @@ import {
   loadTransferSettings,
   saveTransferSettings,
 } from '@/lib/transferSettings';
-import type { ThemeMode } from '@/lib/windowSync';
+import { postSyncMessage, type ThemeMode } from '@/lib/windowSync';
 import type {
   FileTransferSettings,
   JavaGenStatus,
@@ -584,7 +585,6 @@ export const SettingsView: React.FC<Props> = ({
   const [savingJavaPath, setSavingJavaPath] = useState(false);
   const [javaPathError, setJavaPathError] = useState('');
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
-  const [updateProxyDraft, setUpdateProxyDraft] = useState('');
   const [savingUpdateSettings, setSavingUpdateSettings] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
@@ -645,7 +645,6 @@ export const SettingsView: React.FC<Props> = ({
       .then((status) => {
         if (!active) return;
         setUpdateStatus(status);
-        setUpdateProxyDraft(status.proxy_url ?? '');
         applyServerUpdateStatus(status);
       })
       .catch((err) => {
@@ -732,18 +731,17 @@ export const SettingsView: React.FC<Props> = ({
     }
   }
 
-  async function handleSaveUpdateSettings(channel: UpdateChannel, proxyURL: string) {
+  async function handleSaveUpdateSettings(channel: UpdateChannel, autoCheck: boolean) {
     setSavingUpdateSettings(true);
     setUpdateError('');
     try {
       const status = await api.saveUpdateSettings({
         channel,
-        proxy_url: proxyURL.trim(),
+        auto_check: autoCheck,
       });
       setUpdateStatus(status);
-      setUpdateProxyDraft(status.proxy_url ?? '');
       applyServerUpdateStatus(status);
-      pushToast(t('settings.updates_saved_toast'), 'success');
+      postSyncMessage({ type: 'app-update-changed' });
     } catch (err) {
       setUpdateError(formatErrorMessage(classifyError(err, locale), locale));
     } finally {
@@ -758,6 +756,7 @@ export const SettingsView: React.FC<Props> = ({
       const status = await api.checkUpdates(true);
       setUpdateStatus(status);
       applyServerUpdateStatus(status);
+      postSyncMessage({ type: 'app-update-changed' });
     } catch (err) {
       setUpdateError(formatErrorMessage(classifyError(err, locale), locale));
     } finally {
@@ -770,6 +769,7 @@ export const SettingsView: React.FC<Props> = ({
     setUpdateError('');
     try {
       await startAppUpdateDownload(version);
+      postSyncMessage({ type: 'app-update-changed' });
     } catch (err) {
       setUpdateError(formatErrorMessage(classifyError(err, locale), locale));
     } finally {
@@ -780,10 +780,18 @@ export const SettingsView: React.FC<Props> = ({
   async function handleRestartReadyUpdate() {
     try {
       const result = await restartAppUpdate();
+      postSyncMessage({ type: 'app-update-changed' });
       const displayVer = result.version.startsWith('v') ? result.version : `v${result.version}`;
       pushToast(t('settings.updates_installed_toast', { version: displayVer }), 'success');
     } catch {
       pushToast(t('updates.save_failed'), 'error');
+    }
+  }
+
+  async function handleCopyUpgradeCommand(command: string) {
+    if (!command) return;
+    if (await copyText(command)) {
+      pushToast(t('common.copied'), 'success', 1800);
     }
   }
 
@@ -792,25 +800,32 @@ export const SettingsView: React.FC<Props> = ({
       ? appUpdate.version
       : `v${appUpdate.version}`
     : '';
+  const isUpdateLivePhase = checkingUpdates || appUpdateBusy || appUpdate.phase === 'ready';
   let appUpdateMessage = '';
-  if (appUpdate.phase === 'checking') {
+  if (checkingUpdates || appUpdate.phase === 'checking') {
     appUpdateMessage = t('updates.status_checking');
   } else if (appUpdate.phase === 'downloading') {
-    appUpdateMessage = t('updates.status_downloading', {
-      version: appUpdateVersion,
-      percent: appUpdate.percent,
-    });
+    appUpdateMessage =
+      appUpdate.totalBytes > 0
+        ? t('settings.updates_downloading_bytes', {
+            version: appUpdateVersion,
+            downloaded: formatBytes(appUpdate.downloadedBytes),
+            total: formatBytes(appUpdate.totalBytes),
+            percent: appUpdate.percent,
+          })
+        : t('updates.status_downloading', {
+            version: appUpdateVersion,
+            percent: appUpdate.percent,
+          });
   } else if (appUpdate.phase === 'verifying') {
     appUpdateMessage = t('updates.status_verifying');
   } else if (appUpdate.phase === 'installing') {
     appUpdateMessage = t('updates.status_installing');
   } else if (appUpdate.phase === 'ready') {
     appUpdateMessage = t('updates.status_ready', { version: appUpdateVersion });
-  } else if (appUpdate.phase === 'latest' && appUpdate.manual && !updateStatus?.last_check) {
-    appUpdateMessage = t('updates.status_latest');
-  } else if (appUpdate.phase === 'error' && appUpdate.manual) {
-    appUpdateMessage = t('updates.status_error', { error: appUpdate.error });
   }
+  const effectiveUpdateError =
+    updateError || (appUpdate.phase === 'error' && appUpdate.manual ? appUpdate.error : '');
 
   const tabs: Array<{ id: SettingsTab; label: string; icon: typeof PaintBoardIcon }> = [
     { id: 'appearance', label: t('settings.tab_appearance'), icon: PaintBoardIcon },
@@ -844,9 +859,7 @@ export const SettingsView: React.FC<Props> = ({
   const isDefaultAppearance = isDefaultAppearanceSettings(appearance);
   const displayVersion = workspace?.app_version?.trim() || updateStatus?.current_version || 'dev';
   const displayCommit = workspace?.git_commit?.trim() || updateStatus?.git_commit || '';
-  const isReleasedVersion = Boolean(workspace?.released ?? updateStatus?.released);
   const isPrereleaseVersion = Boolean(workspace?.prerelease ?? updateStatus?.prerelease);
-  const displayVersionBadge = isReleasedVersion ? `v${displayVersion}` : displayVersion;
   const runtimeModeLabel = workspace?.desktop_mode
     ? t('settings.about_mode_desktop')
     : sessionSource === 'dev_browser' || workspace?.dev_mode
@@ -1045,52 +1058,54 @@ export const SettingsView: React.FC<Props> = ({
                 title={t('settings.accent_title')}
                 description={t('settings.accent_desc')}
                 control={
-                  <div
-                    role="radiogroup"
-                    aria-labelledby="settings-accent-label"
-                    data-testid="appearance-accent-group"
-                    className="flex items-center gap-3 py-1"
-                  >
-                    {ACCENT_OPTIONS.map((opt, idx) => {
-                      const checked = appearance.accent === opt.id;
-                      const label = t(ACCENT_LABEL_KEYS[opt.id]);
-                      const hasSelection =
-                        ACCENT_OPTIONS.some((o) => o.id === appearance.accent) ||
-                        isCustomAccent(appearance.accent);
-                      return (
-                        <TooltipLabel key={opt.id} content={label} side="top">
-                          <button
-                            ref={(el) => {
-                              accentRadioRefs.current[idx] = el;
-                            }}
-                            type="button"
-                            role="radio"
-                            tabIndex={checked || (!hasSelection && idx === 0) ? 0 : -1}
-                            aria-checked={checked}
-                            aria-label={label}
-                            data-testid={`accent-option-${opt.id}`}
-                            style={{ backgroundColor: opt.swatch }}
-                            onClick={() => onUpdateAppearance({ accent: opt.id })}
-                            onKeyDown={(e) => handleAccentRadioKeyDown(idx, e)}
-                            className={cn(
-                              'size-6 shrink-0 cursor-pointer rounded-full border-0 transition-transform outline-none hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-                              checked &&
-                                'shadow-[0_0_0_2px_var(--background),0_0_0_4px_var(--foreground)]'
-                            )}
-                          />
-                        </TooltipLabel>
-                      );
-                    })}
-                    <CustomAccentPicker
-                      value={appearance.accent}
-                      onSelect={(hex) => onUpdateAppearance({ accent: hex })}
-                      tabIndex={isCustomAccent(appearance.accent) ? 0 : -1}
-                      triggerButtonRef={(el) => {
-                        accentRadioRefs.current[ACCENT_OPTIONS.length] = el;
-                      }}
-                      onRadioKeyDown={(e) => handleAccentRadioKeyDown(ACCENT_OPTIONS.length, e)}
-                    />
-                  </div>
+                  <TooltipGroup tight side="top" sideOffset={4}>
+                    <div
+                      role="radiogroup"
+                      aria-labelledby="settings-accent-label"
+                      data-testid="appearance-accent-group"
+                      className="flex items-center gap-3 py-1"
+                    >
+                      {ACCENT_OPTIONS.map((opt, idx) => {
+                        const checked = appearance.accent === opt.id;
+                        const label = t(ACCENT_LABEL_KEYS[opt.id]);
+                        const hasSelection =
+                          ACCENT_OPTIONS.some((o) => o.id === appearance.accent) ||
+                          isCustomAccent(appearance.accent);
+                        return (
+                          <TooltipLabel key={opt.id} content={label} side="top">
+                            <button
+                              ref={(el) => {
+                                accentRadioRefs.current[idx] = el;
+                              }}
+                              type="button"
+                              role="radio"
+                              tabIndex={checked || (!hasSelection && idx === 0) ? 0 : -1}
+                              aria-checked={checked}
+                              aria-label={label}
+                              data-testid={`accent-option-${opt.id}`}
+                              style={{ backgroundColor: opt.swatch }}
+                              onClick={() => onUpdateAppearance({ accent: opt.id })}
+                              onKeyDown={(e) => handleAccentRadioKeyDown(idx, e)}
+                              className={cn(
+                                'size-6 shrink-0 cursor-pointer rounded-full border-0 transition-transform outline-none hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
+                                checked &&
+                                  'shadow-[0_0_0_2px_var(--background),0_0_0_4px_var(--foreground)]'
+                              )}
+                            />
+                          </TooltipLabel>
+                        );
+                      })}
+                      <CustomAccentPicker
+                        value={appearance.accent}
+                        onSelect={(hex) => onUpdateAppearance({ accent: hex })}
+                        tabIndex={isCustomAccent(appearance.accent) ? 0 : -1}
+                        triggerButtonRef={(el) => {
+                          accentRadioRefs.current[ACCENT_OPTIONS.length] = el;
+                        }}
+                        onRadioKeyDown={(e) => handleAccentRadioKeyDown(ACCENT_OPTIONS.length, e)}
+                      />
+                    </div>
+                  </TooltipGroup>
                 }
               />
 
@@ -1680,374 +1695,369 @@ export const SettingsView: React.FC<Props> = ({
           </section>
         )}
 
-        {activeTab === 'about' && (
-          <section data-testid="settings-pane-about" className="flex max-w-settings flex-col gap-6">
-            <div className="flex items-center gap-4">
-              <NoOneBrandMark />
-              <div className="flex min-w-0 flex-col gap-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="font-heading text-lg font-bold tracking-tight text-foreground">
-                    NoOne
-                  </h2>
-                  <Badge
-                    variant="secondary"
-                    data-testid="about-version-badge"
-                    className="font-mono text-2xs tabular-nums"
-                  >
-                    {displayVersionBadge}
-                  </Badge>
-                  {isPrereleaseVersion && (
-                    <Badge
-                      variant="outline"
-                      data-testid="about-prerelease-badge"
-                      className="font-mono text-3xs"
-                    >
-                      {t('settings.about_prerelease_badge')}
-                    </Badge>
-                  )}
-                  {workspace?.dev_mode && (
-                    <Badge variant="outline" className="font-mono text-3xs">
-                      DEV
-                    </Badge>
-                  )}
-                </div>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  {t('settings.about_tagline')}
-                </p>
-              </div>
-            </div>
+        {activeTab === 'about' &&
+          (() => {
+            const activeUpdateChannel: UpdateChannel =
+              updateStatus?.channel ?? (isPrereleaseVersion ? 'preview' : 'stable');
+            const autoCheckEnabled = updateStatus?.auto_check ?? true;
+            const lastCheck = updateStatus?.last_check ?? null;
+            const hasCheckResult = Boolean(lastCheck) && !isUpdateLivePhase;
+            const isUpdateAvailable = Boolean(lastCheck?.update_available);
 
-            <dl
-              data-testid="settings-about-meta"
-              className="grid grid-cols-1 gap-x-6 gap-y-2 border-y border-border/70 py-4 text-xs sm:grid-cols-[max-content_1fr]"
-            >
-              <dt className="text-muted-foreground">{t('settings.about_version')}</dt>
-              <dd
-                data-testid="about-version-value"
-                className="font-mono tabular-nums text-foreground"
+            return (
+              <section
+                data-testid="settings-pane-about"
+                className="flex max-w-settings flex-col gap-6"
               >
-                {displayVersion}
-              </dd>
-
-              {displayCommit && (
-                <>
-                  <dt className="text-muted-foreground">{t('settings.about_commit')}</dt>
-                  <dd
-                    data-testid="about-commit-value"
-                    className="font-mono tabular-nums text-foreground"
-                  >
-                    {displayCommit}
-                  </dd>
-                </>
-              )}
-
-              <dt className="text-muted-foreground">{t('settings.about_runtime_mode')}</dt>
-              <dd className="text-foreground">{runtimeModeLabel}</dd>
-
-              <dt className="text-muted-foreground">{t('settings.about_protocol')}</dt>
-              <dd className="font-mono text-foreground">NNEP/4.0</dd>
-
-              {workspace && (
-                <>
-                  <dt className="text-muted-foreground">{t('settings.about_schema')}</dt>
-                  <dd className="font-mono tabular-nums text-foreground">
-                    v{workspace.user_version}
-                  </dd>
-                </>
-              )}
-
-              <dt className="text-muted-foreground">{t('settings.about_repository')}</dt>
-              <dd className="flex flex-wrap items-center gap-2">
-                <a
-                  href={GITHUB_REPO_URL}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label="GitHub"
-                  data-testid="github-link"
-                  className="inline-flex items-center gap-1 font-medium text-primary transition-colors hover:underline focus-visible:rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                >
-                  <HugeiconsIcon icon={GithubIcon} strokeWidth={2} className="size-4 shrink-0" />
-                  <span>GitHub</span>
-                  <span className="font-mono text-2xs text-muted-foreground">ReaJason/No-One</span>
-                  <HugeiconsIcon
-                    icon={ArrowUpRight01Icon}
-                    strokeWidth={2}
-                    className="size-3 shrink-0 text-muted-foreground"
-                  />
-                </a>
-              </dd>
-
-              <dt className="text-muted-foreground">{t('settings.about_feedback')}</dt>
-              <dd>
-                <a
-                  href={GITHUB_ISSUES_URL}
-                  target="_blank"
-                  rel="noreferrer"
-                  data-testid="about-issues-link"
-                  className="inline-flex items-center gap-1 font-medium text-primary transition-colors hover:underline focus-visible:rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                >
-                  <span>{t('settings.about_issues')}</span>
-                  <HugeiconsIcon
-                    icon={ArrowUpRight01Icon}
-                    strokeWidth={2}
-                    className="size-3 shrink-0 text-muted-foreground"
-                  />
-                </a>
-              </dd>
-            </dl>
-
-            <div
-              data-testid="settings-updates-section"
-              className="flex flex-col gap-4 rounded-3xl border border-border/80 bg-card p-6"
-            >
-              <div className="text-sm font-semibold text-foreground">
-                {t('settings.updates_title')}
-              </div>
-
-              <SettingRow
-                id="settings-updates-channel-label"
-                title={t('settings.updates_channel_title')}
-                description={t('settings.updates_channel_desc')}
-                control={
-                  <SegmentedControl
-                    size="sm"
-                    value={updateStatus?.channel ?? (isPrereleaseVersion ? 'preview' : 'stable')}
-                    aria-labelledby="settings-updates-channel-label"
-                    data-testid="settings-updates-channel"
-                    onValueChange={(next) => {
-                      if (next === 'stable' || next === 'preview') {
-                        void handleSaveUpdateSettings(next, updateProxyDraft);
-                      }
-                    }}
-                  >
-                    <SegmentedControlItem
-                      value="stable"
-                      data-testid="settings-updates-channel-stable"
-                    >
-                      {t('settings.updates_channel_stable')}
-                    </SegmentedControlItem>
-                    <SegmentedControlItem
-                      value="preview"
-                      data-testid="settings-updates-channel-preview"
-                    >
-                      {t('settings.updates_channel_preview')}
-                    </SegmentedControlItem>
-                  </SegmentedControl>
-                }
-              />
-
-              <div className="flex flex-col gap-2">
-                <div className="flex flex-col gap-1">
-                  <div className="text-1xs font-medium text-foreground">
-                    {t('settings.updates_proxy_title')}
-                  </div>
-                  <p className="text-xs leading-relaxed font-prose text-muted-foreground">
-                    {t('settings.updates_proxy_desc')}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Input
-                    size="sm"
-                    type="text"
-                    spellCheck={false}
-                    value={updateProxyDraft}
-                    aria-label={t('settings.updates_proxy_aria')}
-                    placeholder={t('settings.updates_proxy_placeholder')}
-                    data-testid="settings-updates-proxy-input"
-                    className="min-w-60 flex-1 font-mono text-xs"
-                    onChange={(e) => {
-                      setUpdateProxyDraft(e.target.value);
-                      if (updateError) setUpdateError('');
-                    }}
-                  />
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-testid="settings-updates-proxy-save-btn"
-                    disabled={savingUpdateSettings}
-                    onClick={() =>
-                      void handleSaveUpdateSettings(
-                        updateStatus?.channel ?? (isPrereleaseVersion ? 'preview' : 'stable'),
-                        updateProxyDraft
-                      )
-                    }
-                  >
-                    {t('settings.updates_proxy_save')}
-                  </Button>
-                </div>
-              </div>
-
-              <SettingRow
-                title={t('settings.updates_check_title')}
-                description={t('settings.updates_check_desc')}
-                border={false}
-                control={
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-testid="settings-updates-check-btn"
-                    disabled={checkingUpdates || installingUpdate || savingUpdateSettings}
-                    onClick={() => void handleCheckForUpdates()}
-                  >
-                    {checkingUpdates ? (
-                      <Spinner data-icon="inline-start" />
-                    ) : (
-                      <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-                    )}
-                    {checkingUpdates
-                      ? t('settings.updates_checking')
-                      : t('settings.updates_check_btn')}
-                  </Button>
-                }
-              />
-
-              {updateError && (
-                <p
-                  data-testid="settings-updates-error"
-                  className="text-xs leading-relaxed text-destructive"
-                >
-                  {updateError}
-                </p>
-              )}
-
-              {appUpdateMessage && (
-                <div
-                  role="status"
-                  data-testid="settings-updates-live-status"
-                  className="flex flex-col gap-2 rounded-lg border border-border/70 bg-muted/35 p-3 text-xs"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      {appUpdateBusy && <Spinner />}
-                      <span
-                        className={cn(
-                          appUpdate.phase === 'error'
-                            ? 'text-destructive'
-                            : 'font-medium text-foreground'
-                        )}
-                      >
-                        {appUpdateMessage}
-                      </span>
+                <div className="flex items-center gap-4">
+                  <NoOneBrandMark />
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="font-heading text-lg font-bold tracking-tight text-foreground">
+                        NoOne
+                      </h2>
+                      {isPrereleaseVersion && (
+                        <Badge
+                          variant="outline"
+                          data-testid="about-prerelease-badge"
+                          className="rounded-full font-mono text-3xs"
+                        >
+                          <span>{t('settings.about_prerelease_badge')}</span>
+                        </Badge>
+                      )}
+                      {workspace?.dev_mode && (
+                        <Badge variant="outline" className="rounded-full font-mono text-3xs">
+                          <span>DEV</span>
+                        </Badge>
+                      )}
                     </div>
-                    {appUpdate.phase === 'ready' && (
-                      <Button
-                        type="button"
-                        size="xs"
-                        data-testid="settings-updates-restart-btn"
-                        onClick={() => void handleRestartReadyUpdate()}
-                      >
-                        {t('updates.restart_btn')}
-                      </Button>
-                    )}
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      {t('settings.about_tagline')}
+                    </p>
                   </div>
-                  {(appUpdate.phase === 'downloading' ||
-                    appUpdate.phase === 'verifying' ||
-                    appUpdate.phase === 'installing') && (
-                    <Progress value={appUpdate.percent} data-testid="settings-updates-progress" />
-                  )}
                 </div>
-              )}
 
-              {updateStatus?.last_check && (
-                <div
-                  data-testid="settings-updates-result"
-                  className="flex flex-col gap-2 rounded-lg border border-border/70 bg-muted/35 p-3 text-xs"
-                >
-                  {updateStatus.last_check.no_release ? (
-                    <p className="text-muted-foreground">{t('settings.updates_no_release')}</p>
-                  ) : !updateStatus.last_check.update_available ? (
-                    <p className="font-medium text-foreground">{t('updates.status_latest')}</p>
-                  ) : (
-                    <>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-foreground">
-                          {t('settings.updates_available', {
-                            version:
-                              updateStatus.last_check.latest_tag ||
-                              updateStatus.last_check.latest_version ||
-                              '',
+                <div data-testid="settings-updates-section" className="flex flex-col gap-3">
+                  <div
+                    data-testid={hasCheckResult ? 'settings-updates-result' : undefined}
+                    className="flex flex-col gap-3"
+                  >
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs">
+                      <span
+                        data-testid="about-version-value"
+                        className="font-medium text-foreground tabular-nums"
+                      >
+                        {t('settings.about_version_inline', { version: displayVersion })}
+                      </span>
+
+                      {isUpdateLivePhase ? (
+                        <div
+                          role="status"
+                          data-testid="settings-updates-live-status"
+                          className="inline-flex flex-wrap items-center gap-2"
+                        >
+                          {appUpdate.phase === 'ready' ? (
+                            <Badge variant="success" className="rounded-full">
+                              <span>{appUpdateMessage}</span>
+                            </Badge>
+                          ) : (
+                            <span className="inline-flex items-center gap-2 text-muted-foreground">
+                              <Spinner />
+                              <span>{appUpdateMessage}</span>
+                            </span>
+                          )}
+                        </div>
+                      ) : lastCheck ? (
+                        lastCheck.no_release ? (
+                          <Badge variant="secondary" className="rounded-full text-muted-foreground">
+                            <span>{t('settings.updates_no_release')}</span>
+                          </Badge>
+                        ) : !lastCheck.update_available ? (
+                          <Badge variant="success" className="rounded-full">
+                            <span>{t('settings.updates_up_to_date_badge')}</span>
+                          </Badge>
+                        ) : (
+                          <div className="inline-flex flex-wrap items-center gap-2">
+                            <Badge variant="info" className="rounded-full">
+                              <span>
+                                {t('settings.updates_available_badge', {
+                                  version: lastCheck.latest_tag || lastCheck.latest_version || '',
+                                })}
+                              </span>
+                            </Badge>
+                            {lastCheck.signed && (
+                              <Badge
+                                variant="secondary"
+                                className="rounded-full font-mono text-3xs"
+                              >
+                                <span>{t('settings.updates_signed_badge')}</span>
+                              </Badge>
+                            )}
+                          </div>
+                        )
+                      ) : (
+                        <Badge variant="secondary" className="rounded-full text-muted-foreground">
+                          <span>{t('settings.updates_not_checked_badge')}</span>
+                        </Badge>
+                      )}
+
+                      {!isUpdateLivePhase && lastCheck?.checked_at && (
+                        <span className="text-muted-foreground tabular-nums">
+                          {t('settings.updates_checked_at_inline', {
+                            time: formatRelativeTime(lastCheck.checked_at, locale),
                           })}
                         </span>
-                        {updateStatus.last_check.signed && (
-                          <Badge variant="secondary" className="font-mono text-3xs">
-                            {t('settings.updates_signed_badge')}
-                          </Badge>
-                        )}
-                      </div>
-                      {updateStatus.last_check.asset_name && (
-                        <span className="font-mono text-2xs text-muted-foreground">
-                          {updateStatus.last_check.asset_name}
-                        </span>
                       )}
-                      {updateStatus.last_check.notes && (
-                        <ReleaseNotesMarkdown
-                          content={updateStatus.last_check.notes}
-                          className="pt-1"
-                        />
+
+                      {appUpdate.phase === 'ready' && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          data-testid="settings-updates-restart-btn"
+                          onClick={() => void handleRestartReadyUpdate()}
+                        >
+                          <HugeiconsIcon
+                            icon={RefreshIcon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
+                          {t('updates.restart_btn')}
+                        </Button>
                       )}
-                      <div className="flex flex-wrap items-center gap-2 pt-1">
-                        {updateStatus.target.can_self_update &&
-                          updateStatus.last_check.latest_version &&
-                          appUpdate.phase !== 'ready' && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              data-testid="settings-updates-install-btn"
-                              disabled={installingUpdate || appUpdateBusy}
-                              onClick={() =>
-                                void handleInstallUpdate(
-                                  updateStatus.last_check?.latest_version || ''
-                                )
-                              }
-                            >
-                              {installingUpdate || appUpdateBusy
-                                ? t('settings.updates_installing')
-                                : t('updates.download_btn')}
-                            </Button>
-                          )}
-                        {updateStatus.last_check.release_url && (
-                          <a
-                            href={updateStatus.last_check.release_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            data-testid="settings-updates-release-link"
-                            className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+
+                      {hasCheckResult &&
+                        isUpdateAvailable &&
+                        updateStatus?.target.can_self_update &&
+                        lastCheck?.latest_version && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            data-testid="settings-updates-install-btn"
+                            disabled={installingUpdate || appUpdateBusy}
+                            onClick={() => void handleInstallUpdate(lastCheck.latest_version || '')}
                           >
-                            <span>{t('settings.updates_open_release')}</span>
                             <HugeiconsIcon
-                              icon={ArrowUpRight01Icon}
+                              icon={Download01Icon}
                               strokeWidth={2}
-                              className="size-3 shrink-0"
+                              data-icon="inline-start"
                             />
-                          </a>
+                            {installingUpdate || appUpdateBusy
+                              ? t('settings.updates_installing')
+                              : t('updates.download_btn')}
+                          </Button>
                         )}
-                      </div>
-                      {!updateStatus.target.can_self_update && (
-                        <p className="text-muted-foreground">
-                          {updateStatus.target.self_update_disabled_reason === 'package_manager'
-                            ? t('settings.updates_disabled_pkg', {
-                                manager: updateStatus.target.managed_by || 'package manager',
-                                command: updateStatus.target.managed_upgrade_command || '',
-                              })
-                            : updateStatus.target.self_update_disabled_reason ===
-                                'read_only_install'
-                              ? t('settings.updates_disabled_readonly')
-                              : t('settings.updates_disabled_dev')}
-                        </p>
+
+                      {hasCheckResult &&
+                        isUpdateAvailable &&
+                        !updateStatus?.target.can_self_update &&
+                        updateStatus?.target.managed_upgrade_command && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            data-testid="settings-updates-copy-cmd-btn"
+                            onClick={() =>
+                              void handleCopyUpgradeCommand(
+                                updateStatus.target.managed_upgrade_command || ''
+                              )
+                            }
+                          >
+                            <HugeiconsIcon
+                              icon={Copy01Icon}
+                              strokeWidth={2}
+                              data-icon="inline-start"
+                            />
+                            {t('updates.copy_upgrade_cmd')}
+                          </Button>
+                        )}
+
+                      {!isUpdateLivePhase && (
+                        <button
+                          type="button"
+                          data-testid="settings-updates-check-btn"
+                          disabled={
+                            checkingUpdates ||
+                            installingUpdate ||
+                            appUpdateBusy ||
+                            savingUpdateSettings
+                          }
+                          onClick={() => void handleCheckForUpdates()}
+                          className="cursor-pointer text-xs font-medium text-primary underline-offset-4 transition-colors hover:underline focus-visible:rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50"
+                        >
+                          {t('settings.updates_check_btn')}
+                        </button>
                       )}
+                    </div>
+
+                    {(appUpdate.phase === 'downloading' ||
+                      appUpdate.phase === 'verifying' ||
+                      appUpdate.phase === 'installing') && (
+                      <Progress
+                        value={appUpdate.percent}
+                        data-testid="settings-updates-progress"
+                        className="max-w-md"
+                      />
+                    )}
+
+                    {effectiveUpdateError && (
+                      <p
+                        data-testid="settings-updates-error"
+                        className="text-xs leading-relaxed text-destructive"
+                      >
+                        {effectiveUpdateError}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-4">
+                  <SettingRow
+                    border
+                    id="settings-updates-autocheck-label"
+                    title={t('settings.updates_autocheck_title')}
+                    description={t(
+                      autoCheckEnabled
+                        ? 'settings.updates_autocheck_on_desc'
+                        : 'settings.updates_autocheck_off_desc'
+                    )}
+                    control={
+                      <SegmentedControl
+                        size="sm"
+                        value={autoCheckEnabled ? 'on' : 'off'}
+                        aria-labelledby="settings-updates-autocheck-label"
+                        data-testid="settings-updates-autocheck"
+                        onValueChange={(next) => {
+                          if (next === 'on' || next === 'off') {
+                            void handleSaveUpdateSettings(activeUpdateChannel, next === 'on');
+                          }
+                        }}
+                      >
+                        <SegmentedControlItem
+                          value="off"
+                          data-testid="settings-updates-autocheck-off"
+                        >
+                          {t('settings.updates_autocheck_off')}
+                        </SegmentedControlItem>
+                        <SegmentedControlItem
+                          value="on"
+                          data-testid="settings-updates-autocheck-on"
+                        >
+                          {t('settings.updates_autocheck_on')}
+                        </SegmentedControlItem>
+                      </SegmentedControl>
+                    }
+                  />
+
+                  <SettingRow
+                    border
+                    id="settings-updates-channel-label"
+                    title={t('settings.updates_channel_title')}
+                    description={t(
+                      activeUpdateChannel === 'preview'
+                        ? 'settings.updates_channel_preview_desc'
+                        : 'settings.updates_channel_stable_desc'
+                    )}
+                    control={
+                      <SegmentedControl
+                        size="sm"
+                        value={activeUpdateChannel}
+                        aria-labelledby="settings-updates-channel-label"
+                        data-testid="settings-updates-channel"
+                        onValueChange={(next) => {
+                          if (next === 'stable' || next === 'preview') {
+                            void handleSaveUpdateSettings(next, autoCheckEnabled);
+                          }
+                        }}
+                      >
+                        <SegmentedControlItem
+                          value="stable"
+                          data-testid="settings-updates-channel-stable"
+                        >
+                          {t('settings.updates_channel_stable')}
+                        </SegmentedControlItem>
+                        <SegmentedControlItem
+                          value="preview"
+                          data-testid="settings-updates-channel-preview"
+                        >
+                          {t('settings.updates_channel_preview')}
+                        </SegmentedControlItem>
+                      </SegmentedControl>
+                    }
+                  />
+                </div>
+
+                <dl
+                  data-testid="settings-about-meta"
+                  className="grid grid-cols-1 gap-x-8 gap-y-3 text-xs sm:grid-cols-[120px_minmax(0,1fr)]"
+                >
+                  {displayCommit && (
+                    <>
+                      <dt className="text-muted-foreground">{t('settings.about_commit')}</dt>
+                      <dd
+                        data-testid="about-commit-value"
+                        className="font-mono tabular-nums text-foreground"
+                      >
+                        {displayCommit}
+                      </dd>
                     </>
                   )}
-                </div>
-              )}
-            </div>
 
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {t('settings.about_description')}
-            </p>
-          </section>
-        )}
+                  <dt className="text-muted-foreground">{t('settings.about_runtime_mode')}</dt>
+                  <dd className="text-foreground">{runtimeModeLabel}</dd>
+
+                  <dt className="text-muted-foreground">{t('settings.about_protocol')}</dt>
+                  <dd className="font-mono tabular-nums text-foreground">
+                    {workspace ? `NNEP/4.0 · SQLite v${workspace.user_version}` : 'NNEP/4.0'}
+                  </dd>
+
+                  <dt className="text-muted-foreground">{t('settings.about_runtimes')}</dt>
+                  <dd className="text-foreground">{t('settings.about_runtimes_value')}</dd>
+
+                  <dt className="text-muted-foreground">{t('settings.about_repository')}</dt>
+                  <dd>
+                    <a
+                      href={GITHUB_REPO_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label="GitHub"
+                      data-testid="github-link"
+                      className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 transition-colors hover:underline focus-visible:rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                    >
+                      <HugeiconsIcon
+                        icon={GithubIcon}
+                        strokeWidth={2}
+                        className="size-4 shrink-0"
+                      />
+                      <span>github.com/ReaJason/No-One</span>
+                      <HugeiconsIcon
+                        icon={ArrowUpRight01Icon}
+                        strokeWidth={2}
+                        className="size-3 shrink-0"
+                      />
+                    </a>
+                  </dd>
+
+                  <dt className="text-muted-foreground">{t('settings.about_feedback')}</dt>
+                  <dd>
+                    <a
+                      href={GITHUB_ISSUES_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      data-testid="about-issues-link"
+                      className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 transition-colors hover:underline focus-visible:rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                    >
+                      <span>{t('settings.about_issues')}</span>
+                      <HugeiconsIcon
+                        icon={ArrowUpRight01Icon}
+                        strokeWidth={2}
+                        className="size-3 shrink-0"
+                      />
+                    </a>
+                  </dd>
+                </dl>
+              </section>
+            );
+          })()}
       </ScrollArea>
     </div>
   );

@@ -22,11 +22,18 @@ type Status struct {
 	Prerelease          bool          `json:"prerelease"`
 	Released            bool          `json:"released"`
 	Channel             string        `json:"channel"`
-	ProxyURL            string        `json:"proxy_url"`
+	AutoCheck           bool          `json:"auto_check"`
 	PublicKeyConfigured bool          `json:"public_key_configured"`
 	Target              InstallTarget `json:"target"`
 	LastCheck           *CheckResult  `json:"last_check,omitempty"`
 	Progress            Progress      `json:"progress"`
+}
+
+type inflightCheck struct {
+	key  string
+	done chan struct{}
+	res  *CheckResult
+	err  error
 }
 
 type Manager struct {
@@ -37,6 +44,7 @@ type Manager struct {
 	progress      Progress
 	busy          bool
 	manual        bool
+	activeCheck   *inflightCheck
 	stagedVersion string
 	stagedWorkDir string
 	stagedHelper  *exec.Cmd
@@ -72,26 +80,52 @@ func (m *Manager) Target() InstallTarget {
 	return DetectInstallTarget(exePath, desktopGUI, buildinfo.EffectiveVersion())
 }
 
-func (m *Manager) Snapshot(channel, proxyURL string) Status {
+func cloneCheckResult(src *CheckResult) *CheckResult {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if len(src.ChangelogEntries) > 0 {
+		cp.ChangelogEntries = append([]ReleaseNoteEntry(nil), src.ChangelogEntries...)
+	}
+	return &cp
+}
+
+func (m *Manager) OnSettingsChanged(channel string) {
+	norm := NormalizeChannel(channel, buildinfo.EffectiveVersion())
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.busy || m.progress.Phase == "ready" {
+		return
+	}
+	if m.lastCheck != nil && m.lastCheck.Channel != norm {
+		m.lastCheck = nil
+		if m.progress.Phase != "idle" {
+			m.progress = Progress{Phase: "idle"}
+		}
+	}
+}
+
+func (m *Manager) Snapshot(channel string, autoCheck bool) Status {
 	cur := buildinfo.EffectiveVersion()
+	norm := NormalizeChannel(channel, cur)
 	m.mu.RLock()
 	var lastCopy *CheckResult
-	if m.lastCheck != nil {
-		cp := *m.lastCheck
-		if len(m.lastCheck.ChangelogEntries) > 0 {
-			cp.ChangelogEntries = append([]ReleaseNoteEntry(nil), m.lastCheck.ChangelogEntries...)
-		}
-		lastCopy = &cp
+	if m.lastCheck != nil && m.lastCheck.Channel == norm {
+		lastCopy = cloneCheckResult(m.lastCheck)
 	}
 	prog := m.progress
+	if lastCopy == nil && (prog.Phase == "available" || prog.Phase == "latest") {
+		prog = Progress{Phase: "idle"}
+	}
 	m.mu.RUnlock()
 	return Status{
 		CurrentVersion:      cur,
 		GitCommit:           buildinfo.EffectiveCommit(),
 		Prerelease:          buildinfo.IsPrerelease(cur),
 		Released:            buildinfo.IsReleased(cur),
-		Channel:             NormalizeChannel(channel, cur),
-		ProxyURL:            proxyURL,
+		Channel:             norm,
+		AutoCheck:           autoCheck,
 		PublicKeyConfigured: EffectivePublicKey() != "",
 		Target:              m.Target(),
 		LastCheck:           lastCopy,
@@ -99,53 +133,75 @@ func (m *Manager) Snapshot(channel, proxyURL string) Status {
 	}
 }
 
-func (m *Manager) Check(ctx context.Context, channel, proxyURL string) (*CheckResult, error) {
-	return m.CheckWithManual(ctx, channel, proxyURL, true)
+func (m *Manager) Check(ctx context.Context, channel string) (*CheckResult, error) {
+	return m.CheckWithManual(ctx, channel, true)
 }
 
-func (m *Manager) CheckWithManual(ctx context.Context, channel, proxyURL string, manual bool) (*CheckResult, error) {
+func (m *Manager) CheckWithManual(ctx context.Context, channel string, manual bool) (*CheckResult, error) {
+	norm := NormalizeChannel(channel, buildinfo.EffectiveVersion())
+	checkKey := norm
+
 	m.mu.Lock()
 	m.manual = m.manual || manual
+	if m.activeCheck != nil && m.activeCheck.key == checkKey {
+		m.progress.Manual = m.manual
+		inflight := m.activeCheck
+		m.mu.Unlock()
+		select {
+		case <-inflight.done:
+			return cloneCheckResult(inflight.res), inflight.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if m.busy || m.progress.Phase == "ready" {
 		m.progress.Manual = m.manual
-		var existing *CheckResult
-		if m.lastCheck != nil {
-			cp := *m.lastCheck
-			existing = &cp
-		}
+		existing := cloneCheckResult(m.lastCheck)
 		m.mu.Unlock()
 		return existing, nil
 	}
+	inflight := &inflightCheck{
+		key:  checkKey,
+		done: make(chan struct{}),
+	}
 	m.busy = true
+	m.activeCheck = inflight
 	m.progress = Progress{Phase: "checking", Manual: m.manual}
 	m.mu.Unlock()
 
+	var (
+		finalRes *CheckResult
+		finalErr error
+	)
 	defer func() {
+		inflight.res = cloneCheckResult(finalRes)
+		inflight.err = finalErr
 		m.mu.Lock()
 		m.busy = false
 		m.manual = false
+		if m.activeCheck == inflight {
+			m.activeCheck = nil
+		}
 		m.mu.Unlock()
+		close(inflight.done)
 	}()
 
 	res, err := Check(ctx, CheckOptions{
 		CurrentVersion: buildinfo.EffectiveVersion(),
-		Channel:        channel,
-		ProxyURL:       proxyURL,
+		Channel:        norm,
 		Target:         m.Target(),
 	})
 	if err != nil {
+		finalErr = err
 		m.mu.Lock()
 		m.progress = Progress{Phase: "error", Error: err.Error(), Manual: m.manual}
 		m.mu.Unlock()
 		return nil, err
 	}
 
+	finalRes = res
 	m.mu.Lock()
-	cp := *res
-	if len(res.ChangelogEntries) > 0 {
-		cp.ChangelogEntries = append([]ReleaseNoteEntry(nil), res.ChangelogEntries...)
-	}
-	m.lastCheck = &cp
+	m.lastCheck = cloneCheckResult(res)
 	if res.NoRelease || !res.UpdateAvailable {
 		m.progress = Progress{
 			Phase:   "latest",
@@ -164,12 +220,12 @@ func (m *Manager) CheckWithManual(ctx context.Context, channel, proxyURL string,
 	return res, nil
 }
 
-func (m *Manager) StartInstall(channel, proxyURL, expectedVersion string) Status {
+func (m *Manager) StartInstall(channel string, autoCheck bool, expectedVersion string) Status {
 	target := m.Target()
 	m.mu.Lock()
 	if m.busy || m.progress.Phase == "ready" {
 		m.mu.Unlock()
-		return m.Snapshot(channel, proxyURL)
+		return m.Snapshot(channel, autoCheck)
 	}
 	m.busy = true
 	m.manual = true
@@ -189,13 +245,13 @@ func (m *Manager) StartInstall(channel, proxyURL, expectedVersion string) Status
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
-		_, _ = m.runInstallLocked(ctx, target, channel, proxyURL, expectedVersion, false)
+		_, _ = m.runInstallLocked(ctx, target, channel, expectedVersion, false)
 	}()
 
-	return m.Snapshot(channel, proxyURL)
+	return m.Snapshot(channel, autoCheck)
 }
 
-func (m *Manager) Install(ctx context.Context, channel, proxyURL, expectedVersion string, relaunch bool) (*InstallResult, error) {
+func (m *Manager) Install(ctx context.Context, channel, expectedVersion string, relaunch bool) (*InstallResult, error) {
 	target := m.Target()
 	m.mu.Lock()
 	if m.busy {
@@ -218,14 +274,13 @@ func (m *Manager) Install(ctx context.Context, channel, proxyURL, expectedVersio
 		m.mu.Unlock()
 	}()
 
-	return m.runInstallLocked(ctx, target, channel, proxyURL, expectedVersion, relaunch)
+	return m.runInstallLocked(ctx, target, channel, expectedVersion, relaunch)
 }
 
-func (m *Manager) runInstallLocked(ctx context.Context, target InstallTarget, channel, proxyURL, expectedVersion string, relaunch bool) (*InstallResult, error) {
+func (m *Manager) runInstallLocked(ctx context.Context, target InstallTarget, channel, expectedVersion string, relaunch bool) (*InstallResult, error) {
 	checkRes, err := Check(ctx, CheckOptions{
 		CurrentVersion: buildinfo.EffectiveVersion(),
 		Channel:        channel,
-		ProxyURL:       proxyURL,
 		Target:         target,
 	})
 	if err != nil {
@@ -252,7 +307,6 @@ func (m *Manager) runInstallLocked(ctx context.Context, target InstallTarget, ch
 	res, err := Install(ctx, InstallOptions{
 		CheckResult: checkRes,
 		Target:      target,
-		ProxyURL:    proxyURL,
 		Relaunch:    relaunch,
 		OnProgress: func(p Progress) {
 			p.Manual = true

@@ -19,6 +19,12 @@ export interface AppUpdateState {
   version: string;
   notes: string;
   percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  hasAvailableUpdate: boolean;
+  signed: boolean;
+  assetName: string;
+  checkedAt: string;
   error: string;
   manual: boolean;
   canSelfUpdate: boolean;
@@ -34,6 +40,12 @@ const IDLE_STATE: AppUpdateState = {
   version: '',
   notes: '',
   percent: 0,
+  downloadedBytes: 0,
+  totalBytes: 0,
+  hasAvailableUpdate: false,
+  signed: false,
+  assetName: '',
+  checkedAt: '',
   error: '',
   manual: false,
   canSelfUpdate: false,
@@ -136,6 +148,12 @@ export function applyServerUpdateStatus(status: UpdateStatus): void {
     version: progress?.version || lastCheck?.latest_version || '',
     notes: progress?.notes || lastCheck?.notes || '',
     percent,
+    downloadedBytes: Math.max(0, progress?.downloaded_bytes ?? 0),
+    totalBytes: Math.max(0, progress?.total_bytes ?? 0),
+    hasAvailableUpdate: Boolean(lastCheck?.update_available),
+    signed: Boolean(lastCheck?.signed),
+    assetName: lastCheck?.asset_name || '',
+    checkedAt: lastCheck?.checked_at || '',
     error: progress?.error || '',
     manual: Boolean(progress?.manual),
     canSelfUpdate: status.target.can_self_update,

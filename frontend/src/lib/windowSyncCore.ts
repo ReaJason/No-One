@@ -20,6 +20,7 @@ export type SyncMessage =
   | { type: 'process-tag-rules-changed' }
   | { type: 'privilege-changed'; siteId: string }
   | { type: 'site-preferences-changed'; siteId: string }
+  | { type: 'app-update-changed' }
   | { type: 'navigate-control-hub'; tab: 'settings'; settingsTab?: string }
   | { type: 'site-window-hello'; siteId: string }
   | { type: 'site-window-bye'; siteId: string }
@@ -51,7 +52,8 @@ function shouldMirrorToStorage(msg: SyncMessage): boolean {
     msg.type === 'transfers-changed' ||
     msg.type === 'transfer-exported' ||
     msg.type === 'privilege-changed' ||
-    msg.type === 'site-preferences-changed'
+    msg.type === 'site-preferences-changed' ||
+    msg.type === 'app-update-changed'
   );
 }
 

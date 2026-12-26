@@ -892,7 +892,7 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
   await page.goto(BASE_URL);
 
   // Verify 3-way theme segmented control inside Settings -> Appearance switches cleanly
-  await page.getByTestId('header-settings-btn').click();
+  await page.getByTestId('nav-settings').click();
   await expect(page.getByTestId('settings-pane-appearance')).toBeVisible();
   const themeSwitch = page.getByTestId('theme-switcher');
   await expect(themeSwitch).toBeVisible();

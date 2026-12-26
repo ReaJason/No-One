@@ -16,7 +16,7 @@ test('applyServerUpdateStatus maps server progress, changelog notes, and target 
     prerelease: false,
     released: true,
     channel: 'stable',
-    proxy_url: '',
+    auto_check: true,
     public_key_configured: true,
     target: {
       os: 'darwin',
@@ -49,6 +49,9 @@ test('applyServerUpdateStatus maps server progress, changelog notes, and target 
   const st = getAppUpdateState();
   assert.equal(st.phase, 'available');
   assert.equal(st.version, '0.2.0');
+  assert.equal(st.hasAvailableUpdate, true);
+  assert.equal(st.signed, true);
+  assert.equal(st.checkedAt, '2026-12-23T12:00:00Z');
   assert.equal(st.canSelfUpdate, true);
   assert.equal(st.releaseUrl, 'https://github.com/ReaJason/No-One/releases/tag/v0.2.0');
   assert.equal(st.notes, '### Features\n- Added update popover.');
@@ -61,7 +64,7 @@ test('applyServerUpdateStatus derives download percent from byte counts and busy
     prerelease: false,
     released: true,
     channel: 'stable',
-    proxy_url: '',
+    auto_check: true,
     public_key_configured: true,
     target: {
       os: 'darwin',
@@ -82,7 +85,49 @@ test('applyServerUpdateStatus derives download percent from byte counts and busy
   const st = getAppUpdateState();
   assert.equal(st.phase, 'downloading');
   assert.equal(st.percent, 25);
+  assert.equal(st.downloadedBytes, 50);
+  assert.equal(st.totalBytes, 200);
   assert.equal(isUpdatePhaseBusy(st.phase), true);
+
+  applyServerUpdateStatus({
+    current_version: '0.1.0',
+    prerelease: false,
+    released: true,
+    channel: 'stable',
+    auto_check: true,
+    public_key_configured: true,
+    target: {
+      os: 'darwin',
+      arch: 'arm64',
+      surface: 'macos-app',
+      bundled_jre: true,
+      can_self_update: true,
+    },
+    last_check: {
+      checked_at: '2026-12-23T12:00:00Z',
+      channel: 'stable',
+      current_version: '0.1.0',
+      latest_version: '0.2.0',
+      latest_tag: 'v0.2.0',
+      prerelease: false,
+      update_available: true,
+      release_url: 'https://github.com/ReaJason/No-One/releases/tag/v0.2.0',
+      notes: '### Features\n- Retryable error.',
+      signature_checked: true,
+      signed: true,
+    },
+    progress: {
+      phase: 'error',
+      version: '0.2.0',
+      error: 'network reset',
+      manual: true,
+    },
+  });
+  const errSt = getAppUpdateState();
+  assert.equal(errSt.phase, 'error');
+  assert.equal(errSt.hasAvailableUpdate, true);
+  assert.equal(errSt.version, '0.2.0');
+  assert.equal(errSt.error, 'network reset');
   resetAppUpdateStoreForTest();
 });
 
@@ -96,7 +141,7 @@ test('restartAppUpdate returns ok=false when not ready and aborts when beforeRes
     prerelease: false,
     released: true,
     channel: 'stable',
-    proxy_url: '',
+    auto_check: true,
     public_key_configured: true,
     target: {
       os: 'darwin',

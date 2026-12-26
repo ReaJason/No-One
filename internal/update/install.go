@@ -37,7 +37,6 @@ type Progress struct {
 type InstallOptions struct {
 	CheckResult *CheckResult
 	Target      InstallTarget
-	ProxyURL    string
 	Relaunch    bool
 	OnProgress  func(Progress)
 	// AppPID overrides the PID waited on by macOS post-exit bundle swap (for tests).
@@ -117,7 +116,7 @@ func Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 	})
 
 	lastPercent := -1
-	if err := downloadAndVerifySHA256(ctx, opts.CheckResult.AssetURL, opts.CheckResult.AssetSHA256, opts.ProxyURL, archivePath, func(done, total int64) {
+	if err := downloadAndVerifySHA256(ctx, opts.CheckResult.AssetURL, opts.CheckResult.AssetSHA256, archivePath, func(done, total int64) {
 		pct := 0
 		if total > 0 {
 			pct = min(int(done*100/total), 100)
@@ -238,11 +237,8 @@ func Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 	}, nil
 }
 
-func downloadAndVerifySHA256(ctx context.Context, assetURL, wantSHA, proxyURL, destPath string, onProgress func(done, total int64)) error {
-	client, err := newHTTPClient(proxyURL, 0)
-	if err != nil {
-		return err
-	}
+func downloadAndVerifySHA256(ctx context.Context, assetURL, wantSHA, destPath string, onProgress func(done, total int64)) error {
+	client := newHTTPClient(0)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, http.NoBody)
 	if err != nil {
 		return err

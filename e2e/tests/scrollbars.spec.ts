@@ -30,7 +30,7 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
     await expect(page.getByTestId('home-view')).toBeVisible();
 
     // Open Settings (viewport-locked two-column view with ScrollArea on settings-body)
-    await page.getByTestId('header-settings-btn').click();
+    await page.getByTestId('nav-settings').click();
     const settingsBody = page.getByTestId('settings-body');
     await expect(settingsBody).toBeVisible();
 

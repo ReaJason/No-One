@@ -13,7 +13,7 @@ const (
 	AppSettingOpsecEnabled    = "opsec_enabled"
 	AppSettingJavaGenJavaPath = "javagen_java_path"
 	AppSettingUpdateChannel   = "update_channel"
-	AppSettingUpdateProxyURL  = "update_proxy_url"
+	AppSettingUpdateAutoCheck = "update_auto_check"
 )
 
 func (s *Store) GetAppSetting(ctx context.Context, key string) (string, error) {
@@ -92,14 +92,25 @@ func (s *Store) SetUpdateChannel(ctx context.Context, channel string) error {
 	return s.SetAppSetting(ctx, AppSettingUpdateChannel, strings.TrimSpace(channel))
 }
 
-func (s *Store) GetUpdateProxyURL(ctx context.Context) (string, error) {
-	value, err := s.GetAppSetting(ctx, AppSettingUpdateProxyURL)
+func (s *Store) GetUpdateAutoCheck(ctx context.Context) (bool, error) {
+	value, err := s.GetAppSetting(ctx, AppSettingUpdateAutoCheck)
 	if err != nil {
-		return "", err
+		return true, err
 	}
-	return strings.TrimSpace(value), nil
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "1", "true", "on", "yes":
+		return true, nil
+	case "0", "false", "off", "no":
+		return false, nil
+	default:
+		return true, nil
+	}
 }
 
-func (s *Store) SetUpdateProxyURL(ctx context.Context, proxyURL string) error {
-	return s.SetAppSetting(ctx, AppSettingUpdateProxyURL, strings.TrimSpace(proxyURL))
+func (s *Store) SetUpdateAutoCheck(ctx context.Context, enabled bool) error {
+	value := "1"
+	if !enabled {
+		value = "0"
+	}
+	return s.SetAppSetting(ctx, AppSettingUpdateAutoCheck, value)
 }

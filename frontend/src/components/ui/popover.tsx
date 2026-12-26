@@ -41,7 +41,8 @@ function PopoverContent({
           data-slot="popover-content"
           data-size={size}
           className={cn(
-            'z-(--z-popover) w-80 origin-(--transform-origin) bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 outline-none data-[size=default]:rounded-3xl data-[size=default]:p-4 data-[size=sm]:rounded-2xl data-[size=sm]:p-3 data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 motion-reduce:animate-none motion-reduce:transition-opacity motion-reduce:duration-100',
+            'z-(--z-popover) w-80 origin-(--transform-origin) bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 motion-reduce:animate-none motion-reduce:transition-opacity motion-reduce:duration-100',
+            size === 'sm' ? 'rounded-xl p-3' : 'rounded-2xl p-4',
             className
           )}
           {...props}

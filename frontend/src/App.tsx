@@ -616,6 +616,8 @@ function MainControlWindow({
     const unsub = subscribeSyncMessages((msg) => {
       if (msg.type === 'sites-changed') {
         refreshAll().catch(() => {});
+      } else if (msg.type === 'app-update-changed') {
+        void syncUpdateStatusFromServer();
       } else if (msg.type === 'site-window-hello') {
         setOpenSiteIds((prev) => {
           const next = new Set(prev);
@@ -1155,23 +1157,6 @@ function MainControlWindow({
             <TooltipGroup tight side="bottom" sideOffset={4} className="flex items-center gap-2">
               <UpdateHeaderButton currentVersion={workspace?.app_version} />
               <NotificationBell />
-              <TooltipLabel content={t('nav.settings')} side="bottom">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t('nav.settings')}
-                  aria-pressed={tab === 'settings'}
-                  data-testid="header-settings-btn"
-                  className={cn(
-                    'window-no-drag text-muted-foreground hover:text-foreground',
-                    tab === 'settings' && 'bg-muted text-foreground'
-                  )}
-                  onClick={() => switchHubTab('settings')}
-                >
-                  <HugeiconsIcon icon={Settings01Icon} strokeWidth={2} className="size-4" />
-                </Button>
-              </TooltipLabel>
             </TooltipGroup>
           </div>
         </header>

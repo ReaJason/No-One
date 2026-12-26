@@ -29,36 +29,36 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
     });
 
     await page.clock.install();
-    await page.goto(server.baseURL);
-    await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
+    await page.goto(`${server.baseURL}/?tab=settings`);
+    await expect(page.getByTestId('appearance-accent-group')).toBeVisible();
     // Use the browser clock and leave margin for the protocol round trip before pausing timers.
     const pauseAt = await page.evaluate(() => Date.now() + 1_000);
     await page.clock.pauseAt(pauseAt);
 
-    const bellBtn = page.getByTestId('notification-bell-btn');
-    const settingsBtn = page.getByTestId('header-settings-btn');
+    const blueBtn = page.getByTestId('accent-option-blue');
+    const purpleBtn = page.getByTestId('accent-option-purple');
     const tooltip = page.getByRole('tooltip');
     const tooltipContent = page.locator('[data-slot="tooltip-content"]');
 
-    const bellBox = (await bellBtn.boundingBox())!;
-    const settingsBox = (await settingsBtn.boundingBox())!;
+    const blueBox = (await blueBtn.boundingBox())!;
+    const purpleBox = (await purpleBtn.boundingBox())!;
 
     const center = (b: { x: number; y: number; width: number; height: number }) => ({
       x: b.x + b.width / 2,
       y: b.y + b.height / 2,
     });
 
-    // 1. Fast sweep across the toolbar opens no labels.
-    await page.mouse.move(center(bellBox).x, center(bellBox).y);
+    // 1. Fast sweep across the swatch group opens no labels.
+    await page.mouse.move(center(blueBox).x, center(blueBox).y);
     await page.clock.runFor(80);
-    await page.mouse.move(center(settingsBox).x, center(settingsBox).y);
+    await page.mouse.move(center(purpleBox).x, center(purpleBox).y);
     await page.clock.runFor(80);
     await page.mouse.move(20, 200);
     await page.clock.runFor(120);
     await expect(tooltip).toHaveCount(0);
 
     // 2. Resting on one button opens after 500ms (not yet open at 260ms).
-    await page.mouse.move(center(bellBox).x, center(bellBox).y);
+    await page.mouse.move(center(blueBox).x, center(blueBox).y);
     await page.clock.runFor(260);
     await expect(tooltip).toHaveCount(0);
 
@@ -66,14 +66,14 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
     await expect(tooltip).toBeVisible();
     const firstPopupId = await tooltip.getAttribute('id');
     expect(firstPopupId).toBeTruthy();
-    await expect(bellBtn).toHaveAttribute('aria-describedby', new RegExp(firstPopupId!));
+    await expect(blueBtn).toHaveAttribute('aria-describedby', new RegExp(firstPopupId!));
 
     // 3. Moving across the gap into sibling trigger swaps text in place using the same popup.
-    await page.mouse.move(center(settingsBox).x, center(settingsBox).y);
+    await page.mouse.move(center(purpleBox).x, center(purpleBox).y);
     await expect(tooltip).toBeVisible();
     await expect(tooltip).toHaveAttribute('id', firstPopupId!);
-    await expect(tooltip).toContainText(/settings|设置/i);
-    await expect(settingsBtn).toHaveAttribute('aria-describedby', new RegExp(firstPopupId!));
+    await expect(tooltip).toContainText(/purple|紫色/i);
+    await expect(purpleBtn).toHaveAttribute('aria-describedby', new RegExp(firstPopupId!));
 
     // 4. Leaving the group hides immediately; re-entering within 400ms shows immediately.
     await page.mouse.move(20, 200);
@@ -81,7 +81,7 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
 
     await page.clock.runFor(150);
     await expect(tooltipContent).toHaveCount(0);
-    await page.mouse.move(center(bellBox).x, center(bellBox).y);
+    await page.mouse.move(center(blueBox).x, center(blueBox).y);
     await expect(tooltip).toBeVisible();
 
     // 5. Leaving for more than 400ms restores the 500ms wait.
@@ -91,15 +91,15 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
     await expect(tooltipContent).toHaveCount(0);
     await page.clock.runFor(420);
 
-    await page.mouse.move(center(settingsBox).x, center(settingsBox).y);
+    await page.mouse.move(center(purpleBox).x, center(purpleBox).y);
     await page.clock.runFor(260);
     await expect(tooltip).toHaveCount(0);
     await page.clock.runFor(260);
     await expect(tooltip).toBeVisible();
-    await expect(tooltip).toContainText(/settings|设置/i);
+    await expect(tooltip).toContainText(/purple|紫色/i);
 
     // 6. Pressing the trigger hides its label and keeps it hidden until the pointer leaves.
-    await settingsBtn.click();
+    await purpleBtn.click();
     await expect(tooltip).toHaveCount(0);
     await page.clock.runFor(100);
     await expect(tooltipContent).toHaveCount(0);
@@ -121,22 +121,22 @@ test.describe('Hover Overlay Timing, Group Swap, Keyboard & Touch E2E', () => {
     await page.goto(server.baseURL);
     await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
 
-    const settingsBtn = page.getByTestId('header-settings-btn');
+    const bellBtn = page.getByTestId('notification-bell-btn');
     const tooltip = page.getByRole('tooltip');
 
     // Establish keyboard modality then focus trigger.
     await page.keyboard.press('Tab');
-    await settingsBtn.focus();
+    await bellBtn.focus();
     await expect(tooltip).toBeVisible({ timeout: 300 });
-    await expect(tooltip).toContainText(/settings|设置/i);
+    await expect(tooltip).toContainText(/notifications|通知/i);
     const popupId = await tooltip.getAttribute('id');
     expect(popupId).toBeTruthy();
-    await expect(settingsBtn).toHaveAttribute('aria-describedby', new RegExp(popupId!));
+    await expect(bellBtn).toHaveAttribute('aria-describedby', new RegExp(popupId!));
 
     // Escape closes tooltip and keeps focus on trigger.
     await page.keyboard.press('Escape');
     await expect(tooltip).toHaveCount(0, { timeout: 500 });
-    await expect(settingsBtn).toBeFocused();
+    await expect(bellBtn).toBeFocused();
 
     // Group row actions: hovering keeps count visible and never opens menu; clicking opens DropdownMenu.
     await page.getByTestId('create-group-btn').click();
