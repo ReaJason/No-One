@@ -137,6 +137,7 @@ export const EN_MESSAGES = {
   'nav.toggle_sidebar': 'Toggle Sidebar',
   'nav.sidebar_title': 'Sidebar',
   'nav.sidebar_desc': 'Displays the mobile sidebar.',
+  'nav.skip_to_main': 'Skip to main content',
   'nav.open_window_one': 'site window open',
   'nav.open_window_many': 'site windows open',
 
@@ -948,6 +949,8 @@ export const EN_MESSAGES = {
   'diag.network': 'Network',
   'diag.proxy_detected': 'Proxy',
   'diag.no_interfaces': 'The probe returned no network interfaces',
+  'diag.net_col_interface': 'Interface',
+  'diag.net_col_ips': 'IP Addresses',
   'diag.net_headers': 'Headers',
   'diag.net_cookie': 'Cookie',
   'diag.filesystems': 'File Systems',

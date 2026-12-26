@@ -139,6 +139,7 @@ export const ZH_MESSAGES: Record<I18nKey, string> = {
   'nav.toggle_sidebar': '切换侧边栏',
   'nav.sidebar_title': '导航侧边栏',
   'nav.sidebar_desc': '显示移动端导航侧边栏。',
+  'nav.skip_to_main': '跳转到主要内容',
   'nav.open_window_one': '个站点窗口已打开',
   'nav.open_window_many': '个站点窗口已打开',
 
@@ -950,6 +951,8 @@ export const ZH_MESSAGES: Record<I18nKey, string> = {
   'diag.network': '网络接口',
   'diag.proxy_detected': '检测到代理',
   'diag.no_interfaces': '探针未返回网络接口',
+  'diag.net_col_interface': '网络接口',
+  'diag.net_col_ips': 'IP 地址',
   'diag.net_headers': '代理请求头',
   'diag.net_cookie': '会话亲和Cookie',
   'diag.filesystems': '文件系统',

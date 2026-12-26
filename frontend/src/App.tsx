@@ -71,12 +71,14 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarInset,
+  SidebarMain,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarProvider,
   SidebarTrigger,
 } from '@/components/ui/sidebar';
+import { SkipLink } from '@/components/ui/skip-link';
 import { Spinner } from '@/components/ui/spinner';
 import { Toaster, pushToast, pushUndoToast } from '@/components/ui/toast';
 import {
@@ -85,7 +87,7 @@ import {
   useDocumentTitleWithNotifications,
 } from '@/components/ui/notifications';
 import { syncUpdateStatusFromServer } from '@/lib/appUpdateStore';
-import { useI18n } from '@/lib/i18n';
+import { useI18n, type I18nKey } from '@/lib/i18n';
 import {
   getDescendantGroupIds,
   getGroupDisplayName,
@@ -95,6 +97,7 @@ import {
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
 import {
   buildHubRouteUrl,
+  formatHubDocumentTitle,
   parseHubRoute,
   resolveSiteRouteFromLocation,
   type HubTab,
@@ -602,8 +605,6 @@ function MainControlWindow({
     [refreshAll, onUnauthorized, probeBrowserSiteWindows]
   );
 
-  useDocumentTitleWithNotifications('NoOne');
-
   useEffect(() => {
     if (initialHubRoute.current.tab === 'home') {
       loadHomeView().catch(() => {});
@@ -885,6 +886,25 @@ function MainControlWindow({
     settings: t('nav.settings'),
   };
 
+  const settingsTabLabelKeys: Record<SettingsTab, I18nKey> = {
+    appearance: 'settings.tab_appearance',
+    opsec: 'settings.tab_opsec',
+    transfers: 'settings.tab_transfers',
+    proxy_presets: 'settings.tab_proxy_presets',
+    process_tags: 'settings.tab_process_tags',
+    portscan: 'settings.tab_portscan',
+    workspace: 'settings.tab_workspace',
+    about: 'settings.tab_about',
+  };
+
+  const documentBaseTitle = formatHubDocumentTitle({
+    tab,
+    pageTitle: pageTitle[tab],
+    selectedGroupPath,
+    settingsTabLabel: tab === 'settings' ? t(settingsTabLabelKeys[settingsTab]) : undefined,
+  });
+  useDocumentTitleWithNotifications(documentBaseTitle);
+
   const isSettingsView = tab === 'settings' && !initialLoading && !initialError;
   const isTrafficProfilesView = tab === 'traffic-profiles' && !initialLoading && !initialError;
   const isGeneratorView = tab === 'generator' && !initialLoading && !initialError;
@@ -894,6 +914,7 @@ function MainControlWindow({
 
   return (
     <SidebarProvider>
+      <SkipLink />
       <MobileSidebarAutoClose watchKey={`${tab}:${selectedGroupId ?? ''}`} />
       <Sidebar collapsible="offcanvas">
         <SidebarHeader className="window-drag h-10 justify-center py-0">
@@ -1161,13 +1182,13 @@ function MainControlWindow({
           </div>
         </header>
 
-        <div
+        <SidebarMain
           className={cn(
-            'mx-auto flex w-full min-w-0 max-w-[1440px] flex-1 flex-col gap-6 px-6',
+            'mx-auto w-full max-w-[1440px] gap-6 px-6',
             isTrafficProfilesView || isGeneratorView
-              ? 'min-h-0 overflow-hidden pt-4 pb-0'
+              ? 'overflow-hidden pt-4 pb-0'
               : isSettingsView
-                ? 'min-h-0 overflow-hidden pt-6 pb-0'
+                ? 'overflow-hidden pt-6 pb-0'
                 : 'py-6'
           )}
         >
@@ -1349,7 +1370,7 @@ function MainControlWindow({
               </RouteErrorBoundary>
             </div>
           )}
-        </div>
+        </SidebarMain>
       </SidebarInset>
 
       <DeferredSiteConfigModal
