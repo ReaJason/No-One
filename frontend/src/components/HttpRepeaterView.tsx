@@ -19,6 +19,7 @@ import {
 import { cn } from 'cn';
 
 import { api, classifyError, type AppError } from '@/api';
+import { useDebouncedPreferences } from '@/hooks/useDebouncedPreferences';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { EmptyState, type EmptyAction, type EmptyStateProps } from '@/components/empty/EmptyState';
 import { DiagnosticsWireframe } from '@/components/empty/EmptyWireframes';
@@ -272,43 +273,10 @@ export const HttpRepeaterView: React.FC<Props> = ({
   reconnecting = false,
 }) => {
   const { t, locale } = useI18n();
-  const onUpdatePreferencesRef = useRef(onUpdatePreferences);
-  onUpdatePreferencesRef.current = onUpdatePreferences;
-  const pendingPatchRef = useRef<SiteHTTPRepeaterPreferences>({});
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const flushPendingPreferences = useCallback(() => {
-    if (saveTimerRef.current !== null) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    const patch = pendingPatchRef.current;
-    pendingPatchRef.current = {};
-    if (Object.keys(patch).length > 0) {
-      onUpdatePreferencesRef.current?.(patch);
-    }
-  }, []);
-
-  const queuePreferencesPatch = useCallback(
-    (patch: SiteHTTPRepeaterPreferences, immediate = false) => {
-      pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
-      if (immediate) {
-        flushPendingPreferences();
-        return;
-      }
-      if (saveTimerRef.current !== null) {
-        clearTimeout(saveTimerRef.current);
-      }
-      saveTimerRef.current = setTimeout(flushPendingPreferences, 300);
-    },
-    [flushPendingPreferences]
+  const { queuePreferencesPatch } = useDebouncedPreferences<SiteHTTPRepeaterPreferences>(
+    onUpdatePreferences,
+    300
   );
-
-  useEffect(() => {
-    return () => {
-      flushPendingPreferences();
-    };
-  }, [flushPendingPreferences]);
 
   const [draft, setDraft] = useState<RepeaterDraft>(() => {
     const base = createDefaultDraft();

@@ -234,14 +234,17 @@ func (s *Stream) remainingRecvWindowCap() int {
 	return rem
 }
 
-func (s *Stream) abortWindowViolation() {
+func (s *Stream) closeWithReset(err error, discardInbound bool) {
 	s.mu.Lock()
 	if s.state == StateClosed {
 		s.mu.Unlock()
 		return
 	}
 	s.state = StateClosed
-	s.resetErr = ErrWindowViolation
+	if discardInbound {
+		s.discardInbound = true
+	}
+	s.resetErr = err
 	s.stopDrainTimerLocked()
 	s.dropRecvChunksLocked()
 	droppedSend := s.dropSendQueueLocked()
@@ -259,6 +262,10 @@ func (s *Stream) abortWindowViolation() {
 	signalChan(s.recvNotify)
 	signalChan(s.sendNotify)
 	s.sess.removeStream(s.id, s.IsTunnel())
+}
+
+func (s *Stream) abortWindowViolation() {
+	s.closeWithReset(ErrWindowViolation, false)
 }
 
 func (s *Stream) State() StreamState {
@@ -872,31 +879,7 @@ func (s *Stream) handleRemoteClose() {
 }
 
 func (s *Stream) handleRemoteReset(err error) {
-	s.mu.Lock()
-	if s.state == StateClosed {
-		s.mu.Unlock()
-		return
-	}
-	s.state = StateClosed
-	s.discardInbound = true
-	s.resetErr = err
-	s.stopDrainTimerLocked()
-	s.dropRecvChunksLocked()
-	droppedSend := s.dropSendQueueLocked()
-	budget := s.reservedBudget
-	s.reservedBudget = 0
-	s.mu.Unlock()
-
-	if droppedSend > 0 {
-		s.sess.releaseSendBudget(droppedSend)
-	}
-	if budget > 0 {
-		s.sess.releaseRecvBudget(budget)
-	}
-	s.signalConnectFinished()
-	signalChan(s.recvNotify)
-	signalChan(s.sendNotify)
-	s.sess.removeStream(s.id, s.IsTunnel())
+	s.closeWithReset(err, true)
 }
 
 const maxSendWindowLimit int64 = 128 * 1024 * 1024

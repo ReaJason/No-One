@@ -172,10 +172,10 @@ func (h *hopState) latencyPercentiles() (p50, p95 float64) {
 	copy(samples, h.latRing[:n])
 	h.latMu.Unlock()
 	sort.Float64s(samples)
-	return percentile(samples, 0.50), percentile(samples, 0.95)
+	return Percentile(samples, 0.50), Percentile(samples, 0.95)
 }
 
-func percentile(sorted []float64, q float64) float64 {
+func Percentile(sorted []float64, q float64) float64 {
 	if len(sorted) == 0 {
 		return 0
 	}

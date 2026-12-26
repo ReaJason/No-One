@@ -941,18 +941,7 @@ func (p *proxyInstance) latencyPercentiles() (p50, p95 float64) {
 	p.latMu.Unlock()
 
 	sort.Float64s(samples)
-	return percentile(samples, 0.50), percentile(samples, 0.95)
-}
-
-func percentile(sorted []float64, q float64) float64 {
-	if len(sorted) == 0 {
-		return 0
-	}
-	idx := max(int(float64(len(sorted)-1)*q), 0)
-	if idx >= len(sorted) {
-		idx = len(sorted) - 1
-	}
-	return sorted[idx]
+	return tunnel.Percentile(samples, 0.50), tunnel.Percentile(samples, 0.95)
 }
 
 func (p *proxyInstance) status() ProxyStatus {

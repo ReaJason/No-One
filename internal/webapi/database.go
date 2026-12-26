@@ -496,34 +496,7 @@ func (s *Server) handleSaveDatabaseExportDesktop(w http.ResponseWriter, r *http.
 		writeErr(w, err)
 		return
 	}
-	if s.fileSaver == nil {
-		writeErrCode(w, http.StatusNotImplemented, "desktop_unavailable", "native save dialog is only available in desktop mode")
-		return
-	}
-	filename := sanitizeDownloadName(art.FileName)
-	var (
-		savedPath string
-		canceled  bool
-	)
-	if pathSaver, ok := s.fileSaver.(FilePathSaver); ok {
-		savedPath, canceled, err = pathSaver.SaveFileFromPath(filename, art.Path)
-	} else {
-		raw, readErr := os.ReadFile(art.Path)
-		if readErr != nil {
-			writeErr(w, readErr)
-			return
-		}
-		savedPath, canceled, err = s.fileSaver.SaveFile(filename, raw)
-	}
-	if err != nil {
-		writeErrCode(w, http.StatusInternalServerError, "io_error", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"saved":    !canceled,
-		"canceled": canceled,
-		"path":     savedPath,
-	})
+	s.saveArtifactDesktop(w, art.FileName, art.Path)
 }
 
 func (s *Server) handleDeleteDatabaseExport(w http.ResponseWriter, r *http.Request) {

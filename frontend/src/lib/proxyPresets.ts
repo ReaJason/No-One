@@ -217,7 +217,7 @@ export function parseProxyPresetsPayload(raw: string): ProxyPresetsLoadResult {
   return parseProxyPresetsValue(parsed);
 }
 
-export function loadProxyPresets(): ProxyPresetsLoadResult {
+function readStoredProxyPresets(fallback: () => ProxyPreset[]): ProxyPresetsLoadResult {
   if (typeof localStorage === 'undefined') {
     return {
       presets: [],
@@ -230,7 +230,7 @@ export function loadProxyPresets(): ProxyPresetsLoadResult {
     const raw = localStorage.getItem(PROXY_PRESETS_STORAGE_KEY);
     if (raw === null) {
       return {
-        presets: cloneDefaultProxyPresets(),
+        presets: fallback(),
         invalidCount: 0,
         corrupted: false,
       };
@@ -246,33 +246,12 @@ export function loadProxyPresets(): ProxyPresetsLoadResult {
   }
 }
 
+export function loadProxyPresets(): ProxyPresetsLoadResult {
+  return readStoredProxyPresets(cloneDefaultProxyPresets);
+}
+
 export function readLatestProxyPresets(fallback: readonly ProxyPreset[]): ProxyPresetsLoadResult {
-  if (typeof localStorage === 'undefined') {
-    return {
-      presets: [],
-      error: 'storage_unavailable',
-      invalidCount: 0,
-      corrupted: false,
-    };
-  }
-  try {
-    const raw = localStorage.getItem(PROXY_PRESETS_STORAGE_KEY);
-    if (raw === null) {
-      return {
-        presets: fallback.map((preset) => ({ ...preset })),
-        invalidCount: 0,
-        corrupted: false,
-      };
-    }
-    return parseProxyPresetsPayload(raw);
-  } catch {
-    return {
-      presets: [],
-      error: 'storage_unavailable',
-      invalidCount: 0,
-      corrupted: false,
-    };
-  }
+  return readStoredProxyPresets(() => fallback.map((preset) => ({ ...preset })));
 }
 
 export function reconcileProxyPresetEdit(

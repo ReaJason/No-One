@@ -13,7 +13,11 @@ import {
 import { getRemoteBaseName } from './components/file-manager/pathUtils.ts';
 import { getCurrentLocale, type LocaleMode } from './lib/locale.ts';
 import { notifyOpsecResponse } from './lib/opsec.ts';
-import { saveBlobWithPicker, type SaveFileResult } from './lib/saveFile.ts';
+import {
+  registerDesktopFileSaver,
+  saveBlobWithPicker,
+  type SaveFileResult,
+} from './lib/saveFile.ts';
 import {
   buildPortScanHistoryQuery,
   parseContentDispositionFilename,
@@ -2796,3 +2800,8 @@ export function formatErrorHint(err: unknown, locale?: LocaleMode): string {
   const activeLocale = locale ?? getCurrentLocale();
   return formatErrorMessage(classifyError(err, activeLocale), activeLocale);
 }
+
+registerDesktopFileSaver({
+  isDesktopRuntime,
+  saveDesktopFile: (body) => api.saveDesktopFile(body),
+});

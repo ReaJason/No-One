@@ -1,4 +1,19 @@
-import { ApiError, api, isDesktopRuntime } from '../api.ts';
+import { ApiError } from './errors.ts';
+
+export interface DesktopFileSaverBridge {
+  isDesktopRuntime: () => boolean;
+  saveDesktopFile: (body: {
+    filename: string;
+    content: string;
+    encoding: 'utf8' | 'base64';
+  }) => Promise<{ saved?: boolean; canceled?: boolean; path?: string }>;
+}
+
+let desktopFileSaverBridge: DesktopFileSaverBridge | null = null;
+
+export function registerDesktopFileSaver(bridge: DesktopFileSaverBridge): void {
+  desktopFileSaverBridge = bridge;
+}
 
 export interface SaveFilePayload {
   filename: string;
@@ -88,10 +103,10 @@ export async function saveBlobWithPicker(
 ): Promise<SaveFileResult> {
   const safeName = sanitizeSuggestedFilename(filename);
   const resolvedType = contentType || blob.type || 'application/octet-stream';
-  if (isDesktopRuntime() && !options?.skipDesktopBridge) {
+  if (desktopFileSaverBridge?.isDesktopRuntime() && !options?.skipDesktopBridge) {
     try {
       const content = await blobToBase64(blob);
-      const res = await api.saveDesktopFile({
+      const res = await desktopFileSaverBridge.saveDesktopFile({
         filename: safeName,
         content,
         encoding: 'base64',
@@ -141,9 +156,9 @@ export async function saveBlobWithPicker(
 
 export async function saveFileWithPicker(payload: SaveFilePayload): Promise<SaveFileResult> {
   const safeName = sanitizeSuggestedFilename(payload.filename);
-  if (isDesktopRuntime()) {
+  if (desktopFileSaverBridge?.isDesktopRuntime()) {
     try {
-      const res = await api.saveDesktopFile({
+      const res = await desktopFileSaverBridge.saveDesktopFile({
         filename: safeName,
         content: payload.content,
         encoding: payload.encoding,

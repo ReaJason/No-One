@@ -5,6 +5,7 @@ import { Alert02Icon, Cancel01Icon } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
 import { Badge } from '@/components/ui/badge';
+import { findTopOpenDialogPortal } from '@/components/ui/toast';
 import { useI18n } from '@/lib/i18n';
 import {
   OPSEC_OPERATION_LABEL_KEYS,
@@ -21,20 +22,6 @@ interface ActiveOpsecWarning {
   operation: string;
   count: number;
   version: number;
-}
-
-function findTopOpenDialogPortal(): HTMLElement | null {
-  if (typeof document === 'undefined') return null;
-  const dialogs = document.querySelectorAll<HTMLElement>(
-    '[data-slot="dialog-portal"], [data-slot="alert-dialog-portal"]'
-  );
-  for (let i = dialogs.length - 1; i >= 0; i--) {
-    const portal = dialogs[i];
-    if (portal.querySelector('[data-slot="dialog-content"], [data-slot="alert-dialog-content"]')) {
-      return portal;
-    }
-  }
-  return null;
 }
 
 /** Global explicit NO OPSEC alert capsule rendered top-center in the browser

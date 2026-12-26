@@ -19,6 +19,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
+import { ja3ErrorMessage } from '@/components/site-config/TlsOptionsSection';
 import { TrafficCustomizerPanel } from '@/components/site-config/TrafficCustomizerPanel';
 import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
 import { copyText } from '@/lib/clipboard';
@@ -360,27 +361,6 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
     if (val === 'randomized') return t('modal.tls_fp_randomized');
     if (val === 'custom') return t('modal.tls_fp_custom');
     return fallback;
-  }
-
-  function ja3ErrorText(code: JA3ValidationCode): string {
-    switch (code) {
-      case 'empty':
-        return t('modal.tls_ja3_err_empty');
-      case 'md5_only':
-        return t('modal.tls_ja3_err_md5_only');
-      case 'field_count':
-        return t('modal.tls_ja3_err_field_count');
-      case 'invalid_version':
-        return t('modal.tls_ja3_err_invalid_version');
-      case 'empty_ciphers':
-        return t('modal.tls_ja3_err_empty_ciphers');
-      case 'invalid_number':
-        return t('modal.tls_ja3_err_invalid_number');
-      case 'too_many_grease':
-        return t('modal.tls_ja3_err_too_many_grease');
-      default:
-        return '';
-    }
   }
 
   return (
@@ -1585,7 +1565,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
               />
               {profileJA3Err && (
                 <FieldError data-testid="tp-tls-ja3-error">
-                  {ja3ErrorText(profileJA3Err)}
+                  {ja3ErrorMessage(profileJA3Err, t)}
                 </FieldError>
               )}
             </Field>

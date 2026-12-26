@@ -18,7 +18,7 @@ import {
   VenetianMaskIcon,
 } from '@hugeicons/core-free-icons';
 
-import type { HubTab } from '@/App';
+import type { HubTab } from '@/lib/hubRoute';
 import { EmptyState } from '@/components/empty/EmptyState';
 import { useI18n, type TranslateFn } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';

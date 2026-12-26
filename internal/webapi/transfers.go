@@ -420,25 +420,21 @@ func (s *Server) handleDownloadFileTransferArtifact(w http.ResponseWriter, r *ht
 	_, _ = io.Copy(w, f)
 }
 
-func (s *Server) handleSaveFileTransferArtifactDesktop(w http.ResponseWriter, r *http.Request) {
-	art, err := s.app.GetFileTransferArtifact(r.Context(), r.PathValue("id"), r.PathValue("taskId"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
+func (s *Server) saveArtifactDesktop(w http.ResponseWriter, fileName, filePath string) {
 	if s.fileSaver == nil {
 		writeErrCode(w, http.StatusNotImplemented, "desktop_unavailable", "native save dialog is only available in desktop mode")
 		return
 	}
-	filename := sanitizeDownloadName(art.FileName)
+	filename := sanitizeDownloadName(fileName)
 	var (
 		savedPath string
 		canceled  bool
+		err       error
 	)
 	if pathSaver, ok := s.fileSaver.(FilePathSaver); ok {
-		savedPath, canceled, err = pathSaver.SaveFileFromPath(filename, art.Path)
+		savedPath, canceled, err = pathSaver.SaveFileFromPath(filename, filePath)
 	} else {
-		raw, readErr := os.ReadFile(art.Path)
+		raw, readErr := os.ReadFile(filePath)
 		if readErr != nil {
 			writeErr(w, readErr)
 			return
@@ -454,4 +450,13 @@ func (s *Server) handleSaveFileTransferArtifactDesktop(w http.ResponseWriter, r 
 		"canceled": canceled,
 		"path":     savedPath,
 	})
+}
+
+func (s *Server) handleSaveFileTransferArtifactDesktop(w http.ResponseWriter, r *http.Request) {
+	art, err := s.app.GetFileTransferArtifact(r.Context(), r.PathValue("id"), r.PathValue("taskId"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.saveArtifactDesktop(w, art.FileName, art.Path)
 }

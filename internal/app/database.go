@@ -1152,7 +1152,7 @@ func checkConnStringFileAttributes(
 			return err
 		}
 	}
-	pairs := parseConnStringPairs(scan)
+	pairs := dbmanager.ParseConnStringPairs(scan)
 	for _, kv := range pairs {
 		key := strings.ToLower(strings.Join(strings.Fields(kv[0]), " "))
 		val := strings.TrimSpace(kv[1])
@@ -1251,7 +1251,7 @@ func extractSQLitePathsFromOverride(raw string) ([]string, bool) {
 
 	// Semicolon-delimited connection string (.NET / ASP / ODBC).
 	if strings.Contains(trimmed, "=") {
-		pairs := parseConnStringPairs(trimmed)
+		pairs := dbmanager.ParseConnStringPairs(trimmed)
 		var paths []string
 		foundKey := false
 		for _, kv := range pairs {
@@ -1331,79 +1331,6 @@ func extractSQLiteTargetValue(raw string) ([]string, bool) {
 		return nil, false
 	}
 	return []string{val}, true
-}
-
-func parseConnStringPairs(raw string) [][2]string {
-	var out [][2]string
-	n := len(raw)
-	for i := 0; i < n; {
-		for i < n && (raw[i] == ';' || raw[i] == ' ' || raw[i] == '\t') {
-			i++
-		}
-		if i >= n {
-			break
-		}
-		eqIdx := -1
-		for j := i; j < n; j++ {
-			if raw[j] == ';' {
-				break
-			}
-			if raw[j] == '=' {
-				eqIdx = j
-				break
-			}
-		}
-		if eqIdx < 0 {
-			for i < n && raw[i] != ';' {
-				i++
-			}
-			continue
-		}
-		key := strings.TrimSpace(raw[i:eqIdx])
-		vStart := eqIdx + 1
-		for vStart < n && (raw[vStart] == ' ' || raw[vStart] == '\t') {
-			vStart++
-		}
-		var val string
-		if vStart < n && (raw[vStart] == '"' || raw[vStart] == '\'' || raw[vStart] == '{') {
-			openCh := raw[vStart]
-			closeCh := openCh
-			if openCh == '{' {
-				closeCh = '}'
-			}
-			j := vStart + 1
-			var b strings.Builder
-			for j < n {
-				if raw[j] == closeCh {
-					if closeCh != '}' && j+1 < n && raw[j+1] == closeCh {
-						b.WriteByte(closeCh)
-						j += 2
-						continue
-					}
-					j++
-					break
-				}
-				b.WriteByte(raw[j])
-				j++
-			}
-			val = b.String()
-			for j < n && raw[j] != ';' {
-				j++
-			}
-			i = j
-		} else {
-			j := vStart
-			for j < n && raw[j] != ';' {
-				j++
-			}
-			val = strings.TrimSpace(raw[vStart:j])
-			i = j
-		}
-		if key != "" {
-			out = append(out, [2]string{key, val})
-		}
-	}
-	return out
 }
 
 // ==================== Connection CRUD ====================

@@ -28,7 +28,7 @@ interface Props {
   onChangeTlsJa3: (val: string) => void;
 }
 
-function ja3ErrorMessage(code: JA3ValidationCode, t: TranslateFn): string {
+export function ja3ErrorMessage(code: JA3ValidationCode, t: TranslateFn): string {
   switch (code) {
     case 'empty':
       return t('modal.tls_ja3_err_empty');

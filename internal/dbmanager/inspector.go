@@ -495,7 +495,7 @@ func parseJDBCSQLServer(raw, sub string) ParsedConnectionInfo {
 	info.Port = p
 	if propPart != "" {
 		props := map[string]string{}
-		for _, kv := range parseInspectorConnPairs(propPart) {
+		for _, kv := range ParseConnStringPairs(propPart) {
 			kLow := strings.ToLower(strings.TrimSpace(kv[0]))
 			v := kv[1]
 			switch kLow {
@@ -552,7 +552,7 @@ func parseJDBCH2(raw, sub string) ParsedConnectionInfo {
 	}
 	mainPart, optPart, hasOpts := strings.Cut(sub, ";")
 	if hasOpts {
-		for _, kv := range parseInspectorConnPairs(optPart) {
+		for _, kv := range ParseConnStringPairs(optPart) {
 			switch strings.ToLower(strings.TrimSpace(kv[0])) {
 			case "user":
 				info.Username = kv[1]
@@ -599,7 +599,7 @@ func parseJDBCHSQLDB(raw, sub string) ParsedConnectionInfo {
 	}
 	mainPart, optPart, hasOpts := strings.Cut(sub, ";")
 	if hasOpts {
-		for _, kv := range parseInspectorConnPairs(optPart) {
+		for _, kv := range ParseConnStringPairs(optPart) {
 			switch strings.ToLower(strings.TrimSpace(kv[0])) {
 			case "user":
 				info.Username = kv[1]
@@ -642,7 +642,7 @@ func parseJDBCDerby(raw, sub string) ParsedConnectionInfo {
 	}
 	mainPart, optPart, hasOpts := strings.Cut(sub, ";")
 	if hasOpts {
-		for _, kv := range parseInspectorConnPairs(optPart) {
+		for _, kv := range ParseConnStringPairs(optPart) {
 			switch strings.ToLower(strings.TrimSpace(kv[0])) {
 			case "user":
 				info.Username = kv[1]
@@ -793,7 +793,7 @@ func parsePDODSN(raw string) (ParsedConnectionInfo, bool) {
 }
 
 func parseKeyValueConnString(raw string) ParsedConnectionInfo {
-	pairs := parseInspectorConnPairs(raw)
+	pairs := ParseConnStringPairs(raw)
 	if len(pairs) == 0 {
 		return ParsedConnectionInfo{}
 	}
@@ -996,7 +996,7 @@ func looksLikeLocalDBPath(p string) bool {
 		(len(lower) >= 3 && lower[1] == ':' && (lower[2] == '\\' || lower[2] == '/'))
 }
 
-func parseInspectorConnPairs(raw string) [][2]string {
+func ParseConnStringPairs(raw string) [][2]string {
 	var out [][2]string
 	n := len(raw)
 	for i := 0; i < n; {

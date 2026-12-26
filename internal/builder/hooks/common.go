@@ -131,7 +131,7 @@ func QuoteJSString(s string) string {
 	return b.String()
 }
 
-func QuoteDoubleString(s string) string {
+func quoteDoubleQuoted(s string, escapeDollar bool) string {
 	var b strings.Builder
 	b.Grow(len(s) + 2)
 	b.WriteByte('"')
@@ -141,6 +141,12 @@ func QuoteDoubleString(s string) string {
 			b.WriteString(`\\`)
 		case '"':
 			b.WriteString(`\"`)
+		case '$':
+			if escapeDollar {
+				b.WriteString(`\$`)
+			} else {
+				b.WriteByte('$')
+			}
 		case '\n':
 			b.WriteString(`\n`)
 		case '\r':
@@ -153,6 +159,10 @@ func QuoteDoubleString(s string) string {
 	}
 	b.WriteByte('"')
 	return b.String()
+}
+
+func QuoteDoubleString(s string) string {
+	return quoteDoubleQuoted(s, false)
 }
 
 func QuoteScriptBlockDoubleString(s string) string {
@@ -229,29 +239,7 @@ func QuoteJSPXDoubleString(s string) string {
 }
 
 func QuotePHPString(s string) string {
-	var b strings.Builder
-	b.Grow(len(s) + 2)
-	b.WriteByte('"')
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '\\':
-			b.WriteString(`\\`)
-		case '"':
-			b.WriteString(`\"`)
-		case '$':
-			b.WriteString(`\$`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		default:
-			b.WriteByte(s[i])
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
+	return quoteDoubleQuoted(s, true)
 }
 
 var ErrInvalidInput = errors.New("invalid builder input")

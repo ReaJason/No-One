@@ -295,7 +295,7 @@ function useToastStore(): ToastStoreState {
   return storeState;
 }
 
-function findTopOpenDialogPortal(): HTMLElement | null {
+export function findTopOpenDialogPortal(): HTMLElement | null {
   if (typeof document === 'undefined') return null;
   const dialogs = document.querySelectorAll<HTMLElement>(
     '[data-slot="dialog-portal"], [data-slot="alert-dialog-portal"]'

@@ -12,7 +12,7 @@ import {
 
 import { ApiError, api, formatErrorHint } from '@/api';
 import { getRemoteBaseName } from '@/components/file-manager/pathUtils';
-import { KeyValueRow, parseNumericBytes } from '@/components/plugins/PluginExecutionResultCard';
+import { KeyValueRow, parseNumericBytes } from '@/components/plugins/PluginResultPrimitives';
 import { extractParentDirectory } from '@/components/plugins/pluginCatalog';
 import {
   AlertDialog,

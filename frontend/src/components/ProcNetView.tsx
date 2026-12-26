@@ -16,6 +16,7 @@ import {
 import { cn } from 'cn';
 
 import { api, classifyError, type AppError } from '@/api';
+import { useDebouncedPreferences } from '@/hooks/useDebouncedPreferences';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { EmptyState, type EmptyAction, type EmptyStateProps } from '@/components/empty/EmptyState';
 import { DiagnosticsWireframe } from '@/components/empty/EmptyWireframes';
@@ -218,43 +219,10 @@ export const ProcNetView: React.FC<Props> = ({
   const isActiveRef = useTabActiveRef('procnet');
   const { t, locale } = useI18n();
   const { rules: tagRules } = useSyncedProcessTagRules();
-  const onUpdatePreferencesRef = useRef(onUpdatePreferences);
-  onUpdatePreferencesRef.current = onUpdatePreferences;
-  const pendingPatchRef = useRef<SiteProcNetPreferences>({});
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const flushPendingPreferences = useCallback(() => {
-    if (saveTimerRef.current !== null) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    const patch = pendingPatchRef.current;
-    pendingPatchRef.current = {};
-    if (Object.keys(patch).length > 0) {
-      onUpdatePreferencesRef.current?.(patch);
-    }
-  }, []);
-
-  const queuePreferencesPatch = useCallback(
-    (patch: SiteProcNetPreferences, immediate = false) => {
-      pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
-      if (immediate) {
-        flushPendingPreferences();
-        return;
-      }
-      if (saveTimerRef.current !== null) {
-        clearTimeout(saveTimerRef.current);
-      }
-      saveTimerRef.current = setTimeout(flushPendingPreferences, 200);
-    },
-    [flushPendingPreferences]
+  const { queuePreferencesPatch } = useDebouncedPreferences<SiteProcNetPreferences>(
+    onUpdatePreferences,
+    200
   );
-
-  useEffect(() => {
-    return () => {
-      flushPendingPreferences();
-    };
-  }, [flushPendingPreferences]);
 
   const [rawProcesses, setRawProcesses] = useState<ProcessEntry[]>([]);
   const [rawPorts, setRawPorts] = useState<PortEntry[]>([]);

@@ -1,4 +1,4 @@
-import type { LocaleMode } from '@/lib/windowSync';
+import type { LocaleMode } from '@/lib/locale';
 
 export class ApiError extends Error {
   code: string;
