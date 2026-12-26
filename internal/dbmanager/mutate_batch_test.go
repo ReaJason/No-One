@@ -1,6 +1,7 @@
 package dbmanager
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -488,10 +489,10 @@ func TestStatefulMutateRowsBinaryFallback(t *testing.T) {
 	if len(capturedBinary) != 2 {
 		t.Fatalf("captured %d binary bind params, want 2", len(capturedBinary))
 	}
-	if string(capturedBinary[0]) != string(rawBytes1) {
+	if !bytes.Equal(capturedBinary[0], rawBytes1) {
 		t.Fatalf("binary param 0 = %x, want %x", capturedBinary[0], rawBytes1)
 	}
-	if string(capturedBinary[1]) != string(rawBytes2) {
+	if !bytes.Equal(capturedBinary[1], rawBytes2) {
 		t.Fatalf("binary param 1 = %x, want %x", capturedBinary[1], rawBytes2)
 	}
 }
@@ -502,9 +503,9 @@ func TestStatefulMutateRowsSavepointCapabilityFallback(t *testing.T) {
 
 	const remoteSID = "remote-sid-sp-fallback"
 	var (
-		mu          sync.Mutex
-		actions     []string
-		failSQLSP   bool
+		mu        sync.Mutex
+		actions   []string
+		failSQLSP bool
 	)
 	siteCtx := &SiteContext{
 		SiteID:  siteID,
@@ -546,11 +547,12 @@ func TestStatefulMutateRowsSavepointCapabilityFallback(t *testing.T) {
 				upper := strings.ToUpper(q)
 				mu.Lock()
 				shouldFailSP := failSQLSP
-				if strings.HasPrefix(upper, "SAVEPOINT") {
+				switch {
+				case strings.HasPrefix(upper, "SAVEPOINT"):
 					actions = append(actions, "sql_savepoint")
-				} else if strings.HasPrefix(upper, "RELEASE SAVEPOINT") {
+				case strings.HasPrefix(upper, "RELEASE SAVEPOINT"):
 					actions = append(actions, "sql_release")
-				} else {
+				default:
 					actions = append(actions, "param_exec")
 				}
 				mu.Unlock()

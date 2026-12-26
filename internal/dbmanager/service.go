@@ -1772,31 +1772,7 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 			}
 			if EnforceCarrierBudget(BuildPluginArgs(batchParams), siteCtx.TrafficProfile, siteCtx.StreamUpgraded) == nil {
 				decoded, _, execErr := m.invokePlugin(ctx, siteCtx, batchParams, true, sess)
-				if execErr != nil {
-					dbErr, ok := errors.AsType[*Error](execErr)
-					if ok && sess.Transaction == "active" && dbErr.Code == CodeCapabilityUnsupported {
-						// Remote plugin cannot create a savepoint via driver API; fall through to
-						// explicit SQL savepoint + sequential parameterized execution.
-					} else {
-						if !ok {
-							dbErr = NewError(CodeExecFailed, execErr.Error())
-						}
-						elapsed := time.Since(started).Milliseconds()
-						m.recordQueryHistory(siteCtx.SiteID, conn, strings.Join(previewSQLs, ";\n"), "update", nil, dbErr, elapsed)
-						return &MutateResult{
-							OK:           false,
-							AffectedRows: 0,
-							Applied:      0,
-							FailedIndex:  dbErr.FailedIndex,
-							ErrorCode:    dbErr.Code,
-							ErrorMessage: dbErr.Message,
-							SQLState:     dbErr.SQLState,
-							VendorCode:   dbErr.VendorCode,
-							ElapsedMS:    elapsed,
-							PreviewSQL:   previewSQLs,
-						}, dbErr
-					}
-				} else {
+				if execErr == nil {
 					var totalAff int64
 					var results []StatementResult
 					if decoded != nil && decoded.Result != nil {
@@ -1830,6 +1806,28 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 						Results:      results,
 					}, nil
 				}
+				dbErr, ok := errors.AsType[*Error](execErr)
+				if !ok || sess.Transaction != "active" || dbErr.Code != CodeCapabilityUnsupported {
+					if !ok {
+						dbErr = NewError(CodeExecFailed, execErr.Error())
+					}
+					elapsed := time.Since(started).Milliseconds()
+					m.recordQueryHistory(siteCtx.SiteID, conn, strings.Join(previewSQLs, ";\n"), "update", nil, dbErr, elapsed)
+					return &MutateResult{
+						OK:           false,
+						AffectedRows: 0,
+						Applied:      0,
+						FailedIndex:  dbErr.FailedIndex,
+						ErrorCode:    dbErr.Code,
+						ErrorMessage: dbErr.Message,
+						SQLState:     dbErr.SQLState,
+						VendorCode:   dbErr.VendorCode,
+						ElapsedMS:    elapsed,
+						PreviewSQL:   previewSQLs,
+					}, dbErr
+				}
+				// Remote plugin cannot create a savepoint via driver API; fall through to
+				// explicit SQL savepoint + sequential parameterized execution.
 			}
 		}
 
