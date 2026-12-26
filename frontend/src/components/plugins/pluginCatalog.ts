@@ -191,6 +191,7 @@ export function getExtensionPlugins(data: SitePluginsResponse | null): BuiltinPl
   return data.builtins
     .filter(
       (item) =>
+        item.supported &&
         isExtensionDescriptor(item) &&
         !isBuiltinSidebarPlugin(item.plugin_id) &&
         !isWorkbenchOwnedPlugin(item.plugin_id)
@@ -217,10 +218,12 @@ export function getCustomPlugins(
   history: PluginActionHistoryEntry[]
 ): ManagedCustomPlugin[] {
   const byId = new Map<string, ManagedCustomPlugin>();
+  const builtinIds = new Set<string>((data?.builtins ?? []).map((item) => item.plugin_id));
 
   for (const loaded of data?.plugins ?? []) {
     if (
       loaded.PluginID.startsWith('script:') ||
+      builtinIds.has(loaded.PluginID) ||
       isBuiltinSidebarPlugin(loaded.PluginID) ||
       isExtensionPluginId(loaded.PluginID) ||
       isWorkbenchOwnedPlugin(loaded.PluginID)
@@ -241,6 +244,7 @@ export function getCustomPlugins(
       !pid ||
       pid === '*' ||
       pid.startsWith('script:') ||
+      builtinIds.has(pid) ||
       isBuiltinSidebarPlugin(pid) ||
       isExtensionPluginId(pid) ||
       isWorkbenchOwnedPlugin(pid)

@@ -570,36 +570,29 @@ public final class JavaCodeExecSecretsPlugin {
                 }
             } catch (Throwable ignored) {}
         }
+    }
 
-        // System properties
-        Properties props = System.getProperties();
-        for (Iterator it = props.entrySet().iterator(); it.hasNext() && !truncated[0];) {
-            Map.Entry e = (Map.Entry) it.next();
-            String k = String.valueOf(e.getKey());
-            String v = safePlaintext(e.getValue());
-            Map item = new LinkedHashMap();
-            item.put("category", "env");
-            item.put("source", "system_property");
-            item.put("property_source", "systemProperties");
-            item.put("key", k);
-            item.put("value", v);
-            addSecretItem(items, dedupKeys, filter, maxItems, truncated, item, "env:sys:" + k);
+    private static boolean isSystemOrProcessEnvPropertySource(Object ps, String psName, String psClass) {
+        String nl = psName != null ? psName.toLowerCase(Locale.ENGLISH) : "";
+        String cl = psClass != null ? psClass.toLowerCase(Locale.ENGLISH) : "";
+        if (nl.indexOf("systemproperties") >= 0
+                || nl.indexOf("systemenvironment") >= 0
+                || "configurationproperties".equals(nl)) {
+            return true;
         }
-
-        // Process environment variables
-        Map sysEnv = System.getenv();
-        for (Iterator it = sysEnv.entrySet().iterator(); it.hasNext() && !truncated[0];) {
-            Map.Entry e = (Map.Entry) it.next();
-            String k = String.valueOf(e.getKey());
-            String v = safePlaintext(e.getValue());
-            Map item = new LinkedHashMap();
-            item.put("category", "env");
-            item.put("source", "process_env");
-            item.put("property_source", "systemEnvironment");
-            item.put("key", k);
-            item.put("value", v);
-            addSecretItem(items, dedupKeys, filter, maxItems, truncated, item, "env:proc:" + k);
+        if (cl.indexOf("systemenvironmentpropertysource") >= 0
+                || cl.indexOf("configurationpropertysourcespropertysource") >= 0) {
+            return true;
         }
+        Object src = invokeNoArgSafe(ps, "getSource");
+        if (src != null) {
+            try {
+                if (src == System.getProperties() || src == System.getenv()) {
+                    return true;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return false;
     }
 
     private static void extractPropertySourceItems(Object ps, String ctxLabel, Object env, List items, Set dedupKeys,
@@ -616,8 +609,14 @@ public final class JavaCodeExecSecretsPlugin {
                 for (Iterator it = ((Collection) nested).iterator(); it.hasNext() && !truncated[0];) {
                     extractPropertySourceItems(it.next(), ctxLabel, env, items, dedupKeys, filter, maxItems, truncated, depth + 1);
                 }
+                return;
             }
         } catch (Throwable ignored) {}
+
+        // Skip JVM system properties and OS process environment already exposed in System Diagnostics.
+        if (isSystemOrProcessEnvPropertySource(ps, psName, psClass)) {
+            return;
+        }
 
         boolean enumerated = false;
         try {

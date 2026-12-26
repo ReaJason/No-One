@@ -6313,13 +6313,18 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 	for _, sp := range specs {
 		if sp.id == dotnetcontainer.PluginID {
 			supported := strings.EqualFold(site.Runtime, "dotnet")
+			unsupportedReason := ""
+			if !supported {
+				unsupportedReason = "unsupported_runtime"
+			}
 			builtins = append(builtins, BuiltinPluginDescriptor{
-				PluginID:    sp.id,
-				PluginVer:   sp.ver,
-				Category:    BuiltinPluginCategory(sp.id),
-				Description: sp.desc,
-				Supported:   supported,
-				Loaded:      supported,
+				PluginID:          sp.id,
+				PluginVer:         sp.ver,
+				Category:          BuiltinPluginCategory(sp.id),
+				Description:       sp.desc,
+				Supported:         supported,
+				UnsupportedReason: unsupportedReason,
+				Loaded:            supported,
 			})
 			continue
 		}
@@ -6339,6 +6344,9 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		if aerr != nil && !errors.Is(aerr, assets.ErrUnsupportedRuntime) {
 			s.logActivity(ctx, actor, "plugin.list", site.ID, "", "allow", errorCodeOf(aerr))
 			return nil, aerr
+		}
+		if unsupportedReason == "" && errors.Is(aerr, assets.ErrUnsupportedRuntime) {
+			unsupportedReason = "unsupported_runtime"
 		}
 		var variantID string
 		var sizeBytes int

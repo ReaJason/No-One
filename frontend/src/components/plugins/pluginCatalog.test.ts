@@ -412,3 +412,130 @@ test('getCustomPlugins excludes script: prefixed scripted plugin history entries
     ['custom.echo', 'custom.old']
   );
 });
+
+test('getExtensionPlugins only shows extension plugins supported on the target site runtime and platform', () => {
+  const buildResponse = (
+    runtime: string,
+    supportedMap: Record<string, { supported: boolean; unsupported_reason?: string }>
+  ) =>
+    ({
+      runtime,
+      builtins: [
+        descriptor('java.shiro_key', supportedMap['java.shiro_key']),
+        descriptor('desktop.screenshot', supportedMap['desktop.screenshot']),
+        descriptor('dotnet.config_audit', supportedMap['dotnet.config_audit']),
+        descriptor('net.http_download', supportedMap['net.http_download']),
+      ],
+    }) as SitePluginsResponse;
+
+  // Java site: hides .NET-only dotnet.config_audit
+  assert.deepEqual(
+    getExtensionPlugins(
+      buildResponse('java', {
+        'java.shiro_key': { supported: true },
+        'desktop.screenshot': { supported: true },
+        'dotnet.config_audit': { supported: false, unsupported_reason: 'unsupported_runtime' },
+        'net.http_download': { supported: true },
+      })
+    ).map((item) => item.plugin_id),
+    ['java.shiro_key', 'desktop.screenshot', 'net.http_download']
+  );
+
+  // Windows .NET site: hides Java-only java.shiro_key
+  assert.deepEqual(
+    getExtensionPlugins(
+      buildResponse('dotnet', {
+        'java.shiro_key': { supported: false, unsupported_reason: 'unsupported_runtime' },
+        'desktop.screenshot': { supported: true },
+        'dotnet.config_audit': { supported: true },
+        'net.http_download': { supported: true },
+      })
+    ).map((item) => item.plugin_id),
+    ['desktop.screenshot', 'dotnet.config_audit', 'net.http_download']
+  );
+
+  // Linux .NET site: hides both java.shiro_key and Windows-only desktop.screenshot
+  assert.deepEqual(
+    getExtensionPlugins(
+      buildResponse('dotnet', {
+        'java.shiro_key': { supported: false, unsupported_reason: 'unsupported_runtime' },
+        'desktop.screenshot': { supported: false, unsupported_reason: 'unsupported_platform' },
+        'dotnet.config_audit': { supported: true },
+        'net.http_download': { supported: true },
+      })
+    ).map((item) => item.plugin_id),
+    ['dotnet.config_audit', 'net.http_download']
+  );
+
+  // PHP / Node.js site: only net.http_download is supported
+  assert.deepEqual(
+    getExtensionPlugins(
+      buildResponse('php', {
+        'java.shiro_key': { supported: false, unsupported_reason: 'unsupported_runtime' },
+        'desktop.screenshot': { supported: false, unsupported_reason: 'unsupported_runtime' },
+        'dotnet.config_audit': { supported: false, unsupported_reason: 'unsupported_runtime' },
+        'net.http_download': { supported: true },
+      })
+    ).map((item) => item.plugin_id),
+    ['net.http_download']
+  );
+
+  // Classic ASP site: zero official extension plugins supported
+  assert.deepEqual(
+    getExtensionPlugins(
+      buildResponse('asp', {
+        'java.shiro_key': { supported: false, unsupported_reason: 'unsupported_runtime' },
+        'desktop.screenshot': { supported: false, unsupported_reason: 'unsupported_runtime' },
+        'dotnet.config_audit': { supported: false, unsupported_reason: 'unsupported_runtime' },
+        'net.http_download': { supported: false, unsupported_reason: 'unsupported_runtime' },
+      })
+    ),
+    []
+  );
+});
+
+test('getCustomPlugins excludes unsupported backend extension descriptors even when present in history', () => {
+  const custom = getCustomPlugins(
+    {
+      runtime: 'dotnet',
+      cache_mode: 'memory',
+      cache_count: 0,
+      cache_cap: 16,
+      cache_bytes: 0,
+      cache_max_bytes: 2097152,
+      max_payload_bytes: 262144,
+      builtins: [
+        descriptor('java.future_extension', {
+          supported: false,
+          unsupported_reason: 'unsupported_runtime',
+        }),
+      ],
+      plugins: [],
+    },
+    [
+      {
+        id: 'h-future',
+        site_id: 's1',
+        action: 'exec',
+        plugin_id: 'java.future_extension',
+        plugin_ver: '1.0.0',
+        duration_ms: 1,
+        error_message: 'unsupported_runtime',
+        created_at: '2026-12-27T00:00:00Z',
+      },
+      {
+        id: 'h-custom',
+        site_id: 's1',
+        action: 'exec',
+        plugin_id: 'custom.dotnet_tool',
+        plugin_ver: '1.0.0',
+        duration_ms: 8,
+        created_at: '2026-12-27T00:00:01Z',
+      },
+    ]
+  );
+  assert.deepEqual(
+    custom.map((item) => item.pluginId),
+    ['custom.dotnet_tool']
+  );
+});

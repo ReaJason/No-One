@@ -382,15 +382,20 @@ func TestDotNetConfigAuditRealAspNetCore8Host(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListSitePlugins: %v", err)
 	}
-	var auditDesc *app.BuiltinPluginDescriptor
+	var auditDesc, shiroDesc *app.BuiltinPluginDescriptor
 	for i := range pluginsResp.Builtins {
-		if pluginsResp.Builtins[i].PluginID == assets.PluginIDDotNetConfigAudit {
+		switch pluginsResp.Builtins[i].PluginID {
+		case assets.PluginIDDotNetConfigAudit:
 			auditDesc = &pluginsResp.Builtins[i]
-			break
+		case assets.PluginIDShiroKey:
+			shiroDesc = &pluginsResp.Builtins[i]
 		}
 	}
-	if auditDesc == nil || !auditDesc.Supported || auditDesc.Variant != "net8-universal" || len(auditDesc.ArgsSchema) == 0 {
+	if auditDesc == nil || !auditDesc.Supported || auditDesc.UnsupportedReason != "" || auditDesc.Variant != "net8-universal" || len(auditDesc.ArgsSchema) == 0 {
 		t.Fatalf("unexpected dotnet.config_audit descriptor: %+v", auditDesc)
+	}
+	if shiroDesc == nil || shiroDesc.Supported || shiroDesc.UnsupportedReason != "unsupported_runtime" {
+		t.Fatalf("unexpected java.shiro_key descriptor on dotnet site: %+v", shiroDesc)
 	}
 
 	// 2. Full audit against real ASP.NET Core 8 Kestrel host + IMDS + web.config + APP_POOL_CONFIG.

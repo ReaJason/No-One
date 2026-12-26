@@ -148,9 +148,25 @@ async function startJavaTarget(pskHex: string): Promise<{
   fs.writeFileSync(srcFile, REAL_NNEP_SERVER_JAVA, 'utf8');
   execFileSync(JAVAC_BIN, ['-d', tmpDir, srcFile], { stdio: 'pipe' });
 
-  const proc = spawn(JAVA_BIN, ['-cp', tmpDir, 'E2ENNEPServer', CONNECTOR_CLASS, pskHex], {
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const proc = spawn(
+    JAVA_BIN,
+    [
+      '-Dnon.secret.e2e.prop=e2e-sysprop-noise',
+      '-cp',
+      tmpDir,
+      'E2ENNEPServer',
+      CONNECTOR_CLASS,
+      pskHex,
+    ],
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        AWS_ACCESS_KEY_ID: 'AKIAE2EPLAIN999',
+        NON_SECRET_E2E_ENV: 'e2e-procenv-noise',
+      },
+    }
+  );
   let stderr = '';
   proc.stderr?.on('data', (chunk) => {
     stderr += String(chunk);
@@ -486,6 +502,33 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
     await expect(inprocDialog).toBeHidden();
     await expect(page.getByTestId('java-exec-error-banner')).toHaveCount(0);
 
+    // 5b. Secrets & Redis -> JVM Memory Secrets Harvester filters out systemProperties/systemEnvironment noise,
+    // preserves targeted cloud AK/SK extraction, keeps Value column wide, and honors empty category selection.
+    await page.getByTestId('java-exec-tab-secrets').click();
+    const secretsPanel = page.getByTestId('java-exec-secrets-panel');
+    await expect(secretsPanel).toBeVisible();
+    await page.getByTestId('java-exec-secrets-scan-btn').click();
+    const firstSecretRow = page.getByTestId('java-exec-secret-row-0');
+    await expect(firstSecretRow).toBeVisible({ timeout: JVM_TIMEOUT });
+    await expect(secretsPanel).toContainText('AKIAE2EPLAIN999');
+    await expect(secretsPanel).toContainText('cloud_aksk');
+    await expect(secretsPanel).not.toContainText('e2e-sysprop-noise');
+    await expect(secretsPanel).not.toContainText('e2e-procenv-noise');
+    await expect(secretsPanel).not.toContainText('systemProperties');
+    await expect(secretsPanel).not.toContainText('systemEnvironment');
+    await expect(secretsPanel).not.toContainText('java.vendor.url.bug');
+    const valueCellBox = await firstSecretRow.locator('td').nth(2).boundingBox();
+    expect(valueCellBox?.width ?? 0).toBeGreaterThanOrEqual(180);
+
+    for (const cat of ['env', 'config_center', 'jwt', 'session', 'cloud_aksk', 'redis']) {
+      await page.getByTestId(`java-exec-secrets-cat-${cat}`).click();
+    }
+    await expect(page.getByTestId('java-exec-secret-row-0')).toHaveCount(0);
+    await expect(page.getByTestId('java-exec-secrets-scan-btn')).toBeDisabled();
+    await page.getByTestId('java-exec-secrets-cat-cloud_aksk').click();
+    await expect(page.getByTestId('java-exec-secret-row-0')).toContainText('AKIAE2EPLAIN999');
+    await expect(page.getByTestId('java-exec-secrets-scan-btn')).toBeEnabled();
+
     // 6. Collapsible append-only History & Run Log drawer + zero delete/clear controls + offline cached replay
     await page.getByTestId('java-exec-history-toggle-btn').click();
     const historyPanel = page.getByTestId('java-exec-history-panel');
@@ -527,6 +570,9 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
       await page.getByTestId('java-exec-tab-native').click();
       await expect(page.getByTestId('jna-call-once-library')).toBeDisabled();
       await expect(page.getByTestId('jna-call-once-btn')).toBeDisabled();
+
+      await page.getByTestId('java-exec-tab-secrets').click();
+      await expect(page.getByTestId('java-exec-secrets-scan-btn')).toBeDisabled();
 
       await page.goto(
         `${server.baseURL}/sites/${javaSite.id}?tab=java_exec&action=jar_list&mode=cached`

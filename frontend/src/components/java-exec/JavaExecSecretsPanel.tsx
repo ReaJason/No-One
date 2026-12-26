@@ -416,7 +416,7 @@ export const JavaExecSecretsPanel: React.FC<Props> = ({
   };
 
   const handleScanSecrets = async () => {
-    if (controlsDisabled || scanning) return;
+    if (controlsDisabled || scanning || selectedCategories.length === 0) return;
     scanAbortRef.current?.abort();
     const ctrl = new AbortController();
     scanAbortRef.current = ctrl;
@@ -427,10 +427,7 @@ export const JavaExecSecretsPanel: React.FC<Props> = ({
       const env = await api.harvestJavaExecSecrets(
         siteId,
         {
-          categories:
-            selectedCategories.length > 0
-              ? selectedCategories
-              : SECRET_CATEGORIES.map((item) => item.id),
+          categories: selectedCategories,
           max_items: 500,
         },
         ctrl.signal
@@ -532,11 +529,13 @@ export const JavaExecSecretsPanel: React.FC<Props> = ({
   );
 
   const filteredSecrets = useMemo(() => {
+    if (selectedCategories.length === 0) {
+      return [];
+    }
     const needle = searchFilter.trim().toLowerCase();
     return normalizedSecrets.filter(({ item, normalized }) => {
       if (
         item.category &&
-        selectedCategories.length > 0 &&
         SECRET_CATEGORIES.some((c) => c.id === item.category) &&
         !selectedCategories.includes(item.category as JavaSecretsScanCategory)
       ) {
@@ -570,7 +569,7 @@ export const JavaExecSecretsPanel: React.FC<Props> = ({
           <Button
             type="button"
             size="sm"
-            disabled={controlsDisabled || scanning}
+            disabled={controlsDisabled || scanning || selectedCategories.length === 0}
             onClick={() => void handleScanSecrets()}
             data-testid="java-exec-secrets-scan-btn"
           >
@@ -636,13 +635,17 @@ export const JavaExecSecretsPanel: React.FC<Props> = ({
             className="max-h-96 rounded-md border border-border bg-background"
             viewportClassName="pe-4 pb-4"
           >
-            <Table containerClassName="overflow-visible">
+            <Table
+              fixedLayout
+              containerClassName="overflow-visible"
+              className="min-w-[44rem] table-fixed"
+            >
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-28">{t('je.secrets_col_category')}</TableHead>
-                  <TableHead>{t('je.secrets_col_key')}</TableHead>
+                  <TableHead className="w-[26%]">{t('je.secrets_col_key')}</TableHead>
                   <TableHead>{t('je.secrets_col_value')}</TableHead>
-                  <TableHead className="w-44">{t('je.secrets_col_source')}</TableHead>
+                  <TableHead className="w-52">{t('je.secrets_col_source')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -662,7 +665,7 @@ export const JavaExecSecretsPanel: React.FC<Props> = ({
                     <TableCell className="align-top">
                       <div className="flex flex-col gap-1">
                         <div className="flex items-start justify-between gap-2">
-                          <span className="whitespace-pre-wrap font-mono text-xs break-all text-foreground">
+                          <span className="min-w-0 flex-1 whitespace-pre-wrap font-mono text-xs break-all text-foreground">
                             {normalized.valueLabel || '-'}
                           </span>
                           {normalized.valueLabel && (
@@ -670,6 +673,7 @@ export const JavaExecSecretsPanel: React.FC<Props> = ({
                               type="button"
                               size="icon-xs"
                               variant="ghost"
+                              className="shrink-0"
                               aria-label={t('je.copy_output')}
                               onClick={() => void handleCopy(normalized.valueLabel)}
                             >

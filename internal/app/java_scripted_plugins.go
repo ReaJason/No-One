@@ -829,19 +829,7 @@ try {
 } catch (Throwable ignored) {}
 
 if (envs.isEmpty()) {
-    sb.append("=== Spring Environment not bound to current request or shutdown hook; dumping matching JVM properties & env ===\n");
-    for (Map.Entry<Object, Object> e : System.getProperties().entrySet()) {
-        String k = String.valueOf(e.getKey());
-        String v = String.valueOf(e.getValue());
-        if (needle.length() == 0 || k.toLowerCase().contains(needle) || v.toLowerCase().contains(needle)) {
-            sb.append("  [sys] ").append(k).append(" = ").append(v).append("\n");
-        }
-    }
-    for (Map.Entry<String, String> e : System.getenv().entrySet()) {
-        if (needle.length() == 0 || e.getKey().toLowerCase().contains(needle) || e.getValue().toLowerCase().contains(needle)) {
-            sb.append("  [env] ").append(e.getKey()).append(" = ").append(e.getValue()).append("\n");
-        }
-    }
+    sb.append("=== No active Spring Environment discovered in target JVM ===\n");
 } else {
     for (Object env : envs) {
         sb.append("=== Spring Environment: ").append(env.getClass().getName()).append(" ===\n");
@@ -851,6 +839,10 @@ if (envs.isEmpty()) {
             while (it.hasNext()) {
                 Object ps = it.next();
                 String psName = String.valueOf(ps.getClass().getMethod("getName").invoke(ps));
+                String psLower = psName.toLowerCase();
+                if (psLower.contains("systemproperties") || psLower.contains("systemenvironment") || psLower.equals("configurationproperties")) {
+                    continue;
+                }
                 try {
                     Method getNames = ps.getClass().getMethod("getPropertyNames");
                     String[] propNames = (String[]) getNames.invoke(ps);

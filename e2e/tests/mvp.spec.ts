@@ -653,6 +653,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     'java.memory_dump',
     'java.bytecode',
     'archive.pack',
+    'dotnet.config_audit',
   ]) {
     await expect(javaPage.getByTestId(`extension-plugin-${removedId}`)).toHaveCount(0);
   }

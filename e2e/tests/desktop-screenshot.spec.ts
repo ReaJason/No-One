@@ -528,43 +528,98 @@ test.describe('desktop.screenshot headless, API and MCP integration', () => {
     }
   });
 
-  test('PHP 不支持卡片与中英文切换', async ({ page }) => {
-    const server = await startHeadlessServer('noone-desktop-php-ui-');
-    const host = await startDesktopScreenshotHost('php');
+  test('各运行时仅展示当前环境支持的扩展插件，不展示跨语言不支持卡片', async ({ page }) => {
+    const server = await startHeadlessServer('noone-plugins-runtime-filter-ui-');
+    const dotnetHost = await startDesktopScreenshotHost('dotnet');
+    const phpHost = await startDesktopScreenshotHost('php');
+    const aspHost = await startDesktopScreenshotHost('asp');
     const client = await createSessionClient(server);
     try {
-      const site = await createConnectedSite(client, host, 'Desktop PHP Target', undefined);
-      const descriptor = await getDesktopDescriptor(client, site.id);
-      expect(descriptor.supported).toBe(false);
-      expect(descriptor.unsupported_reason).toBe('unsupported_runtime');
-
-      await page.goto(`${server.baseURL}/sites/${site.id}?tab=plugins`);
-      await expect(page.getByTestId('plugins-view')).toBeVisible({ timeout: 20_000 });
-      await page.getByTestId('extension-plugin-desktop.screenshot').click();
-      await expect(page.getByTestId('extension-plugin-unsupported')).toContainText(
-        'The current runtime does not support this extension plugin.'
+      // 1. .NET target: backend still reports java.shiro_key as unsupported_runtime,
+      // while PluginsView only shows .NET-supported extensions and never renders Unsupported cards.
+      const dotnetSite = await createConnectedSite(
+        client,
+        dotnetHost,
+        'Plugins Filter DotNet Target',
+        undefined
       );
-      await expect(page.getByTestId('plugin-execute-btn')).toHaveCount(0);
+      const dotnetPluginsRes = await client.json<{ builtins: PluginDescriptor[] }>(
+        'GET',
+        `/api/sites/${dotnetSite.id}/plugins`
+      );
+      expect(dotnetPluginsRes.status, JSON.stringify(dotnetPluginsRes.data)).toBe(200);
+      const dotnetShiro = dotnetPluginsRes.data.builtins.find(
+        (item) => item.plugin_id === 'java.shiro_key'
+      );
+      expect(dotnetShiro?.supported).toBe(false);
+      expect(dotnetShiro?.unsupported_reason).toBe('unsupported_runtime');
+
+      await page.goto(`${server.baseURL}/sites/${dotnetSite.id}?tab=plugins`);
+      await expect(page.getByTestId('plugins-view')).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByTestId('extension-plugin-java.shiro_key')).toHaveCount(0);
+      await expect(page.getByTestId('extension-plugin-unsupported')).toHaveCount(0);
+      await expect(page.getByTestId('extension-plugin-dotnet.config_audit')).toBeVisible();
+      await expect(page.getByTestId('extension-plugin-net.http_download')).toBeVisible();
+      if (process.platform !== 'win32') {
+        await expect(page.getByTestId('extension-plugin-desktop.screenshot')).toHaveCount(0);
+        await expect(page.getByTestId('plugin-form-dotnet.config_audit')).toBeVisible();
+      }
+
+      // 2. PHP target: backend reports desktop.screenshot as unsupported_runtime,
+      // while PluginsView hides java/dotnet/desktop extensions and auto-selects net.http_download.
+      const phpSite = await createConnectedSite(
+        client,
+        phpHost,
+        'Plugins Filter PHP Target',
+        undefined
+      );
+      const phpDesktopDesc = await getDesktopDescriptor(client, phpSite.id);
+      expect(phpDesktopDesc.supported).toBe(false);
+      expect(phpDesktopDesc.unsupported_reason).toBe('unsupported_runtime');
+
+      await page.goto(`${server.baseURL}/sites/${phpSite.id}?tab=plugins`);
+      await expect(page.getByTestId('plugins-view')).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByTestId('extension-plugin-desktop.screenshot')).toHaveCount(0);
+      await expect(page.getByTestId('extension-plugin-java.shiro_key')).toHaveCount(0);
+      await expect(page.getByTestId('extension-plugin-dotnet.config_audit')).toHaveCount(0);
+      await expect(page.getByTestId('extension-plugin-unsupported')).toHaveCount(0);
+      await expect(page.getByTestId('extension-plugin-net.http_download')).toBeVisible();
+      await expect(page.getByTestId('httpdl-panel')).toBeVisible();
+
+      // 3. Classic ASP target: zero official extension plugins supported; renders localized empty hint.
+      const aspSite = await createConnectedSite(
+        client,
+        aspHost,
+        'Plugins Filter ASP Target',
+        undefined
+      );
+      await page.goto(`${server.baseURL}/sites/${aspSite.id}?tab=plugins`);
+      await expect(page.getByTestId('plugins-view')).toBeVisible({ timeout: 20_000 });
+      await expect(page.locator('[data-testid^="extension-plugin-"]')).toHaveCount(0);
+      await expect(page.getByTestId('plugins-ext-list')).toContainText(
+        'No official extension plugins for this runtime.'
+      );
 
       await page.goto(`${server.baseURL}/?tab=settings`);
       await page.getByTestId('locale-option-zh').click();
-      await page.goto(`${server.baseURL}/sites/${site.id}?tab=plugins`);
+      await page.goto(`${server.baseURL}/sites/${aspSite.id}?tab=plugins`);
       await expect(page.getByTestId('plugins-view')).toBeVisible({ timeout: 20_000 });
-      await page.getByTestId('extension-plugin-desktop.screenshot').click();
-      await expect(page.getByTestId('extension-plugin-unsupported')).toContainText(
-        '当前运行时不支持该扩展插件。'
+      await expect(page.locator('[data-testid^="extension-plugin-"]')).toHaveCount(0);
+      await expect(page.getByTestId('plugins-ext-list')).toContainText(
+        '当前运行时暂无官方扩展插件。'
       );
 
       await page.goto(`${server.baseURL}/?tab=settings`);
       await page.getByTestId('locale-option-en').click();
-      await page.goto(`${server.baseURL}/sites/${site.id}?tab=plugins`);
+      await page.goto(`${server.baseURL}/sites/${aspSite.id}?tab=plugins`);
       await expect(page.getByTestId('plugins-view')).toBeVisible({ timeout: 20_000 });
-      await page.getByTestId('extension-plugin-desktop.screenshot').click();
-      await expect(page.getByTestId('extension-plugin-unsupported')).toContainText(
-        'The current runtime does not support this extension plugin.'
+      await expect(page.getByTestId('plugins-ext-list')).toContainText(
+        'No official extension plugins for this runtime.'
       );
     } finally {
-      await host.stop();
+      await aspHost.stop();
+      await phpHost.stop();
+      await dotnetHost.stop();
       await server.stop();
     }
   });

@@ -320,8 +320,18 @@ import javax.crypto.spec.SecretKeySpec;
 
 public class SecretsFixtures {
     public static void bootstrap(int redisPort, String redisPass) throws Exception {
-        // Spring Environment + PropertySources
+        // Spring Environment + PropertySources (including Spring built-in systemProperties & systemEnvironment)
+        System.setProperty("non.secret.sys.prop", "sys-prop-noise-val");
         org.springframework.core.env.MutablePropertySources pss = new org.springframework.core.env.MutablePropertySources();
+        Map<String, Object> sysProps = new LinkedHashMap<String, Object>();
+        sysProps.put("non.secret.sys.prop", "sys-prop-noise-val");
+        sysProps.put("java.vendor.url.bug", "http://bugreport.sun.com/bugreport/");
+        pss.addLast(new org.springframework.core.env.OriginTrackedMapPropertySource("systemProperties", sysProps));
+
+        Map<String, Object> sysEnv = new LinkedHashMap<String, Object>();
+        sysEnv.put("NON_SECRET_PROC_ENV", "proc-env-noise-val");
+        pss.addLast(new org.springframework.core.env.OriginTrackedMapPropertySource("systemEnvironment", sysEnv));
+
         Map<String, Object> appProps = new LinkedHashMap<String, Object>();
         appProps.put("app.master.key", new org.springframework.boot.origin.OriginTrackedValue("plain-master-secret-999"));
         appProps.put("spring.data.redis.host", "127.0.0.1");
@@ -907,6 +917,7 @@ public class SecretsTestServer extends ClassLoader {
 		"AWS_SECRET_ACCESS_KEY=aws-env-secret-plain-456",
 		"ALIBABA_CLOUD_ACCESS_KEY_ID=LTAIEnvDirect",
 		"MINIO_ROOT_PASSWORD=minio-env-root-pass",
+		"NON_SECRET_PROC_ENV=proc-env-noise-val",
 	)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -1039,6 +1050,22 @@ func TestJavaSecretsHarvestAndRedisExecRealJVM(t *testing.T) {
 	for _, needle := range expectedPlaintexts {
 		if !strings.Contains(serialized, needle) {
 			t.Fatalf("expected plaintext secret %q in scan items, counts=%+v", needle, scanData.Counts)
+		}
+	}
+	for _, item := range scanData.Items {
+		cat, _ := item["category"].(string)
+		src, _ := item["source"].(string)
+		ps, _ := item["property_source"].(string)
+		if cat == "env" && (src == "system_property" || src == "process_env") {
+			t.Fatalf("unexpected redundant env item from system/process source: %+v", item)
+		}
+		if ps == "systemProperties" || ps == "systemEnvironment" {
+			t.Fatalf("unexpected item from system property source %q: %+v", ps, item)
+		}
+	}
+	for _, forbiddenNoise := range []string{"sys-prop-noise-val", "proc-env-noise-val", "java.vendor.url.bug"} {
+		if strings.Contains(serialized, forbiddenNoise) {
+			t.Fatalf("found redundant system property / process env noise %q in secrets scan output", forbiddenNoise)
 		}
 	}
 
