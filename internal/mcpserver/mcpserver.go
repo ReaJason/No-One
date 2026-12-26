@@ -478,6 +478,23 @@ func siteSupportsTransportControl(st store.Site, activeTransport string) bool {
 		len(app.CandidateTransportsForSite(&st)) > 0
 }
 
+func siteSupportsWindowsPrivilegeProjection(st store.Site) bool {
+	if !strings.EqualFold(strings.TrimSpace(st.Runtime), "dotnet") {
+		return false
+	}
+	if st.Capabilities == nil {
+		return true
+	}
+	lowerOS := strings.ToLower(strings.TrimSpace(st.Capabilities.Runtime.OS))
+	if lowerOS == "" {
+		return true
+	}
+	if strings.Contains(lowerOS, "darwin") {
+		return false
+	}
+	return strings.Contains(lowerOS, "win")
+}
+
 // IsWorkspaceControlPlaneToolCategory reports whether a tool category manages workspace
 // configuration rather than a single site's projected runtime capabilities.
 func IsWorkspaceControlPlaneToolCategory(category string) bool {
@@ -500,7 +517,7 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 			allowFiles = site.Runtime != "asp"
 			allowHTTPDownload = httpdownload.RuntimeSupported(site.Runtime)
 			allowTransport = siteSupportsTransportControl(*site, s.app.ActiveTransportForSite(site.ID))
-			allowPrivilege = site.Runtime == "dotnet"
+			allowPrivilege = siteSupportsWindowsPrivilegeProjection(*site)
 			allowJava = site.Runtime == "java"
 			allowDotNet = site.Runtime == "dotnet"
 			allowDesktopScreenshot = site.Runtime == "java" || site.Runtime == "dotnet"
@@ -520,7 +537,7 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 			if siteSupportsTransportControl(st, s.app.ActiveTransportForSite(st.ID)) {
 				allowTransport = true
 			}
-			if st.Runtime == "dotnet" {
+			if siteSupportsWindowsPrivilegeProjection(st) {
 				allowPrivilege = true
 			}
 			if st.Runtime == "java" {
@@ -773,7 +790,10 @@ func projectedToolsForSite(st store.Site, activeTransport string) []string {
 		tools = append(tools, "capture_desktop")
 	}
 	if st.Runtime == "dotnet" {
-		tools = append(tools, "list_dotnet_components", "remove_dotnet_component", "get_site_privilege_status", "elevate_site", "unelevate_site")
+		tools = append(tools, "list_dotnet_components", "remove_dotnet_component")
+	}
+	if siteSupportsWindowsPrivilegeProjection(st) {
+		tools = append(tools, "get_site_privilege_status", "elevate_site", "unelevate_site")
 	}
 	if siteSupportsTransportControl(st, activeTransport) {
 		tools = append(tools, "upgrade_site_transport", "downgrade_site_transport")

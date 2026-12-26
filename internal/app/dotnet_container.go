@@ -69,6 +69,65 @@ func (s *Service) resolveDotNetContainerPayload(site *store.Site, keys envelope.
 	return append([]byte(nil), resolved.Payload...), resolved.Spec.Entry, nil
 }
 
+func (s *Service) cachedDotNetContainerProbe(site *store.Site, keys envelope.DerivedKeys, requestedContainer string) (dotNetContainerProbe, bool) {
+	if site == nil || site.ID == "" {
+		return dotNetContainerProbe{}, false
+	}
+	keyHash := hex.EncodeToString(keys.Magic[:])
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur := s.pluginClients[site.ID]
+	if cur == nil || cur.keyHash != keyHash || cur.ep != site.Endpoint {
+		return dotNetContainerProbe{}, false
+	}
+	if cur.probedDotNetContainer == "" || len(cur.probedDotNetLayers) == 0 {
+		return dotNetContainerProbe{}, false
+	}
+	if requestedContainer != "" && requestedContainer != cur.probedDotNetContainer {
+		return dotNetContainerProbe{}, false
+	}
+	return dotNetContainerProbe{
+		containerType: cur.probedDotNetContainer,
+		layers:        append([]string(nil), cur.probedDotNetLayers...),
+	}, true
+}
+
+func (s *Service) clearDotNetContainerProbe(siteID string) {
+	if siteID == "" {
+		return
+	}
+	s.mu.Lock()
+	if cur := s.pluginClients[siteID]; cur != nil {
+		cur.probedDotNetContainer = ""
+		cur.probedDotNetLayers = nil
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) resolveDotNetContainerProbe(ctx context.Context, site *store.Site, keys envelope.DerivedKeys, pc session.EndpointSession, requestedContainer string) (dotNetContainerProbe, bool, error) {
+	if cached, ok := s.cachedDotNetContainerProbe(site, keys, requestedContainer); ok {
+		return cached, true, nil
+	}
+	probed, err := s.probeDotNetContainer(ctx, site, keys, pc)
+	if err != nil {
+		return dotNetContainerProbe{}, false, err
+	}
+	return probed, false, nil
+}
+
+func isDotNetContainerBusinessError(err error) bool {
+	var containerErr *dotnetcontainer.Error
+	if !errors.As(err, &containerErr) {
+		return false
+	}
+	switch containerErr.Code {
+	case "immutable_component", "protected_component", "active_connector_component", "component_not_found", "remove_failed", "invalid_input", "invalid_type", "invalid_scope":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Service) probeDotNetContainer(ctx context.Context, site *store.Site, keys envelope.DerivedKeys, pc session.EndpointSession) (dotNetContainerProbe, error) {
 	target, err := s.resolveSiteTargetProfile(ctx, site, pc)
 	if err != nil {
@@ -177,6 +236,13 @@ func (s *Service) inspectDotNetContainerLayerSnapshots(ctx context.Context, site
 		snapshot, err := client.Inspect(ctx, layerRequest)
 		if err != nil {
 			return nil, err
+		}
+		actualContainer, containerErr := dotnetcontainer.NormalizeContainerType(snapshot.ContainerType, true)
+		if containerErr != nil || (actualContainer != "" && actualContainer != probed.containerType) {
+			return nil, &dotnetcontainer.Error{
+				Code:    "container_changed",
+				Message: fmt.Sprintf(".NET container layer %q reported container %q (expected %q)", layer, snapshot.ContainerType, probed.containerType),
+			}
 		}
 		snapshots[pluginID] = snapshot
 	}
@@ -343,13 +409,28 @@ func (s *Service) InspectDotNetContainer(ctx context.Context, actor Actor, siteI
 		return nil, runtimeErr
 	}
 
-	probed, err := s.probeDotNetContainer(reqCtx, site, keys, pc)
+	probed, fromCache, err := s.resolveDotNetContainerProbe(reqCtx, site, keys, pc, norm.ContainerType)
 	if err != nil {
 		s.recordDotNetContainerHistory(site.ID, "list", norm.ApplicationPath, nil, err)
 		s.logDotNetContainerActivity(ctx, actor, "dotnet.container.list", site.ID, norm.ApplicationPath, "allow", err, ".NET container inspection probe failed", params, authScope)
 		return nil, err
 	}
 	resp, err := s.inspectDotNetContainerAllLayers(reqCtx, site, keys, pc, probed, norm)
+	if err != nil {
+		s.clearDotNetContainerProbe(site.ID)
+		if fromCache {
+			probed, err = s.probeDotNetContainer(reqCtx, site, keys, pc)
+			if err != nil {
+				s.recordDotNetContainerHistory(site.ID, "list", norm.ApplicationPath, nil, err)
+				s.logDotNetContainerActivity(ctx, actor, "dotnet.container.list", site.ID, norm.ApplicationPath, "allow", err, ".NET container inspection probe failed", params, authScope)
+				return nil, err
+			}
+			resp, err = s.inspectDotNetContainerAllLayers(reqCtx, site, keys, pc, probed, norm)
+			if err != nil {
+				s.clearDotNetContainerProbe(site.ID)
+			}
+		}
+	}
 	if err != nil {
 		s.recordDotNetContainerHistory(site.ID, "list", norm.ApplicationPath, nil, err)
 		s.logDotNetContainerActivity(ctx, actor, "dotnet.container.list", site.ID, norm.ApplicationPath, "allow", err, ".NET container inspection failed", params, authScope)
@@ -488,26 +569,52 @@ func (s *Service) RemoveDotNetComponent(ctx context.Context, actor Actor, siteID
 		return nil, runtimeErr
 	}
 
-	probed, err := s.probeDotNetContainer(reqCtx, site, keys, pc)
+	probed, fromCache, err := s.resolveDotNetContainerProbe(reqCtx, site, keys, pc, "")
 	if err != nil {
 		s.recordDotNetContainerHistory(site.ID, "remove", targetLabel, nil, err)
 		s.logDotNetContainerActivity(ctx, actor, "dotnet.container.remove", site.ID, targetLabel, "allow", err, ".NET container component removal probe failed", params, authScope)
-		return nil, err
-	}
-	if err := dotnetcontainer.ValidateComponentForContainer(norm.Type, probed.containerType); err != nil {
-		s.recordDotNetContainerHistory(site.ID, "remove", targetLabel, nil, err)
-		s.logDotNetContainerActivity(ctx, actor, "dotnet.container.remove", site.ID, targetLabel, "allow", err, ".NET container component type is not supported by the detected host", params, authScope)
 		return nil, err
 	}
 
 	inspectRequest := dotnetcontainer.InspectRequest{
 		ApplicationPath: norm.ApplicationPath,
 	}
-	layerSnapshots, err := s.inspectDotNetContainerLayerSnapshots(reqCtx, site, keys, pc, probed, inspectRequest)
-	if err != nil {
+	_, owningPluginID := dotnetcontainer.OwningPluginForComponentType(norm.Type, probed.containerType)
+	var layerSnapshots map[string]*dotnetcontainer.SnapshotResponse
+	if fromCache {
+		needReprobe := dotnetcontainer.ValidateComponentForContainer(norm.Type, probed.containerType) != nil ||
+			owningPluginID == "" ||
+			!dotNetContainerLayerAvailable(probed.layers, owningPluginID)
+		if !needReprobe {
+			layerSnapshots, err = s.inspectDotNetContainerLayerSnapshots(reqCtx, site, keys, pc, probed, inspectRequest)
+			needReprobe = err != nil
+		}
+		if needReprobe {
+			s.clearDotNetContainerProbe(site.ID)
+			probed, err = s.probeDotNetContainer(reqCtx, site, keys, pc)
+			if err != nil {
+				s.recordDotNetContainerHistory(site.ID, "remove", targetLabel, nil, err)
+				s.logDotNetContainerActivity(ctx, actor, "dotnet.container.remove", site.ID, targetLabel, "allow", err, ".NET container component removal probe failed", params, authScope)
+				return nil, err
+			}
+			_, owningPluginID = dotnetcontainer.OwningPluginForComponentType(norm.Type, probed.containerType)
+			layerSnapshots = nil
+		}
+	}
+
+	if err := dotnetcontainer.ValidateComponentForContainer(norm.Type, probed.containerType); err != nil {
 		s.recordDotNetContainerHistory(site.ID, "remove", targetLabel, nil, err)
-		s.logDotNetContainerActivity(ctx, actor, "dotnet.container.remove", site.ID, targetLabel, "allow", err, ".NET container component removal failed to inspect current components", params, authScope)
+		s.logDotNetContainerActivity(ctx, actor, "dotnet.container.remove", site.ID, targetLabel, "allow", err, ".NET container component type is not supported by the detected host", params, authScope)
 		return nil, err
+	}
+	if layerSnapshots == nil {
+		layerSnapshots, err = s.inspectDotNetContainerLayerSnapshots(reqCtx, site, keys, pc, probed, inspectRequest)
+		if err != nil {
+			s.clearDotNetContainerProbe(site.ID)
+			s.recordDotNetContainerHistory(site.ID, "remove", targetLabel, nil, err)
+			s.logDotNetContainerActivity(ctx, actor, "dotnet.container.remove", site.ID, targetLabel, "allow", err, ".NET container component removal failed to inspect current components", params, authScope)
+			return nil, err
+		}
 	}
 	current, err := mergeDotNetContainerLayerSnapshots(probed, layerSnapshots, inspectRequest)
 	if err != nil {
@@ -526,7 +633,6 @@ func (s *Service) RemoveDotNetComponent(ctx context.Context, actor Actor, siteID
 		return nil, notFoundErr
 	}
 
-	_, owningPluginID := dotnetcontainer.OwningPluginForComponentType(norm.Type, probed.containerType)
 	if owningPluginID == "" {
 		ownershipErr := &dotnetcontainer.Error{
 			Code:          "unsupported_operation",
@@ -558,6 +664,9 @@ func (s *Service) RemoveDotNetComponent(ctx context.Context, actor Actor, siteID
 	client := dotnetcontainer.NewLayerClient(pc, owningPluginID, payload, entry, true)
 	removedResp, err := client.Remove(reqCtx, norm)
 	if err != nil {
+		if !isDotNetContainerBusinessError(err) {
+			s.clearDotNetContainerProbe(site.ID)
+		}
 		s.recordDotNetContainerHistory(site.ID, "remove", targetLabel, nil, err)
 		s.logDotNetContainerActivity(ctx, actor, "dotnet.container.remove", site.ID, targetLabel, "allow", err, ".NET container component removal failed", params, authScope)
 		return nil, err

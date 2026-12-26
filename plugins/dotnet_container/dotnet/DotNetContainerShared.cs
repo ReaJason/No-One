@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -342,19 +343,11 @@ internal static class DotNetContainerSupport
         bool activeEndpoint)
     {
         Dictionary<string, object> component = new Dictionary<string, object>();
-        string assemblyName = "";
-        string assemblyPath = "";
-        bool onDisk = false;
-        bool dynamic = assembly == null;
-        if (assembly != null)
-        {
-            assemblyName = assembly.GetName().Name ?? "";
-            try { assemblyPath = assembly.Location ?? ""; }
-            catch { assemblyPath = ""; }
-            try { onDisk = !string.IsNullOrEmpty(assemblyPath) && File.Exists(assemblyPath); }
-            catch { onDisk = false; }
-            dynamic = IsDynamicAssembly(assembly) || (!onDisk && !IsFrameworkAssembly(assemblyName));
-        }
+        string assemblyName;
+        string assemblyPath;
+        bool onDisk;
+        bool dynamic;
+        ResolveAssemblyMetadata(assembly, out assemblyName, out assemblyPath, out onDisk, out dynamic);
         component["id"] = type + ":" + scope + ":" + NormalizePath(applicationPath) + ":" + name + ":" + className + ":" + routePattern + ":" + order.ToString(CultureInfo.InvariantCulture);
         component["type"] = NormalizeToken(type);
         component["application_path"] = NormalizePath(applicationPath);
@@ -374,6 +367,111 @@ internal static class DotNetContainerSupport
         component["removal_mode"] = string.IsNullOrEmpty(removalMode) ? "readonly" : NormalizeToken(removalMode);
         component["active_endpoint"] = activeEndpoint;
         return component;
+    }
+
+    internal static void ResolveAssemblyMetadata(
+        Assembly assembly,
+        out string assemblyName,
+        out string assemblyPath,
+        out bool onDisk,
+        out bool isDynamic)
+    {
+        assemblyName = "";
+        assemblyPath = "";
+        onDisk = false;
+        isDynamic = false;
+        if (assembly == null) return;
+        try { assemblyName = assembly.GetName().Name ?? ""; }
+        catch { assemblyName = ""; }
+        bool runtimeDynamic = IsDynamicAssembly(assembly);
+        assemblyPath = SafeAssemblyLocation(assembly);
+        if (!runtimeDynamic && string.IsNullOrEmpty(assemblyPath) && IsBundledSingleFileAssembly(assembly))
+        {
+            assemblyPath = ResolveSingleFileHostPath();
+            try
+            {
+                onDisk = !string.IsNullOrEmpty(assemblyPath)
+                    && (File.Exists(assemblyPath) || Directory.Exists(assemblyPath));
+            }
+            catch { onDisk = false; }
+            isDynamic = !onDisk && !IsFrameworkAssembly(assemblyName);
+            return;
+        }
+        try { onDisk = !string.IsNullOrEmpty(assemblyPath) && File.Exists(assemblyPath); }
+        catch { onDisk = false; }
+        isDynamic = runtimeDynamic || (!onDisk && !IsFrameworkAssembly(assemblyName));
+    }
+
+    internal static void ApplyAssemblyMetadata(Dictionary<string, object> component, Assembly assembly)
+    {
+        if (component == null || assembly == null) return;
+        string assemblyName;
+        string assemblyPath;
+        bool onDisk;
+        bool isDynamic;
+        ResolveAssemblyMetadata(assembly, out assemblyName, out assemblyPath, out onDisk, out isDynamic);
+        component["assembly_name"] = assemblyName;
+        component["assembly_path"] = assemblyPath;
+        component["assembly_on_disk"] = onDisk;
+        component["is_dynamic"] = isDynamic;
+    }
+
+    internal static string SafeAssemblyLocation(Assembly assembly)
+    {
+        if (assembly == null || IsDynamicAssembly(assembly)) return "";
+        try { return assembly.Location ?? ""; }
+        catch { return ""; }
+    }
+
+    internal static bool IsBundledSingleFileAssembly(Assembly assembly)
+    {
+        if (assembly == null || IsDynamicAssembly(assembly)) return false;
+        if (!IsSingleFileHost()) return false;
+        if (IsInCustomOrCollectibleLoadContext(assembly)) return false;
+        return true;
+    }
+
+    internal static bool IsSingleFileHost()
+    {
+        Assembly entry = null;
+        try { entry = Assembly.GetEntryAssembly(); }
+        catch { entry = null; }
+        if (entry == null || IsDynamicAssembly(entry)) return false;
+        if (!string.IsNullOrEmpty(SafeAssemblyLocation(entry))) return false;
+        if (!string.IsNullOrEmpty(SafeAssemblyLocation(typeof(object).Assembly))) return false;
+        return true;
+    }
+
+    internal static bool IsInCustomOrCollectibleLoadContext(Assembly assembly)
+    {
+        if (assembly == null) return false;
+        Type alcType = ResolveType("System.Runtime.Loader.AssemblyLoadContext");
+        if (alcType == null) return false;
+        object alc = InvokeStatic(alcType, "GetLoadContext", assembly);
+        if (alc == null) return false;
+        if (MemberBool(alc, "IsCollectible")) return true;
+        object defaultAlc = GetStaticMember(alcType, "Default");
+        if (defaultAlc != null && !object.ReferenceEquals(alc, defaultAlc)) return true;
+        return false;
+    }
+
+    internal static string ResolveSingleFileHostPath()
+    {
+        try
+        {
+            Process current = Process.GetCurrentProcess();
+            if (current != null && current.MainModule != null)
+            {
+                string moduleFile = current.MainModule.FileName ?? "";
+                if (!string.IsNullOrEmpty(moduleFile)) return moduleFile;
+            }
+        }
+        catch { }
+        Type appContextType = ResolveType("System.AppContext");
+        string baseDir = GetStaticMember(appContextType, "BaseDirectory") as string ?? "";
+        if (!string.IsNullOrEmpty(baseDir)) return baseDir;
+        try { return AppDomain.CurrentDomain.BaseDirectory ?? ""; }
+        catch { return ""; }
     }
 
     internal static bool IsDynamicAssembly(Assembly assembly)

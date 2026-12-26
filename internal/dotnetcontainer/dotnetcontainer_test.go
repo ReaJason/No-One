@@ -3,10 +3,16 @@ package dotnetcontainer
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+
+	"noone/internal/comm/handshake"
+	"noone/internal/comm/ntlv"
+	"noone/internal/comm/sessiontest"
 )
 
 func TestNormalizeApplicationPath(t *testing.T) {
@@ -383,6 +389,212 @@ func TestAnalyzeDeduplicatesAndNormalizesComponentIDs(t *testing.T) {
 		if component.Type == componentHTTPHandler && component.RoutePattern != "/api/noone" {
 			t.Fatalf("URL pattern was not copied to route_pattern: %+v", component)
 		}
+	}
+}
+
+func TestAnalyzeStaticDeclaredWebConfigNoFalsePositives(t *testing.T) {
+	raw := &SnapshotResponse{
+		ContainerType: ContainerIIS,
+		Contexts:      []ContextInfo{{ApplicationPath: "/", Framework: ContainerIIS}},
+		Components: []ComponentEntry{
+			{
+				Type:              componentHTTPModule,
+				ApplicationPath:   "/",
+				Scope:             "module",
+				Name:              "StaticLoadedModule",
+				ClassName:         "Contoso.Web.StaticLoadedModule",
+				AssemblyName:      "Contoso.Web",
+				AssemblyPath:      `C:\inetpub\wwwroot\bin\Contoso.Web.dll`,
+				AssemblyOnDisk:    true,
+				Declared:          true,
+				RuntimeRegistered: false,
+				IsDynamic:         false,
+			},
+			{
+				Type:              componentHTTPHandler,
+				ApplicationPath:   "/",
+				Scope:             "handler",
+				Name:              "UnloadedLazyHandler",
+				ClassName:         "Contoso.Reporting.ReportHandler",
+				AssemblyName:      "Contoso.Reporting",
+				AssemblyPath:      "",
+				AssemblyOnDisk:    false,
+				Declared:          true,
+				RuntimeRegistered: false,
+				IsDynamic:         false,
+				RoutePattern:      "/api/report.axd",
+			},
+			{
+				Type:              componentHTTPModule,
+				ApplicationPath:   "/",
+				Scope:             "module",
+				Name:              "LiveMemoryModule",
+				ClassName:         "Injected.MemoryModule",
+				AssemblyName:      "InjectedMemoryAsm",
+				AssemblyPath:      "",
+				AssemblyOnDisk:    false,
+				Declared:          true,
+				RuntimeRegistered: true,
+				IsDynamic:         true,
+			},
+		},
+	}
+
+	got := AnalyzeAndSummarize(raw)
+	loaded := findComponent(got.Components, "StaticLoadedModule")
+	if loaded.Suspicious || len(loaded.AnomalyReasons) != 0 {
+		t.Fatalf("resolved declared module flagged: %+v", loaded)
+	}
+	unloaded := findComponent(got.Components, "UnloadedLazyHandler")
+	if unloaded.Suspicious || len(unloaded.AnomalyReasons) != 0 {
+		t.Fatalf("unloaded static declared handler flagged: %+v", unloaded)
+	}
+	liveMemory := findComponent(got.Components, "LiveMemoryModule")
+	assertReasons(t, liveMemory.AnomalyReasons,
+		"no_assembly_on_disk",
+		"missing_code_source",
+		"dynamic_assembly",
+	)
+
+	unresolvedSnap := &SnapshotResponse{
+		ContainerType: ContainerIIS,
+		Components: []ComponentEntry{{
+			Type:              componentHTTPModule,
+			ApplicationPath:   "/",
+			Scope:             "module",
+			Name:              "BackfilledModule",
+			ClassName:         "Contoso.Web.BackfilledModule",
+			AssemblyName:      "Contoso.Web",
+			Declared:          true,
+			RuntimeRegistered: false,
+			IsDynamic:         true,
+		}},
+	}
+	resolvedSnap := &SnapshotResponse{
+		ContainerType: ContainerIIS,
+		Components: []ComponentEntry{{
+			Type:              componentHTTPModule,
+			ApplicationPath:   "/",
+			Scope:             "module",
+			Name:              "BackfilledModule",
+			ClassName:         "Contoso.Web.BackfilledModule",
+			AssemblyName:      "Contoso.Web",
+			AssemblyPath:      `C:\inetpub\wwwroot\bin\Contoso.Web.dll`,
+			AssemblyOnDisk:    true,
+			Declared:          true,
+			RuntimeRegistered: true,
+			IsDynamic:         false,
+		}},
+	}
+	merged := MergeSnapshots(unresolvedSnap, resolvedSnap)
+	backfilled := findComponent(merged.Components, "BackfilledModule")
+	if backfilled.IsDynamic || !backfilled.AssemblyOnDisk || backfilled.Suspicious {
+		t.Fatalf("merged backfilled module kept stale dynamic anomaly: %+v", backfilled)
+	}
+}
+
+func TestClientProbeDisablesRemotePluginCaching(t *testing.T) {
+	type execRecord struct {
+		pluginID   string
+		hasCache   bool
+		cacheVal   bool
+		hasPayload bool
+	}
+
+	var (
+		mu      sync.Mutex
+		records []execRecord
+	)
+
+	fs := sessiontest.NewFullServer(t, sessiontest.ServerOptions{
+		RuntimeTier:     handshake.RuntimeTierNet8,
+		RuntimeLanguage: "dotnet",
+		RuntimeVersion:  "8.0.0",
+		RuntimeOS:       "linux",
+		RuntimePathSep:  "/",
+		Handler: func(_ context.Context, request map[string]any) map[string]any {
+			op, _ := ntlv.GetString(request, "op")
+			if op != "plugin_exec" {
+				return map[string]any{"status": "ok", "runtime": "dotnet"}
+			}
+			pluginID, _ := ntlv.GetString(request, "plugin_id")
+			pluginVer, _ := ntlv.GetString(request, "plugin_ver")
+			cacheVal, hasCache := ntlv.GetBool(request, "cache")
+			payload, _ := ntlv.GetBytes(request, "payload")
+			mu.Lock()
+			records = append(records, execRecord{
+				pluginID:   pluginID,
+				hasCache:   hasCache,
+				cacheVal:   cacheVal,
+				hasPayload: len(payload) > 0,
+			})
+			mu.Unlock()
+
+			if pluginID == InternalProbePluginID {
+				return map[string]any{
+					"status":     "ok",
+					"runtime":    "dotnet",
+					"plugin_id":  pluginID,
+					"plugin_ver": pluginVer,
+					"data": map[string]any{
+						"ok":    "1",
+						"z":     "0",
+						"probe": "1",
+						"ct":    ContainerAspNetCore,
+						"d":     []byte(`{"container_type":"aspnet_core","probe":true,"layers":["aspnet_core"],"contexts":[],"components":[]}`),
+					},
+				}
+			}
+			return map[string]any{
+				"status":     "ok",
+				"runtime":    "dotnet",
+				"plugin_id":  pluginID,
+				"plugin_ver": pluginVer,
+				"data": map[string]any{
+					"ok": "1",
+					"z":  "0",
+					"ct": ContainerAspNetCore,
+					"d":  []byte(`{"container_type":"aspnet_core","server_info":".NET 8","contexts":[{"application_path":"/"}],"components":[]}`),
+				},
+			}
+		},
+	})
+
+	ctx := context.Background()
+	probeClient := NewLayerClient(fs.Session, InternalProbePluginID, []byte("probe-dll-bytes"), "DotNetContainerProbePlugin", false)
+	for i := range 2 {
+		probed, err := probeClient.Probe(ctx)
+		if err != nil {
+			t.Fatalf("Probe(%d): %v", i, err)
+		}
+		if probed.ContainerType != ContainerAspNetCore || !reflect.DeepEqual(probed.Layers, []string{"aspnet_core"}) {
+			t.Fatalf("Probe(%d) = %+v", i, probed)
+		}
+	}
+
+	layerClient := NewLayerClient(fs.Session, InternalAspNetCoreID, []byte("core-layer-dll-bytes"), "DotNetContainerAspNetCorePlugin", true)
+	for i := range 2 {
+		if _, err := layerClient.Inspect(ctx, InspectRequest{ApplicationPath: "/"}); err != nil {
+			t.Fatalf("Inspect(%d): %v", i, err)
+		}
+	}
+
+	mu.Lock()
+	got := append([]execRecord(nil), records...)
+	mu.Unlock()
+	if len(got) != 4 {
+		t.Fatalf("recorded plugin_exec count = %d, want 4 (%+v)", len(got), got)
+	}
+	for i := range 2 {
+		if got[i].pluginID != InternalProbePluginID || !got[i].hasCache || got[i].cacheVal || !got[i].hasPayload {
+			t.Fatalf("probe exec[%d] = %+v, want cache=false with inline payload", i, got[i])
+		}
+	}
+	if got[2].pluginID != InternalAspNetCoreID || !got[2].hasCache || !got[2].cacheVal || !got[2].hasPayload {
+		t.Fatalf("first layer exec = %+v, want cache=true with stage payload", got[2])
+	}
+	if got[3].pluginID != InternalAspNetCoreID || got[3].hasPayload {
+		t.Fatalf("second layer exec = %+v, want cached execution without payload", got[3])
 	}
 }
 

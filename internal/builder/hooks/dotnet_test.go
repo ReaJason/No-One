@@ -218,6 +218,9 @@ func TestDotNetBootstrapIsolationSourceContracts(t *testing.T) {
 				return GenerateDotNetAshxWithOptions(pskHex, "isolation", siteHex, rawProfile, &DotNetOptions{TargetVersion: DotNetTargetNet35})
 			},
 			required: []string{
+				"private static readonly object HandledKey=new object();",
+				"public bool TryProcessRequest(HttpContext context)",
+				"HandleDuplex(HttpContext context,byte[]wire,byte[][]ack)",
 				"HostHook hook=inline?null:new HostHook();",
 				"Connector!=null&&Equal(ConnectorDigest,digest)",
 				"oldConn.Equals(new object[]{\"shutdown\"})",
@@ -525,7 +528,8 @@ func TestDotNetGeneratedIisAshxHTTPDuplexRuntime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"HttpAbstractions.cs", "GeneratedAshxHarness.cs", "TestWire.cs"} {
+	writeGeneratedAshxHttpAbstractions(t, tmpDir)
+	for _, name := range []string{"GeneratedAshxHarness.cs", "TestWire.cs"} {
 		content, err := os.ReadFile(filepath.Join("..", "..", "..", "tests", "interop", "dotnet", "test", name))
 		if err != nil {
 			t.Fatal(err)
@@ -717,7 +721,8 @@ public static class Net45WsHarness
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"HttpAbstractions.cs", "TestWire.cs"} {
+	writeGeneratedAshxHttpAbstractions(t, tmpDir)
+	for _, name := range []string{"TestWire.cs"} {
 		content, err := os.ReadFile(filepath.Join("..", "..", "..", "tests", "interop", "dotnet", "test", name))
 		if err != nil {
 			t.Fatal(err)
@@ -1109,4 +1114,387 @@ await app.WaitForShutdownAsync();
 	}
 	host.grpcURL = strings.TrimSpace(strings.TrimPrefix(grpcLine, "GRPC:"))
 	return host
+}
+
+func writeGeneratedAshxHttpAbstractions(t *testing.T, tmpDir string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "tests", "interop", "dotnet", "test", "HttpAbstractions.cs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	enriched := strings.Replace(
+		string(raw),
+		"public sealed class HttpContext\n    {\n",
+		"public sealed class HttpApplication\n    {\n        public bool RequestCompleted;\n        public void CompleteRequest() { RequestCompleted = true; }\n    }\n\n    public sealed class HttpContext\n    {\n        public readonly System.Collections.IDictionary Items = new System.Collections.Hashtable();\n        public HttpApplication ApplicationInstance = new HttpApplication();\n",
+		1,
+	)
+	if !strings.Contains(enriched, "CompleteRequest()") {
+		t.Fatal("failed to inject HttpApplication.CompleteRequest into test HttpAbstractions.cs")
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "HttpAbstractions.cs"), []byte(enriched), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDotNetGeneratedAshxTryProcessRequestReentrancyPassthroughAndExplicitDuplexContext(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping generated ASHX runtime verification in -short mode")
+	}
+	dotnetBin, err := exec.LookPath("dotnet")
+	if err != nil {
+		t.Skip("dotnet not installed")
+	}
+	artifacts := buildFreshDotNetArtifacts(t)
+	tp := traffic.DefaultTrafficProfile()
+	tp.Response.FallbackStatus = 418
+	tp.Response.FallbackBody = "fallback-marker"
+	generated, err := GenerateDotNetAshxWithOptions(
+		strings.Repeat("00", 32),
+		"try-process",
+		strings.Repeat("01", 12),
+		tp,
+		&DotNetOptions{
+			TargetVersion:  DotNetTargetNet45,
+			AllowedMethods: []string{"PUT", "POST"},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lineEnd := strings.IndexByte(generated.Content, '\n')
+	if lineEnd < 0 {
+		t.Fatal("generated ASHX missing directive line")
+	}
+	tmpDir := t.TempDir()
+	writeGeneratedAshxHttpAbstractions(t, tmpDir)
+	testWire, err := os.ReadFile(filepath.Join("..", "..", "..", "tests", "interop", "dotnet", "test", "TestWire.cs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "TestWire.cs"), testWire, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	program := `using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web;
+
+public static class TryProcessAshxHarness
+{
+    static void Require(bool cond, string msg)
+    {
+        if (!cond) throw new InvalidOperationException(msg);
+    }
+
+    static byte[] BootstrapPack(byte[] plain, byte flags)
+    {
+        byte[] psk = new byte[32];
+        byte[] site = new byte[12];
+        for (int i = 0; i < site.Length; i++) site[i] = 1;
+        byte[] root = HMACSHA256.HashData(site, psk);
+        byte[] magic = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/magic\u0001"))[..2];
+        byte[] encKey = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/c2e/enc\u0001"))[..16];
+        byte[] macKey = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/c2e/mac\u0001"));
+        byte[] nonce = new byte[12];
+        RandomNumberGenerator.Fill(nonce);
+        TestWire.W32(nonce, 0, (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        byte[] wire = new byte[64 + plain.Length];
+        wire[0] = magic[0]; wire[1] = magic[1]; wire[2] = 0x40; wire[3] = flags; wire[4] = 2;
+        TestWire.W24(wire, 5, plain.Length);
+        Buffer.BlockCopy(site, 0, wire, 8, site.Length);
+        Buffer.BlockCopy(nonce, 0, wire, 24, nonce.Length);
+        byte[] ct = TestWire.AesCtrXor(encKey, nonce, plain, 0, plain.Length);
+        Buffer.BlockCopy(ct, 0, wire, 48, ct.Length);
+        byte[] tag = HMACSHA256.HashData(macKey, wire.AsSpan(0, 48 + plain.Length));
+        Buffer.BlockCopy(tag, 0, wire, 48 + plain.Length, 16);
+        return wire;
+    }
+
+    static byte[] MakeBinaryUplink(byte[] token, ulong batchSeq, params byte[][] frames)
+    {
+        int total = 24;
+        foreach (byte[] f in frames) total += f.Length;
+        byte[] buf = new byte[total];
+        Buffer.BlockCopy(token, 0, buf, 0, 16);
+        TestWire.W64(buf, 16, batchSeq);
+        int off = 24;
+        foreach (byte[] f in frames) { Buffer.BlockCopy(f, 0, buf, off, f.Length); off += f.Length; }
+        return buf;
+    }
+
+    public static int Main(string[] args)
+    {
+        HttpContext.Current = null;
+        var handler = new NoOneAspNetHandler();
+
+        Require(!handler.TryProcessRequest(null), "null context must return false");
+
+        // 1. Business request with byte[3] having bit 0x40 set ('a' = 0x61) must pass through untouched and rewind stream.
+        byte[] bizPayload = Encoding.UTF8.GetBytes("{\"name\":\"alice-business-request-payload-longer-than-64-bytes-for-passthrough-check\"}");
+        Require((bizPayload[3] & 0x40) != 0, "expected test business payload byte[3] to have 0x40 bit set");
+        var bizCtx = new HttpContext();
+        bizCtx.Request.HttpMethod = "PUT";
+        bizCtx.Request.ContentType = "application/octet-stream";
+        bizCtx.Request.InputStream = new MemoryStream(bizPayload);
+        Require(!handler.TryProcessRequest(bizCtx), "business request must return false");
+        Require(bizCtx.Request.InputStream.Position == 0, "business InputStream must rewind to 0");
+        Require(((MemoryStream)bizCtx.Response.OutputStream).Length == 0, "business response must not be touched");
+        Require(!bizCtx.ApplicationInstance.RequestCompleted, "business request must not call CompleteRequest");
+
+        // Standalone ProcessRequest still writes fallback when unmatched.
+        var fbCtx = new HttpContext();
+        fbCtx.Request.HttpMethod = "GET";
+        handler.ProcessRequest(fbCtx);
+        string fbBody = Encoding.UTF8.GetString(((MemoryStream)fbCtx.Response.OutputStream).ToArray());
+        Require(fbCtx.Response.StatusCode == 418 && fbBody == "fallback-marker", "standalone fallback mismatch: " + fbCtx.Response.StatusCode + " body=" + fbBody);
+
+        // 2. Valid NNEP PUT probe succeeds, marks HandledKey, calls CompleteRequest, and resists reentrant ProcessRequest.
+        var probeCtx = new HttpContext();
+        probeCtx.Request.HttpMethod = "PUT";
+        probeCtx.Request.ContentType = "application/octet-stream";
+        probeCtx.Request.InputStream = new MemoryStream(BootstrapPack(Encoding.ASCII.GetBytes("probe"), 0));
+        Require(handler.TryProcessRequest(probeCtx), "valid PUT NNEP probe must return true");
+        byte[] probeOut = ((MemoryStream)probeCtx.Response.OutputStream).ToArray();
+        Require(probeCtx.Response.StatusCode == 200 && probeOut.Length == 88, "unexpected NNEP challenge length: " + probeOut.Length);
+        Require(probeCtx.ApplicationInstance.RequestCompleted, "CompleteRequest must be called after WriteResponse");
+
+        // Reentrant call via TryProcessRequest AND ProcessRequest must not overwrite or clear already-written response.
+        Require(handler.TryProcessRequest(probeCtx), "reentrant TryProcessRequest must return true");
+        handler.ProcessRequest(probeCtx);
+        byte[] afterReentry = ((MemoryStream)probeCtx.Response.OutputStream).ToArray();
+        Require(afterReentry.Length == probeOut.Length && probeCtx.Response.StatusCode == 200, "reentrant ProcessRequest corrupted response");
+
+        // 3. Stage connector & mux, then run duplex_open + binary uplink with HttpContext.Current == null!
+        byte[] connRaw = File.ReadAllBytes(args[1]);
+        byte[] digest = SHA256.HashData(connRaw);
+        byte[] stagePlain = new byte[56 + connRaw.Length];
+        Buffer.BlockCopy(new byte[] { 78, 78, 66, 83, 4, 1 }, 0, stagePlain, 0, 6);
+        stagePlain[8] = 0x71;
+        stagePlain[18] = 0; stagePlain[19] = 1;
+        TestWire.W32(stagePlain, 20, (uint)connRaw.Length);
+        Buffer.BlockCopy(digest, 0, stagePlain, 24, 32);
+        Buffer.BlockCopy(connRaw, 0, stagePlain, 56, connRaw.Length);
+        var bootCtx = new HttpContext();
+        bootCtx.Request.HttpMethod = "PUT";
+        bootCtx.Request.ContentType = "application/octet-stream";
+        bootCtx.Request.InputStream = new MemoryStream(BootstrapPack(stagePlain, 0x20));
+        Require(handler.TryProcessRequest(bootCtx) && bootCtx.Response.StatusCode == 200, "connector stage via PUT failed");
+
+        object connector = typeof(NoOneAspNetHandler).GetField("Connector", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+        MethodInfo encode = connector.GetType().GetMethod("EncodeMap");
+        MethodInfo decode = connector.GetType().GetMethod("DecodeMap");
+
+        byte[] muxRaw = File.ReadAllBytes(args[0]);
+        var stageMap = new Dictionary<string, object> { { "op", "transport_stage" }, { "mux_payload", muxRaw }, { "mux_sha256", SHA256.HashData(muxRaw) } };
+        var stageMuxCtx = new HttpContext();
+        stageMuxCtx.Request.HttpMethod = "POST";
+        stageMuxCtx.Request.ContentType = "application/octet-stream";
+        stageMuxCtx.Request.InputStream = new MemoryStream(TestWire.Pack(connector, 0, (byte[])encode.Invoke(null, new object[] { stageMap })));
+        Require(handler.TryProcessRequest(stageMuxCtx), "transport_stage via POST failed");
+
+        byte[] magic = (byte[])connector.GetType().GetField("_magic", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(connector);
+        byte[] token = new byte[16];
+        RandomNumberGenerator.Fill(token);
+        token[0] = magic[0]; token[1] = magic[1]; token[2] = 0x3F; token[3] = 0x40;
+        string channel = Convert.ToHexString(token).ToLowerInvariant();
+        byte[] clientSalt = new byte[16];
+        RandomNumberGenerator.Fill(clientSalt);
+
+        var openMap = new Dictionary<string, object> {
+            { "op", "duplex_open" }, { "channel", channel }, { "suites", new byte[] { 2 } }, { "client_salt", clientSalt }, { "raw_binary", true }
+        };
+        var down = new HttpContext();
+        down.Request.HttpMethod = "PUT";
+        down.Request.ContentType = "application/octet-stream";
+        down.Request.InputStream = new MemoryStream(TestWire.Pack(connector, 0, (byte[])encode.Invoke(null, new object[] { openMap }), 0x40));
+        Task<bool> downlink = Task.Run(() =>
+        {
+            HttpContext.Current = null;
+            return handler.TryProcessRequest(down);
+        });
+
+        for (int i = 0; i < 500 && ((MemoryStream)down.Response.OutputStream).Length < 64; i++) Thread.Sleep(10);
+        byte[] initialDown = ((MemoryStream)down.Response.OutputStream).ToArray();
+        Require(initialDown.Length >= 64, "explicit-context duplex downlink failed to write handshake");
+        int hsLen = 64 + ((initialDown[5] << 16) | (initialDown[6] << 8) | initialDown[7]);
+        var hsResp = (Dictionary<string, object>)decode.Invoke(null, new object[] { TestWire.Unpack(connector, initialDown[..hsLen], 1) });
+        var codec = new TestWire.SessionCodec(connector, (byte)Convert.ToInt32(hsResp["suite"]), clientSalt, (byte[])hsResp["server_salt"]);
+
+        HttpContext.Current = null;
+        var up = new HttpContext();
+        up.Request.HttpMethod = "PUT";
+        up.Request.ContentType = "application/octet-stream";
+        up.Request.InputStream = new MemoryStream(MakeBinaryUplink(token, 0,
+            codec.Seal(2, 1, TestWire.BuildGenericOpen("echo", null)),
+            codec.Seal(3, 1, Encoding.ASCII.GetBytes("explicit-ctx-duplex")),
+            codec.Seal(5, 1, new byte[0], 0x02)));
+        Require(handler.TryProcessRequest(up) && up.Response.StatusCode == 204, "explicit-context binary uplink failed");
+
+        var closeCtx = new HttpContext();
+        closeCtx.Request.HttpMethod = "POST";
+        closeCtx.Request.ContentType = "application/octet-stream";
+        closeCtx.Request.InputStream = new MemoryStream(MakeBinaryUplink(token, ulong.MaxValue));
+        HttpContext.Current = null;
+        Require(handler.TryProcessRequest(closeCtx), "explicit-context close uplink failed");
+        Require(downlink.Wait(3000) && downlink.Result, "explicit-context downlink task did not complete cleanly");
+
+        Console.WriteLine("ok");
+        return 0;
+    }
+}
+`
+	files := map[string]string{
+		"GeneratedAshx.cs": generated.Content[lineEnd+1:],
+		"Program.cs":       program,
+		"Harness.csproj": `<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>disable</ImplicitUsings><Nullable>disable</Nullable><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup>
+<ItemGroup><Compile Include="GeneratedAshx.cs" /><Compile Include="HttpAbstractions.cs" /><Compile Include="Program.cs" /><Compile Include="TestWire.cs" /></ItemGroup>
+</Project>`,
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(tmpDir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	if out, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); buildErr != nil {
+		t.Fatalf("build TryProcessAshxHarness failed: %v\n%s", buildErr, out)
+	}
+	muxPath := filepath.Join(tmpDir, "NoOneMuxEngine.dll")
+	connPath := filepath.Join(tmpDir, "NoOneConnector.dll")
+	if err := os.WriteFile(muxPath, artifacts.mux35, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(connPath, artifacts.conn35, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.CommandContext(ctx, dotnetBin, filepath.Join(tmpDir, "bin", "Debug", "net8.0", "Harness.dll"), muxPath, connPath).CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "ok" {
+		t.Fatalf("TryProcessAshxHarness failed: %v\n%s", err, out)
+	}
+}
+
+func TestDotNetGeneratedCoreHostHookCachesRootServicesWhenCurrentContextNull(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping ASP.NET Core HostHook root services fallback test in -short mode")
+	}
+	dotnetBin, err := exec.LookPath("dotnet")
+	if err != nil {
+		t.Skip("dotnet not installed")
+	}
+	generated, err := GenerateDotNetWithOptions(
+		strings.Repeat("19", 32),
+		"root-sp",
+		strings.Repeat("01", 12),
+		traffic.DefaultTrafficProfile(),
+		&DotNetOptions{TargetVersion: DotNetTargetNet8},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpDir := t.TempDir()
+	program := `using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Reflection;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using NoOne.Management;
+
+public static class Program
+{
+    static void Require(bool cond, string msg)
+    {
+        if (!cond) throw new InvalidOperationException(msg);
+    }
+
+    public static async Task<int> Main(string[] args)
+    {
+        var builder = WebApplication.CreateBuilder(args);
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        var app = builder.Build();
+        app.Use(next => next.UseNoOneManagement());
+        app.MapGet("/app/ping", () => Results.Text("pong"));
+        await app.StartAsync();
+        try
+        {
+            string baseUrl = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>().Addresses.Single();
+            using (var client = new HttpClient())
+            {
+                string body = await client.GetStringAsync(baseUrl + "/app/ping");
+                Require(body == "pong", "unexpected ping body: " + body);
+            }
+
+            // Now on a background thread with CurrentContext.Value == null and the HTTP request scope already disposed,
+            // verify HostHook resolves cached root IServiceProvider and EndpointDataSource collection!
+            await Task.Run(() =>
+            {
+                Type streamHost = typeof(NoOneManagementExtensions).GetNestedType("StreamHost", BindingFlags.NonPublic | BindingFlags.Public);
+                FieldInfo currentCtxField = streamHost.GetField("CurrentContext", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static);
+                object asyncLocal = currentCtxField.GetValue(null);
+                object currentVal = asyncLocal.GetType().GetProperty("Value").GetValue(asyncLocal, null);
+                Require(currentVal == null, "expected CurrentContext.Value to be null on background thread");
+
+                Type hookType = streamHost.GetNestedType("HostHook", BindingFlags.NonPublic | BindingFlags.Public);
+                object hook = Activator.CreateInstance(hookType);
+
+                object[] ctxOut = new object[2];
+                Require(hook.Equals(new object[] { "container_context", ctxOut }), "container_context should succeed via cached root services");
+                Require(ctxOut[0] == null && ctxOut[1] is IServiceProvider, "container_context should return null HttpContext and non-null IServiceProvider");
+
+                object[] epOut = new object[1];
+                Require(hook.Equals(new object[] { "container_endpoint_sources", epOut }), "container_endpoint_sources should succeed via cached root services");
+                var sources = epOut[0] as IEnumerable<EndpointDataSource>;
+                Require(sources != null && sources.SelectMany(s => s.Endpoints).Any(e => e.DisplayName != null && e.DisplayName.Contains("/app/ping")),
+                    "container_endpoint_sources did not expose /app/ping endpoint");
+            });
+
+            Console.WriteLine("ok");
+            return 0;
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+}
+`
+	files := map[string]string{
+		"NoOneMiddleware.cs": generated.Content,
+		"Program.cs":         program,
+		"Harness.csproj": `<Project Sdk="Microsoft.NET.Sdk.Web">
+<PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>disable</ImplicitUsings><Nullable>disable</Nullable><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup>
+<ItemGroup><Compile Include="NoOneMiddleware.cs" /><Compile Include="Program.cs" /></ItemGroup>
+</Project>`,
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(tmpDir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	if out, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); buildErr != nil {
+		t.Fatalf("build root-services harness failed: %v\n%s", buildErr, out)
+	}
+	out, err := exec.CommandContext(ctx, dotnetBin, filepath.Join(tmpDir, "bin", "Debug", "net8.0", "Harness.dll")).CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "ok" {
+		t.Fatalf("root-services harness failed: %v\n%s", err, out)
+	}
 }

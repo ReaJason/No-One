@@ -21,6 +21,7 @@ public sealed class NoOnePlugin
     private const int UnixModeMask = 4095;
     private const int OwnerWriteBit = 128; // 0200 octal
     private const long MaxUnixSeconds = 253402300799L; // 9999-12-31T23:59:59Z
+    private const int MaxSymlinkHops = 32;
 
 #if OS_UNIX
     private const StringComparison PathCmp = StringComparison.Ordinal;
@@ -1218,7 +1219,8 @@ public sealed class NoOnePlugin
             PutErr(output, "permission_denied", "path outside allowed_roots");
             return;
         }
-        bool exists = Directory.Exists(resolved) || File.Exists(resolved);
+        bool isDir = Directory.Exists(resolved);
+        bool exists = isDir || File.Exists(resolved);
         if (!exists)
         {
             PutErr(output, "path_not_found", "path not found");
@@ -1229,11 +1231,15 @@ public sealed class NoOnePlugin
         {
             if (hasMtime)
             {
-                File.SetLastWriteTimeUtc(resolved, DateTimeOffset.FromUnixTimeSeconds(mtime).UtcDateTime);
+                DateTime mtimeUtc = DateTimeOffset.FromUnixTimeSeconds(mtime).UtcDateTime;
+                if (isDir) Directory.SetLastWriteTimeUtc(resolved, mtimeUtc);
+                else File.SetLastWriteTimeUtc(resolved, mtimeUtc);
             }
             if (hasAtime)
             {
-                File.SetLastAccessTimeUtc(resolved, DateTimeOffset.FromUnixTimeSeconds(atime).UtcDateTime);
+                DateTime atimeUtc = DateTimeOffset.FromUnixTimeSeconds(atime).UtcDateTime;
+                if (isDir) Directory.SetLastAccessTimeUtc(resolved, atimeUtc);
+                else File.SetLastAccessTimeUtc(resolved, atimeUtc);
             }
             if (hasMode)
             {
@@ -1248,8 +1254,8 @@ public sealed class NoOnePlugin
                 return;
             }
 #endif
-            long actualMtime = ToUnixSec(File.GetLastWriteTimeUtc(resolved));
-            long actualAtime = ToUnixSec(File.GetLastAccessTimeUtc(resolved));
+            long actualMtime = ToUnixSec(isDir ? Directory.GetLastWriteTimeUtc(resolved) : File.GetLastWriteTimeUtc(resolved));
+            long actualAtime = ToUnixSec(isDir ? Directory.GetLastAccessTimeUtc(resolved) : File.GetLastAccessTimeUtc(resolved));
             PutStr(output, "ok", "1");
             PutStr(output, "resolved_path", resolved);
             PutStr(output, "mode", actualMode.ToString(CultureInfo.InvariantCulture));
@@ -1453,11 +1459,30 @@ public sealed class NoOnePlugin
         return trimmed;
     }
 
+    private static string GetImmediateLinkTarget(string fullPath)
+    {
+        if (string.IsNullOrEmpty(fullPath)) return null;
+        try
+        {
+            if (Directory.Exists(fullPath))
+            {
+                string dt = new DirectoryInfo(fullPath).LinkTarget;
+                if (!string.IsNullOrEmpty(dt)) return dt;
+            }
+            string ft = new FileInfo(fullPath).LinkTarget;
+            if (!string.IsNullOrEmpty(ft)) return ft;
+            string dtFallback = new DirectoryInfo(fullPath).LinkTarget;
+            if (!string.IsNullOrEmpty(dtFallback)) return dtFallback;
+        }
+        catch { }
+        return null;
+    }
+
     private static bool IsSymlinkPath(string fullPath)
     {
         try
         {
-            if (new FileInfo(fullPath).LinkTarget != null || new DirectoryInfo(fullPath).LinkTarget != null) return true;
+            if (GetImmediateLinkTarget(fullPath) != null) return true;
             if (File.Exists(fullPath) || Directory.Exists(fullPath))
             {
                 return (File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0;
@@ -1473,7 +1498,7 @@ public sealed class NoOnePlugin
         try
         {
             string abs = Path.GetFullPath(raw);
-            if (new FileInfo(abs).LinkTarget != null || new DirectoryInfo(abs).LinkTarget != null)
+            if (GetImmediateLinkTarget(abs) != null)
             {
                 return !File.Exists(abs) && !Directory.Exists(abs);
             }
@@ -1482,46 +1507,128 @@ public sealed class NoOnePlugin
         return false;
     }
 
+    private static List<string> SplitRootAndParts(string fullPath, out string root)
+    {
+        string pathRoot = Path.GetPathRoot(fullPath);
+        if (string.IsNullOrEmpty(pathRoot))
+        {
+            root = Path.DirectorySeparatorChar.ToString();
+            pathRoot = "";
+        }
+#if OS_WINDOWS
+        else
+        {
+            root = (pathRoot.Length == 2 && pathRoot[1] == ':') ? (pathRoot + "\\") : pathRoot;
+        }
+#else
+        else
+        {
+            root = "/";
+        }
+#endif
+        string rest = fullPath.Length > pathRoot.Length ? fullPath.Substring(pathRoot.Length) : "";
+        string[] rawParts = rest.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
+        List<string> parts = new List<string>(rawParts.Length);
+        for (int i = 0; i < rawParts.Length; i++) parts.Add(rawParts[i]);
+        return parts;
+    }
+
+    private static string CombineLinkTarget(string linkParent, string linkTarget)
+    {
+#if OS_WINDOWS
+        if (linkTarget.StartsWith("\\\\?\\UNC\\", StringComparison.OrdinalIgnoreCase) ||
+            linkTarget.StartsWith("\\??\\UNC\\", StringComparison.OrdinalIgnoreCase))
+        {
+            linkTarget = "\\\\" + linkTarget.Substring(8);
+        }
+        else if (linkTarget.StartsWith("\\\\?\\", StringComparison.Ordinal) ||
+                 linkTarget.StartsWith("\\??\\", StringComparison.Ordinal))
+        {
+            linkTarget = linkTarget.Substring(4);
+        }
+        if (linkTarget.StartsWith("\\\\", StringComparison.Ordinal) ||
+            (linkTarget.Length >= 3 && char.IsLetter(linkTarget[0]) && linkTarget[1] == ':' && (linkTarget[2] == '\\' || linkTarget[2] == '/')))
+        {
+            return Path.GetFullPath(linkTarget);
+        }
+        if (linkTarget.Length > 0 && (linkTarget[0] == '\\' || linkTarget[0] == '/'))
+        {
+            string driveRoot = Path.GetPathRoot(linkParent);
+            if (!string.IsNullOrEmpty(driveRoot))
+            {
+                return Path.GetFullPath(Path.Combine(driveRoot, linkTarget.TrimStart('\\', '/')));
+            }
+        }
+#else
+        if (linkTarget.StartsWith("/", StringComparison.Ordinal))
+        {
+            return Path.GetFullPath(linkTarget);
+        }
+#endif
+        if (string.IsNullOrEmpty(linkParent)) return Path.GetFullPath(linkTarget);
+        return Path.GetFullPath(Path.Combine(linkParent, linkTarget));
+    }
+
     private static string TryResolveLink(string fullPath)
     {
+        if (string.IsNullOrEmpty(fullPath)) return null;
         try
         {
-            FileSystemInfo info = Directory.Exists(fullPath)
-                ? new DirectoryInfo(fullPath)
-                : new FileInfo(fullPath);
-            FileSystemInfo tfi = info.ResolveLinkTarget(true);
-            if (tfi != null) return Path.GetFullPath(tfi.FullName);
+            return ResolveRealOrParent(fullPath);
         }
-        catch { }
-        return null;
+        catch
+        {
+            return null;
+        }
     }
 
     private static string ResolveRealOrParent(string raw)
     {
         string abs = Path.GetFullPath(string.IsNullOrEmpty(raw) ? Environment.CurrentDirectory : raw);
-        string direct = TryResolveLink(abs);
-        if (!string.IsNullOrEmpty(direct)) return direct;
+        List<string> pending = SplitRootAndParts(abs, out string current);
+        int idx = 0;
+        int hops = 0;
+        bool parentExists = true;
 
-        List<string> tail = new List<string>();
-        string cur = abs;
-        while (true)
+        while (idx < pending.Count)
         {
-            string parent = Path.GetDirectoryName(cur);
-            if (string.IsNullOrEmpty(parent) || parent == cur) break;
-            tail.Insert(0, Path.GetFileName(cur));
-            cur = parent;
-            if (Directory.Exists(cur) || File.Exists(cur))
+            string part = pending[idx++];
+            if (part.Length == 0 || part == ".") continue;
+            if (part == "..")
             {
-                string anc = TryResolveLink(cur);
-                if (!string.IsNullOrEmpty(anc))
+                string parent = Path.GetDirectoryName(current);
+                if (!string.IsNullOrEmpty(parent)) current = parent;
+                continue;
+            }
+
+            string next = Path.Combine(current, part);
+            if (parentExists)
+            {
+                string linkTarget = GetImmediateLinkTarget(next);
+                if (!string.IsNullOrEmpty(linkTarget) && hops < MaxSymlinkHops)
                 {
-                    string rebuilt = anc;
-                    for (int i = 0; i < tail.Count; i++) rebuilt = Path.Combine(rebuilt, tail[i]);
-                    return Path.GetFullPath(rebuilt);
+                    hops++;
+                    string linkParent = Path.GetDirectoryName(next);
+                    if (string.IsNullOrEmpty(linkParent)) linkParent = current;
+                    string resolvedTarget = CombineLinkTarget(linkParent, linkTarget);
+                    List<string> targetParts = SplitRootAndParts(resolvedTarget, out string newRoot);
+                    for (int r = idx; r < pending.Count; r++) targetParts.Add(pending[r]);
+                    current = newRoot;
+                    pending = targetParts;
+                    idx = 0;
+                    parentExists = true;
+                    continue;
+                }
+                if (idx < pending.Count && !Directory.Exists(next))
+                {
+                    parentExists = false;
                 }
             }
+
+            current = next;
         }
-        return abs;
+
+        return Path.GetFullPath(current);
     }
 
     private static bool IsWithinAllowedRoots(string resolved, string allowedRootsRaw)

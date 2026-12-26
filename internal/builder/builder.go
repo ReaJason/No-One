@@ -87,14 +87,15 @@ func (e *Engine) Build(req BuildRequest) (*BuildResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", hooks.ErrInvalidInput, err)
 	}
-	if profile == "iis-asmx" || withHash.Hash != traffic.DefaultTrafficProfile().Hash {
-		if err := hooks.ValidateProfileForDeployment(runtime, profile, withHash); err != nil {
-			return nil, err
+	if !advancedDotNet {
+		if profile == "iis-asmx" || withHash.Hash != traffic.DefaultTrafficProfile().Hash {
+			if err := hooks.ValidateProfileForDeployment(runtime, profile, withHash); err != nil {
+				return nil, err
+			}
 		}
-	}
-	if advancedDotNet {
+	} else if withHash.Hash != traffic.DefaultTrafficProfile().Hash {
 		validationProfile := "iis-ashx"
-		if normalizedDotNet.Container == dotnetgen.ContainerASPNETCore {
+		if isPipelineInterceptDotNetComponent(normalizedDotNet.Component) {
 			validationProfile = "aspnet-core"
 		}
 		if err := hooks.ValidateProfileForDeployment("dotnet", validationProfile, withHash); err != nil {
@@ -282,6 +283,18 @@ func hasProfile(profiles []ScriptProfile, id string) bool {
 		}
 	}
 	return false
+}
+
+func isPipelineInterceptDotNetComponent(component string) bool {
+	switch component {
+	case dotnetgen.ComponentMiddleware,
+		dotnetgen.ComponentStartupFilter,
+		dotnetgen.ComponentMVCFilter,
+		dotnetgen.ComponentHTTPModule:
+		return true
+	default:
+		return false
+	}
 }
 
 func decodeIdentity(pskHex string, siteBaseID [envelope.SiteBaseIDSize]byte) ([]byte, [envelope.SiteBaseIDSize]byte, error) {

@@ -331,6 +331,7 @@ public sealed class NoOneMuxEngine
         public bool Closed;
         public bool ReadEnd;
         public bool Streaming;
+        public bool PumpRequested;
         public byte[] PendingData;
         public int PendingOffset;
         public bool PendingEnd;
@@ -424,6 +425,7 @@ public sealed class NoOneMuxEngine
         public readonly Queue<OutboundControl> ControlQueue = new Queue<OutboundControl>();
         public readonly Queue<LogicalStream> ReadyStreams = new Queue<LogicalStream>();
         public bool Pumping;
+        public bool PumpRequested;
         public Timer IdleTimer;
         public bool BackpressureHooked;
     }
@@ -2008,13 +2010,52 @@ public sealed class NoOneMuxEngine
         return sink.Finish();
     }
 
+    private void KickDownloadPumpAsync(MuxSession entry, LogicalStream stream)
+    {
+        lock (entry.StateLock)
+        {
+            if (entry.Closed || stream.LocalClosed || stream.RemoteClosed || stream.Closed || stream.ReadEnd || stream.CloseAfterPending || (stream.Target != "fs.download" && stream.Target != "log.tail")) return;
+            stream.UplinkPaused = false;
+            if (stream.Streaming)
+            {
+                stream.PumpRequested = true;
+                return;
+            }
+            stream.Streaming = true;
+            stream.PumpRequested = false;
+        }
+#if NET8_MODERN
+        Task.Run(() =>
+        {
+            if (!RunDownloadPumpLoop(entry, stream)) CloseMux(entry.Id);
+        });
+#else
+        ThreadPool.QueueUserWorkItem(delegate(object _)
+        {
+            if (!RunDownloadPumpLoop(entry, stream)) CloseMux(entry.Id);
+        });
+#endif
+    }
+
     private bool PumpDownload(MuxSession entry, LogicalStream stream)
     {
         lock (entry.StateLock)
         {
-            if (stream.Streaming || stream.LocalClosed || stream.RemoteClosed || stream.Closed || (stream.Target != "fs.download" && stream.Target != "log.tail")) return true;
+            if (entry.Closed || stream.LocalClosed || stream.RemoteClosed || stream.Closed || stream.ReadEnd || stream.CloseAfterPending || (stream.Target != "fs.download" && stream.Target != "log.tail")) return true;
+            if (stream.Streaming)
+            {
+                stream.PumpRequested = true;
+                return true;
+            }
             stream.Streaming = true;
+            stream.PumpRequested = false;
         }
+        return RunDownloadPumpLoop(entry, stream);
+    }
+
+    private bool RunDownloadPumpLoop(MuxSession entry, LogicalStream stream)
+    {
+        bool ownsStreaming = true;
         try
         {
             if (stream.DownloadFile == null)
@@ -2029,15 +2070,54 @@ public sealed class NoOneMuxEngine
             }
             while (true)
             {
+                bool sinkWritable = IsSinkWritable(entry);
                 int count;
-                bool needRead;
+                bool needRead = false;
+                bool paused = false;
                 lock (entry.StateLock)
                 {
-                    if (stream.RemoteClosed || stream.Closed || !entry.Streams.ContainsKey(stream.Id)) return true;
+                    if (entry.Closed || stream.LocalClosed || stream.RemoteClosed || stream.Closed || !entry.Streams.ContainsKey(stream.Id))
+                    {
+                        stream.Streaming = false;
+                        stream.PumpRequested = false;
+                        ownsStreaming = false;
+                        return true;
+                    }
                     count = (int)Math.Min(entry.MaxChunkBytes, stream.SendWindow);
-                    needRead = stream.PendingData == null;
+                    if (count <= 0)
+                    {
+                        if (stream.PumpRequested)
+                        {
+                            stream.PumpRequested = false;
+                            continue;
+                        }
+                        stream.Streaming = false;
+                        ownsStreaming = false;
+                        return true;
+                    }
+                    if (!sinkWritable || stream.PendingBytes + entry.MaxChunkBytes > MaxBufferedNonTunnelBytes)
+                    {
+                        if (stream.PumpRequested)
+                        {
+                            stream.PumpRequested = false;
+                            continue;
+                        }
+                        stream.UplinkPaused = true;
+                        stream.Streaming = false;
+                        ownsStreaming = false;
+                        paused = true;
+                    }
+                    else
+                    {
+                        stream.UplinkPaused = false;
+                        needRead = stream.PendingData == null;
+                    }
                 }
-                if (count <= 0) return true;
+                if (paused)
+                {
+                    if (IsSinkWritable(entry)) DrainOutbound(entry);
+                    return true;
+                }
                 if (needRead)
                 {
                     byte[] buf = new byte[Math.Min(entry.MaxChunkBytes, 262144)];
@@ -2054,9 +2134,16 @@ public sealed class NoOneMuxEngine
                 byte[] data;
                 int off;
                 bool close = false;
+                bool retryPause = false;
                 lock (entry.StateLock)
                 {
-                    if (stream.RemoteClosed || stream.Closed || !entry.Streams.ContainsKey(stream.Id)) return true;
+                    if (entry.Closed || stream.LocalClosed || stream.RemoteClosed || stream.Closed || !entry.Streams.ContainsKey(stream.Id))
+                    {
+                        stream.Streaming = false;
+                        stream.PumpRequested = false;
+                        ownsStreaming = false;
+                        return true;
+                    }
                     data = stream.PendingData;
                     off = stream.PendingOffset;
                     if (data.Length == off)
@@ -2064,32 +2151,68 @@ public sealed class NoOneMuxEngine
                         stream.PendingData = null;
                         stream.PendingOffset = 0;
                         stream.ReadEnd = stream.PendingEnd;
-                        if (!stream.ReadEnd) return true;
+                        if (!stream.ReadEnd) continue;
                         close = true;
                     }
                     else
                     {
                         count = Math.Min(count, Math.Min((int)Math.Min(entry.MaxChunkBytes, stream.SendWindow), data.Length - off));
-                        if (count <= 0) return true;
-                        stream.PendingOffset += count;
-                        if (stream.PendingOffset == data.Length)
+                        if (count <= 0)
                         {
-                            stream.PendingData = null;
-                            stream.PendingOffset = 0;
-                            stream.ReadEnd = stream.PendingEnd;
+                            if (stream.PumpRequested)
+                            {
+                                stream.PumpRequested = false;
+                                continue;
+                            }
+                            stream.Streaming = false;
+                            ownsStreaming = false;
+                            return true;
+                        }
+                        if (stream.PendingBytes + count > MaxBufferedNonTunnelBytes)
+                        {
+                            retryPause = true;
+                        }
+                        else
+                        {
+                            stream.PendingOffset += count;
+                            if (stream.PendingOffset == data.Length)
+                            {
+                                stream.PendingData = null;
+                                stream.PendingOffset = 0;
+                                stream.ReadEnd = stream.PendingEnd;
+                            }
                         }
                     }
                 }
-                if (close) return CloseStream(entry, stream);
+                if (retryPause) continue;
+                if (close)
+                {
+                    if (stream.DownloadFile != null) { try { stream.DownloadFile.Dispose(); } catch { } stream.DownloadFile = null; }
+                    return CloseStream(entry, stream);
+                }
                 if (!QueueUplinkData(entry, stream, data, off, count, false)) return false;
-                if (stream.ReadEnd) return CloseStream(entry, stream);
+                if (stream.ReadEnd)
+                {
+                    if (stream.DownloadFile != null) { try { stream.DownloadFile.Dispose(); } catch { } stream.DownloadFile = null; }
+                    return CloseStream(entry, stream);
+                }
             }
         }
         catch (Exception ex)
         {
             return SendReset(entry, stream.Id, ErrIoFailed, ex.Message);
         }
-        finally { lock (entry.StateLock) stream.Streaming = false; }
+        finally
+        {
+            if (ownsStreaming)
+            {
+                lock (entry.StateLock)
+                {
+                    stream.Streaming = false;
+                    stream.PumpRequested = false;
+                }
+            }
+        }
     }
 
     private bool ReceiveUpload(MuxSession entry, LogicalStream stream, byte[] data, bool final)
@@ -2259,6 +2382,24 @@ public sealed class NoOneMuxEngine
         return DrainOutbound(entry);
     }
 
+    private static bool HasSendableReadyStream(MuxSession entry)
+    {
+        if (entry.ReadyStreams.Count == 0) return false;
+        foreach (LogicalStream cand in entry.ReadyStreams)
+        {
+            if (cand.Closed || !entry.Streams.ContainsKey(cand.Id)) continue;
+            if (cand.PendingChunks.Count > 0)
+            {
+                if (cand.SendWindow > 0) return true;
+            }
+            else if (cand.CloseAfterPending && !cand.LocalClosed)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // Two-level fair scheduler + single outbound pump:
     // Priority 1: Control frames (RESET, FIN, WINDOW, KEEPALIVE, MUX_HELLO, POLICY_SYNC, Stream0 RPC)
     // Priority 2: Round-robin active data streams bounded by 2ms / 512KiB slice
@@ -2266,204 +2407,265 @@ public sealed class NoOneMuxEngine
     {
         lock (entry.StateLock)
         {
-            if (entry.Pumping || entry.Closed) return true;
+            if (entry.Closed) return true;
+            if (entry.Pumping)
+            {
+                entry.PumpRequested = true;
+                return true;
+            }
             entry.Pumping = true;
+            entry.PumpRequested = false;
         }
         bool ok = true;
+        bool ownsPumping = true;
         List<LogicalStream> toResume = null;
+        List<LogicalStream> toResumeDownload = null;
         MemoryStream coalesceBuf = null;
         try
         {
-            long sliceStart = DateTime.UtcNow.Ticks;
-            int sliceBytes = 0;
             while (true)
             {
-                if (!IsSinkWritable(entry)) break;
-
-                OutboundControl ctrl = null;
-                LogicalStream dataStream = null;
-                byte[] chunkData = null;
-                int chunkOff = 0;
-                int chunkLen = 0;
-                uint creditToAck = 0;
-                bool emitFin = false;
-                bool removeAfterFin = false;
-                bool tryStreamGzip = false;
-#if NET8_MODERN
-                byte[] returnPooled = null;
-#endif
-
-                lock (entry.StateLock)
+                long sliceStart = DateTime.UtcNow.Ticks;
+                int sliceBytes = 0;
+                while (true)
                 {
-                    if (entry.Closed) { ok = false; break; }
-                    if (entry.ControlQueue.Count > 0)
-                    {
-                        ctrl = entry.ControlQueue.Dequeue();
-                    }
-                    else if (entry.ReadyStreams.Count > 0)
-                    {
-                        int scanned = entry.ReadyStreams.Count;
-                        for (int i = 0; i < scanned; i++)
-                        {
-                            LogicalStream cand = entry.ReadyStreams.Dequeue();
-                            if (cand.Closed || !entry.Streams.ContainsKey(cand.Id)) { cand.InReadyQueue = false; continue; }
-                            if (cand.PendingChunks.Count == 0)
-                            {
-                                cand.InReadyQueue = false;
-                                if (cand.CloseAfterPending && !cand.LocalClosed)
-                                {
-                                    cand.CloseAfterPending = false;
-                                    cand.LocalClosed = true;
-                                    dataStream = cand;
-                                    emitFin = true;
-                                    removeAfterFin = (cand.RemoteClosed && (!cand.IsTunnel || cand.DownlinkShutdownSent)) || cand.Target == "fs.upload";
-                                    break;
-                                }
-                                continue;
-                            }
-                            if (cand.SendWindow <= 0)
-                            {
-                                cand.InReadyQueue = false;
-                                continue;
-                            }
-                            PendingChunk pc = cand.PendingChunks.Peek();
-                            int avail = pc.Length - pc.Offset;
-                            int sendLen = (int)Math.Min(entry.MaxChunkBytes, Math.Min(cand.SendWindow, avail));
-                            chunkData = pc.Data;
-                            chunkOff = pc.Offset;
-                            chunkLen = sendLen;
-                            pc.Offset += sendLen;
-                            cand.PendingBytes -= sendLen;
-                            cand.SendWindow -= sendLen;
-                            if (pc.Offset == pc.Length)
-                            {
-                                cand.PendingChunks.Dequeue();
-                                creditToAck = pc.ReceiveCredit;
+                    if (!IsSinkWritable(entry)) break;
+
+                    OutboundControl ctrl = null;
+                    LogicalStream dataStream = null;
+                    byte[] chunkData = null;
+                    int chunkOff = 0;
+                    int chunkLen = 0;
+                    uint creditToAck = 0;
+                    bool emitFin = false;
+                    bool removeAfterFin = false;
+                    bool tryStreamGzip = false;
 #if NET8_MODERN
-                                if (pc.Pooled) returnPooled = pc.Data;
+                    byte[] returnPooled = null;
 #endif
-                            }
-                            if (cand.PendingChunks.Count > 0 || cand.CloseAfterPending)
-                            {
-                                entry.ReadyStreams.Enqueue(cand);
-                            }
-                            else
-                            {
-                                cand.InReadyQueue = false;
-                            }
-                            if (cand.IsTunnel && cand.UplinkPaused && cand.SendWindow > 0 && cand.PendingBytes <= UplinkLowWater)
-                            {
-                                if (toResume == null) toResume = new List<LogicalStream>();
-                                toResume.Add(cand);
-                            }
-                            if (entry.PeerStreamGzip && sendLen >= 1024)
-                            {
-                                if (cand.SkipGzipLeft > 0) cand.SkipGzipLeft--;
-                                else tryStreamGzip = true;
-                            }
-                            dataStream = cand;
-                            break;
+
+                    lock (entry.StateLock)
+                    {
+                        if (entry.Closed) { ok = false; break; }
+                        if (entry.ControlQueue.Count > 0)
+                        {
+                            ctrl = entry.ControlQueue.Dequeue();
                         }
-                        if (dataStream == null) break;
-                    }
-                    else
-                    {
-                        break;
-                    }
-                }
-
-                if (ctrl != null)
-                {
-                    if (!SendOrCoalesceSessionFrame(entry, ref coalesceBuf, ctrl.Mode, ctrl.Flags, ctrl.StreamId, ctrl.Payload, 0, ctrl.Payload.Length))
-                    {
-                        ok = false;
-                        break;
-                    }
-                    continue;
-                }
-
-                if (emitFin)
-                {
-                    if (!SendOrCoalesceSessionFrame(entry, ref coalesceBuf, ModeStreamClose, SessFlagResponse | SessFlagFIN, dataStream.Id, new byte[0], 0, 0))
-                    {
-                        ok = false;
-                        break;
-                    }
-                    if (removeAfterFin) RemoveStream(entry, dataStream, false);
-                    continue;
-                }
-
-                bool sentOk;
-                try
-                {
-                    int dataFlags = SessFlagResponse;
-                    byte[] sendBuf = chunkData;
-                    int sendOff = chunkOff;
-                    int sendLen = chunkLen;
-                    if (tryStreamGzip)
-                    {
-                        byte[] gz = TryGzipSlice(chunkData, chunkOff, chunkLen);
-                        if (gz != null)
+                        else if (entry.ReadyStreams.Count > 0)
                         {
-                            sendBuf = gz;
-                            sendOff = 0;
-                            sendLen = gz.Length;
-                            dataFlags |= SessFlagGzip;
-                            lock (entry.StateLock) { dataStream.IncompStreak = 0; }
+                            int scanned = entry.ReadyStreams.Count;
+                            for (int i = 0; i < scanned; i++)
+                            {
+                                LogicalStream cand = entry.ReadyStreams.Dequeue();
+                                if (cand.Closed || !entry.Streams.ContainsKey(cand.Id)) { cand.InReadyQueue = false; continue; }
+                                if (cand.PendingChunks.Count == 0)
+                                {
+                                    cand.InReadyQueue = false;
+                                    if (cand.CloseAfterPending && !cand.LocalClosed)
+                                    {
+                                        cand.CloseAfterPending = false;
+                                        cand.LocalClosed = true;
+                                        dataStream = cand;
+                                        emitFin = true;
+                                        removeAfterFin = (cand.RemoteClosed && (!cand.IsTunnel || cand.DownlinkShutdownSent)) || cand.Target == "fs.upload";
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                if (cand.SendWindow <= 0)
+                                {
+                                    cand.InReadyQueue = false;
+                                    continue;
+                                }
+                                PendingChunk pc = cand.PendingChunks.Peek();
+                                int avail = pc.Length - pc.Offset;
+                                int sendLen = (int)Math.Min(entry.MaxChunkBytes, Math.Min(cand.SendWindow, avail));
+                                chunkData = pc.Data;
+                                chunkOff = pc.Offset;
+                                chunkLen = sendLen;
+                                pc.Offset += sendLen;
+                                cand.PendingBytes -= sendLen;
+                                cand.SendWindow -= sendLen;
+                                if (pc.Offset == pc.Length)
+                                {
+                                    cand.PendingChunks.Dequeue();
+                                    creditToAck = pc.ReceiveCredit;
+#if NET8_MODERN
+                                    if (pc.Pooled) returnPooled = pc.Data;
+#endif
+                                }
+                                if (cand.PendingChunks.Count > 0 || cand.CloseAfterPending)
+                                {
+                                    entry.ReadyStreams.Enqueue(cand);
+                                }
+                                else
+                                {
+                                    cand.InReadyQueue = false;
+                                }
+                                if (cand.IsTunnel && cand.UplinkPaused && cand.SendWindow > 0 && cand.PendingBytes <= UplinkLowWater)
+                                {
+                                    if (toResume == null) toResume = new List<LogicalStream>();
+                                    if (!toResume.Contains(cand)) toResume.Add(cand);
+                                }
+                                else if (!cand.IsTunnel && cand.UplinkPaused && cand.SendWindow > 0 && cand.PendingBytes <= MaxBufferedNonTunnelBytes / 2 && (cand.Target == "fs.download" || cand.Target == "log.tail"))
+                                {
+                                    cand.UplinkPaused = false;
+                                    if (toResumeDownload == null) toResumeDownload = new List<LogicalStream>();
+                                    if (!toResumeDownload.Contains(cand)) toResumeDownload.Add(cand);
+                                }
+                                if (entry.PeerStreamGzip && sendLen >= 1024)
+                                {
+                                    if (cand.SkipGzipLeft > 0) cand.SkipGzipLeft--;
+                                    else tryStreamGzip = true;
+                                }
+                                dataStream = cand;
+                                break;
+                            }
+                            if (dataStream == null) break;
                         }
                         else
                         {
-                            lock (entry.StateLock)
+                            break;
+                        }
+                    }
+
+                    if (ctrl != null)
+                    {
+                        if (!SendOrCoalesceSessionFrame(entry, ref coalesceBuf, ctrl.Mode, ctrl.Flags, ctrl.StreamId, ctrl.Payload, 0, ctrl.Payload.Length))
+                        {
+                            ok = false;
+                            break;
+                        }
+                        continue;
+                    }
+
+                    if (emitFin)
+                    {
+                        if (!SendOrCoalesceSessionFrame(entry, ref coalesceBuf, ModeStreamClose, SessFlagResponse | SessFlagFIN, dataStream.Id, new byte[0], 0, 0))
+                        {
+                            ok = false;
+                            break;
+                        }
+                        if (removeAfterFin) RemoveStream(entry, dataStream, false);
+                        continue;
+                    }
+
+                    bool sentOk;
+                    try
+                    {
+                        int dataFlags = SessFlagResponse;
+                        byte[] sendBuf = chunkData;
+                        int sendOff = chunkOff;
+                        int sendLen = chunkLen;
+                        if (tryStreamGzip)
+                        {
+                            byte[] gz = TryGzipSlice(chunkData, chunkOff, chunkLen);
+                            if (gz != null)
                             {
-                                dataStream.IncompStreak++;
-                                if (dataStream.IncompStreak >= 4)
+                                sendBuf = gz;
+                                sendOff = 0;
+                                sendLen = gz.Length;
+                                dataFlags |= SessFlagGzip;
+                                lock (entry.StateLock) { dataStream.IncompStreak = 0; }
+                            }
+                            else
+                            {
+                                lock (entry.StateLock)
                                 {
-                                    dataStream.SkipGzipLeft = 16;
-                                    dataStream.IncompStreak = 0;
+                                    dataStream.IncompStreak++;
+                                    if (dataStream.IncompStreak >= 4)
+                                    {
+                                        dataStream.SkipGzipLeft = 16;
+                                        dataStream.IncompStreak = 0;
+                                    }
+                                }
+                            }
+                        }
+                        sentOk = SendOrCoalesceSessionFrame(entry, ref coalesceBuf, ModeStreamData, dataFlags, dataStream.Id, sendBuf, sendOff, sendLen);
+                    }
+                    finally
+                    {
+#if NET8_MODERN
+                        if (returnPooled != null) ArrayPool<byte>.Shared.Return(returnPooled);
+#endif
+                    }
+                    if (!sentOk) { ok = false; break; }
+
+                    if (creditToAck > 0)
+                    {
+                        lock (entry.StateLock) { dataStream.ReceiveBytes = Math.Max(0, dataStream.ReceiveBytes - creditToAck); }
+                        byte[] credBuf = new byte[4];
+                        WriteBE32(credBuf, 0, creditToAck);
+                        if (!SendOrCoalesceSessionFrame(entry, ref coalesceBuf, ModeStreamWindow, SessFlagResponse, dataStream.Id, credBuf, 0, 4))
+                        {
+                            ok = false;
+                            break;
+                        }
+                    }
+
+                    sliceBytes += chunkLen;
+                    if (sliceBytes >= BatchMaxBytes || (DateTime.UtcNow.Ticks - sliceStart) >= BatchMaxTicks)
+                    {
+                        if (!FlushCoalescedBuffer(entry, ref coalesceBuf)) { ok = false; break; }
+                        sliceStart = DateTime.UtcNow.Ticks;
+                        sliceBytes = 0;
+                    }
+                }
+                if (ok && !FlushCoalescedBuffer(entry, ref coalesceBuf)) ok = false;
+
+                bool sinkWritable = ok && IsSinkWritable(entry);
+                lock (entry.StateLock)
+                {
+                    if (ok && !entry.Closed)
+                    {
+                        if (entry.PumpRequested)
+                        {
+                            entry.PumpRequested = false;
+                            continue;
+                        }
+                        if (sinkWritable && (entry.ControlQueue.Count > 0 || HasSendableReadyStream(entry)))
+                        {
+                            continue;
+                        }
+                        if (sinkWritable)
+                        {
+                            foreach (LogicalStream cand in entry.Streams.Values)
+                            {
+                                if (!cand.Closed && !cand.LocalClosed && !cand.RemoteClosed && !cand.IsTunnel && cand.UplinkPaused && cand.SendWindow > 0 && cand.PendingBytes <= MaxBufferedNonTunnelBytes / 2 && (cand.Target == "fs.download" || cand.Target == "log.tail"))
+                                {
+                                    cand.UplinkPaused = false;
+                                    if (toResumeDownload == null) toResumeDownload = new List<LogicalStream>();
+                                    if (!toResumeDownload.Contains(cand)) toResumeDownload.Add(cand);
                                 }
                             }
                         }
                     }
-                    sentOk = SendOrCoalesceSessionFrame(entry, ref coalesceBuf, ModeStreamData, dataFlags, dataStream.Id, sendBuf, sendOff, sendLen);
-                }
-                finally
-                {
-#if NET8_MODERN
-                    if (returnPooled != null) ArrayPool<byte>.Shared.Return(returnPooled);
-#endif
-                }
-                if (!sentOk) { ok = false; break; }
-
-                if (creditToAck > 0)
-                {
-                    lock (entry.StateLock) { dataStream.ReceiveBytes = Math.Max(0, dataStream.ReceiveBytes - creditToAck); }
-                    byte[] credBuf = new byte[4];
-                    WriteBE32(credBuf, 0, creditToAck);
-                    if (!SendOrCoalesceSessionFrame(entry, ref coalesceBuf, ModeStreamWindow, SessFlagResponse, dataStream.Id, credBuf, 0, 4))
-                    {
-                        ok = false;
-                        break;
-                    }
-                }
-
-                sliceBytes += chunkLen;
-                if (sliceBytes >= BatchMaxBytes || (DateTime.UtcNow.Ticks - sliceStart) >= BatchMaxTicks)
-                {
-                    if (!FlushCoalescedBuffer(entry, ref coalesceBuf)) { ok = false; break; }
-                    sliceStart = DateTime.UtcNow.Ticks;
-                    sliceBytes = 0;
+                    entry.Pumping = false;
+                    entry.PumpRequested = false;
+                    ownsPumping = false;
+                    break;
                 }
             }
-            if (ok && !FlushCoalescedBuffer(entry, ref coalesceBuf)) ok = false;
         }
         finally
         {
             if (coalesceBuf != null) coalesceBuf.Dispose();
-            lock (entry.StateLock) { entry.Pumping = false; }
+            if (ownsPumping)
+            {
+                lock (entry.StateLock)
+                {
+                    entry.Pumping = false;
+                    entry.PumpRequested = false;
+                }
+            }
         }
         if (toResume != null)
         {
             for (int i = 0; i < toResume.Count; i++) KickTunnelUplinkRead(entry, toResume[i]);
+        }
+        if (toResumeDownload != null)
+        {
+            for (int i = 0; i < toResumeDownload.Count; i++) KickDownloadPumpAsync(entry, toResumeDownload[i]);
         }
         return ok;
     }

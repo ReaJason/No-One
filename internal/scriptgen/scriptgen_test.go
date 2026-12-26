@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"noone/internal/comm/traffic"
+	"noone/internal/dotnetgen"
 	"noone/internal/javagen"
 )
 
@@ -261,5 +262,91 @@ func TestGenerateWithTrafficProfileMatrixAndGuards(t *testing.T) {
 		TrafficProfile: &jsonProfile,
 	}); err != nil && !errors.Is(err, javagen.ErrUnavailable) {
 		t.Fatalf("javagen custom traffic profile err = %v", err)
+	}
+}
+
+func TestGenerateAdvancedDotNetAllTemplatesWithDefaultAndCustomTrafficProfiles(t *testing.T) {
+	psk := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	noGateBody := traffic.TrafficProfile{
+		ID:   "custom-no-gate-dotnet-adv",
+		Name: "No Gate JSON",
+		Request: traffic.RequestSpec{
+			Method:      "POST",
+			ContentType: "application/json",
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: `{"data":"{{payload}}"}`},
+			Encoding:    traffic.EncodingBase64URL,
+		},
+		Response: traffic.ResponseSpec{
+			StatusCode:  200,
+			ContentType: "application/json",
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: `{"data":"{{payload}}"}`},
+			Encoding:    traffic.EncodingBase64URL,
+		},
+	}
+	var jsonPreset traffic.TrafficProfile
+	for _, preset := range traffic.BuiltinTrafficProfiles() {
+		if preset.ID == "nnep-json-api-v1" {
+			jsonPreset = preset
+			break
+		}
+	}
+	if jsonPreset.ID == "" {
+		t.Fatal("nnep-json-api-v1 preset not found")
+	}
+
+	isPipelineIntercept := func(component string) bool {
+		switch component {
+		case dotnetgen.ComponentMiddleware,
+			dotnetgen.ComponentStartupFilter,
+			dotnetgen.ComponentMVCFilter,
+			dotnetgen.ComponentHTTPModule:
+			return true
+		default:
+			return false
+		}
+	}
+
+	for _, tmpl := range dotnetgen.Catalog().Templates {
+		t.Run(tmpl.ID, func(t *testing.T) {
+			opts := &DotNetOptions{
+				Mode:          dotnetgen.ModeAdvanced,
+				Container:     tmpl.Container,
+				Component:     tmpl.Component,
+				TargetVersion: tmpl.DefaultTargetVersion,
+				Packer:        tmpl.DefaultPacker,
+				HTTPMethods:   []string{"PUT"},
+			}
+
+			// 1. Default TrafficProfile (nil or explicit DefaultTrafficProfile) must succeed for ALL advanced templates (including aspnet_core/*),
+			// even if caller also passed profile="aspnet-core" or "".
+			for _, callerProfile := range []string{"", "aspnet-core"} {
+				gen, err := GenerateWithDotNetOptions("dotnet", callerProfile, psk, opts, nil)
+				if err != nil {
+					t.Fatalf("GenerateWithDotNetOptions(%s, profile=%q, default TP): %v", tmpl.ID, callerProfile, err)
+				}
+				if gen.Profile != tmpl.ID {
+					t.Fatalf("generated profile = %q, want %q", gen.Profile, tmpl.ID)
+				}
+				if !strings.Contains(gen.Content, `CfgReqMethod="PUT"`) {
+					t.Fatalf("generated %s runtime did not embed AllowedMethods PUT", tmpl.ID)
+				}
+			}
+
+			// 2. Non-default body-carrier profile WITHOUT non-body match rule:
+			// pipeline-intercepting components must reject, standalone endpoint components must allow.
+			_, noGateErr := GenerateWithDotNetOptions("dotnet", "aspnet-core", psk, opts, &noGateBody)
+			if isPipelineIntercept(tmpl.Component) {
+				if !errors.Is(noGateErr, ErrInvalidInput) {
+					t.Fatalf("pipeline component %s accepted custom body profile without non-body match rule: err=%v", tmpl.ID, noGateErr)
+				}
+			} else if noGateErr != nil {
+				t.Fatalf("standalone endpoint component %s rejected custom body profile: %v", tmpl.ID, noGateErr)
+			}
+
+			// 3. Non-default body-carrier profile WITH non-body match rule must succeed for all components.
+			if _, err := GenerateWithDotNetOptions("dotnet", "", psk, opts, &jsonPreset); err != nil {
+				t.Fatalf("GenerateWithDotNetOptions(%s, nnep-json-api-v1): %v", tmpl.ID, err)
+			}
+		})
 	}
 }

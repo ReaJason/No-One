@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 /// <summary>
 /// NoOne Official File Manager Plugin (fs.manager v1.3.0) for .NET Framework 3.5+ / Mono / .NET Core / .NET 6-9.
@@ -24,6 +26,36 @@ public sealed class NoOnePlugin
     private const int UnixModeMask = 4095;
     private const int OwnerWriteBit = 128; // 0200 octal
     private const long MaxUnixSeconds = 253402300799L; // 9999-12-31T23:59:59Z
+    private const int MaxSymlinkHops = 32;
+    private const uint WinFileShareAll = 0x00000001 | 0x00000002 | 0x00000004;
+    private const uint WinOpenExisting = 3;
+    private const uint WinFileFlagBackupSemantics = 0x02000000;
+
+    private static readonly PropertyInfo LinkTargetProp = typeof(FileSystemInfo).GetProperty("LinkTarget");
+    private static readonly MethodInfo ResolveLinkTargetMethod = typeof(FileSystemInfo).GetMethod("ResolveLinkTarget", new Type[] { typeof(bool) });
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetFinalPathNameByHandleW(
+        SafeFileHandle hFile,
+        StringBuilder lpszFilePath,
+        uint cchFilePath,
+        uint dwFlags);
+
+    [DllImport("libc", EntryPoint = "realpath", SetLastError = true)]
+    private static extern IntPtr RealPathUnix(byte[] path, IntPtr resolvedPath);
+
+    [DllImport("libc", EntryPoint = "free")]
+    private static extern void FreeUnix(IntPtr ptr);
 
     private sealed class FsEntry
     {
@@ -564,14 +596,12 @@ public sealed class NoOnePlugin
     {
         try
         {
-            if (!File.Exists(fullPath) && !Directory.Exists(fullPath))
+            if (!string.IsNullOrEmpty(GetImmediateLinkTarget(fullPath))) return true;
+            if (File.Exists(fullPath) || Directory.Exists(fullPath))
             {
-                FileInfo lfi = new FileInfo(fullPath);
-                return !string.IsNullOrEmpty(GetLinkTarget(lfi));
+                return (File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0;
             }
-            FileInfo fi = new FileInfo(fullPath);
-            if (!string.IsNullOrEmpty(GetLinkTarget(fi))) return true;
-            return (File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0;
+            return false;
         }
         catch
         {
@@ -1455,7 +1485,8 @@ public sealed class NoOnePlugin
             PutErr(output, "permission_denied", "path outside allowed_roots");
             return;
         }
-        if (!File.Exists(resolved) && !Directory.Exists(resolved))
+        bool isDir = Directory.Exists(resolved);
+        if (!isDir && !File.Exists(resolved))
         {
             PutErr(output, "path_not_found", "path not found");
             return;
@@ -1465,11 +1496,15 @@ public sealed class NoOnePlugin
         {
             if (hasMtime)
             {
-                File.SetLastWriteTimeUtc(resolved, UnixSecondsToUtc(mtime));
+                DateTime mtimeUtc = UnixSecondsToUtc(mtime);
+                if (isDir) Directory.SetLastWriteTimeUtc(resolved, mtimeUtc);
+                else File.SetLastWriteTimeUtc(resolved, mtimeUtc);
             }
             if (hasAtime)
             {
-                File.SetLastAccessTimeUtc(resolved, UnixSecondsToUtc(atime));
+                DateTime atimeUtc = UnixSecondsToUtc(atime);
+                if (isDir) Directory.SetLastAccessTimeUtc(resolved, atimeUtc);
+                else File.SetLastAccessTimeUtc(resolved, atimeUtc);
             }
             if (hasMode)
             {
@@ -1483,8 +1518,8 @@ public sealed class NoOnePlugin
             }
 
             int actualMode = GetModeBitsBestEffort(resolved);
-            long actualMtime = ToUnixSec(File.GetLastWriteTimeUtc(resolved));
-            long actualAtime = ToUnixSec(File.GetLastAccessTimeUtc(resolved));
+            long actualMtime = ToUnixSec(isDir ? Directory.GetLastWriteTimeUtc(resolved) : File.GetLastWriteTimeUtc(resolved));
+            long actualAtime = ToUnixSec(isDir ? Directory.GetLastAccessTimeUtc(resolved) : File.GetLastAccessTimeUtc(resolved));
             PutStr(output, "ok", "1");
             PutStr(output, "resolved_path", resolved);
             PutStr(output, "mode", actualMode.ToString(CultureInfo.InvariantCulture));
@@ -1607,15 +1642,33 @@ public sealed class NoOnePlugin
     {
         try
         {
-            PropertyInfo prop = info.GetType().GetProperty("LinkTarget");
-            if (prop != null)
+            if (LinkTargetProp != null)
             {
-                object v = prop.GetValue(info, null);
+                object v = LinkTargetProp.GetValue(info, null);
                 if (v != null) return v.ToString();
             }
         }
         catch { }
         return "";
+    }
+
+    private static string GetImmediateLinkTarget(string fullPath)
+    {
+        if (LinkTargetProp == null || string.IsNullOrEmpty(fullPath)) return null;
+        try
+        {
+            if (Directory.Exists(fullPath))
+            {
+                string dt = GetLinkTarget(new DirectoryInfo(fullPath));
+                if (!string.IsNullOrEmpty(dt)) return dt;
+            }
+            string ft = GetLinkTarget(new FileInfo(fullPath));
+            if (!string.IsNullOrEmpty(ft)) return ft;
+            string dtFallback = GetLinkTarget(new DirectoryInfo(fullPath));
+            if (!string.IsNullOrEmpty(dtFallback)) return dtFallback;
+        }
+        catch { }
+        return null;
     }
 
     private static bool IsDanglingSymlink(string raw)
@@ -1624,42 +1677,239 @@ public sealed class NoOnePlugin
         try
         {
             string abs = Path.GetFullPath(raw);
-            FileInfo fi = new FileInfo(abs);
-            string lt = GetLinkTarget(fi);
+            string lt = GetImmediateLinkTarget(abs);
             if (!string.IsNullOrEmpty(lt))
             {
                 return !File.Exists(abs) && !Directory.Exists(abs);
+            }
+            if (Path.DirectorySeparatorChar == '\\' && (File.GetAttributes(abs) & FileAttributes.ReparsePoint) != 0)
+            {
+                return TryGetFinalPathWindows(abs) == null;
             }
         }
         catch { }
         return false;
     }
 
-    private static string TryResolveLink(string fullPath)
+    private static string StripWindowsDevicePrefix(string p)
     {
+        if (string.IsNullOrEmpty(p)) return p;
+        if (p.StartsWith("\\\\?\\UNC\\", StringComparison.OrdinalIgnoreCase) ||
+            p.StartsWith("\\??\\UNC\\", StringComparison.OrdinalIgnoreCase))
+        {
+            return "\\\\" + p.Substring(8);
+        }
+        if (p.StartsWith("\\\\?\\", StringComparison.Ordinal) ||
+            p.StartsWith("\\??\\", StringComparison.Ordinal))
+        {
+            return p.Substring(4);
+        }
+        return p;
+    }
+
+    private static string TryGetFinalPathWindows(string fullPath)
+    {
+        if (string.IsNullOrEmpty(fullPath)) return null;
         try
         {
-            FileSystemInfo info = Directory.Exists(fullPath)
-                ? (FileSystemInfo)new DirectoryInfo(fullPath)
-                : (FileSystemInfo)new FileInfo(fullPath);
-            MethodInfo mi = info.GetType().GetMethod("ResolveLinkTarget", new Type[] { typeof(bool) });
-            if (mi != null)
+            using (SafeFileHandle handle = CreateFileW(
+                fullPath,
+                0,
+                WinFileShareAll,
+                IntPtr.Zero,
+                WinOpenExisting,
+                WinFileFlagBackupSemantics,
+                IntPtr.Zero))
             {
-                object target = mi.Invoke(info, new object[] { true });
-                FileSystemInfo tfi = target as FileSystemInfo;
-                if (tfi != null) return Path.GetFullPath(tfi.FullName);
+                if (handle == null || handle.IsInvalid) return null;
+                StringBuilder sb = new StringBuilder(512);
+                uint len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
+                if (len >= (uint)sb.Capacity)
+                {
+                    sb = new StringBuilder((int)len + 2);
+                    len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
+                }
+                if (len == 0 || len >= (uint)sb.Capacity) return null;
+                string cleaned = StripWindowsDevicePrefix(sb.ToString(0, (int)len));
+                return Path.GetFullPath(cleaned);
             }
         }
-        catch { }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string TryRealPathUnix(string fullPath)
+    {
+        if (string.IsNullOrEmpty(fullPath)) return null;
+        IntPtr ptr = IntPtr.Zero;
+        try
+        {
+            int utf8Len = Encoding.UTF8.GetByteCount(fullPath);
+            byte[] pathBytes = new byte[utf8Len + 1];
+            Encoding.UTF8.GetBytes(fullPath, 0, fullPath.Length, pathBytes, 0);
+            ptr = RealPathUnix(pathBytes, IntPtr.Zero);
+            if (ptr == IntPtr.Zero) return null;
+            int len = 0;
+            while (Marshal.ReadByte(ptr, len) != 0) len++;
+            if (len == 0) return null;
+            byte[] outBytes = new byte[len];
+            Marshal.Copy(ptr, outBytes, 0, len);
+            return Encoding.UTF8.GetString(outBytes);
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (ptr != IntPtr.Zero)
+            {
+                try { FreeUnix(ptr); } catch { }
+            }
+        }
+    }
+
+    private static string TryResolveNativeFinalPath(string fullPath)
+    {
+        if (Path.DirectorySeparatorChar == '\\') return TryGetFinalPathWindows(fullPath);
+        return TryRealPathUnix(fullPath);
+    }
+
+    private static List<string> SplitRootAndParts(string fullPath, out string root)
+    {
+        string pathRoot = Path.GetPathRoot(fullPath);
+        if (string.IsNullOrEmpty(pathRoot))
+        {
+            root = Path.DirectorySeparatorChar.ToString();
+            pathRoot = "";
+        }
+        else if (Path.DirectorySeparatorChar == '\\')
+        {
+            if (pathRoot.Length == 2 && pathRoot[1] == ':') root = pathRoot + "\\";
+            else root = pathRoot;
+        }
+        else
+        {
+            root = "/";
+        }
+
+        string rest = fullPath.Length > pathRoot.Length ? fullPath.Substring(pathRoot.Length) : "";
+        string[] rawParts = rest.Split(new char[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
+        List<string> parts = new List<string>(rawParts.Length);
+        for (int i = 0; i < rawParts.Length; i++) parts.Add(rawParts[i]);
+        return parts;
+    }
+
+    private static string CombineLinkTarget(string linkParent, string linkTarget)
+    {
+        if (Path.DirectorySeparatorChar == '\\')
+        {
+            linkTarget = StripWindowsDevicePrefix(linkTarget);
+            if (linkTarget.StartsWith("\\\\", StringComparison.Ordinal) ||
+                (linkTarget.Length >= 3 && char.IsLetter(linkTarget[0]) && linkTarget[1] == ':' && (linkTarget[2] == '\\' || linkTarget[2] == '/')))
+            {
+                return Path.GetFullPath(linkTarget);
+            }
+            if (linkTarget.Length > 0 && (linkTarget[0] == '\\' || linkTarget[0] == '/'))
+            {
+                string driveRoot = Path.GetPathRoot(linkParent);
+                if (!string.IsNullOrEmpty(driveRoot))
+                {
+                    return Path.GetFullPath(Path.Combine(driveRoot, linkTarget.TrimStart('\\', '/')));
+                }
+            }
+        }
+        else if (linkTarget.StartsWith("/", StringComparison.Ordinal))
+        {
+            return Path.GetFullPath(linkTarget);
+        }
+
+        if (string.IsNullOrEmpty(linkParent)) return Path.GetFullPath(linkTarget);
+        return Path.GetFullPath(Path.Combine(linkParent, linkTarget));
+    }
+
+    private static string ResolveTopDownWithReflection(string abs)
+    {
+        string current;
+        List<string> pending = SplitRootAndParts(abs, out current);
+        int idx = 0;
+        int hops = 0;
+        bool parentExists = true;
+
+        while (idx < pending.Count)
+        {
+            string part = pending[idx++];
+            if (part.Length == 0 || part == ".") continue;
+            if (part == "..")
+            {
+                string parent = Path.GetDirectoryName(current);
+                if (!string.IsNullOrEmpty(parent)) current = parent;
+                continue;
+            }
+
+            string next = Path.Combine(current, part);
+            if (parentExists)
+            {
+                string linkTarget = GetImmediateLinkTarget(next);
+                if (!string.IsNullOrEmpty(linkTarget) && hops < MaxSymlinkHops)
+                {
+                    hops++;
+                    string linkParent = Path.GetDirectoryName(next);
+                    if (string.IsNullOrEmpty(linkParent)) linkParent = current;
+                    string resolvedTarget = CombineLinkTarget(linkParent, linkTarget);
+                    string newRoot;
+                    List<string> targetParts = SplitRootAndParts(resolvedTarget, out newRoot);
+                    for (int r = idx; r < pending.Count; r++) targetParts.Add(pending[r]);
+                    current = newRoot;
+                    pending = targetParts;
+                    idx = 0;
+                    parentExists = true;
+                    continue;
+                }
+                if (idx < pending.Count && !Directory.Exists(next))
+                {
+                    parentExists = false;
+                }
+            }
+
+            current = next;
+        }
+
+        return Path.GetFullPath(current);
+    }
+
+    private static string TryResolveLink(string fullPath)
+    {
+        if (string.IsNullOrEmpty(fullPath)) return null;
+        if (ResolveLinkTargetMethod != null && LinkTargetProp != null)
+        {
+            try
+            {
+                return ResolveTopDownWithReflection(Path.GetFullPath(fullPath));
+            }
+            catch { }
+        }
+        if (Directory.Exists(fullPath) || File.Exists(fullPath))
+        {
+            return TryResolveNativeFinalPath(fullPath);
+        }
         return null;
     }
 
     private static string ResolveRealOrParent(string raw)
     {
         string abs = Path.GetFullPath(string.IsNullOrEmpty(raw) ? Environment.CurrentDirectory : raw);
-        // Resolve symlinks component-by-component when running on .NET 6+
-        string direct = TryResolveLink(abs);
-        if (!string.IsNullOrEmpty(direct)) return direct;
+        if (ResolveLinkTargetMethod != null && LinkTargetProp != null)
+        {
+            return ResolveTopDownWithReflection(abs);
+        }
+        if (Directory.Exists(abs) || File.Exists(abs))
+        {
+            string direct = TryResolveNativeFinalPath(abs);
+            if (!string.IsNullOrEmpty(direct)) return direct;
+        }
 
         List<string> tail = new List<string>();
         string cur = abs;
@@ -1671,7 +1921,7 @@ public sealed class NoOnePlugin
             cur = parent;
             if (Directory.Exists(cur) || File.Exists(cur))
             {
-                string anc = TryResolveLink(cur);
+                string anc = TryResolveNativeFinalPath(cur);
                 if (!string.IsNullOrEmpty(anc))
                 {
                     string rebuilt = anc;

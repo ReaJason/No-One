@@ -523,6 +523,14 @@ const dotnetCoreHostTemplate = `internal static class StreamHost{
 static readonly object ContainerSync=new object();
 static readonly List<ContainerRegistration> ContainerRegistrations=new List<ContainerRegistration>();
 internal static readonly AsyncLocal<HttpContext> CurrentContext=new AsyncLocal<HttpContext>();
+static volatile IServiceProvider _lastServices;
+internal static void CaptureServices(HttpContext context){
+IServiceProvider services=context==null?null:context.RequestServices;
+if(services==null)return;
+PropertyInfo rootProp=services.GetType().GetProperty("RootProvider",BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic);
+IServiceProvider root=rootProp==null?null:rootProp.GetValue(services,null)as IServiceProvider;
+_lastServices=root??services;
+}
 internal sealed class ContainerRegistration{
 public readonly object Component;public readonly bool ActiveEndpoint;internal bool Managed;public readonly string SiteBaseID;
 public ContainerRegistration(object component,bool activeEndpoint,bool managed,string siteBaseID){Component=component;ActiveEndpoint=activeEndpoint;Managed=managed;SiteBaseID=siteBaseID??"";}
@@ -612,7 +620,9 @@ if (action=="uninstall_bridge"){Uninstall();return true;}
 if (action=="container_context"&&args.Length==2&&args[1]is object[]){
 object[]outArgs=(object[])args[1];
 if(outArgs.Length<2)return false;
-HttpContext context=CurrentContext.Value;outArgs[0]=context;outArgs[1]=context==null?null:context.RequestServices;return context!=null;
+HttpContext context=CurrentContext.Value;
+IServiceProvider services=(context==null?null:context.RequestServices)??_lastServices;
+outArgs[0]=context;outArgs[1]=services;return context!=null||services!=null;
 }
 if (action=="container_registrations"&&args.Length==2&&args[1]is object[]){
 object[]outArgs=(object[])args[1];
@@ -627,9 +637,12 @@ outArgs[0]="aspnet_core";outArgs[1]=siteBaseID.Length==0?SiteID:siteBaseID;retur
 if (action=="container_enable"&&args.Length==3)return ContainerSetEnabled(args[1],args[2] is bool&&(bool)args[2]);
 if (action=="container_remove_registration"&&args.Length==2)return ContainerRemoveRegistration(args[1]);
 if (action=="container_endpoint_sources"&&args.Length==2&&args[1]is object[]){
-HttpContext context=CurrentContext.Value;object[]outArgs=(object[])args[1];
-if(context==null||outArgs.Length<1)return false;
-outArgs[0]=context.RequestServices.GetService(typeof(IEnumerable<EndpointDataSource>));return outArgs[0]!=null;
+object[]outArgs=(object[])args[1];
+if(outArgs.Length<1)return false;
+HttpContext context=CurrentContext.Value;
+IServiceProvider services=(context==null?null:context.RequestServices)??_lastServices;
+if(services==null)return false;
+outArgs[0]=services.GetService(typeof(IEnumerable<EndpointDataSource>));return outArgs[0]!=null;
 }
 return false;
 }
@@ -707,12 +720,15 @@ return false;
 }
 }
 static object Adapter(HttpContext context){
+if(context==null)return null;
 object bridge=_streamBridge;if (bridge==null)return null;
 Type adapterType=bridge.GetType().GetNestedType("HostAdapter");
 return Activator.CreateInstance(adapterType,new object[]{context});
 }
-static bool HandleDuplex(byte[]wire,byte[][]ack){
-object bridge=_streamBridge;object adapter=Adapter(HttpContext.Current);
+static bool HandleDuplex(HttpContext context,byte[]wire,byte[][]ack){
+HttpContext effective=context??_containerContext??HttpContext.Current;
+if(effective==null)return false;
+object bridge=_streamBridge;object adapter=Adapter(effective);
 return bridge!=null&&adapter!=null&&bridge.Equals(new object[]{"handle_duplex",wire,adapter,DuplexFormat(),ack});
 }
 static object[] DuplexFormat(){return %DUPLEX_FORMAT%;}
@@ -721,6 +737,7 @@ static void WriteResponse(HttpContext context,byte[]outWire)
 %ASHX_WRITE_RESPONSE%
 }
 static void WriteFallback(HttpContext context){
+if(context==null)return;
 context.Response.Clear();context.Response.StatusCode=%FB_STATUS%;%FB_TYPE%context.Response.Write(%FB_BODY%);
 }
 internal sealed class HostHook{

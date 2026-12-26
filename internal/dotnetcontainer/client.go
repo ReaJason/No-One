@@ -135,6 +135,7 @@ func (c *Client) Probe(ctx context.Context) (*ProbeResult, error) {
 		Payload:   c.payload,
 		SHA256:    c.sha256,
 		Entry:     c.entry,
+		Cache:     new(false),
 		Internal:  true,
 		Args:      map[string]any{"a": "probe", "probe_only": "1"},
 		TimeoutMS: DefaultTimeoutMS,

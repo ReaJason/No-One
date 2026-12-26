@@ -219,14 +219,33 @@ public sealed class DotNetContainerAspNetCorePlugin
             string route = EndpointRoute(endpoint);
             if (name.Length == 0) name = route;
             if (name.Length == 0) name = endpoint.GetType().Name;
+            Type targetType = ResolveEndpointTargetType(endpoint, sourceType);
+            Assembly targetAssembly = targetType != null ? targetType.Assembly : sourceType.Assembly;
+            string targetClassName = targetType != null
+                ? (targetType.FullName ?? targetType.Name)
+                : (sourceType.FullName ?? sourceType.Name);
+            string resolvedAsmName;
+            string resolvedAsmPath;
+            bool onDisk;
+            bool isDynamic;
+            DotNetContainerSupport.ResolveAssemblyMetadata(
+                targetAssembly,
+                out resolvedAsmName,
+                out resolvedAsmPath,
+                out onDisk,
+                out isDynamic);
+            bool ownerlessDynamicMethod = object.ReferenceEquals(targetType, sourceType)
+                && HasOwnerlessEndpointDynamicMethod(endpoint);
+            bool declared = state.Declared;
+            if (isDynamic || !onDisk || ownerlessDynamicMethod) declared = false;
             Dictionary<string, object> entry = DotNetContainerSupport.MakeComponent(
                 "endpoint",
                 applicationPath,
                 "endpoint",
                 name,
-                sourceType.FullName ?? sourceType.Name,
-                sourceType.Assembly,
-                state.Declared,
+                targetClassName,
+                targetAssembly,
+                declared,
                 true,
                 order++,
                 route,
@@ -234,11 +253,101 @@ public sealed class DotNetContainerAspNetCorePlugin
                 EndpointMethods(endpoint),
                 mutable ? "remove" : "readonly",
                 state.ActiveEndpoint);
+            if (ownerlessDynamicMethod)
+            {
+                entry["is_dynamic"] = true;
+                entry["assembly_on_disk"] = false;
+                entry["assembly_path"] = "";
+            }
             object reference = mutable
                 ? new DotNetContainerCollectionReference(source, endpoint)
                 : null;
             candidates.Add(DotNetContainerSupport.Candidate(entry, reference, null));
         }
+    }
+
+    private static Type ResolveEndpointTargetType(object endpoint, Type fallbackType)
+    {
+        IEnumerable metadata = DotNetContainerSupport.GetMember(endpoint, "Metadata") as IEnumerable;
+        if (metadata != null)
+        {
+            Type controllerType = null;
+            Type pageType = null;
+            Type methodDeclaringType = null;
+            foreach (object item in metadata)
+            {
+                if (item == null) continue;
+                Type itemType = item.GetType();
+                if (controllerType == null && DotNetContainerSupport.InheritsFromType(itemType, "ControllerActionDescriptor"))
+                {
+                    controllerType = UnwrapType(DotNetContainerSupport.GetMember(item, "ControllerTypeInfo"));
+                }
+                else if (pageType == null && DotNetContainerSupport.InheritsFromType(itemType, "CompiledPageActionDescriptor"))
+                {
+                    pageType = UnwrapType(DotNetContainerSupport.GetMember(item, "PageTypeInfo"));
+                    if (pageType == null)
+                        pageType = UnwrapType(DotNetContainerSupport.GetMember(item, "HandlerTypeInfo"));
+                }
+                else if (methodDeclaringType == null)
+                {
+                    MethodInfo method = item as MethodInfo;
+                    if (method != null && method.DeclaringType != null)
+                        methodDeclaringType = method.DeclaringType;
+                }
+            }
+            if (controllerType != null) return controllerType;
+            if (pageType != null) return pageType;
+            if (methodDeclaringType != null) return methodDeclaringType;
+        }
+        Delegate del = DotNetContainerSupport.GetMember(endpoint, "RequestDelegate") as Delegate;
+        if (del != null)
+        {
+            Type delegateType = del.Target != null && !IsFrameworkDelegateTarget(del.Target.GetType())
+                ? del.Target.GetType()
+                : (del.Method != null ? del.Method.DeclaringType : null);
+            if (delegateType != null) return delegateType;
+        }
+        return fallbackType;
+    }
+
+    private static Type UnwrapType(object typeOrTypeInfo)
+    {
+        if (typeOrTypeInfo == null) return null;
+        Type direct = typeOrTypeInfo as Type;
+        if (direct != null) return direct;
+        return DotNetContainerSupport.InvokeMember(typeOrTypeInfo, "AsType") as Type;
+    }
+
+    private static bool IsFrameworkDelegateTarget(Type targetType)
+    {
+        if (targetType == null) return true;
+        string assemblyName = "";
+        try { assemblyName = targetType.Assembly.GetName().Name ?? ""; }
+        catch { assemblyName = ""; }
+        if (DotNetContainerSupport.IsFrameworkAssembly(assemblyName)
+            || string.Equals(assemblyName, "Microsoft.AspNetCore", StringComparison.OrdinalIgnoreCase))
+            return true;
+        string fullName = targetType.FullName ?? "";
+        return fullName.StartsWith("Microsoft.AspNetCore.", StringComparison.OrdinalIgnoreCase)
+            || fullName.StartsWith("Microsoft.Extensions.", StringComparison.OrdinalIgnoreCase)
+            || fullName.StartsWith("System.", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HasOwnerlessEndpointDynamicMethod(object endpoint)
+    {
+        IEnumerable metadata = DotNetContainerSupport.GetMember(endpoint, "Metadata") as IEnumerable;
+        if (metadata != null)
+        {
+            foreach (object item in metadata)
+            {
+                MethodInfo method = item as MethodInfo;
+                if (method != null && method.DeclaringType == null) return true;
+            }
+        }
+        Delegate del = DotNetContainerSupport.GetMember(endpoint, "RequestDelegate") as Delegate;
+        if (del != null && del.Target == null && del.Method != null && del.Method.DeclaringType == null)
+            return true;
+        return false;
     }
 
     private static string EndpointRoute(object endpoint)

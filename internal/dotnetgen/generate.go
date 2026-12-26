@@ -27,7 +27,7 @@ func Generate(req GenerateRequest) (*Result, error) {
 	}
 	opts = resolveIdentity(opts)
 	methods := effectiveHTTPMethods(opts, req.TrafficProfile)
-	runtimeSource, err := renderRuntimeSource(req, opts)
+	runtimeSource, err := renderRuntimeSource(req, opts, methods)
 	if err != nil {
 		return nil, err
 	}
@@ -86,8 +86,11 @@ func renderPackedArtifact(req GenerateRequest, opts Options, methods []string, r
 	}
 }
 
-func renderRuntimeSource(req GenerateRequest, opts Options) (string, error) {
-	target := &hooks.DotNetOptions{TargetVersion: opts.TargetVersion}
+func renderRuntimeSource(req GenerateRequest, opts Options, methods []string) (string, error) {
+	target := &hooks.DotNetOptions{
+		TargetVersion:  opts.TargetVersion,
+		AllowedMethods: methods,
+	}
 	if opts.Container == ContainerASPNETCore {
 		built, err := hooks.GenerateDotNetWithOptions(req.PSKHex, req.KeyTag, req.SiteBaseIDHex, req.TrafficProfile, target)
 		if err != nil {
@@ -244,14 +247,17 @@ func frameworkMethodChecks(methodExpr string, methods []string, scriptBlock bool
 func staticRoutePrefix(pattern string) string {
 	p := "/" + strings.TrimPrefix(strings.TrimSpace(pattern), "/")
 	if idx := strings.IndexByte(p, '{'); idx >= 0 {
-		p = strings.TrimRight(p[:idx], "/")
-		if p == "" {
-			return "/"
-		}
-		return p
+		p = p[:idx]
 	}
-	return p
+	return stripTrailingPathSlash(p)
 }
+
+const frameworkPathMatchesMethod = `private static bool PathMatches(string path, string prefix)
+{
+if (string.IsNullOrEmpty(path)) return false;
+if (prefix == "/") return path[0] == '/';
+return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && (path.Length == prefix.Length || path[prefix.Length] == '/');
+}`
 
 func applyTemplate(source string, replacements ...string) string {
 	return strings.NewReplacer(replacements...).Replace(source)
@@ -294,19 +300,20 @@ HttpContext context = ((HttpApplication)sender).Context;
 if (enabled && Matches(context)) Dispatch(context);
 };
 }
-public void Dispatch(HttpContext context)
+public bool Dispatch(HttpContext context)
 {
-if (context == null || !enabled || !Matches(context)) return;
-inner.ProcessRequest(context);
+if (context == null || !enabled || !Matches(context)) return false;
+return inner.TryProcessRequest(context);
 }
 public bool MatchesRequest(string path, string method)
 {
-return path != null && path.StartsWith(__URL__, StringComparison.OrdinalIgnoreCase) && (__METHOD_CHECKS_VAR__);
+return PathMatches(path, __URL__) && (__METHOD_CHECKS_VAR__);
 }
 private bool Matches(HttpContext context)
 {
 return context != null && MatchesRequest(context.Request.Path, context.Request.HttpMethod);
 }
+`+frameworkPathMatchesMethod+`
 private static void RegisterOnce(__CLASS__ instance)
 {
 if (Interlocked.Exchange(ref registered, 1) == 0) __RUNTIME__.RegisterManagedContainerComponent(instance);
@@ -346,52 +353,48 @@ return;
 }
 inner.ProcessRequest(context);
 }
-public IAsyncResult BeginProcessRequest(HttpContext context, AsyncCallback callback, object state)
+public IAsyncResult BeginProcessRequest(HttpContext context, AsyncCallback cb, object state)
 {
-Action<HttpContext> operation = new Action<HttpContext>(ProcessRequest);
-return new ProcessAsyncResult(operation, context, callback, state);
+ProcessRequest(context);
+ProcessAsyncResult ar = new ProcessAsyncResult(state);
+if (cb != null) cb(ar);
+return ar;
 }
 public void EndProcessRequest(IAsyncResult result)
 {
-ProcessAsyncResult pending = (ProcessAsyncResult)result;
-pending.Operation.EndInvoke(pending.Inner);
 }
 public bool MatchesRequest(string path, string method)
 {
-return path != null && path.StartsWith(__URL__, StringComparison.OrdinalIgnoreCase) && (__METHOD_CHECKS_VAR__);
+return PathMatches(path, __URL__) && (__METHOD_CHECKS_VAR__);
 }
 private bool Matches(HttpContext context)
 {
 return context != null && MatchesRequest(context.Request.Path, context.Request.HttpMethod);
 }
+`+frameworkPathMatchesMethod+`
 private static void RegisterOnce(__CLASS__ instance)
 {
 if (Interlocked.Exchange(ref registered, 1) == 0) __RUNTIME__.RegisterManagedContainerComponent(instance);
 }
 private sealed class ProcessAsyncResult : IAsyncResult
 {
-public readonly Action<HttpContext> Operation;
-private readonly AsyncCallback callback;
 private readonly object state;
-private IAsyncResult inner;
-public ProcessAsyncResult(Action<HttpContext> operation, HttpContext context, AsyncCallback callback, object state)
+private ManualResetEvent waitHandle;
+public ProcessAsyncResult(object state)
 {
-Operation = operation;
-this.callback = callback;
 this.state = state;
-inner = operation.BeginInvoke(context, Complete, this);
 }
-private static void Complete(IAsyncResult result)
-{
-ProcessAsyncResult pending = (ProcessAsyncResult)result.AsyncState;
-pending.inner = result;
-if (pending.callback != null) pending.callback(pending);
-}
-public IAsyncResult Inner { get { return inner; } }
 public object AsyncState { get { return state; } }
-public WaitHandle AsyncWaitHandle { get { return inner.AsyncWaitHandle; } }
-public bool CompletedSynchronously { get { return inner.CompletedSynchronously; } }
-public bool IsCompleted { get { return inner.IsCompleted; } }
+public WaitHandle AsyncWaitHandle
+{
+get
+{
+if (waitHandle == null) waitHandle = new ManualResetEvent(true);
+return waitHandle;
+}
+}
+public bool CompletedSynchronously { get { return true; } }
+public bool IsCompleted { get { return true; } }
 }
 }`,
 				"__RUNTIME__", runtimeRef,
@@ -427,12 +430,13 @@ inner.ProcessRequest(context);
 }
 public bool MatchesRequest(string path, string method)
 {
-return path != null && path.StartsWith(__URL__, StringComparison.OrdinalIgnoreCase) && (__METHOD_CHECKS_VAR__);
+return PathMatches(path, __URL__) && (__METHOD_CHECKS_VAR__);
 }
 private bool Matches(HttpContext context)
 {
 return context != null && MatchesRequest(context.Request.Path, context.Request.HttpMethod);
 }
+`+frameworkPathMatchesMethod+`
 private static void RegisterOnce(__CLASS__ instance)
 {
 if (Interlocked.Exchange(ref registered, 1) == 0) __RUNTIME__.RegisterManagedContainerComponent(instance);
@@ -470,13 +474,14 @@ public string RoutePattern { get { return __ROUTE__; } }
 public string[] HTTPMethods { get { return __METHODS_ARRAY__; } }
 public void ProcessRequest(HttpContext context)
 {
-if (!context.Request.Path.StartsWith(__PREFIX__, StringComparison.OrdinalIgnoreCase) || !(__METHOD_CHECKS__))
+if (!PathMatches(context.Request.Path, __PREFIX__) || !(__METHOD_CHECKS__))
 {
 context.Response.StatusCode = 404;
 return;
 }
 inner.ProcessRequest(context);
 }
+`+frameworkPathMatchesMethod+`
 }
 
 public sealed class __CLASS__NamedRoute : Route
@@ -542,8 +547,9 @@ return new EmptyResult();
 }
 private bool Matches(System.Web.HttpContext context)
 {
-return context.Request.Path.StartsWith(__PREFIX__, StringComparison.OrdinalIgnoreCase) && (__METHOD_CHECKS__);
+return PathMatches(context.Request.Path, __PREFIX__) && (__METHOD_CHECKS__);
 }
+`+frameworkPathMatchesMethod+`
 }`,
 			"__RUNTIME__", runtimeRef,
 			"__CLASS__", className,
@@ -572,21 +578,21 @@ public string RemovalMode { get { return "disable"; } }
 public bool Enabled { get { return enabled; } set { enabled = value; } }
 public void OnActionExecuting(ActionExecutingContext filterContext)
 {
-if (!enabled) return;
+if (!enabled || filterContext == null) return;
 System.Web.HttpContext context = System.Web.HttpContext.Current;
 if (context == null && filterContext.HttpContext != null && filterContext.HttpContext.ApplicationInstance != null)
 {
 context = filterContext.HttpContext.ApplicationInstance.Context;
 }
 if (context == null || !Matches(context)) return;
-inner.ProcessRequest(context);
-filterContext.Result = new EmptyResult();
+if (inner.TryProcessRequest(context)) filterContext.Result = new EmptyResult();
 }
 public void OnActionExecuted(ActionExecutedContext filterContext) { }
 private bool Matches(System.Web.HttpContext context)
 {
-return context.Request.Path.StartsWith(__URL__, StringComparison.OrdinalIgnoreCase) && (__METHOD_CHECKS__);
+return PathMatches(context.Request.Path, __URL__) && (__METHOD_CHECKS__);
 }
+`+frameworkPathMatchesMethod+`
 private static void RegisterOnce(__CLASS__ instance)
 {
 if (Interlocked.Exchange(ref registered, 1) == 0) __RUNTIME__.RegisterManagedContainerComponent(instance);
@@ -654,8 +660,9 @@ return previous != null ? previous.FileExists(virtualPath) : base.FileExists(vir
 }
 private bool Matches(HttpContext context)
 {
-return context.Request.Path.StartsWith(__URL__, StringComparison.OrdinalIgnoreCase) && (__METHOD_CHECKS__);
+return (PathMatches(context.Request.Path, __URL__) || string.Equals(context.Request.Path, __URL__ + ".ashx", StringComparison.OrdinalIgnoreCase)) && (__METHOD_CHECKS__);
 }
+`+frameworkPathMatchesMethod+`
 private static void RegisterOnce(__CLASS__ instance)
 {
 if (Interlocked.Exchange(ref registered, 1) == 0) __RUNTIME__.RegisterManagedContainerComponent(instance);
@@ -861,6 +868,9 @@ public void ProcessRequest(HttpContext context) { module.Dispatch(context); }
 public override RouteData GetRouteData(HttpContextBase httpContext)
 {
 if (!module.Enabled || httpContext == null || !module.MatchesRequest(httpContext.Request.Path, httpContext.Request.HttpMethod)) return null;
+HttpContext context = HttpContext.Current;
+if (context == null && httpContext.ApplicationInstance != null) context = httpContext.ApplicationInstance.Context;
+if (context != null && !module.Dispatch(context)) return null;
 return new RouteData(this, this);
 }
 public override VirtualPathData GetVirtualPath(RequestContext requestContext, RouteValueDictionary values) { return null; }
@@ -1122,8 +1132,7 @@ await global::NoOne.Management.NoOneManagementExtensions.HandleAsync(context, ()
 }
 private bool Matches(HttpContext context)
 {
-if (!context.Request.Path.StartsWithSegments(__URL__)) return false;
-__METHOD_CHECKS__
+__PATH_CHECK____METHOD_CHECKS__
 return true;
 }
 public static RequestDelegate Register(RequestDelegate next)
@@ -1143,6 +1152,7 @@ if (Interlocked.Exchange(ref registered, 1) == 0) global::NoOne.Management.NoOne
 		"__DISPLAY__", hooks.QuoteDoubleString(opts.ClassName),
 		"__URL__", hooks.QuoteDoubleString(opts.URLPattern),
 		"__METHODS_ARRAY__", csharpStringArray(methods, false),
+		"__PATH_CHECK__", corePathCheck(opts.URLPattern),
 		"__METHOD_CHECKS__", coreMethodChecks(methods),
 	)
 }
@@ -1318,13 +1328,17 @@ if (!enabled || context.HttpContext == null || !Matches(context.HttpContext))
 await next();
 return;
 }
-await global::NoOne.Management.NoOneManagementExtensions.HandleAsync(context.HttpContext, () => Task.CompletedTask);
-context.Result = new EmptyResult();
+bool passthrough = false;
+await global::NoOne.Management.NoOneManagementExtensions.HandleAsync(context.HttpContext, async () =>
+{
+passthrough = true;
+await next();
+});
+if (!passthrough) context.Result = new EmptyResult();
 }
 private bool Matches(HttpContext context)
 {
-if (!context.Request.Path.StartsWithSegments(__URL__)) return false;
-__METHOD_CHECKS__
+__PATH_CHECK____METHOD_CHECKS__
 return true;
 }
 private static void RegisterOnce(__CLASS__ instance)
@@ -1339,8 +1353,16 @@ if (Interlocked.Exchange(ref registered, 1) == 0) global::NoOne.Management.NoOne
 		"__DISPLAY__", hooks.QuoteDoubleString(opts.ClassName),
 		"__URL__", hooks.QuoteDoubleString(opts.URLPattern),
 		"__METHODS_ARRAY__", csharpStringArray(methods, false),
+		"__PATH_CHECK__", corePathCheck(opts.URLPattern),
 		"__METHOD_CHECKS__", coreMethodChecks(methods),
 	)
+}
+
+func corePathCheck(urlPattern string) string {
+	if urlPattern == "/" {
+		return ""
+	}
+	return "if (!context.Request.Path.StartsWithSegments(" + hooks.QuoteDoubleString(urlPattern) + ")) return false;\n"
 }
 
 func coreMethodChecks(methods []string) string {
@@ -1386,8 +1408,7 @@ next(app);
 }
 private bool Matches(HttpContext context)
 {
-if (!context.Request.Path.StartsWithSegments(__URL__)) return false;
-__METHOD_CHECKS__
+__PATH_CHECK____METHOD_CHECKS__
 return true;
 }
 }
@@ -1398,6 +1419,7 @@ return true;
 		"__DISPLAY__", hooks.QuoteDoubleString(opts.ClassName),
 		"__URL__", hooks.QuoteDoubleString(opts.URLPattern),
 		"__METHODS_ARRAY__", csharpStringArray(methods, false),
+		"__PATH_CHECK__", corePathCheck(opts.URLPattern),
 		"__METHOD_CHECKS__", coreMethodChecks(methods),
 	)
 }
