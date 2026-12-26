@@ -116,10 +116,16 @@ for jc_cls in \
   SpringMvcContainerPlugin \
   SpringWebFluxContainerPlugin \
   NettyContainerPlugin \
-  JavaAgentContainerPlugin
+  JavaAgentContainerPlugin \
+  TomcatExtContainerPlugin \
+  JettyExtContainerPlugin \
+  JavaRpcContainerPlugin \
+  JavaSchedulerContainerPlugin
 do
   compile_java_single "$javac8" "1.5" "plugins/java_container/java/${jc_cls}.java" "$dist_dir/plugins/${jc_cls}.class"
 done
+compile_java_single "$javac8" "1.5" "plugins/priv_core/java/PrivCorePlugin.java" "$dist_dir/plugins/PrivCorePlugin.class"
+compile_java_single "$javac8" "1.5" "plugins/linux_priv_audit/java/LinuxPrivAuditPlugin.java" "$dist_dir/plugins/LinuxPrivAuditPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/archive_pack/java/ArchivePackPlugin.java" "$dist_dir/plugins/ArchivePackPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/http_download/java/HttpDownloadPlugin.java" "$dist_dir/plugins/HttpDownloadPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/memory_dump/java/MemoryDumpPlugin.java" "$dist_dir/plugins/MemoryDumpPlugin.class"
@@ -139,6 +145,7 @@ compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecHos
 compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecRunnerPlugin.java" "$dist_dir/codeexec/JavaCodeExecRunnerPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecJarHostPlugin.java" "$dist_dir/codeexec/JavaCodeExecJarHostPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecJnaAdapterPlugin.java" "$dist_dir/codeexec/JavaCodeExecJnaAdapterPlugin.class"
+compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecFfmAdapterPlugin.java" "$dist_dir/codeexec/JavaCodeExecFfmAdapterPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecInstrumentPlugin.java" "$dist_dir/codeexec/JavaCodeExecInstrumentPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecSecretsPlugin.java" "$dist_dir/codeexec/JavaCodeExecSecretsPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecNativeHelperPlugin.java" "$dist_dir/codeexec/JavaCodeExecNativeHelperPlugin.class"

@@ -176,6 +176,7 @@ type tunnelTopologyState struct {
 	policyEpochSeq  atomic.Uint32
 	tunnels         *tunnel.Manager
 	tunnelProxies   *tunnelproxy.Manager
+	reverseTunnels  *tunnelproxy.ReverseManager
 	evictUnsubs     map[string]siteEvictSub
 }
 
@@ -210,6 +211,9 @@ type Service struct {
 	tunnelTopologyState
 	cidrScanState
 	javaExecState
+
+	ptyMu       sync.Mutex
+	ptySessions map[string]*ptySessionRuntime
 }
 
 func (s *Service) SetSiteChangeListener(fn func(siteID string)) {
@@ -705,6 +709,7 @@ func Open(opts Options) (*Service, error) {
 	svc.fileTimeout = fileT
 	svc.draftPSKs = make(map[string]draftPSKEntry)
 	svc.evictUnsubs = make(map[string]siteEvictSub)
+	svc.ptySessions = make(map[string]*ptySessionRuntime)
 	svc.cidrTasks = make(map[string]*portScanCIDRTaskRuntime)
 	svc.javaExecArtifacts = make(map[string]map[string]*javaExecCachedArtifact)
 	tunnelSettings, err := st.GetTunnelSettings(context.Background())
@@ -733,6 +738,7 @@ func Open(opts Options) (*Service, error) {
 	}
 	svc.tunnels = tunnelMgr
 	svc.tunnelProxies = tunnelproxy.NewManager(tunnelMgr)
+	svc.reverseTunnels = tunnelproxy.NewReverseManager(tunnelMgr)
 	svc.privileges = privilege.NewManager(&privilegeBackend{svc: svc}, st)
 	svc.transfers = newTransferManager(svc, opts.WorkspaceDir)
 	svc.httpDownloads = newHTTPDownloadManager(svc)
@@ -753,6 +759,7 @@ func Open(opts Options) (*Service, error) {
 	}
 	svc.initUpdateManager()
 	svc.autoStartTunnelProxies(context.Background())
+	svc.autoStartReverseTunnels(context.Background())
 	svc.recoverPortScanCIDRTaskHistories(context.Background(), recoveredCIDRTasks)
 	return svc, nil
 }
@@ -831,6 +838,10 @@ func (s *Service) Close() error {
 	if s.httpDownloads != nil {
 		s.httpDownloads.close()
 	}
+	s.closeAllPTYSessions()
+	if s.reverseTunnels != nil {
+		_ = s.reverseTunnels.Close()
+	}
 	if s.tunnelProxies != nil {
 		_ = s.tunnelProxies.Close()
 	}
@@ -861,6 +872,10 @@ func (s *Service) Close() error {
 
 func (s *Service) invalidateSiteCache(siteID string, closeTransport bool) {
 	if closeTransport {
+		s.closeSitePTYSessions(siteID)
+		if s.reverseTunnels != nil {
+			s.reverseTunnels.InvalidateSite(siteID)
+		}
 		s.unregisterSiteEvictIdle(siteID)
 		s.sessions.RevokeSite(siteID)
 	}

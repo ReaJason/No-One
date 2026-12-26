@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"noone/internal/comm/mux"
@@ -21,7 +23,9 @@ const (
 	socks5MethodNoAuth       = 0x00
 	socks5MethodNoAcceptable = 0xFF
 
-	socks5CmdConnect = 0x01
+	socks5CmdConnect      = 0x01
+	socks5CmdBind         = 0x02
+	socks5CmdUDPAssociate = 0x03
 
 	socks5AtypIPv4   = 0x01
 	socks5AtypDomain = 0x03
@@ -31,6 +35,8 @@ const (
 	socks5RepGeneralFailure     = 0x01
 	socks5RepCmdNotSupported    = 0x07
 	socks5RepAddrTypeNotSupport = 0x08
+
+	maxUDPPacketBytes = 65535
 )
 
 func (p *proxyInstance) handleSOCKS5(conn net.Conn, br *bufio.Reader) {
@@ -83,38 +89,318 @@ func (p *proxyInstance) handleSOCKS5(conn net.Conn, br *bufio.Reader) {
 		p.recordError(fmt.Sprintf("socks5 invalid request header ver=0x%02x rsv=0x%02x", reqHdr[0], reqHdr[2]))
 		return
 	}
-	if reqHdr[1] != socks5CmdConnect {
+
+	cmd := reqHdr[1]
+	switch cmd {
+	case socks5CmdConnect:
+		host, port, family, rep, err := parseSOCKS5Target(br, reqHdr[3])
+		if err != nil {
+			_ = writeSOCKS5Reply(conn, rep)
+			p.failedDials.Add(1)
+			p.recordError(err.Error())
+			return
+		}
+		_ = conn.SetDeadline(time.Time{})
+
+		rt := p.currentRuntime()
+		if rt == nil {
+			_ = writeSOCKS5Reply(conn, socks5RepGeneralFailure)
+			return
+		}
+
+		upstream, err := rt.dialTunnel(context.Background(), host, port, family)
+		if err != nil {
+			_ = writeSOCKS5Reply(conn, tunnel.SOCKS5ReplyCode(err))
+			return
+		}
+		defer upstream.Close()
+
+		if err := writeSOCKS5Reply(conn, socks5RepSucceeded); err != nil {
+			p.recordError(fmt.Sprintf("socks5 success reply write failed: %v", err))
+			return
+		}
+
+		var clientStream io.ReadWriteCloser = conn
+		if br.Buffered() > 0 {
+			clientStream = &bufferedConn{Conn: conn, r: br}
+		}
+		relayBidirectional(clientStream, upstream)
+
+	case socks5CmdBind:
+		host, port, _, rep, err := parseSOCKS5TargetAllowZeroPort(br, reqHdr[3])
+		if err != nil {
+			_ = writeSOCKS5Reply(conn, rep)
+			p.failedDials.Add(1)
+			p.recordError(err.Error())
+			return
+		}
+		_ = conn.SetDeadline(time.Time{})
+		rt := p.currentRuntime()
+		if rt == nil {
+			_ = writeSOCKS5Reply(conn, socks5RepGeneralFailure)
+			return
+		}
+		p.handleSOCKS5Bind(conn, br, rt, host, port)
+
+	case socks5CmdUDPAssociate:
+		host, port, family, rep, err := parseSOCKS5TargetAllowZeroPort(br, reqHdr[3])
+		if err != nil {
+			_ = writeSOCKS5Reply(conn, rep)
+			p.failedDials.Add(1)
+			p.recordError(err.Error())
+			return
+		}
+		_ = conn.SetDeadline(time.Time{})
+		rt := p.currentRuntime()
+		if rt == nil {
+			_ = writeSOCKS5Reply(conn, socks5RepGeneralFailure)
+			return
+		}
+		p.handleSOCKS5UDPAssociate(conn, br, rt, host, port, family)
+
+	default:
 		_ = writeSOCKS5Reply(conn, socks5RepCmdNotSupported)
 		p.failedDials.Add(1)
-		p.recordError(fmt.Sprintf("socks5 unsupported command 0x%02x", reqHdr[1]))
-		return
+		p.recordError(fmt.Sprintf("socks5 unsupported command 0x%02x", cmd))
 	}
+}
 
-	host, port, family, rep, err := parseSOCKS5Target(br, reqHdr[3])
-	if err != nil {
-		_ = writeSOCKS5Reply(conn, rep)
+func (p *proxyInstance) handleSOCKS5UDPAssociate(conn net.Conn, br *bufio.Reader, rt *proxyRuntime, dstHost string, dstPort uint16, family uint8) {
+	listenHost := p.config().ListenHost
+	if err := ValidateListenHost(listenHost); err != nil {
+		_ = writeSOCKS5Reply(conn, socks5RepGeneralFailure)
 		p.failedDials.Add(1)
 		p.recordError(err.Error())
 		return
 	}
 
-	_ = conn.SetDeadline(time.Time{})
-
-	rt := p.currentRuntime()
-	if rt == nil {
+	udpNetwork := "udp4"
+	if listenHost == "::1" {
+		udpNetwork = "udp6"
+	}
+	var lc net.ListenConfig
+	udpConn, err := lc.ListenPacket(rt.ctx, udpNetwork, net.JoinHostPort(listenHost, "0"))
+	if err != nil {
 		_ = writeSOCKS5Reply(conn, socks5RepGeneralFailure)
+		p.failedDials.Add(1)
+		p.recordError(fmt.Sprintf("socks5 udp listen failed: %v", err))
 		return
 	}
+	defer udpConn.Close()
 
-	upstream, err := rt.dialTunnel(context.Background(), host, port, family)
+	udpUpstream, err := rt.dialUDPTunnel(context.Background(), family)
 	if err != nil {
 		_ = writeSOCKS5Reply(conn, tunnel.SOCKS5ReplyCode(err))
 		return
 	}
-	defer upstream.Close()
+	defer udpUpstream.Close()
 
-	if err := writeSOCKS5Reply(conn, socks5RepSucceeded); err != nil {
-		p.recordError(fmt.Sprintf("socks5 success reply write failed: %v", err))
+	udpAddr, ok := udpConn.LocalAddr().(*net.UDPAddr)
+	if !ok {
+		_ = writeSOCKS5Reply(conn, socks5RepGeneralFailure)
+		return
+	}
+	if err := writeSOCKS5ReplyAddr(conn, socks5RepSucceeded, udpAddr.IP, uint16(udpAddr.Port)); err != nil {
+		p.recordError(fmt.Sprintf("socks5 udp reply write failed: %v", err))
+		return
+	}
+
+	var expectedClientIP net.IP
+	if parsed := net.ParseIP(dstHost); parsed != nil && !parsed.IsUnspecified() {
+		expectedClientIP = parsed
+	}
+	var clientAddrMu sync.Mutex
+	var clientUDPAddr *net.UDPAddr
+	if expectedClientIP != nil && dstPort > 0 {
+		clientUDPAddr = &net.UDPAddr{IP: expectedClientIP, Port: int(dstPort)}
+	}
+
+	doneCh := make(chan struct{})
+	var closeDone sync.Once
+	stopAll := func() {
+		closeDone.Do(func() {
+			close(doneCh)
+			_ = udpConn.Close()
+			_ = udpUpstream.Close()
+		})
+	}
+	defer stopAll()
+
+	// Watch TCP control connection: RFC 1928 requires UDP association to terminate when TCP closes.
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(io.Discard, br)
+		stopAll()
+	}()
+
+	// Local loopback UDP -> Mux UDP stream
+	go func() {
+		defer wg.Done()
+		buf := make([]byte, maxUDPPacketBytes)
+		for {
+			n, srcAddr, rErr := udpConn.ReadFrom(buf)
+			if rErr != nil {
+				stopAll()
+				return
+			}
+			srcUDP, ok := srcAddr.(*net.UDPAddr)
+			if !ok || !srcUDP.IP.IsLoopback() {
+				continue
+			}
+			if expectedClientIP != nil && !srcUDP.IP.Equal(expectedClientIP) {
+				continue
+			}
+			clientAddrMu.Lock()
+			clientUDPAddr = srcUDP
+			clientAddrMu.Unlock()
+
+			atyp, targetAddr, targetPort, payload, pErr := parseSOCKS5UDPPacket(buf[:n])
+			if pErr != nil {
+				p.recordError(pErr.Error())
+				continue
+			}
+			if sErr := udpUpstream.SendDatagram(atyp, targetAddr, targetPort, payload); sErr != nil {
+				p.recordError(fmt.Sprintf("socks5 udp send failed: %v", sErr))
+				stopAll()
+				return
+			}
+			p.bytesOut.Add(int64(len(payload)))
+		}
+	}()
+
+	// Mux UDP stream -> Local loopback UDP
+	go func() {
+		defer wg.Done()
+		for {
+			dgram, rErr := udpUpstream.ReceiveDatagram()
+			if rErr != nil {
+				stopAll()
+				return
+			}
+			clientAddrMu.Lock()
+			dst := clientUDPAddr
+			clientAddrMu.Unlock()
+			if dst == nil {
+				continue
+			}
+			pkt, eErr := encodeSOCKS5UDPPacket(dgram)
+			if eErr != nil {
+				continue
+			}
+			if _, wErr := udpConn.WriteTo(pkt, dst); wErr != nil {
+				stopAll()
+				return
+			}
+			p.bytesIn.Add(int64(len(dgram.Payload)))
+		}
+	}()
+
+	select {
+	case <-doneCh:
+	case <-rt.ctx.Done():
+		stopAll()
+	}
+	_ = conn.Close()
+	wg.Wait()
+}
+
+func (p *proxyInstance) handleSOCKS5Bind(conn net.Conn, br *bufio.Reader, rt *proxyRuntime, bindHost string, bindPort uint16) {
+	if bindHost == "" {
+		bindHost = "0.0.0.0"
+	}
+	acceptCh := make(chan *mux.Stream, 1)
+	ack, muxSess, bindID, err := rt.openReverseBind(context.Background(), bindHost, bindPort, true, func(st *mux.Stream) {
+		select {
+		case acceptCh <- st:
+		default:
+			_ = st.Close()
+		}
+	})
+	if err != nil {
+		_ = writeSOCKS5Reply(conn, tunnel.SOCKS5ReplyCode(err))
+		return
+	}
+
+	boundIP := net.ParseIP(ack.BoundHost)
+	if boundIP == nil {
+		boundIP = net.IPv4zero
+	}
+	if err := writeSOCKS5ReplyAddr(conn, socks5RepSucceeded, boundIP, ack.BoundPort); err != nil {
+		rt.closeReverseBind(muxSess, bindID)
+		p.recordError(fmt.Sprintf("socks5 bind first reply write failed: %v", err))
+		return
+	}
+
+	var stopPeek atomic.Bool
+	stopCh := make(chan struct{})
+	tcpClosed := make(chan struct{})
+	peekDone := make(chan struct{})
+	go func() {
+		defer close(peekDone)
+		if stopPeek.Load() {
+			return
+		}
+		_, pErr := br.Peek(1)
+		if stopPeek.Load() {
+			return
+		}
+		if pErr != nil {
+			close(tcpClosed)
+			return
+		}
+		<-stopCh
+	}()
+
+	var accepted *mux.Stream
+	select {
+	case accepted = <-acceptCh:
+		stopPeek.Store(true)
+		close(stopCh)
+		_ = conn.SetReadDeadline(time.Now())
+		<-peekDone
+		_ = conn.SetReadDeadline(time.Time{})
+	case <-tcpClosed:
+		stopPeek.Store(true)
+		close(stopCh)
+		<-peekDone
+		rt.closeReverseBind(muxSess, bindID)
+		return
+	case <-rt.ctx.Done():
+		stopPeek.Store(true)
+		close(stopCh)
+		_ = conn.SetReadDeadline(time.Now())
+		<-peekDone
+		rt.closeReverseBind(muxSess, bindID)
+		return
+	}
+	if accepted == nil {
+		rt.closeReverseBind(muxSess, bindID)
+		_ = writeSOCKS5Reply(conn, socks5RepGeneralFailure)
+		return
+	}
+	muxSess.UnregisterReverseBindHandler(bindID)
+	rt.releasePendingBindSlot()
+
+	peerIP := net.IPv4zero
+	var peerPort uint16
+	if info := accepted.ReverseAccept(); info != nil {
+		if len(info.PeerAddr) == 4 || len(info.PeerAddr) == 16 {
+			peerIP = net.IP(info.PeerAddr)
+		}
+		peerPort = info.PeerPort
+	}
+	wrapped := rt.wrapReverseAcceptedStream(accepted)
+	if wrapped == nil {
+		_ = accepted.Close()
+		_ = writeSOCKS5Reply(conn, socks5RepGeneralFailure)
+		return
+	}
+	defer wrapped.Close()
+
+	if err := writeSOCKS5ReplyAddr(conn, socks5RepSucceeded, peerIP, peerPort); err != nil {
+		p.recordError(fmt.Sprintf("socks5 bind second reply write failed: %v", err))
 		return
 	}
 
@@ -122,10 +408,108 @@ func (p *proxyInstance) handleSOCKS5(conn net.Conn, br *bufio.Reader) {
 	if br.Buffered() > 0 {
 		clientStream = &bufferedConn{Conn: conn, r: br}
 	}
-	relayBidirectional(clientStream, upstream)
+	relayBidirectional(clientStream, wrapped)
+}
+
+func parseSOCKS5UDPPacket(pkt []byte) (atyp uint8, addr []byte, port uint16, payload []byte, err error) {
+	if len(pkt) < 10 {
+		return 0, nil, 0, nil, fmt.Errorf("socks5 udp packet too short (%d bytes)", len(pkt))
+	}
+	if pkt[0] != 0x00 || pkt[1] != 0x00 {
+		return 0, nil, 0, nil, fmt.Errorf("socks5 udp invalid RSV bytes 0x%02x%02x", pkt[0], pkt[1])
+	}
+	if pkt[2] != 0x00 {
+		return 0, nil, 0, nil, fmt.Errorf("socks5 udp fragmented packet (FRAG=0x%02x) rejected", pkt[2])
+	}
+	atyp = pkt[3]
+	off := 4
+	switch atyp {
+	case socks5AtypIPv4:
+		if len(pkt) < off+4+2 {
+			return 0, nil, 0, nil, fmt.Errorf("socks5 udp truncated IPv4 address")
+		}
+		addr = append([]byte(nil), pkt[off:off+4]...)
+		off += 4
+	case socks5AtypDomain:
+		dlen := int(pkt[off])
+		off++
+		if dlen == 0 || len(pkt) < off+dlen+2 {
+			return 0, nil, 0, nil, fmt.Errorf("socks5 udp invalid domain length")
+		}
+		domain := string(pkt[off : off+dlen])
+		if vErr := mux.ValidateTunnelHost(domain); vErr != nil {
+			return 0, nil, 0, nil, fmt.Errorf("socks5 udp invalid domain %q: %w", domain, vErr)
+		}
+		addr = append([]byte(nil), pkt[off:off+dlen]...)
+		off += dlen
+	case socks5AtypIPv6:
+		if len(pkt) < off+16+2 {
+			return 0, nil, 0, nil, fmt.Errorf("socks5 udp truncated IPv6 address")
+		}
+		addr = append([]byte(nil), pkt[off:off+16]...)
+		off += 16
+	default:
+		return 0, nil, 0, nil, fmt.Errorf("socks5 udp unsupported atyp 0x%02x", atyp)
+	}
+	port = binary.BigEndian.Uint16(pkt[off : off+2])
+	if port == 0 {
+		return 0, nil, 0, nil, fmt.Errorf("socks5 udp target port 0 is invalid")
+	}
+	off += 2
+	payload = pkt[off:]
+	return atyp, addr, port, payload, nil
+}
+
+func encodeSOCKS5UDPPacket(d mux.UDPDatagram) ([]byte, error) {
+	switch d.Atyp {
+	case mux.UDPAddrIPv4:
+		if len(d.Addr) != 4 {
+			return nil, fmt.Errorf("invalid IPv4 addr len %d", len(d.Addr))
+		}
+		out := make([]byte, 4+4+2+len(d.Payload))
+		out[3] = socks5AtypIPv4
+		copy(out[4:8], d.Addr)
+		binary.BigEndian.PutUint16(out[8:10], d.Port)
+		copy(out[10:], d.Payload)
+		return out, nil
+	case mux.UDPAddrIPv6:
+		if len(d.Addr) != 16 {
+			return nil, fmt.Errorf("invalid IPv6 addr len %d", len(d.Addr))
+		}
+		out := make([]byte, 4+16+2+len(d.Payload))
+		out[3] = socks5AtypIPv6
+		copy(out[4:20], d.Addr)
+		binary.BigEndian.PutUint16(out[20:22], d.Port)
+		copy(out[22:], d.Payload)
+		return out, nil
+	case mux.UDPAddrDomain:
+		if len(d.Addr) == 0 || len(d.Addr) > 255 {
+			return nil, fmt.Errorf("invalid domain len %d", len(d.Addr))
+		}
+		out := make([]byte, 4+1+len(d.Addr)+2+len(d.Payload))
+		out[3] = socks5AtypDomain
+		out[4] = byte(len(d.Addr))
+		off := 5 + copy(out[5:], d.Addr)
+		binary.BigEndian.PutUint16(out[off:off+2], d.Port)
+		copy(out[off+2:], d.Payload)
+		return out, nil
+	default:
+		return nil, fmt.Errorf("unsupported UDP atyp 0x%02x", d.Atyp)
+	}
 }
 
 func parseSOCKS5Target(br *bufio.Reader, atyp byte) (host string, port uint16, family uint8, rep byte, err error) {
+	host, port, family, rep, err = parseSOCKS5TargetAllowZeroPort(br, atyp)
+	if err != nil {
+		return "", 0, 0, rep, err
+	}
+	if port == 0 {
+		return "", 0, 0, socks5RepAddrTypeNotSupport, fmt.Errorf("socks5 invalid target port 0 for host %q", host)
+	}
+	return host, port, family, socks5RepSucceeded, nil
+}
+
+func parseSOCKS5TargetAllowZeroPort(br *bufio.Reader, atyp byte) (host string, port uint16, family uint8, rep byte, err error) {
 	switch atyp {
 	case socks5AtypIPv4:
 		var buf [6]byte
@@ -171,14 +555,38 @@ func parseSOCKS5Target(br *bufio.Reader, atyp byte) (host string, port uint16, f
 		return "", 0, 0, socks5RepAddrTypeNotSupport, fmt.Errorf("socks5 unsupported address type 0x%02x", atyp)
 	}
 
-	if port == 0 {
-		return "", 0, 0, socks5RepAddrTypeNotSupport, fmt.Errorf("socks5 invalid target port 0 for host %q", host)
-	}
 	return host, port, family, socks5RepSucceeded, nil
 }
 
 func writeSOCKS5Reply(w io.Writer, rep byte) error {
 	reply := [10]byte{socks5Version, rep, 0x00, socks5AtypIPv4, 0, 0, 0, 0, 0, 0}
+	_, err := w.Write(reply[:])
+	return err
+}
+
+func writeSOCKS5ReplyAddr(w io.Writer, rep byte, ip net.IP, port uint16) error {
+	if v4 := ip.To4(); v4 != nil {
+		var reply [10]byte
+		reply[0] = socks5Version
+		reply[1] = rep
+		reply[2] = 0x00
+		reply[3] = socks5AtypIPv4
+		copy(reply[4:8], v4)
+		binary.BigEndian.PutUint16(reply[8:10], port)
+		_, err := w.Write(reply[:])
+		return err
+	}
+	v6 := ip.To16()
+	if v6 == nil {
+		return writeSOCKS5Reply(w, rep)
+	}
+	var reply [22]byte
+	reply[0] = socks5Version
+	reply[1] = rep
+	reply[2] = 0x00
+	reply[3] = socks5AtypIPv6
+	copy(reply[4:20], v6)
+	binary.BigEndian.PutUint16(reply[20:22], port)
 	_, err := w.Write(reply[:])
 	return err
 }

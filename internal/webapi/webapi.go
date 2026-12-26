@@ -41,6 +41,7 @@ import (
 	"noone/internal/javaexec"
 	"noone/internal/javagen"
 	"noone/internal/javainspector"
+	"noone/internal/linuxaudit"
 	"noone/internal/mcpserver"
 	"noone/internal/portscan"
 	"noone/internal/privilege"
@@ -221,6 +222,12 @@ func (s *Server) validSession(r *http.Request) bool {
 	if r.Method == http.MethodGet {
 		if ck, err := r.Cookie(sessionCookieName); err == nil {
 			if subtle.ConstantTimeCompare([]byte(ck.Value), []byte(s.sessionToken)) == 1 {
+				return true
+			}
+		}
+		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
+			tok := strings.TrimSpace(r.URL.Query().Get("token"))
+			if tok != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(s.sessionToken)) == 1 {
 				return true
 			}
 		}
@@ -2803,6 +2810,23 @@ func writeErr(w http.ResponseWriter, err error) {
 	}
 	if jee, ok := errors.AsType[*javaexec.Error](err); ok {
 		writeJavaExecErr(w, jee)
+		return
+	}
+	if lae, ok := errors.AsType[*linuxaudit.Error](err); ok {
+		status := http.StatusUnprocessableEntity
+		switch lae.Code {
+		case "invalid_input", "invalid_argument":
+			status = http.StatusBadRequest
+		case "unsupported_platform", "unsupported_runtime":
+			status = http.StatusForbidden
+		case "not_found":
+			status = http.StatusNotFound
+		case "timeout":
+			status = http.StatusGatewayTimeout
+		case "plugin_exec_failed", "audit_failed", "decode_failed":
+			status = http.StatusBadGateway
+		}
+		writeErrCode(w, status, lae.Code, lae.Message)
 		return
 	}
 	if jie, ok := errors.AsType[*javainspector.Error](err); ok {

@@ -219,6 +219,7 @@ type Manager struct {
 	globalActive atomic.Int64
 	globalTotal  atomic.Int64
 	globalFailed atomic.Int64
+	nextBindID   atomic.Uint32
 
 	hopMu sync.Mutex
 	hops  map[string]*hopState

@@ -144,7 +144,10 @@ public final class TongWebContainerPlugin {
         else if ("filter".equals(type)) ok = removeFilter(targetCtx, name, clsName, false, force, active, err);
         else if ("servlet".equals(type)) ok = removeServlet(targetCtx, name, clsName, force, active, err);
         else if ("listener".equals(type)) ok = removeListener(targetCtx, name, clsName, force, active, err);
-        else if ("websocket".equals(type)) ok = removeFilter(targetCtx, name, clsName, true, force, active, err);
+        else if ("websocket".equals(type)) {
+            ok = removeJsrWs(targetCtx, name, clsName, force, active, err);
+            if (!ok && err[0] == null) ok = removeFilter(targetCtx, name, clsName, true, force, active, err);
+        }
         else { putErr(out, "invalid_type", "Unsupported TongWeb component type: " + type); return; }
 
         if (!ok) {
@@ -189,6 +192,7 @@ public final class TongWebContainerPlugin {
             appendServlets(compJson, compCount, ctx, path, active);
             appendFilters(compJson, compCount, ctx, path, active);
             appendListeners(compJson, compCount, ctx, path, active);
+            appendJsrWs(compJson, compCount, ctx, path, active);
         }
 
         String info = !contexts.isEmpty() && inv0(contexts.get(0), "getServletContext") != null
@@ -199,6 +203,77 @@ public final class TongWebContainerPlugin {
         if (includeRemoved) sb.append(",\"removed\":").append(removed);
         sb.append(",\"contexts\":[").append(ctxJson).append("],\"components\":[").append(compJson).append("]}");
         return sb.toString();
+    }
+
+    private static void appendJsrWs(StringBuilder sb, int[] cnt, Object ctx, String path, Set active) {
+        Object sc = inv0(ctx, "getServletContext");
+        if (sc == null) sc = ctx;
+        Object wc = inv1(sc, "getAttribute", String.class, "jakarta.websocket.server.ServerContainer");
+        if (wc == null) wc = inv1(sc, "getAttribute", String.class, "javax.websocket.server.ServerContainer");
+        if (wc == null) return;
+        int idx = 0;
+        String[] fs = new String[]{"configExactMatchMap", "configTemplateMatchMap", "endpoints", "registeredEndpoints"};
+        Set seen = new HashSet();
+        for (int f = 0; f < fs.length; f++) {
+            Object raw = fld(wc, fs[f]);
+            if (raw instanceof Map) {
+                for (Iterator it = ((Map) raw).entrySet().iterator(); it.hasNext();) {
+                    Map.Entry e = (Map.Entry) it.next();
+                    Object val = e.getValue();
+                    if (val == null) continue;
+                    Object cfg = inv0(val, "getConfig");
+                    if (cfg == null) cfg = inv0(val, "getEndpointConfig");
+                    if (cfg == null) cfg = val;
+                    Class ep = (Class) inv0(cfg, "getEndpointClass");
+                    String wp = str(inv0(cfg, "getPath"));
+                    if (wp.length() == 0) wp = String.valueOf(e.getKey());
+                    String cn = ep != null ? ep.getName() : cfg.getClass().getName();
+                    if (!seen.add(wp + "|" + cn)) continue;
+                    List urls = new ArrayList(1);
+                    if (wp.length() > 0) urls.add(wp);
+                    appendComp(sb, cnt, "websocket", path, "context", wp.length() > 0 ? wp : cn,
+                            cn, cn, idx++, urls, null, -1, false, true, false, "", ep != null ? ep : cfg.getClass(), active);
+                }
+            }
+        }
+    }
+
+    private static boolean removeJsrWs(Object ctx, String name, String clsName, boolean force, Set active, String[] err) {
+        Object sc = inv0(ctx, "getServletContext");
+        if (sc == null) sc = ctx;
+        Object wc = inv1(sc, "getAttribute", String.class, "jakarta.websocket.server.ServerContainer");
+        if (wc == null) wc = inv1(sc, "getAttribute", String.class, "javax.websocket.server.ServerContainer");
+        if (wc == null) return false;
+        boolean rmOk = false;
+        String[] fs = new String[]{"configExactMatchMap", "configTemplateMatchMap", "endpoints", "registeredEndpoints"};
+        for (int f = 0; f < fs.length; f++) {
+            Object raw = fld(wc, fs[f]);
+            if (raw instanceof Map) {
+                Map map = (Map) raw;
+                List rm = new ArrayList();
+                for (Iterator it = map.entrySet().iterator(); it.hasNext();) {
+                    Map.Entry e = (Map.Entry) it.next();
+                    Object cfg = inv0(e.getValue(), "getConfig");
+                    if (cfg == null) cfg = inv0(e.getValue(), "getEndpointConfig");
+                    if (cfg == null) cfg = e.getValue();
+                    if (cfg == null) continue;
+                    Class ep = (Class) inv0(cfg, "getEndpointClass");
+                    String cn = ep != null ? ep.getName() : cfg.getClass().getName();
+                    String wp = str(inv0(cfg, "getPath"));
+                    if (wp.length() == 0) wp = String.valueOf(e.getKey());
+                    if (matches(name, clsName, wp, cn, cn)) {
+                        if (!force && isActive(cn, cn, active)) {
+                            err[0] = "cannot_remove_active_endpoint";
+                            err[1] = "Refusing to remove active WebSocket without force=true: " + cn;
+                            return false;
+                        }
+                        rm.add(e.getKey());
+                    }
+                }
+                for (int i = 0; i < rm.size(); i++) { map.remove(rm.get(i)); rmOk = true; }
+            }
+        }
+        return rmOk;
     }
 
     private static void appendValves(StringBuilder sb, int[] cnt, Object container, String path, String scope, Set active) {

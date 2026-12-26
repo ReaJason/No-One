@@ -224,7 +224,7 @@ func TestBuildBodySnippetSourceAndRecommendedRelease(t *testing.T) {
 	}
 
 	relCases := map[int]int{
-		0: 8, 49: 5, 50: 6, 51: 7, 52: 8, 54: 8, 55: 11, 61: 17, 65: 21,
+		0: 8, 49: 5, 50: 6, 51: 7, 52: 8, 54: 8, 55: 11, 61: 17, 65: 21, 68: 21, 69: 25, 70: 25,
 	}
 	for major, want := range relCases {
 		if got := RecommendedTargetRelease(major); got != want {

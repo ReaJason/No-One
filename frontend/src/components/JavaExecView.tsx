@@ -26,6 +26,7 @@ import {
   JavaExecConfirmDialog,
   type JavaExecConfirmState,
 } from '@/components/java-exec/JavaExecConfirmDialog';
+import { JavaExecFfmPanel } from '@/components/java-exec/JavaExecFfmPanel';
 import { JavaExecInstrumentBar } from '@/components/java-exec/JavaExecInstrumentBar';
 import { JavaExecJarPanel, type JarInvokePrefill } from '@/components/java-exec/JavaExecJarPanel';
 import { JavaExecJnaPanel } from '@/components/java-exec/JavaExecJnaPanel';
@@ -151,7 +152,9 @@ export const JavaExecView: React.FC<Props> = ({
   const runShortcutLabel = isMac ? '⌘↵' : 'Ctrl+↵';
 
   const [panel, setPanel] = useState<JavaExecWorkbenchTab>(initialPanel);
-  const [nativeSubTab, setNativeSubTab] = useState<'jna' | 'shellcode' | 'pe'>('jna');
+  const [nativeSubTab, setNativeSubTab] = useState<'jna' | 'ffm' | 'shellcode' | 'pe' | 'bof'>(
+    'jna'
+  );
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [infoNotice, setInfoNotice] = useState<{
     message: string;
@@ -167,6 +170,7 @@ export const JavaExecView: React.FC<Props> = ({
   const [confirmState, setConfirmState] = useState<JavaExecConfirmState | null>(null);
   const [jarBusy, setJarBusy] = useState(false);
   const [jnaBusy, setJnaBusy] = useState(false);
+  const [ffmBusy, setFfmBusy] = useState(false);
   const [nativeBusy, setNativeBusy] = useState(false);
   const [mountingJar, setMountingJar] = useState(false);
   const [pendingSubAction, setPendingSubAction] = useState<Exclude<
@@ -372,7 +376,8 @@ export const JavaExecView: React.FC<Props> = ({
     [historyFilter, onCacheSummaryChange, scheduleHistoryRefresh]
   );
 
-  const isBusy = Boolean(runningPluginId) || jarBusy || jnaBusy || nativeBusy || mountingJar;
+  const isBusy =
+    Boolean(runningPluginId) || jarBusy || jnaBusy || ffmBusy || nativeBusy || mountingJar;
   const controlsDisabled = offlineCachedMode || isBusy;
 
   // Consume one-shot initial action hint and immediately clean the URL query param
@@ -1758,7 +1763,7 @@ export const JavaExecView: React.FC<Props> = ({
                             <NativeSelectOption value="auto">
                               {t('je.target_auto', { release: String(recommendedRel) })}
                             </NativeSelectOption>
-                            {[5, 6, 7, 8, 11, 17, 21].map((rel) => (
+                            {[5, 6, 7, 8, 11, 17, 21, 25].map((rel) => (
                               <NativeSelectOption key={rel} value={String(rel)}>
                                 {t('je.java_release_option', { release: String(rel) })}
                               </NativeSelectOption>
@@ -2265,7 +2270,7 @@ export const JavaExecView: React.FC<Props> = ({
           />
         )}
 
-        {/* MAIN VIEW 3: NATIVE & FFI (3 PARALLEL SUB-TABS: JNA | SHELLCODE | WINDOWS PE) */}
+        {/* MAIN VIEW 3: NATIVE & FFI (JNA | FFM | SHELLCODE | WINDOWS PE | BOF) */}
         {panel === 'native' && (
           <div className="flex flex-col gap-3" data-testid="java-exec-native-workbench">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2274,17 +2279,25 @@ export const JavaExecView: React.FC<Props> = ({
                 value={nativeSubTab}
                 disabled={controlsDisabled}
                 onValueChange={(v) =>
-                  setNativeSubTab(v === 'shellcode' ? 'shellcode' : v === 'pe' ? 'pe' : 'jna')
+                  setNativeSubTab(
+                    v === 'ffm' || v === 'shellcode' || v === 'pe' || v === 'bof' ? v : 'jna'
+                  )
                 }
               >
                 <SegmentedControlItem value="jna" data-testid="native-tab-jna">
                   {t('je.native_tab_jna')}
+                </SegmentedControlItem>
+                <SegmentedControlItem value="ffm" data-testid="native-tab-ffm">
+                  {t('je.native_tab_ffm')}
                 </SegmentedControlItem>
                 <SegmentedControlItem value="shellcode" data-testid="native-tab-shellcode">
                   {t('je.native_tab_shellcode')}
                 </SegmentedControlItem>
                 <SegmentedControlItem value="pe" data-testid="native-tab-pe">
                   {t('je.native_tab_pe')}
+                </SegmentedControlItem>
+                <SegmentedControlItem value="bof" data-testid="native-tab-bof">
+                  {t('je.native_tab_bof')}
                 </SegmentedControlItem>
               </SegmentedControl>
             </div>
@@ -2299,6 +2312,20 @@ export const JavaExecView: React.FC<Props> = ({
                 onBusyChange={setJnaBusy}
                 initialAction={pendingSubAction === 'jna_status' ? 'jna_status' : undefined}
                 onInitialActionHandled={clearPendingSubAction}
+              />
+            ) : nativeSubTab === 'ffm' ? (
+              <JavaExecFfmPanel
+                siteId={site.id}
+                offlineCachedMode={offlineCachedMode}
+                targetEnv={targetEnv}
+                probeData={
+                  activeEnvelope?.panel === 'probe' && activeEnvelope.data
+                    ? (activeEnvelope.data as Record<string, unknown>)
+                    : null
+                }
+                onEnvelope={handlePanelEnvelope}
+                onError={setErrorBanner}
+                onBusyChange={setFfmBusy}
               />
             ) : (
               <JavaExecNativePanel

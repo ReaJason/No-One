@@ -1,5 +1,7 @@
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.InputStreamReader;
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
@@ -7,7 +9,9 @@ import java.lang.management.MemoryUsage;
 import java.lang.management.OperatingSystemMXBean;
 import java.lang.management.RuntimeMXBean;
 import java.lang.management.ThreadMXBean;
+import java.lang.reflect.Array;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.security.Signature;
@@ -102,6 +106,7 @@ public final class DiagSysInfoPlugin {
 
         String osName = prop("os.name", "");
         boolean isLinux = osName.toLowerCase().indexOf("linux") >= 0;
+        boolean isWin = osName.toLowerCase().indexOf("win") >= 0;
         String javaVer = prop("java.version", "1.5");
         boolean hasJakarta = hasClass("jakarta.servlet.Servlet");
         boolean hasJavax = hasClass("javax.servlet.Servlet");
@@ -184,11 +189,24 @@ public final class DiagSysInfoPlugin {
         sb.append('}');
 
         // host
+        int[] winVer = (isWin && !isHs) ? probeWindowsVersion() : null;
+        String rawOsVer = prop("os.version", "");
+        String hostOsVer = (winVer != null && winVer[2] > 0)
+                ? (winVer[0] + "." + winVer[1] + "." + winVer[2])
+                : rawOsVer;
         sb.append(",\"host\":{");
         kv(sb, "hostname", detectHostname(warnings), false);
         kv(sb, "os_name", osName, true);
-        kv(sb, "os_version", prop("os.version", ""), true);
-        kv(sb, "arch", prop("os.arch", "unknown"), true);
+        kv(sb, "os_version", hostOsVer, true);
+        if (winVer != null && winVer[2] > 0) {
+            kv(sb, "kernel_version", String.valueOf(winVer[2]), true);
+            sb.append(",\"os_build\":").append(winVer[2]);
+        }
+        String osArchVal = prop("os.arch", "unknown");
+        kv(sb, "arch", osArchVal, true);
+        if (isWin && !isHs) {
+            kv(sb, "pe_arch", detectWinPeArch(osArchVal), true);
+        }
         if (!isHs) {
             sb.append(",\"cpu_cores\":").append(Runtime.getRuntime().availableProcessors());
             OperatingSystemMXBean osBean = null;
@@ -286,7 +304,20 @@ public final class DiagSysInfoPlugin {
         if (incSec) {
             boolean hasSm = false;
             try { hasSm = (System.getSecurityManager() != null); } catch (Throwable ignored) {}
-            sb.append(",\"security_context\":{\"sandbox_restrictions\":").append(hasSm ? "[\"java_security_manager\"]" : "[]").append('}');
+            List<String> tokenPrivs = new ArrayList<String>();
+            boolean[] tokenKnown = new boolean[]{false};
+            String[] integrityOut = new String[]{""};
+            if (isWin) {
+                collectWindowsTokenContext(tokenPrivs, tokenKnown, integrityOut);
+            }
+            sb.append(",\"security_context\":{\"sandbox_restrictions\":").append(hasSm ? "[\"java_security_manager\"]" : "[]")
+                .append(",\"token_privileges\":");
+            jarr(sb, tokenPrivs);
+            sb.append(",\"token_privileges_known\":").append(tokenKnown[0]);
+            if (integrityOut[0] != null && integrityOut[0].length() > 0) {
+                kv(sb, "integrity_level", integrityOut[0], true);
+            }
+            sb.append('}');
         }
 
         if (isLinux && !isHs) appendRawLinux(sb, incCont, incProc);
@@ -731,5 +762,147 @@ public final class DiagSysInfoPlugin {
 
     private static byte[] utf8(String s) {
         try { return s.getBytes("UTF-8"); } catch (Throwable t) { return s.getBytes(); }
+    }
+
+    private static String detectWinPeArch(String osArch) {
+        String model = prop("sun.arch.data.model", "");
+        if ("64".equals(model)) return "x86_64";
+        if ("32".equals(model)) return "x86";
+        String s = osArch == null ? "" : osArch.toLowerCase();
+        if (s.indexOf("64") >= 0) return "x86_64";
+        return "x86";
+    }
+
+    private static int[] probeWindowsVersion() {
+        int[] ver = probeWindowsVersionFfm();
+        if (ver != null && ver[2] > 0) return ver;
+        String out = runBoundedWinCmd(new String[]{"cmd.exe", "/c", "ver"}, 2000L);
+        if (out != null && out.length() > 0) {
+            int lb = out.indexOf('[');
+            int rb = out.indexOf(']', lb >= 0 ? lb : 0);
+            String sub = (lb >= 0 && rb > lb) ? out.substring(lb + 1, rb) : out;
+            int sp = sub.lastIndexOf(' ');
+            if (sp >= 0) sub = sub.substring(sp + 1);
+            String[] parts = sub.trim().split("\\.");
+            if (parts.length >= 3) {
+                try {
+                    int maj = Integer.parseInt(parts[0].trim());
+                    int min = Integer.parseInt(parts[1].trim());
+                    int bld = Integer.parseInt(parts[2].trim());
+                    if (bld > 0) return new int[]{maj, min, bld};
+                } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private static int[] probeWindowsVersionFfm() {
+        Object arena = null;
+        try {
+            Class linkerCls = Class.forName("java.lang.foreign.Linker");
+            Class slCls = Class.forName("java.lang.foreign.SymbolLookup");
+            Class fdCls = Class.forName("java.lang.foreign.FunctionDescriptor");
+            Class vlCls = Class.forName("java.lang.foreign.ValueLayout");
+            Class mlCls = Class.forName("java.lang.foreign.MemoryLayout");
+            Class msCls = Class.forName("java.lang.foreign.MemorySegment");
+            Class arenaCls = Class.forName("java.lang.foreign.Arena");
+            Class optCls = Class.forName("java.lang.foreign.Linker$Option");
+            Class mhCls = Class.forName("java.lang.invoke.MethodHandle");
+            Class optOptCls = Class.forName("java.util.Optional");
+
+            arena = arenaCls.getMethod("ofConfined", new Class[0]).invoke(null, new Object[0]);
+            Object ntdll = slCls.getMethod("libraryLookup", new Class[]{String.class, arenaCls}).invoke(null, new Object[]{"ntdll", arena});
+            Object opt = slCls.getMethod("find", new Class[]{String.class}).invoke(ntdll, new Object[]{"RtlGetVersion"});
+            if (!Boolean.TRUE.equals(optOptCls.getMethod("isPresent", new Class[0]).invoke(opt, new Object[0]))) return null;
+            Object sym = optOptCls.getMethod("get", new Class[0]).invoke(opt, new Object[0]);
+
+            Object linker = linkerCls.getMethod("nativeLinker", new Class[0]).invoke(null, new Object[0]);
+            Object ptrL = vlCls.getField("ADDRESS").get(null);
+            Object i32L = vlCls.getField("JAVA_INT").get(null);
+            Object arr = Array.newInstance(mlCls, 1);
+            Array.set(arr, 0, ptrL);
+            Object desc = fdCls.getMethod("of", new Class[]{mlCls, arr.getClass()}).invoke(null, new Object[]{i32L, arr});
+            Object emptyOpts = Array.newInstance(optCls, 0);
+            Object mh = linkerCls.getMethod("downcallHandle", new Class[]{msCls, fdCls, emptyOpts.getClass()})
+                    .invoke(linker, new Object[]{sym, desc, emptyOpts});
+
+            Object seg = arenaCls.getMethod("allocate", new Class[]{Long.TYPE, Long.TYPE}).invoke(arena, new Object[]{new Long(284L), new Long(4L)});
+            Class ofIntCls = Class.forName("java.lang.foreign.ValueLayout$OfInt");
+            msCls.getMethod("set", new Class[]{ofIntCls, Long.TYPE, Integer.TYPE}).invoke(seg, new Object[]{i32L, new Long(0L), new Integer(284)});
+            int rc = ((Integer) mhCls.getMethod("invokeWithArguments", new Class[]{Object[].class})
+                    .invoke(mh, new Object[]{new Object[]{seg}})).intValue();
+            if (rc != 0) return null;
+            Method getIntM = msCls.getMethod("get", new Class[]{ofIntCls, Long.TYPE});
+            int maj = ((Integer) getIntM.invoke(seg, new Object[]{i32L, new Long(4L)})).intValue();
+            int min = ((Integer) getIntM.invoke(seg, new Object[]{i32L, new Long(8L)})).intValue();
+            int bld = ((Integer) getIntM.invoke(seg, new Object[]{i32L, new Long(12L)})).intValue();
+            if (bld > 0) return new int[]{maj, min, bld};
+        } catch (Throwable ignored) {
+        } finally {
+            if (arena != null) {
+                try { Class.forName("java.lang.foreign.Arena").getMethod("close", new Class[0]).invoke(arena, new Object[0]); } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private static void collectWindowsTokenContext(List<String> privs, boolean[] knownOut, String[] integrityOut) {
+        String privOut = runBoundedWinCmd(new String[]{"whoami", "/priv", "/fo", "csv", "/nh"}, 2500L);
+        if (privOut != null && privOut.trim().length() > 0) {
+            knownOut[0] = true;
+            String[] lines = privOut.split("\\r?\\n");
+            for (int i = 0; i < lines.length; i++) {
+                String line = lines[i].trim();
+                if (line.length() == 0) continue;
+                int seIdx = line.indexOf("Se");
+                int pIdx = line.indexOf("Privilege", seIdx >= 0 ? seIdx : 0);
+                if (seIdx >= 0 && pIdx > seIdx) {
+                    String name = line.substring(seIdx, pIdx + 9);
+                    int q = name.indexOf('"');
+                    if (q > 0) name = name.substring(0, q);
+                    if ((line.indexOf("Enabled") >= 0 || line.indexOf("\u5df2\u542f\u7528") >= 0) && !privs.contains(name)) {
+                        privs.add(name);
+                    }
+                }
+            }
+        }
+        String grpOut = runBoundedWinCmd(new String[]{"whoami", "/groups", "/fo", "csv", "/nh"}, 2500L);
+        if (grpOut != null) {
+            if (grpOut.indexOf("S-1-16-16384") >= 0) integrityOut[0] = "System";
+            else if (grpOut.indexOf("S-1-16-12288") >= 0) integrityOut[0] = "High";
+            else if (grpOut.indexOf("S-1-16-8448") >= 0 || grpOut.indexOf("S-1-16-8192") >= 0) integrityOut[0] = "Medium";
+            else if (grpOut.indexOf("S-1-16-4096") >= 0) integrityOut[0] = "Low";
+            else if (grpOut.indexOf("S-1-16-0") >= 0) integrityOut[0] = "Untrusted";
+        }
+    }
+
+    private static String runBoundedWinCmd(String[] argv, long timeoutMs) {
+        Process p = null;
+        try {
+            p = new ProcessBuilder(argv).redirectErrorStream(true).start();
+            try { p.getOutputStream().close(); } catch (Throwable ignored) {}
+            BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            StringBuilder sb = new StringBuilder();
+            long deadline = System.currentTimeMillis() + timeoutMs;
+            while (System.currentTimeMillis() < deadline) {
+                while (br.ready()) {
+                    String line = br.readLine();
+                    if (line == null) break;
+                    sb.append(line).append('\n');
+                }
+                try {
+                    p.exitValue();
+                    String tail;
+                    while ((tail = br.readLine()) != null) sb.append(tail).append('\n');
+                    return sb.toString();
+                } catch (IllegalThreadStateException running) {
+                    Thread.sleep(20L);
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (p != null) { try { p.destroy(); } catch (Throwable ignored) {} }
+        }
+        return null;
     }
 }

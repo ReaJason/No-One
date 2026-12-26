@@ -384,3 +384,79 @@ test('builds capped data-driven scrollbar search match specs with accurate snipp
   assert.equal(exactSpecs[0].match, 'ArchiveRefreshFilter');
   assert.equal(exactSpecs[0].tag, '/cloudrasp-vulns');
 });
+
+test('supports phase 3 extended Java container component types in counts, pills, badges, and ordering', () => {
+  const snap: JavaContainerSnapshotResponse = {
+    container_type: 'dubbo',
+    server_info: 'Apache Dubbo 3.2',
+    duration_ms: 15,
+    contexts: [{ path: '/' }],
+    components: [
+      makeComponent({ id: 'u1', type: 'upgrade' }),
+      makeComponent({ id: 'h1', type: 'handler' }),
+      makeComponent({ id: 'scg1', type: 'scg_global_filter', suspicious: true }),
+      makeComponent({ id: 'df1', type: 'dubbo_filter' }),
+      makeComponent({ id: 'ts1', type: 'triple_service' }),
+      makeComponent({ id: 'gi1', type: 'grpc_interceptor' }),
+      makeComponent({ id: 'gs1', type: 'grpc_service' }),
+      makeComponent({ id: 'xj1', type: 'xxljob_job_handler' }),
+      makeComponent({ id: 'qj1', type: 'quartz_job' }),
+    ],
+    summary: {
+      context_count: 1,
+      total_count: 9,
+      servlet_count: 0,
+      filter_count: 0,
+      listener_count: 0,
+      valve_count: 0,
+      upgrade_count: 1,
+      handler_count: 1,
+      scg_global_filter_count: 1,
+      dubbo_filter_count: 1,
+      triple_service_count: 1,
+      grpc_interceptor_count: 1,
+      grpc_service_count: 1,
+      xxljob_job_handler_count: 1,
+      quartz_job_count: 1,
+      suspicious_count: 1,
+    },
+  };
+
+  const counts = buildJavaContainerTabCounts(snap);
+  assert.equal(counts.byType.upgrade, 1);
+  assert.equal(counts.byType.handler, 1);
+  assert.equal(counts.byType.scg_global_filter, 1);
+  assert.equal(counts.byType.dubbo_filter, 1);
+  assert.equal(counts.byType.triple_service, 1);
+  assert.equal(counts.byType.grpc_interceptor, 1);
+  assert.equal(counts.byType.grpc_service, 1);
+  assert.equal(counts.byType.xxljob_job_handler, 1);
+  assert.equal(counts.byType.quartz_job, 1);
+
+  const visible = buildVisibleComponentTypes(snap, 'all');
+  for (const t of [
+    'upgrade',
+    'handler',
+    'scg_global_filter',
+    'dubbo_filter',
+    'triple_service',
+    'grpc_interceptor',
+    'grpc_service',
+    'xxljob_job_handler',
+    'quartz_job',
+  ] as const) {
+    assert.ok(visible.includes(t));
+    assert.ok(javaContainerFilterLabelKey(t).startsWith('jc.filter_'));
+    assert.ok(typeBadgeVariant(t));
+  }
+
+  assert.equal(isOrderedPipelineComponent('scg_global_filter'), true);
+  assert.equal(isOrderedPipelineComponent('dubbo_filter'), true);
+  assert.equal(isOrderedPipelineComponent('grpc_interceptor'), true);
+  assert.equal(isOrderedPipelineComponent('handler'), true);
+  assert.equal(isOrderedPipelineComponent('quartz_job'), false);
+  assert.equal(
+    componentMatchesEndpointPath(makeComponent({ type: 'dubbo_filter' }), 'http://127.0.0.1/api'),
+    true
+  );
+});

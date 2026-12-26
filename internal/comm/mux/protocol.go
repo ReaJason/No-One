@@ -19,9 +19,28 @@ const (
 	MuxHelloFlagCoalescedFrames      uint16 = 0x0004
 	MuxHelloFlagTunnelOpenAck        uint16 = 0x0008
 	MuxHelloFlagStreamGzip           uint16 = 0x0010
+	MuxHelloFlagPTYSupported         uint16 = 0x0020
+	MuxHelloFlagUDPTunnelSupported   uint16 = 0x0040
+	MuxHelloFlagReverseBindSupported uint16 = 0x0080
 
-	StreamTargetGeneric uint8 = 0x00
-	StreamTargetTunnel  uint8 = 0x01
+	StreamTargetGeneric       uint8 = 0x00
+	StreamTargetTunnel        uint8 = 0x01
+	StreamTargetPTY           uint8 = 0x02
+	StreamTargetUDPTunnel     uint8 = 0x03
+	StreamTargetReverseAccept uint8 = 0x04
+
+	PtySubReady  uint8 = 0x00
+	PtySubInput  uint8 = 0x01
+	PtySubOutput uint8 = 0x01
+	PtySubResize uint8 = 0x02
+	PtySubExit   uint8 = 0x02
+	PtySubSignal uint8 = 0x03
+
+	PtyFlagAllowPipeFallback uint8 = 0x01
+
+	UDPAddrIPv4   uint8 = 0x01
+	UDPAddrDomain uint8 = 0x03
+	UDPAddrIPv6   uint8 = 0x04
 
 	TunnelOpenVersion uint8 = 1
 
@@ -158,7 +177,7 @@ func DefaultControllerMuxHello() MuxHello {
 	return MuxHello{
 		MuxVersion:            MuxVersion,
 		RuntimeTier:           0,
-		Flags:                 MuxHelloFlagTunnelProxySupported | MuxHelloFlagInPlaceAEAD | MuxHelloFlagTunnelOpenAck | MuxHelloFlagStreamGzip,
+		Flags:                 MuxHelloFlagTunnelProxySupported | MuxHelloFlagInPlaceAEAD | MuxHelloFlagTunnelOpenAck | MuxHelloFlagStreamGzip | MuxHelloFlagPTYSupported | MuxHelloFlagUDPTunnelSupported | MuxHelloFlagReverseBindSupported,
 		MaxTotalStreams:       DefaultMaxTotalStreams,
 		ReservedAdminStreams:  DefaultReservedAdminStreams,
 		MaxTunnelStreams:      DefaultMaxTunnelStreams,
@@ -172,6 +191,18 @@ func DefaultControllerMuxHello() MuxHello {
 
 func (h MuxHello) TunnelSupported() bool {
 	return (h.Flags & MuxHelloFlagTunnelProxySupported) != 0
+}
+
+func (h MuxHello) PTYSupported() bool {
+	return (h.Flags & MuxHelloFlagPTYSupported) != 0
+}
+
+func (h MuxHello) UDPTunnelSupported() bool {
+	return (h.Flags & MuxHelloFlagUDPTunnelSupported) != 0
+}
+
+func (h MuxHello) ReverseBindSupported() bool {
+	return (h.Flags & MuxHelloFlagReverseBindSupported) != 0
 }
 
 func (h MuxHello) Encode() []byte {
@@ -429,4 +460,352 @@ func DecodeReset(raw []byte) (uint16, string, error) {
 	code := binary.BigEndian.Uint16(raw[0:2])
 	msg := string(raw[2:])
 	return code, msg, nil
+}
+
+type PtyOpenRequest struct {
+	Cols              uint16
+	Rows              uint16
+	Shell             string
+	Cwd               string
+	Env               map[string]string
+	Term              string
+	AllowPipeFallback bool
+}
+
+func EncodePtyOpen(req PtyOpenRequest) ([]byte, error) {
+	cols := req.Cols
+	if cols == 0 {
+		cols = 80
+	}
+	rows := req.Rows
+	if rows == 0 {
+		rows = 24
+	}
+	term := req.Term
+	if term == "" {
+		term = "xterm-256color"
+	}
+	shellB := []byte(req.Shell)
+	cwdB := []byte(req.Cwd)
+	termB := []byte(term)
+	if len(shellB) > 65535 || len(cwdB) > 65535 || len(termB) > 65535 || len(req.Env) > 65535 {
+		return nil, errors.New("mux: PTY open metadata exceeds uint16 bounds")
+	}
+	size := 1 + 2 + 2 + 2 + len(shellB) + 2 + len(cwdB) + 2 + 2 + len(termB) + 1
+	for k, v := range req.Env {
+		if len(k) > 65535 || len(v) > 65535 {
+			return nil, errors.New("mux: PTY env entry exceeds uint16 bounds")
+		}
+		size += 2 + len(k) + 2 + len(v)
+	}
+	b := make([]byte, 0, size)
+	b = append(b, StreamTargetPTY)
+	b = binary.BigEndian.AppendUint16(b, cols)
+	b = binary.BigEndian.AppendUint16(b, rows)
+	b = binary.BigEndian.AppendUint16(b, uint16(len(shellB)))
+	b = append(b, shellB...)
+	b = binary.BigEndian.AppendUint16(b, uint16(len(cwdB)))
+	b = append(b, cwdB...)
+	b = binary.BigEndian.AppendUint16(b, uint16(len(req.Env)))
+	for k, v := range req.Env {
+		b = binary.BigEndian.AppendUint16(b, uint16(len(k)))
+		b = append(b, k...)
+		b = binary.BigEndian.AppendUint16(b, uint16(len(v)))
+		b = append(b, v...)
+	}
+	b = binary.BigEndian.AppendUint16(b, uint16(len(termB)))
+	b = append(b, termB...)
+	var flags uint8
+	if req.AllowPipeFallback {
+		flags |= PtyFlagAllowPipeFallback
+	}
+	b = append(b, flags)
+	return b, nil
+}
+
+func DecodePtyOpen(raw []byte) (PtyOpenRequest, error) {
+	if len(raw) < 12 || raw[0] != StreamTargetPTY {
+		return PtyOpenRequest{}, errors.New("mux: invalid PTY OPEN payload")
+	}
+	off := 1
+	cols := binary.BigEndian.Uint16(raw[off : off+2])
+	rows := binary.BigEndian.Uint16(raw[off+2 : off+4])
+	off += 4
+	if off+2 > len(raw) {
+		return PtyOpenRequest{}, errors.New("mux: truncated PTY shell len")
+	}
+	shellLen := int(binary.BigEndian.Uint16(raw[off : off+2]))
+	off += 2
+	if off+shellLen+2 > len(raw) {
+		return PtyOpenRequest{}, errors.New("mux: truncated PTY shell")
+	}
+	shell := string(raw[off : off+shellLen])
+	off += shellLen
+	cwdLen := int(binary.BigEndian.Uint16(raw[off : off+2]))
+	off += 2
+	if off+cwdLen+2 > len(raw) {
+		return PtyOpenRequest{}, errors.New("mux: truncated PTY cwd")
+	}
+	cwd := string(raw[off : off+cwdLen])
+	off += cwdLen
+	envCnt := int(binary.BigEndian.Uint16(raw[off : off+2]))
+	off += 2
+	var env map[string]string
+	if envCnt > 0 {
+		env = make(map[string]string, envCnt)
+		for range envCnt {
+			if off+2 > len(raw) {
+				return PtyOpenRequest{}, errors.New("mux: truncated PTY env key len")
+			}
+			kLen := int(binary.BigEndian.Uint16(raw[off : off+2]))
+			off += 2
+			if off+kLen+2 > len(raw) {
+				return PtyOpenRequest{}, errors.New("mux: truncated PTY env key")
+			}
+			k := string(raw[off : off+kLen])
+			off += kLen
+			vLen := int(binary.BigEndian.Uint16(raw[off : off+2]))
+			off += 2
+			if off+vLen > len(raw) {
+				return PtyOpenRequest{}, errors.New("mux: truncated PTY env val")
+			}
+			env[k] = string(raw[off : off+vLen])
+			off += vLen
+		}
+	}
+	if off+2 > len(raw) {
+		return PtyOpenRequest{}, errors.New("mux: truncated PTY term len")
+	}
+	termLen := int(binary.BigEndian.Uint16(raw[off : off+2]))
+	off += 2
+	if off+termLen+1 != len(raw) {
+		return PtyOpenRequest{}, errors.New("mux: PTY term/flags length mismatch")
+	}
+	term := string(raw[off : off+termLen])
+	flags := raw[off+termLen]
+	return PtyOpenRequest{
+		Cols:              cols,
+		Rows:              rows,
+		Shell:             shell,
+		Cwd:               cwd,
+		Env:               env,
+		Term:              term,
+		AllowPipeFallback: (flags & PtyFlagAllowPipeFallback) != 0,
+	}, nil
+}
+
+type UDPOpenRequest struct {
+	Version       uint8
+	Family        uint8
+	IdleTimeoutMs uint32
+}
+
+func EncodeUDPOpen(req UDPOpenRequest) ([]byte, error) {
+	if req.Family != FamilyAny && req.Family != FamilyIPv4 && req.Family != FamilyIPv6 {
+		return nil, fmt.Errorf("mux: invalid UDP tunnel family %d", req.Family)
+	}
+	ver := req.Version
+	if ver == 0 {
+		ver = TunnelOpenVersion
+	}
+	b := make([]byte, 8)
+	b[0] = StreamTargetUDPTunnel
+	b[1] = ver
+	b[2] = req.Family
+	b[3] = 0
+	binary.BigEndian.PutUint32(b[4:8], req.IdleTimeoutMs)
+	return b, nil
+}
+
+func DecodeUDPOpen(raw []byte) (UDPOpenRequest, error) {
+	if len(raw) != 8 || raw[0] != StreamTargetUDPTunnel {
+		return UDPOpenRequest{}, errors.New("mux: invalid UDP tunnel OPEN payload")
+	}
+	if raw[1] != TunnelOpenVersion {
+		return UDPOpenRequest{}, fmt.Errorf("mux: unsupported UDP tunnel version %d", raw[1])
+	}
+	family := raw[2]
+	if family != FamilyAny && family != FamilyIPv4 && family != FamilyIPv6 {
+		return UDPOpenRequest{}, fmt.Errorf("mux: invalid UDP tunnel family %d", family)
+	}
+	return UDPOpenRequest{
+		Version:       raw[1],
+		Family:        family,
+		IdleTimeoutMs: binary.BigEndian.Uint32(raw[4:8]),
+	}, nil
+}
+
+type UDPDatagram struct {
+	Atyp    uint8
+	Addr    []byte // 4 bytes (IPv4), 16 bytes (IPv6), or ASCII domain bytes
+	Port    uint16
+	Payload []byte
+}
+
+func EncodeUDPDatagram(d UDPDatagram) ([]byte, error) {
+	if len(d.Payload) > 65535 {
+		return nil, errors.New("mux: UDP payload exceeds 65535 bytes")
+	}
+	if d.Port == 0 {
+		return nil, errors.New("mux: UDP port must be 1..65535")
+	}
+	switch d.Atyp {
+	case UDPAddrIPv4:
+		if len(d.Addr) != 4 {
+			return nil, errors.New("mux: UDP IPv4 addr must be 4 bytes")
+		}
+		out := make([]byte, 1+4+2+2+len(d.Payload))
+		out[0] = UDPAddrIPv4
+		copy(out[1:5], d.Addr)
+		binary.BigEndian.PutUint16(out[5:7], d.Port)
+		binary.BigEndian.PutUint16(out[7:9], uint16(len(d.Payload)))
+		copy(out[9:], d.Payload)
+		return out, nil
+	case UDPAddrIPv6:
+		if len(d.Addr) != 16 {
+			return nil, errors.New("mux: UDP IPv6 addr must be 16 bytes")
+		}
+		out := make([]byte, 1+16+2+2+len(d.Payload))
+		out[0] = UDPAddrIPv6
+		copy(out[1:17], d.Addr)
+		binary.BigEndian.PutUint16(out[17:19], d.Port)
+		binary.BigEndian.PutUint16(out[19:21], uint16(len(d.Payload)))
+		copy(out[21:], d.Payload)
+		return out, nil
+	case UDPAddrDomain:
+		if len(d.Addr) == 0 || len(d.Addr) > 253 {
+			return nil, errors.New("mux: UDP domain length out of range")
+		}
+		if err := ValidateTunnelHost(string(d.Addr)); err != nil {
+			return nil, err
+		}
+		out := make([]byte, 2+len(d.Addr)+2+2+len(d.Payload))
+		out[0] = UDPAddrDomain
+		out[1] = byte(len(d.Addr))
+		off := 2 + copy(out[2:], d.Addr)
+		binary.BigEndian.PutUint16(out[off:off+2], d.Port)
+		binary.BigEndian.PutUint16(out[off+2:off+4], uint16(len(d.Payload)))
+		copy(out[off+4:], d.Payload)
+		return out, nil
+	default:
+		return nil, fmt.Errorf("mux: unsupported UDP atyp 0x%02x", d.Atyp)
+	}
+}
+
+func DecodeUDPDatagram(raw []byte) (UDPDatagram, error) {
+	if len(raw) < 9 {
+		return UDPDatagram{}, errors.New("mux: truncated UDP datagram frame")
+	}
+	atyp := raw[0]
+	var addr []byte
+	var off int
+	switch atyp {
+	case UDPAddrIPv4:
+		if len(raw) < 9 {
+			return UDPDatagram{}, errors.New("mux: truncated IPv4 UDP datagram")
+		}
+		addr = append([]byte(nil), raw[1:5]...)
+		off = 5
+	case UDPAddrIPv6:
+		if len(raw) < 21 {
+			return UDPDatagram{}, errors.New("mux: truncated IPv6 UDP datagram")
+		}
+		addr = append([]byte(nil), raw[1:17]...)
+		off = 17
+	case UDPAddrDomain:
+		dlen := int(raw[1])
+		if dlen == 0 || len(raw) < 2+dlen+4 {
+			return UDPDatagram{}, errors.New("mux: truncated domain UDP datagram")
+		}
+		addr = append([]byte(nil), raw[2:2+dlen]...)
+		off = 2 + dlen
+	default:
+		return UDPDatagram{}, fmt.Errorf("mux: unsupported UDP atyp 0x%02x", atyp)
+	}
+	port := binary.BigEndian.Uint16(raw[off : off+2])
+	dlen := int(binary.BigEndian.Uint16(raw[off+2 : off+4]))
+	off += 4
+	if off+dlen != len(raw) {
+		return UDPDatagram{}, errors.New("mux: UDP datagram length mismatch")
+	}
+	payload := append([]byte(nil), raw[off:off+dlen]...)
+	return UDPDatagram{
+		Atyp:    atyp,
+		Addr:    addr,
+		Port:    port,
+		Payload: payload,
+	}, nil
+}
+
+type BindOpenRequest struct {
+	BindID       uint32
+	BindHost     string
+	BindPort     uint16
+	TargetHost   string
+	TargetPort   uint16
+	SingleAccept bool
+}
+
+type BindAckResponse struct {
+	BindID       uint32
+	OK           bool
+	BoundHost    string
+	BoundPort    uint16
+	ErrorCode    string
+	ErrorMessage string
+}
+
+type ReverseAcceptInfo struct {
+	BindID   uint32
+	Atyp     uint8
+	PeerAddr []byte
+	PeerPort uint16
+}
+
+func EncodeReverseAccept(info ReverseAcceptInfo) ([]byte, error) {
+	var addrLen int
+	switch info.Atyp {
+	case UDPAddrIPv4:
+		addrLen = 4
+	case UDPAddrIPv6:
+		addrLen = 16
+	default:
+		return nil, fmt.Errorf("mux: unsupported reverse accept atyp 0x%02x", info.Atyp)
+	}
+	if len(info.PeerAddr) != addrLen {
+		return nil, errors.New("mux: reverse accept peer addr length mismatch")
+	}
+	b := make([]byte, 1+4+1+addrLen+2)
+	b[0] = StreamTargetReverseAccept
+	binary.BigEndian.PutUint32(b[1:5], info.BindID)
+	b[5] = info.Atyp
+	copy(b[6:6+addrLen], info.PeerAddr)
+	binary.BigEndian.PutUint16(b[6+addrLen:8+addrLen], info.PeerPort)
+	return b, nil
+}
+
+func DecodeReverseAccept(raw []byte) (ReverseAcceptInfo, error) {
+	if len(raw) < 12 || raw[0] != StreamTargetReverseAccept {
+		return ReverseAcceptInfo{}, errors.New("mux: invalid reverse accept OPEN payload")
+	}
+	bindID := binary.BigEndian.Uint32(raw[1:5])
+	atyp := raw[5]
+	var addrLen int
+	switch atyp {
+	case UDPAddrIPv4:
+		addrLen = 4
+	case UDPAddrIPv6:
+		addrLen = 16
+	default:
+		return ReverseAcceptInfo{}, fmt.Errorf("mux: unsupported reverse accept atyp 0x%02x", atyp)
+	}
+	if len(raw) != 8+addrLen {
+		return ReverseAcceptInfo{}, errors.New("mux: reverse accept length mismatch")
+	}
+	return ReverseAcceptInfo{
+		BindID:   bindID,
+		Atyp:     atyp,
+		PeerAddr: append([]byte(nil), raw[6:6+addrLen]...),
+		PeerPort: binary.BigEndian.Uint16(raw[6+addrLen : 8+addrLen]),
+	}, nil
 }

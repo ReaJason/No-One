@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	SchemaVersion    = 16
+	SchemaVersion    = 17
 	DefaultGroupID   = "default"
 	DefaultGroupName = "Default"
 
@@ -803,6 +803,9 @@ func (s *Store) migrate() error {
 		return err
 	}
 	if err := s.migrateJavaScriptedPlugins(); err != nil {
+		return err
+	}
+	if err := s.migrateLinuxAuditHistoryTables(); err != nil {
 		return err
 	}
 	if _, err := s.db.Exec(

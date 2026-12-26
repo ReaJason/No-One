@@ -601,6 +601,10 @@ func (s *Service) DeleteSite(ctx context.Context, siteID string) error {
 	s.mu.Lock()
 	delete(s.pluginClients, site.ID)
 	s.mu.Unlock()
+	if s.reverseTunnels != nil {
+		s.reverseTunnels.InvalidateSite(site.ID)
+	}
+	s.closeSitePTYSessions(site.ID)
 	s.sessions.RemoveSite(site.ID)
 	if s.tunnels != nil {
 		s.tunnels.RemoveHop(site.ID)

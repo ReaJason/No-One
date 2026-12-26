@@ -13,6 +13,7 @@ const (
 	PluginIDJavaCodeExecSnippetRunner = "java.code_exec.snippet.runner"
 	PluginIDJavaCodeExecJarHost       = "java.code_exec.jar.host"
 	PluginIDJavaCodeExecJnaAdapter    = "java.code_exec.jna.adapter"
+	PluginIDJavaCodeExecFfmAdapter    = "java.code_exec.ffm.adapter"
 	PluginIDJavaCodeExecInstrument    = "java.code_exec.instrument"
 	PluginIDJavaCodeExecSecrets       = "java.code_exec.secrets"
 	PluginIDNativeLoaderHelper        = "native.loader.helper"
@@ -27,6 +28,7 @@ const (
 	JavaCodeExecRunnerDistPath       = "dist/codeexec/JavaCodeExecRunnerPlugin.class"
 	JavaCodeExecJarHostDistPath      = "dist/codeexec/JavaCodeExecJarHostPlugin.class"
 	JavaCodeExecJnaAdapterDistPath   = "dist/codeexec/JavaCodeExecJnaAdapterPlugin.class"
+	JavaCodeExecFfmAdapterDistPath   = "dist/codeexec/JavaCodeExecFfmAdapterPlugin.class"
 	JavaCodeExecInstrumentDistPath   = "dist/codeexec/JavaCodeExecInstrumentPlugin.class"
 	JavaCodeExecSecretsDistPath      = "dist/codeexec/JavaCodeExecSecretsPlugin.class"
 	JavaCodeExecNativeHelperDistPath = "dist/codeexec/JavaCodeExecNativeHelperPlugin.class"
@@ -66,6 +68,10 @@ func ResolveJavaCodeExecJnaAdapter() ([]byte, error) {
 	return resolveCodeExecClass(JavaCodeExecJnaAdapterDistPath)
 }
 
+func ResolveJavaCodeExecFfmAdapter() ([]byte, error) {
+	return resolveCodeExecClass(JavaCodeExecFfmAdapterDistPath)
+}
+
 func ResolveJavaCodeExecNativeHelperPlugin() ([]byte, error) {
 	return resolveCodeExecClass(JavaCodeExecNativeHelperDistPath)
 }
@@ -88,6 +94,8 @@ func ResolveCodeExecLayer(layerID string) ([]byte, error) {
 		return ResolveJavaCodeExecJarHost()
 	case PluginIDJavaCodeExecJnaAdapter:
 		return ResolveJavaCodeExecJnaAdapter()
+	case PluginIDJavaCodeExecFfmAdapter:
+		return ResolveJavaCodeExecFfmAdapter()
 	case PluginIDJavaCodeExecInstrument:
 		return ResolveJavaCodeExecInstrument()
 	case PluginIDJavaCodeExecSecrets:

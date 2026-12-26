@@ -495,6 +495,7 @@ type proxyRuntime struct {
 	mu          sync.Mutex
 	closed      bool
 	activeConns map[*trackedTunnelConn]struct{}
+	activeMisc  map[io.Closer]struct{}
 }
 
 type proxyInstance struct {
@@ -543,6 +544,7 @@ func (p *proxyInstance) newRuntime(cfg store.TunnelProxy) *proxyRuntime {
 		ctx:                  rtCtx,
 		cancel:               rtCancel,
 		activeConns:          make(map[*trackedTunnelConn]struct{}),
+		activeMisc:           make(map[io.Closer]struct{}),
 	}
 	rt.transport = &http.Transport{
 		DialContext:           rt.dialAddr,
@@ -604,6 +606,11 @@ func (rt *proxyRuntime) teardown(reason string) {
 		conns = append(conns, c)
 	}
 	clear(rt.activeConns)
+	misc := make([]io.Closer, 0, len(rt.activeMisc))
+	for c := range rt.activeMisc {
+		misc = append(misc, c)
+	}
+	clear(rt.activeMisc)
 	rt.mu.Unlock()
 
 	if rt.cancel != nil {
@@ -617,6 +624,9 @@ func (rt *proxyRuntime) teardown(reason string) {
 	}
 	for _, c := range conns {
 		_ = c.abort(mux.ResetCodeRouteInvalidated, reason)
+	}
+	for _, c := range misc {
+		_ = c.Close()
 	}
 }
 
@@ -727,8 +737,243 @@ func (rt *proxyRuntime) dialTunnel(ctx context.Context, host string, port uint16
 	rt.mu.Unlock()
 
 	p.clearErrorIfUnchanged(p.lastErrorSeq.Load())
+	p.clearErrorIfUnchanged(p.lastErrorSeq.Load())
 	p.recordLatency(float64(time.Since(start).Microseconds()) / 1000.0)
 	return tc, nil
+}
+
+func (rt *proxyRuntime) dialUDPTunnel(ctx context.Context, family uint8) (*trackedUDPConn, error) {
+	p := rt.inst
+	p.totalDials.Add(1)
+
+	fail := func(err error) (*trackedUDPConn, error) {
+		p.failedDials.Add(1)
+		p.recordError(err.Error())
+		return nil, err
+	}
+
+	rt.mu.Lock()
+	isClosed := rt.closed
+	rt.mu.Unlock()
+	if isClosed {
+		return fail(&tunnel.Error{
+			Code:     tunnel.CodeRouteInvalidated,
+			WireCode: mux.ResetCodeRouteInvalidated,
+			Message:  "proxy runtime closed or replaced",
+		})
+	}
+	if !p.acquireStreamSlot(rt.maxConcurrentStreams) {
+		return fail(&tunnel.Error{
+			Code:     tunnel.CodeStreamLimit,
+			WireCode: mux.ResetCodeStreamLimit,
+			Message:  fmt.Sprintf("proxy %s concurrent stream limit %d reached", p.cfg.ID, rt.maxConcurrentStreams),
+		})
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dialCtx, cancelDial := context.WithCancel(ctx)
+	stopAfter := context.AfterFunc(rt.ctx, cancelDial)
+	conn, err := p.tunnelMgr.DialUDP(dialCtx, rt.outletSiteID, family, rt.idleTimeout)
+	stopAfter()
+	cancelDial()
+	if err != nil {
+		p.activeStreams.Add(-1)
+		return fail(err)
+	}
+	uc := &trackedUDPConn{
+		UDPConn: conn,
+		rt:      rt,
+		inst:    p,
+	}
+	rt.mu.Lock()
+	if rt.closed {
+		rt.mu.Unlock()
+		_ = uc.Close()
+		return fail(&tunnel.Error{
+			Code:     tunnel.CodeRouteInvalidated,
+			WireCode: mux.ResetCodeRouteInvalidated,
+			Message:  "proxy runtime closed during UDP dial",
+		})
+	}
+	rt.activeMisc[uc] = struct{}{}
+	rt.mu.Unlock()
+
+	p.clearErrorIfUnchanged(p.lastErrorSeq.Load())
+	return uc, nil
+}
+
+func (rt *proxyRuntime) openReverseBind(ctx context.Context, bindHost string, bindPort uint16, singleAccept bool, onAccept func(*mux.Stream)) (mux.BindAckResponse, *mux.Session, uint32, error) {
+	p := rt.inst
+	p.totalDials.Add(1)
+
+	rt.mu.Lock()
+	isClosed := rt.closed
+	rt.mu.Unlock()
+	if isClosed {
+		err := &tunnel.Error{
+			Code:     tunnel.CodeRouteInvalidated,
+			WireCode: mux.ResetCodeRouteInvalidated,
+			Message:  "proxy runtime closed or replaced",
+		}
+		p.failedDials.Add(1)
+		p.recordError(err.Error())
+		return mux.BindAckResponse{}, nil, 0, err
+	}
+	if !p.acquireStreamSlot(rt.maxConcurrentStreams) {
+		err := &tunnel.Error{
+			Code:     tunnel.CodeStreamLimit,
+			WireCode: mux.ResetCodeStreamLimit,
+			Message:  fmt.Sprintf("proxy %s concurrent stream limit %d reached", p.cfg.ID, rt.maxConcurrentStreams),
+		}
+		p.failedDials.Add(1)
+		p.recordError(err.Error())
+		return mux.BindAckResponse{}, nil, 0, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dialCtx, cancelDial := context.WithCancel(ctx)
+	stopAfter := context.AfterFunc(rt.ctx, cancelDial)
+	ack, sess, bindID, err := p.tunnelMgr.OpenReverseBind(dialCtx, rt.outletSiteID, mux.BindOpenRequest{
+		BindHost:     bindHost,
+		BindPort:     bindPort,
+		SingleAccept: singleAccept,
+	}, onAccept)
+	stopAfter()
+	cancelDial()
+	if err != nil {
+		p.activeStreams.Add(-1)
+		p.failedDials.Add(1)
+		p.recordError(err.Error())
+		return mux.BindAckResponse{}, nil, 0, err
+	}
+	rt.mu.Lock()
+	closedNow := rt.closed
+	rt.mu.Unlock()
+	if closedNow {
+		_ = p.tunnelMgr.CloseReverseBind(context.Background(), sess, bindID)
+		p.activeStreams.Add(-1)
+		err := &tunnel.Error{
+			Code:     tunnel.CodeRouteInvalidated,
+			WireCode: mux.ResetCodeRouteInvalidated,
+			Message:  "proxy runtime closed during reverse bind",
+		}
+		p.failedDials.Add(1)
+		p.recordError(err.Error())
+		return mux.BindAckResponse{}, nil, 0, err
+	}
+	p.clearErrorIfUnchanged(p.lastErrorSeq.Load())
+	return ack, sess, bindID, nil
+}
+
+func (rt *proxyRuntime) releasePendingBindSlot() {
+	if rt != nil && rt.inst != nil {
+		rt.inst.activeStreams.Add(-1)
+	}
+}
+
+func (rt *proxyRuntime) closeReverseBind(sess *mux.Session, bindID uint32) {
+	if rt == nil || rt.inst == nil {
+		return
+	}
+	if rt.inst.tunnelMgr != nil {
+		_ = rt.inst.tunnelMgr.CloseReverseBind(context.Background(), sess, bindID)
+	}
+	rt.inst.activeStreams.Add(-1)
+}
+
+func (rt *proxyRuntime) wrapReverseAcceptedStream(st *mux.Stream) *trackedReverseStream {
+	if st == nil || rt == nil || rt.inst == nil {
+		return nil
+	}
+	p := rt.inst
+	if !p.acquireStreamSlot(rt.maxConcurrentStreams) {
+		p.failedDials.Add(1)
+		_ = st.AbortLocal(mux.ResetCodeStreamLimit, "proxy concurrent stream limit reached")
+		return nil
+	}
+	trs := &trackedReverseStream{
+		Stream: st,
+		rt:     rt,
+		inst:   p,
+	}
+	rt.mu.Lock()
+	if rt.closed {
+		rt.mu.Unlock()
+		p.activeStreams.Add(-1)
+		_ = st.Close()
+		return nil
+	}
+	rt.activeMisc[trs] = struct{}{}
+	rt.mu.Unlock()
+	return trs
+}
+
+type trackedUDPConn struct {
+	*tunnel.UDPConn
+	rt        *proxyRuntime
+	inst      *proxyInstance
+	closeOnce sync.Once
+}
+
+func (c *trackedUDPConn) Close() error {
+	var err error
+	c.closeOnce.Do(func() {
+		if c.rt != nil {
+			c.rt.mu.Lock()
+			delete(c.rt.activeMisc, c)
+			c.rt.mu.Unlock()
+		}
+		c.inst.activeStreams.Add(-1)
+		err = c.UDPConn.Close()
+	})
+	return err
+}
+
+type trackedReverseStream struct {
+	*mux.Stream
+	rt        *proxyRuntime
+	inst      *proxyInstance
+	closeOnce sync.Once
+}
+
+func (c *trackedReverseStream) Read(p []byte) (int, error) {
+	n, err := c.Stream.Read(p)
+	if n > 0 {
+		c.inst.bytesIn.Add(int64(n))
+	}
+	return n, err
+}
+
+func (c *trackedReverseStream) WriteTo(w io.Writer) (int64, error) {
+	n, err := c.Stream.WriteTo(w)
+	if n > 0 {
+		c.inst.bytesIn.Add(n)
+	}
+	return n, err
+}
+
+func (c *trackedReverseStream) Write(p []byte) (int, error) {
+	n, err := c.Stream.Write(p)
+	if n > 0 {
+		c.inst.bytesOut.Add(int64(n))
+	}
+	return n, err
+}
+
+func (c *trackedReverseStream) Close() error {
+	var err error
+	c.closeOnce.Do(func() {
+		if c.rt != nil {
+			c.rt.mu.Lock()
+			delete(c.rt.activeMisc, c)
+			c.rt.mu.Unlock()
+		}
+		c.inst.activeStreams.Add(-1)
+		err = c.Stream.Close()
+	})
+	return err
 }
 
 type trackedTunnelConn struct {

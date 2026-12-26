@@ -52,15 +52,20 @@ const JAVA_COMPONENTS_BY_CONTAINER: Record<string, { id: JavaComponent; labelKey
     { id: 'jakarta_filter', labelKey: 'modal.javagen_component_jakarta_filter' },
     { id: 'valve', labelKey: 'modal.javagen_component_valve' },
     { id: 'jakarta_valve', labelKey: 'modal.javagen_component_jakarta_valve' },
+    { id: 'proxy_valve', labelKey: 'modal.javagen_component_proxy_valve' },
+    { id: 'jakarta_proxy_valve', labelKey: 'modal.javagen_component_jakarta_proxy_valve' },
     { id: 'listener', labelKey: 'modal.javagen_component_listener' },
     { id: 'jakarta_listener', labelKey: 'modal.javagen_component_jakarta_listener' },
     { id: 'servlet', labelKey: 'modal.javagen_component_servlet' },
     { id: 'jakarta_servlet', labelKey: 'modal.javagen_component_jakarta_servlet' },
+    { id: 'upgrade', labelKey: 'modal.javagen_component_upgrade' },
     { id: 'agent_filter_chain', labelKey: 'modal.javagen_component_agent_filter_chain' },
     {
       id: 'catalina_agent_context_valve',
       labelKey: 'modal.javagen_component_agent_context_valve',
     },
+    { id: 'websocket', labelKey: 'modal.javagen_component_websocket' },
+    { id: 'jakarta_websocket', labelKey: 'modal.javagen_component_jakarta_websocket' },
     { id: 'raw_websocket', labelKey: 'modal.javagen_component_raw_websocket' },
     { id: 'jakarta_raw_websocket', labelKey: 'modal.javagen_component_jakarta_raw_websocket' },
   ],
@@ -85,6 +90,10 @@ const JAVA_COMPONENTS_BY_CONTAINER: Record<string, { id: JavaComponent; labelKey
       id: 'spring_webflux_handler_function',
       labelKey: 'modal.javagen_component_handler_function',
     },
+    { id: 'scg_global_filter', labelKey: 'modal.javagen_component_scg_global_filter' },
+  ],
+  spring_cloud_gateway: [
+    { id: 'scg_global_filter', labelKey: 'modal.javagen_component_scg_global_filter' },
   ],
   jetty: [
     { id: 'filter', labelKey: 'modal.javagen_component_filter' },
@@ -94,7 +103,11 @@ const JAVA_COMPONENTS_BY_CONTAINER: Record<string, { id: JavaComponent; labelKey
     { id: 'servlet', labelKey: 'modal.javagen_component_servlet' },
     { id: 'jakarta_servlet', labelKey: 'modal.javagen_component_jakarta_servlet' },
     { id: 'customizer', labelKey: 'modal.javagen_component_customizer' },
+    { id: 'handler', labelKey: 'modal.javagen_component_handler' },
+    { id: 'jakarta_handler', labelKey: 'modal.javagen_component_jakarta_handler' },
     { id: 'jetty_agent_handler', labelKey: 'modal.javagen_component_agent_handler' },
+    { id: 'websocket', labelKey: 'modal.javagen_component_websocket' },
+    { id: 'jakarta_websocket', labelKey: 'modal.javagen_component_jakarta_websocket' },
     { id: 'raw_websocket', labelKey: 'modal.javagen_component_raw_websocket' },
     { id: 'jakarta_raw_websocket', labelKey: 'modal.javagen_component_jakarta_raw_websocket' },
   ],
@@ -109,17 +122,67 @@ const JAVA_COMPONENTS_BY_CONTAINER: Record<string, { id: JavaComponent; labelKey
       id: 'undertow_agent_servlet_handler',
       labelKey: 'modal.javagen_component_agent_servlet_handler',
     },
+    { id: 'websocket', labelKey: 'modal.javagen_component_websocket' },
+    { id: 'jakarta_websocket', labelKey: 'modal.javagen_component_jakarta_websocket' },
     { id: 'raw_websocket', labelKey: 'modal.javagen_component_raw_websocket' },
     { id: 'jakarta_raw_websocket', labelKey: 'modal.javagen_component_jakarta_raw_websocket' },
   ],
+  weblogic: [
+    { id: 'listener', labelKey: 'modal.javagen_component_listener' },
+    { id: 'jakarta_listener', labelKey: 'modal.javagen_component_jakarta_listener' },
+    { id: 'filter', labelKey: 'modal.javagen_component_filter' },
+    { id: 'jakarta_filter', labelKey: 'modal.javagen_component_jakarta_filter' },
+    { id: 'servlet', labelKey: 'modal.javagen_component_servlet' },
+    { id: 'jakarta_servlet', labelKey: 'modal.javagen_component_jakarta_servlet' },
+    {
+      id: 'weblogic_agent_servlet_context',
+      labelKey: 'modal.javagen_component_weblogic_agent_servlet_context',
+    },
+    { id: 'websocket', labelKey: 'modal.javagen_component_websocket' },
+    { id: 'jakarta_websocket', labelKey: 'modal.javagen_component_jakarta_websocket' },
+    { id: 'raw_websocket', labelKey: 'modal.javagen_component_raw_websocket' },
+    { id: 'jakarta_raw_websocket', labelKey: 'modal.javagen_component_jakarta_raw_websocket' },
+  ],
+  websphere: [
+    { id: 'listener', labelKey: 'modal.javagen_component_listener' },
+    { id: 'filter', labelKey: 'modal.javagen_component_filter' },
+    { id: 'servlet', labelKey: 'modal.javagen_component_servlet' },
+    {
+      id: 'was_agent_filter_manager',
+      labelKey: 'modal.javagen_component_was_agent_filter_manager',
+    },
+    { id: 'websocket', labelKey: 'modal.javagen_component_websocket' },
+    { id: 'jakarta_websocket', labelKey: 'modal.javagen_component_jakarta_websocket' },
+    { id: 'raw_websocket', labelKey: 'modal.javagen_component_raw_websocket' },
+  ],
+  xxljob: [
+    { id: 'xxljob_netty_handler', labelKey: 'modal.javagen_component_netty_handler' },
+    { id: 'xxljob_job_handler', labelKey: 'modal.javagen_component_xxljob_job_handler' },
+  ],
+  dubbo: [
+    { id: 'dubbo_filter', labelKey: 'modal.javagen_component_dubbo_filter' },
+    { id: 'triple_service', labelKey: 'modal.javagen_component_triple_service' },
+  ],
+  grpc: [
+    { id: 'grpc_interceptor', labelKey: 'modal.javagen_component_grpc_interceptor' },
+    { id: 'grpc_service', labelKey: 'modal.javagen_component_grpc_service' },
+  ],
+  quartz: [{ id: 'quartz_job', labelKey: 'modal.javagen_component_quartz_job' }],
 };
 
 const JAVA_CONTAINER_LABELS: Record<string, string> = {
   tomcat: 'Tomcat',
   spring_mvc: 'Spring MVC',
   spring_webflux: 'Spring WebFlux',
+  spring_cloud_gateway: 'Spring Cloud Gateway',
   jetty: 'Jetty',
   undertow: 'Undertow',
+  weblogic: 'WebLogic',
+  websphere: 'WebSphere',
+  xxljob: 'XXL-JOB',
+  dubbo: 'Apache Dubbo',
+  grpc: 'gRPC',
+  quartz: 'Quartz',
 };
 
 const JAVA_CONTAINER_OPTIONS = Object.keys(JAVA_COMPONENTS_BY_CONTAINER).map((value) => ({
@@ -132,13 +195,29 @@ function serverContainerId(name: string): JavaContainer {
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_');
-  return normalized === 'springwebmvc'
-    ? 'spring_mvc'
-    : normalized === 'springwebflux'
-      ? 'spring_webflux'
-      : normalized === 'xxljob'
-        ? 'xxljob'
-        : (normalized as JavaContainer);
+  switch (normalized) {
+    case 'springwebmvc':
+      return 'spring_mvc';
+    case 'springwebflux':
+      return 'spring_webflux';
+    case 'springcloudgateway':
+    case 'spring_cloud_gateway':
+    case 'scg':
+      return 'spring_cloud_gateway';
+    case 'xxljob':
+      return 'xxljob';
+    case 'apachedubbo':
+    case 'apache_dubbo':
+    case 'dubbo':
+      return 'dubbo';
+    case 'grpc':
+    case 'grpc_java':
+      return 'grpc';
+    case 'quartz':
+      return 'quartz';
+    default:
+      return normalized as JavaContainer;
+  }
 }
 
 function componentIdForShellType(container: JavaContainer, shellType: string): JavaComponent {
@@ -148,15 +227,26 @@ function componentIdForShellType(container: JavaContainer, shellType: string): J
     JakartaFilter: 'jakarta_filter',
     Valve: 'valve',
     JakartaValve: 'jakarta_valve',
+    ProxyValve: 'proxy_valve',
+    JakartaProxyValve: 'jakarta_proxy_valve',
     Listener: 'listener',
     JakartaListener: 'jakarta_listener',
     Servlet: 'servlet',
     JakartaServlet: 'jakarta_servlet',
+    Upgrade: 'upgrade',
     AgentFilterChain: 'agent_filter_chain',
     AgentContextValve: 'catalina_agent_context_valve',
+    AgentServletContext: 'weblogic_agent_servlet_context',
+    WebLogicAgentServletContext: 'weblogic_agent_servlet_context',
+    AgentFilterManager: 'was_agent_filter_manager',
+    WasAgentFilterManager: 'was_agent_filter_manager',
+    WebSocket: 'websocket',
+    JakartaWebSocket: 'jakarta_websocket',
     RawWebSocket: 'raw_websocket',
     JakartaRawWebSocket: 'jakarta_raw_websocket',
     Customizer: 'customizer',
+    Handler: 'handler',
+    JakartaHandler: 'jakarta_handler',
     AgentHandler: 'jetty_agent_handler',
     AgentServletHandler: 'undertow_agent_servlet_handler',
     Interceptor: 'spring_interceptor',
@@ -167,6 +257,16 @@ function componentIdForShellType(container: JavaContainer, shellType: string): J
     WebFilter: 'spring_webflux_filter',
     HandlerMethod: 'spring_webflux_handler_method',
     HandlerFunction: 'spring_webflux_handler_function',
+    ScgGlobalFilter: 'scg_global_filter',
+    GlobalFilter: 'scg_global_filter',
+    DubboFilter: 'dubbo_filter',
+    TripleService: 'triple_service',
+    GrpcInterceptor: 'grpc_interceptor',
+    GrpcService: 'grpc_service',
+    JobHandler: 'xxljob_job_handler',
+    IJobHandler: 'xxljob_job_handler',
+    XxlJobJobHandler: 'xxljob_job_handler',
+    QuartzJob: 'quartz_job',
   };
   if (normalized === 'NettyHandler') {
     return container === 'xxljob' ? 'xxljob_netty_handler' : 'spring_webflux_netty_handler';
@@ -180,12 +280,21 @@ function labelKeyForComponent(component: JavaComponent): string {
     jakarta_filter: 'modal.javagen_component_jakarta_filter',
     valve: 'modal.javagen_component_valve',
     jakarta_valve: 'modal.javagen_component_jakarta_valve',
+    proxy_valve: 'modal.javagen_component_proxy_valve',
+    jakarta_proxy_valve: 'modal.javagen_component_jakarta_proxy_valve',
     listener: 'modal.javagen_component_listener',
     jakarta_listener: 'modal.javagen_component_jakarta_listener',
     servlet: 'modal.javagen_component_servlet',
     jakarta_servlet: 'modal.javagen_component_jakarta_servlet',
+    upgrade: 'modal.javagen_component_upgrade',
+    handler: 'modal.javagen_component_handler',
+    jakarta_handler: 'modal.javagen_component_jakarta_handler',
     agent_filter_chain: 'modal.javagen_component_agent_filter_chain',
     catalina_agent_context_valve: 'modal.javagen_component_agent_context_valve',
+    weblogic_agent_servlet_context: 'modal.javagen_component_weblogic_agent_servlet_context',
+    was_agent_filter_manager: 'modal.javagen_component_was_agent_filter_manager',
+    websocket: 'modal.javagen_component_websocket',
+    jakarta_websocket: 'modal.javagen_component_jakarta_websocket',
     raw_websocket: 'modal.javagen_component_raw_websocket',
     jakarta_raw_websocket: 'modal.javagen_component_jakarta_raw_websocket',
     customizer: 'modal.javagen_component_customizer',
@@ -200,7 +309,14 @@ function labelKeyForComponent(component: JavaComponent): string {
     spring_webflux_netty_handler: 'modal.javagen_component_netty_handler',
     spring_webflux_handler_method: 'modal.javagen_component_handler_method',
     spring_webflux_handler_function: 'modal.javagen_component_handler_function',
+    scg_global_filter: 'modal.javagen_component_scg_global_filter',
     xxljob_netty_handler: 'modal.javagen_component_netty_handler',
+    xxljob_job_handler: 'modal.javagen_component_xxljob_job_handler',
+    dubbo_filter: 'modal.javagen_component_dubbo_filter',
+    triple_service: 'modal.javagen_component_triple_service',
+    grpc_interceptor: 'modal.javagen_component_grpc_interceptor',
+    grpc_service: 'modal.javagen_component_grpc_service',
+    quartz_job: 'modal.javagen_component_quartz_job',
   };
   return keys[component] || component;
 }
@@ -219,7 +335,15 @@ function componentsForServer(
 }
 
 function componentUrlPattern(component: JavaComponent): string | undefined {
-  if (component === 'raw_websocket' || component === 'jakarta_raw_websocket') return '/ws';
+  if (
+    component === 'raw_websocket' ||
+    component === 'jakarta_raw_websocket' ||
+    component === 'websocket' ||
+    component === 'jakarta_websocket'
+  ) {
+    return '/ws';
+  }
+  if (component === 'upgrade') return '/upgrade';
   if (
     component === 'servlet' ||
     component === 'jakarta_servlet' ||
@@ -1339,6 +1463,8 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
             <NativeSelectOption value="8">{t('modal.javagen_jdk_8')}</NativeSelectOption>
             <NativeSelectOption value="11">{t('modal.javagen_jdk_11')}</NativeSelectOption>
             <NativeSelectOption value="17">{t('modal.javagen_jdk_17')}</NativeSelectOption>
+            <NativeSelectOption value="21">{t('modal.javagen_jdk_21')}</NativeSelectOption>
+            <NativeSelectOption value="25">{t('modal.javagen_jdk_25')}</NativeSelectOption>
           </NativeSelect>
         </Field>
 

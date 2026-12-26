@@ -13,6 +13,7 @@ import (
 	"noone/internal/app"
 	"noone/internal/cmdexec"
 	"noone/internal/fsmanager"
+	"noone/internal/linuxaudit"
 	"noone/internal/store"
 )
 
@@ -116,7 +117,15 @@ type execCommandArgs struct {
 	CommandTemplate string `json:"command_template,omitempty" jsonschema:"Optional command wrapper template; use {{command}} as the placeholder for the operator command"`
 	Encoding        string `json:"encoding,omitempty" jsonschema:"Optional output character encoding: auto (default, auto-detects UTF-8/GBK/GB18030/Big5/Shift_JIS/EUC-KR/UTF-16/Windows-1252), utf-8, gbk, gb18030, big5, shift_jis, euc-kr, utf-16le, utf-16be, or windows-1252"`
 	Identity        string `json:"identity,omitempty" jsonschema:"Optional execution identity: original (default) or elevated"`
+	Backend         string `json:"backend,omitempty" jsonschema:"Optional Java execution backend: auto (default), runtime, process_builder, jni, ffm, or jna"`
 	TimeoutMS       int    `json:"timeout_ms,omitempty" jsonschema:"Optional command timeout in milliseconds (default 10000, max 25000)"`
+}
+
+type linuxPrivAuditArgs struct {
+	SiteID    string   `json:"site_id" jsonschema:"Target Linux Java site ID (requires per-site priv:read authorization)"`
+	Action    string   `json:"action,omitempty" jsonschema:"Audit action: all (default), capabilities, mounts, suid_sudo, k8s_rbac, or cloud_imds"`
+	Checks    []string `json:"checks,omitempty" jsonschema:"Optional explicit check IDs to execute when action=all"`
+	TimeoutMS int      `json:"timeout_ms,omitempty" jsonschema:"Execution timeout in milliseconds (1000-25000, default 8000)"`
 }
 
 func (s *Server) fileReadTools() []ToolSpec {
@@ -512,6 +521,7 @@ func (s *Server) cmdExecTools() []ToolSpec {
 					CommandTemplate: args.CommandTemplate,
 					Encoding:        args.Encoding,
 					Identity:        args.Identity,
+					Backend:         args.Backend,
 					TimeoutMS:       args.TimeoutMS,
 					EnforceOpsec:    true,
 				})
@@ -519,6 +529,35 @@ func (s *Server) cmdExecTools() []ToolSpec {
 					return errToolResult(err), nil, nil
 				}
 				return okToolResult(resp)
+			},
+		),
+	}
+}
+
+func (s *Server) linuxPrivAuditTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"linux_priv_audit",
+			"Run a pure-Java read-only Linux privilege escalation posture audit (SUID/SGID, file/process capabilities, sudo/doas, kernel/ASLR/LSM, container/cgroups, writable paths, cron/systemd units) on a Linux Java site (requires per-site priv:read authorization).",
+			"diagnostics",
+			app.ScopePrivRead,
+			[]string{"linux.priv_audit", "mcp.linux_priv_audit"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args linuxPrivAuditArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "linux_priv_audit", args.SiteID, "", app.ScopePrivRead); denied != nil {
+					return denied, nil, nil
+				}
+				report, err := s.app.RunLinuxPrivAudit(ctx, actor, args.SiteID, linuxaudit.AuditRequest{
+					Action:    args.Action,
+					Checks:    args.Checks,
+					TimeoutMS: args.TimeoutMS,
+				})
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return okToolResult(report)
 			},
 		),
 	}

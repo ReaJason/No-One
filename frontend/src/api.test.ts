@@ -1064,3 +1064,213 @@ test('api port scan enhancement, CIDR, history export, recon actions, OPSEC head
   assert.ok(calls.every((call) => call.token === 'tok-net'));
   assert.ok(calls.every((call) => call.path.startsWith('/api/')));
 });
+
+test('phase 3 API client calls BOF, FFM bridge, PTY, Linux Audit, and Reverse Tunnels over HTTP', async (t) => {
+  const calls: Array<{ method: string; path: string; json: unknown }> = [];
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const bodyStr = Buffer.concat(chunks).toString('utf8');
+      let json: unknown = null;
+      if (bodyStr) {
+        try {
+          json = JSON.parse(bodyStr);
+        } catch {
+          json = bodyStr;
+        }
+      }
+      const path = req.url || '';
+      calls.push({ method: req.method || 'GET', path, json });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (path === '/api/sites/s1/java-exec/native/bof') {
+        res.end(
+          JSON.stringify({
+            status: 'ok',
+            panel: 'native',
+            action: 'bof',
+            data: { exit_code: 0, output: 'ok', load_method: 'memfd', noexec_bypassed: true },
+          })
+        );
+        return;
+      }
+      if (path === '/api/sites/s1/java-exec/jna/runtime') {
+        res.end(
+          JSON.stringify({
+            status: 'ok',
+            panel: 'jna',
+            action: 'bridge_invoke',
+            data: { ok: '1', supported: '1' },
+          })
+        );
+        return;
+      }
+      if (path === '/api/sites/s1/linux-audit') {
+        res.end(
+          JSON.stringify({
+            plugin_id: 'linux.priv_audit',
+            plugin_ver: '1.0.0',
+            action: 'all',
+            duration_ms: 12,
+            summary: {
+              overall_risk: 'high',
+              risk_score: 70,
+              finding_count: 1,
+              critical_count: 0,
+              high_count: 1,
+              medium_count: 0,
+              low_count: 0,
+              info_count: 0,
+              is_container: true,
+              k8s_detected: false,
+            },
+            findings: [],
+          })
+        );
+        return;
+      }
+      if (path.startsWith('/api/sites/s1/linux-audit/history')) {
+        res.end(JSON.stringify({ entries: [] }));
+        return;
+      }
+      if (path === '/api/reverse-tunnels' && req.method === 'GET') {
+        res.end(
+          JSON.stringify({
+            reverse_tunnels: [
+              {
+                id: 'rt-1',
+                site_id: 's1',
+                name: 'cb',
+                remote_bind_host: '0.0.0.0',
+                remote_bind_port: 8443,
+                bound_port: 8443,
+                local_target_host: '127.0.0.1',
+                local_target_port: 9000,
+                running: false,
+                active_conns: 0,
+                total_conns: 0,
+                bytes_in: 0,
+                bytes_out: 0,
+                last_error: '',
+              },
+            ],
+          })
+        );
+        return;
+      }
+      if (path === '/api/reverse-tunnels' && req.method === 'POST') {
+        res.end(
+          JSON.stringify({
+            reverse_tunnel: {
+              id: 'rt-1',
+              site_id: 's1',
+              name: 'cb',
+              remote_bind_host: '0.0.0.0',
+              remote_bind_port: 8443,
+              bound_port: 8443,
+              local_target_host: '127.0.0.1',
+              local_target_port: 9000,
+              running: true,
+              active_conns: 0,
+              total_conns: 0,
+              bytes_in: 0,
+              bytes_out: 0,
+              last_error: '',
+            },
+          })
+        );
+        return;
+      }
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  const apiBaseURL = `http://127.0.0.1:${port}`;
+
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevDocument = (globalThis as { document?: unknown }).document;
+  Object.defineProperty(globalThis, 'window', {
+    value: {
+      location: { hostname: '127.0.0.1', hash: '', pathname: '/', search: '' },
+      history: { replaceState: () => {} },
+      __NOONE__: { apiBaseURL, token: 'tok-p3' },
+    },
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'document', {
+    value: { querySelector: () => null },
+    configurable: true,
+    writable: true,
+  });
+
+  t.after(async () => {
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else
+      Object.defineProperty(globalThis, 'window', {
+        value: prevWindow,
+        configurable: true,
+        writable: true,
+      });
+    if (prevDocument === undefined) delete (globalThis as { document?: unknown }).document;
+    else
+      Object.defineProperty(globalThis, 'document', {
+        value: prevDocument,
+        configurable: true,
+        writable: true,
+      });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  const bofRes = await api.javaExecNativeBOF('s1', {
+    bof_bytes_b64: 'AAAA',
+    bof_entry: 'go',
+    args: [{ type: 'z', value: 'arg1' }],
+    memory_load_mode: 'memfd',
+  });
+  assert.equal(bofRes.data?.load_method, 'memfd');
+  assert.equal(calls.at(-1)?.path, '/api/sites/s1/java-exec/native/bof');
+
+  await api.javaExecFFMProbe('s1');
+  assert.deepEqual(calls.at(-1)?.json, {
+    action: 'bridge_invoke',
+    tool_id: 'ffm',
+    tool_action: 'probe',
+  });
+
+  const ptyUrl = api.terminalPtyWebSocketURL('s1', {
+    cols: 120,
+    rows: 40,
+    shell: 'bash',
+    allow_pipe_fallback: true,
+  });
+  assert.match(ptyUrl, /^ws:\/\/127\.0\.0\.1:\d+\/api\/sites\/s1\/terminal\/pty\?/);
+  assert.doesNotMatch(ptyUrl, /backend=/);
+
+  await api.resizeTerminalPty('s1', 'pty-1', { cols: 120, rows: 40 });
+  assert.equal(calls.at(-1)?.path, '/api/sites/s1/terminal/pty/pty-1/resize');
+  await api.closeTerminalPty('s1', 'pty-1');
+  assert.equal(calls.at(-1)?.method, 'DELETE');
+
+  const audit = await api.runLinuxAudit('s1', { action: 'all', probe_k8s_api: true });
+  assert.equal(audit.summary.overall_risk, 'high');
+  await api.listLinuxAuditHistory('s1', 10);
+
+  const list = await api.listReverseTunnels();
+  assert.equal(list.length, 1);
+  const created = await api.createReverseTunnel({
+    name: 'cb',
+    site_id: 's1',
+    remote_bind_host: '0.0.0.0',
+    remote_bind_port: 8443,
+    local_target_host: '127.0.0.1',
+    local_target_port: 9000,
+    enabled: true,
+  });
+  assert.equal(created.running, true);
+  await api.startReverseTunnel('rt-1');
+  await api.stopReverseTunnel('rt-1');
+  await api.deleteReverseTunnel('rt-1');
+});

@@ -479,7 +479,8 @@ func siteSupportsTransportControl(st store.Site, activeTransport string) bool {
 }
 
 func siteSupportsWindowsPrivilegeProjection(st store.Site) bool {
-	if !strings.EqualFold(strings.TrimSpace(st.Runtime), "dotnet") {
+	rt := strings.ToLower(strings.TrimSpace(st.Runtime))
+	if rt != "dotnet" && rt != "java" {
 		return false
 	}
 	if st.Capabilities == nil {
@@ -495,10 +496,24 @@ func siteSupportsWindowsPrivilegeProjection(st store.Site) bool {
 	return strings.Contains(lowerOS, "win")
 }
 
+func siteSupportsLinuxAuditProjection(st store.Site) bool {
+	if !strings.EqualFold(strings.TrimSpace(st.Runtime), "java") {
+		return false
+	}
+	if st.Capabilities == nil {
+		return true
+	}
+	lowerOS := strings.ToLower(strings.TrimSpace(st.Capabilities.Runtime.OS))
+	if lowerOS == "" {
+		return true
+	}
+	return strings.Contains(lowerOS, "linux")
+}
+
 // IsWorkspaceControlPlaneToolCategory reports whether a tool category manages workspace
 // configuration rather than a single site's projected runtime capabilities.
 func IsWorkspaceControlPlaneToolCategory(category string) bool {
-	return category == "site_onboarding" || category == "traffic_profile"
+	return category == "site_onboarding" || category == "traffic_profile" || category == "tunnel"
 }
 
 func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolSpec {
@@ -507,6 +522,7 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 	allowHTTPDownload := false
 	allowTransport := false
 	allowPrivilege := false
+	allowLinuxAudit := false
 	allowJava := false
 	allowDotNet := false
 	allowDesktopScreenshot := false
@@ -518,6 +534,7 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 			allowHTTPDownload = httpdownload.RuntimeSupported(site.Runtime)
 			allowTransport = siteSupportsTransportControl(*site, s.app.ActiveTransportForSite(site.ID))
 			allowPrivilege = siteSupportsWindowsPrivilegeProjection(*site)
+			allowLinuxAudit = siteSupportsLinuxAuditProjection(*site)
 			allowJava = site.Runtime == "java"
 			allowDotNet = site.Runtime == "dotnet"
 			allowDesktopScreenshot = site.Runtime == "java" || site.Runtime == "dotnet"
@@ -539,6 +556,9 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 			}
 			if siteSupportsWindowsPrivilegeProjection(st) {
 				allowPrivilege = true
+			}
+			if siteSupportsLinuxAuditProjection(st) {
+				allowLinuxAudit = true
 			}
 			if st.Runtime == "java" {
 				allowJava = true
@@ -564,6 +584,9 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 			continue
 		}
 		if spec.Category == "privilege" && !allowPrivilege {
+			continue
+		}
+		if spec.Name == "linux_priv_audit" && !allowLinuxAudit {
 			continue
 		}
 		if (spec.Category == "target_toolkit" || spec.Category == "java_container" || spec.Category == "java_code_exec" || spec.Category == "java_inspector") && !allowJava {
@@ -780,7 +803,7 @@ func projectedToolsForSite(st store.Site, activeTransport string) []string {
 			"list_java_script_plugins", "run_java_script_plugin",
 			"manage_java_jna_tool", "invoke_java_native",
 			"load_java_jar", "invoke_java_jar", "unload_java_jar",
-			"execute_native_shellcode", "execute_native_pe",
+			"execute_native_shellcode", "execute_native_pe", "java_exec_native_bof",
 			"inspect_java_instrumentation", "manage_java_instrumentation",
 			"harvest_java_secrets", "inspect_java_redis", "exec_java_redis",
 			"inspect_java_runtime", "inspect_java_threads", "interrupt_java_thread",
@@ -800,6 +823,9 @@ func projectedToolsForSite(st store.Site, activeTransport string) []string {
 	}
 	if siteSupportsWindowsPrivilegeProjection(st) {
 		tools = append(tools, "get_site_privilege_status", "elevate_site", "unelevate_site")
+	}
+	if siteSupportsLinuxAuditProjection(st) {
+		tools = append(tools, "linux_priv_audit")
 	}
 	if siteSupportsTransportControl(st, activeTransport) {
 		tools = append(tools, "upgrade_site_transport", "downgrade_site_transport")

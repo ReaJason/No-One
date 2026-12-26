@@ -616,8 +616,16 @@ func canonicalContainer(value string) string {
 		return "spring_mvc"
 	case "springwebflux":
 		return "spring_webflux"
+	case "springcloudgateway", "scg":
+		return "spring_cloud_gateway"
 	case "xxljob":
 		return "xxljob"
+	case "dubbo", "apachedubbo":
+		return "dubbo"
+	case "grpc", "grpcjava":
+		return "grpc"
+	case "quartz":
+		return "quartz"
 	default:
 		return normalized
 	}
@@ -673,49 +681,74 @@ func normalizePacker(packer string) string {
 }
 
 var componentAliases = map[string]string{
-	"jakartafilter":              "jakarta_filter",
-	"jakartavalve":               "jakarta_valve",
-	"jakartalistener":            "jakarta_listener",
-	"jakartaservlet":             "jakarta_servlet",
-	"interceptor":                "spring_interceptor",
-	"jakartainterceptor":         "spring_jakarta_interceptor",
-	"jakarta_interceptor":        "spring_jakarta_interceptor",
-	"jakarta_spring_interceptor": "spring_jakarta_interceptor",
-	"controller":                 "spring_controller",
-	"controllerhandler":          "spring_controller",
-	"controller_handler":         "spring_controller",
-	"jakartacontroller":          "spring_jakarta_controller",
-	"jakartacontrollerhandler":   "spring_jakarta_controller",
-	"jakarta_controller":         "spring_jakarta_controller",
-	"jakarta_controller_handler": "spring_jakarta_controller",
-	"jakarta_spring_controller":  "spring_jakarta_controller",
-	"webfilter":                  "spring_webflux_filter",
-	"webflux_filter":             "spring_webflux_filter",
-	"web_filter":                 "spring_webflux_filter",
-	"spring_webflux_web_filter":  "spring_webflux_filter",
-	"nettyhandler":               "spring_webflux_netty_handler",
-	"webflux_netty_handler":      "spring_webflux_netty_handler",
-	"netty_handler":              "spring_webflux_netty_handler",
-	"handlermethod":              "spring_webflux_handler_method",
-	"webflux_handler_method":     "spring_webflux_handler_method",
-	"handler_method":             "spring_webflux_handler_method",
-	"handlerfunction":            "spring_webflux_handler_function",
-	"webflux_handler_function":   "spring_webflux_handler_function",
-	"handler_function":           "spring_webflux_handler_function",
-	"xxljob_netty_handler":       "xxljob_netty_handler",
-	"agentfilterchain":           "agent_filter_chain",
-	"filter_chain":               "agent_filter_chain",
-	"agentcontextvalve":          "catalina_agent_context_valve",
-	"context_valve":              "catalina_agent_context_valve",
-	"agenthandler":               "jetty_agent_handler",
-	"agent_handler":              "jetty_agent_handler",
-	"agentservlethandler":        "undertow_agent_servlet_handler",
-	"agent_servlet_handler":      "undertow_agent_servlet_handler",
-	"servlet_handler_agent":      "undertow_agent_servlet_handler",
-	"agentframeworkservlet":      "spring_agent_framework_servlet",
-	"framework_servlet":          "spring_agent_framework_servlet",
-	"rawwebsocket":               "raw_websocket",
-	"jakartarawwebsocket":        "jakarta_raw_websocket",
+	"jakartafilter":               "jakarta_filter",
+	"jakartavalve":                "jakarta_valve",
+	"jakartalistener":             "jakarta_listener",
+	"jakartaservlet":              "jakarta_servlet",
+	"interceptor":                 "spring_interceptor",
+	"jakartainterceptor":          "spring_jakarta_interceptor",
+	"jakarta_interceptor":         "spring_jakarta_interceptor",
+	"jakarta_spring_interceptor":  "spring_jakarta_interceptor",
+	"controller":                  "spring_controller",
+	"controllerhandler":           "spring_controller",
+	"controller_handler":          "spring_controller",
+	"jakartacontroller":           "spring_jakarta_controller",
+	"jakartacontrollerhandler":    "spring_jakarta_controller",
+	"jakarta_controller":          "spring_jakarta_controller",
+	"jakarta_controller_handler":  "spring_jakarta_controller",
+	"jakarta_spring_controller":   "spring_jakarta_controller",
+	"webfilter":                   "spring_webflux_filter",
+	"webflux_filter":              "spring_webflux_filter",
+	"web_filter":                  "spring_webflux_filter",
+	"spring_webflux_web_filter":   "spring_webflux_filter",
+	"nettyhandler":                "spring_webflux_netty_handler",
+	"webflux_netty_handler":       "spring_webflux_netty_handler",
+	"netty_handler":               "spring_webflux_netty_handler",
+	"handlermethod":               "spring_webflux_handler_method",
+	"webflux_handler_method":      "spring_webflux_handler_method",
+	"handler_method":              "spring_webflux_handler_method",
+	"handlerfunction":             "spring_webflux_handler_function",
+	"webflux_handler_function":    "spring_webflux_handler_function",
+	"handler_function":            "spring_webflux_handler_function",
+	"xxljob_netty_handler":        "xxljob_netty_handler",
+	"agentfilterchain":            "agent_filter_chain",
+	"filter_chain":                "agent_filter_chain",
+	"agentcontextvalve":           "catalina_agent_context_valve",
+	"context_valve":               "catalina_agent_context_valve",
+	"agenthandler":                "jetty_agent_handler",
+	"agent_handler":               "jetty_agent_handler",
+	"agentservlethandler":         "undertow_agent_servlet_handler",
+	"agent_servlet_handler":       "undertow_agent_servlet_handler",
+	"servlet_handler_agent":       "undertow_agent_servlet_handler",
+	"agentframeworkservlet":       "spring_agent_framework_servlet",
+	"framework_servlet":           "spring_agent_framework_servlet",
+	"rawwebsocket":                "raw_websocket",
+	"jakartarawwebsocket":         "jakarta_raw_websocket",
+	"websocket":                   "websocket",
+	"jakartawebsocket":            "jakarta_websocket",
+	"agentservletcontext":         "weblogic_agent_servlet_context",
+	"weblogicagentservletcontext": "weblogic_agent_servlet_context",
+	"agent_servlet_context":       "weblogic_agent_servlet_context",
+	"agentfiltermanager":          "was_agent_filter_manager",
+	"wasagentfiltermanager":       "was_agent_filter_manager",
+	"agent_filter_manager":        "was_agent_filter_manager",
+	"upgrade":                     "upgrade",
+	"handler":                     "handler",
+	"jakartahandler":              "jakarta_handler",
+	"proxyvalve":                  "proxy_valve",
+	"jakartaproxyvalve":           "jakarta_proxy_valve",
+	"dubbofilter":                 "dubbo_filter",
+	"tripleservice":               "triple_service",
+	"dubbotriple":                 "triple_service",
+	"grpcinterceptor":             "grpc_interceptor",
+	"grpcserverinterceptor":       "grpc_interceptor",
+	"grpcservice":                 "grpc_service",
+	"scgglobalfilter":             "scg_global_filter",
+	"globalfilter":                "scg_global_filter",
+	"xxljobjobhandler":            "xxljob_job_handler",
+	"jobhandler":                  "xxljob_job_handler",
+	"ijobhandler":                 "xxljob_job_handler",
+	"quartzjob":                   "quartz_job",
 }
 
 var supportedContainerComponents = map[string]map[string]bool{
@@ -724,12 +757,17 @@ var supportedContainerComponents = map[string]map[string]bool{
 		"jakarta_filter":               true,
 		"valve":                        true,
 		"jakarta_valve":                true,
+		"proxy_valve":                  true,
+		"jakarta_proxy_valve":          true,
 		"listener":                     true,
 		"jakarta_listener":             true,
 		"servlet":                      true,
 		"jakarta_servlet":              true,
+		"upgrade":                      true,
 		"agent_filter_chain":           true,
 		"catalina_agent_context_valve": true,
+		"websocket":                    true,
+		"jakarta_websocket":            true,
 		"raw_websocket":                true,
 		"jakarta_raw_websocket":        true,
 	},
@@ -741,7 +779,11 @@ var supportedContainerComponents = map[string]map[string]bool{
 		"servlet":               true,
 		"jakarta_servlet":       true,
 		"customizer":            true,
+		"handler":               true,
+		"jakarta_handler":       true,
 		"jetty_agent_handler":   true,
+		"websocket":             true,
+		"jakarta_websocket":     true,
 		"raw_websocket":         true,
 		"jakarta_raw_websocket": true,
 	},
@@ -753,6 +795,8 @@ var supportedContainerComponents = map[string]map[string]bool{
 		"servlet":                        true,
 		"jakarta_servlet":                true,
 		"undertow_agent_servlet_handler": true,
+		"websocket":                      true,
+		"jakarta_websocket":              true,
 		"raw_websocket":                  true,
 		"jakarta_raw_websocket":          true,
 	},
@@ -768,45 +812,75 @@ var supportedContainerComponents = map[string]map[string]bool{
 		"spring_webflux_netty_handler":    true,
 		"spring_webflux_handler_method":   true,
 		"spring_webflux_handler_function": true,
+		"scg_global_filter":               true,
+	},
+	"spring_cloud_gateway": {
+		"scg_global_filter": true,
 	},
 	"jetty5": {"filter": true, "listener": true, "servlet": true},
 	"jboss": {
-		"listener": true, "filter": true, "valve": true,
-		"agent_filter_chain": true, "catalina_agent_context_valve": true, "raw_websocket": true,
+		"listener": true, "filter": true, "valve": true, "proxy_valve": true,
+		"agent_filter_chain": true, "catalina_agent_context_valve": true,
+		"websocket": true, "raw_websocket": true,
 	},
 	"resin": {
-		"listener": true, "filter": true, "raw_websocket": true, "servlet": true, "agent_filter_chain": true,
+		"listener": true, "filter": true, "websocket": true, "raw_websocket": true, "servlet": true, "agent_filter_chain": true,
 	},
 	"resin2": {"filter": true, "servlet": true},
 	"weblogic": {
 		"listener": true, "jakarta_listener": true, "filter": true, "jakarta_filter": true,
-		"servlet": true, "jakarta_servlet": true, "raw_websocket": true, "jakarta_raw_websocket": true,
+		"servlet": true, "jakarta_servlet": true,
+		"websocket": true, "jakarta_websocket": true, "raw_websocket": true, "jakarta_raw_websocket": true,
+		"weblogic_agent_servlet_context": true,
 	},
-	"websphere": {"listener": true, "filter": true, "servlet": true, "raw_websocket": true},
+	"websphere": {
+		"listener": true, "filter": true, "servlet": true,
+		"websocket": true, "jakarta_websocket": true, "raw_websocket": true,
+		"was_agent_filter_manager": true,
+	},
 	"glassfish": {
 		"listener": true, "jakarta_listener": true, "filter": true, "jakarta_filter": true,
 		"valve": true, "jakarta_valve": true, "agent_filter_chain": true,
-		"catalina_agent_context_valve": true, "raw_websocket": true, "jakarta_raw_websocket": true,
+		"catalina_agent_context_valve": true,
+		"websocket":                    true, "jakarta_websocket": true, "raw_websocket": true, "jakarta_raw_websocket": true,
 	},
 	"tongweb": {
 		"listener": true, "jakarta_listener": true, "filter": true, "jakarta_filter": true,
 		"valve": true, "jakarta_valve": true, "agent_filter_chain": true,
-		"catalina_agent_context_valve": true, "raw_websocket": true, "jakarta_raw_websocket": true,
+		"catalina_agent_context_valve": true,
+		"websocket":                    true, "jakarta_websocket": true, "raw_websocket": true, "jakarta_raw_websocket": true,
 	},
 	"bes": {
 		"listener": true, "jakarta_listener": true, "filter": true, "jakarta_filter": true,
 		"valve": true, "jakarta_valve": true, "agent_filter_chain": true,
-		"catalina_agent_context_valve": true, "raw_websocket": true, "jakarta_raw_websocket": true,
+		"catalina_agent_context_valve": true,
+		"websocket":                    true, "jakarta_websocket": true, "raw_websocket": true, "jakarta_raw_websocket": true,
 	},
 	"inforsuite": {
 		"listener": true, "jakarta_listener": true, "filter": true, "jakarta_filter": true,
 		"valve": true, "jakarta_valve": true, "agent_filter_chain": true,
-		"catalina_agent_context_valve": true, "raw_websocket": true, "jakarta_raw_websocket": true,
+		"catalina_agent_context_valve": true,
+		"websocket":                    true, "jakarta_websocket": true, "raw_websocket": true, "jakarta_raw_websocket": true,
 	},
 	"apusic": {
-		"listener": true, "filter": true, "servlet": true, "agent_filter_chain": true, "raw_websocket": true,
+		"listener": true, "filter": true, "servlet": true, "agent_filter_chain": true,
+		"websocket": true, "raw_websocket": true,
 	},
-	"xxljob": {"xxljob_netty_handler": true},
+	"xxljob": {
+		"xxljob_netty_handler": true,
+		"xxljob_job_handler":   true,
+	},
+	"dubbo": {
+		"dubbo_filter":   true,
+		"triple_service": true,
+	},
+	"grpc": {
+		"grpc_interceptor": true,
+		"grpc_service":     true,
+	},
+	"quartz": {
+		"quartz_job": true,
+	},
 }
 
 func canonicalComponent(component string) string {
@@ -827,7 +901,7 @@ func validateCapabilityCombination(container, component string, targetJDK int, p
 	if !rePackerName.MatchString(packer) {
 		return fmt.Errorf("%w: unsupported_combination packer=%s", ErrInvalidInput, packer)
 	}
-	if targetJDK != 0 && targetJDK != 6 && targetJDK != 8 && targetJDK != 11 && targetJDK != 17 && targetJDK != 21 {
+	if targetJDK != 0 && targetJDK != 6 && targetJDK != 8 && targetJDK != 11 && targetJDK != 17 && targetJDK != 21 && targetJDK != 25 {
 		return fmt.Errorf("%w: unsupported_combination target_jdk=%d", ErrInvalidInput, targetJDK)
 	}
 	if !components[component] {
@@ -877,7 +951,11 @@ func validateProbeOptions(container, component string, probe *ProbeOptions) erro
 	if probe == nil || !probe.Enabled {
 		return nil
 	}
-	if container == "spring_webflux" || container == "xxljob" || strings.Contains(component, "agent") {
+	switch container {
+	case "spring_webflux", "spring_cloud_gateway", "xxljob", "dubbo", "grpc", "quartz":
+		return fmt.Errorf("%w: unsupported_combination probe unsupported for container=%s component=%s", ErrInvalidInput, container, component)
+	}
+	if strings.Contains(component, "agent") {
 		return fmt.Errorf("%w: unsupported_combination probe unsupported for container=%s component=%s", ErrInvalidInput, container, component)
 	}
 	method := strings.TrimSpace(probe.Method)

@@ -30,6 +30,7 @@ import {
   type SysInfoSnapshotData,
 } from '@/components/diagnostics/formatters';
 import { KeyValueList } from '@/components/diagnostics/KeyValueList';
+import { LinuxAuditPanel } from '@/components/diagnostics/LinuxAuditPanel';
 import { MemoryCharts, type DonutMetric } from '@/components/diagnostics/MemoryCharts';
 import { RawJsonPanel } from '@/components/diagnostics/RawJsonPanel';
 import { SnapshotDiffPanel } from '@/components/diagnostics/SnapshotDiffPanel';
@@ -2024,6 +2025,8 @@ export const DiagnosticsView: React.FC<Props> = ({
   const showStatusStrip =
     (historyLoading && !historyLoadedOnce) || snapshots.length > 0 || Boolean(latestRun);
   const latestSnapshotRel = snapshots[0] ? formatRelativeTime(snapshots[0].received_at, t) : '';
+  const isLinuxTarget =
+    (parsedBody?.host?.os_family || site.host_os?.os_family || '').toLowerCase() === 'linux';
 
   return (
     <div ref={rootRef} className="@container flex flex-col gap-6" data-testid="diagnostics-view">
@@ -2482,6 +2485,11 @@ export const DiagnosticsView: React.FC<Props> = ({
                         </span>
                       )}
                     </TabsTrigger>
+                    {(isLinuxTarget || activeTab === 'linux_audit') && (
+                      <TabsTrigger value="linux_audit" data-testid="diag-tab-linux-audit">
+                        {t('diag.tab_linux_audit')}
+                      </TabsTrigger>
+                    )}
                     <TabsTrigger value="raw" data-testid="diag-tab-raw">
                       {t('diag.tab_raw')}
                     </TabsTrigger>
@@ -2523,6 +2531,16 @@ export const DiagnosticsView: React.FC<Props> = ({
                     searchInputRef={capsSearchRef}
                   />
                 </TabsContent>
+
+                {(isLinuxTarget || activeTab === 'linux_audit') && (
+                  <TabsContent value="linux_audit">
+                    <LinuxAuditPanel
+                      siteId={site.id}
+                      offlineCachedMode={offlineCachedMode}
+                      isLinuxTarget={isLinuxTarget}
+                    />
+                  </TabsContent>
+                )}
 
                 <TabsContent value="raw">
                   <RawJsonPanel

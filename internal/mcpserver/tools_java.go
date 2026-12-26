@@ -237,6 +237,19 @@ type executeNativePEArgs struct {
 	TimeoutMS   uint32 `json:"timeout_ms,omitempty" jsonschema:"Timeout in milliseconds (default 10000, max 60000)"`
 }
 
+type javaExecNativeBOFArgs struct {
+	SiteID         string            `json:"site_id" jsonschema:"Target Java site ID (requires native:execute authorization)"`
+	BOFBytesB64    string            `json:"bof_bytes_b64,omitempty" jsonschema:"Base64 COFF BOF object file (.o) bytes (max 256 KiB inline)"`
+	BOFBytesHex    string            `json:"bof_bytes_hex,omitempty" jsonschema:"Hex COFF BOF object bytes (max 256 KiB inline)"`
+	BOFPath        string            `json:"bof_path,omitempty" jsonschema:"Target filesystem COFF BOF object path (max 16 MiB, checked against allowed_roots)"`
+	BOFEntry       string            `json:"bof_entry,omitempty" jsonschema:"Optional BOF entrypoint symbol name (default go)"`
+	Args           []javaexec.BOFArg `json:"args,omitempty" jsonschema:"Typed Beacon BOF arguments packed via BeaconDataPack"`
+	BOFArgsB64     string            `json:"bof_args_b64,omitempty" jsonschema:"Optional pre-packed Base64 BeaconDataPack argument buffer"`
+	StagingPath    string            `json:"staging_path,omitempty" jsonschema:"Optional writable non-noexec staging directory (checked against allowed_roots)"`
+	MemoryLoadMode string            `json:"memory_load_mode,omitempty" jsonschema:"Optional Linux memory load mode: auto (default), memfd, or disk"`
+	TimeoutMS      uint32            `json:"timeout_ms,omitempty" jsonschema:"Timeout in milliseconds (default 10000, max 60000)"`
+}
+
 type inspectJavaInstrumentationArgs struct {
 	SiteID      string `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:read authorization)"`
 	StagingPath string `json:"staging_path,omitempty" jsonschema:"Optional target staging directory path hint checked against allowed_roots"`
@@ -895,6 +908,57 @@ func (s *Server) javaJARAndJNATools() []ToolSpec {
 				resp, err := s.app.ExecuteNativePE(ctx, actor, args.SiteID, app.JavaNativePEInput{
 					PayloadB64: args.PayloadB64, PayloadHex: args.PayloadHex, PayloadPath: payloadPath,
 					ExportName: args.ExportName, StagingPath: stagingPath, TimeoutMS: args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return okToolResult(resp)
+			},
+		),
+		newToolSpec(
+			"java_exec_native_bof",
+			"Execute a Windows x86/x64 COFF Beacon Object File (BOF) inside the isolated Windows native helper process using BeaconDataPack arguments and BeaconOutput capture. Requires native:execute authorization.",
+			"java_code_exec",
+			app.ScopeNativeExecute,
+			[]string{"java.code_exec.native_bof", "mcp.java_exec_native_bof"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args javaExecNativeBOFArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				bofPath := strings.TrimSpace(args.BOFPath)
+				stagingPath := strings.TrimSpace(args.StagingPath)
+				allowedRoots, denied := s.authorizePluginTool(ctx, actor, "java_exec_native_bof", args.SiteID, bofPath, app.ScopeNativeExecute)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				for _, p := range []struct{ key, val string }{{"bof_path", bofPath}, {"staging_path", stagingPath}} {
+					if p.val != "" && len(allowedRoots) > 0 {
+						if err := checkJavaExecMCPAllowedRoots(p.val, allowedRoots); err != nil {
+							s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.java_exec_native_bof", args.SiteID, p.val, "path_not_allowed", &store.ActivityDetails{
+								Summary:    "MCP BOF " + p.key + " denied outside allowed_roots",
+								TargetPath: p.val,
+								Params:     map[string]any{p.key: p.val},
+								AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeNativeExecute, AllowedRoots: allowedRoots},
+								Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
+								HighRisk:   true,
+							})
+							return errToolResult(err), nil, nil
+						}
+					}
+				}
+				resp, err := s.app.ExecuteNativeBOF(ctx, actor, args.SiteID, app.JavaNativeBOFInput{
+					BOFBytesB64:    args.BOFBytesB64,
+					BOFBytesHex:    args.BOFBytesHex,
+					BOFPath:        bofPath,
+					BOFEntry:       args.BOFEntry,
+					Args:           args.Args,
+					BOFArgsB64:     args.BOFArgsB64,
+					StagingPath:    stagingPath,
+					MemoryLoadMode: args.MemoryLoadMode,
+					TimeoutMS:      args.TimeoutMS,
 				})
 				if err != nil {
 					if errors.Is(err, store.ErrNotFound) {

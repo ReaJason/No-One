@@ -80,28 +80,29 @@ func (e *TransportError) ErrorCode() string {
 }
 
 type EndpointConfig struct {
-	Endpoint          string
-	OperationURLs     []string
-	UploadURLs        []string
-	RouteStrategy     string
-	ProxyURL          string
-	DialContext       netdial.DialFunc
-	Stack             *netdial.EndpointStack
-	TLSVerify         bool
-	CACertPEM         string
-	TLSFingerprint    string
-	TLSJA3            string
-	CustomHeaders     map[string]string
-	CustomQueryParams map[string]string
-	TrafficProfile    *traffic.TrafficProfile
-	Timeout           time.Duration
-	Keys              envelope.DerivedKeys
-	EndpointID        [envelope.EndpointIDSize]byte
-	PreferredSuites   []envelope.CipherSuite
-	DuplexConcurrency int
-	LocalMuxHello     []byte
-	PolicyPayload     []byte
-	OnBootstrap       func(epID [envelope.EndpointIDSize]byte, stubBootID [8]byte)
+	Endpoint           string
+	OperationURLs      []string
+	UploadURLs         []string
+	RouteStrategy      string
+	ProxyURL           string
+	DialContext        netdial.DialFunc
+	Stack              *netdial.EndpointStack
+	TLSVerify          bool
+	CACertPEM          string
+	TLSFingerprint     string
+	TLSJA3             string
+	CustomHeaders      map[string]string
+	CustomQueryParams  map[string]string
+	TrafficProfile     *traffic.TrafficProfile
+	Timeout            time.Duration
+	Keys               envelope.DerivedKeys
+	EndpointID         [envelope.EndpointIDSize]byte
+	PreferredSuites    []envelope.CipherSuite
+	DuplexConcurrency  int
+	DuplexGraceTimeout time.Duration
+	LocalMuxHello      []byte
+	PolicyPayload      []byte
+	OnBootstrap        func(epID [envelope.EndpointIDSize]byte, stubBootID [8]byte)
 }
 
 type UnaryCarrier interface {
@@ -522,6 +523,20 @@ func applyProfileGateHeadersAndQuery(hdrs http.Header, query url.Values, cfg End
 		} else {
 			hdrs.Set("Cookie", joined)
 		}
+	}
+}
+
+func applyStickyCookiesToHeader(hdrs http.Header, reqURL *url.URL, stack *netdial.EndpointStack) {
+	if hdrs == nil || reqURL == nil || stack == nil || stack.StickyCookies() == nil {
+		return
+	}
+	sticky := stack.StickyCookies().CookiesForRequest(reqURL)
+	if len(sticky) == 0 {
+		return
+	}
+	merged := mergeCookieHeaderWithSticky(sticky, hdrs.Get("Cookie"), nil)
+	if merged != "" {
+		hdrs.Set("Cookie", merged)
 	}
 }
 

@@ -595,6 +595,13 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     required_scope: 'native:execute',
   },
   {
+    name: 'java_exec_native_bof',
+    description:
+      'Execute a Windows x86/x64 COFF Beacon Object File (BOF) inside the isolated Windows native helper',
+    category: 'java_code_exec',
+    required_scope: 'native:execute',
+  },
+  {
     name: 'inspect_java_instrumentation',
     description:
       'Inspect target JVM runtime instrumentation state (Instrumentation/JVMTI availability, channel, capabilities, and active ClassFileTransformers) without triggering disk bootstrap. Requires codeexec:read authorization.',
@@ -838,6 +845,17 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     description: 'Execute write SQL, DDL, or atomic statement batches on a saved connection',
     category: 'database',
     required_scope: 'db:write',
+  },
+  {
+    name: 'linux_priv_audit',
+    description: 'Run pure-Java Linux privilege escalation posture audit on a Linux Java site',
+    category: 'diagnostics',
+    required_scope: 'priv:read',
+  },
+  {
+    name: 'reverse_tunnel_manage',
+    description: 'List, create, start, stop, or delete reverse port-forwarding rules',
+    category: 'tunnel',
   },
 ];
 

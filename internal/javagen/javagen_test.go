@@ -962,7 +962,7 @@ func TestValidateOptions(t *testing.T) {
 			},
 		},
 		{
-			name: "tomcat upgrade rejected",
+			name: "tomcat upgrade valid",
 			opts: JavaOptions{
 				Container:    "tomcat",
 				Component:    "upgrade",
@@ -970,7 +970,6 @@ func TestValidateOptions(t *testing.T) {
 				Packer:       "class",
 				TrafficMatch: &TrafficMatch{Mode: "header", Name: "X-Gate", Value: "1"},
 			},
-			wantErr: true,
 		},
 		{
 			name: "valid tomcat raw websocket",
@@ -1247,7 +1246,7 @@ func TestValidateOptions(t *testing.T) {
 			},
 		},
 		{
-			name: "target_jdk 25 outside first release matrix",
+			name: "target_jdk 25 valid",
 			opts: JavaOptions{
 				Container:    "tomcat",
 				Component:    "jakarta_filter",
@@ -1255,7 +1254,6 @@ func TestValidateOptions(t *testing.T) {
 				Packer:       "jsp",
 				TrafficMatch: &TrafficMatch{Mode: "header", Name: "X-Gate", Value: "1"},
 			},
-			wantErr: true,
 		},
 		{
 			name: "target_jdk 26 above upper bound invalid",

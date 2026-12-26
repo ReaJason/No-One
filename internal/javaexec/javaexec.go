@@ -35,6 +35,7 @@ const (
 	RunnerLayerID        = "java.code_exec.snippet.runner"
 	JARHostLayerID       = "java.code_exec.jar.host"
 	JNAAdapterLayerID    = "java.code_exec.jna.adapter"
+	FFMAdapterLayerID    = "java.code_exec.ffm.adapter"
 	InstrumentLayerID    = "java.code_exec.instrument"
 	SecretsLayerID       = "java.code_exec.secrets"
 	NativeHelperID       = "native.loader.helper"
@@ -42,11 +43,16 @@ const (
 	PanelBytecode   = "bytecode"
 	PanelSnippet    = "snippet"
 	PanelJNA        = "jna"
+	PanelFFM        = "ffm"
 	PanelJAR        = "jar"
 	PanelInstrument = "instrument"
 	PanelSecrets    = "secrets"
 	PanelNative     = "native"
 	PanelHistory    = "history"
+
+	MemoryLoadAuto  = "auto"
+	MemoryLoadMemfd = "memfd"
+	MemoryLoadDisk  = "disk"
 
 	MaxBytecodeInlineBytes    = 512 * 1024
 	MaxBytecodeTotalBytes     = 2 * 1024 * 1024
@@ -573,8 +579,10 @@ func RecommendedTargetRelease(classMajor int) int {
 		return 11
 	case classMajor <= 64:
 		return 17
-	default:
+	case classMajor <= 68:
 		return 21
+	default:
+		return 25
 	}
 }
 

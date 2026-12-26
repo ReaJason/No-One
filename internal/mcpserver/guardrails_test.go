@@ -343,6 +343,7 @@ func pluginToolArgsForSite(siteID string) map[string]map[string]any {
 		"unload_java_jar":                 {"site_id": siteID, "jar_id": "jar_1"},
 		"execute_native_shellcode":        {"site_id": siteID, "payload_hex": "90", "declared_os": "linux", "declared_arch": "x86_64", "declared_bits": "64"},
 		"execute_native_pe":               {"site_id": siteID, "payload_hex": "4d5a"},
+		"java_exec_native_bof":            {"site_id": siteID, "bof_bytes_hex": "90"},
 		"inspect_java_instrumentation":    {"site_id": siteID},
 		"manage_java_instrumentation":     {"site_id": siteID, "action": "jpms_open"},
 		"harvest_java_secrets":            {"site_id": siteID},
@@ -372,6 +373,7 @@ func pluginToolArgsForSite(siteID string) map[string]map[string]any {
 		"get_site_privilege_status":       {"site_id": siteID},
 		"elevate_site":                    {"site_id": siteID},
 		"unelevate_site":                  {"site_id": siteID},
+		"linux_priv_audit":                {"site_id": siteID},
 		"list_plugins":                    {"site_id": siteID},
 		"load_plugin":                     {"site_id": siteID, "builtin_id": "diag.sys_info"},
 		"exec_plugin":                     {"site_id": siteID, "plugin_id": "custom.probe"},
@@ -1168,6 +1170,7 @@ func TestBuiltinPluginsCoveredByMCPTools(t *testing.T) {
 		assets.PluginIDBytecodeLoader:       {"run_target_toolkit", "run_java_bytecode"},
 		assets.PluginIDShiroKey:             {"run_target_toolkit"},
 		assets.PluginIDPrivCore:             {"get_site_privilege_status", "elevate_site", "unelevate_site"},
+		assets.PluginIDLinuxPrivAudit:       {"linux_priv_audit"},
 		assets.PluginIDDBManager:            {"db_list_connections", "db_inspect", "db_query", "db_execute"},
 		assets.PluginIDDBInspector:          {"db_inspect"},
 	}
@@ -1472,8 +1475,8 @@ func TestMCPDatabaseToolsCountReadOnlyAndAllowedRoots(t *testing.T) {
 	if dbTools != 4 {
 		t.Fatalf("database MCP tools = %d, want 4", dbTools)
 	}
-	if got := len(mcpSrv.Tools()); got != 90 {
-		t.Fatalf("total MCP tools = %d, want 90", got)
+	if got := len(mcpSrv.Tools()); got != 93 {
+		t.Fatalf("total MCP tools = %d, want 93", got)
 	}
 	if got := len(app.AllMCPPluginScopes()); got != 19 {
 		t.Fatalf("total MCP scopes = %d, want 19", got)

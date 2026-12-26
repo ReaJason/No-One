@@ -165,8 +165,14 @@ func (s *Store) seedBuiltinCapabilities() error {
 		{
 			PluginID: "priv.core", Version: "1.0.0",
 			RiskLevel: "critical", ExecutionMode: "in_process_payload",
-			SupportedRuntimes: []string{"dotnet"},
+			SupportedRuntimes: []string{"dotnet", "java"},
 			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string"},"capability_id":{"type":"string"},"cmd":{"type":"string"}}}`,
+		},
+		{
+			PluginID: "linux.priv_audit", Version: "1.0.0",
+			RiskLevel: "read_only", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"java"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["all","capabilities","mounts","suid_sudo","k8s_rbac","cloud_imds"]},"checks":{"type":"array","items":{"type":"string"}},"timeout_ms":{"type":"integer","minimum":1000,"maximum":25000},"probe_k8s_api":{"type":"boolean"},"probe_imds":{"type":"boolean"}}}`,
 		},
 		{
 			PluginID: "net.port_scan", Version: "1.0.0",
@@ -202,7 +208,7 @@ func (s *Store) seedBuiltinCapabilities() error {
 			PluginID: "java.container", Version: "1.1.0",
 			RiskLevel: "critical", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java"},
-			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["list","remove"]},"context_path":{"type":"string"},"type":{"type":"string","enum":["servlet","filter","listener","valve","customizer","websocket","interceptor","controller","webflux_filter","webflux_handler_method","webflux_handler_function","netty_handler","agent"]},"scope":{"type":"string"},"name":{"type":"string"},"class_name":{"type":"string"},"force":{"type":"boolean"}}}`,
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["list","remove"]},"context_path":{"type":"string"},"type":{"type":"string","enum":["servlet","filter","listener","valve","customizer","websocket","upgrade","handler","interceptor","controller","webflux_filter","webflux_handler_method","webflux_handler_function","scg_global_filter","netty_handler","dubbo_filter","triple_service","grpc_interceptor","grpc_service","xxljob_job_handler","quartz_job","agent","transformer"]},"scope":{"type":"string"},"name":{"type":"string"},"class_name":{"type":"string"},"force":{"type":"boolean"}}}`,
 		},
 		{
 			PluginID: "dotnet.container.probe", Version: "1.0.0",

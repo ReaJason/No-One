@@ -93,6 +93,7 @@ func TestResolveCodeExecLayersAndSlimJNAJars(t *testing.T) {
 		assets.PluginIDJavaCodeExecSnippetRunner,
 		assets.PluginIDJavaCodeExecJarHost,
 		assets.PluginIDJavaCodeExecJnaAdapter,
+		assets.PluginIDJavaCodeExecFfmAdapter,
 		assets.PluginIDNativeLoaderHelper,
 	} {
 		payload, err := assets.ResolveCodeExecLayer(layerID)

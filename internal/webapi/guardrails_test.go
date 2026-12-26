@@ -326,6 +326,8 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/java-container":                             {http.MethodPost, "/api/sites/missing-site/java-container", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-container/remove":                      {http.MethodPost, "/api/sites/missing-site/java-container/remove", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/java-container/history":                      {http.MethodGet, "/api/sites/missing-site/java-container/history", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/linux-audit":                                {http.MethodPost, "/api/sites/missing-site/linux-audit", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/linux-audit/history":                         {http.MethodGet, "/api/sites/missing-site/linux-audit/history", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/dotnet-container":                           {http.MethodPost, "/api/sites/missing-site/dotnet-container", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/dotnet-container/remove":                    {http.MethodPost, "/api/sites/missing-site/dotnet-container/remove", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/dotnet-container/history":                    {http.MethodGet, "/api/sites/missing-site/dotnet-container/history", "", "", http.StatusNotFound, "not_found"},
@@ -360,6 +362,7 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/java-exec/native/probe":                     {http.MethodPost, "/api/sites/missing-site/java-exec/native/probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-exec/native/shellcode":                 {http.MethodPost, "/api/sites/missing-site/java-exec/native/shellcode", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-exec/native/pe":                        {http.MethodPost, "/api/sites/missing-site/java-exec/native/pe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-exec/native/bof":                       {http.MethodPost, "/api/sites/missing-site/java-exec/native/bof", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-exec/instrument/status":                {http.MethodPost, "/api/sites/missing-site/java-exec/instrument/status", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-exec/instrument":                       {http.MethodPost, "/api/sites/missing-site/java-exec/instrument", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-exec/secrets":                          {http.MethodPost, "/api/sites/missing-site/java-exec/secrets", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
@@ -410,6 +413,9 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/files/transfers/{taskId}/save-desktop":      {http.MethodPost, "/api/sites/missing-site/files/transfers/missing-task/save-desktop", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/cmd/exec":                                   {http.MethodPost, "/api/sites/missing-site/cmd/exec", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/cmd/history":                                 {http.MethodGet, "/api/sites/missing-site/cmd/history", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/terminal/pty":                                {http.MethodGet, "/api/sites/missing-site/terminal/pty?cols=bad", "", "", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/terminal/pty/{ptyId}/resize":                {http.MethodPost, "/api/sites/missing-site/terminal/pty/missing-pty/resize", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"DELETE /api/sites/{id}/terminal/pty/{ptyId}":                     {http.MethodDelete, "/api/sites/missing-site/terminal/pty/missing-pty", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/privilege":                                   {http.MethodGet, "/api/sites/missing-site/privilege", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/privilege/elevate":                          {http.MethodPost, "/api/sites/missing-site/privilege/elevate", `{}`, "application/json", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/privilege/unelevate":                        {http.MethodPost, "/api/sites/missing-site/privilege/unelevate", "", "", http.StatusNotFound, "not_found"},
@@ -462,6 +468,10 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"DELETE /api/tunnel-proxies/{id}":                                 {http.MethodDelete, "/api/tunnel-proxies/missing-proxy", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/tunnel-proxies/{id}/start":                             {http.MethodPost, "/api/tunnel-proxies/missing-proxy/start", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/tunnel-proxies/{id}/stop":                              {http.MethodPost, "/api/tunnel-proxies/missing-proxy/stop", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/reverse-tunnels":                                       {http.MethodPost, "/api/reverse-tunnels", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"DELETE /api/reverse-tunnels/{id}":                                {http.MethodDelete, "/api/reverse-tunnels/missing-rtun", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/reverse-tunnels/{id}/start":                            {http.MethodPost, "/api/reverse-tunnels/missing-rtun/start", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/reverse-tunnels/{id}/stop":                             {http.MethodPost, "/api/reverse-tunnels/missing-rtun/stop", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/mcp/start":                                             {http.MethodPost, "/api/mcp/start", `{"address":"0.0.0.0:18765"}`, "application/json", http.StatusBadRequest, "mcp_start_failed"},
 		"PATCH /api/mcp/key":                                              {http.MethodPatch, "/api/mcp/key", `{"status":"disabled"}`, "application/json", http.StatusPreconditionFailed, "mcp_key_not_configured"},
 		"PUT /api/mcp/permissions/{siteId}":                               {http.MethodPut, "/api/mcp/permissions/missing-site", `{"scopes":["file:read"]}`, "application/json", http.StatusNotFound, "not_found"},
@@ -490,6 +500,7 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"GET /api/tunnel/settings":         true,
 		"GET /api/tunnel-proxies":          true,
 		"GET /api/tunnel/metrics":          true,
+		"GET /api/reverse-tunnels":         true,
 		"GET /api/mcp/status":              true,
 		"POST /api/mcp/stop":               true,
 		"GET /api/mcp/key":                 true,
@@ -584,17 +595,18 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 	}
 
 	var (
-		groupID        string
-		profileID      string
-		siteID         string
-		shareLink      string
-		dbConnID       string
-		dbSavedQID     string
-		dbExportID     = "missing-export-job"
-		cidrTaskID     string
-		httpDlTaskID   string
-		historyEntryID string
-		tunnelProxyID  string
+		groupID         string
+		profileID       string
+		siteID          string
+		shareLink       string
+		dbConnID        string
+		dbSavedQID      string
+		dbExportID      = "missing-export-job"
+		cidrTaskID      string
+		httpDlTaskID    string
+		historyEntryID  string
+		tunnelProxyID   string
+		reverseTunnelID string
 	)
 	tunnelOutlet, err := svc.CreateSite(ctx, app.CreateSiteInput{
 		Name:     "AuditTunnelOutlet",
@@ -869,6 +881,15 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/cmd/exec": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/cmd/exec", []byte(`{"command":"id"}`), "application/json")
 		},
+		"GET /api/sites/{id}/terminal/pty": func() {
+			_ = send(http.MethodGet, "/api/sites/"+siteID+"/terminal/pty", nil, "")
+		},
+		"POST /api/sites/{id}/terminal/pty/{ptyId}/resize": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/terminal/pty/missing-pty/resize", []byte(`{"cols":80,"rows":24}`), "application/json")
+		},
+		"DELETE /api/sites/{id}/terminal/pty/{ptyId}": func() {
+			_ = send(http.MethodDelete, "/api/sites/"+siteID+"/terminal/pty/missing-pty", nil, "")
+		},
 		"GET /api/sites/{id}/privilege": func() {
 			_ = send(http.MethodGet, "/api/sites/"+siteID+"/privilege", nil, "")
 		},
@@ -981,6 +1002,9 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/java-container/remove": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-container/remove", []byte(`{"type":"filter","context_path":"/","name":"probe"}`), "application/json")
 		},
+		"POST /api/sites/{id}/linux-audit": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/linux-audit", []byte(`{}`), "application/json")
+		},
 		"POST /api/sites/{id}/dotnet-container": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-container", []byte(`{}`), "application/json")
 		},
@@ -1088,6 +1112,9 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		},
 		"POST /api/sites/{id}/java-exec/native/pe": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/native/pe", []byte(`{"payload_path":"/tmp/missing.exe"}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-exec/native/bof": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/native/bof", []byte(`{"bof_bytes_hex":"90"}`), "application/json")
 		},
 		"POST /api/sites/{id}/java-exec/instrument/status": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/instrument/status", []byte(`{}`), "application/json")
@@ -1349,6 +1376,34 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 				t.Fatalf("DELETE /api/tunnel-proxies/{id} status = %d: %s", rec.Code, rec.Body.String())
 			}
 		},
+		"POST /api/reverse-tunnels": func() {
+			rec := send(http.MethodPost, "/api/reverse-tunnels", []byte(`{"name":"AuditRTun","site_id":"`+tunnelOutlet.ID+`","remote_bind_host":"127.0.0.1","remote_bind_port":18881,"local_target_host":"127.0.0.1","local_target_port":8080,"enabled":false}`), "application/json")
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("POST /api/reverse-tunnels status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				ReverseTunnel struct {
+					ID string `json:"id"`
+				} `json:"reverse_tunnel"`
+			}
+			_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+			reverseTunnelID = resp.ReverseTunnel.ID
+		},
+		"POST /api/reverse-tunnels/{id}/start": func() {
+			_ = send(http.MethodPost, "/api/reverse-tunnels/"+reverseTunnelID+"/start", []byte(`{}`), "application/json")
+		},
+		"POST /api/reverse-tunnels/{id}/stop": func() {
+			rec := send(http.MethodPost, "/api/reverse-tunnels/"+reverseTunnelID+"/stop", []byte(`{}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/reverse-tunnels/{id}/stop status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"DELETE /api/reverse-tunnels/{id}": func() {
+			rec := send(http.MethodDelete, "/api/reverse-tunnels/"+reverseTunnelID, nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("DELETE /api/reverse-tunnels/{id} status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
 		"POST /api/mcp/start": func() {
 			rec := send(http.MethodPost, "/api/mcp/start", []byte(`{"address":"127.0.0.1:0"}`), "application/json")
 			if rec.Code != http.StatusOK {
@@ -1452,6 +1507,9 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/files/transfers/{taskId}/cancel",
 		"POST /api/sites/{id}/files/transfers/{taskId}/retry",
 		"POST /api/sites/{id}/cmd/exec",
+		"GET /api/sites/{id}/terminal/pty",
+		"POST /api/sites/{id}/terminal/pty/{ptyId}/resize",
+		"DELETE /api/sites/{id}/terminal/pty/{ptyId}",
 		"GET /api/sites/{id}/privilege",
 		"POST /api/sites/{id}/privilege/elevate",
 		"POST /api/sites/{id}/privilege/unelevate",
@@ -1477,6 +1535,7 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/procnet",
 		"POST /api/sites/{id}/java-container",
 		"POST /api/sites/{id}/java-container/remove",
+		"POST /api/sites/{id}/linux-audit",
 		"POST /api/sites/{id}/dotnet-container",
 		"POST /api/sites/{id}/dotnet-container/remove",
 		"POST /api/sites/{id}/dotnet-native/probe",
@@ -1509,6 +1568,7 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/java-exec/native/probe",
 		"POST /api/sites/{id}/java-exec/native/shellcode",
 		"POST /api/sites/{id}/java-exec/native/pe",
+		"POST /api/sites/{id}/java-exec/native/bof",
 		"POST /api/sites/{id}/java-exec/instrument/status",
 		"POST /api/sites/{id}/java-exec/instrument",
 		"POST /api/sites/{id}/java-exec/secrets",
@@ -1555,6 +1615,10 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/tunnel-proxies/{id}/start",
 		"POST /api/tunnel-proxies/{id}/stop",
 		"DELETE /api/tunnel-proxies/{id}",
+		"POST /api/reverse-tunnels",
+		"POST /api/reverse-tunnels/{id}/start",
+		"POST /api/reverse-tunnels/{id}/stop",
+		"DELETE /api/reverse-tunnels/{id}",
 		"POST /api/mcp/start",
 		"POST /api/mcp/stop",
 		"POST /api/mcp/key/rotate",

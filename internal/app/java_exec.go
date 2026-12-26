@@ -84,6 +84,9 @@ type JavaExecProbeData struct {
 	StagingWritable          bool                       `json:"staging_writable"`
 	StagingNoExec            string                     `json:"staging_noexec,omitempty"`
 	JNAStatus                string                     `json:"jna_status,omitempty"`
+	FFMSupported             bool                       `json:"ffm_supported"`
+	FFMAvailable             bool                       `json:"ffm_available"`
+	FFMStatus                string                     `json:"ffm_status,omitempty"`
 	ActiveJARs               int                        `json:"active_jars"`
 	ActiveUploads            int                        `json:"active_uploads"`
 	ActiveJNAHandles         int                        `json:"active_jna_handles"`
@@ -922,6 +925,9 @@ func (s *Service) ProbeJavaCodeExec(ctx context.Context, actor Actor, siteID, st
 		StagingWritable:          m["staging_writable"] == "1",
 		StagingNoExec:            m["staging_noexec"],
 		JNAStatus:                m["jna_status"],
+		FFMSupported:             m["ffm_supported"] == "1",
+		FFMAvailable:             m["ffm_available"] == "1",
+		FFMStatus:                m["ffm_status"],
 		ActiveJARs:               activeJARs,
 		ActiveUploads:            activeUploads,
 		ActiveJNAHandles:         activeJNAHandles,

@@ -193,3 +193,38 @@ func TestExecTimeoutAndPluginErrorMapping(t *testing.T) {
 		}
 	}
 }
+
+func TestExecBackendSelectionAndFallbackReason(t *testing.T) {
+	client, calls := newLocalNNEPExecServer(t, func(args map[string][]byte) map[string][]byte {
+		return map[string][]byte{
+			"ok":              []byte("1"),
+			"exit_code":       []byte("0"),
+			"stdout":          []byte("ok\n"),
+			"backend":         []byte("fork_and_exec"),
+			"fallback_reason": []byte("process_builder_blocked"),
+		}
+	})
+
+	resp, err := client.Exec(ExecRequest{
+		Cmd:     "id",
+		Backend: "Fork-And-Exec",
+	})
+	if err != nil {
+		t.Fatalf("Exec with backend: %v", err)
+	}
+	if resp.Backend != "fork_and_exec" || resp.FallbackReason != "process_builder_blocked" {
+		t.Fatalf("unexpected ExecResponse backend/fallback: %+v", resp)
+	}
+	if got := string((*calls)[0].args["backend"]); got != BackendForkAndExec {
+		t.Fatalf("forwarded backend = %q, want %q", got, BackendForkAndExec)
+	}
+
+	if _, err := client.Exec(ExecRequest{Cmd: "id", Backend: "unknown_backend"}); err == nil {
+		t.Fatal("expected invalid_backend error")
+	} else {
+		var execErr *Error
+		if !errors.As(err, &execErr) || execErr.Code != "invalid_backend" {
+			t.Fatalf("err = %v, want invalid_backend", err)
+		}
+	}
+}

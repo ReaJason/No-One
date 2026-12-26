@@ -23,8 +23,13 @@ export function isJavaProbeUnsupported(
 ): boolean {
   return (
     container === 'spring_webflux' ||
+    container === 'spring_cloud_gateway' ||
     container === 'xxljob' ||
+    container === 'dubbo' ||
+    container === 'grpc' ||
+    container === 'quartz' ||
     component === 'xxljob_netty_handler' ||
+    component === 'xxljob_job_handler' ||
     component.includes('agent')
   );
 }
