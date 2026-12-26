@@ -169,13 +169,11 @@ func TestConcurrentReadsDuringActiveWriteTransaction(t *testing.T) {
 	errCh := make(chan error, 16)
 
 	runRead := func(name string, fn func() error) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if err := fn(); err != nil {
 				errCh <- fmt.Errorf("%s: %w", name, err)
 			}
-		}()
+		})
 	}
 
 	runRead("CountActivityFiltered", func() error {
@@ -311,6 +309,7 @@ func TestVacuumIntoConcurrentlyWithReadsAndWrites(t *testing.T) {
 		_ = tx.Rollback()
 		t.Fatalf("PrepareContext: %v", err)
 	}
+	defer stmt.Close()
 	payload := fmt.Sprintf(`{"summary":%q}`, strings.Repeat("x", 512))
 	baseTime := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	for i := range 200 {
@@ -320,12 +319,10 @@ func TestVacuumIntoConcurrentlyWithReadsAndWrites(t *testing.T) {
 			fmt.Sprintf("vac-req-%04d", i),
 			payload,
 		); err != nil {
-			_ = stmt.Close()
 			_ = tx.Rollback()
 			t.Fatalf("seed row %d: %v", i, err)
 		}
 	}
-	_ = stmt.Close()
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
@@ -365,9 +362,7 @@ func TestVacuumIntoConcurrentlyWithReadsAndWrites(t *testing.T) {
 	}
 
 	// Concurrent writer
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for i := 0; ; i++ {
 			select {
 			case <-stop:
@@ -380,7 +375,7 @@ func TestVacuumIntoConcurrentlyWithReadsAndWrites(t *testing.T) {
 				writeOps.Add(1)
 			}
 		}
-	}()
+	})
 
 	exportPath := filepath.Join(dir, "exported.db")
 	if err := s.VacuumInto(ctx, exportPath); err != nil {
@@ -456,6 +451,7 @@ func BenchmarkConcurrentReadsDuringWrites(b *testing.B) {
 			_ = tx.Rollback()
 			b.Fatalf("PrepareContext: %v", err)
 		}
+		defer stmt.Close()
 		baseTime := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 		for i := range 500 {
 			if _, err := stmt.ExecContext(ctx,
@@ -463,12 +459,10 @@ func BenchmarkConcurrentReadsDuringWrites(b *testing.B) {
 				baseTime.Add(time.Duration(i)*time.Second).Format(time.RFC3339Nano),
 				fmt.Sprintf("bench-req-%04d", i),
 			); err != nil {
-				_ = stmt.Close()
 				_ = tx.Rollback()
 				b.Fatalf("seed row %d: %v", i, err)
 			}
 		}
-		_ = stmt.Close()
 		if err := tx.Commit(); err != nil {
 			b.Fatalf("Commit: %v", err)
 		}
@@ -485,9 +479,7 @@ func BenchmarkConcurrentReadsDuringWrites(b *testing.B) {
 		// Background writer holding short write transactions to simulate CIDR scan progress updates.
 		stopWriter := make(chan struct{})
 		var writerWg sync.WaitGroup
-		writerWg.Add(1)
-		go func() {
-			defer writerWg.Done()
+		writerWg.Go(func() {
 			for i := 1; ; i++ {
 				select {
 				case <-stopWriter:
@@ -505,7 +497,7 @@ func BenchmarkConcurrentReadsDuringWrites(b *testing.B) {
 					_ = wtx.Commit()
 				}
 			}
-		}()
+		})
 
 		var mu sync.Mutex
 		latencies := make([]time.Duration, 0, b.N)

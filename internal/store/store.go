@@ -1544,9 +1544,9 @@ func (s *Store) SetSiteCredentialBound(ctx context.Context, siteID string, bound
 	return nil
 }
 
-func (s *Store) UpdateSiteRuntime(ctx context.Context, siteID, runtime string) error {
+func (s *Store) UpdateSiteRuntime(ctx context.Context, siteID, siteRuntime string) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE sites SET runtime = ? WHERE id = ?`, runtime, siteID,
+		`UPDATE sites SET runtime = ? WHERE id = ?`, siteRuntime, siteID,
 	)
 	if err != nil {
 		return err
