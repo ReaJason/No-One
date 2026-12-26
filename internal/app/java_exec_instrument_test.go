@@ -25,45 +25,27 @@ import (
 	"noone/internal/javaexec"
 )
 
+func isJDK8Javac(javacBin string) bool {
+	if _, err := os.Stat(javacBin); err != nil {
+		return false
+	}
+	out, err := exec.Command(javacBin, "-version").CombinedOutput()
+	return err == nil && strings.Contains(string(out), "1.8.")
+}
+
 func findJDK8HomeForInstrumentTest(t *testing.T) string {
 	t.Helper()
+	javacName := "javac"
+	if runtime.GOOS == "windows" {
+		javacName = "javac.exe"
+	}
 	candidates := []string{
 		os.Getenv("JDK8_HOME"),
 		"/Library/Java/JavaVirtualMachines/jdk-1.8.jdk/Contents/Home",
 		"/Library/Java/JavaVirtualMachines/zulu-8.jdk/Contents/Home",
 	}
-	for _, c := range candidates {
-		if c == "" {
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(c, "bin", "javac")); err == nil {
-			return c
-		}
-	}
 	if runtime.GOOS == "darwin" {
-		if out, err := exec.Command("/usr/libexec/java_home", "-v", "1.8").Output(); err == nil {
-			p := strings.TrimSpace(string(out))
-			if p != "" {
-				if _, statErr := os.Stat(filepath.Join(p, "bin", "javac")); statErr == nil {
-					return p
-				}
-			}
-		}
-	}
-	return ""
-}
-
-func findModernJDKHomeForInstrumentTest(t *testing.T) string {
-	t.Helper()
-	candidates := []string{
-		os.Getenv("JAVA_HOME"),
-		"/Users/reajason/.local/share/mise/installs/java/temurin-17.0.17+10",
-	}
-	if p, err := exec.LookPath("java"); err == nil {
-		candidates = append(candidates, filepath.Dir(filepath.Dir(p)))
-	}
-	if runtime.GOOS == "darwin" {
-		if out, err := exec.Command("/usr/libexec/java_home", "-v", "11+").Output(); err == nil {
+		if out, err := exec.Command("/usr/libexec/java_home", "-v", "1.8", "--failfast").Output(); err == nil {
 			candidates = append(candidates, strings.TrimSpace(string(out)))
 		}
 	}
@@ -71,7 +53,35 @@ func findModernJDKHomeForInstrumentTest(t *testing.T) string {
 		if c == "" {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(c, "bin", "javac")); err == nil {
+		if isJDK8Javac(filepath.Join(c, "bin", javacName)) {
+			return c
+		}
+	}
+	return ""
+}
+
+func findModernJDKHomeForInstrumentTest(t *testing.T) string {
+	t.Helper()
+	javacName := "javac"
+	if runtime.GOOS == "windows" {
+		javacName = "javac.exe"
+	}
+	candidates := []string{
+		os.Getenv("JAVA_HOME"),
+	}
+	if p, err := exec.LookPath("java"); err == nil {
+		candidates = append(candidates, filepath.Dir(filepath.Dir(p)))
+	}
+	if runtime.GOOS == "darwin" {
+		if out, err := exec.Command("/usr/libexec/java_home", "-v", "11+", "--failfast").Output(); err == nil {
+			candidates = append(candidates, strings.TrimSpace(string(out)))
+		}
+	}
+	for _, c := range candidates {
+		if c == "" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(c, "bin", javacName)); err == nil {
 			return c
 		}
 	}

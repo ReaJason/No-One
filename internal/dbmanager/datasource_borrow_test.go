@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -1434,21 +1435,34 @@ public class BorrowHarness {
 
 func findJDK8Tools(t *testing.T) (string, string) {
 	t.Helper()
-	if j8Home := strings.TrimSpace(os.Getenv("JDK8_HOME")); j8Home != "" {
-		jc := filepath.Join(j8Home, "bin", "javac")
-		jv := filepath.Join(j8Home, "bin", "java")
-		if _, err := os.Stat(jc); err == nil {
-			return jc, jv
+	javacName, javaName := "javac", "java"
+	if runtime.GOOS == "windows" {
+		javacName, javaName = "javac.exe", "java.exe"
+	}
+	candidates := []string{
+		strings.TrimSpace(os.Getenv("JDK8_HOME")),
+		"/Library/Java/JavaVirtualMachines/jdk-1.8.jdk/Contents/Home",
+		"/Library/Java/JavaVirtualMachines/zulu-8.jdk/Contents/Home",
+	}
+	if runtime.GOOS == "darwin" {
+		if out, err := exec.Command("/usr/libexec/java_home", "-v", "1.8", "--failfast").Output(); err == nil {
+			candidates = append(candidates, strings.TrimSpace(string(out)))
 		}
 	}
-	if out, err := exec.Command("/usr/libexec/java_home", "-v", "1.8").Output(); err == nil {
-		home := strings.TrimSpace(string(out))
-		if home != "" {
-			jc := filepath.Join(home, "bin", "javac")
-			jv := filepath.Join(home, "bin", "java")
-			if _, err := os.Stat(jc); err == nil {
-				return jc, jv
-			}
+	for _, home := range candidates {
+		if home == "" {
+			continue
+		}
+		jc := filepath.Join(home, "bin", javacName)
+		jv := filepath.Join(home, "bin", javaName)
+		if _, err := os.Stat(jc); err != nil {
+			continue
+		}
+		if _, err := os.Stat(jv); err != nil {
+			continue
+		}
+		if verOut, verErr := exec.Command(jc, "-version").CombinedOutput(); verErr == nil && strings.Contains(string(verOut), "1.8.") {
+			return jc, jv
 		}
 	}
 	return "", ""
