@@ -127,6 +127,7 @@ export const ActivityFiltersBar: React.FC<Props> = ({
           <Input
             size="sm"
             value={filters.requestId}
+            aria-label={t('local.search_audit_placeholder')}
             placeholder={t('local.search_audit_placeholder')}
             data-testid="activity-request-id-filter"
             className="ps-8 pe-8 font-mono text-xs"

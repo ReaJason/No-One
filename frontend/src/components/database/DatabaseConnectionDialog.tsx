@@ -916,6 +916,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                     autoComplete="off"
                     value={pasteRaw}
                     onChange={(e) => setPasteRaw(e.target.value)}
+                    aria-label={t('db.conn_paste_title')}
                     placeholder={t('db.conn_paste_placeholder')}
                     className="min-w-0 flex-1 font-mono text-xs"
                     data-testid="db-conn-paste-input"

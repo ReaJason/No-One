@@ -310,6 +310,7 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
                   <InputGroupInput
                     value={fieldFilter}
                     onChange={(e) => setFieldFilter(e.target.value)}
+                    aria-label={t('db.inspector_filter_fields')}
                     placeholder={t('db.inspector_filter_fields')}
                     data-testid="db-inspector-field-filter"
                   />
@@ -374,6 +375,7 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
                         </div>
                       ) : editable && onEditField ? (
                         <Textarea
+                          aria-label={colName}
                           value={isNull ? '' : String(val)}
                           placeholder={isNull ? 'NULL' : ''}
                           rows={String(val || '').includes('\n') ? 3 : 1}
@@ -477,6 +479,7 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
                   size="sm"
                   value={payloadSearch}
                   onChange={(e) => setPayloadSearch(e.target.value)}
+                  aria-label={t('db.search_json_placeholder')}
                   placeholder={t('db.search_json_placeholder')}
                   className="h-7 text-xs"
                 />
@@ -701,6 +704,7 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
                 size="sm"
                 value={driverUploadDir}
                 onChange={(e) => setDriverUploadDir(e.target.value)}
+                aria-label={t('db.driver_dir_label')}
                 placeholder="/tmp/noone-drivers"
                 className="h-7 font-mono text-xs"
                 data-testid="db-driver-upload-dir-input"

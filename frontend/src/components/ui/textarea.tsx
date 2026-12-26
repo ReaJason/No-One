@@ -1,15 +1,20 @@
 import * as React from 'react';
 import { cn } from 'cn';
 
-import { useFieldDescribedBy } from '@/components/ui/field';
+import { useFieldControl } from '@/components/ui/field';
 import { ScrollBarOverlay } from '@/components/ui/scroll-area';
 
 function Textarea({
   className,
+  id,
   'aria-describedby': ariaDescribedBy,
   ...props
 }: React.ComponentProps<'textarea'>) {
-  const describedBy = useFieldDescribedBy(ariaDescribedBy);
+  const { id: resolvedId, describedBy } = useFieldControl({
+    id,
+    describedBy: ariaDescribedBy,
+    mode: 'htmlFor',
+  });
   const [el, setEl] = React.useState<HTMLTextAreaElement | null>(null);
   const fillsFlex = typeof className === 'string' && className.includes('flex-1');
 
@@ -17,6 +22,7 @@ function Textarea({
     <div className={cn('noone-scroll-host relative flex w-full', fillsFlex && 'min-h-0 flex-1')}>
       <textarea
         ref={setEl}
+        id={resolvedId}
         data-slot="textarea"
         aria-describedby={describedBy}
         className={cn(

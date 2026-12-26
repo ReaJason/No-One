@@ -3,17 +3,33 @@ import { Radio as RadioPrimitive } from '@base-ui/react/radio';
 import { RadioGroup as RadioGroupPrimitive } from '@base-ui/react/radio-group';
 import { cn } from 'cn';
 
-import { mergeAriaDescribedBy, useFieldDescribedBy } from '@/components/ui/field';
+import { mergeAriaDescribedBy, useFieldControl } from '@/components/ui/field';
 
 function RadioGroup<Value = string>({
   className,
+  id,
+  'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledBy,
   'aria-describedby': ariaDescribedBy,
   ...props
 }: RadioGroupPrimitive.Props<Value>) {
-  const describedBy = useFieldDescribedBy(ariaDescribedBy);
+  const {
+    id: resolvedId,
+    describedBy,
+    labelledBy,
+  } = useFieldControl({
+    id,
+    describedBy: ariaDescribedBy,
+    ariaLabel,
+    ariaLabelledBy,
+    mode: 'aria-labelledby',
+  });
   return (
     <RadioGroupPrimitive
+      id={resolvedId}
       data-slot="radio-group"
+      aria-label={ariaLabel}
+      aria-labelledby={labelledBy}
       aria-describedby={describedBy}
       className={cn('grid gap-3', className)}
       {...props}

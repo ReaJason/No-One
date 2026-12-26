@@ -1149,6 +1149,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                 size="sm"
                 value={historySearch}
                 onChange={(e) => setHistorySearch(e.target.value)}
+                aria-label={t('repeater.history_search_placeholder')}
                 placeholder={t('repeater.history_search_placeholder')}
                 className={cn('ps-8 text-xs', historySearch && 'pe-8')}
                 data-testid="http-repeater-history-search"
@@ -1300,6 +1301,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                     void handleSend();
                   }
                 }}
+                aria-label={t('repeater.url_label')}
                 placeholder={t('repeater.url_placeholder')}
                 className="min-w-[200px] flex-1 font-mono text-xs"
                 data-testid="http-repeater-url-input"
@@ -1474,6 +1476,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                           <TableRow key={row.id || idx}>
                             <TableCell className="text-center [&:has([role=checkbox])]:pr-2">
                               <Checkbox
+                                aria-label={t('repeater.toggle_row')}
                                 checked={row.enabled}
                                 onCheckedChange={(checked) =>
                                   updateQueryParams((rows) =>
@@ -1494,6 +1497,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                     )
                                   )
                                 }
+                                aria-label={t('repeater.col_key')}
                                 placeholder={t('repeater.param_key_placeholder')}
                                 className="font-mono text-xs"
                                 data-testid={`http-repeater-param-key-${idx}`}
@@ -1510,6 +1514,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                     )
                                   )
                                 }
+                                aria-label={t('repeater.col_value')}
                                 placeholder={t('repeater.param_value_placeholder')}
                                 className="font-mono text-xs"
                                 data-testid={`http-repeater-param-val-${idx}`}
@@ -1604,6 +1609,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                           <TableRow key={row.id || idx}>
                             <TableCell className="text-center [&:has([role=checkbox])]:pr-2">
                               <Checkbox
+                                aria-label={t('repeater.toggle_row')}
                                 checked={row.enabled}
                                 onCheckedChange={(checked) =>
                                   updateHeaders((rows) =>
@@ -1624,6 +1630,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                     )
                                   )
                                 }
+                                aria-label={t('repeater.header_name_placeholder')}
                                 placeholder={t('repeater.header_name_placeholder')}
                                 className="font-mono text-xs"
                                 data-testid={`http-repeater-header-key-${idx}`}
@@ -1645,6 +1652,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                     )
                                   )
                                 }
+                                aria-label={t('repeater.header_value_placeholder')}
                                 placeholder={t('repeater.header_value_placeholder')}
                                 className="font-mono text-xs"
                                 data-testid={`http-repeater-header-val-${idx}`}
@@ -1763,6 +1771,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                   <Textarea
                     value={draft.bodyText}
                     onChange={(e) => setDraft((prev) => ({ ...prev, bodyText: e.target.value }))}
+                    aria-label={t('repeater.body_label')}
                     placeholder={
                       draft.bodyType === 'json'
                         ? t('repeater.body_json_placeholder')
@@ -1824,6 +1833,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                               <TableRow key={row.id || idx}>
                                 <TableCell className="text-center [&:has([role=checkbox])]:pr-2">
                                   <Checkbox
+                                    aria-label={t('repeater.toggle_row')}
                                     checked={row.enabled}
                                     onCheckedChange={(checked) =>
                                       updateUrlEncoded((rows) =>
@@ -1845,6 +1855,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                         )
                                       )
                                     }
+                                    aria-label={t('repeater.col_key')}
                                     placeholder={t('repeater.param_key_placeholder')}
                                     className="font-mono text-xs"
                                   />
@@ -1860,6 +1871,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                         )
                                       )
                                     }
+                                    aria-label={t('repeater.col_value')}
                                     placeholder={t('repeater.param_value_placeholder')}
                                     className="font-mono text-xs"
                                   />
@@ -1956,6 +1968,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                 <TableRow key={rowId}>
                                   <TableCell className="text-center [&:has([role=checkbox])]:pr-2">
                                     <Checkbox
+                                      aria-label={t('repeater.toggle_row')}
                                       checked={row.enabled}
                                       onCheckedChange={(checked) =>
                                         updateFormData((rows) =>
@@ -1977,6 +1990,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                           )
                                         )
                                       }
+                                      aria-label={t('repeater.col_key')}
                                       placeholder={t('repeater.param_key_placeholder')}
                                       className="font-mono text-xs"
                                     />
@@ -1984,6 +1998,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                   <TableCell>
                                     <NativeSelect
                                       size="sm"
+                                      aria-label={t('repeater.col_type')}
                                       value={row.type}
                                       onChange={(e) =>
                                         updateFormData((rows) =>
@@ -2045,6 +2060,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                             )
                                           )
                                         }
+                                        aria-label={t('repeater.col_value')}
                                         placeholder={t('repeater.param_value_placeholder')}
                                         className="font-mono text-xs"
                                       />
@@ -2508,6 +2524,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                           />
                           <Input
                             size="sm"
+                            aria-label={t('repeater.resp_search_placeholder')}
                             value={respSearch}
                             onChange={(e) => {
                               setRespSearch(e.target.value);

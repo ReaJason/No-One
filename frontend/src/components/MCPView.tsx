@@ -1362,15 +1362,18 @@ export const MCPView: React.FC<Props> = ({
             </h2>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              size="sm"
-              className="w-60 font-mono"
-              data-testid="mcp-listen-addr"
-              value={listenAddr}
-              onChange={(e) => setListenAddr(e.target.value)}
-              disabled={status.running}
-            />
+          <div className="flex flex-wrap items-end gap-2">
+            <Field className="w-60">
+              <FieldLabel>{t('mcp.listen_addr')}</FieldLabel>
+              <Input
+                size="sm"
+                className="font-mono"
+                data-testid="mcp-listen-addr"
+                value={listenAddr}
+                onChange={(e) => setListenAddr(e.target.value)}
+                disabled={status.running}
+              />
+            </Field>
             <Button
               size="sm"
               variant={status.running ? 'destructive' : 'default'}

@@ -1435,6 +1435,7 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
               </InputGroupAddon>
               <InputGroupInput
                 ref={searchInputRef}
+                aria-label={t('diag.filter_modules')}
                 placeholder={t('diag.filter_modules')}
                 value={modFilter}
                 onChange={(e) => setModFilter(e.target.value)}

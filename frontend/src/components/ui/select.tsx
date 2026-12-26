@@ -4,7 +4,7 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import { Tick02Icon, UnfoldMoreIcon } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { useFieldDescribedBy } from '@/components/ui/field';
+import { useFieldControl } from '@/components/ui/field';
 import { ScrollBarOverlay } from '@/components/ui/scroll-area';
 
 const Select = SelectPrimitive.Root;
@@ -27,14 +27,20 @@ function SelectTrigger({
   className,
   size = 'sm',
   children,
+  id,
   'aria-describedby': ariaDescribedBy,
   ...props
 }: SelectPrimitive.Trigger.Props & {
   size?: 'sm' | 'default';
 }) {
-  const describedBy = useFieldDescribedBy(ariaDescribedBy);
+  const { id: resolvedId, describedBy } = useFieldControl({
+    id,
+    describedBy: ariaDescribedBy,
+    mode: 'htmlFor',
+  });
   return (
     <SelectPrimitive.Trigger
+      id={resolvedId}
       data-slot="select-trigger"
       data-size={size}
       aria-describedby={describedBy}

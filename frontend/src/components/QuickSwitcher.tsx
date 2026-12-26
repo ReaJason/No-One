@@ -274,6 +274,7 @@ export const QuickSwitcher: React.FC<Props> = ({
           <InputGroupInput
             autoFocus
             role="combobox"
+            aria-label={t('quick.placeholder')}
             aria-autocomplete="list"
             aria-expanded={open}
             aria-controls="quick-switcher-listbox"
