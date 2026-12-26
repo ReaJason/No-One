@@ -2476,7 +2476,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   renderStatusBadge(site, t, {
                     cachedMode,
                     testId: 'site-window-status',
-                    className: 'gap-1.5 text-2xs',
+                    className: 'gap-1 text-2xs',
                   })}
               </div>
             </div>

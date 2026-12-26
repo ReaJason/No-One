@@ -1635,7 +1635,7 @@ export const SettingsView: React.FC<Props> = ({
                   </div>
                 )}
 
-                <Field className="gap-2">
+                <Field>
                   <FieldLabel htmlFor="settings-javagen-path-input">
                     {t('settings.javagen_path_label')}
                   </FieldLabel>
