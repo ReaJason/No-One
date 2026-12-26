@@ -122,6 +122,13 @@ type MetricsSnapshot struct {
 	Sites               []SiteMetrics `json:"sites"`
 }
 
+type warmHopSession struct {
+	routeKey string
+	epSess   session.EndpointSession
+	muxSess  *mux.Session
+	mode     handshake.TransportMode
+}
+
 type hopState struct {
 	activeStreams atomic.Int64
 	totalDials    atomic.Int64
@@ -130,6 +137,8 @@ type hopState struct {
 	bytesOut      atomic.Int64
 	cipherSuite   atomic.Uint32
 	carrierMode   atomic.Value // handshake.TransportMode
+	warm          atomic.Pointer[warmHopSession]
+	invalidateGen atomic.Uint64
 
 	latMu    sync.Mutex
 	latRing  [latencySampleRingSize]float64
@@ -298,6 +307,8 @@ func (m *Manager) InvalidateHop(hopSiteID string) {
 	if hs == nil {
 		return
 	}
+	hs.invalidateGen.Add(1)
+	hs.warm.Store(nil)
 	hs.cipherSuite.Store(0)
 	hs.carrierMode.Store(handshake.TransportUnaryHTTP)
 	hs.triggerEvictIdle()
@@ -476,7 +487,7 @@ func (m *Manager) Dial(ctx context.Context, req DialRequest) (*Conn, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 
-	muxSess, carrierMode, err := m.ensureHopMuxSession(dialCtx, hop, policy, allowAutoStage, req.RecordCooldown, connectTimeout)
+	muxSess, carrierMode, err := m.ensureHopMuxSession(dialCtx, hs, hop, policy, allowAutoStage, req.RecordCooldown, connectTimeout)
 	if err != nil {
 		releaseSlots()
 		return fail(ErrorFromMuxReset(err))
@@ -554,7 +565,24 @@ func tryAcquireAtomicSlot(counter *atomic.Int64, limit int64) bool {
 	}
 }
 
-func (m *Manager) ensureHopMuxSession(ctx context.Context, hop *HopDescriptor, policy *CompiledPolicy, allowAutoStage, recordCooldown bool, connectTimeout time.Duration) (*mux.Session, handshake.TransportMode, error) {
+func (m *Manager) ensureHopMuxSession(ctx context.Context, hs *hopState, hop *HopDescriptor, policy *CompiledPolicy, allowAutoStage, recordCooldown bool, connectTimeout time.Duration) (*mux.Session, handshake.TransportMode, error) {
+	if cached := hs.warm.Load(); cached != nil {
+		if cached.routeKey == hop.RouteKey &&
+			cached.epSess != nil &&
+			cached.muxSess != nil &&
+			!cached.muxSess.IsClosed() &&
+			cached.epSess.MuxSession() == cached.muxSess {
+			tunnelOK := true
+			if hello, ok := cached.muxSess.NegotiatedHello(); ok && !hello.TunnelSupported() {
+				tunnelOK = false
+			}
+			if tunnelOK && cached.muxSess.AppliedPolicyEpoch() == policy.Epoch {
+				return cached.muxSess, cached.mode, nil
+			}
+		}
+		hs.warm.CompareAndSwap(cached, nil)
+	}
+
 	key := hop.SiteID + "\x00" + hop.RouteKey + "\x00" + strconv.FormatBool(allowAutoStage)
 	sfTimeout := max(connectTimeout, time.Duration(m.Settings().DefaultConnectTimeoutMs)*time.Millisecond)
 	if sfTimeout <= 0 {
@@ -567,6 +595,7 @@ func (m *Manager) ensureHopMuxSession(ctx context.Context, hop *HopDescriptor, p
 		}
 		sfCtx, sfCancel := context.WithTimeout(parent, sfTimeout)
 		defer sfCancel()
+		gen := hs.invalidateGen.Load()
 		epSess, err := m.provider.AcquireHopSession(sfCtx, hop)
 		if err != nil {
 			return nil, err
@@ -581,6 +610,14 @@ func (m *Manager) ensureHopMuxSession(ctx context.Context, hop *HopDescriptor, p
 		})
 		if err != nil {
 			return nil, err
+		}
+		if hs.invalidateGen.Load() == gen {
+			hs.warm.Store(&warmHopSession{
+				routeKey: hop.RouteKey,
+				epSess:   epSess,
+				muxSess:  ms,
+				mode:     mode,
+			})
 		}
 		if !wasUpgraded && m.OnHopAutoStaged != nil {
 			cb := m.OnHopAutoStaged
