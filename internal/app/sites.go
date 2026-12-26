@@ -637,6 +637,10 @@ func (s *Service) ListSites(ctx context.Context, includeArchived bool) ([]store.
 	return s.store.ListSites(ctx, includeArchived)
 }
 
+func (s *Service) ListSitesFiltered(ctx context.Context, filter store.SiteListFilter) ([]store.Site, error) {
+	return s.store.ListSitesFiltered(ctx, filter)
+}
+
 type DraftConnectionInput struct {
 	Runtime           string                  `json:"runtime"`
 	Endpoint          string                  `json:"endpoint"`
