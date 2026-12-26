@@ -14,7 +14,7 @@ function Switch({
       data-slot="switch"
       aria-describedby={describedBy}
       className={cn(
-        'peer relative inline-flex h-6 w-10 shrink-0 cursor-pointer items-center rounded-full p-1 transition-colors outline-none after:absolute after:-inset-x-1 after:-inset-y-2 focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 data-checked:bg-primary data-unchecked:bg-input dark:data-unchecked:bg-input/80',
+        'peer relative inline-flex h-6 w-10 shrink-0 cursor-pointer items-center rounded-full border border-transparent p-[3px] transition-colors focus-ring after:absolute after:-inset-x-1 after:-inset-y-2 disabled:cursor-not-allowed disabled:opacity-50 data-checked:bg-primary data-unchecked:border-control-border data-unchecked:bg-input dark:data-unchecked:bg-input/80',
         className
       )}
       {...props}
