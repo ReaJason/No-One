@@ -3190,3 +3190,210 @@ return "done";`,
 		t.Fatalf("expected status total_handles=0 after call_once, got %q", gotTotal)
 	}
 }
+
+func TestExecBuiltinBytecodeReusesResidentCodeExecHost(t *testing.T) {
+	ctx := context.Background()
+	svc, err := app.Open(app.Options{WorkspaceDir: evalRealTempDir(t)})
+	if err != nil {
+		t.Fatalf("app.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	var (
+		mu                      sync.Mutex
+		standaloneBytecodeCalls int
+		hostLayerCalls          []string
+		hostLayers              = map[string]bool{}
+		connectorCache          = map[string]bool{}
+	)
+
+	psk := bytes.Repeat([]byte{0x6b}, 32)
+	nnepSrv := sessiontest.NewFullServer(t, sessiontest.ServerOptions{
+		PSK:              psk,
+		RuntimeLanguage:  "java",
+		RuntimeVersion:   "17.0.10",
+		EnableWebSocket:  false,
+		EnableHTTPDuplex: false,
+		Handler: func(_ context.Context, req map[string]any) map[string]any {
+			op, _ := ntlv.GetString(req, "op")
+			switch op {
+			case "plugin_list":
+				mu.Lock()
+				plugins := make([]any, 0, len(connectorCache))
+				for id := range connectorCache {
+					plugins = append(plugins, map[string]any{
+						"plugin_id":  id,
+						"plugin_ver": "1.0.0",
+						"size_bytes": int64(1024),
+						"hits":       int64(1),
+					})
+				}
+				mu.Unlock()
+				return map[string]any{
+					"status":          "ok",
+					"runtime":         "java",
+					"cache_mode":      "memory",
+					"cache_count":     int64(len(plugins)),
+					"cache_cap":       int64(16),
+					"cache_bytes":     int64(len(plugins) * 1024),
+					"cache_max_bytes": int64(2097152),
+					"plugins":         plugins,
+				}
+			case "plugin_load":
+				pid, _ := ntlv.GetString(req, "plugin_id")
+				pver, _ := ntlv.GetString(req, "plugin_ver")
+				mu.Lock()
+				already := connectorCache[pid]
+				connectorCache[pid] = true
+				mu.Unlock()
+				return map[string]any{
+					"status":         "ok",
+					"runtime":        "java",
+					"plugin_id":      pid,
+					"plugin_ver":     pver,
+					"already_loaded": already,
+				}
+			case "plugin_unload":
+				pid, _ := ntlv.GetString(req, "plugin_id")
+				mu.Lock()
+				unloaded := int64(0)
+				if pid == "*" {
+					unloaded = int64(len(connectorCache))
+					clear(connectorCache)
+					clear(hostLayers)
+				} else if connectorCache[pid] {
+					delete(connectorCache, pid)
+					unloaded = 1
+					if pid == assets.PluginIDJavaCodeExecHost {
+						clear(hostLayers)
+					}
+				}
+				mu.Unlock()
+				return map[string]any{"status": "ok", "runtime": "java", "unloaded": unloaded}
+			case "plugin_exec":
+				pid, _ := ntlv.GetString(req, "plugin_id")
+				args, _ := req["args"].(map[string]any)
+				mu.Lock()
+				connectorCache[pid] = true
+				mu.Unlock()
+				if pid == assets.PluginIDBytecodeLoader {
+					mu.Lock()
+					standaloneBytecodeCalls++
+					mu.Unlock()
+					return map[string]any{
+						"status":  "ok",
+						"runtime": "java",
+						"data":    map[string]any{"ok": "1", "result": "standalone"},
+					}
+				}
+				if pid == assets.PluginIDJavaCodeExecHost {
+					act := ntlv.ScalarString(args["action"])
+					switch act {
+					case "layer_exec":
+						lid := ntlv.ScalarString(args["layer_id"])
+						mu.Lock()
+						hostLayerCalls = append(hostLayerCalls, lid)
+						hostLayers[lid] = true
+						mu.Unlock()
+						outData := map[string]any{"ok": "1", "host_id": "host_shared_1"}
+						switch lid {
+						case assets.PluginIDMemoryDump:
+							outData["heap_used"] = "1024"
+						case assets.PluginIDBytecodeLoader:
+							outData["result"] = "host-layer-ok"
+						}
+						return map[string]any{"status": "ok", "runtime": "java", "data": outData}
+					case "layer_unload":
+						lid := ntlv.ScalarString(args["layer_id"])
+						mu.Lock()
+						wasPresent := hostLayers[lid]
+						delete(hostLayers, lid)
+						rem := len(hostLayers)
+						mu.Unlock()
+						unloadedFlag := "0"
+						if wasPresent {
+							unloadedFlag = "1"
+						}
+						return map[string]any{
+							"status":  "ok",
+							"runtime": "java",
+							"data": map[string]any{
+								"ok":               "1",
+								"host_id":          "host_shared_1",
+								"unloaded":         unloadedFlag,
+								"remaining_layers": strconv.Itoa(rem),
+								"active_jars":      "0",
+								"active_uploads":   "0",
+								"active_tools":     "0",
+							},
+						}
+					}
+				}
+			}
+			return map[string]any{"status": "error", "error_code": "unexpected_op"}
+		},
+	})
+	defer nnepSrv.HTTPServer.Close()
+
+	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:             "Java-Shared-Host-Slots",
+		Runtime:          "java",
+		Endpoint:         nnepSrv.HTTPServer.URL,
+		PSKHex:           hex.EncodeToString(psk),
+		TrafficProfileID: "nnep-http-raw-v1",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite(java): %v", err)
+	}
+
+	memResp, err := svc.ExecBuiltinPlugin(ctx, app.AdminActor(), site.ID, assets.PluginIDMemoryDump, map[string]string{"action": "info"}, 15000)
+	if err != nil || memResp == nil || memResp.Result["ok"] != "1" {
+		t.Fatalf("ExecBuiltinPlugin(memory_dump) failed: resp=%+v err=%v", memResp, err)
+	}
+
+	minClass := []byte{0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34}
+	bcResp, err := svc.ExecBuiltinPlugin(ctx, app.AdminActor(), site.ID, assets.PluginIDBytecodeLoader, map[string]string{
+		"class_bytes_b64": base64.StdEncoding.EncodeToString(minClass),
+		"class_name":      "Demo",
+		"method":          "run",
+	}, 15000)
+	if err != nil || bcResp == nil || bcResp.Result["ok"] != "1" || bcResp.Result["result"] != "host-layer-ok" {
+		t.Fatalf("ExecBuiltinPlugin(bytecode) expected host-layer-ok, got resp=%+v err=%v", bcResp, err)
+	}
+
+	mu.Lock()
+	gotStandalone := standaloneBytecodeCalls
+	gotLayers := append([]string(nil), hostLayerCalls...)
+	cacheLen := len(connectorCache)
+	mu.Unlock()
+	if gotStandalone != 0 {
+		t.Fatalf("expected 0 standalone java.bytecode calls when host is resident, got %d", gotStandalone)
+	}
+	if cacheLen != 1 {
+		t.Fatalf("expected 1 shared connector cache slot (java.code_exec.host), got %d (%v)", cacheLen, connectorCache)
+	}
+	if len(gotLayers) != 2 || gotLayers[0] != assets.PluginIDMemoryDump || gotLayers[1] != assets.PluginIDBytecodeLoader {
+		t.Fatalf("unexpected host layer call order: %v", gotLayers)
+	}
+
+	listResp, err := svc.ListSitePlugins(ctx, app.AdminActor(), site.ID)
+	if err != nil {
+		t.Fatalf("ListSitePlugins: %v", err)
+	}
+	if listResp.ConnectorCacheCount != 1 {
+		t.Fatalf("ConnectorCacheCount = %d, want 1", listResp.ConnectorCacheCount)
+	}
+	loaded := map[string]bool{}
+	for _, b := range listResp.Builtins {
+		loaded[b.PluginID] = b.Loaded
+	}
+	if !loaded[assets.PluginIDMemoryDump] || !loaded[assets.PluginIDBytecodeLoader] {
+		t.Fatalf("expected both java.memory_dump and java.bytecode reported loaded, got mem=%v bc=%v",
+			loaded[assets.PluginIDMemoryDump], loaded[assets.PluginIDBytecodeLoader])
+	}
+
+	unloadResp, err := svc.UnloadSitePlugin(ctx, app.AdminActor(), site.ID, assets.PluginIDBytecodeLoader)
+	if err != nil || unloadResp == nil || unloadResp.Unloaded < 1 {
+		t.Fatalf("UnloadSitePlugin(java.bytecode) expected Unloaded >= 1, got resp=%+v err=%v", unloadResp, err)
+	}
+}

@@ -6637,7 +6637,7 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 				}, 15000)
 			}
 		case assets.PluginIDBytecodeLoader:
-			_ = s.unloadJavaExecHostLayersAndReclaimIfEmpty(reqCtx, site, keys, pc, hadHost, []string{assets.PluginIDBytecodeLoader})
+			resp.Unloaded += s.unloadJavaExecHostLayersAndReclaimIfEmpty(reqCtx, site, keys, pc, hadHost, []string{assets.PluginIDBytecodeLoader})
 		default:
 			if pid != "*" && strings.EqualFold(site.Runtime, "java") && hadHost {
 				s.notifyJavaExecConsumerUnloaded(reqCtx, site, keys, pc, pid)
@@ -7163,6 +7163,12 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		bytecodeParentKind = execBytecodeParentKind(in.Args)
 	}
 	parentNeedsHost := pid == assets.PluginIDBytecodeLoader && (bytecodeParentKind == "jar" || bytecodeParentKind == "jars" || bytecodeParentKind == "loader")
+	kh := hex.EncodeToString(keys.Magic[:])
+	s.mu.Lock()
+	curClient := s.pluginClients[site.ID]
+	hostResident := curClient != nil && curClient.keyHash == kh && curClient.ep == site.Endpoint && curClient.codeExecHostID != ""
+	s.mu.Unlock()
+	bytecodeOnHost := parentNeedsHost || (bid == assets.PluginIDBytecodeLoader && !hasInlinePayload && strings.EqualFold(site.Runtime, "java") && hostResident)
 	memDumpOnHost := bid == assets.PluginIDMemoryDump && !hasInlinePayload && strings.EqualFold(site.Runtime, "java")
 	rpcTimeoutMS := timeoutMS
 	if pid == assets.PluginIDBytecodeLoader {
@@ -7198,7 +7204,7 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 				if decoded, _, decErr := javaexec.DecodeClassBytes(rawB64, rawHex, javaexec.MaxBytecodeTotalBytes); decErr == nil && len(decoded) > javaexec.MaxBytecodeInlineBytes {
 					var uid string
 					var upErr error
-					if parentNeedsHost {
+					if bytecodeOnHost {
 						uid, upErr = s.uploadChunkedBytecodeHostLayer(reqCtx, site, keys, pc, pluginVer, decoded, timeoutMS)
 					} else {
 						uid, upErr = s.uploadChunkedBytecode(reqCtx, pc, pluginVer, payload, entry, forceInline, decoded, timeoutMS)
@@ -7221,7 +7227,7 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 						return nil, upErr
 					}
 					stagedUploadID = uid
-					stagedOnHost = parentNeedsHost
+					stagedOnHost = bytecodeOnHost
 					delete(args, "class_bytes_b64")
 					delete(args, "class_bytes_hex")
 					args["upload_id"] = []byte(uid)
@@ -7237,7 +7243,7 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	execStarted := time.Now()
 	var resp *session.PluginExecResponse
 	switch {
-	case parentNeedsHost:
+	case bytecodeOnHost:
 		resp, err = s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, assets.PluginIDBytecodeLoader, pluginVer, args, rpcTimeoutMS)
 	case memDumpOnHost:
 		resp, err = s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, assets.PluginIDMemoryDump, pluginVer, args, rpcTimeoutMS)
@@ -7339,7 +7345,7 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	effectivePluginID := resp.PluginID
 	effectivePluginVer := resp.PluginVer
 	effectiveCacheHit := resp.CacheHit
-	if parentNeedsHost || memDumpOnHost {
+	if bytecodeOnHost || memDumpOnHost {
 		effectivePluginID = pid
 		if pluginVer != "" {
 			effectivePluginVer = pluginVer
@@ -7449,9 +7455,24 @@ func (s *Service) ExecBuiltinPlugin(ctx context.Context, actor Actor, siteID, pl
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.LoadSitePlugin(ctx, actor, siteID, LoadSitePluginInput{BuiltinID: pid}); err != nil {
-		if se, ok := errors.AsType[*session.SessionError](err); !ok || se.Code != session.ErrCodeCacheUnsupported {
-			return nil, err
+	skipStandaloneLoad := pid == assets.PluginIDMemoryDump
+	if pid == assets.PluginIDBytecodeLoader {
+		pk := execBytecodeParentKind(args)
+		if pk == "jar" || pk == "jars" || pk == "loader" {
+			skipStandaloneLoad = true
+		} else {
+			s.mu.Lock()
+			if cur := s.pluginClients[siteID]; cur != nil && cur.codeExecHostID != "" {
+				skipStandaloneLoad = true
+			}
+			s.mu.Unlock()
+		}
+	}
+	if !skipStandaloneLoad {
+		if _, err := s.LoadSitePlugin(ctx, actor, siteID, LoadSitePluginInput{BuiltinID: pid}); err != nil {
+			if se, ok := errors.AsType[*session.SessionError](err); !ok || se.Code != session.ErrCodeCacheUnsupported {
+				return nil, err
+			}
 		}
 	}
 	if timeoutMS == 0 {

@@ -1445,8 +1445,8 @@ func assertJavaMatrixShiroKey(t *testing.T, ctx context.Context, env *testEnv, a
 		t.Fatalf("shiro key show returned success without a key: %+v", resp.Result)
 	}
 	resp, err = env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDShiroKey, map[string]string{"action": "bogus"}, 15000)
-	if err != nil || resp == nil || resp.Result["ok"] != "0" || resp.Result["error_code"] != "invalid_action" {
-		t.Fatalf("shiro key invalid action expected invalid_action, got resp=%+v err=%v", resp, err)
+	if !errors.Is(err, app.ErrInvalidInput) {
+		t.Fatalf("shiro key invalid action expected ErrInvalidInput, got resp=%+v err=%v", resp, err)
 	}
 }
 

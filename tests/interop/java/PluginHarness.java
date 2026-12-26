@@ -2336,6 +2336,18 @@ public final class PluginHarness extends ClassLoader {
             args.put("class_name_0", "noone.test.SnippetNoTs");
             args.put("class_bytes_0", noToStringCls);
             out = new java.util.LinkedHashMap();
+            if (!runner.equals(new Object[]{"exec", args, out}) || !"1".equals(String.valueOf(out.get("ok"))) || !String.valueOf(out.get("result")).startsWith("noone.test.SnippetNoTs@")) {
+                throw new RuntimeException("JavaCodeExecRunnerPlugin default allow_default_to_string failed: " + out);
+            }
+            args = new java.util.LinkedHashMap();
+            args.put("action", "run_snippet");
+            args.put("main_class", "noone.test.SnippetNoTs");
+            args.put("mode", "class");
+            args.put("allow_default_to_string", "0");
+            args.put("class_count", "1");
+            args.put("class_name_0", "noone.test.SnippetNoTs");
+            args.put("class_bytes_0", noToStringCls);
+            out = new java.util.LinkedHashMap();
             if (!runner.equals(new Object[]{"exec", args, out}) || !"toString_not_overridden".equals(String.valueOf(out.get("error_code")))) {
                 throw new RuntimeException("JavaCodeExecRunnerPlugin expected toString_not_overridden: " + out);
             }
