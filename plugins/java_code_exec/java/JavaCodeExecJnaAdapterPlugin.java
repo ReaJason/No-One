@@ -490,7 +490,7 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
             return;
         }
 
-        File dir = new File(stagingDir, "noone-jna-" + hostId + "-" + randomHex(3));
+        File dir = new File(stagingDir, "jna-" + hostId + "-" + randomHex(3));
         if (!dir.mkdirs() && !dir.isDirectory()) {
             setErr(out, "staging_not_writable", "cannot create JNA extract dir: " + dir.getPath());
             return;
@@ -1986,7 +1986,7 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
         if (dir == null || !dir.isDirectory()) return false;
         File p = null;
         try {
-            p = File.createTempFile("noone-jna-probe-", ".tmp", dir);
+            p = File.createTempFile(".jna-tmp-", ".tmp", dir);
             FileOutputStream fos = new FileOutputStream(p);
             fos.write(1);
             fos.close();

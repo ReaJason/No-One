@@ -5334,6 +5334,9 @@ export const ZH_MESSAGES: Record<I18nKey, string> = {
   'je.script_plugin_saved_toast': '已保存脚本插件「{name}」。',
   'je.handoff_loader_bound': '已从运行时检视绑定父 ClassLoader：{loaderId}',
   'je.handoff_call_loaded': '已从运行时检视载入反射调用样板代码。',
+  'je.handoff_object_handle_bound': '已绑定来自运行时检视的存活对象句柄 {handle}。',
+  'je.object_handle_bound': '存活对象：{handle}',
+  'je.object_handle_clear': '清除句柄',
 
   'je.jna_call_once_title': '一步 C-ABI 调用 (call_once)',
   'je.jna_call_once_desc': '按需自动安装 JNA，自动分配输出缓冲区、执行符号调用、读回缓冲区并释放全部临时句柄。',

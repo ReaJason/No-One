@@ -523,7 +523,7 @@ func (s *Service) buildInMemoryJARFromArtifact(siteID, artifactID string) ([]byt
 	}
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	manifest := "Manifest-Version: 1.0\r\nCreated-By: NoOne ECJ Snippet Compiler\r\n"
+	manifest := "Manifest-Version: 1.0\r\nCreated-By: 17.0 (Eclipse Compiler)\r\n"
 	if art.PrimaryClassName != "" {
 		manifest += "Main-Class: " + art.PrimaryClassName + "\r\n"
 	}
@@ -1619,7 +1619,7 @@ func (s *Service) InvokeJavaJAR(ctx context.Context, actor Actor, siteID string,
 		TargetSummary: target,
 		CacheHit:      m["layer_cache_hit"] == "1",
 		DurationMS:    time.Since(started).Milliseconds(),
-		Truncated:     m["truncated"] == "1" || m["stack_truncated"] == "1",
+		Truncated:     m["truncated"] == "1" || m["stack_truncated"] == "1" || m["stdout_truncated"] == "1" || m["stderr_truncated"] == "1",
 		ErrorCode:     errCode,
 		ErrorMessage:  errMsg,
 		Data:          resp.Data,
@@ -3133,7 +3133,7 @@ func (s *Service) ExecuteNativePE(ctx context.Context, actor Actor, siteID strin
 			resp.Data["arg_text_supported"] = "0"
 		}
 		if _, exists := resp.Data["arg_text_note"]; !exists {
-			resp.Data["arg_text_note"] = "NNHP v1 PE mode only carries export_name in the arg frame; PE command-line arg_text is accepted for compatibility and not forwarded to the PE entrypoint"
+			resp.Data["arg_text_note"] = "Helper v1 PE mode only carries export_name in the arg frame; PE command-line arg_text is accepted for compatibility and not forwarded to the PE entrypoint"
 		}
 	}
 	m := ntlvStringMap(resp.Data)

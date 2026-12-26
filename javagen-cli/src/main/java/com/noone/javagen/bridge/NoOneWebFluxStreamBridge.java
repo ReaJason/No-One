@@ -37,7 +37,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
@@ -97,8 +99,23 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
         if (current != null) return current;
         synchronized (this) {
             if (sharedScheduler == null) {
-                ExecutorService pool = Executors.newFixedThreadPool(
-                        Math.max(4, Math.min(16, Runtime.getRuntime().availableProcessors() * 2)));
+                int workers = Math.max(4, Math.min(16, Runtime.getRuntime().availableProcessors() * 2));
+                ClassLoader bridgeLoader = NoOneWebFluxStreamBridge.class.getClassLoader();
+                ClassLoader currentLoader = Thread.currentThread().getContextClassLoader();
+                final ClassLoader applicationLoader = bridgeLoader != null ? bridgeLoader : currentLoader;
+                ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                        workers,
+                        workers,
+                        60L,
+                        TimeUnit.SECONDS,
+                        new LinkedBlockingQueue<Runnable>(256),
+                        task -> {
+                            Thread thread = new Thread(task, "reactor-bridge-worker");
+                            thread.setDaemon(true);
+                            thread.setContextClassLoader(applicationLoader);
+                            return thread;
+                        });
+                pool.allowCoreThreadTimeOut(true);
                 sharedExecutor = pool;
                 sharedScheduler = Schedulers.fromExecutorService(pool);
             }
@@ -1220,7 +1237,9 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
             return Boolean.valueOf(proxy == args[0]);
         }
         if ("hashCode".equals(method.getName())) return Integer.valueOf(System.identityHashCode(proxy));
-        if ("toString".equals(method.getName())) return "NoOneWebFluxMux";
+        if ("toString".equals(method.getName())) {
+            return proxy.getClass().getName() + "@" + Integer.toHexString(System.identityHashCode(proxy));
+        }
         return null;
     }
 

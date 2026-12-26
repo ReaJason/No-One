@@ -790,7 +790,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   );
 
   const handleConstructCallInJavaExec = useCallback(
-    (payload: { source: string; loaderId?: string; method?: string }) => {
+    (payload: { source: string; loaderId?: string; method?: string; objectHandle?: string }) => {
       javaExecPanelRef.current = 'code';
       javaExecActionRef.current = undefined;
       setJavaExecPanel('code');
@@ -800,6 +800,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         source: payload.source,
         loaderId: payload.loaderId,
         method: payload.method,
+        objectHandle: payload.objectHandle,
         nonce: Date.now(),
       });
       commitSwitchTab('java_exec');

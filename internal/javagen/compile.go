@@ -21,6 +21,7 @@ type SnippetCompileCLIRequest struct {
 	ClassName        string   `json:"class_name,omitempty"`
 	TargetRelease    int      `json:"target_release,omitempty"`
 	ClasspathJarsB64 []string `json:"classpath_jars_b64,omitempty"`
+	Jakarta          bool     `json:"jakarta,omitempty"`
 }
 
 type SnippetDiagnostic struct {

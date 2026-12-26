@@ -9,15 +9,19 @@ out_dir="${NATIVE_HELPER_OUT_DIR:-$repo_root/internal/assets/dist/native_helper}
 mkdir -p "$out_dir"
 out_dir="$(cd "$out_dir" && pwd)"
 rm -f "$out_dir/SHA256SUMS.sig"
+tmp_bin_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_bin_dir"' EXIT
 
 echo "==> Building isolated native helper binaries into $out_dir"
 
 # 1. macOS (arm64 + x86_64) via host clang (deterministic content-hashed LC_UUID via -Wl,-reproducible; macOS dyld requires LC_UUID)
 if command -v clang >/dev/null 2>&1; then
-  ZERO_AR_DATE=1 clang -std=c11 -O2 -Wall -Wextra -Werror -arch arm64 -Os -Wl,-dead_strip -Wl,-reproducible -frandom-seed=noone-native-helper \
-    -o "$out_dir/noone-native-helper-darwin-arm64" "$src_dir/helper_posix.c"
-  ZERO_AR_DATE=1 clang -std=c11 -O2 -Wall -Wextra -Werror -arch x86_64 -Os -Wl,-dead_strip -Wl,-reproducible -frandom-seed=noone-native-helper \
-    -o "$out_dir/noone-native-helper-darwin-x86_64" "$src_dir/helper_posix.c"
+  ZERO_AR_DATE=1 clang -std=c11 -O2 -Wall -Wextra -Werror -arch arm64 -Os -Wl,-dead_strip -Wl,-reproducible -frandom-seed=rt-helper-v1 \
+    -o "$tmp_bin_dir/rt-helper" "$src_dir/helper_posix.c"
+  mv "$tmp_bin_dir/rt-helper" "$out_dir/noone-native-helper-darwin-arm64"
+  ZERO_AR_DATE=1 clang -std=c11 -O2 -Wall -Wextra -Werror -arch x86_64 -Os -Wl,-dead_strip -Wl,-reproducible -frandom-seed=rt-helper-v1 \
+    -o "$tmp_bin_dir/rt-helper" "$src_dir/helper_posix.c"
+  mv "$tmp_bin_dir/rt-helper" "$out_dir/noone-native-helper-darwin-x86_64"
 else
   echo "clang is required to build darwin native helpers" >&2
   exit 1
@@ -27,7 +31,7 @@ fi
 mingw_flags=(
   -std=c11 -Os -s -Wall -Wextra -Werror
   -Wl,--nxcompat,--dynamicbase -Wl,--no-insert-timestamp
-  -frandom-seed=noone-native-helper
+  -frandom-seed=rt-helper-v1
 )
 build_linux_helper() {
   local platform="$1"
@@ -37,7 +41,7 @@ build_linux_helper() {
     -v "$out_dir:/out" \
     alpine:3.20 sh -eu -c "
       apk add --no-cache gcc musl-dev >/dev/null
-      gcc -std=c11 -Os -s -static -Wall -Wextra -Werror -frandom-seed=noone-native-helper -o /out/$out_name /src/helper_posix.c
+      gcc -std=c11 -Os -s -static -Wall -Wextra -Werror -frandom-seed=rt-helper-v1 -o /out/$out_name /src/helper_posix.c
     "
 }
 
@@ -62,7 +66,7 @@ elif command -v docker >/dev/null 2>&1; then
       apk add --no-cache gcc musl-dev mingw-w64-gcc i686-mingw-w64-gcc >/dev/null
       x86_64-w64-mingw32-gcc ${mingw_flags[*]} -Wl,--image-base,0x170000000 -o /out/noone-native-helper-windows-x86_64.exe /src/helper_windows.c
       i686-w64-mingw32-gcc ${mingw_flags[*]} -Wl,--image-base,0x0f400000 -o /out/noone-native-helper-windows-x86.exe /src/helper_windows.c
-      gcc -std=c11 -Os -s -static -Wall -Wextra -Werror -frandom-seed=noone-native-helper -o /out/noone-native-helper-linux-x86_64 /src/helper_posix.c
+      gcc -std=c11 -Os -s -static -Wall -Wextra -Werror -frandom-seed=rt-helper-v1 -o /out/noone-native-helper-linux-x86_64 /src/helper_posix.c
     "
   build_linux_helper "linux/arm64" "noone-native-helper-linux-aarch64"
 else

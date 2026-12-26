@@ -12,6 +12,12 @@ public class NoOneAgentAdapter extends NoOneAdapterBase {
 
     @Override
     public boolean equals(Object obj) {
+        if (this == obj) {
+            return true;
+        }
+        if (bridgeCommand(obj)) {
+            return true;
+        }
         if (!(obj instanceof Object[])) {
             return false;
         }

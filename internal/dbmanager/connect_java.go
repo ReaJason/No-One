@@ -107,7 +107,6 @@ func buildJavaConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error
 		setDefaultProp(props, "connectTimeout", strconv.Itoa(connectSec))
 		setDefaultProp(props, "socketTimeout", strconv.Itoa(querySec))
 		setDefaultProp(props, "loginTimeout", strconv.Itoa(connectSec))
-		setDefaultProp(props, "ApplicationName", "NoOne")
 		if cfg.Schema != "" {
 			setDefaultProp(props, "currentSchema", cfg.Schema)
 		}
@@ -191,7 +190,6 @@ func buildJavaConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error
 		setDefaultProp(props, "loginTimeout", strconv.Itoa(connectSec))
 		setDefaultProp(props, "socketTimeout", strconv.Itoa(cfg.QueryTimeoutMS))
 		setDefaultProp(props, "queryTimeout", strconv.Itoa(querySec))
-		setDefaultProp(props, "applicationName", "NoOne")
 
 	default:
 		if cfg.URLOverride != "" {

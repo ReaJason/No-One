@@ -1832,8 +1832,8 @@ func TestJavaCodeExecPhases2To4RealJVM(t *testing.T) {
 		t.Fatalf("ProbeNativeLoader failed: env=%+v err=%v", nativeProbeEnv, err)
 	}
 	nativeProbeMap := javaExecDataMap(t, nativeProbeEnv)
-	if !strings.Contains(javaExecMapString(nativeProbeMap, "stdout"), "NNHP_OK") {
-		t.Fatalf("ProbeNativeLoader stdout missing NNHP_OK: %+v", nativeProbeMap)
+	if !strings.Contains(javaExecMapString(nativeProbeMap, "stdout"), "HELPER_OK") {
+		t.Fatalf("ProbeNativeLoader stdout missing HELPER_OK: %+v", nativeProbeMap)
 	}
 
 	_, err = svc.ExecuteNativeShellcode(ctx, app.AdminActor(), site.ID, app.JavaNativeShellcodeInput{
@@ -2136,7 +2136,7 @@ func TestJavaCodeExecWindowsNativeRealJVM(t *testing.T) {
 
 	// 2. Native helper probe & shellcode (helper + confirmed in_process + crash isolation)
 	probeEnv, err := svc.ProbeNativeLoader(ctx, app.AdminActor(), site.ID, app.JavaNativeProbeInput{VerifyHelper: true})
-	if err != nil || probeEnv == nil || probeEnv.Status != "ok" || !strings.Contains(javaExecMapString(javaExecDataMap(t, probeEnv), "stdout"), "NNHP_OK") {
+	if err != nil || probeEnv == nil || probeEnv.Status != "ok" || !strings.Contains(javaExecMapString(javaExecDataMap(t, probeEnv), "stdout"), "HELPER_OK") {
 		t.Fatalf("Windows ProbeNativeLoader failed: env=%+v err=%v", probeEnv, err)
 	}
 	testNativeShellcodeMode(t, ctx, svc, site.ID, "windows", "x86_64", "64", "b82a000000c3", "0f0b", "ebfe")
@@ -2596,7 +2596,7 @@ func TestJavaExecControlPlaneRemediation(t *testing.T) {
 	remoteOSName = "Windows Server 2022"
 	mu.Unlock()
 	_, _ = svc.ExecuteNativePE(ctx, mcpActor, site.ID, app.JavaNativePEInput{PayloadPath: "/sandbox/allowed/test.exe"})
-	// Verify JavaNativePEInput accepts optional ArgText, forwards it to exec_pe, and annotates NNHP v1 compatibility note.
+	// Verify JavaNativePEInput accepts optional ArgText, forwards it to exec_pe, and annotates Helper v1 compatibility note.
 	pe64Sample := buildMinimalTestPE(true, false)
 	peArgEnv, peArgErr := svc.ExecuteNativePE(ctx, app.AdminActor(), site.ID, app.JavaNativePEInput{
 		PayloadHex: hex.EncodeToString(pe64Sample),
@@ -3025,6 +3025,154 @@ return "done";`,
 	}
 	if td, ok := truncOutEnv.Data.(app.JavaSnippetRunData); !ok || td.Result != "done" || !td.StdoutTruncated || len(td.Stdout) > 256*1024 {
 		t.Fatalf("unexpected truncated stdout data: ok=%v result=%q trunc=%v len=%d", ok, td.Result, td.StdoutTruncated, len(td.Stdout))
+	}
+
+	// 1f. Two-class snippet: helper class writes directly to System.out/System.err on the live site
+	helperLibEnv, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+		Mode: "auto",
+		Source: `import java.util.Map;
+class HelperOutputLib {
+    static void emit() {
+        System.out.println("helper-lib-out");
+        System.err.println("helper-lib-err");
+    }
+}
+public class SnippetHelperEntry {
+    public String execute(Map<String, String> ctx) {
+        HelperOutputLib.emit();
+        return "lib-ok";
+    }
+}`,
+	})
+	if err != nil || helperLibEnv == nil || helperLibEnv.Status != "ok" {
+		t.Fatalf("RunJavaSnippet(2-class helper streams) failed: env=%+v err=%v", helperLibEnv, err)
+	}
+	helperLibData, helperLibOK := helperLibEnv.Data.(app.JavaSnippetRunData)
+	if !helperLibOK {
+		t.Fatalf("unexpected 2-class helper data type %T", helperLibEnv.Data)
+	}
+	if helperLibData.Result != "lib-ok" || !strings.Contains(helperLibData.Stdout, "helper-lib-out") || !strings.Contains(helperLibData.Stderr, "helper-lib-err") {
+		t.Fatalf("2-class helper streams mismatch: result=%q stdout=%q stderr=%q", helperLibData.Result, helperLibData.Stdout, helperLibData.Stderr)
+	}
+
+	// 1g. Timeout snippet preserves already-flushed stdout/stderr
+	timeoutStreamEnv, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+		Template:  "body",
+		TimeoutMS: 600,
+		Body: `System.out.print("before-timeout-out");
+System.out.flush();
+System.err.print("before-timeout-err");
+System.err.flush();
+Thread.sleep(5000);
+return "never";`,
+	})
+	if err != nil || timeoutStreamEnv == nil {
+		t.Fatalf("RunJavaSnippet(timeout streams) failed: env=%+v err=%v", timeoutStreamEnv, err)
+	}
+	if timeoutStreamEnv.Status != "error" || timeoutStreamEnv.ErrorCode != "execution_timeout" {
+		t.Fatalf("timeout snippets expected execution_timeout: status=%q code=%q", timeoutStreamEnv.Status, timeoutStreamEnv.ErrorCode)
+	}
+	timeoutRunData, timeoutOK := timeoutStreamEnv.Data.(app.JavaSnippetRunData)
+	if !timeoutOK {
+		t.Fatalf("unexpected timeout snippet data type %T", timeoutStreamEnv.Data)
+	}
+	if !timeoutRunData.TimedOut || !strings.Contains(timeoutRunData.Stdout, "before-timeout-out") || !strings.Contains(timeoutRunData.Stderr, "before-timeout-err") {
+		t.Fatalf("timeout snippet missing timed_out or flushed streams: %+v", timeoutRunData)
+	}
+
+	// 1h. Object handle from java.inspector object search resolves for parent kind object
+	firstObjectHandle := func(env *app.JavaInspectorEnvelope) string {
+		if env == nil || env.Status != "ok" || env.Data == nil {
+			return ""
+		}
+		objMap := toJSONMap(t, env.Data)
+		hits, _ := objMap["results"].([]any)
+		for _, rawHit := range hits {
+			hit, hitOK := rawHit.(map[string]any)
+			if !hitOK {
+				continue
+			}
+			if scalar, _ := hit["is_scalar"].(bool); scalar {
+				continue
+			}
+			handle, _ := hit["object_handle"].(string)
+			if strings.HasPrefix(handle, "obj_") {
+				return handle
+			}
+		}
+		return ""
+	}
+
+	objectHandle := ""
+	propSearchEnv, propSearchErr := svc.SearchJavaObjects(ctx, app.AdminActor(), site.ID, javainspector.ObjectsSearchRequest{
+		RootKind:   "system_properties",
+		MaxDepth:   4,
+		MaxNodes:   500,
+		MaxResults: 20,
+	})
+	if propSearchErr == nil {
+		objectHandle = firstObjectHandle(propSearchEnv)
+	}
+	if objectHandle == "" {
+		clTreeEnv, clTreeErr := svc.InspectJavaClassloaders(ctx, app.AdminActor(), site.ID, javainspector.ClassloadersTreeRequest{})
+		if clTreeErr != nil || clTreeEnv == nil || clTreeEnv.Status != "ok" {
+			t.Fatalf("InspectJavaClassloaders fallback for object search failed: env=%+v err=%v", clTreeEnv, clTreeErr)
+		}
+		clTreeMap := toJSONMap(t, clTreeEnv.Data)
+		clRoots, _ := clTreeMap["roots"].([]any)
+		loaderNode := findLoaderNodeInTree(clRoots, func(node map[string]any) bool {
+			lid, _ := node["loader_id"].(string)
+			if lid == "" || lid == "bootstrap@0:0" {
+				return false
+			}
+			srcs, _ := node["sources"].([]any)
+			for _, rawSrc := range srcs {
+				if src, ok := rawSrc.(string); ok && src == "system" {
+					return true
+				}
+			}
+			return false
+		})
+		if loaderNode == nil {
+			loaderNode = findLoaderNodeInTree(clRoots, func(node map[string]any) bool {
+				lid, _ := node["loader_id"].(string)
+				return lid != "" && lid != "bootstrap@0:0"
+			})
+		}
+		if loaderNode == nil {
+			t.Fatalf("no non-bootstrap classloader available for object search fallback: %+v", clTreeMap)
+		}
+		loaderID, _ := loaderNode["loader_id"].(string)
+		clSearchEnv, clSearchErr := svc.SearchJavaObjects(ctx, app.AdminActor(), site.ID, javainspector.ObjectsSearchRequest{
+			RootKind:   "classloader",
+			LoaderID:   loaderID,
+			MaxDepth:   4,
+			MaxNodes:   500,
+			MaxResults: 20,
+		})
+		if clSearchErr != nil || clSearchEnv == nil || clSearchEnv.Status != "ok" {
+			t.Fatalf("SearchJavaObjects(classloader fallback) failed: env=%+v err=%v", clSearchEnv, clSearchErr)
+		}
+		objectHandle = firstObjectHandle(clSearchEnv)
+	}
+	if objectHandle == "" {
+		t.Fatalf("no non-scalar object_handle found for object snippet binding")
+	}
+	objSnippetEnv, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+		Template:     "body",
+		ObjectHandle: objectHandle,
+		Parent:       &javaexec.ParentSpec{Kind: "object"},
+		Body:         `return target != null ? target.getClass().getName() + ":" + objectHandle : "null";`,
+	})
+	if err != nil || objSnippetEnv == nil || objSnippetEnv.Status != "ok" {
+		t.Fatalf("RunJavaSnippet(object_handle=%s) failed: env=%+v err=%v", objectHandle, objSnippetEnv, err)
+	}
+	objRunData, objRunOK := objSnippetEnv.Data.(app.JavaSnippetRunData)
+	if !objRunOK {
+		t.Fatalf("unexpected object snippet data type %T", objSnippetEnv.Data)
+	}
+	if objRunData.ObjectHandleStatus != "resolved" || !strings.HasSuffix(objRunData.Result, ":"+objectHandle) {
+		t.Fatalf("object snippet result mismatch: handle_status=%q result=%q handle=%q", objRunData.ObjectHandleStatus, objRunData.Result, objectHandle)
 	}
 
 	// 2. One-Shot JNA call_once (validation + auto_install=false + auto_install=true + out_buffer + out_string + zero leaked handles)

@@ -14,13 +14,13 @@ public final class ClassNameRandomizer {
 
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final String[] PACKAGE_PREFIXES = {
-            "org.springframework.foundation.support",
-            "org.apache.platform.runtime",
-            "org.apache.commons.foundation.internal",
-            "com.fasterxml.jackson.runtime.support",
-            "com.google.gson.platform.internal",
-            "ch.qos.logback.foundation.runtime",
-            "org.slf4j.utils"
+            "org.springframework.util.support",
+            "org.apache.coyote.support",
+            "org.apache.commons.logging.impl",
+            "com.fasterxml.jackson.core.util",
+            "com.google.gson.internal.bind",
+            "ch.qos.logback.core.spi",
+            "org.slf4j.helpers"
     };
 
     private ClassNameRandomizer() {

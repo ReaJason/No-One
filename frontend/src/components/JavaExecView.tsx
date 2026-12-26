@@ -62,7 +62,7 @@ import {
   JAVA_EXEC_RECIPES,
   formatRecipeDefaultParams,
   getRecipeById,
-  upsertScriptedPlugin,
+  notifyScriptedPluginsChanged,
 } from '@/lib/javaRecipes';
 import {
   buildJarCallTemplate,
@@ -185,6 +185,7 @@ export const JavaExecView: React.FC<Props> = ({
   const [selectedJarIds, setSelectedJarIds] = useState<string[]>([]);
   const [manualJarIds, setManualJarIds] = useState('');
   const [parentLoaderId, setParentLoaderId] = useState('');
+  const [objectHandle, setObjectHandle] = useState('');
   const [targetRelease, setTargetRelease] = useState<string>('auto');
   const [timeoutMS, setTimeoutMS] = useState('10000');
   const [methodName, setMethodName] = useState('');
@@ -262,6 +263,7 @@ export const JavaExecView: React.FC<Props> = ({
     if (bridgeTarget.kind === 'use_loader') {
       setParentMode('loader');
       setParentLoaderId(bridgeTarget.loaderId);
+      setObjectHandle('');
       setInfoNotice({
         message: t('je.handoff_loader_bound', { loaderId: bridgeTarget.loaderId }),
       });
@@ -269,11 +271,17 @@ export const JavaExecView: React.FC<Props> = ({
       setCodeSource(bridgeTarget.source);
       setCodeSourceFileName('');
       setMethodName(bridgeTarget.method ?? '');
+      const nextHandle = bridgeTarget.objectHandle?.trim() ?? '';
+      setObjectHandle(nextHandle);
       if (bridgeTarget.loaderId) {
         setParentMode('loader');
         setParentLoaderId(bridgeTarget.loaderId);
       }
-      setInfoNotice({ message: t('je.handoff_call_loaded') });
+      setInfoNotice({
+        message: nextHandle
+          ? t('je.handoff_object_handle_bound', { handle: nextHandle })
+          : t('je.handoff_call_loaded'),
+      });
     }
   }, [bridgeTarget, selectPanel, t]);
 
@@ -562,6 +570,7 @@ export const JavaExecView: React.FC<Props> = ({
         args: parseNonEmptyLines(argsText),
         params: parsedParams.params,
         parent: resolvedParent.spec,
+        object_handle: objectHandle.trim() || undefined,
         target_release: targetRel > 0 ? targetRel : undefined,
         timeout_ms: Number.isFinite(timeoutVal) && timeoutVal > 0 ? timeoutVal : undefined,
       });
@@ -596,6 +605,7 @@ export const JavaExecView: React.FC<Props> = ({
     loadHistory,
     locale,
     methodName,
+    objectHandle,
     onCacheSummaryChange,
     parsedParams.error,
     parsedParams.params,
@@ -830,34 +840,42 @@ export const JavaExecView: React.FC<Props> = ({
     setSaveScriptOpen(true);
   };
 
-  const handleSaveScriptPlugin = (e: React.FormEvent) => {
+  const handleSaveScriptPlugin = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedName = scriptName.trim();
     if (!trimmedName) {
       setScriptSaveError(t('je.script_plugin_name_required'));
       return;
     }
-    upsertScriptedPlugin({
-      name: trimmedName,
-      description: scriptDesc.trim(),
-      source: codeSource,
-      method: scriptMethod.trim() || undefined,
-      args_schema: scriptParams
-        .filter((row) => row.key.trim().length > 0)
-        .map((row) => ({
-          key: row.key.trim(),
-          label: row.label.trim() || row.key.trim(),
-          type: row.type,
-          default: row.defaultValue.trim() || undefined,
-          required: row.required || undefined,
-        })),
-    });
-    setSaveScriptOpen(false);
-    setInfoNotice({
-      message: t('je.script_plugin_saved_toast', { name: trimmedName }),
-      openPluginsTab: Boolean(onOpenPluginsTab),
-    });
-    pushToast(t('je.script_plugin_saved_toast', { name: trimmedName }), 'success', 2600);
+    const targetRel = targetRelease === 'auto' ? 0 : Number.parseInt(targetRelease, 10) || 0;
+    try {
+      await api.createJavaScriptedPlugin({
+        name: trimmedName,
+        description: scriptDesc.trim(),
+        source: codeSource,
+        method: scriptMethod.trim() || undefined,
+        parent_spec: resolvedParent.spec ?? { kind: 'tccl' },
+        target_release: targetRel > 0 ? targetRel : 0,
+        args_schema: scriptParams
+          .filter((row) => row.key.trim().length > 0)
+          .map((row) => ({
+            key: row.key.trim(),
+            label: row.label.trim() || row.key.trim(),
+            type: row.type,
+            default: row.defaultValue.trim() || undefined,
+            required: row.required || undefined,
+          })),
+      });
+      notifyScriptedPluginsChanged();
+      setSaveScriptOpen(false);
+      setInfoNotice({
+        message: t('je.script_plugin_saved_toast', { name: trimmedName }),
+        openPluginsTab: Boolean(onOpenPluginsTab),
+      });
+      pushToast(t('je.script_plugin_saved_toast', { name: trimmedName }), 'success', 2600);
+    } catch (err) {
+      setScriptSaveError(formatErrorMessage(classifyError(err, locale), locale));
+    }
   };
 
   const handleCopyText = async (key: string, value: string) => {
@@ -1253,6 +1271,26 @@ export const JavaExecView: React.FC<Props> = ({
                   <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} data-icon="inline-start" />
                   {t('je.code_import_file')}
                 </Button>
+
+                {codeMode === 'source' && objectHandle.trim().length > 0 && (
+                  <div
+                    className="flex items-center gap-2 rounded-md border border-border bg-muted px-2 py-1 text-xs"
+                    data-testid="java-exec-object-handle-badge"
+                  >
+                    <span className="font-mono text-foreground">
+                      {t('je.object_handle_bound', { handle: objectHandle.trim() })}
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      data-testid="java-exec-object-handle-clear"
+                      onClick={() => setObjectHandle('')}
+                    >
+                      {t('je.object_handle_clear')}
+                    </Button>
+                  </div>
+                )}
 
                 {codeMode === 'source' && (
                   <>
@@ -1652,6 +1690,26 @@ export const JavaExecView: React.FC<Props> = ({
                           onChange={(e) => setArgsText(e.target.value)}
                         />
                       </Field>
+                      {codeMode === 'source' && objectHandle.trim().length > 0 && (
+                        <div
+                          className="flex items-center gap-2 rounded-md border border-border bg-muted px-2 py-1 text-xs"
+                          data-testid="java-exec-object-handle-badge"
+                        >
+                          <span className="font-mono text-foreground">
+                            {t('je.object_handle_bound', { handle: objectHandle.trim() })}
+                          </span>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            data-testid="java-exec-object-handle-clear"
+                            onClick={() => setObjectHandle('')}
+                          >
+                            {t('je.object_handle_clear')}
+                          </Button>
+                        </div>
+                      )}
+
                       {codeMode === 'source' && (
                         <Field>
                           <FieldLabel htmlFor="je-params">{t('je.params_json_or_kv')}</FieldLabel>

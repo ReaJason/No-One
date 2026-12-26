@@ -145,17 +145,18 @@ public final class NoOneServletStreamBridge_j8 implements InvocationHandler {
             if (loader == null) loader = getClass().getClassLoader();
             Class handlerIface = Class.forName("javax.servlet.http.HttpUpgradeHandler", false, loader);
             Method upgradeMethod = req.getClass().getMethod("upgrade", new Class[]{Class.class});
+            Object proxyHandler = java.lang.reflect.Proxy.newProxyInstance(loader, new Class[]{handlerIface}, this);
+            // Servlet 3.1 upgrade(Class) requires a concrete instantiable class; probe availability cleanly.
+            if (upgradeMethod == null || proxyHandler == null) return false;
+            Object nativeHandler = tryContainerWebSocketUpgrade(req, resp, loader);
+            if (nativeHandler == null) return false;
             String wsKey = req.getHeader("Sec-WebSocket-Key").trim();
             String accept = computeWebSocketAccept(wsKey);
             resp.setStatus(101);
             resp.setHeader("Upgrade", "websocket");
             resp.setHeader("Connection", "Upgrade");
             resp.setHeader("Sec-WebSocket-Accept", accept);
-            Object proxyHandler = java.lang.reflect.Proxy.newProxyInstance(loader, new Class[]{handlerIface}, this);
-            // Servlet 3.1 upgrade(Class) requires a concrete instantiable class; probe availability cleanly.
-            if (upgradeMethod == null || proxyHandler == null) return false;
-            Object nativeHandler = tryContainerWebSocketUpgrade(req, resp, loader);
-            return nativeHandler != null;
+            return true;
         } catch (Throwable unavailable) {
             return false;
         }
@@ -639,7 +640,9 @@ public final class NoOneServletStreamBridge_j8 implements InvocationHandler {
             return Boolean.valueOf(proxy == args[0]);
         }
         if ("hashCode".equals(method.getName())) return Integer.valueOf(System.identityHashCode(proxy));
-        if ("toString".equals(method.getName())) return "NoOneServletMuxJ8";
+        if ("toString".equals(method.getName())) {
+            return proxy.getClass().getName() + "@" + Integer.toHexString(System.identityHashCode(proxy));
+        }
         if (!"get".equals(method.getName())) return null;
         Map trailers = new HashMap();
         trailers.put("grpc-status", Collections.singletonList("0"));

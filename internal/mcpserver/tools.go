@@ -1524,8 +1524,67 @@ func (s *Server) httpRepeaterTools() []ToolSpec {
 }
 
 type listJavaComponentsArgs struct {
-	SiteID      string `json:"site_id" jsonschema:"Target Java site ID (requires per-site container:read authorization)"`
-	ContextPath string `json:"context_path,omitempty" jsonschema:"Optional context path filter (e.g. '/' or '/app'); empty lists all contexts"`
+	SiteID         string   `json:"site_id" jsonschema:"Target Java site ID (requires per-site container:read authorization)"`
+	ContextPath    string   `json:"context_path,omitempty" jsonschema:"Optional context path filter (e.g. '/' or '/app'); empty lists all contexts"`
+	SuspiciousOnly bool     `json:"suspicious_only,omitempty" jsonschema:"When true, return only components flagged as suspicious"`
+	Types          []string `json:"types,omitempty" jsonschema:"Optional list of component types to include (e.g. filter, servlet, listener, controller, agent)"`
+	Query          string   `json:"query,omitempty" jsonschema:"Optional case-insensitive substring filter across component name, class, path, loader, and metadata"`
+}
+
+func filterJavaContainerSnapshot(resp *javacontainer.SnapshotResponse, suspiciousOnly bool, typeSet map[string]bool, query string) *javacontainer.SnapshotResponse {
+	if resp == nil || (!suspiciousOnly && len(typeSet) == 0 && query == "") {
+		return resp
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	filtered := make([]javacontainer.ComponentEntry, 0, len(resp.Components))
+	suspiciousCount := 0
+	for _, comp := range resp.Components {
+		if suspiciousOnly && !comp.Suspicious {
+			continue
+		}
+		if len(typeSet) > 0 && !typeSet[strings.ToLower(strings.TrimSpace(comp.Type))] {
+			continue
+		}
+		if q != "" && !javaComponentMatchesQuery(comp, q) {
+			continue
+		}
+		filtered = append(filtered, comp)
+		if comp.Suspicious {
+			suspiciousCount++
+		}
+	}
+	copied := *resp
+	copied.Components = filtered
+	copied.Summary.TotalCount = len(filtered)
+	copied.Summary.SuspiciousCount = suspiciousCount
+	return &copied
+}
+
+func javaComponentMatchesQuery(comp javacontainer.ComponentEntry, lowerQuery string) bool {
+	fields := []string{
+		comp.Name,
+		comp.ClassName,
+		comp.InstanceClass,
+		comp.Type,
+		comp.ContextPath,
+		comp.Scope,
+		comp.ClassLoader,
+		comp.CodeSource,
+		comp.ClassSHA256,
+	}
+	for _, f := range fields {
+		if strings.Contains(strings.ToLower(f), lowerQuery) {
+			return true
+		}
+	}
+	for _, list := range [][]string{comp.URLPatterns, comp.ServletNames, comp.AnomalyReasons, comp.Interfaces} {
+		for _, item := range list {
+			if strings.Contains(strings.ToLower(item), lowerQuery) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type removeJavaComponentArgs struct {
@@ -1553,6 +1612,27 @@ func (s *Server) javaContainerTools() []ToolSpec {
 				if _, denied := s.authorizePluginTool(ctx, actor, "list_java_components", args.SiteID, strings.TrimSpace(args.ContextPath), app.ScopeJavaContainerRead); denied != nil {
 					return denied, nil, nil
 				}
+				var typeSet map[string]bool
+				if len(args.Types) > 0 {
+					supported := make(map[string]bool, len(javacontainer.SupportedComponentTypes))
+					for _, st := range javacontainer.SupportedComponentTypes {
+						supported[st] = true
+					}
+					typeSet = make(map[string]bool, len(args.Types))
+					for _, rawType := range args.Types {
+						norm := strings.ToLower(strings.TrimSpace(rawType))
+						if norm == "" {
+							continue
+						}
+						if !supported[norm] {
+							return errToolResult(&javacontainer.Error{
+								Code:    "invalid_type",
+								Message: fmt.Sprintf("unsupported component type %q", rawType),
+							}), nil, nil
+						}
+						typeSet[norm] = true
+					}
+				}
 				resp, err := s.app.InspectJavaContainer(ctx, actor, args.SiteID, javacontainer.InspectRequest{
 					ContextPath: args.ContextPath,
 				})
@@ -1562,7 +1642,7 @@ func (s *Server) javaContainerTools() []ToolSpec {
 					}
 					return errToolResult(err), nil, nil
 				}
-				return nil, toMap(resp), nil
+				return nil, toMap(filterJavaContainerSnapshot(resp, args.SuspiciousOnly, typeSet, strings.TrimSpace(args.Query))), nil
 			},
 		),
 		newToolSpec(
@@ -1696,37 +1776,108 @@ type inspectJavaCodeExecArgs struct {
 }
 
 type runJavaBytecodeArgs struct {
-	SiteID            string `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:manage authorization)"`
-	ClassBytesB64     string `json:"class_bytes_b64,omitempty" jsonschema:"Base64-encoded JVM .class bytes (max 2 MiB; auto-chunked above 512 KiB)"`
-	ClassBytesHex     string `json:"class_bytes_hex,omitempty" jsonschema:"Hex-encoded JVM .class bytes (max 2 MiB; auto-chunked above 512 KiB)"`
-	ArtifactID        string `json:"artifact_id,omitempty" jsonschema:"Optional cached snippet artifact ID returned by run_java_snippet"`
-	ArtifactClassName string `json:"artifact_class_name,omitempty" jsonschema:"Optional class name inside artifact_id when multi-class"`
-	ClassName         string `json:"class_name,omitempty" jsonschema:"Optional fully-qualified class name; inferred from classfile when omitted"`
-	Method            string `json:"method,omitempty" jsonschema:"Method name to invoke (defaults to run)"`
-	Args              string `json:"args,omitempty" jsonschema:"Newline-separated string arguments converted to the target method parameter types"`
-	ParentKind        string `json:"parent_kind,omitempty" jsonschema:"Parent ClassLoader policy: tccl (default), jdk_only, or jar"`
-	ParentJarID       string `json:"parent_jar_id,omitempty" jsonschema:"Required JAR handle ID when parent_kind is jar"`
-	TimeoutMS         uint32 `json:"timeout_ms,omitempty" jsonschema:"Execution timeout in milliseconds (default 30000, max 180000)"`
+	SiteID            string               `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:manage authorization)"`
+	ClassBytesB64     string               `json:"class_bytes_b64,omitempty" jsonschema:"Base64-encoded JVM .class bytes (max 2 MiB; auto-chunked above 512 KiB)"`
+	ClassBytesHex     string               `json:"class_bytes_hex,omitempty" jsonschema:"Hex-encoded JVM .class bytes (max 2 MiB; auto-chunked above 512 KiB)"`
+	ArtifactID        string               `json:"artifact_id,omitempty" jsonschema:"Optional cached snippet artifact ID returned by run_java_snippet"`
+	ArtifactClassName string               `json:"artifact_class_name,omitempty" jsonschema:"Optional class name inside artifact_id when multi-class"`
+	ClassName         string               `json:"class_name,omitempty" jsonschema:"Optional fully-qualified class name; inferred from classfile when omitted"`
+	Method            string               `json:"method,omitempty" jsonschema:"Method name to invoke (defaults to run)"`
+	Args              string               `json:"args,omitempty" jsonschema:"Newline-separated string arguments converted to the target method parameter types"`
+	Parent            *javaexec.ParentSpec `json:"parent,omitempty" jsonschema:"Structured parent ClassLoader specification (tccl, system, jdk_only, jar, jars, or loader)"`
+	ParentKind        string               `json:"parent_kind,omitempty" jsonschema:"Parent ClassLoader policy: tccl (default), system, jdk_only, jar, jars, or loader"`
+	ParentJarID       string               `json:"parent_jar_id,omitempty" jsonschema:"Parent JAR handle ID (or comma-separated IDs) when parent_kind is jar or jars"`
+	ParentJarIDs      []string             `json:"parent_jar_ids,omitempty" jsonschema:"Parent JAR handle IDs when parent_kind is jar or jars"`
+	ParentLoaderID    string               `json:"parent_loader_id,omitempty" jsonschema:"Target ClassLoader ID when parent_kind is loader"`
+	TimeoutMS         uint32               `json:"timeout_ms,omitempty" jsonschema:"Execution timeout in milliseconds (default 30000, max 180000)"`
 }
 
 type runJavaSnippetArgs struct {
-	SiteID               string            `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:manage authorization)"`
-	Template             string            `json:"template,omitempty" jsonschema:"Snippet mode: body (default) or class"`
-	Mode                 string            `json:"mode,omitempty" jsonschema:"Alias of template: body (default) or class"`
-	Source               string            `json:"source,omitempty" jsonschema:"Full Java compilation unit source when template is class"`
-	SourceName           string            `json:"source_name,omitempty" jsonschema:"Optional .java filename hint for class mode"`
-	ClassName            string            `json:"class_name,omitempty" jsonschema:"Optional primary FQCN hint for class mode"`
-	Imports              []string          `json:"imports,omitempty" jsonschema:"Optional Java import lines for body mode"`
-	Body                 string            `json:"body,omitempty" jsonschema:"Java method body returning a String or printing via out/println in body mode"`
-	Args                 []string          `json:"args,omitempty" jsonschema:"Optional String[] args injected into static args field"`
-	Params               map[string]string `json:"params,omitempty" jsonschema:"Optional Map<String,String> params injected into static params field"`
-	ParentKind           string            `json:"parent_kind,omitempty" jsonschema:"Parent ClassLoader policy: tccl (default), jdk_only, or jar"`
-	ParentJarID          string            `json:"parent_jar_id,omitempty" jsonschema:"Required JAR handle ID when parent_kind is jar"`
-	ClasspathJarB64      string            `json:"classpath_jar_b64,omitempty" jsonschema:"Optional base64-encoded compile-time classpath JAR"`
-	TargetRelease        int               `json:"target_release,omitempty" jsonschema:"Optional bytecode target release (5, 6, 7, 8, 11, 17, 21); auto-aligned to target JVM when omitted"`
-	AllowDefaultToString bool              `json:"allow_default_to_string,omitempty" jsonschema:"Allow class mode snippets that do not override Object.toString()"`
-	CompileOnly          bool              `json:"compile_only,omitempty" jsonschema:"When true, compile locally with ECJ and cache the artifact without executing on the target"`
-	TimeoutMS            uint32            `json:"timeout_ms,omitempty" jsonschema:"Execution timeout in milliseconds (default 10000, max 60000)"`
+	SiteID               string               `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:manage authorization)"`
+	Template             string               `json:"template,omitempty" jsonschema:"Snippet mode: auto (default), body, or class"`
+	Mode                 string               `json:"mode,omitempty" jsonschema:"Alias of template: auto (default), body, or class"`
+	Source               string               `json:"source,omitempty" jsonschema:"Java snippet source or full compilation unit"`
+	SourceName           string               `json:"source_name,omitempty" jsonschema:"Optional .java filename hint for class mode"`
+	ClassName            string               `json:"class_name,omitempty" jsonschema:"Optional primary FQCN hint for class mode"`
+	Imports              []string             `json:"imports,omitempty" jsonschema:"Optional Java import lines for body mode"`
+	Body                 string               `json:"body,omitempty" jsonschema:"Java method body returning a String or printing via out/println in body mode"`
+	Method               string               `json:"method,omitempty" jsonschema:"Optional entry method name to invoke (defaults to auto detection)"`
+	Args                 []string             `json:"args,omitempty" jsonschema:"Optional String[] args injected into static args field"`
+	Params               map[string]string    `json:"params,omitempty" jsonschema:"Optional Map<String,String> params injected into static params field"`
+	Parent               *javaexec.ParentSpec `json:"parent,omitempty" jsonschema:"Structured parent ClassLoader specification (tccl, system, jdk_only, jar, jars, loader, or object)"`
+	ParentKind           string               `json:"parent_kind,omitempty" jsonschema:"Parent ClassLoader policy: tccl (default), system, jdk_only, jar, jars, loader, or object"`
+	ParentJarID          string               `json:"parent_jar_id,omitempty" jsonschema:"Parent JAR handle ID (or comma-separated IDs) when parent_kind is jar or jars"`
+	ParentJarIDs         []string             `json:"parent_jar_ids,omitempty" jsonschema:"Parent JAR handle IDs when parent_kind is jar or jars"`
+	ParentLoaderID       string               `json:"parent_loader_id,omitempty" jsonschema:"Target ClassLoader ID when parent_kind is loader"`
+	ObjectHandle         string               `json:"object_handle,omitempty" jsonschema:"Optional WeakReference object handle (obj_<id>) issued by search_java_objects"`
+	ClasspathJarB64      string               `json:"classpath_jar_b64,omitempty" jsonschema:"Optional base64-encoded compile-time classpath JAR"`
+	TargetRelease        int                  `json:"target_release,omitempty" jsonschema:"Optional bytecode target release (5, 6, 7, 8, 11, 17, 21); auto-aligned to target JVM when omitted"`
+	AllowDefaultToString *bool                `json:"allow_default_to_string,omitempty" jsonschema:"Allow class mode snippets that do not override Object.toString()"`
+	CompileOnly          bool                 `json:"compile_only,omitempty" jsonschema:"When true, compile locally with ECJ and cache the artifact without executing on the target"`
+	TimeoutMS            uint32               `json:"timeout_ms,omitempty" jsonschema:"Execution timeout in milliseconds (default 10000, max 60000)"`
+}
+
+type listJavaScriptPluginsArgs struct {
+	SiteID string `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:read authorization)"`
+	Query  string `json:"query,omitempty" jsonschema:"Optional substring filter across plugin ID, name, and description"`
+}
+
+type runJavaScriptPluginArgs struct {
+	SiteID         string               `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:manage authorization)"`
+	PluginID       string               `json:"plugin_id" jsonschema:"Saved SQLite Java scripted plugin ID"`
+	Params         map[string]string    `json:"params,omitempty" jsonschema:"Optional parameter values validated against plugin args_schema"`
+	Args           []string             `json:"args,omitempty" jsonschema:"Optional String[] arguments passed to snippet static args field"`
+	Method         string               `json:"method,omitempty" jsonschema:"Optional entry method override"`
+	Parent         *javaexec.ParentSpec `json:"parent,omitempty" jsonschema:"Optional parent ClassLoader override"`
+	ParentKind     string               `json:"parent_kind,omitempty" jsonschema:"Optional flat parent ClassLoader kind override"`
+	ParentJarID    string               `json:"parent_jar_id,omitempty" jsonschema:"Optional parent JAR handle ID override"`
+	ParentJarIDs   []string             `json:"parent_jar_ids,omitempty" jsonschema:"Optional parent JAR handle IDs override"`
+	ParentLoaderID string               `json:"parent_loader_id,omitempty" jsonschema:"Optional parent ClassLoader ID override"`
+	TargetRelease  int                  `json:"target_release,omitempty" jsonschema:"Optional bytecode target release override"`
+	ObjectHandle   string               `json:"object_handle,omitempty" jsonschema:"Optional WeakReference object handle (obj_<id>) bound to static target"`
+	TimeoutMS      uint32               `json:"timeout_ms,omitempty" jsonschema:"Execution timeout in milliseconds"`
+}
+
+func mergeMCPParentSpec(nested *javaexec.ParentSpec, kind, jarID string, jarIDs []string, loaderID string) *javaexec.ParentSpec {
+	var spec javaexec.ParentSpec
+	hasAny := false
+	if nested != nil {
+		spec = *nested
+		if len(nested.JarIDs) > 0 {
+			spec.JarIDs = append([]string(nil), nested.JarIDs...)
+		}
+		hasAny = true
+	}
+	if strings.TrimSpace(kind) != "" {
+		spec.Kind = strings.TrimSpace(kind)
+		hasAny = true
+	}
+	if strings.TrimSpace(jarID) != "" {
+		spec.JarID = strings.TrimSpace(jarID)
+		hasAny = true
+	}
+	if len(jarIDs) > 0 {
+		spec.JarIDs = append(spec.JarIDs, jarIDs...)
+		hasAny = true
+	}
+	if strings.TrimSpace(loaderID) != "" {
+		spec.LoaderID = strings.TrimSpace(loaderID)
+		hasAny = true
+	}
+	if !hasAny {
+		return nil
+	}
+	if strings.TrimSpace(spec.Kind) == "" {
+		switch {
+		case strings.TrimSpace(spec.LoaderID) != "":
+			spec.Kind = "loader"
+		case len(spec.JarIDs) > 1:
+			spec.Kind = "jars"
+		case len(spec.JarIDs) == 1 || strings.TrimSpace(spec.JarID) != "":
+			spec.Kind = "jar"
+		}
+	}
+	return &spec
 }
 
 type manageJavaJNAToolArgs struct {
@@ -1769,19 +1920,22 @@ type invokeJavaNativeArgs struct {
 }
 
 type loadJavaJARArgs struct {
-	SiteID      string `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:manage authorization)"`
-	Action      string `json:"action,omitempty" jsonschema:"load_disk, load_memory, assemble_begin, assemble_append, assemble_commit, or assemble_abort"`
-	Path        string `json:"path,omitempty" jsonschema:"Target filesystem JAR path for load_disk (checked against allowed_roots)"`
-	JarBytesB64 string `json:"jar_bytes_b64,omitempty" jsonschema:"Base64-encoded JAR bytes for load_memory (auto-chunked > 256 KiB, max 16 MiB)"`
-	ArtifactID  string `json:"artifact_id,omitempty" jsonschema:"Cached multi-class snippet artifact ID to load as memory JAR"`
-	Label       string `json:"label,omitempty" jsonschema:"Optional display label for the JAR handle"`
-	ParentKind  string `json:"parent_kind,omitempty" jsonschema:"Parent ClassLoader: jdk_only (default), target_tccl, target_system, or jar"`
-	ParentJarID string `json:"parent_jar_id,omitempty" jsonschema:"Required parent JAR handle ID when parent_kind is jar"`
-	UploadID    string `json:"upload_id,omitempty" jsonschema:"Upload session ID for chunked assembly"`
-	TotalBytes  int    `json:"total_bytes,omitempty" jsonschema:"Total byte count for assemble_begin"`
-	SHA256      string `json:"sha256,omitempty" jsonschema:"Optional expected SHA-256 hex digest"`
-	ChunkB64    string `json:"chunk_b64,omitempty" jsonschema:"Base64 chunk bytes for assemble_append"`
-	TimeoutMS   uint32 `json:"timeout_ms,omitempty" jsonschema:"Timeout in milliseconds"`
+	SiteID         string               `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:manage authorization)"`
+	Action         string               `json:"action,omitempty" jsonschema:"load_disk, load_memory, assemble_begin, assemble_append, assemble_commit, or assemble_abort"`
+	Path           string               `json:"path,omitempty" jsonschema:"Target filesystem JAR path for load_disk (checked against allowed_roots)"`
+	JarBytesB64    string               `json:"jar_bytes_b64,omitempty" jsonschema:"Base64-encoded JAR bytes for load_memory (auto-chunked > 256 KiB, max 16 MiB)"`
+	ArtifactID     string               `json:"artifact_id,omitempty" jsonschema:"Cached multi-class snippet artifact ID to load as memory JAR"`
+	Label          string               `json:"label,omitempty" jsonschema:"Optional display label for the JAR handle"`
+	Parent         *javaexec.ParentSpec `json:"parent,omitempty" jsonschema:"Structured parent ClassLoader specification (jdk_only, target_tccl, target_system, jar, jars, or loader)"`
+	ParentKind     string               `json:"parent_kind,omitempty" jsonschema:"Parent ClassLoader: jdk_only (default), target_tccl, tccl, target_system, system, jar, jars, or loader"`
+	ParentJarID    string               `json:"parent_jar_id,omitempty" jsonschema:"Parent JAR handle ID (or comma-separated IDs) when parent_kind is jar or jars"`
+	ParentJarIDs   []string             `json:"parent_jar_ids,omitempty" jsonschema:"Parent JAR handle IDs when parent_kind is jar or jars"`
+	ParentLoaderID string               `json:"parent_loader_id,omitempty" jsonschema:"Target ClassLoader ID when parent_kind is loader"`
+	UploadID       string               `json:"upload_id,omitempty" jsonschema:"Upload session ID for chunked assembly"`
+	TotalBytes     int                  `json:"total_bytes,omitempty" jsonschema:"Total byte count for assemble_begin"`
+	SHA256         string               `json:"sha256,omitempty" jsonschema:"Optional expected SHA-256 hex digest"`
+	ChunkB64       string               `json:"chunk_b64,omitempty" jsonschema:"Base64 chunk bytes for assemble_append"`
+	TimeoutMS      uint32               `json:"timeout_ms,omitempty" jsonschema:"Timeout in milliseconds"`
 }
 
 type invokeJavaJARArgs struct {
@@ -1936,10 +2090,7 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 				if _, denied := s.authorizePluginTool(ctx, actor, "run_java_bytecode", args.SiteID, target, app.ScopeCodeExecManage); denied != nil {
 					return denied, nil, nil
 				}
-				var parent *javaexec.ParentSpec
-				if strings.TrimSpace(args.ParentKind) != "" || strings.TrimSpace(args.ParentJarID) != "" {
-					parent = &javaexec.ParentSpec{Kind: args.ParentKind, JarID: args.ParentJarID}
-				}
+				parent := mergeMCPParentSpec(args.Parent, args.ParentKind, args.ParentJarID, args.ParentJarIDs, args.ParentLoaderID)
 				resp, err := s.app.RunJavaBytecode(ctx, actor, args.SiteID, app.JavaBytecodeRunInput{
 					ClassBytesB64:     args.ClassBytesB64,
 					ClassBytesHex:     args.ClassBytesHex,
@@ -1962,7 +2113,7 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 		),
 		newToolSpec(
 			"run_java_snippet",
-			"Compile Java source locally via Eclipse ECJ (auto-aligning bytecode target_release to the target JVM) and optionally run its no-arg instance toString() on a daemon worker thread in memory on a Java target (java.snippet v1.0.0). Requires codeexec:manage authorization.",
+			"Compile Java source locally via Eclipse ECJ (auto-aligning bytecode target_release to the target JVM) and optionally run an entry method (auto-detected or specified via method) on a daemon worker thread in memory on a Java target (java.snippet v1.0.0). Requires codeexec:manage authorization.",
 			"java_code_exec",
 			app.ScopeCodeExecManage,
 			[]string{"java.code_exec.snippet.run", "mcp.run_java_snippet"},
@@ -1973,7 +2124,18 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 				if _, denied := s.authorizePluginTool(ctx, actor, "run_java_snippet", args.SiteID, strings.TrimSpace(args.ClassName), app.ScopeCodeExecManage); denied != nil {
 					return denied, nil, nil
 				}
+				parent := mergeMCPParentSpec(args.Parent, args.ParentKind, args.ParentJarID, args.ParentJarIDs, args.ParentLoaderID)
 				if args.CompileOnly {
+					compileParentJarID := strings.TrimSpace(args.ParentJarID)
+					compileParentJarIDs := append([]string(nil), args.ParentJarIDs...)
+					if parent != nil {
+						if compileParentJarID == "" {
+							compileParentJarID = parent.JarID
+						}
+						if len(compileParentJarIDs) == 0 && len(parent.JarIDs) > 0 {
+							compileParentJarIDs = append([]string(nil), parent.JarIDs...)
+						}
+					}
 					resp, err := s.app.CompileJavaSnippet(ctx, actor, args.SiteID, app.JavaSnippetCompileInput{
 						Template:        args.Template,
 						Mode:            args.Mode,
@@ -1984,7 +2146,8 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 						Body:            args.Body,
 						TargetRelease:   args.TargetRelease,
 						ClasspathJarB64: args.ClasspathJarB64,
-						ParentJarID:     args.ParentJarID,
+						ParentJarID:     compileParentJarID,
+						ParentJarIDs:    compileParentJarIDs,
 					})
 					if err != nil {
 						if errors.Is(err, store.ErrNotFound) {
@@ -1994,26 +2157,31 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 					}
 					return nil, toMap(resp), nil
 				}
-				var parent *javaexec.ParentSpec
-				if strings.TrimSpace(args.ParentKind) != "" || strings.TrimSpace(args.ParentJarID) != "" {
-					parent = &javaexec.ParentSpec{Kind: args.ParentKind, JarID: args.ParentJarID}
+				runInput := app.JavaSnippetRunInput{
+					Template:        args.Template,
+					Mode:            args.Mode,
+					Source:          args.Source,
+					SourceName:      args.SourceName,
+					ClassName:       args.ClassName,
+					Imports:         args.Imports,
+					Body:            args.Body,
+					Method:          args.Method,
+					Args:            args.Args,
+					Params:          args.Params,
+					Parent:          parent,
+					TargetRelease:   args.TargetRelease,
+					ClasspathJarB64: args.ClasspathJarB64,
+					ObjectHandle:    args.ObjectHandle,
+					TimeoutMS:       args.TimeoutMS,
 				}
-				resp, err := s.app.RunJavaSnippet(ctx, actor, args.SiteID, app.JavaSnippetRunInput{
-					Template:             args.Template,
-					Mode:                 args.Mode,
-					Source:               args.Source,
-					SourceName:           args.SourceName,
-					ClassName:            args.ClassName,
-					Imports:              args.Imports,
-					Body:                 args.Body,
-					Args:                 args.Args,
-					Params:               args.Params,
-					Parent:               parent,
-					TargetRelease:        args.TargetRelease,
-					AllowDefaultToString: args.AllowDefaultToString,
-					ClasspathJarB64:      args.ClasspathJarB64,
-					TimeoutMS:            args.TimeoutMS,
-				})
+				if args.AllowDefaultToString != nil {
+					if *args.AllowDefaultToString {
+						runInput.AllowDefaultToString = true
+					} else {
+						runInput.DisallowDefaultToString = true
+					}
+				}
+				resp, err := s.app.RunJavaSnippet(ctx, actor, args.SiteID, runInput)
 				if err != nil {
 					if errors.Is(err, store.ErrNotFound) {
 						return errToolResult(app.ErrAccessDenied), nil, nil
@@ -2203,10 +2371,7 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 						return errToolResult(err), nil, nil
 					}
 				}
-				var parent *javaexec.ParentSpec
-				if strings.TrimSpace(args.ParentKind) != "" || strings.TrimSpace(args.ParentJarID) != "" {
-					parent = &javaexec.ParentSpec{Kind: args.ParentKind, JarID: args.ParentJarID}
-				}
+				parent := mergeMCPParentSpec(args.Parent, args.ParentKind, args.ParentJarID, args.ParentJarIDs, args.ParentLoaderID)
 				resp, err := s.app.LoadJavaJAR(ctx, actor, args.SiteID, app.JavaJARLoadInput{
 					Action: args.Action, Path: jarPath, JarBytesB64: args.JarBytesB64, ArtifactID: args.ArtifactID,
 					Label: args.Label, Parent: parent, UploadID: args.UploadID, TotalBytes: args.TotalBytes,
@@ -2261,6 +2426,71 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 					return denied, nil, nil
 				}
 				resp, err := s.app.UnloadJavaJAR(ctx, actor, args.SiteID, app.JavaJARUnloadInput{JarID: args.JarID, Force: args.Force})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"list_java_script_plugins",
+			"List saved SQLite Java scripted plugins with their argument schemas, parent ClassLoader specs, and target Java release. Requires codeexec:read authorization on a Java site.",
+			"java_code_exec",
+			app.ScopeCodeExecRead,
+			[]string{"mcp.list_java_script_plugins"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args listJavaScriptPluginsArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "list_java_script_plugins", args.SiteID, strings.TrimSpace(args.Query), app.ScopeCodeExecRead); denied != nil {
+					return denied, nil, nil
+				}
+				site, err := s.app.GetSite(ctx, args.SiteID)
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				if site.Runtime != "java" {
+					return errToolResult(&javaexec.Error{
+						Code:    "unsupported_runtime",
+						Message: fmt.Sprintf("site %s runtime %q does not support Java scripted plugins", site.ID, site.Runtime),
+					}), nil, nil
+				}
+				items, err := s.app.ListJavaScriptedPlugins(ctx, args.Query)
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(map[string]any{"plugins": items}), nil
+			},
+		),
+		newToolSpec(
+			"run_java_script_plugin",
+			"Execute a saved SQLite Java scripted plugin on a Java target site with schema-validated parameters, persisted parent ClassLoader binding, and optional WeakReference object handle injection. Requires codeexec:manage authorization.",
+			"java_code_exec",
+			app.ScopeCodeExecManage,
+			[]string{"java.code_exec.script_plugin.run", "mcp.run_java_script_plugin"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args runJavaScriptPluginArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "run_java_script_plugin", args.SiteID, strings.TrimSpace(args.PluginID), app.ScopeCodeExecManage); denied != nil {
+					return denied, nil, nil
+				}
+				parent := mergeMCPParentSpec(args.Parent, args.ParentKind, args.ParentJarID, args.ParentJarIDs, args.ParentLoaderID)
+				resp, err := s.app.RunJavaScriptedPlugin(ctx, actor, args.SiteID, args.PluginID, app.JavaScriptedPluginRunInput{
+					Params:        args.Params,
+					Args:          args.Args,
+					Method:        args.Method,
+					Parent:        parent,
+					TargetRelease: args.TargetRelease,
+					ObjectHandle:  args.ObjectHandle,
+					TimeoutMS:     args.TimeoutMS,
+				})
 				if err != nil {
 					if errors.Is(err, store.ErrNotFound) {
 						return errToolResult(app.ErrAccessDenied), nil, nil

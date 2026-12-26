@@ -337,13 +337,30 @@ test('Java Inspector workbench: 4 auto-loading views, CFR decompile, static fiel
       });
     }
 
-    // 5. Objects panel: roots auto-load into visual selector, presets visible, bounded search runs.
+    // 5. Objects panel: roots auto-load into visual selector, presets visible, bounded search runs & live object handle handoff works.
     await page.getByTestId('java-inspector-nav-objects').click();
     await expect(page.getByTestId('ji-panel-objects')).toBeVisible();
     await expect(page.getByTestId('ji-objects-presets')).toBeVisible();
     await expect(page.getByTestId('ji-objects-root-select')).toBeVisible();
     await page.getByTestId('ji-objects-search-btn').click();
     await expect(page.getByTestId('ji-object-inspect-pane')).toBeVisible({ timeout: 20_000 });
+    const constructBtn = page.getByTestId('ji-object-construct-call-btn');
+    if (!(await constructBtn.isVisible().catch(() => false))) {
+      await page.getByTestId('ji-object-hit-item').first().click();
+    }
+    await expect(constructBtn).toBeVisible({ timeout: 15_000 });
+    await constructBtn.click();
+    await expect(page.getByTestId('java-exec-object-handle-badge')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('java-exec-object-handle-badge')).toContainText('obj_');
+    await page
+      .getByTestId('java-exec-code-editor')
+      .fill('return target != null ? target.getClass().getName() + ":" + objectHandle : "null";');
+    await page.getByTestId('java-exec-code-run-btn').click();
+    await expect(page.getByTestId('java-exec-code-result')).toContainText(':obj_', {
+      timeout: 30_000,
+    });
+    await page.getByTestId('site-nav-java-inspector').click();
+    await expect(page.getByTestId('java-inspector-view')).toBeVisible();
 
     // 6. Threads panel: auto-loads threads, state filter pills visible, stack inspection works.
     await page.getByTestId('java-inspector-nav-threads').click();

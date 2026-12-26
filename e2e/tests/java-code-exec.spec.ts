@@ -430,6 +430,14 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
     await expect(page.getByTestId('plugin-scripted-result-value')).toContainText('scripted:alpha', {
       timeout: JVM_TIMEOUT,
     });
+    // Verify SQLite persistence across reload without relying on localStorage
+    await page.evaluate(() => window.localStorage.removeItem('noone:scripted_plugins:v1'));
+    await page.goto(`${server.baseURL}/sites/${javaSite.id}?tab=plugins`);
+    await expect(page.getByTestId('plugins-scripted-list')).toBeVisible({ timeout: JVM_TIMEOUT });
+    await expect(page.locator('[data-testid^="scripted-plugin-"]').first()).toContainText(
+      'E2E Scripted Echo',
+      { timeout: JVM_TIMEOUT }
+    );
     await page.getByTestId('site-nav-java-exec').click();
 
     // 4. Native & FFI -> C-ABI (JNA) one-shot call_once (auto-install + strlen("hello") == 5, zero confirmation friction)
@@ -454,7 +462,7 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
     await expect(nativePanel).toBeVisible();
     await expect(page.getByTestId('native-probe-btn')).toHaveCount(0);
     await page.getByTestId('native-verify-helper-btn').click();
-    await expect(nativePanel).toContainText('NNHP_OK', { timeout: JVM_TIMEOUT });
+    await expect(nativePanel).toContainText('HELPER_OK', { timeout: JVM_TIMEOUT });
 
     const shellcode = process.arch === 'arm64' ? '40058052c0035fd6' : 'b82a000000c3';
     await page.getByTestId('native-payload-input').fill(shellcode);

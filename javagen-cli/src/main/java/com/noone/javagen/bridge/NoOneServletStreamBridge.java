@@ -539,7 +539,9 @@ public final class NoOneServletStreamBridge implements InvocationHandler {
             return Boolean.valueOf(proxy == args[0]);
         }
         if ("hashCode".equals(method.getName())) return Integer.valueOf(System.identityHashCode(proxy));
-        if ("toString".equals(method.getName())) return "NoOneServletMux";
+        if ("toString".equals(method.getName())) {
+            return proxy.getClass().getName() + "@" + Integer.toHexString(System.identityHashCode(proxy));
+        }
         if (!"get".equals(method.getName())) return null;
         Map trailers = new HashMap();
         trailers.put("grpc-status", Collections.singletonList("0"));

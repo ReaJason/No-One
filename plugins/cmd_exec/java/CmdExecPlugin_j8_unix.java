@@ -13,6 +13,8 @@ public final class CmdExecPlugin_j8_unix implements Runnable {
     private ByteArrayOutputStream dst;
     private int cap;
     private volatile boolean overflow;
+    private volatile boolean closed;
+    private boolean closeOnly;
 
     public CmdExecPlugin_j8_unix() {}
 
@@ -23,17 +25,25 @@ public final class CmdExecPlugin_j8_unix implements Runnable {
     }
 
     public void run() {
+        if (closeOnly) {
+            try { src.close(); } catch (Throwable ignored) {}
+            return;
+        }
         byte[] buf = new byte[4096];
         try {
-            int n;
-            while ((n = src.read(buf)) != -1) {
-                int rem = cap - dst.size();
-                if (rem > 0) {
-                    int w = n < rem ? n : rem;
-                    dst.write(buf, 0, w);
-                    if (w < n) overflow = true;
-                } else {
-                    overflow = true;
+            while (!closed) {
+                int n = src.read(buf);
+                if (n == -1) break;
+                if (closed) break;
+                synchronized (dst) {
+                    int rem = cap - dst.size();
+                    if (rem > 0) {
+                        int w = n < rem ? n : rem;
+                        dst.write(buf, 0, w);
+                        if (w < n) overflow = true;
+                    } else {
+                        overflow = true;
+                    }
                 }
             }
         } catch (Throwable ignored) {}
@@ -126,30 +136,40 @@ public final class CmdExecPlugin_j8_unix implements Runnable {
 
             ByteArrayOutputStream stdBuf = new ByteArrayOutputStream();
             ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
-            CmdExecPlugin_j8_unix pOut = new CmdExecPlugin_j8_unix(proc.getInputStream(), stdBuf, 262144);
-            CmdExecPlugin_j8_unix pErr = new CmdExecPlugin_j8_unix(proc.getErrorStream(), errBuf, 131072);
+            InputStream inStd = proc.getInputStream();
+            InputStream inErr = proc.getErrorStream();
+            CmdExecPlugin_j8_unix pOut = new CmdExecPlugin_j8_unix(inStd, stdBuf, 262144);
+            CmdExecPlugin_j8_unix pErr = new CmdExecPlugin_j8_unix(inErr, errBuf, 131072);
             Thread tOut = startPump(pOut);
             Thread tErr = startPump(pErr);
 
-            if (!proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+            boolean timedOut = !proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
+            if (timedOut) {
                 if (proc.isAlive()) proc.destroyForcibly();
                 try { proc.waitFor(200L, TimeUnit.MILLISECONDS); } catch (Throwable ignored) {}
-                try { proc.getInputStream().close(); } catch (Throwable ignored) {}
-                try { proc.getErrorStream().close(); } catch (Throwable ignored) {}
-                tOut.join(100L);
-                tErr.join(100L);
-                boolean trunc = pOut.overflow || pErr.overflow || stdBuf.size() >= 262144 || errBuf.size() >= 131072;
+            }
+
+            long drainDeadline = System.currentTimeMillis() + (timedOut ? 100L : 200L);
+            if (awaitReaders(tOut, tErr, drainDeadline)) {
+                pOut.closed = true;
+                pErr.closed = true;
+                closeQuietly(inStd);
+                closeQuietly(inErr);
+                joinReaders(tOut, tErr, 50L);
+            }
+
+            byte[] stdBytes = snapshot(stdBuf);
+            byte[] errBytes = snapshot(errBuf);
+            boolean trunc = pOut.overflow || pErr.overflow || stdBytes.length >= 262144 || errBytes.length >= 131072;
+            if (timedOut) {
                 setErr(out, "exec_timeout", "command exceeded timeout (".concat(String.valueOf(timeoutMs)).concat(" ms)"));
-                finish(out, t0, resolvedCwd, "ProcessBuilder", stdBuf.toByteArray(), errBuf.toByteArray(), trunc);
+                finish(out, t0, resolvedCwd, "ProcessBuilder", stdBytes, errBytes, trunc);
                 return;
             }
 
-            tOut.join(200L);
-            tErr.join(200L);
-            boolean trunc = pOut.overflow || pErr.overflow || stdBuf.size() >= 262144 || errBuf.size() >= 131072;
             putStr(out, "ok", "1");
             putStr(out, "exit_code", String.valueOf(proc.exitValue()));
-            finish(out, t0, resolvedCwd, "ProcessBuilder", stdBuf.toByteArray(), errBuf.toByteArray(), trunc);
+            finish(out, t0, resolvedCwd, "ProcessBuilder", stdBytes, errBytes, trunc);
         } catch (Throwable t) {
             if (proc != null && proc.isAlive()) {
                 try { proc.destroyForcibly(); } catch (Throwable ignored) {}
@@ -159,10 +179,40 @@ public final class CmdExecPlugin_j8_unix implements Runnable {
     }
 
     private static Thread startPump(CmdExecPlugin_j8_unix r) {
-        Thread t = new Thread(r);
+        Thread t = new Thread(r, "proc-io-pump");
         t.setDaemon(true);
         t.start();
         return t;
+    }
+
+    private static void closeQuietly(InputStream in) {
+        if (in == null) return;
+        try { in.close(); } catch (Throwable ignored) {}
+    }
+
+    private static boolean awaitReaders(Thread tOut, Thread tErr, long drainDeadline) {
+        joinUntil(tOut, drainDeadline);
+        joinUntil(tErr, drainDeadline);
+        return tOut.isAlive() || tErr.isAlive();
+    }
+
+    private static void joinReaders(Thread tOut, Thread tErr, long budgetMs) {
+        long deadline = System.currentTimeMillis() + budgetMs;
+        joinUntil(tOut, deadline);
+        joinUntil(tErr, deadline);
+    }
+
+    private static void joinUntil(Thread t, long deadline) {
+        long remain = deadline - System.currentTimeMillis();
+        if (t != null && remain > 0) {
+            try { t.join(remain); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static byte[] snapshot(ByteArrayOutputStream buf) {
+        synchronized (buf) {
+            return buf.toByteArray();
+        }
     }
 
     private static void finish(Map out, long t0, String cwd, String backend, byte[] std, byte[] err, boolean trunc) {

@@ -144,6 +144,45 @@ class NoOneExtendedAdapterRuntimeTest {
         assertEquals(200, passThrough.status);
         assertArrayEquals(DOWNSTREAM, passThrough.body);
         assertEquals(1, downstreamCalls.get());
+
+        byte[] connectorBytes = NoOneConnectorSourceFixture.compileCurrentConnector();
+        String connectorClassName = com.noone.javagen.ClassNameRandomizer.sampleConnectorClassName();
+        byte[] renamed = com.noone.javagen.ClassNameRandomizer.renameClass(connectorBytes, connectorClassName);
+        byte[] compressed = NoOneBootstrapFixture.gzip(renamed);
+        Response bootstrap = http("POST", "/", "secret", NoOneBootstrapFixture.stageFrame(
+                PSK, SITE_BASE_ID, renamed, connectorClassName, new byte[]{1, 2, 3, 4, 5, 6, 7, 8},
+                0, 1, compressed, compressed.length, true));
+        assertEquals(200, bootstrap.status);
+        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 4, 1, 0, 0},
+                NoOneBootstrapFixture.decryptResponse(bootstrap.body, PSK, SITE_BASE_ID));
+        Object connector = NoOneBootstrapFixture.connector(shell);
+        assertNotNull(connector);
+        assertEquals(connectorClassName, connector.getClass().getName());
+        assertEquals(1, downstreamCalls.get());
+
+        int timestamp = (int) (System.currentTimeMillis() / 1000L);
+        Response handshakeResponse = http("POST", "/", "secret",
+                Nnep2TestVectors.handshakeRequest(PSK, SITE_BASE_ID, timestamp));
+        assertEquals(200, handshakeResponse.status);
+        Map<String, Object> handshake = unpackResponse(handshakeResponse.body);
+        assertEquals("ok", String.valueOf(handshake.get("status")));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> capabilities = (Map<String, Object>) handshake.get("capabilities");
+        assertEquals("java_servlet", String.valueOf(capabilities.get("host_track")));
+        assertEquals(Boolean.FALSE, capabilities.get("websocket_upgrade"));
+
+        Response pingResponse = http("POST", "/", "secret",
+                Nnep2TestVectors.pingRequest(PSK, SITE_BASE_ID, timestamp));
+        assertEquals(200, pingResponse.status);
+        Map<String, Object> ping = unpackResponse(pingResponse.body);
+        assertEquals("ok", String.valueOf(ping.get("status")));
+        assertEquals("1", String.valueOf(ping.get("pong")));
+        assertEquals(1, downstreamCalls.get());
+
+        Object stagedConnector = NoOneStreamBridgeFixture.stage(shell, shell.getClass(),
+                NoOneStreamBridgeFixture.SERVLET, PSK, SITE_BASE_ID);
+        assertNotNull(stagedConnector);
+        assertNotNull(NoOneStreamBridgeFixture.bridgeInstance(shell.getClass(), shell));
     }
 
     @Test

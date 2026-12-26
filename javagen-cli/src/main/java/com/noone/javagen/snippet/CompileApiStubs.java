@@ -19,24 +19,33 @@ public final class CompileApiStubs {
     private static final int PUBLIC_STATIC_FINAL = Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC | Opcodes.ACC_FINAL;
     private static final int CLASS_VERSION = Opcodes.V1_5;
 
-    private static final Map<String, byte[]> STUBS = Collections.unmodifiableMap(buildStubs());
+    private static final Map<String, byte[]> JAVAX_STUBS = Collections.unmodifiableMap(buildStubs(false));
+    private static final Map<String, byte[]> JAKARTA_STUBS = Collections.unmodifiableMap(buildStubs(true));
 
     private CompileApiStubs() {
     }
 
     public static byte[] findStub(String binaryName) {
+        return findStub(binaryName, false);
+    }
+
+    public static byte[] findStub(String binaryName, boolean jakarta) {
         if (binaryName == null || binaryName.isEmpty()) {
             return null;
         }
         String normalized = normalizeBinaryName(binaryName);
-        return STUBS.get(normalized);
+        return (jakarta ? JAKARTA_STUBS : JAVAX_STUBS).get(normalized);
     }
 
     public static boolean containsStub(String binaryName) {
-        return findStub(binaryName) != null;
+        return findStub(binaryName, false) != null;
     }
 
     public static List<String> listStubNames(String packageName, boolean recurse) {
+        return listStubNames(packageName, recurse, false);
+    }
+
+    public static List<String> listStubNames(String packageName, boolean recurse, boolean jakarta) {
         String pkg = packageName == null ? "" : packageName.replace('/', '.').trim();
         while (pkg.startsWith(".")) {
             pkg = pkg.substring(1);
@@ -45,7 +54,7 @@ public final class CompileApiStubs {
             pkg = pkg.substring(0, pkg.length() - 1);
         }
         List<String> out = new ArrayList<>();
-        for (String fqcn : STUBS.keySet()) {
+        for (String fqcn : (jakarta ? JAKARTA_STUBS : JAVAX_STUBS).keySet()) {
             int dot = fqcn.lastIndexOf('.');
             String clsPkg = dot >= 0 ? fqcn.substring(0, dot) : "";
             if (pkg.isEmpty()) {
@@ -69,11 +78,11 @@ public final class CompileApiStubs {
         return s;
     }
 
-    private static Map<String, byte[]> buildStubs() {
+    private static Map<String, byte[]> buildStubs(boolean jakarta) {
         Map<String, byte[]> out = new LinkedHashMap<>();
         registerServletFamily(out, "javax/servlet");
         registerServletFamily(out, "jakarta/servlet");
-        registerSpringFamily(out);
+        registerSpringFamily(out, jakarta);
         return out;
     }
 
@@ -117,7 +126,7 @@ public final class CompileApiStubs {
         put(out, httpServletResponse, buildHttpServletResponse(httpServletResponse, servletResponse, cookie));
     }
 
-    private static void registerSpringFamily(Map<String, byte[]> out) {
+    private static void registerSpringFamily(Map<String, byte[]> out, boolean jakarta) {
         String beansException = "org/springframework/beans/BeansException";
         String beanFactory = "org/springframework/beans/factory/BeanFactory";
         String listableBeanFactory = "org/springframework/beans/factory/ListableBeanFactory";
@@ -132,6 +141,7 @@ public final class CompileApiStubs {
         String environmentCapable = "org/springframework/core/env/EnvironmentCapable";
         String applicationContext = "org/springframework/context/ApplicationContext";
         String webApplicationContext = "org/springframework/web/context/WebApplicationContext";
+        String servletContext = jakarta ? "jakarta/servlet/ServletContext" : "javax/servlet/ServletContext";
 
         put(out, beansException, buildExceptionClass(beansException, "java/lang/RuntimeException"));
         put(out, beanFactory, buildBeanFactory(beanFactory, beansException));
@@ -146,7 +156,7 @@ public final class CompileApiStubs {
         put(out, configurableEnvironment, buildConfigurableEnvironment(configurableEnvironment, environment, mutablePropertySources));
         put(out, environmentCapable, buildEnvironmentCapable(environmentCapable, environment));
         put(out, applicationContext, buildApplicationContext(applicationContext, environmentCapable, listableBeanFactory, hierarchicalBeanFactory, environment));
-        put(out, webApplicationContext, buildWebApplicationContext(webApplicationContext, applicationContext));
+        put(out, webApplicationContext, buildWebApplicationContext(webApplicationContext, applicationContext, servletContext));
     }
 
     private static byte[] buildExceptionClass(String name, String superName) {
@@ -590,10 +600,10 @@ public final class CompileApiStubs {
         return cw.toByteArray();
     }
 
-    private static byte[] buildWebApplicationContext(String name, String appContext) {
+    private static byte[] buildWebApplicationContext(String name, String appContext, String servletContext) {
         ClassWriter cw = new ClassWriter(0);
         cw.visit(CLASS_VERSION, INTERFACE_ACCESS, name, null, "java/lang/Object", new String[]{appContext});
-        cw.visitMethod(ABSTRACT_METHOD, "getServletContext", "()Ljavax/servlet/ServletContext;", null, null).visitEnd();
+        cw.visitMethod(ABSTRACT_METHOD, "getServletContext", "()L" + servletContext + ";", null, null).visitEnd();
         cw.visitEnd();
         return cw.toByteArray();
     }

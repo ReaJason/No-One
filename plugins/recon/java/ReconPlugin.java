@@ -1931,8 +1931,8 @@ public final class ReconPlugin {
             OutputStream os = sock.getOutputStream();
             int uid = 0; int tid = 0; int mid = 1;
             byte[] negReq = smb1NegotiateRequest(mid++);
-            long negStatus = sendRecvSMB1(sock, os, in, negReq, deadline, "negotiate", frames);
-            byte[] negFrame = lastFrame;
+            byte[] negFrame = sendRecvSMB1(sock, os, in, negReq, deadline, "negotiate", frames);
+            long negStatus = smb1Status(negFrame);
             lastReqHex = hex(negReq); lastRespHex = hex(negFrame);
             String[] negParsed = parseSmb1Negotiate(negFrame.length > 4 ? slice(negFrame, 4, negFrame.length - 4) : new byte[0]);
             if (negStatus != 0 || negParsed == null) {
@@ -1946,8 +1946,8 @@ public final class ReconPlugin {
             smb1Neg = true;
             evidence.add("SMB1 negotiate succeeded with dialect NT LM 0.12");
             byte[] ss1Req = sessionSetupRequest(mid++, ntlmType1());
-            long ss1Status = sendRecvSMB1(sock, os, in, ss1Req, deadline, "session_setup_negotiate", frames);
-            byte[] ss1Resp = lastFrame;
+            byte[] ss1Resp = sendRecvSMB1(sock, os, in, ss1Req, deadline, "session_setup_negotiate", frames);
+            long ss1Status = smb1Status(ss1Resp);
             uid = smb1Uid(ss1Resp);
             long type2Flags = ntlmType2Flags(smb1SecurityBlob(ss1Resp));
             if (type2Flags < 0 || (ss1Status != 0 && (ss1Status & 0xffffffffL) != 0xc0000016L)) {
@@ -1956,8 +1956,8 @@ public final class ReconPlugin {
                 return ms17Json(host, port, "inconclusive", false, false, ntStatus, smb1Neg, false, false, false, frames, evidence, hex(ss1Req), hex(ss1Resp), "", "", t0);
             }
             byte[] ss2Req = sessionSetupRequest(mid++, ntlmType3(type2Flags));
-            long ss2Status = sendRecvSMB1(sock, os, in, ss2Req, deadline, "session_setup_authenticate", frames);
-            byte[] ss2Resp = lastFrame;
+            byte[] ss2Resp = sendRecvSMB1(sock, os, in, ss2Req, deadline, "session_setup_authenticate", frames);
+            long ss2Status = smb1Status(ss2Resp);
             int newUid = smb1Uid(ss2Resp);
             if (newUid != 0) uid = newUid;
             if (ss2Status != 0) {
@@ -1969,8 +1969,8 @@ public final class ReconPlugin {
             sessionSetup = true;
             evidence.add("anonymous NTLMSSP session established");
             byte[] tcReq = treeConnectRequest(mid++, uid, 0, host);
-            long tcStatus = sendRecvSMB1(sock, os, in, tcReq, deadline, "tree_connect_ipc", frames);
-            byte[] tcResp = lastFrame;
+            byte[] tcResp = sendRecvSMB1(sock, os, in, tcReq, deadline, "tree_connect_ipc", frames);
+            long tcStatus = smb1Status(tcResp);
             tid = smb1Tid(tcResp);
             if (tcStatus != 0) {
                 accessDenied = (tcStatus & 0xffffffffL) == 0xc0000022L;
@@ -1982,8 +1982,8 @@ public final class ReconPlugin {
             evidence.add("IPC$ tree connected");
             byte[] peekReq = peekTransRequest(mid++, uid, tid);
             pipeProbe = true;
-            long peekStatus = sendRecvSMB1(sock, os, in, peekReq, deadline, "peek_named_pipe", frames);
-            byte[] peekResp = lastFrame;
+            byte[] peekResp = sendRecvSMB1(sock, os, in, peekReq, deadline, "peek_named_pipe", frames);
+            long peekStatus = smb1Status(peekResp);
             ntStatus = peekStatus;
             lastReqHex = hex(peekReq); lastRespHex = hex(peekResp);
             long ps = peekStatus & 0xffffffffL;
@@ -2018,18 +2018,15 @@ public final class ReconPlugin {
         } finally { closeQuietly(sock); }
     }
 
-    private static byte[] lastFrame = new byte[0];
-
-    private static long sendRecvSMB1(Socket sock, OutputStream os, InputStream in, byte[] request, long deadline, String step, List frames) throws Exception {
+    private static byte[] sendRecvSMB1(Socket sock, OutputStream os, InputStream in, byte[] request, long deadline, String step, List frames) throws Exception {
         os.write(request); os.flush();
         byte[] frame = readNetbiosFrame(sock, deadline);
-        lastFrame = frame;
         long st = smb1Status(frame);
         String hexSt = "0x" + pad8Hex(st & 0xffffffffL);
         String detail = ntStatusName(st);
         frames.add("{\"step\":" + jsonStrValue(step) + ",\"request_hex\":" + jsonStrValue(hex(request)) + ",\"response_hex\":" + jsonStrValue(hex(frame)) +
             ",\"status\":" + (st & 0xffffffffL) + ",\"status_hex\":" + jsonStrValue(hexSt) + ",\"detail\":" + jsonStrValue(detail) + "}");
-        return st;
+        return frame;
     }
 
     private static String ms17Json(String host, int port, String status, boolean vuln, boolean accessDenied, long ntStatus,

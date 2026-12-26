@@ -81,12 +81,9 @@ import { useI18n } from '@/lib/i18n';
 import {
   SCRIPTED_PLUGINS_CHANGED_EVENT,
   SCRIPTED_PLUGINS_STORAGE_KEY,
-  deleteScriptedPlugin,
   exportScriptedPluginsJson,
   importScriptedPluginsJson,
-  loadScriptedPlugins,
-  saveScriptedPlugins,
-  upsertScriptedPlugin,
+  notifyScriptedPluginsChanged,
   type JavaScriptedPlugin,
 } from '@/lib/javaRecipes';
 import { saveFileWithPicker } from '@/lib/saveFile';
@@ -181,9 +178,7 @@ export const PluginsView: React.FC<Props> = ({
   const [lastScriptedResultById, setLastScriptedResultById] = useState<
     Record<string, JavaExecEnvelope<JavaSnippetRunData>>
   >({});
-  const [scriptedPlugins, setScriptedPlugins] = useState<JavaScriptedPlugin[]>(() =>
-    site.runtime === 'java' ? loadScriptedPlugins() : []
-  );
+  const [scriptedPlugins, setScriptedPlugins] = useState<JavaScriptedPlugin[]>([]);
   const [deleteScriptedTarget, setDeleteScriptedTarget] = useState<JavaScriptedPlugin | null>(null);
   const [editScriptedTarget, setEditScriptedTarget] = useState<JavaScriptedPlugin | null>(null);
   const [editScriptName, setEditScriptName] = useState('');
@@ -305,25 +300,40 @@ export const PluginsView: React.FC<Props> = ({
 
   const isJavaSite = site.runtime === 'java';
 
+  const refreshScriptedPlugins = useCallback(async () => {
+    if (!isJavaSite) {
+      setScriptedPlugins([]);
+      return;
+    }
+    try {
+      const items = await api.syncAndListJavaScriptedPlugins();
+      setScriptedPlugins(items);
+    } catch {
+      // non-blocking scripted plugin load
+    }
+  }, [isJavaSite]);
+
   useEffect(() => {
     if (!isJavaSite) {
       setScriptedPlugins([]);
       return;
     }
-    const refreshScripted = () => setScriptedPlugins(loadScriptedPlugins());
-    refreshScripted();
+    void refreshScriptedPlugins();
+    const onChanged = () => {
+      void refreshScriptedPlugins();
+    };
     const onStorage = (e: StorageEvent) => {
       if (e.key === SCRIPTED_PLUGINS_STORAGE_KEY || e.key === null) {
-        refreshScripted();
+        void refreshScriptedPlugins();
       }
     };
-    window.addEventListener(SCRIPTED_PLUGINS_CHANGED_EVENT, refreshScripted);
+    window.addEventListener(SCRIPTED_PLUGINS_CHANGED_EVENT, onChanged);
     window.addEventListener('storage', onStorage);
     return () => {
-      window.removeEventListener(SCRIPTED_PLUGINS_CHANGED_EVENT, refreshScripted);
+      window.removeEventListener(SCRIPTED_PLUGINS_CHANGED_EVENT, onChanged);
       window.removeEventListener('storage', onStorage);
     };
-  }, [isJavaSite]);
+  }, [isJavaSite, refreshScriptedPlugins]);
 
   const extensionPlugins = useMemo(() => getExtensionPlugins(data), [data]);
   const customPlugins = useMemo(() => getCustomPlugins(data, actionHistory), [data, actionHistory]);
@@ -656,14 +666,11 @@ export const PluginsView: React.FC<Props> = ({
     setExecErrorByPlugin((prev) => ({ ...prev, [targetKey]: '' }));
     setExecCancelledByPlugin((prev) => ({ ...prev, [targetKey]: false }));
     try {
-      const env = await api.runJavaSnippet(
+      const env = await api.runJavaScriptedPlugin(
         site.id,
+        selectedScripted.id,
         {
-          mode: 'auto',
-          source: selectedScripted.source,
-          method: selectedScripted.method || undefined,
           params: payload.args,
-          parent: { kind: 'tccl' },
           ...(payload.timeoutMS ? { timeout_ms: payload.timeoutMS } : {}),
         },
         controller.signal
@@ -706,7 +713,7 @@ export const PluginsView: React.FC<Props> = ({
     setEditScriptError('');
   }
 
-  function handleSaveEditedScripted(event: React.FormEvent) {
+  async function handleSaveEditedScripted(event: React.FormEvent) {
     event.preventDefault();
     if (!editScriptedTarget) return;
     const trimmedName = editScriptName.trim();
@@ -714,42 +721,53 @@ export const PluginsView: React.FC<Props> = ({
       setEditScriptError(t('je.script_plugin_name_required'));
       return;
     }
-    const saved = upsertScriptedPlugin({
-      id: editScriptedTarget.id,
-      name: trimmedName,
-      description: editScriptDesc.trim(),
-      source: editScriptSource,
-      method: editScriptMethod.trim() || undefined,
-      args_schema: editScriptParams
-        .filter((row) => row.key.trim().length > 0)
-        .map((row) => ({
-          key: row.key.trim(),
-          label: row.label.trim() || row.key.trim(),
-          type: row.type,
-          default: row.defaultValue.trim() || undefined,
-          required: row.required || undefined,
-        })),
-      created_at: editScriptedTarget.created_at,
-    });
-    setScriptedPlugins(loadScriptedPlugins());
-    setEditScriptedTarget(null);
-    pushToast(t('je.script_plugin_saved_toast', { name: saved.name }), 'success', 2400);
+    try {
+      const res = await api.updateJavaScriptedPlugin(editScriptedTarget.id, {
+        name: trimmedName,
+        description: editScriptDesc.trim(),
+        source: editScriptSource,
+        method: editScriptMethod.trim() || undefined,
+        parent_spec: editScriptedTarget.parent_spec ?? { kind: 'tccl' },
+        target_release: editScriptedTarget.target_release ?? 0,
+        args_schema: editScriptParams
+          .filter((row) => row.key.trim().length > 0)
+          .map((row) => ({
+            key: row.key.trim(),
+            label: row.label.trim() || row.key.trim(),
+            type: row.type,
+            default: row.defaultValue.trim() || undefined,
+            required: row.required || undefined,
+          })),
+      });
+      await refreshScriptedPlugins();
+      notifyScriptedPluginsChanged();
+      setEditScriptedTarget(null);
+      pushToast(t('je.script_plugin_saved_toast', { name: res.plugin.name }), 'success', 2400);
+    } catch (err) {
+      setEditScriptError(formatErrorHint(err));
+    }
   }
 
-  function handleConfirmDeleteScripted() {
+  async function handleConfirmDeleteScripted() {
     if (!deleteScriptedTarget) return;
     const removed = deleteScriptedTarget;
-    const next = deleteScriptedPlugin(removed.id);
-    setScriptedPlugins(next);
-    if (selectedPluginId === `${SCRIPTED_PLUGIN_PREFIX}${removed.id}`) {
-      setSelectedPluginId(
-        next.length > 0
-          ? `${SCRIPTED_PLUGIN_PREFIX}${next[0].id}`
-          : (extensionPlugins[0]?.plugin_id ?? customPlugins[0]?.pluginId ?? null)
-      );
+    try {
+      await api.deleteJavaScriptedPlugin(removed.id);
+      const next = await api.syncAndListJavaScriptedPlugins();
+      setScriptedPlugins(next);
+      notifyScriptedPluginsChanged();
+      if (selectedPluginId === `${SCRIPTED_PLUGIN_PREFIX}${removed.id}`) {
+        setSelectedPluginId(
+          next.length > 0
+            ? `${SCRIPTED_PLUGIN_PREFIX}${next[0].id}`
+            : (extensionPlugins[0]?.plugin_id ?? customPlugins[0]?.pluginId ?? null)
+        );
+      }
+      setDeleteScriptedTarget(null);
+      pushToast(t('plugins.ext_scripted_deleted_toast', { name: removed.name }), 'info', 2200);
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error', 3200);
     }
-    setDeleteScriptedTarget(null);
-    pushToast(t('plugins.ext_scripted_deleted_toast', { name: removed.name }), 'info', 2200);
   }
 
   async function handleExportScriptedPlugins() {
@@ -785,10 +803,23 @@ export const PluginsView: React.FC<Props> = ({
         pushToast(t('plugins.ext_scripted_import_failed'), 'error', 3200);
         return;
       }
-      saveScriptedPlugins(res.plugins);
-      setScriptedPlugins(res.plugins);
+      const imported = await api.importJavaScriptedPlugins(
+        res.plugins.map((item) => ({
+          id: item.id,
+          name: item.name,
+          description: item.description,
+          source: item.source,
+          method: item.method,
+          parent_spec: item.parent_spec ?? { kind: 'tccl' },
+          target_release: item.target_release ?? 0,
+          args_schema: item.args_schema,
+          created_at: item.created_at,
+        }))
+      );
+      setScriptedPlugins(imported.plugins ?? []);
+      notifyScriptedPluginsChanged();
       pushToast(
-        t('plugins.ext_scripted_imported_toast', { count: res.importedCount }),
+        t('plugins.ext_scripted_imported_toast', { count: imported.imported || res.importedCount }),
         'success',
         2400
       );

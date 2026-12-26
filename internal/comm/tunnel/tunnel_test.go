@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -697,4 +698,162 @@ func TestTunnelEndpointSidePolicyDenial(t *testing.T) {
 		t.Fatalf("localhost post-DNS dial err = %v, want tunnel_denied", err)
 	}
 	_ = strconv.Itoa(int(echoPort))
+}
+
+func TestTunnelScopedPolicyControlPlaneAndWireEnforcement(t *testing.T) {
+	pol, err := tunnel.CompilePolicy(tunnel.SitePolicy{
+		SiteID:      "hop-scoped",
+		PolicyEpoch: 31,
+		Mode:        tunnel.PolicyModeAllowlist,
+		Rules: []tunnel.PolicyRule{
+			{Action: "allow", Type: "domain", Value: "*.api.test", Ports: "443"},
+			{Action: "allow", Type: "domain", Value: "public.test"},
+			{Action: "deny", Type: "domain", Value: "secret.api.test", Ports: "443"},
+			{Action: "allow", Type: "cidr", Value: "10.0.0.0/8", Ports: "80"},
+			{Action: "allow", Type: "cidr", Value: "10.1.0.0/16", Ports: "22"},
+			{Action: "deny", Type: "cidr", Value: "10.0.0.0/16", Ports: "443"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy: %v", err)
+	}
+	if (pol.Flags & (tunnel.PolicyFlagHasScopedRules | tunnel.PolicyFlagAllowlistMode)) != (tunnel.PolicyFlagHasScopedRules | tunnel.PolicyFlagAllowlistMode) {
+		t.Fatalf("expected scoped allowlist flags, got 0x%02x", pol.Flags)
+	}
+	decoded, err := tunnel.DecodeBinaryPolicy(pol.BinaryPayload)
+	if err != nil {
+		t.Fatalf("DecodeBinaryPolicy: %v", err)
+	}
+	if !bytes.Equal(decoded.EncodeBinary(), pol.BinaryPayload) {
+		t.Fatal("decoded scoped policy re-encoding differs")
+	}
+
+	topo := newStaticTopology()
+	topo.Set(&tunnel.HopDescriptor{
+		SiteID:         "hop-scoped",
+		Runtime:        "java",
+		Available:      true,
+		RouteKey:       "rk-scoped",
+		RouteChain:     []string{"hop-scoped"},
+		CompiledPolicy: pol,
+	}, nil)
+	tm, err := tunnel.NewManager(topo, tunnel.DefaultTunnelSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tm.Close()
+
+	allowedTargets := []tunnel.DialRequest{
+		{HopSiteID: "hop-scoped", Host: "10.0.9.9", Port: 80},
+		{HopSiteID: "hop-scoped", Host: "10.1.2.3", Port: 80},
+		{HopSiteID: "hop-scoped", Host: "10.1.2.3", Port: 22},
+		{HopSiteID: "hop-scoped", Host: "api.test", Port: 443},
+		{HopSiteID: "hop-scoped", Host: "x.api.test", Port: 443},
+		{HopSiteID: "hop-scoped", Host: "public.test", Port: 80},
+		{HopSiteID: "hop-scoped", Host: "public.test", Port: 443},
+	}
+	for _, req := range allowedTargets {
+		_, dialErr := tm.Dial(context.Background(), req)
+		if tunnel.ErrorCode(dialErr) == tunnel.CodeDenied {
+			t.Fatalf("expected %s:%d to pass policy pre-check, got %v", req.Host, req.Port, dialErr)
+		}
+		if tunnel.ErrorCode(dialErr) != tunnel.CodeProxySiteNotFound {
+			t.Fatalf("expected %s:%d to reach session acquisition, got %v", req.Host, req.Port, dialErr)
+		}
+	}
+
+	deniedTargets := []tunnel.DialRequest{
+		{HopSiteID: "hop-scoped", Host: "10.0.9.9", Port: 22},
+		{HopSiteID: "hop-scoped", Host: "10.0.9.9", Port: 443},
+		{HopSiteID: "hop-scoped", Host: "10.1.2.3", Port: 23},
+		{HopSiteID: "hop-scoped", Host: "secret.api.test", Port: 443},
+		{HopSiteID: "hop-scoped", Host: "other.test", Port: 443},
+	}
+	for _, req := range deniedTargets {
+		_, dialErr := tm.Dial(context.Background(), req)
+		if tunnel.ErrorCode(dialErr) != tunnel.CodeDenied {
+			t.Fatalf("expected %s:%d denied, got %v", req.Host, req.Port, dialErr)
+		}
+	}
+
+	if err := decoded.CheckHostPort("secret.api.test", 443); tunnel.ErrorCode(err) != tunnel.CodeDenied {
+		t.Fatalf("wire policy must deny secret.api.test:443, got %v", err)
+	}
+	if err := decoded.CheckHostPort("x.api.test", 443); err != nil {
+		t.Fatalf("wire policy must allow x.api.test:443, got %v", err)
+	}
+	if err := decoded.CheckHostPort("public.test", 80); err != nil {
+		t.Fatalf("wire policy must allow public.test:80, got %v", err)
+	}
+	if err := decoded.CheckIPPort(netip.MustParseAddr("10.1.2.3"), 22); err != nil {
+		t.Fatalf("wire policy must allow 10.1.2.3:22, got %v", err)
+	}
+	if err := decoded.CheckIPPort(netip.MustParseAddr("10.0.9.9"), 22); tunnel.ErrorCode(err) != tunnel.CodeDenied {
+		t.Fatalf("wire policy must deny non-Cartesian 10.0.9.9:22, got %v", err)
+	}
+	if err := decoded.CheckIPPort(netip.MustParseAddr("10.0.9.9"), 443); tunnel.ErrorCode(err) != tunnel.CodeDenied {
+		t.Fatalf("wire policy must deny 10.0.9.9:443, got %v", err)
+	}
+}
+
+func TestTunnelWirePurePortOnlyAndPortQualifiedDeny(t *testing.T) {
+	portOnly, err := tunnel.CompilePolicy(tunnel.SitePolicy{
+		SiteID:      "hop-port-only",
+		PolicyEpoch: 32,
+		Mode:        tunnel.PolicyModeAllowlist,
+		Rules: []tunnel.PolicyRule{
+			{Action: "allow", Type: "port", Value: "80"},
+			{Action: "allow", Type: "port", Value: "8000-8080"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy port-only: %v", err)
+	}
+	if (portOnly.Flags & tunnel.PolicyFlagStrictIPAllowlist) != 0 {
+		t.Fatalf("pure port-only allowlist must not set StrictIPAllowlist, flags=0x%02x", portOnly.Flags)
+	}
+	if (portOnly.Flags&tunnel.PolicyFlagHasScopedRules) != 0 || len(portOnly.ScopedRules) != 0 {
+		t.Fatalf("pure port-only allowlist must stay flat, flags=0x%02x scoped=%d", portOnly.Flags, len(portOnly.ScopedRules))
+	}
+	decodedPortOnly, err := tunnel.DecodeBinaryPolicy(portOnly.BinaryPayload)
+	if err != nil {
+		t.Fatalf("DecodeBinaryPolicy port-only: %v", err)
+	}
+	if decodedPortOnly.Mode != tunnel.PolicyModeAllowlist {
+		t.Fatalf("decoded port-only mode = %q, want allowlist", decodedPortOnly.Mode)
+	}
+	if err := decodedPortOnly.CheckHostPort("any.host.test", 80); err != nil {
+		t.Fatalf("port-only allowlist must allow any host on port 80, got %v", err)
+	}
+	if err := decodedPortOnly.CheckIPPort(netip.MustParseAddr("198.51.100.7"), 8080); err != nil {
+		t.Fatalf("port-only allowlist must allow any IP in port range, got %v", err)
+	}
+	if err := decodedPortOnly.CheckHostPort("any.host.test", 443); tunnel.ErrorCode(err) != tunnel.CodeDenied {
+		t.Fatalf("port-only allowlist must deny port 443, got %v", err)
+	}
+
+	portDeny, err := tunnel.CompilePolicy(tunnel.SitePolicy{
+		SiteID:      "hop-port-deny",
+		PolicyEpoch: 33,
+		Mode:        tunnel.PolicyModeDenylist,
+		Rules: []tunnel.PolicyRule{
+			{Action: "deny", Type: "ip", Value: "127.0.0.1", Ports: "8080"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy port-deny: %v", err)
+	}
+	decodedDeny, err := tunnel.DecodeBinaryPolicy(portDeny.BinaryPayload)
+	if err != nil {
+		t.Fatalf("DecodeBinaryPolicy port-deny: %v", err)
+	}
+	if err := decodedDeny.CheckHostPort("127.0.0.1", 8080); tunnel.ErrorCode(err) != tunnel.CodeDenied {
+		t.Fatalf("port-qualified IP deny must deny 127.0.0.1:8080, got %v", err)
+	}
+	if err := decodedDeny.CheckHostPort("127.0.0.1", 80); err != nil {
+		t.Fatalf("port-qualified IP deny must allow 127.0.0.1:80, got %v", err)
+	}
+	if err := decodedDeny.CheckIPPort(netip.MustParseAddr("10.0.0.1"), 8080); err != nil {
+		t.Fatalf("port-qualified IP deny must allow other IP on 8080, got %v", err)
+	}
 }

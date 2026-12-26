@@ -323,7 +323,7 @@ public final class FsManagerPlugin {
         if (parent != null && !parent.isDirectory()) {
             if (!createParents || !parent.mkdirs()) return false;
         }
-        File temporary = File.createTempFile(".noone-stream-", ".part", parent);
+        File temporary = File.createTempFile(".fs-stream-", ".part", parent);
         restrictPrivateFile(temporary);
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         FileOutputStream output = null;
@@ -800,7 +800,7 @@ public final class FsManagerPlugin {
             putErr(out, "invalid_argument", "invalid upload_id");
             return;
         }
-        File tmpFile = new File(System.getProperty("java.io.tmpdir", "/tmp"), "noone-upload-" + uploadId + ".part");
+        File tmpFile = new File(System.getProperty("java.io.tmpdir", "/tmp"), ".upl-" + uploadId + ".part");
         if (abortUpload) {
             if (!nioIsSymbolicLink(tmpFile)) {
                 try { tmpFile.delete(); } catch (Throwable ignored) {}
@@ -989,7 +989,7 @@ public final class FsManagerPlugin {
                     putErr(out, "already_exists", "file already exists");
                     return;
                 }
-                File localTmp = new File(parent != null ? parent : new File("."), ".noone-tmp-" + uploadId);
+                File localTmp = new File(parent != null ? parent : new File("."), ".fs-tmp-" + uploadId);
                 try {
                     nioCopyReplace(tmpFile, localTmp);
                     try {
@@ -1981,7 +1981,7 @@ public final class FsManagerPlugin {
         if (src.renameTo(dst)) return;
         File backup = null;
         if (overwrite && dst.exists()) {
-            backup = new File(dst.getParentFile(), ".noone-bak-" + System.nanoTime());
+            backup = new File(dst.getParentFile(), ".fs-bak-" + System.nanoTime());
             if (dst.renameTo(backup)) {
                 if (src.renameTo(dst)) {
                     backup.delete();

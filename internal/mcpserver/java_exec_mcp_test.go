@@ -2,6 +2,7 @@ package mcpserver_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"noone/internal/app"
+	"noone/internal/javaexec"
 	"noone/internal/mcpserver"
 	"noone/internal/store"
 )
@@ -340,4 +342,125 @@ func TestJavaCodeExecMCP(t *testing.T) {
 		"site_id":      site.ID,
 		"payload_path": outsidePayload,
 	}, outsidePayload)
+}
+
+func TestJavaExecMCPExtendedParentMethodAndScriptedPluginTools(t *testing.T) {
+	ctx := context.Background()
+	svc := openTestApp(t)
+	issued, err := svc.RotateMCPKey(ctx)
+	if err != nil {
+		t.Fatalf("RotateMCPKey: %v", err)
+	}
+	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:     "Java-MCP-Extended",
+		Runtime:  "java",
+		Endpoint: "http://127.0.0.1:18080/agent",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	if _, err := svc.SetMCPSitePermission(ctx, site.ID, app.MCPSitePermissionInput{
+		Scopes: []string{
+			app.ScopeCodeExecRead,
+			app.ScopeCodeExecManage,
+			app.ScopeJavaContainerRead,
+		},
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission: %v", err)
+	}
+
+	created, err := svc.CreateJavaScriptedPlugin(ctx, app.AdminActor(), app.JavaScriptedPluginInput{
+		Name:          "Inspect Loader Env",
+		Description:   "Reads an env key using a bound loader",
+		Source:        `return params.get("target_key");`,
+		Method:        "execute",
+		ParentSpec:    &javaexec.ParentSpec{Kind: "loader", LoaderID: "webapp@1:0"},
+		TargetRelease: 11,
+		ArgsSchema: []app.JavaScriptedPluginArg{
+			{Key: "target_key", Label: "Target Key", Type: "string", Required: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateJavaScriptedPlugin: %v", err)
+	}
+
+	mcpSrv := mcpserver.New(svc)
+	st, err := mcpSrv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("start mcp server: %v", err)
+	}
+	defer func() { _ = mcpSrv.Stop(ctx) }()
+
+	sess := connectMCP(t, st.URL, issued.Token)
+
+	// Verify tool schemas expose parent_loader_id, parent_jar_ids, method, object_handle, and container filters.
+	toolsRes, err := sess.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	schemaProps := func(toolName string) map[string]any {
+		for _, tool := range toolsRes.Tools {
+			if tool.Name != toolName {
+				continue
+			}
+			b, _ := json.Marshal(tool.InputSchema)
+			var schema map[string]any
+			_ = json.Unmarshal(b, &schema)
+			props, _ := schema["properties"].(map[string]any)
+			return props
+		}
+		t.Fatalf("tool %q not found in tools/list", toolName)
+		return nil
+	}
+	for _, prop := range []string{"parent", "parent_loader_id", "parent_jar_ids", "method", "object_handle"} {
+		if _, ok := schemaProps("run_java_snippet")[prop]; !ok {
+			t.Errorf("run_java_snippet missing input property %q", prop)
+		}
+	}
+	for _, prop := range []string{"parent", "parent_loader_id", "parent_jar_ids"} {
+		if _, ok := schemaProps("run_java_bytecode")[prop]; !ok {
+			t.Errorf("run_java_bytecode missing input property %q", prop)
+		}
+		if _, ok := schemaProps("load_java_jar")[prop]; !ok {
+			t.Errorf("load_java_jar missing input property %q", prop)
+		}
+	}
+	for _, prop := range []string{"suspicious_only", "types", "query"} {
+		if _, ok := schemaProps("list_java_components")[prop]; !ok {
+			t.Errorf("list_java_components missing input property %q", prop)
+		}
+	}
+
+	// list_java_components rejects unknown component type cleanly before hitting endpoint.
+	assertJavaMCPErrorContains(t, ctx, sess, "list_java_components", map[string]any{
+		"site_id": site.ID,
+		"types":   []string{"unknown_component_kind"},
+	}, "invalid_type")
+
+	// list_java_script_plugins returns the SQLite scripted plugin with persisted parent_spec and target_release.
+	listRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "list_java_script_plugins",
+		Arguments: map[string]any{"site_id": site.ID, "query": "Loader Env"},
+	})
+	if err != nil {
+		t.Fatalf("CallTool(list_java_script_plugins): %v", err)
+	}
+	if listRes.IsError {
+		t.Fatalf("list_java_script_plugins returned error: %s", extractText(listRes))
+	}
+	listText := extractText(listRes)
+	if !strings.Contains(listText, created.ID) || !strings.Contains(listText, "webapp@1:0") {
+		t.Fatalf("list_java_script_plugins missing expected plugin payload: %s", listText)
+	}
+
+	// run_java_script_plugin validates required args_schema parameters and missing plugin IDs.
+	assertJavaMCPErrorContains(t, ctx, sess, "run_java_script_plugin", map[string]any{
+		"site_id":   site.ID,
+		"plugin_id": created.ID,
+		"params":    map[string]string{},
+	}, "invalid_input")
+	assertJavaMCPErrorContains(t, ctx, sess, "run_java_script_plugin", map[string]any{
+		"site_id":   site.ID,
+		"plugin_id": "sp_nonexistent",
+	}, "not_found")
 }

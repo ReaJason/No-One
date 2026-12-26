@@ -50,6 +50,10 @@ import { asRecord, asStr } from './shared';
 
 export interface ObjectInspectSnapshot {
   class_name?: string;
+  loader_id?: string;
+  identity_hash_hex?: string;
+  object_handle?: string;
+  object_handle_expires_at_ms?: number;
   value?: string;
   preview?: string;
   inaccessible?: boolean;
@@ -138,6 +142,7 @@ interface Props {
     objectPath: string;
     rootKind: string;
     loaderId?: string;
+    objectHandle?: string;
   }) => void;
 }
 
@@ -831,7 +836,8 @@ export const JavaInspectorObjectsPanel: React.FC<Props> = ({
                               className: hit.class_name || 'java.lang.Object',
                               objectPath: pathDisplay,
                               rootKind: objRootKind,
-                              loaderId: objLoaderId || undefined,
+                              loaderId: hit.loader_id || objLoaderId || undefined,
+                              objectHandle: hit.object_handle || undefined,
                             })
                           }
                         >
@@ -880,7 +886,8 @@ export const JavaInspectorObjectsPanel: React.FC<Props> = ({
                       className: objInspectData.class_name || 'java.lang.Object',
                       objectPath: formatObjectPathSegments(objInspectPath),
                       rootKind: objRootKind,
-                      loaderId: objLoaderId || undefined,
+                      loaderId: objInspectData.loader_id || objLoaderId || undefined,
+                      objectHandle: objInspectData.object_handle || undefined,
                     })
                   }
                 >

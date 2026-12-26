@@ -199,6 +199,7 @@ type JavaSnippetRunInput struct {
 	AllowDefaultToString    bool                 `json:"allow_default_to_string,omitempty"`
 	DisallowDefaultToString bool                 `json:"-"`
 	ClasspathJarB64         string               `json:"classpath_jar_b64,omitempty"`
+	ObjectHandle            string               `json:"object_handle,omitempty"`
 	TimeoutMS               uint32               `json:"timeout_ms,omitempty"`
 }
 
@@ -219,28 +220,29 @@ func (in *JavaSnippetRunInput) UnmarshalJSON(data []byte) error {
 }
 
 type JavaSnippetRunData struct {
-	Compile          JavaSnippetCompileData `json:"compile"`
-	ClassName        string                 `json:"class_name,omitempty"`
-	Method           string                 `json:"method,omitempty"`
-	MethodSignature  string                 `json:"method_signature,omitempty"`
-	ParentKind       string                 `json:"parent_kind,omitempty"`
-	ClassMajor       int                    `json:"class_major,omitempty"`
-	TargetClassMajor int                    `json:"target_class_major,omitempty"`
-	TimedOut         bool                   `json:"timed_out"`
-	Result           string                 `json:"result,omitempty"`
-	BufferedOutput   string                 `json:"buffered_output,omitempty"`
-	Stdout           string                 `json:"stdout,omitempty"`
-	Stderr           string                 `json:"stderr,omitempty"`
-	StdoutTruncated  bool                   `json:"stdout_truncated,omitempty"`
-	StderrTruncated  bool                   `json:"stderr_truncated,omitempty"`
-	ResultType       string                 `json:"result_type,omitempty"`
-	ResultTotalBytes int                    `json:"result_total_bytes,omitempty"`
-	Truncated        bool                   `json:"truncated"`
-	ExceptionClass   string                 `json:"exception_class,omitempty"`
-	ExceptionMessage string                 `json:"exception_message,omitempty"`
-	StackTrace       string                 `json:"stack_trace,omitempty"`
-	StackTruncated   bool                   `json:"stack_truncated"`
-	ExecMS           int64                  `json:"exec_ms"`
+	Compile            JavaSnippetCompileData `json:"compile"`
+	ClassName          string                 `json:"class_name,omitempty"`
+	Method             string                 `json:"method,omitempty"`
+	MethodSignature    string                 `json:"method_signature,omitempty"`
+	ParentKind         string                 `json:"parent_kind,omitempty"`
+	ObjectHandleStatus string                 `json:"object_handle_status,omitempty"`
+	ClassMajor         int                    `json:"class_major,omitempty"`
+	TargetClassMajor   int                    `json:"target_class_major,omitempty"`
+	TimedOut           bool                   `json:"timed_out"`
+	Result             string                 `json:"result,omitempty"`
+	BufferedOutput     string                 `json:"buffered_output,omitempty"`
+	Stdout             string                 `json:"stdout,omitempty"`
+	Stderr             string                 `json:"stderr,omitempty"`
+	StdoutTruncated    bool                   `json:"stdout_truncated,omitempty"`
+	StderrTruncated    bool                   `json:"stderr_truncated,omitempty"`
+	ResultType         string                 `json:"result_type,omitempty"`
+	ResultTotalBytes   int                    `json:"result_total_bytes,omitempty"`
+	Truncated          bool                   `json:"truncated"`
+	ExceptionClass     string                 `json:"exception_class,omitempty"`
+	ExceptionMessage   string                 `json:"exception_message,omitempty"`
+	StackTrace         string                 `json:"stack_trace,omitempty"`
+	StackTruncated     bool                   `json:"stack_truncated"`
+	ExecMS             int64                  `json:"exec_ms"`
 }
 
 // ==================== Artifact cache ====================
@@ -379,7 +381,7 @@ func (s *Service) GetJavaExecArtifact(ctx context.Context, siteID, artifactID, c
 	// Multi-class artifact -> package as in-memory JAR
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	manifest := "Manifest-Version: 1.0\r\nCreated-By: NoOne ECJ Snippet Compiler\r\n"
+	manifest := "Manifest-Version: 1.0\r\nCreated-By: 17.0 (Eclipse Compiler)\r\n"
 	if art.PrimaryClassName != "" {
 		manifest += "Main-Class: " + art.PrimaryClassName + "\r\n"
 	}
@@ -1352,6 +1354,7 @@ func (s *Service) compileSnippetInternal(
 	sourceName string,
 	className string,
 	targetRelease int,
+	jakarta bool,
 	classpathJarsB64 []string,
 	trace *pluginRunTrace,
 ) (*JavaSnippetCompileData, []javagen.SnippetCompiledClass, error) {
@@ -1392,6 +1395,7 @@ func (s *Service) compileSnippetInternal(
 		SourceName:       resolvedSourceName,
 		ClassName:        resolvedClassName,
 		TargetRelease:    targetRelease,
+		Jakarta:          jakarta,
 		ClasspathJarsB64: classpathJarsB64,
 	}, javagen.DefaultSnippetCompileTO)
 	if err != nil {
@@ -1515,6 +1519,17 @@ func (s *Service) inferSiteDefaultTargetRelease(site *store.Site) int {
 	return 8
 }
 
+func (s *Service) inferSiteJakarta(site *store.Site) bool {
+	if site == nil || site.Capabilities == nil {
+		return false
+	}
+	caps := site.Capabilities.Capabilities
+	if strings.Contains(strings.ToLower(caps.HostTrack), "jakarta") {
+		return true
+	}
+	return (caps.RuntimeFlags & 132) != 0
+}
+
 func parseJavaMajorFromVersionString(ver string) int {
 	clean := strings.TrimSpace(ver)
 	if rest, ok := strings.CutPrefix(clean, "1."); ok {
@@ -1615,7 +1630,7 @@ func (s *Service) CompileJavaSnippet(ctx context.Context, actor Actor, siteID st
 				}
 				return nil, jerr
 			}
-			if len(raw) > 0 && totalCPBytes+len(raw) <= javaexec.MaxJARMemoryBytes && len(cpJars) < 8 {
+			if len(raw) > 0 && totalCPBytes+len(raw) <= javaexec.MaxJARMemoryBytes && len(cpJars) < javaexec.MaxSnippetClasspathJARs {
 				cpJars = append(cpJars, base64.StdEncoding.EncodeToString(raw))
 				totalCPBytes += len(raw)
 			}
@@ -1645,13 +1660,13 @@ func (s *Service) CompileJavaSnippet(ctx context.Context, actor Actor, siteID st
 				}
 			}
 			if rawParent, _ := s.lookupLoadedJarBytes(site.ID, parentJarID); len(rawParent) > 0 &&
-				totalCPBytes+len(rawParent) <= javaexec.MaxJARMemoryBytes && len(cpJars) < 8 {
+				totalCPBytes+len(rawParent) <= javaexec.MaxJARMemoryBytes && len(cpJars) < javaexec.MaxSnippetClasspathJARs {
 				cpJars = append(cpJars, base64.StdEncoding.EncodeToString(rawParent))
 				totalCPBytes += len(rawParent)
 			}
 		}
 	}
-	compileData, _, compileErr := s.compileSnippetInternal(ctx, site.ID, in.Template, in.Imports, in.Body, in.Source, in.SourceName, in.ClassName, targetRelease, cpJars, trace)
+	compileData, _, compileErr := s.compileSnippetInternal(ctx, site.ID, in.Template, in.Imports, in.Body, in.Source, in.SourceName, in.ClassName, targetRelease, s.inferSiteJakarta(site), cpJars, trace)
 	if compileErr != nil && compileData == nil {
 		s.logActivityWithDetails(ctx, actor, actName, site.ID, in.ClassName, "allow", errorCodeOf(compileErr), &store.ActivityDetails{
 			Summary: "Java snippet compilation failed",
@@ -1765,6 +1780,7 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 		"args":           in.Args,
 		"params":         in.Params,
 		"parent":         parent,
+		"object_handle":  strings.TrimSpace(in.ObjectHandle),
 		"target_release": in.TargetRelease,
 		"timeout_ms":     timeoutMS,
 	}
@@ -1872,7 +1888,7 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 				if jerr != nil {
 					return returnParentErrEnvelope(jid, jerr)
 				}
-				if len(rawCP) > 0 && totalCPBytes+len(rawCP) <= javaexec.MaxJARMemoryBytes && len(cpJars) < 8 {
+				if len(rawCP) > 0 && totalCPBytes+len(rawCP) <= javaexec.MaxJARMemoryBytes && len(cpJars) < javaexec.MaxSnippetClasspathJARs {
 					cpJars = append(cpJars, base64.StdEncoding.EncodeToString(rawCP))
 					totalCPBytes += len(rawCP)
 				}
@@ -1895,7 +1911,7 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 					}
 					cachedSHA = hostSHA
 				}
-				if len(rawParent) > 0 && totalCPBytes+len(rawParent) <= javaexec.MaxJARMemoryBytes && len(cpJars) < 8 {
+				if len(rawParent) > 0 && totalCPBytes+len(rawParent) <= javaexec.MaxJARMemoryBytes && len(cpJars) < javaexec.MaxSnippetClasspathJARs {
 					cpJars = append(cpJars, base64.StdEncoding.EncodeToString(rawParent))
 					totalCPBytes += len(rawParent)
 				}
@@ -1907,7 +1923,7 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 		}
 	}
 
-	compileData, compiledClasses, compileErr := s.compileSnippetInternal(reqCtx, site.ID, in.Template, in.Imports, in.Body, in.Source, in.SourceName, in.ClassName, targetRelease, cpJars, trace)
+	compileData, compiledClasses, compileErr := s.compileSnippetInternal(reqCtx, site.ID, in.Template, in.Imports, in.Body, in.Source, in.SourceName, in.ClassName, targetRelease, s.inferSiteJakarta(site), cpJars, trace)
 	if compileErr != nil && compileData == nil {
 		return nil, compileErr
 	}
@@ -1955,6 +1971,9 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 		"method":      []byte(reqMethod),
 		"parent_kind": []byte(parent.Kind),
 		"timeout_ms":  []byte(strconv.FormatUint(uint64(timeoutMS), 10)),
+	}
+	if objectHandle := strings.TrimSpace(in.ObjectHandle); objectHandle != "" {
+		execArgs["object_handle"] = []byte(objectHandle)
 	}
 	if in.DisallowDefaultToString {
 		execArgs["allow_default_to_string"] = []byte("0")
@@ -2132,28 +2151,29 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 		remoteDurMS = max(resp.DurationMS, execMS)
 	}
 	runData := JavaSnippetRunData{
-		Compile:          *compileData,
-		ClassName:        firstNonEmpty(m["class_name"], compileData.PrimaryClass),
-		Method:           m["method"],
-		MethodSignature:  m["method_signature"],
-		ParentKind:       firstNonEmpty(m["parent_kind"], parent.Kind),
-		ClassMajor:       classMajor,
-		TargetClassMajor: targetMajor,
-		TimedOut:         m["timed_out"] == "1",
-		Result:           m["result"],
-		BufferedOutput:   m["buffered_output"],
-		Stdout:           m["stdout"],
-		Stderr:           m["stderr"],
-		StdoutTruncated:  m["stdout_truncated"] == "1",
-		StderrTruncated:  m["stderr_truncated"] == "1",
-		ResultType:       m["result_type"],
-		ResultTotalBytes: resultTotalBytes,
-		Truncated:        m["truncated"] == "1",
-		ExceptionClass:   m["exception_class"],
-		ExceptionMessage: m["exception_message"],
-		StackTrace:       m["stack_trace"],
-		StackTruncated:   m["stack_truncated"] == "1",
-		ExecMS:           remoteDurMS,
+		Compile:            *compileData,
+		ClassName:          firstNonEmpty(m["class_name"], compileData.PrimaryClass),
+		Method:             m["method"],
+		MethodSignature:    m["method_signature"],
+		ParentKind:         firstNonEmpty(m["parent_kind"], parent.Kind),
+		ObjectHandleStatus: m["object_handle_status"],
+		ClassMajor:         classMajor,
+		TargetClassMajor:   targetMajor,
+		TimedOut:           m["timed_out"] == "1",
+		Result:             m["result"],
+		BufferedOutput:     m["buffered_output"],
+		Stdout:             m["stdout"],
+		Stderr:             m["stderr"],
+		StdoutTruncated:    m["stdout_truncated"] == "1",
+		StderrTruncated:    m["stderr_truncated"] == "1",
+		ResultType:         m["result_type"],
+		ResultTotalBytes:   resultTotalBytes,
+		Truncated:          m["truncated"] == "1",
+		ExceptionClass:     m["exception_class"],
+		ExceptionMessage:   m["exception_message"],
+		StackTrace:         m["stack_trace"],
+		StackTruncated:     m["stack_truncated"] == "1",
+		ExecMS:             remoteDurMS,
 	}
 
 	status := "ok"

@@ -374,4 +374,88 @@ class SnippetCompilerTest {
         assertEquals(1, useResp.classCount);
         assertEquals("EnvUser", useResp.classes.get(0).className);
     }
+
+    @Test
+    void compilesSpringBoot3JakartaServletContextByAutoDetectionAndExplicitFlag() {
+        SnippetCompiler.CompileRequest autoReq = new SnippetCompiler.CompileRequest();
+        autoReq.source = "import jakarta.servlet.ServletContext;\n"
+                + "import org.springframework.web.context.WebApplicationContext;\n"
+                + "public class Boot3Auto {\n"
+                + "  public String read(WebApplicationContext wac) {\n"
+                + "    ServletContext sc = wac.getServletContext();\n"
+                + "    return sc == null ? \"\" : sc.getContextPath();\n"
+                + "  }\n"
+                + "}\n";
+        autoReq.sourceName = "Boot3Auto.java";
+        autoReq.targetRelease = 17;
+        SnippetCompiler.CompileResponse autoResp = SnippetCompiler.compile(autoReq);
+        assertTrue(autoResp.ok, autoResp.errorMessage);
+        byte[] autoBytes = Base64.getDecoder().decode(autoResp.classes.get(0).classBytesB64);
+        assertTrue(invokesMethod(autoBytes, "getServletContext", "()Ljakarta/servlet/ServletContext;"),
+                "auto-detected jakarta mode should link getServletContext to jakarta ServletContext");
+
+        SnippetCompiler.CompileRequest flagReq = new SnippetCompiler.CompileRequest();
+        flagReq.source = "import org.springframework.web.context.WebApplicationContext;\n"
+                + "public class Boot3Flag {\n"
+                + "  public Object read(WebApplicationContext wac) {\n"
+                + "    return wac.getServletContext();\n"
+                + "  }\n"
+                + "}\n";
+        flagReq.sourceName = "Boot3Flag.java";
+        flagReq.targetRelease = 17;
+        flagReq.jakarta = Boolean.TRUE;
+        SnippetCompiler.CompileResponse flagResp = SnippetCompiler.compile(flagReq);
+        assertTrue(flagResp.ok, flagResp.errorMessage);
+        byte[] flagBytes = Base64.getDecoder().decode(flagResp.classes.get(0).classBytesB64);
+        assertTrue(invokesMethod(flagBytes, "getServletContext", "()Ljakarta/servlet/ServletContext;"),
+                "explicit jakarta mode should link getServletContext to jakarta ServletContext");
+    }
+
+    @Test
+    void acceptsEightClasspathJarsAndRejectsNine() throws Exception {
+        ByteArrayOutputStream jarOut = new ByteArrayOutputStream();
+        try (ZipOutputStream zos = new ZipOutputStream(jarOut)) {
+            zos.putNextEntry(new ZipEntry("META-INF/MANIFEST.MF"));
+            zos.write("Manifest-Version: 1.0\n".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+        String jarB64 = Base64.getEncoder().encodeToString(jarOut.toByteArray());
+
+        SnippetCompiler.CompileRequest eightReq = new SnippetCompiler.CompileRequest();
+        eightReq.source = "public class EightJars { public String toString() { return \"ok\"; } }";
+        eightReq.sourceName = "EightJars.java";
+        eightReq.targetRelease = 8;
+        eightReq.classpathJarsB64 = Collections.nCopies(SnippetCompiler.MAX_CLASSPATH_JARS, jarB64);
+        SnippetCompiler.CompileResponse eightResp = SnippetCompiler.compile(eightReq);
+        assertTrue(eightResp.ok, eightResp.errorMessage);
+        assertEquals(1, eightResp.classCount);
+
+        SnippetCompiler.CompileRequest nineReq = new SnippetCompiler.CompileRequest();
+        nineReq.source = "public class NineJars { public String toString() { return \"ok\"; } }";
+        nineReq.sourceName = "NineJars.java";
+        nineReq.targetRelease = 8;
+        nineReq.classpathJarsB64 = Collections.nCopies(SnippetCompiler.MAX_CLASSPATH_JARS + 1, jarB64);
+        SnippetCompiler.CompileResponse nineResp = SnippetCompiler.compile(nineReq);
+        assertFalse(nineResp.ok);
+        assertEquals("invalid_input", nineResp.errorCode);
+        assertEquals("maximum 8 classpath JARs allowed", nineResp.errorMessage);
+    }
+
+    private static boolean invokesMethod(byte[] classBytes, String targetName, String targetDescriptor) {
+        boolean[] found = new boolean[1];
+        new ClassReader(classBytes).accept(new ClassVisitor(Opcodes.ASM9) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                return new MethodVisitor(Opcodes.ASM9) {
+                    @Override
+                    public void visitMethodInsn(int opcode, String owner, String name, String descriptor, boolean isInterface) {
+                        if (targetName.equals(name) && targetDescriptor.equals(descriptor)) {
+                            found[0] = true;
+                        }
+                    }
+                };
+            }
+        }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        return found[0];
+    }
 }

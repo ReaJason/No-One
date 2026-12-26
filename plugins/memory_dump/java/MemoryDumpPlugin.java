@@ -31,6 +31,7 @@ public final class MemoryDumpPlugin {
     private static final String DIAGNOSTIC_COMMAND_NAME = "com.sun.management:type=DiagnosticCommand";
     private static final int MAX_HISTOGRAM_JSON_CHARS = 700000;
     private static final int HASH_BUFFER_SIZE = 262144;
+    private static final long MIN_USABLE_SPACE_BYTES = 16L * 1024L * 1024L;
     private static final char[] HEX = "0123456789abcdef".toCharArray();
 
     public boolean equals(Object obj) {
@@ -314,7 +315,8 @@ public final class MemoryDumpPlugin {
                 }
             }
             if (defaultDir.length() == 0) defaultDir = ".";
-            File defaultFile = new File(defaultDir, "noone-heap-" + System.currentTimeMillis() + "-" + (System.nanoTime() & 0xffffL) + ".hprof");
+            String stamp = "-" + System.currentTimeMillis() + "-" + (System.nanoTime() & 0xffffL);
+            File defaultFile = new File(defaultDir, "java_pid" + resolvePidPart() + stamp + ".hprof");
             targetPath = defaultFile.getAbsolutePath();
         } else {
             if (rawPath.indexOf('\0') >= 0) {
@@ -367,10 +369,19 @@ public final class MemoryDumpPlugin {
             return;
         }
 
+        File spaceDir = parent != null ? parent : new File(".");
+        Long usable = usableSpace(spaceDir);
+        if (usable != null && usable.longValue() > 0L && usable.longValue() < MIN_USABLE_SPACE_BYTES) {
+            setErr(out, "io_error", "insufficient disk space: " + usable.longValue()
+                    + " bytes usable in " + spaceDir.getPath()
+                    + ", require at least " + MIN_USABLE_SPACE_BYTES + " bytes");
+            return;
+        }
+
         File dumpFile = target;
         boolean usingTemp = target.exists();
         if (usingTemp) {
-            dumpFile = new File(parent != null ? parent : new File("."), ".noone-dump-" + System.currentTimeMillis() + "-" + (System.nanoTime() & 0xffffL) + ".hprof");
+            dumpFile = new File(parent != null ? parent : new File("."), ".heap-" + System.currentTimeMillis() + "-" + (System.nanoTime() & 0xffffL) + ".hprof");
         }
 
         try {
@@ -669,6 +680,33 @@ public final class MemoryDumpPlugin {
         } catch (Throwable t) {
             return "";
         }
+    }
+
+    private static String resolvePidPart() {
+        try {
+            Class ph = Class.forName("java.lang.ProcessHandle");
+            Object current = ph.getMethod("current", new Class[0]).invoke(null, new Object[0]);
+            Object pid = ph.getMethod("pid", new Class[0]).invoke(current, new Object[0]);
+            if (pid != null) return String.valueOf(pid);
+        } catch (Throwable ignored) {}
+        try {
+            String name = ManagementFactory.getRuntimeMXBean().getName();
+            if (name != null) {
+                int at = name.indexOf('@');
+                if (at > 0) return name.substring(0, at);
+            }
+        } catch (Throwable ignored) {}
+        return "0";
+    }
+
+    private static Long usableSpace(File dir) {
+        try {
+            Method m = File.class.getMethod("getUsableSpace", new Class[0]);
+            Object value = m.invoke(dir, new Object[0]);
+            if (value instanceof Long) return (Long) value;
+            if (value instanceof Number) return Long.valueOf(((Number) value).longValue());
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     // ==================== Result helpers ====================

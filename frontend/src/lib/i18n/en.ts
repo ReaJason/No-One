@@ -5394,6 +5394,9 @@ export const EN_MESSAGES = {
   'je.script_plugin_saved_toast': 'Saved scripted plugin "{name}".',
   'je.handoff_loader_bound': 'Bound parent ClassLoader from Java Inspector: {loaderId}',
   'je.handoff_call_loaded': 'Loaded reflection call template from Java Inspector.',
+  'je.handoff_object_handle_bound': 'Bound live object handle {handle} from Java Inspector.',
+  'je.object_handle_bound': 'Live Object: {handle}',
+  'je.object_handle_clear': 'Clear Handle',
 
   'je.jna_call_once_title': 'One-Shot C-ABI Call (call_once)',
   'je.jna_call_once_desc':

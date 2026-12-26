@@ -44,6 +44,7 @@ public final class SnippetCompiler {
     public static final String SCHEMA_VERSION = "noone.snippet.compile.v1";
     public static final int MAX_SOURCE_BYTES = 64 * 1024;
     public static final int MAX_CLASSES = 16;
+    public static final int MAX_CLASSPATH_JARS = 8;
     public static final int MAX_ARTIFACT_BYTES = 256 * 1024;
     private static final String ECJ_COMPILER_CLASS = "org.eclipse.jdt.internal.compiler.tool.EclipseCompiler";
     private static final List<Integer> SUPPORTED_RELEASES = Arrays.asList(5, 6, 7, 8, 11, 17, 21);
@@ -75,6 +76,7 @@ public final class SnippetCompiler {
             return CompileResponse.error("invalid_input", "compile request is required");
         }
         String source = req.source == null ? "" : req.source;
+        boolean jakartaMode = resolveJakartaMode(req);
         byte[] sourceBytes = source.getBytes(StandardCharsets.UTF_8);
         if (sourceBytes.length == 0 || source.trim().isEmpty()) {
             return CompileResponse.error("invalid_source", "Java source code is required");
@@ -121,8 +123,9 @@ public final class SnippetCompiler {
 
             List<String> cpEntries = new ArrayList<>();
             if (req.classpathJarsB64 != null && !req.classpathJarsB64.isEmpty()) {
-                if (req.classpathJarsB64.size() > 4) {
-                    return CompileResponse.error("invalid_input", "maximum 4 classpath JARs allowed");
+                if (req.classpathJarsB64.size() > MAX_CLASSPATH_JARS) {
+                    return CompileResponse.error("invalid_input",
+                            "maximum " + MAX_CLASSPATH_JARS + " classpath JARs allowed");
                 }
                 int totalCpBytes = 0;
                 for (int i = 0; i < req.classpathJarsB64.size(); i++) {
@@ -148,7 +151,7 @@ public final class SnippetCompiler {
                 cpFiles.add(cpFile.toFile());
             }
             stdManager.setLocation(StandardLocation.CLASS_PATH, cpFiles);
-            fileManager = new InMemoryFileManager(stdManager);
+            fileManager = new InMemoryFileManager(stdManager, jakartaMode);
             Iterable<? extends JavaFileObject> units = stdManager.getJavaFileObjectsFromFiles(Arrays.asList(tempSource.toFile()));
             List<String> options = new ArrayList<>();
             boolean hasCtSym = new java.io.File(System.getProperty("java.home", ""), "lib/ct.sym").isFile();
@@ -329,6 +332,19 @@ public final class SnippetCompiler {
         }
     }
 
+    private static boolean resolveJakartaMode(CompileRequest req) {
+        String source = req == null || req.source == null ? "" : req.source;
+        boolean jakarta = source.contains("jakarta.servlet.");
+        boolean javax = source.contains("javax.servlet.");
+        if (jakarta && !javax) {
+            return true;
+        }
+        if (javax && !jakarta) {
+            return false;
+        }
+        return Boolean.TRUE.equals(req == null ? null : req.jakarta);
+    }
+
     private static String sanitizeSourceFileBase(String sourceName, String className) {
         String candidate = "";
         if (sourceName != null && !sourceName.trim().isEmpty()) {
@@ -467,9 +483,11 @@ public final class SnippetCompiler {
 
     private static final class InMemoryFileManager extends ForwardingJavaFileManager<StandardJavaFileManager> {
         private final Map<String, InMemoryClassFile> outputs = new LinkedHashMap<>();
+        private final boolean jakarta;
 
-        InMemoryFileManager(StandardJavaFileManager delegate) {
+        InMemoryFileManager(StandardJavaFileManager delegate, boolean jakarta) {
             super(delegate);
+            this.jakarta = jakarta;
         }
 
         @Override
@@ -491,7 +509,7 @@ public final class SnippetCompiler {
                 return fromDelegate;
             }
             if (StandardLocation.CLASS_PATH.equals(location) && kind == JavaFileObject.Kind.CLASS) {
-                byte[] stub = CompileApiStubs.findStub(className);
+                byte[] stub = CompileApiStubs.findStub(className, jakarta);
                 if (stub != null) {
                     return new InMemoryStubClassFile(className.replace('/', '.'), stub);
                 }
@@ -519,9 +537,9 @@ public final class SnippetCompiler {
             } catch (IOException | IllegalArgumentException ignored) {
             }
             if (StandardLocation.CLASS_PATH.equals(location) && kinds != null && kinds.contains(JavaFileObject.Kind.CLASS)) {
-                for (String stubName : CompileApiStubs.listStubNames(packageName, recurse)) {
+                for (String stubName : CompileApiStubs.listStubNames(packageName, recurse, jakarta)) {
                     if (!seenBinaryNames.contains(stubName)) {
-                        byte[] bytes = CompileApiStubs.findStub(stubName);
+                        byte[] bytes = CompileApiStubs.findStub(stubName, jakarta);
                         if (bytes != null) {
                             combined.add(new InMemoryStubClassFile(stubName, bytes));
                         }
@@ -574,6 +592,9 @@ public final class SnippetCompiler {
 
         @SerializedName("classpath_jars_b64")
         public List<String> classpathJarsB64;
+
+        @SerializedName("jakarta")
+        public Boolean jakarta;
     }
 
     public static final class CompilerInfoResponse {

@@ -69,51 +69,51 @@ int main(void) {
     /* Put helper in its own process group for deterministic group kill on timeout. */
     (void)setpgid(0, 0);
 
-    uint8_t hbuf[NNHP_HEADER_SIZE];
+    uint8_t hbuf[HLP_HEADER_SIZE];
     if (read_exact(hbuf, sizeof(hbuf)) != 0) {
-        fprintf(stderr, "NNHP_ERR:bad_frame:truncated stdin header\n");
-        return NNHP_EXIT_BAD_FRAME;
+        fprintf(stderr, "HLP_ERR:bad_frame:truncated stdin header\n");
+        return HLP_EXIT_BAD_FRAME;
     }
 
-    nnhp_header_t hdr;
-    int prc = nnhp_parse_header(hbuf, &hdr);
+    hlp_header_t hdr;
+    int prc = hlp_parse_header(hbuf, &hdr);
     if (prc != 0) {
-        fprintf(stderr, "NNHP_ERR:bad_frame:invalid NNHP header (%d)\n", prc);
-        return NNHP_EXIT_BAD_FRAME;
+        fprintf(stderr, "HLP_ERR:bad_frame:invalid helper header (%d)\n", prc);
+        return HLP_EXIT_BAD_FRAME;
     }
 
-    if (hdr.mode == NNHP_MODE_PROBE) {
-        fprintf(stdout, "NNHP_OK platform=%s pid=%ld\n", detect_platform(), (long)getpid());
+    if (hdr.mode == HLP_MODE_PROBE) {
+        fprintf(stdout, "HELPER_OK platform=%s pid=%ld\n", detect_platform(), (long)getpid());
         fflush(stdout);
         return 0;
     }
 
-    if (hdr.mode == NNHP_MODE_PE) {
-        fprintf(stderr, "NNHP_ERR:unsupported_platform:Windows PE execution requires Windows target\n");
+    if (hdr.mode == HLP_MODE_PE) {
+        fprintf(stderr, "HLP_ERR:unsupported_platform:Windows PE execution requires Windows target\n");
         fflush(stderr);
-        return NNHP_EXIT_UNSUPPORTED;
+        return HLP_EXIT_UNSUPPORTED;
     }
 
-    if (hdr.mode != NNHP_MODE_SHELLCODE) {
-        fprintf(stderr, "NNHP_ERR:bad_frame:unsupported mode %u\n", (unsigned)hdr.mode);
-        return NNHP_EXIT_BAD_FRAME;
+    if (hdr.mode != HLP_MODE_SHELLCODE) {
+        fprintf(stderr, "HLP_ERR:bad_frame:unsupported mode %u\n", (unsigned)hdr.mode);
+        return HLP_EXIT_BAD_FRAME;
     }
 
     if (hdr.payload_len == 0 || hdr.entry_offset >= hdr.payload_len) {
-        fprintf(stderr, "NNHP_ERR:invalid_payload:payload_len=%u entry_offset=%u out of bounds\n",
+        fprintf(stderr, "HLP_ERR:invalid_payload:payload_len=%u entry_offset=%u out of bounds\n",
                 (unsigned)hdr.payload_len, (unsigned)hdr.entry_offset);
-        return NNHP_EXIT_BAD_PAYLOAD;
+        return HLP_EXIT_BAD_PAYLOAD;
     }
 
     uint8_t *payload = (uint8_t *)malloc(hdr.payload_len);
     if (!payload) {
-        fprintf(stderr, "NNHP_ERR:oom:failed to allocate payload buffer\n");
-        return NNHP_EXIT_MEM_PROT;
+        fprintf(stderr, "HLP_ERR:oom:failed to allocate payload buffer\n");
+        return HLP_EXIT_MEM_PROT;
     }
     if (read_exact(payload, hdr.payload_len) != 0) {
         free(payload);
-        fprintf(stderr, "NNHP_ERR:bad_frame:truncated shellcode payload\n");
-        return NNHP_EXIT_BAD_FRAME;
+        fprintf(stderr, "HLP_ERR:bad_frame:truncated shellcode payload\n");
+        return HLP_EXIT_BAD_FRAME;
     }
 
     uint8_t *arg_buf = NULL;
@@ -121,14 +121,14 @@ int main(void) {
         arg_buf = (uint8_t *)calloc(1, hdr.arg_len + 1);
         if (!arg_buf) {
             free(payload);
-            fprintf(stderr, "NNHP_ERR:oom:failed to allocate arg buffer\n");
-            return NNHP_EXIT_MEM_PROT;
+            fprintf(stderr, "HLP_ERR:oom:failed to allocate arg buffer\n");
+            return HLP_EXIT_MEM_PROT;
         }
         if (read_exact(arg_buf, hdr.arg_len) != 0) {
             free(arg_buf);
             free(payload);
-            fprintf(stderr, "NNHP_ERR:bad_frame:truncated argument bytes\n");
-            return NNHP_EXIT_BAD_FRAME;
+            fprintf(stderr, "HLP_ERR:bad_frame:truncated argument bytes\n");
+            return HLP_EXIT_BAD_FRAME;
         }
     }
 
@@ -158,18 +158,18 @@ int main(void) {
 #endif
     }
     if (mem == MAP_FAILED) {
-        fprintf(stderr, "NNHP_ERR:mem_protect:mmap/mprotect RX failed errno=%d (%s)\n", errno, strerror(errno));
+        fprintf(stderr, "HLP_ERR:mem_protect:mmap/mprotect RX failed errno=%d (%s)\n", errno, strerror(errno));
         free(arg_buf);
         free(payload);
-        return NNHP_EXIT_MEM_PROT;
+        return HLP_EXIT_MEM_PROT;
     }
 #else
     mem = mmap(NULL, alloc_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (mem == MAP_FAILED) {
-        fprintf(stderr, "NNHP_ERR:mem_protect:mmap RW failed errno=%d (%s)\n", errno, strerror(errno));
+        fprintf(stderr, "HLP_ERR:mem_protect:mmap RW failed errno=%d (%s)\n", errno, strerror(errno));
         free(arg_buf);
         free(payload);
-        return NNHP_EXIT_MEM_PROT;
+        return HLP_EXIT_MEM_PROT;
     }
     memcpy(mem, payload, hdr.payload_len);
     __builtin___clear_cache((char *)mem, (char *)mem + hdr.payload_len);
@@ -177,11 +177,11 @@ int main(void) {
     sys_icache_invalidate(mem, hdr.payload_len);
 #endif
     if (mprotect(mem, alloc_size, PROT_READ | PROT_EXEC) != 0) {
-        fprintf(stderr, "NNHP_ERR:mem_protect:mprotect RX failed errno=%d (%s)\n", errno, strerror(errno));
+        fprintf(stderr, "HLP_ERR:mem_protect:mprotect RX failed errno=%d (%s)\n", errno, strerror(errno));
         munmap(mem, alloc_size);
         free(arg_buf);
         free(payload);
-        return NNHP_EXIT_MEM_PROT;
+        return HLP_EXIT_MEM_PROT;
     }
 #endif
 

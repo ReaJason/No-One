@@ -384,6 +384,8 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 		"inspect_java_code_exec":    {"site_id": siteID},
 		"run_java_bytecode":         {"site_id": siteID, "class_bytes_b64": "yv66vg==", "method": "run"},
 		"run_java_snippet":          {"site_id": siteID, "template": "body", "body": "return \"ok\";"},
+		"list_java_script_plugins":  {"site_id": siteID},
+		"run_java_script_plugin":    {"site_id": siteID, "plugin_id": "sp_demo"},
 		"manage_java_jna_tool":      {"site_id": siteID, "action": "status"},
 		"invoke_java_native":        {"site_id": siteID, "action": "list_handles"},
 		"load_java_jar":             {"site_id": siteID, "action": "load_disk", "path": "/tmp/a.jar"},

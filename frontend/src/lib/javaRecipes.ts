@@ -1,4 +1,4 @@
-import type { PluginArgDefinition, PluginArgType } from '../types.ts';
+import type { JavaExecParentSpec, PluginArgDefinition, PluginArgType } from '../types.ts';
 
 export type JavaRecipeCategory = 'recon' | 'security' | 'datasource' | 'spring' | 'runtime';
 
@@ -33,13 +33,17 @@ export interface JavaScriptedPlugin {
   description: string;
   source: string;
   method?: string;
+  parent_spec?: JavaExecParentSpec;
+  target_release?: number;
   args_schema: PluginArgDefinition[];
   created_at: string;
+  updated_at?: string;
 }
 
 export interface StorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
 }
 
 export const SCRIPTED_PLUGINS_STORAGE_KEY = 'noone:java_scripted_plugins:v1';
@@ -545,6 +549,27 @@ export function normalizeScriptedPluginArgsSchema(
   return out;
 }
 
+function normalizeParentSpec(raw: unknown): JavaExecParentSpec | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const kind = typeof obj.kind === 'string' ? obj.kind.trim() : '';
+  if (!kind) return undefined;
+  const spec: JavaExecParentSpec = { kind: kind as JavaExecParentSpec['kind'] };
+  if (typeof obj.jar_id === 'string' && obj.jar_id.trim()) {
+    spec.jar_id = obj.jar_id.trim();
+  }
+  if (Array.isArray(obj.jar_ids)) {
+    const ids = obj.jar_ids
+      .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+      .map((x) => x.trim());
+    if (ids.length > 0) spec.jar_ids = ids;
+  }
+  if (typeof obj.loader_id === 'string' && obj.loader_id.trim()) {
+    spec.loader_id = obj.loader_id.trim();
+  }
+  return spec;
+}
+
 function normalizeScriptedPlugin(raw: unknown): JavaScriptedPlugin | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -555,10 +580,19 @@ function normalizeScriptedPlugin(raw: unknown): JavaScriptedPlugin | null {
   const description = typeof obj.description === 'string' ? obj.description.trim() : '';
   const method =
     typeof obj.method === 'string' && obj.method.trim() ? obj.method.trim() : undefined;
+  const parent_spec = normalizeParentSpec(obj.parent_spec);
+  const target_release =
+    typeof obj.target_release === 'number' &&
+    Number.isFinite(obj.target_release) &&
+    obj.target_release > 0
+      ? Math.trunc(obj.target_release)
+      : undefined;
   const created_at =
     typeof obj.created_at === 'string' && obj.created_at.trim()
       ? obj.created_at.trim()
       : new Date().toISOString();
+  const updated_at =
+    typeof obj.updated_at === 'string' && obj.updated_at.trim() ? obj.updated_at.trim() : undefined;
   const args_schema = normalizeScriptedPluginArgsSchema(
     Array.isArray(obj.args_schema) ? (obj.args_schema as Partial<PluginArgDefinition>[]) : []
   );
@@ -568,14 +602,31 @@ function normalizeScriptedPlugin(raw: unknown): JavaScriptedPlugin | null {
     description,
     source,
     ...(method ? { method } : {}),
+    ...(parent_spec ? { parent_spec } : {}),
+    ...(target_release ? { target_release } : {}),
     args_schema,
     created_at,
+    ...(updated_at ? { updated_at } : {}),
   };
 }
 
-function notifyScriptedPluginsChanged(): void {
+export function notifyScriptedPluginsChanged(): void {
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     window.dispatchEvent(new Event(SCRIPTED_PLUGINS_CHANGED_EVENT));
+  }
+}
+
+export function clearLegacyScriptedPluginsStorage(storage?: StorageLike): void {
+  const store = resolveStorage(storage);
+  if (!store) return;
+  try {
+    if (typeof store.removeItem === 'function') {
+      store.removeItem(SCRIPTED_PLUGINS_STORAGE_KEY);
+    } else {
+      store.setItem(SCRIPTED_PLUGINS_STORAGE_KEY, '[]');
+    }
+  } catch {
+    // ignore storage errors
   }
 }
 
@@ -766,16 +817,68 @@ export function buildReflectionCallTemplate(opts: {
   objectPath?: string;
   rootKind?: string;
   loaderId?: string;
+  objectHandle?: string;
 }): string {
   const fqcn = opts.className.trim();
   const safeClass = escapeJavaString(fqcn || 'java.lang.Object');
+  const handle = opts.objectHandle?.trim() || '';
+  const objectPath = opts.objectPath?.trim() || '';
+  const hasObjectContext = handle.length > 0 || objectPath.length > 0;
   const lines: string[] = ['import java.lang.reflect.Method;', ''];
 
   if (opts.loaderId && opts.loaderId.trim()) {
     lines.push(`// Target ClassLoader: ${opts.loaderId.trim()}`);
   }
-  if (opts.objectPath && opts.objectPath.trim()) {
-    lines.push(`// Inspected Object Path (${opts.rootKind || 'root'}): ${opts.objectPath.trim()}`);
+  if (handle) {
+    lines.push(`// Live Object Handle: ${handle} (bound automatically to static Object target)`);
+  }
+  if (objectPath) {
+    lines.push(`// Inspected Object Path (${opts.rootKind || 'root'}): ${objectPath}`);
+  }
+
+  if (hasObjectContext) {
+    lines.push(`// Target Class: ${safeClass}`);
+    lines.push('Object instance = target;');
+    lines.push('if (instance == null) {');
+    lines.push(
+      `    throw new IllegalStateException("Live object handle (${escapeJavaString(handle || 'unbound')}) expired or unavailable for path ${escapeJavaString(objectPath || safeClass)}; re-search in Java Inspector to refresh.");`
+    );
+    lines.push('}');
+    lines.push('Class<?> cls = instance.getClass();');
+    lines.push('ClassLoader cl = cls.getClassLoader();');
+    if (opts.methodName && opts.methodName.trim()) {
+      const methodName = escapeJavaString(opts.methodName.trim());
+      const paramTypes = (opts.params ?? []).filter((p) => p.trim().length > 0);
+      if (paramTypes.length === 0) {
+        lines.push(`Method m = cls.getDeclaredMethod("${methodName}");`);
+      } else {
+        const typeExprs = paramTypes.map((p) => javaClassLiteralForType(p)).join(', ');
+        lines.push(`Method m = cls.getDeclaredMethod("${methodName}", ${typeExprs});`);
+      }
+      lines.push('m.setAccessible(true);');
+      if (paramTypes.length === 0) {
+        lines.push('Object res = m.invoke(instance);');
+      } else {
+        const argPlaceholders = paramTypes.map(() => 'null').join(', ');
+        lines.push(`Object res = m.invoke(instance, new Object[] { ${argPlaceholders} });`);
+      }
+      lines.push('return String.valueOf(res);');
+    } else {
+      lines.push('StringBuilder sb = new StringBuilder();');
+      lines.push('sb.append("Handle: ").append(objectHandle).append("\\n");');
+      lines.push('sb.append("Class: ").append(cls.getName()).append("\\n");');
+      lines.push(
+        'sb.append("IdentityHash: ").append(Integer.toHexString(System.identityHashCode(instance))).append("\\n");'
+      );
+      lines.push('sb.append("ClassLoader: ").append(cl).append("\\n");');
+      lines.push('Method[] methods = cls.getDeclaredMethods();');
+      lines.push('sb.append("DeclaredMethods: ").append(methods.length).append("\\n");');
+      lines.push('for (int i = 0; i < Math.min(methods.length, 20); i++) {');
+      lines.push('    sb.append("  ").append(methods[i].toString()).append("\\n");');
+      lines.push('}');
+      lines.push('return sb.toString();');
+    }
+    return lines.join('\n');
   }
 
   lines.push('ClassLoader cl = Thread.currentThread().getContextClassLoader();');

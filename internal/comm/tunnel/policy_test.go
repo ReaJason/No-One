@@ -29,8 +29,12 @@ func TestCompileAndBinaryPolicyRoundTrip(t *testing.T) {
 	if cp.Epoch != 42 {
 		t.Fatalf("Epoch = %d, want 42", cp.Epoch)
 	}
-	if cp.Flags != (PolicyFlagStrictIPAllowlist | PolicyFlagStrictPortAllowlist) {
-		t.Fatalf("Flags = 0x%02x, want 0x03", cp.Flags)
+	wantFlags := PolicyFlagStrictIPAllowlist | PolicyFlagStrictPortAllowlist | PolicyFlagHasScopedRules | PolicyFlagAllowlistMode
+	if cp.Flags != wantFlags {
+		t.Fatalf("Flags = 0x%02x, want 0x%02x", cp.Flags, wantFlags)
+	}
+	if len(cp.ScopedRules) != 9 {
+		t.Fatalf("ScopedRules = %d, want 9", len(cp.ScopedRules))
 	}
 
 	decoded, err := DecodeBinaryPolicy(cp.BinaryPayload)
@@ -48,6 +52,9 @@ func TestCompileAndBinaryPolicyRoundTrip(t *testing.T) {
 	}
 	if len(decoded.AllowPorts) != 2 || len(decoded.DenyPorts) != 1 {
 		t.Fatalf("unexpected decoded port counts: %+v", decoded)
+	}
+	if decoded.Mode != PolicyModeAllowlist || len(decoded.ScopedRules) != 9 {
+		t.Fatalf("decoded scoped metadata mismatch: mode=%q scoped=%d", decoded.Mode, len(decoded.ScopedRules))
 	}
 
 	// Domain rules: deny-first, wildcard matches apex and subdomains.
@@ -240,5 +247,387 @@ func TestPolicyConjunctiveTargetAndPortRules(t *testing.T) {
 	}
 	if err := allowCP.CheckHostPort("192.168.1.1", 80); err == nil {
 		t.Fatal("expected cross-product 192.168.1.1:80 denied")
+	}
+}
+
+func flatPolicySize(cp *CompiledPolicy) int {
+	return 2 +
+		2 + len(cp.AllowV4)*5 +
+		2 + len(cp.DenyV4)*5 +
+		2 + len(cp.AllowV6)*17 +
+		2 + len(cp.DenyV6)*17 +
+		2 + len(cp.AllowPorts)*4 +
+		2 + len(cp.DenyPorts)*4 +
+		1
+}
+
+func TestPolicyPureFlatV1NoScopedTrailer(t *testing.T) {
+	cp, err := CompilePolicy(SitePolicy{
+		SiteID:      "site-flat-v1",
+		PolicyEpoch: 10,
+		Mode:        PolicyModeAllowlist,
+		Rules: []PolicyRule{
+			{Action: "allow", Type: "cidr", Value: "10.0.0.0/8"},
+			{Action: "deny", Type: "ip", Value: "10.0.0.5"},
+			{Action: "allow", Type: "cidr", Value: "2001:db8::/32"},
+			{Action: "allow", Type: "port", Value: "80"},
+			{Action: "allow", Type: "port", Value: "8000-8080"},
+			{Action: "deny", Type: "port", Value: "8022"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy: %v", err)
+	}
+	wantFlags := PolicyFlagStrictIPAllowlist | PolicyFlagStrictPortAllowlist
+	if cp.Flags != wantFlags {
+		t.Fatalf("Flags = 0x%02x, want 0x%02x", cp.Flags, wantFlags)
+	}
+	if len(cp.ScopedRules) != 0 {
+		t.Fatalf("flat v1 policy must not carry scoped rules, got %d", len(cp.ScopedRules))
+	}
+	if len(cp.BinaryPayload) != flatPolicySize(cp) {
+		t.Fatalf("binary payload length = %d, want flat v1 length %d", len(cp.BinaryPayload), flatPolicySize(cp))
+	}
+	if cp.BinaryPayload[len(cp.BinaryPayload)-1] != wantFlags {
+		t.Fatalf("flat v1 trailer flags = 0x%02x, want 0x%02x", cp.BinaryPayload[len(cp.BinaryPayload)-1], wantFlags)
+	}
+	decoded, err := DecodeBinaryPolicy(cp.BinaryPayload)
+	if err != nil {
+		t.Fatalf("DecodeBinaryPolicy: %v", err)
+	}
+	if decoded.Mode != PolicyModeAllowlist || len(decoded.ScopedRules) != 0 || decoded.Flags != wantFlags {
+		t.Fatalf("decoded flat v1 mismatch: mode=%q flags=0x%02x scoped=%d", decoded.Mode, decoded.Flags, len(decoded.ScopedRules))
+	}
+	if !bytes.Equal(decoded.EncodeBinary(), cp.BinaryPayload) {
+		t.Fatal("flat v1 re-encoded payload differs")
+	}
+	if err := decoded.CheckHostPort("api.example", 80); err != nil {
+		t.Fatalf("expected api.example:80 allowed, got %v", err)
+	}
+	if err := decoded.CheckHostPort("api.example", 443); ErrorCode(err) != CodeDenied {
+		t.Fatalf("expected api.example:443 denied, got %v", err)
+	}
+	if err := decoded.CheckIPPort(netip.MustParseAddr("10.1.2.3"), 80); err != nil {
+		t.Fatalf("expected 10.1.2.3:80 allowed, got %v", err)
+	}
+	if err := decoded.CheckIPPort(netip.MustParseAddr("10.0.0.5"), 80); ErrorCode(err) != CodeDenied {
+		t.Fatalf("expected 10.0.0.5 denied, got %v", err)
+	}
+	if err := decoded.CheckIPPort(netip.MustParseAddr("10.1.2.3"), 443); ErrorCode(err) != CodeDenied {
+		t.Fatalf("expected 10.1.2.3:443 denied, got %v", err)
+	}
+}
+
+func TestPolicyPurePortOnlyAllowlist(t *testing.T) {
+	cp, err := CompilePolicy(SitePolicy{
+		SiteID:      "site-port-only",
+		PolicyEpoch: 11,
+		Mode:        PolicyModeAllowlist,
+		Rules: []PolicyRule{
+			{Action: "allow", Type: "port", Value: "80"},
+			{Action: "allow", Type: "port", Value: "8000-8080"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy: %v", err)
+	}
+	if (cp.Flags & PolicyFlagStrictIPAllowlist) != 0 {
+		t.Fatalf("pure port-only allowlist must not set StrictIPAllowlist, flags=0x%02x", cp.Flags)
+	}
+	if (cp.Flags & PolicyFlagStrictPortAllowlist) == 0 {
+		t.Fatalf("pure port-only allowlist must set StrictPortAllowlist, flags=0x%02x", cp.Flags)
+	}
+	if (cp.Flags & PolicyFlagHasScopedRules) != 0 {
+		t.Fatalf("pure port-only allowlist must remain flat, flags=0x%02x", cp.Flags)
+	}
+	decoded, err := DecodeBinaryPolicy(cp.BinaryPayload)
+	if err != nil {
+		t.Fatalf("DecodeBinaryPolicy: %v", err)
+	}
+	if decoded.Mode != PolicyModeAllowlist {
+		t.Fatalf("decoded mode = %q, want allowlist", decoded.Mode)
+	}
+	for _, p := range []*CompiledPolicy{cp, decoded} {
+		if err := p.CheckHostPort("any.example", 80); err != nil {
+			t.Fatalf("expected any.example:80 allowed, got %v", err)
+		}
+		if err := p.CheckHostPort("any.example", 443); ErrorCode(err) != CodeDenied {
+			t.Fatalf("expected any.example:443 denied, got %v", err)
+		}
+		if err := p.CheckIPPort(netip.MustParseAddr("203.0.113.9"), 8080); err != nil {
+			t.Fatalf("expected 203.0.113.9:8080 allowed, got %v", err)
+		}
+		if err := p.CheckIPPort(netip.MustParseAddr("203.0.113.9"), 443); ErrorCode(err) != CodeDenied {
+			t.Fatalf("expected 203.0.113.9:443 denied, got %v", err)
+		}
+	}
+}
+
+func TestPolicyPortQualifiedDenyRules(t *testing.T) {
+	cp, err := CompilePolicy(SitePolicy{
+		SiteID:      "site-port-deny",
+		PolicyEpoch: 12,
+		Mode:        PolicyModeDenylist,
+		Rules: []PolicyRule{
+			{Action: "deny", Type: "cidr", Value: "10.0.0.0/8", Ports: "443"},
+			{Action: "deny", Type: "cidr", Value: "2001:db8::/32", Ports: "8443"},
+			{Action: "deny", Type: "domain", Value: "*.internal.example", Ports: "22,2222"},
+			{Action: "deny", Type: "ip", Value: "192.168.1.10", Ports: "8080-8090"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy: %v", err)
+	}
+	if (cp.Flags & PolicyFlagHasScopedRules) == 0 {
+		t.Fatalf("scoped deny rules must set HasScopedRules, flags=0x%02x", cp.Flags)
+	}
+	if (cp.Flags & PolicyFlagAllowlistMode) != 0 {
+		t.Fatalf("denylist policy must not set AllowlistMode, flags=0x%02x", cp.Flags)
+	}
+	decoded, err := DecodeBinaryPolicy(cp.BinaryPayload)
+	if err != nil {
+		t.Fatalf("DecodeBinaryPolicy: %v", err)
+	}
+	for _, p := range []*CompiledPolicy{cp, decoded} {
+		deniedHosts := []struct {
+			host string
+			port uint16
+		}{
+			{"10.1.2.3", 443},
+			{"2001:db8::1", 8443},
+			{"api.internal.example", 22},
+			{"internal.example", 2222},
+			{"192.168.1.10", 8085},
+		}
+		for _, tc := range deniedHosts {
+			if err := p.CheckHostPort(tc.host, tc.port); ErrorCode(err) != CodeDenied {
+				t.Fatalf("expected %s:%d denied, got %v", tc.host, tc.port, err)
+			}
+		}
+		allowedHosts := []struct {
+			host string
+			port uint16
+		}{
+			{"10.1.2.3", 80},
+			{"2001:db8::1", 443},
+			{"api.internal.example", 80},
+			{"internal.example", 80},
+			{"192.168.1.10", 80},
+			{"192.168.1.11", 8085},
+		}
+		for _, tc := range allowedHosts {
+			if err := p.CheckHostPort(tc.host, tc.port); err != nil {
+				t.Fatalf("expected %s:%d allowed, got %v", tc.host, tc.port, err)
+			}
+		}
+		if err := p.CheckIPPort(netip.MustParseAddr("10.1.2.3"), 443); ErrorCode(err) != CodeDenied {
+			t.Fatalf("expected 10.1.2.3:443 denied, got %v", err)
+		}
+		if err := p.CheckIPPort(netip.MustParseAddr("10.1.2.3"), 80); err != nil {
+			t.Fatalf("expected 10.1.2.3:80 allowed, got %v", err)
+		}
+		if err := p.CheckIPPort(netip.MustParseAddr("192.168.1.10"), 8085); ErrorCode(err) != CodeDenied {
+			t.Fatalf("expected 192.168.1.10:8085 denied, got %v", err)
+		}
+	}
+}
+
+func TestPolicyAllowlistNonCartesianCIDRPortRules(t *testing.T) {
+	cp, err := CompilePolicy(SitePolicy{
+		SiteID:      "site-non-cartesian",
+		PolicyEpoch: 13,
+		Mode:        PolicyModeAllowlist,
+		Rules: []PolicyRule{
+			{Action: "allow", Type: "cidr", Value: "10.0.0.0/8", Ports: "80"},
+			{Action: "allow", Type: "cidr", Value: "172.16.0.0/12", Ports: "443"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy: %v", err)
+	}
+	wantFlags := PolicyFlagStrictIPAllowlist | PolicyFlagStrictPortAllowlist | PolicyFlagHasScopedRules | PolicyFlagAllowlistMode
+	if cp.Flags != wantFlags {
+		t.Fatalf("Flags = 0x%02x, want 0x%02x", cp.Flags, wantFlags)
+	}
+	decoded, err := DecodeBinaryPolicy(cp.BinaryPayload)
+	if err != nil {
+		t.Fatalf("DecodeBinaryPolicy: %v", err)
+	}
+	for _, p := range []*CompiledPolicy{cp, decoded} {
+		allowed := []struct {
+			ip   string
+			port uint16
+		}{
+			{"10.1.2.3", 80},
+			{"172.16.1.1", 443},
+		}
+		for _, tc := range allowed {
+			if err := p.CheckIPPort(netip.MustParseAddr(tc.ip), tc.port); err != nil {
+				t.Fatalf("expected %s:%d allowed, got %v", tc.ip, tc.port, err)
+			}
+			if err := p.CheckHostPort(tc.ip, tc.port); err != nil {
+				t.Fatalf("expected host %s:%d allowed, got %v", tc.ip, tc.port, err)
+			}
+		}
+		denied := []struct {
+			ip   string
+			port uint16
+		}{
+			{"10.1.2.3", 443},
+			{"172.16.1.1", 80},
+			{"10.1.2.3", 22},
+			{"192.168.1.1", 80},
+		}
+		for _, tc := range denied {
+			if err := p.CheckIPPort(netip.MustParseAddr(tc.ip), tc.port); ErrorCode(err) != CodeDenied {
+				t.Fatalf("expected %s:%d denied, got %v", tc.ip, tc.port, err)
+			}
+		}
+	}
+}
+
+func TestPolicyMixedUnrestrictedAndPortRestrictedAllowRules(t *testing.T) {
+	cp, err := CompilePolicy(SitePolicy{
+		SiteID:      "site-mixed-allow",
+		PolicyEpoch: 14,
+		Mode:        PolicyModeAllowlist,
+		Rules: []PolicyRule{
+			{Action: "allow", Type: "cidr", Value: "10.0.0.0/8"},
+			{Action: "allow", Type: "ip", Value: "192.168.1.5", Ports: "22-23"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy: %v", err)
+	}
+	wantFlags := PolicyFlagStrictIPAllowlist | PolicyFlagHasScopedRules | PolicyFlagAllowlistMode
+	if cp.Flags != wantFlags {
+		t.Fatalf("Flags = 0x%02x, want 0x%02x", cp.Flags, wantFlags)
+	}
+	decoded, err := DecodeBinaryPolicy(cp.BinaryPayload)
+	if err != nil {
+		t.Fatalf("DecodeBinaryPolicy: %v", err)
+	}
+	if decoded.Mode != PolicyModeAllowlist || len(decoded.ScopedRules) != 2 {
+		t.Fatalf("decoded scoped mismatch: mode=%q scoped=%d", decoded.Mode, len(decoded.ScopedRules))
+	}
+	for _, p := range []*CompiledPolicy{cp, decoded} {
+		allowed := []struct {
+			ip   string
+			port uint16
+		}{
+			{"10.1.2.3", 80},
+			{"10.1.2.3", 22},
+			{"10.1.2.3", 443},
+			{"192.168.1.5", 22},
+			{"192.168.1.5", 23},
+		}
+		for _, tc := range allowed {
+			if err := p.CheckIPPort(netip.MustParseAddr(tc.ip), tc.port); err != nil {
+				t.Fatalf("expected %s:%d allowed, got %v", tc.ip, tc.port, err)
+			}
+			if err := p.CheckHostPort(tc.ip, tc.port); err != nil {
+				t.Fatalf("expected host %s:%d allowed, got %v", tc.ip, tc.port, err)
+			}
+		}
+		denied := []struct {
+			ip   string
+			port uint16
+		}{
+			{"192.168.1.5", 80},
+			{"192.168.1.6", 22},
+			{"8.8.8.8", 80},
+		}
+		for _, tc := range denied {
+			if err := p.CheckIPPort(netip.MustParseAddr(tc.ip), tc.port); ErrorCode(err) != CodeDenied {
+				t.Fatalf("expected %s:%d denied, got %v", tc.ip, tc.port, err)
+			}
+		}
+	}
+}
+
+func TestPolicyScopedIPv4MappedIPv6Normalization(t *testing.T) {
+	denyCP, err := CompilePolicy(SitePolicy{
+		SiteID:      "site-scoped-mapped-deny",
+		PolicyEpoch: 15,
+		Mode:        PolicyModeDenylist,
+		Rules: []PolicyRule{
+			{Action: "deny", Type: "cidr", Value: "::ffff:10.0.0.0/104", Ports: "443"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy deny: %v", err)
+	}
+	decodedDeny, err := DecodeBinaryPolicy(denyCP.BinaryPayload)
+	if err != nil {
+		t.Fatalf("DecodeBinaryPolicy deny: %v", err)
+	}
+	for _, p := range []*CompiledPolicy{denyCP, decodedDeny} {
+		if err := p.CheckIPPort(netip.MustParseAddr("10.1.2.3"), 443); ErrorCode(err) != CodeDenied {
+			t.Fatalf("IPv4 literal bypassed mapped IPv6 scoped deny: %v", err)
+		}
+		if err := p.CheckHostPort("::ffff:10.1.2.3", 443); ErrorCode(err) != CodeDenied {
+			t.Fatalf("mapped IPv6 host bypassed scoped deny: %v", err)
+		}
+		if err := p.CheckIPPort(netip.MustParseAddr("10.1.2.3"), 80); err != nil {
+			t.Fatalf("expected 10.1.2.3:80 allowed, got %v", err)
+		}
+	}
+
+	allowCP, err := CompilePolicy(SitePolicy{
+		SiteID:      "site-scoped-mapped-allow",
+		PolicyEpoch: 16,
+		Mode:        PolicyModeAllowlist,
+		Rules: []PolicyRule{
+			{Action: "allow", Type: "cidr", Value: "10.0.0.0/8", Ports: "80"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy allow: %v", err)
+	}
+	decodedAllow, err := DecodeBinaryPolicy(allowCP.BinaryPayload)
+	if err != nil {
+		t.Fatalf("DecodeBinaryPolicy allow: %v", err)
+	}
+	for _, p := range []*CompiledPolicy{allowCP, decodedAllow} {
+		if err := p.CheckHostPort("::ffff:10.1.2.3", 80); err != nil {
+			t.Fatalf("expected mapped IPv6 allowed via IPv4 scoped rule, got %v", err)
+		}
+		if err := p.CheckHostPort("::ffff:10.1.2.3", 443); ErrorCode(err) != CodeDenied {
+			t.Fatalf("expected mapped IPv6 denied on port 443, got %v", err)
+		}
+	}
+}
+
+func TestDecodeBinaryPolicyRejectsTruncatedScopedPayload(t *testing.T) {
+	cp, err := CompilePolicy(SitePolicy{
+		SiteID:      "site-truncated",
+		PolicyEpoch: 17,
+		Mode:        PolicyModeAllowlist,
+		Rules: []PolicyRule{
+			{Action: "allow", Type: "domain", Value: "*.example.test", Ports: "443"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy: %v", err)
+	}
+	if _, err := DecodeBinaryPolicy(cp.BinaryPayload[:len(cp.BinaryPayload)-1]); err == nil {
+		t.Fatal("expected truncated scoped payload to fail decode")
+	}
+
+	flat, err := CompilePolicy(SitePolicy{
+		SiteID:      "site-flat-corrupt-flag",
+		PolicyEpoch: 18,
+		Mode:        PolicyModeAllowlist,
+		Rules: []PolicyRule{
+			{Action: "allow", Type: "cidr", Value: "10.0.0.0/8"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy flat: %v", err)
+	}
+	corrupted := append([]byte(nil), flat.BinaryPayload...)
+	corrupted[len(corrupted)-1] |= PolicyFlagHasScopedRules
+	if _, err := DecodeBinaryPolicy(corrupted); err == nil {
+		t.Fatal("expected scoped flag without trailer to fail decode")
 	}
 }

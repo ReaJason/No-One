@@ -425,6 +425,17 @@ public final class PluginHarness extends ClassLoader {
         out = new java.util.LinkedHashMap();
         if (!cmd.equals(new Object[]{"exec", args, out})) throw new RuntimeException("cmd.exec Map ABI rejected");
         if (!"二维".equals(new String((byte[]) out.get("stdout"), "UTF-8"))) throw new RuntimeException("cmd.exec Map UTF-8 mismatch");
+        if (System.getProperty("os.name", "").toLowerCase().indexOf("win") < 0) {
+            Map bgArgs = new java.util.LinkedHashMap();
+            bgArgs.put("cmd", "(sleep 30 &); printf ok");
+            bgArgs.put("timeout_ms", new Integer(5000));
+            Map bgOut = new java.util.LinkedHashMap();
+            long bgStart = System.currentTimeMillis();
+            if (!cmd.equals(new Object[]{"exec", bgArgs, bgOut})) throw new RuntimeException("cmd.exec background grandchild Map ABI rejected");
+            long bgElapsed = System.currentTimeMillis() - bgStart;
+            if (bgElapsed >= 3000L) throw new RuntimeException("cmd.exec background grandchild pipe inheritance blocked for " + bgElapsed + " ms");
+            if (!"ok".equals(new String((byte[]) bgOut.get("stdout"), "UTF-8"))) throw new RuntimeException("cmd.exec background grandchild stdout mismatch: " + bgOut);
+        }
 
         Object diag = loader.loadAnonymousPlugin(diagPath);
         args = new java.util.LinkedHashMap();
@@ -3618,8 +3629,8 @@ public final class PluginHarness extends ClassLoader {
                     nativeProbeArgs.put("helper_sha256", helperSha);
                     Map nativeProbeOut = hostLayerExec(host, "native.loader.helper", nativeClassBytes, nativeProbeArgs);
                     checkPlugin("1".equals(asStr(nativeProbeOut.get("ok"))), "Native helper native_probe failed: " + nativeProbeOut);
-                    checkPlugin(asStr(nativeProbeOut.get("stdout")).indexOf("NNHP_OK") >= 0,
-                        "Native helper native_probe stdout missing NNHP_OK: " + nativeProbeOut);
+                    checkPlugin(asStr(nativeProbeOut.get("stdout")).indexOf("HELPER_OK") >= 0,
+                        "Native helper native_probe stdout missing HELPER_OK: " + nativeProbeOut);
 
                     // Verify inspect_pe_file detects 32-bit and 64-bit PE headers
                     for (int pi = 0; pi < 2; pi++) {

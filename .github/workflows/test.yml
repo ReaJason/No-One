@@ -252,11 +252,11 @@ jobs:
             -o "$RUNNER_TEMP/noone-native-helper-windows-x86.exe" native/helper/helper_windows.c
           python3 - "$RUNNER_TEMP/noone-helper-linux" <<'PY'
           import subprocess, sys
-          frame = b"NNHP\x01\x01\x00\x00" + (b"\x00" * 12)
+          frame = b"RTHP\x01\x01\x00\x00" + (b"\x00" * 12)
           proc = subprocess.run([sys.argv[1]], input=frame, capture_output=True, timeout=10)
           out = proc.stdout.decode("utf-8", errors="replace")
           err = proc.stderr.decode("utf-8", errors="replace")
-          if proc.returncode != 0 or "NNHP_OK" not in out:
+          if proc.returncode != 0 or "HELPER_OK" not in out:
               raise SystemExit(f"Linux native helper probe failed: rc={proc.returncode} stdout={out!r} stderr={err!r}")
           print(out.strip())
           PY
@@ -278,11 +278,11 @@ jobs:
           fi
           python3 - "$probe_bin" <<'PY'
           import subprocess, sys
-          frame = b"NNHP\x01\x01\x00\x00" + (b"\x00" * 12)
+          frame = b"RTHP\x01\x01\x00\x00" + (b"\x00" * 12)
           proc = subprocess.run([sys.argv[1]], input=frame, capture_output=True, timeout=10)
           out = proc.stdout.decode("utf-8", errors="replace")
           err = proc.stderr.decode("utf-8", errors="replace")
-          if proc.returncode != 0 or "NNHP_OK" not in out:
+          if proc.returncode != 0 or "HELPER_OK" not in out:
               raise SystemExit(f"macOS native helper probe failed: rc={proc.returncode} stdout={out!r} stderr={err!r}")
           print(out.strip())
           PY

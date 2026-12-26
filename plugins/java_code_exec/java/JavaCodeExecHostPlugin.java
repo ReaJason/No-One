@@ -1,11 +1,14 @@
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.PrintStream;
+import java.lang.ref.WeakReference;
 import java.lang.management.ManagementFactory;
 import java.lang.management.RuntimeMXBean;
 import java.lang.management.ThreadMXBean;
@@ -44,6 +47,9 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
     private static final int MAX_CHUNK_BYTES = 262144;
     private static final long UPLOAD_TTL_MS = 10L * 60L * 1000L;
     private static final int MAX_LAYER_PAYLOAD_BYTES = 262144;
+    private static final int MAX_OBJECT_HANDLES = 256;
+    private static final long OBJECT_HANDLE_TTL_MS = 10L * 60L * 1000L;
+    private static final int MAX_STREAM_CAPTURE_BYTES = 256 * 1024;
     private static final String HEX = "0123456789abcdef";
     private static final String BOOTSTRAP_LOADER_ID = "bootstrap@0:0";
     private static final String DIAG_CMD_NAME = "com.sun.management:type=DiagnosticCommand";
@@ -84,6 +90,15 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
     private final Map toolLeases;
     private final List tempDirs;
     private final ClassLoader[] compositeDelegates;
+    private final Map objectHandles = new LinkedHashMap(64, 0.75f, true);
+    private final Object streamLock = new Object();
+    private final InheritableThreadLocal streamSlotLocal = new InheritableThreadLocal();
+    private int activeStreamCaptures = 0;
+    private PrintStream origSysOut;
+    private PrintStream origSysErr;
+    private PrintStream wrapSysOut;
+    private PrintStream wrapSysErr;
+    private Class streamRouterClass;
 
     public JavaCodeExecHostPlugin() {
         super();
@@ -276,6 +291,34 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
         if ("tools".equals(cmd) && ctx.length >= 4 && ctx[2] instanceof Map && ctx[3] instanceof Map) {
             handleToolsBridge(stringVal(ctx[1]), (Map) ctx[2], (Map) ctx[3]);
             return true;
+        }
+        if ("register_object_handle".equals(cmd) && ctx.length >= 5 && ctx[4] instanceof Object[]) {
+            return registerObjectHandle(ctx[1], stringVal(ctx[2]), stringVal(ctx[3]), (Object[]) ctx[4]);
+        }
+        if ("resolve_object_handle".equals(cmd) && ctx.length >= 4 && ctx[2] instanceof Object[] && ctx[3] instanceof Object[]) {
+            return resolveObjectHandle(stringVal(ctx[1]), (Object[]) ctx[2], (Object[]) ctx[3]);
+        }
+        if ("stream_capture_write".equals(cmd) && ctx.length >= 5) {
+            handleStreamCaptureWrite(ctx);
+            return true;
+        }
+        if ("stream_capture_flush".equals(cmd) && ctx.length >= 2) {
+            handleStreamCaptureFlush(ctx);
+            return true;
+        }
+        if ("stream_capture_create".equals(cmd) && ctx.length >= 2 && ctx[1] instanceof Object[]) {
+            return createStreamCapture((Object[]) ctx[1]);
+        }
+        if ("stream_capture_bind".equals(cmd) && ctx.length >= 2) {
+            streamSlotLocal.set(ctx[1]);
+            return true;
+        }
+        if ("stream_capture_unbind".equals(cmd) && ctx.length >= 2) {
+            if (streamSlotLocal.get() == ctx[1]) streamSlotLocal.remove();
+            return true;
+        }
+        if ("stream_capture_finish".equals(cmd) && ctx.length >= 3 && ctx[1] instanceof Object[] && ctx[2] instanceof Object[]) {
+            return finishStreamCapture((Object[]) ctx[1], (Object[]) ctx[2]);
         }
         return false;
     }
@@ -1475,6 +1518,13 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
     }
 
     private void closeHost() {
+        synchronized (streamLock) {
+            restoreSystemStreamsLocked();
+            activeStreamCaptures = 0;
+        }
+        if (objectHandles != null) {
+            synchronized (objectHandles) { objectHandles.clear(); }
+        }
         if (uploads != null) {
             synchronized (uploads) { uploads.clear(); }
         }
@@ -1777,19 +1827,7 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
     }
 
     private static boolean probeWritable(File dir) {
-        if (dir == null || !dir.isDirectory()) return false;
-        File probe = null;
-        try {
-            probe = File.createTempFile("noone-probe-", ".tmp", dir);
-            FileOutputStream fos = new FileOutputStream(probe);
-            fos.write(new byte[]{1});
-            fos.close();
-            return true;
-        } catch (Throwable t) {
-            return false;
-        } finally {
-            if (probe != null) probe.delete();
-        }
+        return dir != null && dir.exists() && dir.isDirectory() && dir.canWrite();
     }
 
     private static String detectNoExec(File dir, String osName) {
@@ -1913,6 +1951,519 @@ public final class JavaCodeExecHostPlugin extends ClassLoader {
         int diff = 0;
         for (int i = 0; i < a.length; i++) diff |= (a[i] ^ b[i]);
         return diff == 0;
+    }
+
+    private boolean registerObjectHandle(Object referent, String loaderId, String className, Object[] outMeta) {
+        if (referent == null || outMeta == null || outMeta.length < 2) return false;
+        long now = System.currentTimeMillis();
+        long expiresAtMs = now + OBJECT_HANDLE_TTL_MS;
+        synchronized (objectHandles) {
+            purgeObjectHandlesLocked(now);
+            String existingId = null;
+            Object[] existingEntry = null;
+            for (Iterator it = objectHandles.entrySet().iterator(); it.hasNext();) {
+                Map.Entry e = (Map.Entry) it.next();
+                Object[] entry = (Object[]) e.getValue();
+                if (entry == null || entry.length < 1 || !(entry[0] instanceof WeakReference)) continue;
+                Object current = ((WeakReference) entry[0]).get();
+                if (current == referent) {
+                    existingId = String.valueOf(e.getKey());
+                    existingEntry = entry;
+                    break;
+                }
+            }
+            if (existingEntry != null) {
+                existingEntry[1] = new Long(expiresAtMs);
+                objectHandles.remove(existingId);
+                objectHandles.put(existingId, existingEntry);
+                outMeta[0] = existingId;
+                outMeta[1] = new Long(expiresAtMs);
+                return true;
+            }
+            while (objectHandles.size() >= MAX_OBJECT_HANDLES) {
+                Iterator it = objectHandles.keySet().iterator();
+                if (!it.hasNext()) break;
+                it.next();
+                it.remove();
+            }
+            String handleId;
+            do {
+                handleId = "obj_" + randomHex(8);
+            } while (objectHandles.containsKey(handleId));
+            Object[] entry = new Object[]{
+                new WeakReference(referent),
+                new Long(expiresAtMs),
+                loaderId == null ? "" : loaderId,
+                className == null ? "" : className,
+                new Integer(System.identityHashCode(referent))
+            };
+            objectHandles.put(handleId, entry);
+            outMeta[0] = handleId;
+            outMeta[1] = new Long(expiresAtMs);
+            return true;
+        }
+    }
+
+    private boolean resolveObjectHandle(String handleId, Object[] outHolder, Object[] errHolder) {
+        long now = System.currentTimeMillis();
+        synchronized (objectHandles) {
+            Object[] target = (Object[]) objectHandles.get(handleId);
+            purgeObjectHandlesLocked(now);
+            if (target == null) {
+                if (errHolder != null && errHolder.length > 0) {
+                    errHolder[0] = "handle_not_found:object handle not found: " + handleId;
+                }
+                return false;
+            }
+            Object referent = null;
+            long expiresAtMs = 0L;
+            if (target.length >= 2 && target[0] instanceof WeakReference && target[1] instanceof Long) {
+                referent = ((WeakReference) target[0]).get();
+                expiresAtMs = ((Long) target[1]).longValue();
+            }
+            if (referent == null || expiresAtMs <= now) {
+                objectHandles.remove(handleId);
+                if (errHolder != null && errHolder.length > 0) {
+                    errHolder[0] = "handle_expired:object handle expired or garbage-collected: " + handleId;
+                }
+                return false;
+            }
+            if (outHolder != null && outHolder.length > 0) {
+                outHolder[0] = referent;
+                if (outHolder.length >= 3) {
+                    outHolder[1] = target[2];
+                    outHolder[2] = target[3];
+                }
+            }
+            target[1] = new Long(now + OBJECT_HANDLE_TTL_MS);
+            return true;
+        }
+    }
+
+    private void purgeObjectHandlesLocked(long now) {
+        for (Iterator it = objectHandles.entrySet().iterator(); it.hasNext();) {
+            Map.Entry e = (Map.Entry) it.next();
+            Object[] entry = (Object[]) e.getValue();
+            if (entry == null || entry.length < 2 || !(entry[0] instanceof WeakReference) || !(entry[1] instanceof Long)) {
+                it.remove();
+                continue;
+            }
+            Object referent = ((WeakReference) entry[0]).get();
+            long expiresAtMs = ((Long) entry[1]).longValue();
+            if (referent == null || expiresAtMs <= now) {
+                it.remove();
+            }
+        }
+    }
+
+    private void handleStreamCaptureWrite(Object[] ctx) {
+        boolean isErr = Boolean.TRUE.equals(ctx[1]);
+        byte[] data = ctx[2] instanceof byte[] ? (byte[]) ctx[2] : null;
+        int off = ctx[3] instanceof Integer ? ((Integer) ctx[3]).intValue() : 0;
+        int len = ctx[4] instanceof Integer ? ((Integer) ctx[4]).intValue() : 0;
+        if (data == null || off < 0 || len < 0 || off > data.length - len) return;
+        Object[] slot = (Object[]) streamSlotLocal.get();
+        if (slot == null) {
+            PrintStream target = isErr ? origSysErr : origSysOut;
+            if (target != null) target.write(data, off, len);
+            return;
+        }
+        synchronized (slot[3]) {
+            int[] totals = (int[]) slot[2];
+            if (totals[2] != 0) return;
+            int index = isErr ? 1 : 0;
+            totals[index] += len;
+            ByteArrayOutputStream buf = (ByteArrayOutputStream) slot[index];
+            int remaining = MAX_STREAM_CAPTURE_BYTES - buf.size();
+            if (remaining <= 0) return;
+            int toWrite = len < remaining ? len : remaining;
+            if (toWrite > 0) buf.write(data, off, toWrite);
+        }
+    }
+
+    private void handleStreamCaptureFlush(Object[] ctx) {
+        boolean isErr = Boolean.TRUE.equals(ctx[1]);
+        if (streamSlotLocal.get() != null) return;
+        PrintStream target = isErr ? origSysErr : origSysOut;
+        if (target != null) target.flush();
+    }
+
+    private boolean createStreamCapture(Object[] outSlot) {
+        if (outSlot == null || outSlot.length == 0) return false;
+        synchronized (streamLock) {
+            activeStreamCaptures++;
+            if (activeStreamCaptures == 1) {
+                try {
+                    installSystemStreamsLocked();
+                } catch (RuntimeException e) {
+                    activeStreamCaptures--;
+                    throw e;
+                }
+            }
+        }
+        outSlot[0] = new Object[]{
+            new ByteArrayOutputStream(),
+            new ByteArrayOutputStream(),
+            new int[]{0, 0, 0, 0},
+            new Object()
+        };
+        return true;
+    }
+
+    private boolean finishStreamCapture(Object[] slot, Object[] outSnap) {
+        if (slot == null || slot.length < 4 || outSnap == null || outSnap.length < 4) return false;
+        boolean release = false;
+        synchronized (slot[3]) {
+            int[] totals = (int[]) slot[2];
+            totals[2] = 1;
+            outSnap[0] = ((ByteArrayOutputStream) slot[0]).toByteArray();
+            outSnap[1] = ((ByteArrayOutputStream) slot[1]).toByteArray();
+            outSnap[2] = new Integer(totals[0]);
+            outSnap[3] = new Integer(totals[1]);
+            if (totals[3] == 0) {
+                totals[3] = 1;
+                release = true;
+            }
+        }
+        if (release) {
+            synchronized (streamLock) {
+                if (activeStreamCaptures > 0) {
+                    activeStreamCaptures--;
+                    if (activeStreamCaptures == 0) restoreSystemStreamsLocked();
+                }
+            }
+        }
+        return true;
+    }
+
+    private void installSystemStreamsLocked() {
+        origSysOut = System.out;
+        origSysErr = System.err;
+        try {
+            Class routerClass = getStreamRouterClass();
+            OutputStream outRouter = (OutputStream) routerClass.newInstance();
+            OutputStream errRouter = (OutputStream) routerClass.newInstance();
+            Field hostField = routerClass.getField("host");
+            Field errField = routerClass.getField("err");
+            hostField.set(outRouter, this);
+            hostField.set(errRouter, this);
+            errField.setBoolean(outRouter, false);
+            errField.setBoolean(errRouter, true);
+            PrintStream newOut = new PrintStream(outRouter, true, "UTF-8");
+            PrintStream newErr = new PrintStream(errRouter, true, "UTF-8");
+            wrapSysOut = newOut;
+            wrapSysErr = newErr;
+            System.setOut(wrapSysOut);
+            System.setErr(wrapSysErr);
+        } catch (Throwable t) {
+            restoreSystemStreamsLocked();
+            if (t instanceof RuntimeException) throw (RuntimeException) t;
+            if (t instanceof Error) throw (Error) t;
+            throw new RuntimeException(t);
+        }
+    }
+
+    private void restoreSystemStreamsLocked() {
+        if (wrapSysOut != null && System.out == wrapSysOut) System.setOut(origSysOut);
+        if (wrapSysErr != null && System.err == wrapSysErr) System.setErr(origSysErr);
+        wrapSysOut = null;
+        wrapSysErr = null;
+    }
+
+    private Class getStreamRouterClass() {
+        synchronized (streamLock) {
+            if (streamRouterClass == null) {
+                try {
+                    String routerInternalName = getClass().getName().replace('.', '/') + "Stream";
+                    byte[] bytes = buildStreamRouterClassBytes(routerInternalName);
+                    streamRouterClass = defineClass(null, bytes, 0, bytes.length);
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                }
+            }
+            return streamRouterClass;
+        }
+    }
+
+    private static byte[] buildStreamRouterClassBytes(String routerInternalName) throws IOException {
+        ByteArrayOutputStream cpBuf = new ByteArrayOutputStream();
+        DataOutputStream cp = new DataOutputStream(cpBuf);
+        int next = 1;
+        int uClassName = next++; cpUtf8(cp, routerInternalName);
+        int cClass = next++; cpClass(cp, uClassName);
+        int uSuperName = next++; cpUtf8(cp, "java/io/OutputStream");
+        int cSuper = next++; cpClass(cp, uSuperName);
+        int uInit = next++; cpUtf8(cp, "<init>");
+        int uVoidDesc = next++; cpUtf8(cp, "()V");
+        int ntSuperInit = next++; cpNameAndType(cp, uInit, uVoidDesc);
+        int mrSuperInit = next++; cpMethodref(cp, cSuper, ntSuperInit);
+        int uCode = next++; cpUtf8(cp, "Code");
+        int uHost = next++; cpUtf8(cp, "host");
+        int uObjectDesc = next++; cpUtf8(cp, "Ljava/lang/Object;");
+        int uErr = next++; cpUtf8(cp, "err");
+        int uBoolDesc = next++; cpUtf8(cp, "Z");
+        int ntHostField = next++; cpNameAndType(cp, uHost, uObjectDesc);
+        int frHost = next++; cpFieldref(cp, cClass, ntHostField);
+        int ntErrField = next++; cpNameAndType(cp, uErr, uBoolDesc);
+        int frErr = next++; cpFieldref(cp, cClass, ntErrField);
+        int uWrite = next++; cpUtf8(cp, "write");
+        int uWriteIntDesc = next++; cpUtf8(cp, "(I)V");
+        int uWriteBytesDesc = next++; cpUtf8(cp, "([BII)V");
+        int ntOwnWriteBytes = next++; cpNameAndType(cp, uWrite, uWriteBytesDesc);
+        int mrOwnWriteBytes = next++; cpMethodref(cp, cClass, ntOwnWriteBytes);
+        int uFlush = next++; cpUtf8(cp, "flush");
+        int uClose = next++; cpUtf8(cp, "close");
+        int uObjectName = next++; cpUtf8(cp, "java/lang/Object");
+        int cObject = next++; cpClass(cp, uObjectName);
+        int uEquals = next++; cpUtf8(cp, "equals");
+        int uEqualsDesc = next++; cpUtf8(cp, "(Ljava/lang/Object;)Z");
+        int ntEquals = next++; cpNameAndType(cp, uEquals, uEqualsDesc);
+        int mrObjectEquals = next++; cpMethodref(cp, cObject, ntEquals);
+        int uWriteTag = next++; cpUtf8(cp, "stream_capture_write");
+        int sWriteTag = next++; cpString(cp, uWriteTag);
+        int uFlushTag = next++; cpUtf8(cp, "stream_capture_flush");
+        int sFlushTag = next++; cpString(cp, uFlushTag);
+        int uBooleanName = next++; cpUtf8(cp, "java/lang/Boolean");
+        int cBoolean = next++; cpClass(cp, uBooleanName);
+        int uFalse = next++; cpUtf8(cp, "FALSE");
+        int uBooleanDesc = next++; cpUtf8(cp, "Ljava/lang/Boolean;");
+        int ntBooleanFalse = next++; cpNameAndType(cp, uFalse, uBooleanDesc);
+        int frBooleanFalse = next++; cpFieldref(cp, cBoolean, ntBooleanFalse);
+        int uTrue = next++; cpUtf8(cp, "TRUE");
+        int ntBooleanTrue = next++; cpNameAndType(cp, uTrue, uBooleanDesc);
+        int frBooleanTrue = next++; cpFieldref(cp, cBoolean, ntBooleanTrue);
+        int uIntegerName = next++; cpUtf8(cp, "java/lang/Integer");
+        int cInteger = next++; cpClass(cp, uIntegerName);
+        int ntIntegerInit = next++; cpNameAndType(cp, uInit, uWriteIntDesc);
+        int mrIntegerInit = next++; cpMethodref(cp, cInteger, ntIntegerInit);
+
+        ByteArrayOutputStream ctorBuf = new ByteArrayOutputStream();
+        DataOutputStream ctor = new DataOutputStream(ctorBuf);
+        ctor.writeByte(0x2a);
+        ctor.writeByte(0xb7);
+        ctor.writeShort(mrSuperInit);
+        ctor.writeByte(0xb1);
+        byte[] ctorCode = ctorBuf.toByteArray();
+
+        ByteArrayOutputStream wiBuf = new ByteArrayOutputStream();
+        DataOutputStream wi = new DataOutputStream(wiBuf);
+        wi.writeByte(0x2a);
+        wi.writeByte(0x04);
+        wi.writeByte(0xbc);
+        wi.writeByte(0x08);
+        wi.writeByte(0x59);
+        wi.writeByte(0x03);
+        wi.writeByte(0x1b);
+        wi.writeByte(0x91);
+        wi.writeByte(0x54);
+        wi.writeByte(0x03);
+        wi.writeByte(0x04);
+        wi.writeByte(0xb6);
+        wi.writeShort(mrOwnWriteBytes);
+        wi.writeByte(0xb1);
+        byte[] wiCode = wiBuf.toByteArray();
+
+        ByteArrayOutputStream wbBuf = new ByteArrayOutputStream();
+        DataOutputStream wb = new DataOutputStream(wbBuf);
+        wb.writeByte(0x2a);
+        wb.writeByte(0xb4);
+        wb.writeShort(frHost);
+        wb.writeByte(0x08);
+        wb.writeByte(0xbd);
+        wb.writeShort(cObject);
+        wb.writeByte(0x59);
+        wb.writeByte(0x03);
+        wb.writeByte(0x13);
+        wb.writeShort(sWriteTag);
+        wb.writeByte(0x53);
+        wb.writeByte(0x59);
+        wb.writeByte(0x04);
+        wb.writeByte(0x2a);
+        wb.writeByte(0xb4);
+        wb.writeShort(frErr);
+        wb.writeByte(0x9a);
+        int wbIfnePos = wbBuf.size() - 1;
+        wb.writeShort(0);
+        wb.writeByte(0xb2);
+        wb.writeShort(frBooleanFalse);
+        wb.writeByte(0xa7);
+        int wbGotoPos = wbBuf.size() - 1;
+        wb.writeShort(0);
+        int wbTruePos = wbBuf.size();
+        wb.writeByte(0xb2);
+        wb.writeShort(frBooleanTrue);
+        int wbDonePos = wbBuf.size();
+        wb.writeByte(0x53);
+        wb.writeByte(0x59);
+        wb.writeByte(0x05);
+        wb.writeByte(0x2b);
+        wb.writeByte(0x53);
+        wb.writeByte(0x59);
+        wb.writeByte(0x06);
+        wb.writeByte(0xbb);
+        wb.writeShort(cInteger);
+        wb.writeByte(0x59);
+        wb.writeByte(0x1c);
+        wb.writeByte(0xb7);
+        wb.writeShort(mrIntegerInit);
+        wb.writeByte(0x53);
+        wb.writeByte(0x59);
+        wb.writeByte(0x07);
+        wb.writeByte(0xbb);
+        wb.writeShort(cInteger);
+        wb.writeByte(0x59);
+        wb.writeByte(0x1d);
+        wb.writeByte(0xb7);
+        wb.writeShort(mrIntegerInit);
+        wb.writeByte(0x53);
+        wb.writeByte(0xb6);
+        wb.writeShort(mrObjectEquals);
+        wb.writeByte(0x57);
+        wb.writeByte(0xb1);
+        byte[] wbCodeFinal = wbBuf.toByteArray();
+        patchBranchOffset(wbCodeFinal, wbIfnePos, wbTruePos);
+        patchBranchOffset(wbCodeFinal, wbGotoPos, wbDonePos);
+
+        ByteArrayOutputStream flBuf = new ByteArrayOutputStream();
+        DataOutputStream fl = new DataOutputStream(flBuf);
+        fl.writeByte(0x2a);
+        fl.writeByte(0xb4);
+        fl.writeShort(frHost);
+        fl.writeByte(0x05);
+        fl.writeByte(0xbd);
+        fl.writeShort(cObject);
+        fl.writeByte(0x59);
+        fl.writeByte(0x03);
+        fl.writeByte(0x13);
+        fl.writeShort(sFlushTag);
+        fl.writeByte(0x53);
+        fl.writeByte(0x59);
+        fl.writeByte(0x04);
+        fl.writeByte(0x2a);
+        fl.writeByte(0xb4);
+        fl.writeShort(frErr);
+        fl.writeByte(0x9a);
+        int flIfnePos = flBuf.size() - 1;
+        fl.writeShort(0);
+        fl.writeByte(0xb2);
+        fl.writeShort(frBooleanFalse);
+        fl.writeByte(0xa7);
+        int flGotoPos = flBuf.size() - 1;
+        fl.writeShort(0);
+        int flTruePos = flBuf.size();
+        fl.writeByte(0xb2);
+        fl.writeShort(frBooleanTrue);
+        int flDonePos = flBuf.size();
+        fl.writeByte(0x53);
+        fl.writeByte(0xb6);
+        fl.writeShort(mrObjectEquals);
+        fl.writeByte(0x57);
+        fl.writeByte(0xb1);
+        byte[] flCode = flBuf.toByteArray();
+        patchBranchOffset(flCode, flIfnePos, flTruePos);
+        patchBranchOffset(flCode, flGotoPos, flDonePos);
+
+        byte[] closeCode = new byte[]{(byte) 0xb1};
+
+        ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(outBuf);
+        out.writeInt(0xCAFEBABE);
+        out.writeShort(0);
+        out.writeShort(49);
+        out.writeShort(next);
+        out.write(cpBuf.toByteArray());
+        out.writeShort(0x0021);
+        out.writeShort(cClass);
+        out.writeShort(cSuper);
+        out.writeShort(0);
+        out.writeShort(2);
+        out.writeShort(0x0001);
+        out.writeShort(uHost);
+        out.writeShort(uObjectDesc);
+        out.writeShort(0);
+        out.writeShort(0x0001);
+        out.writeShort(uErr);
+        out.writeShort(uBoolDesc);
+        out.writeShort(0);
+        out.writeShort(5);
+        out.writeShort(0x0001);
+        out.writeShort(uInit);
+        out.writeShort(uVoidDesc);
+        out.writeShort(1);
+        writeCodeAttribute(out, uCode, 1, 1, ctorCode);
+        out.writeShort(0x0001);
+        out.writeShort(uWrite);
+        out.writeShort(uWriteIntDesc);
+        out.writeShort(1);
+        writeCodeAttribute(out, uCode, 5, 2, wiCode);
+        out.writeShort(0x0001);
+        out.writeShort(uWrite);
+        out.writeShort(uWriteBytesDesc);
+        out.writeShort(1);
+        writeCodeAttribute(out, uCode, 7, 4, wbCodeFinal);
+        out.writeShort(0x0001);
+        out.writeShort(uFlush);
+        out.writeShort(uVoidDesc);
+        out.writeShort(1);
+        writeCodeAttribute(out, uCode, 5, 1, flCode);
+        out.writeShort(0x0001);
+        out.writeShort(uClose);
+        out.writeShort(uVoidDesc);
+        out.writeShort(1);
+        writeCodeAttribute(out, uCode, 0, 1, closeCode);
+        out.writeShort(0);
+        out.flush();
+        return outBuf.toByteArray();
+    }
+
+    private static void patchBranchOffset(byte[] code, int opcodePos, int targetPos) {
+        int offset = targetPos - opcodePos;
+        code[opcodePos + 1] = (byte) ((offset >>> 8) & 0xff);
+        code[opcodePos + 2] = (byte) (offset & 0xff);
+    }
+
+    private static void writeCodeAttribute(DataOutputStream out, int codeAttrNameIdx, int maxStack, int maxLocals, byte[] code) throws IOException {
+        out.writeShort(codeAttrNameIdx);
+        out.writeInt(12 + code.length);
+        out.writeShort(maxStack);
+        out.writeShort(maxLocals);
+        out.writeInt(code.length);
+        out.write(code);
+        out.writeShort(0);
+        out.writeShort(0);
+    }
+
+    private static void cpUtf8(DataOutputStream out, String value) throws IOException {
+        out.writeByte(1);
+        out.writeUTF(value);
+    }
+
+    private static void cpClass(DataOutputStream out, int nameIdx) throws IOException {
+        out.writeByte(7);
+        out.writeShort(nameIdx);
+    }
+
+    private static void cpString(DataOutputStream out, int utf8Idx) throws IOException {
+        out.writeByte(8);
+        out.writeShort(utf8Idx);
+    }
+
+    private static void cpMethodref(DataOutputStream out, int classIdx, int natIdx) throws IOException {
+        out.writeByte(10);
+        out.writeShort(classIdx);
+        out.writeShort(natIdx);
+    }
+
+    private static void cpFieldref(DataOutputStream out, int classIdx, int natIdx) throws IOException {
+        out.writeByte(9);
+        out.writeShort(classIdx);
+        out.writeShort(natIdx);
+    }
+
+    private static void cpNameAndType(DataOutputStream out, int nameIdx, int descIdx) throws IOException {
+        out.writeByte(12);
+        out.writeShort(nameIdx);
+        out.writeShort(descIdx);
     }
 
     private static String randomHex(int nBytes) {

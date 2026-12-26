@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -102,8 +103,15 @@ func TestNormalizeParentSpecs(t *testing.T) {
 			t.Fatalf("NormalizeParentSpec(%s) = (%+v, %v)", k, p, err)
 		}
 	}
-	if _, err := NormalizeParentSpec(&ParentSpec{Kind: "bogus"}); err == nil {
+	if p, err := NormalizeParentSpec(&ParentSpec{Kind: " object "}); err != nil || p.Kind != "object" || !p.RequiresHost() {
+		t.Fatalf("NormalizeParentSpec(object) = (%+v, %v)", p, err)
+	}
+	_, err = NormalizeParentSpec(&ParentSpec{Kind: "bogus"})
+	if err == nil {
 		t.Fatal("expected error for invalid parent kind")
+	}
+	if !strings.Contains(err.Error(), "object") {
+		t.Fatalf("invalid parent kind error should list object: %v", err)
 	}
 
 	jp, err := NormalizeJARParentSpec(nil)
@@ -133,6 +141,24 @@ func TestNormalizeParentSpecs(t *testing.T) {
 	}
 	if _, err := NormalizeJARParentSpec(&ParentSpec{Kind: "invalid"}); err == nil {
 		t.Fatal("expected error for invalid JAR parent kind")
+	}
+}
+
+func TestParentSpecSchemaTagsAndClasspathLimit(t *testing.T) {
+	if MaxSnippetClasspathJARs != 8 {
+		t.Fatalf("MaxSnippetClasspathJARs = %d, want 8", MaxSnippetClasspathJARs)
+	}
+	typ := reflect.TypeFor[ParentSpec]()
+	if typ.NumField() != 4 {
+		t.Fatalf("ParentSpec field count = %d, want 4", typ.NumField())
+	}
+	for field := range typ.Fields() {
+		if strings.TrimSpace(field.Tag.Get("json")) == "" {
+			t.Errorf("ParentSpec.%s missing json tag", field.Name)
+		}
+		if strings.TrimSpace(field.Tag.Get("jsonschema")) == "" {
+			t.Errorf("ParentSpec.%s missing jsonschema tag", field.Name)
+		}
 	}
 }
 
@@ -171,11 +197,22 @@ func TestBuildBodySnippetSourceAndRecommendedRelease(t *testing.T) {
 	if _, err := BuildBodySnippetSource([]string{"java.util.List; System.exit(0)"}, "return \"x\";"); err == nil {
 		t.Fatal("expected malicious import rejection")
 	}
-	if !strings.Contains(res.Source, "private boolean __usedSwFallback;") ||
-		!strings.Contains(res.Source, "return __usedSwFallback ? \"\" : __decodeUtf8(__nooneOutBuf);") ||
-		!strings.Contains(res.Source, "public String __nooneStdout()") ||
-		!strings.Contains(res.Source, "public String __nooneStderr()") {
-		t.Fatalf("expected ByteArrayOutputStream/PrintStream capture and __usedSwFallback guard in generated source:\n%s", res.Source)
+	if !strings.Contains(res.Source, "public static Object target = null;") ||
+		!strings.Contains(res.Source, "public static String objectHandle = \"\";") ||
+		!strings.Contains(res.Source, "public final java.io.PrintStream out = System.out;") ||
+		!strings.Contains(res.Source, "public final java.io.PrintStream err = System.err;") ||
+		!strings.Contains(res.Source, "public void println(Object v) { System.out.println(v); }") ||
+		!strings.Contains(res.Source, "throw new RuntimeException(\"task.eval.wrap\", __t);") ||
+		strings.Contains(res.Source, "ByteArrayOutputStream") ||
+		strings.Contains(res.Source, "__noone") ||
+		strings.Contains(res.Source, "noone.snippet.wrap") {
+		t.Fatalf("unexpected generated body wrapper source:\n%s", res.Source)
+	}
+	srcLines := strings.Split(strings.TrimSuffix(res.Source, "\n"), "\n")
+	if res.BodyStartLine < 1 || res.BodyStartLine+res.BodyLineCount-1 > len(srcLines) ||
+		srcLines[res.BodyStartLine-1] != "String x = \"1\";" ||
+		srcLines[res.BodyStartLine] != "return x;" {
+		t.Fatalf("body line mapping mismatch: start=%d count=%d lines=%d", res.BodyStartLine, res.BodyLineCount, len(srcLines))
 	}
 
 	crRes, err := BuildBodySnippetSource(nil, "println(\"a\");\rprintln(\"b\");\r\nprintln(\"c\");")
@@ -490,7 +527,7 @@ new Exception().printStackTrace(System.err);
 System
   .out.println("multiline");`
 
-		got, changed := RewriteSystemStreams(src, "__nooneOut", "__nooneErr")
+		got, changed := RewriteSystemStreams(src, "__capturedOut", "__capturedErr")
 		if !changed {
 			t.Fatal("expected RewriteSystemStreams to report changed=true")
 		}
@@ -512,11 +549,11 @@ System
 			}
 		}
 		mustHave := []string{
-			`__nooneOut.println("real-out");`,
-			`__nooneErr.printf("real-err=%d\n", 1);`,
-			`__nooneOut.print("fq-out");`,
-			`new Exception().printStackTrace(__nooneErr);`,
-			"__nooneOut\n.println(\"multiline\");",
+			`__capturedOut.println("real-out");`,
+			`__capturedErr.printf("real-err=%d\n", 1);`,
+			`__capturedOut.print("fq-out");`,
+			`new Exception().printStackTrace(__capturedErr);`,
+			"__capturedOut\n.println(\"multiline\");",
 		}
 		for _, sub := range mustHave {
 			if !strings.Contains(got, sub) {
@@ -525,10 +562,11 @@ System
 		}
 	})
 
-	t.Run("body_and_class_wrap_preserve_lines_and_inject_capture", func(t *testing.T) {
+	t.Run("body_and_class_wrap_preserve_lines_without_source_rewriting", func(t *testing.T) {
+		body := "System.out.println(\"a\");\nSystem.err.println(\"b\");\nprintln(\"c\");\nreturn \"ok\";"
 		bodyRes, err := WrapSource(WrapSourceInput{
 			Mode: "body",
-			Body: "System.out.println(\"a\");\nSystem.err.println(\"b\");\nprintln(\"c\");\nreturn \"ok\";",
+			Body: body,
 		})
 		if err != nil {
 			t.Fatalf("WrapSource(body): %v", err)
@@ -536,11 +574,12 @@ System
 		if bodyRes.BodyLineCount != 4 || bodyRes.BodyOriginalStart != 1 {
 			t.Fatalf("unexpected body line metadata: %+v", bodyRes)
 		}
-		if !strings.Contains(bodyRes.Source, `__nooneOut.println("a");`) ||
-			!strings.Contains(bodyRes.Source, `__nooneErr.println("b");`) ||
+		if !strings.Contains(bodyRes.Source, body) ||
+			strings.Contains(bodyRes.Source, "__noone") ||
+			strings.Contains(bodyRes.Source, "ByteArrayOutputStream") ||
 			strings.Contains(bodyRes.Source, "System.setOut") ||
 			strings.Contains(bodyRes.Source, "System.setErr") {
-			t.Fatalf("unexpected body capture source:\n%s", bodyRes.Source)
+			t.Fatalf("unexpected body wrapper source:\n%s", bodyRes.Source)
 		}
 
 		classCode := `package capdemo;
@@ -566,14 +605,11 @@ public class StreamClass {
 		if strings.Count(clsRes.Source, "\n") != strings.Count(classCode, "\n") {
 			t.Fatalf("class mode line count shifted: got %d, want %d\n%s", strings.Count(clsRes.Source, "\n"), strings.Count(classCode, "\n"), clsRes.Source)
 		}
-		if !strings.Contains(clsRes.Source, `capdemo.StreamClass.__nooneOut().println("cls-out");`) ||
-			!strings.Contains(clsRes.Source, `capdemo.StreamClass.__nooneErr().println("cls-err");`) ||
-			!strings.Contains(clsRes.Source, `__nooneCaptureInit()`) ||
-			!strings.Contains(clsRes.Source, `__nooneStdout()`) ||
-			!strings.Contains(clsRes.Source, `__nooneStderr()`) ||
+		if clsRes.Source != classCode ||
+			strings.Contains(clsRes.Source, "__noone") ||
 			strings.Contains(clsRes.Source, "System.setOut") ||
 			strings.Contains(clsRes.Source, "System.setErr") {
-			t.Fatalf("unexpected class capture source:\n%s", clsRes.Source)
+			t.Fatalf("class mode should preserve source unchanged:\n%s", clsRes.Source)
 		}
 	})
 }

@@ -1,8 +1,13 @@
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.lang.annotation.Annotation;
+import java.lang.management.ManagementFactory;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -26,6 +31,10 @@ import java.util.Vector;
 import java.util.zip.GZIPOutputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import javax.management.MBeanInfo;
+import javax.management.MBeanOperationInfo;
+import javax.management.MBeanServer;
+import javax.management.ObjectName;
 
 /**
  * NoOne Java Runtime Inspector classes layer plugin (java.inspector.classes)
@@ -47,7 +56,19 @@ public final class JavaInspectorClassesPlugin {
     private static final int MAX_BYTECODE_CHUNK_TOTAL_CAP = 16 * 1024 * 1024;
     private static final int MAX_STATIC_FIELD_PREVIEW_CHARS = 512;
     private static final char[] HEX = "0123456789abcdef".toCharArray();
+    private static final String DIAGNOSTIC_COMMAND_MBEAN = "com.sun.management:type=DiagnosticCommand";
     private volatile Object hostBridge;
+    private static volatile boolean initStateHandlesResolved;
+    private static volatile int initStateMode;
+    private static volatile Object initStateSunUnsafe;
+    private static volatile Method initStateSunMethod;
+    private static volatile Object initStateJdkUnsafe;
+    private static volatile Method initStateJdkMethod;
+    private static volatile Object initStateInternalUnsafe;
+    private static volatile Object initStateShouldBeInitializedHandle;
+    private static volatile Method initStateInvokeWithArguments;
+    private static volatile MBeanServer initStateDiagnosticServer;
+    private static volatile ObjectName initStateDiagnosticName;
 
     public boolean equals(Object obj) {
         if (obj == this) return true;
@@ -376,12 +397,17 @@ public final class JavaInspectorClassesPlugin {
         int classfileMinor = 0;
         int classSize = -1;
         String sha256 = "";
+        byte[] classBytes = null;
         if (byteInfo != null) {
             classSize = ((Integer) byteInfo[0]).intValue();
             classfileMajor = ((Integer) byteInfo[1]).intValue();
             classfileMinor = ((Integer) byteInfo[2]).intValue();
             sha256 = (String) byteInfo[3];
+            if (byteInfo.length > 4 && byteInfo[4] instanceof byte[]) {
+                classBytes = (byte[]) byteInfo[4];
+            }
         }
+        Map staticConstantValues = parseStaticConstantValues(classBytes);
 
         StringBuffer json = new StringBuffer(4096);
         json.append('{');
@@ -450,8 +476,14 @@ public final class JavaInspectorClassesPlugin {
                 json.append("{\"name\":"); appendJsonStr(json, f.getName());
                 json.append(",\"type\":"); appendJsonStr(json, f.getType().getName());
                 json.append(",\"modifiers\":"); appendJsonStr(json, Modifier.toString(mods));
+                String[] constantPreview = lookupStaticConstantPreview(
+                        staticConstantValues, f.getName(), f.getType());
                 if (!canReadStaticValues) {
-                    json.append(",\"value_preview\":\"<uninitialized>\",\"is_null\":false}");
+                    if (constantPreview != null) {
+                        appendConstantStaticValue(json, constantPreview);
+                    } else {
+                        json.append(",\"value_preview\":\"<uninitialized>\",\"is_null\":false}");
+                    }
                     continue;
                 }
                 boolean accessible = false;
@@ -462,7 +494,11 @@ public final class JavaInspectorClassesPlugin {
                     accessible = clsPublic && Modifier.isPublic(mods);
                 }
                 if (!accessible) {
-                    json.append(",\"value_preview\":\"<inaccessible>\",\"is_null\":false}");
+                    if (constantPreview != null) {
+                        appendConstantStaticValue(json, constantPreview);
+                    } else {
+                        json.append(",\"value_preview\":\"<inaccessible>\",\"is_null\":false}");
+                    }
                     continue;
                 }
                 try {
@@ -673,30 +709,419 @@ public final class JavaInspectorClassesPlugin {
 
     private static int checkClassInitializedState(Class cls) {
         if (cls == null || cls.isPrimitive() || cls.isArray()) return 1;
+        ensureClassInitStateHandles();
+        int mode = initStateMode;
+        if (mode == 1) {
+            int st = invokeShouldBeInitialized(initStateSunMethod, initStateSunUnsafe, cls);
+            if (st >= 0) return st;
+        } else if (mode == 2) {
+            int st = invokeShouldBeInitialized(initStateJdkMethod, initStateJdkUnsafe, cls);
+            if (st >= 0) return st;
+        } else if (mode == 3) {
+            int st = invokeShouldBeInitializedHandle(cls);
+            if (st >= 0) return st;
+        }
+        if (mode == 0) return -1;
+        return checkClassInitializedStateViaVmClasses(cls);
+    }
+
+    private static void ensureClassInitStateHandles() {
+        if (initStateHandlesResolved) return;
+        synchronized (JavaInspectorClassesPlugin.class) {
+            if (initStateHandlesResolved) return;
+            try {
+                try {
+                    Class sunUnsafeClass = Class.forName("sun.misc.Unsafe", false, null);
+                    Field f = sunUnsafeClass.getDeclaredField("theUnsafe");
+                    f.setAccessible(true);
+                    Object unsafe = f.get(null);
+                    if (unsafe != null) {
+                        Method m = sunUnsafeClass.getMethod("shouldBeInitialized", new Class[] { Class.class });
+                        Object res = m.invoke(unsafe, new Object[] { JavaInspectorClassesPlugin.class });
+                        if (res instanceof Boolean) {
+                            initStateSunUnsafe = unsafe;
+                            initStateSunMethod = m;
+                            initStateMode = 1;
+                            return;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+
+                try {
+                    Class jdkUnsafeClass = Class.forName("jdk.internal.misc.Unsafe", false, null);
+                    Field f = jdkUnsafeClass.getDeclaredField("theUnsafe");
+                    f.setAccessible(true);
+                    Object unsafe = f.get(null);
+                    if (unsafe != null) {
+                        Method m = jdkUnsafeClass.getMethod("shouldBeInitialized", new Class[] { Class.class });
+                        m.setAccessible(true);
+                        Object res = m.invoke(unsafe, new Object[] { JavaInspectorClassesPlugin.class });
+                        if (res instanceof Boolean) {
+                            initStateJdkUnsafe = unsafe;
+                            initStateJdkMethod = m;
+                            initStateMode = 2;
+                            return;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+
+                try {
+                    Class sunUnsafeClass = Class.forName("sun.misc.Unsafe", false, null);
+                    Field uf = sunUnsafeClass.getDeclaredField("theUnsafe");
+                    uf.setAccessible(true);
+                    Object sunUnsafe = uf.get(null);
+                    if (sunUnsafe != null) {
+                        Method baseM = sunUnsafeClass.getMethod("staticFieldBase", new Class[] { Field.class });
+                        Method offsetM = sunUnsafeClass.getMethod("staticFieldOffset", new Class[] { Field.class });
+                        Method getObjM = sunUnsafeClass.getMethod("getObject", new Class[] { Object.class, Long.TYPE });
+                        Object internalUnsafe = readStaticObjectViaUnsafe(
+                                sunUnsafe, baseM, offsetM, getObjM, sunUnsafeClass, "theInternalUnsafe");
+                        Class lookupClass = Class.forName("java.lang.invoke.MethodHandles$Lookup", false, null);
+                        Object lookup = readStaticObjectViaUnsafe(
+                                sunUnsafe, baseM, offsetM, getObjM, lookupClass, "IMPL_LOOKUP");
+                        if (internalUnsafe != null && lookup != null) {
+                            Class methodTypeClass = Class.forName("java.lang.invoke.MethodType", false, null);
+                            Method methodTypeMethod = methodTypeClass.getMethod(
+                                    "methodType", new Class[] { Class.class, Class[].class });
+                            Object methodType = methodTypeMethod.invoke(
+                                    null, new Object[] { Boolean.TYPE, new Class[] { Class.class } });
+                            Method findVirtual = lookupClass.getMethod(
+                                    "findVirtual", new Class[] { Class.class, String.class, methodTypeClass });
+                            Object handle = findVirtual.invoke(
+                                    lookup, new Object[] { internalUnsafe.getClass(), "shouldBeInitialized", methodType });
+                            Class methodHandleClass = Class.forName("java.lang.invoke.MethodHandle", false, null);
+                            Method invokeWithArgs = methodHandleClass.getMethod(
+                                    "invokeWithArguments", new Class[] { Object[].class });
+                            Object res = invokeWithArgs.invoke(
+                                    handle, new Object[] { new Object[] { internalUnsafe, JavaInspectorClassesPlugin.class } });
+                            if (res instanceof Boolean) {
+                                initStateInternalUnsafe = internalUnsafe;
+                                initStateShouldBeInitializedHandle = handle;
+                                initStateInvokeWithArguments = invokeWithArgs;
+                                initStateMode = 3;
+                                return;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+
+                try {
+                    MBeanServer server = ManagementFactory.getPlatformMBeanServer();
+                    ObjectName name = new ObjectName(DIAGNOSTIC_COMMAND_MBEAN);
+                    if (server.isRegistered(name)) {
+                        MBeanInfo info = server.getMBeanInfo(name);
+                        MBeanOperationInfo[] ops = info != null ? info.getOperations() : null;
+                        if (ops != null) {
+                            for (int i = 0; i < ops.length; i++) {
+                                if ("vmClasses".equals(ops[i].getName())) {
+                                    initStateDiagnosticServer = server;
+                                    initStateDiagnosticName = name;
+                                    initStateMode = 4;
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                initStateMode = 0;
+            } catch (Throwable ignored) {
+                initStateMode = 0;
+            } finally {
+                initStateHandlesResolved = true;
+            }
+        }
+    }
+
+    private static Object readStaticObjectViaUnsafe(Object unsafe, Method baseM, Method offsetM,
+            Method getObjM, Class owner, String fieldName) throws Throwable {
+        Field f = owner.getDeclaredField(fieldName);
+        Object base = baseM.invoke(unsafe, new Object[] { f });
+        Object off = offsetM.invoke(unsafe, new Object[] { f });
+        return getObjM.invoke(unsafe, new Object[] { base, off });
+    }
+
+    private static int invokeShouldBeInitialized(Method m, Object unsafe, Class cls) {
+        if (m == null || unsafe == null) return -1;
         try {
-            Class unsafeCls = Class.forName("sun.misc.Unsafe", false, null);
-            Field f = unsafeCls.getDeclaredField("theUnsafe");
-            f.setAccessible(true);
-            Object unsafe = f.get(null);
-            if (unsafe != null) {
-                Method m = unsafeCls.getMethod("shouldBeInitialized", new Class[] { Class.class });
-                Object res = m.invoke(unsafe, new Object[] { cls });
-                if (res instanceof Boolean) {
-                    return ((Boolean) res).booleanValue() ? 0 : 1;
-                }
+            Object res = m.invoke(unsafe, new Object[] { cls });
+            if (res instanceof Boolean) {
+                return ((Boolean) res).booleanValue() ? 0 : 1;
             }
         } catch (Throwable ignored) {}
         return -1;
     }
 
+    private static int invokeShouldBeInitializedHandle(Class cls) {
+        Object handle = initStateShouldBeInitializedHandle;
+        Object internalUnsafe = initStateInternalUnsafe;
+        Method invokeWithArgs = initStateInvokeWithArguments;
+        if (handle == null || internalUnsafe == null || invokeWithArgs == null) return -1;
+        try {
+            Object res = invokeWithArgs.invoke(
+                    handle, new Object[] { new Object[] { internalUnsafe, cls } });
+            if (res instanceof Boolean) {
+                return ((Boolean) res).booleanValue() ? 0 : 1;
+            }
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+
+    private static int checkClassInitializedStateViaVmClasses(Class cls) {
+        try {
+            MBeanServer server = initStateDiagnosticServer;
+            if (server == null) server = ManagementFactory.getPlatformMBeanServer();
+            ObjectName name = initStateDiagnosticName;
+            if (name == null) name = new ObjectName(DIAGNOSTIC_COMMAND_MBEAN);
+            Object res = server.invoke(name, "vmClasses",
+                    new Object[] { new String[0] },
+                    new String[] { String[].class.getName() });
+            if (res == null) return -1;
+            String text = String.valueOf(res);
+            String[] lines = text.split("\n");
+            String target = cls.getName();
+            int seen = -2;
+            for (int i = 0; i < lines.length; i++) {
+                String trimmed = lines[i].trim();
+                if (!vmClassesLineMatches(trimmed, target)) continue;
+                int state = parseVmClassesState(trimmed);
+                if (seen == -2) {
+                    seen = state;
+                } else if (seen != state) {
+                    return -1;
+                }
+            }
+            return seen == -2 ? -1 : seen;
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+
+    private static boolean vmClassesLineMatches(String trimmedLine, String className) {
+        if (trimmedLine == null || className == null || className.length() == 0) return false;
+        if (trimmedLine.length() < className.length()) return false;
+        if (!trimmedLine.endsWith(className)) return false;
+        if (trimmedLine.length() == className.length()) return true;
+        return Character.isWhitespace(trimmedLine.charAt(trimmedLine.length() - className.length() - 1));
+    }
+
+    private static int parseVmClassesState(String trimmedLine) {
+        String[] parts = trimmedLine.split("\\s+");
+        if (parts.length < 4) return -1;
+        String state = parts[2];
+        if ("fully_initialized".equals(state)) return 1;
+        if ("loaded".equals(state) || "linked".equals(state) || "allocated".equals(state)
+                || "unlinked".equals(state) || "being_initialized".equals(state)
+                || "initialization_error".equals(state) || "uninitialized".equals(state)) {
+            return 0;
+        }
+        return -1;
+    }
+
+    private static String[] lookupStaticConstantPreview(Map constantValues, String fieldName, Class fieldType) {
+        if (constantValues == null || constantValues.isEmpty()) return null;
+        String descriptor = jvmFieldDescriptor(fieldType);
+        if (descriptor == null || descriptor.length() == 0) return null;
+        Object val = constantValues.get(fieldName + ":" + descriptor);
+        return val instanceof String[] ? (String[]) val : null;
+    }
+
+    private static void appendConstantStaticValue(StringBuffer json, String[] previewAndClass) {
+        json.append(",\"value_preview\":"); appendJsonStr(json, previewAndClass[0]);
+        json.append(",\"is_null\":false,\"value_class\":"); appendJsonStr(json, previewAndClass[1]);
+        json.append('}');
+    }
+
+    private static String jvmFieldDescriptor(Class type) {
+        if (type == null) return "";
+        StringBuffer sb = new StringBuffer();
+        Class cur = type;
+        while (cur != null && cur.isArray()) {
+            sb.append('[');
+            cur = cur.getComponentType();
+        }
+        if (cur == null) return "";
+        if (cur == Boolean.TYPE) sb.append('Z');
+        else if (cur == Byte.TYPE) sb.append('B');
+        else if (cur == Character.TYPE) sb.append('C');
+        else if (cur == Short.TYPE) sb.append('S');
+        else if (cur == Integer.TYPE) sb.append('I');
+        else if (cur == Long.TYPE) sb.append('J');
+        else if (cur == Float.TYPE) sb.append('F');
+        else if (cur == Double.TYPE) sb.append('D');
+        else if (cur == Void.TYPE) sb.append('V');
+        else {
+            String name = cur.getName();
+            sb.append('L');
+            for (int i = 0; i < name.length(); i++) {
+                char c = name.charAt(i);
+                sb.append(c == '.' ? '/' : c);
+            }
+            sb.append(';');
+        }
+        return sb.toString();
+    }
+
+    private static Map parseStaticConstantValues(byte[] raw) {
+        Map out = new HashMap();
+        if (raw == null || raw.length < 10) return out;
+        DataInputStream dis = null;
+        try {
+            dis = new DataInputStream(new ByteArrayInputStream(raw));
+            if (dis.readInt() != 0xCAFEBABE) return out;
+            dis.readUnsignedShort();
+            dis.readUnsignedShort();
+            int cpCount = dis.readUnsignedShort();
+            if (cpCount < 1) return out;
+            int[] cpTags = new int[cpCount];
+            String[] cpUtf8 = new String[cpCount];
+            Object[] cpVals = new Object[cpCount];
+            for (int i = 1; i < cpCount; i++) {
+                int tag = dis.readUnsignedByte();
+                cpTags[i] = tag;
+                if (tag == 1) {
+                    cpUtf8[i] = dis.readUTF();
+                } else if (tag == 3) {
+                    cpVals[i] = Integer.valueOf(dis.readInt());
+                } else if (tag == 4) {
+                    cpVals[i] = Float.valueOf(dis.readFloat());
+                } else if (tag == 5) {
+                    cpVals[i] = Long.valueOf(dis.readLong());
+                    i++;
+                } else if (tag == 6) {
+                    cpVals[i] = Double.valueOf(dis.readDouble());
+                    i++;
+                } else if (tag == 8) {
+                    cpVals[i] = Integer.valueOf(dis.readUnsignedShort());
+                } else if (tag == 7 || tag == 16 || tag == 19 || tag == 20) {
+                    dis.readUnsignedShort();
+                } else if (tag == 9 || tag == 10 || tag == 11 || tag == 12 || tag == 17 || tag == 18) {
+                    dis.readUnsignedShort();
+                    dis.readUnsignedShort();
+                } else if (tag == 15) {
+                    dis.readUnsignedByte();
+                    dis.readUnsignedShort();
+                } else {
+                    return out;
+                }
+            }
+            for (int i = 1; i < cpCount; i++) {
+                if (cpTags[i] == 8 && cpVals[i] instanceof Integer) {
+                    int u = ((Integer) cpVals[i]).intValue();
+                    if (u > 0 && u < cpCount && cpUtf8[u] != null) {
+                        cpVals[i] = cpUtf8[u];
+                    }
+                }
+            }
+            dis.readUnsignedShort();
+            dis.readUnsignedShort();
+            dis.readUnsignedShort();
+            int ifaceCount = dis.readUnsignedShort();
+            skipFully(dis, (long) ifaceCount * 2L);
+            int fieldCount = dis.readUnsignedShort();
+            for (int i = 0; i < fieldCount; i++) {
+                int accessFlags = dis.readUnsignedShort();
+                int nameIdx = dis.readUnsignedShort();
+                int descIdx = dis.readUnsignedShort();
+                int attrCount = dis.readUnsignedShort();
+                String fname = nameIdx > 0 && nameIdx < cpCount ? cpUtf8[nameIdx] : null;
+                String fdesc = descIdx > 0 && descIdx < cpCount ? cpUtf8[descIdx] : null;
+                boolean include = fname != null && fdesc != null
+                        && (accessFlags & Modifier.STATIC) != 0
+                        && (accessFlags & Modifier.FINAL) != 0;
+                for (int a = 0; a < attrCount; a++) {
+                    int attrNameIdx = dis.readUnsignedShort();
+                    long attrLen = ((long) dis.readInt()) & 0xffffffffL;
+                    String attrName = attrNameIdx > 0 && attrNameIdx < cpCount ? cpUtf8[attrNameIdx] : null;
+                    if (include && "ConstantValue".equals(attrName) && attrLen == 2L) {
+                        int cvIdx = dis.readUnsignedShort();
+                        if (cvIdx > 0 && cvIdx < cpCount) {
+                            String[] formatted = formatConstantValue(cpTags[cvIdx], cpVals[cvIdx], fdesc);
+                            if (formatted != null) {
+                                out.put(fname + ":" + fdesc, formatted);
+                            }
+                        }
+                    } else {
+                        skipFully(dis, attrLen);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            return out;
+        } finally {
+            if (dis != null) {
+                try { dis.close(); } catch (Throwable ignored) {}
+            }
+        }
+        return out;
+    }
+
+    private static void skipFully(DataInputStream dis, long len) throws IOException {
+        long remaining = len;
+        while (remaining > 0) {
+            long skipped = dis.skip(remaining);
+            if (skipped <= 0) {
+                if (dis.read() < 0) throw new EOFException();
+                skipped = 1;
+            }
+            remaining -= skipped;
+        }
+    }
+
+    private static String[] formatConstantValue(int tag, Object val, String descriptor) {
+        if (val == null) return null;
+        if (tag == 8) {
+            if (!(val instanceof String)) return null;
+            return new String[] { truncateStaticStringPreview((String) val), "java.lang.String" };
+        }
+        if (descriptor != null && descriptor.length() == 1 && val instanceof Integer) {
+            int iv = ((Integer) val).intValue();
+            char d = descriptor.charAt(0);
+            if (d == 'Z') return new String[] { iv != 0 ? "true" : "false", "java.lang.Boolean" };
+            if (d == 'B') return new String[] { Integer.toString((byte) iv), "java.lang.Byte" };
+            if (d == 'S') return new String[] { Integer.toString((short) iv), "java.lang.Short" };
+            if (d == 'C') return new String[] { String.valueOf((char) iv), "java.lang.Character" };
+            if (d == 'I') return new String[] { Integer.toString(iv), "java.lang.Integer" };
+        }
+        if (descriptor != null && descriptor.length() == 1 && val instanceof Long
+                && descriptor.charAt(0) == 'J') {
+            return new String[] { Long.toString(((Long) val).longValue()), "java.lang.Long" };
+        }
+        if (descriptor != null && descriptor.length() == 1 && val instanceof Float
+                && descriptor.charAt(0) == 'F') {
+            return new String[] { Float.toString(((Float) val).floatValue()), "java.lang.Float" };
+        }
+        if (descriptor != null && descriptor.length() == 1 && val instanceof Double
+                && descriptor.charAt(0) == 'D') {
+            return new String[] { Double.toString(((Double) val).doubleValue()), "java.lang.Double" };
+        }
+        if (val instanceof Integer) {
+            return new String[] { Integer.toString(((Integer) val).intValue()), "java.lang.Integer" };
+        }
+        if (val instanceof Long) {
+            return new String[] { Long.toString(((Long) val).longValue()), "java.lang.Long" };
+        }
+        if (val instanceof Float) {
+            return new String[] { Float.toString(((Float) val).floatValue()), "java.lang.Float" };
+        }
+        if (val instanceof Double) {
+            return new String[] { Double.toString(((Double) val).doubleValue()), "java.lang.Double" };
+        }
+        if (val instanceof String) {
+            return new String[] { truncateStaticStringPreview((String) val), "java.lang.String" };
+        }
+        return null;
+    }
+
+    private static String truncateStaticStringPreview(String s) {
+        if (s.length() > MAX_STATIC_FIELD_PREVIEW_CHARS) {
+            return s.substring(0, MAX_STATIC_FIELD_PREVIEW_CHARS) + "...(len=" + s.length() + ")";
+        }
+        return s;
+    }
+
     private static String safeStaticValuePreview(Object val) {
         if (val == null) return "null";
         if (val instanceof String) {
-            String s = (String) val;
-            if (s.length() > MAX_STATIC_FIELD_PREVIEW_CHARS) {
-                return s.substring(0, MAX_STATIC_FIELD_PREVIEW_CHARS) + "...(len=" + s.length() + ")";
-            }
-            return s;
+            return truncateStaticStringPreview((String) val);
         }
         Class vc = val.getClass();
         if (vc == Boolean.class || vc == Byte.class || vc == Short.class
@@ -957,6 +1382,8 @@ public final class JavaInspectorClassesPlugin {
             byte[] header = new byte[8];
             int headerLen = 0;
             int total = 0;
+            boolean bytesOverflow = false;
+            ByteArrayOutputStream classBytesOut = new ByteArrayOutputStream();
             int n;
             while ((n = in.read(buf)) >= 0) {
                 if (n == 0) continue;
@@ -967,7 +1394,11 @@ public final class JavaInspectorClassesPlugin {
                 }
                 if (sha != null) sha.update(buf, 0, n);
                 total += n;
-                if (total > maxCap) break;
+                if (total > maxCap) {
+                    bytesOverflow = true;
+                    break;
+                }
+                classBytesOut.write(buf, 0, n);
             }
             int major = 0;
             int minor = 0;
@@ -976,7 +1407,8 @@ public final class JavaInspectorClassesPlugin {
                 major = ((header[6] & 0xff) << 8) | (header[7] & 0xff);
             }
             String shaHex = sha != null ? toHex(sha.digest()) : "";
-            return new Object[] { Integer.valueOf(total), Integer.valueOf(major), Integer.valueOf(minor), shaHex };
+            byte[] rawBytes = bytesOverflow ? null : classBytesOut.toByteArray();
+            return new Object[] { Integer.valueOf(total), Integer.valueOf(major), Integer.valueOf(minor), shaHex, rawBytes };
         } catch (Throwable ignored) {
             return null;
         } finally {

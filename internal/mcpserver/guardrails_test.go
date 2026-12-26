@@ -169,6 +169,8 @@ func pluginToolArgsForSite(siteID string) map[string]map[string]any {
 		"inspect_java_code_exec":    {"site_id": siteID},
 		"run_java_bytecode":         {"site_id": siteID, "class_bytes_b64": "yv66vg==", "method": "run"},
 		"run_java_snippet":          {"site_id": siteID, "template": "body", "body": "return \"ok\";"},
+		"list_java_script_plugins":  {"site_id": siteID},
+		"run_java_script_plugin":    {"site_id": siteID, "plugin_id": "sp_demo"},
 		"manage_java_jna_tool":      {"site_id": siteID, "action": "status"},
 		"invoke_java_native":        {"site_id": siteID, "action": "list_handles"},
 		"load_java_jar":             {"site_id": siteID, "action": "load_disk", "path": "/sandbox/a.jar"},
@@ -1299,8 +1301,8 @@ func TestMCPDatabaseToolsCountReadOnlyAndAllowedRoots(t *testing.T) {
 	if dbTools != 4 {
 		t.Fatalf("database MCP tools = %d, want 4", dbTools)
 	}
-	if got := len(mcpSrv.Tools()); got != 79 {
-		t.Fatalf("total MCP tools = %d, want 79", got)
+	if got := len(mcpSrv.Tools()); got != 81 {
+		t.Fatalf("total MCP tools = %d, want 81", got)
 	}
 	if got := len(app.AllMCPPluginScopes()); got != 19 {
 		t.Fatalf("total MCP scopes = %d, want 19", got)

@@ -217,7 +217,10 @@ test('builds reflection invocation templates for static methods, instance method
     className: 'com.zaxxer.hikari.HikariDataSource',
     objectPath: '$root.dataSource',
     rootKind: 'spring_context',
+    objectHandle: 'obj_a1b2c3d4',
   });
   assert.ok(objectTpl.includes('$root.dataSource'));
   assert.ok(objectTpl.includes('com.zaxxer.hikari.HikariDataSource'));
+  assert.ok(objectTpl.includes('Object instance = target;'));
+  assert.ok(objectTpl.includes('obj_a1b2c3d4'));
 });

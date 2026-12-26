@@ -140,7 +140,7 @@ public final class FsManagerPlugin_j8_win {
             if (!createParents) return false;
             Files.createDirectories(parent);
         }
-        Path temporary = Files.createTempFile(parent != null ? parent : Paths.get("."), ".noone-stream-", ".part");
+        Path temporary = Files.createTempFile(parent != null ? parent : Paths.get("."), ".fs-stream-", ".part");
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         OutputStream output = null;
         boolean committed = false;
@@ -435,7 +435,7 @@ public final class FsManagerPlugin_j8_win {
             return;
         }
         Path tmpFile = Paths.get(System.getProperty("java.io.tmpdir", "C:\\Windows\\Temp"),
-                "noone-upload-".concat(uploadId).concat(".part"));
+                ".upl-".concat(uploadId).concat(".part"));
         if ("1".equals(argStr(args, "abort", "0"))) {
             if (!Files.isSymbolicLink(tmpFile)) deleteQuietly(tmpFile);
             putStr(out, "ok", "1");
@@ -572,7 +572,7 @@ public final class FsManagerPlugin_j8_win {
                     return;
                 }
                 Path parent = target.getParent();
-                Path localTmp = Files.createTempFile(parent != null ? parent : Paths.get("."), ".noone-tmp-", ".part");
+                Path localTmp = Files.createTempFile(parent != null ? parent : Paths.get("."), ".fs-tmp-", ".part");
                 try {
                     Files.copy(tmpFile, localTmp, StandardCopyOption.REPLACE_EXISTING);
                     moveFile(localTmp, target, false, overwrite);

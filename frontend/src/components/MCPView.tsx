@@ -506,6 +506,20 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     required_scope: 'codeexec:manage',
   },
   {
+    name: 'list_java_script_plugins',
+    description:
+      'List saved SQLite Java scripted plugins with argument schemas, parent ClassLoader specs, and target release',
+    category: 'java_code_exec',
+    required_scope: 'codeexec:read',
+  },
+  {
+    name: 'run_java_script_plugin',
+    description:
+      'Execute a saved SQLite Java scripted plugin on a Java target site with schema-validated parameters',
+    category: 'java_code_exec',
+    required_scope: 'codeexec:manage',
+  },
+  {
     name: 'manage_java_jna_tool',
     description:
       'Install, inspect, or uninstall the slimmed JNA runtime provider and manage cross-plugin tools bridge leases',

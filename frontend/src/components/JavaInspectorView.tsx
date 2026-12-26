@@ -83,7 +83,12 @@ interface Props {
   onCacheSummaryChange?: () => void;
   onNavigateToFiles?: (dirPath: string) => void;
   onExecuteWithLoader?: (loaderId: string) => void;
-  onConstructCallInExec?: (payload: { source: string; loaderId?: string; method?: string }) => void;
+  onConstructCallInExec?: (payload: {
+    source: string;
+    loaderId?: string;
+    method?: string;
+    objectHandle?: string;
+  }) => void;
 }
 
 function parseObjectRootsPayload(data: Record<string, unknown>): JavaInspectorObjectRootItem[] {
@@ -129,6 +134,14 @@ function parseObjectInspectSnapshot(data: Record<string, unknown>): ObjectInspec
   const inaccFields = asArray(data.inaccessible_fields);
   return {
     class_name: typeof data.class_name === 'string' ? data.class_name : undefined,
+    loader_id: typeof data.loader_id === 'string' ? data.loader_id : undefined,
+    identity_hash_hex:
+      typeof data.identity_hash_hex === 'string' ? data.identity_hash_hex : undefined,
+    object_handle: typeof data.object_handle === 'string' ? data.object_handle : undefined,
+    object_handle_expires_at_ms:
+      typeof data.object_handle_expires_at_ms === 'number'
+        ? data.object_handle_expires_at_ms
+        : undefined,
     value: typeof data.value === 'string' ? data.value : undefined,
     preview: typeof data.preview === 'string' ? data.preview : undefined,
     inaccessible: Boolean(data.inaccessible) || inaccFields.length > 0,
@@ -1228,19 +1241,27 @@ export const JavaInspectorView: React.FC<Props> = ({
   );
 
   const handleConstructObjectCall = useCallback(
-    (payload: { className: string; objectPath: string; rootKind: string; loaderId?: string }) => {
+    (payload: {
+      className: string;
+      objectPath: string;
+      rootKind: string;
+      loaderId?: string;
+      objectHandle?: string;
+    }) => {
       if (!onConstructCallInExec) return;
       const cleanLoader =
         payload.loaderId && !isBootstrapClassloaderId(payload.loaderId)
           ? payload.loaderId
           : undefined;
+      const cleanHandle = payload.objectHandle?.trim() || undefined;
       const source = buildReflectionCallTemplate({
         className: payload.className,
         objectPath: payload.objectPath,
         rootKind: payload.rootKind,
         loaderId: cleanLoader,
+        objectHandle: cleanHandle,
       });
-      onConstructCallInExec({ source, loaderId: cleanLoader });
+      onConstructCallInExec({ source, loaderId: cleanLoader, objectHandle: cleanHandle });
     },
     [onConstructCallInExec]
   );

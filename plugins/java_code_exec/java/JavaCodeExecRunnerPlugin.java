@@ -1,11 +1,13 @@
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileReader;
 import java.io.IOException;
+import java.io.PrintStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.lang.management.ManagementFactory;
@@ -24,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * NoOne internal Java code execution runner (java.code_exec.snippet.runner v1.0.0)
@@ -49,6 +52,7 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
     private static final Method NIO_PATH_TO_REAL;
     private static final Method NIO_FILES_IS_SYMLINK;
     private static final Object NIO_EMPTY_LINK_OPTS;
+    private static final ReentrantLock LOCAL_CAPTURE_LOCK = new ReentrantLock();
 
     static {
         Method f2p = null;
@@ -86,6 +90,11 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
     private final boolean allowDefaultToString;
     private String[] snippetArgs;
     private Map snippetParams;
+    private Object captureHost;
+    private Object captureSlot;
+    private Object localTarget;
+    private String localObjectHandle;
+    private volatile boolean bodyStdoutFallback;
 
     private boolean workerFinished;
     private boolean countedAsHung;
@@ -95,8 +104,6 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
     private volatile String errorMessage;
     private volatile String resultText;
     private volatile String bufferedText;
-    private volatile String stdoutText;
-    private volatile String stderrText;
     private volatile String returnClassName;
     private volatile String invokedMethodName;
     private volatile String invokedMethodSig;
@@ -405,7 +412,7 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         if (dir == null || !dir.isDirectory()) return false;
         File probe = null;
         try {
-            probe = File.createTempFile(".noone-probe-", ".tmp", dir);
+            probe = File.createTempFile(".tmp-", ".tmp", dir);
             return probe.exists();
         } catch (Throwable ignored) {
             return false;
@@ -549,10 +556,72 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         if (parentKind.length() == 0) parentKind = "tccl";
         out.put("parent_kind", parentKind);
 
+        String objectHandle = argString(args, "object_handle", "").trim();
+        Object resolvedTarget = null;
+        boolean objectHandleResolved = false;
+        String objectHandleStatus = "";
+        String objectHandleError = "";
+        if (objectHandle.length() > 0) {
+            Object host = this.hostRef;
+            if (host != null) {
+                Object[] hidHolder = new Object[1];
+                try { host.equals(new Object[]{"host_id", hidHolder}); } catch (Throwable ignored) {}
+                if (hidHolder[0] != null) out.put("host_id", String.valueOf(hidHolder[0]));
+                Object[] holder = new Object[1];
+                Object[] errHolder = new Object[1];
+                boolean resolved = false;
+                try {
+                    resolved = host.equals(new Object[]{"resolve_object_handle", objectHandle, holder, errHolder});
+                } catch (Throwable ignored) {}
+                if (resolved && holder[0] != null) {
+                    resolvedTarget = holder[0];
+                    objectHandleResolved = true;
+                    objectHandleStatus = "resolved";
+                } else {
+                    String rawErr = errHolder[0] != null ? String.valueOf(errHolder[0]) : "";
+                    int colon = rawErr.indexOf(':');
+                    if (colon > 0) objectHandleError = rawErr.substring(colon + 1);
+                    if (rawErr.startsWith("handle_expired:")) {
+                        objectHandleStatus = "expired";
+                    } else {
+                        objectHandleStatus = "not_found";
+                    }
+                }
+            } else {
+                objectHandleStatus = "not_found";
+            }
+            out.put("object_handle_status", objectHandleStatus);
+        }
+
         ClassLoader parentLoader;
-        if ("tccl".equals(parentKind) || "target_tccl".equals(parentKind)) {
+        if ("object".equals(parentKind)) {
             parentLoader = Thread.currentThread().getContextClassLoader();
             if (parentLoader == null) parentLoader = JavaCodeExecRunnerPlugin.class.getClassLoader();
+            if (!objectHandleResolved) {
+                String status = objectHandleStatus.length() == 0 ? "not_found" : objectHandleStatus;
+                out.put("object_handle_status", status);
+                if ("expired".equals(status)) {
+                    setErr(out, "handle_expired", objectHandleError.length() > 0
+                            ? objectHandleError
+                            : "object handle expired or garbage-collected: " + objectHandle);
+                } else {
+                    setErr(out, "handle_not_found", objectHandleError.length() > 0
+                            ? objectHandleError
+                            : (objectHandle.length() == 0
+                                    ? "object_handle is required when parent kind is 'object'"
+                                    : "object handle not found on host: " + objectHandle));
+                }
+                return;
+            }
+            ClassLoader targetLoader = resolvedTarget != null ? resolvedTarget.getClass().getClassLoader() : null;
+            if (targetLoader != null) parentLoader = targetLoader;
+        } else if ("tccl".equals(parentKind) || "target_tccl".equals(parentKind)) {
+            parentLoader = Thread.currentThread().getContextClassLoader();
+            if (parentLoader == null) parentLoader = JavaCodeExecRunnerPlugin.class.getClassLoader();
+            if (objectHandleResolved) {
+                ClassLoader targetLoader = resolvedTarget != null ? resolvedTarget.getClass().getClassLoader() : null;
+                if (targetLoader != null) parentLoader = targetLoader;
+            }
         } else if ("system".equals(parentKind) || "target_system".equals(parentKind)) {
             parentLoader = ClassLoader.getSystemClassLoader();
             if (parentLoader == null) parentLoader = JavaCodeExecRunnerPlugin.class.getClassLoader();
@@ -715,25 +784,86 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
                 sArgs,
                 sParams);
 
-        Thread thread = new Thread(worker, "noone-snippet-exec");
-        thread.setDaemon(true);
-        thread.start();
-        try {
-            thread.join((long) timeoutMs);
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            try { thread.interrupt(); } catch (Throwable ignored) {}
-            worker.disposeInputs();
-            setErr(out, "execution_interrupted", "waiting for snippet execution interrupted");
-            return;
-        }
-
+        Object captureHost = this.hostRef;
+        Thread thread = null;
+        Object[] captureSnap = null;
+        boolean hostCapture = false;
+        Object hostCaptureSlot = null;
+        boolean localCapture = false;
+        PrintStream localOrigOut = null;
+        PrintStream localOrigErr = null;
+        PrintStream localCapOut = null;
+        PrintStream localCapErr = null;
+        ByteArrayOutputStream localOutBuf = null;
+        ByteArrayOutputStream localErrBuf = null;
+        boolean interrupted = false;
         boolean timedOut = false;
-        synchronized (hungLock) {
-            if (!worker.workerFinished && !worker.done) {
-                timedOut = true;
-                worker.countedAsHung = true;
-                hungThreads++;
+
+        try {
+            if (captureHost != null) {
+                Object[] slotHolder = new Object[1];
+                try {
+                    if (captureHost.equals(new Object[]{"stream_capture_create", slotHolder})
+                            && slotHolder[0] instanceof Object[]) {
+                        hostCaptureSlot = slotHolder[0];
+                        hostCapture = true;
+                    }
+                } catch (Throwable ignored) {}
+            }
+            if (!hostCapture) {
+                LOCAL_CAPTURE_LOCK.lock();
+                localCapture = true;
+                localOrigOut = System.out;
+                localOrigErr = System.err;
+                localOutBuf = new ByteArrayOutputStream();
+                localErrBuf = new ByteArrayOutputStream();
+                try {
+                    localCapOut = new PrintStream(localOutBuf, true, "UTF-8");
+                    localCapErr = new PrintStream(localErrBuf, true, "UTF-8");
+                } catch (Throwable ignored) {
+                    localCapOut = new PrintStream(localOutBuf, true);
+                    localCapErr = new PrintStream(localErrBuf, true);
+                }
+                System.setOut(localCapOut);
+                System.setErr(localCapErr);
+            }
+
+            worker.captureHost = hostCapture ? captureHost : null;
+            worker.captureSlot = hostCapture ? hostCaptureSlot : null;
+            worker.localTarget = objectHandleResolved ? resolvedTarget : null;
+            worker.localObjectHandle = objectHandle;
+
+            thread = new Thread(worker, "eval-task-worker");
+            thread.setDaemon(true);
+            thread.start();
+            try {
+                thread.join((long) timeoutMs);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                interrupted = true;
+                try { thread.interrupt(); } catch (Throwable ignored) {}
+            }
+            if (!interrupted) {
+                synchronized (hungLock) {
+                    if (!worker.workerFinished && !worker.done) {
+                        timedOut = true;
+                        worker.countedAsHung = true;
+                        hungThreads++;
+                    }
+                }
+            }
+        } finally {
+            if (hostCapture) {
+                captureSnap = finishHostStreamCapture(captureHost, hostCaptureSlot);
+            } else if (localCapture) {
+                try { if (localCapOut != null) localCapOut.flush(); } catch (Throwable ignored) {}
+                try { if (localCapErr != null) localCapErr.flush(); } catch (Throwable ignored) {}
+                byte[] ob = localOutBuf != null ? localOutBuf.toByteArray() : new byte[0];
+                byte[] eb = localErrBuf != null ? localErrBuf.toByteArray() : new byte[0];
+                captureSnap = new Object[]{ob, eb, Integer.valueOf(ob.length), Integer.valueOf(eb.length)};
+                try { System.setOut(localOrigOut); } catch (Throwable ignored) {}
+                try { System.setErr(localOrigErr); } catch (Throwable ignored) {}
+                try { LOCAL_CAPTURE_LOCK.unlock(); } catch (Throwable ignored) {}
             }
         }
 
@@ -742,9 +872,21 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         out.put("duration_ms", String.valueOf(duration));
         out.put("class_name", mainClass);
 
-        if (timedOut) {
-            try { thread.interrupt(); } catch (Throwable ignored) {}
+        if (interrupted) {
             worker.disposeInputs();
+            String interruptedTrunc = emitCapturedStreams(out, captureSnap, "0");
+            out.put("truncated", interruptedTrunc);
+            setErr(out, "execution_interrupted", "waiting for snippet execution interrupted");
+            return;
+        }
+
+        if (timedOut) {
+            if (thread != null) {
+                try { thread.interrupt(); } catch (Throwable ignored) {}
+            }
+            worker.disposeInputs();
+            String timeoutTrunc = emitCapturedStreams(out, captureSnap, "0");
+            out.put("truncated", timeoutTrunc);
             out.put("timed_out", "1");
             setErr(out, "execution_timeout", "snippet execution timed out after " + timeoutMs + " ms (daemon thread interrupted; JVM cannot force-kill blocked code)");
             return;
@@ -753,10 +895,7 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         worker.disposeInputs();
 
         if (!worker.ok) {
-            String errTruncated = "0";
-            String errOut = worker.stdoutText == null ? "" : worker.stdoutText;
-            String errErr = worker.stderrText == null ? "" : worker.stderrText;
-            errTruncated = emitCapturedStreams(out, errOut, errErr, errTruncated);
+            String errTruncated = emitCapturedStreams(out, captureSnap, "0");
             out.put("truncated", errTruncated);
             if (worker.exceptionClass != null) out.put("exception_class", worker.exceptionClass);
             if (worker.exceptionMessage != null) out.put("exception_message", worker.exceptionMessage);
@@ -767,8 +906,19 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
             return;
         }
 
-        String res = worker.resultText == null ? "null" : worker.resultText;
-        String buf = worker.bufferedText == null ? "" : worker.bufferedText;
+        String capturedStdout = capturedStdoutText(captureSnap);
+        String res;
+        String buf;
+        if ("body".equals(mode) && worker.bodyStdoutFallback) {
+            res = capturedStdout;
+            buf = "";
+        } else if ("body".equals(mode)) {
+            res = worker.resultText == null ? "" : worker.resultText;
+            buf = capturedStdout;
+        } else {
+            res = worker.resultText == null ? "null" : worker.resultText;
+            buf = worker.bufferedText == null ? "" : worker.bufferedText;
+        }
         String truncated = "0";
         try {
             byte[] resBytes = res.getBytes("UTF-8");
@@ -787,14 +937,14 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
             }
         } catch (Throwable ignored) {}
 
-        String capOut = worker.stdoutText == null ? "" : worker.stdoutText;
-        String capErr = worker.stderrText == null ? "" : worker.stderrText;
-        truncated = emitCapturedStreams(out, capOut, capErr, truncated);
+        truncated = emitCapturedStreams(out, captureSnap, truncated);
 
         out.put("ok", "1");
         out.put("result", res);
         if (buf.length() > 0) out.put("buffered_output", buf);
-        out.put("result_type", worker.returnClassName != null ? worker.returnClassName : "java.lang.String");
+        String resultType = worker.returnClassName != null ? worker.returnClassName : "java.lang.String";
+        if ("body".equals(mode) && worker.bodyStdoutFallback) resultType = "java.lang.String";
+        out.put("result_type", resultType);
         if (worker.invokedMethodName != null && worker.invokedMethodName.length() > 0) {
             out.put("method", worker.invokedMethodName);
         }
@@ -805,36 +955,108 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         out.put("timed_out", "0");
     }
 
-    private static String emitCapturedStreams(Map out, String stdoutStr, String stderrStr, String truncated) {
-        String trunc = truncated;
-        if (stdoutStr != null && stdoutStr.length() > 0) {
-            try {
-                byte[] sb = stdoutStr.getBytes("UTF-8");
-                if (sb.length > MAX_STREAM_CAPTURE_BYTES) {
-                    out.put("stdout_total_bytes", String.valueOf(sb.length));
-                    out.put("stdout_truncated", "1");
-                    stdoutStr = truncateUtf8(stdoutStr, MAX_STREAM_CAPTURE_BYTES);
-                    trunc = "1";
-                }
-            } catch (Throwable ignored) {}
-            out.put("stdout", stdoutStr);
+    private static Object[] finishHostStreamCapture(Object host, Object slot) {
+        if (host == null || slot == null) return null;
+        Object[] snap = new Object[4];
+        try {
+            if (host.equals(new Object[]{"stream_capture_finish", slot, snap})) {
+                return snap;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static byte[] captureSnapshotBytes(Object[] snap, int index) {
+        if (snap == null || snap.length <= index || !(snap[index] instanceof byte[])) {
+            return new byte[0];
         }
-        if (stderrStr != null && stderrStr.length() > 0) {
-            try {
-                byte[] eb = stderrStr.getBytes("UTF-8");
-                if (eb.length > MAX_STREAM_CAPTURE_BYTES) {
-                    out.put("stderr_total_bytes", String.valueOf(eb.length));
-                    out.put("stderr_truncated", "1");
-                    stderrStr = truncateUtf8(stderrStr, MAX_STREAM_CAPTURE_BYTES);
-                    trunc = "1";
-                }
-            } catch (Throwable ignored) {}
-            out.put("stderr", stderrStr);
+        return (byte[]) snap[index];
+    }
+
+    private static int captureSnapshotTotal(Object[] snap, int index, int fallback) {
+        if (snap != null && snap.length > index && snap[index] instanceof Number) {
+            return ((Number) snap[index]).intValue();
         }
+        return fallback;
+    }
+
+    private static String decodeUtf8Capped(byte[] data) {
+        if (data == null || data.length == 0) return "";
+        int end = data.length;
+        int i = end - 1;
+        int cont = 0;
+        while (i >= 0 && cont < 3 && (data[i] & 0xC0) == 0x80) {
+            i--;
+            cont++;
+        }
+        if (i >= 0) {
+            int lead = data[i] & 0xFF;
+            int expected = 0;
+            if (lead >= 0xC2 && lead <= 0xDF) expected = 2;
+            else if (lead >= 0xE0 && lead <= 0xEF) expected = 3;
+            else if (lead >= 0xF0 && lead <= 0xF4) expected = 4;
+            else if (lead < 0x80) expected = 1;
+            if (expected > 0 && (end - i) < expected) {
+                end = i;
+            }
+        }
+        try {
+            return new String(data, 0, end, "UTF-8");
+        } catch (Throwable ignored) {
+            return new String(data, 0, end);
+        }
+    }
+
+    private static String capturedStdoutText(Object[] snap) {
+        byte[] raw = captureSnapshotBytes(snap, 0);
+        if (raw.length > MAX_STREAM_CAPTURE_BYTES) {
+            byte[] cut = new byte[MAX_STREAM_CAPTURE_BYTES];
+            System.arraycopy(raw, 0, cut, 0, MAX_STREAM_CAPTURE_BYTES);
+            raw = cut;
+        }
+        return decodeUtf8Capped(raw);
+    }
+
+    private static String emitCapturedStreams(Map out, Object[] snap, String truncated) {
+        String trunc = truncated == null ? "0" : truncated;
+        byte[] outBytes = captureSnapshotBytes(snap, 0);
+        byte[] errBytes = captureSnapshotBytes(snap, 1);
+        int outTotal = captureSnapshotTotal(snap, 2, outBytes.length);
+        int errTotal = captureSnapshotTotal(snap, 3, errBytes.length);
+        if (outTotal < outBytes.length) outTotal = outBytes.length;
+        if (errTotal < errBytes.length) errTotal = errBytes.length;
+
+        boolean outTruncated = outBytes.length > MAX_STREAM_CAPTURE_BYTES || outTotal > MAX_STREAM_CAPTURE_BYTES;
+        if (outBytes.length > MAX_STREAM_CAPTURE_BYTES) {
+            byte[] cut = new byte[MAX_STREAM_CAPTURE_BYTES];
+            System.arraycopy(outBytes, 0, cut, 0, MAX_STREAM_CAPTURE_BYTES);
+            outBytes = cut;
+        }
+        out.put("stdout", decodeUtf8Capped(outBytes));
+        out.put("stdout_total_bytes", String.valueOf(outTotal));
+        out.put("stdout_truncated", outTruncated ? "1" : "0");
+        if (outTruncated) trunc = "1";
+
+        boolean errTruncated = errBytes.length > MAX_STREAM_CAPTURE_BYTES || errTotal > MAX_STREAM_CAPTURE_BYTES;
+        if (errBytes.length > MAX_STREAM_CAPTURE_BYTES) {
+            byte[] cut = new byte[MAX_STREAM_CAPTURE_BYTES];
+            System.arraycopy(errBytes, 0, cut, 0, MAX_STREAM_CAPTURE_BYTES);
+            errBytes = cut;
+        }
+        out.put("stderr", decodeUtf8Capped(errBytes));
+        out.put("stderr_total_bytes", String.valueOf(errTotal));
+        out.put("stderr_truncated", errTruncated ? "1" : "0");
+        if (errTruncated) trunc = "1";
+
         return trunc;
     }
 
     public void run() {
+        Object capHost = this.captureHost;
+        Object capSlot = this.captureSlot;
+        if (capHost != null && capSlot != null) {
+            try { capHost.equals(new Object[]{"stream_capture_bind", capSlot}); } catch (Throwable ignored) {}
+        }
         try {
             Class mainCls;
             try {
@@ -863,6 +1085,9 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
             if (localParams == null) localParams = new LinkedHashMap();
             injectStaticField(mainCls, "args", String[].class, localArgs);
             injectStaticField(mainCls, "params", Map.class, localParams);
+            injectStaticField(mainCls, "target", Object.class, this.localTarget);
+            injectStaticField(mainCls, "objectHandle", String.class,
+                    this.localObjectHandle == null ? "" : this.localObjectHandle);
 
             String reqMethod = this.requestedMethod == null ? "" : this.requestedMethod.trim();
             boolean autoMethod = reqMethod.length() == 0 || "auto".equalsIgnoreCase(reqMethod);
@@ -920,101 +1145,94 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
                     } catch (Throwable ignored) {}
                 }
 
-                invokeCaptureStatic(mainCls, "__nooneCaptureInit");
-                Object instance = null;
-                try {
-                    instance = instantiateNoArg(mainCls);
-                    if (instance == null) {
-                        return;
-                    }
-
-                    String output;
-                    try {
-                        output = instance.toString();
-                    } catch (Throwable t) {
-                        Throwable cause = unwrapSnippetException(t);
-                        recordException(cause);
-                        this.errorCode = "invocation_failed";
-                        this.errorMessage = "toString() threw " + describe(cause);
-                        return;
-                    }
-
-                    String bufOut = readBufferedOutput(mainCls, instance);
-                    this.resultText = output == null ? "null" : output;
-                    this.bufferedText = bufOut;
-                    this.returnClassName = output == null ? "null" : "java.lang.String";
-                    this.invokedMethodName = "toString";
-                    this.invokedMethodSig = "toString()";
-                    this.ok = true;
+                Object instance = instantiateNoArg(mainCls);
+                if (instance == null) {
                     return;
-                } finally {
-                    this.stdoutText = readCapturedStream(mainCls, instance, "__nooneStdout");
-                    this.stderrText = readCapturedStream(mainCls, instance, "__nooneStderr");
-                    invokeCaptureStatic(mainCls, "__nooneCaptureClear");
-                }
-            }
-
-            boolean isStatic = Modifier.isStatic(chosen.getModifiers());
-            invokeCaptureStatic(mainCls, "__nooneCaptureInit");
-            Object instance = null;
-            try {
-                if (!isStatic) {
-                    instance = instantiateNoArg(mainCls);
-                    if (instance == null) {
-                        return;
-                    }
                 }
 
-                Object rawResult;
+                String output;
                 try {
-                    try {
-                        rawResult = chosen.invoke(isStatic ? null : instance, invokeArgs);
-                    } catch (IllegalAccessException iae) {
-                        chosen.setAccessible(true);
-                        rawResult = chosen.invoke(isStatic ? null : instance, invokeArgs);
-                    }
-                } catch (InvocationTargetException ite) {
-                    Throwable cause = unwrapSnippetException(ite.getCause() != null ? ite.getCause() : ite);
-                    recordException(cause);
-                    this.errorCode = "invocation_failed";
-                    this.errorMessage = chosen.getName() + "() threw " + describe(cause);
-                    return;
+                    output = instance.toString();
                 } catch (Throwable t) {
                     Throwable cause = unwrapSnippetException(t);
                     recordException(cause);
                     this.errorCode = "invocation_failed";
-                    this.errorMessage = chosen.getName() + "() failed: " + describe(cause);
+                    this.errorMessage = "toString() threw " + describe(cause);
                     return;
                 }
 
-                String bufOut = instance != null ? readBufferedOutput(mainCls, instance) : "";
-                String formatted;
-                String retType;
-                if (chosen.getReturnType() == Void.TYPE) {
-                    formatted = "null";
-                    retType = "void";
-                } else if (rawResult == null) {
-                    formatted = "null";
-                    retType = typeName(chosen.getReturnType());
-                } else if (rawResult instanceof char[]) {
-                    formatted = new String((char[]) rawResult);
-                    retType = "char[]";
-                } else {
-                    formatted = String.valueOf(rawResult);
-                    retType = rawResult.getClass().getName();
+                this.invokedMethodName = "toString";
+                this.invokedMethodSig = "toString()";
+                if (output == null && "body".equals(mode)) {
+                    this.bodyStdoutFallback = true;
+                    this.resultText = "";
+                    this.bufferedText = "";
+                    this.returnClassName = "java.lang.String";
+                    this.ok = true;
+                    return;
                 }
-
-                this.resultText = formatted;
+                String bufOut = readBufferedOutput(mainCls, instance);
+                this.resultText = output == null ? "null" : output;
                 this.bufferedText = bufOut;
-                this.returnClassName = retType;
-                this.invokedMethodName = chosen.getName();
-                this.invokedMethodSig = signatureOf(chosen);
+                this.returnClassName = output == null ? "null" : "java.lang.String";
                 this.ok = true;
-            } finally {
-                this.stdoutText = readCapturedStream(mainCls, instance, "__nooneStdout");
-                this.stderrText = readCapturedStream(mainCls, instance, "__nooneStderr");
-                invokeCaptureStatic(mainCls, "__nooneCaptureClear");
+                return;
             }
+
+            boolean isStatic = Modifier.isStatic(chosen.getModifiers());
+            Object instance = null;
+            if (!isStatic) {
+                instance = instantiateNoArg(mainCls);
+                if (instance == null) {
+                    return;
+                }
+            }
+
+            Object rawResult;
+            try {
+                try {
+                    rawResult = chosen.invoke(isStatic ? null : instance, invokeArgs);
+                } catch (IllegalAccessException iae) {
+                    chosen.setAccessible(true);
+                    rawResult = chosen.invoke(isStatic ? null : instance, invokeArgs);
+                }
+            } catch (InvocationTargetException ite) {
+                Throwable cause = unwrapSnippetException(ite.getCause() != null ? ite.getCause() : ite);
+                recordException(cause);
+                this.errorCode = "invocation_failed";
+                this.errorMessage = chosen.getName() + "() threw " + describe(cause);
+                return;
+            } catch (Throwable t) {
+                Throwable cause = unwrapSnippetException(t);
+                recordException(cause);
+                this.errorCode = "invocation_failed";
+                this.errorMessage = chosen.getName() + "() failed: " + describe(cause);
+                return;
+            }
+
+            String bufOut = instance != null ? readBufferedOutput(mainCls, instance) : "";
+            String formatted;
+            String retType;
+            if (chosen.getReturnType() == Void.TYPE) {
+                formatted = "null";
+                retType = "void";
+            } else if (rawResult == null) {
+                formatted = "null";
+                retType = typeName(chosen.getReturnType());
+            } else if (rawResult instanceof char[]) {
+                formatted = new String((char[]) rawResult);
+                retType = "char[]";
+            } else {
+                formatted = String.valueOf(rawResult);
+                retType = rawResult.getClass().getName();
+            }
+
+            this.resultText = formatted;
+            this.bufferedText = bufOut;
+            this.returnClassName = retType;
+            this.invokedMethodName = chosen.getName();
+            this.invokedMethodSig = signatureOf(chosen);
+            this.ok = true;
         } catch (Throwable t) {
             recordException(t);
             this.errorCode = "invocation_failed";
@@ -1029,6 +1247,9 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
                         this.countedAsHung = false;
                     }
                 }
+            }
+            if (capHost != null && capSlot != null) {
+                try { capHost.equals(new Object[]{"stream_capture_unbind", capSlot}); } catch (Throwable ignored) {}
             }
             this.done = true;
         }
@@ -1059,7 +1280,7 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
     }
 
     private static Throwable unwrapSnippetException(Throwable t) {
-        if (t instanceof RuntimeException && t.getCause() != null && "noone.snippet.wrap".equals(t.getMessage())) {
+        if (t instanceof RuntimeException && t.getCause() != null && "task.eval.wrap".equals(t.getMessage())) {
             return t.getCause();
         }
         return t;
@@ -1070,30 +1291,6 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         try {
             Method m = mainCls.getMethod("__bufferedOutput", new Class[0]);
             Object val = m.invoke(instance, new Object[0]);
-            if (val instanceof String) return (String) val;
-        } catch (Throwable ignored) {}
-        return "";
-    }
-
-    private static void invokeCaptureStatic(Class mainCls, String methodName) {
-        if (mainCls == null || methodName == null) return;
-        try {
-            Method m = mainCls.getDeclaredMethod(methodName, new Class[0]);
-            if (Modifier.isStatic(m.getModifiers())) {
-                m.setAccessible(true);
-                m.invoke(null, new Object[0]);
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    private static String readCapturedStream(Class mainCls, Object instance, String methodName) {
-        if (mainCls == null || methodName == null) return "";
-        try {
-            Method m = mainCls.getDeclaredMethod(methodName, new Class[0]);
-            m.setAccessible(true);
-            Object target = Modifier.isStatic(m.getModifiers()) ? null : instance;
-            if (target == null && !Modifier.isStatic(m.getModifiers())) return "";
-            Object val = m.invoke(target, new Object[0]);
             if (val instanceof String) return (String) val;
         } catch (Throwable ignored) {}
         return "";

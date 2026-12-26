@@ -1012,6 +1012,7 @@ func normalizeAndCompilePolicyRules(
 				Action: action,
 				Type:   ruleType,
 				Value:  val,
+				Ports:  strings.TrimSpace(r.Ports),
 			})
 			if ruleType == "port" {
 				normalized = append(normalized, TunnelPolicyRule{

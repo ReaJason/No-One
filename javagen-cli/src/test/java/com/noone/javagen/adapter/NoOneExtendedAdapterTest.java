@@ -405,12 +405,17 @@ class NoOneExtendedAdapterTest {
         AdapterSpec[] specs = new AdapterSpec[]{
                 new AdapterSpec("Servlet", "Tomcat", ShellType.SERVLET, 8, false, "POST"),
                 new AdapterSpec("JakartaServlet", "Tomcat", ShellType.JAKARTA_SERVLET, 17, true, "POST"),
+                new AdapterSpec("AgentFilterChain", "Tomcat", ShellType.AGENT_FILTER_CHAIN, 8, false, "POST"),
+                new AdapterSpec("JakartaAgentFilterChain", "Tomcat", ShellType.AGENT_FILTER_CHAIN, 17, true, "POST"),
                 new AdapterSpec("WebFlux", "SpringWebFlux", ShellType.SPRING_WEBFLUX_HANDLER_FUNCTION, 8, false, "POST"),
                 new AdapterSpec("Netty", "SpringWebFlux", ShellType.NETTY_HANDLER, 8, false, "POST"),
                 new AdapterSpec("RawWebSocket", "Tomcat", ShellType.RAW_WEBSOCKET, 8, false, "GET"),
                 new AdapterSpec("JakartaRawWebSocket", "Tomcat", ShellType.JAKARTA_RAW_WEBSOCKET, 17, true, "GET")
         };
-        int[] expectedFlags = new int[]{2 | 0x0100, 4 | 0x0300, 9 | 0x0100, 17 | 0x0100, 32 | 0x0100, 32 | 0x0300};
+        int[] expectedFlags = new int[]{
+                2 | 0x0100, 4 | 0x0300, 2 | 0x0100, 4 | 0x0300,
+                9 | 0x0100, 17 | 0x0100, 32 | 0x0100, 32 | 0x0300
+        };
         for (int index = 0; index < specs.length; index++) {
             AdapterSpec spec = specs[index];
             NoOneConnectorToolConfig overrides = new NoOneConnectorToolConfig();

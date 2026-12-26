@@ -461,8 +461,12 @@ class PolicyTable {
     this.denyV6 = [];
     this.allowPort = [];
     this.denyPort = [];
+    this.flags = 0;
     this.strictIP = false;
     this.strictPort = false;
+    this.hasScopedRules = false;
+    this.allowlistMode = false;
+    this.scopedRules = [];
   }
 
   static decode(buf) {
@@ -523,10 +527,69 @@ class PolicyTable {
     p.denyV6 = readV6(); if (!p.denyV6) return null;
     p.allowPort = readPorts(); if (!p.allowPort) return null;
     p.denyPort = readPorts(); if (!p.denyPort) return null;
+    let flags = 0;
     if (off < buf.length) {
-      const flags = buf[off++];
+      flags = buf[off++];
+      p.flags = flags;
       p.strictIP = (flags & 1) !== 0;
       p.strictPort = (flags & 2) !== 0;
+      p.hasScopedRules = (flags & 4) !== 0;
+      p.allowlistMode = (flags & 8) !== 0;
+    }
+    if (p.hasScopedRules) {
+      if (off + 2 > buf.length) return null;
+      const ruleCount = buf.readUInt16BE(off); off += 2;
+      p.scopedRules = [];
+      for (let i = 0; i < ruleCount; i++) {
+        if (off + 1 > buf.length) return null;
+        const hdr = buf[off++];
+        const action = (hdr & 1) !== 0 ? 'allow' : 'deny';
+        const kind = (hdr >>> 1) & 7;
+        let target;
+        if (kind === 0) {
+          target = { kind: 0 };
+        } else if (kind === 1) {
+          if (off + 5 > buf.length) return null;
+          const ip = buf.readUInt32BE(off);
+          const prefix = buf[off + 4];
+          off += 5;
+          if (prefix > 32) return null;
+          const mask = prefix === 0 ? 0 : ((0xffffffff << (32 - prefix)) >>> 0);
+          target = { kind: 1, net: (ip & mask) >>> 0, mask };
+        } else if (kind === 2) {
+          if (off + 17 > buf.length) return null;
+          const bytes = Buffer.from(buf.subarray(off, off + 16));
+          const prefix = buf[off + 16];
+          off += 17;
+          if (prefix > 128) return null;
+          target = { kind: 2, bytes, prefix };
+        } else if (kind === 3 || kind === 4) {
+          if (off + 1 > buf.length) return null;
+          const len = buf[off++];
+          if (len < 1 || len > 253 || off + len > buf.length) return null;
+          for (let j = 0; j < len; j++) {
+            const c = buf[off + j];
+            if (c <= 0x20 || c >= 0x7f) return null;
+          }
+          const suffix = buf.toString('ascii', off, off + len).toLowerCase();
+          off += len;
+          target = { kind, suffix };
+        } else {
+          return null;
+        }
+        if (off + 2 > buf.length) return null;
+        const portCount = buf.readUInt16BE(off); off += 2;
+        if (off + portCount * 4 > buf.length) return null;
+        const ports = [];
+        for (let j = 0; j < portCount; j++) {
+          const lo = buf.readUInt16BE(off);
+          const hi = buf.readUInt16BE(off + 2);
+          off += 4;
+          if (lo > hi) return null;
+          ports.push({ lo, hi });
+        }
+        p.scopedRules.push({ action, target, ports });
+      }
     }
     if (off !== buf.length) return null;
     return p;
@@ -570,6 +633,85 @@ class PolicyTable {
       return false;
     }
     return false;
+  }
+
+  _matchScopedRule(rule, hostLower, ipInfo, port) {
+    if (rule.ports.length > 0) {
+      let portMatched = false;
+      for (let i = 0; i < rule.ports.length; i++) {
+        if (port >= rule.ports[i].lo && port <= rule.ports[i].hi) {
+          portMatched = true;
+          break;
+        }
+      }
+      if (!portMatched) return false;
+    }
+    const target = rule.target;
+    if (target.kind === 0) return true;
+    if (target.kind === 3) return hostLower !== '' && hostLower === target.suffix;
+    if (target.kind === 4) {
+      return hostLower !== '' && (hostLower === target.suffix || hostLower.endsWith('.' + target.suffix));
+    }
+    if (!ipInfo) return false;
+    if (target.kind === 1) {
+      const v4 = ipInfo.v4 !== null ? ipInfo.v4 : ipInfo.mappedV4;
+      return v4 !== null && matchV4List(v4, [target]);
+    }
+    if (target.kind === 2) {
+      let v6 = ipInfo.v6;
+      if (!v6 && ipInfo.v4 !== null) {
+        v6 = Buffer.alloc(16);
+        v6[10] = 0xff;
+        v6[11] = 0xff;
+        v6.writeUInt32BE(ipInfo.v4, 12);
+      }
+      return v6 !== null && matchV6List(v6, [target]);
+    }
+    return false;
+  }
+
+  allowTarget(host, ipStr, port) {
+    if (!this.hasScopedRules) {
+      return this.allowPortNum(port) && this.allowIP(ipStr);
+    }
+    const ipVer = net.isIP(ipStr);
+    let ipInfo = null;
+    if (ipVer === 4) {
+      const v4 = parseIPv4(ipStr);
+      if (v4 === null) return false;
+      ipInfo = { v4, v6: null, mappedV4: null };
+    } else if (ipVer === 6) {
+      const v6 = parseIPv6(ipStr);
+      if (!v6) return false;
+      const mappedV4 = isIPv4MappedV6(v6) ? v6.readUInt32BE(12) : null;
+      ipInfo = { v4: null, v6, mappedV4 };
+    }
+    const hostIsIP = net.isIP(host) !== 0;
+    const hostLower = hostIsIP ? '' : String(host || '').toLowerCase().replace(/\.$/, '');
+    for (let i = 0; i < this.scopedRules.length; i++) {
+      const rule = this.scopedRules[i];
+      if (rule.action === 'deny' && this._matchScopedRule(rule, hostLower, ipInfo, port)) return false;
+    }
+    if (!this.allowlistMode) return true;
+    let hasTargetAllow = false;
+    let hasPortOnlyAllow = false;
+    let targetAllowMatched = false;
+    let portOnlyAllowMatched = false;
+    for (let i = 0; i < this.scopedRules.length; i++) {
+      const rule = this.scopedRules[i];
+      if (rule.action !== 'allow') continue;
+      if (rule.target.kind === 0) {
+        hasPortOnlyAllow = true;
+        if (rule.ports.length === 0 || this._matchScopedRule(rule, '', null, port)) portOnlyAllowMatched = true;
+        continue;
+      }
+      hasTargetAllow = true;
+      if (this._matchScopedRule(rule, hostLower, ipInfo, port)) targetAllowMatched = true;
+    }
+    if (hasTargetAllow && !targetAllowMatched) return false;
+    if (hasPortOnlyAllow && !portOnlyAllowMatched) return false;
+    if (!hasTargetAllow && !hasPortOnlyAllow) return false;
+    return true;
   }
 }
 
@@ -1169,7 +1311,7 @@ class MuxSession {
         this._sendStreamReset(streamID, ERR_BUSY, 'session buffer budget exceeded');
         return true;
       }
-      if (!this.policy.allowPortNum(port)) {
+      if (!this.policy.hasScopedRules && !this.policy.allowPortNum(port)) {
         this._sendStreamReset(streamID, ERR_DENIED, 'target port denied by policy');
         return true;
       }
@@ -1498,7 +1640,7 @@ class TunnelStream {
         this.reset(ERR_DNS_FAILED, 'address family mismatch');
         return;
       }
-      if (!this.session.policy.allowIP(this.opts.host)) {
+      if (!this.session.policy.allowTarget(this.opts.host, this.opts.host, this.opts.port)) {
         this._finishConnect();
         this.reset(ERR_DENIED, 'target ip denied by policy');
         return;
@@ -1523,7 +1665,7 @@ class TunnelStream {
         this.reset(ERR_DNS_FAILED, 'no address for requested family');
         return;
       }
-      const allowed = filtered.filter((a) => this.session.policy.allowIP(a.address));
+      const allowed = filtered.filter((a) => this.session.policy.allowTarget(this.opts.host, a.address, this.opts.port));
       if (!allowed.length) {
         this._finishConnect();
         this.reset(ERR_DENIED, 'resolved ip denied by policy');

@@ -2211,7 +2211,50 @@ export interface JavaSnippetRunRequest extends JavaSnippetCompileRequest {
   args?: string[];
   params?: Record<string, string>;
   parent?: JavaExecParentSpec;
+  object_handle?: string;
   allow_default_to_string?: boolean;
+  timeout_ms?: number;
+}
+
+export interface JavaScriptedPluginInput {
+  id?: string;
+  name: string;
+  description?: string;
+  source: string;
+  method?: string;
+  parent_spec?: JavaExecParentSpec;
+  target_release?: number;
+  args_schema?: PluginArgDefinition[];
+  created_at?: string;
+}
+
+export interface JavaScriptedPluginRecord {
+  id: string;
+  name: string;
+  description: string;
+  source: string;
+  method?: string;
+  parent_spec?: JavaExecParentSpec;
+  target_release?: number;
+  args_schema: PluginArgDefinition[];
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface JavaScriptedPluginImportResponse {
+  imported: number;
+  existing: number;
+  skipped: number;
+  plugins: JavaScriptedPluginRecord[];
+}
+
+export interface JavaScriptedPluginRunRequest {
+  params?: Record<string, string>;
+  args?: string[];
+  method?: string;
+  parent?: JavaExecParentSpec;
+  target_release?: number;
+  object_handle?: string;
   timeout_ms?: number;
 }
 
@@ -2221,6 +2264,7 @@ export interface JavaSnippetRunData {
   method?: string;
   method_signature?: string;
   parent_kind?: string;
+  object_handle_status?: string;
   class_major?: number;
   target_class_major?: number;
   timed_out: boolean;
@@ -2437,6 +2481,7 @@ export type JavaExecBridgeTarget =
       source: string;
       loaderId?: string;
       method?: string;
+      objectHandle?: string;
       nonce: number;
     };
 
@@ -3102,7 +3147,11 @@ export interface JavaInspectorObjectRootItem {
 
 export interface JavaInspectorObjectSearchHit {
   class_name?: string;
+  loader_id?: string;
   identity_hash?: string;
+  identity_hash_hex?: string;
+  object_handle?: string;
+  object_handle_expires_at_ms?: number;
   preview?: string;
   depth?: number;
   path?: JavaInspectorObjectPathSegment[];

@@ -836,6 +836,7 @@ func TestMCPProjectedToolsAndScopeFilterParity(t *testing.T) {
 
 		if rt != "java" && (slices.Contains(names, "list_java_components") || slices.Contains(names, "remove_java_component") ||
 			slices.Contains(names, "inspect_java_code_exec") || slices.Contains(names, "run_java_bytecode") || slices.Contains(names, "run_java_snippet") ||
+			slices.Contains(names, "list_java_script_plugins") || slices.Contains(names, "run_java_script_plugin") ||
 			slices.Contains(names, "manage_java_jna_tool") || slices.Contains(names, "invoke_java_native") ||
 			slices.Contains(names, "load_java_jar") || slices.Contains(names, "invoke_java_jar") || slices.Contains(names, "unload_java_jar") ||
 			slices.Contains(names, "execute_native_shellcode") || slices.Contains(names, "execute_native_pe")) {

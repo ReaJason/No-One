@@ -348,6 +348,11 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/java-exec/jar/load":                         {http.MethodPost, "/api/sites/missing-site/java-exec/jar/load", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-exec/jar/inspect":                      {http.MethodPost, "/api/sites/missing-site/java-exec/jar/inspect", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-exec/jar/invoke":                       {http.MethodPost, "/api/sites/missing-site/java-exec/jar/invoke", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-exec/script-plugins/{pluginId}/run":    {http.MethodPost, "/api/sites/missing-site/java-exec/script-plugins/missing-sp/run", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/java-script-plugins":                                   {http.MethodPost, "/api/java-script-plugins", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/java-script-plugins/import":                            {http.MethodPost, "/api/java-script-plugins/import", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"PUT /api/java-script-plugins/{pluginId}":                         {http.MethodPut, "/api/java-script-plugins/missing-sp", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"DELETE /api/java-script-plugins/{pluginId}":                      {http.MethodDelete, "/api/java-script-plugins/missing-sp", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/java-exec/jar/unload":                       {http.MethodPost, "/api/sites/missing-site/java-exec/jar/unload", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-exec/native/probe":                     {http.MethodPost, "/api/sites/missing-site/java-exec/native/probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-exec/native/shellcode":                 {http.MethodPost, "/api/sites/missing-site/java-exec/native/shellcode", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
@@ -470,6 +475,7 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"GET /api/database/engines":        true,
 		"GET /api/portscan/catalog":        true,
 		"GET /api/portscan/presets":        true,
+		"GET /api/java-script-plugins":     true,
 		"POST /api/portscan/presets/reset": true,
 		"GET /api/sites/{id}/snapshots":    true,
 		"GET /api/sites/{id}/runs":         true,
@@ -1012,6 +1018,33 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/java-exec/snippet/run": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/snippet/run", []byte(`{"template":"body","body":"return \"ok\";"}`), "application/json")
 		},
+		"POST /api/java-script-plugins": func() {
+			rec := send(http.MethodPost, "/api/java-script-plugins", []byte(`{"id":"audit_sp_1","name":"Audit Script Plugin","source":"return \"ok\";"}`), "application/json")
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("POST /api/java-script-plugins status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/java-script-plugins/import": func() {
+			rec := send(http.MethodPost, "/api/java-script-plugins/import", []byte(`{"plugins":[{"id":"audit_sp_imp","name":"Imported Audit Plugin","source":"return \"ok\";"}]}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/java-script-plugins/import status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"PUT /api/java-script-plugins/{pluginId}": func() {
+			rec := send(http.MethodPut, "/api/java-script-plugins/audit_sp_1", []byte(`{"name":"Audit Script Plugin Updated","source":"return \"ok2\";"}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PUT /api/java-script-plugins/{pluginId} status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/sites/{id}/java-exec/script-plugins/{pluginId}/run": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/script-plugins/audit_sp_1/run", []byte(`{}`), "application/json")
+		},
+		"DELETE /api/java-script-plugins/{pluginId}": func() {
+			rec := send(http.MethodDelete, "/api/java-script-plugins/audit_sp_1", nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("DELETE /api/java-script-plugins/{pluginId} status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
 		"POST /api/sites/{id}/java-exec/jna/runtime": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/jna/runtime", []byte(`{"action":"status"}`), "application/json")
 		},
@@ -1427,6 +1460,11 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/java-exec/bytecode",
 		"POST /api/sites/{id}/java-exec/snippet/compile",
 		"POST /api/sites/{id}/java-exec/snippet/run",
+		"POST /api/java-script-plugins",
+		"POST /api/java-script-plugins/import",
+		"PUT /api/java-script-plugins/{pluginId}",
+		"POST /api/sites/{id}/java-exec/script-plugins/{pluginId}/run",
+		"DELETE /api/java-script-plugins/{pluginId}",
 		"POST /api/sites/{id}/java-exec/jna/runtime",
 		"POST /api/sites/{id}/java-exec/jna/native",
 		"POST /api/sites/{id}/java-exec/jar/load",

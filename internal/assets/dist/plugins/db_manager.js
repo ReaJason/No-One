@@ -1868,8 +1868,9 @@ class PgWireConn {
       'user', this.spec.user || 'postgres',
       'database', this.spec.database || this.spec.user || 'postgres',
       'client_encoding', clientEncoding,
-      'application_name', propStr(this.spec.props, ['ApplicationName', 'application_name'], 'NoOne'),
     ];
+    const pgAppName = propStr(this.spec.props, ['ApplicationName', 'application_name'], '');
+    if (pgAppName) kv.push('application_name', pgAppName);
     const parts = [Buffer.from([0, 3, 0, 0])];
     for (let i = 0; i < kv.length; i++) {
       parts.push(Buffer.from(kv[i], 'utf8'), Buffer.from([0]));

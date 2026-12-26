@@ -12,12 +12,52 @@ import java.util.Iterator;
  * NoOne Official Command Execution Plugin (cmd.exec v1.0.0) for Java 5+ (bytecode 49.0).
  * Compiles to a SINGLE .class file with ZERO inner/anonymous classes and ZERO lambdas.
  */
-public final class CmdExecPlugin {
+public final class CmdExecPlugin implements Runnable {
 
     private static final int DEFAULT_TIMEOUT_MS = 10000;
     private static final int MAX_TIMEOUT_MS = 25000;
     private static final int MAX_STDOUT_BYTES = 256 * 1024;
     private static final int MAX_STDERR_BYTES = 128 * 1024;
+
+    private InputStream src;
+    private ByteArrayOutputStream dst;
+    private int cap;
+    private volatile boolean overflow;
+    private volatile boolean closed;
+    private boolean closeOnly;
+
+    public CmdExecPlugin() {}
+
+    private CmdExecPlugin(InputStream src, ByteArrayOutputStream dst, int cap) {
+        this.src = src;
+        this.dst = dst;
+        this.cap = cap;
+    }
+
+    public void run() {
+        if (closeOnly) {
+            try { src.close(); } catch (Throwable ignored) {}
+            return;
+        }
+        byte[] buf = new byte[4096];
+        try {
+            while (!closed) {
+                int n = src.read(buf);
+                if (n == -1) break;
+                if (closed) break;
+                synchronized (dst) {
+                    int rem = cap - dst.size();
+                    if (rem > 0) {
+                        int w = n < rem ? n : rem;
+                        dst.write(buf, 0, w);
+                        if (w < n) overflow = true;
+                    } else {
+                        overflow = true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
 
     public boolean equals(Object obj) {
         if (obj == this) return true;
@@ -134,46 +174,54 @@ public final class CmdExecPlugin {
             InputStream inErr = proc.getErrorStream();
             ByteArrayOutputStream stdBuf = new ByteArrayOutputStream();
             ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
-            boolean truncated = false;
+            CmdExecPlugin pOut = new CmdExecPlugin(inStd, stdBuf, MAX_STDOUT_BYTES);
+            CmdExecPlugin pErr = new CmdExecPlugin(inErr, errBuf, MAX_STDERR_BYTES);
+            Thread tOut = startPump(pOut);
+            Thread tErr = startPump(pErr);
             boolean timedOut = false;
             long deadline = t0 + timeoutMs;
-            byte[] tmp = new byte[4096];
 
-            while (true) {
-                boolean progressed = false;
-                if (drainAvailable(inStd, stdBuf, tmp, MAX_STDOUT_BYTES)) {
-                    progressed = true;
-                }
-                if (drainAvailable(inErr, errBuf, tmp, MAX_STDERR_BYTES)) {
-                    progressed = true;
-                }
-                if (!isProcessAlive(proc)) {
-                    // Drain any remaining buffered bytes after process exit.
-                    if (drainAll(inStd, stdBuf, tmp, MAX_STDOUT_BYTES)) truncated = true;
-                    if (drainAll(inErr, errBuf, tmp, MAX_STDERR_BYTES)) truncated = true;
-                    break;
-                }
+            while (!isProcessExited(proc)) {
                 if (System.currentTimeMillis() >= deadline) {
                     timedOut = true;
                     destroyProcess(proc);
-                    try { proc.waitFor(); } catch (Throwable ignored) {}
-                    try { drainAvailable(inStd, stdBuf, tmp, MAX_STDOUT_BYTES); } catch (Throwable ignored) {}
-                    try { drainAvailable(inErr, errBuf, tmp, MAX_STDERR_BYTES); } catch (Throwable ignored) {}
+                    waitProcessExit(proc, 200L);
                     break;
                 }
-                if (!progressed) {
-                    try { Thread.sleep(15L); } catch (InterruptedException ie) { break; }
+                try {
+                    Thread.sleep(15L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    destroyProcess(proc);
+                    waitProcessExit(proc, 200L);
+                    break;
                 }
             }
-            if (stdBuf.size() >= MAX_STDOUT_BYTES || errBuf.size() >= MAX_STDERR_BYTES) {
-                truncated = true;
+
+            long drainDeadline = System.currentTimeMillis() + (timedOut ? 100L : 200L);
+            if (awaitReaders(tOut, tErr, drainDeadline)) {
+                pOut.closed = true;
+                pErr.closed = true;
+                if (isWin) {
+                    closeStreamAsync(inStd);
+                    closeStreamAsync(inErr);
+                } else {
+                    closeQuietly(inStd);
+                    closeQuietly(inErr);
+                }
+                joinReaders(tOut, tErr, 50L);
             }
+
+            byte[] stdBytes = snapshot(stdBuf);
+            byte[] errBytes = snapshot(errBuf);
+            boolean truncated = pOut.overflow || pErr.overflow
+                    || stdBytes.length >= MAX_STDOUT_BYTES || errBytes.length >= MAX_STDERR_BYTES;
             if (timedOut) {
                 putStr(out, "ok", "0");
                 putStr(out, "error_code", "exec_timeout");
                 putStr(out, "error_message", "command exceeded timeout (" + timeoutMs + " ms)");
-                out.put("stdout", stdBuf.toByteArray());
-                out.put("stderr", errBuf.toByteArray());
+                out.put("stdout", stdBytes);
+                out.put("stderr", errBytes);
                 putStr(out, "cwd", resolvedCwd);
                 putStr(out, "backend", "ProcessBuilder");
                 putNativeCharset(out);
@@ -184,8 +232,8 @@ public final class CmdExecPlugin {
             int code = proc.exitValue();
             putStr(out, "ok", "1");
             putStr(out, "exit_code", String.valueOf(code));
-            out.put("stdout", stdBuf.toByteArray());
-            out.put("stderr", errBuf.toByteArray());
+            out.put("stdout", stdBytes);
+            out.put("stderr", errBytes);
             putStr(out, "cwd", resolvedCwd);
             putStr(out, "backend", "ProcessBuilder");
             putNativeCharset(out);
@@ -199,13 +247,29 @@ public final class CmdExecPlugin {
         }
     }
 
-    private static boolean isProcessAlive(Process p) {
+    private static boolean isProcessExited(Process p) {
         try {
             p.exitValue();
+            return true;
+        } catch (IllegalThreadStateException running) {
             return false;
-        } catch (IllegalThreadStateException alive) {
+        } catch (Throwable t) {
             return true;
         }
+    }
+
+    private static boolean waitProcessExit(Process p, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (!isProcessExited(p)) {
+            if (System.currentTimeMillis() >= deadline) return false;
+            try {
+                Thread.sleep(15L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void destroyProcess(Process p) {
@@ -219,35 +283,53 @@ public final class CmdExecPlugin {
         } catch (Throwable ignored) {}
     }
 
-    private static boolean drainAvailable(InputStream in, ByteArrayOutputStream dst, byte[] buf, int cap) throws Exception {
-        boolean any = false;
-        while (in.available() > 0) {
-            int toRead = Math.min(buf.length, in.available());
-            int n = in.read(buf, 0, toRead);
-            if (n <= 0) break;
-            any = true;
-            int rem = cap - dst.size();
-            if (rem > 0) {
-                dst.write(buf, 0, Math.min(n, rem));
-            }
-        }
-        return any;
+    private static Thread startPump(CmdExecPlugin pump) {
+        Thread t = new Thread(pump, "proc-io-pump");
+        t.setDaemon(true);
+        t.start();
+        return t;
     }
 
-    private static boolean drainAll(InputStream in, ByteArrayOutputStream dst, byte[] buf, int cap) throws Exception {
-        boolean truncated = false;
-        int n;
-        while ((n = in.read(buf)) != -1) {
-            int rem = cap - dst.size();
-            if (rem > 0) {
-                int w = Math.min(n, rem);
-                dst.write(buf, 0, w);
-                if (w < n) truncated = true;
-            } else {
-                truncated = true;
-            }
+    private static void closeStreamAsync(InputStream stream) {
+        CmdExecPlugin closer = new CmdExecPlugin(stream, null, 0);
+        closer.closeOnly = true;
+        Thread t = new Thread(closer, "proc-io-close");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static void closeQuietly(InputStream in) {
+        if (in == null) return;
+        try { in.close(); } catch (Throwable ignored) {}
+    }
+
+    private static boolean awaitReaders(Thread tOut, Thread tErr, long drainDeadline) {
+        joinUntil(tOut, drainDeadline);
+        joinUntil(tErr, drainDeadline);
+        return isThreadAlive(tOut) || isThreadAlive(tErr);
+    }
+
+    private static boolean isThreadAlive(Thread t) {
+        return t != null && t.getState() != Thread.State.TERMINATED;
+    }
+
+    private static void joinReaders(Thread tOut, Thread tErr, long budgetMs) {
+        long deadline = System.currentTimeMillis() + budgetMs;
+        joinUntil(tOut, deadline);
+        joinUntil(tErr, deadline);
+    }
+
+    private static void joinUntil(Thread t, long deadline) {
+        long remain = deadline - System.currentTimeMillis();
+        if (t != null && remain > 0) {
+            try { t.join(remain); } catch (Throwable ignored) {}
         }
-        return truncated;
+    }
+
+    private static byte[] snapshot(ByteArrayOutputStream buf) {
+        synchronized (buf) {
+            return buf.toByteArray();
+        }
     }
 
     private static List buildCommand(String cmd, String shell, boolean isWin) {

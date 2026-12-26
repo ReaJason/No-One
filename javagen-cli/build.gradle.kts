@@ -171,9 +171,16 @@ tasks.named<JavaCompile>("compileJava") {
 
 val exportedStreamBridgesDir = layout.buildDirectory.dir("stream-bridges")
 
-fun exportStreamBridgeClass(bytes: ByteArray, internalName: String, version: Int): ByteArray {
+fun readStrippedClassNode(bytes: ByteArray): org.objectweb.asm.tree.ClassNode {
     val node = org.objectweb.asm.tree.ClassNode(org.objectweb.asm.Opcodes.ASM9)
-    org.objectweb.asm.ClassReader(bytes).accept(node, 0)
+    org.objectweb.asm.ClassReader(bytes).accept(node, org.objectweb.asm.ClassReader.SKIP_DEBUG)
+    node.sourceFile = null
+    node.sourceDebug = null
+    return node
+}
+
+fun exportStreamBridgeClass(bytes: ByteArray, internalName: String, version: Int): ByteArray {
+    val node = readStrippedClassNode(bytes)
     if (node.innerClasses.isNotEmpty() || node.nestMembers != null || node.nestHostClass != null) {
         throw GradleException("Nested stream bridge classes are forbidden: $internalName")
     }
@@ -295,9 +302,21 @@ val exportStreamBridges by tasks.registering {
                     if (internalName == "ServletStreamBridge_j8") return "JakartaServletStreamBridge"
                     return internalName
                 }
+
+                override fun mapValue(value: Any?): Any? {
+                    if (value is String) {
+                        return value
+                            .replace("javax/servlet/", "jakarta/servlet/")
+                            .replace("javax.servlet.", "jakarta.servlet.")
+                            .replace("javax/websocket/", "jakarta/websocket/")
+                            .replace("javax.websocket.", "jakarta.websocket.")
+                    }
+                    return super.mapValue(value)
+                }
             },
         )
-        org.objectweb.asm.ClassReader(servletJ8).accept(remapper, 0)
+        val jakartaNode = readStrippedClassNode(servletJ8)
+        jakartaNode.accept(remapper)
         val jakarta = jakartaWriter.toByteArray()
         val exported = linkedMapOf(
             "ServletStreamBridge.class" to servlet,
@@ -337,13 +356,18 @@ val exportStreamBridges by tasks.registering {
                 if (value.contains("com/noone/javagen/")) {
                     throw GradleException("Stream bridge is not self-contained: $name references $value")
                 }
+                if (value.contains("noone", ignoreCase = true)) {
+                    throw GradleException("Stream bridge leaks product identifier: $name contains $value")
+                }
                 if (name == "ServletStreamBridge.class" && (
                         value.contains("jakarta/servlet/") || value.contains("reactor/") ||
                             value.contains("io/netty/") || value.contains("org/springframework/web/server/"))) {
                     throw GradleException("Servlet stream bridge has incompatible dependency: $value")
                 }
-                if (name == "JakartaServletStreamBridge.class" && value.contains("javax/servlet/")) {
-                    throw GradleException("Jakarta stream bridge retains javax.servlet reference: $value")
+                if (name == "JakartaServletStreamBridge.class" && (
+                        value.contains("javax/servlet/") || value.contains("javax.servlet.") ||
+                            value.contains("javax/websocket/") || value.contains("javax.websocket."))) {
+                    throw GradleException("Jakarta stream bridge retains javax reference: $value")
                 }
             }
             File(out, name).writeBytes(bytes)

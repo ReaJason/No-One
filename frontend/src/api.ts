@@ -18,6 +18,7 @@ import {
   buildPortScanHistoryQuery,
   parseContentDispositionFilename,
 } from './lib/portScanHistory.ts';
+import { clearLegacyScriptedPluginsStorage, loadScriptedPlugins } from './lib/javaRecipes.ts';
 
 export const MAX_ASYNC_UPLOAD_BYTES = 512 * 1024 * 1024;
 import type {
@@ -88,6 +89,10 @@ import type {
   GeneratorHistoryEntry,
   HttpDownloadArgs,
   HttpDownloadListParams,
+  JavaScriptedPluginImportResponse,
+  JavaScriptedPluginInput,
+  JavaScriptedPluginRecord,
+  JavaScriptedPluginRunRequest,
   HttpDownloadListResponse,
   HttpDownloadProbeResult,
   HttpDownloadRetryRequest,
@@ -1642,6 +1647,89 @@ export const api = {
       body: JSON.stringify(body),
       signal,
     }),
+  listJavaScriptedPlugins: (query?: string, signal?: AbortSignal) => {
+    const qs = query && query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+    return req<{ plugins: JavaScriptedPluginRecord[] }>(
+      `/api/java-script-plugins${qs}`,
+      signal ? { signal } : undefined
+    );
+  },
+  createJavaScriptedPlugin: (body: JavaScriptedPluginInput) =>
+    req<{ plugin: JavaScriptedPluginRecord }>('/api/java-script-plugins', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateJavaScriptedPlugin: (pluginId: string, body: JavaScriptedPluginInput) =>
+    req<{ plugin: JavaScriptedPluginRecord }>(
+      `/api/java-script-plugins/${encodeURIComponent(pluginId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }
+    ),
+  importJavaScriptedPlugins: (plugins: JavaScriptedPluginInput[]) =>
+    req<JavaScriptedPluginImportResponse>('/api/java-script-plugins/import', {
+      method: 'POST',
+      body: JSON.stringify({ plugins }),
+    }),
+  deleteJavaScriptedPlugin: (pluginId: string) =>
+    req<{ status: string }>(`/api/java-script-plugins/${encodeURIComponent(pluginId)}`, {
+      method: 'DELETE',
+    }),
+  runJavaScriptedPlugin: (
+    siteId: string,
+    pluginId: string,
+    body: JavaScriptedPluginRunRequest = {},
+    signal?: AbortSignal
+  ) =>
+    req<JavaExecEnvelope<JavaSnippetRunData>>(
+      sitePath(siteId, `/java-exec/script-plugins/${encodeURIComponent(pluginId)}/run`),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal,
+      }
+    ),
+  syncAndListJavaScriptedPlugins: async (
+    query?: string,
+    signal?: AbortSignal
+  ): Promise<JavaScriptedPluginRecord[]> => {
+    const legacy = loadScriptedPlugins();
+    if (legacy.length > 0) {
+      const imported = await req<JavaScriptedPluginImportResponse>(
+        '/api/java-script-plugins/import',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            plugins: legacy.map((item) => ({
+              id: item.id,
+              name: item.name,
+              description: item.description,
+              source: item.source,
+              method: item.method,
+              parent_spec: item.parent_spec ?? { kind: 'tccl' },
+              target_release: item.target_release ?? 0,
+              args_schema: item.args_schema,
+              created_at: item.created_at,
+            })),
+          }),
+          signal,
+        }
+      );
+      if (imported.skipped === 0) {
+        clearLegacyScriptedPluginsStorage();
+      }
+      if (!query || !query.trim()) {
+        return imported.plugins ?? [];
+      }
+    }
+    const qs = query && query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+    const res = await req<{ plugins: JavaScriptedPluginRecord[] }>(
+      `/api/java-script-plugins${qs}`,
+      signal ? { signal } : undefined
+    );
+    return res.plugins ?? [];
+  },
   javaExecJNARuntime: (siteId: string, body: JavaJNARuntimeRequest, signal?: AbortSignal) =>
     req<JavaExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/java-exec/jna/runtime'), {
       method: 'POST',

@@ -547,10 +547,11 @@ public final class JavaInspectorThreadsPlugin {
         if (g.getParent() == null && "system".equalsIgnoreCase(g.getName())) return "system_thread_group";
         if ("InnocuousThreadGroup".equals(g.getName())) return "system_thread_group";
         String name = safeName(t);
-        if (name.startsWith("NoOne-Mux-")
-                || name.startsWith("noone-mux-")
-                || name.startsWith("noone-helper-")) {
-            return "noone_transport_thread";
+        if (name.startsWith("nio-mux-")
+                || name.startsWith("nio-bridge-")
+                || name.startsWith("reactor-bridge-")
+                || name.startsWith("proc-guard")) {
+            return "transport_thread";
         }
         if ("Reference Handler".equals(name)
                 || "Finalizer".equals(name)

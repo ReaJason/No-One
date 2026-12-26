@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.PrintStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.lang.reflect.Array;
@@ -22,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.jar.Attributes;
 import java.util.jar.Manifest;
 import java.util.zip.CRC32;
@@ -46,6 +48,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
     private static final int MAX_RATIO = 100;
     private static final int MAX_PAGE_LIMIT = 500;
     private static final int MAX_RESULT_BYTES = 160 * 1024;
+    private static final int MAX_STREAM_CAPTURE_BYTES = 256 * 1024;
     private static final int MAX_STACK_BYTES = 64 * 1024;
     private static final int DEFAULT_TIMEOUT_MS = 10000;
     private static final int MAX_TIMEOUT_MS = 60000;
@@ -56,6 +59,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
     private static final Method NIO_PATH_TO_REAL;
     private static final Method NIO_FILES_IS_SYMLINK;
     private static final Object NIO_EMPTY_LINK_OPTS;
+    private static final ReentrantLock LOCAL_CAPTURE_LOCK = new ReentrantLock();
 
     static {
         Method f2p = null;
@@ -104,6 +108,8 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
     private final String workerMethod;
     private final boolean workerIsMain;
     private List workerArgStrings;
+    private Object captureHost;
+    private Object captureSlot;
     private boolean workerFinished;
     private boolean countedAsHung;
     private volatile boolean workerDone;
@@ -967,25 +973,83 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         int timeoutMs = parseTimeoutMs(argString(args, "timeout_ms", ""));
 
         JavaCodeExecJarHostPlugin worker = new JavaCodeExecJarHostPlugin(this, jar, className, methodName, isMain, argList);
-        Thread t = new Thread(worker, isMain ? "noone-jar-main" : "noone-jar-invoke");
-        t.setDaemon(true);
-        t.start();
-        try {
-            t.join((long) timeoutMs);
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            try { t.interrupt(); } catch (Throwable ignored) {}
-            worker.clearWorkerInputs();
-            setErr(out, "execution_interrupted", "interrupted waiting for JAR invocation");
-            return;
-        }
-
+        Thread t = null;
+        Object[] captureSnap = null;
+        boolean hostCapture = false;
+        Object hostCaptureSlot = null;
+        boolean localCapture = false;
+        PrintStream localOrigOut = null;
+        PrintStream localOrigErr = null;
+        PrintStream localCapOut = null;
+        PrintStream localCapErr = null;
+        ByteArrayOutputStream localOutBuf = null;
+        ByteArrayOutputStream localErrBuf = null;
+        boolean interrupted = false;
         boolean timedOut = false;
-        synchronized (hungLock) {
-            if (!worker.workerFinished && !worker.workerDone) {
-                timedOut = true;
-                worker.countedAsHung = true;
-                hungThreads++;
+
+        try {
+            if (host != null) {
+                Object[] slotHolder = new Object[1];
+                try {
+                    if (host.equals(new Object[]{"stream_capture_create", slotHolder})
+                            && slotHolder[0] instanceof Object[]) {
+                        hostCaptureSlot = slotHolder[0];
+                        hostCapture = true;
+                    }
+                } catch (Throwable ignored) {}
+            }
+            if (!hostCapture) {
+                LOCAL_CAPTURE_LOCK.lock();
+                localCapture = true;
+                localOrigOut = System.out;
+                localOrigErr = System.err;
+                localOutBuf = new ByteArrayOutputStream();
+                localErrBuf = new ByteArrayOutputStream();
+                try {
+                    localCapOut = new PrintStream(localOutBuf, true, "UTF-8");
+                    localCapErr = new PrintStream(localErrBuf, true, "UTF-8");
+                } catch (Throwable ignored) {
+                    localCapOut = new PrintStream(localOutBuf, true);
+                    localCapErr = new PrintStream(localErrBuf, true);
+                }
+                System.setOut(localCapOut);
+                System.setErr(localCapErr);
+            }
+
+            worker.captureHost = hostCapture ? host : null;
+            worker.captureSlot = hostCapture ? hostCaptureSlot : null;
+
+            t = new Thread(worker, isMain ? "app-jar-main" : "app-jar-invoke");
+            t.setDaemon(true);
+            t.start();
+            try {
+                t.join((long) timeoutMs);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                interrupted = true;
+                try { t.interrupt(); } catch (Throwable ignored) {}
+            }
+            if (!interrupted) {
+                synchronized (hungLock) {
+                    if (!worker.workerFinished && !worker.workerDone) {
+                        timedOut = true;
+                        worker.countedAsHung = true;
+                        hungThreads++;
+                    }
+                }
+            }
+        } finally {
+            if (hostCapture) {
+                captureSnap = finishHostStreamCapture(host, hostCaptureSlot);
+            } else if (localCapture) {
+                try { if (localCapOut != null) localCapOut.flush(); } catch (Throwable ignored) {}
+                try { if (localCapErr != null) localCapErr.flush(); } catch (Throwable ignored) {}
+                byte[] ob = localOutBuf != null ? localOutBuf.toByteArray() : new byte[0];
+                byte[] eb = localErrBuf != null ? localErrBuf.toByteArray() : new byte[0];
+                captureSnap = new Object[]{ob, eb, Integer.valueOf(ob.length), Integer.valueOf(eb.length)};
+                try { System.setOut(localOrigOut); } catch (Throwable ignored) {}
+                try { System.setErr(localOrigErr); } catch (Throwable ignored) {}
+                try { LOCAL_CAPTURE_LOCK.unlock(); } catch (Throwable ignored) {}
             }
         }
 
@@ -993,15 +1057,28 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         out.put("jar_id", targetJarId);
         out.put("class_name", className);
         out.put("method", methodName);
-        if (timedOut) {
-            try { t.interrupt(); } catch (Throwable ignored) {}
+        if (interrupted) {
             worker.clearWorkerInputs();
+            String interruptedTrunc = emitCapturedStreams(out, captureSnap, "0");
+            out.put("truncated", interruptedTrunc);
+            setErr(out, "execution_interrupted", "interrupted waiting for JAR invocation");
+            return;
+        }
+        if (timedOut) {
+            if (t != null) {
+                try { t.interrupt(); } catch (Throwable ignored) {}
+            }
+            worker.clearWorkerInputs();
+            String timeoutTrunc = emitCapturedStreams(out, captureSnap, "0");
+            out.put("truncated", timeoutTrunc);
             out.put("timed_out", "1");
             setErr(out, "execution_timeout", "JAR execution timed out after " + timeoutMs + " ms (daemon thread interrupted)");
             return;
         }
         worker.clearWorkerInputs();
         if (!worker.workerOk) {
+            String errTrunc = emitCapturedStreams(out, captureSnap, "0");
+            out.put("truncated", errTrunc);
             if (worker.workerExClass != null) out.put("exception_class", worker.workerExClass);
             if (worker.workerExMsg != null) out.put("exception_message", worker.workerExMsg);
             if (worker.workerStack != null) out.put("stack_trace", worker.workerStack);
@@ -1018,13 +1095,105 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             res = truncateUtf8(res, MAX_RESULT_BYTES);
             truncated = "1";
         }
+        truncated = emitCapturedStreams(out, captureSnap, truncated);
         out.put("ok", "1");
         out.put("result", res);
         out.put("result_type", worker.workerResultType != null ? worker.workerResultType : "void");
         out.put("truncated", truncated);
     }
 
+    private static Object[] finishHostStreamCapture(Object host, Object slot) {
+        if (host == null || slot == null) return null;
+        Object[] snap = new Object[4];
+        try {
+            if (host.equals(new Object[]{"stream_capture_finish", slot, snap})) {
+                return snap;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static byte[] captureSnapshotBytes(Object[] snap, int index) {
+        if (snap == null || snap.length <= index || !(snap[index] instanceof byte[])) {
+            return new byte[0];
+        }
+        return (byte[]) snap[index];
+    }
+
+    private static int captureSnapshotTotal(Object[] snap, int index, int fallback) {
+        if (snap != null && snap.length > index && snap[index] instanceof Number) {
+            return ((Number) snap[index]).intValue();
+        }
+        return fallback;
+    }
+
+    private static String decodeUtf8Capped(byte[] data) {
+        if (data == null || data.length == 0) return "";
+        int end = data.length;
+        int i = end - 1;
+        int cont = 0;
+        while (i >= 0 && cont < 3 && (data[i] & 0xC0) == 0x80) {
+            i--;
+            cont++;
+        }
+        if (i >= 0) {
+            int lead = data[i] & 0xFF;
+            int expected = 0;
+            if (lead >= 0xC2 && lead <= 0xDF) expected = 2;
+            else if (lead >= 0xE0 && lead <= 0xEF) expected = 3;
+            else if (lead >= 0xF0 && lead <= 0xF4) expected = 4;
+            else if (lead < 0x80) expected = 1;
+            if (expected > 0 && (end - i) < expected) {
+                end = i;
+            }
+        }
+        try {
+            return new String(data, 0, end, "UTF-8");
+        } catch (Throwable ignored) {
+            return new String(data, 0, end);
+        }
+    }
+
+    private static String emitCapturedStreams(Map out, Object[] snap, String truncated) {
+        String trunc = truncated == null ? "0" : truncated;
+        byte[] outBytes = captureSnapshotBytes(snap, 0);
+        byte[] errBytes = captureSnapshotBytes(snap, 1);
+        int outTotal = captureSnapshotTotal(snap, 2, outBytes.length);
+        int errTotal = captureSnapshotTotal(snap, 3, errBytes.length);
+        if (outTotal < outBytes.length) outTotal = outBytes.length;
+        if (errTotal < errBytes.length) errTotal = errBytes.length;
+
+        boolean outTruncated = outBytes.length > MAX_STREAM_CAPTURE_BYTES || outTotal > MAX_STREAM_CAPTURE_BYTES;
+        if (outBytes.length > MAX_STREAM_CAPTURE_BYTES) {
+            byte[] cut = new byte[MAX_STREAM_CAPTURE_BYTES];
+            System.arraycopy(outBytes, 0, cut, 0, MAX_STREAM_CAPTURE_BYTES);
+            outBytes = cut;
+        }
+        out.put("stdout", decodeUtf8Capped(outBytes));
+        out.put("stdout_total_bytes", String.valueOf(outTotal));
+        out.put("stdout_truncated", outTruncated ? "1" : "0");
+        if (outTruncated) trunc = "1";
+
+        boolean errTruncated = errBytes.length > MAX_STREAM_CAPTURE_BYTES || errTotal > MAX_STREAM_CAPTURE_BYTES;
+        if (errBytes.length > MAX_STREAM_CAPTURE_BYTES) {
+            byte[] cut = new byte[MAX_STREAM_CAPTURE_BYTES];
+            System.arraycopy(errBytes, 0, cut, 0, MAX_STREAM_CAPTURE_BYTES);
+            errBytes = cut;
+        }
+        out.put("stderr", decodeUtf8Capped(errBytes));
+        out.put("stderr_total_bytes", String.valueOf(errTotal));
+        out.put("stderr_truncated", errTruncated ? "1" : "0");
+        if (errTruncated) trunc = "1";
+
+        return trunc;
+    }
+
     public void run() {
+        Object capHost = this.captureHost;
+        Object capSlot = this.captureSlot;
+        if (capHost != null && capSlot != null) {
+            try { capHost.equals(new Object[]{"stream_capture_bind", capSlot}); } catch (Throwable ignored) {}
+        }
         ClassLoader prevTccl = Thread.currentThread().getContextClassLoader();
         try {
             List localArgs;
@@ -1133,6 +1302,9 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
                         this.countedAsHung = false;
                     }
                 }
+            }
+            if (capHost != null && capSlot != null) {
+                try { capHost.equals(new Object[]{"stream_capture_unbind", capSlot}); } catch (Throwable ignored) {}
             }
             workerDone = true;
         }

@@ -96,6 +96,15 @@ public sealed class NoOneMuxEngine
         public ushort End;
     }
 
+    private sealed class ScopedRule
+    {
+        public bool Allow;
+        public int TargetKind;
+        public CidrRule Cidr;
+        public string DomainSuffix;
+        public PortRange[] Ports;
+    }
+
     private sealed class TunnelPolicy
     {
         public ushort Epoch;
@@ -106,9 +115,12 @@ public sealed class NoOneMuxEngine
         public PortRange[] AllowPorts;
         public PortRange[] DenyPorts;
         public byte Flags;
+        public ScopedRule[] ScopedRules;
 
-        public bool IsAllowed(IPAddress ip, ushort port)
+        public bool IsAllowed(string host, IPAddress ip, ushort port)
         {
+            if ((Flags & 0x04) != 0 || ScopedRules != null)
+                return IsScopedAllowed(host, ip, port);
             if (DenyPorts != null)
             {
                 for (int i = 0; i < DenyPorts.Length; i++)
@@ -156,6 +168,98 @@ public sealed class NoOneMuxEngine
                 if (!ipOk) return false;
             }
             return true;
+        }
+
+        private bool IsScopedAllowed(string host, IPAddress ip, ushort port)
+        {
+            byte[] v4 = null;
+            byte[] v6 = null;
+            if (ip.AddressFamily == AddressFamily.InterNetwork)
+            {
+                v4 = ip.GetAddressBytes();
+                v6 = new byte[16];
+                v6[10] = 0xFF;
+                v6[11] = 0xFF;
+                Buffer.BlockCopy(v4, 0, v6, 12, 4);
+            }
+            else if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                v6 = ip.GetAddressBytes();
+                if (IsIPv4Mapped(v6))
+                {
+                    v4 = new byte[4];
+                    Buffer.BlockCopy(v6, 12, v4, 0, 4);
+                }
+            }
+            else
+            {
+                return false;
+            }
+
+            string hostLower = "";
+            if (!string.IsNullOrEmpty(host))
+            {
+                string trimmed = host.Trim();
+                IPAddress literal;
+                if (trimmed.Length > 0 && !IPAddress.TryParse(trimmed, out literal))
+                {
+                    if (trimmed.EndsWith(".")) trimmed = trimmed.Substring(0, trimmed.Length - 1);
+                    hostLower = trimmed.ToLowerInvariant();
+                }
+            }
+
+            int count = ScopedRules == null ? 0 : ScopedRules.Length;
+            for (int i = 0; i < count; i++)
+            {
+                ScopedRule rule = ScopedRules[i];
+                if (!rule.Allow && MatchScopedRule(rule, hostLower, v4, v6, port)) return false;
+            }
+            if ((Flags & 0x08) == 0) return true;
+
+            bool hasTargetAllow = false;
+            bool hasPortOnlyAllow = false;
+            bool targetAllowMatched = false;
+            bool portOnlyAllowMatched = false;
+            for (int i = 0; i < count; i++)
+            {
+                ScopedRule rule = ScopedRules[i];
+                if (!rule.Allow) continue;
+                if (rule.TargetKind == 0)
+                {
+                    hasPortOnlyAllow = true;
+                    if (MatchScopedRule(rule, hostLower, v4, v6, port)) portOnlyAllowMatched = true;
+                    continue;
+                }
+                hasTargetAllow = true;
+                if (MatchScopedRule(rule, hostLower, v4, v6, port)) targetAllowMatched = true;
+            }
+            if (hasTargetAllow && !targetAllowMatched) return false;
+            if (hasPortOnlyAllow && !portOnlyAllowMatched) return false;
+            return hasTargetAllow || hasPortOnlyAllow;
+        }
+
+        private static bool MatchScopedRule(ScopedRule rule, string hostLower, byte[] v4, byte[] v6, ushort port)
+        {
+            if (rule.Ports != null && rule.Ports.Length > 0)
+            {
+                bool portOk = false;
+                for (int i = 0; i < rule.Ports.Length; i++)
+                    if (port >= rule.Ports[i].Start && port <= rule.Ports[i].End) { portOk = true; break; }
+                if (!portOk) return false;
+            }
+            if (rule.TargetKind == 0) return true;
+            if (rule.TargetKind == 1)
+                return v4 != null && rule.Cidr != null && MatchPrefix(v4, rule.Cidr.Network, rule.Cidr.PrefixLen);
+            if (rule.TargetKind == 2)
+                return v6 != null && rule.Cidr != null && MatchPrefix(v6, rule.Cidr.Network, rule.Cidr.PrefixLen);
+            if (rule.TargetKind == 3)
+                return hostLower.Length > 0 && hostLower == rule.DomainSuffix;
+            if (rule.TargetKind == 4)
+            {
+                string suffix = rule.DomainSuffix;
+                return hostLower.Length > 0 && (hostLower == suffix || hostLower.EndsWith("." + suffix));
+            }
+            return false;
         }
 
         private static bool IsIPv4Mapped(byte[] v6)
@@ -1057,7 +1161,79 @@ public sealed class NoOneMuxEngine
         if (!ReadCidrList(data, ref pos, 16, 128, out p.DenyV6)) return null;
         if (!ReadPortList(data, ref pos, out p.AllowPorts)) return null;
         if (!ReadPortList(data, ref pos, out p.DenyPorts)) return null;
-        if (pos == data.Length - 1) p.Flags = data[pos++];
+        if (pos < data.Length) p.Flags = data[pos++];
+        if ((p.Flags & 0x04) != 0)
+        {
+            if (pos + 2 > data.Length) return null;
+            int ruleCount = ReadBE16(data, pos); pos += 2;
+            p.ScopedRules = new ScopedRule[ruleCount];
+            for (int i = 0; i < ruleCount; i++)
+            {
+                if (pos >= data.Length) return null;
+                byte hdr = data[pos++];
+                bool allow = (hdr & 0x01) != 0;
+                int kind = (hdr >> 1) & 0x07;
+                CidrRule cidr = null;
+                string domain = null;
+                if (kind == 1)
+                {
+                    if (pos + 5 > data.Length) return null;
+                    byte[] net = new byte[4];
+                    Buffer.BlockCopy(data, pos, net, 0, 4);
+                    int prefix = data[pos + 4];
+                    pos += 5;
+                    if (prefix > 32) return null;
+                    cidr = new CidrRule { Network = net, PrefixLen = prefix };
+                }
+                else if (kind == 2)
+                {
+                    if (pos + 17 > data.Length) return null;
+                    byte[] net = new byte[16];
+                    Buffer.BlockCopy(data, pos, net, 0, 16);
+                    int prefix = data[pos + 16];
+                    pos += 17;
+                    if (prefix > 128) return null;
+                    cidr = new CidrRule { Network = net, PrefixLen = prefix };
+                }
+                else if (kind == 3 || kind == 4)
+                {
+                    if (pos >= data.Length) return null;
+                    int slen = data[pos++];
+                    if (slen < 1 || slen > 253 || pos + slen > data.Length) return null;
+                    for (int j = 0; j < slen; j++)
+                    {
+                        byte c = data[pos + j];
+                        if (c <= 0x20 || c >= 0x7F) return null;
+                    }
+                    domain = Encoding.ASCII.GetString(data, pos, slen).ToLowerInvariant();
+                    pos += slen;
+                }
+                else if (kind != 0)
+                {
+                    return null;
+                }
+                if (pos + 2 > data.Length) return null;
+                int portCount = ReadBE16(data, pos); pos += 2;
+                if (pos + portCount * 4 > data.Length) return null;
+                PortRange[] ports = new PortRange[portCount];
+                for (int j = 0; j < portCount; j++)
+                {
+                    ushort start = ReadBE16(data, pos);
+                    ushort end = ReadBE16(data, pos + 2);
+                    pos += 4;
+                    if (start > end) return null;
+                    ports[j] = new PortRange { Start = start, End = end };
+                }
+                p.ScopedRules[i] = new ScopedRule
+                {
+                    Allow = allow,
+                    TargetKind = kind,
+                    Cidr = cidr,
+                    DomainSuffix = domain,
+                    Ports = ports
+                };
+            }
+        }
         if (pos != data.Length) return null;
         return p;
     }
@@ -1276,7 +1452,7 @@ public sealed class NoOneMuxEngine
             List<IPAddress> allowed = new List<IPAddress>();
             for (int i = 0; i < candidates.Count; i++)
             {
-                if (policy == null || policy.IsAllowed(candidates[i], port)) allowed.Add(candidates[i]);
+                if (policy == null || policy.IsAllowed(host, candidates[i], port)) allowed.Add(candidates[i]);
             }
             if (allowed.Count == 0) { SendReset(entry, stream.Id, ErrDenied, "target denied by tunnel policy"); return; }
 
@@ -1374,7 +1550,7 @@ public sealed class NoOneMuxEngine
 
             List<IPAddress> allowed = new List<IPAddress>();
             for (int i = 0; i < candidates.Count; i++)
-                if (policy == null || policy.IsAllowed(candidates[i], port)) allowed.Add(candidates[i]);
+                if (policy == null || policy.IsAllowed(host, candidates[i], port)) allowed.Add(candidates[i]);
             if (allowed.Count == 0) { SendReset(entry, stream.Id, ErrDenied, "target denied by tunnel policy"); return; }
 
             ushort lastErr = ErrConnectFailed;
@@ -1937,7 +2113,7 @@ public sealed class NoOneMuxEngine
                 string parent = Path.GetDirectoryName(path);
                 if (string.IsNullOrEmpty(parent) || !Directory.Exists(parent))
                     return SendReset(entry, stream.Id, ErrIoFailed, "parent directory does not exist");
-                stream.TemporaryPath = Path.Combine(parent, ".noone-upload-" + Guid.NewGuid().ToString("N") + ".tmp");
+                stream.TemporaryPath = Path.Combine(parent, ".upl-" + Guid.NewGuid().ToString("N") + ".tmp");
                 stream.Upload = new FileStream(stream.TemporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                 stream.Path = path;
                 if (!final && stream.ReceiveWindow < UploadReceiveWindow)

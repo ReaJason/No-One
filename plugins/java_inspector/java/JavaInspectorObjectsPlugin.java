@@ -5,14 +5,17 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.lang.ref.WeakReference;
 import java.net.URI;
 import java.security.ProtectionDomain;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
@@ -32,6 +35,12 @@ import java.util.zip.GZIPOutputStream;
 public final class JavaInspectorObjectsPlugin {
 
     private static final int MAX_JSON_CHARS = 700000;
+    private static final int MAX_OBJECT_HANDLES = 256;
+    private static final long OBJECT_HANDLE_TTL_MS = 10L * 60L * 1000L;
+    private static final String HANDLE_HEX = "0123456789abcdef";
+    private static final SecureRandom HANDLE_RANDOM = new SecureRandom();
+    private volatile Object hostBridge;
+    private final Map localObjectHandles = new LinkedHashMap(64, 0.75f, true);
 
     public boolean equals(Object obj) {
         if (obj == this) return true;
@@ -39,6 +48,10 @@ public final class JavaInspectorObjectsPlugin {
         Object[] ctx = (Object[]) obj;
         if (ctx.length < 1 || !(ctx[0] instanceof String)) return false;
         String action = (String) ctx[0];
+        if ("host_bind".equals(action)) {
+            if (ctx.length >= 2) this.hostBridge = ctx[1];
+            return true;
+        }
         if ("close".equals(action)) return true;
         if (!"exec".equals(action)) return false;
         if (ctx.length < 3 || !(ctx[1] instanceof Map) || !(ctx[2] instanceof Map)) return false;
@@ -46,7 +59,7 @@ public final class JavaInspectorObjectsPlugin {
         return true;
     }
 
-    private static void runExec(Map args, Map out) {
+    private void runExec(Map args, Map out) {
         String action = argStr(args, "action", "roots").trim().toLowerCase(Locale.ENGLISH);
         if (action.length() == 0) action = "roots";
         try {
@@ -169,7 +182,7 @@ public final class JavaInspectorObjectsPlugin {
         writeGzipJson(out, json.toString(), false, "");
     }
 
-    private static void handleSearch(Map args, Map out) {
+    private void handleSearch(Map args, Map out) {
         long startMs = System.currentTimeMillis();
         String rootKind = argStr(args, "root_kind", "").trim().toLowerCase(Locale.ENGLISH);
         if (rootKind.length() == 0) {
@@ -257,9 +270,23 @@ public final class JavaInspectorObjectsPlugin {
             if (matches) {
                 String pathDisp = formatPathDisplay(path);
                 String refPreview = isScalar ? "" : refPreview(cur);
+                String hitLoaderId = loaderId(cls.getClassLoader());
+                String identityHex = "";
+                String objectHandle = "";
+                long handleExpiresAtMs = 0L;
+                if (!isScalar) {
+                    identityHex = Integer.toHexString(System.identityHashCode(cur));
+                    Object[] handleMeta = registerObjectHandle(cur, hitLoaderId, cls.getName());
+                    if (handleMeta != null && handleMeta.length > 0 && handleMeta[0] != null) {
+                        objectHandle = String.valueOf(handleMeta[0]);
+                        if (handleMeta.length > 1 && handleMeta[1] instanceof Number) {
+                            handleExpiresAtMs = ((Number) handleMeta[1]).longValue();
+                        }
+                    }
+                }
                 results.add(new Object[] {
                         cls.getName(),
-                        loaderId(cls.getClassLoader()),
+                        hitLoaderId,
                         fieldName,
                         pathDisp,
                         path,
@@ -267,9 +294,12 @@ public final class JavaInspectorObjectsPlugin {
                         scalarVal,
                         refPreview,
                         Boolean.valueOf(valTrunc),
-                        nodeInaccessible
+                        nodeInaccessible,
+                        identityHex,
+                        objectHandle,
+                        objectHandle.length() > 0 ? new Long(handleExpiresAtMs) : null
                 });
-                approxJsonLen += 200 + pathDisp.length() + scalarVal.length();
+                approxJsonLen += 240 + pathDisp.length() + scalarVal.length() + identityHex.length() + objectHandle.length();
                 if (results.size() >= maxResults) {
                     truncated = true;
                     truncatedReason = "max_results";
@@ -422,6 +452,16 @@ public final class JavaInspectorObjectsPlugin {
             resultsBuf.append(",\"value\":"); appendJsonStr(resultsBuf, (String) r[6]);
             resultsBuf.append(",\"reference_preview\":"); appendJsonStr(resultsBuf, (String) r[7]);
             resultsBuf.append(",\"value_truncated\":").append(((Boolean) r[8]).booleanValue());
+            if (!isSc) {
+                resultsBuf.append(",\"identity_hash_hex\":"); appendJsonStr(resultsBuf, r[10] != null ? (String) r[10] : "");
+                String handleId = r[11] != null ? (String) r[11] : "";
+                if (handleId.length() > 0) {
+                    resultsBuf.append(",\"object_handle\":"); appendJsonStr(resultsBuf, handleId);
+                    if (r[12] instanceof Number) {
+                        resultsBuf.append(",\"object_handle_expires_at_ms\":").append(((Number) r[12]).longValue());
+                    }
+                }
+            }
             resultsBuf.append(",\"inaccessible_fields\":[");
             List hitInacc = (List) r[9];
             if (hitInacc != null) {
@@ -450,7 +490,7 @@ public final class JavaInspectorObjectsPlugin {
         writeGzipJson(out, json.toString(), truncated, truncatedReason);
     }
 
-    private static void handleInspect(Map args, Map out) {
+    private void handleInspect(Map args, Map out) {
         String rootKind = argStr(args, "root_kind", "").trim().toLowerCase(Locale.ENGLISH);
         if (rootKind.length() == 0) {
             setErr(out, "invalid_argument", "root_kind is required");
@@ -493,6 +533,8 @@ public final class JavaInspectorObjectsPlugin {
         boolean isSc = isScalarObject(target);
         String scVal = "";
         boolean scTrunc = false;
+        String targetLoaderId = loaderId(cls.getClassLoader());
+        Object[] rootHandleMeta = null;
         if (isSc) {
             String raw = scalarToString(target);
             if (raw.length() > maxStrLen) {
@@ -501,14 +543,22 @@ public final class JavaInspectorObjectsPlugin {
             } else {
                 scVal = raw;
             }
+        } else {
+            rootHandleMeta = registerObjectHandle(target, targetLoaderId, cls.getName());
         }
 
         List inaccessible = new ArrayList();
         StringBuffer json = new StringBuffer(2048);
         json.append('{');
         json.append("\"class_name\":"); appendJsonStr(json, cls.getName());
-        json.append(",\"loader_id\":"); appendJsonStr(json, loaderId(cls.getClassLoader()));
+        json.append(",\"loader_id\":"); appendJsonStr(json, targetLoaderId);
         json.append(",\"identity_hash_hex\":"); appendJsonStr(json, Integer.toHexString(System.identityHashCode(target)));
+        if (!isSc && rootHandleMeta != null && rootHandleMeta.length > 0 && rootHandleMeta[0] != null) {
+            json.append(",\"object_handle\":"); appendJsonStr(json, String.valueOf(rootHandleMeta[0]));
+            if (rootHandleMeta.length > 1 && rootHandleMeta[1] instanceof Number) {
+                json.append(",\"object_handle_expires_at_ms\":").append(((Number) rootHandleMeta[1]).longValue());
+            }
+        }
         json.append(",\"is_scalar\":").append(isSc);
         json.append(",\"value\":"); appendJsonStr(json, scVal);
         json.append(",\"value_truncated\":").append(scTrunc);
@@ -1356,6 +1406,93 @@ public final class JavaInspectorObjectsPlugin {
         ClassLoader p = safeParent(cl);
         int parentHash = p != null ? System.identityHashCode(p) : 0;
         return cl.getClass().getName() + "@" + Integer.toHexString(hash) + ":" + Integer.toHexString(parentHash);
+    }
+
+    private Object[] registerObjectHandle(Object target, String loaderId, String className) {
+        if (target == null) return null;
+        if (hostBridge != null) {
+            Object[] meta = new Object[2];
+            try {
+                if (hostBridge.equals(new Object[]{"register_object_handle", target, loaderId, className, meta})) {
+                    return meta;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return registerLocalObjectHandle(target, loaderId, className);
+    }
+
+    private Object[] registerLocalObjectHandle(Object target, String loaderId, String className) {
+        if (target == null) return null;
+        long now = System.currentTimeMillis();
+        long expiresAtMs = now + OBJECT_HANDLE_TTL_MS;
+        synchronized (localObjectHandles) {
+            purgeLocalObjectHandlesLocked(now);
+            String existingId = null;
+            Object[] existingEntry = null;
+            for (Iterator it = localObjectHandles.entrySet().iterator(); it.hasNext();) {
+                Map.Entry e = (Map.Entry) it.next();
+                Object[] entry = (Object[]) e.getValue();
+                if (entry == null || entry.length < 1 || !(entry[0] instanceof WeakReference)) continue;
+                Object current = ((WeakReference) entry[0]).get();
+                if (current == target) {
+                    existingId = String.valueOf(e.getKey());
+                    existingEntry = entry;
+                    break;
+                }
+            }
+            if (existingEntry != null) {
+                existingEntry[1] = new Long(expiresAtMs);
+                localObjectHandles.remove(existingId);
+                localObjectHandles.put(existingId, existingEntry);
+                return new Object[]{existingId, new Long(expiresAtMs)};
+            }
+            while (localObjectHandles.size() >= MAX_OBJECT_HANDLES) {
+                Iterator it = localObjectHandles.keySet().iterator();
+                if (!it.hasNext()) break;
+                it.next();
+                it.remove();
+            }
+            String handleId;
+            do {
+                handleId = "obj_" + localHandleRandomHex(8);
+            } while (localObjectHandles.containsKey(handleId));
+            localObjectHandles.put(handleId, new Object[]{
+                new WeakReference(target),
+                new Long(expiresAtMs),
+                loaderId == null ? "" : loaderId,
+                className == null ? "" : className,
+                new Integer(System.identityHashCode(target))
+            });
+            return new Object[]{handleId, new Long(expiresAtMs)};
+        }
+    }
+
+    private void purgeLocalObjectHandlesLocked(long now) {
+        for (Iterator it = localObjectHandles.entrySet().iterator(); it.hasNext();) {
+            Map.Entry e = (Map.Entry) it.next();
+            Object[] entry = (Object[]) e.getValue();
+            if (entry == null || entry.length < 2 || !(entry[0] instanceof WeakReference) || !(entry[1] instanceof Long)) {
+                it.remove();
+                continue;
+            }
+            Object target = ((WeakReference) entry[0]).get();
+            long expiresAtMs = ((Long) entry[1]).longValue();
+            if (target == null || expiresAtMs <= now) {
+                it.remove();
+            }
+        }
+    }
+
+    private static String localHandleRandomHex(int nBytes) {
+        byte[] buf = new byte[nBytes];
+        HANDLE_RANDOM.nextBytes(buf);
+        StringBuffer sb = new StringBuffer(buf.length * 2);
+        for (int i = 0; i < buf.length; i++) {
+            int v = buf[i] & 0xff;
+            sb.append(HANDLE_HEX.charAt(v >>> 4));
+            sb.append(HANDLE_HEX.charAt(v & 0x0f));
+        }
+        return sb.toString();
     }
 
     private static void writeGzipJson(Map out, String json, boolean truncated, String truncatedReason) {

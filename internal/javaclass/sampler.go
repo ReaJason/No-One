@@ -31,13 +31,13 @@ var (
 	reDomain = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
 
 	packagePrefixes = []string{
-		"org.springframework.foundation.support",
-		"org.apache.platform.runtime",
-		"org.apache.commons.foundation.internal",
-		"com.fasterxml.jackson.runtime.support",
-		"com.google.gson.platform.internal",
-		"ch.qos.logback.foundation.runtime",
-		"org.slf4j.utils",
+		"org.springframework.util.support",
+		"org.apache.coyote.support",
+		"org.apache.commons.logging.impl",
+		"com.fasterxml.jackson.core.util",
+		"com.google.gson.internal.bind",
+		"ch.qos.logback.core.spi",
+		"org.slf4j.helpers",
 	}
 
 	javaKeywords = map[string]struct{}{

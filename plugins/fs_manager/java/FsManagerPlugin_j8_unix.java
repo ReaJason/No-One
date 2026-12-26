@@ -144,7 +144,7 @@ public final class FsManagerPlugin_j8_unix {
             Files.createDirectories(parent);
         }
         Set mode = targetModeOrDefault(target);
-        Path temporary = Files.createTempFile(parent != null ? parent : Paths.get("/tmp"), ".noone-stream-", ".part", ATTR_0600);
+        Path temporary = Files.createTempFile(parent != null ? parent : Paths.get("/tmp"), ".fs-stream-", ".part", ATTR_0600);
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         OutputStream output = null;
         boolean committed = false;
@@ -413,7 +413,7 @@ public final class FsManagerPlugin_j8_unix {
         Path dirForTmp = parent != null ? parent : Paths.get(".");
         boolean staged = false;
         if (Files.isWritable(dirForTmp)) {
-            Path tmp = Files.createTempFile(dirForTmp, ".noone-write-", ".part", ATTR_0600);
+            Path tmp = Files.createTempFile(dirForTmp, ".fs-write-", ".part", ATTR_0600);
             try {
                 if (content.length > 0) Files.write(tmp, content, StandardOpenOption.WRITE);
                 moveFile(tmp, target, true, true);
@@ -443,7 +443,7 @@ public final class FsManagerPlugin_j8_unix {
             putErr(out, "invalid_argument", "invalid upload_id");
             return;
         }
-        Path tmpFile = Paths.get(System.getProperty("java.io.tmpdir", "/tmp"), "noone-upload-".concat(uploadId).concat(".part"));
+        Path tmpFile = Paths.get(System.getProperty("java.io.tmpdir", "/tmp"), ".upl-".concat(uploadId).concat(".part"));
         if ("1".equals(argStr(args, "abort", "0"))) {
             if (!Files.isSymbolicLink(tmpFile)) deleteQuietly(tmpFile);
             putOk(out, null);
@@ -568,7 +568,7 @@ public final class FsManagerPlugin_j8_unix {
                     return;
                 }
                 Path parent = target.getParent();
-                Path localTmp = Files.createTempFile(parent != null ? parent : Paths.get("."), ".noone-tmp-", ".part", ATTR_0600);
+                Path localTmp = Files.createTempFile(parent != null ? parent : Paths.get("."), ".fs-tmp-", ".part", ATTR_0600);
                 try {
                     Files.copy(tmpFile, localTmp, StandardCopyOption.REPLACE_EXISTING);
                     moveFile(localTmp, target, true, overwrite);

@@ -1059,7 +1059,9 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
             return Boolean.valueOf(proxy == args[0]);
         }
         if ("hashCode".equals(method.getName())) return Integer.valueOf(System.identityHashCode(proxy));
-        if ("toString".equals(method.getName())) return "NoOneNettyMux";
+        if ("toString".equals(method.getName())) {
+            return proxy.getClass().getName() + "@" + Integer.toHexString(System.identityHashCode(proxy));
+        }
         return null;
     }
 
@@ -1077,7 +1079,7 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
                         java.util.concurrent.TimeUnit.SECONDS,
                         new java.util.concurrent.LinkedBlockingQueue<Runnable>(256),
                         task -> {
-                            Thread thread = new Thread(task, "noone-netty-worker");
+                            Thread thread = new Thread(task, "nio-bridge-worker");
                             thread.setDaemon(true);
                             thread.setContextClassLoader(applicationLoader);
                             return thread;

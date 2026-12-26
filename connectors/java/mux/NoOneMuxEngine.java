@@ -562,10 +562,10 @@ public final class NoOneMuxEngine implements Runnable {
         }
         if (!muxWrite(s, (byte[]) packOut[0])) return false;
         s.handshakeDone = true;
-        Thread senderThread = new Thread(new NoOneMuxEngine(this, s, ROLE_SENDER), "NoOne-Mux-Sender-" + s.sessionId.substring(0, 8));
+        Thread senderThread = new Thread(new NoOneMuxEngine(this, s, ROLE_SENDER), "nio-mux-sender-" + s.sessionId.substring(0, 8));
         senderThread.setDaemon(true);
         senderThread.start();
-        Thread selectorThread = new Thread(new NoOneMuxEngine(this, s, ROLE_SELECTOR), "NoOne-Mux-Selector-" + s.sessionId.substring(0, 8));
+        Thread selectorThread = new Thread(new NoOneMuxEngine(this, s, ROLE_SELECTOR), "nio-mux-selector-" + s.sessionId.substring(0, 8));
         selectorThread.setDaemon(true);
         selectorThread.start();
         return true;
@@ -833,7 +833,7 @@ public final class NoOneMuxEngine implements Runnable {
                 abortStreamLocal(s, st, true, ERR_DNS_FAILED, "address family mismatch");
                 return;
             }
-            if (!checkPolicyAllowed(s.policySnapshot, literal, port)) {
+            if (!checkPolicyAllowed(s.policySnapshot, host, literal, port)) {
                 abortStreamLocal(s, st, true, ERR_DENIED, "target denied by policy");
                 return;
             }
@@ -951,7 +951,7 @@ public final class NoOneMuxEngine implements Runnable {
                         String[] val = validateUpload(st);
                         if (val != null) { abortStreamLocal(s, st, true, ERR_INVALID_ARG, val[0] + ": " + val[1]); return; }
                         File dest = new File(stringValue(st.genericArgs.get("path"))).getAbsoluteFile();
-                        File tmp = File.createTempFile(".noone-upload-", ".tmp", dest.getParentFile());
+                        File tmp = File.createTempFile(".upl-", ".tmp", dest.getParentFile());
                         st.uploadTempFile = tmp;
                         st.fileHandle = new FileOutputStream(tmp);
                         st.uploadDigest = newSha256();
@@ -1041,7 +1041,7 @@ public final class NoOneMuxEngine implements Runnable {
         }
         if (spawn) {
             try {
-                Thread t = new Thread(new NoOneMuxEngine(this, s, ROLE_DNS), "NoOne-Mux-DNS-" + s.sessionId.substring(0, 8));
+                Thread t = new Thread(new NoOneMuxEngine(this, s, ROLE_DNS), "nio-mux-resolver-" + s.sessionId.substring(0, 8));
                 t.setDaemon(true);
                 t.start();
             } catch (Throwable err) {
@@ -1084,7 +1084,7 @@ public final class NoOneMuxEngine implements Runnable {
                         if (st.targetFamily == 4 && !(a instanceof Inet4Address)) continue;
                         if (st.targetFamily == 6 && !(a instanceof Inet6Address)) continue;
                         matched.add(a);
-                        if (checkPolicyAllowed(policy, a.getAddress(), st.targetPort)) allowed.add(a);
+                        if (checkPolicyAllowed(policy, st.targetHost, a.getAddress(), st.targetPort)) allowed.add(a);
                     }
                     if (matched.isEmpty()) {
                         abortStreamLocal(s, st, true, ERR_DNS_FAILED, "no matching address family for " + st.targetHost);
@@ -1823,21 +1823,84 @@ public final class NoOneMuxEngine implements Runnable {
             denyPortMin[i] = readBE16(p, off); denyPortMax[i] = readBE16(p, off + 2); off += 4;
         }
         int policyFlags = 0;
-        if (p.length - off == 1) { policyFlags = p[off] & 255; off++; }
-        else if (p.length != off) return null;
+        if (off < p.length) {
+            policyFlags = p[off] & 255;
+            off++;
+        }
+        Object[] scopedRules = null;
+        if ((policyFlags & 0x04) != 0) {
+            if (p.length - off < 2) return null;
+            int scopedCnt = readBE16(p, off); off += 2;
+            scopedRules = new Object[scopedCnt];
+            for (int i = 0; i < scopedCnt; i++) {
+                if (off >= p.length) return null;
+                int hdr = p[off++] & 255;
+                int actionAllow = hdr & 1;
+                int kind = (hdr >>> 1) & 7;
+                int[] scopedV4 = null;
+                long[] scopedV6 = null;
+                String scopedDomain = null;
+                if (kind == 1) {
+                    if (p.length - off < 5) return null;
+                    int ip = readBE32(p, off); int pfx = p[off + 4] & 255; off += 5;
+                    if (pfx > 32) return null;
+                    int mask = pfx == 0 ? 0 : (pfx == 32 ? -1 : (~0 << (32 - pfx)));
+                    scopedV4 = new int[]{ip & mask, mask};
+                } else if (kind == 2) {
+                    if (p.length - off < 17) return null;
+                    long hi = readBE64(p, off), lo = readBE64(p, off + 8); int pfx = p[off + 16] & 255; off += 17;
+                    if (pfx > 128) return null;
+                    long hm = pfx == 0 ? 0L : (pfx >= 64 ? -1L : (~0L << (64 - pfx)));
+                    long lm = pfx <= 64 ? 0L : (pfx == 128 ? -1L : (~0L << (128 - pfx)));
+                    scopedV6 = new long[]{hi & hm, lo & lm, hm, lm};
+                } else if (kind == 3 || kind == 4) {
+                    if (off >= p.length) return null;
+                    int slen = p[off++] & 255;
+                    if (slen < 1 || slen > 253 || p.length - off < slen) return null;
+                    char[] chars = new char[slen];
+                    for (int j = 0; j < slen; j++) {
+                        int c = p[off + j] & 255;
+                        if (c <= 0x20 || c >= 0x7F) return null;
+                        if (c >= 'A' && c <= 'Z') c += 32;
+                        chars[j] = (char) c;
+                    }
+                    scopedDomain = new String(chars);
+                    off += slen;
+                } else if (kind != 0) {
+                    return null;
+                }
+                if (p.length - off < 2) return null;
+                int portCnt = readBE16(p, off); off += 2;
+                if (p.length - off < portCnt * 4) return null;
+                int[] portMin = new int[portCnt], portMax = new int[portCnt];
+                for (int j = 0; j < portCnt; j++) {
+                    portMin[j] = readBE16(p, off); portMax[j] = readBE16(p, off + 2); off += 4;
+                    if (portMin[j] > portMax[j]) return null;
+                }
+                scopedRules[i] = new Object[]{
+                    new Integer(actionAllow), new Integer(kind), scopedV4, scopedV6,
+                    scopedDomain, portMin, portMax
+                };
+            }
+        }
+        if (off != p.length) return null;
         return new Object[]{
             new Integer(epoch), allowV4Nets, allowV4Masks, denyV4Nets, denyV4Masks,
             allowV6HiNet, allowV6LoNet, allowV6HiMask, allowV6LoMask,
             denyV6HiNet, denyV6LoNet, denyV6HiMask, denyV6LoMask,
-            allowPortMin, allowPortMax, denyPortMin, denyPortMax, new Integer(policyFlags)
+            allowPortMin, allowPortMax, denyPortMin, denyPortMax, new Integer(policyFlags), scopedRules
         };
     }
 
-    private static boolean checkPolicyAllowed(Object[] snap, byte[] rawIp, int port) {
+    private static boolean checkPolicyAllowed(Object[] snap, String targetHost, byte[] rawIp, int port) {
         if (snap == null) return true;
         int[] allowPortMin = (int[]) snap[13], allowPortMax = (int[]) snap[14];
         int[] denyPortMin = (int[]) snap[15], denyPortMax = (int[]) snap[16];
         int policyFlags = ((Integer) snap[17]).intValue();
+        Object[] scopedRules = snap.length > 18 ? (Object[]) snap[18] : null;
+        if (scopedRules != null || (policyFlags & 0x04) != 0) {
+            return checkScopedPolicyAllowed(scopedRules, policyFlags, targetHost, rawIp, port);
+        }
         for (int i = 0; i < denyPortMin.length; i++) {
             if (port >= denyPortMin[i] && port <= denyPortMax[i]) return false;
         }
@@ -1885,6 +1948,92 @@ public final class NoOneMuxEngine implements Runnable {
         return true;
     }
 
+    private static boolean checkScopedPolicyAllowed(Object[] rules, int policyFlags, String targetHost, byte[] rawIp, int port) {
+        boolean hasV4 = false, hasV6 = false;
+        int ip4 = 0;
+        long hi = 0L, lo = 0L;
+        if (rawIp != null) {
+            if (rawIp.length == 4) {
+                hasV4 = true; ip4 = readBE32(rawIp, 0);
+                hasV6 = true; hi = 0L; lo = 0x0000ffff00000000L | (ip4 & 0xffffffffL);
+            } else if (rawIp.length == 16) {
+                hasV6 = true; hi = readBE64(rawIp, 0); lo = readBE64(rawIp, 8);
+                if (hi == 0L && (lo >>> 32) == 0x0000ffffL) { hasV4 = true; ip4 = (int) lo; }
+            }
+        }
+        String hostLower = "";
+        if (targetHost != null) {
+            String trimmed = targetHost.trim();
+            if (trimmed.length() > 0 && parseIPLiteral(trimmed) == null) {
+                if (trimmed.endsWith(".")) trimmed = trimmed.substring(0, trimmed.length() - 1);
+                char[] hc = new char[trimmed.length()];
+                for (int i = 0; i < trimmed.length(); i++) {
+                    char c = trimmed.charAt(i);
+                    if (c >= 'A' && c <= 'Z') c = (char) (c + 32);
+                    hc[i] = c;
+                }
+                hostLower = new String(hc);
+            }
+        }
+        int count = rules == null ? 0 : rules.length;
+        for (int i = 0; i < count; i++) {
+            Object[] rule = (Object[]) rules[i];
+            if (((Integer) rule[0]).intValue() == 0
+                    && matchScopedRule(rule, hostLower, hasV4, ip4, hasV6, hi, lo, port)) return false;
+        }
+        if ((policyFlags & 0x08) == 0) return true;
+        boolean hasTargetAllow = false, hasPortOnlyAllow = false;
+        boolean targetAllowMatched = false, portOnlyAllowMatched = false;
+        for (int i = 0; i < count; i++) {
+            Object[] rule = (Object[]) rules[i];
+            if (((Integer) rule[0]).intValue() == 0) continue;
+            int kind = ((Integer) rule[1]).intValue();
+            if (kind == 0) {
+                hasPortOnlyAllow = true;
+                if (matchScopedRule(rule, hostLower, hasV4, ip4, hasV6, hi, lo, port)) portOnlyAllowMatched = true;
+                continue;
+            }
+            hasTargetAllow = true;
+            if (matchScopedRule(rule, hostLower, hasV4, ip4, hasV6, hi, lo, port)) targetAllowMatched = true;
+        }
+        if (hasTargetAllow && !targetAllowMatched) return false;
+        if (hasPortOnlyAllow && !portOnlyAllowMatched) return false;
+        if (!hasTargetAllow && !hasPortOnlyAllow) return false;
+        return true;
+    }
+
+    private static boolean matchScopedRule(Object[] rule, String hostLower, boolean hasV4, int ip4, boolean hasV6, long hi, long lo, int port) {
+        int[] portMin = (int[]) rule[5], portMax = (int[]) rule[6];
+        if (portMin.length > 0) {
+            boolean portOk = false;
+            for (int i = 0; i < portMin.length; i++) {
+                if (port >= portMin[i] && port <= portMax[i]) { portOk = true; break; }
+            }
+            if (!portOk) return false;
+        }
+        int kind = ((Integer) rule[1]).intValue();
+        if (kind == 0) return true;
+        if (kind == 1) {
+            if (!hasV4) return false;
+            int[] v4 = (int[]) rule[2];
+            return (ip4 & v4[1]) == v4[0];
+        }
+        if (kind == 2) {
+            if (!hasV6) return false;
+            long[] v6 = (long[]) rule[3];
+            return (hi & v6[2]) == v6[0] && (lo & v6[3]) == v6[1];
+        }
+        if (kind == 3) {
+            String domain = (String) rule[4];
+            return hostLower.length() > 0 && hostLower.equals(domain);
+        }
+        if (kind == 4) {
+            String domain = (String) rule[4];
+            return hostLower.length() > 0 && (hostLower.equals(domain) || hostLower.endsWith("." + domain));
+        }
+        return false;
+    }
+
     private static boolean matchV4(int[] nets, int[] masks, int ip) {
         for (int i = 0; i < nets.length; i++) if ((ip & masks[i]) == nets[i]) return true;
         return false;
@@ -1923,7 +2072,7 @@ public final class NoOneMuxEngine implements Runnable {
             runner.genericTarget = st.genericTarget;
             runner.genericArgs = st.genericArgs;
             runner.fileHandle = st; // reference to ROLE_STREAM sink
-            Thread worker = new Thread(runner, "NoOne-Mux-Plugin-" + st.streamId);
+            Thread worker = new Thread(runner, "nio-mux-worker-" + st.streamId);
             worker.setDaemon(true);
             worker.start();
         } catch (Throwable t) {
@@ -2128,7 +2277,7 @@ public final class NoOneMuxEngine implements Runnable {
             File tmp = st.uploadTempFile;
             if (tmp == null) {
                 if (file.exists() && !st.uploadOverwrite) { abortStreamLocal(s, st, true, ERR_IO_FAILED, "destination exists"); return; }
-                tmp = File.createTempFile(".noone-upload-", ".tmp", file.getParentFile());
+                tmp = File.createTempFile(".upl-", ".tmp", file.getParentFile());
                 st.uploadDigest = newSha256();
             }
             if (file.exists() && !st.uploadOverwrite) { tmp.delete(); abortStreamLocal(s, st, true, ERR_IO_FAILED, "destination exists"); return; }

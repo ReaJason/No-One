@@ -253,7 +253,7 @@ public class RealInspectorServer extends ClassLoader {
             public void run() {
                 try { Thread.sleep(10 * 60 * 1000L); } catch (InterruptedException ignored) {}
             }
-        }, "NoOne-Mux-TestWorker");
+        }, "nio-mux-TestWorker");
         muxThread.setDaemon(true);
         muxThread.start();
 
@@ -554,9 +554,9 @@ func TestJavaInspectorRealJVM(t *testing.T) {
 				if prot, _ := m["protected"].(bool); prot && protectedID == 0 {
 					protectedID = id
 				}
-				if m["name"] == "NoOne-Mux-TestWorker" {
+				if m["name"] == "nio-mux-TestWorker" {
 					if prot, _ := m["protected"].(bool); !prot {
-						t.Fatalf("expected NoOne-Mux-TestWorker to be marked protected, got %+v", m)
+						t.Fatalf("expected nio-mux-TestWorker to be marked protected, got %+v", m)
 					}
 					muxID = id
 				}
@@ -565,7 +565,7 @@ func TestJavaInspectorRealJVM(t *testing.T) {
 				}
 			}
 			if sleeperID == 0 || muxID == 0 {
-				t.Fatalf("did not find sleeper (%d) or NoOne-Mux (%d) thread", sleeperID, muxID)
+				t.Fatalf("did not find sleeper (%d) or nio-mux (%d) thread", sleeperID, muxID)
 			}
 			if _, err := svc.InspectJavaThreadStack(ctx, actor, site.ID, javainspector.ThreadsStackRequest{ThreadID: firstID, MaxFrames: 30}); err != nil {
 				t.Fatalf("InspectJavaThreadStack(%d): %v", firstID, err)
@@ -591,11 +591,11 @@ func TestJavaInspectorRealJVM(t *testing.T) {
 			if cycs, _ := dlMap["cycles"].([]any); len(cycs) == 0 {
 				t.Fatalf("expected non-empty deadlock cycles, got %+v", dlMap)
 			}
-			// Protected NoOne-Mux thread must be denied with protected_thread and decision=deny in activity log.
+			// Protected nio-mux thread must be denied with protected_thread and decision=deny in activity log.
 			_, muxErr := svc.InterruptJavaThread(ctx, actor, site.ID, javainspector.ThreadInterruptRequest{ThreadID: muxID})
 			var jeMux *javainspector.Error
 			if !errors.As(muxErr, &jeMux) || jeMux.Code != "protected_thread" {
-				t.Fatalf("expected protected_thread on NoOne-Mux tid=%d, got %v", muxID, muxErr)
+				t.Fatalf("expected protected_thread on nio-mux tid=%d, got %v", muxID, muxErr)
 			}
 			if protectedID > 0 {
 				_, intErr := svc.InterruptJavaThread(ctx, actor, site.ID, javainspector.ThreadInterruptRequest{ThreadID: protectedID})

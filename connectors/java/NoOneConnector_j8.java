@@ -325,11 +325,6 @@ public final class NoOneConnector_j8 extends ClassLoader {
             try { Class.forName("javax.servlet.http.HttpServletResponse").getMethod("getTrailerFields"); h2 = true; } catch (Throwable ignored) {}
         }
         boolean ws = (runtimeFlags & 56) != 0;
-        if (!ws && (runtimeFlags & 198) != 0) {
-            String p = (runtimeFlags & 132) != 0 ? "jakarta." : "javax.";
-            try { Class.forName(p + "websocket.server.ServerContainer"); ws = true; } catch (Throwable ignored) {}
-            if (!ws) try { Class.forName(p + "servlet.http.HttpUpgradeHandler"); ws = true; } catch (Throwable ignored) {}
-        }
         c.put("websocket_upgrade", Boolean.valueOf(ws));
         c.put("http2_trailers", Boolean.valueOf(h2));
         c.put("chunked_streaming", Boolean.valueOf(hostTrack().length() > 0 && (runtimeFlags & 32) == 0));

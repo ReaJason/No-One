@@ -760,6 +760,7 @@ func projectedToolsForSite(st store.Site, activeTransport string) []string {
 		tools = append(tools,
 			"list_java_components", "remove_java_component", "run_target_toolkit",
 			"inspect_java_code_exec", "run_java_bytecode", "run_java_snippet",
+			"list_java_script_plugins", "run_java_script_plugin",
 			"manage_java_jna_tool", "invoke_java_native",
 			"load_java_jar", "invoke_java_jar", "unload_java_jar",
 			"execute_native_shellcode", "execute_native_pe",

@@ -1,5 +1,6 @@
 package com.noone.javagen.adapter;
 
+import com.noone.javagen.bridge.NoOneWebFluxStreamBridge;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
@@ -267,6 +268,33 @@ class NoOneReactiveStreamTest {
             }
         } finally {
             server.disposeNow();
+        }
+    }
+
+    @Test
+    @Timeout(10)
+    void webFluxBlockingSchedulerUsesDaemonThreadsWithoutProductName() throws Exception {
+        NoOneWebFluxStreamBridge bridge = new NoOneWebFluxStreamBridge();
+        try {
+            java.lang.reflect.Method blockingScheduler =
+                    NoOneWebFluxStreamBridge.class.getDeclaredMethod("blockingScheduler");
+            blockingScheduler.setAccessible(true);
+            reactor.core.scheduler.Scheduler scheduler =
+                    (reactor.core.scheduler.Scheduler) blockingScheduler.invoke(bridge);
+            BlockingQueue<Thread> threads = new LinkedBlockingQueue<>();
+            reactor.core.scheduler.Scheduler.Worker worker = scheduler.createWorker();
+            try {
+                worker.schedule(() -> threads.add(Thread.currentThread()));
+                Thread thread = threads.poll(5, TimeUnit.SECONDS);
+                assertNotNull(thread, "blockingScheduler 未创建执行线程");
+                assertTrue(thread.isDaemon(), "WebFlux 流桥工作线程必须为 daemon");
+                assertEquals("reactor-bridge-worker", thread.getName());
+                assertFalse(thread.getName().contains("noone"));
+            } finally {
+                worker.dispose();
+            }
+        } finally {
+            assertTrue(bridge.equals(new Object[]{"shutdown"}));
         }
     }
 

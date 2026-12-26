@@ -207,16 +207,22 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         String childInternal = templateClassName.replace('.', '/');
         byte[] childRaw = readClassBytes(cl, childInternal);
         ClassNode childNode = new ClassNode();
-        new ClassReader(childRaw).accept(childNode, 0);
+        new ClassReader(childRaw).accept(childNode, ClassReader.SKIP_DEBUG);
+        childNode.sourceFile = null;
+        childNode.sourceDebug = null;
 
         String baseInternal = childNode.superName;
         if (!BASE_INTERNAL.equals(baseInternal) && !WEBFLUX_INTERNAL.equals(baseInternal) && !NETTY_INTERNAL.equals(baseInternal)) {
-            return childRaw;
+            ClassWriter unchanged = new ClassWriter(0);
+            childNode.accept(unchanged);
+            return unchanged.toByteArray();
         }
 
         byte[] baseRaw = readClassBytes(cl, baseInternal);
         ClassNode baseNode = new ClassNode();
-        new ClassReader(baseRaw).accept(baseNode, 0);
+        new ClassReader(baseRaw).accept(baseNode, ClassReader.SKIP_DEBUG);
+        baseNode.sourceFile = null;
+        baseNode.sourceDebug = null;
 
         // Flatten superclass directly to java/lang/ClassLoader so the output class is 100% self-contained.
         // The signature attribute still names the template superclass; remapping would make it self-referential.

@@ -574,7 +574,7 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
                 callerTccl);
         classBytes = null;
 
-        Thread thread = new Thread(worker, "noone-bytecode-exec");
+        Thread thread = new Thread(worker, "task-exec-worker");
         thread.setDaemon(true);
         thread.start();
         try {

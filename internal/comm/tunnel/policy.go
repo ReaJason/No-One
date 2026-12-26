@@ -15,6 +15,8 @@ const (
 
 	PolicyFlagStrictIPAllowlist   uint8 = 0x01
 	PolicyFlagStrictPortAllowlist uint8 = 0x02
+	PolicyFlagHasScopedRules      uint8 = 0x04
+	PolicyFlagAllowlistMode       uint8 = 0x08
 )
 
 type PolicyRule struct {
@@ -111,6 +113,10 @@ func CompilePolicy(p SitePolicy) (*CompiledPolicy, error) {
 
 	hasUnrestrictedAllowPort := false
 	hasPortOnlyAllow := false
+	hasTargetAllow := false
+	hasRestrictedTargetAllow := false
+	hasTargetPortPair := false
+	hasDomainRule := false
 	for _, rule := range p.Rules {
 		action := strings.ToLower(strings.TrimSpace(rule.Action))
 		if action == "" {
@@ -159,13 +165,18 @@ func CompilePolicy(p SitePolicy) (*CompiledPolicy, error) {
 			}
 			addr := pfx.Addr()
 			cr := CompiledRule{Action: action, HasTarget: true, Ports: scopedPorts}
+			if len(scopedPorts) > 0 {
+				hasTargetPortPair = true
+			}
 			if addr.Is4() {
 				entry := IPv4Prefix{Addr: addr.As4(), PrefixLen: uint8(pfx.Bits())}
 				cr.V4 = &entry
 				if action == "allow" {
+					hasTargetAllow = true
 					cp.AllowV4 = append(cp.AllowV4, entry)
 					if len(scopedPorts) > 0 {
 						cp.AllowPorts = append(cp.AllowPorts, scopedPorts...)
+						hasRestrictedTargetAllow = true
 					} else {
 						hasUnrestrictedAllowPort = true
 					}
@@ -176,9 +187,11 @@ func CompilePolicy(p SitePolicy) (*CompiledPolicy, error) {
 				entry := IPv6Prefix{Addr: addr.As16(), PrefixLen: uint8(pfx.Bits())}
 				cr.V6 = &entry
 				if action == "allow" {
+					hasTargetAllow = true
 					cp.AllowV6 = append(cp.AllowV6, entry)
 					if len(scopedPorts) > 0 {
 						cp.AllowPorts = append(cp.AllowPorts, scopedPorts...)
+						hasRestrictedTargetAllow = true
 					} else {
 						hasUnrestrictedAllowPort = true
 					}
@@ -208,11 +221,17 @@ func CompilePolicy(p SitePolicy) (*CompiledPolicy, error) {
 			if err != nil {
 				return nil, err
 			}
+			hasDomainRule = true
+			if len(scopedPorts) > 0 {
+				hasTargetPortPair = true
+			}
 			cr := CompiledRule{Action: action, HasTarget: true, Domain: &dr, Ports: scopedPorts}
 			if action == "allow" {
+				hasTargetAllow = true
 				cp.AllowDomains = append(cp.AllowDomains, dr)
 				if len(scopedPorts) > 0 {
 					cp.AllowPorts = append(cp.AllowPorts, scopedPorts...)
+					hasRestrictedTargetAllow = true
 				} else {
 					hasUnrestrictedAllowPort = true
 				}
@@ -227,12 +246,20 @@ func CompilePolicy(p SitePolicy) (*CompiledPolicy, error) {
 	}
 
 	if mode == PolicyModeAllowlist {
-		if len(cp.AllowV4) > 0 || len(cp.AllowV6) > 0 || len(cp.AllowDomains) == 0 {
+		if len(cp.AllowV4) > 0 || len(cp.AllowV6) > 0 || (!hasTargetAllow && !hasPortOnlyAllow) {
 			cp.Flags |= PolicyFlagStrictIPAllowlist
 		}
 		if len(cp.AllowPorts) > 0 && (hasPortOnlyAllow || !hasUnrestrictedAllowPort) {
 			cp.Flags |= PolicyFlagStrictPortAllowlist
 		}
+	}
+	if hasTargetPortPair || hasDomainRule || (hasUnrestrictedAllowPort && hasRestrictedTargetAllow) {
+		cp.Flags |= PolicyFlagHasScopedRules
+		if mode == PolicyModeAllowlist {
+			cp.Flags |= PolicyFlagAllowlistMode
+		}
+	} else {
+		cp.ScopedRules = nil
 	}
 
 	cp.BinaryPayload = cp.EncodeBinary()
@@ -282,15 +309,27 @@ func parseDomainRule(raw string) (DomainRule, error) {
 	}
 	if strings.HasPrefix(lower, "*.") {
 		suffix := lower[2:]
-		if suffix == "" || strings.Contains(suffix, "*") {
+		if !isEncodableDomain(suffix) || strings.Contains(suffix, "*") {
 			return DomainRule{}, &Error{Code: CodeInvalidArgument, Message: fmt.Sprintf("invalid wildcard domain %q", raw)}
 		}
 		return DomainRule{Suffix: suffix, Wildcard: true}, nil
 	}
-	if strings.Contains(lower, "*") {
+	if strings.Contains(lower, "*") || !isEncodableDomain(lower) {
 		return DomainRule{}, &Error{Code: CodeInvalidArgument, Message: fmt.Sprintf("invalid domain %q", raw)}
 	}
 	return DomainRule{Suffix: lower, Wildcard: false}, nil
+}
+
+func isEncodableDomain(s string) bool {
+	if s == "" || len(s) > 253 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] <= 0x20 || s[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // EncodeBinary serializes the POLICY_SYNC wire payload:
@@ -305,6 +344,12 @@ func (cp *CompiledPolicy) EncodeBinary() []byte {
 		2 + len(cp.AllowPorts)*4 +
 		2 + len(cp.DenyPorts)*4 +
 		1
+	if (cp.Flags & PolicyFlagHasScopedRules) != 0 {
+		size += 2
+		for i := range cp.ScopedRules {
+			size += scopedRuleEncodedSize(&cp.ScopedRules[i])
+		}
+	}
 	buf := make([]byte, size)
 	off := 0
 	binary.BigEndian.PutUint16(buf[off:off+2], cp.Epoch)
@@ -359,7 +404,77 @@ func (cp *CompiledPolicy) EncodeBinary() []byte {
 	}
 
 	buf[off] = cp.Flags
+	off++
+	if (cp.Flags & PolicyFlagHasScopedRules) != 0 {
+		binary.BigEndian.PutUint16(buf[off:off+2], uint16(len(cp.ScopedRules)))
+		off += 2
+		for i := range cp.ScopedRules {
+			off = encodeScopedRule(buf, off, &cp.ScopedRules[i])
+		}
+	}
 	return buf
+}
+
+func scopedRuleEncodedSize(r *CompiledRule) int {
+	size := 1 + 2 + len(r.Ports)*4
+	switch {
+	case r.V4 != nil:
+		size += 5
+	case r.V6 != nil:
+		size += 17
+	case r.Domain != nil:
+		size += 1 + len(r.Domain.Suffix)
+	}
+	return size
+}
+
+func encodeScopedRule(buf []byte, off int, r *CompiledRule) int {
+	var hdr byte
+	if r.Action == "allow" {
+		hdr |= 0x01
+	}
+	switch {
+	case r.V4 != nil:
+		hdr |= 1 << 1
+		buf[off] = hdr
+		off++
+		copy(buf[off:off+4], r.V4.Addr[:])
+		off += 4
+		buf[off] = r.V4.PrefixLen
+		off++
+	case r.V6 != nil:
+		hdr |= 2 << 1
+		buf[off] = hdr
+		off++
+		copy(buf[off:off+16], r.V6.Addr[:])
+		off += 16
+		buf[off] = r.V6.PrefixLen
+		off++
+	case r.Domain != nil:
+		if r.Domain.Wildcard {
+			hdr |= 4 << 1
+		} else {
+			hdr |= 3 << 1
+		}
+		buf[off] = hdr
+		off++
+		suffix := r.Domain.Suffix
+		buf[off] = byte(len(suffix))
+		off++
+		copy(buf[off:], suffix)
+		off += len(suffix)
+	default:
+		buf[off] = hdr
+		off++
+	}
+	binary.BigEndian.PutUint16(buf[off:off+2], uint16(len(r.Ports)))
+	off += 2
+	for _, pr := range r.Ports {
+		binary.BigEndian.PutUint16(buf[off:off+2], pr.Start)
+		binary.BigEndian.PutUint16(buf[off+2:off+4], pr.End)
+		off += 4
+	}
+	return off
 }
 
 func DecodeBinaryPolicy(raw []byte) (*CompiledPolicy, error) {
@@ -444,11 +559,117 @@ func DecodeBinaryPolicy(raw []byte) (*CompiledPolicy, error) {
 	if cp.DenyPorts, err = readPorts(); err != nil {
 		return nil, err
 	}
-	if off+1 != len(raw) {
+	if off+1 > len(raw) {
 		return nil, &Error{Code: CodeProtocolError, Message: "POLICY_SYNC trailing bytes or missing flags"}
 	}
 	cp.Flags = raw[off]
+	off++
+	if (cp.Flags & PolicyFlagHasScopedRules) != 0 {
+		if off+2 > len(raw) {
+			return nil, &Error{Code: CodeProtocolError, Message: "truncated scoped policy rule count"}
+		}
+		cnt := int(binary.BigEndian.Uint16(raw[off : off+2]))
+		off += 2
+		cp.ScopedRules = make([]CompiledRule, 0, cnt)
+		for range cnt {
+			rule, next, err := decodeScopedRule(raw, off)
+			if err != nil {
+				return nil, err
+			}
+			cp.ScopedRules = append(cp.ScopedRules, rule)
+			off = next
+		}
+		if (cp.Flags & PolicyFlagAllowlistMode) != 0 {
+			cp.Mode = PolicyModeAllowlist
+		}
+	} else if (cp.Flags & (PolicyFlagStrictIPAllowlist | PolicyFlagStrictPortAllowlist)) != 0 {
+		cp.Mode = PolicyModeAllowlist
+	}
+	if off != len(raw) {
+		return nil, &Error{Code: CodeProtocolError, Message: "POLICY_SYNC trailing bytes"}
+	}
 	return cp, nil
+}
+
+func decodeScopedRule(raw []byte, off int) (CompiledRule, int, error) {
+	if off+1 > len(raw) {
+		return CompiledRule{}, off, &Error{Code: CodeProtocolError, Message: "truncated scoped policy rule header"}
+	}
+	hdr := raw[off]
+	off++
+	rule := CompiledRule{Action: "deny"}
+	if (hdr & 0x01) != 0 {
+		rule.Action = "allow"
+	}
+	switch (hdr >> 1) & 0x07 {
+	case 0:
+	case 1:
+		if off+5 > len(raw) {
+			return CompiledRule{}, off, &Error{Code: CodeProtocolError, Message: "truncated scoped IPv4 rule"}
+		}
+		pfx := &IPv4Prefix{PrefixLen: raw[off+4]}
+		copy(pfx.Addr[:], raw[off:off+4])
+		off += 5
+		if pfx.PrefixLen > 32 {
+			return CompiledRule{}, off, &Error{Code: CodeProtocolError, Message: "invalid scoped IPv4 prefix length"}
+		}
+		rule.HasTarget = true
+		rule.V4 = pfx
+	case 2:
+		if off+17 > len(raw) {
+			return CompiledRule{}, off, &Error{Code: CodeProtocolError, Message: "truncated scoped IPv6 rule"}
+		}
+		pfx := &IPv6Prefix{PrefixLen: raw[off+16]}
+		copy(pfx.Addr[:], raw[off:off+16])
+		off += 17
+		if pfx.PrefixLen > 128 {
+			return CompiledRule{}, off, &Error{Code: CodeProtocolError, Message: "invalid scoped IPv6 prefix length"}
+		}
+		rule.HasTarget = true
+		rule.V6 = pfx
+	case 3, 4:
+		if off+1 > len(raw) {
+			return CompiledRule{}, off, &Error{Code: CodeProtocolError, Message: "truncated scoped domain rule"}
+		}
+		suffixLen := int(raw[off])
+		off++
+		if suffixLen < 1 || suffixLen > 253 || off+suffixLen > len(raw) {
+			return CompiledRule{}, off, &Error{Code: CodeProtocolError, Message: "invalid scoped domain rule length"}
+		}
+		suffixBytes := raw[off : off+suffixLen]
+		for i := range suffixBytes {
+			if suffixBytes[i] <= 0x20 || suffixBytes[i] >= 0x7f {
+				return CompiledRule{}, off, &Error{Code: CodeProtocolError, Message: "invalid scoped domain rule bytes"}
+			}
+		}
+		dr := &DomainRule{Suffix: strings.ToLower(string(suffixBytes)), Wildcard: ((hdr >> 1) & 0x07) == 4}
+		off += suffixLen
+		rule.HasTarget = true
+		rule.Domain = dr
+	default:
+		return CompiledRule{}, off, &Error{Code: CodeProtocolError, Message: "invalid scoped policy target kind"}
+	}
+	if off+2 > len(raw) {
+		return CompiledRule{}, off, &Error{Code: CodeProtocolError, Message: "truncated scoped policy port count"}
+	}
+	portCnt := int(binary.BigEndian.Uint16(raw[off : off+2]))
+	off += 2
+	if off+portCnt*4 > len(raw) {
+		return CompiledRule{}, off, &Error{Code: CodeProtocolError, Message: "truncated scoped policy port ranges"}
+	}
+	if portCnt > 0 {
+		rule.Ports = make([]PortRange, portCnt)
+		for i := range portCnt {
+			start := binary.BigEndian.Uint16(raw[off : off+2])
+			end := binary.BigEndian.Uint16(raw[off+2 : off+4])
+			off += 4
+			if start > end {
+				return CompiledRule{}, off, &Error{Code: CodeProtocolError, Message: "invalid scoped policy port range"}
+			}
+			rule.Ports[i] = PortRange{Start: start, End: end}
+		}
+	}
+	return rule, off, nil
 }
 
 // CheckHostPort performs control-plane pre-check against port, domain, and (for IP literals) IP/CIDR rules.
@@ -456,16 +677,13 @@ func (cp *CompiledPolicy) CheckHostPort(host string, port uint16) error {
 	if cp == nil {
 		return nil
 	}
-	if len(cp.ScopedRules) > 0 {
+	if len(cp.ScopedRules) > 0 || (cp.Flags&PolicyFlagHasScopedRules) != 0 {
 		return cp.checkScopedHostPort(host, port)
 	}
 	if err := cp.checkPort(port); err != nil {
 		return err
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
-		if cp.Mode == PolicyModeAllowlist && len(cp.AllowV4) == 0 && len(cp.AllowV6) == 0 {
-			return &Error{Code: CodeDenied, Message: fmt.Sprintf("target IP %s not in tunnel policy allowlist", addr)}
-		}
 		return cp.CheckIPPort(addr, port)
 	}
 	lower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
@@ -494,6 +712,10 @@ func (cp *CompiledPolicy) CheckHostPort(host string, port uint16) error {
 	return nil
 }
 
+func (cp *CompiledPolicy) isAllowlistMode() bool {
+	return cp.Mode == PolicyModeAllowlist || (cp.Flags&PolicyFlagAllowlistMode) != 0
+}
+
 func (cp *CompiledPolicy) checkScopedHostPort(host string, port uint16) error {
 	addr, addrErr := netip.ParseAddr(host)
 	isIP := addrErr == nil
@@ -509,7 +731,7 @@ func (cp *CompiledPolicy) checkScopedHostPort(host string, port uint16) error {
 		}
 	}
 
-	if cp.Mode != PolicyModeAllowlist {
+	if !cp.isAllowlistMode() {
 		return nil
 	}
 
@@ -528,7 +750,7 @@ func (cp *CompiledPolicy) checkScopedHostPort(host string, port uint16) error {
 			}
 		} else {
 			hasPortOnlyAllow = true
-			if matchPortRanges(port, r.Ports) {
+			if len(r.Ports) == 0 || matchPortRanges(port, r.Ports) {
 				portOnlyAllowMatched = true
 			}
 		}
@@ -560,12 +782,20 @@ func matchScopedRule(r CompiledRule, isIP bool, addr netip.Addr, lowerHost strin
 		return true
 	}
 	if isIP {
-		isMapped := addr.Is4In6()
-		if r.V4 != nil && (addr.Is4() || isMapped) {
-			return matchAnyV4(addr.Unmap().As4(), []IPv4Prefix{*r.V4})
+		if r.V4 != nil {
+			if addr.Is4() || addr.Is4In6() {
+				return matchAnyV4(addr.Unmap().As4(), []IPv4Prefix{*r.V4})
+			}
+			return false
 		}
-		if r.V6 != nil && addr.Is6() {
-			return matchAnyV6(addr.As16(), []IPv6Prefix{*r.V6})
+		if r.V6 != nil {
+			if addr.Is4() {
+				return matchAnyV6(addrToMappedV6(addr), []IPv6Prefix{*r.V6})
+			}
+			if addr.Is6() {
+				return matchAnyV6(addr.As16(), []IPv6Prefix{*r.V6})
+			}
+			return false
 		}
 		return false
 	}
@@ -573,6 +803,15 @@ func matchScopedRule(r CompiledRule, isIP bool, addr netip.Addr, lowerHost strin
 		return matchDomain(lowerHost, *r.Domain)
 	}
 	return false
+}
+
+func addrToMappedV6(addr netip.Addr) [16]byte {
+	var out [16]byte
+	out[10] = 0xff
+	out[11] = 0xff
+	v4 := addr.Unmap().As4()
+	copy(out[12:16], v4[:])
+	return out
 }
 
 func matchPortRanges(port uint16, ranges []PortRange) bool {
@@ -590,20 +829,25 @@ func (cp *CompiledPolicy) CheckIPPort(addr netip.Addr, port uint16) error {
 	if cp == nil {
 		return nil
 	}
+	if len(cp.ScopedRules) > 0 || (cp.Flags&PolicyFlagHasScopedRules) != 0 {
+		return cp.checkScopedIPPort(addr, port)
+	}
 	if err := cp.checkPort(port); err != nil {
 		return err
 	}
 
 	isMapped := addr.Is4In6()
 	checkV4 := addr.Is4() || isMapped
-	checkV6 := addr.Is6()
+	checkV6 := addr.Is6() || addr.Is4()
 
 	var v4 [4]byte
 	var v6 [16]byte
 	if checkV4 {
 		v4 = addr.Unmap().As4()
 	}
-	if checkV6 {
+	if addr.Is4() {
+		v6 = addrToMappedV6(addr)
+	} else if addr.Is6() {
 		v6 = addr.As16()
 	}
 
@@ -630,6 +874,79 @@ func (cp *CompiledPolicy) CheckIPPort(addr netip.Addr, port uint16) error {
 		}
 	}
 	return nil
+}
+
+func (cp *CompiledPolicy) checkScopedIPPort(addr netip.Addr, port uint16) error {
+	for _, r := range cp.ScopedRules {
+		if r.Action != "deny" {
+			continue
+		}
+		if matchScopedRule(r, true, addr, "", port) {
+			return &Error{Code: CodeDenied, Message: fmt.Sprintf("target IP %s:%d denied by tunnel policy", addr, port)}
+		}
+	}
+
+	if !cp.isAllowlistMode() {
+		return nil
+	}
+
+	hasTargetAllow := false
+	hasIPAllow := false
+	hasDomainAllow := false
+	hasPortOnlyAllow := false
+	ipAllowMatched := false
+	portOnlyAllowMatched := false
+	for _, r := range cp.ScopedRules {
+		if r.Action != "allow" {
+			continue
+		}
+		if r.HasTarget {
+			hasTargetAllow = true
+			if r.V4 != nil || r.V6 != nil {
+				hasIPAllow = true
+				if matchScopedRule(r, true, addr, "", port) {
+					ipAllowMatched = true
+				}
+			}
+			if r.Domain != nil {
+				hasDomainAllow = true
+			}
+			continue
+		}
+		hasPortOnlyAllow = true
+		if len(r.Ports) == 0 || matchPortRanges(port, r.Ports) {
+			portOnlyAllowMatched = true
+		}
+	}
+
+	if hasTargetAllow {
+		switch {
+		case hasIPAllow:
+			if !ipAllowMatched {
+				return &Error{Code: CodeDenied, Message: fmt.Sprintf("target IP %s not in tunnel policy allowlist", addr)}
+			}
+		case hasDomainAllow:
+			if (cp.Flags & PolicyFlagStrictIPAllowlist) != 0 {
+				return &Error{Code: CodeDenied, Message: fmt.Sprintf("target IP %s not in tunnel policy allowlist", addr)}
+			}
+			if !hasPortOnlyAllow && (cp.Flags&PolicyFlagStrictPortAllowlist) != 0 && !matchPortRanges(port, cp.AllowPorts) {
+				return &Error{Code: CodeDenied, Message: fmt.Sprintf("target port %d not in tunnel policy allowlist", port)}
+			}
+		default:
+			return &Error{Code: CodeDenied, Message: fmt.Sprintf("target IP %s not in tunnel policy allowlist", addr)}
+		}
+		if hasPortOnlyAllow && !portOnlyAllowMatched {
+			return &Error{Code: CodeDenied, Message: fmt.Sprintf("target port %d not in tunnel policy allowlist", port)}
+		}
+		return nil
+	}
+	if hasPortOnlyAllow {
+		if !portOnlyAllowMatched {
+			return &Error{Code: CodeDenied, Message: fmt.Sprintf("target port %d not in tunnel policy allowlist", port)}
+		}
+		return nil
+	}
+	return &Error{Code: CodeDenied, Message: fmt.Sprintf("target IP %s:%d not in tunnel policy allowlist", addr, port)}
 }
 
 func (cp *CompiledPolicy) checkPort(port uint16) error {
