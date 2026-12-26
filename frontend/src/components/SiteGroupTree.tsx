@@ -530,7 +530,7 @@ export const SiteGroupTree: React.FC<Props> = ({
           className="mt-3 pt-1 group-data-[collapsible=icon]:hidden"
         >
           <div className="mb-1 flex items-center justify-between px-2">
-            <span className="text-2xs font-medium tracking-[0.02em] text-sidebar-foreground/55">
+            <span className="text-2xs font-medium tracking-[0.02em] text-sidebar-muted">
               {t('nav.groups')}
             </span>
             <TooltipLabel content={t('groups.modal_new')} side="right">
