@@ -160,6 +160,83 @@ typecheck:
 check-i18n:
     pnpm --dir frontend run check:i18n
 
+# 初始化 NoOne 的 desloppify 排除路径、无徽章输出与明文策略指令
+[group('check')]
+desloppify-init:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin="$(command -v desloppify || true)"
+    if [ -z "$bin" ] && [ -x "${HOME}/.local/bin/desloppify" ]; then
+        bin="${HOME}/.local/bin/desloppify"
+    fi
+    if [ -z "$bin" ]; then
+        echo "未找到 desloppify，请先安装："
+        echo '  uv tool install --python 3.12 --upgrade "desloppify[full]"'
+        exit 1
+    fi
+    "$bin" config set generate_scorecard false >/dev/null
+    for p in build bin frontend/dist internal/uiassets/dist internal/assets e2e/test-results e2e/playwright-report javagen-cli/.gradle lab packaging native .claude .mygo .impeccable .alma-snapshots; do
+        "$bin" exclude "$p" >/dev/null
+    done
+    "$bin" directives set review "Follow AGENTS.md Full-Visibility / No-Redaction Policy: never request credential masking, redaction, type=password, or secret-store isolation. Respect connectors/plugins independent payload budgets." >/dev/null
+
+# 运行 NoOne 分域 desloppify 扫描（默认扫描 Go、TypeScript 与 Python 核心源码，可透传自定义参数）
+[group('check')]
+desloppify-scan *args: desloppify-init
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PATH="$(go env GOPATH)/bin:${HOME}/.local/bin:${PATH}"
+    bin="$(command -v desloppify || echo "${HOME}/.local/bin/desloppify")"
+    if [ $# -eq 0 ]; then
+        "$bin" --lang go scan --path ./internal --no-badge
+        "$bin" --lang typescript scan --path ./frontend/src --no-badge
+        "$bin" --lang python scan --path ./scripts --no-badge
+    else
+        "$bin" "$@"
+    fi
+
+# 查看 NoOne 各语言 desloppify 健康评分面板
+[group('check')]
+desloppify-status *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin="$(command -v desloppify || echo "${HOME}/.local/bin/desloppify")"
+    if [ $# -eq 0 ]; then
+        "$bin" status --by-language
+    else
+        "$bin" status "$@"
+    fi
+
+# 查看 desloppify 下一步高优先级治理项（默认查看 Go，可传如 --lang typescript --count 10）
+[group('check')]
+desloppify-next *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin="$(command -v desloppify || echo "${HOME}/.local/bin/desloppify")"
+    lang="go"
+    forwarded=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --lang)
+                lang="${2:?missing value for --lang}"
+                shift 2
+                ;;
+            --lang=*)
+                lang="${1#--lang=}"
+                shift
+                ;;
+            *)
+                forwarded+=("$1")
+                shift
+                ;;
+        esac
+    done
+    if [ ${#forwarded[@]} -eq 0 ]; then
+        "$bin" --lang "$lang" next
+    else
+        "$bin" --lang "$lang" next "${forwarded[@]}"
+    fi
+
 # 运行前端单元测试
 [group('test')]
 frontend-test:

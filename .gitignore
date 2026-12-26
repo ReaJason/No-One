@@ -2,6 +2,7 @@
 .claude/
 .impeccable/
 .interop-work/
+.desloppify/
 frontend/dist/
 frontend/tsconfig.tsbuildinfo
 frontend/.impeccable/
