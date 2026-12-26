@@ -4,17 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"reflect"
 	"sort"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 
-	sqlite "modernc.org/sqlite"
-
 	"noone/internal/comm/traffic"
+	"noone/internal/sqlitedb"
 	"noone/internal/store"
 )
 
@@ -359,50 +356,15 @@ func TestImportSiteShareSingleRebuildAndMidBatchDefer(t *testing.T) {
 	}
 }
 
-var (
-	prefsQueryHookOnce sync.Once
-	prefsQueryHookMu   sync.Mutex
-	prefsQueryDSNMatch string
-	prefsQueryCounter  atomic.Int64
-)
-
-func installPrefsQueryCounterHook() {
-	prefsQueryHookOnce.Do(func() {
-		sqlite.RegisterConnectionHook(func(driverConn sqlite.ExecQuerierContext, dsn string) error {
-			prefsQueryHookMu.Lock()
-			match := prefsQueryDSNMatch
-			prefsQueryHookMu.Unlock()
-			if match == "" || !strings.Contains(dsn, match) {
-				return nil
-			}
-			reg, ok := driverConn.(sqlite.AuthorizerRegisterer)
-			if !ok {
-				return fmt.Errorf("sqlite driver does not implement AuthorizerRegisterer")
-			}
-			return reg.RegisterAuthorizer(func(action sqlite.AuthorizerActionCode, arg1, arg2, _, _ string) sqlite.AuthorizerReturnCode {
-				if action == sqlite.AuthRead && arg1 == "site_workspace_preferences" && arg2 == "preferences_json" {
-					prefsQueryCounter.Add(1)
-				}
-				return sqlite.AuthorizerOK
-			})
-		})
-	})
-}
-
 func TestImportSiteShareAndRebuildQueryCountRegression(t *testing.T) {
-	installPrefsQueryCounterHook()
-
 	wsDir := t.TempDir()
-	prefsQueryHookMu.Lock()
-	prefsQueryDSNMatch = wsDir
-	prefsQueryHookMu.Unlock()
-	t.Cleanup(func() {
-		prefsQueryHookMu.Lock()
-		if prefsQueryDSNMatch == wsDir {
-			prefsQueryDSNMatch = ""
+	var prefsQueryCounter atomic.Int64
+	cleanup := sqlitedb.RegisterReadObserver(wsDir, func(table, column string) {
+		if table == "site_workspace_preferences" && column == "preferences_json" {
+			prefsQueryCounter.Add(1)
 		}
-		prefsQueryHookMu.Unlock()
 	})
+	t.Cleanup(cleanup)
 
 	ctx := context.Background()
 	svc, err := Open(Options{WorkspaceDir: wsDir, SkipLock: true})
