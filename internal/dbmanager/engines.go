@@ -807,7 +807,7 @@ func BuildKeysetQuery(family, flavor string, ref *ExportTableRef, keyCols []Colu
 			orTerms := make([]string, len(keyCols))
 			for i := range keyCols {
 				andTerms := make([]string, 0, i+1)
-				for j := 0; j < i; j++ {
+				for j := range i {
 					andTerms = append(andTerms, quotedKeys[j]+" = "+literals[j])
 				}
 				andTerms = append(andTerms, quotedKeys[i]+" > "+literals[i])

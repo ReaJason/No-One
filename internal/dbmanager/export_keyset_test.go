@@ -725,19 +725,43 @@ func BenchmarkExportOffsetVsKeysetSQLite50k(b *testing.B) {
 	if err != nil {
 		b.Fatalf("begin: %v", err)
 	}
-	stmt, err := tx.Prepare(`INSERT INTO bench_rows (id, payload) VALUES (?, ?)`)
-	if err != nil {
-		b.Fatalf("prepare: %v", err)
-	}
 	const totalRows = 50000
-	for i := 1; i <= totalRows; i++ {
-		if _, err := stmt.Exec(i, fmt.Sprintf("row-payload-%06d", i)); err != nil {
-			b.Fatalf("insert %d: %v", i, err)
+	func() {
+		stmt, err := tx.Prepare(`INSERT INTO bench_rows (id, payload) VALUES (?, ?)`)
+		if err != nil {
+			b.Fatalf("prepare: %v", err)
 		}
-	}
-	_ = stmt.Close()
+		defer func() { _ = stmt.Close() }()
+		for i := 1; i <= totalRows; i++ {
+			if _, err := stmt.Exec(i, fmt.Sprintf("row-payload-%06d", i)); err != nil {
+				b.Fatalf("insert %d: %v", i, err)
+			}
+		}
+	}()
 	if err := tx.Commit(); err != nil {
 		b.Fatalf("commit: %v", err)
+	}
+
+	scanPage := func(b *testing.B, q string) (int, int64) {
+		b.Helper()
+		rows, err := db.Query(q)
+		if err != nil {
+			b.Fatalf("query: %v", err)
+		}
+		defer func() { _ = rows.Close() }()
+		pageCount := 0
+		var id int64
+		var payload string
+		for rows.Next() {
+			if err := rows.Scan(&id, &payload); err != nil {
+				b.Fatalf("scan: %v", err)
+			}
+			pageCount++
+		}
+		if err := rows.Err(); err != nil {
+			b.Fatalf("rows err: %v", err)
+		}
+		return pageCount, id
 	}
 
 	ref := &ExportTableRef{Table: "bench_rows"}
@@ -750,21 +774,7 @@ func BenchmarkExportOffsetVsKeysetSQLite50k(b *testing.B) {
 			scanned := 0
 			for {
 				q := WrapPagination(FamilySQLite, "sqlite", baseSQL, DefaultMaxRows, offset)
-				rows, err := db.Query(q)
-				if err != nil {
-					b.Fatalf("offset query: %v", err)
-				}
-				pageCount := 0
-				var id int64
-				var payload string
-				for rows.Next() {
-					if err := rows.Scan(&id, &payload); err != nil {
-						_ = rows.Close()
-						b.Fatalf("scan: %v", err)
-					}
-					pageCount++
-				}
-				_ = rows.Close()
+				pageCount, _ := scanPage(b, q)
 				scanned += pageCount
 				if pageCount < DefaultMaxRows {
 					break
@@ -786,21 +796,7 @@ func BenchmarkExportOffsetVsKeysetSQLite50k(b *testing.B) {
 				if err != nil {
 					b.Fatalf("BuildKeysetQuery: %v", err)
 				}
-				rows, err := db.Query(q)
-				if err != nil {
-					b.Fatalf("keyset query: %v", err)
-				}
-				pageCount := 0
-				var id int64
-				var payload string
-				for rows.Next() {
-					if err := rows.Scan(&id, &payload); err != nil {
-						_ = rows.Close()
-						b.Fatalf("scan: %v", err)
-					}
-					pageCount++
-				}
-				_ = rows.Close()
+				pageCount, id := scanPage(b, q)
 				scanned += pageCount
 				if pageCount < MaxRowsLimit {
 					break
