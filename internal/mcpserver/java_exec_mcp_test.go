@@ -1,16 +1,23 @@
 package mcpserver_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"noone/internal/app"
+	"noone/internal/assets"
+	"noone/internal/comm/ntlv"
+	"noone/internal/comm/sessiontest"
 	"noone/internal/javaexec"
 	"noone/internal/mcpserver"
 	"noone/internal/store"
@@ -463,4 +470,370 @@ func TestJavaExecMCPExtendedParentMethodAndScriptedPluginTools(t *testing.T) {
 		"site_id":   site.ID,
 		"plugin_id": "sp_nonexistent",
 	}, "not_found")
+}
+
+func TestJavaExecMCPAllowedRootsBytecodeTransitiveJarsAndScriptedAudit(t *testing.T) {
+	ctx := context.Background()
+	svc := openTestApp(t)
+	issued, err := svc.RotateMCPKey(ctx)
+	if err != nil {
+		t.Fatalf("RotateMCPKey: %v", err)
+	}
+
+	allowedRoot := filepath.Join(t.TempDir(), "allowed-root")
+	outsideRoot := filepath.Join(t.TempDir(), "outside-root")
+	if err := os.MkdirAll(allowedRoot, 0o700); err != nil {
+		t.Fatalf("mkdir allowedRoot: %v", err)
+	}
+	if err := os.MkdirAll(outsideRoot, 0o700); err != nil {
+		t.Fatalf("mkdir outsideRoot: %v", err)
+	}
+	allowedJarPath := filepath.Join(allowedRoot, "ok.jar")
+	outsideJarPath := filepath.Join(outsideRoot, "secret.jar")
+
+	var (
+		mu                    sync.Mutex
+		lastBytecodeAllowedRt string
+		failListJars          bool
+		loadJarCalls          int
+		unloadJarCalls        int
+		invokeJarCalls        int
+		bytecodeLayerCalls    int
+	)
+
+	psk := bytes.Repeat([]byte{0x7d}, 32)
+	nnepSrv := sessiontest.NewFullServer(t, sessiontest.ServerOptions{
+		PSK:             psk,
+		RuntimeLanguage: "java",
+		RuntimeVersion:  "17.0.10",
+		Handler: func(_ context.Context, req map[string]any) map[string]any {
+			op, _ := ntlv.GetString(req, "op")
+			switch op {
+			case "plugin_list":
+				return map[string]any{
+					"status":          "ok",
+					"runtime":         "java",
+					"cache_mode":      "memory",
+					"cache_count":     int64(1),
+					"cache_cap":       int64(16),
+					"cache_bytes":     int64(1024),
+					"cache_max_bytes": int64(2097152),
+					"plugins": []any{
+						map[string]any{"plugin_id": assets.PluginIDJavaCodeExecHost, "plugin_ver": "1.0.0", "size_bytes": int64(1024), "hits": int64(1)},
+					},
+				}
+			case "plugin_load":
+				pid, _ := ntlv.GetString(req, "plugin_id")
+				pver, _ := ntlv.GetString(req, "plugin_ver")
+				return map[string]any{"status": "ok", "runtime": "java", "plugin_id": pid, "plugin_ver": pver}
+			case "plugin_exec":
+				pid, _ := ntlv.GetString(req, "plugin_id")
+				args, _ := req["args"].(map[string]any)
+				if pid == assets.PluginIDBytecodeLoader {
+					mu.Lock()
+					lastBytecodeAllowedRt = ntlv.ScalarString(args["allowed_roots"])
+					bytecodeLayerCalls++
+					mu.Unlock()
+					return map[string]any{"status": "ok", "runtime": "java", "data": map[string]any{"ok": "1", "result": "ok"}}
+				}
+				if pid == assets.PluginIDJavaCodeExecHost {
+					act := ntlv.ScalarString(args["action"])
+					if act == "probe" {
+						return map[string]any{
+							"status":  "ok",
+							"runtime": "java",
+							"data": map[string]any{
+								"ok":              "1",
+								"host_id":         "host_mcp_sec",
+								"java_version":    "17.0.10",
+								"class_major":     "61",
+								"staging_dir":     allowedRoot,
+								"jakarta_servlet": "0",
+								"javax_servlet":   "1",
+							},
+						}
+					}
+					if act == "layer_exec" {
+						lid := ntlv.ScalarString(args["layer_id"])
+						largs, _ := args["layer_args"].(map[string]any)
+						switch lid {
+						case javaexec.JARHostLayerID:
+							sub := ntlv.ScalarString(largs["action"])
+							switch sub {
+							case "list_jars":
+								mu.Lock()
+								shouldFail := failListJars
+								mu.Unlock()
+								if shouldFail {
+									return map[string]any{"status": "ok", "runtime": "java", "data": map[string]any{"ok": "0", "host_id": "host_mcp_sec", "error_code": "jar_inspect_failed", "error_message": "simulated host error"}}
+								}
+								return map[string]any{
+									"status":  "ok",
+									"runtime": "java",
+									"data": map[string]any{
+										"ok":      "1",
+										"host_id": "host_mcp_sec",
+										"count":   "3",
+										"jars": []any{
+											map[string]any{
+												"jar_id":        "jar_allowed_disk",
+												"mode":          "disk",
+												"path":          allowedJarPath,
+												"sha256":        strings.Repeat("a", 64),
+												"parent_kind":   "jdk_only",
+												"parent_jar_id": "",
+											},
+											map[string]any{
+												"jar_id":        "jar_outside_disk",
+												"mode":          "disk",
+												"path":          outsideJarPath,
+												"sha256":        strings.Repeat("b", 64),
+												"parent_kind":   "jdk_only",
+												"parent_jar_id": "",
+											},
+											map[string]any{
+												"jar_id":        "jar_mem_child_of_outside",
+												"mode":          "memory",
+												"path":          "",
+												"sha256":        strings.Repeat("c", 64),
+												"parent_kind":   "jar",
+												"parent_jar_id": "jar_outside_disk",
+											},
+										},
+									},
+								}
+							case "load_memory", "load_disk":
+								mu.Lock()
+								loadJarCalls++
+								mu.Unlock()
+								return map[string]any{"status": "ok", "runtime": "java", "data": map[string]any{"ok": "1", "host_id": "host_mcp_sec", "jar_id": "jar_new"}}
+							case "invoke":
+								mu.Lock()
+								invokeJarCalls++
+								mu.Unlock()
+								return map[string]any{"status": "ok", "runtime": "java", "data": map[string]any{"ok": "1", "host_id": "host_mcp_sec", "result": "invoked"}}
+							case "unload":
+								mu.Lock()
+								unloadJarCalls++
+								mu.Unlock()
+								return map[string]any{"status": "ok", "runtime": "java", "data": map[string]any{"ok": "1", "host_id": "host_mcp_sec"}}
+							}
+						case assets.PluginIDBytecodeLoader:
+							mu.Lock()
+							lastBytecodeAllowedRt = ntlv.ScalarString(largs["allowed_roots"])
+							bytecodeLayerCalls++
+							mu.Unlock()
+							return map[string]any{"status": "ok", "runtime": "java", "data": map[string]any{"ok": "1", "host_id": "host_mcp_sec", "result": "bc-ok"}}
+						case assets.PluginIDJavaCodeExecSnippetRunner:
+							return map[string]any{"status": "ok", "runtime": "java", "data": map[string]any{"ok": "1", "host_id": "host_mcp_sec", "result": "script-ok", "class_name": "Snippet"}}
+						}
+					}
+				}
+			}
+			return map[string]any{"status": "error", "error_code": "unexpected_op"}
+		},
+	})
+	defer nnepSrv.HTTPServer.Close()
+
+	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:             "Java-MCP-AllowedRoots-Live",
+		Runtime:          "java",
+		Endpoint:         nnepSrv.HTTPServer.URL,
+		PSKHex:           hex.EncodeToString(psk),
+		TrafficProfileID: "nnep-http-raw-v1",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	if _, err := svc.SetMCPSitePermission(ctx, site.ID, app.MCPSitePermissionInput{
+		Scopes:       []string{app.ScopePluginManage, app.ScopeCodeExecRead, app.ScopeCodeExecManage},
+		AllowedRoots: []string{allowedRoot},
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission: %v", err)
+	}
+
+	mcpSrv := mcpserver.New(svc)
+	st, err := mcpSrv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("start mcp server: %v", err)
+	}
+	t.Cleanup(func() { _ = mcpSrv.Stop(ctx) })
+	sess := connectMCP(t, st.URL, issued.Token)
+
+	minClassB64 := base64.StdEncoding.EncodeToString([]byte{0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34})
+	minJarB64 := base64.StdEncoding.EncodeToString([]byte("PK\x05\x06" + strings.Repeat("\x00", 18)))
+
+	// 1. run_target_toolkit & exec_plugin inject allowed_roots for java.bytecode and deny outside-root parent_jar_id / parent JSON.
+	tkRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "run_target_toolkit",
+		Arguments: map[string]any{
+			"site_id":   site.ID,
+			"plugin_id": assets.PluginIDBytecodeLoader,
+			"args": map[string]string{
+				"class_bytes_b64": minClassB64,
+				"method":          "run",
+			},
+		},
+	})
+	if err != nil || tkRes.IsError {
+		t.Fatalf("run_target_toolkit(java.bytecode) failed: err=%v isErr=%v text=%s", err, tkRes.IsError, extractText(tkRes))
+	}
+	mu.Lock()
+	gotRoots := lastBytecodeAllowedRt
+	mu.Unlock()
+	if gotRoots != allowedRoot {
+		t.Fatalf("java.bytecode did not receive injected allowed_roots: got %q, want %q", gotRoots, allowedRoot)
+	}
+
+	// Deny direct outside-root parent_jar_id via run_target_toolkit and transitive memory->outside-disk parent via exec_plugin (JSON parent).
+	assertJavaMCPErrorContains(t, ctx, sess, "run_target_toolkit", map[string]any{
+		"site_id":   site.ID,
+		"plugin_id": assets.PluginIDBytecodeLoader,
+		"args": map[string]string{
+			"class_bytes_b64": minClassB64,
+			"parent_kind":     "jar",
+			"parent_jar_id":   "jar_outside_disk",
+		},
+	}, "path_not_allowed")
+	assertJavaMCPErrorContains(t, ctx, sess, "exec_plugin", map[string]any{
+		"site_id":   site.ID,
+		"plugin_id": assets.PluginIDBytecodeLoader,
+		"args": map[string]string{
+			"class_bytes_b64": minClassB64,
+			"parent":          `{"kind":"jar","jar_id":"jar_mem_child_of_outside"}`,
+		},
+	}, "path_not_allowed")
+
+	// 2. load_java_jar with direct or transitive outside-root parent_jar_id(s) must be denied before sending load RPC.
+	assertJavaMCPErrorContains(t, ctx, sess, "load_java_jar", map[string]any{
+		"site_id":       site.ID,
+		"action":        "load_memory",
+		"jar_bytes_b64": minJarB64,
+		"parent_kind":   "jar",
+		"parent_jar_id": "jar_outside_disk",
+	}, "path_not_allowed")
+	assertJavaMCPErrorContains(t, ctx, sess, "load_java_jar", map[string]any{
+		"site_id":        site.ID,
+		"action":         "load_memory",
+		"jar_bytes_b64":  minJarB64,
+		"parent_kind":    "jars",
+		"parent_jar_ids": []string{"jar_allowed_disk", "jar_mem_child_of_outside"},
+	}, "path_not_allowed")
+
+	// 3. jar_list filters out outside disk JAR and its transitive memory child JAR.
+	listRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "inspect_java_code_exec",
+		Arguments: map[string]any{
+			"site_id": site.ID,
+			"action":  "jar_list",
+		},
+	})
+	if err != nil || listRes.IsError {
+		t.Fatalf("inspect_java_code_exec(jar_list) failed: err=%v text=%s", err, extractText(listRes))
+	}
+	listText := extractText(listRes)
+	if !strings.Contains(listText, "jar_allowed_disk") || strings.Contains(listText, "jar_outside_disk") || strings.Contains(listText, "jar_mem_child_of_outside") {
+		t.Fatalf("jar_list failed to filter outside/transitive JAR handles: %s", listText)
+	}
+
+	// 4. invoke_java_jar, unload_java_jar, and run_java_bytecode all deny transitive memory->outside-disk JAR.
+	assertJavaMCPErrorContains(t, ctx, sess, "invoke_java_jar", map[string]any{
+		"site_id":    site.ID,
+		"jar_id":     "jar_mem_child_of_outside",
+		"class_name": "Demo",
+		"method":     "run",
+	}, "path_not_allowed")
+	assertJavaMCPErrorContains(t, ctx, sess, "unload_java_jar", map[string]any{
+		"site_id": site.ID,
+		"jar_id":  "jar_mem_child_of_outside",
+	}, "path_not_allowed")
+	assertJavaMCPErrorContains(t, ctx, sess, "run_java_bytecode", map[string]any{
+		"site_id":         site.ID,
+		"class_bytes_b64": minClassB64,
+		"parent_kind":     "jar",
+		"parent_jar_id":   "jar_mem_child_of_outside",
+	}, "path_not_allowed")
+
+	// Verify run_java_bytecode fails closed when list_jars errors for an uncached handle under allowed_roots.
+	mu.Lock()
+	failListJars = true
+	beforeBcCalls := bytecodeLayerCalls
+	mu.Unlock()
+	assertJavaMCPErrorContains(t, ctx, sess, "run_java_bytecode", map[string]any{
+		"site_id":         site.ID,
+		"class_bytes_b64": minClassB64,
+		"parent_kind":     "jar",
+		"parent_jar_id":   "jar_uncached_unknown",
+	}, "jar_inspect_failed")
+	mu.Lock()
+	if bytecodeLayerCalls != beforeBcCalls || loadJarCalls != 0 || invokeJarCalls != 0 || unloadJarCalls != 0 {
+		t.Fatalf("restricted RPCs leaked to target: bc=%d->%d load=%d invoke=%d unload=%d",
+			beforeBcCalls, bytecodeLayerCalls, loadJarCalls, invokeJarCalls, unloadJarCalls)
+	}
+	failListJars = false
+	mu.Unlock()
+
+	// 5. run_java_snippet with compile_only=true passes Parent directly so parent.kind="tccl" ignores stale parent_jar_id.
+	compRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "run_java_snippet",
+		Arguments: map[string]any{
+			"site_id":       site.ID,
+			"compile_only":  true,
+			"template":      "body",
+			"body":          `return "ok";`,
+			"parent":        map[string]any{"kind": "tccl"},
+			"parent_jar_id": "jar_outside_disk",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool(run_java_snippet compile_only): %v", err)
+	}
+	if strings.Contains(strings.ToLower(extractText(compRes)), "path_not_allowed") {
+		t.Fatalf("compile_only with parent.kind=tccl must ignore stale parent_jar_id, got: %s", extractText(compRes))
+	}
+
+	// 6. run_java_script_plugin via MCP records single mcp.run_java_script_plugin audit log (no mcp.run_java_snippet duplicate),
+	//    PluginsView action history, and site_java_exec_history source="run_java_script_plugin".
+	sp, err := svc.CreateJavaScriptedPlugin(ctx, app.AdminActor(), app.JavaScriptedPluginInput{
+		ID:     "sp_mcp_single_audit",
+		Name:   "MCP Single Audit Script",
+		Source: `return "ok";`,
+	})
+	if err != nil {
+		t.Fatalf("CreateJavaScriptedPlugin: %v", err)
+	}
+	beforeScriptAudit, _ := svc.CountActivityFiltered(ctx, store.ActivityFilter{Action: "mcp.run_java_script_plugin", SiteID: site.ID})
+	beforeSnippetAudit, _ := svc.CountActivityFiltered(ctx, store.ActivityFilter{Action: "mcp.run_java_snippet", SiteID: site.ID})
+	spRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "run_java_script_plugin",
+		Arguments: map[string]any{
+			"site_id":   site.ID,
+			"plugin_id": sp.ID,
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool(run_java_script_plugin): %v", err)
+	}
+	afterScriptAudit, _ := svc.CountActivityFiltered(ctx, store.ActivityFilter{Action: "mcp.run_java_script_plugin", SiteID: site.ID})
+	afterSnippetAudit, _ := svc.CountActivityFiltered(ctx, store.ActivityFilter{Action: "mcp.run_java_snippet", SiteID: site.ID})
+	if afterScriptAudit != beforeScriptAudit+1 {
+		t.Fatalf("mcp.run_java_script_plugin audit count = %d, want %d (text=%s)", afterScriptAudit, beforeScriptAudit+1, extractText(spRes))
+	}
+	if afterSnippetAudit != beforeSnippetAudit {
+		t.Fatalf("run_java_script_plugin emitted duplicate mcp.run_java_snippet audit row (%d -> %d)", beforeSnippetAudit, afterSnippetAudit)
+	}
+	plgCache, err := svc.QuerySitePluginsCache(ctx, site.ID, store.PluginActionHistoryQuery{Limit: 20})
+	if err != nil {
+		t.Fatalf("QuerySitePluginsCache: %v", err)
+	}
+	foundScriptHist := false
+	for _, item := range plgCache.History {
+		if item.Action == "exec" && item.PluginID == "script:"+sp.ID {
+			foundScriptHist = true
+			break
+		}
+	}
+	if !foundScriptHist {
+		t.Fatalf("PluginsView history missing script:%s after MCP run_java_script_plugin", sp.ID)
+	}
 }

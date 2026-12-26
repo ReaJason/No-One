@@ -652,7 +652,7 @@ func GenerateDotNetWithOptions(pskHex, keyTag, siteBaseIDHex string, tp traffic.
 	reqCT := canonicalMediaType(tp.Request.ContentType)
 	needReqChunk := !traffic.IsBodyCarrier(tp.Request.Carrier.Type)
 	needRespPull := tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie
-	bootstrap := dotnetBootstrapTemplateFor(runtimeFlags, modern, `static AssemblyLoadContext LoadContext;`, `AssemblyLoadContext alc=new AssemblyLoadContext("noone-connector-"+Tag,isCollectible:true);
+	bootstrap := dotnetBootstrapTemplateFor(runtimeFlags, modern, `static AssemblyLoadContext LoadContext;`, `AssemblyLoadContext alc=new AssemblyLoadContext("app-connector-"+Tag,isCollectible:true);
 context=alc;
 try {
 using (MemoryStream input=new MemoryStream(raw,false))

@@ -69,6 +69,10 @@ type DiscoveredDatabaseCandidate struct {
 	DriverClass         string            `json:"driver_class,omitempty"`
 	DriverLibs          []string          `json:"driver_libs,omitempty"`
 	PoolType            string            `json:"pool_type,omitempty"`
+	Borrowable          bool              `json:"borrowable,omitempty"`
+	PoolLocator         *PoolLocator      `json:"pool_locator,omitempty"`
+	DecryptedVia        string            `json:"decrypted_via,omitempty"`
+	RawEncryptedValue   string            `json:"raw_encrypted_value,omitempty"`
 	Properties          map[string]string `json:"properties,omitempty"`
 	SuggestedConfig     ConnectionConfig  `json:"suggested_config"`
 	AlreadySaved        bool              `json:"already_saved"`
@@ -1255,12 +1259,26 @@ func BuildSuggestedConfig(runtime string, cand DiscoveredDatabaseCandidate, driv
 	if len(props) > 0 {
 		cfg.Properties = props
 	}
-	if rt == "java" || driverClass != "" || len(driverLibs) > 0 || parsed.OracleAddressMode != "" {
-		cfg.Java = &JavaConnectionOptions{
+	if rt == "java" || driverClass != "" || len(driverLibs) > 0 || parsed.OracleAddressMode != "" || cand.PoolLocator != nil {
+		javaOpts := &JavaConnectionOptions{
 			DriverClass:       driverClass,
 			DriverLibs:        driverLibs,
 			OracleAddressMode: parsed.OracleAddressMode,
 		}
+		if cand.PoolLocator != nil {
+			loc := cand.PoolLocator.Normalized()
+			javaOpts.PoolLocator = &loc
+			if loc.DriverClass == "" && driverClass != "" {
+				loc.DriverClass = driverClass
+			}
+			if loc.JDBCURL == "" && urlOverride != "" {
+				loc.JDBCURL = urlOverride
+			}
+			if password == "" || (host == "" && dbPath == "" && urlOverride == "") {
+				javaOpts.BorrowFromPool = true
+			}
+		}
+		cfg.Java = javaOpts
 	}
 	if rt == "dotnet" {
 		provider := firstNonEmpty(parsed.Provider, props["provider"])
@@ -1558,8 +1576,21 @@ func isHigherRankedCandidate(a, b DiscoveredDatabaseCandidate) bool {
 
 func mergeCandidateSecondaryFields(primary, secondary DiscoveredDatabaseCandidate) DiscoveredDatabaseCandidate {
 	out := primary
-	if out.Password == "" {
+	if out.Password == "" && secondary.Password != "" {
 		out.Password = secondary.Password
+		if out.DecryptedVia == "" {
+			out.DecryptedVia = secondary.DecryptedVia
+		}
+		if out.RawEncryptedValue == "" {
+			out.RawEncryptedValue = secondary.RawEncryptedValue
+		}
+	} else {
+		if out.DecryptedVia == "" && secondary.DecryptedVia != "" {
+			out.DecryptedVia = secondary.DecryptedVia
+		}
+		if out.RawEncryptedValue == "" && secondary.RawEncryptedValue != "" {
+			out.RawEncryptedValue = secondary.RawEncryptedValue
+		}
 	}
 	if out.Username == "" {
 		out.Username = secondary.Username
@@ -1572,6 +1603,13 @@ func mergeCandidateSecondaryFields(primary, secondary DiscoveredDatabaseCandidat
 	}
 	if out.PoolType == "" {
 		out.PoolType = secondary.PoolType
+	}
+	if out.PoolLocator == nil && secondary.PoolLocator != nil {
+		loc := secondary.PoolLocator.Normalized()
+		out.PoolLocator = &loc
+		out.Borrowable = true
+	} else if out.PoolLocator != nil {
+		out.Borrowable = true
 	}
 	if out.URL == "" {
 		out.URL = secondary.URL
@@ -1683,6 +1721,11 @@ func NormalizeSiteInspection(siteID, runtime string, raw *SiteInspectionResult, 
 	byFP := make(map[string]DiscoveredDatabaseCandidate, len(raw.Candidates))
 	for _, rawCand := range raw.Candidates {
 		cand := rawCand
+		if cand.PoolLocator != nil {
+			loc := cand.PoolLocator.Normalized()
+			cand.PoolLocator = &loc
+			cand.Borrowable = true
+		}
 		sug := BuildSuggestedConfig(effectiveRT, cand, out.AvailableDrivers)
 		cand.Engine = sug.Engine
 		cand.Host = sug.Host

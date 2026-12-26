@@ -431,7 +431,7 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
       timeout: JVM_TIMEOUT,
     });
     // Verify SQLite persistence across reload without relying on localStorage
-    await page.evaluate(() => window.localStorage.removeItem('noone:scripted_plugins:v1'));
+    await page.evaluate(() => window.localStorage.removeItem('noone:java_scripted_plugins:v1'));
     await page.goto(`${server.baseURL}/sites/${javaSite.id}?tab=plugins`);
     await expect(page.getByTestId('plugins-scripted-list')).toBeVisible({ timeout: JVM_TIMEOUT });
     await expect(page.locator('[data-testid^="scripted-plugin-"]').first()).toContainText(

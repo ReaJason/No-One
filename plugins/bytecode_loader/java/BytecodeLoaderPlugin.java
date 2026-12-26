@@ -2,6 +2,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.io.PrintStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.lang.reflect.Constructor;
@@ -16,9 +17,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * NoOne bytecode loader plugin (java.bytecode v1.1.0) for Java 5+ (bytecode 49.0).
+ * Bytecode loader plugin (java.bytecode v1.1.0) for Java 5+ (bytecode 49.0).
  *
  * Single top-level class, Java 1.5 source/target, zero inner/anonymous/synthetic classes.
  */
@@ -37,7 +39,9 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
     private static final int MIN_TIMEOUT_MS = 100;
     private static final int MAX_TIMEOUT_MS = 180000;
     private static final int MAX_HUNG_THREADS = 8;
+    private static final int MAX_STREAM_CAPTURE_BYTES = 256 * 1024;
     private static final String B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    private static final ReentrantLock LOCAL_CAPTURE_LOCK = new ReentrantLock();
 
     // Root instance state
     private final Map stagedUploads;
@@ -54,6 +58,8 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
     private final boolean execAllowDefaultToString;
     private List execArgStrings;
     private final ClassLoader execTccl;
+    private Object captureHost;
+    private Object captureSlot;
 
     private boolean workerFinished;
     private boolean countedAsHung;
@@ -86,6 +92,7 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
         this.execAllowDefaultToString = true;
         this.execArgStrings = null;
         this.execTccl = null;
+        this.hostRef = null;
     }
 
     BytecodeLoaderPlugin(
@@ -97,7 +104,8 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
             boolean execAutoMethod,
             boolean execAllowDefaultToString,
             List execArgStrings,
-            ClassLoader execTccl) {
+            ClassLoader execTccl,
+            Object hostRef) {
         super(parent);
         this.stagedUploads = null;
         this.hungLock = null;
@@ -109,6 +117,7 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
         this.execAllowDefaultToString = execAllowDefaultToString;
         this.execArgStrings = execArgStrings;
         this.execTccl = execTccl;
+        this.hostRef = hostRef;
     }
 
     protected synchronized Class loadClass(String name, boolean resolve) throws ClassNotFoundException {
@@ -454,6 +463,7 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
         }
         int argCount = argStrings.size();
         int timeoutMs = parseTimeoutMs(argString(args, "timeout_ms", ""));
+        String allowedRootsRaw = extractAllowedRoots(args);
 
         synchronized (hungLock) {
             if (hungThreads >= MAX_HUNG_THREADS) {
@@ -488,7 +498,11 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
             }
             Object host = this.hostRef;
             if (host == null) {
-                setErr(out, "handle_not_found", "JAR host is not loaded or handle not found: " + parentJarId);
+                if (hasAllowedRoots(allowedRootsRaw)) {
+                    setErr(out, "path_not_allowed", "cannot enforce allowed_roots without JAR host binding: " + parentJarId);
+                } else {
+                    setErr(out, "handle_not_found", "JAR host is not loaded or handle not found: " + parentJarId);
+                }
                 return;
             }
             StringBuffer joinedIds = new StringBuffer();
@@ -498,7 +512,32 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
             }
             Object[] loaderHolder = new Object[1];
             Object[] errHolder = new Object[1];
-            boolean resolved = host.equals(new Object[]{"resolve_parent_loader", parentKind, joinedIds.toString(), loaderHolder, errHolder});
+            boolean resolved = host.equals(new Object[]{"resolve_parent_loader", parentKind, joinedIds.toString(),
+                    allowedRootsRaw, loaderHolder, errHolder});
+            if (!resolved && errHolder[0] == null && loaderHolder[0] == null) {
+                if (hasAllowedRoots(allowedRootsRaw)) {
+                    Object[] checkErr = new Object[1];
+                    boolean checked = false;
+                    try {
+                        checked = host.equals(new Object[]{"check_jar_allowed_roots", joinedIds.toString(),
+                                allowedRootsRaw, checkErr});
+                    } catch (Throwable ignored) {}
+                    if (checked) {
+                        resolved = host.equals(new Object[]{"resolve_parent_loader", parentKind, joinedIds.toString(),
+                                loaderHolder, errHolder});
+                    } else if (checkErr[0] != null) {
+                        setErrFromRaw(out, String.valueOf(checkErr[0]), "path_not_allowed");
+                        return;
+                    } else {
+                        setErr(out, "path_not_allowed",
+                                "JAR host does not support allowed_roots validation: " + parentJarId);
+                        return;
+                    }
+                } else {
+                    resolved = host.equals(new Object[]{"resolve_parent_loader", parentKind, joinedIds.toString(),
+                            loaderHolder, errHolder});
+                }
+            }
             if (!resolved || !(loaderHolder[0] instanceof ClassLoader)) {
                 String rawErr = errHolder[0] != null ? String.valueOf(errHolder[0]) : ("handle_not_found:JAR handle not found: " + parentJarId);
                 int colon = rawErr.indexOf(':');
@@ -544,9 +583,17 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
             }
             Object[] loaderHolder = new Object[1];
             Object[] errHolder = new Object[1];
-            boolean resolved = host.equals(new Object[]{"resolve_parent_loader", "loader", parentLoaderId, loaderHolder, errHolder});
+            boolean resolved = host.equals(new Object[]{"resolve_parent_loader", "loader", parentLoaderId,
+                    allowedRootsRaw, loaderHolder, errHolder});
+            if (!resolved && errHolder[0] == null && loaderHolder[0] == null && !hasAllowedRoots(allowedRootsRaw)) {
+                resolved = host.equals(new Object[]{"resolve_parent_loader", "loader", parentLoaderId, loaderHolder, errHolder});
+            }
             if (!resolved || !(loaderHolder[0] instanceof ClassLoader)) {
-                String rawErr = errHolder[0] != null ? String.valueOf(errHolder[0]) : ("loader_not_found:ClassLoader not found: " + parentLoaderId);
+                String rawErr = errHolder[0] != null
+                        ? String.valueOf(errHolder[0])
+                        : (hasAllowedRoots(allowedRootsRaw)
+                                ? "path_not_allowed:ClassLoader host cannot enforce allowed_roots: " + parentLoaderId
+                                : "loader_not_found:ClassLoader not found: " + parentLoaderId);
                 int colon = rawErr.indexOf(':');
                 String ec = colon > 0 ? rawErr.substring(0, colon) : "loader_not_found";
                 String em = colon > 0 ? rawErr.substring(colon + 1) : rawErr;
@@ -571,40 +618,133 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
                 autoMethod,
                 allowDefaultToString,
                 argStrings,
-                callerTccl);
+                callerTccl,
+                this.hostRef);
         classBytes = null;
 
-        Thread thread = new Thread(worker, "task-exec-worker");
-        thread.setDaemon(true);
-        thread.start();
-        try {
-            thread.join((long) timeoutMs);
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            try { thread.interrupt(); } catch (Throwable ignored) {}
-            worker.clearTargetBytes();
-            setErr(out, "execution_interrupted", "waiting for bytecode execution interrupted");
-            return;
-        }
-
+        Object captureHost = this.hostRef;
+        Object hostCaptureSlot = null;
+        boolean hostCapture = false;
+        boolean localCapture = false;
+        PrintStream localOrigOut = null;
+        PrintStream localOrigErr = null;
+        PrintStream localCapOut = null;
+        PrintStream localCapErr = null;
+        ByteArrayOutputStream localOutBuf = null;
+        ByteArrayOutputStream localErrBuf = null;
+        Object[] captureSnap = null;
+        Thread thread = null;
+        boolean interrupted = false;
         boolean timedOut = false;
-        synchronized (hungLock) {
-            if (!worker.workerFinished && !worker.workerDone) {
-                timedOut = true;
-                worker.countedAsHung = true;
-                hungThreads++;
+
+        try {
+            if (captureHost != null) {
+                Object[] slotHolder = new Object[1];
+                try {
+                    if (captureHost.equals(new Object[]{"stream_capture_create", slotHolder})
+                            && slotHolder[0] instanceof Object[]) {
+                        hostCaptureSlot = slotHolder[0];
+                        hostCapture = true;
+                    }
+                } catch (Throwable ignored) {}
+            }
+            if (!hostCapture) {
+                LOCAL_CAPTURE_LOCK.lock();
+                localCapture = true;
+                localOrigOut = System.out;
+                localOrigErr = System.err;
+                localOutBuf = new ByteArrayOutputStream();
+                localErrBuf = new ByteArrayOutputStream();
+                try {
+                    localCapOut = new PrintStream(localOutBuf, true, "UTF-8");
+                    localCapErr = new PrintStream(localErrBuf, true, "UTF-8");
+                } catch (Throwable ignored) {
+                    localCapOut = new PrintStream(localOutBuf, true);
+                    localCapErr = new PrintStream(localErrBuf, true);
+                }
+                System.setOut(localCapOut);
+                System.setErr(localCapErr);
+            }
+
+            worker.captureHost = hostCapture ? captureHost : null;
+            worker.captureSlot = hostCapture ? hostCaptureSlot : null;
+
+            thread = new Thread(worker, "task-exec-worker");
+            thread.setDaemon(true);
+            thread.start();
+            try {
+                thread.join((long) timeoutMs);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                interrupted = true;
+                try { thread.interrupt(); } catch (Throwable ignored) {}
+            }
+            if (!interrupted) {
+                synchronized (hungLock) {
+                    if (!worker.workerFinished && !worker.workerDone) {
+                        timedOut = true;
+                        worker.countedAsHung = true;
+                        hungThreads++;
+                    }
+                }
+            }
+        } finally {
+            try {
+                if (hostCapture) {
+                    captureSnap = finishHostStreamCapture(captureHost, hostCaptureSlot);
+                } else if (localCapture) {
+                    try { if (localCapOut != null) localCapOut.flush(); } catch (Throwable ignored) {}
+                    try { if (localCapErr != null) localCapErr.flush(); } catch (Throwable ignored) {}
+                    int outTotal = 0;
+                    int errTotal = 0;
+                    byte[] ob = new byte[0];
+                    byte[] eb = new byte[0];
+                    if (localOutBuf != null) {
+                        synchronized (localOutBuf) {
+                            outTotal = localOutBuf.size();
+                            ob = snapshotCapped(localOutBuf, MAX_STREAM_CAPTURE_BYTES);
+                        }
+                    }
+                    if (localErrBuf != null) {
+                        synchronized (localErrBuf) {
+                            errTotal = localErrBuf.size();
+                            eb = snapshotCapped(localErrBuf, MAX_STREAM_CAPTURE_BYTES);
+                        }
+                    }
+                    captureSnap = new Object[]{ob, eb, Integer.valueOf(outTotal), Integer.valueOf(errTotal)};
+                }
+            } finally {
+                if (localCapture) {
+                    try { System.setOut(localOrigOut); } catch (Throwable ignored) {}
+                    try { System.setErr(localOrigErr); } catch (Throwable ignored) {}
+                    try { LOCAL_CAPTURE_LOCK.unlock(); } catch (Throwable ignored) {}
+                }
+                localOutBuf = null;
+                localErrBuf = null;
             }
         }
 
         long duration = System.currentTimeMillis() - started;
         if (duration < 0L) duration = 0L;
 
+        if (interrupted) {
+            worker.clearTargetBytes();
+            String interruptedTrunc = emitCapturedStreams(out, captureSnap, "0");
+            out.put("truncated", interruptedTrunc);
+            setErr(out, "execution_interrupted", "waiting for bytecode execution interrupted");
+            return;
+        }
+
         if (timedOut) {
-            try { thread.interrupt(); } catch (Throwable ignored) {}
+            if (thread != null) {
+                try { thread.interrupt(); } catch (Throwable ignored) {}
+            }
             worker.clearTargetBytes();
             out.put("duration_ms", String.valueOf(duration));
             out.put("class_name", className);
             out.put("method", methodName);
+            String timeoutTrunc = emitCapturedStreams(out, captureSnap, "0");
+            out.put("truncated", timeoutTrunc);
             out.put("timed_out", "1");
             setErr(out, "execution_timeout",
                     "bytecode execution timed out after " + timeoutMs + " ms (daemon thread interrupted; JVM cannot force-kill blocked code)");
@@ -614,6 +754,8 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
         worker.clearTargetBytes();
 
         if (!worker.workerOk) {
+            String errTrunc = emitCapturedStreams(out, captureSnap, "0");
+            out.put("truncated", errTrunc);
             if (worker.workerSetTargetMajor && targetVer[0] > 0) {
                 out.put("target_class_major", String.valueOf(targetVer[0]));
             }
@@ -646,6 +788,7 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
             }
         } catch (Throwable ignored) {}
 
+        truncated = emitCapturedStreams(out, captureSnap, truncated);
         out.put("ok", "1");
         out.put("class_name", className);
         out.put("method", worker.workerResolvedMethod != null ? worker.workerResolvedMethod : methodName);
@@ -662,6 +805,11 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
     }
 
     public void run() {
+        Object capHost = this.captureHost;
+        Object capSlot = this.captureSlot;
+        if (capHost != null && capSlot != null) {
+            try { capHost.equals(new Object[]{"stream_capture_bind", capSlot}); } catch (Throwable ignored) {}
+        }
         ClassLoader prevTccl = Thread.currentThread().getContextClassLoader();
         try {
             if (execTccl != null) {
@@ -908,6 +1056,9 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
                     }
                 }
             }
+            if (capHost != null && capSlot != null) {
+                try { capHost.equals(new Object[]{"stream_capture_unbind", capSlot}); } catch (Throwable ignored) {}
+            }
             this.workerDone = true;
         }
     }
@@ -922,6 +1073,156 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
         } catch (Throwable ignored) {
             return DEFAULT_TIMEOUT_MS;
         }
+    }
+
+    private static String extractAllowedRoots(Map args) {
+        if (args == null) return "";
+        Object v;
+        try {
+            v = args.get("allowed_roots");
+        } catch (Throwable t) {
+            return "";
+        }
+        if (v == null) return "";
+        if (v instanceof List) {
+            List l = (List) v;
+            StringBuffer sb = new StringBuffer();
+            for (int i = 0; i < l.size(); i++) {
+                Object item = l.get(i);
+                if (item == null) continue;
+                if (sb.length() > 0) sb.append('\n');
+                if (item instanceof byte[]) {
+                    try {
+                        sb.append(new String((byte[]) item, "UTF-8"));
+                    } catch (Throwable ignored) {
+                        sb.append(String.valueOf(item));
+                    }
+                } else {
+                    sb.append(String.valueOf(item));
+                }
+            }
+            return sb.toString();
+        }
+        return argString(args, "allowed_roots", "");
+    }
+
+    private static boolean hasAllowedRoots(String allowedRootsRaw) {
+        if (allowedRootsRaw == null) return false;
+        String[] lines = allowedRootsRaw.split("\\r?\\n");
+        for (int i = 0; i < lines.length; i++) {
+            if (lines[i].trim().length() > 0) return true;
+        }
+        return false;
+    }
+
+    private static void setErrFromRaw(Map out, String rawErr, String fallbackCode) {
+        String raw = rawErr == null ? "" : rawErr;
+        int colon = raw.indexOf(':');
+        if (colon > 0) {
+            String code = raw.substring(0, colon);
+            String msg = raw.substring(colon + 1);
+            setErr(out, code.length() > 0 ? code : fallbackCode, msg.length() > 0 ? msg : raw);
+        } else {
+            setErr(out, fallbackCode, raw.length() > 0 ? raw : fallbackCode);
+        }
+    }
+
+    private static Object[] finishHostStreamCapture(Object host, Object slot) {
+        if (host == null || slot == null) return null;
+        Object[] snap = new Object[4];
+        try {
+            if (host.equals(new Object[]{"stream_capture_finish", slot, snap})) {
+                return snap;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static byte[] captureSnapshotBytes(Object[] snap, int index) {
+        if (snap == null || snap.length <= index || !(snap[index] instanceof byte[])) {
+            return new byte[0];
+        }
+        return (byte[]) snap[index];
+    }
+
+    private static int captureSnapshotTotal(Object[] snap, int index, int fallback) {
+        if (snap != null && snap.length > index && snap[index] instanceof Number) {
+            return ((Number) snap[index]).intValue();
+        }
+        return fallback;
+    }
+
+    private static String decodeUtf8Capped(byte[] data) {
+        if (data == null || data.length == 0) return "";
+        int end = data.length;
+        int i = end - 1;
+        int cont = 0;
+        while (i >= 0 && cont < 3 && (data[i] & 0xC0) == 0x80) {
+            i--;
+            cont++;
+        }
+        if (i >= 0) {
+            int lead = data[i] & 0xFF;
+            int expected = 0;
+            if (lead >= 0xC2 && lead <= 0xDF) expected = 2;
+            else if (lead >= 0xE0 && lead <= 0xEF) expected = 3;
+            else if (lead >= 0xF0 && lead <= 0xF4) expected = 4;
+            else if (lead < 0x80) expected = 1;
+            if (expected > 0 && (end - i) < expected) {
+                end = i;
+            }
+        }
+        try {
+            return new String(data, 0, end, "UTF-8");
+        } catch (Throwable ignored) {
+            return new String(data, 0, end);
+        }
+    }
+
+    private static byte[] snapshotCapped(ByteArrayOutputStream buf, int cap) {
+        if (buf == null) return new byte[0];
+        synchronized (buf) {
+            int total = buf.size();
+            if (total <= cap) return buf.toByteArray();
+            byte[] raw = buf.toByteArray();
+            byte[] cut = new byte[cap];
+            System.arraycopy(raw, 0, cut, 0, cap);
+            return cut;
+        }
+    }
+
+    private static String emitCapturedStreams(Map out, Object[] snap, String truncated) {
+        String trunc = truncated == null ? "0" : truncated;
+        byte[] outBytes = captureSnapshotBytes(snap, 0);
+        byte[] errBytes = captureSnapshotBytes(snap, 1);
+        int outTotal = captureSnapshotTotal(snap, 2, outBytes.length);
+        int errTotal = captureSnapshotTotal(snap, 3, errBytes.length);
+        if (outTotal < outBytes.length) outTotal = outBytes.length;
+        if (errTotal < errBytes.length) errTotal = errBytes.length;
+
+        boolean outTruncated = outBytes.length > MAX_STREAM_CAPTURE_BYTES || outTotal > MAX_STREAM_CAPTURE_BYTES;
+        if (outBytes.length > MAX_STREAM_CAPTURE_BYTES) {
+            byte[] cut = new byte[MAX_STREAM_CAPTURE_BYTES];
+            System.arraycopy(outBytes, 0, cut, 0, MAX_STREAM_CAPTURE_BYTES);
+            outBytes = cut;
+        }
+        out.put("stdout", decodeUtf8Capped(outBytes));
+        out.put("stdout_total_bytes", String.valueOf(outTotal));
+        out.put("stdout_truncated", outTruncated ? "1" : "0");
+        if (outTruncated) trunc = "1";
+
+        boolean errTruncated = errBytes.length > MAX_STREAM_CAPTURE_BYTES || errTotal > MAX_STREAM_CAPTURE_BYTES;
+        if (errBytes.length > MAX_STREAM_CAPTURE_BYTES) {
+            byte[] cut = new byte[MAX_STREAM_CAPTURE_BYTES];
+            System.arraycopy(errBytes, 0, cut, 0, MAX_STREAM_CAPTURE_BYTES);
+            errBytes = cut;
+        }
+        out.put("stderr", decodeUtf8Capped(errBytes));
+        out.put("stderr_total_bytes", String.valueOf(errTotal));
+        out.put("stderr_truncated", errTruncated ? "1" : "0");
+        if (errTruncated) trunc = "1";
+
+        return trunc;
     }
 
     // ==================== Parent ClassLoader & JVM version ====================

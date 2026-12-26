@@ -164,15 +164,18 @@ func (s *Store) UpdateJavaScriptedPlugin(ctx context.Context, rec JavaScriptedPl
 }
 
 func (s *Store) ImportJavaScriptedPlugins(ctx context.Context, records []JavaScriptedPluginRecord) (int, int, error) {
+	imported, _, existing, err := s.ImportJavaScriptedPluginsOpt(ctx, records, false)
+	return imported, existing, err
+}
+
+func (s *Store) ImportJavaScriptedPluginsOpt(ctx context.Context, records []JavaScriptedPluginRecord, overwrite bool) (imported, updated, existing int, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	imported := 0
-	existing := 0
 	for _, rec := range records {
 		if strings.TrimSpace(rec.CreatedAt) == "" {
 			rec.CreatedAt = now
@@ -186,28 +189,60 @@ func (s *Store) ImportJavaScriptedPlugins(ctx context.Context, records []JavaScr
 		if strings.TrimSpace(rec.ArgsSchemaJSON) == "" {
 			rec.ArgsSchemaJSON = `[]`
 		}
-		res, execErr := tx.ExecContext(ctx,
-			`INSERT INTO java_scripted_plugins
-			 (id, name, description, source, method, parent_spec_json, target_release, args_schema_json, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			 ON CONFLICT(id) DO NOTHING`,
-			rec.ID, rec.Name, rec.Description, rec.Source, rec.Method,
-			rec.ParentSpecJSON, rec.TargetRelease, rec.ArgsSchemaJSON, rec.CreatedAt, rec.UpdatedAt,
-		)
-		if execErr != nil {
-			return 0, 0, execErr
+		if !overwrite {
+			res, execErr := tx.ExecContext(ctx,
+				`INSERT INTO java_scripted_plugins
+				 (id, name, description, source, method, parent_spec_json, target_release, args_schema_json, created_at, updated_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				 ON CONFLICT(id) DO NOTHING`,
+				rec.ID, rec.Name, rec.Description, rec.Source, rec.Method,
+				rec.ParentSpecJSON, rec.TargetRelease, rec.ArgsSchemaJSON, rec.CreatedAt, rec.UpdatedAt,
+			)
+			if execErr != nil {
+				return 0, 0, 0, execErr
+			}
+			n, _ := res.RowsAffected()
+			if n > 0 {
+				imported++
+			} else {
+				existing++
+			}
+			continue
 		}
-		n, _ := res.RowsAffected()
-		if n > 0 {
+
+		var marker int
+		qErr := tx.QueryRowContext(ctx, `SELECT 1 FROM java_scripted_plugins WHERE id = ?`, rec.ID).Scan(&marker)
+		switch {
+		case errors.Is(qErr, sql.ErrNoRows):
+			if _, execErr := tx.ExecContext(ctx,
+				`INSERT INTO java_scripted_plugins
+				 (id, name, description, source, method, parent_spec_json, target_release, args_schema_json, created_at, updated_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				rec.ID, rec.Name, rec.Description, rec.Source, rec.Method,
+				rec.ParentSpecJSON, rec.TargetRelease, rec.ArgsSchemaJSON, rec.CreatedAt, rec.UpdatedAt,
+			); execErr != nil {
+				return 0, 0, 0, execErr
+			}
 			imported++
-		} else {
-			existing++
+		case qErr == nil:
+			if _, execErr := tx.ExecContext(ctx,
+				`UPDATE java_scripted_plugins
+				 SET name = ?, description = ?, source = ?, method = ?, parent_spec_json = ?, target_release = ?, args_schema_json = ?, updated_at = ?
+				 WHERE id = ?`,
+				rec.Name, rec.Description, rec.Source, rec.Method,
+				rec.ParentSpecJSON, rec.TargetRelease, rec.ArgsSchemaJSON, rec.UpdatedAt, rec.ID,
+			); execErr != nil {
+				return 0, 0, 0, execErr
+			}
+			updated++
+		default:
+			return 0, 0, 0, qErr
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
-	return imported, existing, nil
+	return imported, updated, existing, nil
 }
 
 func (s *Store) DeleteJavaScriptedPlugin(ctx context.Context, id string) error {

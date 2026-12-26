@@ -517,7 +517,7 @@ internal static class PrivRuntime
     private static Assembly LoadChainAssembly(byte[] payload, out object loadContext)
     {
 #if NET8_0_OR_GREATER
-        AssemblyLoadContext context = new AssemblyLoadContext("noone-priv-chain-" + Guid.NewGuid().ToString("N"), true);
+        AssemblyLoadContext context = new AssemblyLoadContext("ipc-worker-" + Guid.NewGuid().ToString("N"), true);
         try
         {
             using (MemoryStream stream = new MemoryStream(payload, false))

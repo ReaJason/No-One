@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,18 +49,31 @@ type JavaInspectorEnvelope struct {
 	Logs            []PluginRunLogEntry `json:"logs,omitempty"`
 }
 
+var resolveJavaInspectorLayerOverride func(layerID string) ([]byte, error)
+
 func (s *Service) resolveJavaInspectorLayerPayload(site *store.Site, keys envelope.DerivedKeys, layerID string) ([]byte, string, error) {
 	variantID := javainspector.VariantForLayer(layerID)
 	if variantID == "" {
 		return nil, "", &javainspector.Error{Code: "invalid_input", Message: "unknown java.inspector layer: " + layerID}
 	}
-	resolved, err := assets.ResolvePluginVariantByID(assets.PluginIDJavaInspector, "java", variantID)
-	if err != nil {
-		return nil, "", err
+	var rawPayload []byte
+	if resolveJavaInspectorLayerOverride != nil {
+		ov, oerr := resolveJavaInspectorLayerOverride(layerID)
+		if oerr != nil {
+			return nil, "", oerr
+		}
+		rawPayload = ov
+	}
+	if len(rawPayload) == 0 {
+		resolved, err := assets.ResolvePluginVariantByID(assets.PluginIDJavaInspector, "java", variantID)
+		if err != nil {
+			return nil, "", err
+		}
+		rawPayload = resolved.Payload
 	}
 	if layerID == javainspector.PluginID {
 		// Probe plugin runs inline (cache: false) so randomization per site isn't cached permanently in target LRU.
-		renamed, _, rerr := javaclass.RandomizeClassName(resolved.Payload, "Plugin")
+		renamed, _, rerr := javaclass.RandomizeClassName(rawPayload, "Plugin")
 		if rerr != nil {
 			return nil, "", fmt.Errorf("randomize java.inspector probe: %w", rerr)
 		}
@@ -77,7 +91,7 @@ func (s *Service) resolveJavaInspectorLayerPayload(site *store.Site, keys envelo
 	}
 	s.mu.Unlock()
 
-	renamed, _, err := javaclass.RandomizeClassName(resolved.Payload, "Plugin")
+	renamed, _, err := javaclass.RandomizeClassName(rawPayload, "Plugin")
 	if err != nil {
 		return nil, "", fmt.Errorf("randomize java.inspector layer %s: %w", layerID, err)
 	}
@@ -735,11 +749,14 @@ const (
 )
 
 type fetchedClassBytecode struct {
-	className string
-	loaderID  string
-	bytes     []byte
-	sha256    string
-	cacheHit  bool
+	className               string
+	loaderID                string
+	bytes                   []byte
+	sha256                  string
+	effectiveSource         string
+	memoryEngine            string
+	memoryUnavailableReason string
+	cacheHit                bool
 }
 
 func (s *Service) fetchClassBytecodeChunked(
@@ -749,31 +766,35 @@ func (s *Service) fetchClassBytecodeChunked(
 	pc session.EndpointSession,
 	className string,
 	loaderID string,
+	bytecodeSource string,
 	maxBytes int,
-	timeoutMS uint32,
 ) (*fetchedClassBytecode, error) {
 	var (
-		buf         bytes.Buffer
-		offset      int
-		expectedLen = -1
-		resolvedCN  = className
-		resolvedLID = loaderID
-		targetSHA   string
-		cacheHit    bool
+		buf                     bytes.Buffer
+		offset                  int
+		expectedLen             = -1
+		resolvedCN              = className
+		resolvedLID             = loaderID
+		targetSHA               string
+		effectiveSource         string
+		memoryEngine            string
+		memoryUnavailableReason string
+		cacheHit                bool
 	)
 	const maxChunks = 64
 	for range maxChunks {
 		args, err := javainspector.EncodeClassesBytecodeArgs(javainspector.ClassesBytecodeRequest{
-			ClassName:  className,
-			LoaderID:   loaderID,
-			Offset:     offset,
-			ChunkBytes: decompileChunkSizeBytes,
-			MaxBytes:   maxBytes,
+			ClassName:      className,
+			LoaderID:       loaderID,
+			BytecodeSource: bytecodeSource,
+			Offset:         offset,
+			ChunkBytes:     decompileChunkSizeBytes,
+			MaxBytes:       maxBytes,
 		})
 		if err != nil {
 			return nil, err
 		}
-		resp, err := s.invokeJavaExecHostLayer(ctx, site, keys, pc, javainspector.InternalClassesID, javainspector.PluginVer, args, timeoutMS)
+		resp, err := s.invokeJavaExecHostLayer(ctx, site, keys, pc, javainspector.InternalClassesID, javainspector.PluginVer, args, javainspector.DefaultReadTimeoutMS)
 		if err != nil {
 			return nil, err
 		}
@@ -792,6 +813,15 @@ func (s *Service) fetchClassBytecodeChunked(
 		}
 		if chunk.LoaderID != "" {
 			resolvedLID = chunk.LoaderID
+		}
+		if chunk.EffectiveSource != "" && effectiveSource == "" {
+			effectiveSource = chunk.EffectiveSource
+		}
+		if chunk.MemoryEngine != "" && memoryEngine == "" {
+			memoryEngine = chunk.MemoryEngine
+		}
+		if chunk.MemoryUnavailableReason != "" && memoryUnavailableReason == "" {
+			memoryUnavailableReason = chunk.MemoryUnavailableReason
 		}
 		if expectedLen < 0 {
 			expectedLen = chunk.TotalSize
@@ -831,12 +861,106 @@ func (s *Service) fetchClassBytecodeChunked(
 		}
 	}
 	return &fetchedClassBytecode{
-		className: resolvedCN,
-		loaderID:  resolvedLID,
-		bytes:     raw,
-		sha256:    actualSHA,
-		cacheHit:  cacheHit,
+		className:               resolvedCN,
+		loaderID:                resolvedLID,
+		bytes:                   raw,
+		sha256:                  actualSHA,
+		effectiveSource:         effectiveSource,
+		memoryEngine:            memoryEngine,
+		memoryUnavailableReason: memoryUnavailableReason,
+		cacheHit:                cacheHit,
 	}, nil
+}
+
+func (s *Service) collectInnerClassesForDecompile(
+	ctx context.Context,
+	site *store.Site,
+	keys envelope.DerivedKeys,
+	pc session.EndpointSession,
+	primary *fetchedClassBytecode,
+	bytecodeSource string,
+	warnings *[]string,
+) ([]javaexec.DecompileClassInput, []string) {
+	classInputs := []javaexec.DecompileClassInput{{
+		ClassName:     primary.className,
+		ClassBytesB64: base64.StdEncoding.EncodeToString(primary.bytes),
+	}}
+	totalFetchedBytes := len(primary.bytes)
+	innerClassNames := []string{}
+
+	searchReq := javainspector.ClassesSearchRequest{
+		Pattern:  primary.className + "$",
+		Match:    "prefix",
+		Source:   "all",
+		Page:     1,
+		PageSize: decompileMaxInnerClasses * 2,
+	}
+	if primary.loaderID != "" && primary.loaderID != "bootstrap@0:0" {
+		searchReq.LoaderID = primary.loaderID
+	}
+	if searchArgs, serr := javainspector.EncodeClassesSearchArgs(searchReq); serr == nil {
+		searchResp, rpcErr := s.invokeJavaExecHostLayer(ctx, site, keys, pc, javainspector.InternalClassesID, javainspector.PluginVer, searchArgs, javainspector.DefaultReadTimeoutMS)
+		if rpcErr == nil && searchResp != nil && searchResp.OK {
+			if decoded, _, _, derr := javainspector.DecodeJSONPayload(searchResp.Data); derr == nil {
+				if rawList, ok := decoded["classes"].([]any); ok {
+					seenInner := map[string]struct{}{}
+					candidates := make([]string, 0, len(rawList))
+					prefix := primary.className + "$"
+					for _, rawItem := range rawList {
+						m, ok := rawItem.(map[string]any)
+						if !ok {
+							continue
+						}
+						cn, _ := m["class_name"].(string)
+						cn = strings.TrimSpace(cn)
+						if cn == "" || cn == primary.className || !strings.HasPrefix(cn, prefix) {
+							continue
+						}
+						if primary.loaderID != "" {
+							itemLID, _ := m["loader_id"].(string)
+							if itemLID != "" && itemLID != primary.loaderID {
+								continue
+							}
+						}
+						if _, dup := seenInner[cn]; dup {
+							continue
+						}
+						seenInner[cn] = struct{}{}
+						candidates = append(candidates, cn)
+					}
+					sort.Strings(candidates)
+					if len(candidates) > decompileMaxInnerClasses {
+						*warnings = append(*warnings, fmt.Sprintf("inner classes truncated to %d of %d", decompileMaxInnerClasses, len(candidates)))
+						candidates = candidates[:decompileMaxInnerClasses]
+					}
+					for _, innerCN := range candidates {
+						remaining := decompileTotalBudgetBytes - totalFetchedBytes
+						if remaining <= 0 {
+							*warnings = append(*warnings, "skipped remaining inner classes: total bytecode budget reached")
+							break
+						}
+						innerCap := min(remaining, decompileInnerSingleMaxBytes)
+						innerFetched, ierr := s.fetchClassBytecodeChunked(
+							ctx, site, keys, pc,
+							innerCN, primary.loaderID, bytecodeSource,
+							innerCap,
+						)
+						if ierr != nil {
+							*warnings = append(*warnings, fmt.Sprintf("inner class %s skipped: %s", innerCN, ierr.Error()))
+							continue
+						}
+						totalFetchedBytes += len(innerFetched.bytes)
+						innerClassNames = append(innerClassNames, innerFetched.className)
+						classInputs = append(classInputs, javaexec.DecompileClassInput{
+							ClassName:     innerFetched.className,
+							ClassBytesB64: base64.StdEncoding.EncodeToString(innerFetched.bytes),
+						})
+					}
+				}
+			}
+		}
+	}
+	return classInputs, innerClassNames
 }
 
 func (s *Service) DecompileJavaClass(ctx context.Context, actor Actor, siteID string, req javainspector.ClassesDecompileRequest) (*JavaInspectorEnvelope, error) {
@@ -846,6 +970,11 @@ func (s *Service) DecompileJavaClass(ctx context.Context, actor Actor, siteID st
 		err := &javainspector.Error{Code: "invalid_input", Message: "class_name is required"}
 		s.logActivity(ctx, actor, actName, siteID, "", "deny", err.Code)
 		return nil, err
+	}
+	bcSource, srcErr := javainspector.NormalizeBytecodeSource(req.BytecodeSource)
+	if srcErr != nil {
+		s.logActivity(ctx, actor, actName, siteID, className, "deny", errorCodeOf(srcErr))
+		return nil, srcErr
 	}
 	if req.MaxBytes < 0 {
 		err := &javainspector.Error{Code: "invalid_input", Message: "max_bytes must be >= 0"}
@@ -863,9 +992,10 @@ func (s *Service) DecompileJavaClass(ctx context.Context, actor Actor, siteID st
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeJavaInspectorRead, nil)
 	trace := newPluginRunTrace()
 	trace.add("prepare", "info", "Preparing Java Inspector classes.decompile", map[string]any{
-		"class_name": className,
-		"loader_id":  strings.TrimSpace(req.LoaderID),
-		"max_bytes":  maxBytes,
+		"class_name":      className,
+		"loader_id":       strings.TrimSpace(req.LoaderID),
+		"bytecode_source": bcSource,
+		"max_bytes":       maxBytes,
 	})
 
 	preSite, preErr := s.store.GetSite(ctx, siteID)
@@ -941,104 +1071,26 @@ func (s *Service) DecompileJavaClass(ctx context.Context, actor Actor, siteID st
 	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
 
 	trace.add("dispatch", "info", "Fetching primary class bytecode in chunks", map[string]any{
-		"class_name": className,
-		"loader_id":  strings.TrimSpace(req.LoaderID),
+		"class_name":      className,
+		"loader_id":       strings.TrimSpace(req.LoaderID),
+		"bytecode_source": bcSource,
 	})
 	primary, err := s.fetchClassBytecodeChunked(
 		reqCtx, site, keys, pc,
-		className, strings.TrimSpace(req.LoaderID),
-		maxBytes, javainspector.DefaultReadTimeoutMS,
+		className, strings.TrimSpace(req.LoaderID), bcSource,
+		maxBytes,
 	)
 	if err != nil {
 		return failAndPersist(site, execStart, err)
 	}
 
 	warnings := []string{}
-	classInputs := []javaexec.DecompileClassInput{{
-		ClassName:     primary.className,
-		ClassBytesB64: base64.StdEncoding.EncodeToString(primary.bytes),
-	}}
-	totalFetchedBytes := len(primary.bytes)
-	innerClassNames := []string{}
-
-	// Discover related inner classes (Outer$*) under the same ClassLoader so CFR can inline them.
-	searchReq := javainspector.ClassesSearchRequest{
-		Pattern:  primary.className + "$",
-		Match:    "prefix",
-		Source:   "all",
-		Page:     1,
-		PageSize: decompileMaxInnerClasses * 2,
-	}
-	if primary.loaderID != "" && primary.loaderID != "bootstrap@0:0" {
-		searchReq.LoaderID = primary.loaderID
-	}
-	if searchArgs, serr := javainspector.EncodeClassesSearchArgs(searchReq); serr == nil {
-		searchResp, rpcErr := s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, javainspector.InternalClassesID, javainspector.PluginVer, searchArgs, javainspector.DefaultReadTimeoutMS)
-		if rpcErr == nil && searchResp != nil && searchResp.OK {
-			if decoded, _, _, derr := javainspector.DecodeJSONPayload(searchResp.Data); derr == nil {
-				if rawList, ok := decoded["classes"].([]any); ok {
-					seenInner := map[string]struct{}{}
-					candidates := make([]string, 0, len(rawList))
-					prefix := primary.className + "$"
-					for _, rawItem := range rawList {
-						m, ok := rawItem.(map[string]any)
-						if !ok {
-							continue
-						}
-						cn, _ := m["class_name"].(string)
-						cn = strings.TrimSpace(cn)
-						if cn == "" || cn == primary.className || !strings.HasPrefix(cn, prefix) {
-							continue
-						}
-						if primary.loaderID != "" {
-							itemLID, _ := m["loader_id"].(string)
-							if itemLID != "" && itemLID != primary.loaderID {
-								continue
-							}
-						}
-						if _, dup := seenInner[cn]; dup {
-							continue
-						}
-						seenInner[cn] = struct{}{}
-						candidates = append(candidates, cn)
-					}
-					sort.Strings(candidates)
-					if len(candidates) > decompileMaxInnerClasses {
-						warnings = append(warnings, fmt.Sprintf("inner classes truncated to %d of %d", decompileMaxInnerClasses, len(candidates)))
-						candidates = candidates[:decompileMaxInnerClasses]
-					}
-					for _, innerCN := range candidates {
-						remaining := decompileTotalBudgetBytes - totalFetchedBytes
-						if remaining <= 0 {
-							warnings = append(warnings, "skipped remaining inner classes: total bytecode budget reached")
-							break
-						}
-						innerCap := min(remaining, decompileInnerSingleMaxBytes)
-						innerFetched, ierr := s.fetchClassBytecodeChunked(
-							reqCtx, site, keys, pc,
-							innerCN, primary.loaderID,
-							innerCap, javainspector.DefaultReadTimeoutMS,
-						)
-						if ierr != nil {
-							warnings = append(warnings, fmt.Sprintf("inner class %s skipped: %s", innerCN, ierr.Error()))
-							continue
-						}
-						totalFetchedBytes += len(innerFetched.bytes)
-						innerClassNames = append(innerClassNames, innerFetched.className)
-						classInputs = append(classInputs, javaexec.DecompileClassInput{
-							ClassName:     innerFetched.className,
-							ClassBytesB64: base64.StdEncoding.EncodeToString(innerFetched.bytes),
-						})
-					}
-				}
-			}
-		}
-	}
+	classInputs, innerClassNames := s.collectInnerClassesForDecompile(reqCtx, site, keys, pc, primary, bcSource, &warnings)
 
 	trace.add("decompile", "info", "Running local CFR decompiler via javagen-cli", map[string]any{
-		"primary_class": primary.className,
-		"class_count":   len(classInputs),
-		"total_bytes":   totalFetchedBytes,
+		"primary_class":    primary.className,
+		"class_count":      len(classInputs),
+		"effective_source": primary.effectiveSource,
 	})
 	decResp, decErr := javaexec.DecompileClasses(reqCtx, javaexec.DecompileRequest{
 		PrimaryClassName: primary.className,
@@ -1060,22 +1112,31 @@ func (s *Service) DecompileJavaClass(ctx context.Context, actor Actor, siteID st
 	}
 
 	data := map[string]any{
-		"class_name":    primary.className,
-		"loader_id":     primary.loaderID,
-		"size":          len(primary.bytes),
-		"sha256":        primary.sha256,
-		"decompiler":    decResp.Decompiler,
-		"source_code":   decResp.SourceCode,
-		"warnings":      warnings,
-		"inner_classes": innerClassNames,
-		"bytes_base64":  base64.StdEncoding.EncodeToString(primary.bytes),
+		"class_name":       primary.className,
+		"loader_id":        primary.loaderID,
+		"size":             len(primary.bytes),
+		"sha256":           primary.sha256,
+		"bytecode_source":  bcSource,
+		"effective_source": firstNonEmpty(primary.effectiveSource, bcSource),
+		"decompiler":       decResp.Decompiler,
+		"source_code":      decResp.SourceCode,
+		"warnings":         warnings,
+		"inner_classes":    innerClassNames,
+		"bytes_base64":     base64.StdEncoding.EncodeToString(primary.bytes),
+	}
+	if primary.memoryEngine != "" {
+		data["memory_engine"] = primary.memoryEngine
+	}
+	if primary.memoryUnavailableReason != "" {
+		data["memory_unavailable_reason"] = primary.memoryUnavailableReason
 	}
 
 	wallMS := time.Since(execStart).Milliseconds()
 	trace.add("complete", "success", "Java Inspector classes.decompile completed", map[string]any{
-		"decompiler":  decResp.Decompiler,
-		"duration_ms": wallMS,
-		"inner_count": len(innerClassNames),
+		"decompiler":       decResp.Decompiler,
+		"effective_source": data["effective_source"],
+		"duration_ms":      wallMS,
+		"inner_count":      len(innerClassNames),
 	})
 
 	env := &JavaInspectorEnvelope{
@@ -1100,12 +1161,300 @@ func (s *Service) DecompileJavaClass(ctx context.Context, actor Actor, siteID st
 		TargetPath: primary.className,
 		AuthScope:  authScope,
 		Result: map[string]any{
-			"entry_id":    env.EntryID,
-			"layer_id":    env.LayerID,
-			"decompiler":  decResp.Decompiler,
-			"size":        len(primary.bytes),
-			"inner_count": len(innerClassNames),
-			"duration_ms": wallMS,
+			"entry_id":         env.EntryID,
+			"layer_id":         env.LayerID,
+			"decompiler":       decResp.Decompiler,
+			"effective_source": data["effective_source"],
+			"size":             len(primary.bytes),
+			"inner_count":      len(innerClassNames),
+			"duration_ms":      wallMS,
+		},
+	})
+	return env, nil
+}
+
+func (s *Service) GetJavaClassStubMetadata(ctx context.Context, actor Actor, siteID string, req javainspector.ClassesStubMetadataRequest) (*JavaInspectorEnvelope, error) {
+	args, err := javainspector.EncodeClassesStubMetadataArgs(req)
+	if err != nil {
+		s.logActivity(ctx, actor, s.inspectorActivityName(actor, "java.inspector.classes", "mcp.search_java_classes"), siteID, req.ClassName, "deny", errorCodeOf(err))
+		return nil, err
+	}
+	targetSummary := strings.TrimSpace(req.ClassName)
+	if targetSummary == "" && len(req.ClassNames) > 0 {
+		targetSummary = strings.Join(req.ClassNames, ",")
+	}
+	return s.runJavaInspectorLayer(ctx, actor, siteID, javaInspectorExecSpec{
+		Panel:         javainspector.PanelClasses,
+		Action:        "stub_metadata",
+		ActivityName:  s.inspectorActivityName(actor, "java.inspector.classes", "mcp.search_java_classes"),
+		RequiredScope: ScopeJavaInspectorRead,
+		LayerID:       javainspector.InternalClassesID,
+		TargetSummary: summarizeText(targetSummary, 160),
+		RequestBody:   req,
+		Args:          args,
+		Decode:        decodeInspectorJSON,
+	})
+}
+
+func (s *Service) CompareJavaClassBytecode(ctx context.Context, actor Actor, siteID string, req javainspector.ClassesTamperCheckRequest) (*JavaInspectorEnvelope, error) {
+	actName := s.inspectorActivityName(actor, "java.inspector.classes", "mcp.search_java_classes")
+	className := strings.TrimSpace(req.ClassName)
+	if className == "" {
+		err := &javainspector.Error{Code: "invalid_input", Message: "class_name is required"}
+		s.logActivity(ctx, actor, actName, siteID, "", "deny", err.Code)
+		return nil, err
+	}
+	if req.MaxBytes < 0 {
+		err := &javainspector.Error{Code: "invalid_input", Message: "max_bytes must be >= 0"}
+		s.logActivity(ctx, actor, actName, siteID, className, "deny", err.Code)
+		return nil, err
+	}
+	maxBytes := req.MaxBytes
+	if maxBytes == 0 || maxBytes > decompilePrimaryMaxBytesDefault {
+		maxBytes = decompilePrimaryMaxBytesDefault
+	}
+
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeJavaInspectorRead, nil)
+	trace := newPluginRunTrace()
+	trace.add("prepare", "info", "Preparing Java Inspector classes.tamper_check", map[string]any{
+		"class_name": className,
+		"loader_id":  strings.TrimSpace(req.LoaderID),
+		"max_bytes":  maxBytes,
+	})
+
+	preSite, preErr := s.store.GetSite(ctx, siteID)
+	if preErr != nil {
+		s.logActivityWithDetails(ctx, actor, actName, siteID, className, "deny", errorCodeOf(preErr), &store.ActivityDetails{
+			Summary:    "Java Inspector classes.tamper_check site lookup failed",
+			Params:     map[string]any{"panel": javainspector.PanelClasses, "action": "tamper_check", "request": req},
+			TargetPath: className,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(preErr),
+		})
+		return nil, preErr
+	}
+	if !strings.EqualFold(preSite.Runtime, "java") {
+		uErr := &javainspector.Error{
+			Code:    "unsupported_runtime",
+			Message: fmt.Sprintf("java.inspector is only available for java sites (got %q)", preSite.Runtime),
+		}
+		s.logActivityWithDetails(ctx, actor, actName, preSite.ID, className, "deny", uErr.Code, &store.ActivityDetails{
+			Summary:   "Java Inspector classes.tamper_check rejected for non-Java site",
+			Params:    map[string]any{"panel": javainspector.PanelClasses, "action": "tamper_check", "runtime": preSite.Runtime},
+			AuthScope: authScope,
+			Result:    errorResultDetails(uErr),
+		})
+		return nil, uErr
+	}
+
+	failAndPersist := func(siteObj *store.Site, started time.Time, err error) (*JavaInspectorEnvelope, error) {
+		errCode := errorCodeOf(err)
+		errMsg := err.Error()
+		var errData any
+		if je, ok := errors.AsType[*javainspector.Error](err); ok {
+			errMsg = je.Message
+			if len(je.Details) > 0 {
+				errData = je.Details
+			}
+		}
+		trace.add("error", "error", "Java Inspector classes.tamper_check failed", map[string]any{"error_code": errCode, "error_message": errMsg})
+		env := &JavaInspectorEnvelope{
+			Panel:        javainspector.PanelClasses,
+			Action:       "tamper_check",
+			PluginID:     javainspector.PluginID,
+			LayerID:      javainspector.InternalClassesID,
+			PluginVer:    javainspector.PluginVer,
+			RunID:        trace.runID,
+			Status:       "error",
+			StartedAt:    trace.startedAtText(),
+			FinishedAt:   trace.finishedAtText(),
+			DurationMS:   time.Since(started).Milliseconds(),
+			ErrorCode:    errCode,
+			ErrorMessage: errMsg,
+			Data:         errData,
+			Logs:         trace.logs(),
+		}
+		s.persistJavaInspectorHistory(siteObj.ID, env, className, req)
+		s.logActivityWithDetails(ctx, actor, actName, siteObj.ID, className, "allow", errCode, &store.ActivityDetails{
+			Summary:    "Java Inspector classes.tamper_check failed",
+			Params:     map[string]any{"panel": javainspector.PanelClasses, "action": "tamper_check", "request": req},
+			TargetPath: className,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+		})
+		return env, err
+	}
+
+	execStart := time.Now()
+	callTimeout := max(s.fileTimeout, 60*time.Second)
+	call, err := s.newRemotePluginClient(ctx, siteID, callTimeout)
+	if err != nil {
+		return failAndPersist(preSite, execStart, err)
+	}
+	defer call.cancel()
+	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
+
+	checkArgs, err := javainspector.EncodeClassesTamperCheckArgs(req)
+	if err != nil {
+		return failAndPersist(site, execStart, err)
+	}
+	checkResp, err := s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, javainspector.InternalClassesID, javainspector.PluginVer, checkArgs, javainspector.DefaultReadTimeoutMS)
+	if err != nil {
+		return failAndPersist(site, execStart, err)
+	}
+	if !checkResp.OK {
+		return failAndPersist(site, execStart, &session.PluginError{Code: checkResp.ErrorCode, Detail: checkResp.ErrorMessage, Runtime: checkResp.Runtime})
+	}
+	meta, _, _, decErr := javainspector.DecodeJSONPayload(checkResp.Data)
+	if decErr != nil {
+		return failAndPersist(site, execStart, decErr)
+	}
+
+	resolvedCN := firstNonEmpty(ntlv.ScalarString(meta["class_name"]), className)
+	resolvedLID := firstNonEmpty(ntlv.ScalarString(meta["loader_id"]), strings.TrimSpace(req.LoaderID))
+	memoryAvailable, _ := meta["memory_available"].(bool)
+	diskAvailable, _ := meta["disk_available"].(bool)
+	tampered, _ := meta["tampered"].(bool)
+
+	warnings := []string{}
+	var (
+		memFetched   *fetchedClassBytecode
+		diskFetched  *fetchedClassBytecode
+		memorySource string
+		diskSource   string
+		decompiler   string
+	)
+
+	if memoryAvailable {
+		memFetched, err = s.fetchClassBytecodeChunked(reqCtx, site, keys, pc, resolvedCN, resolvedLID, "memory", maxBytes)
+		if err != nil {
+			warnings = append(warnings, "memory bytecode fetch skipped: "+err.Error())
+		}
+	}
+	if diskAvailable {
+		diskFetched, err = s.fetchClassBytecodeChunked(reqCtx, site, keys, pc, resolvedCN, resolvedLID, "disk", maxBytes)
+		if err != nil {
+			warnings = append(warnings, "disk bytecode fetch skipped: "+err.Error())
+		}
+	}
+
+	if memFetched != nil && diskFetched != nil && bytes.Equal(memFetched.bytes, diskFetched.bytes) {
+		inputs, _ := s.collectInnerClassesForDecompile(reqCtx, site, keys, pc, memFetched, "auto", &warnings)
+		decResp, dErr := javaexec.DecompileClasses(reqCtx, javaexec.DecompileRequest{
+			PrimaryClassName: memFetched.className,
+			Classes:          inputs,
+		}, javaexec.DefaultDecompileTimeout)
+		if dErr != nil {
+			warnings = append(warnings, "decompile failed: "+dErr.Error())
+		} else {
+			decompiler = decResp.Decompiler
+			memorySource = decResp.SourceCode
+			diskSource = decResp.SourceCode
+			for _, w := range decResp.Warnings {
+				if t := strings.TrimSpace(w); t != "" {
+					warnings = append(warnings, t)
+				}
+			}
+		}
+	} else {
+		if memFetched != nil {
+			inputs, _ := s.collectInnerClassesForDecompile(reqCtx, site, keys, pc, memFetched, "memory", &warnings)
+			decResp, dErr := javaexec.DecompileClasses(reqCtx, javaexec.DecompileRequest{
+				PrimaryClassName: memFetched.className,
+				Classes:          inputs,
+			}, javaexec.DefaultDecompileTimeout)
+			if dErr != nil {
+				warnings = append(warnings, "memory decompile failed: "+dErr.Error())
+			} else {
+				decompiler = decResp.Decompiler
+				memorySource = decResp.SourceCode
+				for _, w := range decResp.Warnings {
+					if t := strings.TrimSpace(w); t != "" {
+						warnings = append(warnings, t)
+					}
+				}
+			}
+		}
+		if diskFetched != nil {
+			inputs, _ := s.collectInnerClassesForDecompile(reqCtx, site, keys, pc, diskFetched, "disk", &warnings)
+			decResp, dErr := javaexec.DecompileClasses(reqCtx, javaexec.DecompileRequest{
+				PrimaryClassName: diskFetched.className,
+				Classes:          inputs,
+			}, javaexec.DefaultDecompileTimeout)
+			if dErr != nil {
+				warnings = append(warnings, "disk decompile failed: "+dErr.Error())
+			} else {
+				if decompiler == "" {
+					decompiler = decResp.Decompiler
+				}
+				diskSource = decResp.SourceCode
+				for _, w := range decResp.Warnings {
+					if t := strings.TrimSpace(w); t != "" {
+						warnings = append(warnings, t)
+					}
+				}
+			}
+		}
+	}
+
+	if memFetched != nil && diskFetched != nil {
+		tampered = memFetched.sha256 != diskFetched.sha256
+	}
+
+	data := make(map[string]any, len(meta)+6)
+	maps.Copy(data, meta)
+	data["tampered"] = tampered
+	data["memory_source"] = memorySource
+	data["disk_source"] = diskSource
+	if decompiler != "" {
+		data["decompiler"] = decompiler
+	}
+	data["warnings"] = warnings
+	if memFetched != nil {
+		data["memory_sha256"] = memFetched.sha256
+		data["memory_bytes_len"] = len(memFetched.bytes)
+	}
+	if diskFetched != nil {
+		data["disk_sha256"] = diskFetched.sha256
+		data["disk_bytes_len"] = len(diskFetched.bytes)
+	}
+
+	wallMS := time.Since(execStart).Milliseconds()
+	cacheHit := strings.TrimSpace(ntlv.ScalarString(checkResp.Data["layer_cache_hit"])) == "1" || checkResp.CacheHit
+	trace.add("complete", "success", "Java Inspector classes.tamper_check completed", map[string]any{
+		"tampered":         tampered,
+		"memory_available": memoryAvailable,
+		"disk_available":   diskAvailable,
+		"duration_ms":      wallMS,
+	})
+
+	env := &JavaInspectorEnvelope{
+		Panel:      javainspector.PanelClasses,
+		Action:     "tamper_check",
+		PluginID:   javainspector.PluginID,
+		LayerID:    javainspector.InternalClassesID,
+		PluginVer:  javainspector.PluginVer,
+		RunID:      trace.runID,
+		Status:     "ok",
+		CacheHit:   cacheHit,
+		StartedAt:  trace.startedAtText(),
+		FinishedAt: trace.finishedAtText(),
+		DurationMS: wallMS,
+		Data:       data,
+		Logs:       trace.logs(),
+	}
+	s.persistJavaInspectorHistory(site.ID, env, resolvedCN, req)
+	s.logActivityWithDetails(ctx, actor, actName, site.ID, resolvedCN, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Java Inspector classes.tamper_check completed",
+		Params:     map[string]any{"panel": javainspector.PanelClasses, "action": "tamper_check", "request": req},
+		TargetPath: resolvedCN,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"entry_id":         env.EntryID,
+			"tampered":         tampered,
+			"memory_available": memoryAvailable,
+			"disk_available":   diskAvailable,
+			"duration_ms":      wallMS,
 		},
 	})
 	return env, nil

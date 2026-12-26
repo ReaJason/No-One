@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"noone/internal/assets"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/sessiontest"
+	"noone/internal/dbmanager"
 	"noone/internal/javaexec"
 	"noone/internal/javagen"
 	"noone/internal/javainspector"
@@ -2417,6 +2419,19 @@ func TestJavaExecControlPlaneRemediation(t *testing.T) {
 
 						if lid == javaexec.JARHostLayerID {
 							switch lact {
+							case "load_disk":
+								return map[string]any{
+									"status":  "ok",
+									"runtime": "java",
+									"data": map[string]any{
+										"ok":      "1",
+										"host_id": "host_test_1",
+										"jar_id":  "jar_x",
+										"mode":    "disk",
+										"path":    ntlv.ScalarString(largs["path"]),
+										"sha256":  strings.Repeat("a", 64),
+									},
+								}
 							case "load_memory":
 								return map[string]any{
 									"status":  "ok",
@@ -3543,5 +3558,746 @@ func TestExecBuiltinBytecodeReusesResidentCodeExecHost(t *testing.T) {
 	unloadResp, err := svc.UnloadSitePlugin(ctx, app.AdminActor(), site.ID, assets.PluginIDBytecodeLoader)
 	if err != nil || unloadResp == nil || unloadResp.Unloaded < 1 {
 		t.Fatalf("UnloadSitePlugin(java.bytecode) expected Unloaded >= 1, got resp=%+v err=%v", unloadResp, err)
+	}
+}
+
+func TestJavaExecHardeningJakartaUnloadAndScriptedPlugins(t *testing.T) {
+	ctx := context.Background()
+	wsDir := evalRealTempDir(t)
+	svc, err := app.Open(app.Options{WorkspaceDir: wsDir})
+	if err != nil {
+		t.Fatalf("app.Open: %v", err)
+	}
+
+	// 1. Built-in 8 recipes are seeded once with fixed timestamp so user plugins sort ahead.
+	seeded, err := svc.ListJavaScriptedPlugins(ctx, "")
+	if err != nil {
+		t.Fatalf("ListJavaScriptedPlugins: %v", err)
+	}
+	if len(seeded) != 8 {
+		t.Fatalf("seeded builtin scripted plugins = %d, want 8", len(seeded))
+	}
+	wantIDs := map[string]bool{
+		"recipe_code_source_locator":         true,
+		"recipe_agent_detector":              true,
+		"recipe_jdbc_datasource_enum":        true,
+		"recipe_spring_env_reader":           true,
+		"recipe_classloader_webcontext_enum": true,
+		"recipe_top_cpu_blocked_threads":     true,
+		"recipe_memory_secrets_quick":        true,
+		"recipe_redis_probe":                 true,
+	}
+	for _, p := range seeded {
+		if !wantIDs[p.ID] {
+			t.Fatalf("unexpected seeded plugin id %q", p.ID)
+		}
+		if p.CreatedAt != "2026-01-01T00:00:00Z" || p.UpdatedAt != "2026-01-01T00:00:00Z" {
+			t.Fatalf("seeded plugin %s timestamps = (%q, %q), want 2026-01-01T00:00:00Z", p.ID, p.CreatedAt, p.UpdatedAt)
+		}
+		if strings.Contains(p.Source, `\\n`) {
+			t.Fatalf("seeded plugin %s source retained double-escaped \\\\n", p.ID)
+		}
+	}
+	// Newly created user plugin sorts first; deleting a builtin does not re-seed on reopen.
+	userPlugin, err := svc.CreateJavaScriptedPlugin(ctx, app.AdminActor(), app.JavaScriptedPluginInput{
+		ID:     "sp_user_top",
+		Name:   "User Custom Probe",
+		Source: `return "user:" + params.get("k");`,
+		ArgsSchema: []app.JavaScriptedPluginArg{
+			{Key: "k", Label: "Key", Type: "string", Default: "v1"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateJavaScriptedPlugin: %v", err)
+	}
+	if err := svc.DeleteJavaScriptedPlugin(ctx, app.AdminActor(), "recipe_agent_detector"); err != nil {
+		t.Fatalf("DeleteJavaScriptedPlugin(builtin): %v", err)
+	}
+	if err := svc.Close(); err != nil {
+		t.Fatalf("svc.Close: %v", err)
+	}
+	svc, err = app.Open(app.Options{WorkspaceDir: wsDir})
+	if err != nil {
+		t.Fatalf("app.Open(reopen): %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	afterReopen, err := svc.ListJavaScriptedPlugins(ctx, "")
+	if err != nil {
+		t.Fatalf("ListJavaScriptedPlugins(reopen): %v", err)
+	}
+	if len(afterReopen) != 8 || afterReopen[0].ID != userPlugin.ID {
+		t.Fatalf("after reopen expected 8 plugins with user plugin first, got len=%d first=%+v", len(afterReopen), afterReopen[0].ID)
+	}
+	for _, p := range afterReopen {
+		if p.ID == "recipe_agent_detector" {
+			t.Fatal("deleted builtin recipe_agent_detector was unexpectedly re-seeded on reopen")
+		}
+	}
+
+	// 2. ImportJavaScriptedPluginsWithOptions overwrite=false vs overwrite=true.
+	impNoOverwrite, err := svc.ImportJavaScriptedPluginsWithOptions(ctx, app.AdminActor(), app.JavaScriptedPluginImportInput{
+		Overwrite: false,
+		Plugins: []app.JavaScriptedPluginInput{
+			{ID: userPlugin.ID, Name: "Should Not Overwrite", Source: `return "nope";`},
+		},
+	})
+	if err != nil || impNoOverwrite.Imported != 0 || impNoOverwrite.Updated != 0 || impNoOverwrite.Existing != 1 {
+		t.Fatalf("import overwrite=false = %+v err=%v, want imported=0 updated=0 existing=1", impNoOverwrite, err)
+	}
+	impOverwrite, err := svc.ImportJavaScriptedPluginsWithOptions(ctx, app.AdminActor(), app.JavaScriptedPluginImportInput{
+		Overwrite: true,
+		Plugins: []app.JavaScriptedPluginInput{
+			{
+				ID:     userPlugin.ID,
+				Name:   "User Custom Probe v2",
+				Source: `return "user-v2:" + params.get("k");`,
+				ArgsSchema: []app.JavaScriptedPluginArg{
+					{Key: "k", Label: "Key", Type: "string", Default: "v2"},
+				},
+			},
+			{
+				ID:     "sp_imported_brand_new",
+				Name:   "Brand New Imported",
+				Source: `return "new";`,
+			},
+		},
+	})
+	if err != nil || impOverwrite.Imported != 1 || impOverwrite.Updated != 1 || impOverwrite.Existing != 0 {
+		t.Fatalf("import overwrite=true = %+v err=%v, want imported=1 updated=1 existing=0", impOverwrite, err)
+	}
+
+	// 3. Mock NNEP server verifying:
+	//    - active_object_handles preserves java.code_exec.host on UnloadSitePlugin("java.inspector")
+	//    - ProbeJavaCodeExec exposes JakartaServlet / JavaxServlet and caches probedJakarta
+	//    - RunJavaBytecode populates Stdout / Stderr / StdoutTruncated / StderrTruncated + Truncated
+	//    - Target path_not_allowed on LoadJavaJAR / InspectJavaJAR / InvokeJavaJAR / UnloadJavaJAR returns *javaexec.Error
+	//    - Transitive memory->outside-disk JAR check fails closed on cold cache
+	allowedRoot := filepath.Join(evalRealTempDir(t), "allowed")
+	outsideRoot := filepath.Join(evalRealTempDir(t), "outside")
+	if err := os.MkdirAll(allowedRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu                  sync.Mutex
+		activeObjectHandles = "1"
+		hostUnloadCount     int
+		probeCount          int
+		forceJarPathDenied  bool
+		connectorLoaded     = map[string]bool{}
+	)
+	psk := bytes.Repeat([]byte{0x6c}, 32)
+	nnepSrv := sessiontest.NewFullServer(t, sessiontest.ServerOptions{
+		PSK:             psk,
+		RuntimeLanguage: "java",
+		RuntimeVersion:  "17.0.10",
+		Handler: func(_ context.Context, req map[string]any) map[string]any {
+			op, _ := ntlv.GetString(req, "op")
+			switch op {
+			case "plugin_list":
+				mu.Lock()
+				plugins := make([]any, 0, len(connectorLoaded))
+				for id := range connectorLoaded {
+					plugins = append(plugins, map[string]any{"plugin_id": id, "plugin_ver": "1.0.0", "size_bytes": int64(512), "hits": int64(1)})
+				}
+				mu.Unlock()
+				return map[string]any{
+					"status": "ok", "runtime": "java", "cache_mode": "memory",
+					"cache_count": int64(len(plugins)), "cache_cap": int64(16),
+					"cache_bytes": int64(len(plugins) * 512), "cache_max_bytes": int64(2097152),
+					"plugins": plugins,
+				}
+			case "plugin_unload":
+				pid, _ := ntlv.GetString(req, "plugin_id")
+				mu.Lock()
+				if pid == assets.PluginIDJavaCodeExecHost {
+					hostUnloadCount++
+				}
+				delete(connectorLoaded, pid)
+				mu.Unlock()
+				return map[string]any{"status": "ok", "runtime": "java", "unloaded": int64(1)}
+			case "plugin_exec":
+				pid, _ := ntlv.GetString(req, "plugin_id")
+				args, _ := req["args"].(map[string]any)
+				mu.Lock()
+				connectorLoaded[pid] = true
+				mu.Unlock()
+				if pid == assets.PluginIDBytecodeLoader {
+					return map[string]any{
+						"status":  "ok",
+						"runtime": "java",
+						"data": map[string]any{
+							"ok":               "1",
+							"class_name":       "Demo",
+							"method":           "run",
+							"result":           "bc-val",
+							"stdout":           "hello-out",
+							"stderr":           "hello-err",
+							"stdout_truncated": "1",
+							"stderr_truncated": "0",
+						},
+					}
+				}
+				if pid == assets.PluginIDJavaCodeExecHost {
+					act := ntlv.ScalarString(args["action"])
+					switch act {
+					case "probe":
+						mu.Lock()
+						probeCount++
+						mu.Unlock()
+						return map[string]any{
+							"status":  "ok",
+							"runtime": "java",
+							"data": map[string]any{
+								"ok":               "1",
+								"host_id":          "host_hardening_1",
+								"java_version":     "17.0.10",
+								"class_major":      "61",
+								"os_name":          "Linux",
+								"os_arch":          "amd64",
+								"staging_dir":      allowedRoot,
+								"staging_writable": "1",
+								"jakarta_servlet":  "1",
+								"javax_servlet":    "0",
+							},
+						}
+					case "layer_unload":
+						mu.Lock()
+						objHandles := activeObjectHandles
+						mu.Unlock()
+						return map[string]any{
+							"status":  "ok",
+							"runtime": "java",
+							"data": map[string]any{
+								"ok":                    "1",
+								"host_id":               "host_hardening_1",
+								"unloaded":              "1",
+								"remaining_layers":      "0",
+								"active_jars":           "0",
+								"active_uploads":        "0",
+								"active_tools":          "0",
+								"active_object_handles": objHandles,
+							},
+						}
+					case "layer_exec":
+						lid := ntlv.ScalarString(args["layer_id"])
+						largs, _ := args["layer_args"].(map[string]any)
+						switch lid {
+						case javaexec.JARHostLayerID:
+							mu.Lock()
+							denyTarget := forceJarPathDenied
+							mu.Unlock()
+							if denyTarget {
+								return map[string]any{
+									"status":  "ok",
+									"runtime": "java",
+									"data": map[string]any{
+										"ok":            "0",
+										"host_id":       "host_hardening_1",
+										"error_code":    "path_not_allowed",
+										"error_message": "target rejected symlink outside allowed_roots",
+									},
+								}
+							}
+							sub := ntlv.ScalarString(largs["action"])
+							if sub == "list_jars" {
+								return map[string]any{
+									"status":  "ok",
+									"runtime": "java",
+									"data": map[string]any{
+										"ok":      "1",
+										"host_id": "host_hardening_1",
+										"count":   "3",
+										"jars": []any{
+											map[string]any{
+												"jar_id":        "jar_disk_out",
+												"mode":          "disk",
+												"path":          filepath.Join(outsideRoot, "out.jar"),
+												"sha256":        strings.Repeat("1", 64),
+												"parent_jar_id": "",
+											},
+											map[string]any{
+												"jar_id":        "jar_mem_hop1",
+												"mode":          "memory",
+												"sha256":        strings.Repeat("2", 64),
+												"parent_jar_id": "jar_disk_out",
+											},
+											map[string]any{
+												"jar_id":        "jar_mem_hop2",
+												"mode":          "memory",
+												"sha256":        strings.Repeat("3", 64),
+												"parent_jar_id": "jar_mem_hop1",
+											},
+										},
+									},
+								}
+							}
+							return map[string]any{"status": "ok", "runtime": "java", "data": map[string]any{"ok": "1", "host_id": "host_hardening_1"}}
+						case assets.PluginIDJavaCodeExecSnippetRunner:
+							return map[string]any{
+								"status":  "ok",
+								"runtime": "java",
+								"data": map[string]any{
+									"ok":         "1",
+									"host_id":    "host_hardening_1",
+									"class_name": "Snippet",
+									"method":     "execute",
+									"result":     "user-v2:v2",
+								},
+							}
+						default:
+							return map[string]any{"status": "ok", "runtime": "java", "data": map[string]any{"ok": "1", "host_id": "host_hardening_1"}}
+						}
+					}
+				}
+			}
+			return map[string]any{"status": "error", "error_code": "unexpected_op"}
+		},
+	})
+	defer nnepSrv.HTTPServer.Close()
+
+	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:             "Java-Hardening-Mock",
+		Runtime:          "java",
+		Endpoint:         nnepSrv.HTTPServer.URL,
+		PSKHex:           hex.EncodeToString(psk),
+		TrafficProfileID: "nnep-http-raw-v1",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	if _, err := svc.SetMCPSitePermission(ctx, site.ID, app.MCPSitePermissionInput{
+		Scopes:       []string{app.ScopeCodeExecRead, app.ScopeCodeExecManage, app.ScopePluginManage},
+		AllowedRoots: []string{allowedRoot},
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission: %v", err)
+	}
+
+	// 3a. ProbeJavaCodeExec exposes JakartaServlet=true, JavaxServlet=false and caches probedJakarta.
+	probeEnv, err := svc.ProbeJavaCodeExec(ctx, app.AdminActor(), site.ID, "")
+	if err != nil || probeEnv == nil || probeEnv.Status != "ok" {
+		t.Fatalf("ProbeJavaCodeExec: env=%+v err=%v", probeEnv, err)
+	}
+	pd, ok := probeEnv.Data.(app.JavaExecProbeData)
+	if !ok || !pd.JakartaServlet || pd.JavaxServlet {
+		t.Fatalf("expected JakartaServlet=true JavaxServlet=false, got %+v", probeEnv.Data)
+	}
+
+	// 3b. RunJavaBytecode captures stdout/stderr/stdout_truncated and sets envelope Truncated=true.
+	minClassB64 := base64.StdEncoding.EncodeToString([]byte{0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34})
+	bcEnv, err := svc.RunJavaBytecode(ctx, app.AdminActor(), site.ID, app.JavaBytecodeRunInput{
+		ClassBytesB64: minClassB64,
+		ClassName:     "Demo",
+		Method:        "run",
+	})
+	if err != nil || bcEnv == nil || bcEnv.Status != "ok" || !bcEnv.Truncated {
+		t.Fatalf("RunJavaBytecode stdout capture: env=%+v err=%v", bcEnv, err)
+	}
+	bcData, ok := bcEnv.Data.(app.JavaBytecodeRunData)
+	if !ok || bcData.Stdout != "hello-out" || bcData.Stderr != "hello-err" || !bcData.StdoutTruncated || bcData.StderrTruncated {
+		t.Fatalf("RunJavaBytecode stdout/stderr mismatch: %+v", bcEnv.Data)
+	}
+
+	// 3c. UnloadSitePlugin("java.inspector") preserves java.code_exec.host while active_object_handles > 0,
+	//     and reclaims java.code_exec.host once active_object_handles == "0".
+	if _, err := svc.UnloadSitePlugin(ctx, app.AdminActor(), site.ID, javainspector.PluginID); err != nil {
+		t.Fatalf("UnloadSitePlugin(java.inspector with active handles): %v", err)
+	}
+	mu.Lock()
+	unloadsWithHandles := hostUnloadCount
+	activeObjectHandles = "0"
+	mu.Unlock()
+	if unloadsWithHandles != 0 {
+		t.Fatalf("java.code_exec.host unloaded while active_object_handles=1 (count=%d)", unloadsWithHandles)
+	}
+	if _, err := svc.UnloadSitePlugin(ctx, app.AdminActor(), site.ID, javainspector.PluginID); err != nil {
+		t.Fatalf("UnloadSitePlugin(java.inspector with 0 handles): %v", err)
+	}
+	mu.Lock()
+	unloadsAfterZero := hostUnloadCount
+	mu.Unlock()
+	if unloadsAfterZero != 1 {
+		t.Fatalf("expected java.code_exec.host reclaimed when active_object_handles=0, got count=%d", unloadsAfterZero)
+	}
+
+	// 3d. Transitive 2-hop memory JAR -> memory JAR -> outside-root disk JAR denied under MCP allowed_roots.
+	mcpActor := app.Actor{Type: "mcp", ClientID: "test-client", RequestID: "req-1"}
+	if _, err := svc.InvokeJavaJAR(ctx, mcpActor, site.ID, app.JavaJARInvokeInput{
+		JarID: "jar_mem_hop2", ClassName: "Demo", Method: "run",
+	}); err == nil {
+		t.Fatal("expected transitive 2-hop memory JAR invoke denied under allowed_roots")
+	} else if code, _ := javaexec.IsErrorCode(err); code != "path_not_allowed" {
+		t.Fatalf("expected path_not_allowed for transitive 2-hop JAR, got %v", err)
+	}
+	if _, err := svc.UnloadJavaJAR(ctx, mcpActor, site.ID, app.JavaJARUnloadInput{JarID: "jar_mem_hop2"}); err == nil {
+		t.Fatal("expected transitive 2-hop memory JAR unload denied under allowed_roots")
+	} else if code, _ := javaexec.IsErrorCode(err); code != "path_not_allowed" {
+		t.Fatalf("expected path_not_allowed on unload, got %v", err)
+	}
+
+	// 3e. Target-returned path_not_allowed on LoadJavaJAR / InspectJavaJAR / InvokeJavaJAR / UnloadJavaJAR returns *javaexec.Error.
+	mu.Lock()
+	forceJarPathDenied = true
+	mu.Unlock()
+	minJarB64 := base64.StdEncoding.EncodeToString([]byte("PK\x05\x06" + strings.Repeat("\x00", 18)))
+	if _, err := svc.LoadJavaJAR(ctx, app.AdminActor(), site.ID, app.JavaJARLoadInput{Action: "load_memory", JarBytesB64: minJarB64}); err == nil {
+		t.Fatal("expected LoadJavaJAR target path_not_allowed error")
+	} else if code, _ := javaexec.IsErrorCode(err); code != "path_not_allowed" {
+		t.Fatalf("LoadJavaJAR target error = %v, want path_not_allowed", err)
+	}
+	if _, err := svc.InspectJavaJAR(ctx, app.AdminActor(), site.ID, app.JavaJARInspectInput{Action: "list_jars"}); err == nil {
+		t.Fatal("expected InspectJavaJAR target path_not_allowed error")
+	} else if code, _ := javaexec.IsErrorCode(err); code != "path_not_allowed" {
+		t.Fatalf("InspectJavaJAR target error = %v, want path_not_allowed", err)
+	}
+	if _, err := svc.InvokeJavaJAR(ctx, app.AdminActor(), site.ID, app.JavaJARInvokeInput{JarID: "j1", ClassName: "A", Method: "run"}); err == nil {
+		t.Fatal("expected InvokeJavaJAR target path_not_allowed error")
+	} else if code, _ := javaexec.IsErrorCode(err); code != "path_not_allowed" {
+		t.Fatalf("InvokeJavaJAR target error = %v, want path_not_allowed", err)
+	}
+	if _, err := svc.UnloadJavaJAR(ctx, app.AdminActor(), site.ID, app.JavaJARUnloadInput{JarID: "j1"}); err == nil {
+		t.Fatal("expected UnloadJavaJAR target path_not_allowed error")
+	} else if code, _ := javaexec.IsErrorCode(err); code != "path_not_allowed" {
+		t.Fatalf("UnloadJavaJAR target error = %v, want path_not_allowed", err)
+	}
+	mu.Lock()
+	forceJarPathDenied = false
+	mu.Unlock()
+
+	// 3f. Non-silent classpath JAR limit (>8 parent JARs -> invalid_argument; >16 MiB combined -> payload_too_large).
+	nineJars := []string{"j1", "j2", "j3", "j4", "j5", "j6", "j7", "j8", "j9"}
+	if _, err := svc.CompileJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetCompileInput{
+		Template:     "body",
+		Body:         `return "x";`,
+		ParentJarIDs: nineJars,
+	}); err == nil {
+		t.Fatal("CompileJavaSnippet expected invalid_argument for >8 parent JARs")
+	} else if code, _ := javaexec.IsErrorCode(err); code != "invalid_argument" {
+		t.Fatalf("CompileJavaSnippet >8 JARs err = %v, want invalid_argument", err)
+	}
+	if _, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+		Template:        "body",
+		Body:            `return "x";`,
+		ClasspathJarB64: minJarB64,
+		Parent:          &javaexec.ParentSpec{Kind: "jars", JarIDs: nineJars},
+	}); err == nil {
+		t.Fatal("RunJavaSnippet expected invalid_argument for >8 parent JARs even with explicit ClasspathJarB64")
+	} else if code, _ := javaexec.IsErrorCode(err); code != "invalid_argument" {
+		t.Fatalf("RunJavaSnippet >8 JARs err = %v, want invalid_argument", err)
+	}
+	// Combined classpath > 16 MiB using two 9 MiB cached memory JARs -> payload_too_large.
+	largeJarA := writeJavaExecTestJAR(t, "Manifest-Version: 1.0\r\n\r\n", []javaExecJarEntry{
+		{Name: "a.bin", Data: make([]byte, 9*1024*1024), Store: true},
+	})
+	largeJarB := writeJavaExecTestJAR(t, "Manifest-Version: 1.0\r\n\r\n", []javaExecJarEntry{
+		{Name: "b.bin", Data: make([]byte, 9*1024*1024), Store: true},
+	})
+	// Use a dedicated site with custom handler returning distinct jar_ids for load_memory.
+	var bigSeq atomic.Int32
+	bigSrv := sessiontest.NewFullServer(t, sessiontest.ServerOptions{
+		PSK:             psk,
+		RuntimeLanguage: "java",
+		RuntimeVersion:  "17.0.10",
+		Handler: func(_ context.Context, req map[string]any) map[string]any {
+			op, _ := ntlv.GetString(req, "op")
+			if op != "plugin_exec" {
+				return map[string]any{"status": "ok", "runtime": "java"}
+			}
+			args, _ := req["args"].(map[string]any)
+			act := ntlv.ScalarString(args["action"])
+			switch act {
+			case "assemble_begin":
+				return map[string]any{"status": "ok", "runtime": "java", "data": map[string]any{"ok": "1", "host_id": "host_big", "upload_id": fmt.Sprintf("up_%d", bigSeq.Add(1))}}
+			case "assemble_append", "assemble_abort":
+				return map[string]any{"status": "ok", "runtime": "java", "data": map[string]any{"ok": "1", "host_id": "host_big"}}
+			case "probe":
+				return map[string]any{"status": "ok", "runtime": "java", "data": map[string]any{"ok": "1", "host_id": "host_big", "class_major": "61"}}
+			case "layer_exec":
+				id := fmt.Sprintf("jar_big_%d", bigSeq.Add(1))
+				return map[string]any{"status": "ok", "runtime": "java", "data": map[string]any{"ok": "1", "host_id": "host_big", "jar_id": id, "sha256": strings.Repeat("f", 64)}}
+			}
+			return map[string]any{"status": "ok", "runtime": "java", "data": map[string]any{"ok": "1", "host_id": "host_big"}}
+		},
+	})
+	defer bigSrv.HTTPServer.Close()
+	bigSite, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name: "Java-Big-CP", Runtime: "java", Endpoint: bigSrv.HTTPServer.URL,
+		PSKHex: hex.EncodeToString(psk), TrafficProfileID: "nnep-http-raw-v1",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite(big): %v", err)
+	}
+	loadA, err := svc.LoadJavaJAR(ctx, app.AdminActor(), bigSite.ID, app.JavaJARLoadInput{Action: "load_memory", JarBytesB64: base64.StdEncoding.EncodeToString(largeJarA), Label: "a.jar"})
+	if err != nil || loadA == nil || loadA.Status != "ok" {
+		t.Fatalf("LoadJavaJAR(largeA): env=%+v err=%v", loadA, err)
+	}
+	loadB, err := svc.LoadJavaJAR(ctx, app.AdminActor(), bigSite.ID, app.JavaJARLoadInput{Action: "load_memory", JarBytesB64: base64.StdEncoding.EncodeToString(largeJarB), Label: "b.jar"})
+	if err != nil || loadB == nil || loadB.Status != "ok" {
+		t.Fatalf("LoadJavaJAR(largeB): env=%+v err=%v", loadB, err)
+	}
+	bigJarIDA := javaExecMapString(javaExecDataMap(t, loadA), "jar_id")
+	bigJarIDB := javaExecMapString(javaExecDataMap(t, loadB), "jar_id")
+	if _, err := svc.CompileJavaSnippet(ctx, app.AdminActor(), bigSite.ID, app.JavaSnippetCompileInput{
+		Template:     "body",
+		Body:         `return "x";`,
+		ParentJarIDs: []string{bigJarIDA, bigJarIDB},
+	}); err == nil {
+		t.Fatal("CompileJavaSnippet expected payload_too_large for >16 MiB combined parent JARs")
+	} else if code, _ := javaexec.IsErrorCode(err); code != "payload_too_large" {
+		t.Fatalf("CompileJavaSnippet >16 MiB err = %v, want payload_too_large", err)
+	}
+	if _, err := svc.RunJavaSnippet(ctx, app.AdminActor(), bigSite.ID, app.JavaSnippetRunInput{
+		Template: "body",
+		Body:     `return "x";`,
+		Parent:   &javaexec.ParentSpec{Kind: "jars", JarIDs: []string{bigJarIDA, bigJarIDB}},
+	}); err == nil {
+		t.Fatal("RunJavaSnippet expected payload_too_large for >16 MiB combined parent JARs")
+	} else if code, _ := javaexec.IsErrorCode(err); code != "payload_too_large" {
+		t.Fatalf("RunJavaSnippet >16 MiB err = %v, want payload_too_large", err)
+	}
+
+	// 3g. RunJavaScriptedPlugin single activity_log, PluginsView action history, and site_java_exec_history metadata.
+	if javagenDir := strings.TrimSpace(os.Getenv("NOONE_JAVAGEN_DIR")); javagenDir == "" {
+		defDir := filepath.Join(repoRootForJavaExecTest(t), "build", "javagen")
+		if _, statErr := os.Stat(filepath.Join(defDir, "javagen-cli.jar")); statErr == nil {
+			t.Setenv("NOONE_JAVAGEN_DIR", defDir)
+		}
+	}
+	if javagen.DefaultRunner().Status().Available {
+		beforeScriptAct, _ := svc.CountActivityFiltered(ctx, store.ActivityFilter{Action: "java.code_exec.script_plugin.run", SiteID: site.ID})
+		beforeSnipAct, _ := svc.CountActivityFiltered(ctx, store.ActivityFilter{Action: "java.code_exec.snippet.run", SiteID: site.ID})
+
+		spEnv, spErr := svc.RunJavaScriptedPlugin(ctx, app.AdminActor(), site.ID, userPlugin.ID, app.JavaScriptedPluginRunInput{})
+		if spErr != nil || spEnv == nil || spEnv.Status != "ok" {
+			t.Fatalf("RunJavaScriptedPlugin: env=%+v err=%v", spEnv, spErr)
+		}
+		afterScriptAct, _ := svc.CountActivityFiltered(ctx, store.ActivityFilter{Action: "java.code_exec.script_plugin.run", SiteID: site.ID})
+		afterSnipAct, _ := svc.CountActivityFiltered(ctx, store.ActivityFilter{Action: "java.code_exec.snippet.run", SiteID: site.ID})
+		if afterScriptAct != beforeScriptAct+1 {
+			t.Fatalf("script_plugin activity count = %d, want %d", afterScriptAct, beforeScriptAct+1)
+		}
+		if afterSnipAct != beforeSnipAct {
+			t.Fatalf("RunJavaScriptedPlugin emitted duplicate java.code_exec.snippet.run audit row (%d -> %d)", beforeSnipAct, afterSnipAct)
+		}
+
+		// Verify PluginsView action history has script:<id>.
+		plgCache, err := svc.QuerySitePluginsCache(ctx, site.ID, store.PluginActionHistoryQuery{Limit: 20})
+		if err != nil {
+			t.Fatalf("QuerySitePluginsCache: %v", err)
+		}
+		foundPluginHist := false
+		for _, item := range plgCache.History {
+			if item.Action == "exec" && item.PluginID == "script:"+userPlugin.ID {
+				foundPluginHist = true
+				break
+			}
+		}
+		if !foundPluginHist {
+			t.Fatalf("PluginsView action history missing script:%s entry: %+v", userPlugin.ID, plgCache.History)
+		}
+
+		// Verify site_java_exec_history has source="script_plugin" and plugin_id/plugin_name in request JSON.
+		jeHist, err := svc.ListJavaExecHistory(ctx, site.ID, store.JavaExecHistoryQuery{Limit: 10, IncludeResponse: "none"})
+		if err != nil || len(jeHist) == 0 {
+			t.Fatalf("ListJavaExecHistory: len=%d err=%v", len(jeHist), err)
+		}
+		latest := jeHist[0]
+		if latest.Source != "script_plugin" {
+			t.Fatalf("site_java_exec_history source = %q, want script_plugin", latest.Source)
+		}
+		var reqObj map[string]any
+		if uerr := json.Unmarshal(latest.Request, &reqObj); uerr != nil || reqObj["plugin_id"] != userPlugin.ID || reqObj["plugin_name"] != "User Custom Probe v2" {
+			t.Fatalf("site_java_exec_history request metadata mismatch: %s (err=%v)", string(latest.Request), uerr)
+		}
+
+		// Verify cold-site Jakarta detection in CompileJavaSnippet on a fresh site with Capabilities == nil!
+		siteJakarta, err := svc.CreateSite(ctx, app.CreateSiteInput{
+			Name:             "Java-Cold-Jakarta",
+			Runtime:          "java",
+			Endpoint:         nnepSrv.HTTPServer.URL,
+			PSKHex:           hex.EncodeToString(psk),
+			TrafficProfileID: "nnep-http-raw-v1",
+		})
+		if err != nil {
+			t.Fatalf("CreateSite(jakarta): %v", err)
+		}
+		mu.Lock()
+		probesBefore := probeCount
+		mu.Unlock()
+		jCompEnv, jCompErr := svc.CompileJavaSnippet(ctx, app.AdminActor(), siteJakarta.ID, app.JavaSnippetCompileInput{
+			Template:    "body",
+			Imports:     []string{"jakarta.servlet.ServletContext"},
+			Body:        `return ServletContext.class.getName();`,
+			Parent:      &javaexec.ParentSpec{Kind: "tccl"},
+			ParentJarID: "stale_ignored_jar",
+		})
+		if jCompErr != nil || jCompEnv == nil || jCompEnv.Status != "ok" {
+			t.Fatalf("CompileJavaSnippet(cold Jakarta site) failed: env=%+v err=%v", jCompEnv, jCompErr)
+		}
+		mu.Lock()
+		probesAfter := probeCount
+		mu.Unlock()
+		if probesAfter <= probesBefore {
+			t.Fatalf("expected CompileJavaSnippet on cold site to run best-effort probe (%d -> %d)", probesBefore, probesAfter)
+		}
+
+		// Verify cold-site Jakarta detection in RunJavaSnippet on another fresh site with Capabilities == nil!
+		siteJakartaRun, err := svc.CreateSite(ctx, app.CreateSiteInput{
+			Name:             "Java-Cold-Jakarta-Run",
+			Runtime:          "java",
+			Endpoint:         nnepSrv.HTTPServer.URL,
+			PSKHex:           hex.EncodeToString(psk),
+			TrafficProfileID: "nnep-http-raw-v1",
+		})
+		if err != nil {
+			t.Fatalf("CreateSite(jakarta-run): %v", err)
+		}
+		mu.Lock()
+		probesBeforeRun := probeCount
+		mu.Unlock()
+		jRunEnv, jRunErr := svc.RunJavaSnippet(ctx, app.AdminActor(), siteJakartaRun.ID, app.JavaSnippetRunInput{
+			Template: "body",
+			Imports:  []string{"jakarta.servlet.ServletContext"},
+			Body:     `return ServletContext.class.getName();`,
+		})
+		if jRunErr != nil || jRunEnv == nil || jRunEnv.Status != "ok" {
+			t.Fatalf("RunJavaSnippet(cold Jakarta site) failed: env=%+v err=%v", jRunEnv, jRunErr)
+		}
+		mu.Lock()
+		probesAfterRun := probeCount
+		mu.Unlock()
+		if probesAfterRun <= probesBeforeRun {
+			t.Fatalf("expected RunJavaSnippet on cold site to probe Jakarta (%d -> %d)", probesBeforeRun, probesAfterRun)
+		}
+
+		// Verify all seeded built-in scripted plugin recipes compile cleanly with ECJ.
+		for _, recipe := range seeded {
+			rcEnv, rcErr := svc.CompileJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetCompileInput{
+				Template: "auto",
+				Source:   recipe.Source,
+			})
+			if rcErr != nil || rcEnv == nil || rcEnv.Status != "ok" {
+				t.Fatalf("seeded recipe %s failed to compile: env=%+v err=%v", recipe.ID, rcEnv, rcErr)
+			}
+		}
+	}
+}
+
+func TestDatabasePoolLocatorAllowedRootsDistinction(t *testing.T) {
+	ctx := context.Background()
+	wsDir := evalRealTempDir(t)
+	svc, err := app.Open(app.Options{WorkspaceDir: wsDir})
+	if err != nil {
+		t.Fatalf("app.Open: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:    "Java-PoolLocator-AllowedRoots",
+		Runtime: "java",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+
+	rootBase := evalRealTempDir(t)
+	allowedRoot := filepath.Join(rootBase, "allowed")
+	outsideRoot := filepath.Join(rootBase, "outside")
+	if err := os.MkdirAll(allowedRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	allowed := []string{allowedRoot}
+
+	cases := []struct {
+		name           string
+		engine         string
+		jdbcURL        string
+		wantDeniedRoot bool
+	}{
+		{
+			name:           "network_mysql_pool_url_allowed",
+			engine:         dbmanager.EngineMySQL,
+			jdbcURL:        "jdbc:mysql://10.0.0.5:3306/appdb",
+			wantDeniedRoot: false,
+		},
+		{
+			name:           "network_generic_postgresql_pool_url_allowed",
+			engine:         dbmanager.EngineGeneric,
+			jdbcURL:        "jdbc:postgresql://10.0.0.5:5432/appdb",
+			wantDeniedRoot: false,
+		},
+		{
+			name:           "file_h2_outside_allowed_roots_denied",
+			engine:         dbmanager.EngineGeneric,
+			jdbcURL:        "jdbc:h2:file:" + filepath.Join(outsideRoot, "app"),
+			wantDeniedRoot: true,
+		},
+		{
+			name:           "file_h2_inside_allowed_roots_allowed",
+			engine:         dbmanager.EngineGeneric,
+			jdbcURL:        "jdbc:h2:file:" + filepath.Join(allowedRoot, "app"),
+			wantDeniedRoot: false,
+		},
+		{
+			name:           "file_sqlite_outside_allowed_roots_denied",
+			engine:         dbmanager.EngineGeneric,
+			jdbcURL:        "jdbc:sqlite:" + filepath.Join(outsideRoot, "app.db"),
+			wantDeniedRoot: true,
+		},
+		{
+			name:           "h2_mem_init_runscript_outside_denied",
+			engine:         dbmanager.EngineGeneric,
+			jdbcURL:        "jdbc:h2:mem:test;INIT=RUNSCRIPT FROM '/etc/passwd'",
+			wantDeniedRoot: true,
+		},
+		{
+			name:           "h2_mem_init_escaped_semicolon_runscript_outside_denied",
+			engine:         dbmanager.EngineGeneric,
+			jdbcURL:        "jdbc:h2:mem:test;INIT=CREATE TABLE t(id INT)\\;RUNSCRIPT FROM '/etc/passwd'",
+			wantDeniedRoot: true,
+		},
+		{
+			name:           "h2_mem_init_create_table_allowed",
+			engine:         dbmanager.EngineGeneric,
+			jdbcURL:        "jdbc:h2:mem:test;INIT=CREATE TABLE t(id INT)",
+			wantDeniedRoot: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, err := svc.CreateDatabaseConnection(ctx, app.AdminActor(), site.ID, dbmanager.ConnectionConfig{
+				Name:   tc.name,
+				Engine: tc.engine,
+				Java: &dbmanager.JavaConnectionOptions{
+					BorrowFromPool: true,
+					PoolLocator: &dbmanager.PoolLocator{
+						BeanName: "dataSource",
+						JDBCURL:  tc.jdbcURL,
+					},
+				},
+			})
+			if err != nil {
+				t.Fatalf("CreateDatabaseConnection: %v", err)
+			}
+			_, qErr := svc.MCPQueryDatabase(ctx, app.AdminActor(), site.ID, conn.ID, dbmanager.QueryRequest{
+				SQL: "SELECT 1",
+			}, allowed)
+			if qErr == nil {
+				t.Fatal("expected error without remote site endpoint, got nil")
+			}
+			dbErr, isDBErr := errors.AsType[*dbmanager.Error](qErr)
+			gotDeniedRoot := isDBErr && dbErr.Code == dbmanager.CodePathOutsideAllowedRoots
+			if gotDeniedRoot != tc.wantDeniedRoot {
+				t.Fatalf("MCPQueryDatabase(%s) err = %v (deniedRoot=%v), want deniedRoot=%v", tc.jdbcURL, qErr, gotDeniedRoot, tc.wantDeniedRoot)
+			}
+		})
 	}
 }

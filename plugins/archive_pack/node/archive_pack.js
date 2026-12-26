@@ -1,11 +1,5 @@
 'use strict';
 
-/**
- * NoOne Archive Pack Plugin (archive.pack v1.1.0) for Node.js 16+.
- * Compresses, inspects, and safely extracts PKZIP archives using built-in
- * fs, path, crypto, and zlib modules with zero external dependencies.
- */
-
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');

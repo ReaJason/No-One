@@ -50,6 +50,10 @@ const (
 	OperationJavaCodeExecJARInvoke        = "java.code_exec.jar_invoke"
 	OperationJavaCodeExecJARUnload        = "java.code_exec.jar_unload"
 	OperationJavaCodeExecNativePay        = "java.code_exec.native_payload"
+	OperationJavaCodeExecInstrument       = "java.code_exec.instrument"
+	OperationJavaCodeExecSecretsRead      = "java.code_exec.secrets_read"
+	OperationJavaCodeExecRedisRead        = "java.code_exec.redis_read"
+	OperationJavaCodeExecRedisExec        = "java.code_exec.redis_exec"
 	OperationJavaInspectorRead            = "java.inspector.read"
 	OperationJavaInspectorThreadInterrupt = "java.inspector.thread_interrupt"
 	OperationJavaInspectorHeapHistogram   = "java.inspector.heap_histogram"
@@ -110,6 +114,10 @@ var catalog = []Operation{
 	{ID: OperationJavaCodeExecJARInvoke, Title: "Java JAR execution", Warning: "Invokes methods or main() inside a loaded JAR on a target JVM worker thread with full JVM privileges.", NoOpsec: true},
 	{ID: OperationJavaCodeExecJARUnload, Title: "Java JAR unload", Warning: "Releases a loaded JAR handle and closes its ClassLoader resources on the target host.", NoOpsec: true},
 	{ID: OperationJavaCodeExecNativePay, Title: "Native payload execution", Warning: "Stages an isolated native helper binary or executes raw shellcode / Windows PE payloads on the target host; in-process mode can crash the target JVM.", NoOpsec: true},
+	{ID: OperationJavaCodeExecInstrument, Title: "JVM instrumentation and HotSwap", Warning: "Attaches to the local JVM or acquires a native JVMTI handle, writes a temporary agent JAR when bootstrapped, opens JPMS modules, removes ClassFileTransformers, or redefines live classes in memory.", NoOpsec: true},
+	{ID: OperationJavaCodeExecSecretsRead, Title: "JVM memory credential harvest", Warning: "Reflectively traverses Spring, Nacos, Apollo, JWT, Session, cloud SDK, and Redis objects in target JVM memory to extract plaintext credentials and tokens.", NoOpsec: true},
+	{ID: OperationJavaCodeExecRedisRead, Title: "JVM Redis read inspection", Warning: "Reuses live target Redis connections or opens an outbound RESP2 socket from the target JVM to execute read-only Redis inspection commands.", NoOpsec: true},
+	{ID: OperationJavaCodeExecRedisExec, Title: "JVM Redis command execution", Warning: "Reuses live target Redis connections or opens an outbound RESP2 socket from the target JVM to execute mutating or administrative Redis commands.", NoOpsec: true},
 	{ID: OperationJavaInspectorRead, Title: "Java runtime inspection", Warning: "Loads Java inspector bytecode in target memory and reflectively inspects live threads, object graphs, loaded classes, classpaths, or classloader hierarchies.", NoOpsec: true},
 	{ID: OperationJavaInspectorThreadInterrupt, Title: "Java thread interrupt", Warning: "Invokes Thread.interrupt() on a live target JVM thread; wakes blocking waits/sleeps and may surface InterruptedException in application logs.", NoOpsec: true},
 	{ID: OperationJavaInspectorHeapHistogram, Title: "Java heap class histogram", Warning: "Executes HotSpot DiagnosticCommand gcClassHistogram at a JVM safepoint (and triggers a Full GC pause when all_objects is false).", NoOpsec: true},
@@ -186,6 +194,11 @@ var routeOperations = map[string]string{
 	"POST /api/sites/{id}/java-exec/native/probe":                    OperationJavaCodeExecRead,
 	"POST /api/sites/{id}/java-exec/native/shellcode":                OperationJavaCodeExecNativePay,
 	"POST /api/sites/{id}/java-exec/native/pe":                       OperationJavaCodeExecNativePay,
+	"POST /api/sites/{id}/java-exec/instrument/status":               OperationJavaCodeExecRead,
+	"POST /api/sites/{id}/java-exec/instrument":                      OperationJavaCodeExecInstrument,
+	"POST /api/sites/{id}/java-exec/secrets":                         OperationJavaCodeExecSecretsRead,
+	"POST /api/sites/{id}/java-exec/redis/read":                      OperationJavaCodeExecRedisRead,
+	"POST /api/sites/{id}/java-exec/redis/exec":                      OperationJavaCodeExecRedisExec,
 	"POST /api/sites/{id}/java-inspector/probe":                      OperationJavaInspectorRead,
 	"POST /api/sites/{id}/java-inspector/threads":                    OperationJavaInspectorRead,
 	"POST /api/sites/{id}/java-inspector/threads/interrupt":          OperationJavaInspectorThreadInterrupt,
@@ -273,6 +286,11 @@ var toolOperations = map[string]string{
 	"unload_java_jar":                 OperationJavaCodeExecJARUnload,
 	"execute_native_shellcode":        OperationJavaCodeExecNativePay,
 	"execute_native_pe":               OperationJavaCodeExecNativePay,
+	"inspect_java_instrumentation":    OperationJavaCodeExecRead,
+	"manage_java_instrumentation":     OperationJavaCodeExecInstrument,
+	"harvest_java_secrets":            OperationJavaCodeExecSecretsRead,
+	"inspect_java_redis":              OperationJavaCodeExecRedisRead,
+	"exec_java_redis":                 OperationJavaCodeExecRedisExec,
 	"inspect_java_runtime":            OperationJavaInspectorRead,
 	"inspect_java_threads":            OperationJavaInspectorRead,
 	"interrupt_java_thread":           OperationJavaInspectorThreadInterrupt,

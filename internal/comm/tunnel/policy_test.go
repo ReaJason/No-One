@@ -631,3 +631,100 @@ func TestDecodeBinaryPolicyRejectsTruncatedScopedPayload(t *testing.T) {
 		t.Fatal("expected scoped flag without trailer to fail decode")
 	}
 }
+
+func TestCheckHostIPPortParity(t *testing.T) {
+	resolvedIP := netip.MustParseAddr("93.184.216.34")
+
+	// (a) Pure domain allowlist rejects CheckIPPort(ip, port) while allowing CheckHostIPPort("example.com", ip, port).
+	domainOnly, err := CompilePolicy(SitePolicy{
+		SiteID:      "site-pure-domain",
+		PolicyEpoch: 21,
+		Mode:        PolicyModeAllowlist,
+		Rules: []PolicyRule{
+			{Action: "allow", Type: "domain", Value: "example.com"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy(domainOnly): %v", err)
+	}
+	decodedDomainOnly, err := DecodeBinaryPolicy(domainOnly.BinaryPayload)
+	if err != nil {
+		t.Fatalf("DecodeBinaryPolicy(domainOnly): %v", err)
+	}
+	for _, p := range []*CompiledPolicy{domainOnly, decodedDomainOnly} {
+		if err := p.CheckIPPort(resolvedIP, 443); ErrorCode(err) != CodeDenied {
+			t.Fatalf("pure domain allowlist must deny CheckIPPort(%s, 443), got %v", resolvedIP, err)
+		}
+		if err := p.CheckHostIPPort(resolvedIP.String(), resolvedIP, 443); ErrorCode(err) != CodeDenied {
+			t.Fatalf("pure domain allowlist must deny IP-literal host %s, got %v", resolvedIP, err)
+		}
+		if err := p.CheckHostIPPort("EXAMPLE.COM.", resolvedIP, 443); err != nil {
+			t.Fatalf("pure domain allowlist must allow EXAMPLE.COM., got %v", err)
+		}
+		if err := p.CheckHostIPPort("other.com", resolvedIP, 443); ErrorCode(err) != CodeDenied {
+			t.Fatalf("pure domain allowlist must deny other.com, got %v", err)
+		}
+	}
+
+	// (b) Mixed domain allow (api.partner.com:443) + CIDR allow (10.0.0.0/8:80).
+	mixed, err := CompilePolicy(SitePolicy{
+		SiteID:      "site-mixed-domain-cidr",
+		PolicyEpoch: 22,
+		Mode:        PolicyModeAllowlist,
+		Rules: []PolicyRule{
+			{Action: "allow", Type: "domain", Value: "api.partner.com", Ports: "443"},
+			{Action: "allow", Type: "cidr", Value: "10.0.0.0/8", Ports: "80"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy(mixed): %v", err)
+	}
+	decodedMixed, err := DecodeBinaryPolicy(mixed.BinaryPayload)
+	if err != nil {
+		t.Fatalf("DecodeBinaryPolicy(mixed): %v", err)
+	}
+	publicIP := netip.MustParseAddr("198.51.100.25")
+	privateIP := netip.MustParseAddr("10.2.3.4")
+	for _, p := range []*CompiledPolicy{mixed, decodedMixed} {
+		if err := p.CheckHostIPPort("api.partner.com", publicIP, 443); err != nil {
+			t.Fatalf("mixed allowlist must allow api.partner.com:443 -> %s, got %v", publicIP, err)
+		}
+		if err := p.CheckHostIPPort("evil.com", publicIP, 443); ErrorCode(err) != CodeDenied {
+			t.Fatalf("mixed allowlist must deny evil.com:443 -> %s, got %v", publicIP, err)
+		}
+		if err := p.CheckHostIPPort("api.partner.com", publicIP, 80); ErrorCode(err) != CodeDenied {
+			t.Fatalf("mixed allowlist must deny cross-product api.partner.com:80, got %v", err)
+		}
+		if err := p.CheckHostIPPort("internal.svc", privateIP, 80); err != nil {
+			t.Fatalf("mixed allowlist must allow CIDR match 10.2.3.4:80, got %v", err)
+		}
+		if err := p.CheckHostIPPort("internal.svc", privateIP, 443); ErrorCode(err) != CodeDenied {
+			t.Fatalf("mixed allowlist must deny 10.2.3.4:443, got %v", err)
+		}
+	}
+
+	// (c) Port-qualified domain deny *.internal.example:22 blocks port 22 while allowing port 443.
+	portDomainDeny, err := CompilePolicy(SitePolicy{
+		SiteID:      "site-port-domain-deny",
+		PolicyEpoch: 23,
+		Mode:        PolicyModeDenylist,
+		Rules: []PolicyRule{
+			{Action: "deny", Type: "domain", Value: "*.internal.example", Ports: "22"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy(portDomainDeny): %v", err)
+	}
+	decodedPortDomainDeny, err := DecodeBinaryPolicy(portDomainDeny.BinaryPayload)
+	if err != nil {
+		t.Fatalf("DecodeBinaryPolicy(portDomainDeny): %v", err)
+	}
+	for _, p := range []*CompiledPolicy{portDomainDeny, decodedPortDomainDeny} {
+		if err := p.CheckHostIPPort("db.internal.example", resolvedIP, 22); ErrorCode(err) != CodeDenied {
+			t.Fatalf("port-qualified domain deny must block db.internal.example:22, got %v", err)
+		}
+		if err := p.CheckHostIPPort("db.internal.example", resolvedIP, 443); err != nil {
+			t.Fatalf("port-qualified domain deny must allow db.internal.example:443, got %v", err)
+		}
+	}
+}

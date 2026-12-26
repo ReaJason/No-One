@@ -1,9 +1,4 @@
 <?php
-/**
- * NoOne Official Risk Port Scan Plugin (net.port_scan v1.0.0) for PHP 5.3 - 8.x.
- * Uses non-blocking stream_socket_client + stream_select for concurrent TCP probing,
- * with automatic fallback to fsockopen when stream_socket_client is disabled.
- */
 return function ($action, $args) {
     if ($action === 'close') return array();
     if ($action !== 'exec') throw new InvalidArgumentException('unsupported action: ' . $action);

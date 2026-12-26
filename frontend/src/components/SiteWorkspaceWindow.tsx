@@ -1230,6 +1230,15 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     };
   }, [cachedSiteId, gateState]);
 
+  const legacyScriptedPluginsSyncedRef = useRef(false);
+  useEffect(() => {
+    if (site?.runtime !== 'java' || legacyScriptedPluginsSyncedRef.current) return;
+    legacyScriptedPluginsSyncedRef.current = true;
+    void api.syncLegacyJavaScriptedPlugins().catch(() => {
+      legacyScriptedPluginsSyncedRef.current = false;
+    });
+  }, [site?.runtime]);
+
   const mountedTabs = useMemo(() => {
     if (visitedTabs.has(tab)) return visitedTabs;
     const next = new Set(visitedTabs);

@@ -40,7 +40,7 @@ public final class JavaAgentContainerPlugin {
         boolean isLayer = "1".equals(getArg(args, "layer", "0"));
         try {
             Set active = captureActive();
-            List records = discoverAgents(active);
+            List records = discoverAll(active);
             if (records.isEmpty() && !isLayer && "list".equals(op)) {
                 putErr(out, "container_not_detected", "No active JVM Agent or bytecode hook detected");
                 return;
@@ -60,10 +60,11 @@ public final class JavaAgentContainerPlugin {
         }
     }
 
-    private static List discoverAgents(Set active) {
+    private static List discoverAll(Set active) {
         List out = new ArrayList();
         Set seen = new HashSet();
         List loaders = collectLoaders();
+        List instCandidates = new ArrayList();
 
         for (int l = 0; l < loaders.size(); l++) {
             ClassLoader cl = (ClassLoader) loaders.get(l);
@@ -85,8 +86,10 @@ public final class JavaAgentContainerPlugin {
                     if (entryName.length() == 0) continue;
                     Class agentCls = loadCls(entryName, cl);
                     if (agentCls == null) continue;
+                    Instrumentation foundInst = findInstOnClass(agentCls);
+                    if (foundInst != null && !instCandidates.contains(foundInst)) instCandidates.add(foundInst);
                     Object[] rec = inspectAgentClass(agentCls, loaders);
-                    if (rec != null && seen.add(rec[0] + "|" + rec[1])) out.add(rec);
+                    if (rec != null && seen.add("agent|" + rec[0] + "|" + rec[1])) out.add(rec);
                 } catch (Throwable ignored) {
                 } finally {
                     if (in != null) { try { in.close(); } catch (Throwable ignored) {} }
@@ -96,7 +99,47 @@ public final class JavaAgentContainerPlugin {
 
         Object[] activeHook = detectActiveHookAdapter(seen);
         if (activeHook != null) out.add(activeHook);
+
+        Instrumentation globalInst = findInstrumentation(null);
+        if (globalInst != null && !instCandidates.contains(globalInst)) instCandidates.add(globalInst);
+        for (int i = 0; i < instCandidates.size(); i++) {
+            discoverTransformers((Instrumentation) instCandidates.get(i), out, seen);
+        }
         return out;
+    }
+
+    private static void discoverTransformers(Instrumentation inst, List out, Set seen) {
+        if (inst == null) return;
+        collectManagerTransformers(inst, fldUnsafe(inst, "mTransformerManager"), false, out, seen);
+        Object retransformMgr = fldUnsafe(inst, "mRetransfomableTransformerManager");
+        if (retransformMgr == null) retransformMgr = fldUnsafe(inst, "mRetransformableTransformerManager");
+        collectManagerTransformers(inst, retransformMgr, true, out, seen);
+    }
+
+    private static void collectManagerTransformers(Instrumentation inst, Object mgr, boolean retransformable, List out, Set seen) {
+        if (mgr == null) return;
+        Object listObj = fldUnsafe(mgr, "mTransformerList");
+        if (listObj == null || !listObj.getClass().isArray()) return;
+        int n = Array.getLength(listObj);
+        for (int i = 0; i < n; i++) {
+            Object info = Array.get(listObj, i);
+            if (info == null) continue;
+            Object t = fldUnsafe(info, "mTransformer");
+            if (!(t instanceof ClassFileTransformer)) continue;
+            Class tCls = t.getClass();
+            String cn = tCls.getName();
+            String hash = Integer.toHexString(System.identityHashCode(t));
+            if (!seen.add("transformer|" + cn + "|" + hash)) continue;
+            Map params = new LinkedHashMap();
+            params.put("retransformable", retransformable ? "true" : "false");
+            params.put("transformer_hash", hash);
+            params.put("can_remove", "true");
+            Object prefix = fldUnsafe(info, "mPrefix");
+            if (prefix != null && String.valueOf(prefix).length() > 0) {
+                params.put("native_prefix", String.valueOf(prefix));
+            }
+            out.add(new Object[]{simpleName(cn), cn, cn, new ArrayList(), params, tCls, null, t, "transformer", inst});
+        }
     }
 
     private static Object[] inspectAgentClass(Class agentCls, List loaders) {
@@ -207,54 +250,73 @@ public final class JavaAgentContainerPlugin {
 
     private static void handleRemove(Map args, Map out, List records, Set active) {
         String type = getArg(args, "t", getArg(args, "type", ""));
-        if (!"agent".equals(type)) {
+        if (!"agent".equals(type) && !"transformer".equals(type)) {
             putErr(out, "invalid_type", "Unsupported JVM Agent component type: " + type);
             return;
         }
         String name = getArg(args, "n", getArg(args, "name", ""));
         String clsName = getArg(args, "cls", getArg(args, "class_name", ""));
+        String rcRaw = getArg(args, "rc", getArg(args, "retransform_classes", ""));
         boolean force = "1".equals(getArg(args, "force", getArg(args, "f", "0")));
 
         for (int i = 0; i < records.size(); i++) {
             Object[] rec = (Object[]) records.get(i);
+            String rType = (rec.length > 8 && rec[8] != null) ? (String) rec[8] : "agent";
+            if (!type.equals(rType)) continue;
             String rName = (String) rec[0];
             String rCls = (String) rec[1];
             String rInst = (String) rec[2];
             if (!matches(name, clsName, rName, rCls, rInst)) continue;
             if (!force && isActive(rCls, rInst, active)) {
-                putErr(out, "cannot_remove_active_endpoint", "Refusing to remove active JVM Agent hook without force=true: " + rCls);
+                putErr(out, "cannot_remove_active_endpoint", "Refusing to remove active JVM hook without force=true: " + rCls);
                 return;
             }
             Class agentCls = (Class) rec[6];
             Object transformer = rec[7];
-            Instrumentation inst = findInstrumentation(agentCls);
+            Instrumentation inst = (rec.length > 9 && rec[9] instanceof Instrumentation)
+                    ? (Instrumentation) rec[9]
+                    : findInstrumentation(agentCls);
             if (inst == null || !(transformer instanceof ClassFileTransformer)) {
-                putErr(out, "unsupported_operation", "JVM Instrumentation reference is not retained by agent " + rInst + "; unhooking transformed bytecode requires JVM restart");
+                putErr(out, "unsupported_operation", "JVM Instrumentation reference is not retained by " + rInst + "; unhooking transformed bytecode requires JVM restart");
                 return;
             }
             inst.removeTransformer((ClassFileTransformer) transformer);
-            if (agentCls != null) setStaticFld(agentCls, "transformer", null);
-            retransformTargets(inst, (List) rec[3]);
-            List refreshed = discoverAgents(active);
+            if ("agent".equals(rType) && agentCls != null) setStaticFld(agentCls, "transformer", null);
+            List targets = new ArrayList();
+            if (rec[3] instanceof List) targets.addAll((List) rec[3]);
+            if (rcRaw.length() > 0) {
+                String[] parts = rcRaw.split(",");
+                for (int p = 0; p < parts.length; p++) {
+                    String s = parts[p].trim();
+                    if (s.length() > 0 && !targets.contains(s)) targets.add(s);
+                }
+            }
+            retransformTargets(inst, targets);
+            List refreshed = discoverAll(active);
             out.put("ok", "1");
             out.put("z", "0");
             out.put("removed", "1");
             out.put("d", utf8(buildSnapshot(refreshed, true, true, active)));
             return;
         }
-        putErr(out, "component_not_found", "Target JVM Agent not found");
+        putErr(out, "component_not_found", "Target JVM component not found");
+    }
+
+    private static Instrumentation findInstOnClass(Class cls) {
+        if (cls == null) return null;
+        Field[] fs = cls.getDeclaredFields();
+        for (int i = 0; i < fs.length; i++) {
+            if ((fs[i].getModifiers() & 8) != 0 && Instrumentation.class.isAssignableFrom(fs[i].getType())) {
+                try { fs[i].setAccessible(true); Object v = fs[i].get(null); if (v != null) return (Instrumentation) v; }
+                catch (Throwable ignored) {}
+            }
+        }
+        return null;
     }
 
     private static Instrumentation findInstrumentation(Class agentCls) {
-        if (agentCls != null) {
-            Field[] fs = agentCls.getDeclaredFields();
-            for (int i = 0; i < fs.length; i++) {
-                if ((fs[i].getModifiers() & 8) != 0 && Instrumentation.class.isAssignableFrom(fs[i].getType())) {
-                    try { fs[i].setAccessible(true); Object v = fs[i].get(null); if (v != null) return (Instrumentation) v; }
-                    catch (Throwable ignored) {}
-                }
-            }
-        }
+        Instrumentation inst = findInstOnClass(agentCls);
+        if (inst != null) return inst;
         try {
             Class bb = Class.forName("net.bytebuddy.agent.Installer", false, ClassLoader.getSystemClassLoader());
             Object v = bb.getMethod("getInstrumentation", new Class[0]).invoke(null, new Object[0]);
@@ -293,7 +355,8 @@ public final class JavaAgentContainerPlugin {
             List targets = (List) rec[3];
             Map params = (Map) rec[4];
             Class targetCls = (Class) rec[5];
-            appendComp(compJson, cnt, "agent", "/", "jvm", name, clsName, instCls, i, targets, params, targetCls, active);
+            String recType = (rec.length > 8 && rec[8] != null) ? (String) rec[8] : "agent";
+            appendComp(compJson, cnt, recType, "/", "jvm", name, clsName, instCls, i, targets, params, targetCls, active);
         }
         String jvmVer = System.getProperty("java.vm.name", "JVM") + " " + System.getProperty("java.version", "");
         StringBuilder sb = new StringBuilder(compJson.length() + 256);
@@ -520,6 +583,26 @@ public final class JavaAgentContainerPlugin {
             cur = cur.getSuperclass();
         }
         return null;
+    }
+
+    private static Object fldUnsafe(Object target, String name) {
+        if (target == null) return null;
+        Field f = null;
+        Class cur = target.getClass();
+        while (cur != null && f == null) {
+            try { f = cur.getDeclaredField(name); } catch (Throwable ignored) {}
+            cur = cur.getSuperclass();
+        }
+        if (f == null) return null;
+        try { f.setAccessible(true); return f.get(target); } catch (Throwable ignored) {}
+        try {
+            Class uCls = Class.forName("sun.misc.Unsafe", false, null);
+            Field uf = uCls.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object u = uf.get(null);
+            long off = ((Number) uCls.getMethod("objectFieldOffset", new Class[]{Field.class}).invoke(u, new Object[]{f})).longValue();
+            return uCls.getMethod("getObject", new Class[]{Object.class, Long.TYPE}).invoke(u, new Object[]{target, new Long(off)});
+        } catch (Throwable ignored) { return null; }
     }
 
     private static Object staticFld(Class cls, String name) {

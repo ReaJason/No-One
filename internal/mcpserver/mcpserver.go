@@ -781,6 +781,8 @@ func projectedToolsForSite(st store.Site, activeTransport string) []string {
 			"manage_java_jna_tool", "invoke_java_native",
 			"load_java_jar", "invoke_java_jar", "unload_java_jar",
 			"execute_native_shellcode", "execute_native_pe",
+			"inspect_java_instrumentation", "manage_java_instrumentation",
+			"harvest_java_secrets", "inspect_java_redis", "exec_java_redis",
 			"inspect_java_runtime", "inspect_java_threads", "interrupt_java_thread",
 			"search_java_objects", "search_java_classes", "inspect_java_classloaders",
 			"inspect_java_heap", "histogram_java_heap", "dump_java_heap",

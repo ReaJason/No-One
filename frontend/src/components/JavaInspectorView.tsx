@@ -52,6 +52,7 @@ import type {
   JavaInspectorClassDecompileData,
   JavaInspectorClassInfoData,
   JavaInspectorClassItem,
+  JavaInspectorClassTamperCheckData,
   JavaInspectorClassloaderNode,
   JavaInspectorClassloadersTreeData,
   JavaInspectorDeadlockData,
@@ -192,6 +193,9 @@ export const JavaInspectorView: React.FC<Props> = ({
   const [clsInfo, setClsInfo] = useState<JavaInspectorClassInfoData | null>(null);
   const [clsBytecode, setClsBytecode] = useState<JavaInspectorClassBytecodeData | null>(null);
   const [clsDecompile, setClsDecompile] = useState<JavaInspectorClassDecompileData | null>(null);
+  const [clsTamper, setClsTamper] = useState<JavaInspectorClassTamperCheckData | null>(null);
+  const [bytecodeSource, setBytecodeSource] = useState<'auto' | 'memory' | 'disk'>('auto');
+  const [hotswapping, setHotswapping] = useState(false);
   const [detailTabRequest, setDetailTabRequest] = useState<{
     tab: ClassDetailTab;
     nonce: number;
@@ -380,6 +384,8 @@ export const JavaInspectorView: React.FC<Props> = ({
         setClsBytecode(data as unknown as JavaInspectorClassBytecodeData);
       } else if (env.action === 'decompile') {
         setClsDecompile(data as unknown as JavaInspectorClassDecompileData);
+      } else if (env.action === 'tamper_check') {
+        setClsTamper(data as unknown as JavaInspectorClassTamperCheckData);
       }
       return;
     }
@@ -609,6 +615,7 @@ export const JavaInspectorView: React.FC<Props> = ({
       setClsInfo(null);
       setClsBytecode(null);
       setClsDecompile(null);
+      setClsTamper(null);
       if (offlineCachedMode || !isJavaSite) return;
       const rawLoader = item.loader_id || clsLoaderId;
       const effectiveLoaderId = isBootstrapClassloaderId(rawLoader) ? '' : rawLoader.trim();
@@ -625,7 +632,10 @@ export const JavaInspectorView: React.FC<Props> = ({
   );
 
   const handleDecompileClass = useCallback(
-    async (overrideTarget?: { class_name: string; loader_id?: string }) => {
+    async (
+      overrideTarget?: { class_name: string; loader_id?: string },
+      overrideSource?: 'auto' | 'memory' | 'disk'
+    ) => {
       const target = overrideTarget ?? selectedClass;
       if (!target || offlineCachedMode || !isJavaSite) return;
       const rawLoader = target.loader_id || clsLoaderId;
@@ -634,10 +644,11 @@ export const JavaInspectorView: React.FC<Props> = ({
         api.decompileJavaClass(site.id, {
           class_name: target.class_name,
           loader_id: effectiveLoaderId || undefined,
+          bytecode_source: overrideSource ?? bytecodeSource,
         })
       );
     },
-    [clsLoaderId, isJavaSite, offlineCachedMode, runChannel, selectedClass, site.id]
+    [bytecodeSource, clsLoaderId, isJavaSite, offlineCachedMode, runChannel, selectedClass, site.id]
   );
 
   const handleDownloadDecompiledJava = useCallback(async () => {
@@ -675,6 +686,7 @@ export const JavaInspectorView: React.FC<Props> = ({
       setClsInfo(null);
       setClsBytecode(null);
       setClsDecompile(null);
+      setClsTamper(null);
       if (options?.autoDecompile) {
         setDetailTabRequest({ tab: 'decompile', nonce: Date.now() });
       }
@@ -714,18 +726,137 @@ export const JavaInspectorView: React.FC<Props> = ({
     [handleDecompileClass, isJavaSite, offlineCachedMode, runChannel, selectView, site.id]
   );
 
-  const handleFetchBytecode = useCallback(async () => {
+  const handleFetchBytecode = useCallback(
+    async (overrideSource?: 'auto' | 'memory' | 'disk') => {
+      if (!selectedClass || offlineCachedMode || !isJavaSite) return;
+      const rawLoader = selectedClass.loader_id || clsLoaderId;
+      const effectiveLoaderId = isBootstrapClassloaderId(rawLoader) ? '' : rawLoader.trim();
+      await runChannel('classes_bytecode', 'java.inspector.classes', () =>
+        api.inspectJavaClasses(site.id, {
+          action: 'bytecode',
+          class_name: selectedClass.class_name,
+          loader_id: effectiveLoaderId || undefined,
+          bytecode_source: overrideSource ?? bytecodeSource,
+        })
+      );
+    },
+    [bytecodeSource, clsLoaderId, isJavaSite, offlineCachedMode, runChannel, selectedClass, site.id]
+  );
+
+  const handleChangeBytecodeSource = useCallback(
+    (nextSource: 'auto' | 'memory' | 'disk') => {
+      setBytecodeSource(nextSource);
+      if (!selectedClass || offlineCachedMode || !isJavaSite) return;
+      if (clsDecompile && clsDecompile.class_name === selectedClass.class_name) {
+        void handleDecompileClass(undefined, nextSource);
+      }
+      if (clsBytecode && clsBytecode.class_name === selectedClass.class_name) {
+        void handleFetchBytecode(nextSource);
+      }
+    },
+    [
+      clsBytecode,
+      clsDecompile,
+      handleDecompileClass,
+      handleFetchBytecode,
+      isJavaSite,
+      offlineCachedMode,
+      selectedClass,
+    ]
+  );
+
+  const handleTamperCheck = useCallback(async () => {
     if (!selectedClass || offlineCachedMode || !isJavaSite) return;
     const rawLoader = selectedClass.loader_id || clsLoaderId;
     const effectiveLoaderId = isBootstrapClassloaderId(rawLoader) ? '' : rawLoader.trim();
-    await runChannel('classes_bytecode', 'java.inspector.classes', () =>
-      api.inspectJavaClasses(site.id, {
-        action: 'bytecode',
+    setDetailTabRequest({ tab: 'tamper', nonce: Date.now() });
+    await runChannel('classes_tamper', 'java.inspector.classes', () =>
+      api.tamperCheckJavaClass(site.id, {
         class_name: selectedClass.class_name,
         loader_id: effectiveLoaderId || undefined,
       })
     );
   }, [clsLoaderId, isJavaSite, offlineCachedMode, runChannel, selectedClass, site.id]);
+
+  const handleHotSwap = useCallback(
+    async (payload: { source?: string; classBytesB64?: string }): Promise<boolean> => {
+      if (!selectedClass || offlineCachedMode || !isJavaSite) return false;
+      const rawLoader = selectedClass.loader_id || clsLoaderId;
+      const effectiveLoaderId = isBootstrapClassloaderId(rawLoader) ? '' : rawLoader.trim();
+      setHotswapping(true);
+      setErrorBanner(null);
+      try {
+        let artifactId: string | undefined;
+        let classBytesB64 = payload.classBytesB64?.trim() || undefined;
+        if (payload.source !== undefined) {
+          const compileRes = await api.compileJavaSnippet(site.id, {
+            template: 'class',
+            source: payload.source,
+            class_name: selectedClass.class_name,
+            auto_stub: true,
+          });
+          if (compileRes.status !== 'ok' || !compileRes.data) {
+            setErrorBanner(compileRes.error_message || compileRes.error_code || 'Compile failed');
+            return false;
+          }
+          const matchedClass =
+            compileRes.data.classes?.find((item) => item.class_name === selectedClass.class_name) ??
+            compileRes.data.classes?.[0];
+          artifactId = compileRes.data.artifact_id;
+          if (!artifactId && matchedClass?.class_bytes_b64) {
+            classBytesB64 = matchedClass.class_bytes_b64;
+          }
+          if (!artifactId && !classBytesB64) {
+            const firstErr = compileRes.data.diagnostics?.find((d) =>
+              d.kind.toUpperCase().includes('ERROR')
+            );
+            setErrorBanner(firstErr?.message || 'Compilation produced no class artifact.');
+            return false;
+          }
+        }
+        const env = await api.manageJavaExecInstrument(site.id, {
+          action: 'hotswap',
+          class_name: selectedClass.class_name,
+          loader_id: effectiveLoaderId || undefined,
+          artifact_id: artifactId,
+          class_bytes_b64: classBytesB64,
+        });
+        if (env.status !== 'ok') {
+          setErrorBanner(env.error_message || env.error_code || 'HotSwap failed');
+          return false;
+        }
+        pushToast(
+          t('ji.classes_hotswap_success', {
+            className: selectedClass.class_name,
+            bytes: env.data?.bytes_len ?? 0,
+          }),
+          'success',
+          3200
+        );
+        onCacheSummaryChange?.();
+        void handleDecompileClass(undefined, 'memory');
+        void handleTamperCheck();
+        return true;
+      } catch (err) {
+        setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
+        return false;
+      } finally {
+        setHotswapping(false);
+      }
+    },
+    [
+      clsLoaderId,
+      handleDecompileClass,
+      handleTamperCheck,
+      isJavaSite,
+      locale,
+      offlineCachedMode,
+      onCacheSummaryChange,
+      selectedClass,
+      site.id,
+      t,
+    ]
+  );
 
   const handleDownloadClass = useCallback(async () => {
     if (!selectedClass || offlineCachedMode || !isJavaSite) return;
@@ -1459,14 +1590,21 @@ export const JavaInspectorView: React.FC<Props> = ({
               clsInfo={clsInfo}
               clsBytecode={clsBytecode}
               clsDecompile={clsDecompile}
+              clsTamper={clsTamper}
+              bytecodeSource={bytecodeSource}
+              onChangeBytecodeSource={handleChangeBytecodeSource}
               loadingBytecode={Boolean(runningTasks.classes_bytecode)}
               loadingDecompile={Boolean(runningTasks.classes_decompile)}
+              loadingTamper={Boolean(runningTasks.classes_tamper)}
+              hotswapping={hotswapping}
               downloadingClass={downloadingClass}
               detailTabRequest={detailTabRequest}
               onSelectClass={(item) => void handleSelectClass(item)}
               onInspectClassName={(cn, lid) => void handleInspectClassName(cn, lid)}
               onFetchBytecode={() => void handleFetchBytecode()}
               onDecompileClass={() => void handleDecompileClass()}
+              onTamperCheck={() => void handleTamperCheck()}
+              onHotSwap={handleHotSwap}
               onDownloadDecompiledJava={() => void handleDownloadDecompiledJava()}
               onDownloadClass={() => void handleDownloadClass()}
               onSearchObjectsForClass={handleSearchObjectsForClass}

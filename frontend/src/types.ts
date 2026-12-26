@@ -2036,7 +2036,8 @@ export type JavaExecParentKind =
   | 'jdk_only'
   | 'jar'
   | 'jars'
-  | 'loader';
+  | 'loader'
+  | 'object';
 
 export interface JavaExecParentSpec {
   kind: JavaExecParentKind;
@@ -2105,6 +2106,9 @@ export interface JavaExecProbeData {
   active_uploads: number;
   active_jna_handles?: number;
   active_tool_leases?: number;
+  active_object_handles?: number;
+  jakarta_servlet?: boolean;
+  javax_servlet?: boolean;
   helper_available: boolean;
   helper_staged?: boolean;
   hung_exec_threads?: number;
@@ -2140,6 +2144,8 @@ export interface JavaBytecodeRunData {
   result?: string;
   stdout?: string;
   stderr?: string;
+  stdout_truncated?: boolean;
+  stderr_truncated?: boolean;
   result_encoding?: string;
   result_type?: string;
   result_total_bytes?: number;
@@ -2188,6 +2194,7 @@ export interface JavaSnippetCompileRequest {
   classpath_jar_b64?: string;
   parent_jar_id?: string;
   parent_jar_ids?: string[];
+  auto_stub?: boolean;
 }
 
 export interface JavaSnippetCompileData {
@@ -2204,6 +2211,9 @@ export interface JavaSnippetCompileData {
   diagnostics: JavaSnippetDiagnostic[];
   classes: JavaSnippetCompiledClass[];
   compile_ms: number;
+  unresolved_types?: string[];
+  generated_stub_classes?: string[];
+  stub_fetch_ms?: number;
 }
 
 export interface JavaSnippetRunRequest extends JavaSnippetCompileRequest {
@@ -2216,6 +2226,10 @@ export interface JavaSnippetRunRequest extends JavaSnippetCompileRequest {
   timeout_ms?: number;
 }
 
+export interface JavaScriptedPluginArgInput extends Omit<PluginArgDefinition, 'options'> {
+  options?: Array<string | PluginArgOption>;
+}
+
 export interface JavaScriptedPluginInput {
   id?: string;
   name: string;
@@ -2224,7 +2238,7 @@ export interface JavaScriptedPluginInput {
   method?: string;
   parent_spec?: JavaExecParentSpec;
   target_release?: number;
-  args_schema?: PluginArgDefinition[];
+  args_schema?: JavaScriptedPluginArgInput[];
   created_at?: string;
 }
 
@@ -2243,6 +2257,7 @@ export interface JavaScriptedPluginRecord {
 
 export interface JavaScriptedPluginImportResponse {
   imported: number;
+  updated?: number;
   existing: number;
   skipped: number;
   plugins: JavaScriptedPluginRecord[];
@@ -2272,6 +2287,8 @@ export interface JavaSnippetRunData {
   buffered_output?: string;
   stdout?: string;
   stderr?: string;
+  stdout_truncated?: boolean;
+  stderr_truncated?: boolean;
   result_type?: string;
   result_total_bytes?: number;
   truncated: boolean;
@@ -2303,6 +2320,232 @@ export interface JavaExecHistoryEntry {
   error_message?: string;
   request?: Record<string, unknown>;
   response?: JavaExecEnvelope;
+}
+
+export interface JavaInstrumentTransformerItem {
+  class_name: string;
+  name?: string;
+  classloader?: string;
+  code_source?: string;
+  class_on_disk?: string | boolean;
+  class_sha256?: string;
+  class_size?: string | number;
+  class_major_version?: string | number;
+  retransformable?: string | boolean;
+  transformer_hash?: string;
+  can_remove?: string | boolean;
+  native_prefix?: string;
+  [key: string]: unknown;
+}
+
+export interface JavaInstrumentStatusRequest {
+  staging_path?: string;
+}
+
+export interface JavaInstrumentStatusData {
+  ok?: string | boolean;
+  control_kind?: string;
+  channel?: string;
+  has_instrumentation?: string | boolean;
+  jvmti_env_ptr?: string;
+  pid?: string;
+  os_name?: string;
+  os_arch?: string;
+  bits?: string;
+  jvm_feature_version?: string;
+  jpms_active?: string | boolean;
+  attach_api_available?: string | boolean;
+  tools_jar_path?: string;
+  jna_available?: string | boolean;
+  capabilities?: Record<string, string | boolean>;
+  can_retransform_classes?: string | boolean;
+  can_redefine_classes?: string | boolean;
+  can_redefine_module?: string | boolean;
+  can_remove_transformer?: string | boolean;
+  can_capture_memory_bytecode?: string | boolean;
+  can_hotswap?: string | boolean;
+  transformers?: JavaInstrumentTransformerItem[];
+  [key: string]: unknown;
+}
+
+export interface JavaInstrumentActionRequest {
+  action:
+    | 'bootstrap'
+    | 'jpms_open'
+    | 'transformers_list'
+    | 'transformers_remove'
+    | 'hotswap'
+    | 'redefine';
+  channel?: 'auto' | 'attach' | 'jvmti_jna';
+  staging_path?: string;
+  module?: string;
+  package?: string;
+  packages?: string[];
+  target_class?: string;
+  class_name?: string;
+  name?: string;
+  loader_id?: string;
+  class_bytes_b64?: string;
+  class_bytes_hex?: string;
+  artifact_id?: string;
+  transformer_hash?: string;
+  retransform_classes?: string[];
+  force?: boolean;
+  timeout_ms?: number;
+}
+
+export interface JavaInstrumentActionData {
+  ok?: string | boolean;
+  already_bootstrapped?: string | boolean;
+  attach_fallback_reason?: string;
+  control_kind?: string;
+  channel?: string;
+  has_instrumentation?: string | boolean;
+  jvmti_env_ptr?: string;
+  pid?: string;
+  jpms_active?: string | boolean;
+  capabilities?: Record<string, string | boolean>;
+  can_retransform_classes?: string | boolean;
+  can_redefine_classes?: string | boolean;
+  can_redefine_module?: string | boolean;
+  can_remove_transformer?: string | boolean;
+  can_capture_memory_bytecode?: string | boolean;
+  can_hotswap?: string | boolean;
+  transformers?: JavaInstrumentTransformerItem[];
+  count?: string | number;
+  removed?: string | boolean;
+  removed_count?: string | number;
+  retransformed_classes?: string[];
+  class_name?: string;
+  loader_id?: string;
+  bytes_len?: string | number;
+  sha256?: string;
+  [key: string]: unknown;
+}
+
+export type JavaSecretsScanCategory =
+  | 'env'
+  | 'config_center'
+  | 'jwt'
+  | 'session'
+  | 'cloud_aksk'
+  | 'redis';
+
+export interface JavaSecretsScanRequest {
+  categories?: Array<JavaSecretsScanCategory | (string & {})>;
+  max_items?: number;
+  filter?: string;
+  timeout_ms?: number;
+}
+
+export interface JavaSecretItem {
+  category?: string;
+  source?: string;
+  provider?: string;
+  kind?: string;
+  context?: string;
+  object_path?: string;
+  key?: string;
+  value?: string;
+  property_source?: string;
+  data_id?: string;
+  group?: string;
+  namespace?: string;
+  app_id?: string;
+  entries?: Record<string, string>;
+  content?: string;
+  uri?: string;
+  server_addr?: string;
+  algorithm?: string;
+  token_name?: string;
+  client_id?: string;
+  client_secret?: string;
+  secret?: string;
+  key_base64?: string;
+  key_hex?: string;
+  key_utf8?: string;
+  session_id?: string;
+  principal?: string;
+  attributes?: Record<string, string>;
+  access_key?: string;
+  secret_key?: string;
+  session_token?: string;
+  endpoint?: string;
+  redis_handle_id?: string;
+  client_type?: string;
+  bean_name?: string;
+  host?: string;
+  port?: string | number;
+  database?: string | number;
+  username?: string;
+  password?: string;
+  ssl?: string | boolean;
+  url?: string;
+  properties?: Record<string, string>;
+  decrypted_via?: string;
+  raw_value?: string;
+  [key: string]: unknown;
+}
+
+export interface JavaRedisHandle {
+  redis_handle_id: string;
+  client_type?: string;
+  class_name?: string;
+  bean_name?: string;
+  host?: string;
+  port?: number | string;
+  database?: number | string;
+  username?: string;
+  password?: string;
+  ssl?: boolean | string;
+  nodes?: string[];
+  uri?: string;
+  [key: string]: unknown;
+}
+
+export interface JavaSecretsScanData {
+  ok?: boolean;
+  total_items?: number;
+  max_items?: number;
+  truncated?: boolean;
+  counts?: Record<string, number>;
+  items?: JavaSecretItem[];
+  by_category?: Record<string, JavaSecretItem[]>;
+  redis_handles?: JavaRedisHandle[];
+  warnings?: string[];
+  discovered_contexts?: number;
+  discovered_loaders?: number;
+  discovered_beans?: number;
+  [key: string]: unknown;
+}
+
+export interface JavaRedisExecRequest {
+  redis_handle_id?: string;
+  host?: string;
+  port?: number;
+  username?: string;
+  password?: string;
+  database?: number;
+  ssl?: boolean;
+  command: string;
+  args?: string[];
+  timeout_ms?: number;
+}
+
+export interface JavaRedisExecData {
+  ok?: boolean;
+  read_only?: boolean;
+  execution_mode?: string;
+  redis_handle_id?: string;
+  host?: string;
+  port?: number;
+  database?: number;
+  command?: string;
+  args?: string[];
+  reply_type?: string;
+  reply?: unknown;
+  reply_text?: string;
+  [key: string]: unknown;
 }
 
 export interface JavaJARHandle {
@@ -2904,6 +3147,7 @@ export interface JavaContainerSummary {
   webflux_handler_count?: number;
   netty_handler_count?: number;
   agent_count?: number;
+  transformer_count?: number;
   suspicious_count: number;
 }
 
@@ -2938,12 +3182,13 @@ export interface JavaContainerHistoryEntry {
 }
 
 export interface RemoveJavaComponentInput {
-  type: JavaContainerComponentType;
+  type: JavaContainerComponentType | 'transformer';
   context_path: string;
   scope?: string;
   name?: string;
   class_name?: string;
   filter_context_path?: string;
+  retransform_classes?: string[];
   force?: boolean;
 }
 
@@ -3239,6 +3484,7 @@ export interface JavaInspectorClassDecompileRequest {
   class_name: string;
   loader_id?: string;
   max_bytes?: number;
+  bytecode_source?: 'auto' | 'memory' | 'disk';
 }
 
 export interface JavaInspectorClassDecompileData {
@@ -3248,6 +3494,10 @@ export interface JavaInspectorClassDecompileData {
   sha256: string;
   decompiler: string;
   source_code: string;
+  bytecode_source?: string;
+  effective_source?: string;
+  memory_engine?: string;
+  memory_unavailable_reason?: string;
   warnings?: string[];
   inner_classes?: string[];
   bytes_base64?: string;
@@ -3265,6 +3515,29 @@ export interface JavaInspectorClassBytecodeData {
   encoding?: string;
   classfile_major?: number;
   classfile_minor?: number;
+  bytecode_source?: string;
+  effective_source?: string;
+  memory_engine?: string;
+  memory_unavailable_reason?: string;
+  [key: string]: unknown;
+}
+
+export interface JavaInspectorClassTamperCheckData {
+  class_name: string;
+  loader_id?: string;
+  memory_available: boolean;
+  disk_available: boolean;
+  memory_sha256?: string;
+  disk_sha256?: string;
+  memory_bytes_len?: number;
+  disk_bytes_len?: number;
+  tampered: boolean;
+  memory_engine?: string;
+  memory_unavailable_reason?: string;
+  memory_source?: string;
+  disk_source?: string;
+  decompiler?: string;
+  warnings?: string[];
   [key: string]: unknown;
 }
 
@@ -3674,11 +3947,23 @@ export interface DatabaseOracleOptions {
   login_mode?: 'normal' | 'sysdba' | 'sysoper';
 }
 
+export interface DatabasePoolLocator {
+  source_type?: string;
+  context_label?: string;
+  bean_name?: string;
+  pool_class?: string;
+  jdbc_url?: string;
+  driver_class?: string;
+  identity_hash?: string;
+}
+
 export interface DatabaseJavaOptions {
   driver_class?: string;
   driver_libs?: string[];
   oracle_login_mode?: 'normal' | 'sysdba' | 'sysoper';
   oracle_address_mode?: 'service' | 'sid';
+  borrow_from_pool?: boolean;
+  pool_locator?: DatabasePoolLocator;
 }
 
 export interface DatabasePhpOptions {
@@ -3825,6 +4110,7 @@ export interface DatabaseSession {
   schema?: string;
   endpoint_id?: string;
   boot_instance_id?: string;
+  borrowed_from_pool?: boolean;
 }
 
 export interface DatabaseSessionResult {
@@ -4061,6 +4347,10 @@ export interface DiscoveredDatabaseCandidate {
   driver_libs?: string[];
   pool_type?: string;
   properties?: Record<string, string>;
+  borrowable?: boolean;
+  pool_locator?: DatabasePoolLocator;
+  decrypted_via?: string;
+  raw_encrypted_value?: string;
   suggested_config: DatabaseConnectionInput;
   already_saved: boolean;
   matched_connection_id?: string;

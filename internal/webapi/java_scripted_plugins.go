@@ -37,7 +37,7 @@ func (s *Server) handleImportJavaScriptedPlugins(w http.ResponseWriter, r *http.
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
 	}
-	res, err := s.app.ImportJavaScriptedPlugins(r.Context(), app.AdminActor(), in.Plugins)
+	res, err := s.app.ImportJavaScriptedPluginsWithOptions(r.Context(), app.AdminActor(), in)
 	if err != nil {
 		writeErr(w, err)
 		return

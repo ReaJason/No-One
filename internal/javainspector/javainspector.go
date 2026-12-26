@@ -178,34 +178,54 @@ type ClassesInfoRequest struct {
 }
 
 type ClassesBytecodeRequest struct {
-	ClassName  string `json:"class_name"`
-	LoaderID   string `json:"loader_id,omitempty"`
-	MaxBytes   int    `json:"max_bytes,omitempty"`
-	Offset     int    `json:"offset,omitempty"`
-	ChunkBytes int    `json:"chunk_bytes,omitempty"`
+	ClassName      string `json:"class_name"`
+	LoaderID       string `json:"loader_id,omitempty"`
+	BytecodeSource string `json:"bytecode_source,omitempty"` // auto | memory | disk
+	MaxBytes       int    `json:"max_bytes,omitempty"`
+	Offset         int    `json:"offset,omitempty"`
+	ChunkBytes     int    `json:"chunk_bytes,omitempty"`
 }
 
 type ClassesDecompileRequest struct {
+	ClassName      string `json:"class_name"`
+	LoaderID       string `json:"loader_id,omitempty"`
+	BytecodeSource string `json:"bytecode_source,omitempty"` // auto | memory | disk
+	MaxBytes       int    `json:"max_bytes,omitempty"`
+}
+
+type ClassesTamperCheckRequest struct {
 	ClassName string `json:"class_name"`
 	LoaderID  string `json:"loader_id,omitempty"`
 	MaxBytes  int    `json:"max_bytes,omitempty"`
 }
 
+type ClassesStubMetadataRequest struct {
+	ClassName  string   `json:"class_name,omitempty"`
+	ClassNames []string `json:"class_names,omitempty"`
+	LoaderID   string   `json:"loader_id,omitempty"`
+	MaxDepth   int      `json:"max_depth,omitempty"`
+	MaxClasses int      `json:"max_classes,omitempty"`
+}
+
 type BytecodeChunkResult struct {
-	ClassName      string
-	LoaderID       string
-	LoaderClass    string
-	ResourcePath   string
-	CodeSource     string
-	Bytes          []byte
-	Size           int
-	TotalSize      int
-	Offset         int
-	ChunkLength    int
-	HasMore        bool
-	ClassfileMajor int
-	ClassfileMinor int
-	SHA256         string
+	ClassName               string
+	LoaderID                string
+	LoaderClass             string
+	ResourcePath            string
+	CodeSource              string
+	BytecodeSource          string
+	EffectiveSource         string
+	MemoryEngine            string
+	MemoryUnavailableReason string
+	Bytes                   []byte
+	Size                    int
+	TotalSize               int
+	Offset                  int
+	ChunkLength             int
+	HasMore                 bool
+	ClassfileMajor          int
+	ClassfileMinor          int
+	SHA256                  string
 }
 
 type ClassloadersTreeRequest struct {
@@ -547,6 +567,19 @@ func EncodeClassesInfoArgs(req ClassesInfoRequest) (map[string]any, error) {
 	return args, nil
 }
 
+func NormalizeBytecodeSource(raw string) (string, error) {
+	src := strings.ToLower(strings.TrimSpace(raw))
+	if src == "" {
+		return "auto", nil
+	}
+	switch src {
+	case "auto", "memory", "disk":
+		return src, nil
+	default:
+		return "", &Error{Code: "invalid_input", Message: fmt.Sprintf("unsupported bytecode_source %q (want auto, memory, or disk)", raw)}
+	}
+}
+
 func EncodeClassesBytecodeArgs(req ClassesBytecodeRequest) (map[string]any, error) {
 	cn := strings.TrimSpace(req.ClassName)
 	if cn == "" {
@@ -555,9 +588,14 @@ func EncodeClassesBytecodeArgs(req ClassesBytecodeRequest) (map[string]any, erro
 	if req.Offset < 0 {
 		return nil, &Error{Code: "invalid_input", Message: "offset must be >= 0"}
 	}
+	src, err := NormalizeBytecodeSource(req.BytecodeSource)
+	if err != nil {
+		return nil, err
+	}
 	args := map[string]any{
-		"action":     []byte("bytecode"),
-		"class_name": []byte(cn),
+		"action":          []byte("bytecode"),
+		"class_name":      []byte(cn),
+		"bytecode_source": []byte(src),
 	}
 	if req.ChunkBytes > 0 || req.Offset > 0 {
 		chunkBytes := clampInt(req.ChunkBytes, 196608, 1, 196608)
@@ -567,6 +605,66 @@ func EncodeClassesBytecodeArgs(req ClassesBytecodeRequest) (map[string]any, erro
 		args["max_bytes"] = []byte(strconv.Itoa(maxTotal))
 	} else {
 		args["max_bytes"] = []byte(strconv.Itoa(clampInt(req.MaxBytes, 65536, 1, 262144)))
+	}
+	if lid := strings.TrimSpace(req.LoaderID); lid != "" {
+		args["loader_id"] = []byte(lid)
+	}
+	return args, nil
+}
+
+func EncodeClassesTamperCheckArgs(req ClassesTamperCheckRequest) (map[string]any, error) {
+	cn := strings.TrimSpace(req.ClassName)
+	if cn == "" {
+		return nil, &Error{Code: "invalid_input", Message: "class_name is required"}
+	}
+	args := map[string]any{
+		"action":     []byte("tamper_check"),
+		"class_name": []byte(cn),
+	}
+	if lid := strings.TrimSpace(req.LoaderID); lid != "" {
+		args["loader_id"] = []byte(lid)
+	}
+	return args, nil
+}
+
+func EncodeClassesStubMetadataArgs(req ClassesStubMetadataRequest) (map[string]any, error) {
+	cn := strings.TrimSpace(req.ClassName)
+	cleaned := make([]string, 0, len(req.ClassNames))
+	seen := make(map[string]struct{}, len(req.ClassNames))
+	for _, item := range req.ClassNames {
+		t := strings.TrimSpace(item)
+		if t == "" {
+			continue
+		}
+		if _, ok := seen[t]; ok {
+			continue
+		}
+		seen[t] = struct{}{}
+		cleaned = append(cleaned, t)
+	}
+	if cn == "" && len(cleaned) == 0 {
+		return nil, &Error{Code: "invalid_input", Message: "class_name or class_names is required"}
+	}
+	maxDepth := req.MaxDepth
+	if maxDepth < 0 {
+		maxDepth = 0
+	} else if maxDepth > 2 {
+		maxDepth = 2
+	}
+	if req.MaxDepth == 0 {
+		maxDepth = 2
+	}
+	maxClasses := clampInt(req.MaxClasses, 128, 1, 128)
+	args := map[string]any{
+		"action":      []byte("stub_metadata"),
+		"max_depth":   []byte(strconv.Itoa(maxDepth)),
+		"max_classes": []byte(strconv.Itoa(maxClasses)),
+	}
+	if cn != "" {
+		args["class_name"] = []byte(cn)
+	}
+	if len(cleaned) > 0 {
+		args["class_names"] = []byte(strings.Join(cleaned, "\n"))
 	}
 	if lid := strings.TrimSpace(req.LoaderID); lid != "" {
 		args["loader_id"] = []byte(lid)
@@ -690,7 +788,7 @@ func DecodeBytecodeChunk(data map[string]any) (*BytecodeChunkResult, error) {
 			msg = code
 		}
 		details := map[string]any{}
-		for _, k := range []string{"class_name", "loader_id", "resource_path", "code_source", "sha256"} {
+		for _, k := range []string{"class_name", "loader_id", "resource_path", "code_source", "sha256", "bytecode_source", "effective_source", "memory_engine", "memory_unavailable_reason"} {
 			if v := strings.TrimSpace(ntlv.ScalarString(data[k])); v != "" {
 				details[k] = v
 			}
@@ -741,20 +839,24 @@ func DecodeBytecodeChunk(data map[string]any) (*BytecodeChunkResult, error) {
 	major, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(data["classfile_major"])))
 	minor, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(data["classfile_minor"])))
 	return &BytecodeChunkResult{
-		ClassName:      strings.TrimSpace(ntlv.ScalarString(data["class_name"])),
-		LoaderID:       strings.TrimSpace(ntlv.ScalarString(data["loader_id"])),
-		LoaderClass:    strings.TrimSpace(ntlv.ScalarString(data["loader_class"])),
-		ResourcePath:   strings.TrimSpace(ntlv.ScalarString(data["resource_path"])),
-		CodeSource:     strings.TrimSpace(ntlv.ScalarString(data["code_source"])),
-		Bytes:          rawBytes,
-		Size:           size,
-		TotalSize:      totalSize,
-		Offset:         offset,
-		ChunkLength:    chunkLen,
-		HasMore:        hasMore,
-		ClassfileMajor: major,
-		ClassfileMinor: minor,
-		SHA256:         strings.TrimSpace(ntlv.ScalarString(data["sha256"])),
+		ClassName:               strings.TrimSpace(ntlv.ScalarString(data["class_name"])),
+		LoaderID:                strings.TrimSpace(ntlv.ScalarString(data["loader_id"])),
+		LoaderClass:             strings.TrimSpace(ntlv.ScalarString(data["loader_class"])),
+		ResourcePath:            strings.TrimSpace(ntlv.ScalarString(data["resource_path"])),
+		CodeSource:              strings.TrimSpace(ntlv.ScalarString(data["code_source"])),
+		BytecodeSource:          strings.TrimSpace(ntlv.ScalarString(data["bytecode_source"])),
+		EffectiveSource:         strings.TrimSpace(ntlv.ScalarString(data["effective_source"])),
+		MemoryEngine:            strings.TrimSpace(ntlv.ScalarString(data["memory_engine"])),
+		MemoryUnavailableReason: strings.TrimSpace(ntlv.ScalarString(data["memory_unavailable_reason"])),
+		Bytes:                   rawBytes,
+		Size:                    size,
+		TotalSize:               totalSize,
+		Offset:                  offset,
+		ChunkLength:             chunkLen,
+		HasMore:                 hasMore,
+		ClassfileMajor:          major,
+		ClassfileMinor:          minor,
+		SHA256:                  strings.TrimSpace(ntlv.ScalarString(data["sha256"])),
 	}, nil
 }
 
@@ -780,6 +882,18 @@ func DecodeBytecodeResponse(data map[string]any) (map[string]any, error) {
 		"classfile_major": chunk.ClassfileMajor,
 		"classfile_minor": chunk.ClassfileMinor,
 		"sha256":          chunk.SHA256,
+	}
+	if chunk.BytecodeSource != "" {
+		out["bytecode_source"] = chunk.BytecodeSource
+	}
+	if chunk.EffectiveSource != "" {
+		out["effective_source"] = chunk.EffectiveSource
+	}
+	if chunk.MemoryEngine != "" {
+		out["memory_engine"] = chunk.MemoryEngine
+	}
+	if chunk.MemoryUnavailableReason != "" {
+		out["memory_unavailable_reason"] = chunk.MemoryUnavailableReason
 	}
 	return out, nil
 }

@@ -858,13 +858,13 @@ public sealed class NoOnePlugin
                 }
                 else
                 {
-                    if (!TryTxSavepoint(activeTx, "noone_sp"))
+                    if (!TryTxSavepoint(activeTx, "sp_exec"))
                     {
                         EmitError(outMap, bin, "capability_unsupported",
                             "cannot enforce affected-row guard inside active transaction: provider does not support savepoints", null, null);
                         return;
                     }
-                    savepointName = "noone_sp";
+                    savepointName = "sp_exec";
                 }
             }
 
@@ -991,13 +991,13 @@ public sealed class NoOnePlugin
                 }
                 else
                 {
-                    if (!TryTxSavepoint(activeTx, "noone_batch_sp"))
+                    if (!TryTxSavepoint(activeTx, "sp_batch"))
                     {
                         EmitError(outMap, bin, "capability_unsupported",
                             "cannot execute atomic batch inside active transaction: provider does not support savepoints", null, null);
                         return;
                     }
-                    batchSp = "noone_batch_sp";
+                    batchSp = "sp_batch";
                 }
             }
             for (int i = 0; i < stmts.Count; i++)

@@ -39,6 +39,7 @@ type SiteContext struct {
 	NativeWebSocket bool
 	StreamUpgraded  bool
 	TrafficProfile  *traffic.TrafficProfile
+	AllowedRoots    []string
 	Invoke          func(ctx context.Context, args map[string]any, opts InvokeOptions) (*InvokeResponse, error)
 }
 
@@ -48,27 +49,28 @@ const (
 )
 
 type ActiveSession struct {
-	SessionID      string
-	SiteID         string
-	ConnectionID   string
-	ConfigHash     string
-	RemoteSID      string
-	Mode           string // stateful | stateless
-	EndpointID     [envelope.EndpointIDSize]byte
-	BootInstanceID string
-	Transaction    string // none | active | failed
-	ReadOnly       bool
-	TxReadOnly     bool
-	Ephemeral      bool
-	Database       string
-	Schema         string
-	Flavor         string
-	Server         *ServerInfo
-	Capabilities   Capabilities
-	ActiveBusy     bool
-	Cursors        map[string]time.Time
-	CreatedAt      time.Time
-	LastUsedAt     time.Time
+	SessionID        string
+	SiteID           string
+	ConnectionID     string
+	ConfigHash       string
+	RemoteSID        string
+	Mode             string // stateful | stateless
+	EndpointID       [envelope.EndpointIDSize]byte
+	BootInstanceID   string
+	Transaction      string // none | active | failed
+	ReadOnly         bool
+	TxReadOnly       bool
+	BorrowedFromPool bool
+	Ephemeral        bool
+	Database         string
+	Schema           string
+	Flavor           string
+	Server           *ServerInfo
+	Capabilities     Capabilities
+	ActiveBusy       bool
+	Cursors          map[string]time.Time
+	CreatedAt        time.Time
+	LastUsedAt       time.Time
 
 	execSem  chan struct{}
 	closedCh chan struct{}
@@ -566,6 +568,9 @@ func (m *Manager) invokePlugin(
 	forceUnary bool,
 	sess *ActiveSession,
 ) (*DecodedPluginResponse, *InvokeResponse, error) {
+	if len(params.AllowedRoots) == 0 && len(siteCtx.AllowedRoots) > 0 && params.ConnSpec != nil && params.ConnSpec.BorrowFromPool {
+		params.AllowedRoots = siteCtx.AllowedRoots
+	}
 	args := BuildPluginArgs(params)
 	if err := EnforceCarrierBudget(args, siteCtx.TrafficProfile, siteCtx.StreamUpgraded); err != nil {
 		return nil, nil, err
@@ -729,47 +734,55 @@ func (m *Manager) OpenSession(ctx context.Context, siteCtx *SiteContext, conn *C
 	}
 
 	if mode == "stateful" && decoded.SID != "" {
+		borrowed := cfg.Java != nil && cfg.Java.BorrowFromPool
+		if !borrowed && decoded.Result != nil && decoded.Result.Session != nil && decoded.Result.Session.BorrowedFromPool {
+			borrowed = true
+		}
 		localID := newDBID("dbsess")
 		sess := &ActiveSession{
-			SessionID:      localID,
-			SiteID:         siteCtx.SiteID,
-			ConnectionID:   conn.ID,
-			ConfigHash:     conn.ConfigHash(),
-			RemoteSID:      decoded.SID,
-			Mode:           "stateful",
-			EndpointID:     rawResp.EndpointID,
-			BootInstanceID: rawResp.BootInstanceID,
-			Transaction:    "none",
-			ReadOnly:       cfg.ReadOnly,
-			Database:       effectiveDB,
-			Schema:         effectiveSchema,
-			Flavor:         res.Flavor,
-			Server:         res.Server,
-			Capabilities:   res.Capabilities,
-			Cursors:        make(map[string]time.Time),
-			CreatedAt:      time.Now(),
-			LastUsedAt:     time.Now(),
-			execSem:        make(chan struct{}, 1),
-			closedCh:       make(chan struct{}),
+			SessionID:        localID,
+			SiteID:           siteCtx.SiteID,
+			ConnectionID:     conn.ID,
+			ConfigHash:       conn.ConfigHash(),
+			RemoteSID:        decoded.SID,
+			Mode:             "stateful",
+			EndpointID:       rawResp.EndpointID,
+			BootInstanceID:   rawResp.BootInstanceID,
+			Transaction:      "none",
+			ReadOnly:         cfg.ReadOnly,
+			BorrowedFromPool: borrowed,
+			Database:         effectiveDB,
+			Schema:           effectiveSchema,
+			Flavor:           res.Flavor,
+			Server:           res.Server,
+			Capabilities:     res.Capabilities,
+			Cursors:          make(map[string]time.Time),
+			CreatedAt:        time.Now(),
+			LastUsedAt:       time.Now(),
+			execSem:          make(chan struct{}, 1),
+			closedCh:         make(chan struct{}),
 		}
 		m.sessions[localID] = sess
 		res.SessionID = localID
 		res.Session = &SessionState{
-			SessionID:   localID,
-			Mode:        "stateful",
-			Transaction: "none",
-			ReadOnly:    cfg.ReadOnly,
-			Database:    effectiveDB,
-			Schema:      effectiveSchema,
+			SessionID:        localID,
+			Mode:             "stateful",
+			Transaction:      "none",
+			ReadOnly:         cfg.ReadOnly,
+			BorrowedFromPool: borrowed,
+			Database:         effectiveDB,
+			Schema:           effectiveSchema,
 		}
 	} else {
+		borrowed := cfg.Java != nil && cfg.Java.BorrowFromPool
 		res.SessionID = ""
 		res.Session = &SessionState{
-			Mode:        "stateless",
-			Transaction: "none",
-			ReadOnly:    cfg.ReadOnly,
-			Database:    effectiveDB,
-			Schema:      effectiveSchema,
+			Mode:             "stateless",
+			Transaction:      "none",
+			ReadOnly:         cfg.ReadOnly,
+			BorrowedFromPool: borrowed,
+			Database:         effectiveDB,
+			Schema:           effectiveSchema,
 		}
 	}
 
@@ -910,21 +923,23 @@ func (m *Manager) syncSessionFromResult(sess *ActiveSession, conn *Connection, q
 			live.Transaction = "failed"
 		}
 		snapshot = SessionState{
-			SessionID:   live.SessionID,
-			Mode:        live.Mode,
-			Transaction: live.Transaction,
-			ReadOnly:    live.ReadOnly || live.TxReadOnly,
-			Database:    live.Database,
-			Schema:      live.Schema,
+			SessionID:        live.SessionID,
+			Mode:             live.Mode,
+			Transaction:      live.Transaction,
+			ReadOnly:         live.ReadOnly || live.TxReadOnly,
+			BorrowedFromPool: live.BorrowedFromPool,
+			Database:         live.Database,
+			Schema:           live.Schema,
 		}
 	} else {
 		snapshot = SessionState{
-			SessionID:   sess.SessionID,
-			Mode:        sess.Mode,
-			Transaction: sess.Transaction,
-			ReadOnly:    sess.ReadOnly || sess.TxReadOnly,
-			Database:    sess.Database,
-			Schema:      sess.Schema,
+			SessionID:        sess.SessionID,
+			Mode:             sess.Mode,
+			Transaction:      sess.Transaction,
+			ReadOnly:         sess.ReadOnly || sess.TxReadOnly,
+			BorrowedFromPool: sess.BorrowedFromPool,
+			Database:         sess.Database,
+			Schema:           sess.Schema,
 		}
 		if reportedTx != "" {
 			snapshot.Transaction = reportedTx
@@ -1719,7 +1734,7 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 		family, _, _ = m.resolveConnectionFamily(conn, sess)
 		startedTx := false
 		usedSavepoint := false
-		const spName = "noone_mutate_batch"
+		const spName = "sp_mut_batch"
 		spCreateSQL, spRollbackSQL, spReleaseSQL := savepointSQL(family, spName)
 
 		if sess.Transaction == "active" {

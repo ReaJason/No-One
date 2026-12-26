@@ -48,6 +48,7 @@ var SupportedComponentTypes = []string{
 	"webflux_handler_function",
 	"netty_handler",
 	"agent",
+	"transformer",
 }
 
 func IsInternalPluginID(pluginID string) bool {
@@ -124,6 +125,7 @@ type Summary struct {
 	WebFluxHandlerCount int `json:"webflux_handler_count,omitempty"`
 	NettyHandlerCount   int `json:"netty_handler_count,omitempty"`
 	AgentCount          int `json:"agent_count,omitempty"`
+	TransformerCount    int `json:"transformer_count,omitempty"`
 	SuspiciousCount     int `json:"suspicious_count"`
 }
 
@@ -147,13 +149,14 @@ type InspectRequest struct {
 }
 
 type RemoveRequest struct {
-	Type        string `json:"type"`
-	ContextPath string `json:"context_path"`
-	Scope       string `json:"scope,omitempty"`
-	Name        string `json:"name,omitempty"`
-	ClassName   string `json:"class_name,omitempty"`
-	FilterCtx   string `json:"filter_context_path,omitempty"`
-	Force       bool   `json:"force,omitempty"`
+	Type               string   `json:"type"`
+	ContextPath        string   `json:"context_path"`
+	Scope              string   `json:"scope,omitempty"`
+	Name               string   `json:"name,omitempty"`
+	ClassName          string   `json:"class_name,omitempty"`
+	FilterCtx          string   `json:"filter_context_path,omitempty"`
+	RetransformClasses []string `json:"retransform_classes,omitempty"`
+	Force              bool     `json:"force,omitempty"`
 }
 
 func ValidateRemoveRequest(req RemoveRequest) (RemoveRequest, error) {
@@ -183,6 +186,15 @@ func ValidateRemoveRequest(req RemoveRequest) (RemoveRequest, error) {
 		return req, &Error{Code: "invalid_input", Message: fmt.Sprintf("%s name is required", req.Type)}
 	}
 	req.FilterCtx = strings.TrimSpace(req.FilterCtx)
+	if len(req.RetransformClasses) > 0 {
+		cleaned := make([]string, 0, len(req.RetransformClasses))
+		for _, item := range req.RetransformClasses {
+			if s := strings.TrimSpace(item); s != "" {
+				cleaned = append(cleaned, s)
+			}
+		}
+		req.RetransformClasses = cleaned
+	}
 	return req, nil
 }
 
@@ -194,7 +206,7 @@ func OwningVariantForComponentType(compType string) (variantID, internalPluginID
 		return "java5-spring-webflux", InternalWebFluxID
 	case "netty_handler":
 		return "java5-netty", InternalNettyID
-	case "agent":
+	case "agent", "transformer":
 		return "java5-agent", InternalAgentID
 	default:
 		return "", PluginID
@@ -330,32 +342,34 @@ func typeSortRank(t string) int {
 	switch t {
 	case "agent":
 		return 0
-	case "customizer":
+	case "transformer":
 		return 1
-	case "netty_handler":
+	case "customizer":
 		return 2
-	case "valve":
+	case "netty_handler":
 		return 3
-	case "filter":
+	case "valve":
 		return 4
-	case "webflux_filter":
+	case "filter":
 		return 5
-	case "listener":
+	case "webflux_filter":
 		return 6
-	case "websocket":
+	case "listener":
 		return 7
-	case "interceptor":
+	case "websocket":
 		return 8
-	case "servlet":
+	case "interceptor":
 		return 9
-	case "controller":
+	case "servlet":
 		return 10
-	case "webflux_handler_method":
+	case "controller":
 		return 11
-	case "webflux_handler_function":
+	case "webflux_handler_method":
 		return 12
-	default:
+	case "webflux_handler_function":
 		return 13
+	default:
+		return 14
 	}
 }
 
@@ -426,6 +440,9 @@ func AnalyzeAndSummarize(raw *SnapshotResponse) *SnapshotResponse {
 			if c.Type == "agent" && c.InitParams["hook_target"] != "" {
 				reasons = append(reasons, "bytecode_hook_agent")
 			}
+			if c.Type == "transformer" && c.InitParams["hook_target"] != "" {
+				reasons = append(reasons, "bytecode_hook_transformer")
+			}
 			if len(reasons) > 0 && hasWildcardPattern(c.URLPatterns) {
 				reasons = append(reasons, "wildcard_intercept")
 			}
@@ -459,6 +476,8 @@ func AnalyzeAndSummarize(raw *SnapshotResponse) *SnapshotResponse {
 			sum.NettyHandlerCount++
 		case "agent":
 			sum.AgentCount++
+		case "transformer":
+			sum.TransformerCount++
 		}
 		if c.Suspicious {
 			sum.SuspiciousCount++
@@ -566,6 +585,13 @@ func MergeSnapshots(primary *SnapshotResponse, extras ...*SnapshotResponse) *Sna
 		}
 		for _, comp := range snap.Components {
 			key := fmt.Sprintf("%s|%s|%s|%s|%s|%d", comp.Type, comp.Scope, comp.ContextPath, comp.Name, comp.ClassName, comp.Order)
+			if comp.Type == "transformer" {
+				if hash := strings.TrimSpace(comp.InitParams["transformer_hash"]); hash != "" {
+					key = fmt.Sprintf("%s|%s|%s|%s|%s", comp.Type, comp.Scope, comp.ContextPath, comp.ClassName, hash)
+				} else {
+					key = fmt.Sprintf("%s|%s|%s|%s|%s", comp.Type, comp.Scope, comp.ContextPath, comp.Name, comp.ClassName)
+				}
+			}
 			if idx, exists := compIndex[key]; exists {
 				cur := &out.Components[idx]
 				if cur.ClassSHA256 == "" && comp.ClassSHA256 != "" {
@@ -576,6 +602,22 @@ func MergeSnapshots(primary *SnapshotResponse, extras ...*SnapshotResponse) *Sna
 				}
 				if cur.ClassMajorVersion == 0 && comp.ClassMajorVersion > 0 {
 					cur.ClassMajorVersion = comp.ClassMajorVersion
+				}
+				if cur.ClassLoader == "" && comp.ClassLoader != "" {
+					cur.ClassLoader = comp.ClassLoader
+				}
+				if cur.CodeSource == "" && comp.CodeSource != "" {
+					cur.CodeSource = comp.CodeSource
+				}
+				if len(comp.InitParams) > 0 {
+					if cur.InitParams == nil {
+						cur.InitParams = make(map[string]string, len(comp.InitParams))
+					}
+					for k, v := range comp.InitParams {
+						if _, ok := cur.InitParams[k]; !ok && v != "" {
+							cur.InitParams[k] = v
+						}
+					}
 				}
 				continue
 			}
@@ -783,6 +825,9 @@ func (c *Client) Remove(ctx context.Context, req RemoveRequest) (*SnapshotRespon
 	}
 	if norm.FilterCtx != "" {
 		args["fc"] = norm.FilterCtx
+	}
+	if len(norm.RetransformClasses) > 0 {
+		args["rc"] = strings.Join(norm.RetransformClasses, ",")
 	}
 	if norm.Force {
 		args["force"] = "1"

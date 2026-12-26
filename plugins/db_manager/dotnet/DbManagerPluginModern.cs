@@ -967,8 +967,8 @@ public sealed class NoOnePlugin
                     }
                     try
                     {
-                        activeTx.Save("noone_sp");
-                        savepointName = "noone_sp";
+                        activeTx.Save("sp_exec");
+                        savepointName = "sp_exec";
                     }
                     catch (Exception spEx)
                     {
@@ -1111,8 +1111,8 @@ public sealed class NoOnePlugin
                     }
                     try
                     {
-                        activeTx.Save("noone_batch_sp");
-                        batchSp = "noone_batch_sp";
+                        activeTx.Save("sp_batch");
+                        batchSp = "sp_batch";
                     }
                     catch (Exception spEx)
                     {
@@ -1909,7 +1909,7 @@ public sealed class NoOnePlugin
         lock (StateLock)
         {
             if (LoadContexts.TryGetValue(key, out ProviderLoadContext existing)) return existing;
-            ProviderLoadContext created = new ProviderLoadContext("NoOneDb_" + LoadContexts.Count.ToString(CultureInfo.InvariantCulture), dllFiles, rawLibs);
+            ProviderLoadContext created = new ProviderLoadContext("DbProvider_" + LoadContexts.Count.ToString(CultureInfo.InvariantCulture), dllFiles, rawLibs);
             LoadContexts[key] = created;
             return created;
         }

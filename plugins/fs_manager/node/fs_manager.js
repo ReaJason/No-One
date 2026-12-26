@@ -1,9 +1,5 @@
 'use strict';
 
-/**
- * NoOne Official File Manager Plugin (fs.manager v1.3.0) for Node.js 16+.
- * Zero external dependencies: uses built-in fs, path, os, crypto only.
- */
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -561,7 +557,7 @@ function handleUpload(args, allowedRoots) {
   const uploadId = argStr(args, 'upload_id', '');
   const abortUpload = argStr(args, 'abort', '0') === '1';
   if (!RE_UPLOAD_ID.test(uploadId)) return errOut('invalid_argument', 'invalid upload_id');
-  const tmpPath = path.join(os.tmpdir(), 'noone-upload-' + uploadId + '.part');
+  const tmpPath = path.join(os.tmpdir(), '.upl-' + uploadId + '.part');
   if (abortUpload) {
     if (!isSymlinkPath(tmpPath)) {
       try { fs.unlinkSync(tmpPath); } catch (_) {}
@@ -726,7 +722,7 @@ function handleUpload(args, allowedRoots) {
       fs.renameSync(tmpPath, resolved);
     } catch (e) {
       if (e && e.code === 'EXDEV') {
-        localTmp = path.join(parentDir, '.noone-tmp-' + uploadId);
+        localTmp = path.join(parentDir, '.fs-tmp-' + uploadId);
         fs.copyFileSync(tmpPath, localTmp);
         fs.renameSync(localTmp, resolved);
         localTmp = '';
@@ -1309,7 +1305,7 @@ async function stream(target, args, sink) {
     } catch (e) {
       if (e.code !== 'ENOENT') throw e;
     }
-    const temporary = path.join(parent, '.noone-stream-' + crypto.randomBytes(16).toString('hex') + '.part');
+    const temporary = path.join(parent, '.fs-stream-' + crypto.randomBytes(16).toString('hex') + '.part');
     const noFollow = fs.constants.O_NOFOLLOW || 0;
     const fd = fs.openSync(temporary, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | noFollow, 0o600);
     const hash = crypto.createHash('sha256');

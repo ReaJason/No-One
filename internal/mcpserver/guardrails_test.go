@@ -182,6 +182,11 @@ func pluginToolArgsForSite(siteID string) map[string]map[string]any {
 		"unload_java_jar":                 {"site_id": siteID, "jar_id": "jar_1"},
 		"execute_native_shellcode":        {"site_id": siteID, "payload_hex": "90", "declared_os": "linux", "declared_arch": "x86_64", "declared_bits": "64"},
 		"execute_native_pe":               {"site_id": siteID, "payload_hex": "4d5a"},
+		"inspect_java_instrumentation":    {"site_id": siteID},
+		"manage_java_instrumentation":     {"site_id": siteID, "action": "jpms_open"},
+		"harvest_java_secrets":            {"site_id": siteID},
+		"inspect_java_redis":              {"site_id": siteID, "command": "PING"},
+		"exec_java_redis":                 {"site_id": siteID, "command": "SET", "args": []string{"k", "v"}},
 		"inspect_java_runtime":            {"site_id": siteID},
 		"inspect_java_threads":            {"site_id": siteID, "action": "list"},
 		"interrupt_java_thread":           {"site_id": siteID, "thread_id": 123},
@@ -1306,8 +1311,8 @@ func TestMCPDatabaseToolsCountReadOnlyAndAllowedRoots(t *testing.T) {
 	if dbTools != 4 {
 		t.Fatalf("database MCP tools = %d, want 4", dbTools)
 	}
-	if got := len(mcpSrv.Tools()); got != 85 {
-		t.Fatalf("total MCP tools = %d, want 85", got)
+	if got := len(mcpSrv.Tools()); got != 90 {
+		t.Fatalf("total MCP tools = %d, want 90", got)
 	}
 	if got := len(app.AllMCPPluginScopes()); got != 19 {
 		t.Fatalf("total MCP scopes = %d, want 19", got)

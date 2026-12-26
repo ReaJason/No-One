@@ -578,7 +578,7 @@ class NoOneConnector {
       __args: null, __execFn: null, __closeFn: null,
     };
     const ctx = vm.createContext(sandbox), mod = { exports: {} };
-    new vm.Script('(function(exports, require, module){"use strict";\n' + payload.toString('utf8') + '\n})', { filename: 'noone:' + id }).runInContext(ctx, { timeout: 2000 })(mod.exports, requireAllowed, mod);
+    new vm.Script('(function(exports, require, module){"use strict";\n' + payload.toString('utf8') + '\n})', { filename: 'ext:' + id }).runInContext(ctx, { timeout: 2000 })(mod.exports, requireAllowed, mod);
     const exp = mod.exports;
     const execFn = typeof exp === 'function' ? exp : exp && typeof exp.exec === 'function' ? exp.exec.bind(exp) : null;
     if (!execFn) throw codedErr('abi_mismatch');
@@ -643,7 +643,7 @@ class NoOneConnector {
         if (!MUX_MODS.has(norm)) fail('module not allowed');
         return require(norm);
       };
-      new vm.Script('(function(module,exports,require,owner){' + payload.toString('utf8') + '\n})', { filename: 'noone:mux' }).runInThisContext({ timeout: 2000 })(mod, mod.exports, requireAllowed, this);
+      new vm.Script('(function(module,exports,require,owner){' + payload.toString('utf8') + '\n})', { filename: 'ext:mux' }).runInThisContext({ timeout: 2000 })(mod, mod.exports, requireAllowed, this);
       loaded = mod.exports;
       if (!loaded || typeof loaded.mount !== 'function' || typeof loaded.unmount !== 'function' || typeof loaded.handleUnaryFrame !== 'function') fail('invalid stream extension');
       if (prevEngine) {

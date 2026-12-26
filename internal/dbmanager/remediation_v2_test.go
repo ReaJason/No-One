@@ -391,9 +391,29 @@ func TestMultiEngineCatalogDDLAndDerbyPagination(t *testing.T) {
 
 	t.Run("derby_wrap_pagination_uses_sql2008_fetch", func(t *testing.T) {
 		paged := WrapPagination(FamilyPostgreSQL, "derby", "SELECT * FROM app.users;", 50, 100)
-		want := "SELECT * FROM (SELECT * FROM app.users) AS noone_page OFFSET 100 ROWS FETCH NEXT 50 ROWS ONLY"
+		want := "SELECT * FROM (SELECT * FROM app.users) AS _p OFFSET 100 ROWS FETCH NEXT 50 ROWS ONLY"
 		if paged != want {
 			t.Fatalf("WrapPagination(derby) =\n%s\nwant:\n%s", paged, want)
+		}
+	})
+
+	t.Run("wrap_pagination_has_no_project_prefixed_identifiers", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			family string
+			flavor string
+		}{
+			{"oracle_legacy", FamilyOracle, "oracle11g"},
+			{"oracle_fetch", FamilyOracle, "oracle19c"},
+			{"sqlserver", FamilySQLServer, "sqlserver2019"},
+			{"postgresql", FamilyPostgreSQL, "postgresql"},
+			{"derby", FamilyPostgreSQL, "derby"},
+		}
+		for _, tc := range cases {
+			paged := WrapPagination(tc.family, tc.flavor, "SELECT * FROM app.users", 50, 100)
+			if strings.Contains(paged, "noone_") {
+				t.Fatalf("WrapPagination(%s) =\n%s\ncontains legacy project-prefixed identifier", tc.name, paged)
+			}
 		}
 	})
 

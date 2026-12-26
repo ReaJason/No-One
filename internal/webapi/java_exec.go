@@ -252,6 +252,76 @@ func (s *Server) handleJavaExecNativePE(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (s *Server) handleJavaExecInstrumentStatus(w http.ResponseWriter, r *http.Request) {
+	var in app.JavaInstrumentStatusInput
+	if err := decodeActionEnvelopeOpt(w, r, 1<<20, true, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.InspectJavaInstrumentation(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleJavaExecInstrument(w http.ResponseWriter, r *http.Request) {
+	var in app.JavaInstrumentActionInput
+	if err := decodeActionEnvelope(w, r, maxJavaBytecodeHTTPBodyBytes, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.ManageJavaInstrumentation(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleJavaExecSecrets(w http.ResponseWriter, r *http.Request) {
+	var in app.JavaSecretsScanInput
+	if err := decodeActionEnvelopeOpt(w, r, 1<<20, true, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.HarvestJavaSecrets(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleJavaExecRedisRead(w http.ResponseWriter, r *http.Request) {
+	var in app.JavaRedisExecInput
+	if err := decodeActionEnvelope(w, r, 1<<20, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.InspectJavaRedis(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleJavaExecRedisExec(w http.ResponseWriter, r *http.Request) {
+	var in app.JavaRedisExecInput
+	if err := decodeActionEnvelope(w, r, 1<<20, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.ExecJavaRedis(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (s *Server) handleListJavaExecHistory(w http.ResponseWriter, r *http.Request) {
 	limit, ok := parsePositiveLimitParam(r, store.DefaultJavaExecHistoryLimit)
 	if !ok {
@@ -329,9 +399,9 @@ func (s *Server) handleGetJavaExecArtifact(w http.ResponseWriter, r *http.Reques
 
 func javaExecHTTPStatus(code string) int {
 	switch code {
-	case "path_not_allowed":
+	case "path_not_allowed", "read_only_violation":
 		return http.StatusForbidden
-	case "invalid_input", "invalid_argument", "invalid_source", "invalid_source_name",
+	case "invalid_input", "invalid_argument", "invalid_action", "invalid_source", "invalid_source_name",
 		"invalid_class_bytes", "unsupported_target_release", "source_too_large",
 		"too_many_classes", "artifact_too_large", "unsupported_runtime",
 		"confirmation_required", "platform_mismatch", "invalid_payload":

@@ -639,7 +639,7 @@ public sealed class NoOnePlugin
             PutErr(output, "invalid_argument", "invalid upload_id");
             return;
         }
-        string tmpPath = Path.Combine(Path.GetTempPath(), "noone-upload-" + uploadId + ".part");
+        string tmpPath = Path.Combine(Path.GetTempPath(), ".upl-" + uploadId + ".part");
         if (abortUpload)
         {
             if (!IsSymlinkPath(tmpPath)) TryDelete(tmpPath);
@@ -850,7 +850,7 @@ public sealed class NoOnePlugin
                     PutErr(output, "already_exists", "file already exists");
                     return;
                 }
-                string localTmp = Path.Combine(string.IsNullOrEmpty(parent) ? "." : parent, ".noone-tmp-" + uploadId);
+                string localTmp = Path.Combine(string.IsNullOrEmpty(parent) ? "." : parent, ".fs-tmp-" + uploadId);
                 try
                 {
                     File.Copy(tmpPath, localTmp, true);

@@ -1,6 +1,3 @@
-// NoOne Thin Diagnostic Collector Plugin (diag.sys_info v1.0.0) for Classic ASP (Strict ES3 JScript).
-// Collects raw target-side facts ONLY; all hashing, parsing, normalization, and derivation happen in Go.
-
 if (action === "close") { return true; }
 if (action !== "exec") { return false; }
 

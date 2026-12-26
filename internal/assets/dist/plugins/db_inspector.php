@@ -1,9 +1,4 @@
 <?php
-/**
- * NoOne Site Database Inspector Plugin (db.inspector v1.0.0) for PHP 5.3 - 8.x.
- * Strictly PHP 5.3 compatible syntax (long array() syntax, no [], no ??, no $this in closures).
- * Read-only, best-effort discovery of DB credentials, env vars, framework configs, extensions, and local DB files.
- */
 return function ($action, $args) {
     if ($action === 'close') {
         return array();

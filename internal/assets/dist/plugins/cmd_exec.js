@@ -1,9 +1,5 @@
 'use strict';
 
-/**
- * NoOne Official Command Execution Plugin (cmd.exec v1.0.0) for Node.js 16 / 22+.
- * Zero external dependencies; uses built-in child_process, fs, and path only.
- */
 const childProcess = require('child_process');
 const fs = require('fs');
 const path = require('path');

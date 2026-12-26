@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -863,6 +864,12 @@ func checkDBConnectionAllowedRoots(runtime string, conn *dbmanager.Connection, a
 	}
 
 	if conn.Java != nil {
+		if conn.Java.PoolLocator != nil && strings.TrimSpace(conn.Java.PoolLocator.JDBCURL) != "" {
+			poolJDBCURL := strings.TrimSpace(conn.Java.PoolLocator.JDBCURL)
+			if err := checkOverride(poolJDBCURL, "java.pool_locator.jdbc_url", isSQLite || looksLikeSQLiteOverride(poolJDBCURL), true); err != nil {
+				return err
+			}
+		}
 		for _, lib := range conn.Java.DriverLibs {
 			if err := checkPath(lib, "java driver_lib"); err != nil {
 				return err
@@ -1022,16 +1029,108 @@ func extractEmbeddedOrFileURLPaths(raw string, isGeneric bool) (paths []string, 
 	// Any other file-like generic JDBC URL (e.g. jdbc:duckdb:/path, jdbc:ucanaccess://..., jdbc:*:file:...)
 	if isGeneric && strings.HasPrefix(lower, "jdbc:") {
 		rest := trimmed[len("jdbc:"):]
-		if _, afterSub, hasColon := strings.Cut(rest, ":"); hasColon {
+		if subproto, afterSub, hasColon := strings.Cut(rest, ":"); hasColon {
+			lowerSub := strings.ToLower(strings.TrimSpace(subproto))
 			lowerAfter := strings.ToLower(strings.TrimSpace(afterSub))
+			isSingleSlashPath := strings.HasPrefix(lowerAfter, "/") && !strings.HasPrefix(lowerAfter, "//")
+			isTripleSlashPath := strings.HasPrefix(lowerAfter, "///")
+			isFileSubproto := lowerSub == "ucanaccess" || lowerSub == "duckdb" || lowerSub == "csv" || lowerSub == "dbf" || lowerSub == "xls"
 			if strings.HasPrefix(lowerAfter, "file:") || strings.HasPrefix(lowerAfter, "directory:") ||
-				strings.HasPrefix(lowerAfter, "/") || strings.HasPrefix(lowerAfter, "./") ||
-				strings.HasPrefix(lowerAfter, "../") || strings.Contains(lowerAfter, "file:") {
+				isSingleSlashPath || isTripleSlashPath ||
+				strings.HasPrefix(lowerAfter, "./") || strings.HasPrefix(lowerAfter, "../") ||
+				strings.Contains(lowerAfter, "file:") ||
+				(isFileSubproto && !strings.HasPrefix(lowerAfter, "mem:") && !strings.HasPrefix(lowerAfter, ":memory:")) {
 				return nil, true, false
 			}
 		}
 	}
 	return nil, false, true
+}
+
+var (
+	jdbcRunscriptFromRe = regexp.MustCompile(`(?i)\bRUNSCRIPT\b[^;]*?\bFROM\s+(?:'([^']*)'|"([^"]*)"|([^\s;'"]+))`)
+	jdbcScriptToRe      = regexp.MustCompile(`(?i)\bSCRIPT\b[^;]*?\bTO\s+(?:'([^']*)'|"([^"]*)"|([^\s;'"]+))`)
+	jdbcBackupToRe      = regexp.MustCompile(`(?i)\bBACKUP\b[^;]*?\bTO\s+(?:'([^']*)'|"([^"]*)"|([^\s;'"]+))`)
+	jdbcFileFuncRe      = regexp.MustCompile(`(?i)\b(?:CSVREAD|CSVWRITE|FILE_READ|FILE_WRITE)\s*\(\s*(?:'([^']*)'|"([^"]*)"|([^\s,)'"]+))`)
+	jdbcRunscriptKwRe   = regexp.MustCompile(`(?i)\bRUNSCRIPT\b|\b(?:CSVREAD|CSVWRITE|FILE_READ|FILE_WRITE)\s*\(`)
+)
+
+func checkJDBCSemicolonScriptTargets(
+	scan string,
+	label string,
+	checkPath func(string, string) error,
+) error {
+	if strings.TrimSpace(scan) == "" {
+		return nil
+	}
+	checkTarget := func(target, attrLabel string) error {
+		t := strings.TrimSpace(target)
+		if t == "" {
+			return dbmanager.NewError(dbmanager.CodePathOutsideAllowedRoots, fmt.Sprintf("%s.%s cannot be resolved inside allowed_roots", label, attrLabel))
+		}
+		if strings.HasPrefix(strings.ToLower(t), "file:") {
+			extracted, ok := extractSQLiteTargetValue(t)
+			if !ok {
+				return dbmanager.NewError(dbmanager.CodePathOutsideAllowedRoots, fmt.Sprintf("%s.%s cannot be resolved inside allowed_roots", label, attrLabel))
+			}
+			for _, p := range extracted {
+				if err := checkPath(p, label+"."+attrLabel); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		return checkPath(t, label+"."+attrLabel)
+	}
+	firstGroup := func(m []string) string {
+		for i := 1; i < len(m); i++ {
+			if m[i] != "" {
+				return m[i]
+			}
+		}
+		return ""
+	}
+	matchedCount := 0
+	for _, m := range jdbcRunscriptFromRe.FindAllStringSubmatch(scan, -1) {
+		matchedCount++
+		if err := checkTarget(firstGroup(m), "init.runscript"); err != nil {
+			return err
+		}
+	}
+	for _, m := range jdbcScriptToRe.FindAllStringSubmatch(scan, -1) {
+		matchedCount++
+		if err := checkTarget(firstGroup(m), "init.script"); err != nil {
+			return err
+		}
+	}
+	for _, m := range jdbcBackupToRe.FindAllStringSubmatch(scan, -1) {
+		matchedCount++
+		if err := checkTarget(firstGroup(m), "init.backup"); err != nil {
+			return err
+		}
+	}
+	for _, m := range jdbcFileFuncRe.FindAllStringSubmatch(scan, -1) {
+		matchedCount++
+		if err := checkTarget(firstGroup(m), "init.file_func"); err != nil {
+			return err
+		}
+	}
+	if matchedCount == 0 && jdbcRunscriptKwRe.MatchString(scan) {
+		return dbmanager.NewError(dbmanager.CodePathOutsideAllowedRoots, fmt.Sprintf("%s.init contains unresolved file-access clause under allowed_roots", label))
+	}
+	return nil
+}
+
+func isASCIIDigitsOnly(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func checkConnStringFileAttributes(
@@ -1042,12 +1141,16 @@ func checkConnStringFileAttributes(
 ) error {
 	// Skip URL prefix before first ';' for JDBC URLs like jdbc:sqlserver://host;attachDbFilename=...
 	scan := raw
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "jdbc:") {
+	isJDBC := strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "jdbc:")
+	if isJDBC {
 		_, afterSemi, ok := strings.Cut(raw, ";")
 		if !ok {
 			return nil
 		}
 		scan = afterSemi
+		if err := checkJDBCSemicolonScriptTargets(scan, label, checkPath); err != nil {
+			return err
+		}
 	}
 	pairs := parseConnStringPairs(scan)
 	for _, kv := range pairs {
@@ -1063,7 +1166,8 @@ func checkConnStringFileAttributes(
 			continue
 		}
 		switch key {
-		case "attachdbfilename", "initial file name", "dbq", "filename", "uri":
+		case "attachdbfilename", "initial file name", "dbq", "filename", "uri",
+			"script", "createfrom", "restorefrom", "rollforwardrecoveryfrom", "backup", "trace_file", "log_file":
 			if strings.HasPrefix(strings.ToLower(val), "file:") {
 				extracted, ok := extractSQLiteTargetValue(val)
 				if !ok {
@@ -1076,6 +1180,12 @@ func checkConnStringFileAttributes(
 				}
 			} else if err := checkPath(val, label+"."+key); err != nil {
 				return err
+			}
+		case "trace_level_file":
+			if !isASCIIDigitsOnly(val) {
+				if err := checkPath(val, label+"."+key); err != nil {
+					return err
+				}
 			}
 		case "data source", "datasource", "database", "dbname":
 			if looksLikeLocalFilePath(val) {
@@ -1540,6 +1650,9 @@ func (s *Service) loadDatabaseCatalogInternal(ctx context.Context, actor Actor, 
 		return nil, err
 	}
 	defer cleanup()
+	if len(allowedRoots) > 0 {
+		siteCtx.AllowedRoots = append([]string(nil), allowedRoots...)
+	}
 
 	res, err := s.dbMgr.LoadCatalog(ctx, siteCtx, conn, req)
 	if err != nil {
@@ -1651,6 +1764,9 @@ func (s *Service) queryDatabaseInternal(ctx context.Context, actor Actor, siteID
 		return nil, err
 	}
 	defer cleanup()
+	if len(allowedRoots) > 0 {
+		siteCtx.AllowedRoots = append([]string(nil), allowedRoots...)
+	}
 
 	var autoOpenedSessionID string
 	defer func() {
@@ -1847,6 +1963,9 @@ func (s *Service) executeDatabaseInternal(ctx context.Context, actor Actor, site
 		return nil, err
 	}
 	defer cleanup()
+	if len(allowedRoots) > 0 {
+		siteCtx.AllowedRoots = append([]string(nil), allowedRoots...)
+	}
 
 	res, err := s.dbMgr.Execute(ctx, siteCtx, conn, req)
 	if err != nil {
@@ -2201,6 +2320,11 @@ func filterSiteInspectionByAllowedRoots(runtime string, res *dbmanager.SiteInspe
 		}
 		if cand.URL != "" {
 			if parsed := dbmanager.ParseConnectionURL(cand.URL); parsed.Path != "" && !isPathAllowed(parsed.Path) {
+				continue
+			}
+		}
+		if cand.PoolLocator != nil && cand.PoolLocator.JDBCURL != "" {
+			if parsed := dbmanager.ParseConnectionURL(cand.PoolLocator.JDBCURL); parsed.Path != "" && !isPathAllowed(parsed.Path) {
 				continue
 			}
 		}

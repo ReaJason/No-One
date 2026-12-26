@@ -63,8 +63,17 @@ const PluginActionHistoryItem: React.FC<{
         }
       : null);
   const resultStatus = extractPluginResultOk(summaryResult);
+  const envelopeErr =
+    response && typeof response === 'object' && response.status === 'error'
+      ? typeof response.error_message === 'string' && response.error_message
+        ? response.error_message
+        : typeof response.error_code === 'string' && response.error_code
+          ? response.error_code
+          : 'error'
+      : '';
   const effectiveError =
     item.error_message ||
+    envelopeErr ||
     (!resultStatus.ok ? resultStatus.errorMessage || resultStatus.errorCode : '');
   const runLog = extractPluginRunLogs(response, item.request);
   const hasDetails = Boolean(

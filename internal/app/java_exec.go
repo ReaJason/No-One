@@ -10,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"noone/internal/assets"
 	"noone/internal/comm/envelope"
@@ -20,6 +22,7 @@ import (
 	"noone/internal/comm/session"
 	"noone/internal/javaexec"
 	"noone/internal/javagen"
+	"noone/internal/javainspector"
 	"noone/internal/store"
 )
 
@@ -90,6 +93,8 @@ type JavaExecProbeData struct {
 	HungExecThreads          int                        `json:"hung_exec_threads"`
 	BytecodeLoaded           bool                       `json:"bytecode_loaded"`
 	RunnerLoaded             bool                       `json:"runner_loaded"`
+	JakartaServlet           bool                       `json:"jakarta_servlet"`
+	JavaxServlet             bool                       `json:"javax_servlet"`
 	Compiler                 javagen.CompilerMatrixInfo `json:"compiler"`
 }
 
@@ -120,6 +125,10 @@ type JavaBytecodeRunData struct {
 	ResultEncoding   string `json:"result_encoding,omitempty"`
 	ResultType       string `json:"result_type,omitempty"`
 	ResultTotalBytes int    `json:"result_total_bytes,omitempty"`
+	Stdout           string `json:"stdout,omitempty"`
+	Stderr           string `json:"stderr,omitempty"`
+	StdoutTruncated  bool   `json:"stdout_truncated,omitempty"`
+	StderrTruncated  bool   `json:"stderr_truncated,omitempty"`
 	Truncated        bool   `json:"truncated"`
 	ExceptionClass   string `json:"exception_class,omitempty"`
 	ExceptionMessage string `json:"exception_message,omitempty"`
@@ -154,33 +163,38 @@ type JavaSnippetClassMeta struct {
 }
 
 type JavaSnippetCompileInput struct {
-	Template        string   `json:"template,omitempty"` // auto | body | class
-	Mode            string   `json:"mode,omitempty"`     // alias of template
-	Source          string   `json:"source,omitempty"`
-	SourceName      string   `json:"source_name,omitempty"`
-	ClassName       string   `json:"class_name,omitempty"`
-	Imports         []string `json:"imports,omitempty"`
-	Body            string   `json:"body,omitempty"`
-	TargetRelease   int      `json:"target_release,omitempty"`
-	ClasspathJarB64 string   `json:"classpath_jar_b64,omitempty"`
-	ParentJarID     string   `json:"parent_jar_id,omitempty"`
-	ParentJarIDs    []string `json:"parent_jar_ids,omitempty"`
+	Template        string               `json:"template,omitempty"` // auto | body | class
+	Mode            string               `json:"mode,omitempty"`     // alias of template
+	Source          string               `json:"source,omitempty"`
+	SourceName      string               `json:"source_name,omitempty"`
+	ClassName       string               `json:"class_name,omitempty"`
+	Imports         []string             `json:"imports,omitempty"`
+	Body            string               `json:"body,omitempty"`
+	TargetRelease   int                  `json:"target_release,omitempty"`
+	ClasspathJarB64 string               `json:"classpath_jar_b64,omitempty"`
+	Parent          *javaexec.ParentSpec `json:"parent,omitempty"`
+	ParentJarID     string               `json:"parent_jar_id,omitempty"`
+	ParentJarIDs    []string             `json:"parent_jar_ids,omitempty"`
+	AutoStub        *bool                `json:"auto_stub,omitempty"`
 }
 
 type JavaSnippetCompileData struct {
-	Template        string                      `json:"template"`
-	CompilerEngine  string                      `json:"compiler_engine"`
-	TargetRelease   int                         `json:"target_release"`
-	ArtifactID      string                      `json:"artifact_id,omitempty"`
-	PrimaryClass    string                      `json:"primary_class,omitempty"`
-	ClassCount      int                         `json:"class_count"`
-	TotalBytes      int                         `json:"total_bytes"`
-	BodyStartLine   int                         `json:"body_start_line,omitempty"`
-	BodyLineCount   int                         `json:"body_line_count,omitempty"`
-	GeneratedSource string                      `json:"generated_source,omitempty"`
-	Diagnostics     []JavaSnippetDiagnosticInfo `json:"diagnostics"`
-	Classes         []JavaSnippetClassMeta      `json:"classes"`
-	CompileMS       int64                       `json:"compile_ms"`
+	Template             string                      `json:"template"`
+	CompilerEngine       string                      `json:"compiler_engine"`
+	TargetRelease        int                         `json:"target_release"`
+	ArtifactID           string                      `json:"artifact_id,omitempty"`
+	PrimaryClass         string                      `json:"primary_class,omitempty"`
+	ClassCount           int                         `json:"class_count"`
+	TotalBytes           int                         `json:"total_bytes"`
+	BodyStartLine        int                         `json:"body_start_line,omitempty"`
+	BodyLineCount        int                         `json:"body_line_count,omitempty"`
+	GeneratedSource      string                      `json:"generated_source,omitempty"`
+	Diagnostics          []JavaSnippetDiagnosticInfo `json:"diagnostics"`
+	Classes              []JavaSnippetClassMeta      `json:"classes"`
+	CompileMS            int64                       `json:"compile_ms"`
+	UnresolvedTypes      []string                    `json:"unresolved_types,omitempty"`
+	GeneratedStubClasses []string                    `json:"generated_stub_classes,omitempty"`
+	StubFetchMS          int64                       `json:"stub_fetch_ms,omitempty"`
 }
 
 type JavaSnippetRunInput struct {
@@ -200,7 +214,12 @@ type JavaSnippetRunInput struct {
 	DisallowDefaultToString bool                 `json:"-"`
 	ClasspathJarB64         string               `json:"classpath_jar_b64,omitempty"`
 	ObjectHandle            string               `json:"object_handle,omitempty"`
+	AutoStub                *bool                `json:"auto_stub,omitempty"`
 	TimeoutMS               uint32               `json:"timeout_ms,omitempty"`
+	skipActivityAudit       bool
+	historySource           string
+	scriptPluginID          string
+	scriptPluginName        string
 }
 
 func (in *JavaSnippetRunInput) UnmarshalJSON(data []byte) error {
@@ -881,6 +900,7 @@ func (s *Service) ProbeJavaCodeExec(ctx context.Context, actor Actor, siteID, st
 		}
 	}
 
+	s.rememberSiteProbedJakarta(site.ID, m)
 	_, _, _, helperErr := assets.ResolveNativeHelperBinary(m["os_name"], m["os_arch"], "")
 	probeData := JavaExecProbeData{
 		HostID:                   m["host_id"],
@@ -911,6 +931,8 @@ func (s *Service) ProbeJavaCodeExec(ctx context.Context, actor Actor, siteID, st
 		HungExecThreads:          hungExecThreads,
 		BytecodeLoaded:           bytecodeLoaded,
 		RunnerLoaded:             runnerLoaded,
+		JakartaServlet:           m["jakarta_servlet"] == "1",
+		JavaxServlet:             m["javax_servlet"] == "1",
 		Compiler:                 javagen.DefaultRunner().CompilerMatrix(),
 	}
 
@@ -1095,12 +1117,12 @@ func (s *Service) RunJavaBytecode(ctx context.Context, actor Actor, siteID strin
 		"parent_kind": []byte(parent.Kind),
 		"timeout_ms":  []byte(strconv.FormatUint(uint64(timeoutMS), 10)),
 	}
+	applyAllowedRootsArg(execArgs, allowedRoots)
 	useHost := parent.RequiresHost()
 	switch parent.Kind {
 	case "jar", "jars":
 		jarIDs := parent.EffectiveJarIDs()
 		execArgs["parent_jar_id"] = []byte(strings.Join(jarIDs, ","))
-		applyAllowedRootsArg(execArgs, allowedRoots)
 		expectedSHAs := make([]string, len(jarIDs))
 		hasExpectedSHA := false
 		for i, jid := range jarIDs {
@@ -1119,9 +1141,21 @@ func (s *Service) RunJavaBytecode(ctx context.Context, actor Actor, siteID strin
 			if expectedSHA == "" || (len(allowedRoots) > 0 && !s.isKnownAllowedJarHandle(site.ID, jid, allowedRoots)) {
 				hostSHA, herr := s.lookupParentJarSHAFromHost(reqCtx, site, keys, pc, jid, allowedRoots)
 				if herr != nil {
-					if code, _ := javaexec.IsErrorCode(herr); code == "path_not_allowed" {
+					errCode := errorCodeOf(herr)
+					if errCode == "path_not_allowed" {
 						s.logActivityWithDetails(ctx, actor, actName, site.ID, jid, "deny", "path_not_allowed", &store.ActivityDetails{
 							Summary:    "Java bytecode parent JAR outside allowed_roots",
+							TargetPath: jid,
+							Params:     reqSummary,
+							AuthScope:  authScope,
+							Result:     errorResultDetails(herr),
+							HighRisk:   true,
+						})
+						return nil, herr
+					}
+					if len(allowedRoots) > 0 {
+						s.logActivityWithDetails(ctx, actor, actName, site.ID, jid, "allow", errCode, &store.ActivityDetails{
+							Summary:    "Java bytecode parent JAR validation failed",
 							TargetPath: jid,
 							Params:     reqSummary,
 							AuthScope:  authScope,
@@ -1265,6 +1299,10 @@ func (s *Service) RunJavaBytecode(ctx context.Context, actor Actor, siteID strin
 		ResultEncoding:   m["result_encoding"],
 		ResultType:       m["result_type"],
 		ResultTotalBytes: resultTotalBytes,
+		Stdout:           m["stdout"],
+		Stderr:           m["stderr"],
+		StdoutTruncated:  m["stdout_truncated"] == "1",
+		StderrTruncated:  m["stderr_truncated"] == "1",
 		Truncated:        m["truncated"] == "1",
 		ExceptionClass:   m["exception_class"],
 		ExceptionMessage: m["exception_message"],
@@ -1282,6 +1320,18 @@ func (s *Service) RunJavaBytecode(ctx context.Context, actor Actor, siteID strin
 		status = "error"
 		errCode = firstNonEmpty(resp.ErrorCode, m["error_code"], "invocation_failed")
 		errMsg = firstNonEmpty(resp.ErrorMessage, m["error_message"])
+		if errCode == "path_not_allowed" {
+			pErr := &javaexec.Error{Code: "path_not_allowed", Message: firstNonEmpty(errMsg, "path outside allowed_roots")}
+			s.logActivityWithDetails(ctx, actor, actName, site.ID, data.ClassName, "deny", "path_not_allowed", &store.ActivityDetails{
+				Summary:    "Java bytecode execution denied outside allowed_roots",
+				TargetPath: data.ClassName,
+				Params:     reqSummary,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(pErr),
+				HighRisk:   true,
+			})
+			return nil, pErr
+		}
 		trace.add("response", "error", "Bytecode execution returned error", map[string]any{
 			"error_code":      errCode,
 			"error_message":   errMsg,
@@ -1316,7 +1366,7 @@ func (s *Service) RunJavaBytecode(ctx context.Context, actor Actor, siteID strin
 		TargetSummary: formatBytecodeTarget(data.ClassName, data.Method),
 		CacheHit:      cacheHit,
 		DurationMS:    max(resp.DurationMS, durMS),
-		Truncated:     data.Truncated || data.StackTruncated,
+		Truncated:     data.Truncated || data.StackTruncated || data.StdoutTruncated || data.StderrTruncated,
 		ErrorCode:     errCode,
 		ErrorMessage:  errMsg,
 		Data:          data,
@@ -1344,6 +1394,11 @@ func (s *Service) RunJavaBytecode(ctx context.Context, actor Actor, siteID strin
 
 // ==================== Snippet Compiler & Runner ====================
 
+const (
+	maxAutoStubRounds  = 3
+	maxAutoStubClasses = 128
+)
+
 func (s *Service) compileSnippetInternal(
 	ctx context.Context,
 	siteID string,
@@ -1356,6 +1411,7 @@ func (s *Service) compileSnippetInternal(
 	targetRelease int,
 	jakarta bool,
 	classpathJarsB64 []string,
+	stubClasses []javagen.StubClassSpec,
 	trace *pluginRunTrace,
 ) (*JavaSnippetCompileData, []javagen.SnippetCompiledClass, error) {
 	if targetRelease <= 0 {
@@ -1388,6 +1444,7 @@ func (s *Service) compileSnippetInternal(
 		"class_name":     resolvedClassName,
 		"target_release": targetRelease,
 		"source_bytes":   len(compileSrc),
+		"stub_classes":   len(stubClasses),
 	})
 
 	cliResp, err := javagen.DefaultRunner().CompileSnippet(ctx, javagen.SnippetCompileCLIRequest{
@@ -1397,6 +1454,7 @@ func (s *Service) compileSnippetInternal(
 		TargetRelease:    targetRelease,
 		Jakarta:          jakarta,
 		ClasspathJarsB64: classpathJarsB64,
+		StubClasses:      stubClasses,
 	}, javagen.DefaultSnippetCompileTO)
 	if err != nil {
 		trace.add("compile", "error", "Local ECJ invocation failed", map[string]any{"error_code": errorCodeOf(err), "error_message": err.Error()})
@@ -1436,18 +1494,20 @@ func (s *Service) compileSnippetInternal(
 	}
 
 	data := &JavaSnippetCompileData{
-		Template:        tpl,
-		CompilerEngine:  firstNonEmpty(cliResp.CompilerEngine, "ecj"),
-		TargetRelease:   firstPositiveInt(cliResp.TargetRelease, targetRelease),
-		PrimaryClass:    resolvedClassName,
-		ClassCount:      cliResp.ClassCount,
-		TotalBytes:      cliResp.TotalBytes,
-		BodyStartLine:   bodyStartLine,
-		BodyLineCount:   bodyLineCount,
-		GeneratedSource: compileSrc,
-		Diagnostics:     diags,
-		Classes:         make([]JavaSnippetClassMeta, 0, len(cliResp.Classes)),
-		CompileMS:       cliResp.DurationMS,
+		Template:             tpl,
+		CompilerEngine:       firstNonEmpty(cliResp.CompilerEngine, "ecj"),
+		TargetRelease:        firstPositiveInt(cliResp.TargetRelease, targetRelease),
+		PrimaryClass:         resolvedClassName,
+		ClassCount:           cliResp.ClassCount,
+		TotalBytes:           cliResp.TotalBytes,
+		BodyStartLine:        bodyStartLine,
+		BodyLineCount:        bodyLineCount,
+		GeneratedSource:      compileSrc,
+		Diagnostics:          diags,
+		Classes:              make([]JavaSnippetClassMeta, 0, len(cliResp.Classes)),
+		CompileMS:            cliResp.DurationMS,
+		UnresolvedTypes:      cliResp.UnresolvedTypes,
+		GeneratedStubClasses: cliResp.GeneratedStubClasses,
 	}
 
 	if !cliResp.OK {
@@ -1460,6 +1520,7 @@ func (s *Service) compileSnippetInternal(
 		trace.add("compile", "error", firstNonEmpty(errMsg, "ECJ compilation failed"), map[string]any{
 			"error_code":       cliResp.ErrorCode,
 			"diagnostic_count": len(diags),
+			"unresolved_types": cliResp.UnresolvedTypes,
 			"compile_ms":       cliResp.DurationMS,
 		})
 		return data, nil, &javaexec.Error{Code: firstNonEmpty(cliResp.ErrorCode, "compile_error"), Message: errMsg}
@@ -1508,6 +1569,367 @@ func (s *Service) compileSnippetInternal(
 	return data, cliResp.Classes, nil
 }
 
+func parseSourceImportsAndPackage(src string) (pkg string, explicit map[string]string, wildcards []string) {
+	explicit = make(map[string]string)
+	for rawLine := range strings.SplitSeq(src, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if rest, ok := strings.CutPrefix(line, "package "); ok {
+			if before, _, hasSemi := strings.Cut(strings.TrimSpace(rest), ";"); hasSemi {
+				pkg = strings.TrimSpace(before)
+			}
+			continue
+		}
+		rest, ok := strings.CutPrefix(line, "import ")
+		if !ok {
+			continue
+		}
+		rest = strings.TrimSpace(rest)
+		if afterStatic, isStatic := strings.CutPrefix(rest, "static "); isStatic {
+			rest = strings.TrimSpace(afterStatic)
+		}
+		if before, _, hasSemi := strings.Cut(rest, ";"); hasSemi {
+			rest = strings.TrimSpace(before)
+		}
+		if rest == "" {
+			continue
+		}
+		if before, isWildcard := strings.CutSuffix(rest, ".*"); isWildcard {
+			if before != "" {
+				wildcards = append(wildcards, before)
+			}
+			continue
+		}
+		if idx := strings.LastIndexByte(rest, '.'); idx >= 0 && idx+1 < len(rest) {
+			simple := rest[idx+1:]
+			explicit[simple] = rest
+		}
+	}
+	return pkg, explicit, wildcards
+}
+
+func isUpperStart(seg string) bool {
+	if seg == "" {
+		return false
+	}
+	return unicode.IsUpper(rune(seg[0]))
+}
+
+func resolveStubCandidateClasses(generatedSrc string, unresolved []string, alreadyFetched map[string]bool) (candidates, wildcardSearchPkgs []string) {
+	pkg, explicitImports, wildcards := parseSourceImportsAndPackage(generatedSrc)
+	seen := make(map[string]struct{})
+	seenWildcard := make(map[string]struct{})
+	addCandidate := func(fqcn string) {
+		fqcn = strings.TrimSpace(fqcn)
+		if fqcn == "" || strings.HasPrefix(fqcn, "java.") {
+			return
+		}
+		if alreadyFetched[fqcn] {
+			return
+		}
+		if _, ok := seen[fqcn]; ok {
+			return
+		}
+		seen[fqcn] = struct{}{}
+		candidates = append(candidates, fqcn)
+	}
+	addWildcardPkg := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" || strings.HasPrefix(p, "java.") {
+			return
+		}
+		if _, ok := seenWildcard[p]; ok {
+			return
+		}
+		seenWildcard[p] = struct{}{}
+		wildcardSearchPkgs = append(wildcardSearchPkgs, p)
+	}
+
+	for _, w := range wildcards {
+		for _, u := range unresolved {
+			if u == w || u == w+".*" {
+				addWildcardPkg(w)
+			}
+		}
+	}
+
+	for _, u := range unresolved {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			continue
+		}
+		if before, ok := strings.CutSuffix(u, ".*"); ok {
+			addWildcardPkg(before)
+			continue
+		}
+		if strings.Contains(u, ".") {
+			parts := strings.Split(u, ".")
+			if len(parts) >= 2 && isUpperStart(parts[0]) {
+				// Possibly Outer.Inner where Outer was imported explicitly or via wildcard.
+				if fullOuter, ok := explicitImports[parts[0]]; ok {
+					addCandidate(fullOuter + "$" + strings.Join(parts[1:], "$"))
+				}
+				if pkg != "" {
+					addCandidate(pkg + "." + strings.Join(parts, "$"))
+				}
+				for _, w := range wildcards {
+					addCandidate(w + "." + strings.Join(parts, "$"))
+				}
+			}
+			addCandidate(u)
+			if len(parts) >= 3 && isUpperStart(parts[len(parts)-1]) && isUpperStart(parts[len(parts)-2]) {
+				// e.g. com.acme.Outer.Inner -> com.acme.Outer$Inner
+				nested := strings.Join(parts[:len(parts)-1], ".") + "$" + parts[len(parts)-1]
+				addCandidate(nested)
+			}
+			continue
+		}
+		// Simple class name
+		if full, ok := explicitImports[u]; ok {
+			addCandidate(full)
+		}
+		if pkg != "" {
+			addCandidate(pkg + "." + u)
+		}
+		for _, w := range wildcards {
+			addCandidate(w + "." + u)
+		}
+	}
+	return candidates, wildcardSearchPkgs
+}
+
+func (s *Service) fetchRemoteStubMetadata(
+	ctx context.Context,
+	site *store.Site,
+	keys envelope.DerivedKeys,
+	pc session.EndpointSession,
+	candidates []string,
+	wildcardPkgs []string,
+	loaderID string,
+	remainingBudget int,
+) ([]javagen.StubClassSpec, int64, error) {
+	started := time.Now()
+	allCandidates := append([]string(nil), candidates...)
+	seen := make(map[string]struct{}, len(allCandidates))
+	for _, c := range allCandidates {
+		seen[c] = struct{}{}
+	}
+	for _, wp := range wildcardPkgs {
+		searchReq := javainspector.ClassesSearchRequest{
+			Pattern:  wp + ".*",
+			Match:    "glob",
+			LoaderID: loaderID,
+			Source:   "all",
+			Page:     1,
+			PageSize: 32,
+		}
+		searchArgs, serr := javainspector.EncodeClassesSearchArgs(searchReq)
+		if serr != nil {
+			continue
+		}
+		sResp, rerr := s.invokeJavaExecHostLayer(ctx, site, keys, pc, javainspector.InternalClassesID, javainspector.PluginVer, searchArgs, javainspector.DefaultReadTimeoutMS)
+		if rerr != nil || sResp == nil || !sResp.OK {
+			continue
+		}
+		decoded, _, _, derr := javainspector.DecodeJSONPayload(sResp.Data)
+		if derr != nil {
+			continue
+		}
+		if rawList, ok := decoded["classes"].([]any); ok {
+			for _, rawItem := range rawList {
+				m, ok := rawItem.(map[string]any)
+				if !ok {
+					continue
+				}
+				cn, _ := m["class_name"].(string)
+				cn = strings.TrimSpace(cn)
+				if cn == "" {
+					continue
+				}
+				if _, dup := seen[cn]; dup {
+					continue
+				}
+				seen[cn] = struct{}{}
+				allCandidates = append(allCandidates, cn)
+			}
+		}
+	}
+	if len(allCandidates) == 0 {
+		return nil, time.Since(started).Milliseconds(), nil
+	}
+	if remainingBudget <= 0 {
+		return nil, time.Since(started).Milliseconds(), nil
+	}
+	if remainingBudget > maxAutoStubClasses {
+		remainingBudget = maxAutoStubClasses
+	}
+	req := javainspector.ClassesStubMetadataRequest{
+		ClassNames: allCandidates,
+		LoaderID:   loaderID,
+		MaxDepth:   2,
+		MaxClasses: remainingBudget,
+	}
+	args, err := javainspector.EncodeClassesStubMetadataArgs(req)
+	if err != nil {
+		return nil, time.Since(started).Milliseconds(), err
+	}
+	resp, err := s.invokeJavaExecHostLayer(ctx, site, keys, pc, javainspector.InternalClassesID, javainspector.PluginVer, args, javainspector.DefaultReadTimeoutMS)
+	if err != nil {
+		return nil, time.Since(started).Milliseconds(), err
+	}
+	if !resp.OK {
+		return nil, time.Since(started).Milliseconds(), &session.PluginError{Code: resp.ErrorCode, Detail: resp.ErrorMessage, Runtime: resp.Runtime}
+	}
+	decoded, _, _, err := javainspector.DecodeJSONPayload(resp.Data)
+	if err != nil {
+		return nil, time.Since(started).Milliseconds(), err
+	}
+	rawClasses, ok := decoded["classes"]
+	if !ok {
+		return nil, time.Since(started).Milliseconds(), nil
+	}
+	b, err := json.Marshal(rawClasses)
+	if err != nil {
+		return nil, time.Since(started).Milliseconds(), err
+	}
+	var specs []javagen.StubClassSpec
+	if err := json.Unmarshal(b, &specs); err != nil {
+		return nil, time.Since(started).Milliseconds(), err
+	}
+	return specs, time.Since(started).Milliseconds(), nil
+}
+
+func (s *Service) compileSnippetWithAutoStub(
+	ctx context.Context,
+	site *store.Site,
+	parent javaexec.ParentSpec,
+	autoStub bool,
+	template string,
+	imports []string,
+	body string,
+	source string,
+	sourceName string,
+	className string,
+	targetRelease int,
+	jakarta bool,
+	cpJars []string,
+	trace *pluginRunTrace,
+	existingCall *remotePluginCall,
+) (*JavaSnippetCompileData, []javagen.SnippetCompiledClass, error) {
+	compileData, compiledClasses, compileErr := s.compileSnippetInternal(
+		ctx, site.ID, template, imports, body, source, sourceName, className,
+		targetRelease, jakarta, cpJars, nil, trace,
+	)
+	if compileErr == nil || compileData == nil || !autoStub || len(compileData.UnresolvedTypes) == 0 {
+		return compileData, compiledClasses, compileErr
+	}
+	if strings.TrimSpace(site.Endpoint) == "" && existingCall == nil {
+		return compileData, compiledClasses, compileErr
+	}
+
+	var ownedCall *remotePluginCall
+	call := existingCall
+	if call == nil {
+		c, cerr := s.newRemotePluginClient(ctx, site.ID, max(s.pingTimeout, 15*time.Second))
+		if cerr != nil {
+			trace.add("compile", "warn", "Auto-stub skipped: target session unavailable", map[string]any{"error": cerr.Error()})
+			return compileData, compiledClasses, compileErr
+		}
+		ownedCall = c
+		call = c
+		defer ownedCall.cancel()
+	}
+
+	loaderID := ""
+	if parent.Kind == "loader" {
+		loaderID = strings.TrimSpace(parent.LoaderID)
+	}
+
+	collectedMap := make(map[string]javagen.StubClassSpec)
+	attemptedCandidates := make(map[string]bool)
+	var totalStubFetchMS int64
+
+	for round := 1; round <= maxAutoStubRounds; round++ {
+		if len(compileData.UnresolvedTypes) == 0 || len(collectedMap) >= maxAutoStubClasses {
+			break
+		}
+		candidates, wildcardPkgs := resolveStubCandidateClasses(compileData.GeneratedSource, compileData.UnresolvedTypes, attemptedCandidates)
+		if len(candidates) == 0 && len(wildcardPkgs) == 0 {
+			break
+		}
+		for _, c := range candidates {
+			attemptedCandidates[c] = true
+		}
+
+		trace.add("compile", "info", fmt.Sprintf("Auto-stub round %d: fetching metadata from target JVM", round), map[string]any{
+			"candidates":    candidates,
+			"wildcard_pkgs": wildcardPkgs,
+			"loader_id":     loaderID,
+		})
+		specs, fetchMS, ferr := s.fetchRemoteStubMetadata(
+			call.ctx, call.site, call.keys, call.sess,
+			candidates, wildcardPkgs, loaderID,
+			maxAutoStubClasses-len(collectedMap),
+		)
+		totalStubFetchMS += fetchMS
+		if ferr != nil {
+			trace.add("compile", "warn", fmt.Sprintf("Auto-stub round %d metadata fetch failed: %s", round, ferr.Error()), nil)
+			break
+		}
+		added := 0
+		for _, sp := range specs {
+			cn := strings.TrimSpace(sp.ClassName)
+			if cn == "" {
+				continue
+			}
+			if _, exists := collectedMap[cn]; exists {
+				continue
+			}
+			if len(collectedMap) >= maxAutoStubClasses {
+				break
+			}
+			collectedMap[cn] = sp
+			added++
+		}
+		if added == 0 {
+			trace.add("compile", "info", fmt.Sprintf("Auto-stub round %d yielded no new classes; stopping", round), nil)
+			break
+		}
+
+		stubNames := make([]string, 0, len(collectedMap))
+		for cn := range collectedMap {
+			stubNames = append(stubNames, cn)
+		}
+		sort.Strings(stubNames)
+		stubSlice := make([]javagen.StubClassSpec, 0, len(stubNames))
+		for _, cn := range stubNames {
+			stubSlice = append(stubSlice, collectedMap[cn])
+		}
+
+		compileData, compiledClasses, compileErr = s.compileSnippetInternal(
+			ctx, site.ID, template, imports, body, source, sourceName, className,
+			targetRelease, jakarta, cpJars, stubSlice, trace,
+		)
+		if compileData != nil {
+			compileData.StubFetchMS = totalStubFetchMS
+			if len(compileData.GeneratedStubClasses) == 0 && len(stubNames) > 0 {
+				compileData.GeneratedStubClasses = stubNames
+			}
+		}
+		if compileErr == nil {
+			trace.add("compile", "success", fmt.Sprintf("Auto-stub succeeded on round %d with %d stub class(es)", round, len(stubSlice)), map[string]any{
+				"generated_stub_classes": stubNames,
+				"stub_fetch_ms":          totalStubFetchMS,
+			})
+			break
+		}
+	}
+
+	if compileData != nil && totalStubFetchMS > 0 {
+		compileData.StubFetchMS = totalStubFetchMS
+	}
+	return compileData, compiledClasses, compileErr
+}
+
 func (s *Service) inferSiteDefaultTargetRelease(site *store.Site) int {
 	if site != nil && site.Capabilities != nil {
 		if v := strings.TrimSpace(site.Capabilities.Runtime.Version); v != "" {
@@ -1519,8 +1941,49 @@ func (s *Service) inferSiteDefaultTargetRelease(site *store.Site) int {
 	return 8
 }
 
+func (s *Service) rememberSiteProbedJakarta(siteID string, probeMap map[string]string) {
+	if siteID == "" || len(probeMap) == 0 {
+		return
+	}
+	var val *bool
+	if probeMap["jakarta_servlet"] == "1" && probeMap["javax_servlet"] != "1" {
+		t := true
+		val = &t
+	} else if probeMap["javax_servlet"] == "1" && probeMap["jakarta_servlet"] != "1" {
+		f := false
+		val = &f
+	}
+	if val == nil {
+		return
+	}
+	s.mu.Lock()
+	if cur := s.pluginClients[siteID]; cur != nil {
+		cur.probedJakarta = val
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) cachedSiteProbedJakarta(siteID string) *bool {
+	if siteID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cur := s.pluginClients[siteID]; cur != nil && cur.probedJakarta != nil {
+		v := *cur.probedJakarta
+		return &v
+	}
+	return nil
+}
+
 func (s *Service) inferSiteJakarta(site *store.Site) bool {
-	if site == nil || site.Capabilities == nil {
+	if site == nil {
+		return false
+	}
+	if probed := s.cachedSiteProbedJakarta(site.ID); probed != nil {
+		return *probed
+	}
+	if site.Capabilities == nil {
 		return false
 	}
 	caps := site.Capabilities.Capabilities
@@ -1599,10 +2062,60 @@ func (s *Service) CompileJavaSnippet(ctx context.Context, actor Actor, siteID st
 	}
 	in.Template = resolvedTpl
 	targetRelease := in.TargetRelease
-	if targetRelease <= 0 {
+	autoRelease := targetRelease <= 0
+	if autoRelease {
 		targetRelease = s.inferSiteDefaultTargetRelease(site)
 	}
 	allowedRoots := allowedRootsFromScope(authScope)
+	needCompileJakartaProbe := s.cachedSiteProbedJakarta(site.ID) == nil &&
+		strings.TrimSpace(site.Endpoint) != "" &&
+		(site.Capabilities == nil ||
+			(!strings.Contains(strings.ToLower(site.Capabilities.Capabilities.HostTrack), "jakarta") &&
+				(site.Capabilities.Capabilities.RuntimeFlags&132) == 0))
+	if needCompileJakartaProbe {
+		probeCtx, probeCancel := context.WithTimeout(ctx, 2*time.Second)
+		if call, cerr := s.newRemotePluginClient(probeCtx, site.ID, 2*time.Second); cerr == nil {
+			probeArgs := map[string]any{"action": []byte("probe")}
+			applyAllowedRootsArg(probeArgs, allowedRoots)
+			if probeResp, perr := s.invokeJavaExecHost(call.ctx, call.site, call.keys, call.sess, probeArgs, 2000); perr == nil && probeResp != nil && probeResp.OK {
+				probeMap := ntlvStringMap(probeResp.Data)
+				if probeMap["ok"] != "0" {
+					s.rememberSiteProbedJakarta(site.ID, probeMap)
+					if autoRelease {
+						if cm, convErr := strconv.Atoi(probeMap["class_major"]); convErr == nil && cm > 0 {
+							targetRelease = javaexec.RecommendedTargetRelease(cm)
+						}
+					}
+				}
+			}
+			call.cancel()
+		}
+		probeCancel()
+	}
+
+	var parentSpec javaexec.ParentSpec
+	var parentJarIDs []string
+	if in.Parent != nil {
+		parentCopy := *in.Parent
+		kind := strings.ToLower(strings.TrimSpace(parentCopy.Kind))
+		if (kind == "jar" || kind == "jars") && len(parentCopy.EffectiveJarIDs()) == 0 {
+			if merged := javaexec.SplitJarIDRefs(in.ParentJarID, in.ParentJarIDs); len(merged) > 0 {
+				parentCopy.JarIDs = merged
+			}
+		}
+		normParent, perr := javaexec.NormalizeParentSpec(&parentCopy)
+		if perr != nil {
+			return nil, perr
+		}
+		parentSpec = normParent
+		if normParent.Kind == "jar" || normParent.Kind == "jars" {
+			parentJarIDs = normParent.EffectiveJarIDs()
+		}
+	} else {
+		parentSpec = javaexec.ParentSpec{Kind: "tccl"}
+		parentJarIDs = javaexec.SplitJarIDRefs(in.ParentJarID, in.ParentJarIDs)
+	}
+
 	trace := newPluginRunTrace()
 	var cpJars []string
 	totalCPBytes := 0
@@ -1615,7 +2128,13 @@ func (s *Service) CompileJavaSnippet(ctx context.Context, actor Actor, siteID st
 		totalCPBytes += len(rawCP)
 	}
 	hasExplicitCP := len(cpJars) > 0
-	for _, parentJarID := range javaexec.SplitJarIDRefs(in.ParentJarID, in.ParentJarIDs) {
+	if len(parentJarIDs) > javaexec.MaxSnippetClasspathJARs {
+		return nil, &javaexec.Error{
+			Code:    "invalid_argument",
+			Message: fmt.Sprintf("too many classpath JARs (max %d)", javaexec.MaxSnippetClasspathJARs),
+		}
+	}
+	for _, parentJarID := range parentJarIDs {
 		if !hasExplicitCP {
 			raw, _, jerr := s.resolveLoadedJarForCompile(ctx, site.ID, parentJarID, allowedRoots)
 			if jerr != nil {
@@ -1630,7 +2149,19 @@ func (s *Service) CompileJavaSnippet(ctx context.Context, actor Actor, siteID st
 				}
 				return nil, jerr
 			}
-			if len(raw) > 0 && totalCPBytes+len(raw) <= javaexec.MaxJARMemoryBytes && len(cpJars) < javaexec.MaxSnippetClasspathJARs {
+			if len(raw) > 0 {
+				if len(cpJars) >= javaexec.MaxSnippetClasspathJARs {
+					return nil, &javaexec.Error{
+						Code:    "invalid_argument",
+						Message: fmt.Sprintf("too many classpath JARs (max %d)", javaexec.MaxSnippetClasspathJARs),
+					}
+				}
+				if totalCPBytes+len(raw) > javaexec.MaxJARMemoryBytes {
+					return nil, &javaexec.Error{
+						Code:    "payload_too_large",
+						Message: "combined compile classpath JARs exceed 16 MiB limit",
+					}
+				}
 				cpJars = append(cpJars, base64.StdEncoding.EncodeToString(raw))
 				totalCPBytes += len(raw)
 			}
@@ -1659,14 +2190,30 @@ func (s *Service) CompileJavaSnippet(ctx context.Context, actor Actor, siteID st
 					return nil, herr
 				}
 			}
-			if rawParent, _ := s.lookupLoadedJarBytes(site.ID, parentJarID); len(rawParent) > 0 &&
-				totalCPBytes+len(rawParent) <= javaexec.MaxJARMemoryBytes && len(cpJars) < javaexec.MaxSnippetClasspathJARs {
+			if rawParent, _ := s.lookupLoadedJarBytes(site.ID, parentJarID); len(rawParent) > 0 {
+				if len(cpJars) >= javaexec.MaxSnippetClasspathJARs {
+					return nil, &javaexec.Error{
+						Code:    "invalid_argument",
+						Message: fmt.Sprintf("too many classpath JARs (max %d)", javaexec.MaxSnippetClasspathJARs),
+					}
+				}
+				if totalCPBytes+len(rawParent) > javaexec.MaxJARMemoryBytes {
+					return nil, &javaexec.Error{
+						Code:    "payload_too_large",
+						Message: "combined compile classpath JARs exceed 16 MiB limit",
+					}
+				}
 				cpJars = append(cpJars, base64.StdEncoding.EncodeToString(rawParent))
 				totalCPBytes += len(rawParent)
 			}
 		}
 	}
-	compileData, _, compileErr := s.compileSnippetInternal(ctx, site.ID, in.Template, in.Imports, in.Body, in.Source, in.SourceName, in.ClassName, targetRelease, s.inferSiteJakarta(site), cpJars, trace)
+	autoStub := in.AutoStub == nil || *in.AutoStub
+	compileData, _, compileErr := s.compileSnippetWithAutoStub(
+		ctx, site, parentSpec, autoStub,
+		in.Template, in.Imports, in.Body, in.Source, in.SourceName, in.ClassName,
+		targetRelease, s.inferSiteJakarta(site), cpJars, trace, nil,
+	)
 	if compileErr != nil && compileData == nil {
 		s.logActivityWithDetails(ctx, actor, actName, site.ID, in.ClassName, "allow", errorCodeOf(compileErr), &store.ActivityDetails{
 			Summary: "Java snippet compilation failed",
@@ -1740,9 +2287,18 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 		source = "run_java_snippet"
 		actName = "mcp.run_java_snippet"
 	}
+	if customSource := strings.TrimSpace(in.historySource); customSource != "" {
+		source = customSource
+	}
+	logSnippetActivity := func(targetSiteID, targetPath, decision, resultCode string, details *store.ActivityDetails) {
+		if in.skipActivityAudit {
+			return
+		}
+		s.logActivityWithDetails(ctx, actor, actName, targetSiteID, targetPath, decision, resultCode, details)
+	}
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeCodeExecManage, nil)
 	if _, err := s.requireJavaSite(ctx, siteID); err != nil {
-		s.logActivityWithDetails(ctx, actor, actName, siteID, in.ClassName, "deny", errorCodeOf(err), &store.ActivityDetails{
+		logSnippetActivity(siteID, in.ClassName, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary:   "Java snippet execution rejected",
 			Params:    map[string]any{"template": in.Template, "class_name": in.ClassName},
 			AuthScope: authScope,
@@ -1784,6 +2340,12 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 		"target_release": in.TargetRelease,
 		"timeout_ms":     timeoutMS,
 	}
+	if pluginID := strings.TrimSpace(in.scriptPluginID); pluginID != "" {
+		reqSummary["plugin_id"] = pluginID
+	}
+	if pluginName := strings.TrimSpace(in.scriptPluginName); pluginName != "" {
+		reqSummary["plugin_name"] = pluginName
+	}
 	trace.add("prepare", "info", "Preparing Java snippet compile & run", map[string]any{
 		"template":       in.Template,
 		"parent":         parent.Kind,
@@ -1794,7 +2356,7 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 	callTimeout := max(s.fileTimeout, time.Duration(timeoutMS)*time.Millisecond+12*time.Second)
 	call, err := s.newRemotePluginClient(ctx, siteID, callTimeout)
 	if err != nil {
-		s.logActivityWithDetails(ctx, actor, actName, siteID, in.ClassName, "deny", errorCodeOf(err), &store.ActivityDetails{
+		logSnippetActivity(siteID, in.ClassName, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary:   "Java snippet execution denied or failed",
 			Params:    reqSummary,
 			AuthScope: authScope,
@@ -1806,20 +2368,36 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 	defer call.cancel()
 	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
 
+	allowedRoots := allowedRootsFromScope(authScope)
 	targetRelease := in.TargetRelease
-	if targetRelease <= 0 {
+	autoRelease := targetRelease <= 0
+	if autoRelease {
 		targetRelease = s.inferSiteDefaultTargetRelease(site)
-		// If capabilities didn't specify a JVM version, probe the live target JVM first to align bytecode version.
-		if site.Capabilities == nil || strings.TrimSpace(site.Capabilities.Runtime.Version) == "" {
-			if probeResp, perr := s.invokeJavaExecHost(reqCtx, site, keys, pc, map[string]any{"action": []byte("probe")}, 8000); perr == nil && probeResp.OK {
-				if cm, convErr := strconv.Atoi(ntlv.ScalarString(probeResp.Data["class_major"])); convErr == nil && cm > 0 {
-					targetRelease = javaexec.RecommendedTargetRelease(cm)
+	}
+	hostTrack := ""
+	runtimeVersion := ""
+	if site.Capabilities != nil {
+		hostTrack = site.Capabilities.Capabilities.HostTrack
+		runtimeVersion = strings.TrimSpace(site.Capabilities.Runtime.Version)
+	}
+	needReleaseProbe := autoRelease && runtimeVersion == ""
+	needJakartaProbe := s.cachedSiteProbedJakarta(site.ID) == nil && !strings.Contains(strings.ToLower(hostTrack), "jakarta")
+	if needReleaseProbe || needJakartaProbe {
+		probeArgs := map[string]any{"action": []byte("probe")}
+		applyAllowedRootsArg(probeArgs, allowedRoots)
+		if probeResp, perr := s.invokeJavaExecHost(reqCtx, site, keys, pc, probeArgs, 8000); perr == nil && probeResp != nil && probeResp.OK {
+			probeMap := ntlvStringMap(probeResp.Data)
+			if probeMap["ok"] != "0" {
+				s.rememberSiteProbedJakarta(site.ID, probeMap)
+				if autoRelease {
+					if cm, convErr := strconv.Atoi(probeMap["class_major"]); convErr == nil && cm > 0 {
+						targetRelease = javaexec.RecommendedTargetRelease(cm)
+					}
 				}
 			}
 		}
 	}
 
-	allowedRoots := allowedRootsFromScope(authScope)
 	var cpJars []string
 	totalCPBytes := 0
 	var expectedParentJarSHAs []string
@@ -1834,12 +2412,18 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 	}
 	if parent.Kind == "jar" || parent.Kind == "jars" {
 		jarIDs := parent.EffectiveJarIDs()
+		if len(jarIDs) > javaexec.MaxSnippetClasspathJARs {
+			return nil, &javaexec.Error{
+				Code:    "invalid_argument",
+				Message: fmt.Sprintf("too many classpath JARs (max %d)", javaexec.MaxSnippetClasspathJARs),
+			}
+		}
 		expectedParentJarSHAs = make([]string, len(jarIDs))
 		hasExplicitCP := len(cpJars) > 0
 		returnParentErrEnvelope := func(targetJarID string, jerr error) (*JavaExecEnvelope, error) {
 			errCode := errorCodeOf(jerr)
 			if errCode == "path_not_allowed" {
-				s.logActivityWithDetails(ctx, actor, actName, site.ID, targetJarID, "deny", "path_not_allowed", &store.ActivityDetails{
+				logSnippetActivity(site.ID, targetJarID, "deny", "path_not_allowed", &store.ActivityDetails{
 					Summary:    "Java snippet parent JAR denied outside allowed_roots",
 					TargetPath: targetJarID,
 					Params:     reqSummary,
@@ -1870,7 +2454,7 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 					Logs:          trace.logs(),
 				}
 				s.persistJavaExecHistory(site.ID, env, reqSummary)
-				s.logActivityWithDetails(ctx, actor, actName, site.ID, targetJarID, "allow", errCode, &store.ActivityDetails{
+				logSnippetActivity(site.ID, targetJarID, "allow", errCode, &store.ActivityDetails{
 					Summary:   "Java snippet parent JAR check failed",
 					Params:    reqSummary,
 					AuthScope: authScope,
@@ -1888,7 +2472,19 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 				if jerr != nil {
 					return returnParentErrEnvelope(jid, jerr)
 				}
-				if len(rawCP) > 0 && totalCPBytes+len(rawCP) <= javaexec.MaxJARMemoryBytes && len(cpJars) < javaexec.MaxSnippetClasspathJARs {
+				if len(rawCP) > 0 {
+					if len(cpJars) >= javaexec.MaxSnippetClasspathJARs {
+						return nil, &javaexec.Error{
+							Code:    "invalid_argument",
+							Message: fmt.Sprintf("too many classpath JARs (max %d)", javaexec.MaxSnippetClasspathJARs),
+						}
+					}
+					if totalCPBytes+len(rawCP) > javaexec.MaxJARMemoryBytes {
+						return nil, &javaexec.Error{
+							Code:    "payload_too_large",
+							Message: "combined compile classpath JARs exceed 16 MiB limit",
+						}
+					}
 					cpJars = append(cpJars, base64.StdEncoding.EncodeToString(rawCP))
 					totalCPBytes += len(rawCP)
 				}
@@ -1911,7 +2507,19 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 					}
 					cachedSHA = hostSHA
 				}
-				if len(rawParent) > 0 && totalCPBytes+len(rawParent) <= javaexec.MaxJARMemoryBytes && len(cpJars) < javaexec.MaxSnippetClasspathJARs {
+				if len(rawParent) > 0 {
+					if len(cpJars) >= javaexec.MaxSnippetClasspathJARs {
+						return nil, &javaexec.Error{
+							Code:    "invalid_argument",
+							Message: fmt.Sprintf("too many classpath JARs (max %d)", javaexec.MaxSnippetClasspathJARs),
+						}
+					}
+					if totalCPBytes+len(rawParent) > javaexec.MaxJARMemoryBytes {
+						return nil, &javaexec.Error{
+							Code:    "payload_too_large",
+							Message: "combined compile classpath JARs exceed 16 MiB limit",
+						}
+					}
 					cpJars = append(cpJars, base64.StdEncoding.EncodeToString(rawParent))
 					totalCPBytes += len(rawParent)
 				}
@@ -1923,7 +2531,12 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 		}
 	}
 
-	compileData, compiledClasses, compileErr := s.compileSnippetInternal(reqCtx, site.ID, in.Template, in.Imports, in.Body, in.Source, in.SourceName, in.ClassName, targetRelease, s.inferSiteJakarta(site), cpJars, trace)
+	autoStub := in.AutoStub == nil || *in.AutoStub
+	compileData, compiledClasses, compileErr := s.compileSnippetWithAutoStub(
+		reqCtx, site, parent, autoStub,
+		in.Template, in.Imports, in.Body, in.Source, in.SourceName, in.ClassName,
+		targetRelease, s.inferSiteJakarta(site), cpJars, trace, call,
+	)
 	if compileErr != nil && compileData == nil {
 		return nil, compileErr
 	}
@@ -1950,7 +2563,7 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 			Logs:          trace.logs(),
 		}
 		s.persistJavaExecHistory(site.ID, env, reqSummary)
-		s.logActivityWithDetails(ctx, actor, actName, site.ID, compileData.PrimaryClass, "allow", errCode, &store.ActivityDetails{
+		logSnippetActivity(site.ID, compileData.PrimaryClass, "allow", errCode, &store.ActivityDetails{
 			Summary:   "Java snippet compilation failed",
 			Params:    reqSummary,
 			AuthScope: authScope,
@@ -2040,7 +2653,7 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 				Logs:          trace.logs(),
 			}
 			s.persistJavaExecHistory(site.ID, env, reqSummary)
-			s.logActivityWithDetails(ctx, actor, actName, site.ID, compileData.PrimaryClass, "allow", errCode, &store.ActivityDetails{
+			logSnippetActivity(site.ID, compileData.PrimaryClass, "allow", errCode, &store.ActivityDetails{
 				Summary:   "Compiled snippet pack exceeds 2 MiB direct-run limit",
 				Params:    reqSummary,
 				AuthScope: authScope,
@@ -2081,7 +2694,7 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 					Logs:          trace.logs(),
 				}
 				s.persistJavaExecHistory(site.ID, env, reqSummary)
-				s.logActivityWithDetails(ctx, actor, actName, site.ID, compileData.PrimaryClass, "allow", errCode, &store.ActivityDetails{
+				logSnippetActivity(site.ID, compileData.PrimaryClass, "allow", errCode, &store.ActivityDetails{
 					Summary:   "Java snippet chunked classes_pack upload failed",
 					Params:    reqSummary,
 					AuthScope: authScope,
@@ -2132,7 +2745,7 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 			s.abortHostUpload(reqCtx, site, keys, pc, extraUploadID)
 		}
 		trace.add("error", "error", "Snippet runner RPC failed", map[string]any{"error_code": errorCodeOf(err), "error_message": err.Error()})
-		s.logActivityWithDetails(ctx, actor, actName, site.ID, compileData.PrimaryClass, "allow", errorCodeOf(err), &store.ActivityDetails{
+		logSnippetActivity(site.ID, compileData.PrimaryClass, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary:   "Java snippet execution failed",
 			Params:    reqSummary,
 			AuthScope: authScope,
@@ -2182,6 +2795,18 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 		status = "error"
 		errCode = firstNonEmpty(resp.ErrorCode, m["error_code"], "invocation_failed")
 		errMsg = firstNonEmpty(resp.ErrorMessage, m["error_message"])
+		if errCode == "path_not_allowed" {
+			pErr := &javaexec.Error{Code: "path_not_allowed", Message: firstNonEmpty(errMsg, "path outside allowed_roots")}
+			logSnippetActivity(site.ID, runData.ClassName, "deny", "path_not_allowed", &store.ActivityDetails{
+				Summary:    "Java snippet execution denied outside allowed_roots",
+				TargetPath: runData.ClassName,
+				Params:     reqSummary,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(pErr),
+				HighRisk:   true,
+			})
+			return nil, pErr
+		}
 		trace.add("response", "error", "Snippet execution returned error", map[string]any{
 			"error_code":      errCode,
 			"error_message":   errMsg,
@@ -2218,7 +2843,7 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 		Logs:          trace.logs(),
 	}
 	s.persistJavaExecHistory(site.ID, env, reqSummary)
-	s.logActivityWithDetails(ctx, actor, actName, site.ID, runData.ClassName, "allow", firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
+	logSnippetActivity(site.ID, runData.ClassName, "allow", firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
 		Summary:   "Ran Java snippet " + runData.ClassName,
 		Params:    reqSummary,
 		AuthScope: authScope,

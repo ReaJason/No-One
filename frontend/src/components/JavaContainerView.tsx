@@ -100,7 +100,26 @@ interface Props {
   onInspectObjectInInspector?: (className: string) => void;
 }
 
-type TypeFilter = JavaContainerTypeFilter;
+type TypeFilter = JavaContainerTypeFilter | 'transformer';
+
+function localFilterLabelKey(filter: TypeFilter): I18nKey {
+  if (filter === 'transformer') return 'jc.filter_transformer';
+  return javaContainerFilterLabelKey(filter);
+}
+
+function localTypeBadgeVariant(
+  type: JavaContainerComponent['type'] | 'transformer'
+): ReturnType<typeof typeBadgeVariant> {
+  if ((type as string) === 'transformer') return 'destructive';
+  return typeBadgeVariant(type as JavaContainerComponent['type']);
+}
+
+function localIsOrderedPipelineComponent(
+  type: JavaContainerComponent['type'] | 'transformer'
+): boolean {
+  if ((type as string) === 'transformer') return false;
+  return isOrderedPipelineComponent(type as JavaContainerComponent['type']);
+}
 
 const EMPTY_SUMMARY: JavaContainerSummary = {
   context_count: 0,
@@ -129,6 +148,7 @@ const REASON_KEY_MAP: Record<string, I18nKey> = {
   undeclared_runtime_listener: 'jc.reason_undeclared_runtime_listener',
   undeclared_runtime_filter: 'jc.reason_undeclared_runtime_filter',
   bytecode_hook_agent: 'jc.reason_bytecode_hook_agent',
+  bytecode_hook_transformer: 'jc.reason_bytecode_hook_transformer',
   wildcard_intercept: 'jc.reason_wildcard_intercept',
 };
 
@@ -191,6 +211,7 @@ export function JavaContainerView({
   const [selectedId, setSelectedId] = useState<string>('');
   const [removeTarget, setRemoveTarget] = useState<JavaContainerComponent | null>(null);
   const [forceConfirmed, setForceConfirmed] = useState(false);
+  const [retransformClassesInput, setRetransformClassesInput] = useState('');
   const [removing, setRemoving] = useState(false);
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
 
@@ -346,6 +367,13 @@ export function JavaContainerView({
     if (removeTarget.active_endpoint && !forceConfirmed) return;
     setRemoving(true);
     setErrorInfo(null);
+    const retransformClasses =
+      (removeTarget.type as string) === 'transformer'
+        ? retransformClassesInput
+            .split(/[\s,]+/)
+            .map((item) => item.trim())
+            .filter(Boolean)
+        : [];
     try {
       const res = await api.removeJavaComponent(site.id, {
         type: removeTarget.type,
@@ -354,6 +382,7 @@ export function JavaContainerView({
         name: removeTarget.name,
         class_name: removeTarget.class_name,
         filter_context_path: contextFilter || undefined,
+        ...(retransformClasses.length > 0 ? { retransform_classes: retransformClasses } : {}),
         force: removeTarget.active_endpoint ? forceConfirmed : false,
       });
       setSnapshot(res);
@@ -369,6 +398,7 @@ export function JavaContainerView({
       );
       setRemoveTarget(null);
       setForceConfirmed(false);
+      setRetransformClassesInput('');
       const entries = await loadHistory('none');
       if (entries.length > 0 && (entries[0].has_response || Boolean(entries[0].response))) {
         historyResponsesRef.current.set(entries[0].id, res);
@@ -379,6 +409,7 @@ export function JavaContainerView({
       setErrorInfo(classifyError(err, locale));
       setRemoveTarget(null);
       setForceConfirmed(false);
+      setRetransformClassesInput('');
     } finally {
       setRemoving(false);
     }
@@ -391,6 +422,7 @@ export function JavaContainerView({
     onCacheSummaryChange,
     removeTarget,
     removing,
+    retransformClassesInput,
     selectedId,
     site.id,
     t,
@@ -413,6 +445,7 @@ export function JavaContainerView({
 
   const handleRequestRemove = useCallback((comp: JavaContainerComponent) => {
     setForceConfirmed(false);
+    setRetransformClassesInput('');
     setRemoveTarget(comp);
   }, []);
 
@@ -431,16 +464,18 @@ export function JavaContainerView({
 
   const searchTrimmed = search.trim();
 
-  const filteredItems = useMemo(
-    () =>
-      filterIndexedJavaContainerComponents(
-        indexedComponents,
-        typeFilter,
-        suspiciousOnly,
-        searchTrimmed
-      ),
-    [indexedComponents, searchTrimmed, suspiciousOnly, typeFilter]
-  );
+  const filteredItems = useMemo(() => {
+    const base = filterIndexedJavaContainerComponents(
+      indexedComponents,
+      typeFilter === 'transformer' ? 'all' : typeFilter,
+      suspiciousOnly,
+      searchTrimmed
+    );
+    if (typeFilter === 'transformer') {
+      return base.filter((item) => (item.comp.type as string) === 'transformer');
+    }
+    return base;
+  }, [indexedComponents, searchTrimmed, suspiciousOnly, typeFilter]);
 
   const visibleContexts = useMemo(
     () => (snapshot?.contexts ?? []).filter((ctx) => !contextFilter || ctx.path === contextFilter),
@@ -634,11 +669,36 @@ export function JavaContainerView({
 
   const summary = snapshot?.summary ?? EMPTY_SUMMARY;
 
-  const tabCounts = useMemo(() => buildJavaContainerTabCounts(snapshot), [snapshot]);
-  const visibleTypePills = useMemo(
-    () => buildVisibleComponentTypes(snapshot, typeFilter),
-    [snapshot, typeFilter]
+  const transformerCount = useMemo(() => {
+    if (typeof snapshot?.summary?.transformer_count === 'number') {
+      return snapshot.summary.transformer_count;
+    }
+    return (snapshot?.components ?? []).filter((comp) => (comp.type as string) === 'transformer')
+      .length;
+  }, [snapshot]);
+
+  const baseTabCounts = useMemo(() => buildJavaContainerTabCounts(snapshot), [snapshot]);
+  const tabCounts = useMemo(
+    () => ({
+      ...baseTabCounts,
+      byType: {
+        ...baseTabCounts.byType,
+        transformer: transformerCount,
+      } as Record<TypeFilter, number>,
+    }),
+    [baseTabCounts, transformerCount]
   );
+
+  const visibleTypePills = useMemo<TypeFilter[]>(() => {
+    const base = buildVisibleComponentTypes(
+      snapshot,
+      typeFilter === 'transformer' ? 'all' : typeFilter
+    );
+    if (transformerCount > 0 || typeFilter === 'transformer') {
+      return [...base, 'transformer'];
+    }
+    return base;
+  }, [snapshot, transformerCount, typeFilter]);
 
   const selfLockoutRisk = removeTarget
     ? componentMatchesEndpointPath(removeTarget, site.endpoint)
@@ -748,7 +808,7 @@ export function JavaContainerView({
                 data-testid={`java-container-filter-${item}`}
                 onClick={() => setTypeFilter(item)}
               >
-                <span>{t(javaContainerFilterLabelKey(item))}</span>
+                <span>{t(localFilterLabelKey(item))}</span>
                 {snapshot !== null && (
                   <span
                     data-testid={`java-container-filter-count-${item}`}
@@ -1217,6 +1277,7 @@ export function JavaContainerView({
           if (!open) {
             setRemoveTarget(null);
             setForceConfirmed(false);
+            setRetransformClassesInput('');
           }
         }}
       >
@@ -1239,6 +1300,28 @@ export function JavaContainerView({
               <div className="break-all text-muted-foreground">
                 {removeTarget.instance_class || removeTarget.class_name}
               </div>
+              {(removeTarget.type as string) === 'transformer' && (
+                <div className="flex flex-col gap-1 pt-1 font-sans">
+                  <label
+                    htmlFor="jc-retransform-classes"
+                    className="text-xs font-medium text-foreground"
+                  >
+                    {t('jc.retransform_classes_label')}
+                  </label>
+                  <Input
+                    id="jc-retransform-classes"
+                    value={retransformClassesInput}
+                    onChange={(e) => setRetransformClassesInput(e.target.value)}
+                    placeholder={t('jc.retransform_classes_ph')}
+                    disabled={removing}
+                    className="font-mono text-xs"
+                    data-testid="java-container-retransform-classes"
+                  />
+                  <span className="text-2xs text-muted-foreground">
+                    {t('jc.retransform_classes_hint')}
+                  </span>
+                </div>
+              )}
               {selfLockoutRisk && (
                 <div className="rounded-md border border-status-danger-border bg-status-danger-subtle p-2 font-sans text-xs text-status-danger-fg">
                   {t('jc.confirm_self_lockout', { path: site.endpoint || '/' })}
@@ -1481,9 +1564,9 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
     >
       <TableCell className="align-top">
         <div className="flex min-w-0 flex-col items-start gap-1">
-          <Badge variant={typeBadgeVariant(comp.type)}>
+          <Badge variant={localTypeBadgeVariant(comp.type)}>
             {comp.type}
-            {isOrderedPipelineComponent(comp.type) ? ` #${comp.order}` : ''}
+            {localIsOrderedPipelineComponent(comp.type) ? ` #${comp.order}` : ''}
           </Badge>
           <span
             className="max-w-full truncate font-mono text-xs text-muted-foreground"

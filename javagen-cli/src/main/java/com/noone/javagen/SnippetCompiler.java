@@ -2,6 +2,7 @@ package com.noone.javagen;
 
 import com.google.gson.annotations.SerializedName;
 import com.noone.javagen.snippet.CompileApiStubs;
+import com.noone.javagen.snippet.DynamicStubGenerator;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.MethodVisitor;
@@ -33,11 +34,14 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class SnippetCompiler {
 
@@ -45,9 +49,18 @@ public final class SnippetCompiler {
     public static final int MAX_SOURCE_BYTES = 64 * 1024;
     public static final int MAX_CLASSES = 16;
     public static final int MAX_CLASSPATH_JARS = 8;
+    public static final int MAX_STUB_CLASSES = 128;
     public static final int MAX_ARTIFACT_BYTES = 256 * 1024;
     private static final String ECJ_COMPILER_CLASS = "org.eclipse.jdt.internal.compiler.tool.EclipseCompiler";
     private static final List<Integer> SUPPORTED_RELEASES = Arrays.asList(5, 6, 7, 8, 11, 17, 21);
+    private static final Pattern ECJ_IMPORT_UNRESOLVED = Pattern.compile("The import ([A-Za-z0-9_$.*]+) cannot be resolved");
+    private static final Pattern ECJ_PKG_IMPORT_UNRESOLVED = Pattern.compile("Only a type can be imported\\. ([A-Za-z0-9_$.]+) resolves to a package");
+    private static final Pattern ECJ_TYPE_UNRESOLVED = Pattern.compile("([A-Za-z0-9_$.]+) cannot be resolved to a type");
+    private static final Pattern ECJ_INDIRECT_UNRESOLVED = Pattern.compile("The type ([A-Za-z0-9_$.]+) cannot be resolved\\. It is indirectly referenced");
+    private static final Pattern JAVAC_ACCESS_UNRESOLVED = Pattern.compile("cannot access ([A-Za-z0-9_$.]+)");
+    private static final Pattern JAVAC_CLASSFILE_UNRESOLVED = Pattern.compile("class file for ([A-Za-z0-9_$.]+) not found");
+    private static final Pattern JAVAC_SYMBOL_CLASS = Pattern.compile("symbol:\\s*class\\s+([A-Za-z0-9_$.]+)");
+    private static final Pattern JAVAC_PKG_MISSING = Pattern.compile("package ([A-Za-z0-9_$.]+) does not exist");
 
     private SnippetCompiler() {
     }
@@ -145,6 +158,21 @@ public final class SnippetCompiler {
                 }
             }
 
+            if (req.stubClasses != null && !req.stubClasses.isEmpty()) {
+                if (req.stubClasses.size() > MAX_STUB_CLASSES) {
+                    return CompileResponse.error("invalid_input",
+                            "maximum " + MAX_STUB_CLASSES + " dynamic stub classes allowed");
+                }
+                DynamicStubGenerator.GeneratedStubJar stubJar = DynamicStubGenerator.generateJar(req.stubClasses, release);
+                if (stubJar.jarBytes.length > 0) {
+                    Path stubFile = tempDir.resolve("dynamic-stubs.jar");
+                    Files.write(stubFile, stubJar.jarBytes);
+                    tempClasspathJars.add(stubFile);
+                    cpEntries.add(stubFile.toAbsolutePath().toString());
+                    resp.generatedStubClasses.addAll(stubJar.generatedClasses);
+                }
+            }
+
             StandardJavaFileManager stdManager = compiler.getStandardFileManager(diagnostics, Locale.ENGLISH, StandardCharsets.UTF_8);
             List<java.io.File> cpFiles = new ArrayList<>(tempClasspathJars.size());
             for (Path cpFile : tempClasspathJars) {
@@ -226,6 +254,7 @@ public final class SnippetCompiler {
             resp.ok = false;
             resp.errorCode = "compile_error";
             resp.errorMessage = firstErrorMessage(resp.diagnostics, "compilation failed");
+            resp.unresolvedTypes = extractUnresolvedTypes(resp.diagnostics, source);
             resp.durationMs = elapsedMillis(started);
             return resp;
         }
@@ -424,6 +453,77 @@ public final class SnippetCompiler {
         return fallback;
     }
 
+    static List<String> extractUnresolvedTypes(List<DiagnosticEntry> diagnostics, String source) {
+        Set<String> found = new LinkedHashSet<>();
+        if (diagnostics == null) {
+            return new ArrayList<>();
+        }
+        String[] sourceLines = source == null ? new String[0] : source.split("\\r?\\n", -1);
+        for (DiagnosticEntry d : diagnostics) {
+            if (d == null || !"ERROR".equals(d.kind) || d.message == null) {
+                continue;
+            }
+            String msg = d.message;
+            boolean importDiag = ECJ_IMPORT_UNRESOLVED.matcher(msg).find()
+                    || ECJ_PKG_IMPORT_UNRESOLVED.matcher(msg).find()
+                    || JAVAC_PKG_MISSING.matcher(msg).find();
+            if (importDiag && d.line > 0 && d.line <= sourceLines.length) {
+                String lineText = sourceLines[(int) d.line - 1].trim();
+                String imported = extractImportSpecFromLine(lineText);
+                if (imported != null && !imported.isEmpty()) {
+                    found.add(imported);
+                }
+            }
+            addRegexMatches(ECJ_IMPORT_UNRESOLVED, msg, found, false);
+            addRegexMatches(ECJ_PKG_IMPORT_UNRESOLVED, msg, found, false);
+            addRegexMatches(ECJ_INDIRECT_UNRESOLVED, msg, found, false);
+            addRegexMatches(ECJ_TYPE_UNRESOLVED, msg, found, false);
+            addRegexMatches(JAVAC_ACCESS_UNRESOLVED, msg, found, false);
+            addRegexMatches(JAVAC_CLASSFILE_UNRESOLVED, msg, found, false);
+            addRegexMatches(JAVAC_SYMBOL_CLASS, msg, found, false);
+            addRegexMatches(JAVAC_PKG_MISSING, msg, found, false);
+        }
+        return new ArrayList<>(found);
+    }
+
+    private static String extractImportSpecFromLine(String lineText) {
+        if (lineText == null || !lineText.startsWith("import")) {
+            return null;
+        }
+        String rest = lineText.substring("import".length()).trim();
+        if (rest.startsWith("static")) {
+            String afterStatic = rest.substring("static".length()).trim();
+            if (!afterStatic.isEmpty()) {
+                rest = afterStatic;
+            }
+        }
+        int semi = rest.indexOf(';');
+        if (semi >= 0) {
+            rest = rest.substring(0, semi).trim();
+        }
+        if (rest.matches("^[A-Za-z0-9_$.]+(\\.\\*)?$")) {
+            return rest;
+        }
+        return null;
+    }
+
+    private static void addRegexMatches(Pattern pattern, String msg, Set<String> out, boolean stripWildcard) {
+        Matcher m = pattern.matcher(msg);
+        while (m.find()) {
+            String candidate = m.group(1);
+            if (candidate == null) {
+                continue;
+            }
+            candidate = candidate.trim();
+            if (stripWildcard && candidate.endsWith(".*")) {
+                candidate = candidate.substring(0, candidate.length() - 2);
+            }
+            if (!candidate.isEmpty()) {
+                out.add(candidate);
+            }
+        }
+    }
+
     private static long elapsedMillis(long startedNano) {
         long ms = (System.nanoTime() - startedNano) / 1_000_000L;
         return Math.max(0L, ms);
@@ -595,6 +695,12 @@ public final class SnippetCompiler {
 
         @SerializedName("jakarta")
         public Boolean jakarta;
+
+        @SerializedName("stub_classes")
+        public List<DynamicStubGenerator.StubClassSpec> stubClasses;
+
+        @SerializedName("auto_stub")
+        public Boolean autoStub;
     }
 
     public static final class CompilerInfoResponse {
@@ -690,6 +796,12 @@ public final class SnippetCompiler {
         public List<DiagnosticEntry> diagnostics = new ArrayList<>();
 
         public List<CompiledClassEntry> classes = new ArrayList<>();
+
+        @SerializedName("unresolved_types")
+        public List<String> unresolvedTypes = new ArrayList<>();
+
+        @SerializedName("generated_stub_classes")
+        public List<String> generatedStubClasses = new ArrayList<>();
 
         static CompileResponse error(String code, String message) {
             CompileResponse r = new CompileResponse();

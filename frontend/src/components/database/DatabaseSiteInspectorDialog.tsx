@@ -246,6 +246,49 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
     }
   };
 
+  const handleBorrowSingle = async (candidate: DiscoveredDatabaseCandidate) => {
+    if (busy || offlineCachedMode) return;
+    const targetSiteId = site.id;
+    const gen = ++importGenRef.current;
+    setImportingId(candidate.id);
+    try {
+      const baseCfg = candidate.suggested_config ?? ({} as DatabaseConnectionInput);
+      const borrowInput: DatabaseConnectionInput = {
+        ...baseCfg,
+        name: baseCfg.name || candidate.name_hint || candidate.id,
+        engine: baseCfg.engine || candidate.engine,
+        java: {
+          ...baseCfg.java,
+          driver_class: baseCfg.java?.driver_class || candidate.driver_class,
+          driver_libs: baseCfg.java?.driver_libs ?? candidate.driver_libs,
+          borrow_from_pool: true,
+          pool_locator: candidate.pool_locator ?? baseCfg.java?.pool_locator,
+        },
+      };
+      const res = await api.createDatabaseConnection(targetSiteId, borrowInput);
+      const created = res.connection;
+      if (mountedRef.current && siteIdRef.current === targetSiteId) {
+        setSessionSavedByCandidateId((prev) => {
+          const next = new Map(prev);
+          next.set(candidate.id, created.id);
+          return next;
+        });
+        onConnectionCreated(created, openRef.current);
+      }
+      if (!mountedRef.current || !openRef.current || gen !== importGenRef.current) return;
+      pushToast(t('db.inspector_toast_imported', { name: created.name }), 'success');
+      onOpenChange(false);
+    } catch (err) {
+      if (mountedRef.current && openRef.current && gen === importGenRef.current) {
+        pushToast(formatErrorHint(err), 'error', 4500);
+      }
+    } finally {
+      if (mountedRef.current && gen === importGenRef.current) {
+        setImportingId(null);
+      }
+    }
+  };
+
   const handleImportAllUnsaved = async () => {
     if (busy || offlineCachedMode || unsavedCandidates.length === 0) return;
     const targetSiteId = site.id;
@@ -521,6 +564,28 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                                         <span>{candidate.pool_type}</span>
                                       </Badge>
                                     )}
+                                    {candidate.decrypted_via && (
+                                      <Badge
+                                        variant="success"
+                                        className="h-5 px-2 font-mono text-3xs"
+                                        data-testid={`db-inspector-decrypted-badge-${candidate.id}`}
+                                      >
+                                        <span>
+                                          {t('db.inspector_decrypted_via', {
+                                            method: candidate.decrypted_via,
+                                          })}
+                                        </span>
+                                      </Badge>
+                                    )}
+                                    {(candidate.borrowable || candidate.pool_locator) && (
+                                      <Badge
+                                        variant="info"
+                                        className="h-5 px-2 font-mono text-3xs"
+                                        data-testid={`db-inspector-borrowable-badge-${candidate.id}`}
+                                      >
+                                        <span>{t('db.inspector_borrowable_badge')}</span>
+                                      </Badge>
+                                    )}
                                     {saved && (
                                       <Badge
                                         variant="outline"
@@ -575,7 +640,20 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                                         data-testid={`db-inspector-edit-${candidate.id}`}
                                         onClick={() => {
                                           onOpenChange(false);
-                                          onEditCandidate(candidate.suggested_config);
+                                          const baseCfg = candidate.suggested_config;
+                                          onEditCandidate(
+                                            candidate.pool_locator
+                                              ? {
+                                                  ...baseCfg,
+                                                  java: {
+                                                    ...baseCfg.java,
+                                                    pool_locator:
+                                                      baseCfg.java?.pool_locator ??
+                                                      candidate.pool_locator,
+                                                  },
+                                                }
+                                              : baseCfg
+                                          );
                                         }}
                                       >
                                         <HugeiconsIcon
@@ -585,6 +663,27 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                                         />
                                         {t('common.edit')}
                                       </Button>
+                                      {(candidate.borrowable || candidate.pool_locator) && (
+                                        <Button
+                                          type="button"
+                                          size="xs"
+                                          variant="secondary"
+                                          disabled={busy || offlineCachedMode}
+                                          data-testid={`db-inspector-borrow-${candidate.id}`}
+                                          onClick={() => void handleBorrowSingle(candidate)}
+                                        >
+                                          {isImportingThis ? (
+                                            <Spinner data-icon="inline-start" />
+                                          ) : (
+                                            <HugeiconsIcon
+                                              icon={Database02Icon}
+                                              strokeWidth={2}
+                                              data-icon="inline-start"
+                                            />
+                                          )}
+                                          {t('db.inspector_borrow_btn')}
+                                        </Button>
+                                      )}
                                       <Button
                                         type="button"
                                         size="xs"
@@ -641,6 +740,44 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                                       className="break-all font-mono text-foreground select-text"
                                     >
                                       {passwordValue}
+                                    </dd>
+                                  </div>
+                                )}
+                                {candidate.raw_encrypted_value && (
+                                  <div className="flex min-w-0 flex-col gap-1 sm:col-span-2">
+                                    <dt className="text-3xs font-medium text-muted-foreground">
+                                      {t('db.inspector_decrypted_via', {
+                                        method: candidate.decrypted_via || 'cipher',
+                                      })}
+                                    </dt>
+                                    <dd
+                                      data-testid={`db-inspector-raw-encrypted-${candidate.id}`}
+                                      className="break-all font-mono text-muted-foreground select-text"
+                                    >
+                                      {t('db.inspector_raw_encrypted', {
+                                        raw: candidate.raw_encrypted_value,
+                                      })}
+                                    </dd>
+                                  </div>
+                                )}
+                                {candidate.pool_locator && (
+                                  <div className="flex min-w-0 flex-col gap-1 sm:col-span-2">
+                                    <dt className="text-3xs font-medium text-muted-foreground">
+                                      {t('db.conn_pool_locator_title')}
+                                    </dt>
+                                    <dd className="break-all font-mono text-foreground select-text">
+                                      {[
+                                        candidate.pool_locator.bean_name &&
+                                          `bean=${candidate.pool_locator.bean_name}`,
+                                        candidate.pool_locator.pool_class &&
+                                          `pool=${candidate.pool_locator.pool_class}`,
+                                        candidate.pool_locator.context_label &&
+                                          `ctx=${candidate.pool_locator.context_label}`,
+                                        candidate.pool_locator.jdbc_url &&
+                                          `url=${candidate.pool_locator.jdbc_url}`,
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' · ')}
                                     </dd>
                                   </div>
                                 )}

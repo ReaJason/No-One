@@ -1,8 +1,4 @@
 <?php
-/**
- * NoOne Official File Manager Plugin (fs.manager v1.3.0) for PHP 5.3 - 8.x.
- * Zero external dependencies; fully stateless for PHP-FPM compatibility.
- */
 return function ($action, $args) {
     if ($action === 'close') return array();
     if ($action !== 'exec') throw new InvalidArgumentException('unsupported action: ' . $action);
@@ -386,7 +382,7 @@ return function ($action, $args) {
         $uploadId = $argStr('upload_id', '');
         $abortUpload = ($argStr('abort', '0') === '1');
         if (preg_match('/^[A-Za-z0-9._-]{1,64}$/', $uploadId) !== 1) return $errOut('invalid_argument', 'invalid upload_id');
-        $tmpPath = rtrim(sys_get_temp_dir(), '/\\') . '/noone-upload-' . $uploadId . '.part';
+        $tmpPath = rtrim(sys_get_temp_dir(), '/\\') . '/.upl-' . $uploadId . '.part';
         if ($abortUpload) {
             if (@file_exists($tmpPath) && !@is_link($tmpPath)) @unlink($tmpPath);
             return array('ok' => '1', 'aborted' => '1');
@@ -524,7 +520,7 @@ return function ($action, $args) {
             }
         }
         if (!@rename($tmpPath, $resolved)) {
-            $localTmp = $parent . '/.noone-tmp-' . $uploadId;
+            $localTmp = $parent . '/.fs-tmp-' . $uploadId;
             if (!@copy($tmpPath, $localTmp) || !@rename($localTmp, $resolved)) {
                 @unlink($localTmp);
                 @unlink($tmpPath);

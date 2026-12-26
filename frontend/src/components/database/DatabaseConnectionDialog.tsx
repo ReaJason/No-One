@@ -49,6 +49,7 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
@@ -59,6 +60,7 @@ import type {
   DatabaseConnectionInput,
   DatabaseDialectFamily,
   DatabaseEngine,
+  DatabasePoolLocator,
   DatabaseSessionResult,
   JavaJARHandle,
   Site,
@@ -123,6 +125,14 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [javaDriverClass, setJavaDriverClass] = useState('');
   const [javaDriverLibs, setJavaDriverLibs] = useState('');
+  const [javaBorrowFromPool, setJavaBorrowFromPool] = useState(false);
+  const [poolSourceType, setPoolSourceType] = useState('');
+  const [poolContextLabel, setPoolContextLabel] = useState('');
+  const [poolBeanName, setPoolBeanName] = useState('');
+  const [poolClass, setPoolClass] = useState('');
+  const [poolJdbcUrl, setPoolJdbcUrl] = useState('');
+  const [poolDriverClass, setPoolDriverClass] = useState('');
+  const [poolIdentityHash, setPoolIdentityHash] = useState('');
   const [mountedJars, setMountedJars] = useState<JavaJARHandle[]>([]);
   const [oracleAddressMode, setOracleAddressMode] = useState<'service' | 'sid'>('service');
   const [oracleLoginMode, setOracleLoginMode] = useState<'normal' | 'sysdba' | 'sysoper'>('normal');
@@ -315,7 +325,9 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
       src?.oracle?.address_mode ||
       src?.oracle?.login_mode ||
       src?.java?.driver_class ||
-      (src?.java?.driver_libs && src.java.driver_libs.length > 0) ||
+      (src?.java?.driver_libs && src?.java?.driver_libs.length > 0) ||
+      src?.java?.borrow_from_pool ||
+      src?.java?.pool_locator ||
       src?.java?.oracle_address_mode ||
       src?.java?.oracle_login_mode ||
       src?.php?.odbc_dsn ||
@@ -368,6 +380,14 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
 
     setJavaDriverClass(src?.java?.driver_class ?? '');
     setJavaDriverLibs((src?.java?.driver_libs ?? []).join('\n'));
+    setJavaBorrowFromPool(Boolean(src?.java?.borrow_from_pool));
+    setPoolSourceType(src?.java?.pool_locator?.source_type ?? '');
+    setPoolContextLabel(src?.java?.pool_locator?.context_label ?? '');
+    setPoolBeanName(src?.java?.pool_locator?.bean_name ?? '');
+    setPoolClass(src?.java?.pool_locator?.pool_class ?? '');
+    setPoolJdbcUrl(src?.java?.pool_locator?.jdbc_url ?? '');
+    setPoolDriverClass(src?.java?.pool_locator?.driver_class ?? '');
+    setPoolIdentityHash(src?.java?.pool_locator?.identity_hash ?? '');
     setOracleAddressMode(src?.oracle?.address_mode ?? src?.java?.oracle_address_mode ?? 'service');
     setOracleLoginMode(src?.oracle?.login_mode ?? src?.java?.oracle_login_mode ?? 'normal');
     setPhpOdbcDsn(src?.php?.odbc_dsn ?? '');
@@ -537,8 +557,21 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
           }
         : undefined;
 
+    const nextPoolLocator: DatabasePoolLocator = {
+      source_type: poolSourceType.trim() || undefined,
+      context_label: poolContextLabel.trim() || undefined,
+      bean_name: poolBeanName.trim() || undefined,
+      pool_class: poolClass.trim() || undefined,
+      jdbc_url: poolJdbcUrl.trim() || undefined,
+      driver_class: poolDriverClass.trim() || undefined,
+      identity_hash: poolIdentityHash.trim() || undefined,
+    };
+    const hasPoolLocator = Object.values(nextPoolLocator).some((v) => v !== undefined);
+
     const nextJava =
       site.runtime === 'java' ||
+      javaBorrowFromPool ||
+      hasPoolLocator ||
       Boolean(javaDriverClass.trim()) ||
       libs.length > 0 ||
       Boolean(base?.java?.driver_class) ||
@@ -547,6 +580,8 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
             ...base?.java,
             driver_class: javaDriverClass.trim() || undefined,
             driver_libs: libs.length > 0 ? libs : undefined,
+            borrow_from_pool: javaBorrowFromPool || undefined,
+            pool_locator: hasPoolLocator ? nextPoolLocator : undefined,
             oracle_address_mode: engine === 'oracle' ? oracleAddressMode : undefined,
             oracle_login_mode: engine === 'oracle' ? oracleLoginMode : undefined,
           }
@@ -667,7 +702,24 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     if (!payload.name) {
       throw new Error(t('db.conn_name_required'));
     }
-    if (isSqlite && !payload.path && !payload.url_override && !payload.connection_string_override) {
+    if (javaBorrowFromPool) {
+      const loc = payload.java?.pool_locator;
+      const hasIdentifier = Boolean(
+        loc?.bean_name ||
+        loc?.jdbc_url ||
+        loc?.identity_hash ||
+        loc?.context_label ||
+        payload.url_override
+      );
+      if (!hasIdentifier) {
+        throw new Error(t('db.conn_pool_locator_required'));
+      }
+    } else if (
+      isSqlite &&
+      !payload.path &&
+      !payload.url_override &&
+      !payload.connection_string_override
+    ) {
       throw new Error(t('db.conn_sqlite_path_required'));
     }
     if (!isSqlite && port.trim()) {
@@ -957,7 +1009,129 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                   </Field>
                 </div>
 
-                {isSqlite ? (
+                {(site.runtime === 'java' || javaBorrowFromPool) && (
+                  <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/20 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-foreground">
+                        {t('db.conn_auth_mode_label')}
+                      </span>
+                      <SegmentedControl
+                        size="sm"
+                        value={javaBorrowFromPool ? 'borrow' : 'direct'}
+                        onValueChange={(next) => setJavaBorrowFromPool(next === 'borrow')}
+                        data-testid="db-conn-java-auth-mode"
+                      >
+                        <SegmentedControlItem value="direct">
+                          {t('db.conn_auth_mode_direct')}
+                        </SegmentedControlItem>
+                        <SegmentedControlItem value="borrow">
+                          {t('db.conn_auth_mode_borrow')}
+                        </SegmentedControlItem>
+                      </SegmentedControl>
+                    </div>
+                    {javaBorrowFromPool && (
+                      <div className="flex flex-col gap-2">
+                        <p className="text-2xs text-muted-foreground">
+                          {t('db.conn_auth_borrow_desc')}
+                        </p>
+                        <div className="text-xs font-semibold text-foreground">
+                          {t('db.conn_pool_locator_title')}
+                        </div>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <Field>
+                            <FieldLabel htmlFor="db-conn-pool-bean">
+                              {t('db.conn_pool_bean_name')}
+                            </FieldLabel>
+                            <Input
+                              id="db-conn-pool-bean"
+                              size="sm"
+                              className="font-mono"
+                              value={poolBeanName}
+                              onChange={(e) => setPoolBeanName(e.target.value)}
+                              data-testid="db-conn-pool-bean-input"
+                            />
+                          </Field>
+                          <Field>
+                            <FieldLabel htmlFor="db-conn-pool-class">
+                              {t('db.conn_pool_class')}
+                            </FieldLabel>
+                            <Input
+                              id="db-conn-pool-class"
+                              size="sm"
+                              className="font-mono"
+                              value={poolClass}
+                              onChange={(e) => setPoolClass(e.target.value)}
+                              data-testid="db-conn-pool-class-input"
+                            />
+                          </Field>
+                          <Field className="sm:col-span-2">
+                            <FieldLabel htmlFor="db-conn-pool-url">
+                              {t('db.conn_pool_jdbc_url')}
+                            </FieldLabel>
+                            <Input
+                              id="db-conn-pool-url"
+                              size="sm"
+                              className="font-mono"
+                              value={poolJdbcUrl}
+                              onChange={(e) => setPoolJdbcUrl(e.target.value)}
+                              data-testid="db-conn-pool-url-input"
+                            />
+                          </Field>
+                          <Field>
+                            <FieldLabel htmlFor="db-conn-pool-source">
+                              {t('db.conn_pool_source_type')}
+                            </FieldLabel>
+                            <Input
+                              id="db-conn-pool-source"
+                              size="sm"
+                              className="font-mono"
+                              value={poolSourceType}
+                              onChange={(e) => setPoolSourceType(e.target.value)}
+                            />
+                          </Field>
+                          <Field>
+                            <FieldLabel htmlFor="db-conn-pool-context">
+                              {t('db.conn_pool_context')}
+                            </FieldLabel>
+                            <Input
+                              id="db-conn-pool-context"
+                              size="sm"
+                              className="font-mono"
+                              value={poolContextLabel}
+                              onChange={(e) => setPoolContextLabel(e.target.value)}
+                            />
+                          </Field>
+                          <Field>
+                            <FieldLabel htmlFor="db-conn-pool-driver">
+                              {t('db.conn_pool_driver_class')}
+                            </FieldLabel>
+                            <Input
+                              id="db-conn-pool-driver"
+                              size="sm"
+                              className="font-mono"
+                              value={poolDriverClass}
+                              onChange={(e) => setPoolDriverClass(e.target.value)}
+                            />
+                          </Field>
+                          <Field>
+                            <FieldLabel htmlFor="db-conn-pool-hash">
+                              {t('db.conn_pool_identity_hash')}
+                            </FieldLabel>
+                            <Input
+                              id="db-conn-pool-hash"
+                              size="sm"
+                              className="font-mono"
+                              value={poolIdentityHash}
+                              onChange={(e) => setPoolIdentityHash(e.target.value)}
+                            />
+                          </Field>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {javaBorrowFromPool ? null : isSqlite ? (
                   <Field>
                     <FieldLabel htmlFor="db-conn-sqlite-path">
                       {t('db.conn_sqlite_path')}
@@ -1664,11 +1838,18 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                       })}
                     </span>
                   </span>
-                  {testResult.mode && (
-                    <Badge variant="outline" className="h-4 px-1 font-mono text-3xs">
-                      <span>{testResult.mode}</span>
-                    </Badge>
-                  )}
+                  <div className="flex items-center gap-1">
+                    {testResult.session?.borrowed_from_pool && (
+                      <Badge variant="info" className="h-4 px-1 font-mono text-3xs">
+                        <span>{t('db.conn_borrowed_badge')}</span>
+                      </Badge>
+                    )}
+                    {testResult.mode && (
+                      <Badge variant="outline" className="h-4 px-1 font-mono text-3xs">
+                        <span>{testResult.mode}</span>
+                      </Badge>
+                    )}
+                  </div>
                 </div>
               )}
 

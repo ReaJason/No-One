@@ -1,9 +1,5 @@
 'use strict';
 
-/**
- * NoOne HTTP Repeater Plugin (net.http_repeater v1.0.0) for Node.js 16+.
- * Zero external dependencies; uses built-in http, https, url, and zlib modules.
- */
 const http = require('http');
 const https = require('https');
 const zlib = require('zlib');
@@ -62,13 +58,13 @@ function sendOnce(urlStr, method, headers, body, timeoutMs, insecureTls, maxBody
       parsed = new URL(urlStr);
     } catch (e) {
       const err = new Error('invalid URL: ' + e.message);
-      err.nooneCode = 'invalid_url';
+      err._errCode = 'invalid_url';
       reject(err);
       return;
     }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       const err = new Error('unsupported URL scheme: ' + parsed.protocol);
-      err.nooneCode = 'invalid_url';
+      err._errCode = 'invalid_url';
       reject(err);
       return;
     }
@@ -104,7 +100,7 @@ function sendOnce(urlStr, method, headers, body, timeoutMs, insecureTls, maxBody
       const statusCode = res.statusCode || 0;
       if (statusCode < 100 || statusCode > 599) {
         const err = new Error('invalid HTTP status code: ' + statusCode);
-        err.nooneCode = 'decode_failed';
+        err._errCode = 'decode_failed';
         res.destroy();
         done(err);
         return;
@@ -148,7 +144,7 @@ function sendOnce(urlStr, method, headers, body, timeoutMs, insecureTls, maxBody
       res.on('end', () => {
         if (!truncated && res.complete === false) {
           const err = new Error('unexpected EOF reading response body');
-          err.nooneCode = 'decode_failed';
+          err._errCode = 'decode_failed';
           done(err);
           return;
         }
@@ -157,14 +153,14 @@ function sendOnce(urlStr, method, headers, body, timeoutMs, insecureTls, maxBody
       res.on('close', () => {
         if (!settled && !truncated && res.complete === false) {
           const err = new Error('unexpected EOF reading response body');
-          err.nooneCode = 'decode_failed';
+          err._errCode = 'decode_failed';
           done(err);
         }
       });
       res.on('error', (err) => {
         if (truncated) return;
-        if (!err.nooneCode && /^HPE_/i.test(String(err.code || ''))) {
-          err.nooneCode = 'decode_failed';
+        if (!err._errCode && /^HPE_/i.test(String(err.code || ''))) {
+          err._errCode = 'decode_failed';
         }
         done(err);
       });
@@ -172,18 +168,18 @@ function sendOnce(urlStr, method, headers, body, timeoutMs, insecureTls, maxBody
 
     req.setTimeout(timeoutMs, () => {
       const err = new Error('request timed out');
-      err.nooneCode = 'timeout';
+      err._errCode = 'timeout';
       req.destroy(err);
     });
     req.on('error', (err) => {
-      if (!err.nooneCode) {
+      if (!err._errCode) {
         const codeStr = String(err.code || '');
         const msg = String(err.code || err.message || '');
-        if (/TIMEOUT|TIMEDOUT/i.test(msg)) err.nooneCode = 'timeout';
-        else if (/CERT|TLS|SSL|SELF_SIGNED|DEPTH_ZERO/i.test(msg)) err.nooneCode = 'tls_failed';
-        else if (/^ERR_INVALID_(HTTP_TOKEN|CHAR)$/i.test(codeStr)) err.nooneCode = 'invalid_header';
-        else if (/^HPE_/i.test(codeStr)) err.nooneCode = 'decode_failed';
-        else err.nooneCode = 'request_failed';
+        if (/TIMEOUT|TIMEDOUT/i.test(msg)) err._errCode = 'timeout';
+        else if (/CERT|TLS|SSL|SELF_SIGNED|DEPTH_ZERO/i.test(msg)) err._errCode = 'tls_failed';
+        else if (/^ERR_INVALID_(HTTP_TOKEN|CHAR)$/i.test(codeStr)) err._errCode = 'invalid_header';
+        else if (/^HPE_/i.test(codeStr)) err._errCode = 'decode_failed';
+        else err._errCode = 'request_failed';
       }
       done(err);
     });
@@ -262,7 +258,7 @@ module.exports = {
         };
       }
     } catch (err) {
-      let code = (err && err.nooneCode) || '';
+      let code = (err && err._errCode) || '';
       if (!code && err && /^ERR_INVALID_(HTTP_TOKEN|CHAR)$/i.test(String(err.code || ''))) {
         code = 'invalid_header';
       }

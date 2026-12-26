@@ -1,6 +1,3 @@
-// NoOne HTTP Repeater Plugin (net.http_repeater v1.0.0) for Classic ASP (Strict ES3 JScript).
-// Uses WinHttp.WinHttpRequest.5.1 / MSXML2.ServerXMLHTTP for outbound HTTP/HTTPS requests.
-
 if (action === "close") { return true; }
 if (action !== "exec") { return false; }
 

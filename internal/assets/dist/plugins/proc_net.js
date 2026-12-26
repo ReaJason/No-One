@@ -1,9 +1,5 @@
 'use strict';
 
-/**
- * NoOne Process & Port Collector Plugin (sys.proc_net v1.0.0) for Node.js 16+.
- * Zero external dependencies; Linux uses direct /proc single-pass reads, Windows/Unix fall back to CLI.
- */
 const fs = require('fs');
 const childProcess = require('child_process');
 const zlib = require('zlib');
