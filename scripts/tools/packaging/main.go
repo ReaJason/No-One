@@ -17,7 +17,8 @@ commands:
   update-keygen      generate Ed25519 keypair for SHA256SUMS.txt.sig offline signing
   update-sign        sign SHA256SUMS.txt using NOONE_UPDATE_SIGNING_KEY
   update-verify      verify SHA256SUMS.txt.sig against a base64 Ed25519 public key
-  semver-pick        pick the highest SemVer 2.0 release tag for stable or preview channel
+  version-pick       pick the highest release tag (CalVer YYYY.MM.MICRO) for stable or preview channel
+  calver-validate    validate bare CalVer release version(s) against YYYY.MM.MICRO rules
   release-notes      render concise GitHub Release markdown from PR notes and git commits
   channel-manifests  generate stable/preview channel manifests and notes feeds from GitHub Releases JSON
 `
@@ -53,8 +54,10 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return runUpdateSign(args[1:], stderr)
 	case "update-verify":
 		return runUpdateVerify(args[1:], stderr)
-	case "semver-pick":
-		return runSemverPick(args[1:], stdin, stdout, stderr)
+	case "version-pick", "semver-pick":
+		return runVersionPick(args[1:], stdin, stdout, stderr)
+	case "calver-validate":
+		return runCalVerValidate(args[1:], stderr)
 	case "release-notes":
 		return runReleaseNotes(args[1:], stdout, stderr)
 	case "channel-manifests":

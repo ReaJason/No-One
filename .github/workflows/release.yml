@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to build (e.g. 0.1.0-alpha.1, without leading v; v<version> tag must exist when publish=true)'
+        description: 'CalVer version to build (YYYY.MM.MICRO, e.g. 2026.12.0 or 2026.12.0-rc.1, without leading v; v<version> tag must exist when publish=true)'
         required: true
         type: string
       publish:
@@ -76,6 +76,7 @@ jobs:
           INPUT_JAVAGEN: ${{ inputs.include_javagen }}
         run: |
           set -euo pipefail
+          source scripts/lib/packaging.sh
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             REF="$GITHUB_REF_NAME"
             VERSION="${REF#v}"
@@ -83,13 +84,12 @@ jobs:
             VERSION="$INPUT_VERSION"
             REF="v$INPUT_VERSION"
           fi
-          if [[ ! "$VERSION" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
-            echo "::error::Invalid release version: $VERSION"
-            exit 1
-          fi
+          validate_release_version "$VERSION"
+          go run ./scripts/tools/packaging calver-validate "$VERSION"
 
           PRERELEASE=false
-          if [[ "$VERSION" == *-* ]]; then
+          CORE_AND_PRE="${VERSION%%+*}"
+          if [[ "$CORE_AND_PRE" == *-* ]]; then
             PRERELEASE=true
           fi
 
@@ -360,7 +360,7 @@ jobs:
           latest=false
           if [ "$PRERELEASE" != "true" ]; then
             existing_tags="$(gh release list -R "$GITHUB_REPOSITORY" -L 100 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' || true)"
-            top="$(printf '%s\n%s\n' "$existing_tags" "$REF" | go run ./scripts/tools/packaging semver-pick -channel stable -allow-empty || true)"
+            top="$(printf '%s\n%s\n' "$existing_tags" "$REF" | go run ./scripts/tools/packaging version-pick -channel stable -allow-empty || true)"
             if [ -z "$top" ] || [ "$top" = "$REF" ]; then
               latest=true
             fi

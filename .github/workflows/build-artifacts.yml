@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to embed (optional; defaults to version in mygo.json)'
+        description: 'CalVer version to embed (YYYY.MM.MICRO, optional; defaults to version in mygo.json)'
         required: false
         type: string
         default: ''

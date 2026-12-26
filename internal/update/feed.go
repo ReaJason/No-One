@@ -239,7 +239,7 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 	curNorm := buildinfo.NormalizeVersion(opts.CurrentVersion)
 	updateAvailable := true
 	if buildinfo.IsReleased(curNorm) {
-		updateAvailable = buildinfo.CompareSemver(version, curNorm) > 0
+		updateAvailable = buildinfo.CompareVersions(version, curNorm) > 0
 	}
 
 	if len(noteEntries) == 0 {
@@ -421,7 +421,7 @@ func resolveFromGitHub(ctx context.Context, client *http.Client, repo, channel s
 		if channel == ChannelStable && isPre {
 			continue
 		}
-		if best == nil || buildinfo.CompareSemver(r.TagName, best.TagName) > 0 {
+		if best == nil || buildinfo.CompareVersions(r.TagName, best.TagName) > 0 {
 			best = r
 		}
 	}

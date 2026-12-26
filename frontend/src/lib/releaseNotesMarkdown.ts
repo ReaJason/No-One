@@ -15,8 +15,8 @@ export type ReleaseNoteBlock =
   | { type: 'quote'; lines: string[] }
   | { type: 'hr' };
 
-const SEMVER_LIKE_RE = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-const TRAILING_VERSION_RE = /^(.*\S)\s+(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
+const RELEASE_VERSION_RE = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const TRAILING_VERSION_RE = /^(.*\S)\s+(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$/;
 const HEADING_RE = /^(#{1,4})\s+(.+?)\s*#*$/;
 const UNORDERED_ITEM_RE = /^\s*[-*+]\s+(.*)$/;
 const ORDERED_ITEM_RE = /^\s*\d+[.)]\s+(.*)$/;
@@ -44,7 +44,7 @@ export function formatDisplayVersion(raw?: string | null): string {
   if (!trimmed) {
     return 'dev';
   }
-  if (SEMVER_LIKE_RE.test(trimmed)) {
+  if (RELEASE_VERSION_RE.test(trimmed)) {
     return trimmed.startsWith('v') ? trimmed : `v${trimmed}`;
   }
   return trimmed;

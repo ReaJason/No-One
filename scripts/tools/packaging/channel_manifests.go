@@ -136,7 +136,7 @@ func writeChannelFiles(releases []rawGitHubRelease, channel string, allowPrerele
 	}
 
 	sort.SliceStable(candidates, func(i, j int) bool {
-		return buildinfo.CompareSemver(candidates[i].version, candidates[j].version) > 0
+		return buildinfo.CompareVersions(candidates[i].version, candidates[j].version) > 0
 	})
 
 	best := candidates[0]

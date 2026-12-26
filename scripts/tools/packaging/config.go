@@ -53,7 +53,7 @@ func loadConfig(path string) (appConfig, error) {
 		cfg.Identifier = "app"
 	}
 	if cfg.Version == "" {
-		cfg.Version = "0.1.0"
+		cfg.Version = "2026.12.0"
 	}
 	if cfg.Publisher == "" {
 		cfg.Publisher = cfg.Name
