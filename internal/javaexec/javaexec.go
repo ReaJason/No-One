@@ -243,7 +243,7 @@ func NormalizePlatformTriple(osName, archName, bits string) (normOS, normArch, n
 		normArch = "x86_64"
 	case "aarch64", "arm64":
 		normArch = "aarch64"
-	case "x86", "i386", "i486", "i586", "i686":
+	case "386", "x86", "i386", "i486", "i586", "i686":
 		normArch = "x86"
 	default:
 		normArch = archLower

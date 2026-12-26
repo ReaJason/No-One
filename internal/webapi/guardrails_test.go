@@ -329,6 +329,9 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/dotnet-container":                           {http.MethodPost, "/api/sites/missing-site/dotnet-container", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/dotnet-container/remove":                    {http.MethodPost, "/api/sites/missing-site/dotnet-container/remove", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/dotnet-container/history":                    {http.MethodGet, "/api/sites/missing-site/dotnet-container/history", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/dotnet-native/probe":                        {http.MethodPost, "/api/sites/missing-site/dotnet-native/probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/dotnet-native/shellcode":                    {http.MethodPost, "/api/sites/missing-site/dotnet-native/shellcode", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/dotnet-native/pe":                           {http.MethodPost, "/api/sites/missing-site/dotnet-native/pe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-inspector/probe":                       {http.MethodPost, "/api/sites/missing-site/java-inspector/probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-inspector/threads":                     {http.MethodPost, "/api/sites/missing-site/java-inspector/threads", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-inspector/threads/interrupt":           {http.MethodPost, "/api/sites/missing-site/java-inspector/threads/interrupt", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
@@ -979,6 +982,15 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/dotnet-container/remove": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-container/remove", []byte(`{"type":"mvc_route","application_path":"/","route_pattern":"/api/probe"}`), "application/json")
 		},
+		"POST /api/sites/{id}/dotnet-native/probe": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-native/probe", []byte(`{}`), "application/json")
+		},
+		"POST /api/sites/{id}/dotnet-native/shellcode": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-native/shellcode", []byte(`{"payload_hex":"90","declared_os":"linux","declared_arch":"x86_64","declared_bits":"64"}`), "application/json")
+		},
+		"POST /api/sites/{id}/dotnet-native/pe": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-native/pe", []byte(`{"payload_path":"/tmp/missing.exe"}`), "application/json")
+		},
 		"POST /api/sites/{id}/java-inspector/probe": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-inspector/probe", []byte(`{}`), "application/json")
 		},
@@ -1447,6 +1459,9 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/java-container/remove",
 		"POST /api/sites/{id}/dotnet-container",
 		"POST /api/sites/{id}/dotnet-container/remove",
+		"POST /api/sites/{id}/dotnet-native/probe",
+		"POST /api/sites/{id}/dotnet-native/shellcode",
+		"POST /api/sites/{id}/dotnet-native/pe",
 		"POST /api/sites/{id}/java-inspector/probe",
 		"POST /api/sites/{id}/java-inspector/threads",
 		"POST /api/sites/{id}/java-inspector/threads/interrupt",

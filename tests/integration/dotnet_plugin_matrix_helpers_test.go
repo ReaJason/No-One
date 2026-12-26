@@ -75,6 +75,9 @@ func runDotNetMatrixFullPluginsSuite(
 	t.Run("net_recon", func(t *testing.T) {
 		assertDotNetMatrixReconAllActions(t, ctx, env, actor, siteID)
 	})
+	t.Run("dotnet_config_audit", func(t *testing.T) {
+		assertDotNetMatrixConfigAudit(t, ctx, env, actor, siteID, expect)
+	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertDotNetMatrixPluginLifecycle(t, ctx, env, actor, siteID, expect.expectedPluginVariants)
 	})
@@ -1060,6 +1063,7 @@ func assertDotNetMatrixPluginLifecycle(
 		assets.PluginIDDBInspector,
 		assets.PluginIDArchivePack,
 		assets.PluginIDRecon,
+		assets.PluginIDDotNetConfigAudit,
 	} {
 		if !loadedByID[id] {
 			t.Fatalf("expected plugin %q to be loaded in remote cache after suite: %+v", id, listResp.Builtins)
@@ -1170,4 +1174,42 @@ func assertDotNetMatrixArchivePack(
 func assertDotNetMatrixReconAllActions(t *testing.T, ctx context.Context, env *testEnv, actor app.Actor, siteID string) {
 	t.Helper()
 	assertMatrixReconAllActions(t, ctx, env, actor, siteID)
+}
+
+func assertDotNetMatrixConfigAudit(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+	expect dotnetMatrixExpectation,
+) {
+	t.Helper()
+	resp, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDDotNetConfigAudit, map[string]string{
+		"action":        "audit",
+		"include_cloud": "0",
+	}, 20000)
+	if err != nil {
+		t.Fatalf("ExecBuiltinPlugin(dotnet.config_audit): %v", err)
+	}
+	if resp == nil || resp.Result["ok"] != "1" {
+		t.Fatalf("dotnet.config_audit failed: resp=%+v", resp)
+	}
+	if resp.Result["z"] != "raw" {
+		t.Fatalf("dotnet.config_audit expected decompressed z=raw, got %q", resp.Result["z"])
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(resp.Result["d"]), &doc); err != nil {
+		t.Fatalf("unmarshal dotnet.config_audit d JSON: %v", err)
+	}
+	rt, _ := doc["runtime"].(map[string]any)
+	if rt == nil || rt["language"] != "dotnet" {
+		t.Fatalf("dotnet.config_audit runtime mismatch: %+v", doc["runtime"])
+	}
+	if expect.isCore {
+		coreCfg, _ := doc["aspnetcore_config"].(map[string]any)
+		if coreCfg == nil || coreCfg["available"] != true {
+			t.Fatalf("dotnet.config_audit expected aspnetcore_config available=true on core host, got %+v", doc["aspnetcore_config"])
+		}
+	}
 }
