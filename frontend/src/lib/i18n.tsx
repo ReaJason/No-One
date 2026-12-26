@@ -1,7 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 
-import { EN_MESSAGES, type I18nKey, type TranslateFn } from '@/lib/i18n/en';
-import { ZH_MESSAGES } from '@/lib/i18n/zh';
+import type { I18nKey, TranslateFn } from '@/lib/i18n/en';
+import {
+  getCachedLocaleMessages,
+  loadLocaleMessages,
+  type LocaleBundle,
+  type LocaleMessages,
+} from '@/lib/i18nLoader';
 import {
   DEFAULT_LOCALE_PREFERENCE,
   LOCALE_STORAGE_KEY,
@@ -16,13 +21,8 @@ import {
 } from '@/lib/locale';
 import { postSyncMessage, subscribeSyncMessages } from '@/lib/windowSyncCore';
 
-export { EN_MESSAGES, ZH_MESSAGES, getCurrentLocale };
+export { getCurrentLocale, loadLocaleMessages };
 export type { I18nKey, LocaleMode, LocalePreference, TranslateFn };
-
-const MESSAGES: Record<LocaleMode, Record<I18nKey, string>> = {
-  en: EN_MESSAGES,
-  zh: ZH_MESSAGES,
-};
 
 function loadInitialLocalePreference(): LocalePreference {
   try {
@@ -35,7 +35,17 @@ function loadInitialLocalePreference(): LocalePreference {
   return DEFAULT_LOCALE_PREFERENCE;
 }
 
-setCurrentLocale(resolveLocale(loadInitialLocalePreference()));
+const initialResolvedLocale = resolveLocale(loadInitialLocalePreference());
+setCurrentLocale(initialResolvedLocale);
+
+export async function preloadInitialLocale(): Promise<LocaleMessages> {
+  const initialLocale = resolveLocale(loadInitialLocalePreference());
+  setCurrentLocale(initialLocale);
+  if (typeof document !== 'undefined') {
+    document.documentElement.lang = toHtmlLang(initialLocale);
+  }
+  return loadLocaleMessages(initialLocale);
+}
 
 export function interpolate(template: string, params?: Record<string, string | number>): string {
   if (!params) return template;
@@ -57,7 +67,10 @@ const I18nContext = createContext<I18nContextValue>({
   localePreference: DEFAULT_LOCALE_PREFERENCE,
   setLocale: () => {},
   toggleLocale: () => {},
-  t: (key, params) => interpolate(EN_MESSAGES[key], params),
+  t: (key, params) => {
+    const cached = getCachedLocaleMessages(getCurrentLocale()) ?? getCachedLocaleMessages('en');
+    return interpolate(cached ? cached[key] : key, params);
+  },
 });
 
 export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -66,7 +79,11 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
   const [systemLocale, setSystemLocale] = useState<LocaleMode>(detectSystemLocale);
 
-  const locale = resolveLocale(localePreference, systemLocale);
+  const requestedLocale = resolveLocale(localePreference, systemLocale);
+  const [activeBundle, setActiveBundle] = useState<LocaleBundle | null>(() => {
+    const cached = getCachedLocaleMessages(requestedLocale);
+    return cached ? { locale: requestedLocale, messages: cached } : null;
+  });
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -78,9 +95,37 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   useEffect(() => {
-    setCurrentLocale(locale);
-    document.documentElement.lang = toHtmlLang(locale);
-  }, [locale]);
+    if (activeBundle?.locale === requestedLocale) return;
+
+    const cached = getCachedLocaleMessages(requestedLocale);
+    if (cached && requestedLocale !== 'zh') {
+      setActiveBundle({ locale: requestedLocale, messages: cached });
+      return;
+    }
+
+    let cancelled = false;
+    void loadLocaleMessages(requestedLocale)
+      .then((messages) => {
+        if (!cancelled) {
+          setActiveBundle({ locale: requestedLocale, messages });
+        }
+      })
+      .catch(() => {
+        // Keep previous messages visible if dynamic import fails.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBundle?.locale, requestedLocale]);
+
+  const activeLocale = activeBundle?.locale ?? requestedLocale;
+
+  useEffect(() => {
+    setCurrentLocale(activeLocale);
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = toHtmlLang(activeLocale);
+    }
+  }, [activeLocale]);
 
   useEffect(() => {
     return subscribeSyncMessages((msg) => {
@@ -105,16 +150,22 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const toggleLocale = useCallback(() => {
-    setLocale(locale === 'en' ? 'zh' : 'en');
-  }, [locale, setLocale]);
+    setLocale(requestedLocale === 'en' ? 'zh' : 'en');
+  }, [requestedLocale, setLocale]);
 
   const t = useCallback<TranslateFn>(
-    (key, params) => interpolate(MESSAGES[locale][key], params),
-    [locale]
+    (key, params) => interpolate(activeBundle ? activeBundle.messages[key] : key, params),
+    [activeBundle]
   );
 
+  if (!activeBundle) {
+    return null;
+  }
+
   return (
-    <I18nContext.Provider value={{ locale, localePreference, setLocale, toggleLocale, t }}>
+    <I18nContext.Provider
+      value={{ locale: activeBundle.locale, localePreference, setLocale, toggleLocale, t }}
+    >
       {children}
     </I18nContext.Provider>
   );
