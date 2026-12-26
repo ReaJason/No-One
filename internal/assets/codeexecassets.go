@@ -19,16 +19,22 @@ const (
 	PluginIDJavaCodeExecSnippetRunner = "java.code_exec.snippet.runner"
 	PluginIDJavaCodeExecJarHost       = "java.code_exec.jar.host"
 	PluginIDJavaCodeExecJnaAdapter    = "java.code_exec.jna.adapter"
+	PluginIDJavaCodeExecInstrument    = "java.code_exec.instrument"
+	PluginIDJavaCodeExecSecrets       = "java.code_exec.secrets"
 	PluginIDNativeLoaderHelper        = "native.loader.helper"
 	PluginIDJavaSnippet               = "java.snippet"
 	PluginIDJavaJAR                   = "java.jar"
 	PluginIDJavaJNA                   = "java.jna"
+	PluginIDJavaInstrument            = "java.instrument"
+	PluginIDJavaSecrets               = "java.secrets"
 	PluginIDNativeLoader              = "native.loader"
 
 	JavaCodeExecHostDistPath         = "dist/codeexec/JavaCodeExecHostPlugin.class"
 	JavaCodeExecRunnerDistPath       = "dist/codeexec/JavaCodeExecRunnerPlugin.class"
 	JavaCodeExecJarHostDistPath      = "dist/codeexec/JavaCodeExecJarHostPlugin.class"
 	JavaCodeExecJnaAdapterDistPath   = "dist/codeexec/JavaCodeExecJnaAdapterPlugin.class"
+	JavaCodeExecInstrumentDistPath   = "dist/codeexec/JavaCodeExecInstrumentPlugin.class"
+	JavaCodeExecSecretsDistPath      = "dist/codeexec/JavaCodeExecSecretsPlugin.class"
 	JavaCodeExecNativeHelperDistPath = "dist/codeexec/JavaCodeExecNativeHelperPlugin.class"
 	JavaCodeExecMaxClassBytes        = 262144
 	NativeHelperSumsDistPath         = "dist/native_helper/SHA256SUMS"
@@ -101,6 +107,14 @@ func ResolveJavaCodeExecNativeHelperPlugin() ([]byte, error) {
 	return resolveCodeExecClass(JavaCodeExecNativeHelperDistPath)
 }
 
+func ResolveJavaCodeExecInstrument() ([]byte, error) {
+	return resolveCodeExecClass(JavaCodeExecInstrumentDistPath)
+}
+
+func ResolveJavaCodeExecSecrets() ([]byte, error) {
+	return resolveCodeExecClass(JavaCodeExecSecretsDistPath)
+}
+
 func ResolveCodeExecLayer(layerID string) ([]byte, error) {
 	switch strings.TrimSpace(layerID) {
 	case PluginIDJavaCodeExecHost:
@@ -111,6 +125,10 @@ func ResolveCodeExecLayer(layerID string) ([]byte, error) {
 		return ResolveJavaCodeExecJarHost()
 	case PluginIDJavaCodeExecJnaAdapter:
 		return ResolveJavaCodeExecJnaAdapter()
+	case PluginIDJavaCodeExecInstrument:
+		return ResolveJavaCodeExecInstrument()
+	case PluginIDJavaCodeExecSecrets:
+		return ResolveJavaCodeExecSecrets()
 	case PluginIDNativeLoaderHelper:
 		return ResolveJavaCodeExecNativeHelperPlugin()
 	default:

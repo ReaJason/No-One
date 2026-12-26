@@ -1,4 +1,9 @@
-import type { JavaExecParentSpec, PluginArgDefinition, PluginArgType } from '../types.ts';
+import type {
+  JavaExecParentSpec,
+  PluginArgDefinition,
+  PluginArgOption,
+  PluginArgType,
+} from '../types.ts';
 
 export type JavaRecipeCategory = 'recon' | 'security' | 'datasource' | 'spring' | 'runtime';
 
@@ -47,6 +52,8 @@ export interface StorageLike {
 }
 
 export const SCRIPTED_PLUGINS_STORAGE_KEY = 'noone:java_scripted_plugins:v1';
+export const LEGACY_TYPO_SCRIPTED_PLUGINS_STORAGE_KEY = 'noone:scripted_plugins:v1';
+export const SCRIPTED_PLUGINS_SKIPPED_BACKUP_KEY = 'noone:java_scripted_plugins:skipped_backup_v1';
 export const SCRIPTED_PLUGINS_CHANGED_EVENT = 'noone:java-scripted-plugins-changed';
 
 export const JAVA_EXEC_RECIPES: readonly JavaExecRecipe[] = [
@@ -512,8 +519,34 @@ function resolveStorage(custom?: StorageLike): StorageLike | null {
   return null;
 }
 
+function normalizePluginArgOptions(raw: unknown): PluginArgOption[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const seen = new Set<string>();
+  const out: PluginArgOption[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string') {
+      const val = item.trim();
+      if (!val || seen.has(val)) continue;
+      seen.add(val);
+      out.push({ value: val });
+    } else if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      const rawVal = typeof obj.value === 'string' ? obj.value.trim() : '';
+      const rawLabel = typeof obj.label === 'string' ? obj.label.trim() : '';
+      const val = rawVal || rawLabel;
+      if (!val || seen.has(val)) continue;
+      seen.add(val);
+      out.push(rawLabel && rawLabel !== val ? { value: val, label: rawLabel } : { value: val });
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 export function normalizeScriptedPluginArgsSchema(
-  defs: readonly Partial<PluginArgDefinition>[] | undefined | null
+  defs:
+    | readonly Partial<Omit<PluginArgDefinition, 'options'> & { options?: unknown }>[]
+    | undefined
+    | null
 ): PluginArgDefinition[] {
   if (!Array.isArray(defs)) return [];
   const seen = new Set<string>();
@@ -528,6 +561,7 @@ export function normalizeScriptedPluginArgsSchema(
         ? (raw.type as PluginArgType)
         : 'string';
     const label = typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim() : key;
+    const options = normalizePluginArgOptions(raw.options);
     const def: PluginArgDefinition = {
       key,
       type,
@@ -542,7 +576,7 @@ export function normalizeScriptedPluginArgsSchema(
       ...(raw.default !== undefined && raw.default !== null && String(raw.default) !== ''
         ? { default: String(raw.default) }
         : {}),
-      ...(Array.isArray(raw.options) && raw.options.length > 0 ? { options: raw.options } : {}),
+      ...(options ? { options } : {}),
     };
     out.push(def);
   }
@@ -619,14 +653,16 @@ export function notifyScriptedPluginsChanged(): void {
 export function clearLegacyScriptedPluginsStorage(storage?: StorageLike): void {
   const store = resolveStorage(storage);
   if (!store) return;
-  try {
-    if (typeof store.removeItem === 'function') {
-      store.removeItem(SCRIPTED_PLUGINS_STORAGE_KEY);
-    } else {
-      store.setItem(SCRIPTED_PLUGINS_STORAGE_KEY, '[]');
+  for (const key of [SCRIPTED_PLUGINS_STORAGE_KEY, LEGACY_TYPO_SCRIPTED_PLUGINS_STORAGE_KEY]) {
+    try {
+      if (typeof store.removeItem === 'function') {
+        store.removeItem(key);
+      } else {
+        store.setItem(key, '[]');
+      }
+    } catch {
+      // ignore storage errors
     }
-  } catch {
-    // ignore storage errors
   }
 }
 
@@ -719,6 +755,47 @@ export function exportScriptedPluginsJson(plugins: readonly JavaScriptedPlugin[]
     null,
     2
   );
+}
+
+export function parseScriptedPluginsImportJson(rawJson: string): {
+  plugins: JavaScriptedPlugin[];
+  error?: string;
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return { plugins: [], error: 'invalid_json' };
+  }
+
+  let list: unknown[] | null = null;
+  if (Array.isArray(parsed)) {
+    list = parsed;
+  } else if (
+    parsed &&
+    typeof parsed === 'object' &&
+    Array.isArray((parsed as Record<string, unknown>).plugins)
+  ) {
+    list = (parsed as Record<string, unknown>).plugins as unknown[];
+  }
+  if (!list) {
+    return { plugins: [], error: 'invalid_format' };
+  }
+
+  const byId = new Map<string, JavaScriptedPlugin>();
+  for (const rawItem of list) {
+    const norm = normalizeScriptedPlugin(rawItem);
+    if (!norm) continue;
+    byId.set(norm.id, norm);
+  }
+
+  if (byId.size === 0) {
+    return { plugins: [], error: 'no_valid_plugins' };
+  }
+
+  return {
+    plugins: Array.from(byId.values()),
+  };
 }
 
 export function importScriptedPluginsJson(
@@ -845,15 +922,30 @@ export function buildReflectionCallTemplate(opts: {
     );
     lines.push('}');
     lines.push('Class<?> cls = instance.getClass();');
-    lines.push('ClassLoader cl = cls.getClassLoader();');
+    lines.push(
+      'ClassLoader cl = cls.getClassLoader() != null ? cls.getClassLoader() : Thread.currentThread().getContextClassLoader();'
+    );
     if (opts.methodName && opts.methodName.trim()) {
       const methodName = escapeJavaString(opts.methodName.trim());
       const paramTypes = (opts.params ?? []).filter((p) => p.trim().length > 0);
+      lines.push('Method m = null;');
+      lines.push('for (Class<?> cur = cls; cur != null && m == null; cur = cur.getSuperclass()) {');
       if (paramTypes.length === 0) {
-        lines.push(`Method m = cls.getDeclaredMethod("${methodName}");`);
+        lines.push(
+          `    try { m = cur.getDeclaredMethod("${methodName}"); } catch (NoSuchMethodException ignored) {}`
+        );
       } else {
         const typeExprs = paramTypes.map((p) => javaClassLiteralForType(p)).join(', ');
-        lines.push(`Method m = cls.getDeclaredMethod("${methodName}", ${typeExprs});`);
+        lines.push(
+          `    try { m = cur.getDeclaredMethod("${methodName}", ${typeExprs}); } catch (NoSuchMethodException ignored) {}`
+        );
+      }
+      lines.push('}');
+      if (paramTypes.length === 0) {
+        lines.push(`if (m == null) { m = cls.getMethod("${methodName}"); }`);
+      } else {
+        const typeExprs = paramTypes.map((p) => javaClassLiteralForType(p)).join(', ');
+        lines.push(`if (m == null) { m = cls.getMethod("${methodName}", ${typeExprs}); }`);
       }
       lines.push('m.setAccessible(true);');
       if (paramTypes.length === 0) {

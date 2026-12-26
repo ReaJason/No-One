@@ -132,14 +132,16 @@ public final class CmdExecPlugin_j8_win implements Runnable {
 
     private static void execProcess(String[] argv, File cwdFile, String resolvedCwd, int timeoutMs, long t0, Map out) {
         Process proc = null;
+        InputStream inStd = null;
+        InputStream inErr = null;
         try {
             proc = new ProcessBuilder(argv).directory(cwdFile).start();
             try { proc.getOutputStream().close(); } catch (Throwable ignored) {}
 
             ByteArrayOutputStream stdBuf = new ByteArrayOutputStream();
             ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
-            InputStream inStd = proc.getInputStream();
-            InputStream inErr = proc.getErrorStream();
+            inStd = proc.getInputStream();
+            inErr = proc.getErrorStream();
             CmdExecPlugin_j8_win pOut = new CmdExecPlugin_j8_win(inStd, stdBuf, 262144);
             CmdExecPlugin_j8_win pErr = new CmdExecPlugin_j8_win(inErr, errBuf, 131072);
             Thread tOut = startPump(pOut);
@@ -158,6 +160,9 @@ public final class CmdExecPlugin_j8_win implements Runnable {
                 closeStreamAsync(inStd);
                 closeStreamAsync(inErr);
                 joinReaders(tOut, tErr, 50L);
+            } else {
+                closeQuietly(inStd);
+                closeQuietly(inErr);
             }
 
             byte[] stdBytes = snapshot(stdBuf);
@@ -176,6 +181,8 @@ public final class CmdExecPlugin_j8_win implements Runnable {
             if (proc != null && proc.isAlive()) {
                 try { proc.destroyForcibly(); } catch (Throwable ignored) {}
             }
+            if (inStd != null) closeStreamAsync(inStd);
+            if (inErr != null) closeStreamAsync(inErr);
             setErr(out, "exec_failed", String.valueOf(t));
         }
     }
@@ -193,6 +200,11 @@ public final class CmdExecPlugin_j8_win implements Runnable {
         Thread t = new Thread(closer, "proc-io-close");
         t.setDaemon(true);
         t.start();
+    }
+
+    private static void closeQuietly(InputStream in) {
+        if (in == null) return;
+        try { in.close(); } catch (Throwable ignored) {}
     }
 
     private static boolean awaitReaders(Thread tOut, Thread tErr, long drainDeadline) {

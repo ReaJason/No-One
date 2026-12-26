@@ -74,8 +74,8 @@ public sealed class NoOnePrivChain
         }
 
         string token = Guid.NewGuid().ToString("N");
-        string pipeName = @"\\.\pipe\noone-appx-" + token;
-        string rpcPath = @"\\localhost\pipe\noone-appx-" + token;
+        string pipeName = @"\\.\pipe\appxsvc-rpc-" + token;
+        string rpcPath = @"\\localhost\pipe\appxsvc-rpc-" + token;
         _rpcStatus = 0;
         _rpcError = "";
         try

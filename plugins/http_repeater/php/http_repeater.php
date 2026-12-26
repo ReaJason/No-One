@@ -1,8 +1,4 @@
 <?php
-/**
- * NoOne HTTP Repeater Plugin (net.http_repeater v1.0.0) for PHP 5.3 - 8.x.
- * Uses cURL when available, with automatic fallback to stream_socket_client HTTP/1.1 client.
- */
 return function ($action, $args) {
     if ($action === 'close') return array();
     if ($action !== 'exec') throw new InvalidArgumentException('unsupported action: ' . $action);

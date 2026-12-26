@@ -857,3 +857,62 @@ func TestTunnelWirePurePortOnlyAndPortQualifiedDeny(t *testing.T) {
 		t.Fatalf("port-qualified IP deny must allow other IP on 8080, got %v", err)
 	}
 }
+
+func TestTunnelEndpointDomainAllowlistViaCheckHostIPPort(t *testing.T) {
+	_, echoPort, stopEcho := startTCPEchoServer(t)
+	defer stopEcho()
+
+	pol, err := tunnel.CompilePolicy(tunnel.SitePolicy{
+		SiteID:      "hop-domain-allow",
+		PolicyEpoch: 34,
+		Mode:        tunnel.PolicyModeAllowlist,
+		Rules: []tunnel.PolicyRule{
+			{Action: "allow", Type: "domain", Value: "localhost", Ports: strconv.Itoa(int(echoPort))},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy: %v", err)
+	}
+
+	fs := sessiontest.NewFullServer(t, sessiontest.ServerOptions{
+		EnableWebSocket: true,
+		EnableTunnel:    true,
+		StreamStaged:    true,
+	})
+	topo := newStaticTopology()
+	topo.Set(&tunnel.HopDescriptor{
+		SiteID:         "hop-domain-allow",
+		Runtime:        "java",
+		Available:      true,
+		RouteKey:       "rk-dom",
+		RouteChain:     []string{"hop-domain-allow"},
+		CompiledPolicy: pol,
+	}, fs.Session)
+
+	tm, err := tunnel.NewManager(topo, tunnel.DefaultTunnelSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tm.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Domain target "localhost" must pass both control-plane CheckHostPort and endpoint CheckHostIPPort.
+	conn, err := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-domain-allow", Host: "localhost", Port: echoPort})
+	if err != nil {
+		t.Fatalf("expected localhost:%d allowed by pure domain allowlist, got %v", echoPort, err)
+	}
+	defer conn.Close()
+	_, _ = conn.Write([]byte("domain-ok"))
+	_ = conn.CloseWrite()
+	got, err := io.ReadAll(conn)
+	if err != nil || string(got) != "domain-ok" {
+		t.Fatalf("echo = %q err=%v, want domain-ok", got, err)
+	}
+
+	// Direct IP literal 127.0.0.1 must be denied under pure domain allowlist.
+	if _, err := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-domain-allow", Host: "127.0.0.1", Port: echoPort}); tunnel.ErrorCode(err) != tunnel.CodeDenied {
+		t.Fatalf("expected 127.0.0.1:%d denied under pure domain allowlist, got %v", echoPort, err)
+	}
+}

@@ -212,18 +212,22 @@ func (s *Server) handleJavaInspectorObjects(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleJavaInspectorClasses(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Action     string `json:"action"`
-		Pattern    string `json:"pattern,omitempty"`
-		Match      string `json:"match,omitempty"`
-		ClassName  string `json:"class_name,omitempty"`
-		LoaderID   string `json:"loader_id,omitempty"`
-		Source     string `json:"source,omitempty"`
-		Page       int    `json:"page,omitempty"`
-		PageSize   int    `json:"page_size,omitempty"`
-		MaxMembers int    `json:"max_members,omitempty"`
-		MaxBytes   int    `json:"max_bytes,omitempty"`
-		Offset     int    `json:"offset,omitempty"`
-		ChunkBytes int    `json:"chunk_bytes,omitempty"`
+		Action         string   `json:"action"`
+		Pattern        string   `json:"pattern,omitempty"`
+		Match          string   `json:"match,omitempty"`
+		ClassName      string   `json:"class_name,omitempty"`
+		ClassNames     []string `json:"class_names,omitempty"`
+		LoaderID       string   `json:"loader_id,omitempty"`
+		Source         string   `json:"source,omitempty"`
+		BytecodeSource string   `json:"bytecode_source,omitempty"`
+		Page           int      `json:"page,omitempty"`
+		PageSize       int      `json:"page_size,omitempty"`
+		MaxMembers     int      `json:"max_members,omitempty"`
+		MaxBytes       int      `json:"max_bytes,omitempty"`
+		Offset         int      `json:"offset,omitempty"`
+		ChunkBytes     int      `json:"chunk_bytes,omitempty"`
+		MaxDepth       int      `json:"max_depth,omitempty"`
+		MaxClasses     int      `json:"max_classes,omitempty"`
 	}
 	if err := decodeJavaInspectorActionBody(r, &in); err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
@@ -256,17 +260,33 @@ func (s *Server) handleJavaInspectorClasses(w http.ResponseWriter, r *http.Reque
 		})
 	case "bytecode":
 		resp, err = s.app.GetJavaClassBytecode(r.Context(), app.AdminActor(), siteID, javainspector.ClassesBytecodeRequest{
-			ClassName:  in.ClassName,
-			LoaderID:   in.LoaderID,
-			MaxBytes:   in.MaxBytes,
-			Offset:     in.Offset,
-			ChunkBytes: in.ChunkBytes,
+			ClassName:      in.ClassName,
+			LoaderID:       in.LoaderID,
+			BytecodeSource: in.BytecodeSource,
+			MaxBytes:       in.MaxBytes,
+			Offset:         in.Offset,
+			ChunkBytes:     in.ChunkBytes,
 		})
 	case "decompile":
 		resp, err = s.app.DecompileJavaClass(r.Context(), app.AdminActor(), siteID, javainspector.ClassesDecompileRequest{
+			ClassName:      in.ClassName,
+			LoaderID:       in.LoaderID,
+			BytecodeSource: in.BytecodeSource,
+			MaxBytes:       in.MaxBytes,
+		})
+	case "tamper_check":
+		resp, err = s.app.CompareJavaClassBytecode(r.Context(), app.AdminActor(), siteID, javainspector.ClassesTamperCheckRequest{
 			ClassName: in.ClassName,
 			LoaderID:  in.LoaderID,
 			MaxBytes:  in.MaxBytes,
+		})
+	case "stub_metadata":
+		resp, err = s.app.GetJavaClassStubMetadata(r.Context(), app.AdminActor(), siteID, javainspector.ClassesStubMetadataRequest{
+			ClassName:  in.ClassName,
+			ClassNames: in.ClassNames,
+			LoaderID:   in.LoaderID,
+			MaxDepth:   in.MaxDepth,
+			MaxClasses: in.MaxClasses,
 		})
 	default:
 		s.app.LogActivityWithDetails(r.Context(), app.AdminActor(), "java.inspector.classes", siteID, action, "deny", "invalid_action", &store.ActivityDetails{
@@ -275,7 +295,7 @@ func (s *Server) handleJavaInspectorClasses(w http.ResponseWriter, r *http.Reque
 			Params:     map[string]any{"action": action},
 			Result:     map[string]any{"error_code": "invalid_action"},
 		})
-		writeErrCode(w, http.StatusBadRequest, "invalid_action", "action must be search, info, bytecode, or decompile")
+		writeErrCode(w, http.StatusBadRequest, "invalid_action", "action must be search, info, bytecode, decompile, tamper_check, or stub_metadata")
 		return
 	}
 	if err != nil {

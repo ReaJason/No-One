@@ -26,12 +26,14 @@ import {
   JavaExecConfirmDialog,
   type JavaExecConfirmState,
 } from '@/components/java-exec/JavaExecConfirmDialog';
+import { JavaExecInstrumentBar } from '@/components/java-exec/JavaExecInstrumentBar';
 import { JavaExecJarPanel, type JarInvokePrefill } from '@/components/java-exec/JavaExecJarPanel';
 import { JavaExecJnaPanel } from '@/components/java-exec/JavaExecJnaPanel';
 import {
   JavaExecNativePanel,
   type NativePanelPrefill,
 } from '@/components/java-exec/JavaExecNativePanel';
+import { JavaExecSecretsPanel } from '@/components/java-exec/JavaExecSecretsPanel';
 import {
   JavaWorkbenchShell,
   type JavaWorkbenchHistoryItem,
@@ -55,6 +57,7 @@ import { Kbd } from '@/components/ui/kbd';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
+import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
 import { useI18n } from '@/lib/i18n';
@@ -91,6 +94,7 @@ import type {
   JavaExecEnvelope,
   JavaExecHistoryEntry,
   JavaExecPanelId,
+  JavaExecParentSpec,
   JavaJARHandle,
   JavaSnippetCompileData,
   JavaSnippetRunData,
@@ -98,11 +102,15 @@ import type {
   Site,
 } from '@/types';
 
+type JavaExecWorkbenchParentMode = JavaExecUiParentMode | 'object';
+type JavaExecWorkbenchTab = JavaExecPanelId | 'secrets';
+
 interface ScriptPluginParamDraft {
   key: string;
   label: string;
   type: PluginArgType;
   defaultValue: string;
+  options: string;
   required: boolean;
 }
 
@@ -142,7 +150,7 @@ export const JavaExecView: React.FC<Props> = ({
   const isMac = useMemo(() => /mac/i.test(navigator.platform || navigator.userAgent), []);
   const runShortcutLabel = isMac ? '⌘↵' : 'Ctrl+↵';
 
-  const [panel, setPanel] = useState<JavaExecPanelId>(initialPanel);
+  const [panel, setPanel] = useState<JavaExecWorkbenchTab>(initialPanel);
   const [nativeSubTab, setNativeSubTab] = useState<'jna' | 'shellcode' | 'pe'>('jna');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [infoNotice, setInfoNotice] = useState<{
@@ -181,11 +189,12 @@ export const JavaExecView: React.FC<Props> = ({
   const [envOpen, setEnvOpen] = useState(false);
 
   // Shared execution environment & parameters
-  const [parentMode, setParentMode] = useState<JavaExecUiParentMode>('tccl');
+  const [parentMode, setParentMode] = useState<JavaExecWorkbenchParentMode>('tccl');
   const [selectedJarIds, setSelectedJarIds] = useState<string[]>([]);
   const [manualJarIds, setManualJarIds] = useState('');
   const [parentLoaderId, setParentLoaderId] = useState('');
   const [objectHandle, setObjectHandle] = useState('');
+  const [autoStub, setAutoStub] = useState(true);
   const [targetRelease, setTargetRelease] = useState<string>('auto');
   const [timeoutMS, setTimeoutMS] = useState('10000');
   const [methodName, setMethodName] = useState('');
@@ -240,9 +249,11 @@ export const JavaExecView: React.FC<Props> = ({
   }, [site.id]);
 
   const selectPanel = useCallback(
-    (next: JavaExecPanelId, action?: string) => {
+    (next: JavaExecWorkbenchTab, action?: string) => {
       setPanel(next);
-      onPanelChange?.(next, action);
+      if (next !== 'secrets') {
+        onPanelChange?.(next, action);
+      }
     },
     [onPanelChange]
   );
@@ -253,6 +264,11 @@ export const JavaExecView: React.FC<Props> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialPanel]);
+
+  useEffect(() => {
+    if (offlineCachedMode) return;
+    void api.syncLegacyJavaScriptedPlugins().catch(() => {});
+  }, [offlineCachedMode]);
 
   useEffect(() => {
     if (!bridgeTarget || bridgeTarget.nonce === lastBridgeNonceRef.current) return;
@@ -274,8 +290,16 @@ export const JavaExecView: React.FC<Props> = ({
       const nextHandle = bridgeTarget.objectHandle?.trim() ?? '';
       setObjectHandle(nextHandle);
       if (bridgeTarget.loaderId) {
-        setParentMode('loader');
         setParentLoaderId(bridgeTarget.loaderId);
+      } else if (!nextHandle) {
+        setParentLoaderId('');
+      }
+      if (nextHandle) {
+        setParentMode('object');
+      } else if (bridgeTarget.loaderId) {
+        setParentMode('loader');
+      } else {
+        setParentMode((prev) => (prev === 'object' ? 'tccl' : prev));
       }
       setInfoNotice({
         message: nextHandle
@@ -361,7 +385,10 @@ export const JavaExecView: React.FC<Props> = ({
     if (actionHandledRef.current) return;
     actionHandledRef.current = true;
 
-    const resolved = resolveJavaExecInitialAction(panel, initialAction);
+    const resolved = resolveJavaExecInitialAction(
+      panel === 'secrets' ? 'code' : panel,
+      initialAction
+    );
     if (resolved.targetPanel !== panel) {
       setPanel(resolved.targetPanel);
     }
@@ -393,17 +420,42 @@ export const JavaExecView: React.FC<Props> = ({
     setPendingSubAction(null);
   }, []);
 
+  const hasLiveObjectHandle = codeMode === 'source' && objectHandle.trim().length > 0;
+  const effectiveParentMode: JavaExecWorkbenchParentMode =
+    parentMode === 'object' && !hasLiveObjectHandle
+      ? parentLoaderId.trim()
+        ? 'loader'
+        : 'tccl'
+      : parentMode;
+
+  const handleClearObjectHandle = useCallback(() => {
+    setObjectHandle('');
+    setParentMode((prev) =>
+      prev === 'object' ? (parentLoaderId.trim() ? 'loader' : 'tccl') : prev
+    );
+  }, [parentLoaderId]);
+
   // Derived parent spec and validation
-  const resolvedParent = useMemo(
-    () =>
-      buildJavaExecParentSpec({
-        mode: parentMode,
-        jarIds: selectedJarIds,
-        manualJarIds,
-        loaderId: parentLoaderId,
-      }),
-    [manualJarIds, parentLoaderId, parentMode, selectedJarIds]
-  );
+  const resolvedParent = useMemo<{
+    spec: JavaExecParentSpec | null;
+    error?: 'missing_jar_ids' | 'missing_loader_id';
+  }>(() => {
+    if (parentMode === 'object') {
+      if (codeMode === 'source' && objectHandle.trim().length > 0) {
+        return { spec: { kind: 'object' } };
+      }
+      const fallbackLoader = parentLoaderId.trim();
+      return fallbackLoader
+        ? { spec: { kind: 'loader', loader_id: fallbackLoader } }
+        : { spec: { kind: 'tccl' } };
+    }
+    return buildJavaExecParentSpec({
+      mode: parentMode,
+      jarIds: selectedJarIds,
+      manualJarIds,
+      loaderId: parentLoaderId,
+    });
+  }, [codeMode, manualJarIds, objectHandle, parentLoaderId, parentMode, selectedJarIds]);
 
   const effectiveSelectedJarIds = useMemo(
     () => parseJarIdList(manualJarIds, selectedJarIds),
@@ -498,6 +550,7 @@ export const JavaExecView: React.FC<Props> = ({
         source: codeSource,
         source_name: codeSourceFileName || undefined,
         target_release: targetRel > 0 ? targetRel : undefined,
+        auto_stub: autoStub,
         parent_jar_id:
           parentMode === 'jars' && effectiveSelectedJarIds.length === 1
             ? effectiveSelectedJarIds[0]
@@ -533,6 +586,7 @@ export const JavaExecView: React.FC<Props> = ({
       }
     }
   }, [
+    autoStub,
     codeSource,
     codeSourceFileName,
     controlsDisabled,
@@ -571,6 +625,7 @@ export const JavaExecView: React.FC<Props> = ({
         params: parsedParams.params,
         parent: resolvedParent.spec,
         object_handle: objectHandle.trim() || undefined,
+        auto_stub: autoStub,
         target_release: targetRel > 0 ? targetRel : undefined,
         timeout_ms: Number.isFinite(timeoutVal) && timeoutVal > 0 ? timeoutVal : undefined,
       });
@@ -597,6 +652,7 @@ export const JavaExecView: React.FC<Props> = ({
     }
   }, [
     argsText,
+    autoStub,
     codeSource,
     codeSourceFileName,
     controlsDisabled,
@@ -693,11 +749,15 @@ export const JavaExecView: React.FC<Props> = ({
           ? { kind: 'jars' as const, jar_ids: effectiveSelectedJarIds }
           : parentMode === 'loader' && parentLoaderId.trim()
             ? { kind: 'loader' as const, loader_id: parentLoaderId.trim() }
-            : parentMode === 'system'
-              ? { kind: 'target_system' as const }
-              : parentMode === 'tccl'
-                ? { kind: 'target_tccl' as const }
-                : { kind: 'jdk_only' as const };
+            : parentMode === 'object'
+              ? parentLoaderId.trim()
+                ? { kind: 'loader' as const, loader_id: parentLoaderId.trim() }
+                : { kind: 'target_tccl' as const }
+              : parentMode === 'system'
+                ? { kind: 'target_system' as const }
+                : parentMode === 'tccl'
+                  ? { kind: 'target_tccl' as const }
+                  : { kind: 'jdk_only' as const };
       const env = await api.javaExecJARLoad(site.id, {
         action: 'load_memory',
         artifact_id: targetArtifactId,
@@ -832,6 +892,7 @@ export const JavaExecView: React.FC<Props> = ({
         label: k,
         type: 'string',
         defaultValue: v,
+        options: '',
         required: false,
       })
     );
@@ -848,23 +909,39 @@ export const JavaExecView: React.FC<Props> = ({
       return;
     }
     const targetRel = targetRelease === 'auto' ? 0 : Number.parseInt(targetRelease, 10) || 0;
+    const savedParentSpec: JavaExecParentSpec =
+      resolvedParent.spec?.kind === 'object'
+        ? parentLoaderId.trim()
+          ? { kind: 'loader', loader_id: parentLoaderId.trim() }
+          : { kind: 'tccl' }
+        : (resolvedParent.spec ?? { kind: 'tccl' });
     try {
       await api.createJavaScriptedPlugin({
         name: trimmedName,
         description: scriptDesc.trim(),
         source: codeSource,
         method: scriptMethod.trim() || undefined,
-        parent_spec: resolvedParent.spec ?? { kind: 'tccl' },
+        parent_spec: savedParentSpec,
         target_release: targetRel > 0 ? targetRel : 0,
         args_schema: scriptParams
           .filter((row) => row.key.trim().length > 0)
-          .map((row) => ({
-            key: row.key.trim(),
-            label: row.label.trim() || row.key.trim(),
-            type: row.type,
-            default: row.defaultValue.trim() || undefined,
-            required: row.required || undefined,
-          })),
+          .map((row) => {
+            const parsedOptions =
+              row.type === 'select'
+                ? row.options
+                    .split(',')
+                    .map((opt) => opt.trim())
+                    .filter((opt) => opt.length > 0)
+                : undefined;
+            return {
+              key: row.key.trim(),
+              label: row.label.trim() || row.key.trim(),
+              type: row.type,
+              default: row.defaultValue.trim() || undefined,
+              required: row.required || undefined,
+              ...(parsedOptions && parsedOptions.length > 0 ? { options: parsedOptions } : {}),
+            };
+          }),
       });
       notifyScriptedPluginsChanged();
       setSaveScriptOpen(false);
@@ -980,7 +1057,7 @@ export const JavaExecView: React.FC<Props> = ({
   );
   const recommendedRel = targetEnv.recommendedTargetRelease;
 
-  const navTabs = useMemo<JavaWorkbenchNavTab<JavaExecPanelId>[]>(
+  const navTabs = useMemo<JavaWorkbenchNavTab<JavaExecWorkbenchTab>[]>(
     () => [
       {
         id: 'code',
@@ -1000,6 +1077,12 @@ export const JavaExecView: React.FC<Props> = ({
         label: t('je.tab_native'),
         icon: Wrench01Icon,
         testId: 'java-exec-tab-native',
+      },
+      {
+        id: 'secrets',
+        label: t('je.tab_secrets'),
+        icon: Settings01Icon,
+        testId: 'java-exec-tab-secrets',
       },
     ],
     [jarHandles.length, t]
@@ -1044,6 +1127,8 @@ export const JavaExecView: React.FC<Props> = ({
       { value: 'jar', label: t('je.panel_jar') },
       { value: 'jna', label: t('je.panel_jna') },
       { value: 'native', label: t('je.panel_native') },
+      { value: 'instrument', label: t('je.history_filter_instrument') },
+      { value: 'secrets', label: t('je.history_filter_secrets') },
       { value: 'probe', label: t('je.panel_probe') },
     ],
     [t]
@@ -1074,7 +1159,7 @@ export const JavaExecView: React.FC<Props> = ({
 
   const activeCompile = snippetRunResult?.compile ?? compileResult;
   const parentSummaryLabel = useMemo(() => {
-    switch (parentMode) {
+    switch (effectiveParentMode) {
       case 'tccl':
         return t('je.parent_tccl_short');
       case 'system':
@@ -1087,8 +1172,10 @@ export const JavaExecView: React.FC<Props> = ({
         return parentLoaderId.trim()
           ? t('je.parent_loader_id_tab')
           : `${t('je.parent_loader_id_tab')}*`;
+      case 'object':
+        return t('je.parent_object_short');
     }
-  }, [effectiveSelectedJarIds.length, parentLoaderId, parentMode, t]);
+  }, [effectiveParentMode, effectiveSelectedJarIds.length, parentLoaderId, t]);
 
   const activeRunOutput = useMemo(() => {
     if (codeMode === 'source' && snippetRunResult) {
@@ -1099,6 +1186,8 @@ export const JavaExecView: React.FC<Props> = ({
         result: snippetRunResult.result,
         stdout: snippetRunResult.stdout ?? snippetRunResult.buffered_output ?? '',
         stderr: snippetRunResult.stderr ?? '',
+        stdoutTruncated: Boolean(snippetRunResult.stdout_truncated),
+        stderrTruncated: Boolean(snippetRunResult.stderr_truncated),
         exceptionClass: snippetRunResult.exception_class,
         exceptionMessage: snippetRunResult.exception_message,
         stackTrace: snippetRunResult.stack_trace,
@@ -1115,11 +1204,17 @@ export const JavaExecView: React.FC<Props> = ({
         result: bytecodeRunResult.result,
         stdout: bytecodeRunResult.stdout || '',
         stderr: bytecodeRunResult.stderr || '',
+        stdoutTruncated: Boolean(bytecodeRunResult.stdout_truncated),
+        stderrTruncated: Boolean(bytecodeRunResult.stderr_truncated),
         exceptionClass: bytecodeRunResult.exception_class,
         exceptionMessage: bytecodeRunResult.exception_message,
         stackTrace: bytecodeRunResult.stack_trace,
         timedOut: false,
-        truncated: bytecodeRunResult.truncated,
+        truncated: Boolean(
+          bytecodeRunResult.truncated ||
+          bytecodeRunResult.stdout_truncated ||
+          bytecodeRunResult.stderr_truncated
+        ),
         chunkedUpload: bytecodeRunResult.chunked_upload,
       };
     }
@@ -1138,7 +1233,7 @@ export const JavaExecView: React.FC<Props> = ({
 
   return (
     <>
-      <JavaWorkbenchShell<JavaExecPanelId>
+      <JavaWorkbenchShell<JavaExecWorkbenchTab>
         testId="java-exec-view"
         tabs={navTabs}
         activeTab={panel}
@@ -1177,6 +1272,13 @@ export const JavaExecView: React.FC<Props> = ({
         }
         labels={shellLabels}
       >
+        <JavaExecInstrumentBar
+          key={site.id}
+          siteId={site.id}
+          offlineCachedMode={offlineCachedMode}
+          onEnvelope={handlePanelEnvelope}
+          onError={setErrorBanner}
+        />
         {infoNotice && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-status-ok-border bg-status-ok-subtle px-3 py-2 text-xs text-status-ok-fg">
             <div className="flex items-center gap-2">
@@ -1272,7 +1374,7 @@ export const JavaExecView: React.FC<Props> = ({
                   {t('je.code_import_file')}
                 </Button>
 
-                {codeMode === 'source' && objectHandle.trim().length > 0 && (
+                {hasLiveObjectHandle && (
                   <div
                     className="flex items-center gap-2 rounded-md border border-border bg-muted px-2 py-1 text-xs"
                     data-testid="java-exec-object-handle-badge"
@@ -1284,8 +1386,9 @@ export const JavaExecView: React.FC<Props> = ({
                       type="button"
                       size="xs"
                       variant="ghost"
+                      disabled={controlsDisabled}
                       data-testid="java-exec-object-handle-clear"
-                      onClick={() => setObjectHandle('')}
+                      onClick={handleClearObjectHandle}
                     >
                       {t('je.object_handle_clear')}
                     </Button>
@@ -1520,7 +1623,7 @@ export const JavaExecView: React.FC<Props> = ({
                       <SegmentedControl
                         size="sm"
                         disabled={controlsDisabled}
-                        value={parentMode}
+                        value={effectiveParentMode}
                         onValueChange={(next) => {
                           setParentMode(next);
                           if (next === 'jars' && jarHandles.length === 0 && !offlineCachedMode) {
@@ -1546,10 +1649,18 @@ export const JavaExecView: React.FC<Props> = ({
                         <SegmentedControlItem value="loader" data-testid="java-exec-parent-loader">
                           {t('je.parent_loader_id_tab')}
                         </SegmentedControlItem>
+                        {hasLiveObjectHandle && (
+                          <SegmentedControlItem
+                            value="object"
+                            data-testid="java-exec-parent-object"
+                          >
+                            {t('je.parent_object_short')}
+                          </SegmentedControlItem>
+                        )}
                       </SegmentedControl>
                     </Field>
 
-                    {parentMode === 'jars' && (
+                    {effectiveParentMode === 'jars' && (
                       <div className="flex flex-col gap-2">
                         {jarHandles.length > 0 ? (
                           <div
@@ -1606,7 +1717,7 @@ export const JavaExecView: React.FC<Props> = ({
                       </div>
                     )}
 
-                    {parentMode === 'loader' && (
+                    {effectiveParentMode === 'loader' && (
                       <Field>
                         <FieldLabel htmlFor="je-parent-loader-id">
                           {t('je.parent_loader_id_label')}
@@ -1617,7 +1728,12 @@ export const JavaExecView: React.FC<Props> = ({
                           className="font-mono"
                           disabled={controlsDisabled}
                           value={parentLoaderId}
-                          onChange={(e) => setParentLoaderId(e.target.value)}
+                          onChange={(e) => {
+                            if (parentMode === 'object') {
+                              setParentMode('loader');
+                            }
+                            setParentLoaderId(e.target.value);
+                          }}
                           placeholder={t('je.parent_loader_id_ph')}
                           data-testid="java-exec-parent-loader-id"
                         />
@@ -1678,6 +1794,25 @@ export const JavaExecView: React.FC<Props> = ({
                       </Field>
                     </div>
 
+                    {codeMode === 'source' && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-background px-3 py-2">
+                        <div className="flex flex-col gap-1">
+                          <span className="text-xs font-medium text-foreground">
+                            {t('je.auto_stub_label')}
+                          </span>
+                          <span className="text-2xs text-muted-foreground">
+                            {t('je.auto_stub_hint')}
+                          </span>
+                        </div>
+                        <Switch
+                          checked={autoStub}
+                          onCheckedChange={setAutoStub}
+                          disabled={controlsDisabled}
+                          data-testid="java-exec-auto-stub-switch"
+                        />
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <Field>
                         <FieldLabel htmlFor="je-args">{t('je.snippet_args')}</FieldLabel>
@@ -1690,25 +1825,6 @@ export const JavaExecView: React.FC<Props> = ({
                           onChange={(e) => setArgsText(e.target.value)}
                         />
                       </Field>
-                      {codeMode === 'source' && objectHandle.trim().length > 0 && (
-                        <div
-                          className="flex items-center gap-2 rounded-md border border-border bg-muted px-2 py-1 text-xs"
-                          data-testid="java-exec-object-handle-badge"
-                        >
-                          <span className="font-mono text-foreground">
-                            {t('je.object_handle_bound', { handle: objectHandle.trim() })}
-                          </span>
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            data-testid="java-exec-object-handle-clear"
-                            onClick={() => setObjectHandle('')}
-                          >
-                            {t('je.object_handle_clear')}
-                          </Button>
-                        </div>
-                      )}
 
                       {codeMode === 'source' && (
                         <Field>
@@ -1855,9 +1971,16 @@ export const JavaExecView: React.FC<Props> = ({
                     data-testid="java-exec-result-stdout"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-3xs font-medium text-muted-foreground">
-                        {t('je.result_stdout')}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-3xs font-medium text-muted-foreground">
+                          {t('je.result_stdout')}
+                        </span>
+                        {activeRunOutput.stdoutTruncated && (
+                          <Badge variant="destructive" className="text-3xs">
+                            <span className="truncate">{t('je.truncated_badge')}</span>
+                          </Badge>
+                        )}
+                      </div>
                       {activeRunOutput.stdout && (
                         <Button
                           type="button"
@@ -1891,9 +2014,16 @@ export const JavaExecView: React.FC<Props> = ({
                     data-testid="java-exec-result-stderr"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-3xs font-medium text-muted-foreground">
-                        {t('je.result_stderr')}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-3xs font-medium text-muted-foreground">
+                          {t('je.result_stderr')}
+                        </span>
+                        {activeRunOutput.stderrTruncated && (
+                          <Badge variant="destructive" className="text-3xs">
+                            <span className="truncate">{t('je.truncated_badge')}</span>
+                          </Badge>
+                        )}
+                      </div>
                       {activeRunOutput.stderr && (
                         <Button
                           type="button"
@@ -2047,6 +2177,30 @@ export const JavaExecView: React.FC<Props> = ({
                   </div>
                 )}
 
+                {(activeCompile.generated_stub_classes?.length ?? 0) > 0 && (
+                  <div
+                    className="flex flex-col gap-1 rounded-md border border-status-info-border bg-status-info-subtle p-2 text-2xs text-status-info-fg"
+                    data-testid="java-exec-generated-stubs"
+                  >
+                    <div className="flex flex-wrap items-center gap-2 font-semibold">
+                      <span>
+                        {t('je.stub_classes_badge', {
+                          count: activeCompile.generated_stub_classes!.length,
+                          ms: activeCompile.stub_fetch_ms ?? 0,
+                        })}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1 font-mono text-3xs">
+                      <span className="text-muted-foreground">{t('je.stub_classes_list')}:</span>
+                      {activeCompile.generated_stub_classes!.map((stubName) => (
+                        <Badge key={stubName} variant="outline" className="font-mono text-3xs">
+                          <span>{stubName}</span>
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {activeCompile.diagnostics.length > 0 && (
                   <div className="flex flex-col gap-1">
                     <span className="font-semibold text-foreground">
@@ -2161,6 +2315,18 @@ export const JavaExecView: React.FC<Props> = ({
             )}
           </div>
         )}
+
+        {/* MAIN VIEW 4: SECRETS & REDIS */}
+        {panel === 'secrets' && (
+          <JavaExecSecretsPanel
+            key={site.id}
+            siteId={site.id}
+            offlineCachedMode={offlineCachedMode}
+            onEnvelope={handlePanelEnvelope}
+            onError={setErrorBanner}
+            onAfterRun={() => void loadHistory(historyFilter)}
+          />
+        )}
       </JavaWorkbenchShell>
 
       <JavaExecConfirmDialog
@@ -2241,7 +2407,14 @@ export const JavaExecView: React.FC<Props> = ({
                   onClick={() =>
                     setScriptParams((prev) => [
                       ...prev,
-                      { key: '', label: '', type: 'string', defaultValue: '', required: false },
+                      {
+                        key: '',
+                        label: '',
+                        type: 'string',
+                        defaultValue: '',
+                        options: '',
+                        required: false,
+                      },
                     ])
                   }
                 >
@@ -2311,6 +2484,9 @@ export const JavaExecView: React.FC<Props> = ({
                         <NativeSelectOption value="boolean">
                           {t('je.script_param_type_boolean')}
                         </NativeSelectOption>
+                        <NativeSelectOption value="select">
+                          {t('je.script_param_type_select')}
+                        </NativeSelectOption>
                       </NativeSelect>
                       <Input
                         size="sm"
@@ -2344,6 +2520,21 @@ export const JavaExecView: React.FC<Props> = ({
                       >
                         <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
                       </Button>
+                      {row.type === 'select' && (
+                        <Input
+                          size="sm"
+                          className="font-mono sm:col-span-full"
+                          aria-label={t('je.script_plugin_param_options')}
+                          placeholder={t('je.script_plugin_param_options')}
+                          data-testid={`java-exec-script-param-options-${idx}`}
+                          value={row.options}
+                          onChange={(e) => {
+                            const next = scriptParams.slice();
+                            next[idx] = { ...row, options: e.target.value };
+                            setScriptParams(next);
+                          }}
+                        />
+                      )}
                     </div>
                   ))}
                 </ScrollArea>

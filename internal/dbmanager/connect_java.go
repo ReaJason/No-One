@@ -33,6 +33,9 @@ func buildJavaConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error
 		}
 	}
 	oracleAddrMode, oracleLoginMode := cfg.EffectiveOracleOptions()
+	if driver == "" && cfg.Java != nil && cfg.Java.PoolLocator != nil {
+		driver = strings.TrimSpace(cfg.Java.PoolLocator.DriverClass)
+	}
 	if driver == "" && len(spec.JavaDrivers) > 0 {
 		driver = spec.JavaDrivers[0]
 	}
@@ -54,6 +57,25 @@ func buildJavaConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error
 		QueryTimeoutMS:   cfg.QueryTimeoutMS,
 		ReadOnly:         cfg.ReadOnly,
 		PreviewBytes:     DefaultPreviewBytes,
+	}
+
+	if cfg.Java != nil && cfg.Java.BorrowFromPool {
+		out.BorrowFromPool = true
+		if cfg.Java.PoolLocator != nil {
+			loc := cfg.Java.PoolLocator.Normalized()
+			out.PoolSourceType = loc.SourceType
+			out.PoolContextLabel = loc.ContextLabel
+			out.PoolBeanName = loc.BeanName
+			out.PoolClass = loc.PoolClass
+			out.PoolJDBCURL = loc.JDBCURL
+			out.PoolIdentityHash = loc.IdentityHash
+		}
+		if cfg.URLOverride != "" {
+			out.URL = cfg.URLOverride
+		} else if out.PoolJDBCURL != "" {
+			out.URL = out.PoolJDBCURL
+		}
+		return out, nil
 	}
 
 	connectSec := max(1, (cfg.ConnectTimeoutMS+999)/1000)

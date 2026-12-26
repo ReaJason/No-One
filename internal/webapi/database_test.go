@@ -242,7 +242,7 @@ func TestDatabaseWebAPICRUDHistorySavedQueriesAndOpsec(t *testing.T) {
 		t.Fatalf("delete connection status = %d: %s", delRec.Code, delRec.Body.String())
 	}
 
-	// 8. Verify database engines preset endpoints and route counts (34 database / 169 total).
+	// 8. Verify database engines preset endpoints and route counts (34 database / 237 total).
 	engRec := reqJSON(http.MethodGet, "/api/database/engines?runtime=nodejs", nil)
 	if engRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/database/engines status = %d: %s", engRec.Code, engRec.Body.String())
@@ -261,8 +261,8 @@ func TestDatabaseWebAPICRUDHistorySavedQueriesAndOpsec(t *testing.T) {
 	if dbRoutes != 34 {
 		t.Fatalf("database WebAPI routes = %d, want 34", dbRoutes)
 	}
-	if got := len(srv.Routes()); got != 232 {
-		t.Fatalf("total WebAPI routes = %d, want 232", got)
+	if got := len(srv.Routes()); got != 237 {
+		t.Fatalf("total WebAPI routes = %d, want 237", got)
 	}
 
 	// 9. Verify inspect-site route rejects malformed JSON and nonexistent sites cleanly.

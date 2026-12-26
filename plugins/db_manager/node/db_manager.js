@@ -1,11 +1,5 @@
 'use strict';
 
-/**
- * NoOne Database Manager Plugin (db.manager v1.0.0) for Node.js 16+.
- * Zero external dependencies. Supports built-in MySQL v10 & PostgreSQL v3 wire protocols,
- * SQLite CLI, and optional explicit target database CLIs.
- */
-
 const net = require('net');
 const crypto = require('crypto');
 const zlib = require('zlib');
@@ -1644,7 +1638,7 @@ async function openMysqlConn(spec, deadline) {
       server: {
         product: isMaria ? 'MariaDB' : 'MySQL',
         version: conn.serverVersion,
-        driver: 'noone-mysql-wire',
+        driver: 'node-mysql-wire',
         driver_version: '1.0.0',
         backend: 'mysql_wire',
       },
@@ -2544,7 +2538,7 @@ async function openPgConn(spec, deadline) {
       server: {
         product,
         version: ver,
-        driver: 'noone-pg-wire',
+        driver: 'node-pg-wire',
         driver_version: '1.0.0',
         backend: 'pg_wire',
       },
@@ -3551,8 +3545,8 @@ async function runWireAction(action, spec, args, t0) {
             if (session.backend === 'mysql_wire') await session.conn.queryText('START TRANSACTION', 0, 256, 4096, deadline);
             else await session.conn.simpleQuery('BEGIN', 0, 256, 4096, deadline);
           } else if (useSavepoint) {
-            if (session.backend === 'mysql_wire') await session.conn.queryText('SAVEPOINT noone_batch', 0, 256, 4096, deadline);
-            else await session.conn.simpleQuery('SAVEPOINT noone_batch', 0, 256, 4096, deadline);
+            if (session.backend === 'mysql_wire') await session.conn.queryText('SAVEPOINT sp_batch', 0, 256, 4096, deadline);
+            else await session.conn.simpleQuery('SAVEPOINT sp_batch', 0, 256, 4096, deadline);
           }
           const results = [];
           let totalAff = 0;
@@ -3593,8 +3587,8 @@ async function runWireAction(action, spec, args, t0) {
               if (session.backend === 'mysql_wire') await session.conn.queryText('COMMIT', 0, 256, 4096, deadline);
               else await session.conn.simpleQuery('COMMIT', 0, 256, 4096, deadline);
             } else if (useSavepoint) {
-              if (session.backend === 'mysql_wire') await session.conn.queryText('RELEASE SAVEPOINT noone_batch', 0, 256, 4096, deadline);
-              else await session.conn.simpleQuery('RELEASE SAVEPOINT noone_batch', 0, 256, 4096, deadline);
+              if (session.backend === 'mysql_wire') await session.conn.queryText('RELEASE SAVEPOINT sp_batch', 0, 256, 4096, deadline);
+              else await session.conn.simpleQuery('RELEASE SAVEPOINT sp_batch', 0, 256, 4096, deadline);
             }
           } catch (batchErr) {
             if (batchErr && batchErr.failedIndex === undefined && currentIdx >= 0) {
@@ -3607,8 +3601,8 @@ async function runWireAction(action, spec, args, t0) {
               } catch (_) {}
             } else if (useSavepoint) {
               try {
-                if (session.backend === 'mysql_wire') await session.conn.queryText('ROLLBACK TO SAVEPOINT noone_batch', 0, 256, 4096, Math.max(deadline, Date.now() + 2000));
-                else await session.conn.simpleQuery('ROLLBACK TO SAVEPOINT noone_batch', 0, 256, 4096, Math.max(deadline, Date.now() + 2000));
+                if (session.backend === 'mysql_wire') await session.conn.queryText('ROLLBACK TO SAVEPOINT sp_batch', 0, 256, 4096, Math.max(deadline, Date.now() + 2000));
+                else await session.conn.simpleQuery('ROLLBACK TO SAVEPOINT sp_batch', 0, 256, 4096, Math.max(deadline, Date.now() + 2000));
               } catch (_) {}
             }
             throw batchErr;
@@ -3641,8 +3635,8 @@ async function runWireAction(action, spec, args, t0) {
           if (session.backend === 'mysql_wire') await session.conn.queryText('START TRANSACTION', 0, 256, 4096, deadline);
           else await session.conn.simpleQuery('BEGIN', 0, 256, 4096, deadline);
         } else if (useSavepoint) {
-          if (session.backend === 'mysql_wire') await session.conn.queryText('SAVEPOINT noone_aff', 0, 256, 4096, deadline);
-          else await session.conn.simpleQuery('SAVEPOINT noone_aff', 0, 256, 4096, deadline);
+          if (session.backend === 'mysql_wire') await session.conn.queryText('SAVEPOINT sp_aff', 0, 256, 4096, deadline);
+          else await session.conn.simpleQuery('SAVEPOINT sp_aff', 0, 256, 4096, deadline);
         }
 
         let res;
@@ -3665,8 +3659,8 @@ async function runWireAction(action, spec, args, t0) {
             if (session.backend === 'mysql_wire') await session.conn.queryText('COMMIT', 0, 256, 4096, deadline);
             else await session.conn.simpleQuery('COMMIT', 0, 256, 4096, deadline);
           } else if (useSavepoint) {
-            if (session.backend === 'mysql_wire') await session.conn.queryText('RELEASE SAVEPOINT noone_aff', 0, 256, 4096, deadline);
-            else await session.conn.simpleQuery('RELEASE SAVEPOINT noone_aff', 0, 256, 4096, deadline);
+            if (session.backend === 'mysql_wire') await session.conn.queryText('RELEASE SAVEPOINT sp_aff', 0, 256, 4096, deadline);
+            else await session.conn.simpleQuery('RELEASE SAVEPOINT sp_aff', 0, 256, 4096, deadline);
           }
         } catch (execErr) {
           if (startedTx) {
@@ -3676,8 +3670,8 @@ async function runWireAction(action, spec, args, t0) {
             } catch (_) {}
           } else if (useSavepoint) {
             try {
-              if (session.backend === 'mysql_wire') await session.conn.queryText('ROLLBACK TO SAVEPOINT noone_aff', 0, 256, 4096, Math.max(deadline, Date.now() + 2000));
-              else await session.conn.simpleQuery('ROLLBACK TO SAVEPOINT noone_aff', 0, 256, 4096, Math.max(deadline, Date.now() + 2000));
+              if (session.backend === 'mysql_wire') await session.conn.queryText('ROLLBACK TO SAVEPOINT sp_aff', 0, 256, 4096, Math.max(deadline, Date.now() + 2000));
+              else await session.conn.simpleQuery('ROLLBACK TO SAVEPOINT sp_aff', 0, 256, 4096, Math.max(deadline, Date.now() + 2000));
             } catch (_) {}
           }
           throw execErr;

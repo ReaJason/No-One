@@ -344,12 +344,19 @@ type cachedPluginPayload struct {
 	payload   []byte
 }
 
+type loadedJarMeta struct {
+	sha256       string
+	diskPath     string
+	parentJarIDs []string
+}
+
 type cachedPluginClient struct {
 	keyHash               string
 	ep                    string
 	javaPayloads          map[string]cachedPluginPayload
 	probedJavaContainer   string
 	probedJavaLayers      []string
+	probedJakarta         *bool
 	dotnetPayloads        map[string]cachedPluginPayload
 	probedDotNetContainer string
 	probedDotNetLayers    []string
@@ -358,6 +365,7 @@ type cachedPluginClient struct {
 	loadedJarBytes        map[string][]byte
 	loadedJarSHA          map[string]string
 	loadedJarDiskPath     map[string]string
+	loadedJarMeta         map[string]*loadedJarMeta
 	pendingJarUploads     map[string]*pendingJarUploadSession
 }
 
@@ -863,10 +871,14 @@ func (s *Service) inspectJavaContainerAllLayers(ctx context.Context, site *store
 			extras = append(extras, layerSnap)
 		}
 	}
-	if len(extras) == 0 {
-		return primarySnap, nil
+	base := primarySnap
+	if len(extras) > 0 {
+		base = javacontainer.MergeSnapshots(primarySnap, extras...)
 	}
-	return javacontainer.MergeSnapshots(primarySnap, extras...), nil
+	if ctxFilter == "" {
+		base = s.MergeJavaContainerWithInstrumentTransformers(ctx, site, keys, pc, base)
+	}
+	return base, nil
 }
 
 // siteConnectionPreferences loads classified endpoint routing for a site.
@@ -1077,6 +1089,10 @@ func Open(opts Options) (*Service, error) {
 	if err := svc.syncBuiltinTrafficProfiles(context.Background()); err != nil {
 		_ = svc.Close()
 		return nil, fmt.Errorf("sync builtin traffic profiles: %w", err)
+	}
+	if err := svc.ensureBuiltinJavaScriptedPlugins(context.Background()); err != nil {
+		_ = svc.Close()
+		return nil, fmt.Errorf("seed builtin java scripted plugins: %w", err)
 	}
 	svc.topologyWriteMu.Lock()
 	_ = svc.rebuildTopologySnapshotLocked(context.Background(), nil)
@@ -5923,30 +5939,54 @@ func (s *Service) RemoveJavaComponent(ctx context.Context, actor Actor, siteID s
 		isAuxLayer = true
 	}
 
-	payload, entry, err := s.resolveJavaContainerVariantPayload(site, keys, targetSlot, targetVariant)
-	if err != nil {
-		s.logActivityWithDetails(ctx, actor, "java.container.remove", site.ID, targetLabel, "allow", errorCodeOf(err), &store.ActivityDetails{
-			Summary:   "Java container component removal failed to resolve layer artifact",
-			Params:    params,
-			AuthScope: authScope,
-			Result:    errorResultDetails(err),
-		})
-		return nil, err
+	var resp *javacontainer.SnapshotResponse
+	handledViaInstrumentHost := false
+	if norm.Type == "transformer" && s.HasActiveJavaExecHost(site.ID) {
+		instResp, instErr := s.RemoveJavaInstrumentTransformer(reqCtx, site, keys, pc, norm)
+		if instErr == nil {
+			resp = instResp
+			handledViaInstrumentHost = true
+		} else {
+			jcErr, isJCErr := errors.AsType[*javacontainer.Error](instErr)
+			if !isJCErr || (jcErr.Code != "instrumentation_required" && jcErr.Code != "capability_unavailable" && jcErr.Code != "component_not_found") {
+				s.recordJavaContainerHistory(site.ID, "remove", targetLabel, nil, instErr)
+				s.logActivityWithDetails(ctx, actor, "java.container.remove", site.ID, targetLabel, "allow", errorCodeOf(instErr), &store.ActivityDetails{
+					Summary:   "Java container component removal failed",
+					Params:    params,
+					AuthScope: authScope,
+					Result:    errorResultDetails(instErr),
+				})
+				return nil, instErr
+			}
+		}
 	}
 
-	cli := javacontainer.NewLayerClient(pc, targetSlot, payload, entry, isAuxLayer)
-	resp, err := cli.Remove(reqCtx, norm)
-	if err != nil {
-		s.recordJavaContainerHistory(site.ID, "remove", targetLabel, nil, err)
-		s.logActivityWithDetails(ctx, actor, "java.container.remove", site.ID, targetLabel, "allow", errorCodeOf(err), &store.ActivityDetails{
-			Summary:   "Java container component removal failed",
-			Params:    params,
-			AuthScope: authScope,
-			Result:    errorResultDetails(err),
-		})
-		return nil, err
+	if !handledViaInstrumentHost {
+		payload, entry, err := s.resolveJavaContainerVariantPayload(site, keys, targetSlot, targetVariant)
+		if err != nil {
+			s.logActivityWithDetails(ctx, actor, "java.container.remove", site.ID, targetLabel, "allow", errorCodeOf(err), &store.ActivityDetails{
+				Summary:   "Java container component removal failed to resolve layer artifact",
+				Params:    params,
+				AuthScope: authScope,
+				Result:    errorResultDetails(err),
+			})
+			return nil, err
+		}
+
+		cli := javacontainer.NewLayerClient(pc, targetSlot, payload, entry, isAuxLayer)
+		resp, err = cli.Remove(reqCtx, norm)
+		if err != nil {
+			s.recordJavaContainerHistory(site.ID, "remove", targetLabel, nil, err)
+			s.logActivityWithDetails(ctx, actor, "java.container.remove", site.ID, targetLabel, "allow", errorCodeOf(err), &store.ActivityDetails{
+				Summary:   "Java container component removal failed",
+				Params:    params,
+				AuthScope: authScope,
+				Result:    errorResultDetails(err),
+			})
+			return nil, err
+		}
 	}
-	if isAuxLayer || len(target.JavaLayers) > 0 {
+	if isAuxLayer || len(target.JavaLayers) > 0 || handledViaInstrumentHost {
 		if merged, merr := s.inspectJavaContainerAllLayers(reqCtx, site, keys, pc, target, javacontainer.InspectRequest{ContextPath: norm.FilterCtx}); merr == nil && merged != nil {
 			merged.Removed = resp.Removed
 			merged.DurationMS += resp.DurationMS
@@ -6658,6 +6698,7 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 				clear(cached.loadedJarBytes)
 				clear(cached.loadedJarSHA)
 				clear(cached.loadedJarDiskPath)
+				clear(cached.loadedJarMeta)
 				closeAndClearPendingJarUploadsLocked(cached)
 			case javaexec.SnippetPluginID:
 				delete(cached.javaPayloads, pid)
@@ -6670,6 +6711,7 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 				clear(cached.loadedJarBytes)
 				clear(cached.loadedJarSHA)
 				clear(cached.loadedJarDiskPath)
+				clear(cached.loadedJarMeta)
 				closeAndClearPendingJarUploadsLocked(cached)
 			case javaexec.JNAPluginID:
 				delete(cached.javaPayloads, pid)
@@ -6741,7 +6783,8 @@ func (s *Service) unloadJavaExecHostLayersAndReclaimIfEmpty(
 					luMap["remaining_layers"] == "0" &&
 					luMap["active_jars"] == "0" &&
 					luMap["active_uploads"] == "0" &&
-					luMap["active_tools"] == "0"
+					luMap["active_tools"] == "0" &&
+					(luMap["active_object_handles"] == "" || luMap["active_object_handles"] == "0")
 			} else {
 				hostEmptyReported = false
 			}
@@ -6776,6 +6819,7 @@ func (s *Service) unloadJavaExecHostLayersAndReclaimIfEmpty(
 			clear(cached.loadedJarBytes)
 			clear(cached.loadedJarSHA)
 			clear(cached.loadedJarDiskPath)
+			clear(cached.loadedJarMeta)
 			closeAndClearPendingJarUploadsLocked(cached)
 		}
 		s.mu.Unlock()
@@ -6800,6 +6844,20 @@ func execBytecodeParentKind(args map[string]string) string {
 		return ""
 	}
 	return strings.ToLower(rawParent)
+}
+
+func execBytecodeParentJarIDs(args map[string]string) []string {
+	var list []string
+	if v := strings.TrimSpace(args["parent_jar_ids"]); v != "" {
+		list = append(list, v)
+	}
+	if rawParent := strings.TrimSpace(args["parent"]); strings.HasPrefix(rawParent, "{") {
+		var parsed javaexec.ParentSpec
+		if json.Unmarshal([]byte(rawParent), &parsed) == nil {
+			list = append(list, parsed.EffectiveJarIDs()...)
+		}
+	}
+	return javaexec.SplitJarIDRefs(args["parent_jar_id"], list)
 }
 
 func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string, in ExecSitePluginInput) (*ExecSitePluginResponse, error) {
@@ -7171,30 +7229,77 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	bytecodeOnHost := parentNeedsHost || (bid == assets.PluginIDBytecodeLoader && !hasInlinePayload && strings.EqualFold(site.Runtime, "java") && hostResident)
 	memDumpOnHost := bid == assets.PluginIDMemoryDump && !hasInlinePayload && strings.EqualFold(site.Runtime, "java")
 	rpcTimeoutMS := timeoutMS
+	var bytecodeAuthScope *store.ActivityAuthScope
 	if pid == assets.PluginIDBytecodeLoader {
 		rpcTimeoutMS = timeoutMS + 4000
+		bytecodeAuthScope = s.buildActivityAuthScope(ctx, actor, site.ID, ScopePluginManage, nil)
+		allowedRoots := allowedRootsFromScope(bytecodeAuthScope)
+		if len(allowedRoots) > 0 {
+			args["allowed_roots"] = []byte(strings.Join(allowedRoots, "\n"))
+		}
 		actionVal := strings.ToLower(strings.TrimSpace(in.Args["action"]))
 		if actionVal == "" || actionVal == "exec" || actionVal == "invoke" || actionVal == "run" {
 			args["timeout_ms"] = []byte(strconv.FormatUint(uint64(timeoutMS), 10))
-			if bytecodeParentKind == "jar" || bytecodeParentKind == "jars" {
-				rawJarRef := firstNonEmpty(strings.TrimSpace(in.Args["parent_jar_id"]), strings.TrimSpace(in.Args["parent_jar_ids"]))
-				if rawJarRef != "" {
-					jarIDs := javaexec.SplitJarIDRefs(rawJarRef, nil)
-					if len(jarIDs) > 0 {
-						args["parent_jar_id"] = []byte(strings.Join(jarIDs, ","))
-						if args["expected_parent_jar_sha256"] == nil {
-							shas := make([]string, len(jarIDs))
-							hasSHA := false
-							for i, jid := range jarIDs {
-								if expectedSHA := s.lookupLoadedJarSHA(site.ID, jid); expectedSHA != "" {
-									shas[i] = expectedSHA
-									hasSHA = true
-								}
-							}
-							if hasSHA {
-								args["expected_parent_jar_sha256"] = []byte(strings.Join(shas, ","))
+			jarIDs := execBytecodeParentJarIDs(in.Args)
+			if bytecodeParentKind == "jar" || bytecodeParentKind == "jars" || (bytecodeParentKind == "" && len(jarIDs) > 0 && len(allowedRoots) > 0) {
+				if args["parent_kind"] == nil && bytecodeParentKind != "" {
+					args["parent_kind"] = []byte(bytecodeParentKind)
+				}
+				if len(jarIDs) > 0 {
+					args["parent_jar_id"] = []byte(strings.Join(jarIDs, ","))
+					shas := make([]string, len(jarIDs))
+					hasSHA := false
+					for i, jid := range jarIDs {
+						if len(allowedRoots) > 0 {
+							if cerr := s.checkCachedDiskJarAllowedRoots(site.ID, jid, allowedRoots); cerr != nil {
+								trace.add("error", "error", "Bytecode parent JAR outside allowed_roots", map[string]any{
+									"jar_id":        jid,
+									"error_code":    errorCodeOf(cerr),
+									"error_message": cerr.Error(),
+								})
+								recordRejectedExec(jid, "Java bytecode parent JAR outside allowed_roots", bytecodeAuthScope, map[string]any{"parent_jar_id": jid}, cerr)
+								s.recordMirroredBytecodeExecHistory(site.ID, actor, pluginVer, trace.runID, in.Args, nil, cerr)
+								return nil, cerr
 							}
 						}
+						expectedSHA := s.lookupLoadedJarSHA(site.ID, jid)
+						if len(allowedRoots) > 0 && (expectedSHA == "" || !s.isKnownAllowedJarHandle(site.ID, jid, allowedRoots)) {
+							hostSHA, herr := s.lookupParentJarSHAFromHost(reqCtx, site, keys, pc, jid, allowedRoots)
+							if herr != nil {
+								code := errorCodeOf(herr)
+								trace.add("error", "error", "Bytecode parent JAR validation failed", map[string]any{
+									"jar_id":        jid,
+									"error_code":    code,
+									"error_message": herr.Error(),
+								})
+								if code == "path_not_allowed" {
+									recordRejectedExec(jid, "Java bytecode parent JAR outside allowed_roots", bytecodeAuthScope, map[string]any{"parent_jar_id": jid}, herr)
+								} else {
+									execReqRecord["run_log"] = trace.logs()
+									s.recordPluginActionHistory(site.ID, "exec", pid, pluginVer, 0, execReqRecord, nil, herr)
+									s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, jid, "allow", code, &store.ActivityDetails{
+										Summary:    "Java bytecode parent JAR validation failed",
+										Params:     execParams,
+										TargetPath: jid,
+										AuthScope:  bytecodeAuthScope,
+										Result:     errorResultDetails(herr),
+										HighRisk:   true,
+									})
+								}
+								s.recordMirroredBytecodeExecHistory(site.ID, actor, pluginVer, trace.runID, in.Args, nil, herr)
+								return nil, herr
+							}
+							if hostSHA != "" {
+								expectedSHA = hostSHA
+							}
+						}
+						if expectedSHA != "" {
+							shas[i] = expectedSHA
+							hasSHA = true
+						}
+					}
+					if args["expected_parent_jar_sha256"] == nil && hasSHA {
+						args["expected_parent_jar_sha256"] = []byte(strings.Join(shas, ","))
 					}
 				}
 			}
@@ -7341,6 +7446,19 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		outMap["inline_included"] = "0"
 		outMap["inline_skipped_reason"] = "non_body_response_carrier"
 		delete(outMap, "image_base64")
+	}
+	if pid == assets.PluginIDBytecodeLoader && outMap["ok"] == "0" && outMap["error_code"] == "path_not_allowed" {
+		pErr := &javaexec.Error{
+			Code:    "path_not_allowed",
+			Message: firstNonEmpty(outMap["error_message"], "path outside allowed_roots"),
+		}
+		trace.add("response", "error", "Bytecode execution denied outside allowed_roots", map[string]any{
+			"error_code":    "path_not_allowed",
+			"error_message": pErr.Message,
+		})
+		recordRejectedExec(pid, "Java bytecode execution denied outside allowed_roots", bytecodeAuthScope, nil, pErr)
+		s.recordMirroredBytecodeExecHistory(site.ID, actor, pluginVer, trace.runID, in.Args, nil, pErr)
+		return nil, pErr
 	}
 	effectivePluginID := resp.PluginID
 	effectivePluginVer := resp.PluginVer
@@ -8111,4 +8229,14 @@ func minInt64(a, b int64) int64 {
 		return a
 	}
 	return b
+}
+
+// SetCodeExecLayerOverrideForTest overrides code-exec layer payload resolution during tests
+// and returns a restore callback.
+func SetCodeExecLayerOverrideForTest(fn func(layerID string) ([]byte, error)) func() {
+	prev := resolveCodeExecLayerOverride
+	resolveCodeExecLayerOverride = fn
+	return func() {
+		resolveCodeExecLayerOverride = prev
+	}
 }

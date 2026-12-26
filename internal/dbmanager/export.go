@@ -751,7 +751,7 @@ func stripPaginationHelperColumn(family string, cols []ColumnMeta, rows [][]any)
 	if name == "" {
 		name = strings.ToLower(strings.TrimSpace(cols[last].Name))
 	}
-	if name != "noone_rn" {
+	if name != "_rn" && name != "noone_rn" {
 		return cols, rows
 	}
 	trimmedCols := cols[:last]

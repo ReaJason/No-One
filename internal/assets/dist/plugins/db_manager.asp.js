@@ -1,6 +1,3 @@
-// NoOne Database Manager Plugin (db.manager v1.0.0) for Classic ASP (Strict ES3 JScript).
-// Uses ADODB.Connection and ADODB.Command for stateless database operations.
-
 if (action === "close") { return true; }
 if (action !== "exec") { return false; }
 
@@ -416,14 +413,14 @@ function comBinToBytes(val, maxBytes) {
             return { bytes: out, size: sz, truncated: sz > maxBytes };
         } catch (e) {
             throw {
-                _nooneCode: "exec_failed",
+                _errCode: "exec_failed",
                 message: "binary stream conversion failed: " + String((e && (e.message || e.description)) ? (e.message || e.description) : e)
             };
         } finally {
             try { if (stm) { stm.Close(); } } catch (ce) {}
         }
     }
-    throw { _nooneCode: "exec_failed", message: "ADODB.Stream unavailable for binary conversion" };
+    throw { _errCode: "exec_failed", message: "ADODB.Stream unavailable for binary conversion" };
 }
 
 function bytesToComBin(arr) {
@@ -908,7 +905,7 @@ try {
                                 rawVal = fld.Value;
                             } catch (ve1) {
                                 throw {
-                                    _nooneCode: "exec_failed",
+                                    _errCode: "exec_failed",
                                     message: "failed to read binary column " + columns[fi].name + ": " + String((ve1 && (ve1.message || ve1.description)) ? (ve1.message || ve1.description) : ve1)
                                 };
                             }
@@ -924,7 +921,7 @@ try {
                                     rawVal = fld.Value;
                                 } catch (ve2) {
                                     throw {
-                                        _nooneCode: "exec_failed",
+                                        _errCode: "exec_failed",
                                         message: "failed to read binary column " + columns[fi].name + ": " + String((ve2 && (ve2.message || ve2.description)) ? (ve2.message || ve2.description) : ve2)
                                     };
                                 }
@@ -980,7 +977,7 @@ try {
                 if (usedBytes + rowBytes > byteBudget) {
                     if (rows.length === 0) {
                         throw {
-                            _nooneCode: "result_too_large",
+                            _errCode: "result_too_large",
                             message: "single row exceeds response byte budget (" + byteBudget + " bytes)"
                         };
                     }
@@ -1130,9 +1127,9 @@ try {
         try { conn.RollbackTrans(); } catch (rb2) {}
     }
     var failIdx = currentBatchIdx >= 0 ? currentBatchIdx : null;
-    if (ex && ex._nooneCode) {
+    if (ex && ex._errCode) {
         try { if (conn) { conn.Close(); } } catch (ce5a) {}
-        return fail(ex._nooneCode, ex.message || ex._nooneCode, "", "", failIdx);
+        return fail(ex._errCode, ex.message || ex._errCode, "", "", failIdx);
     }
     var mapped = extractAdoError(conn, ex, "exec_failed");
     try { if (conn) { conn.Close(); } } catch (ce5) {}

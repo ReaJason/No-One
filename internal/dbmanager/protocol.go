@@ -39,6 +39,7 @@ type ActionParams struct {
 	Libs            []string
 	TimeoutMS       int
 	ReadOnly        bool
+	AllowedRoots    []string
 }
 
 func BuildPluginArgs(p ActionParams) map[string]any {
@@ -139,6 +140,17 @@ func BuildPluginArgs(p ActionParams) map[string]any {
 	args["to"] = to
 	if p.ReadOnly {
 		args["ro"] = true
+	}
+	if len(p.AllowedRoots) > 0 {
+		roots := make([]any, 0, len(p.AllowedRoots))
+		for _, r := range p.AllowedRoots {
+			if trimmed := strings.TrimSpace(r); trimmed != "" {
+				roots = append(roots, trimmed)
+			}
+		}
+		if len(roots) > 0 {
+			args["allowed_roots"] = roots
+		}
 	}
 	return args
 }

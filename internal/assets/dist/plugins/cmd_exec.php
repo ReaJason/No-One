@@ -1,8 +1,4 @@
 <?php
-/**
- * NoOne Official Command Execution Plugin (cmd.exec v1.0.0) for PHP 5.3 - 8.x.
- * Automatically inspects disable_functions and selects the safest available execution backend.
- */
 return function ($action, $args) {
     if ($action === 'close') return array();
     if ($action !== 'exec') throw new InvalidArgumentException('unsupported action: ' . $action);

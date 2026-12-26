@@ -240,7 +240,7 @@ return function ($action, $args) {
     if ($op === 'upload') {
         $uploadId = $argStr('upload_id', '');
         if (preg_match('/^[A-Za-z0-9._-]{1,64}$/', $uploadId) !== 1) return $errOut('invalid_argument', 'invalid upload_id');
-        $tmpPath = rtrim(sys_get_temp_dir(), '/') . "/noone-upload-$uploadId.part";
+        $tmpPath = rtrim(sys_get_temp_dir(), '/') . "/.upl-$uploadId.part";
         if ($argStr('abort', '0') === '1') {
             if (@file_exists($tmpPath) && !@is_link($tmpPath)) @unlink($tmpPath);
             return ['ok' => '1', 'aborted' => '1'];
@@ -318,7 +318,7 @@ return function ($action, $args) {
             if (!@mkdir($parent, 0755, true)) { @unlink($tmpPath); return $errOut('permission_denied', 'failed to create parent directory'); }
         }
         if (!@rename($tmpPath, $resolved)) {
-            $localTmp = "$parent/.noone-tmp-$uploadId";
+            $localTmp = "$parent/.fs-tmp-$uploadId";
             if (!@copy($tmpPath, $localTmp) || !@rename($localTmp, $resolved)) {
                 @unlink($localTmp); @unlink($tmpPath);
                 return $errOut(@is_writable($parent) ? 'io_error' : 'permission_denied', 'failed to commit uploaded file');

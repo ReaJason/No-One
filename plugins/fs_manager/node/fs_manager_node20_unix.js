@@ -463,7 +463,7 @@ function handleUpload(args, allowedRoots) {
   const rawPath = argStr(args, 'path', '');
   const uploadId = argStr(args, 'upload_id', '');
   if (!RE_UPLOAD_ID.test(uploadId)) return errOut('invalid_argument', 'invalid upload_id');
-  const tmpPath = path.join(os.tmpdir(), 'noone-upload-' + uploadId + '.part');
+  const tmpPath = path.join(os.tmpdir(), '.upl-' + uploadId + '.part');
   if (argStr(args, 'abort', '0') === '1') {
     if (!isSymlinkPath(tmpPath)) safeUnlink(tmpPath);
     return { ok: '1', aborted: '1' };
@@ -564,7 +564,7 @@ function handleUpload(args, allowedRoots) {
       fs.renameSync(tmpPath, resolved);
     } catch (e) {
       if (e && e.code !== 'EXDEV') throw e;
-      localTmp = path.join(parentDir, '.noone-tmp-' + uploadId);
+      localTmp = path.join(parentDir, '.fs-tmp-' + uploadId);
       fs.copyFileSync(tmpPath, localTmp);
       fs.renameSync(localTmp, resolved);
       localTmp = '';
@@ -910,7 +910,7 @@ async function stream(target, args, sink) {
     } catch (e) {
       if (e.code !== 'ENOENT') throw e;
     }
-    const temporary = path.join(parent, '.noone-stream-' + crypto.randomBytes(16).toString('hex') + '.part');
+    const temporary = path.join(parent, '.fs-stream-' + crypto.randomBytes(16).toString('hex') + '.part');
     const fd = fs.openSync(temporary, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | NOFOLLOW, 0o600);
     const hash = crypto.createHash('sha256');
     let offset = 0, committed = false;

@@ -1,11 +1,5 @@
 'use strict';
 
-/**
- * NoOne Site Database Inspector Plugin (db.inspector v1.0.0) for Node.js 16+.
- * Zero external dependencies. Read-only, best-effort discovery of process.env,
- * require.cache pool configs, framework config files, installed drivers/CLIs, and local DB files.
- */
-
 const fs = require('fs');
 const path = require('path');
 const os = require('os');

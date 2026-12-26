@@ -357,6 +357,11 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/java-exec/native/probe":                     {http.MethodPost, "/api/sites/missing-site/java-exec/native/probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-exec/native/shellcode":                 {http.MethodPost, "/api/sites/missing-site/java-exec/native/shellcode", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-exec/native/pe":                        {http.MethodPost, "/api/sites/missing-site/java-exec/native/pe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-exec/instrument/status":                {http.MethodPost, "/api/sites/missing-site/java-exec/instrument/status", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-exec/instrument":                       {http.MethodPost, "/api/sites/missing-site/java-exec/instrument", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-exec/secrets":                          {http.MethodPost, "/api/sites/missing-site/java-exec/secrets", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-exec/redis/read":                       {http.MethodPost, "/api/sites/missing-site/java-exec/redis/read", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-exec/redis/exec":                       {http.MethodPost, "/api/sites/missing-site/java-exec/redis/exec", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/java-exec/history":                           {http.MethodGet, "/api/sites/missing-site/java-exec/history", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/java-exec/artifacts/{artifactId}":            {http.MethodGet, "/api/sites/missing-site/java-exec/artifacts/missing-art", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/cache/summary":                               {http.MethodGet, "/api/sites/missing-site/cache/summary", "", "", http.StatusNotFound, "not_found"},
@@ -1072,6 +1077,21 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/java-exec/native/pe": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/native/pe", []byte(`{"payload_path":"/tmp/missing.exe"}`), "application/json")
 		},
+		"POST /api/sites/{id}/java-exec/instrument/status": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/instrument/status", []byte(`{}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-exec/instrument": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/instrument", []byte(`{"action":"bootstrap"}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-exec/secrets": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/secrets", []byte(`{}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-exec/redis/read": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/redis/read", []byte(`{"command":"PING"}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-exec/redis/exec": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/redis/exec", []byte(`{"command":"SET","args":["k","v"]}`), "application/json")
+		},
 		"POST /api/sites/{id}/http-repeater": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/http-repeater", []byte(`{"method":"GET","url":"http://127.0.0.1:8080/health"}`), "application/json")
 		},
@@ -1474,6 +1494,11 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/java-exec/native/probe",
 		"POST /api/sites/{id}/java-exec/native/shellcode",
 		"POST /api/sites/{id}/java-exec/native/pe",
+		"POST /api/sites/{id}/java-exec/instrument/status",
+		"POST /api/sites/{id}/java-exec/instrument",
+		"POST /api/sites/{id}/java-exec/secrets",
+		"POST /api/sites/{id}/java-exec/redis/read",
+		"POST /api/sites/{id}/java-exec/redis/exec",
 		"POST /api/sites/{id}/http-repeater",
 		"POST /api/sites/{id}/http-downloads",
 		"POST /api/sites/{id}/http-downloads/probe",

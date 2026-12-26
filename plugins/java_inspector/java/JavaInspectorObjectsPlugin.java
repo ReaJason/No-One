@@ -1,5 +1,6 @@
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.lang.management.ManagementFactory;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -22,9 +23,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.zip.GZIPOutputStream;
+import javax.management.MBeanInfo;
+import javax.management.MBeanOperationInfo;
+import javax.management.MBeanServer;
+import javax.management.ObjectName;
 
 /**
- * NoOne Java Runtime Inspector objects layer plugin (java.inspector.objects)
+ * Java Runtime Inspector objects layer plugin (java.inspector.objects)
  * for Java 5+ (bytecode 49.0).
  *
  * Actions: roots, search, inspect.
@@ -38,7 +43,19 @@ public final class JavaInspectorObjectsPlugin {
     private static final int MAX_OBJECT_HANDLES = 256;
     private static final long OBJECT_HANDLE_TTL_MS = 10L * 60L * 1000L;
     private static final String HANDLE_HEX = "0123456789abcdef";
+    private static final String DIAGNOSTIC_COMMAND_MBEAN = "com.sun.management:type=DiagnosticCommand";
     private static final SecureRandom HANDLE_RANDOM = new SecureRandom();
+    private static volatile boolean initStateHandlesResolved;
+    private static volatile int initStateMode;
+    private static volatile Object initStateSunUnsafe;
+    private static volatile Method initStateSunMethod;
+    private static volatile Object initStateJdkUnsafe;
+    private static volatile Method initStateJdkMethod;
+    private static volatile Object initStateInternalUnsafe;
+    private static volatile Object initStateShouldBeInitializedHandle;
+    private static volatile Method initStateInvokeWithArguments;
+    private static volatile MBeanServer initStateDiagnosticServer;
+    private static volatile ObjectName initStateDiagnosticName;
     private volatile Object hostBridge;
     private final Map localObjectHandles = new LinkedHashMap(64, 0.75f, true);
 
@@ -52,7 +69,13 @@ public final class JavaInspectorObjectsPlugin {
             if (ctx.length >= 2) this.hostBridge = ctx[1];
             return true;
         }
-        if ("close".equals(action)) return true;
+        if ("close".equals(action)) {
+            synchronized (localObjectHandles) {
+                localObjectHandles.clear();
+            }
+            this.hostBridge = null;
+            return true;
+        }
         if (!"exec".equals(action)) return false;
         if (ctx.length < 3 || !(ctx[1] instanceof Map) || !(ctx[2] instanceof Map)) return false;
         runExec((Map) ctx[1], (Map) ctx[2]);
@@ -946,7 +969,7 @@ public final class JavaInspectorObjectsPlugin {
             } catch (Throwable ignored) {}
             try {
                 Class clCls = findLoadedClassSafe(tccl, "org.springframework.web.context.ContextLoader");
-                if (clCls != null) {
+                if (clCls != null && checkClassInitializedState(clCls) == 1) {
                     Object curCtx = getStaticField(clCls, "currentContext");
                     if (curCtx != null) registerSpringContext(curCtx, "", springContexts, seenSpring);
                     Object perThread = getStaticField(clCls, "currentContextPerThread");
@@ -1339,6 +1362,215 @@ public final class JavaInspectorObjectsPlugin {
         }
     }
 
+    private static int checkClassInitializedState(Class cls) {
+        if (cls == null || cls.isPrimitive() || cls.isArray()) return 1;
+        ensureClassInitStateHandles();
+        int mode = initStateMode;
+        if (mode == 1) {
+            int st = invokeShouldBeInitialized(initStateSunMethod, initStateSunUnsafe, cls);
+            if (st >= 0) return st;
+        } else if (mode == 2) {
+            int st = invokeShouldBeInitialized(initStateJdkMethod, initStateJdkUnsafe, cls);
+            if (st >= 0) return st;
+        } else if (mode == 3) {
+            int st = invokeShouldBeInitializedHandle(cls);
+            if (st >= 0) return st;
+        }
+        if (mode == 0) return -1;
+        return checkClassInitializedStateViaVmClasses(cls);
+    }
+
+    private static void ensureClassInitStateHandles() {
+        if (initStateHandlesResolved) return;
+        synchronized (JavaInspectorObjectsPlugin.class) {
+            if (initStateHandlesResolved) return;
+            try {
+                try {
+                    Class sunUnsafeClass = Class.forName("sun.misc.Unsafe", false, null);
+                    Field f = sunUnsafeClass.getDeclaredField("theUnsafe");
+                    f.setAccessible(true);
+                    Object unsafe = f.get(null);
+                    if (unsafe != null) {
+                        Method m = sunUnsafeClass.getMethod("shouldBeInitialized", new Class[] { Class.class });
+                        Object res = m.invoke(unsafe, new Object[] { JavaInspectorObjectsPlugin.class });
+                        if (res instanceof Boolean) {
+                            initStateSunUnsafe = unsafe;
+                            initStateSunMethod = m;
+                            initStateMode = 1;
+                            return;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+
+                try {
+                    Class jdkUnsafeClass = Class.forName("jdk.internal.misc.Unsafe", false, null);
+                    Field f = jdkUnsafeClass.getDeclaredField("theUnsafe");
+                    f.setAccessible(true);
+                    Object unsafe = f.get(null);
+                    if (unsafe != null) {
+                        Method m = jdkUnsafeClass.getMethod("shouldBeInitialized", new Class[] { Class.class });
+                        m.setAccessible(true);
+                        Object res = m.invoke(unsafe, new Object[] { JavaInspectorObjectsPlugin.class });
+                        if (res instanceof Boolean) {
+                            initStateJdkUnsafe = unsafe;
+                            initStateJdkMethod = m;
+                            initStateMode = 2;
+                            return;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+
+                try {
+                    Class sunUnsafeClass = Class.forName("sun.misc.Unsafe", false, null);
+                    Field uf = sunUnsafeClass.getDeclaredField("theUnsafe");
+                    uf.setAccessible(true);
+                    Object sunUnsafe = uf.get(null);
+                    if (sunUnsafe != null) {
+                        Method baseM = sunUnsafeClass.getMethod("staticFieldBase", new Class[] { Field.class });
+                        Method offsetM = sunUnsafeClass.getMethod("staticFieldOffset", new Class[] { Field.class });
+                        Method getObjM = sunUnsafeClass.getMethod("getObject", new Class[] { Object.class, Long.TYPE });
+                        Object internalUnsafe = readStaticObjectViaUnsafe(
+                                sunUnsafe, baseM, offsetM, getObjM, sunUnsafeClass, "theInternalUnsafe");
+                        Class lookupClass = Class.forName("java.lang.invoke.MethodHandles$Lookup", false, null);
+                        Object lookup = readStaticObjectViaUnsafe(
+                                sunUnsafe, baseM, offsetM, getObjM, lookupClass, "IMPL_LOOKUP");
+                        if (internalUnsafe != null && lookup != null) {
+                            Class methodTypeClass = Class.forName("java.lang.invoke.MethodType", false, null);
+                            Method methodTypeMethod = methodTypeClass.getMethod(
+                                    "methodType", new Class[] { Class.class, Class[].class });
+                            Object methodType = methodTypeMethod.invoke(
+                                    null, new Object[] { Boolean.TYPE, new Class[] { Class.class } });
+                            Method findVirtual = lookupClass.getMethod(
+                                    "findVirtual", new Class[] { Class.class, String.class, methodTypeClass });
+                            Object handle = findVirtual.invoke(
+                                    lookup, new Object[] { internalUnsafe.getClass(), "shouldBeInitialized", methodType });
+                            Class methodHandleClass = Class.forName("java.lang.invoke.MethodHandle", false, null);
+                            Method invokeWithArgs = methodHandleClass.getMethod(
+                                    "invokeWithArguments", new Class[] { Object[].class });
+                            Object res = invokeWithArgs.invoke(
+                                    handle, new Object[] { new Object[] { internalUnsafe, JavaInspectorObjectsPlugin.class } });
+                            if (res instanceof Boolean) {
+                                initStateInternalUnsafe = internalUnsafe;
+                                initStateShouldBeInitializedHandle = handle;
+                                initStateInvokeWithArguments = invokeWithArgs;
+                                initStateMode = 3;
+                                return;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+
+                try {
+                    MBeanServer server = ManagementFactory.getPlatformMBeanServer();
+                    ObjectName name = new ObjectName(DIAGNOSTIC_COMMAND_MBEAN);
+                    if (server.isRegistered(name)) {
+                        MBeanInfo info = server.getMBeanInfo(name);
+                        MBeanOperationInfo[] ops = info != null ? info.getOperations() : null;
+                        if (ops != null) {
+                            for (int i = 0; i < ops.length; i++) {
+                                if ("vmClasses".equals(ops[i].getName())) {
+                                    initStateDiagnosticServer = server;
+                                    initStateDiagnosticName = name;
+                                    initStateMode = 4;
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                initStateMode = 0;
+            } catch (Throwable ignored) {
+                initStateMode = 0;
+            } finally {
+                initStateHandlesResolved = true;
+            }
+        }
+    }
+
+    private static Object readStaticObjectViaUnsafe(Object unsafe, Method baseM, Method offsetM,
+            Method getObjM, Class owner, String fieldName) throws Throwable {
+        Field f = owner.getDeclaredField(fieldName);
+        Object base = baseM.invoke(unsafe, new Object[] { f });
+        Object off = offsetM.invoke(unsafe, new Object[] { f });
+        return getObjM.invoke(unsafe, new Object[] { base, off });
+    }
+
+    private static int invokeShouldBeInitialized(Method m, Object unsafe, Class cls) {
+        if (m == null || unsafe == null) return -1;
+        try {
+            Object res = m.invoke(unsafe, new Object[] { cls });
+            if (res instanceof Boolean) {
+                return ((Boolean) res).booleanValue() ? 0 : 1;
+            }
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+
+    private static int invokeShouldBeInitializedHandle(Class cls) {
+        Object handle = initStateShouldBeInitializedHandle;
+        Object internalUnsafe = initStateInternalUnsafe;
+        Method invokeWithArgs = initStateInvokeWithArguments;
+        if (handle == null || internalUnsafe == null || invokeWithArgs == null) return -1;
+        try {
+            Object res = invokeWithArgs.invoke(
+                    handle, new Object[] { new Object[] { internalUnsafe, cls } });
+            if (res instanceof Boolean) {
+                return ((Boolean) res).booleanValue() ? 0 : 1;
+            }
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+
+    private static int checkClassInitializedStateViaVmClasses(Class cls) {
+        try {
+            MBeanServer server = initStateDiagnosticServer;
+            if (server == null) server = ManagementFactory.getPlatformMBeanServer();
+            ObjectName name = initStateDiagnosticName;
+            if (name == null) name = new ObjectName(DIAGNOSTIC_COMMAND_MBEAN);
+            Object res = server.invoke(name, "vmClasses",
+                    new Object[] { new String[0] },
+                    new String[] { String[].class.getName() });
+            if (res == null) return -1;
+            String text = String.valueOf(res);
+            String[] lines = text.split("\n");
+            String target = cls.getName();
+            int seen = -2;
+            for (int i = 0; i < lines.length; i++) {
+                String trimmed = lines[i].trim();
+                if (!vmClassesLineMatches(trimmed, target)) continue;
+                int state = parseVmClassesState(trimmed);
+                if (seen == -2) {
+                    seen = state;
+                } else if (seen != state) {
+                    return -1;
+                }
+            }
+            return seen == -2 ? -1 : seen;
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+
+    private static boolean vmClassesLineMatches(String trimmedLine, String className) {
+        if (trimmedLine == null || className == null || className.length() == 0) return false;
+        if (trimmedLine.length() < className.length()) return false;
+        if (!trimmedLine.endsWith(className)) return false;
+        if (trimmedLine.length() == className.length()) return true;
+        return Character.isWhitespace(trimmedLine.charAt(trimmedLine.length() - className.length() - 1));
+    }
+
+    private static int parseVmClassesState(String trimmedLine) {
+        String[] parts = trimmedLine.split("\\s+");
+        if (parts.length < 4) return -1;
+        String state = parts[2];
+        if ("fully_initialized".equals(state)) return 1;
+        if ("loaded".equals(state) || "linked".equals(state) || "allocated".equals(state)
+                || "unlinked".equals(state) || "being_initialized".equals(state)
+                || "initialization_error".equals(state) || "uninitialized".equals(state)) {
+            return 0;
+        }
+        return -1;
+    }
+
     private static Object invokeNoArg(Object target, String method) {
         try {
             return target.getClass().getMethod(method, new Class[0]).invoke(target, new Object[0]);
@@ -1410,15 +1642,15 @@ public final class JavaInspectorObjectsPlugin {
 
     private Object[] registerObjectHandle(Object target, String loaderId, String className) {
         if (target == null) return null;
-        if (hostBridge != null) {
-            Object[] meta = new Object[2];
-            try {
-                if (hostBridge.equals(new Object[]{"register_object_handle", target, loaderId, className, meta})) {
-                    return meta;
-                }
-            } catch (Throwable ignored) {}
-        }
-        return registerLocalObjectHandle(target, loaderId, className);
+        Object host = this.hostBridge;
+        if (host == null) return null;
+        Object[] meta = new Object[2];
+        try {
+            if (host.equals(new Object[]{"register_object_handle", target, loaderId, className, meta})) {
+                return meta;
+            }
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     private Object[] registerLocalObjectHandle(Object target, String loaderId, String className) {

@@ -1,9 +1,5 @@
 'use strict';
 
-/**
- * NoOne Official Risk Port Scan Plugin (net.port_scan v1.0.0) for Node.js 16+.
- * Zero external dependencies; uses built-in net module with event-driven concurrent probing.
- */
 const net = require('net');
 const dgram = require('dgram');
 const dns = require('dns');

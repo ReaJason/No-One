@@ -698,16 +698,54 @@ export const JavaExecJarPanel: React.FC<Props> = ({
         {(parentKind === 'jar' || parentKind === 'jars') && (
           <Field>
             <FieldLabel htmlFor="jar-parent-id">{t('je.parent_jar_id_label')}</FieldLabel>
-            <Input
-              id="jar-parent-id"
-              value={parentJarIds}
-              onChange={(e) => setParentJarIds(e.target.value)}
-              placeholder={t('je.parent_jars_manual_ph')}
-              aria-label={t('je.parent_jar_id_label')}
-              disabled={controlsDisabled}
-            />
+            <div className="flex flex-col gap-2">
+              {handles.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  {handles.map((h) => {
+                    const currentIds = parentJarIds
+                      .split(/[\s,]+/)
+                      .map((id) => id.trim())
+                      .filter(Boolean);
+                    const selected = currentIds.includes(h.jar_id);
+                    return (
+                      <Button
+                        key={h.jar_id}
+                        type="button"
+                        size="xs"
+                        variant={selected ? 'default' : 'outline'}
+                        disabled={controlsDisabled}
+                        onClick={() => {
+                          const next = selected
+                            ? currentIds.filter((id) => id !== h.jar_id)
+                            : [...currentIds, h.jar_id];
+                          setParentJarIds(next.join(', '));
+                        }}
+                      >
+                        <span className="font-mono">{h.label || h.jar_id}</span>
+                      </Button>
+                    );
+                  })}
+                </div>
+              )}
+              <Input
+                id="jar-parent-id"
+                value={parentJarIds}
+                onChange={(e) => setParentJarIds(e.target.value)}
+                placeholder={t('je.parent_jars_manual_ph')}
+                aria-label={t('je.parent_jar_id_label')}
+                disabled={controlsDisabled}
+              />
+              <span className="text-2xs text-muted-foreground">
+                {t('je.jar_parent_multi_hint')}
+              </span>
+            </div>
           </Field>
         )}
+
+        <div className="flex flex-col gap-1 rounded-md border border-status-info-border bg-status-info-subtle px-3 py-2 text-2xs text-status-info-fg">
+          <span className="font-semibold">{t('je.jar_spi_hint_title')}</span>
+          <span>{t('je.jar_spi_hint_desc')}</span>
+        </div>
 
         {parentKind === 'loader' && (
           <Field>
@@ -908,18 +946,26 @@ export const JavaExecJarPanel: React.FC<Props> = ({
                     </div>
                   </div>
                 ))}
-                {resources.map((rn) => (
-                  <button
-                    key={rn}
-                    type="button"
-                    disabled={controlsDisabled}
-                    data-testid="jar-resource-item"
-                    className="truncate rounded-sm px-2 py-1 text-left font-mono text-2xs text-muted-foreground hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
-                    onClick={() => void handleDescribe(undefined, rn)}
-                  >
-                    {rn}
-                  </button>
-                ))}
+                {resources.map((rn) => {
+                  const isSpi = rn.startsWith('META-INF/services/');
+                  return (
+                    <button
+                      key={rn}
+                      type="button"
+                      disabled={controlsDisabled}
+                      data-testid="jar-resource-item"
+                      className="flex items-center justify-between gap-2 rounded-sm px-2 py-1 text-left font-mono text-2xs text-muted-foreground hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
+                      onClick={() => void handleDescribe(undefined, rn)}
+                    >
+                      <span className="min-w-0 truncate">{rn}</span>
+                      {isSpi && (
+                        <Badge variant="info" className="shrink-0 text-3xs">
+                          <span>{t('je.jar_spi_badge')}</span>
+                        </Badge>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </ScrollArea>
             {described && (

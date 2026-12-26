@@ -595,7 +595,7 @@ lock (BridgeLock){
 object previous=_streamBridge;AssemblyLoadContext previousContext=_bridgeContext;_streamBridge=null;_bridgeContext=null;
 if(previous!=null)try{previous.Equals(new object[]{"shutdown"});}catch{}
 previousContext?.Unload();
-AssemblyLoadContext context=new AssemblyLoadContext("noone-stream-bridge",isCollectible:true);
+AssemblyLoadContext context=new AssemblyLoadContext("stream-bridge",isCollectible:true);
 try {
 using var input=new MemoryStream(payload,writable:false);Assembly assembly=context.LoadFromStream(input);object bridge=Activator.CreateInstance(assembly.GetType(string.IsNullOrEmpty(className)?"NoOneDotNetCoreStreamBridge":className,true));if (!bridge.Equals(new object[]{"init",connector}))throw new InvalidOperationException("stream bridge initialization failed");_bridgeContext=context;_streamBridge=bridge;return true;
 }

@@ -716,10 +716,40 @@ func (cp *CompiledPolicy) isAllowlistMode() bool {
 	return cp.Mode == PolicyModeAllowlist || (cp.Flags&PolicyFlagAllowlistMode) != 0
 }
 
+func normalizePolicyHost(host string) string {
+	trimmed := strings.TrimSpace(host)
+	if trimmed == "" {
+		return ""
+	}
+	if _, err := netip.ParseAddr(trimmed); err == nil {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+		if _, err := netip.ParseAddr(trimmed[1 : len(trimmed)-1]); err == nil {
+			return ""
+		}
+	}
+	trimmed = strings.TrimSuffix(trimmed, ".")
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
 func (cp *CompiledPolicy) checkScopedHostPort(host string, port uint16) error {
-	addr, addrErr := netip.ParseAddr(host)
+	trimmed := strings.TrimSpace(host)
+	addr, addrErr := netip.ParseAddr(trimmed)
 	isIP := addrErr == nil
-	lower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	lower := ""
+	if !isIP {
+		lower = normalizePolicyHost(trimmed)
+	}
 
 	// Deny-first with conjunctive (target AND port) evaluation per rule.
 	for _, r := range cp.ScopedRules {
@@ -781,26 +811,29 @@ func matchScopedRule(r CompiledRule, isIP bool, addr netip.Addr, lowerHost strin
 	if !r.HasTarget {
 		return true
 	}
-	if isIP {
-		if r.V4 != nil {
-			if addr.Is4() || addr.Is4In6() {
-				return matchAnyV4(addr.Unmap().As4(), []IPv4Prefix{*r.V4})
-			}
+	if r.V4 != nil {
+		if !isIP {
 			return false
 		}
-		if r.V6 != nil {
-			if addr.Is4() {
-				return matchAnyV6(addrToMappedV6(addr), []IPv6Prefix{*r.V6})
-			}
-			if addr.Is6() {
-				return matchAnyV6(addr.As16(), []IPv6Prefix{*r.V6})
-			}
+		if addr.Is4() || addr.Is4In6() {
+			return matchAnyV4(addr.Unmap().As4(), []IPv4Prefix{*r.V4})
+		}
+		return false
+	}
+	if r.V6 != nil {
+		if !isIP {
 			return false
+		}
+		if addr.Is4() {
+			return matchAnyV6(addrToMappedV6(addr), []IPv6Prefix{*r.V6})
+		}
+		if addr.Is6() {
+			return matchAnyV6(addr.As16(), []IPv6Prefix{*r.V6})
 		}
 		return false
 	}
 	if r.Domain != nil {
-		return matchDomain(lowerHost, *r.Domain)
+		return lowerHost != "" && matchDomain(lowerHost, *r.Domain)
 	}
 	return false
 }
@@ -823,17 +856,21 @@ func matchPortRanges(port uint16, ranges []PortRange) bool {
 	return false
 }
 
-// CheckIPPort performs deny-first O(N) bitmask matching for an IP address and port.
+// CheckHostIPPort performs endpoint-side deny-first matching combining the target
+// hostname (when non-IP) with the resolved IP address and destination port.
 // For IPv4-mapped IPv6 addresses (::ffff:0:0/96), BOTH IPv4 and IPv6 tables are checked.
-func (cp *CompiledPolicy) CheckIPPort(addr netip.Addr, port uint16) error {
+func (cp *CompiledPolicy) CheckHostIPPort(host string, addr netip.Addr, port uint16) error {
 	if cp == nil {
 		return nil
 	}
+	lowerHost := normalizePolicyHost(host)
 	if len(cp.ScopedRules) > 0 || (cp.Flags&PolicyFlagHasScopedRules) != 0 {
-		return cp.checkScopedIPPort(addr, port)
+		return cp.checkScopedHostIPPort(host, lowerHost, addr, port)
 	}
-	if err := cp.checkPort(port); err != nil {
-		return err
+	for _, r := range cp.DenyPorts {
+		if port >= r.Start && port <= r.End {
+			return &Error{Code: CodeDenied, Message: fmt.Sprintf("target port %d denied by tunnel policy", port)}
+		}
 	}
 
 	isMapped := addr.Is4In6()
@@ -851,23 +888,46 @@ func (cp *CompiledPolicy) CheckIPPort(addr netip.Addr, port uint16) error {
 		v6 = addr.As16()
 	}
 
-	// Deny-first across both tables when IPv4-mapped IPv6.
+	// Deny-first across both IP tables and domain denylist.
 	if checkV4 && matchAnyV4(v4, cp.DenyV4) {
 		return &Error{Code: CodeDenied, Message: fmt.Sprintf("target IP %s denied by IPv4 policy", addr)}
 	}
 	if checkV6 && matchAnyV6(v6, cp.DenyV6) {
 		return &Error{Code: CodeDenied, Message: fmt.Sprintf("target IP %s denied by IPv6 policy", addr)}
 	}
+	if lowerHost != "" {
+		for _, r := range cp.DenyDomains {
+			if matchDomain(lowerHost, r) {
+				return &Error{Code: CodeDenied, Message: fmt.Sprintf("target domain %q denied by tunnel policy", host)}
+			}
+		}
+	}
+
+	strictPort := (cp.Flags & PolicyFlagStrictPortAllowlist) != 0
+	if strictPort || len(cp.AllowPorts) > 0 {
+		if !matchPortRanges(port, cp.AllowPorts) {
+			return &Error{Code: CodeDenied, Message: fmt.Sprintf("target port %d not in tunnel policy allowlist", port)}
+		}
+	}
 
 	strictIP := (cp.Flags & PolicyFlagStrictIPAllowlist) != 0
 	hasIPAllow := len(cp.AllowV4) > 0 || len(cp.AllowV6) > 0
-	if strictIP || hasIPAllow {
+	hasDomainAllow := len(cp.AllowDomains) > 0
+	if strictIP || hasIPAllow || hasDomainAllow {
 		allowed := false
 		if checkV4 && matchAnyV4(v4, cp.AllowV4) {
 			allowed = true
 		}
-		if checkV6 && matchAnyV6(v6, cp.AllowV6) {
+		if !allowed && checkV6 && matchAnyV6(v6, cp.AllowV6) {
 			allowed = true
+		}
+		if !allowed && lowerHost != "" {
+			for _, r := range cp.AllowDomains {
+				if matchDomain(lowerHost, r) {
+					allowed = true
+					break
+				}
+			}
 		}
 		if !allowed {
 			return &Error{Code: CodeDenied, Message: fmt.Sprintf("target IP %s not in tunnel policy allowlist", addr)}
@@ -876,13 +936,24 @@ func (cp *CompiledPolicy) CheckIPPort(addr netip.Addr, port uint16) error {
 	return nil
 }
 
-func (cp *CompiledPolicy) checkScopedIPPort(addr netip.Addr, port uint16) error {
+// CheckIPPort performs deny-first O(N) bitmask matching for an IP address and port.
+// For IPv4-mapped IPv6 addresses (::ffff:0:0/96), BOTH IPv4 and IPv6 tables are checked.
+func (cp *CompiledPolicy) CheckIPPort(addr netip.Addr, port uint16) error {
+	return cp.CheckHostIPPort("", addr, port)
+}
+
+func (cp *CompiledPolicy) checkScopedHostIPPort(rawHost, lowerHost string, addr netip.Addr, port uint16) error {
+	hasIP := addr.IsValid()
+	targetDesc := addr.String()
+	if trimmed := strings.TrimSpace(rawHost); trimmed != "" {
+		targetDesc = trimmed
+	}
 	for _, r := range cp.ScopedRules {
 		if r.Action != "deny" {
 			continue
 		}
-		if matchScopedRule(r, true, addr, "", port) {
-			return &Error{Code: CodeDenied, Message: fmt.Sprintf("target IP %s:%d denied by tunnel policy", addr, port)}
+		if matchScopedRule(r, hasIP, addr, lowerHost, port) {
+			return &Error{Code: CodeDenied, Message: fmt.Sprintf("target %s:%d denied by tunnel policy", targetDesc, port)}
 		}
 	}
 
@@ -891,10 +962,8 @@ func (cp *CompiledPolicy) checkScopedIPPort(addr netip.Addr, port uint16) error 
 	}
 
 	hasTargetAllow := false
-	hasIPAllow := false
-	hasDomainAllow := false
 	hasPortOnlyAllow := false
-	ipAllowMatched := false
+	targetAllowMatched := false
 	portOnlyAllowMatched := false
 	for _, r := range cp.ScopedRules {
 		if r.Action != "allow" {
@@ -902,14 +971,8 @@ func (cp *CompiledPolicy) checkScopedIPPort(addr netip.Addr, port uint16) error 
 		}
 		if r.HasTarget {
 			hasTargetAllow = true
-			if r.V4 != nil || r.V6 != nil {
-				hasIPAllow = true
-				if matchScopedRule(r, true, addr, "", port) {
-					ipAllowMatched = true
-				}
-			}
-			if r.Domain != nil {
-				hasDomainAllow = true
+			if matchScopedRule(r, hasIP, addr, lowerHost, port) {
+				targetAllowMatched = true
 			}
 			continue
 		}
@@ -919,34 +982,16 @@ func (cp *CompiledPolicy) checkScopedIPPort(addr netip.Addr, port uint16) error 
 		}
 	}
 
-	if hasTargetAllow {
-		switch {
-		case hasIPAllow:
-			if !ipAllowMatched {
-				return &Error{Code: CodeDenied, Message: fmt.Sprintf("target IP %s not in tunnel policy allowlist", addr)}
-			}
-		case hasDomainAllow:
-			if (cp.Flags & PolicyFlagStrictIPAllowlist) != 0 {
-				return &Error{Code: CodeDenied, Message: fmt.Sprintf("target IP %s not in tunnel policy allowlist", addr)}
-			}
-			if !hasPortOnlyAllow && (cp.Flags&PolicyFlagStrictPortAllowlist) != 0 && !matchPortRanges(port, cp.AllowPorts) {
-				return &Error{Code: CodeDenied, Message: fmt.Sprintf("target port %d not in tunnel policy allowlist", port)}
-			}
-		default:
-			return &Error{Code: CodeDenied, Message: fmt.Sprintf("target IP %s not in tunnel policy allowlist", addr)}
-		}
-		if hasPortOnlyAllow && !portOnlyAllowMatched {
-			return &Error{Code: CodeDenied, Message: fmt.Sprintf("target port %d not in tunnel policy allowlist", port)}
-		}
+	if hasTargetAllow && !targetAllowMatched {
+		return &Error{Code: CodeDenied, Message: fmt.Sprintf("target %s:%d not in tunnel policy allowlist", targetDesc, port)}
+	}
+	if hasPortOnlyAllow && !portOnlyAllowMatched {
+		return &Error{Code: CodeDenied, Message: fmt.Sprintf("target port %d not in tunnel policy allowlist", port)}
+	}
+	if hasTargetAllow || hasPortOnlyAllow {
 		return nil
 	}
-	if hasPortOnlyAllow {
-		if !portOnlyAllowMatched {
-			return &Error{Code: CodeDenied, Message: fmt.Sprintf("target port %d not in tunnel policy allowlist", port)}
-		}
-		return nil
-	}
-	return &Error{Code: CodeDenied, Message: fmt.Sprintf("target IP %s:%d not in tunnel policy allowlist", addr, port)}
+	return &Error{Code: CodeDenied, Message: fmt.Sprintf("target %s:%d not in tunnel policy allowlist", targetDesc, port)}
 }
 
 func (cp *CompiledPolicy) checkPort(port uint16) error {

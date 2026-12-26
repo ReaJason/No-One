@@ -99,7 +99,7 @@ class NoOneConnector
         $this->e2cMacKey = hash_hmac('sha256', "nnep4/e2c/mac\x01", $prk, true);
         $this->endpointID = $siteBaseID . "\0\0\0\0";
         $this->bootInstanceID = bin2hex(self::randomBytes(8));
-        $this->apcuPrefix = 'noone4:' . get_class($this) . ':' . bin2hex($this->magic) . ':';
+        $this->apcuPrefix = 'rt4:' . substr(hash('sha256', get_class($this) . ':' . $this->magic), 0, 16) . ':';
         $this->pluginCache = array();
         $this->cacheBytes = 0;
         $this->replayRing = array_fill(0, 256, null);

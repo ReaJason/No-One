@@ -1,9 +1,4 @@
 <?php
-/**
- * NoOne Database Manager Plugin (db.manager v1.0.0) for PHP 5.3 - 8.x.
- * Strictly PHP 5.3 compatible syntax (long array syntax, no PHP 5.4+ or PHP 7+ syntax).
- * Stateless request-scoped connections with automatic backend probing and parameter binding.
- */
 return function ($action, $args) {
     if ($action === 'close') {
         return array();

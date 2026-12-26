@@ -79,11 +79,16 @@ import { useDelayedAction, useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
 import {
+  buildJavaExecParentSpec,
+  extractUiParentStateFromSpec,
+  type JavaExecUiParentMode,
+} from '@/lib/javaExecHelpers';
+import {
   SCRIPTED_PLUGINS_CHANGED_EVENT,
   SCRIPTED_PLUGINS_STORAGE_KEY,
   exportScriptedPluginsJson,
-  importScriptedPluginsJson,
   notifyScriptedPluginsChanged,
+  parseScriptedPluginsImportJson,
   type JavaScriptedPlugin,
 } from '@/lib/javaRecipes';
 import { saveFileWithPicker } from '@/lib/saveFile';
@@ -106,6 +111,9 @@ interface EditScriptParamDraft {
   label: string;
   type: PluginArgType;
   defaultValue: string;
+  options: string;
+  placeholder?: string;
+  description?: string;
   required: boolean;
 }
 
@@ -185,6 +193,10 @@ export const PluginsView: React.FC<Props> = ({
   const [editScriptDesc, setEditScriptDesc] = useState('');
   const [editScriptMethod, setEditScriptMethod] = useState('');
   const [editScriptSource, setEditScriptSource] = useState('');
+  const [editScriptParentKind, setEditScriptParentKind] = useState<JavaExecUiParentMode>('tccl');
+  const [editScriptParentLoaderId, setEditScriptParentLoaderId] = useState('');
+  const [editScriptParentJarIds, setEditScriptParentJarIds] = useState('');
+  const [editScriptTargetRelease, setEditScriptTargetRelease] = useState('auto');
   const [editScriptParams, setEditScriptParams] = useState<EditScriptParamDraft[]>([]);
   const [editScriptError, setEditScriptError] = useState('');
   const scriptImportInputRef = useRef<HTMLInputElement | null>(null);
@@ -681,11 +693,14 @@ export const PluginsView: React.FC<Props> = ({
         setExecErrorByPlugin((prev) => ({ ...prev, [targetKey]: env.error_message || '' }));
       }
       setLiveRun(null);
+      await loadPluginsCache();
       onCacheSummaryChange?.();
     } catch (err) {
       if (execAbortRef.current !== controller || controller.signal.aborted) return;
       setExecErrorByPlugin((prev) => ({ ...prev, [targetKey]: formatErrorHint(err) }));
       setLiveRun(null);
+      await loadPluginsCache();
+      onCacheSummaryChange?.();
     } finally {
       if (execAbortRef.current === controller) {
         execAbortRef.current = null;
@@ -701,12 +716,26 @@ export const PluginsView: React.FC<Props> = ({
     setEditScriptDesc(item.description);
     setEditScriptMethod(item.method ?? '');
     setEditScriptSource(item.source);
+    const parentState = extractUiParentStateFromSpec(item.parent_spec);
+    setEditScriptParentKind(parentState.mode);
+    setEditScriptParentLoaderId(parentState.loaderId);
+    setEditScriptParentJarIds(parentState.jarIds.join(', '));
+    setEditScriptTargetRelease(
+      item.target_release && item.target_release > 0 ? String(item.target_release) : 'auto'
+    );
     setEditScriptParams(
       item.args_schema.map((arg) => ({
         key: arg.key,
         label: arg.label,
         type: arg.type,
         defaultValue: arg.default ?? '',
+        options: (arg.options ?? [])
+          .map((opt) => (typeof opt === 'string' ? opt : opt.value))
+          .map((val) => val.trim())
+          .filter((val) => val.length > 0)
+          .join(', '),
+        placeholder: arg.placeholder,
+        description: arg.description,
         required: Boolean(arg.required),
       }))
     );
@@ -721,23 +750,50 @@ export const PluginsView: React.FC<Props> = ({
       setEditScriptError(t('je.script_plugin_name_required'));
       return;
     }
+    const parentBuild = buildJavaExecParentSpec({
+      mode: editScriptParentKind,
+      manualJarIds: editScriptParentJarIds,
+      loaderId: editScriptParentLoaderId,
+    });
+    if (!parentBuild.spec) {
+      setEditScriptError(
+        parentBuild.error === 'missing_loader_id'
+          ? t('je.script_parent_loader_required')
+          : t('je.script_parent_jars_required')
+      );
+      return;
+    }
+    const targetRel =
+      editScriptTargetRelease === 'auto' ? 0 : Number.parseInt(editScriptTargetRelease, 10) || 0;
     try {
       const res = await api.updateJavaScriptedPlugin(editScriptedTarget.id, {
         name: trimmedName,
         description: editScriptDesc.trim(),
         source: editScriptSource,
         method: editScriptMethod.trim() || undefined,
-        parent_spec: editScriptedTarget.parent_spec ?? { kind: 'tccl' },
-        target_release: editScriptedTarget.target_release ?? 0,
+        parent_spec: parentBuild.spec,
+        target_release: targetRel > 0 ? targetRel : 0,
         args_schema: editScriptParams
           .filter((row) => row.key.trim().length > 0)
-          .map((row) => ({
-            key: row.key.trim(),
-            label: row.label.trim() || row.key.trim(),
-            type: row.type,
-            default: row.defaultValue.trim() || undefined,
-            required: row.required || undefined,
-          })),
+          .map((row) => {
+            const parsedOptions =
+              row.type === 'select'
+                ? row.options
+                    .split(',')
+                    .map((opt) => opt.trim())
+                    .filter((opt) => opt.length > 0)
+                : undefined;
+            return {
+              key: row.key.trim(),
+              label: row.label.trim() || row.key.trim(),
+              type: row.type,
+              default: row.defaultValue.trim() || undefined,
+              required: row.required || undefined,
+              placeholder: row.placeholder?.trim() || undefined,
+              description: row.description?.trim() || undefined,
+              ...(parsedOptions && parsedOptions.length > 0 ? { options: parsedOptions } : {}),
+            };
+          }),
       });
       await refreshScriptedPlugins();
       notifyScriptedPluginsChanged();
@@ -798,13 +854,13 @@ export const PluginsView: React.FC<Props> = ({
     if (!file) return;
     try {
       const raw = await file.text();
-      const res = importScriptedPluginsJson(raw, scriptedPlugins);
-      if (res.error) {
+      const parsed = parseScriptedPluginsImportJson(raw);
+      if (parsed.error) {
         pushToast(t('plugins.ext_scripted_import_failed'), 'error', 3200);
         return;
       }
       const imported = await api.importJavaScriptedPlugins(
-        res.plugins.map((item) => ({
+        parsed.plugins.map((item) => ({
           id: item.id,
           name: item.name,
           description: item.description,
@@ -814,15 +870,13 @@ export const PluginsView: React.FC<Props> = ({
           target_release: item.target_release ?? 0,
           args_schema: item.args_schema,
           created_at: item.created_at,
-        }))
+        })),
+        true
       );
       setScriptedPlugins(imported.plugins ?? []);
       notifyScriptedPluginsChanged();
-      pushToast(
-        t('plugins.ext_scripted_imported_toast', { count: imported.imported || res.importedCount }),
-        'success',
-        2400
-      );
+      const appliedCount = (imported.imported ?? 0) + (imported.updated ?? 0);
+      pushToast(t('plugins.ext_scripted_imported_toast', { count: appliedCount }), 'success', 2400);
     } catch {
       pushToast(t('plugins.ext_scripted_import_failed'), 'error', 3200);
     }
@@ -2135,13 +2189,105 @@ export const PluginsView: React.FC<Props> = ({
                   onChange={(e) => setEditScriptDesc(e.target.value)}
                 />
               </Field>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="edit-script-parent-kind">{t('je.parent_loader')}</FieldLabel>
+                  <NativeSelect
+                    id="edit-script-parent-kind"
+                    size="sm"
+                    className="w-full"
+                    data-testid="plugins-edit-script-parent-kind"
+                    value={editScriptParentKind}
+                    onChange={(e) => {
+                      setEditScriptParentKind(e.target.value as JavaExecUiParentMode);
+                      setEditScriptError('');
+                    }}
+                  >
+                    <NativeSelectOption value="tccl">
+                      {t('je.parent_tccl_short')}
+                    </NativeSelectOption>
+                    <NativeSelectOption value="system">
+                      {t('je.parent_system_short')}
+                    </NativeSelectOption>
+                    <NativeSelectOption value="jdk_only">
+                      {t('je.parent_jdk_only_short')}
+                    </NativeSelectOption>
+                    <NativeSelectOption value="loader">
+                      {t('je.parent_loader_id_tab')}
+                    </NativeSelectOption>
+                    <NativeSelectOption value="jars">
+                      {t('je.parent_jars_label')}
+                    </NativeSelectOption>
+                  </NativeSelect>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="edit-script-target-release">
+                    {t('je.target_release')}
+                  </FieldLabel>
+                  <NativeSelect
+                    id="edit-script-target-release"
+                    size="sm"
+                    className="w-full font-mono"
+                    data-testid="plugins-edit-script-target-release"
+                    value={editScriptTargetRelease}
+                    onChange={(e) => setEditScriptTargetRelease(e.target.value)}
+                  >
+                    <NativeSelectOption value="auto">
+                      {t('je.script_target_auto')}
+                    </NativeSelectOption>
+                    {[5, 6, 7, 8, 11, 17, 21].map((rel) => (
+                      <NativeSelectOption key={rel} value={String(rel)}>
+                        {t('je.java_release_option', { release: String(rel) })}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </Field>
+              </div>
+              {editScriptParentKind === 'loader' && (
+                <Field>
+                  <FieldLabel htmlFor="edit-script-parent-loader-id">
+                    {t('je.parent_loader_id_label')}
+                  </FieldLabel>
+                  <Input
+                    id="edit-script-parent-loader-id"
+                    size="sm"
+                    className="font-mono"
+                    data-testid="plugins-edit-script-parent-loader-id"
+                    placeholder={t('je.parent_loader_id_ph')}
+                    value={editScriptParentLoaderId}
+                    onChange={(e) => {
+                      setEditScriptParentLoaderId(e.target.value);
+                      setEditScriptError('');
+                    }}
+                  />
+                </Field>
+              )}
+              {editScriptParentKind === 'jars' && (
+                <Field>
+                  <FieldLabel htmlFor="edit-script-parent-jar-ids">
+                    {t('je.parent_jar_id_label')}
+                  </FieldLabel>
+                  <Input
+                    id="edit-script-parent-jar-ids"
+                    size="sm"
+                    className="font-mono"
+                    data-testid="plugins-edit-script-parent-jar-ids"
+                    placeholder={t('je.parent_jars_manual_ph')}
+                    value={editScriptParentJarIds}
+                    onChange={(e) => {
+                      setEditScriptParentJarIds(e.target.value);
+                      setEditScriptError('');
+                    }}
+                  />
+                </Field>
+              )}
               <Field>
                 <FieldLabel htmlFor="edit-script-source">
                   {t('plugins.ext_scripted_source_label')}
                 </FieldLabel>
                 <Textarea
                   id="edit-script-source"
-                  rows={8}
+                  rows={6}
                   className="font-mono text-xs"
                   value={editScriptSource}
                   onChange={(e) => setEditScriptSource(e.target.value)}
@@ -2162,7 +2308,14 @@ export const PluginsView: React.FC<Props> = ({
                   onClick={() =>
                     setEditScriptParams((prev) => [
                       ...prev,
-                      { key: '', label: '', type: 'string', defaultValue: '', required: false },
+                      {
+                        key: '',
+                        label: '',
+                        type: 'string',
+                        defaultValue: '',
+                        options: '',
+                        required: false,
+                      },
                     ])
                   }
                 >
@@ -2226,6 +2379,9 @@ export const PluginsView: React.FC<Props> = ({
                         <NativeSelectOption value="boolean">
                           {t('je.script_param_type_boolean')}
                         </NativeSelectOption>
+                        <NativeSelectOption value="select">
+                          {t('je.script_param_type_select')}
+                        </NativeSelectOption>
                       </NativeSelect>
                       <Input
                         size="sm"
@@ -2261,6 +2417,21 @@ export const PluginsView: React.FC<Props> = ({
                       >
                         <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
                       </Button>
+                      {row.type === 'select' && (
+                        <Input
+                          size="sm"
+                          className="font-mono sm:col-span-full"
+                          aria-label={t('je.script_plugin_param_options')}
+                          placeholder={t('je.script_plugin_param_options')}
+                          data-testid={`plugins-edit-script-param-options-${idx}`}
+                          value={row.options}
+                          onChange={(e) => {
+                            const next = editScriptParams.slice();
+                            next[idx] = { ...row, options: e.target.value };
+                            setEditScriptParams(next);
+                          }}
+                        />
+                      )}
                     </div>
                   ))}
                 </ScrollArea>

@@ -9,7 +9,7 @@ import java.util.Map;
 import java.util.Iterator;
 
 /**
- * NoOne Official Command Execution Plugin (cmd.exec v1.0.0) for Java 5+ (bytecode 49.0).
+ * Official Command Execution Plugin (cmd.exec v1.0.0) for Java 5+ (bytecode 49.0).
  * Compiles to a SINGLE .class file with ZERO inner/anonymous classes and ZERO lambdas.
  */
 public final class CmdExecPlugin implements Runnable {
@@ -164,14 +164,16 @@ public final class CmdExecPlugin implements Runnable {
         boolean isWin = System.getProperty("os.name", "").toLowerCase().indexOf("win") >= 0;
         List argv = buildCommand(cmd, shell, isWin);
         Process proc = null;
+        InputStream inStd = null;
+        InputStream inErr = null;
         try {
             ProcessBuilder pb = new ProcessBuilder(argv);
             pb.directory(cwdFile);
             proc = pb.start();
             try { proc.getOutputStream().close(); } catch (Throwable ignored) {}
 
-            InputStream inStd = proc.getInputStream();
-            InputStream inErr = proc.getErrorStream();
+            inStd = proc.getInputStream();
+            inErr = proc.getErrorStream();
             ByteArrayOutputStream stdBuf = new ByteArrayOutputStream();
             ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
             CmdExecPlugin pOut = new CmdExecPlugin(inStd, stdBuf, MAX_STDOUT_BYTES);
@@ -210,6 +212,9 @@ public final class CmdExecPlugin implements Runnable {
                     closeQuietly(inErr);
                 }
                 joinReaders(tOut, tErr, 50L);
+            } else {
+                closeQuietly(inStd);
+                closeQuietly(inErr);
             }
 
             byte[] stdBytes = snapshot(stdBuf);
@@ -240,8 +245,15 @@ public final class CmdExecPlugin implements Runnable {
             putStr(out, "duration_ms", String.valueOf(System.currentTimeMillis() - t0));
             putStr(out, "truncated", truncated ? "1" : "0");
         } catch (Throwable t) {
-            if (proc != null) {
+            if (proc != null && !isProcessExited(proc)) {
                 destroyProcess(proc);
+            }
+            if (isWin) {
+                if (inStd != null) closeStreamAsync(inStd);
+                if (inErr != null) closeStreamAsync(inErr);
+            } else {
+                closeQuietly(inStd);
+                closeQuietly(inErr);
             }
             setErr(out, "exec_failed", t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage()));
         }

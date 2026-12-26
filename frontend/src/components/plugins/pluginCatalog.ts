@@ -213,6 +213,7 @@ export function getCustomPlugins(
 
   for (const loaded of data?.plugins ?? []) {
     if (
+      loaded.PluginID.startsWith('script:') ||
       isBuiltinSidebarPlugin(loaded.PluginID) ||
       isExtensionPluginId(loaded.PluginID) ||
       isWorkbenchOwnedPlugin(loaded.PluginID)
@@ -232,6 +233,7 @@ export function getCustomPlugins(
     if (
       !pid ||
       pid === '*' ||
+      pid.startsWith('script:') ||
       isBuiltinSidebarPlugin(pid) ||
       isExtensionPluginId(pid) ||
       isWorkbenchOwnedPlugin(pid)

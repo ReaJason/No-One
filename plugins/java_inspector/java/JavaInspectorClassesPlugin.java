@@ -8,10 +8,16 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.annotation.Annotation;
 import java.lang.management.ManagementFactory;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.GenericArrayType;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
+import java.lang.reflect.TypeVariable;
+import java.lang.reflect.WildcardType;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.security.CodeSource;
@@ -23,6 +29,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -55,9 +62,16 @@ public final class JavaInspectorClassesPlugin {
     private static final int MAX_BYTECODE_CHUNK_BYTES = 196608;
     private static final int MAX_BYTECODE_CHUNK_TOTAL_CAP = 16 * 1024 * 1024;
     private static final int MAX_STATIC_FIELD_PREVIEW_CHARS = 512;
+    private static final int MAX_MEMORY_SNAPSHOTS = 8;
+    private static final long MEMORY_SNAPSHOT_TTL_MS = 60000L;
+    private static final int MAX_STUB_DEPTH = 2;
+    private static final int MAX_STUB_CLASSES = 128;
     private static final char[] HEX = "0123456789abcdef".toCharArray();
     private static final String DIAGNOSTIC_COMMAND_MBEAN = "com.sun.management:type=DiagnosticCommand";
     private volatile Object hostBridge;
+    private final Map memorySnapshots = new LinkedHashMap(8, 0.75f, true);
+    private static volatile boolean methodIsDefaultResolved;
+    private static volatile Method methodIsDefaultHandle;
     private static volatile boolean initStateHandlesResolved;
     private static volatile int initStateMode;
     private static volatile Object initStateSunUnsafe;
@@ -80,14 +94,19 @@ public final class JavaInspectorClassesPlugin {
             if (ctx.length >= 2) this.hostBridge = ctx[1];
             return true;
         }
-        if ("close".equals(action)) return true;
+        if ("close".equals(action)) {
+            synchronized (this.memorySnapshots) {
+                this.memorySnapshots.clear();
+            }
+            return true;
+        }
         if (!"exec".equals(action)) return false;
         if (ctx.length < 3 || !(ctx[1] instanceof Map) || !(ctx[2] instanceof Map)) return false;
-        runExec((Map) ctx[1], (Map) ctx[2], this.hostBridge);
+        runExec(this, (Map) ctx[1], (Map) ctx[2], this.hostBridge);
         return true;
     }
 
-    private static void runExec(Map args, Map out, Object hostBridge) {
+    private static void runExec(JavaInspectorClassesPlugin self, Map args, Map out, Object hostBridge) {
         String action = argStr(args, "action", "search").trim().toLowerCase(Locale.ENGLISH);
         if (action.length() == 0) action = "search";
         try {
@@ -96,7 +115,11 @@ public final class JavaInspectorClassesPlugin {
             } else if ("info".equals(action)) {
                 handleInfo(args, out, hostBridge);
             } else if ("bytecode".equals(action)) {
-                handleBytecode(args, out, hostBridge);
+                handleBytecode(self, args, out, hostBridge);
+            } else if ("tamper_check".equals(action)) {
+                handleTamperCheck(self, args, out, hostBridge);
+            } else if ("stub_metadata".equals(action)) {
+                handleStubMetadata(args, out, hostBridge);
             } else {
                 setErr(out, "invalid_action", "unsupported classes action: " + action);
             }
@@ -567,9 +590,15 @@ public final class JavaInspectorClassesPlugin {
         writeGzipJson(out, json.toString(), false, "");
     }
 
-    private static void handleBytecode(Map args, Map out, Object hostBridge) {
+    private static void handleBytecode(JavaInspectorClassesPlugin self, Map args, Map out, Object hostBridge) {
         String className = argStr(args, "class_name", "").trim();
         String wantLoaderId = argStr(args, "loader_id", "").trim();
+        String reqSource = argStr(args, "bytecode_source", "auto").trim().toLowerCase(Locale.ENGLISH);
+        if (reqSource.length() == 0) reqSource = "auto";
+        if (!"auto".equals(reqSource) && !"memory".equals(reqSource) && !"disk".equals(reqSource)) {
+            setErr(out, "invalid_argument", "unsupported bytecode_source: " + reqSource);
+            return;
+        }
         boolean hasChunkArg = argStr(args, "chunk_bytes", "").trim().length() > 0;
         boolean hasOffsetArg = argStr(args, "offset", "").trim().length() > 0;
         boolean chunkedMode = hasChunkArg || hasOffsetArg;
@@ -598,16 +627,58 @@ public final class JavaInspectorClassesPlugin {
         ClassLoader cl = safeClassLoader(cls);
         String resPath = classToRes(cls.getName());
         String codeSource = codeSourceOf(cls);
-        InputStream in = openClassStream(cls, cl, resPath);
-        if (in == null) {
-            out.put("ok", "0");
-            out.put("error_code", "bytecode_unavailable");
-            out.put("error_message", "class bytecode resource is unavailable (dynamic proxy or in-memory defined class): " + cls.getName());
-            out.put("class_name", cls.getName());
-            out.put("loader_id", loaderId(cl));
-            out.put("resource_path", resPath);
-            out.put("code_source", codeSource);
-            return;
+        byte[] memBytes = null;
+        String effectiveSource = "";
+        String memoryEngine = "";
+        String memoryUnavailableReason = "";
+
+        if ("memory".equals(reqSource) || "auto".equals(reqSource)) {
+            boolean allowCache = chunkedMode && offset > 0;
+            Object[] cap = captureMemoryBytecode(self, cls, hostBridge, allowCache, true);
+            if (Boolean.TRUE.equals(cap[0]) && cap[1] instanceof byte[]) {
+                memBytes = (byte[]) cap[1];
+                memoryEngine = cap[2] != null ? String.valueOf(cap[2]) : "";
+                effectiveSource = "memory";
+            } else {
+                memoryUnavailableReason = cap[3] != null ? String.valueOf(cap[3]) : "memory_capture_failed";
+                if ("memory".equals(reqSource)) {
+                    String errCode = isMemoryCapabilityUnavailableReason(memoryUnavailableReason)
+                            ? "capability_unavailable"
+                            : "bytecode_unavailable";
+                    out.put("ok", "0");
+                    out.put("error_code", errCode);
+                    out.put("error_message", "memory bytecode unavailable (" + memoryUnavailableReason + "): " + cls.getName());
+                    out.put("class_name", cls.getName());
+                    out.put("loader_id", loaderId(cl));
+                    out.put("resource_path", resPath);
+                    out.put("code_source", codeSource);
+                    out.put("bytecode_source", reqSource);
+                    out.put("memory_unavailable_reason", memoryUnavailableReason);
+                    return;
+                }
+            }
+        }
+
+        InputStream in = null;
+        if (memBytes != null) {
+            in = new ByteArrayInputStream(memBytes);
+        } else {
+            effectiveSource = "disk";
+            in = openClassStream(cls, cl, resPath);
+            if (in == null) {
+                out.put("ok", "0");
+                out.put("error_code", "bytecode_unavailable");
+                out.put("error_message", "class bytecode resource is unavailable (dynamic proxy or in-memory defined class): " + cls.getName());
+                out.put("class_name", cls.getName());
+                out.put("loader_id", loaderId(cl));
+                out.put("resource_path", resPath);
+                out.put("code_source", codeSource);
+                out.put("bytecode_source", reqSource);
+                if (memoryUnavailableReason.length() > 0) {
+                    out.put("memory_unavailable_reason", memoryUnavailableReason);
+                }
+                return;
+            }
         }
 
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
@@ -673,6 +744,10 @@ public final class JavaInspectorClassesPlugin {
             out.put("loader_id", loaderId(cl));
             out.put("resource_path", resPath);
             out.put("code_source", codeSource);
+            out.put("bytecode_source", reqSource);
+            out.put("effective_source", effectiveSource);
+            if (memoryEngine.length() > 0) out.put("memory_engine", memoryEngine);
+            if (memoryUnavailableReason.length() > 0) out.put("memory_unavailable_reason", memoryUnavailableReason);
             out.put("size", Integer.toString(totalSize));
             out.put("max_bytes", Integer.toString(maxBytes));
             out.put("classfile_major", Integer.toString(major));
@@ -696,6 +771,10 @@ public final class JavaInspectorClassesPlugin {
         out.put("loader_class", cl != null ? cl.getClass().getName() : "bootstrap");
         out.put("resource_path", resPath);
         out.put("code_source", codeSource);
+        out.put("bytecode_source", reqSource);
+        out.put("effective_source", effectiveSource);
+        if (memoryEngine.length() > 0) out.put("memory_engine", memoryEngine);
+        if (memoryUnavailableReason.length() > 0) out.put("memory_unavailable_reason", memoryUnavailableReason);
         out.put("size", Integer.toString(totalSize));
         out.put("total_size", Integer.toString(totalSize));
         out.put("offset", Integer.toString(offset));
@@ -705,6 +784,1140 @@ public final class JavaInspectorClassesPlugin {
         out.put("classfile_minor", Integer.toString(minor));
         out.put("sha256", shaHex);
         out.put("bytes", payload);
+    }
+
+    private static void handleTamperCheck(JavaInspectorClassesPlugin self, Map args, Map out, Object hostBridge) {
+        String className = argStr(args, "class_name", "").trim();
+        String wantLoaderId = argStr(args, "loader_id", "").trim();
+        if (className.length() == 0) {
+            setErr(out, "invalid_argument", "class_name is required");
+            return;
+        }
+        Class cls = resolveClass(className, wantLoaderId, out, hostBridge);
+        if (cls == null) return;
+
+        ClassLoader cl = safeClassLoader(cls);
+        String resPath = classToRes(cls.getName());
+        String codeSource = codeSourceOf(cls);
+
+        boolean memoryAvailable = false;
+        String memorySha256 = "";
+        int memoryBytesLen = 0;
+        int memoryMajor = 0;
+        int memoryMinor = 0;
+        String memoryEngine = "";
+        String memoryUnavailableReason = "";
+
+        Object[] memCap = captureMemoryBytecode(self, cls, hostBridge, false, false);
+        if (Boolean.TRUE.equals(memCap[0]) && memCap[1] instanceof byte[]) {
+            byte[] memBytes = (byte[]) memCap[1];
+            memoryAvailable = true;
+            memoryBytesLen = memBytes.length;
+            memorySha256 = sha256Hex(memBytes);
+            memoryEngine = memCap[2] != null ? String.valueOf(memCap[2]) : "";
+            if (memBytes.length >= 8 && (memBytes[0] & 0xff) == 0xca && (memBytes[1] & 0xff) == 0xfe && (memBytes[2] & 0xff) == 0xba && (memBytes[3] & 0xff) == 0xbe) {
+                memoryMinor = ((memBytes[4] & 0xff) << 8) | (memBytes[5] & 0xff);
+                memoryMajor = ((memBytes[6] & 0xff) << 8) | (memBytes[7] & 0xff);
+            }
+        } else {
+            memoryUnavailableReason = memCap[3] != null ? String.valueOf(memCap[3]) : "memory_capture_failed";
+        }
+
+        boolean diskAvailable = false;
+        String diskSha256 = "";
+        int diskBytesLen = 0;
+        int diskMajor = 0;
+        int diskMinor = 0;
+        String diskUnavailableReason = "";
+
+        Object[] diskMeta = inspectClassStreamMetadata(cls, cl, resPath, MAX_BYTECODE_CHUNK_TOTAL_CAP);
+        if (diskMeta != null) {
+            diskAvailable = true;
+            diskBytesLen = ((Integer) diskMeta[0]).intValue();
+            diskMajor = ((Integer) diskMeta[1]).intValue();
+            diskMinor = ((Integer) diskMeta[2]).intValue();
+            diskSha256 = (String) diskMeta[3];
+        } else {
+            diskUnavailableReason = "bytecode_unavailable";
+        }
+
+        boolean tampered = memoryAvailable && diskAvailable && !memorySha256.equals(diskSha256);
+        StringBuffer json = new StringBuffer(1024);
+        json.append('{');
+        json.append("\"class_name\":"); appendJsonStr(json, cls.getName());
+        json.append(",\"loader_id\":"); appendJsonStr(json, loaderId(cl));
+        json.append(",\"loader_class\":"); appendJsonStr(json, cl != null ? cl.getClass().getName() : "bootstrap");
+        json.append(",\"resource_path\":"); appendJsonStr(json, resPath);
+        json.append(",\"code_source\":"); appendJsonStr(json, codeSource);
+        json.append(",\"memory_available\":").append(memoryAvailable);
+        json.append(",\"disk_available\":").append(diskAvailable);
+        json.append(",\"memory_sha256\":"); appendJsonStr(json, memorySha256);
+        json.append(",\"disk_sha256\":"); appendJsonStr(json, diskSha256);
+        json.append(",\"memory_bytes_len\":").append(memoryBytesLen);
+        json.append(",\"disk_bytes_len\":").append(diskBytesLen);
+        json.append(",\"memory_classfile_major\":").append(memoryMajor);
+        json.append(",\"memory_classfile_minor\":").append(memoryMinor);
+        json.append(",\"disk_classfile_major\":").append(diskMajor);
+        json.append(",\"disk_classfile_minor\":").append(diskMinor);
+        json.append(",\"memory_engine\":"); appendJsonStr(json, memoryEngine);
+        json.append(",\"tampered\":").append(tampered);
+        json.append(",\"memory_unavailable_reason\":"); appendJsonStr(json, memoryUnavailableReason);
+        json.append(",\"disk_unavailable_reason\":"); appendJsonStr(json, diskUnavailableReason);
+        json.append('}');
+        writeGzipJson(out, json.toString(), false, "");
+    }
+
+    private static Object[] captureMemoryBytecode(JavaInspectorClassesPlugin self, Class cls, Object hostBridge, boolean useCache, boolean storeSnapshot) {
+        if (cls == null) {
+            return new Object[] { Boolean.FALSE, null, "", "invalid_class" };
+        }
+        String cacheKey = cls.getName() + "|" + loaderId(safeClassLoader(cls));
+        long now = System.currentTimeMillis();
+        if (useCache && self != null) {
+            synchronized (self.memorySnapshots) {
+                pruneMemorySnapshotsLocked(self.memorySnapshots, now);
+                Object[] cached = (Object[]) self.memorySnapshots.get(cacheKey);
+                if (cached != null) {
+                    WeakReference ref = (WeakReference) cached[0];
+                    long exp = ((Long) cached[1]).longValue();
+                    if (ref != null && ref.get() == cls && now <= exp && cached[2] instanceof byte[]) {
+                        return new Object[] { Boolean.TRUE, cached[2], cached[3], "" };
+                    }
+                }
+            }
+        }
+        if (hostBridge == null) {
+            return new Object[] { Boolean.FALSE, null, "", "host_bridge_unavailable" };
+        }
+        Object[] holder = new Object[2];
+        boolean ok = false;
+        try {
+            ok = hostBridge.equals(new Object[] { "capture_class_bytecode", cls, holder });
+        } catch (Throwable t) {
+            String msg = safeMsg(t);
+            return new Object[] { Boolean.FALSE, null, "", t.getClass().getName() + (msg.length() > 0 ? ": " + msg : "") };
+        }
+        if (ok && holder[0] instanceof byte[] && ((byte[]) holder[0]).length > 0) {
+            byte[] captured = (byte[]) holder[0];
+            String engine = holder[1] != null ? String.valueOf(holder[1]) : "instrumentation";
+            if (storeSnapshot && self != null && captured.length <= MAX_BYTECODE_CHUNK_TOTAL_CAP) {
+                synchronized (self.memorySnapshots) {
+                    long curNow = System.currentTimeMillis();
+                    pruneMemorySnapshotsLocked(self.memorySnapshots, curNow);
+                    while (self.memorySnapshots.size() >= MAX_MEMORY_SNAPSHOTS) {
+                        Iterator it = self.memorySnapshots.keySet().iterator();
+                        if (!it.hasNext()) break;
+                        it.next();
+                        it.remove();
+                    }
+                    self.memorySnapshots.put(cacheKey, new Object[] {
+                        new WeakReference(cls),
+                        Long.valueOf(curNow + MEMORY_SNAPSHOT_TTL_MS),
+                        captured,
+                        engine
+                    });
+                }
+            }
+            return new Object[] { Boolean.TRUE, captured, engine, "" };
+        }
+        String reason = holder[1] != null ? String.valueOf(holder[1]).trim() : "";
+        if (reason.length() == 0) reason = "memory_capture_failed";
+        return new Object[] { Boolean.FALSE, null, "", reason };
+    }
+
+    private static void pruneMemorySnapshotsLocked(Map map, long now) {
+        Iterator it = map.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry e = (Map.Entry) it.next();
+            Object[] val = (Object[]) e.getValue();
+            if (val == null || val.length < 3) {
+                it.remove();
+                continue;
+            }
+            WeakReference ref = (WeakReference) val[0];
+            long exp = ((Long) val[1]).longValue();
+            if (ref == null || ref.get() == null || now > exp) {
+                it.remove();
+            }
+        }
+    }
+
+    private static boolean isMemoryCapabilityUnavailableReason(String reason) {
+        if (reason == null || reason.length() == 0) return true;
+        if ("host_bridge_unavailable".equals(reason)
+                || "runtime_control_not_initialized".equals(reason)
+                || "instrument_layer_not_staged".equals(reason)
+                || "retransform_not_supported".equals(reason)
+                || "jvmti_not_available".equals(reason)
+                || "jvmti_capability_missing".equals(reason)
+                || "instrumentation_required".equals(reason)) {
+            return true;
+        }
+        return reason.indexOf("runtime_control") >= 0 || reason.indexOf("jvmti") >= 0;
+    }
+
+    private static void handleStubMetadata(Map args, Map out, Object hostBridge) {
+        String singleName = argStr(args, "class_name", "").trim();
+        String multiNames = argStr(args, "class_names", "").trim();
+        String wantLoaderId = argStr(args, "loader_id", "").trim();
+        int maxDepth = clamp(argInt(args, "max_depth", MAX_STUB_DEPTH), 0, MAX_STUB_DEPTH);
+        int maxClasses = clamp(argInt(args, "max_classes", MAX_STUB_CLASSES), 1, MAX_STUB_CLASSES);
+
+        List seeds = new ArrayList();
+        if (singleName.length() > 0) seeds.add(singleName);
+        if (multiNames.length() > 0) {
+            String[] parts = multiNames.split("[,\\r\\n]+");
+            for (int i = 0; i < parts.length; i++) {
+                String p = parts[i].trim();
+                if (p.length() > 0 && !seeds.contains(p)) seeds.add(p);
+            }
+        }
+        if (seeds.size() == 0) {
+            setErr(out, "invalid_argument", "class_name or class_names is required");
+            return;
+        }
+
+        List loaders = discoverLoaders(hostBridge, null);
+        ClassLoader restrictedLoader = null;
+        if (wantLoaderId.length() > 0 && !"bootstrap@0:0".equals(wantLoaderId)) {
+            List matched = findLoadersById(loaders, wantLoaderId);
+            if (matched.size() == 0) {
+                setErr(out, "loader_not_found", "classloader not found: " + wantLoaderId);
+                return;
+            }
+            if (matched.size() > 1) {
+                setErr(out, "ambiguous_loader", "multiple distinct classloaders match id: " + wantLoaderId);
+                return;
+            }
+            restrictedLoader = (ClassLoader) matched.get(0);
+        }
+
+        List queue = new ArrayList();
+        Set queuedOrVisited = new HashSet();
+        for (int i = 0; i < seeds.size(); i++) {
+            String cn = normalizeBinaryClassName((String) seeds.get(i));
+            if (cn.length() > 0 && queuedOrVisited.add(cn)) {
+                queue.add(new Object[] { cn, Integer.valueOf(0) });
+            }
+        }
+
+        List emittedJsonEntries = new ArrayList();
+        List missingClasses = new ArrayList();
+        boolean truncated = false;
+        String truncatedReason = "";
+        int totalJsonChars = 0;
+
+        for (int qIdx = 0; qIdx < queue.size(); qIdx++) {
+            if (emittedJsonEntries.size() >= maxClasses) {
+                truncated = true;
+                truncatedReason = "max_classes";
+                break;
+            }
+            if (totalJsonChars > MAX_JSON_CHARS) {
+                truncated = true;
+                truncatedReason = "output_budget";
+                break;
+            }
+            Object[] item = (Object[]) queue.get(qIdx);
+            String cn = (String) item[0];
+            int depth = ((Integer) item[1]).intValue();
+
+            Class cls = resolveStubTargetClass(cn, wantLoaderId, restrictedLoader, loaders, hostBridge);
+            if (cls == null) {
+                missingClasses.add(cn);
+                continue;
+            }
+            if (cls.isPrimitive() || cls.isArray()) {
+                continue;
+            }
+            String resolvedName = cls.getName();
+            if (!resolvedName.equals(cn) && !queuedOrVisited.add(resolvedName)) {
+                continue;
+            }
+
+            Set deps = new HashSet();
+            StringBuffer clsJson = new StringBuffer(2048);
+            appendStubClassJson(clsJson, cls, deps);
+            String entryStr = clsJson.toString();
+            emittedJsonEntries.add(entryStr);
+            totalJsonChars += entryStr.length();
+
+            if (depth < maxDepth) {
+                Iterator dit = deps.iterator();
+                while (dit.hasNext()) {
+                    String depName = (String) dit.next();
+                    if (shouldSkipTransitiveStubDep(depName)) continue;
+                    if (queuedOrVisited.add(depName)) {
+                        queue.add(new Object[] { depName, Integer.valueOf(depth + 1) });
+                    }
+                }
+            }
+        }
+
+        StringBuffer json = new StringBuffer(totalJsonChars + 512);
+        json.append("{\"classes\":[");
+        for (int i = 0; i < emittedJsonEntries.size(); i++) {
+            if (i > 0) json.append(',');
+            json.append((String) emittedJsonEntries.get(i));
+        }
+        json.append("],\"missing_classes\":[");
+        for (int i = 0; i < missingClasses.size(); i++) {
+            if (i > 0) json.append(',');
+            appendJsonStr(json, (String) missingClasses.get(i));
+        }
+        json.append("],\"max_depth\":").append(maxDepth);
+        json.append(",\"max_classes\":").append(maxClasses);
+        json.append(",\"truncated\":").append(truncated);
+        json.append(",\"truncated_reason\":"); appendJsonStr(json, truncatedReason);
+        json.append('}');
+
+        writeGzipJson(out, json.toString(), truncated, truncatedReason);
+    }
+
+    private static String normalizeBinaryClassName(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().replace('/', '.');
+        if (s.endsWith(".class")) s = s.substring(0, s.length() - 6);
+        return s;
+    }
+
+    private static boolean shouldSkipTransitiveStubDep(String fqcn) {
+        if (fqcn == null || fqcn.length() == 0) return true;
+        if (fqcn.startsWith("java.")) return true;
+        if (fqcn.startsWith("sun.") || fqcn.startsWith("jdk.") || fqcn.startsWith("com.sun.")) return true;
+        return false;
+    }
+
+    private static Class resolveStubTargetClass(String className, String wantLoaderId, ClassLoader restrictedLoader,
+            List loaders, Object hostBridge) {
+        if ("bootstrap@0:0".equals(wantLoaderId)) {
+            try { return Class.forName(className, false, null); } catch (Throwable ignored) { return null; }
+        }
+        if (restrictedLoader != null) {
+            try { return Class.forName(className, false, restrictedLoader); } catch (Throwable ignored) {}
+            return findInLoadedOrObserved(className, restrictedLoader, hostBridge);
+        }
+        ClassLoader tccl = null;
+        try { tccl = Thread.currentThread().getContextClassLoader(); } catch (Throwable ignored) {}
+        if (tccl != null) {
+            try { return Class.forName(className, false, tccl); } catch (Throwable ignored) {}
+        }
+        ClassLoader sys = null;
+        try { sys = ClassLoader.getSystemClassLoader(); } catch (Throwable ignored) {}
+        if (sys != null) {
+            try { return Class.forName(className, false, sys); } catch (Throwable ignored) {}
+        }
+        for (int i = 0; i < loaders.size(); i++) {
+            ClassLoader cl = (ClassLoader) loaders.get(i);
+            try { return Class.forName(className, false, cl); } catch (Throwable ignored) {}
+        }
+        Class found = findInLoadedOrObserved(className, null, hostBridge);
+        if (found != null) return found;
+        try { return Class.forName(className, false, null); } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static void collectTypeDeps(Type type, Set deps) {
+        if (type == null) return;
+        try {
+            if (type instanceof Class) {
+                Class c = (Class) type;
+                while (c != null && c.isArray()) {
+                    c = c.getComponentType();
+                }
+                if (c != null && !c.isPrimitive()) {
+                    deps.add(c.getName());
+                }
+                return;
+            }
+            if (type instanceof ParameterizedType) {
+                ParameterizedType pt = (ParameterizedType) type;
+                collectTypeDeps(pt.getRawType(), deps);
+                collectTypeDeps(pt.getOwnerType(), deps);
+                Type[] args = pt.getActualTypeArguments();
+                for (int i = 0; args != null && i < args.length; i++) {
+                    collectTypeDeps(args[i], deps);
+                }
+                return;
+            }
+            if (type instanceof GenericArrayType) {
+                collectTypeDeps(((GenericArrayType) type).getGenericComponentType(), deps);
+                return;
+            }
+            if (type instanceof WildcardType) {
+                WildcardType wt = (WildcardType) type;
+                Type[] ups = wt.getUpperBounds();
+                for (int i = 0; ups != null && i < ups.length; i++) {
+                    collectTypeDeps(ups[i], deps);
+                }
+                Type[] lows = wt.getLowerBounds();
+                for (int i = 0; lows != null && i < lows.length; i++) {
+                    collectTypeDeps(lows[i], deps);
+                }
+                return;
+            }
+            if (type instanceof TypeVariable) {
+                Type[] bounds = ((TypeVariable) type).getBounds();
+                for (int i = 0; bounds != null && i < bounds.length; i++) {
+                    collectTypeDeps(bounds[i], deps);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static String toInternalName(Class cls) {
+        return cls.getName().replace('.', '/');
+    }
+
+    private static String safeSimpleName(Class cls) {
+        try {
+            String sn = cls.getSimpleName();
+            if (sn != null && sn.length() > 0) return sn;
+        } catch (Throwable ignored) {}
+        String name = cls.getName();
+        int dollar = name.lastIndexOf('$');
+        if (dollar >= 0 && dollar + 1 < name.length()) return name.substring(dollar + 1);
+        int dot = name.lastIndexOf('.');
+        if (dot >= 0 && dot + 1 < name.length()) return name.substring(dot + 1);
+        return name;
+    }
+
+    private static boolean isMethodDefault(Method m) {
+        if (m == null) return false;
+        if (!methodIsDefaultResolved) {
+            synchronized (JavaInspectorClassesPlugin.class) {
+                if (!methodIsDefaultResolved) {
+                    try {
+                        methodIsDefaultHandle = Method.class.getMethod("isDefault", new Class[0]);
+                    } catch (Throwable ignored) {
+                        methodIsDefaultHandle = null;
+                    }
+                    methodIsDefaultResolved = true;
+                }
+            }
+        }
+        Method h = methodIsDefaultHandle;
+        if (h == null) return false;
+        try {
+            return Boolean.TRUE.equals(h.invoke(m, new Object[0]));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String buildClassGenericSignature(Class cls) {
+        try {
+            TypeVariable[] tps = cls.getTypeParameters();
+            Type sup = cls.getGenericSuperclass();
+            Type[] ifs = cls.getGenericInterfaces();
+            boolean hasGeneric = (tps != null && tps.length > 0)
+                    || (sup != null && !(sup instanceof Class));
+            if (!hasGeneric && ifs != null) {
+                for (int i = 0; i < ifs.length; i++) {
+                    if (ifs[i] != null && !(ifs[i] instanceof Class)) {
+                        hasGeneric = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasGeneric) return "";
+            StringBuffer sb = new StringBuffer(64);
+            if (tps != null && tps.length > 0) {
+                sb.append('<');
+                for (int i = 0; i < tps.length; i++) {
+                    if (!appendFormalTypeParam(sb, tps[i])) return "";
+                }
+                sb.append('>');
+            }
+            if (sup != null) {
+                if (!appendClassTypeSig(sb, sup)) return "";
+            } else {
+                sb.append("Ljava/lang/Object;");
+            }
+            if (ifs != null) {
+                for (int i = 0; i < ifs.length; i++) {
+                    if (!appendClassTypeSig(sb, ifs[i])) return "";
+                }
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String buildFieldGenericSignature(Field f) {
+        try {
+            Type gt = f.getGenericType();
+            if (gt == null || gt instanceof Class) return "";
+            StringBuffer sb = new StringBuffer(32);
+            if (!appendFieldTypeSig(sb, gt)) return "";
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String buildMethodOrCtorGenericSignature(TypeVariable[] tps, Type[] params, Type ret, Type[] exs) {
+        try {
+            boolean hasGeneric = (tps != null && tps.length > 0) || (ret != null && !(ret instanceof Class));
+            if (!hasGeneric && params != null) {
+                for (int i = 0; i < params.length; i++) {
+                    if (params[i] != null && !(params[i] instanceof Class)) {
+                        hasGeneric = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasGeneric && exs != null) {
+                for (int i = 0; i < exs.length; i++) {
+                    if (exs[i] != null && !(exs[i] instanceof Class)) {
+                        hasGeneric = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasGeneric) return "";
+            StringBuffer sb = new StringBuffer(64);
+            if (tps != null && tps.length > 0) {
+                sb.append('<');
+                for (int i = 0; i < tps.length; i++) {
+                    if (!appendFormalTypeParam(sb, tps[i])) return "";
+                }
+                sb.append('>');
+            }
+            sb.append('(');
+            if (params != null) {
+                for (int i = 0; i < params.length; i++) {
+                    if (!appendTypeSig(sb, params[i])) return "";
+                }
+            }
+            sb.append(')');
+            if (ret == null || ret == Void.TYPE) {
+                sb.append('V');
+            } else {
+                if (!appendTypeSig(sb, ret)) return "";
+            }
+            if (exs != null) {
+                boolean anyGenericEx = false;
+                for (int i = 0; i < exs.length; i++) {
+                    if (exs[i] instanceof TypeVariable) {
+                        anyGenericEx = true;
+                        break;
+                    }
+                }
+                if (anyGenericEx) {
+                    for (int i = 0; i < exs.length; i++) {
+                        sb.append('^');
+                        if (!appendClassTypeOrVarSig(sb, exs[i])) return "";
+                    }
+                }
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static boolean appendFormalTypeParam(StringBuffer sb, TypeVariable tv) {
+        if (tv == null) return false;
+        String name = tv.getName();
+        if (name == null || name.length() == 0) return false;
+        sb.append(name);
+        Type[] bounds = tv.getBounds();
+        if (bounds == null || bounds.length == 0) {
+            sb.append(":Ljava/lang/Object;");
+            return true;
+        }
+        Type first = bounds[0];
+        boolean firstIsInterface = false;
+        if (first instanceof Class && ((Class) first).isInterface()) {
+            firstIsInterface = true;
+        } else if (first instanceof ParameterizedType) {
+            Type raw = ((ParameterizedType) first).getRawType();
+            if (raw instanceof Class && ((Class) raw).isInterface()) {
+                firstIsInterface = true;
+            }
+        }
+        if (firstIsInterface) {
+            sb.append(':');
+        }
+        for (int i = 0; i < bounds.length; i++) {
+            sb.append(':');
+            if (!appendFieldTypeSig(sb, bounds[i])) return false;
+        }
+        return true;
+    }
+
+    private static boolean appendTypeSig(StringBuffer sb, Type t) {
+        if (t == null) return false;
+        if (t instanceof Class) {
+            sb.append(jvmFieldDescriptor((Class) t));
+            return true;
+        }
+        return appendFieldTypeSig(sb, t);
+    }
+
+    private static boolean appendFieldTypeSig(StringBuffer sb, Type t) {
+        if (t == null) return false;
+        if (t instanceof Class) {
+            Class c = (Class) t;
+            if (c.isPrimitive()) return false;
+            sb.append(jvmFieldDescriptor(c));
+            return true;
+        }
+        if (t instanceof GenericArrayType) {
+            sb.append('[');
+            return appendTypeSig(sb, ((GenericArrayType) t).getGenericComponentType());
+        }
+        return appendClassTypeOrVarSig(sb, t);
+    }
+
+    private static boolean appendClassTypeOrVarSig(StringBuffer sb, Type t) {
+        if (t instanceof TypeVariable) {
+            String n = ((TypeVariable) t).getName();
+            if (n == null || n.length() == 0) return false;
+            sb.append('T').append(n).append(';');
+            return true;
+        }
+        return appendClassTypeSig(sb, t);
+    }
+
+    private static boolean appendClassTypeSig(StringBuffer sb, Type t) {
+        if (t instanceof Class) {
+            Class c = (Class) t;
+            if (c.isPrimitive() || c.isArray()) return false;
+            sb.append('L').append(c.getName().replace('.', '/')).append(';');
+            return true;
+        }
+        if (t instanceof ParameterizedType) {
+            ParameterizedType pt = (ParameterizedType) t;
+            Type raw = pt.getRawType();
+            if (!(raw instanceof Class)) return false;
+            Class rawCls = (Class) raw;
+            sb.append('L');
+            Type owner = pt.getOwnerType();
+            if (owner instanceof ParameterizedType) {
+                StringBuffer ownerBuf = new StringBuffer();
+                if (!appendClassTypeSig(ownerBuf, owner)) return false;
+                String os = ownerBuf.toString();
+                if (os.length() >= 2 && os.charAt(0) == 'L' && os.charAt(os.length() - 1) == ';') {
+                    sb.append(os.substring(1, os.length() - 1)).append('.').append(safeSimpleName(rawCls));
+                } else {
+                    sb.append(rawCls.getName().replace('.', '/'));
+                }
+            } else {
+                sb.append(rawCls.getName().replace('.', '/'));
+            }
+            Type[] args = pt.getActualTypeArguments();
+            if (args != null && args.length > 0) {
+                sb.append('<');
+                for (int i = 0; i < args.length; i++) {
+                    if (!appendTypeArgSig(sb, args[i])) return false;
+                }
+                sb.append('>');
+            }
+            sb.append(';');
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean appendTypeArgSig(StringBuffer sb, Type t) {
+        if (t instanceof WildcardType) {
+            WildcardType wt = (WildcardType) t;
+            Type[] lows = wt.getLowerBounds();
+            if (lows != null && lows.length > 0) {
+                sb.append('-');
+                return appendFieldTypeSig(sb, lows[0]);
+            }
+            Type[] ups = wt.getUpperBounds();
+            if (ups != null && ups.length > 0 && ups[0] != Object.class) {
+                sb.append('+');
+                return appendFieldTypeSig(sb, ups[0]);
+            }
+            sb.append('*');
+            return true;
+        }
+        return appendFieldTypeSig(sb, t);
+    }
+
+    private static void appendStubClassJson(StringBuffer json, Class cls, Set deps) {
+        String binName = cls.getName();
+        String internalName = toInternalName(cls);
+        String simpleName = safeSimpleName(cls);
+        int rawMods = cls.getModifiers();
+        boolean isIface = cls.isInterface();
+        boolean isEnum = cls.isEnum();
+        boolean isAnn = cls.isAnnotation();
+
+        String declaringInternal = "";
+        try {
+            Class dc = cls.getDeclaringClass();
+            if (dc != null) {
+                declaringInternal = toInternalName(dc);
+                deps.add(dc.getName());
+            }
+        } catch (Throwable ignored) {}
+
+        String enclosingInternal = "";
+        try {
+            Class ec = cls.getEnclosingClass();
+            if (ec != null) {
+                enclosingInternal = toInternalName(ec);
+                deps.add(ec.getName());
+            }
+        } catch (Throwable ignored) {}
+
+        String superInternal = isIface ? "java/lang/Object" : "";
+        try {
+            Class sup = cls.getSuperclass();
+            if (sup != null) {
+                superInternal = toInternalName(sup);
+                deps.add(sup.getName());
+            } else if (!isIface && cls != Object.class) {
+                superInternal = "java/lang/Object";
+            }
+        } catch (Throwable ignored) {
+            if (!isIface) superInternal = "java/lang/Object";
+        }
+        try { collectTypeDeps(cls.getGenericSuperclass(), deps); } catch (Throwable ignored) {}
+
+        List ifaceInternals = new ArrayList();
+        try {
+            Class[] ifs = cls.getInterfaces();
+            for (int i = 0; ifs != null && i < ifs.length; i++) {
+                ifaceInternals.add(toInternalName(ifs[i]));
+                deps.add(ifs[i].getName());
+            }
+        } catch (Throwable ignored) {}
+        try {
+            Type[] gifs = cls.getGenericInterfaces();
+            for (int i = 0; gifs != null && i < gifs.length; i++) {
+                collectTypeDeps(gifs[i], deps);
+            }
+        } catch (Throwable ignored) {}
+        try {
+            TypeVariable[] tps = cls.getTypeParameters();
+            for (int i = 0; tps != null && i < tps.length; i++) {
+                collectTypeDeps(tps[i], deps);
+            }
+        } catch (Throwable ignored) {}
+
+        String classSig = buildClassGenericSignature(cls);
+
+        List innerEntries = new ArrayList();
+        Set seenInnerNames = new HashSet();
+        if (declaringInternal.length() > 0 && seenInnerNames.add(internalName)) {
+            innerEntries.add(new Object[] { internalName, declaringInternal, simpleName, Integer.valueOf(rawMods) });
+        }
+        try {
+            Class[] declaredInners = cls.getDeclaredClasses();
+            for (int i = 0; declaredInners != null && i < declaredInners.length; i++) {
+                Class ic = declaredInners[i];
+                if (ic == null) continue;
+                String icInternal = toInternalName(ic);
+                if (seenInnerNames.add(icInternal)) {
+                    innerEntries.add(new Object[] { icInternal, internalName, safeSimpleName(ic), Integer.valueOf(ic.getModifiers()) });
+                }
+                deps.add(ic.getName());
+            }
+        } catch (Throwable ignored) {}
+
+        List enumConsts = new ArrayList();
+        if (isEnum) {
+            try {
+                Field[] dfs = cls.getDeclaredFields();
+                for (int i = 0; dfs != null && i < dfs.length; i++) {
+                    if (dfs[i].isEnumConstant()) {
+                        enumConsts.add(dfs[i].getName());
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        ClassLoader cl = safeClassLoader(cls);
+        Object[] byteInfo = inspectClassBytes(cls, cl, classToRes(binName), 4 * 1024 * 1024);
+        byte[] rawClassBytes = (byteInfo != null && byteInfo.length > 4 && byteInfo[4] instanceof byte[]) ? (byte[]) byteInfo[4] : null;
+        Map constMap = rawClassBytes != null ? parseStaticConstantValuesRaw(rawClassBytes) : null;
+        Map annDefaults = (isAnn && rawClassBytes != null) ? parseAnnotationDefaultsRaw(rawClassBytes) : null;
+
+        json.append('{');
+        json.append("\"class_name\":"); appendJsonStr(json, binName);
+        json.append(",\"internal_name\":"); appendJsonStr(json, internalName);
+        json.append(",\"simple_name\":"); appendJsonStr(json, simpleName);
+        json.append(",\"declaring_class\":"); appendJsonStr(json, declaringInternal);
+        json.append(",\"enclosing_class\":"); appendJsonStr(json, enclosingInternal);
+        json.append(",\"modifiers\":").append(rawMods);
+        json.append(",\"is_interface\":").append(isIface);
+        json.append(",\"is_enum\":").append(isEnum);
+        json.append(",\"is_annotation\":").append(isAnn);
+        json.append(",\"super_name\":"); appendJsonStr(json, superInternal);
+        json.append(",\"signature\":"); appendJsonStr(json, classSig);
+
+        json.append(",\"interfaces\":[");
+        for (int i = 0; i < ifaceInternals.size(); i++) {
+            if (i > 0) json.append(',');
+            appendJsonStr(json, (String) ifaceInternals.get(i));
+        }
+        json.append("],\"inner_classes\":[");
+        for (int i = 0; i < innerEntries.size(); i++) {
+            Object[] ie = (Object[]) innerEntries.get(i);
+            if (i > 0) json.append(',');
+            json.append("{\"name\":"); appendJsonStr(json, (String) ie[0]);
+            json.append(",\"outer_name\":"); appendJsonStr(json, (String) ie[1]);
+            json.append(",\"inner_name\":"); appendJsonStr(json, (String) ie[2]);
+            json.append(",\"modifiers\":").append(((Integer) ie[3]).intValue());
+            json.append('}');
+        }
+        json.append("],\"enum_constants\":[");
+        for (int i = 0; i < enumConsts.size(); i++) {
+            if (i > 0) json.append(',');
+            appendJsonStr(json, (String) enumConsts.get(i));
+        }
+
+        json.append("],\"fields\":[");
+        try {
+            Field[] fields = cls.getDeclaredFields();
+            boolean firstField = true;
+            for (int i = 0; fields != null && i < fields.length; i++) {
+                Field f = fields[i];
+                if (f.isSynthetic()) continue;
+                Class ft = f.getType();
+                collectTypeDeps(ft, deps);
+                try { collectTypeDeps(f.getGenericType(), deps); } catch (Throwable ignored) {}
+                String fDesc = jvmFieldDescriptor(ft);
+                String fSig = buildFieldGenericSignature(f);
+                Object cv = constMap != null ? constMap.get(f.getName() + ":" + fDesc) : null;
+                if (!firstField) json.append(',');
+                firstField = false;
+                json.append("{\"name\":"); appendJsonStr(json, f.getName());
+                json.append(",\"descriptor\":"); appendJsonStr(json, fDesc);
+                json.append(",\"signature\":"); appendJsonStr(json, fSig);
+                json.append(",\"modifiers\":").append(f.getModifiers());
+                json.append(",\"is_enum_constant\":").append(f.isEnumConstant());
+                if (cv != null) {
+                    appendJsonConstantField(json, cv, fDesc);
+                }
+                json.append('}');
+            }
+        } catch (Throwable ignored) {}
+
+        json.append("],\"constructors\":[");
+        try {
+            Constructor[] ctors = cls.getDeclaredConstructors();
+            boolean firstCtor = true;
+            for (int i = 0; ctors != null && i < ctors.length; i++) {
+                Constructor c = ctors[i];
+                if (c.isSynthetic()) continue;
+                Class[] pts = c.getParameterTypes();
+                Class[] ets = c.getExceptionTypes();
+                StringBuffer descBuf = new StringBuffer("(");
+                for (int j = 0; pts != null && j < pts.length; j++) {
+                    descBuf.append(jvmFieldDescriptor(pts[j]));
+                    collectTypeDeps(pts[j], deps);
+                }
+                descBuf.append(")V");
+                List exList = new ArrayList();
+                for (int j = 0; ets != null && j < ets.length; j++) {
+                    exList.add(toInternalName(ets[j]));
+                    deps.add(ets[j].getName());
+                }
+                TypeVariable[] ctps = null;
+                Type[] gpts = null;
+                Type[] gets = null;
+                try { ctps = c.getTypeParameters(); } catch (Throwable ignored) {}
+                try { gpts = c.getGenericParameterTypes(); } catch (Throwable ignored) {}
+                try { gets = c.getGenericExceptionTypes(); } catch (Throwable ignored) {}
+                for (int j = 0; ctps != null && j < ctps.length; j++) collectTypeDeps(ctps[j], deps);
+                for (int j = 0; gpts != null && j < gpts.length; j++) collectTypeDeps(gpts[j], deps);
+                for (int j = 0; gets != null && j < gets.length; j++) collectTypeDeps(gets[j], deps);
+                String cSig = buildMethodOrCtorGenericSignature(ctps, gpts, Void.TYPE, gets);
+
+                if (!firstCtor) json.append(',');
+                firstCtor = false;
+                json.append("{\"descriptor\":"); appendJsonStr(json, descBuf.toString());
+                json.append(",\"signature\":"); appendJsonStr(json, cSig);
+                json.append(",\"modifiers\":").append(c.getModifiers());
+                json.append(",\"exceptions\":[");
+                for (int j = 0; j < exList.size(); j++) {
+                    if (j > 0) json.append(',');
+                    appendJsonStr(json, (String) exList.get(j));
+                }
+                json.append("]}");
+            }
+        } catch (Throwable ignored) {}
+
+        json.append("],\"methods\":[");
+        try {
+            Method[] methods = cls.getDeclaredMethods();
+            boolean firstMethod = true;
+            for (int i = 0; methods != null && i < methods.length; i++) {
+                Method m = methods[i];
+                if (m.isBridge() || m.isSynthetic()) continue;
+                Class rt = m.getReturnType();
+                Class[] pts = m.getParameterTypes();
+                Class[] ets = m.getExceptionTypes();
+                collectTypeDeps(rt, deps);
+                StringBuffer descBuf = new StringBuffer("(");
+                for (int j = 0; pts != null && j < pts.length; j++) {
+                    descBuf.append(jvmFieldDescriptor(pts[j]));
+                    collectTypeDeps(pts[j], deps);
+                }
+                descBuf.append(')').append(jvmFieldDescriptor(rt));
+                List exList = new ArrayList();
+                for (int j = 0; ets != null && j < ets.length; j++) {
+                    exList.add(toInternalName(ets[j]));
+                    deps.add(ets[j].getName());
+                }
+                TypeVariable[] mtps = null;
+                Type grt = null;
+                Type[] gpts = null;
+                Type[] gets = null;
+                try { mtps = m.getTypeParameters(); } catch (Throwable ignored) {}
+                try { grt = m.getGenericReturnType(); } catch (Throwable ignored) {}
+                try { gpts = m.getGenericParameterTypes(); } catch (Throwable ignored) {}
+                try { gets = m.getGenericExceptionTypes(); } catch (Throwable ignored) {}
+                for (int j = 0; mtps != null && j < mtps.length; j++) collectTypeDeps(mtps[j], deps);
+                collectTypeDeps(grt, deps);
+                for (int j = 0; gpts != null && j < gpts.length; j++) collectTypeDeps(gpts[j], deps);
+                for (int j = 0; gets != null && j < gets.length; j++) collectTypeDeps(gets[j], deps);
+                String mSig = buildMethodOrCtorGenericSignature(mtps, gpts, grt, gets);
+                boolean isDef = isMethodDefault(m);
+
+                if (!firstMethod) json.append(',');
+                firstMethod = false;
+                json.append("{\"name\":"); appendJsonStr(json, m.getName());
+                json.append(",\"descriptor\":"); appendJsonStr(json, descBuf.toString());
+                json.append(",\"signature\":"); appendJsonStr(json, mSig);
+                json.append(",\"modifiers\":").append(m.getModifiers());
+                json.append(",\"is_default\":").append(isDef);
+                json.append(",\"exceptions\":[");
+                for (int j = 0; j < exList.size(); j++) {
+                    if (j > 0) json.append(',');
+                    appendJsonStr(json, (String) exList.get(j));
+                }
+                json.append(']');
+                if (isAnn) {
+                    String mKey = m.getName() + ":" + descBuf.toString();
+                    Object[] rawDef = annDefaults != null ? (Object[]) annDefaults.get(mKey) : null;
+                    if (rawDef != null) {
+                        appendParsedAnnotationDefaultJson(json, rawDef);
+                    } else if (rawClassBytes == null && (rt.isPrimitive() || rt == String.class)) {
+                        try {
+                            Object defVal = m.getDefaultValue();
+                            if (defVal != null) {
+                                appendAnnotationDefaultJson(json, defVal);
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                }
+                json.append('}');
+            }
+        } catch (Throwable ignored) {}
+        json.append("]}");
+    }
+
+    private static Map parseAnnotationDefaultsRaw(byte[] raw) {
+        Map out = new HashMap();
+        if (raw == null || raw.length < 10) return out;
+        DataInputStream dis = null;
+        try {
+            dis = new DataInputStream(new ByteArrayInputStream(raw));
+            if (dis.readInt() != 0xCAFEBABE) return out;
+            dis.readUnsignedShort();
+            dis.readUnsignedShort();
+            int cpCount = dis.readUnsignedShort();
+            if (cpCount < 1) return out;
+            int[] cpTags = new int[cpCount];
+            String[] cpUtf8 = new String[cpCount];
+            Object[] cpVals = new Object[cpCount];
+            for (int i = 1; i < cpCount; i++) {
+                int tag = dis.readUnsignedByte();
+                cpTags[i] = tag;
+                if (tag == 1) {
+                    cpUtf8[i] = dis.readUTF();
+                } else if (tag == 3) {
+                    cpVals[i] = Integer.valueOf(dis.readInt());
+                } else if (tag == 4) {
+                    cpVals[i] = Float.valueOf(dis.readFloat());
+                } else if (tag == 5) {
+                    cpVals[i] = Long.valueOf(dis.readLong());
+                    i++;
+                } else if (tag == 6) {
+                    cpVals[i] = Double.valueOf(dis.readDouble());
+                    i++;
+                } else if (tag == 8) {
+                    cpVals[i] = Integer.valueOf(dis.readUnsignedShort());
+                } else if (tag == 7 || tag == 16 || tag == 19 || tag == 20) {
+                    dis.readUnsignedShort();
+                } else if (tag == 9 || tag == 10 || tag == 11 || tag == 12 || tag == 17 || tag == 18) {
+                    dis.readUnsignedShort();
+                    dis.readUnsignedShort();
+                } else if (tag == 15) {
+                    dis.readUnsignedByte();
+                    dis.readUnsignedShort();
+                } else {
+                    return out;
+                }
+            }
+            dis.readUnsignedShort();
+            dis.readUnsignedShort();
+            dis.readUnsignedShort();
+            int ifaceCount = dis.readUnsignedShort();
+            skipFully(dis, (long) ifaceCount * 2L);
+            int fieldCount = dis.readUnsignedShort();
+            for (int i = 0; i < fieldCount; i++) {
+                dis.readUnsignedShort();
+                dis.readUnsignedShort();
+                dis.readUnsignedShort();
+                int fAttrCount = dis.readUnsignedShort();
+                for (int a = 0; a < fAttrCount; a++) {
+                    dis.readUnsignedShort();
+                    long attrLen = ((long) dis.readInt()) & 0xffffffffL;
+                    skipFully(dis, attrLen);
+                }
+            }
+            int methodCount = dis.readUnsignedShort();
+            for (int i = 0; i < methodCount; i++) {
+                dis.readUnsignedShort();
+                int nameIdx = dis.readUnsignedShort();
+                int descIdx = dis.readUnsignedShort();
+                int mAttrCount = dis.readUnsignedShort();
+                String mName = nameIdx > 0 && nameIdx < cpCount ? cpUtf8[nameIdx] : null;
+                String mDesc = descIdx > 0 && descIdx < cpCount ? cpUtf8[descIdx] : null;
+                for (int a = 0; a < mAttrCount; a++) {
+                    int attrNameIdx = dis.readUnsignedShort();
+                    long attrLen = ((long) dis.readInt()) & 0xffffffffL;
+                    String attrName = attrNameIdx > 0 && attrNameIdx < cpCount ? cpUtf8[attrNameIdx] : null;
+                    if ("AnnotationDefault".equals(attrName) && mName != null && mDesc != null && attrLen >= 3L && attrLen <= 65536L) {
+                        byte[] buf = new byte[(int) attrLen];
+                        dis.readFully(buf);
+                        Object[] parsed = decodeAnnotationElementValue(buf, cpCount, cpUtf8, cpVals);
+                        if (parsed != null) {
+                            out.put(mName + ":" + mDesc, parsed);
+                        }
+                    } else {
+                        skipFully(dis, attrLen);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            return out;
+        } finally {
+            if (dis != null) {
+                try { dis.close(); } catch (Throwable ignored) {}
+            }
+        }
+        return out;
+    }
+
+    private static Object[] decodeAnnotationElementValue(byte[] buf, int cpCount, String[] cpUtf8, Object[] cpVals) {
+        if (buf == null || buf.length < 3) return null;
+        int tag = buf[0] & 0xff;
+        if (tag == 'B' || tag == 'S' || tag == 'I' || tag == 'J' || tag == 'F' || tag == 'D' || tag == 'Z' || tag == 'C' || tag == 's') {
+            int idx = ((buf[1] & 0xff) << 8) | (buf[2] & 0xff);
+            if (idx <= 0 || idx >= cpCount) return null;
+            if (tag == 's') {
+                String sv = cpUtf8[idx];
+                return sv != null ? new Object[] { "string", sv, "" } : null;
+            }
+            Object val = cpVals[idx];
+            if (!(val instanceof Number)) return null;
+            if (tag == 'Z') {
+                return new Object[] { "boolean", Boolean.valueOf(((Number) val).intValue() != 0), "" };
+            }
+            if (tag == 'C') {
+                return new Object[] { "char", Integer.valueOf(((Number) val).intValue()), "" };
+            }
+            return new Object[] { "number", val, "" };
+        }
+        if (tag == 'e' && buf.length >= 5) {
+            int typeIdx = ((buf[1] & 0xff) << 8) | (buf[2] & 0xff);
+            int constIdx = ((buf[3] & 0xff) << 8) | (buf[4] & 0xff);
+            if (typeIdx > 0 && typeIdx < cpCount && constIdx > 0 && constIdx < cpCount) {
+                String enumDesc = cpUtf8[typeIdx];
+                String constName = cpUtf8[constIdx];
+                if (enumDesc != null && constName != null) {
+                    return new Object[] { "enum", constName, enumDesc };
+                }
+            }
+        } else if (tag == 'c') {
+            int clsIdx = ((buf[1] & 0xff) << 8) | (buf[2] & 0xff);
+            if (clsIdx > 0 && clsIdx < cpCount) {
+                String clsDesc = cpUtf8[clsIdx];
+                if (clsDesc != null) {
+                    return new Object[] { "class", clsDesc, "" };
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void appendParsedAnnotationDefaultJson(StringBuffer json, Object[] parsed) {
+        String kind = (String) parsed[0];
+        Object val = parsed[1];
+        String extra = (String) parsed[2];
+        if ("string".equals(kind)) {
+            json.append(",\"default_kind\":\"string\",\"default_value\":");
+            appendJsonStr(json, String.valueOf(val));
+        } else if ("boolean".equals(kind)) {
+            json.append(",\"default_kind\":\"boolean\",\"default_value\":").append(((Boolean) val).booleanValue());
+        } else if ("number".equals(kind)) {
+            json.append(",\"default_kind\":\"number\",\"default_value\":").append(String.valueOf(val));
+        } else if ("char".equals(kind)) {
+            json.append(",\"default_kind\":\"char\",\"default_value\":").append(((Integer) val).intValue());
+        } else if ("class".equals(kind)) {
+            json.append(",\"default_kind\":\"class\",\"default_value\":");
+            appendJsonStr(json, String.valueOf(val));
+        } else if ("enum".equals(kind)) {
+            json.append(",\"default_kind\":\"enum\",\"default_enum_desc\":");
+            appendJsonStr(json, extra);
+            json.append(",\"default_value\":");
+            appendJsonStr(json, String.valueOf(val));
+        }
+    }
+
+    private static void appendJsonConstantField(StringBuffer json, Object cv, String descriptor) {
+        if (cv instanceof String) {
+            json.append(",\"constant_type\":\"string\",\"constant_value\":");
+            appendJsonStr(json, (String) cv);
+        } else if (cv instanceof Integer) {
+            json.append(",\"constant_type\":\"int\",\"constant_value\":").append(((Integer) cv).intValue());
+        } else if (cv instanceof Long) {
+            json.append(",\"constant_type\":\"long\",\"constant_value\":").append(((Long) cv).longValue());
+        } else if (cv instanceof Float) {
+            Float fv = (Float) cv;
+            if (!fv.isNaN() && !fv.isInfinite()) {
+                json.append(",\"constant_type\":\"float\",\"constant_value\":").append(fv.floatValue());
+            }
+        } else if (cv instanceof Double) {
+            Double dv = (Double) cv;
+            if (!dv.isNaN() && !dv.isInfinite()) {
+                json.append(",\"constant_type\":\"double\",\"constant_value\":").append(dv.doubleValue());
+            }
+        }
+    }
+
+    private static void appendAnnotationDefaultJson(StringBuffer json, Object defVal) {
+        if (defVal instanceof String) {
+            json.append(",\"default_kind\":\"string\",\"default_value\":");
+            appendJsonStr(json, (String) defVal);
+        } else if (defVal instanceof Boolean) {
+            json.append(",\"default_kind\":\"boolean\",\"default_value\":").append(((Boolean) defVal).booleanValue());
+        } else if (defVal instanceof Number) {
+            json.append(",\"default_kind\":\"number\",\"default_value\":").append(String.valueOf(defVal));
+        } else if (defVal instanceof Character) {
+            json.append(",\"default_kind\":\"char\",\"default_value\":").append((int) ((Character) defVal).charValue());
+        } else if (defVal instanceof Class) {
+            json.append(",\"default_kind\":\"class\",\"default_value\":");
+            appendJsonStr(json, jvmFieldDescriptor((Class) defVal));
+        } else if (defVal instanceof Enum) {
+            Enum ev = (Enum) defVal;
+            json.append(",\"default_kind\":\"enum\",\"default_enum_desc\":");
+            appendJsonStr(json, jvmFieldDescriptor(ev.getDeclaringClass()));
+            json.append(",\"default_value\":");
+            appendJsonStr(json, ev.name());
+        }
     }
 
     private static int checkClassInitializedState(Class cls) {
@@ -958,6 +2171,97 @@ public final class JavaInspectorClassesPlugin {
             sb.append(';');
         }
         return sb.toString();
+    }
+
+    private static Map parseStaticConstantValuesRaw(byte[] raw) {
+        Map out = new HashMap();
+        if (raw == null || raw.length < 10) return out;
+        DataInputStream dis = null;
+        try {
+            dis = new DataInputStream(new ByteArrayInputStream(raw));
+            if (dis.readInt() != 0xCAFEBABE) return out;
+            dis.readUnsignedShort();
+            dis.readUnsignedShort();
+            int cpCount = dis.readUnsignedShort();
+            if (cpCount < 1) return out;
+            int[] cpTags = new int[cpCount];
+            String[] cpUtf8 = new String[cpCount];
+            Object[] cpVals = new Object[cpCount];
+            for (int i = 1; i < cpCount; i++) {
+                int tag = dis.readUnsignedByte();
+                cpTags[i] = tag;
+                if (tag == 1) {
+                    cpUtf8[i] = dis.readUTF();
+                } else if (tag == 3) {
+                    cpVals[i] = Integer.valueOf(dis.readInt());
+                } else if (tag == 4) {
+                    cpVals[i] = Float.valueOf(dis.readFloat());
+                } else if (tag == 5) {
+                    cpVals[i] = Long.valueOf(dis.readLong());
+                    i++;
+                } else if (tag == 6) {
+                    cpVals[i] = Double.valueOf(dis.readDouble());
+                    i++;
+                } else if (tag == 8) {
+                    cpVals[i] = Integer.valueOf(dis.readUnsignedShort());
+                } else if (tag == 7 || tag == 16 || tag == 19 || tag == 20) {
+                    dis.readUnsignedShort();
+                } else if (tag == 9 || tag == 10 || tag == 11 || tag == 12 || tag == 17 || tag == 18) {
+                    dis.readUnsignedShort();
+                    dis.readUnsignedShort();
+                } else if (tag == 15) {
+                    dis.readUnsignedByte();
+                    dis.readUnsignedShort();
+                } else {
+                    return out;
+                }
+            }
+            for (int i = 1; i < cpCount; i++) {
+                if (cpTags[i] == 8 && cpVals[i] instanceof Integer) {
+                    int u = ((Integer) cpVals[i]).intValue();
+                    if (u > 0 && u < cpCount && cpUtf8[u] != null) {
+                        cpVals[i] = cpUtf8[u];
+                    }
+                }
+            }
+            dis.readUnsignedShort();
+            dis.readUnsignedShort();
+            dis.readUnsignedShort();
+            int ifaceCount = dis.readUnsignedShort();
+            skipFully(dis, (long) ifaceCount * 2L);
+            int fieldCount = dis.readUnsignedShort();
+            for (int i = 0; i < fieldCount; i++) {
+                int accessFlags = dis.readUnsignedShort();
+                int nameIdx = dis.readUnsignedShort();
+                int descIdx = dis.readUnsignedShort();
+                int attrCount = dis.readUnsignedShort();
+                String fname = nameIdx > 0 && nameIdx < cpCount ? cpUtf8[nameIdx] : null;
+                String fdesc = descIdx > 0 && descIdx < cpCount ? cpUtf8[descIdx] : null;
+                boolean include = fname != null && fdesc != null
+                        && (accessFlags & Modifier.STATIC) != 0
+                        && (accessFlags & Modifier.FINAL) != 0;
+                for (int a = 0; a < attrCount; a++) {
+                    int attrNameIdx = dis.readUnsignedShort();
+                    long attrLen = ((long) dis.readInt()) & 0xffffffffL;
+                    String attrName = attrNameIdx > 0 && attrNameIdx < cpCount ? cpUtf8[attrNameIdx] : null;
+                    if (include && "ConstantValue".equals(attrName) && attrLen == 2L) {
+                        int cvIdx = dis.readUnsignedShort();
+                        if (cvIdx > 0 && cvIdx < cpCount && cpVals[cvIdx] != null) {
+                            out.put(fname + ":" + fdesc, cpVals[cvIdx]);
+                        }
+                    } else {
+                        skipFully(dis, attrLen);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            return out;
+        } finally {
+            if (dis != null) {
+                try { dis.close(); } catch (Throwable ignored) {}
+            }
+        }
+        return out;
     }
 
     private static Map parseStaticConstantValues(byte[] raw) {
@@ -1373,6 +2677,14 @@ public final class JavaInspectorClassesPlugin {
     }
 
     private static Object[] inspectClassBytes(Class cls, ClassLoader cl, String resPath, int maxCap) {
+        return inspectClassBytesInternal(cls, cl, resPath, maxCap, true);
+    }
+
+    private static Object[] inspectClassStreamMetadata(Class cls, ClassLoader cl, String resPath, int maxCap) {
+        return inspectClassBytesInternal(cls, cl, resPath, maxCap, false);
+    }
+
+    private static Object[] inspectClassBytesInternal(Class cls, ClassLoader cl, String resPath, int maxCap, boolean retainBytes) {
         InputStream in = openClassStream(cls, cl, resPath);
         if (in == null) return null;
         try {
@@ -1383,7 +2695,7 @@ public final class JavaInspectorClassesPlugin {
             int headerLen = 0;
             int total = 0;
             boolean bytesOverflow = false;
-            ByteArrayOutputStream classBytesOut = new ByteArrayOutputStream();
+            ByteArrayOutputStream classBytesOut = retainBytes ? new ByteArrayOutputStream() : null;
             int n;
             while ((n = in.read(buf)) >= 0) {
                 if (n == 0) continue;
@@ -1398,7 +2710,9 @@ public final class JavaInspectorClassesPlugin {
                     bytesOverflow = true;
                     break;
                 }
-                classBytesOut.write(buf, 0, n);
+                if (classBytesOut != null) {
+                    classBytesOut.write(buf, 0, n);
+                }
             }
             int major = 0;
             int minor = 0;
@@ -1407,7 +2721,7 @@ public final class JavaInspectorClassesPlugin {
                 major = ((header[6] & 0xff) << 8) | (header[7] & 0xff);
             }
             String shaHex = sha != null ? toHex(sha.digest()) : "";
-            byte[] rawBytes = bytesOverflow ? null : classBytesOut.toByteArray();
+            byte[] rawBytes = (classBytesOut == null || bytesOverflow) ? null : classBytesOut.toByteArray();
             return new Object[] { Integer.valueOf(total), Integer.valueOf(major), Integer.valueOf(minor), shaHex, rawBytes };
         } catch (Throwable ignored) {
             return null;

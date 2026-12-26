@@ -1,10 +1,5 @@
 <?php
 
-/**
- * NoOne Archive Pack Plugin (archive.pack v1.1.0) for PHP 5.3 - 8.x.
- * Compresses, inspects, and safely extracts standard PKZIP archives with
- * zero external extensions required (uses ext-zlib when present, STORE fallback).
- */
 return function ($pluginAction, $args = array()) {
     if ($pluginAction === 'close') {
         return array();

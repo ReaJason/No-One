@@ -1,8 +1,4 @@
 <?php
-/**
- * NoOne Thin Diagnostic Collector Plugin (diag.sys_info v1.0.0) for PHP 5.3 - 8.x.
- * Collects raw target-side facts ONLY; all hashing, parsing, normalization, and derivation happen in Go.
- */
 return function ($action, $args) {
     if ($action === 'close') return null;
     if ($action !== 'exec') throw new InvalidArgumentException('unsupported action: ' . $action);

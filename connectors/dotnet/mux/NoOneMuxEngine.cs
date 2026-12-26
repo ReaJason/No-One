@@ -143,6 +143,10 @@ public sealed class NoOneMuxEngine
             if (ip.AddressFamily == AddressFamily.InterNetwork)
             {
                 v4 = ip.GetAddressBytes();
+                v6 = new byte[16];
+                v6[10] = 0xFF;
+                v6[11] = 0xFF;
+                Buffer.BlockCopy(v4, 0, v6, 12, 4);
             }
             else if (ip.AddressFamily == AddressFamily.InterNetworkV6)
             {
@@ -161,11 +165,13 @@ public sealed class NoOneMuxEngine
             if (v4 != null && MatchAny(v4, DenyV4)) return false;
             if (v6 != null && MatchAny(v6, DenyV6)) return false;
 
-            bool strictIp = (Flags & 0x01) != 0 || (AllowV4 != null && AllowV4.Length > 0) || (AllowV6 != null && AllowV6.Length > 0);
-            if (strictIp)
+            if ((Flags & 0x01) != 0
+                || (AllowV4 != null && AllowV4.Length > 0)
+                || (AllowV6 != null && AllowV6.Length > 0))
             {
-                bool ipOk = (v4 != null && MatchAny(v4, AllowV4)) || (v6 != null && MatchAny(v6, AllowV6));
-                if (!ipOk) return false;
+                bool ipMatched = (v4 != null && AllowV4 != null && AllowV4.Length > 0 && MatchAny(v4, AllowV4))
+                    || (v6 != null && AllowV6 != null && AllowV6.Length > 0 && MatchAny(v6, AllowV6));
+                if (!ipMatched) return false;
             }
             return true;
         }
