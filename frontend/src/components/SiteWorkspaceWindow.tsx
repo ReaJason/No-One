@@ -57,7 +57,7 @@ import type {
 } from '@/types';
 import { DeferredSiteConfigModal as SiteConfigModal } from '@/components/DeferredSiteConfigModal';
 import { ConnectionInspectorPopover } from '@/components/sites/ConnectionInspectorPopover';
-import { formatTransportLabel } from '@/components/sites/siteBadges';
+import { formatTransportLabel, renderStatusBadge } from '@/components/sites/siteBadges';
 import { UpdateHeaderButton } from '@/components/UpdateHeaderButton';
 import {
   TerminalView,
@@ -361,21 +361,6 @@ function parseInitialRoute(): InitialSiteRoute | null {
     return { tab: 'diagnostics', filesView: 'browser', mode };
   }
   return null;
-}
-
-function statusDotClass(status: Site['status']): string {
-  switch (status) {
-    case 'connected':
-      return 'bg-status-ok';
-    case 'offline':
-      return 'bg-destructive';
-    case 'credential_unbound':
-      return 'bg-status-warn';
-    case 'archived':
-      return 'bg-muted-foreground/40';
-    default:
-      return 'bg-primary';
-  }
 }
 
 const WORKSPACE_TAB_ORDER: readonly SiteTab[] = [
@@ -2472,31 +2457,28 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         <SidebarContent>
           <div className="px-4 pb-2 pt-1">
             <div className="flex flex-col gap-1">
-              <div className="flex items-center gap-2">
-                {site && (
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      'size-2 shrink-0 rounded-full',
-                      cachedMode ? 'bg-status-warn' : statusDotClass(site.status)
-                    )}
-                  />
-                )}
-                <TruncatedTooltip
-                  className="font-heading text-sm font-semibold tracking-tight text-sidebar-foreground"
-                  content={site?.name || siteId}
-                  side="right"
-                  data-testid="site-window-name"
-                >
-                  {site ? site.name : loading ? t('common.loading') : t('nav.site')}
-                </TruncatedTooltip>
-              </div>
-              <span
-                className="truncate pl-4 font-mono text-2xs text-sidebar-muted"
-                data-testid="site-window-runtime"
+              <TruncatedTooltip
+                className="font-heading text-sm font-semibold tracking-tight text-sidebar-foreground"
+                content={site?.name || siteId}
+                side="right"
+                data-testid="site-window-name"
               >
-                {site ? getRuntimeMeta(site.runtime, t).label : siteId}
-              </span>
+                {site ? site.name : loading ? t('common.loading') : t('nav.site')}
+              </TruncatedTooltip>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span
+                  className="truncate font-mono text-2xs text-sidebar-muted"
+                  data-testid="site-window-runtime"
+                >
+                  {site ? getRuntimeMeta(site.runtime, t).label : siteId}
+                </span>
+                {site &&
+                  renderStatusBadge(site, t, {
+                    cachedMode,
+                    testId: 'site-window-status',
+                    className: 'gap-1.5 text-2xs',
+                  })}
+              </div>
             </div>
           </div>
 

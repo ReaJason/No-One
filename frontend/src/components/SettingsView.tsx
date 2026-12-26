@@ -29,6 +29,7 @@ import { ProxyPresetsPane } from '@/components/settings/ProxyPresetsPane';
 import { RiskPortPresetsSettings } from '@/components/settings/RiskPortPresetsSettings';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Field, FieldError, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -1634,13 +1635,10 @@ export const SettingsView: React.FC<Props> = ({
                   </div>
                 )}
 
-                <div className="flex flex-col gap-2">
-                  <label
-                    htmlFor="settings-javagen-path-input"
-                    className="text-xs font-medium text-foreground"
-                  >
+                <Field className="gap-2">
+                  <FieldLabel htmlFor="settings-javagen-path-input">
                     {t('settings.javagen_path_label')}
-                  </label>
+                  </FieldLabel>
                   <div className="flex flex-wrap items-center gap-2">
                     <Input
                       id="settings-javagen-path-input"
@@ -1649,6 +1647,7 @@ export const SettingsView: React.FC<Props> = ({
                       spellCheck={false}
                       value={javaPathDraft}
                       aria-label={t('settings.javagen_path_aria')}
+                      aria-invalid={Boolean(javaPathError)}
                       placeholder={t('settings.javagen_path_placeholder')}
                       data-testid="settings-javagen-path-input"
                       className="min-w-60 flex-1 font-mono text-xs"
@@ -1682,14 +1681,11 @@ export const SettingsView: React.FC<Props> = ({
                     </Button>
                   </div>
                   {javaPathError && (
-                    <p
-                      data-testid="settings-javagen-error"
-                      className="text-xs leading-relaxed text-destructive"
-                    >
+                    <FieldError data-testid="settings-javagen-error" className="leading-relaxed">
                       {javaPathError}
-                    </p>
+                    </FieldError>
                   )}
-                </div>
+                </Field>
               </div>
             </TooltipGroup>
           </section>
@@ -1901,6 +1897,7 @@ export const SettingsView: React.FC<Props> = ({
 
                     {effectiveUpdateError && (
                       <p
+                        role="alert"
                         data-testid="settings-updates-error"
                         className="text-xs leading-relaxed text-destructive"
                       >
