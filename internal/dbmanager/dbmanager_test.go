@@ -487,6 +487,29 @@ func TestManagerLifecycleAffinityConcurrencyMutateAndExports(t *testing.T) {
 					Data:           map[string]any{"ok": "1", "mode": "stateful", "sid": "remote-sid-1", "rj": rj},
 				}, nil
 			case "exec":
+				if stList, ok := args["st"].([]any); ok && len(stList) > 0 {
+					for idx, rawStmt := range stList {
+						if strings.Contains(ntlv.ScalarString(rawStmt), "'Dup'") {
+							return &InvokeResponse{
+								EndpointID:     curEP,
+								BootInstanceID: curBoot,
+								Data: map[string]any{
+									"ok":            "0",
+									"error_code":    "constraint_violation",
+									"error_message": "UNIQUE constraint failed",
+									"sql_state":     "23505",
+									"failed_index":  idx,
+								},
+							}, nil
+						}
+					}
+					rj, _ := json.Marshal(map[string]any{"kind": "update", "affected_rows": len(stList)})
+					return &InvokeResponse{
+						EndpointID:     curEP,
+						BootInstanceID: curBoot,
+						Data:           map[string]any{"ok": "1", "mode": "stateful", "sid": "remote-sid-1", "rj": rj},
+					}, nil
+				}
 				mu.Lock()
 				mutCalls++
 				callNo := mutCalls
