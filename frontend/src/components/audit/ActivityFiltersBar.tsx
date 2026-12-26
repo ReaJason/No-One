@@ -143,7 +143,7 @@ export const ActivityFiltersBar: React.FC<Props> = ({
               variant="ghost"
               size="icon-xs"
               aria-label={t('common.clear')}
-              className="absolute top-1/2 end-1 -translate-y-1/2 text-muted-foreground hover:bg-transparent hover:text-foreground"
+              className="absolute inset-y-0 end-1 my-auto text-muted-foreground hover:bg-transparent hover:text-foreground"
               onClick={() => onRequestIdCommit('')}
             >
               <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-4" />

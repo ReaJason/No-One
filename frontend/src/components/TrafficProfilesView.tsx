@@ -983,7 +983,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                       aria-label={t('common.clear')}
                       data-testid="tp-library-search-clear"
                       onClick={() => setSearchQuery('')}
-                      className="absolute top-1/2 right-1 -translate-y-1/2 rounded-sm text-muted-foreground hover:bg-transparent hover:text-foreground"
+                      className="absolute inset-y-0 right-1 my-auto rounded-sm text-muted-foreground hover:bg-transparent hover:text-foreground"
                     >
                       <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3" />
                     </Button>
