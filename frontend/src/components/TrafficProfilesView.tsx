@@ -1141,7 +1141,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                                 }
                               });
                             }}
-                            className="shrink-0 rounded-sm px-1.5 font-mono text-2xs font-normal text-muted-foreground hover:text-foreground"
+                            className="shrink-0 rounded-sm px-1 font-mono text-2xs font-normal text-muted-foreground hover:text-foreground"
                           >
                             #{shortContractHash(selectedProfile.hash)}
                           </Button>

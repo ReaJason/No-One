@@ -99,7 +99,7 @@ export const SitesToolbar: React.FC<Props> = ({
             variant="ghost"
             size="xs"
             onClick={() => onSelectGroup(null)}
-            className="px-1.5 font-normal text-muted-foreground hover:text-foreground"
+            className="px-1 font-normal text-muted-foreground hover:text-foreground"
           >
             {t('nav.home')}
           </Button>
@@ -121,7 +121,7 @@ export const SitesToolbar: React.FC<Props> = ({
                     variant="ghost"
                     size="xs"
                     onClick={() => onSelectGroup(group.id)}
-                    className="px-1.5 font-normal text-muted-foreground hover:text-foreground"
+                    className="px-1 font-normal text-muted-foreground hover:text-foreground"
                   >
                     {label}
                   </Button>

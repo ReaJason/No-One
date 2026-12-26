@@ -45,7 +45,7 @@ export const ProxyUrlField: React.FC<ProxyUrlFieldProps> = ({
             type="button"
             variant="ghost"
             size="xs"
-            className="px-1.5 text-2xs font-normal text-muted-foreground hover:text-foreground"
+            className="px-1 text-2xs font-normal text-muted-foreground hover:text-foreground"
             data-testid="clear-site-proxy-btn"
             onClick={() => onChange('')}
           >

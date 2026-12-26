@@ -17,7 +17,7 @@ function Slider({
       className={cn('relative flex w-full touch-none items-center select-none', className)}
       {...props}
     >
-      <SliderPrimitive.Control className="flex min-h-6 w-full items-center py-2.5">
+      <SliderPrimitive.Control className="flex min-h-6 w-full items-center py-2">
         <SliderPrimitive.Track className="relative h-1 w-full grow rounded-full bg-border">
           <SliderPrimitive.Indicator className="h-full rounded-full bg-primary" />
           <SliderPrimitive.Thumb className="group/thumb flex size-6 min-h-6 min-w-6 cursor-pointer items-center justify-center rounded-full bg-transparent outline-none disabled:pointer-events-none disabled:opacity-50">
