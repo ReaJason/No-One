@@ -101,16 +101,14 @@ func TestTunnelWarmFastPathSkipsSingleflightAndCoalescesMisses(t *testing.T) {
 	var wg sync.WaitGroup
 	errCh := make(chan error, coldWorkers)
 	for range coldWorkers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			conn, dErr := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-fast", Host: echoHost, Port: echoPort})
 			if dErr != nil {
 				errCh <- dErr
 				return
 			}
 			_ = conn.Close()
-		}()
+		})
 	}
 
 	time.Sleep(30 * time.Millisecond)
@@ -163,16 +161,14 @@ func TestTunnelWarmFastPathSkipsSingleflightAndCoalescesMisses(t *testing.T) {
 	const warmWorkers = 16
 	errCh2 := make(chan error, warmWorkers)
 	for range warmWorkers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			conn, dErr := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-fast", Host: echoHost, Port: echoPort})
 			if dErr != nil {
 				errCh2 <- dErr
 				return
 			}
 			_ = conn.Close()
-		}()
+		})
 	}
 	wg.Wait()
 	close(errCh2)
@@ -204,16 +200,14 @@ func TestTunnelWarmFastPathSkipsSingleflightAndCoalescesMisses(t *testing.T) {
 
 	errCh3 := make(chan error, coldWorkers)
 	for range coldWorkers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			conn, dErr := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-fast", Host: echoHost, Port: echoPort})
 			if dErr != nil {
 				errCh3 <- dErr
 				return
 			}
 			_ = conn.Close()
-		}()
+		})
 	}
 	time.Sleep(30 * time.Millisecond)
 	gateMu.Lock()

@@ -51,7 +51,11 @@ func TestEnsureStreamSessionWarmFastPathDoesNotBlockOnUpgradeMu(t *testing.T) {
 			}(c)
 		}
 	}()
-	echoPort := uint16(echoLn.Addr().(*net.TCPAddr).Port)
+	tcpAddr, ok := echoLn.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("unexpected listener addr type: %T", echoLn.Addr())
+	}
+	echoPort := uint16(tcpAddr.Port)
 
 	fs := sessiontest.NewFullServer(t, sessiontest.ServerOptions{
 		EnableWebSocket: true,
