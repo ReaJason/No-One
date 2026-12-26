@@ -102,7 +102,7 @@ func NormalizeOptions(in *hooks.DotNetOptions) (Options, error) {
 	}
 	if isRouteBasedComponent(out.Component) {
 		if out.RoutePattern == "" && out.URLPattern != "" {
-			out.RoutePattern = out.URLPattern
+			out.RoutePattern = stripTrailingPathSlash(out.URLPattern)
 		}
 		if out.RoutePattern == "" {
 			out.RoutePattern = "/api/noone"
@@ -122,6 +122,7 @@ func NormalizeOptions(in *hooks.DotNetOptions) (Options, error) {
 			}
 		}
 	}
+	out.URLPattern = stripTrailingPathSlash(out.URLPattern)
 	methods, err := normalizeHTTPMethods(in.HTTPMethods)
 	if err != nil {
 		return Options{}, err
@@ -146,6 +147,13 @@ func NormalizeForHistory(in *hooks.DotNetOptions) (Options, error) {
 
 func containsContainer(container string) bool {
 	return container == ContainerIIS || container == ContainerASPNETCore
+}
+
+func stripTrailingPathSlash(pattern string) string {
+	for len(pattern) > 1 && strings.HasSuffix(pattern, "/") {
+		pattern = strings.TrimSuffix(pattern, "/")
+	}
+	return pattern
 }
 
 func validPattern(pattern string) bool {

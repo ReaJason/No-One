@@ -19,19 +19,64 @@ const (
 )
 
 type DotNetOptions struct {
-	Mode          string   `json:"mode,omitempty"`
-	Container     string   `json:"container,omitempty"`
-	Component     string   `json:"component,omitempty"`
-	TargetVersion string   `json:"target_version,omitempty"`
-	Packer        string   `json:"packer,omitempty"`
-	Async         bool     `json:"async,omitempty"`
-	URLPattern    string   `json:"url_pattern,omitempty"`
-	RoutePattern  string   `json:"route_pattern,omitempty"`
-	HTTPMethods   []string `json:"http_methods,omitempty"`
-	ActionName    string   `json:"action_name,omitempty"`
-	Namespace     string   `json:"namespace,omitempty"`
-	ClassName     string   `json:"class_name,omitempty"`
-	AssemblyName  string   `json:"assembly_name,omitempty"`
+	Mode           string   `json:"mode,omitempty"`
+	Container      string   `json:"container,omitempty"`
+	Component      string   `json:"component,omitempty"`
+	TargetVersion  string   `json:"target_version,omitempty"`
+	Packer         string   `json:"packer,omitempty"`
+	Async          bool     `json:"async,omitempty"`
+	URLPattern     string   `json:"url_pattern,omitempty"`
+	RoutePattern   string   `json:"route_pattern,omitempty"`
+	HTTPMethods    []string `json:"http_methods,omitempty"`
+	AllowedMethods []string `json:"allowed_methods,omitempty"`
+	ActionName     string   `json:"action_name,omitempty"`
+	Namespace      string   `json:"namespace,omitempty"`
+	ClassName      string   `json:"class_name,omitempty"`
+	AssemblyName   string   `json:"assembly_name,omitempty"`
+}
+
+func resolveDotNetAllowedMethods(tp traffic.TrafficProfile, opts *DotNetOptions) []string {
+	var out []string
+	if opts != nil {
+		for _, raw := range opts.AllowedMethods {
+			method := strings.ToUpper(strings.TrimSpace(raw))
+			if method == "" {
+				continue
+			}
+			duplicate := false
+			for _, existing := range out {
+				if existing == method {
+					duplicate = true
+					break
+				}
+			}
+			if !duplicate {
+				out = append(out, method)
+			}
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	if method := strings.ToUpper(strings.TrimSpace(tp.Request.Method)); method != "" {
+		return []string{method}
+	}
+	return []string{"POST"}
+}
+
+func dotnetMethodMatchExpr(methodExpr string, allowedMethods []string, scriptBlock bool) string {
+	checks := make([]string, 0, len(allowedMethods))
+	for index, method := range allowedMethods {
+		target := "CfgReqMethod"
+		if index > 0 {
+			target = csharpQuote(method, scriptBlock)
+		}
+		checks = append(checks, fmt.Sprintf("string.Equals(%s,%s,StringComparison.OrdinalIgnoreCase)", methodExpr, target))
+	}
+	if len(checks) == 1 {
+		return checks[0]
+	}
+	return "(" + strings.Join(checks, "||") + ")"
 }
 
 func ResolveDotNetTargetVersion(profile string, opts *DotNetOptions) (string, error) {
@@ -493,44 +538,77 @@ if (total<=%d)body=input.ToArray();
 	return parts
 }
 
-func dotnetIISProcessMethod(tp traffic.TrafficProfile, scriptBlock, duplex, net45WebSocket bool) string {
+func dotnetIISProcessMethod(tp traffic.TrafficProfile, allowedMethods []string, scriptBlock bool) string {
 	parts := dotnetIISRequestPartsFor(tp, scriptBlock)
-	wsGuard := ""
-	if net45WebSocket {
-		wsGuard = "if (context.IsWebSocketRequest && HandleWebSocket(context)) return;\n"
-	}
-	wireBlock := `if (wire!=null&&wire.Length>=FrameMin&&wire.Length<=WireMax)
-{
-try {outWire=ProcessFrame(wire);}catch {outWire=null;}
-}`
-	if duplex {
-		wireBlock = `if (wire!=null&&wire.Length>=24&&wire.Length<=WireMax)
-{
-if((wire[3]&0x40)!=0){byte[][]ack=new byte[1][];if(HandleDuplex(wire,ack)){if(ack[0]==null)return;outWire=ack[0];}else if(wire.Length>=FrameMin){WriteFallback(context);return;}}
-else if(wire.Length>=FrameMin)try {outWire=ProcessFrame(wire);}catch {outWire=null;}
-}`
-	}
+	methodMatch := dotnetMethodMatchExpr("context.Request.HttpMethod", allowedMethods, scriptBlock)
 	return fmt.Sprintf(`%sstatic void Process(HttpContext context)
 {
-%sbyte[]outWire=null;
+byte[]outWire=null;
 string rawCT=context.Request.ContentType??"";
-%sbool gateOk=string.Equals(context.Request.HttpMethod,CfgReqMethod,StringComparison.OrdinalIgnoreCase)&&rawCT.Split(';')[0].Trim()==%s;
+%sbool gateOk=%s&&rawCT.Split(';')[0].Trim()==%s;
 %sif (gateOk)
 {
 %s%s
 %s
-%s
+if (wire!=null&&wire.Length>=FrameMin&&wire.Length<=WireMax)
+{
+try {outWire=ProcessFrame(wire);}catch {outWire=null;}
+}
 }
 if (outWire!=null)
 {
 WriteResponse(context,outWire);
 return;
 }
-if(context.Request.InputStream.CanSeek)context.Request.InputStream.Position=0;
+if(context.Request!=null&&context.Request.InputStream!=null&&context.Request.InputStream.CanSeek)context.Request.InputStream.Position=0;
 WriteFallback(context);
 }
-`, parts.rulesDecl, wsGuard, parts.pairVars, csharpQuote(canonicalMediaType(tp.Request.ContentType), scriptBlock),
-		parts.matchLoop, parts.bodyBlock, parts.selectExpr, parts.decodeLine, wireBlock)
+`, parts.rulesDecl, parts.pairVars, methodMatch, csharpQuote(canonicalMediaType(tp.Request.ContentType), scriptBlock),
+		parts.matchLoop, parts.bodyBlock, parts.selectExpr, parts.decodeLine)
+}
+
+func dotnetAshxTryProcessMethod(tp traffic.TrafficProfile, allowedMethods []string, net45WebSocket bool) string {
+	parts := dotnetIISRequestPartsFor(tp, true)
+	wsGuard := ""
+	if net45WebSocket {
+		wsGuard = "if (context.IsWebSocketRequest&&HandleWebSocket(context)){if(context.Items!=null)context.Items[HandledKey]=true;return true;}\n"
+	}
+	methodMatch := dotnetMethodMatchExpr("context.Request.HttpMethod", allowedMethods, true)
+	return fmt.Sprintf(`%spublic bool TryProcessRequest(HttpContext context)
+{
+if (context==null)return false;
+if (context.Items!=null&&context.Items.Contains(HandledKey))return true;
+HttpContext previous=_containerContext;
+_containerContext=context;
+try
+{
+%sbyte[]outWire=null;
+string rawCT=context.Request.ContentType??"";
+%sbool gateOk=%s&&rawCT.Split(';')[0].Trim()==%s;
+%sif (gateOk)
+{
+%s%s
+%s
+if (wire!=null&&wire.Length>=24&&wire.Length<=WireMax)
+{
+if((wire[3]&0x40)!=0){byte[][]ack=new byte[1][];if(HandleDuplex(context,wire,ack)){if(context.Items!=null)context.Items[HandledKey]=true;if(ack[0]==null)return true;outWire=ack[0];}}
+else if(wire.Length>=FrameMin)try {outWire=ProcessFrame(wire);}catch {outWire=null;}
+}
+}
+if (outWire!=null)
+{
+if (context.Items!=null)context.Items[HandledKey]=true;
+WriteResponse(context,outWire);
+if (context.ApplicationInstance!=null)context.ApplicationInstance.CompleteRequest();
+return true;
+}
+if(context.Request!=null&&context.Request.InputStream!=null&&context.Request.InputStream.CanSeek)context.Request.InputStream.Position=0;
+return false;
+}
+finally {_containerContext=previous;}
+}
+`, parts.rulesDecl, wsGuard, parts.pairVars, methodMatch, csharpQuote(canonicalMediaType(tp.Request.ContentType), true),
+		parts.matchLoop, parts.bodyBlock, parts.selectExpr, parts.decodeLine)
 }
 
 func dotnetIISWriteMembers(tp traffic.TrafficProfile, scriptBlock bool) string {
@@ -645,6 +723,8 @@ if (!Gate(Rules[i],Rules[i+1],Rules[i+2],Rules[i+3],rawCT,context.Request.Path.V
 `, cookieArg, queryArg)
 	}
 
+	allowedMethods := resolveDotNetAllowedMethods(tp, opts)
+	methodMatch := dotnetMethodMatchExpr("context.Request.Method", allowedMethods, false)
 	content := fmt.Sprintf(`using System;
 using System.Collections.Generic;
 using System.IO;
@@ -680,6 +760,7 @@ if(context.Items.ContainsKey(HandledKey)){await next();return;}
 context.Items[HandledKey]=true;
 HttpContext previousContext=StreamHost.CurrentContext.Value;
 StreamHost.CurrentContext.Value=context;
+StreamHost.CaptureServices(context);
 try {
 bool isStream=StreamHost.IsStream(context);
 %sif (!CheckGate(%s)){await next();return;}
@@ -709,7 +790,7 @@ static async Task WriteResponse(HttpContext context,byte[]outWire)
 static bool CheckGate(%s)
 {
 string rawCT=context.Request.ContentType??"";
-if (!isStream&&(!string.Equals(context.Request.Method,CfgReqMethod,StringComparison.OrdinalIgnoreCase)||rawCT.Split(';')[0].Trim()!=%s))return false;
+if (!isStream&&(!%s||rawCT.Split(';')[0].Trim()!=%s))return false;
 %sreturn true;
 }
 %s%s%s}
@@ -719,7 +800,7 @@ if (!isStream&&(!string.Equals(context.Request.Method,CfgReqMethod,StringCompari
 		QuoteDoubleString(siteBaseIDHex),
 		QuoteDoubleString(keyTag),
 		traffic.MaxWireFrameBytes,
-		QuoteDoubleString(tp.Request.Method),
+		QuoteDoubleString(allowedMethods[0]),
 		rulesDecl,
 		pairVars,
 		gateArgs,
@@ -730,6 +811,7 @@ if (!isStream&&(!string.Equals(context.Request.Method,CfgReqMethod,StringCompari
 		csharpDuplexFormat(tp, respPrefix, respSuffix, false),
 		csharpWriteResponseBody(tp, respPrefix, respSuffix, true),
 		gateSig,
+		methodMatch,
 		QuoteDoubleString(reqCT),
 		matchLoop,
 		CsharpTrafficHelpersFor(tp, false),
@@ -803,6 +885,7 @@ if(oldConn!=null)FillRandom(BootID);object oldBridge=_streamBridge;_streamBridge
 		wsHelper = dotnetAshxNet45WsMethod
 	}
 
+	allowedMethods := resolveDotNetAllowedMethods(tp, opts)
 	content := fmt.Sprintf(`<%%@ WebHandler Language="C#" Class="NoOneAspNetHandler" %%>
 using System;
 using System.Collections.Generic;
@@ -821,13 +904,11 @@ const string Tag=%s;
 const int FrameMin=64;
 const int WireMax=%d;
 const string CfgReqMethod=%s;
+private static readonly object HandledKey=new object();
 public bool IsReusable{get{return true;}}
 public void ProcessRequest(HttpContext context)
 {
-HttpContext previous=_containerContext;
-_containerContext=context;
-try {Process(context);}
-finally {_containerContext=previous;}
+if (!TryProcessRequest(context))WriteFallback(context);
 }
 %s%s
 %s%s%s}
@@ -837,9 +918,9 @@ finally {_containerContext=previous;}
 		QuoteScriptBlockDoubleString(siteBaseIDHex),
 		QuoteScriptBlockDoubleString(keyTag),
 		traffic.MaxWireFrameBytes,
-		QuoteScriptBlockDoubleString(tp.Request.Method),
+		QuoteScriptBlockDoubleString(allowedMethods[0]),
 		wsHelper,
-		dotnetIISProcessMethod(tp, true, true, net45),
+		dotnetAshxTryProcessMethod(tp, allowedMethods, net45),
 		CsharpTrafficHelpersFor(tp, false),
 		ashxHost,
 		bootstrap,
@@ -888,6 +969,7 @@ context=null;
 return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,null});`, `object oldConn=Connector;
 Connector=created;ConnectorDigest=Slice(digest,0,32);
 if(oldConn!=null){FillRandom(BootID);try{oldConn.Equals(new object[]{"shutdown"});}catch{}}`, "", needReqChunk, needRespPull)
+	allowedMethods := resolveDotNetAllowedMethods(tp, opts)
 	content := fmt.Sprintf(`<%%@ Page Language="C#" %%>
 <%%@ Import Namespace="System" %%>
 <%%@ Import Namespace="System.Collections.Generic" %%>
@@ -918,8 +1000,8 @@ context.Response.End();
 		QuoteScriptBlockDoubleString(siteBaseIDHex),
 		QuoteScriptBlockDoubleString(keyTag),
 		traffic.MaxWireFrameBytes,
-		QuoteScriptBlockDoubleString(tp.Request.Method),
-		dotnetIISProcessMethod(tp, true, false, false),
+		QuoteScriptBlockDoubleString(allowedMethods[0]),
+		dotnetIISProcessMethod(tp, allowedMethods, true),
 		CsharpTrafficHelpersFor(tp, false),
 		dotnetIISWriteMembers(tp, true),
 		bootstrap,
@@ -979,6 +1061,7 @@ context=null;
 return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,null});`, `object oldConn=Connector;
 Connector=created;ConnectorDigest=Slice(digest,0,32);
 if(oldConn!=null){FillRandom(BootID);try{oldConn.Equals(new object[]{"shutdown"});}catch{}}`, "", needReqChunk, needRespPull)
+	allowedMethods := resolveDotNetAllowedMethods(tp, opts)
 	content := fmt.Sprintf(`<%%@ WebService Language="C#" Class="NoOneAsmxService" %%>
 using System;
 using System.Collections.Generic;
@@ -1041,8 +1124,8 @@ public string Execute(){ProcessCurrentRequest();return "ok";}
 		QuoteDoubleString(siteBaseIDHex),
 		QuoteDoubleString(keyTag),
 		traffic.MaxWireFrameBytes,
-		QuoteDoubleString(tp.Request.Method),
-		dotnetIISProcessMethod(tp, false, false, false),
+		QuoteDoubleString(allowedMethods[0]),
+		dotnetIISProcessMethod(tp, allowedMethods, false),
 		CsharpTrafficHelpersFor(tp, false),
 		dotnetIISWriteMembers(tp, false),
 		bootstrap,

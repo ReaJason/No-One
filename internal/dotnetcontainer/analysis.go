@@ -98,10 +98,11 @@ func defaultRemovalMode(comp ComponentEntry) string {
 
 func detectAnomalies(comp ComponentEntry) []string {
 	reasons := make([]string, 0, 6)
-	if !comp.AssemblyOnDisk {
+	unloadedDeclared := comp.Declared && !comp.RuntimeRegistered && !comp.IsDynamic && !comp.AssemblyOnDisk && strings.TrimSpace(comp.AssemblyPath) == ""
+	if !comp.AssemblyOnDisk && !unloadedDeclared {
 		reasons = append(reasons, "no_assembly_on_disk")
 	}
-	if strings.TrimSpace(comp.AssemblyPath) == "" &&
+	if strings.TrimSpace(comp.AssemblyPath) == "" && !unloadedDeclared &&
 		(comp.AssemblyOnDisk || strings.TrimSpace(comp.AssemblyName) != "") {
 		reasons = append(reasons, "missing_code_source")
 	}
@@ -343,10 +344,15 @@ func mergeComponent(dst *ComponentEntry, src ComponentEntry) {
 	if dst.AssemblyPath == "" {
 		dst.AssemblyPath = src.AssemblyPath
 	}
+	hadDisk := dst.AssemblyOnDisk
 	dst.AssemblyOnDisk = dst.AssemblyOnDisk || src.AssemblyOnDisk
 	dst.Declared = dst.Declared || src.Declared
 	dst.RuntimeRegistered = dst.RuntimeRegistered || src.RuntimeRegistered
-	dst.IsDynamic = dst.IsDynamic || src.IsDynamic
+	if !hadDisk && src.AssemblyOnDisk && !src.IsDynamic {
+		dst.IsDynamic = false
+	} else {
+		dst.IsDynamic = dst.IsDynamic || src.IsDynamic
+	}
 	dst.ActiveEndpoint = dst.ActiveEndpoint || src.ActiveEndpoint
 	if dst.URLPattern == "" {
 		dst.URLPattern = src.URLPattern

@@ -10,6 +10,9 @@ using System.Text;
 using System.Threading;
 #if NET8_MODERN
 using System.Buffers;
+using System.Runtime.Loader;
+#else
+using System.Runtime.InteropServices;
 #endif
 
 public sealed class NoOneConnector
@@ -44,9 +47,12 @@ public sealed class NoOneConnector
     private const int MaxNTLVElements = 16384;
     private const int ReplaySlots = 256;
 
+#if !NET8_MODERN
     private static readonly Type AlcType = DetectAssemblyLoadContext();
     private static readonly MethodInfo AlcLoadFromStream = AlcType != null ? AlcType.GetMethod("LoadFromStream", new Type[] { typeof(Stream) }) : null;
     private static readonly MethodInfo AlcUnload = AlcType != null ? AlcType.GetMethod("Unload", Type.EmptyTypes) : null;
+    private static readonly MethodInfo LinkTargetMethod = typeof(FileSystemInfo).GetMethod("ResolveLinkTarget", new Type[] { typeof(bool) });
+#endif
     private static int AlcSeq;
 
     private sealed class PluginEntry
@@ -163,6 +169,7 @@ public sealed class NoOneConnector
         return alg;
     }
 
+#if !NET8_MODERN
     private static Type DetectAssemblyLoadContext()
     {
         try
@@ -173,6 +180,7 @@ public sealed class NoOneConnector
         catch { }
         return null;
     }
+#endif
 
     public override bool Equals(object obj)
     {
@@ -180,7 +188,7 @@ public sealed class NoOneConnector
         object[] ctx = obj as object[];
         if (ctx == null || ctx.Length < 1) return false;
         string action = ctx[0] as string;
-        if (action == "shutdown") { UnstageTransport(); UnloadPlugins("*"); return true; }
+        if (action == "shutdown") { ShutdownConnector(); return true; }
         if (ctx.Length < 2) return false;
         if (action == null)
         {
@@ -269,23 +277,22 @@ public sealed class NoOneConnector
         return HandleDecodedFrame(mode, flags, suite, plain, trace);
     }
 
+    private Dictionary<string, object> EvalDecoded(int mode, Dictionary<string, object> req)
+    {
+        Dictionary<string, object> resp;
+        try { resp = mode == ModeHandshake ? Handshake(req) : Dispatch(req); }
+        catch (Exception ex) { resp = Error("dispatch_failed", DescribeError(ex)); }
+        resp["boot_instance_id"] = _bootInstanceId;
+        return resp;
+    }
+
     private byte[] HandleDecodedFrame(int mode, int flags, int suite, byte[] plain, byte[] trace)
     {
         if (mode == ModeKeepalive) return PackResponse(mode, flags | FlagResponse, suite, trace, new byte[0]);
         Dictionary<string, object> req = DecodeMap(plain);
         if (req == null) return null;
-        Dictionary<string, object> resp;
-        try
-        {
-            resp = mode == ModeHandshake ? Handshake(req) : Dispatch(req);
-        }
-        catch (Exception ex)
-        {
-            resp = Error("dispatch_failed", DescribeError(ex));
-        }
-        resp["boot_instance_id"] = _bootInstanceId;
-        int outFlags = FlagResponse;
-        if (GetString(resp, "status") == "error") outFlags |= FlagError;
+        Dictionary<string, object> resp = EvalDecoded(mode, req);
+        int outFlags = FlagResponse | (GetString(resp, "status") == "error" ? FlagError : 0);
         byte[] encoded = EncodeMap(resp);
         if (mode == ModeUnaryRPC && encoded != null && encoded.Length >= 1024)
         {
@@ -300,10 +307,7 @@ public sealed class NoOneConnector
         isError = false;
         Dictionary<string, object> req = DecodeMap(plain);
         if (req == null) return null;
-        Dictionary<string, object> resp;
-        try { resp = Dispatch(req); }
-        catch (Exception ex) { resp = Error("dispatch_failed", DescribeError(ex)); }
-        resp["boot_instance_id"] = _bootInstanceId;
+        Dictionary<string, object> resp = EvalDecoded(ModeUnaryRPC, req);
         isError = GetString(resp, "status") == "error";
         return EncodeMap(resp);
     }
@@ -356,11 +360,7 @@ public sealed class NoOneConnector
                 int tagOff = HeaderSize + len;
                 for (int i = 0; i < TagSize; i++) diff |= wire[tagOff + i] ^ expected[i];
                 if (diff != 0) return false;
-                if (len > 0)
-                {
-                    if (response) AesCtrXor(_e2cCtr, nonce, wire, HeaderSize, dec, 0, len, ref _e2cScratch, ref _e2cKeystream);
-                    else AesCtrXor(_c2eCtr, nonce, wire, HeaderSize, dec, 0, len, ref _c2eScratch, ref _c2eKeystream);
-                }
+                CtrTransform(response, nonce, wire, HeaderSize, dec, 0, len);
             }
         }
         if (!response && !RecordReplay(nonce)) return false;
@@ -490,17 +490,20 @@ public sealed class NoOneConnector
             else
 #endif
             {
-                if (len > 0)
-                {
-                    if (isResp) AesCtrXor(_e2cCtr, nonce, plain, 0, frame, HeaderSize, len, ref _e2cScratch, ref _e2cKeystream);
-                    else AesCtrXor(_c2eCtr, nonce, plain, 0, frame, HeaderSize, len, ref _c2eScratch, ref _c2eKeystream);
-                }
+                CtrTransform(isResp, nonce, plain, 0, frame, HeaderSize, len);
                 HMACSHA256 hmac = isResp ? _e2cHmac : _c2eHmac;
                 byte[] tag = hmac.ComputeHash(frame, 0, HeaderSize + len);
                 Buffer.BlockCopy(tag, 0, frame, HeaderSize + len, TagSize);
             }
         }
         return frame;
+    }
+
+    private void CtrTransform(bool isResp, byte[] nonce, byte[] src, int srcOff, byte[] dst, int dstOff, int len)
+    {
+        if (len <= 0) return;
+        if (isResp) AesCtrXor(_e2cCtr, nonce, src, srcOff, dst, dstOff, len, ref _e2cScratch, ref _e2cKeystream);
+        else AesCtrXor(_c2eCtr, nonce, src, srcOff, dst, dstOff, len, ref _c2eScratch, ref _c2eKeystream);
     }
 
     private static void AesCtrXor(ICryptoTransform ecb, byte[] nonce12, byte[] src, int srcOff, byte[] dst, int dstOff, int len, ref byte[] ctrBuf, ref byte[] ksBuf)
@@ -551,8 +554,9 @@ public sealed class NoOneConnector
         if (op == "plugin_unload")
         {
             string pluginId = GetString(req, "plugin_id");
-            if (IsInternalPluginId(pluginId)) return Error("internal_plugin", "internal plugin cannot be unloaded through generic plugin APIs");
-            return Success(Map().A("unloaded", UnloadPlugins(pluginId)));
+            bool internalCall = GetBool(req, "internal", false);
+            if (IsInternalPluginId(pluginId) && !internalCall) return Error("internal_plugin", "internal plugin cannot be unloaded through generic plugin APIs");
+            return Success(Map().A("unloaded", UnloadPlugins(pluginId, internalCall)));
         }
         return Error("unknown_op", "unsupported");
     }
@@ -634,6 +638,38 @@ public sealed class NoOneConnector
         return TransportResponse(false);
     }
 
+    private void ShutdownConnector()
+    {
+        UnstageTransport();
+        UnloadPlugins("*", true);
+        lock (_c2eCryptoLock)
+        {
+#if NET8_MODERN
+            DisposeAll(_c2eCtr, _c2eAes, _c2eHmac, _c2eGcm);
+#else
+            DisposeAll(_c2eCtr, _c2eAes, _c2eHmac);
+#endif
+        }
+        lock (_e2cCryptoLock)
+        {
+#if NET8_MODERN
+            DisposeAll(_e2cCtr, _e2cAes, _e2cHmac, _e2cGcm);
+#else
+            DisposeAll(_e2cCtr, _e2cAes, _e2cHmac);
+#endif
+        }
+        DisposeAll(_rng);
+    }
+
+    private static void DisposeAll(params object[] items)
+    {
+        for (int i = 0; i < items.Length; i++)
+        {
+            IDisposable d = items[i] as IDisposable;
+            if (d != null) try { d.Dispose(); } catch { }
+        }
+    }
+
     private Dictionary<string, object> TransportResponse(bool staged)
     {
         return Success(Map().A("stream_staged", staged).A("capabilities", Capabilities()));
@@ -641,6 +677,11 @@ public sealed class NoOneConnector
 
     private static Assembly LoadAssemblyBytes(byte[] payload, out object alc)
     {
+#if NET8_MODERN
+        AssemblyLoadContext ctx = new AssemblyLoadContext("noone-ext-" + Interlocked.Increment(ref AlcSeq), true);
+        alc = ctx;
+        return ctx.LoadFromStream(new MemoryStream(payload, false));
+#else
         alc = null;
         if (AlcType != null)
         {
@@ -648,6 +689,7 @@ public sealed class NoOneConnector
             return (Assembly)AlcLoadFromStream.Invoke(alc, new object[] { new MemoryStream(payload, false) });
         }
         return Assembly.Load(payload);
+#endif
     }
 
     private bool HandleCoreQuery(object[] args)
@@ -706,7 +748,11 @@ public sealed class NoOneConnector
 #endif
         return Map()
             .A("memory_resident", true)
+#if NET8_MODERN
+            .A("local_cache_store", "collectible_alc")
+#else
             .A("local_cache_store", AlcType != null ? "collectible_alc" : "appdomain_mem")
+#endif
             .A("websocket_upgrade", webSocket)
             .A("http2_trailers", reactive)
             .A("chunked_streaming", (_runtimeFlags & (CapabilityHTTPDuplex | CapabilityReactive)) != 0)
@@ -848,9 +894,20 @@ public sealed class NoOneConnector
 
     private static string ResolveCanonicalPath(string path)
     {
-        string full = Path.GetFullPath(path);
+        string cur = Path.GetFullPath(path);
+        for (int hop = 0; hop < 32; hop++)
+        {
+            string next = ResolveCanonicalOnce(cur);
+            if (string.IsNullOrEmpty(next) || next == cur) break;
+            cur = next;
+        }
+        return cur;
+    }
+
+    private static string ResolveCanonicalOnce(string full)
+    {
         string direct = TryResolveLinkTarget(full);
-        if (!string.IsNullOrEmpty(direct)) return direct;
+        if (!string.IsNullOrEmpty(direct) && direct != full) return direct;
         List<string> tail = new List<string>();
         string current = full;
         while (true)
@@ -859,27 +916,76 @@ public sealed class NoOneConnector
             if (string.IsNullOrEmpty(parent) || parent == current) break;
             tail.Insert(0, Path.GetFileName(current));
             current = parent;
-            if (!Directory.Exists(current) && !File.Exists(current)) continue;
             string resolved = TryResolveLinkTarget(current);
-            if (string.IsNullOrEmpty(resolved)) continue;
+            if (string.IsNullOrEmpty(resolved) || resolved == current) continue;
             for (int i = 0; i < tail.Count; i++) resolved = Path.Combine(resolved, tail[i]);
             return Path.GetFullPath(resolved);
         }
-        return full;
+        return direct ?? full;
     }
 
+#if NET8_MODERN
     private static string TryResolveLinkTarget(string path)
     {
         try
         {
             FileSystemInfo info = Directory.Exists(path) ? (FileSystemInfo)new DirectoryInfo(path) : new FileInfo(path);
-            MethodInfo resolve = info.GetType().GetMethod("ResolveLinkTarget", new Type[] { typeof(bool) });
-            if (resolve == null) return null;
-            FileSystemInfo target = resolve.Invoke(info, new object[] { true }) as FileSystemInfo;
-            return target == null ? null : Path.GetFullPath(target.FullName);
+            FileSystemInfo target = info.ResolveLinkTarget(true);
+            if (target != null) return Path.GetFullPath(target.FullName);
+            string link = info.LinkTarget;
+            if (!string.IsNullOrEmpty(link))
+            {
+                string dir = Path.GetDirectoryName(path);
+                return Path.GetFullPath(Path.IsPathRooted(link) || string.IsNullOrEmpty(dir) ? link : Path.Combine(dir, link));
+            }
         }
-        catch { return null; }
+        catch { }
+        return null;
     }
+#else
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateFileW(string path, int access, int share, IntPtr sec, int disp, int flags, IntPtr tmpl);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetFinalPathNameByHandleW(IntPtr h, StringBuilder buf, uint len, uint flags);
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr h);
+
+    private static string TryResolveLinkTarget(string path)
+    {
+        try
+        {
+            if (LinkTargetMethod != null)
+            {
+                FileSystemInfo info = Directory.Exists(path) ? (FileSystemInfo)new DirectoryInfo(path) : new FileInfo(path);
+                FileSystemInfo target = LinkTargetMethod.Invoke(info, new object[] { true }) as FileSystemInfo;
+                return target == null ? null : Path.GetFullPath(target.FullName);
+            }
+            if (Path.DirectorySeparatorChar == '\\')
+            {
+                IntPtr h = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+                if (h != IntPtr.Zero && h != new IntPtr(-1))
+                {
+                    try
+                    {
+                        StringBuilder sb = new StringBuilder(260);
+                        uint n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0);
+                        if (n >= sb.Capacity) { sb = new StringBuilder((int)n + 1); n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0); }
+                        if (n > 0)
+                        {
+                            string s = sb.ToString();
+                            if (s.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) s = @"\\" + s.Substring(8);
+                            else if (s.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase)) s = s.Substring(4);
+                            return Path.GetFullPath(s);
+                        }
+                    }
+                    finally { CloseHandle(h); }
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+#endif
 
     private static string TrimTrailingSeparator(string path)
     {
@@ -899,6 +1005,14 @@ public sealed class NoOneConnector
         }
     }
 
+    private static bool VerifyPayloadSha(byte[] payload, Dictionary<string, object> req, out string shaHex)
+    {
+        byte[] sha = Sha256(payload);
+        byte[] expected = GetBytes(req, "sha256");
+        shaHex = HexEncode(sha);
+        return expected == null || expected.Length == 0 || (expected.Length == 32 && ConstantTimeEquals(sha, expected));
+    }
+
     private Dictionary<string, object> HandlePluginLoad(Dictionary<string, object> req)
     {
         string id = GetString(req, "plugin_id");
@@ -910,12 +1024,10 @@ public sealed class NoOneConnector
         byte[] payload = GetBytes(req, "payload");
         if (IsValidId(id) && IsValidIdentifier(ver, 32) && payload != null && payload.Length > 0 && payload.Length <= MaxPayloadBytes)
         {
-            byte[] sha = Sha256(payload);
-            byte[] expected = GetBytes(req, "sha256");
-            if (expected != null && expected.Length > 0 && (expected.Length != 32 || !ConstantTimeEquals(sha, expected)))
-                return Error("load_failed", "payload sha256 mismatch");
+            string shaHex;
+            if (!VerifyPayloadSha(payload, req, out shaHex)) return Error("load_failed", "payload sha256 mismatch");
             PluginEntry existing = LookupPlugin(id, ver);
-            if (existing != null && string.Equals(existing.Sha256Hex, HexEncode(sha), StringComparison.OrdinalIgnoreCase))
+            if (existing != null && string.Equals(existing.Sha256Hex, shaHex, StringComparison.OrdinalIgnoreCase))
                 return Success(Map().A("plugin_id", existing.Id).A("plugin_ver", existing.Version).A("already_loaded", true));
         }
         PluginEntry entry;
@@ -939,10 +1051,9 @@ public sealed class NoOneConnector
         if (payload != null && payload.Length > 0 && !cachePayload) entry = null;
         if (payload != null && payload.Length > 0)
         {
-            byte[] actualSha = Sha256(payload);
-            if (expectedSha != null && expectedSha.Length > 0 && (expectedSha.Length != 32 || !ConstantTimeEquals(actualSha, expectedSha)))
-                return Error("load_failed", "payload sha256 mismatch");
-            if (entry != null && !string.Equals(entry.Sha256Hex, HexEncode(actualSha), StringComparison.OrdinalIgnoreCase))
+            string actualHex;
+            if (!VerifyPayloadSha(payload, req, out actualHex)) return Error("load_failed", "payload sha256 mismatch");
+            if (entry != null && !string.Equals(entry.Sha256Hex, actualHex, StringComparison.OrdinalIgnoreCase))
                 entry = null;
         }
         else if (entry != null && expectedSha != null && expectedSha.Length == 32 &&
@@ -998,7 +1109,11 @@ public sealed class NoOneConnector
         }
         return Success(Map()
             .A("runtime", "dotnet " + Environment.Version)
+#if NET8_MODERN
+            .A("cache_mode", "collectible_alc")
+#else
             .A("cache_mode", AlcType != null ? "collectible_alc" : "appdomain_mem")
+#endif
             .A("cache_count", details.Count)
             .A("cache_cap", MaxCachedPlugins)
             .A("cache_bytes", totalBytes)
@@ -1015,12 +1130,11 @@ public sealed class NoOneConnector
         if (!IsValidId(id) || !IsValidIdentifier(ver, 32)) return "invalid plugin identity";
         byte[] payload = GetBytes(req, "payload");
         if (payload == null || payload.Length == 0 || payload.Length > MaxPayloadBytes) return "invalid payload";
-        byte[] sha = Sha256(payload);
-        byte[] expected = GetBytes(req, "sha256");
-        if (expected != null && expected.Length > 0 && (expected.Length != 32 || !ConstantTimeEquals(sha, expected))) return "payload sha256 mismatch";
+        string shaHex;
+        if (!VerifyPayloadSha(payload, req, out shaHex)) return "payload sha256 mismatch";
         try { entry = InstantiatePlugin(id, ver, payload, GetString(req, "entry")); }
         catch (Exception ex) { return DescribeError(ex); }
-        entry.Sha256Hex = HexEncode(sha);
+        entry.Sha256Hex = shaHex;
         if (!cache) return null;
         List<PluginEntry> dispose = new List<PluginEntry>();
         bool stored;
@@ -1030,7 +1144,7 @@ public sealed class NoOneConnector
         return null;
     }
 
-    private int UnloadPlugins(string id)
+    private int UnloadPlugins(string id, bool includePriv)
     {
         List<PluginEntry> dispose = new List<PluginEntry>();
         lock (_cacheLock)
@@ -1038,16 +1152,15 @@ public sealed class NoOneConnector
             List<string> keys = new List<string>(_cache.Keys);
             foreach (string key in keys)
             {
+                PluginEntry removed = _cache[key];
                 if (id == "*")
                 {
-                    PluginEntry removed = _cache[key];
-                    if (removed != null && IsInternalPluginId(removed.Id)) continue;
+                    if (!includePriv && removed != null && IsPrivilegeInternalPluginId(removed.Id)) continue;
                     dispose.Add(removed);
                     RemoveEntry(key, removed);
                 }
                 else if (key == id || key.StartsWith(id + "@"))
                 {
-                    PluginEntry removed = _cache[key];
                     dispose.Add(removed);
                     RemoveEntry(key, removed);
                 }
@@ -1061,7 +1174,7 @@ public sealed class NoOneConnector
     {
         if (entry.LruNode == null) return;
         _lru.Remove(entry.LruNode);
-        entry.LruNode = _lru.AddLast(entry.Id + "@" + entry.Version);
+        _lru.AddLast(entry.LruNode);
     }
 
     private void RemoveEntry(string key, PluginEntry entry)
@@ -1074,23 +1187,34 @@ public sealed class NoOneConnector
     private bool PutPlugin(PluginEntry entry, List<PluginEntry> dispose)
     {
         string key = entry.Id + "@" + entry.Version;
-        PluginEntry previous;
-        bool replacing = _cache.TryGetValue(key, out previous);
-        int projectedCount = _cache.Count - (replacing ? 1 : 0);
-        int projectedBytes = _cacheBytes - (replacing ? previous.SizeBytes : 0);
+        bool isInternal = IsInternalPluginId(entry.Id);
+        int regularCount = 0, regularBytes = 0;
         List<string> evictions = new List<string>();
-        foreach (string candidate in _lru)
+        foreach (string k in _lru)
         {
-            if (candidate == key) continue;
-            PluginEntry removed;
-            if (!_cache.TryGetValue(candidate, out removed) || IsInternalPluginId(removed.Id)) continue;
-            if (projectedCount + 1 <= MaxCachedPlugins && projectedBytes + entry.SizeBytes <= MaxCacheBytes) break;
-            evictions.Add(candidate);
-            projectedCount--;
-            projectedBytes -= removed.SizeBytes;
+            PluginEntry item = _cache[k];
+            if (k == key || (isInternal && string.Equals(item.Id, entry.Id, StringComparison.OrdinalIgnoreCase)))
+            {
+                evictions.Add(k);
+                continue;
+            }
+            if (IsInternalPluginId(item.Id)) continue;
+            regularCount++;
+            regularBytes += item.SizeBytes;
         }
-        if (projectedCount + 1 > MaxCachedPlugins || projectedBytes + entry.SizeBytes > MaxCacheBytes) return false;
-        if (replacing) { RemoveEntry(key, previous); dispose.Add(previous); }
+        if (!isInternal)
+        {
+            foreach (string k in _lru)
+            {
+                if (regularCount + 1 <= MaxCachedPlugins && regularBytes + entry.SizeBytes <= MaxCacheBytes) break;
+                PluginEntry item = _cache[k];
+                if (k == key || IsInternalPluginId(item.Id)) continue;
+                evictions.Add(k);
+                regularCount--;
+                regularBytes -= item.SizeBytes;
+            }
+            if (regularCount + 1 > MaxCachedPlugins || regularBytes + entry.SizeBytes > MaxCacheBytes) return false;
+        }
         for (int i = 0; i < evictions.Count; i++)
         {
             PluginEntry removed = _cache[evictions[i]];
@@ -1133,7 +1257,15 @@ public sealed class NoOneConnector
         try { if (entry.Instance != null) entry.Instance.Equals(new object[] { "close" }); } catch { }
         UnloadAlc(entry.LoadContext); entry.Instance = null; entry.LoadContext = null;
     }
-    private static void UnloadAlc(object alc) { if (alc != null && AlcUnload != null) try { AlcUnload.Invoke(alc, null); } catch { } }
+    private static void UnloadAlc(object alc)
+    {
+#if NET8_MODERN
+        AssemblyLoadContext ctx = alc as AssemblyLoadContext;
+        if (ctx != null) try { ctx.Unload(); } catch { }
+#else
+        if (alc != null && AlcUnload != null) try { AlcUnload.Invoke(alc, null); } catch { }
+#endif
+    }
 
     private static Dictionary<string, object> Success(Dictionary<string, object> data) { data["status"] = "ok"; return data; }
     private static Dictionary<string, object> Error(string code, string message) { return Map().A("status", "error").A("error_code", code).A("error", message).A("error_detail", message); }
@@ -1185,7 +1317,8 @@ public sealed class NoOneConnector
     private static bool IsDotNetContainerInternalPluginId(string id)
     {
         return string.Equals(id, "dotnet.container", StringComparison.OrdinalIgnoreCase)
-            || (id != null && id.StartsWith("dotnet.container.", StringComparison.OrdinalIgnoreCase));
+            || (id != null && (id.StartsWith("dotnet.container.", StringComparison.OrdinalIgnoreCase)
+                || id.StartsWith("dotnet.container@", StringComparison.OrdinalIgnoreCase)));
     }
     private static bool IsValidIdentifier(string s, int max)
     {
@@ -1293,9 +1426,18 @@ public sealed class NoOneConnector
         byte[] i = new byte[8 + psk.Length]; Buffer.BlockCopy(Encoding.ASCII.GetBytes("NNEP2-EP"), 0, i, 0, 8); Buffer.BlockCopy(psk, 0, i, 8, psk.Length);
         return Slice(Sha256(i), 0, 12);
     }
+#if NET8_MODERN
+    private static byte[] Sha256(byte[] data) { return SHA256.HashData(data); }
+    private static byte[] HmacSha256(byte[] key, byte[] data, int offset, int count) { return HMACSHA256.HashData(key, new ReadOnlySpan<byte>(data, offset, count)); }
+#else
     private static byte[] Sha256(byte[] data) { using (SHA256 sha = SHA256.Create()) return sha.ComputeHash(data); }
     private static byte[] HmacSha256(byte[] key, byte[] data, int offset, int count) { using (HMACSHA256 hmac = new HMACSHA256(key)) return hmac.ComputeHash(data, offset, count); }
+#endif
     private static uint ReadUInt32BE(byte[] b, int o) { return ((uint)b[o] << 24) | ((uint)b[o + 1] << 16) | ((uint)b[o + 2] << 8) | b[o + 3]; }
     private static void WriteUInt32BE(byte[] b, int o, uint v) { b[o] = (byte)(v >> 24); b[o + 1] = (byte)(v >> 16); b[o + 2] = (byte)(v >> 8); b[o + 3] = (byte)v; }
+#if NET8_MODERN
+    public static string HexEncode(byte[] b) { return Convert.ToHexString(b).ToLowerInvariant(); }
+#else
     public static string HexEncode(byte[] b) { StringBuilder sb = new StringBuilder(b.Length * 2); foreach (byte v in b) sb.Append(v.ToString("x2")); return sb.ToString(); }
+#endif
 }

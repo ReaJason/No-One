@@ -2,9 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 
@@ -15,14 +17,17 @@ namespace NoOne.Management
         private const int MinFrameBytes = 64;
         private const int MaxFrameBytes = 1048640;
         private const int RuntimeFlagsDotNetCore = 1 | 2 | 4 | 0x0200;
-        private const string HandledItemKey = "NoOne.Management.Handled";
+        private static readonly object HandledItemKey = new object();
         private static Lazy<object> Connector = new Lazy<object>(LoadConnector);
         private static readonly object BridgeLock = new object();
         private static readonly object ContainerLock = new object();
         private static readonly List<ContainerRegistration> ContainerRegistrations = new List<ContainerRegistration>();
         private static readonly AsyncLocal<HttpContext> CurrentContext = new AsyncLocal<HttpContext>();
+        private static readonly ConditionalWeakTable<object, AssemblyLoadContext> ConnectorAlcs = new ConditionalWeakTable<object, AssemblyLoadContext>();
         private static object _streamBridge;
         private static AssemblyLoadContext _bridgeContext;
+        private static AssemblyLoadContext _connectorAlc;
+        private static IServiceProvider _lastServices;
         private static volatile string SiteBaseID = "";
         private readonly RequestDelegate next;
 
@@ -49,27 +54,106 @@ namespace NoOne.Management
 
         public static void Configure(object connector)
         {
+            Configure(connector, null);
+        }
+
+        public static void Configure(object connector, IServiceProvider services)
+        {
             if (connector == null) throw new ArgumentNullException(nameof(connector));
+            ConnectorAlcs.TryGetValue(connector, out AssemblyLoadContext nextAlc);
             lock (BridgeLock)
             {
                 UninstallBridge();
+                ShutdownAndUnloadConnectorLocked(connector, nextAlc);
+                _connectorAlc = nextAlc;
+                Volatile.Write(ref _lastServices, services == null ? null : (ExtractRootServices(services) ?? services));
                 Connector = new Lazy<object>(() => connector);
             }
+        }
+
+        public static void CacheServiceProvider(IServiceProvider services)
+        {
+            if (services == null) return;
+            Volatile.Write(ref _lastServices, ExtractRootServices(services) ?? services);
+        }
+
+        private static IServiceProvider ExtractRootServices(IServiceProvider services)
+        {
+            if (services == null) return null;
+            try
+            {
+                PropertyInfo rootProp = services.GetType().GetProperty(
+                    "RootProvider",
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (rootProp != null && rootProp.GetValue(services) is IServiceProvider rootProvider)
+                {
+                    return rootProvider;
+                }
+            }
+            catch { }
+            try
+            {
+                Type scopeFactoryType = Type.GetType(
+                    "Microsoft.Extensions.DependencyInjection.IServiceScopeFactory, Microsoft.Extensions.DependencyInjection.Abstractions",
+                    false);
+                if (scopeFactoryType != null && services.GetService(scopeFactoryType) is IServiceProvider factoryProvider)
+                {
+                    return factoryProvider;
+                }
+            }
+            catch { }
+            return services;
+        }
+
+        private static IServiceProvider ResolveActiveServices()
+        {
+            HttpContext context = CurrentContext.Value;
+            IServiceProvider requestServices = context == null ? null : context.RequestServices;
+            if (requestServices != null)
+            {
+                CacheServiceProvider(requestServices);
+                return requestServices;
+            }
+            return Volatile.Read(ref _lastServices);
+        }
+
+        private static object TryGetService(IServiceProvider services, Type serviceType)
+        {
+            if (services == null || serviceType == null) return null;
+            try { return services.GetService(serviceType); }
+            catch { return null; }
         }
 
         public static object CreateConnector(byte[] psk, byte[] siteBaseId, byte[] assemblyBytes)
         {
             string siteBaseID = BitConverter.ToString(siteBaseId).Replace("-", "").ToLowerInvariant();
             var context = new AssemblyLoadContext("noone-endpoint", isCollectible: true);
-            using var stream = new MemoryStream(assemblyBytes, writable: false);
-            var assembly = context.LoadFromStream(stream);
-            var hook = new HostHook();
-            object connector = Activator.CreateInstance(
-                assembly.GetType("NoOneConnector", true),
-                new object[] { psk, siteBaseId, RuntimeFlagsDotNetCore, hook });
-            hook.Bind(connector, siteBaseID);
-            SiteBaseID = siteBaseID;
-            return connector;
+            try
+            {
+                using var stream = new MemoryStream(assemblyBytes, writable: false);
+                var assembly = context.LoadFromStream(stream);
+                var hook = new HostHook();
+                object connector = Activator.CreateInstance(
+                    assembly.GetType("NoOneConnector", true),
+                    new object[] { psk, siteBaseId, RuntimeFlagsDotNetCore, hook });
+                hook.Bind(connector, siteBaseID);
+                ConnectorAlcs.Add(connector, context);
+                lock (BridgeLock)
+                {
+                    if (_connectorAlc == null)
+                    {
+                        _connectorAlc = context;
+                    }
+                }
+                SiteBaseID = siteBaseID;
+                return connector;
+            }
+            catch
+            {
+                try { context.Unload(); }
+                catch { }
+                throw;
+            }
         }
 
         public static void RegisterContainerComponent(object component)
@@ -183,6 +267,10 @@ namespace NoOne.Management
         {
             if (context == null) throw new ArgumentNullException(nameof(context));
             if (next == null) throw new InvalidOperationException("NoOne middleware pipeline is not configured");
+            if (context.RequestServices != null)
+            {
+                CacheServiceProvider(context.RequestServices);
+            }
             HttpContext previous = CurrentContext.Value;
             CurrentContext.Value = context;
             try
@@ -203,50 +291,57 @@ namespace NoOne.Management
                 return;
             }
             context.Items[HandledItemKey] = true;
-            object bridge = _streamBridge;
-            if (bridge != null && bridge.Equals(new object[] { "is_stream", context }))
+            try
             {
-                var taskOut = new Task[1];
-                if (bridge.Equals(new object[] { "handle_async", context, new Func<Task>(() => next(context)), taskOut }) && taskOut[0] != null)
+                object bridge = _streamBridge;
+                if (bridge != null && bridge.Equals(new object[] { "is_stream", context }))
                 {
-                    await taskOut[0];
+                    var taskOut = new Task[1];
+                    if (bridge.Equals(new object[] { "handle_async", context, new Func<Task>(() => next(context)), taskOut }) && taskOut[0] != null)
+                    {
+                        await taskOut[0];
+                        return;
+                    }
+                }
+                if (context.Request.Method != "POST" || context.Request.ContentLength > MaxFrameBytes)
+                {
+                    await next(context);
                     return;
                 }
-            }
-            if (context.Request.Method != "POST" || context.Request.ContentLength > MaxFrameBytes)
-            {
-                await next(context);
-                return;
-            }
-            context.Request.EnableBuffering(bufferThreshold: MaxFrameBytes);
-            byte[] requestBody = await ReadBoundedBody(context.Request.Body, context.RequestAborted);
-            if (requestBody == null || requestBody.Length < 24)
-            {
-                context.Request.Body.Position = 0;
-                await next(context);
-                return;
-            }
-            var holder = new byte[1][];
-            if ((requestBody[3] & 0x40) != 0 && bridge != null)
-            {
-                var taskOut = new Task[1];
-                if (!bridge.Equals(new object[] { "handle_duplex", requestBody, context, DuplexFormat(), holder, taskOut }) || taskOut[0] == null)
+                context.Request.EnableBuffering(bufferThreshold: MaxFrameBytes);
+                byte[] requestBody = await ReadBoundedBody(context.Request.Body, context.RequestAborted);
+                if (requestBody == null || requestBody.Length < 24)
                 {
                     context.Request.Body.Position = 0;
                     await next(context);
                     return;
                 }
-                await taskOut[0];
-                if (holder[0] != null) await WriteResponseAsync(context, holder[0]);
-                return;
+                var holder = new byte[1][];
+                if ((requestBody[3] & 0x40) != 0 && bridge != null)
+                {
+                    var taskOut = new Task[1];
+                    if (!bridge.Equals(new object[] { "handle_duplex", requestBody, context, DuplexFormat(), holder, taskOut }) || taskOut[0] == null)
+                    {
+                        context.Request.Body.Position = 0;
+                        await next(context);
+                        return;
+                    }
+                    await taskOut[0];
+                    if (holder[0] != null) await WriteResponseAsync(context, holder[0]);
+                    return;
+                }
+                if (requestBody.Length < MinFrameBytes || !Connector.Value.Equals(new object[] { "frame", requestBody, holder, Now() }) || holder[0] == null)
+                {
+                    context.Request.Body.Position = 0;
+                    await next(context);
+                    return;
+                }
+                await WriteResponseAsync(context, holder[0]);
             }
-            if (requestBody.Length < MinFrameBytes || !Connector.Value.Equals(new object[] { "frame", requestBody, holder, Now() }) || holder[0] == null)
+            finally
             {
-                context.Request.Body.Position = 0;
-                await next(context);
-                return;
+                context.Items.Remove(HandledItemKey);
             }
-            await WriteResponseAsync(context, holder[0]);
         }
 
         public Task InvokeAsync(HttpContext context)
@@ -306,9 +401,41 @@ namespace NoOne.Management
             }
         }
 
+        private static void ShutdownAndUnloadConnectorLocked(object keepConnector, AssemblyLoadContext keepAlc)
+        {
+            object previousConnector = null;
+            if (Connector != null && Connector.IsValueCreated)
+            {
+                try { previousConnector = Connector.Value; }
+                catch { previousConnector = null; }
+            }
+            AssemblyLoadContext previousAlc = _connectorAlc;
+            if (previousAlc == null && previousConnector != null)
+            {
+                ConnectorAlcs.TryGetValue(previousConnector, out previousAlc);
+            }
+            _connectorAlc = null;
+            if (previousConnector != null && !object.ReferenceEquals(previousConnector, keepConnector))
+            {
+                try { previousConnector.Equals(new object[] { "shutdown" }); }
+                catch { }
+            }
+            if (previousAlc != null && !object.ReferenceEquals(previousAlc, keepAlc))
+            {
+                try { previousAlc.Unload(); }
+                catch { }
+            }
+        }
+
         public void Dispose()
         {
-            lock (BridgeLock) UninstallBridge();
+            lock (BridgeLock)
+            {
+                UninstallBridge();
+                ShutdownAndUnloadConnectorLocked(null, null);
+                Volatile.Write(ref _lastServices, null);
+                Connector = new Lazy<object>(LoadConnector);
+            }
         }
 
         private sealed class HostHook
@@ -335,9 +462,10 @@ namespace NoOne.Management
                     object[] output = (object[])args[1];
                     if (output.Length < 2) return false;
                     HttpContext context = CurrentContext.Value;
+                    IServiceProvider services = ResolveActiveServices();
                     output[0] = context;
-                    output[1] = context == null ? null : context.RequestServices;
-                    return context != null;
+                    output[1] = services;
+                    return context != null || services != null;
                 }
                 if (args[0] as string == "container_registrations" && args.Length == 2 && args[1] is object[])
                 {
@@ -359,9 +487,10 @@ namespace NoOne.Management
                 if (args[0] as string == "container_endpoint_sources" && args.Length == 2 && args[1] is object[])
                 {
                     object[] output = (object[])args[1];
-                    HttpContext context = CurrentContext.Value;
-                    if (context == null || output.Length < 1) return false;
-                    output[0] = context.RequestServices.GetService(typeof(IEnumerable<EndpointDataSource>));
+                    if (output.Length < 1) return false;
+                    IServiceProvider services = ResolveActiveServices();
+                    if (services == null) return false;
+                    output[0] = TryGetService(services, typeof(IEnumerable<EndpointDataSource>));
                     return output[0] != null;
                 }
                 return false;
@@ -376,6 +505,16 @@ namespace NoOne.Management
         {
             if (next == null) throw new ArgumentNullException(nameof(next));
             return context => NoOneMiddleware.InvokeCoreAsync(context, next);
+        }
+
+        public static IApplicationBuilder UseNoOneManagement(this IApplicationBuilder app)
+        {
+            if (app == null) throw new ArgumentNullException(nameof(app));
+            if (app.ApplicationServices != null)
+            {
+                NoOneMiddleware.CacheServiceProvider(app.ApplicationServices);
+            }
+            return app.Use(next => context => NoOneMiddleware.InvokeCoreAsync(context, next));
         }
     }
 }

@@ -534,6 +534,11 @@ type execPluginArgs struct {
 	TimeoutMS     uint32            `json:"timeout_ms,omitempty" jsonschema:"Optional execution timeout in milliseconds (default 10000)"`
 }
 
+func (a execPluginArgs) opsecOperationID() string {
+	_, opID := builtinExecPluginPolicy(a.PluginID, a.Args)
+	return opID
+}
+
 type unloadPluginArgs struct {
 	SiteID   string `json:"site_id" jsonschema:"Target site ID (requires per-site plugin:manage authorization)"`
 	PluginID string `json:"plugin_id" jsonschema:"Cached plugin ID to unload from remote memory, or '*' to unload all cached plugins"`
@@ -3129,10 +3134,11 @@ func enforceBuiltinPluginAllowedRoots(pluginID string, rawArgs map[string]string
 	if len(roots) == 0 {
 		return rawArgs, "", nil
 	}
-	pid := strings.TrimSpace(pluginID)
+	pid := strings.ToLower(strings.TrimSpace(pluginID))
 	if pid != assets.PluginIDArchivePack && pid != assets.PluginIDMemoryDump &&
 		pid != assets.PluginIDHTTPDownload && pid != assets.PluginIDDesktopScreenshot &&
-		pid != fsmanager.PluginID {
+		pid != fsmanager.PluginID && pid != assets.PluginIDDBInspector &&
+		pid != dbmanager.PluginID {
 		return rawArgs, "", nil
 	}
 	effective := make(map[string]string, len(rawArgs)+1)
@@ -3222,6 +3228,44 @@ func enforceBuiltinPluginAllowedRoots(pluginID string, rawArgs map[string]string
 			if target := strings.TrimSpace(effective[key]); target != "" {
 				if err := checkPath(target); err != nil {
 					return nil, target, err
+				}
+			}
+		}
+	case assets.PluginIDDBInspector:
+		for _, key := range []string{"scan_roots", "roots", "paths", "path"} {
+			if multi := strings.TrimSpace(effective[key]); multi != "" {
+				for line := range strings.SplitSeq(multi, "\n") {
+					item := strings.TrimSpace(line)
+					if item == "" {
+						continue
+					}
+					if err := checkPath(item); err != nil {
+						return nil, item, err
+					}
+				}
+			}
+		}
+	case dbmanager.PluginID:
+		for _, key := range []string{"file", "path", "db_path"} {
+			if target := strings.TrimSpace(effective[key]); target != "" {
+				if err := checkPath(target); err != nil {
+					return nil, target, err
+				}
+			}
+		}
+		for _, key := range []string{"libs", "provider_paths"} {
+			if multi := strings.TrimSpace(effective[key]); multi != "" {
+				parts := strings.FieldsFunc(multi, func(r rune) bool {
+					return r == '\n' || r == '\r' || r == ';' || r == ','
+				})
+				for _, part := range parts {
+					item := strings.TrimSpace(part)
+					if item == "" {
+						continue
+					}
+					if err := checkPath(item); err != nil {
+						return nil, item, err
+					}
 				}
 			}
 		}
@@ -3863,6 +3907,9 @@ func (s *Server) pluginManageTools() []ToolSpec {
 				if extraDenied := s.authorizeHTTPDownloadExecPlugin(ctx, actor, args.SiteID, pluginID, effectiveArgs); extraDenied != nil {
 					return extraDenied, nil, nil
 				}
+				if builtinDenied := s.authorizeBuiltinExecPlugin(ctx, actor, args.SiteID, pluginID, effectiveArgs); builtinDenied != nil {
+					return builtinDenied, nil, nil
+				}
 				resp, err := s.app.ExecSitePlugin(ctx, actor, args.SiteID, app.ExecSitePluginInput{
 					PluginID:      args.PluginID,
 					PluginVer:     args.PluginVer,
@@ -3945,6 +3992,158 @@ func (s *Server) pluginManageTools() []ToolSpec {
 			},
 		),
 	}
+}
+
+func builtinPluginAction(args map[string]string) string {
+	if act := strings.ToLower(strings.TrimSpace(args["action"])); act != "" {
+		return act
+	}
+	return strings.ToLower(strings.TrimSpace(args["a"]))
+}
+
+func builtinExecPluginPolicy(pluginID string, args map[string]string) (requiredScope, opsecOp string) {
+	pid := strings.ToLower(strings.TrimSpace(pluginID))
+	act := builtinPluginAction(args)
+
+	switch pid {
+	case cmdexec.PluginID:
+		return app.ScopeCmdExec, opsec.OperationCommandExec
+	case fsmanager.PluginID:
+		switch act {
+		case "list", "read", "stat", "download", "hash", "exists", "pwd":
+			return app.ScopeFileRead, ""
+		case "upload":
+			return app.ScopeFileWrite, opsec.OperationFileUpload
+		case "delete", "remove", "rm", "unlink":
+			return app.ScopeFileWrite, opsec.OperationFileDelete
+		case "mkdir":
+			return app.ScopeFileWrite, opsec.OperationFileMkdir
+		case "rename", "move", "mv":
+			return app.ScopeFileWrite, opsec.OperationFileRename
+		case "setattr", "chmod", "touch", "attributes":
+			return app.ScopeFileWrite, opsec.OperationFileSetAttr
+		default:
+			return app.ScopeFileWrite, opsec.OperationFileWrite
+		}
+	case assets.PluginIDArchivePack:
+		if act == "list" {
+			return app.ScopeFileRead, ""
+		}
+		return app.ScopeFileWrite, opsec.OperationFileWrite
+	case assets.PluginIDDBInspector:
+		return app.ScopeDBRead, opsec.OperationDatabaseQuery
+	case dbmanager.PluginID:
+		switch act {
+		case "ping", "test", "open", "close", "drivers", "catalog", "schemas", "tables", "columns", "query", "fetch", "info", "capabilities":
+			return app.ScopeDBRead, opsec.OperationDatabaseQuery
+		default:
+			return app.ScopeDBWrite, opsec.OperationDatabaseExec
+		}
+	case portscan.PluginID:
+		return app.ScopePortScan, opsec.OperationPortScan
+	case recon.PluginID:
+		switch act {
+		case recon.ActionDNSBulk:
+			return app.ScopePortScan, opsec.OperationDNSBulk
+		case recon.ActionDNSQuery:
+			return app.ScopePortScan, opsec.OperationDNSQuery
+		case recon.ActionTCPProbe:
+			return app.ScopePortScan, opsec.OperationTCPProbe
+		case recon.ActionICMPProbe:
+			return app.ScopePortScan, opsec.OperationICMPProbe
+		case recon.ActionUDPProbe:
+			return app.ScopePortScan, opsec.OperationUDPProbe
+		case recon.ActionSMBProbe:
+			return app.ScopePortScan, opsec.OperationSMBProbe
+		case recon.ActionNetBIOS:
+			return app.ScopePortScan, opsec.OperationNetBIOSProbe
+		case recon.ActionOXIDProbe:
+			return app.ScopePortScan, opsec.OperationOXIDProbe
+		case recon.ActionMS17Probe:
+			return app.ScopePortScan, opsec.OperationMS17Probe
+		default:
+			return app.ScopePortScan, opsec.OperationPortScan
+		}
+	case procnet.PluginID:
+		return app.ScopeProcNet, opsec.OperationProcNet
+	case httprepeater.PluginID:
+		return app.ScopeHTTPRepeater, opsec.OperationHTTPRepeater
+	case assets.PluginIDMemoryDump:
+		switch act {
+		case "", "dump":
+			return "", opsec.OperationJavaInspectorHeapDump
+		case "histogram":
+			return "", opsec.OperationJavaInspectorHeapHistogram
+		case "info":
+			return "", opsec.OperationJavaInspectorRead
+		default:
+			return "", opsec.OperationPluginExec
+		}
+	case assets.PluginIDHTTPDownload:
+		switch act {
+		case httpdownload.ActionStatus, httpdownload.ActionList:
+			return "", ""
+		default:
+			return "", opsec.OperationHTTPDownload
+		}
+	default:
+		return "", opsec.OperationPluginExec
+	}
+}
+
+func (s *Server) authorizeBuiltinExecPlugin(
+	ctx context.Context,
+	actor app.Actor,
+	siteID string,
+	pluginID string,
+	args map[string]string,
+) *mcp.CallToolResult {
+	extraScope, opsecOp := builtinExecPluginPolicy(pluginID, args)
+	if extraScope != "" {
+		if _, denied := s.authorizePluginTool(ctx, actor, "exec_plugin", siteID, pluginID, extraScope); denied != nil {
+			return denied
+		}
+	}
+	if opsecOp == "" {
+		return nil
+	}
+	op, ok := opsec.Lookup(opsecOp)
+	if !ok || !op.NoOpsec {
+		return nil
+	}
+	if op.ID == opsec.OperationCommandExec && s.opsecEnabled(ctx) {
+		blockedErr := &cmdexec.Error{
+			Code:    cmdexec.CodeOpsecBlocked,
+			Message: "OPSEC mode blocked command execution; disable OPSEC in the warning or while creating the shell connection to continue",
+		}
+		scopes, effectiveRoots, expiresAt, expired := s.app.EffectiveSitePluginPermission(ctx, siteID)
+		authScope := &store.ActivityAuthScope{
+			RequiredScope: app.ScopeCmdExec,
+			Scopes:        scopes,
+			AllowedRoots:  effectiveRoots,
+			Expired:       expired,
+		}
+		if expiresAt != nil {
+			authScope.ExpiresAt = *expiresAt
+		}
+		s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.exec_plugin", siteID, pluginID, blockedErr.Code, &store.ActivityDetails{
+			Summary: "MCP plugin execution blocked by OPSEC mode",
+			Params: map[string]any{
+				"tool":            "exec_plugin",
+				"plugin_id":       pluginID,
+				"opsec_operation": op.ID,
+			},
+			TargetPath: pluginID,
+			AuthScope:  authScope,
+			Result: map[string]any{
+				"error_code":    blockedErr.Code,
+				"error_message": blockedErr.Error(),
+			},
+			HighRisk: true,
+		})
+		return errToolResult(blockedErr)
+	}
+	return nil
 }
 
 func buildCaptureDesktopArgs(args captureDesktopArgs) map[string]string {

@@ -2,7 +2,9 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Reflection;
+using System.Xml;
 
 public sealed class DotNetContainerAspNetFrameworkPlugin
 {
@@ -123,11 +125,18 @@ public sealed class DotNetContainerAspNetFrameworkPlugin
             if (module == null || DotNetContainerSupport.Disabled(module)) continue;
             Type moduleType = module.GetType();
             string className = moduleType.FullName ?? moduleType.Name;
-            if (HasCandidateByRefOrClass(candidates, "http_module", module, key, className)) continue;
             DotNetContainerRegistration registration = DotNetContainerSupport.FindRegistration(registrations, module);
             bool isFramework = DotNetContainerSupport.IsFrameworkAssembly(moduleType.Assembly.GetName().Name ?? "")
                 || className.StartsWith("System.Web.", StringComparison.OrdinalIgnoreCase);
             bool canDisable = !isFramework && DotNetContainerSupport.HasWritableEnabled(module);
+            DotNetContainerCandidate existing = FindCandidateBySourceOrClass(candidates, "http_module", module, className);
+            if (existing == null && key.Length > 0)
+                existing = FindCandidateByName(candidates, "http_module", key);
+            if (existing != null)
+            {
+                BackfillLiveModuleCandidate(existing, module, moduleType, className, registration, canDisable);
+                continue;
+            }
             Dictionary<string, object> entry = DotNetContainerSupport.MakeComponent(
                 "http_module",
                 applicationPath,
@@ -144,6 +153,32 @@ public sealed class DotNetContainerAspNetFrameworkPlugin
                 canDisable ? "disable" : "readonly",
                 registration != null && registration.ActiveEndpoint);
             candidates.Add(DotNetContainerSupport.Candidate(entry, canDisable ? module : null, registration));
+        }
+    }
+
+    private static void BackfillLiveModuleCandidate(
+        DotNetContainerCandidate existing,
+        object module,
+        Type moduleType,
+        string className,
+        DotNetContainerRegistration registration,
+        bool canDisable)
+    {
+        DotNetContainerSupport.ApplyAssemblyMetadata(existing.Entry, moduleType.Assembly);
+        existing.Entry["runtime_registered"] = true;
+        if (DotNetContainerSupport.ComponentString(existing.Entry, "class_name").Length == 0 && className.Length > 0)
+            existing.Entry["class_name"] = className;
+        if (registration != null)
+        {
+            if (existing.Registration == null) existing.Registration = registration;
+            if (registration.ActiveEndpoint) existing.Entry["active_endpoint"] = true;
+        }
+        if (canDisable)
+        {
+            existing.Source = module;
+            existing.Entry["removal_mode"] = "disable";
+            if (registration != null) existing.Registration = registration;
+            if (registration != null && registration.ActiveEndpoint) existing.Entry["active_endpoint"] = true;
         }
     }
 
@@ -329,10 +364,11 @@ public sealed class DotNetContainerAspNetFrameworkPlugin
         string applicationPath)
     {
         AddDeclaredModulesFromSection(candidates, WebApplicationSection("system.web/httpModules"), applicationPath);
-        AddDeclaredModulesFromSection(candidates, WebApplicationSection("system.webServer/modules"), applicationPath);
+        if (!AddDeclaredModulesFromSection(candidates, WebApplicationSection("system.webServer/modules"), applicationPath))
+            AddDeclaredModulesFromWebConfigXml(candidates, applicationPath);
     }
 
-    private static void AddDeclaredModulesFromSection(
+    private static bool AddDeclaredModulesFromSection(
         List<DotNetContainerCandidate> candidates,
         object section,
         string applicationPath)
@@ -340,34 +376,47 @@ public sealed class DotNetContainerAspNetFrameworkPlugin
         IEnumerable modules = DotNetContainerSupport.GetMember(section, "Modules") as IEnumerable;
         if (modules == null) modules = DotNetContainerSupport.InvokeMember(section, "GetCollection") as IEnumerable;
         if (modules == null) modules = section as IEnumerable;
-        if (modules == null) return;
-        int order = candidates.Count;
+        if (modules == null) return false;
+        bool hasAny = false;
         foreach (object module in modules)
         {
+            hasAny = true;
             string name = FirstConfigAttribute(module, "Name", "name");
             string typeSpec = FirstConfigAttribute(module, "Type", "type");
-            if (name.Length == 0 && typeSpec.Length == 0) continue;
-            string className = TypeName(typeSpec);
-            if (HasCandidateByRefOrClass(candidates, "http_module", null, name, className)) continue;
-            string assemblyName = AssemblyName(typeSpec);
-            Dictionary<string, object> entry = DotNetContainerSupport.MakeComponent(
-                "http_module",
-                applicationPath,
-                "module",
-                name,
-                className,
-                null,
-                true,
-                false,
-                order++,
-                "",
-                "",
-                new List<object>(),
-                "readonly",
-                false);
-            entry["assembly_name"] = assemblyName;
-            candidates.Add(DotNetContainerSupport.Candidate(entry, null, null));
+            AddDeclaredModuleEntry(candidates, applicationPath, name, typeSpec);
         }
+        return hasAny;
+    }
+
+    private static void AddDeclaredModuleEntry(
+        List<DotNetContainerCandidate> candidates,
+        string applicationPath,
+        string name,
+        string typeSpec)
+    {
+        if (name.Length == 0 && typeSpec.Length == 0) return;
+        string className = TypeName(typeSpec);
+        if (HasCandidateByRefOrClass(candidates, "http_module", null, name, className)) return;
+        string assemblyName = AssemblyName(typeSpec);
+        Assembly resolvedAssembly = ResolveLoadedAssembly(typeSpec, className, assemblyName);
+        Dictionary<string, object> entry = DotNetContainerSupport.MakeComponent(
+            "http_module",
+            applicationPath,
+            "module",
+            name,
+            className,
+            resolvedAssembly,
+            true,
+            false,
+            candidates.Count,
+            "",
+            "",
+            new List<object>(),
+            "readonly",
+            false);
+        if (resolvedAssembly == null && assemblyName.Length > 0)
+            entry["assembly_name"] = assemblyName;
+        candidates.Add(DotNetContainerSupport.Candidate(entry, null, null));
     }
 
     private static void AddDeclaredHandlers(
@@ -375,10 +424,11 @@ public sealed class DotNetContainerAspNetFrameworkPlugin
         string applicationPath)
     {
         AddDeclaredHandlersFromSection(candidates, WebApplicationSection("system.web/httpHandlers"), applicationPath);
-        AddDeclaredHandlersFromSection(candidates, WebApplicationSection("system.webServer/handlers"), applicationPath);
+        if (!AddDeclaredHandlersFromSection(candidates, WebApplicationSection("system.webServer/handlers"), applicationPath))
+            AddDeclaredHandlersFromWebConfigXml(candidates, applicationPath);
     }
 
-    private static void AddDeclaredHandlersFromSection(
+    private static bool AddDeclaredHandlersFromSection(
         List<DotNetContainerCandidate> candidates,
         object section,
         string applicationPath)
@@ -386,36 +436,268 @@ public sealed class DotNetContainerAspNetFrameworkPlugin
         IEnumerable handlers = DotNetContainerSupport.GetMember(section, "Handlers") as IEnumerable;
         if (handlers == null) handlers = DotNetContainerSupport.InvokeMember(section, "GetCollection") as IEnumerable;
         if (handlers == null) handlers = section as IEnumerable;
-        if (handlers == null) return;
-        int order = candidates.Count;
+        if (handlers == null) return false;
+        bool hasAny = false;
         foreach (object handler in handlers)
         {
+            hasAny = true;
             string name = FirstConfigAttribute(handler, "Name", "name");
             string typeSpec = FirstConfigAttribute(handler, "Type", "type");
             string path = FirstConfigAttribute(handler, "Path", "path");
             string verb = FirstConfigAttribute(handler, "Verb", "verb");
-            if (name.Length == 0 && typeSpec.Length == 0 && path.Length == 0) continue;
-            string kind = path.IndexOf("*", StringComparison.Ordinal) >= 0 ? "http_handler_factory" : "http_handler";
-            if (name.Length > 0 && FindCandidateByName(candidates, kind, name) != null) continue;
-            List<object> methods = SplitValues(verb);
-            Dictionary<string, object> entry = DotNetContainerSupport.MakeComponent(
-                kind,
-                applicationPath,
-                "handler",
-                name,
-                TypeName(typeSpec),
-                null,
-                true,
-                false,
-                order++,
-                path,
-                path,
-                methods,
-                "readonly",
-                false);
-            entry["assembly_name"] = AssemblyName(typeSpec);
-            candidates.Add(DotNetContainerSupport.Candidate(entry, null, null));
+            AddDeclaredHandlerEntry(candidates, applicationPath, name, typeSpec, path, verb);
         }
+        return hasAny;
+    }
+
+    private static void AddDeclaredHandlerEntry(
+        List<DotNetContainerCandidate> candidates,
+        string applicationPath,
+        string name,
+        string typeSpec,
+        string path,
+        string verb)
+    {
+        if (name.Length == 0 && typeSpec.Length == 0 && path.Length == 0) return;
+        string kind = path.IndexOf("*", StringComparison.Ordinal) >= 0 ? "http_handler_factory" : "http_handler";
+        if (name.Length > 0 && FindCandidateByName(candidates, kind, name) != null) return;
+        string className = TypeName(typeSpec);
+        if (className.Length > 0)
+        {
+            DotNetContainerCandidate sameHandler = FindDeclaredHandlerByClassAndPath(candidates, kind, className, path);
+            if (sameHandler != null)
+            {
+                if (DotNetContainerSupport.ComponentString(sameHandler.Entry, "name").Length == 0 && name.Length > 0)
+                    sameHandler.Entry["name"] = name;
+                return;
+            }
+        }
+        string assemblyName = AssemblyName(typeSpec);
+        Assembly resolvedAssembly = ResolveLoadedAssembly(typeSpec, className, assemblyName);
+        List<object> methods = SplitValues(verb);
+        Dictionary<string, object> entry = DotNetContainerSupport.MakeComponent(
+            kind,
+            applicationPath,
+            "handler",
+            name,
+            className,
+            resolvedAssembly,
+            true,
+            false,
+            candidates.Count,
+            path,
+            path,
+            methods,
+            "readonly",
+            false);
+        if (resolvedAssembly == null && assemblyName.Length > 0)
+            entry["assembly_name"] = assemblyName;
+        candidates.Add(DotNetContainerSupport.Candidate(entry, null, null));
+    }
+
+    private static DotNetContainerCandidate FindDeclaredHandlerByClassAndPath(
+        List<DotNetContainerCandidate> candidates,
+        string kind,
+        string className,
+        string path)
+    {
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            Dictionary<string, object> entry = candidates[i].Entry;
+            if (!string.Equals(DotNetContainerSupport.ComponentString(entry, "type"), kind, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (!string.Equals(DotNetContainerSupport.ComponentString(entry, "class_name"), className, StringComparison.Ordinal))
+                continue;
+            if (!string.Equals(DotNetContainerSupport.ComponentString(entry, "route_pattern"), path, StringComparison.OrdinalIgnoreCase))
+                continue;
+            return candidates[i];
+        }
+        return null;
+    }
+
+    private static Assembly ResolveLoadedAssembly(string typeSpec, string className, string assemblyName)
+    {
+        string trimmedSpec = (typeSpec ?? "").Trim();
+        string trimmedClass = (className ?? "").Trim();
+        string trimmedAssembly = (assemblyName ?? "").Trim();
+        if (trimmedSpec.Length == 0 && trimmedClass.Length == 0) return null;
+        Assembly[] loaded;
+        try { loaded = AppDomain.CurrentDomain.GetAssemblies(); }
+        catch { loaded = new Assembly[0]; }
+        if (trimmedAssembly.Length > 0)
+        {
+            bool targetAssemblyLoaded = false;
+            for (int i = 0; i < loaded.Length; i++)
+            {
+                Assembly current = loaded[i];
+                if (current == null) continue;
+                string currentName = "";
+                try { currentName = current.GetName().Name ?? ""; }
+                catch { continue; }
+                if (!string.Equals(currentName, trimmedAssembly, StringComparison.OrdinalIgnoreCase)) continue;
+                targetAssemblyLoaded = true;
+                if (trimmedClass.Length == 0) return current;
+                Type matched = SafeGetAssemblyType(current, trimmedClass);
+                if (matched != null) return matched.Assembly;
+            }
+            if (targetAssemblyLoaded && trimmedSpec.Length > 0)
+            {
+                try
+                {
+                    Type direct = Type.GetType(trimmedSpec, false);
+                    if (direct != null) return direct.Assembly;
+                }
+                catch { }
+            }
+            return null;
+        }
+        if (trimmedClass.Length == 0) return null;
+        try
+        {
+            Type coreOrExecuting = Type.GetType(trimmedClass, false);
+            if (coreOrExecuting != null) return coreOrExecuting.Assembly;
+        }
+        catch { }
+        for (int i = 0; i < loaded.Length; i++)
+        {
+            Type matched = SafeGetAssemblyType(loaded[i], trimmedClass);
+            if (matched != null) return matched.Assembly;
+        }
+        return null;
+    }
+
+    private static Type SafeGetAssemblyType(Assembly assembly, string className)
+    {
+        if (assembly == null || string.IsNullOrEmpty(className)) return null;
+        try
+        {
+            Type exact = assembly.GetType(className, false, false);
+            if (exact != null) return exact;
+            return assembly.GetType(className, false, true);
+        }
+        catch { return null; }
+    }
+
+    private static void AddDeclaredModulesFromWebConfigXml(
+        List<DotNetContainerCandidate> candidates,
+        string applicationPath)
+    {
+        XmlDocument doc = LoadWebConfigXml();
+        if (doc == null) return;
+        List<XmlNode> nodes = SelectWebServerAddNodes(doc, "modules");
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            string name = XmlAttribute(nodes[i], "name", "Name");
+            string typeSpec = XmlAttribute(nodes[i], "type", "Type");
+            AddDeclaredModuleEntry(candidates, applicationPath, name, typeSpec);
+        }
+    }
+
+    private static void AddDeclaredHandlersFromWebConfigXml(
+        List<DotNetContainerCandidate> candidates,
+        string applicationPath)
+    {
+        XmlDocument doc = LoadWebConfigXml();
+        if (doc == null) return;
+        List<XmlNode> nodes = SelectWebServerAddNodes(doc, "handlers");
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            string name = XmlAttribute(nodes[i], "name", "Name");
+            string typeSpec = XmlAttribute(nodes[i], "type", "Type");
+            string path = XmlAttribute(nodes[i], "path", "Path");
+            string verb = XmlAttribute(nodes[i], "verb", "Verb");
+            AddDeclaredHandlerEntry(candidates, applicationPath, name, typeSpec, path, verb);
+        }
+    }
+
+    private static XmlDocument LoadWebConfigXml()
+    {
+        string configPath = ResolveWebConfigPath();
+        if (configPath.Length == 0) return null;
+        try
+        {
+            XmlDocument doc = new XmlDocument();
+            doc.XmlResolver = null;
+            using (FileStream stream = new FileStream(
+                configPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete))
+            {
+                doc.Load(stream);
+            }
+            return doc;
+        }
+        catch { return null; }
+    }
+
+    private static string ResolveWebConfigPath()
+    {
+        Type hostingEnvType = DotNetContainerSupport.ResolveType("System.Web.Hosting.HostingEnvironment");
+        string physicalPath = DotNetContainerSupport.GetStaticMember(hostingEnvType, "ApplicationPhysicalPath") as string ?? "";
+        string found = FindWebConfigInDirectory(physicalPath);
+        if (found.Length > 0) return found;
+        string baseDir = "";
+        try { baseDir = AppDomain.CurrentDomain.BaseDirectory ?? ""; }
+        catch { baseDir = ""; }
+        return FindWebConfigInDirectory(baseDir);
+    }
+
+    private static string FindWebConfigInDirectory(string directory)
+    {
+        string dir = (directory ?? "").Trim();
+        if (dir.Length == 0) return "";
+        try
+        {
+            string lower = Path.Combine(dir, "web.config");
+            if (File.Exists(lower)) return lower;
+            string pascal = Path.Combine(dir, "Web.config");
+            if (File.Exists(pascal)) return pascal;
+        }
+        catch { }
+        return "";
+    }
+
+    private static List<XmlNode> SelectWebServerAddNodes(XmlDocument doc, string sectionName)
+    {
+        List<XmlNode> result = new List<XmlNode>();
+        if (doc == null || doc.DocumentElement == null) return result;
+        try
+        {
+            XmlNodeList selected = doc.SelectNodes("/configuration/system.webServer/" + sectionName + "/add");
+            if (selected != null && selected.Count > 0)
+            {
+                for (int i = 0; i < selected.Count; i++) result.Add(selected[i]);
+                return result;
+            }
+        }
+        catch { }
+        XmlNode root = doc.DocumentElement;
+        if (!string.Equals(root.LocalName, "configuration", StringComparison.OrdinalIgnoreCase)) return result;
+        for (XmlNode child = root.FirstChild; child != null; child = child.NextSibling)
+        {
+            if (child.NodeType != XmlNodeType.Element
+                || !string.Equals(child.LocalName, "system.webServer", StringComparison.OrdinalIgnoreCase)) continue;
+            for (XmlNode section = child.FirstChild; section != null; section = section.NextSibling)
+            {
+                if (section.NodeType != XmlNodeType.Element
+                    || !string.Equals(section.LocalName, sectionName, StringComparison.OrdinalIgnoreCase)) continue;
+                for (XmlNode item = section.FirstChild; item != null; item = item.NextSibling)
+                {
+                    if (item.NodeType == XmlNodeType.Element
+                        && string.Equals(item.LocalName, "add", StringComparison.OrdinalIgnoreCase))
+                        result.Add(item);
+                }
+            }
+        }
+        return result;
+    }
+
+    private static string XmlAttribute(XmlNode node, string primaryName, string fallbackName)
+    {
+        if (node == null || node.Attributes == null) return "";
+        XmlAttribute attr = node.Attributes[primaryName] ?? node.Attributes[fallbackName];
+        return attr == null ? "" : (attr.Value ?? "").Trim();
     }
 
     private static string FirstConfigAttribute(object element, string propertyName, string attributeName)
@@ -435,7 +717,7 @@ public sealed class DotNetContainerAspNetFrameworkPlugin
     private static string TypeName(string typeSpec)
     {
         string text = (typeSpec ?? "").Trim();
-        int comma = text.IndexOf(',');
+        int comma = TopLevelCommaIndex(text);
         if (comma >= 0) text = text.Substring(0, comma).Trim();
         return text;
     }
@@ -443,11 +725,24 @@ public sealed class DotNetContainerAspNetFrameworkPlugin
     private static string AssemblyName(string typeSpec)
     {
         string text = (typeSpec ?? "").Trim();
-        int comma = text.IndexOf(',');
+        int comma = TopLevelCommaIndex(text);
         if (comma < 0 || comma + 1 >= text.Length) return "";
         string rest = text.Substring(comma + 1).Trim();
         int next = rest.IndexOf(',');
         return (next >= 0 ? rest.Substring(0, next) : rest).Trim();
+    }
+
+    private static int TopLevelCommaIndex(string text)
+    {
+        int depth = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == '[') depth++;
+            else if (c == ']' && depth > 0) depth--;
+            else if (c == ',' && depth == 0) return i;
+        }
+        return -1;
     }
 
     private static List<object> SplitValues(string raw)

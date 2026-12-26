@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"noone/internal/assets"
+	"noone/internal/dbmanager"
 	"noone/internal/fsmanager"
 )
 
@@ -144,5 +145,75 @@ func TestEnforceBuiltinPluginAllowedRoots(t *testing.T) {
 	unmodified, _, err := enforceBuiltinPluginAllowedRoots(assets.PluginIDShiroKey, map[string]string{"action": "show"}, roots)
 	if err != nil || strings.TrimSpace(unmodified["allowed_roots"]) != "" {
 		t.Fatalf("non-file toolkit plugin must not receive allowed_roots override, got %+v err=%v", unmodified, err)
+	}
+
+	inspectorArgs, deniedPath, err := enforceBuiltinPluginAllowedRoots(assets.PluginIDDBInspector, map[string]string{
+		"a":             "inspect",
+		"scan_roots":    "/sandbox/uploads/app\n/sandbox/uploads/cfg",
+		"paths":         "/sandbox/uploads/db1.sqlite\n/sandbox/uploads/db2.sqlite",
+		"path":          "/sandbox/uploads/main.sqlite",
+		"allowed_roots": "/",
+	}, roots)
+	if err != nil || deniedPath != "" {
+		t.Fatalf("expected valid db.inspector paths to pass, path=%q err=%v", deniedPath, err)
+	}
+	if inspectorArgs["allowed_roots"] != "/sandbox/uploads" {
+		t.Fatalf("expected forced allowed_roots=%q on db.inspector, got %q", "/sandbox/uploads", inspectorArgs["allowed_roots"])
+	}
+	for _, tc := range []struct {
+		key  string
+		val  string
+		want string
+	}{
+		{"scan_roots", "/sandbox/uploads/app\n/etc", "/etc"},
+		{"paths", "/sandbox/uploads/ok.db\n/var/lib/mysql/ibdata1", "/var/lib/mysql/ibdata1"},
+		{"path", "/etc/secret.sqlite", "/etc/secret.sqlite"},
+	} {
+		if _, deniedPath, err := enforceBuiltinPluginAllowedRoots(assets.PluginIDDBInspector, map[string]string{
+			tc.key:          tc.val,
+			"allowed_roots": "/",
+		}, roots); err == nil || deniedPath != tc.want {
+			t.Fatalf("expected db.inspector %s=%q outside roots to be denied with %q, got path=%q err=%v", tc.key, tc.val, tc.want, deniedPath, err)
+		}
+	}
+
+	dbMgrArgs, deniedPath, err := enforceBuiltinPluginAllowedRoots(dbmanager.PluginID, map[string]string{
+		"a":              "query",
+		"file":           "/sandbox/uploads/a.sqlite",
+		"path":           "/sandbox/uploads/b.sqlite",
+		"db_path":        "/sandbox/uploads/c.sqlite",
+		"libs":           "/sandbox/uploads/drv1.jar\n/sandbox/uploads/drv2.jar;/sandbox/uploads/drv3.jar",
+		"provider_paths": "/sandbox/uploads/p1.dll,/sandbox/uploads/p2.dll",
+		"allowed_roots":  "/etc",
+	}, roots)
+	if err != nil || deniedPath != "" {
+		t.Fatalf("expected valid db.manager paths and libs to pass, path=%q err=%v", deniedPath, err)
+	}
+	if dbMgrArgs["allowed_roots"] != "/sandbox/uploads" {
+		t.Fatalf("expected forced allowed_roots=%q on db.manager, got %q", "/sandbox/uploads", dbMgrArgs["allowed_roots"])
+	}
+	for _, tc := range []struct {
+		key  string
+		val  string
+		want string
+	}{
+		{"file", "/etc/secret.sqlite", "/etc/secret.sqlite"},
+		{"path", "/tmp/escape.sqlite", "/tmp/escape.sqlite"},
+		{"db_path", "/var/db/prod.sqlite", "/var/db/prod.sqlite"},
+		{"libs", "/sandbox/uploads/ok.jar\n/opt/evil.jar", "/opt/evil.jar"},
+		{"libs", "/sandbox/uploads/ok.jar;/usr/local/evil.jar", "/usr/local/evil.jar"},
+		{"provider_paths", "/sandbox/uploads/ok.dll, /etc/evil.dll", "/etc/evil.dll"},
+	} {
+		if _, deniedPath, err := enforceBuiltinPluginAllowedRoots(dbmanager.PluginID, map[string]string{
+			tc.key:          tc.val,
+			"allowed_roots": "/",
+		}, roots); err == nil || deniedPath != tc.want {
+			t.Fatalf("expected db.manager %s=%q outside roots to be denied with %q, got path=%q err=%v", tc.key, tc.val, tc.want, deniedPath, err)
+		}
+	}
+	if _, deniedPath, err := enforceBuiltinPluginAllowedRoots(dbmanager.PluginID, map[string]string{
+		"provider_paths": `C:\sandbox\ok.dll;D:\outside\bad.dll`,
+	}, []string{`C:\sandbox`}); err == nil || deniedPath != `D:\outside\bad.dll` {
+		t.Fatalf("expected Windows drive provider_paths outside roots to be denied, path=%q err=%v", deniedPath, err)
 	}
 }

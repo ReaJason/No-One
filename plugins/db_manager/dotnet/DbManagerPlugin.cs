@@ -2094,18 +2094,49 @@ public sealed class NoOnePlugin
         }
     }
 
+    private static bool ContainsPlaceholder(string sql, string token)
+    {
+        if (string.IsNullOrEmpty(sql)) return false;
+        int start = 0;
+        while (start < sql.Length)
+        {
+            int idx = sql.IndexOf(token, start, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return false;
+            int after = idx + token.Length;
+            if (after >= sql.Length || !IsPlaceholderTailChar(sql[after])) return true;
+            start = idx + 1;
+        }
+        return false;
+    }
+
+    private static bool IsPlaceholderTailChar(char c)
+    {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    }
+
     private static void BindParameters(DbCommand cmd, string sql, string providerName, IList paramsList)
     {
-        bool useColon = sql.IndexOf(":p0", StringComparison.OrdinalIgnoreCase) >= 0;
+        int count = paramsList.Count;
+        string maxToken = count.ToString(CultureInfo.InvariantCulture);
+        bool hasColon1 = ContainsPlaceholder(sql, ":p1");
+        bool hasColon0 = ContainsPlaceholder(sql, ":p0");
+        bool hasAt1 = ContainsPlaceholder(sql, "@p1");
+        bool hasAt0 = ContainsPlaceholder(sql, "@p0");
+        bool hasMaxOneBased = count == 1
+            ? (hasAt1 || hasColon1)
+            : (ContainsPlaceholder(sql, "@p" + maxToken) || ContainsPlaceholder(sql, ":p" + maxToken));
         bool isOracle = providerName != null && providerName.IndexOf("Oracle", StringComparison.OrdinalIgnoreCase) >= 0;
-        for (int i = 0; i < paramsList.Count; i++)
+        bool useColon = hasColon1 || hasColon0 || (!hasAt1 && !hasAt0 && isOracle);
+        int baseIndex = ((hasAt0 || hasColon0) && !hasMaxOneBased) ? 0 : 1;
+        for (int i = 0; i < count; i++)
         {
             DbParameter p = cmd.CreateParameter();
             IDictionary pm = paramsList[i] as IDictionary;
             string explicitName = pm != null ? ArgStr(pm, "name", "").Trim() : "";
+            string idxStr = (baseIndex + i).ToString(CultureInfo.InvariantCulture);
             if (explicitName.Length > 0) p.ParameterName = explicitName;
-            else if (useColon) p.ParameterName = isOracle ? ("p" + i.ToString(CultureInfo.InvariantCulture)) : (":p" + i.ToString(CultureInfo.InvariantCulture));
-            else p.ParameterName = "@p" + i.ToString(CultureInfo.InvariantCulture);
+            else if (useColon) p.ParameterName = isOracle ? ("p" + idxStr) : (":p" + idxStr);
+            else p.ParameterName = "@p" + idxStr;
 
             if (pm == null)
             {

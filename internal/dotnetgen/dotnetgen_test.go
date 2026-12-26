@@ -476,3 +476,590 @@ func testClassName(component string) string {
 	}
 	return strings.Join(parts, "")
 }
+
+func TestNormalizeOptionsStripsTrailingSlashAndPreservesRoot(t *testing.T) {
+	cases := []struct {
+		name     string
+		opts     hooks.DotNetOptions
+		wantURL  string
+		wantPart string
+	}{
+		{
+			name:    "middleware trailing slash",
+			opts:    hooks.DotNetOptions{Mode: ModeAdvanced, Container: ContainerASPNETCore, Component: ComponentMiddleware, URLPattern: "/api/lab/"},
+			wantURL: "/api/lab",
+		},
+		{
+			name:    "handler multiple trailing slashes",
+			opts:    hooks.DotNetOptions{Mode: ModeAdvanced, Container: ContainerIIS, Component: ComponentHTTPHandler, URLPattern: "/api/lab///"},
+			wantURL: "/api/lab",
+		},
+		{
+			name:    "root url preserved",
+			opts:    hooks.DotNetOptions{Mode: ModeAdvanced, Container: ContainerASPNETCore, Component: ComponentMiddleware, URLPattern: "/"},
+			wantURL: "/",
+		},
+		{
+			name:    "derived url from route pattern strips trailing slash",
+			opts:    hooks.DotNetOptions{Mode: ModeAdvanced, Container: ContainerASPNETCore, Component: ComponentMVCFilter, RoutePattern: "/api/filter/"},
+			wantURL: "/api/filter",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			norm, err := NormalizeOptions(&tc.opts)
+			if err != nil {
+				t.Fatalf("NormalizeOptions(%+v): %v", tc.opts, err)
+			}
+			if norm.URLPattern != tc.wantURL {
+				t.Fatalf("URLPattern = %q, want %q", norm.URLPattern, tc.wantURL)
+			}
+		})
+	}
+
+	rootMid, err := Generate(GenerateRequest{
+		PSKHex:         strings.Repeat("11", 32),
+		KeyTag:         "rootmid12345",
+		SiteBaseIDHex:  strings.Repeat("22", 12),
+		TrafficProfile: traffic.DefaultTrafficProfile(),
+		Options: &hooks.DotNetOptions{
+			Mode:        ModeAdvanced,
+			Container:   ContainerASPNETCore,
+			Component:   ComponentMiddleware,
+			URLPattern:  "/",
+			HTTPMethods: []string{"PUT"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(rootMid.Content, `StartsWithSegments("/")`) {
+		t.Fatalf("root middleware must not emit StartsWithSegments(\"/\"):\n%s", rootMid.Content)
+	}
+	if !strings.Contains(rootMid.Content, `const string CfgReqMethod="PUT";`) {
+		t.Fatalf("embedded runtime did not inherit HTTPMethods PUT:\n%s", rootMid.Content)
+	}
+}
+
+func TestDotNetGenRealRuntimeFixesEndToEnd(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real .NET runtime integration test in short mode")
+	}
+	dotnetBin, err := exec.LookPath("dotnet")
+	if err != nil {
+		t.Skip("dotnet not installed")
+	}
+
+	t.Run("aspnet_core_mvc_filter_passthrough_put_and_root_middleware", func(t *testing.T) {
+		pskHex := strings.Repeat("11", 32)
+		siteHex := strings.Repeat("22", 12)
+		filterRes, err := Generate(GenerateRequest{
+			PSKHex:         pskHex,
+			KeyTag:         "coreflt12345",
+			SiteBaseIDHex:  siteHex,
+			TrafficProfile: traffic.DefaultTrafficProfile(),
+			Options: &hooks.DotNetOptions{
+				Mode:          ModeAdvanced,
+				Container:     ContainerASPNETCore,
+				Component:     ComponentMVCFilter,
+				TargetVersion: hooks.DotNetTargetNet8,
+				URLPattern:    "/api/filter/",
+				HTTPMethods:   []string{"PUT"},
+				Namespace:     "Lab.FilterApp",
+				ClassName:     "LabMvcFilter",
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rootRes, err := Generate(GenerateRequest{
+			PSKHex:         pskHex,
+			KeyTag:         "coreroot1234",
+			SiteBaseIDHex:  siteHex,
+			TrafficProfile: traffic.DefaultTrafficProfile(),
+			Options: &hooks.DotNetOptions{
+				Mode:          ModeAdvanced,
+				Container:     ContainerASPNETCore,
+				Component:     ComponentMiddleware,
+				TargetVersion: hooks.DotNetTargetNet8,
+				URLPattern:    "/",
+				HTTPMethods:   []string{"POST"},
+				Namespace:     "Lab.RootApp",
+				ClassName:     "LabRootMiddleware",
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Rename second embedded runtime namespace so both generated components can be tested in one process cleanly.
+		rootSource := strings.ReplaceAll(rootRes.Content, "namespace NoOne.Management", "namespace NoOne.RootManagement")
+		rootSource = strings.ReplaceAll(rootSource, "global::NoOne.Management.", "global::NoOne.RootManagement.")
+
+		dir := t.TempDir()
+		program := `using System;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace Lab.TestControllers
+{
+    [ApiController]
+    public sealed class OrdersController : ControllerBase
+    {
+        [HttpPut("/api/filter/orders")]
+        public async Task<IActionResult> PutOrder()
+        {
+            using var reader = new StreamReader(Request.Body, Encoding.UTF8);
+            string body = await reader.ReadToEndAsync();
+            return Content("biz-put:" + body, "text/plain");
+        }
+    }
+}
+
+public static class Program
+{
+    static void Require(bool cond, string msg)
+    {
+        if (!cond) throw new InvalidOperationException(msg);
+    }
+
+    static byte[] BuildProbeWire()
+    {
+        byte[] psk = Convert.FromHexString("` + pskHex + `");
+        byte[] site = Convert.FromHexString("` + siteHex + `");
+        byte[] root = HMACSHA256.HashData(site, psk);
+        byte[] magic = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/magic\u0001"))[..2];
+        byte[] encKey = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/c2e/enc\u0001"))[..16];
+        byte[] plain = Encoding.ASCII.GetBytes("probe");
+        byte[] nonce = new byte[12];
+        RandomNumberGenerator.Fill(nonce);
+        uint now = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        nonce[0] = (byte)(now >> 24); nonce[1] = (byte)(now >> 16); nonce[2] = (byte)(now >> 8); nonce[3] = (byte)now;
+        byte[] wire = new byte[64 + plain.Length];
+        wire[0] = magic[0]; wire[1] = magic[1]; wire[2] = 0x41; wire[3] = 0x00; wire[4] = 1;
+        wire[5] = 0; wire[6] = 0; wire[7] = (byte)plain.Length;
+        Buffer.BlockCopy(site, 0, wire, 8, site.Length);
+        Buffer.BlockCopy(nonce, 0, wire, 24, nonce.Length);
+        using var gcm = new AesGcm(encKey, 16);
+        gcm.Encrypt(nonce, plain, wire.AsSpan(48, plain.Length), wire.AsSpan(48 + plain.Length, 16), wire.AsSpan(0, 48));
+        return wire;
+    }
+
+    public static async Task<int> Main(string[] args)
+    {
+        // App 1: Test aspnet_core/mvc_filter with trailing slash normalized ("/api/filter") and HTTPMethods=["PUT"]
+        var builder1 = WebApplication.CreateBuilder(args);
+        builder1.Logging.ClearProviders();
+        builder1.WebHost.UseUrls("http://127.0.0.1:0");
+        builder1.Services.AddControllers(o => o.Filters.Add(new Lab.FilterApp.LabMvcFilter()))
+            .AddApplicationPart(typeof(Lab.TestControllers.OrdersController).Assembly);
+        var app1 = builder1.Build();
+        app1.MapControllers();
+        await app1.StartAsync();
+
+        // App 2: Test aspnet_core/middleware with root URLPattern="/"
+        var builder2 = WebApplication.CreateBuilder(args);
+        builder2.Logging.ClearProviders();
+        builder2.WebHost.UseUrls("http://127.0.0.1:0");
+        var app2 = builder2.Build();
+        app2.Use(next => Lab.RootApp.LabRootMiddleware.Register(next));
+        app2.MapPost("/api/deep/nested", async (HttpContext ctx) =>
+        {
+            using var reader = new StreamReader(ctx.Request.Body, Encoding.UTF8);
+            string body = await reader.ReadToEndAsync();
+            return Results.Text("root-biz:" + body);
+        });
+        await app2.StartAsync();
+
+        try
+        {
+            using var client = new HttpClient();
+            string url1 = app1.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>().Addresses.Single();
+            string url2 = app2.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>().Addresses.Single();
+
+            // 1a. Business JSON PUT passes through mvc_filter to OrdersController
+            var jsonPut = new HttpRequestMessage(HttpMethod.Put, url1 + "/api/filter/orders")
+            {
+                Content = new StringContent("{\"qty\":3}", Encoding.UTF8, "application/json")
+            };
+            var jsonResp = await client.SendAsync(jsonPut);
+            string jsonBody = await jsonResp.Content.ReadAsStringAsync();
+            Require((int)jsonResp.StatusCode == 200 && jsonBody == "biz-put:{\"qty\":3}", "mvc_filter broke JSON PUT passthrough: " + jsonBody);
+
+            // 1b. Business application/octet-stream PUT (non-NNEP body >= 64 bytes) passes through mvc_filter with rewound body
+            string rawText = new string('B', 80);
+            var rawPut = new HttpRequestMessage(HttpMethod.Put, url1 + "/api/filter/orders")
+            {
+                Content = new ByteArrayContent(Encoding.UTF8.GetBytes(rawText))
+            };
+            rawPut.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            var rawResp = await client.SendAsync(rawPut);
+            string rawBody = await rawResp.Content.ReadAsStringAsync();
+            Require((int)rawResp.StatusCode == 200 && rawBody == "biz-put:" + rawText, "mvc_filter broke octet-stream PUT passthrough: " + rawBody);
+
+            // 1c. Valid NNEP PUT probe on /api/filter/orders is handled by mvc_filter + embedded runtime (AllowedMethods=["PUT"])
+            var nnepPut = new HttpRequestMessage(HttpMethod.Put, url1 + "/api/filter/orders")
+            {
+                Content = new ByteArrayContent(BuildProbeWire())
+            };
+            nnepPut.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            var nnepPutResp = await client.SendAsync(nnepPut);
+            byte[] nnepPutBytes = await nnepPutResp.Content.ReadAsByteArrayAsync();
+            Require((int)nnepPutResp.StatusCode == 200 && nnepPutBytes.Length == 88, "mvc_filter PUT NNEP challenge failed: len=" + nnepPutBytes.Length);
+
+            // 2a. Root middleware (URLPattern="/") matches NNEP POST on /api/deep/nested
+            var rootNnep = new HttpRequestMessage(HttpMethod.Post, url2 + "/api/deep/nested")
+            {
+                Content = new ByteArrayContent(BuildProbeWire())
+            };
+            rootNnep.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            var rootNnepResp = await client.SendAsync(rootNnep);
+            byte[] rootNnepBytes = await rootNnepResp.Content.ReadAsByteArrayAsync();
+            Require((int)rootNnepResp.StatusCode == 200 && rootNnepBytes.Length == 88, "root middleware failed to match /api/deep/nested: len=" + rootNnepBytes.Length);
+
+            // 2b. Root middleware passes normal business POST through to /api/deep/nested
+            var rootBiz = new HttpRequestMessage(HttpMethod.Post, url2 + "/api/deep/nested")
+            {
+                Content = new StringContent("hello-root", Encoding.UTF8, "text/plain")
+            };
+            var rootBizResp = await client.SendAsync(rootBiz);
+            string rootBizBody = await rootBizResp.Content.ReadAsStringAsync();
+            Require((int)rootBizResp.StatusCode == 200 && rootBizBody == "root-biz:hello-root", "root middleware broke business passthrough: " + rootBizBody);
+
+            Console.WriteLine("ok");
+            return 0;
+        }
+        finally
+        {
+            await app1.StopAsync();
+            await app2.StopAsync();
+        }
+    }
+}
+`
+		files := map[string]string{
+			"LabMvcFilter.cs":      filterRes.Content,
+			"LabRootMiddleware.cs": rootSource,
+			"Program.cs":           program,
+			"CoreFixTest.csproj": `<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="LabMvcFilter.cs" />
+    <Compile Include="LabRootMiddleware.cs" />
+    <Compile Include="Program.cs" />
+  </ItemGroup>
+</Project>`,
+		}
+		for name, content := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		if out, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(dir, "CoreFixTest.csproj")).CombinedOutput(); buildErr != nil {
+			t.Fatalf("build CoreFixTest failed: %v\n%s", buildErr, out)
+		}
+		out, err := exec.CommandContext(ctx, dotnetBin, filepath.Join(dir, "bin", "Debug", "net8.0", "CoreFixTest.dll")).CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != "ok" {
+			t.Fatalf("CoreFixTest failed: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("iis_async_handler_sync_completion_and_segment_boundary", func(t *testing.T) {
+		pskHex := strings.Repeat("33", 32)
+		siteHex := strings.Repeat("44", 12)
+		asyncHandlerRes, err := Generate(GenerateRequest{
+			PSKHex:         pskHex,
+			KeyTag:         "iisasync1234",
+			SiteBaseIDHex:  siteHex,
+			TrafficProfile: traffic.DefaultTrafficProfile(),
+			Options: &hooks.DotNetOptions{
+				Mode:          ModeAdvanced,
+				Container:     ContainerIIS,
+				Component:     ComponentHTTPHandler,
+				TargetVersion: hooks.DotNetTargetNet35,
+				Packer:        PackerCS,
+				Async:         true,
+				URLPattern:    "/api/lab/",
+				HTTPMethods:   []string{"PUT"},
+				Namespace:     "Lab.IisApp",
+				ClassName:     "LabAsyncHandler",
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		moduleRes, err := Generate(GenerateRequest{
+			PSKHex:         pskHex,
+			KeyTag:         "iismod123456",
+			SiteBaseIDHex:  siteHex,
+			TrafficProfile: traffic.DefaultTrafficProfile(),
+			Options: &hooks.DotNetOptions{
+				Mode:          ModeAdvanced,
+				Container:     ContainerIIS,
+				Component:     ComponentHTTPModule,
+				TargetVersion: hooks.DotNetTargetNet35,
+				Packer:        PackerCS,
+				URLPattern:    "/",
+				HTTPMethods:   []string{"POST"},
+				Namespace:     "Lab.IisMod",
+				ClassName:     "LabRootModule",
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Isolate second global NoOneAspNetHandler into NoOneAspNetHandlerMod for single-process testing.
+		modSource := strings.ReplaceAll(moduleRes.Content, "NoOneAspNetHandler", "NoOneAspNetHandlerMod")
+
+		dir := t.TempDir()
+		webShim := `using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+
+namespace System.Web
+{
+    public interface IHttpHandler
+    {
+        bool IsReusable { get; }
+        void ProcessRequest(HttpContext context);
+    }
+
+    public interface IHttpAsyncHandler : IHttpHandler
+    {
+        IAsyncResult BeginProcessRequest(HttpContext context, AsyncCallback cb, object extraData);
+        void EndProcessRequest(IAsyncResult result);
+    }
+
+    public interface IHttpModule
+    {
+        void Init(HttpApplication context);
+        void Dispose();
+    }
+
+    public sealed class HeaderDictionary : Dictionary<string, string>
+    {
+        public new string this[string name]
+        {
+            get { string v; return TryGetValue(name, out v) ? v : null; }
+            set { base[name] = value; }
+        }
+    }
+
+    public sealed class HttpRequest
+    {
+        public string HttpMethod;
+        public string ContentType;
+        public string Path;
+        public Uri Url;
+        public Stream InputStream;
+        public int ContentLength { get { return InputStream == null ? 0 : (int)(InputStream.Length - InputStream.Position); } }
+        public readonly HeaderDictionary Headers = new HeaderDictionary();
+    }
+
+    public sealed class HttpResponse
+    {
+        public string ContentType;
+        public string Charset;
+        public int StatusCode = 200;
+        public readonly Stream OutputStream = new MemoryStream();
+        public readonly HeaderDictionary Headers = new HeaderDictionary();
+        public void Clear() { ((MemoryStream)OutputStream).SetLength(0); Headers.Clear(); StatusCode = 200; }
+        public void AppendHeader(string k, string v) { Headers[k] = v; }
+        public void AddHeader(string k, string v) { Headers[k] = v; }
+        public void Write(string s) { byte[] b = Encoding.UTF8.GetBytes(s ?? ""); OutputStream.Write(b, 0, b.Length); }
+    }
+
+    public sealed class HttpApplication
+    {
+        public HttpContext Context;
+        public bool Completed;
+        public event EventHandler BeginRequest;
+        public void CompleteRequest() { Completed = true; }
+        public void FireBeginRequest(HttpContext ctx)
+        {
+            Context = ctx;
+            ctx.ApplicationInstance = this;
+            if (BeginRequest != null) BeginRequest(this, EventArgs.Empty);
+        }
+    }
+
+    public sealed class HttpContext
+    {
+        [ThreadStatic] public static HttpContext Current;
+        public readonly IDictionary Items = new Hashtable();
+        public HttpApplication ApplicationInstance = new HttpApplication();
+        public HttpRequest Request = new HttpRequest();
+        public HttpResponse Response = new HttpResponse();
+    }
+}
+`
+		program := `using System;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Web;
+
+public static class Program
+{
+    static void Require(bool cond, string msg)
+    {
+        if (!cond) throw new InvalidOperationException(msg);
+    }
+
+    static byte[] BuildLegacyProbeWire()
+    {
+        byte[] psk = Convert.FromHexString("` + pskHex + `");
+        byte[] site = Convert.FromHexString("` + siteHex + `");
+        byte[] root = HMACSHA256.HashData(site, psk);
+        byte[] magic = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/magic\u0001"))[..2];
+        byte[] encKey = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/c2e/enc\u0001"))[..16];
+        byte[] macKey = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/c2e/mac\u0001"));
+        byte[] plain = Encoding.ASCII.GetBytes("probe");
+        byte[] nonce = new byte[12];
+        RandomNumberGenerator.Fill(nonce);
+        uint now = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        nonce[0] = (byte)(now >> 24); nonce[1] = (byte)(now >> 16); nonce[2] = (byte)(now >> 8); nonce[3] = (byte)now;
+        byte[] ctr = new byte[16];
+        Buffer.BlockCopy(nonce, 0, ctr, 0, 12);
+        ctr[15] = 1;
+        byte[] ks = new byte[16];
+        using (Aes aes = Aes.Create())
+        {
+            aes.KeySize = 128; aes.BlockSize = 128; aes.Mode = CipherMode.ECB; aes.Padding = PaddingMode.None; aes.Key = encKey;
+            using var enc = aes.CreateEncryptor();
+            enc.TransformBlock(ctr, 0, 16, ks, 0);
+        }
+        byte[] wire = new byte[64 + plain.Length];
+        wire[0] = magic[0]; wire[1] = magic[1]; wire[2] = 0x41; wire[3] = 0x00; wire[4] = 2;
+        wire[5] = 0; wire[6] = 0; wire[7] = (byte)plain.Length;
+        Buffer.BlockCopy(site, 0, wire, 8, site.Length);
+        Buffer.BlockCopy(nonce, 0, wire, 24, nonce.Length);
+        for (int i = 0; i < plain.Length; i++) wire[48 + i] = (byte)(plain[i] ^ ks[i]);
+        byte[] mac = HMACSHA256.HashData(macKey, wire.AsSpan(0, 48 + plain.Length));
+        Buffer.BlockCopy(mac, 0, wire, 48 + plain.Length, 16);
+        return wire;
+    }
+
+    public static int Main()
+    {
+        var handler = new Lab.IisApp.LabAsyncHandler();
+        Require(handler.URLPattern == "/api/lab", "trailing slash not normalized: " + handler.URLPattern);
+        Require(handler.MatchesRequest("/api/lab", "PUT"), "exact segment should match");
+        Require(handler.MatchesRequest("/api/lab/sub", "PUT"), "child segment should match");
+        Require(!handler.MatchesRequest("/api/laboratory", "PUT"), "prefix collision /api/laboratory must not match /api/lab");
+        Require(!handler.MatchesRequest("/api/lab", "POST"), "POST must not match PUT-only handler");
+
+        int callerThread = Thread.CurrentThread.ManagedThreadId;
+        int cbThread = -1;
+        IAsyncResult cbAr = null;
+        var ctx = new HttpContext();
+        ctx.Request.Path = "/api/lab/sub";
+        ctx.Request.HttpMethod = "PUT";
+        ctx.Request.ContentType = "application/octet-stream";
+        ctx.Request.InputStream = new MemoryStream(BuildLegacyProbeWire());
+        HttpContext.Current = ctx;
+
+        IAsyncResult ar = handler.BeginProcessRequest(ctx, res =>
+        {
+            cbThread = Thread.CurrentThread.ManagedThreadId;
+            cbAr = res;
+        }, "async-state");
+        handler.EndProcessRequest(ar);
+
+        Require(cbAr == ar && cbThread == callerThread, "BeginProcessRequest must complete synchronously on request thread");
+        Require((string)ar.AsyncState == "async-state" && ar.CompletedSynchronously && ar.IsCompleted && ar.AsyncWaitHandle.WaitOne(0),
+            "IAsyncResult contract mismatch");
+        Require(ctx.Response.StatusCode == 200 && ((MemoryStream)ctx.Response.OutputStream).Length == 88,
+            "async PUT handler did not produce NNEP challenge");
+
+        // Root HttpModule ("/"): matches /api/orders, passes through normal business traffic, handles NNEP once without reentrant wipe.
+        var mod = new Lab.IisMod.LabRootModule();
+        var app = new HttpApplication();
+        mod.Init(app);
+        Require(mod.MatchesRequest("/api/orders", "POST"), "root module must match /api/orders");
+
+        var biz = new HttpContext();
+        biz.Request.Path = "/api/orders";
+        biz.Request.HttpMethod = "POST";
+        biz.Request.ContentType = "application/octet-stream";
+        biz.Request.InputStream = new MemoryStream(Encoding.UTF8.GetBytes(new string('X', 96)));
+        app.FireBeginRequest(biz);
+        Require(biz.Request.InputStream.Position == 0 && ((MemoryStream)biz.Response.OutputStream).Length == 0 && !app.Completed,
+            "HttpModule corrupted normal business request");
+
+        var nnep = new HttpContext();
+        nnep.Request.Path = "/api/orders";
+        nnep.Request.HttpMethod = "POST";
+        nnep.Request.ContentType = "application/octet-stream";
+        nnep.Request.InputStream = new MemoryStream(BuildLegacyProbeWire());
+        app.FireBeginRequest(nnep);
+        Require(app.Completed && ((MemoryStream)nnep.Response.OutputStream).Length == 88, "HttpModule failed to handle NNEP request");
+        Require(mod.Dispatch(nnep) && ((MemoryStream)nnep.Response.OutputStream).Length == 88, "HttpModule reentrant Dispatch wiped response");
+
+        Console.WriteLine("ok");
+        return 0;
+    }
+}
+`
+		files := map[string]string{
+			"LabAsyncHandler.cs": asyncHandlerRes.Content,
+			"LabRootModule.cs":   modSource,
+			"SystemWebShim.cs":   webShim,
+			"Program.cs":         program,
+			"IisFixTest.csproj": `<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="SystemWebShim.cs" />
+    <Compile Include="LabAsyncHandler.cs" />
+    <Compile Include="LabRootModule.cs" />
+    <Compile Include="Program.cs" />
+  </ItemGroup>
+</Project>`,
+		}
+		for name, content := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		if out, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(dir, "IisFixTest.csproj")).CombinedOutput(); buildErr != nil {
+			t.Fatalf("build IisFixTest failed: %v\n%s", buildErr, out)
+		}
+		out, err := exec.CommandContext(ctx, dotnetBin, filepath.Join(dir, "bin", "Debug", "net8.0", "IisFixTest.dll")).CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != "ok" {
+			t.Fatalf("IisFixTest failed: %v\n%s", err, out)
+		}
+	})
+}
