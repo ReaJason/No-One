@@ -217,7 +217,7 @@ const portScanCIDRTaskSelectColumns = `id, site_id, created_at, updated_at, fini
 	open_host_count, open_port_count, request_json, results_json, error_message, history_entry_id`
 
 func (s *Store) GetPortScanCIDRTask(ctx context.Context, siteID, taskID string) (*PortScanCIDRTask, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader().QueryRowContext(ctx,
 		`SELECT `+portScanCIDRTaskSelectColumns+`
 		 FROM site_port_scan_cidr_tasks
 		 WHERE site_id = ? AND id = ?`,
@@ -237,7 +237,7 @@ func (s *Store) ListPortScanCIDRTask(ctx context.Context, siteID string, limit i
 	if limit <= 0 || limit > MaxPortScanCIDRTaskLimit {
 		limit = DefaultPortScanCIDRTaskLimit
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT `+portScanCIDRTaskSelectColumns+`
 		 FROM site_port_scan_cidr_tasks
 		 WHERE site_id = ?
@@ -324,7 +324,7 @@ func (s *Store) RecoverInterruptedPortScanCIDRTask(ctx context.Context) (int64, 
 }
 
 func (s *Store) ListPortScanCIDRTasksNeedingHistory(ctx context.Context) ([]PortScanCIDRTask, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT `+portScanCIDRTaskSelectColumns+`
 		 FROM site_port_scan_cidr_tasks
 		 WHERE TRIM(history_entry_id) = ''

@@ -671,7 +671,7 @@ func (s *Store) GetSiteWorkspacePreferences(ctx context.Context, siteID string) 
 	if strings.TrimSpace(siteID) == "" {
 		return nil, fmt.Errorf("site workspace preferences site_id is required")
 	}
-	row := s.db.QueryRowContext(
+	row := s.reader().QueryRowContext(
 		ctx,
 		`SELECT preferences_json, updated_at FROM site_workspace_preferences WHERE site_id = ?`,
 		siteID,

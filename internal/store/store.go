@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -245,7 +246,15 @@ type ActivityEntry struct {
 
 type Store struct {
 	db     *sql.DB
+	readDB *sql.DB
 	dbPath string
+}
+
+func (s *Store) reader() *sql.DB {
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
 }
 
 func isMemoryDBPath(dbPath string) bool {
@@ -295,6 +304,25 @@ func Open(dbPath string) (*Store, error) {
 	if backupPath != "" {
 		// Retain only the newest verified migration backup so repeated upgrades do not accumulate database copies.
 		_, _ = s.PruneMigrationBackups(1)
+	}
+	if inMemory {
+		s.readDB = db
+	} else {
+		roDSN := fmt.Sprintf("file:%s?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)", dbPath)
+		readDB, err := sql.Open("sqlite", roDSN)
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("open sqlite reader pool: %w", err)
+		}
+		maxReadConns := max(4, runtime.NumCPU())
+		readDB.SetMaxOpenConns(maxReadConns)
+		readDB.SetMaxIdleConns(maxReadConns)
+		if err := readDB.Ping(); err != nil {
+			_ = readDB.Close()
+			_ = db.Close()
+			return nil, fmt.Errorf("ping sqlite reader pool: %w", err)
+		}
+		s.readDB = readDB
 	}
 	return s, nil
 }
@@ -471,17 +499,28 @@ func restoreDatabaseBackup(dbPath, backupPath string) error {
 }
 
 func (s *Store) Close() error {
-	if s == nil || s.db == nil {
+	if s == nil {
 		return nil
 	}
-	return s.db.Close()
+	var errs []error
+	if s.readDB != nil && s.readDB != s.db {
+		if err := s.readDB.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if s.db != nil {
+		if err := s.db.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (s *Store) DBPath() string { return s.dbPath }
 
 func (s *Store) UserVersion() (int, error) {
 	var v int
-	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+	if err := s.reader().QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
 		return 0, err
 	}
 	return v, nil
@@ -1051,9 +1090,25 @@ func (s *Store) VacuumInto(ctx context.Context, destPath string) error {
 	tmpPath := tmpFile.Name()
 	_ = tmpFile.Close()
 	_ = os.Remove(tmpPath)
-	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, tmpPath); err != nil {
+	var vacuumErr error
+	if isMemoryDBPath(s.dbPath) {
+		_, vacuumErr = s.db.ExecContext(ctx, `VACUUM INTO ?`, tmpPath)
+	} else {
+		// Open a dedicated read-only connection without query_only(1) so VACUUM INTO can write
+		// to the destination temp file while reading the source WAL database without blocking Store.db writers.
+		exportDSN := fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(5000)", s.dbPath)
+		exportDB, openErr := sql.Open("sqlite", exportDSN)
+		if openErr != nil {
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("open sqlite export connection: %w", openErr)
+		}
+		exportDB.SetMaxOpenConns(1)
+		_, vacuumErr = exportDB.ExecContext(ctx, `VACUUM INTO ?`, tmpPath)
+		_ = exportDB.Close()
+	}
+	if vacuumErr != nil {
 		_ = os.Remove(tmpPath)
-		return err
+		return vacuumErr
 	}
 	_ = os.Chmod(tmpPath, 0o600)
 	if err := os.Rename(tmpPath, absDest); err != nil {
@@ -1100,11 +1155,11 @@ func getSiteGroup(ctx context.Context, q sqlQuerier, id string) (*SiteGroup, err
 }
 
 func (s *Store) ListSiteGroups(ctx context.Context) ([]SiteGroup, error) {
-	return listSiteGroups(ctx, s.db)
+	return listSiteGroups(ctx, s.reader())
 }
 
 func (s *Store) GetSiteGroup(ctx context.Context, id string) (*SiteGroup, error) {
-	return getSiteGroup(ctx, s.db, id)
+	return getSiteGroup(ctx, s.reader(), id)
 }
 
 type SiteGroupTx struct {
@@ -1227,7 +1282,7 @@ func (s *Store) DeleteSiteGroupCascade(ctx context.Context, id string) ([]string
 }
 
 func (s *Store) GetAllGroupSiteCounts(ctx context.Context) (map[string]int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT group_id, COUNT(*) FROM sites GROUP BY group_id`)
+	rows, err := s.reader().QueryContext(ctx, `SELECT group_id, COUNT(*) FROM sites GROUP BY group_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1639,7 +1694,7 @@ func extractSnapshotSummaryFromBody(bodyJSON string) (*SiteHostOS, *SiteRuntimeI
 func (s *Store) GetSiteSnapshotStat(ctx context.Context, siteID string) (SiteSnapshotStat, error) {
 	var stat SiteSnapshotStat
 	var latest, bodyJSON sql.NullString
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader().QueryRowContext(ctx,
 		`SELECT COUNT(*), MAX(received_at),
 		        (SELECT body_json FROM snapshots WHERE site_id = ? ORDER BY received_at DESC, run_id DESC LIMIT 1)
 		 FROM snapshots WHERE site_id = ?`, siteID, siteID,
@@ -1656,7 +1711,7 @@ func (s *Store) GetSiteSnapshotStat(ctx context.Context, siteID string) (SiteSna
 }
 
 func (s *Store) GetAllSiteSnapshotStats(ctx context.Context) (map[string]SiteSnapshotStat, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT agg.site_id, agg.cnt, agg.latest_at, COALESCE(latest.body_json, '')
 		 FROM (
 		   SELECT site_id, COUNT(*) AS cnt, MAX(received_at) AS latest_at
@@ -1700,7 +1755,7 @@ func (s *Store) GetAllSiteSnapshotStats(ctx context.Context) (map[string]SiteSna
 }
 
 func (s *Store) GetAllSiteLatestRuns(ctx context.Context) (map[string]CollectionRun, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, site_id, client_id, idempotency_key, params_hash, status, started_at, finished_at, error_code, error_detail
 		 FROM (
 		   SELECT id, site_id, client_id, idempotency_key, params_hash, status, started_at, finished_at, error_code, error_detail,
@@ -1725,7 +1780,7 @@ func (s *Store) GetAllSiteLatestRuns(ctx context.Context) (map[string]Collection
 }
 
 func (s *Store) GetSite(ctx context.Context, id string) (*Site, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader().QueryRowContext(ctx,
 		`SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, proxy_site_id, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status
 		 FROM sites WHERE id = ?`, id)
 	return scanSite(row)
@@ -1737,7 +1792,7 @@ func (s *Store) ListSites(ctx context.Context, includeArchived bool) ([]Site, er
 		q += ` WHERE archived_at IS NULL`
 	}
 	q += ` ORDER BY created_at ASC, id ASC`
-	rows, err := s.db.QueryContext(ctx, q)
+	rows, err := s.reader().QueryContext(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -1939,7 +1994,7 @@ func (s *Store) backfillTrafficProfileCredentials() error {
 }
 
 func (s *Store) ListTrafficProfiles(ctx context.Context) ([]TrafficProfileRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, description, builtin, password, psk_hex, spec_json, contract_hash, created_at, updated_at FROM traffic_profiles ORDER BY builtin DESC, LOWER(name), id`)
+	rows, err := s.reader().QueryContext(ctx, `SELECT id, name, description, builtin, password, psk_hex, spec_json, contract_hash, created_at, updated_at FROM traffic_profiles ORDER BY builtin DESC, LOWER(name), id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1960,7 +2015,7 @@ func (s *Store) ListTrafficProfiles(ctx context.Context) ([]TrafficProfileRecord
 func (s *Store) GetTrafficProfile(ctx context.Context, id string) (*TrafficProfileRecord, error) {
 	var profile TrafficProfileRecord
 	var builtin int
-	err := s.db.QueryRowContext(ctx, `SELECT id, name, description, builtin, password, psk_hex, spec_json, contract_hash, created_at, updated_at FROM traffic_profiles WHERE id = ?`, id).Scan(&profile.ID, &profile.Name, &profile.Description, &builtin, &profile.Password, &profile.PSKHex, &profile.SpecJSON, &profile.ContractHash, &profile.CreatedAt, &profile.UpdatedAt)
+	err := s.reader().QueryRowContext(ctx, `SELECT id, name, description, builtin, password, psk_hex, spec_json, contract_hash, created_at, updated_at FROM traffic_profiles WHERE id = ?`, id).Scan(&profile.ID, &profile.Name, &profile.Description, &builtin, &profile.Password, &profile.PSKHex, &profile.SpecJSON, &profile.ContractHash, &profile.CreatedAt, &profile.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -2014,7 +2069,7 @@ func (s *Store) UpsertBuiltinTrafficProfile(ctx context.Context, profile Traffic
 
 func (s *Store) CountSitesByTrafficProfile(ctx context.Context, profileID string) (int, error) {
 	var count int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM sites WHERE traffic_profile_id = ?`, profileID).Scan(&count)
+	err := s.reader().QueryRowContext(ctx, `SELECT COUNT(1) FROM sites WHERE traffic_profile_id = ?`, profileID).Scan(&count)
 	return count, err
 }
 
@@ -2267,21 +2322,21 @@ func (s *Store) StartCollectionRun(ctx context.Context, run CollectionRun) (*Col
 }
 
 func (s *Store) GetRunByIdempotencyKey(ctx context.Context, clientID, key string) (*CollectionRun, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader().QueryRowContext(ctx,
 		`SELECT id, site_id, client_id, idempotency_key, params_hash, status, started_at, finished_at, error_code, error_detail
 		 FROM collection_runs WHERE client_id = ? AND idempotency_key = ?`, clientID, key)
 	return scanRun(row)
 }
 
 func (s *Store) GetRunningRunForSite(ctx context.Context, siteID string) (*CollectionRun, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader().QueryRowContext(ctx,
 		`SELECT id, site_id, client_id, idempotency_key, params_hash, status, started_at, finished_at, error_code, error_detail
 		 FROM collection_runs WHERE site_id = ? AND status = 'running'`, siteID)
 	return scanRun(row)
 }
 
 func (s *Store) GetRun(ctx context.Context, id string) (*CollectionRun, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader().QueryRowContext(ctx,
 		`SELECT id, site_id, client_id, idempotency_key, params_hash, status, started_at, finished_at, error_code, error_detail
 		 FROM collection_runs WHERE id = ?`, id)
 	return scanRun(row)
@@ -2291,7 +2346,7 @@ func (s *Store) ListRuns(ctx context.Context, siteID string, limit int) ([]Colle
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, site_id, client_id, idempotency_key, params_hash, status, started_at, finished_at, error_code, error_detail
 		 FROM collection_runs WHERE site_id = ? ORDER BY started_at DESC, id DESC LIMIT ?`, siteID, limit)
 	if err != nil {
@@ -2394,14 +2449,14 @@ func (s *Store) FailCollectionRun(ctx context.Context, runID, siteID, errCode, e
 }
 
 func (s *Store) GetSnapshot(ctx context.Context, runID string) (*Snapshot, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader().QueryRowContext(ctx,
 		`SELECT run_id, site_id, observed_at, received_at, schema_version, collector_version, runtime, summary_text, body_json
 		 FROM snapshots WHERE run_id = ?`, runID)
 	return scanSnapshot(row)
 }
 
 func (s *Store) GetLatestSnapshot(ctx context.Context, siteID string) (*Snapshot, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader().QueryRowContext(ctx,
 		`SELECT run_id, site_id, observed_at, received_at, schema_version, collector_version, runtime, summary_text, body_json
 		 FROM snapshots WHERE site_id = ? ORDER BY received_at DESC, run_id DESC LIMIT 1`, siteID)
 	return scanSnapshot(row)
@@ -2412,7 +2467,7 @@ func (s *Store) ListSnapshotMetas(ctx context.Context, siteID string, limit int)
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT run_id, site_id, observed_at, received_at, schema_version, collector_version, runtime, summary_text
 		 FROM snapshots WHERE site_id = ? ORDER BY received_at DESC, run_id DESC LIMIT ?`, siteID, limit)
 	if err != nil {
@@ -2434,7 +2489,7 @@ func (s *Store) ListSnapshots(ctx context.Context, siteID string, limit int) ([]
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT run_id, site_id, observed_at, received_at, schema_version, collector_version, runtime, summary_text, body_json
 		 FROM snapshots WHERE site_id = ? ORDER BY received_at DESC, run_id DESC LIMIT ?`, siteID, limit)
 	if err != nil {
@@ -2467,7 +2522,7 @@ func scanSnapshot(sc rowScanner) (*Snapshot, error) {
 // ==================== Platform MCP Config & Site Permissions ====================
 
 func (s *Store) GetMCPConfig(ctx context.Context) (*MCPConfig, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader().QueryRowContext(ctx,
 		`SELECT token, token_hash, status, created_at, rotated_at, last_used_at FROM mcp_config WHERE id = 1`)
 	var cfg MCPConfig
 	var rotated, lastUsed sql.NullString
@@ -2527,14 +2582,14 @@ func (s *Store) TouchMCPConfigLastUsed(ctx context.Context) error {
 }
 
 func (s *Store) GetMCPSitePermission(ctx context.Context, siteID string) (*MCPSitePermission, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader().QueryRowContext(ctx,
 		`SELECT site_id, scopes_json, allowed_roots_json, expires_at, updated_at
 		 FROM mcp_site_permissions WHERE site_id = ?`, siteID)
 	return scanMCPSitePermission(row)
 }
 
 func (s *Store) ListMCPSitePermissions(ctx context.Context) ([]MCPSitePermission, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT site_id, scopes_json, allowed_roots_json, expires_at, updated_at
 		 FROM mcp_site_permissions ORDER BY site_id ASC`)
 	if err != nil {
@@ -2757,7 +2812,7 @@ func (s *Store) CountActivityFiltered(ctx context.Context, f ActivityFilter) (in
 	whereClause, args := buildActivityWhere(f)
 	var total int
 	q := `SELECT COUNT(*) FROM activity_log WHERE ` + whereClause
-	if err := s.db.QueryRowContext(ctx, q, args...).Scan(&total); err != nil {
+	if err := s.reader().QueryRowContext(ctx, q, args...).Scan(&total); err != nil {
 		return 0, err
 	}
 	return total, nil
@@ -2782,7 +2837,7 @@ func (s *Store) queryActivityFiltered(ctx context.Context, f ActivityFilter, lim
 	args = append(args, limit, offset)
 	q := `SELECT id, created_at, actor_type, client_id, request_id, action, target_site_id, target_path, decision, result_code, details_json
 		 FROM activity_log WHERE ` + whereClause + ` ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := s.reader().QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2813,7 +2868,7 @@ func (s *Store) ListActivityExport(ctx context.Context, f ActivityFilter, maxRow
 }
 
 func (s *Store) ListActivityActions(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT action FROM activity_log ORDER BY action ASC`)
+	rows, err := s.reader().QueryContext(ctx, `SELECT DISTINCT action FROM activity_log ORDER BY action ASC`)
 	if err != nil {
 		return nil, err
 	}
