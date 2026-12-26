@@ -5526,6 +5526,10 @@ export const EN_MESSAGES = {
   'plugins.ext_scripted_exported_toast': 'Exported {count} scripted plugin(s).',
   'plugins.ext_scripted_imported_toast': 'Imported {count} scripted plugin(s).',
   'plugins.ext_scripted_import_failed': 'Failed to import scripted plugins JSON.',
+  'plugins.catalog_search_placeholder': 'Filter plugins by name or ID...',
+  'plugins.catalog_search_aria': 'Filter plugins',
+  'plugins.catalog_search_empty_title': 'No matching plugins',
+  'plugins.catalog_search_empty_desc': 'Try another keyword or clear the search filter.',
 
   'db.conn_java_mounted_jars_label':
     'Mounted Memory / Disk JARs (click to append jar:<id>, zero-disk JDBC driver)',

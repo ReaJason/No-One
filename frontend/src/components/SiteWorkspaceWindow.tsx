@@ -1554,6 +1554,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       tab === 'container' ||
       tab === 'java_exec' ||
       tab === 'java_inspector' ||
+      tab === 'plugins' ||
       tab === 'database') &&
     !gateActive;
 
@@ -3636,7 +3637,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     )}
 
                     {pluginsPanelNode && (
-                      <KeepAliveTabPanel active={tab === 'plugins'} viewportLocked={false}>
+                      <KeepAliveTabPanel active={tab === 'plugins'} viewportLocked={true}>
                         {pluginsPanelNode}
                       </KeepAliveTabPanel>
                     )}

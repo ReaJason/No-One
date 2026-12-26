@@ -547,4 +547,301 @@ conn.close()`,
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
   });
+
+  test('PluginsView locks viewport with independent left/right overlay scrollbars, group bubble, scroll reset, search filter, and non-shifting slots popover', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    const consoleErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        consoleErrors.push(msg.text());
+      }
+    });
+
+    await page.setViewportSize({ width: 1180, height: 640 });
+    await page.goto(baseURL);
+    await expect(page.getByTestId('home-view')).toBeVisible();
+
+    const javaSiteId = await page.evaluate(async () => {
+      const metaToken =
+        document.querySelector('meta[name="noone-token"]')?.getAttribute('content')?.trim() || '';
+      const token =
+        metaToken ||
+        (window as unknown as { __NOONE__?: { token?: string } }).__NOONE__?.token ||
+        sessionStorage.getItem('noone-dev-session-token') ||
+        '';
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers['X-NoOne-Token'] = token;
+
+      const createRes = await fetch('/api/sites', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: 'Plugins Dual Scroll Probe Site',
+          runtime: 'java',
+          endpoint: 'http://127.0.0.1:1/unreachable-plugins-probe',
+        }),
+      });
+      if (!createRes.ok) throw new Error(`create site failed: ${createRes.status}`);
+      const created = (await createRes.json()) as { site: { id: string } };
+
+      const scriptedBatch = Array.from({ length: 10 }, (_, idx) => ({
+        id: `scroll_script_${String(idx + 1).padStart(2, '0')}`,
+        name: `Scroll Script Probe ${String(idx + 1).padStart(2, '0')}`,
+        description: `Scripted probe plugin #${idx + 1} for independent dual-pane scroll verification`,
+        source: `public class Probe${idx + 1} {\n  public static String run(java.util.Map<String, String> params) {\n    return "probe-${idx + 1}";\n  }\n}`,
+        method: 'run',
+        parent_spec: { kind: 'tccl' },
+        target_release: 0,
+        args_schema: [
+          {
+            key: 'target',
+            label: 'Target Key',
+            type: 'string',
+            default: `key-${idx + 1}`,
+          },
+        ],
+      }));
+
+      const importRes = await fetch('/api/java-script-plugins/import', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ plugins: scriptedBatch, overwrite: true }),
+      });
+      if (!importRes.ok) throw new Error(`import scripted plugins failed: ${importRes.status}`);
+
+      return created.site.id;
+    });
+
+    const snapshotPayload = {
+      site_id: javaSiteId,
+      runtime: 'java',
+      cache_mode: 'resident',
+      cache_count: 2,
+      connector_cache_count: 2,
+      cache_cap: 16,
+      cache_bytes: 16384,
+      cache_max_bytes: 4194304,
+      max_payload_bytes: 2097152,
+      plugins: [
+        {
+          PluginID: 'java.shiro_key',
+          PluginVer: '1.0.0',
+          SizeBytes: 8192,
+          Hits: 3,
+          LoadedAt: '2026-12-22T01:00:00Z',
+        },
+        {
+          PluginID: 'custom.scroll_probe',
+          PluginVer: '1.2.0',
+          SizeBytes: 8192,
+          Hits: 5,
+          LoadedAt: '2026-12-22T01:02:00Z',
+        },
+      ],
+      builtins: [
+        {
+          plugin_id: 'java.shiro_key',
+          plugin_ver: '1.0.0',
+          category: 'extension',
+          description: 'Inspect or update Apache Shiro rememberMe cipher key.',
+          supported: true,
+          loaded: true,
+          size_bytes: 8192,
+          args_schema: [
+            {
+              key: 'action',
+              type: 'select',
+              label: 'plugins.schema.shiro_action',
+              required: true,
+              default: 'show',
+              options: [
+                { value: 'show', label: 'plugins.schema.shiro_action_show' },
+                { value: 'set', label: 'plugins.schema.shiro_action_set' },
+              ],
+            },
+            {
+              key: 'key',
+              type: 'string',
+              label: 'plugins.schema.shiro_key',
+              required: true,
+              visible_when: [{ key: 'action', equals: ['set'] }],
+            },
+          ],
+        },
+        {
+          plugin_id: 'net.http_download',
+          plugin_ver: '1.0.0',
+          category: 'extension',
+          description: 'Download remote files via HTTP directly from target.',
+          supported: true,
+          loaded: false,
+          size_bytes: 12288,
+          args_schema: [
+            { key: 'url', type: 'string', label: 'URL', required: true },
+            { key: 'dest_path', type: 'string', label: 'Destination', required: true },
+            { key: 'headers', type: 'textarea', label: 'Headers' },
+            { key: 'connect_timeout_ms', type: 'number', label: 'Connect Timeout', default: '10000' },
+            { key: 'read_timeout_ms', type: 'number', label: 'Read Timeout', default: '30000' },
+          ],
+        },
+      ],
+    };
+
+    const historyRows = Array.from({ length: 10 }, (_, idx) => ({
+      id: `plug-scroll-hist-${idx + 1}`,
+      created_at: `2026-12-22T01:${String(10 + idx).padStart(2, '0')}:00Z`,
+      action: 'exec',
+      plugin_id: 'java.shiro_key',
+      plugin_ver: '1.0.0',
+      duration_ms: 18 + idx,
+      request_json: JSON.stringify({ args: { action: 'show', probe: String(idx + 1) } }),
+      response_json: JSON.stringify({
+        plugin_id: 'java.shiro_key',
+        status: 'ok',
+        duration_ms: 18 + idx,
+        result: { ok: '1', key_length: '16', key_base64: `kPH+bIxk5D2deZiIxcaaa${idx}==` },
+      }),
+    }));
+
+    const dbPath = path.join(server!.workspaceDir, 'noone.db');
+    execFileSync(
+      'python3',
+      [
+        '-c',
+        `import json, sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+site_id = sys.argv[2]
+conn.execute(
+  "INSERT OR REPLACE INTO site_plugin_snapshots (site_id, cached_at, snapshot_json) VALUES (?, ?, ?)",
+  (site_id, "2026-12-22T01:30:00Z", sys.argv[3])
+)
+for row in json.loads(sys.argv[4]):
+  conn.execute(
+    "INSERT OR REPLACE INTO site_plugin_history (id, site_id, created_at, action, plugin_id, plugin_ver, duration_ms, error_message, request_json, response_json) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?)",
+    (row["id"], site_id, row["created_at"], row["action"], row["plugin_id"], row["plugin_ver"], row["duration_ms"], row["request_json"], row["response_json"])
+  )
+conn.commit()
+conn.close()`,
+        dbPath,
+        javaSiteId,
+        JSON.stringify(snapshotPayload),
+        JSON.stringify(historyRows),
+      ],
+      { stdio: 'pipe' }
+    );
+
+    await page.goto(`${baseURL}/sites/${javaSiteId}?tab=plugins&mode=cached`);
+    await expect(page.getByTestId('plugins-view')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('plugins-catalog-scroll')).toBeVisible();
+    await expect(page.getByTestId('plugins-workbench-scroll')).toBeVisible();
+    await expect(page.getByTestId('plugins-workbench-header')).toBeVisible();
+
+    // Deterministically select java.shiro_key (which owns the 10 seeded history rows)
+    await page.getByTestId('extension-plugin-java.shiro_key').click();
+    await expect(page.getByTestId('plugins-history-show-all')).toBeVisible({ timeout: 10_000 });
+
+    // Expand history list so the right pane overflows generously on 640px viewport
+    await page.getByTestId('plugins-history-show-all').click();
+    await flushBrowserTasks(page);
+
+    const catalogViewport = page.getByTestId('plugins-catalog-scroll');
+    const workbenchViewport = page.getByTestId('plugins-workbench-scroll');
+    await workbenchViewport.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    const catalogBarY = catalogViewport
+      .locator('xpath=ancestor::*[@data-slot="scroll-area"][1]')
+      .locator('[data-slot="scroll-bar"][data-axis="y"]');
+    const workbenchBarY = workbenchViewport
+      .locator('xpath=ancestor::*[@data-slot="scroll-area"][1]')
+      .locator('[data-slot="scroll-bar"][data-axis="y"]');
+
+    await expect(catalogBarY).toHaveAttribute('data-scrollable', 'true');
+    await expect(workbenchBarY).toHaveAttribute('data-scrollable', 'true');
+
+    const lockMetrics = await page.evaluate(() => {
+      const cat = document.querySelector('[data-testid="plugins-catalog-scroll"]') as HTMLElement;
+      const wb = document.querySelector('[data-testid="plugins-workbench-scroll"]') as HTMLElement;
+      return {
+        pageCustomScroll: document.documentElement.classList.contains('noone-page-scroll-custom'),
+        catScrollbarWidth: window.getComputedStyle(cat).scrollbarWidth,
+        catWidthLoss: cat.offsetWidth - cat.clientWidth,
+        wbScrollbarWidth: window.getComputedStyle(wb).scrollbarWidth,
+        wbWidthLoss: wb.offsetWidth - wb.clientWidth,
+      };
+    });
+    expect(lockMetrics.pageCustomScroll).toBe(false);
+    expect(lockMetrics.catScrollbarWidth).toBe('none');
+    expect(lockMetrics.catWidthLoss).toBe(0);
+    expect(lockMetrics.wbScrollbarWidth).toBe('none');
+    expect(lockMetrics.wbWidthLoss).toBe(0);
+
+    // Scroll left catalog down and confirm right workbench remains at top
+    await catalogViewport.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    const leftScrolled = await catalogViewport.evaluate((el) => el.scrollTop);
+    const rightBefore = await workbenchViewport.evaluate((el) => el.scrollTop);
+    expect(leftScrolled).toBeGreaterThan(80);
+    expect(rightBefore).toBe(0);
+
+    // Scroll right workbench down and confirm left catalog keeps its exact scrollTop and header remains pinned
+    await workbenchViewport.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    const rightScrolled = await workbenchViewport.evaluate((el) => el.scrollTop);
+    const leftAfter = await catalogViewport.evaluate((el) => el.scrollTop);
+    expect(rightScrolled).toBeGreaterThan(80);
+    expect(leftAfter).toBe(leftScrolled);
+    await expect(page.getByTestId('plugins-workbench-header')).toBeVisible();
+
+    // Drag left catalog thumb to verify group position bubble
+    const catThumb = catalogBarY.locator('[data-slot="scroll-thumb"]');
+    const catThumbBox = await catThumb.boundingBox();
+    const catBarBox = await catalogBarY.boundingBox();
+    expect(catThumbBox).not.toBeNull();
+    expect(catBarBox).not.toBeNull();
+    await page.mouse.move(
+      catThumbBox!.x + catThumbBox!.width / 2,
+      catThumbBox!.y + catThumbBox!.height / 2
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      catThumbBox!.x + catThumbBox!.width / 2,
+      catBarBox!.y + 12,
+      { steps: 6 }
+    );
+    const groupBubble = page.getByTestId('scroll-group-bubble');
+    await expect(groupBubble).toHaveAttribute('data-shown', 'true');
+    await page.mouse.up();
+    await expect(groupBubble).toHaveAttribute('data-shown', 'false');
+
+    // Switching plugins resets right workbench scrollTop back to 0
+    await page.getByTestId('extension-plugin-net.http_download').click();
+    await expect.poll(() => workbenchViewport.evaluate((el) => el.scrollTop)).toBe(0);
+
+    // Cache slots popover opens without pushing down the split workbench
+    const splitBoxBefore = await page.getByTestId('plugins-split-layout').boundingBox();
+    expect(splitBoxBefore).not.toBeNull();
+    await page.getByTestId('plugins-cache-slots-toggle').click();
+    await expect(page.getByTestId('plugins-cache-slots-panel')).toBeVisible();
+    await expect(page.getByTestId('plugins-cache-slot-row-java.shiro_key')).toBeVisible();
+    const splitBoxAfter = await page.getByTestId('plugins-split-layout').boundingBox();
+    expect(Math.abs(splitBoxAfter!.y - splitBoxBefore!.y)).toBeLessThanOrEqual(1);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('plugins-cache-slots-panel')).toHaveCount(0);
+
+    // Catalog search filters scripted plugins cleanly and clear button restores full catalog
+    await page.getByTestId('plugins-catalog-search').fill('Probe 09');
+    await expect(page.getByTestId('scripted-plugin-scroll_script_09')).toBeVisible();
+    await expect(page.getByTestId('scripted-plugin-scroll_script_01')).toHaveCount(0);
+    await page.getByTestId('plugins-catalog-search-clear').click();
+    await expect(page.getByTestId('scripted-plugin-scroll_script_01')).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  });
 });

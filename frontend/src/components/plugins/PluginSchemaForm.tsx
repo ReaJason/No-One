@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { AlertCircleIcon, PlayIcon } from '@hugeicons/core-free-icons';
+import { cn } from 'cn';
 
 import type { PluginFormSubmitPayload } from '@/components/plugins/pluginForm';
 import {
@@ -42,6 +43,38 @@ interface Props {
   submitTestId?: string;
   submitVariant?: 'default' | 'outline' | 'destructive';
   secondaryAction?: SecondarySchemaAction;
+  extraActions?: React.ReactNode;
+}
+
+function isFullSpanField(field: PluginArgDefinition): boolean {
+  return (
+    field.type === 'textarea' ||
+    field.key === 'url' ||
+    field.key === 'dest_path' ||
+    field.key === 'output_path' ||
+    field.key === 'paths' ||
+    field.key === 'expected_sha256' ||
+    field.key === 'key'
+  );
+}
+
+function computeFullSpanFlags(fields: PluginArgDefinition[]): boolean[] {
+  const flags = fields.map((field) => isFullSpanField(field));
+  let col = 0;
+  for (let i = 0; i < fields.length; i += 1) {
+    if (flags[i]) {
+      col = 0;
+      continue;
+    }
+    const nextIsFull = i + 1 >= fields.length || flags[i + 1];
+    if (col === 0 && nextIsFull) {
+      flags[i] = true;
+      col = 0;
+    } else {
+      col = col === 0 ? 1 : 0;
+    }
+  }
+  return flags;
 }
 
 export const PluginSchemaForm: React.FC<Props> = ({
@@ -56,6 +89,7 @@ export const PluginSchemaForm: React.FC<Props> = ({
   submitTestId,
   submitVariant = 'default',
   secondaryAction,
+  extraActions,
 }) => {
   const { t } = useI18n();
   const [values, setValues] = useState<PluginArgValues>(() => initialPluginArgValues(schema));
@@ -70,6 +104,8 @@ export const PluginSchemaForm: React.FC<Props> = ({
   const visibleFields = getVisiblePluginArgFields(schema, displayValues).filter(
     (field) => !(hideActionField && field.key === 'action')
   );
+  const useTwoColumnGrid = visibleFields.length >= 3;
+  const fullSpanFlags = useTwoColumnGrid ? computeFullSpanFlags(visibleFields) : [];
 
   function translate(text?: string): string {
     if (!text) return '';
@@ -241,12 +277,18 @@ export const PluginSchemaForm: React.FC<Props> = ({
           </AlertDescription>
         </Alert>
       )}
-      <FieldGroup>
-        {visibleFields.map((field) => {
+      <FieldGroup
+        className={cn(useTwoColumnGrid && 'grid grid-cols-1 items-start gap-3 md:grid-cols-2')}
+      >
+        {visibleFields.map((field, index) => {
           const invalid = issues.some((issue) => issue.key === field.key);
           const id = fieldId(field);
           return (
-            <Field key={field.key} data-testid={`plugin-schema-field-${field.key}`}>
+            <Field
+              key={field.key}
+              data-testid={`plugin-schema-field-${field.key}`}
+              className={cn(useTwoColumnGrid && fullSpanFlags[index] && 'md:col-span-2')}
+            >
               {field.type !== 'boolean' && (
                 <FieldLabel htmlFor={id}>
                   {fieldLabel(field)}
@@ -263,7 +305,8 @@ export const PluginSchemaForm: React.FC<Props> = ({
           );
         })}
       </FieldGroup>
-      <div className="flex flex-wrap justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {extraActions}
         {secondaryAction && (
           <Button
             type="button"

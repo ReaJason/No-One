@@ -52,7 +52,7 @@ export const PluginRunLogPanel: React.FC<Props> = ({ logs, status, runId, starte
   return (
     <section
       data-testid="plugin-run-log-panel"
-      className="flex flex-col gap-3 rounded-3xl border border-border bg-card p-4"
+      className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">

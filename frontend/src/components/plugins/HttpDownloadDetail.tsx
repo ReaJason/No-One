@@ -72,7 +72,7 @@ export const HttpDownloadDetail: React.FC<Props> = ({ task, onOpenParent }) => {
 
   return (
     <section
-      className="flex flex-col gap-3 rounded-xl border border-border/70 bg-muted/15 p-4"
+      className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4"
       data-testid="httpdl-detail"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">

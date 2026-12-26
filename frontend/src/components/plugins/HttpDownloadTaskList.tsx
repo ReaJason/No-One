@@ -104,7 +104,10 @@ export const HttpDownloadTaskList: React.FC<Props> = ({
   }
 
   return (
-    <section className="flex flex-col gap-3" data-testid="httpdl-tasks-section">
+    <section
+      className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4"
+      data-testid="httpdl-tasks-section"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h4 className="text-xs font-semibold text-foreground">{t('httpdl.summary_title')}</h4>
@@ -205,8 +208,10 @@ export const HttpDownloadTaskList: React.FC<Props> = ({
                 key={task.id}
                 data-testid={`httpdl-task-${task.id}`}
                 className={cn(
-                  'flex flex-col gap-2 rounded-2xl border bg-card p-3',
-                  selected ? 'border-primary/60 ring-1 ring-primary/25' : 'border-border/70'
+                  'flex flex-col gap-2 rounded-xl border p-3',
+                  selected
+                    ? 'border-primary/60 bg-primary/5 ring-1 ring-primary/20'
+                    : 'border-border/70 bg-background/60'
                 )}
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">

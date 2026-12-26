@@ -405,7 +405,7 @@ export const PluginActionHistoryList: React.FC<Props> = ({
         </div>
       ) : (
         <>
-          <div className="overflow-hidden rounded-2xl border border-border/70 bg-muted/10">
+          <div className="overflow-hidden rounded-2xl border border-border bg-card">
             {(showAll ? entries : entries.slice(0, PLUGIN_HISTORY_PREVIEW_COUNT)).map((item) => (
               <PluginActionHistoryItem
                 key={item.id}

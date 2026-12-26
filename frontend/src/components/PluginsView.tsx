@@ -13,6 +13,7 @@ import {
   PlusSignIcon,
   PuzzleIcon,
   RefreshIcon,
+  Search01Icon,
   Upload01Icon,
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
@@ -57,7 +58,6 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import {
   Dialog,
   DialogContent,
@@ -68,6 +68,7 @@ import {
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Progress } from '@/components/ui/progress';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -174,8 +175,11 @@ export const PluginsView: React.FC<Props> = ({
   );
 
   const [selectedPluginId, setSelectedPluginId] = useState<string | null>(null);
+  const [catalogQuery, setCatalogQuery] = useState('');
   const [slotsOpen, setSlotsOpen] = useState(false);
   const [unloadTarget, setUnloadTarget] = useState<string | null>(null);
+  const catalogScrollRef = useRef<HTMLDivElement | null>(null);
+  const workbenchScrollRef = useRef<HTMLDivElement | null>(null);
   const [executingPluginId, setExecutingPluginId] = useState<string | null>(null);
   const [liveRun, setLiveRun] = useState<{ pluginId: string; startedAtMs: number } | null>(null);
   const [execErrorByPlugin, setExecErrorByPlugin] = useState<Record<string, string>>({});
@@ -289,6 +293,7 @@ export const PluginsView: React.FC<Props> = ({
     setCachedSnapshotAt('');
     setActionHistory([]);
     setSlotsOpen(false);
+    setCatalogQuery('');
     setSelectedPluginId(null);
     setExecutingPluginId(null);
     setLiveRun(null);
@@ -382,6 +387,87 @@ export const PluginsView: React.FC<Props> = ({
       null,
     [scriptedPlugins, selectedPluginId]
   );
+
+  const normalizedCatalogQuery = catalogQuery.trim().toLowerCase();
+
+  const filteredExtensionPlugins = useMemo(() => {
+    if (!normalizedCatalogQuery) return extensionPlugins;
+    return extensionPlugins.filter((item) => {
+      const title = isExtensionPluginId(item.plugin_id)
+        ? t(EXTENSION_PLUGIN_META[item.plugin_id].titleKey)
+        : item.plugin_id;
+      const desc = isExtensionPluginId(item.plugin_id)
+        ? t(EXTENSION_PLUGIN_META[item.plugin_id].descKey)
+        : item.description;
+      return (
+        title.toLowerCase().includes(normalizedCatalogQuery) ||
+        desc.toLowerCase().includes(normalizedCatalogQuery) ||
+        item.plugin_id.toLowerCase().includes(normalizedCatalogQuery) ||
+        (item.variant ?? '').toLowerCase().includes(normalizedCatalogQuery)
+      );
+    });
+  }, [extensionPlugins, normalizedCatalogQuery, t]);
+
+  const filteredScriptedPlugins = useMemo(() => {
+    if (!normalizedCatalogQuery) return scriptedPlugins;
+    return scriptedPlugins.filter(
+      (item) =>
+        item.name.toLowerCase().includes(normalizedCatalogQuery) ||
+        item.description.toLowerCase().includes(normalizedCatalogQuery) ||
+        item.id.toLowerCase().includes(normalizedCatalogQuery) ||
+        (item.method ?? '').toLowerCase().includes(normalizedCatalogQuery)
+    );
+  }, [normalizedCatalogQuery, scriptedPlugins]);
+
+  const filteredCustomPlugins = useMemo(() => {
+    if (!normalizedCatalogQuery) return customPlugins;
+    return customPlugins.filter(
+      (item) =>
+        item.pluginId.toLowerCase().includes(normalizedCatalogQuery) ||
+        item.pluginVer.toLowerCase().includes(normalizedCatalogQuery)
+    );
+  }, [customPlugins, normalizedCatalogQuery]);
+
+  const totalCatalogCount =
+    extensionPlugins.length + (isJavaSite ? scriptedPlugins.length : 0) + customPlugins.length;
+  const filteredCatalogCount =
+    filteredExtensionPlugins.length +
+    (isJavaSite ? filteredScriptedPlugins.length : 0) +
+    filteredCustomPlugins.length;
+
+  useEffect(() => {
+    if (workbenchScrollRef.current) {
+      workbenchScrollRef.current.scrollTop = 0;
+    }
+  }, [selectedPluginId]);
+
+  const handleCatalogKeyDown = useCallback((event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (
+      event.key !== 'ArrowDown' &&
+      event.key !== 'ArrowUp' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return;
+    }
+    const container = catalogScrollRef.current;
+    if (!container) return;
+    const buttons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[data-plugin-catalog-item="true"]')
+    );
+    if (buttons.length === 0) return;
+    const currentIndex = buttons.indexOf(event.currentTarget);
+    if (currentIndex < 0) return;
+    let nextIndex = currentIndex;
+    if (event.key === 'ArrowDown') nextIndex = Math.min(buttons.length - 1, currentIndex + 1);
+    else if (event.key === 'ArrowUp') nextIndex = Math.max(0, currentIndex - 1);
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = buttons.length - 1;
+    if (nextIndex !== currentIndex) {
+      event.preventDefault();
+      buttons[nextIndex].focus();
+    }
+  }, []);
 
   useEffect(() => {
     if (selectedPluginId !== 'java.shiro_key') {
@@ -897,7 +983,7 @@ export const PluginsView: React.FC<Props> = ({
       switch (selectedExtension.plugin_id) {
         case 'java.shiro_key':
           return (
-            <div className="flex flex-col gap-3" onChange={handleShiroFormChange}>
+            <div onChange={handleShiroFormChange}>
               <PluginSchemaForm
                 key={`${selectedExtension.plugin_id}-${shiroFormNonce}`}
                 pluginId={selectedExtension.plugin_id}
@@ -905,22 +991,22 @@ export const PluginsView: React.FC<Props> = ({
                 disabled={formDisabled}
                 executing={isExecuting}
                 onExecute={handleShiroExecute}
+                extraActions={
+                  shiroAction === 'set' ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={formDisabled || isExecuting}
+                      data-testid="plugin-shiro-generate-btn"
+                      onClick={handleGenerateShiroKey}
+                    >
+                      <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                      {t('plugins.shiroGenerateKey')}
+                    </Button>
+                  ) : undefined
+                }
               />
-              {shiroAction === 'set' && (
-                <div className="flex items-center justify-end">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={formDisabled || isExecuting}
-                    data-testid="plugin-shiro-generate-btn"
-                    onClick={handleGenerateShiroKey}
-                  >
-                    <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-                    {t('plugins.shiroGenerateKey')}
-                  </Button>
-                </div>
-              )}
             </div>
           );
         case 'net.http_download':
@@ -975,10 +1061,11 @@ export const PluginsView: React.FC<Props> = ({
             </summary>
             <ScrollArea
               variant="compact"
+              orientation="both"
               className="mt-2 max-h-56 rounded-md border border-border/60 bg-background"
               viewportClassName="p-2"
             >
-              <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-foreground">
+              <pre className="whitespace-pre font-mono text-2xs text-foreground">
                 {selectedScripted.source}
               </pre>
             </ScrollArea>
@@ -1042,62 +1129,255 @@ export const PluginsView: React.FC<Props> = ({
     ? lastScriptedResultById[selectedPluginId]
     : undefined;
 
+  const hasTopAlerts =
+    nonBodyCarrier ||
+    nonBodyResponseCarrier ||
+    Boolean(error && data) ||
+    Boolean(offlineCachedMode && cachedSnapshotAt) ||
+    isEphemeral;
+
   return (
-    <div className="flex flex-col gap-6" data-testid="plugins-view">
-      {nonBodyCarrier && (
-        <Alert
-          className="border-status-warn/40 bg-status-warn/10"
-          data-testid="plugins-non-body-carrier-warning"
-        >
-          <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
-          <AlertDescription className="text-xs text-status-warn">
-            {t('plugins.non_body_carrier_warning', { carrier: requestCarrierType })}
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {nonBodyResponseCarrier && (
-        <Alert variant="warning" data-testid="plugins-desktop-non-body-response-warning">
-          <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
-          <AlertDescription>
-            {t('plugins.desktop_non_body_response_warning', { carrier: responseCarrierType })}
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {error && data && <ErrorFeedbackPanel error={error} compact />}
-
-      {offlineCachedMode && cachedSnapshotAt && (
-        <Alert
-          className="border-status-warn/40 bg-status-warn/5"
-          data-testid="plugins-cached-notice"
-        >
-          <HugeiconsIcon icon={PuzzleIcon} strokeWidth={2} className="text-status-warn" />
-          <AlertDescription className="text-xs text-status-warn">
-            {t('plugins.cached_snapshot_at', { time: formatLocalDateTime(cachedSnapshotAt) })}
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {isEphemeral && (
-        <Alert className="border-primary/30">
-          <HugeiconsIcon icon={PuzzleIcon} strokeWidth={2} className="text-primary" />
-          <AlertDescription>{t('plugins.ephemeral_note')}</AlertDescription>
-        </Alert>
-      )}
-
-      {/* Top Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <h2 className="font-heading text-sm font-semibold text-foreground">
-            <ZhHeadingText>{t('plugins.ext_workbench_title')}</ZhHeadingText>
-          </h2>
-          <p className="text-xs text-muted-foreground">{t('plugins.ext_workbench_desc')}</p>
+    <div
+      className="flex h-full min-h-0 flex-1 flex-col gap-3 overflow-hidden"
+      data-testid="plugins-view"
+    >
+      {/* Top Workbench Header & Inline Cache Slots Popover */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border/70 pb-3">
+        <div className="min-w-0">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <h2 className="flex items-center gap-2 font-heading text-base font-semibold tracking-tight text-foreground">
+              <HugeiconsIcon
+                icon={PuzzleIcon}
+                strokeWidth={2}
+                className="size-4 shrink-0 text-primary"
+              />
+              <ZhHeadingText>{t('plugins.ext_workbench_title')}</ZhHeadingText>
+            </h2>
+            <Badge variant="secondary" className="font-mono text-2xs tabular-nums">
+              <span>{totalCatalogCount}</span>
+            </Badge>
+          </div>
+          <p className="mt-1 max-w-prose text-xs leading-relaxed font-prose text-pretty text-muted-foreground">
+            {t('plugins.ext_workbench_desc')}
+          </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {cacheWatermark && (
+            <Popover open={slotsOpen} onOpenChange={setSlotsOpen}>
+              <div
+                data-testid="plugins-cache-watermark"
+                data-warning={cacheWatermark.warning ? '1' : '0'}
+                className="flex items-center"
+              >
+                <PopoverTrigger
+                  render={
+                    <button
+                      type="button"
+                      data-testid="plugins-cache-slots-toggle"
+                      className={cn(
+                        'inline-flex h-7 cursor-pointer items-center gap-2 rounded-md border px-2 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                        cacheWatermark.warning
+                          ? 'border-status-warn-border bg-status-warn-subtle text-status-warn-fg hover:bg-status-warn/20'
+                          : 'border-border/70 bg-card text-foreground hover:bg-muted/60'
+                      )}
+                    />
+                  }
+                >
+                  {cacheWatermark.warning && (
+                    <HugeiconsIcon
+                      icon={Alert02Icon}
+                      strokeWidth={2}
+                      className="size-3 shrink-0 text-status-warn-fg"
+                    />
+                  )}
+                  <span className="hidden text-2xs font-medium text-muted-foreground sm:inline">
+                    {t('plugins.cache_slots_label')}
+                  </span>
+                  <Progress
+                    value={cacheWatermark.percent}
+                    aria-label={t('plugins.cache_slots_label')}
+                    data-testid="plugins-cache-slots-progress"
+                    className="w-12 shrink-0"
+                    indicatorClassName={cacheWatermark.warning ? 'bg-status-warn' : 'bg-primary'}
+                  />
+                  <span
+                    data-testid="plugins-cache-slots-count"
+                    className={cn(
+                      'font-mono text-2xs font-semibold tabular-nums',
+                      cacheWatermark.warning ? 'text-status-warn-fg' : 'text-foreground'
+                    )}
+                  >
+                    {cacheWatermark.used}/{cacheWatermark.cap}
+                  </span>
+                  {(cacheWatermark.maxBytes > 0 || cacheWatermark.bytes > 0) && (
+                    <span
+                      data-testid="plugins-cache-bytes-usage"
+                      className={cn(
+                        'hidden font-mono text-3xs tabular-nums xl:inline',
+                        cacheWatermark.warning ? 'text-status-warn-fg' : 'text-muted-foreground'
+                      )}
+                    >
+                      {cacheWatermark.maxBytes > 0
+                        ? t('plugins.cache_bytes_usage', {
+                            used: formatBytes(cacheWatermark.bytes),
+                            max: formatBytes(cacheWatermark.maxBytes),
+                          })
+                        : formatBytes(cacheWatermark.bytes)}
+                    </span>
+                  )}
+                  <HugeiconsIcon
+                    icon={ArrowDown01Icon}
+                    strokeWidth={2}
+                    className={cn(
+                      'size-3 shrink-0 text-muted-foreground transition-transform duration-150',
+                      slotsOpen && 'rotate-180'
+                    )}
+                  />
+                </PopoverTrigger>
+              </div>
+              <PopoverContent
+                align="end"
+                side="bottom"
+                sideOffset={4}
+                size="sm"
+                data-testid="plugins-cache-slots-panel"
+                className="flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                      <span>{t('plugins.cache_slots_label')}</span>
+                      <span className="font-mono text-2xs tabular-nums text-muted-foreground">
+                        {t('plugins.cache_slots_value', {
+                          used: cacheWatermark.used,
+                          cap: cacheWatermark.cap,
+                        })}
+                      </span>
+                    </div>
+                    <span className="text-2xs text-muted-foreground">
+                      {t('plugins.cached_count', {
+                        loaded: cacheWatermark.used,
+                        cap: cacheWatermark.cap,
+                      })}
+                      {(cacheWatermark.maxBytes > 0 || cacheWatermark.bytes > 0) &&
+                        ` · ${
+                          cacheWatermark.maxBytes > 0
+                            ? t('plugins.cache_bytes_usage', {
+                                used: formatBytes(cacheWatermark.bytes),
+                                max: formatBytes(cacheWatermark.maxBytes),
+                              })
+                            : formatBytes(cacheWatermark.bytes)
+                        }`}
+                    </span>
+                  </div>
+                  {!offlineCachedMode && !isEphemeral && cacheWatermark.used > 0 && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      data-testid="plugins-unload-all-slots-btn"
+                      disabled={loading || Boolean(busyKey)}
+                      onClick={() => {
+                        setSlotsOpen(false);
+                        setUnloadTarget('*');
+                      }}
+                    >
+                      <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
+                      {t('plugins.cache_slots_unload_all')}
+                    </Button>
+                  )}
+                </div>
+
+                <Progress
+                  value={cacheWatermark.percent}
+                  aria-label={t('plugins.cache_slots_label')}
+                  indicatorClassName={cacheWatermark.warning ? 'bg-status-warn' : 'bg-primary'}
+                />
+
+                {cacheWatermark.warning && (
+                  <p className="text-2xs text-status-warn-fg">
+                    {t('plugins.cache_slots_near_cap')}
+                  </p>
+                )}
+
+                {residentPlugins.length === 0 && internalSlotCount === 0 ? (
+                  <div className="rounded-lg border border-border/60 bg-background/70 px-3 py-2 text-2xs text-muted-foreground">
+                    {t('plugins.cache_slots_empty')}
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {residentPlugins.length > 0 && (
+                      <ScrollArea
+                        variant="compact"
+                        className="max-h-56 rounded-lg border border-border/60 bg-background/70"
+                        viewportClassName="flex flex-col divide-y divide-border/50"
+                      >
+                        {residentPlugins.map((slot) => {
+                          const catLabel = isExtensionPluginId(slot.PluginID)
+                            ? t('plugins.cache_slot_cat_extension')
+                            : isBuiltinSidebarPlugin(slot.PluginID) ||
+                                isWorkbenchOwnedPlugin(slot.PluginID)
+                              ? t('plugins.cache_slot_cat_builtin')
+                              : t('plugins.cache_slot_cat_custom');
+                          return (
+                            <div
+                              key={slot.PluginID}
+                              data-testid={`plugins-cache-slot-row-${slot.PluginID}`}
+                              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                            >
+                              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                <span className="truncate font-mono text-xs font-medium text-foreground">
+                                  {slot.PluginID}
+                                </span>
+                                {slot.PluginVer && (
+                                  <span className="font-mono text-2xs text-muted-foreground">
+                                    @{slot.PluginVer}
+                                  </span>
+                                )}
+                                <Badge variant="outline" className="text-3xs">
+                                  <span>{catLabel}</span>
+                                </Badge>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-2 font-mono text-2xs tabular-nums text-muted-foreground">
+                                <span>{formatBytes(slot.SizeBytes)}</span>
+                                <span>
+                                  {t('plugins.col_hits')}: {slot.Hits}
+                                </span>
+                                {!offlineCachedMode && !isEphemeral && (
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="ghost"
+                                    data-testid={`plugins-cache-slot-unload-${slot.PluginID}`}
+                                    disabled={loading || Boolean(busyKey)}
+                                    onClick={() => {
+                                      setSlotsOpen(false);
+                                      setUnloadTarget(slot.PluginID);
+                                    }}
+                                  >
+                                    {t('plugins.unload')}
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </ScrollArea>
+                    )}
+                    {internalSlotCount > 0 && (
+                      <p className="text-2xs text-muted-foreground">
+                        {t('plugins.cache_slots_internal_note', { count: internalSlotCount })}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </PopoverContent>
+            </Popover>
+          )}
           <Button
             size="sm"
-            variant="ghost"
+            variant="outline"
             data-testid="plugins-refresh-btn"
             disabled={offlineCachedMode || loading || Boolean(busyKey)}
             onClick={() => void loadPlugins(true)}
@@ -1125,197 +1405,68 @@ export const PluginsView: React.FC<Props> = ({
         </div>
       </div>
 
-      {cacheWatermark && (
-        <Collapsible
-          open={slotsOpen}
-          onOpenChange={setSlotsOpen}
-          data-testid="plugins-cache-watermark"
-          data-warning={cacheWatermark.warning ? '1' : '0'}
-          className={cn(
-            'flex flex-col gap-2 rounded-xl border p-3',
-            cacheWatermark.warning
-              ? 'border-status-warn-border bg-status-warn-subtle'
-              : 'border-border/70 bg-muted/20'
+      {hasTopAlerts && (
+        <div className="flex shrink-0 flex-col gap-2">
+          {nonBodyCarrier && (
+            <Alert
+              className="border-status-warn/40 bg-status-warn/10"
+              data-testid="plugins-non-body-carrier-warning"
+            >
+              <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
+              <AlertDescription className="text-xs text-status-warn">
+                {t('plugins.non_body_carrier_warning', { carrier: requestCarrierType })}
+              </AlertDescription>
+            </Alert>
           )}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              {cacheWatermark.warning && (
-                <HugeiconsIcon
-                  icon={Alert02Icon}
-                  strokeWidth={2}
-                  className="size-4 shrink-0 text-status-warn-fg"
-                />
-              )}
-              <span
-                className={cn(
-                  'font-medium',
-                  cacheWatermark.warning ? 'text-status-warn-fg' : 'text-foreground'
-                )}
-              >
-                {t('plugins.cache_slots_label')}
-              </span>
-              {cacheWatermark.warning && (
-                <span className="text-2xs text-status-warn-fg">
-                  {t('plugins.cache_slots_near_cap')}
-                </span>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-3 font-mono text-2xs tabular-nums">
-              <span
-                data-testid="plugins-cache-slots-count"
-                className={cn(
-                  'font-semibold',
-                  cacheWatermark.warning ? 'text-status-warn-fg' : 'text-foreground'
-                )}
-              >
-                {t('plugins.cache_slots_value', {
-                  used: cacheWatermark.used,
-                  cap: cacheWatermark.cap,
-                })}
-              </span>
-              {(cacheWatermark.maxBytes > 0 || cacheWatermark.bytes > 0) && (
-                <span
-                  data-testid="plugins-cache-bytes-usage"
-                  className={cn(
-                    cacheWatermark.warning ? 'text-status-warn-fg' : 'text-muted-foreground'
-                  )}
-                >
-                  {cacheWatermark.maxBytes > 0
-                    ? t('plugins.cache_bytes_usage', {
-                        used: formatBytes(cacheWatermark.bytes),
-                        max: formatBytes(cacheWatermark.maxBytes),
-                      })
-                    : formatBytes(cacheWatermark.bytes)}
-                </span>
-              )}
-              <CollapsibleTrigger
-                data-testid="plugins-cache-slots-toggle"
-                className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/80 px-2 py-1 font-sans text-2xs font-medium text-foreground transition-colors hover:bg-muted"
-              >
-                <span>
-                  {slotsOpen ? t('plugins.cache_slots_hide') : t('plugins.cache_slots_inspect')}
-                </span>
-                <HugeiconsIcon
-                  icon={ArrowDown01Icon}
-                  size={12}
-                  strokeWidth={2}
-                  className={cn(
-                    'shrink-0 text-muted-foreground transition-transform duration-150',
-                    slotsOpen && 'rotate-180'
-                  )}
-                />
-              </CollapsibleTrigger>
-            </div>
-          </div>
-          <Progress
-            value={cacheWatermark.percent}
-            aria-label={t('plugins.cache_slots_label')}
-            data-testid="plugins-cache-slots-progress"
-            indicatorClassName={cacheWatermark.warning ? 'bg-status-warn' : 'bg-primary'}
-          />
-          <CollapsibleContent
-            data-testid="plugins-cache-slots-panel"
-            className="flex flex-col gap-2 border-t border-border/60 pt-2"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-2xs text-muted-foreground">
-                {t('plugins.cached_count', {
-                  loaded: cacheWatermark.used,
-                  cap: cacheWatermark.cap,
-                })}
-              </span>
-              {!offlineCachedMode && !isEphemeral && cacheWatermark.used > 0 && (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  data-testid="plugins-unload-all-slots-btn"
-                  disabled={loading || Boolean(busyKey)}
-                  onClick={() => setUnloadTarget('*')}
-                >
-                  <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
-                  {t('plugins.cache_slots_unload_all')}
-                </Button>
-              )}
-            </div>
-            {residentPlugins.length === 0 && internalSlotCount === 0 ? (
-              <div className="rounded-md border border-border/60 bg-background/70 px-3 py-2 text-2xs text-muted-foreground">
-                {t('plugins.cache_slots_empty')}
-              </div>
-            ) : (
-              <div className="flex flex-col gap-1">
-                {residentPlugins.length > 0 && (
-                  <ScrollArea
-                    variant="compact"
-                    className="max-h-56 rounded-md border border-border/60 bg-background/70"
-                    viewportClassName="flex flex-col divide-y divide-border/50"
-                  >
-                    {residentPlugins.map((slot) => {
-                      const catLabel = isExtensionPluginId(slot.PluginID)
-                        ? t('plugins.cache_slot_cat_extension')
-                        : isBuiltinSidebarPlugin(slot.PluginID) ||
-                            isWorkbenchOwnedPlugin(slot.PluginID)
-                          ? t('plugins.cache_slot_cat_builtin')
-                          : t('plugins.cache_slot_cat_custom');
-                      return (
-                        <div
-                          key={slot.PluginID}
-                          data-testid={`plugins-cache-slot-row-${slot.PluginID}`}
-                          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-                        >
-                          <div className="flex min-w-0 flex-wrap items-center gap-2">
-                            <span className="truncate font-mono text-xs font-medium text-foreground">
-                              {slot.PluginID}
-                            </span>
-                            {slot.PluginVer && (
-                              <span className="font-mono text-2xs text-muted-foreground">
-                                @{slot.PluginVer}
-                              </span>
-                            )}
-                            <Badge variant="outline" className="text-3xs">
-                              {catLabel}
-                            </Badge>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-2 font-mono text-2xs text-muted-foreground tabular-nums">
-                            <span>{formatBytes(slot.SizeBytes)}</span>
-                            <span>
-                              {t('plugins.col_hits')}: {slot.Hits}
-                            </span>
-                            {!offlineCachedMode && !isEphemeral && (
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="ghost"
-                                data-testid={`plugins-cache-slot-unload-${slot.PluginID}`}
-                                disabled={loading || Boolean(busyKey)}
-                                onClick={() => setUnloadTarget(slot.PluginID)}
-                              >
-                                {t('plugins.unload')}
-                              </Button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </ScrollArea>
-                )}
-                {internalSlotCount > 0 && (
-                  <p className="text-2xs text-muted-foreground">
-                    {t('plugins.cache_slots_internal_note', { count: internalSlotCount })}
-                  </p>
-                )}
-              </div>
-            )}
-          </CollapsibleContent>
-        </Collapsible>
+
+          {nonBodyResponseCarrier && (
+            <Alert variant="warning" data-testid="plugins-desktop-non-body-response-warning">
+              <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
+              <AlertDescription>
+                {t('plugins.desktop_non_body_response_warning', { carrier: responseCarrierType })}
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {error && data && <ErrorFeedbackPanel error={error} compact />}
+
+          {offlineCachedMode && cachedSnapshotAt && (
+            <Alert
+              className="border-status-warn/40 bg-status-warn/5"
+              data-testid="plugins-cached-notice"
+            >
+              <HugeiconsIcon icon={PuzzleIcon} strokeWidth={2} className="text-status-warn" />
+              <AlertDescription className="text-xs text-status-warn">
+                {t('plugins.cached_snapshot_at', { time: formatLocalDateTime(cachedSnapshotAt) })}
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {isEphemeral && (
+            <Alert className="border-primary/30">
+              <HugeiconsIcon icon={PuzzleIcon} strokeWidth={2} className="text-primary" />
+              <AlertDescription>{t('plugins.ephemeral_note')}</AlertDescription>
+            </Alert>
+          )}
+        </div>
       )}
 
       {loading && !data && !error ? (
-        <div className="flex flex-col gap-2 py-4" data-testid="plugins-loading">
-          <Skeleton className="h-10 w-full rounded-md" />
-          <Skeleton className="h-10 w-full rounded-md" />
-          <Skeleton className="h-10 w-full rounded-md" />
+        <div
+          className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[300px_minmax(0,1fr)] lg:gap-6 xl:grid-cols-[320px_minmax(0,1fr)]"
+          data-testid="plugins-loading"
+        >
+          <div className="flex flex-col gap-3 lg:border-r lg:border-border/70 lg:pr-4">
+            <Skeleton className="h-7 w-full rounded-md" />
+            <Skeleton className="h-16 w-full rounded-xl" />
+            <Skeleton className="h-16 w-full rounded-xl" />
+            <Skeleton className="h-16 w-full rounded-xl" />
+          </div>
+          <div className="flex min-w-0 flex-col gap-4">
+            <Skeleton className="h-12 w-full rounded-xl" />
+            <Skeleton className="h-48 w-full rounded-2xl" />
+            <Skeleton className="h-36 w-full rounded-2xl" />
+          </div>
         </div>
       ) : error && !data ? (
         <FailedState
@@ -1327,224 +1478,356 @@ export const PluginsView: React.FC<Props> = ({
           retrying={loading}
         />
       ) : (
-        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[280px_minmax(0,1fr)]">
-          {/* Left Catalog */}
-          <aside className="flex flex-col gap-4">
-            <section className="flex flex-col gap-2" data-testid="plugins-ext-list">
-              <div className="flex items-center justify-between px-1">
-                <span className="text-xs font-semibold text-muted-foreground">
-                  {t('plugins.ext_section_official')}
-                </span>
-                <span className="font-mono text-2xs text-muted-foreground">
-                  {extensionPlugins.length}
-                </span>
+        <div
+          data-testid="plugins-split-layout"
+          className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(168px,36%)_minmax(0,1fr)] gap-4 overflow-hidden lg:grid-cols-[300px_minmax(0,1fr)] lg:grid-rows-1 lg:gap-6 xl:grid-cols-[320px_minmax(0,1fr)]"
+        >
+          {/* Left Independently Scrollable Catalog */}
+          <aside className="flex min-h-0 flex-col gap-2 overflow-hidden border-b border-border/70 pb-3 lg:border-r lg:border-b-0 lg:pb-0">
+            <div className="shrink-0 pr-4">
+              <div className="relative">
+                <HugeiconsIcon
+                  icon={Search01Icon}
+                  strokeWidth={2}
+                  className="pointer-events-none absolute top-1/2 left-2 size-4 -translate-y-1/2 text-muted-foreground"
+                />
+                <Input
+                  size="sm"
+                  value={catalogQuery}
+                  onChange={(e) => setCatalogQuery(e.target.value)}
+                  placeholder={t('plugins.catalog_search_placeholder')}
+                  aria-label={t('plugins.catalog_search_aria')}
+                  data-testid="plugins-catalog-search"
+                  className={cn('pl-8 text-xs', catalogQuery && 'pr-6')}
+                />
+                {catalogQuery && (
+                  <button
+                    type="button"
+                    aria-label={t('common.clear')}
+                    data-testid="plugins-catalog-search-clear"
+                    onClick={() => setCatalogQuery('')}
+                    className="absolute top-1/2 right-1 flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3" />
+                  </button>
+                )}
               </div>
-              {extensionPlugins.length === 0 ? (
-                <div className="rounded-xl border border-border/70 bg-muted/20 p-3 text-xs text-muted-foreground">
-                  {t('plugins.ext_no_supported')}
-                </div>
-              ) : (
-                <div className="flex flex-col gap-2">
-                  {extensionPlugins.map((item) => {
-                    const isSelected = selectedPluginId === item.plugin_id;
-                    const title = isExtensionPluginId(item.plugin_id)
-                      ? t(EXTENSION_PLUGIN_META[item.plugin_id].titleKey)
-                      : item.plugin_id;
-                    return (
-                      <button
-                        key={item.plugin_id}
-                        type="button"
-                        data-testid={`extension-plugin-${item.plugin_id}`}
-                        onClick={() => setSelectedPluginId(item.plugin_id)}
-                        className={cn(
-                          'flex flex-col gap-1 rounded-xl border p-3 text-left transition-colors',
-                          isSelected
-                            ? 'border-primary/60 bg-primary/8'
-                            : 'border-border/70 bg-card hover:bg-muted/40'
-                        )}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-xs font-semibold text-foreground">
-                            {title}
-                          </span>
-                          <span
-                            className={cn(
-                              'shrink-0 rounded-sm px-2 py-1 font-mono text-3xs',
-                              !item.supported
-                                ? 'bg-status-warn-subtle text-status-warn-fg'
-                                : item.loaded
-                                  ? 'bg-status-ok-subtle text-status-ok-fg'
-                                  : 'bg-muted text-muted-foreground'
-                            )}
-                          >
-                            {!item.supported
-                              ? t('plugins.unsupported_badge')
-                              : item.loaded
-                                ? t('plugins.staged')
-                                : t('plugins.not_loaded')}
-                          </span>
-                        </div>
-                        <code className="truncate font-mono text-2xs text-muted-foreground">
-                          {item.plugin_id}
-                        </code>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
+            </div>
 
-            {isJavaSite && (
-              <section className="flex flex-col gap-2" data-testid="plugins-scripted-list">
-                <div className="flex items-center justify-between gap-2 px-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-muted-foreground">
-                      {t('plugins.ext_section_scripted')}
-                    </span>
-                    <span className="font-mono text-2xs text-muted-foreground">
-                      {scriptedPlugins.length}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <input
-                      ref={scriptImportInputRef}
-                      type="file"
-                      accept=".json,application/json"
-                      className="hidden"
-                      onChange={handleImportScriptedPlugins}
-                    />
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      title={t('plugins.ext_scripted_import')}
-                      aria-label={t('plugins.ext_scripted_import')}
-                      data-testid="plugins-scripted-import-btn"
-                      onClick={() => scriptImportInputRef.current?.click()}
+            <ScrollArea
+              className="min-h-0 flex-1"
+              viewportRef={catalogScrollRef}
+              groupSelector="[data-scroll-group]"
+              viewportClassName="flex flex-col gap-4 py-1 pr-4 pb-4"
+              viewportProps={{ 'data-testid': 'plugins-catalog-scroll' }}
+            >
+              {normalizedCatalogQuery && filteredCatalogCount === 0 ? (
+                <EmptyState
+                  size="card"
+                  data-testid="plugins-catalog-search-empty"
+                  icon={{ name: 'search', tone: 'accent' }}
+                  title={t('plugins.catalog_search_empty_title')}
+                  description={t('plugins.catalog_search_empty_desc')}
+                  actions={[
+                    {
+                      label: t('common.reset_filters'),
+                      onClick: () => setCatalogQuery(''),
+                      variant: 'secondary',
+                    },
+                  ]}
+                />
+              ) : (
+                <>
+                  {(!normalizedCatalogQuery || filteredExtensionPlugins.length > 0) && (
+                    <section
+                      className="flex flex-col gap-2"
+                      data-scroll-group={t('plugins.ext_section_official')}
+                      data-testid="plugins-ext-list"
                     >
-                      <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} />
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      disabled={scriptedPlugins.length === 0}
-                      title={t('plugins.ext_scripted_export')}
-                      aria-label={t('plugins.ext_scripted_export')}
-                      data-testid="plugins-scripted-export-btn"
-                      onClick={() => void handleExportScriptedPlugins()}
-                    >
-                      <HugeiconsIcon icon={Download01Icon} strokeWidth={2} />
-                    </Button>
-                  </div>
-                </div>
-                {scriptedPlugins.length === 0 ? (
-                  <div className="rounded-xl border border-border/70 bg-muted/20 p-3 text-xs text-muted-foreground">
-                    {t('plugins.ext_scripted_empty')}
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-2">
-                    {scriptedPlugins.map((item) => {
-                      const selectionKey = `${SCRIPTED_PLUGIN_PREFIX}${item.id}`;
-                      const isSelected = selectedPluginId === selectionKey;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          data-testid={`scripted-plugin-${item.id}`}
-                          onClick={() => setSelectedPluginId(selectionKey)}
-                          className={cn(
-                            'flex flex-col gap-1 rounded-xl border p-3 text-left transition-colors',
-                            isSelected
-                              ? 'border-primary/60 bg-primary/8'
-                              : 'border-border/70 bg-card hover:bg-muted/40'
-                          )}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="truncate text-xs font-semibold text-foreground">
-                              {item.name}
+                      <div className="flex items-center justify-between px-1">
+                        <span className="text-2xs font-semibold text-muted-foreground">
+                          {t('plugins.ext_section_official')}
+                        </span>
+                        <span className="font-mono text-3xs tabular-nums text-muted-foreground">
+                          {normalizedCatalogQuery
+                            ? `${filteredExtensionPlugins.length}/${extensionPlugins.length}`
+                            : extensionPlugins.length}
+                        </span>
+                      </div>
+                      {filteredExtensionPlugins.length === 0 ? (
+                        <div className="rounded-xl border border-border/70 bg-muted/20 p-3 text-xs text-muted-foreground">
+                          {t('plugins.ext_no_supported')}
+                        </div>
+                      ) : (
+                        <div className="flex flex-col gap-2">
+                          {filteredExtensionPlugins.map((item) => {
+                            const isSelected = selectedPluginId === item.plugin_id;
+                            const title = isExtensionPluginId(item.plugin_id)
+                              ? t(EXTENSION_PLUGIN_META[item.plugin_id].titleKey)
+                              : item.plugin_id;
+                            const desc = isExtensionPluginId(item.plugin_id)
+                              ? t(EXTENSION_PLUGIN_META[item.plugin_id].descKey)
+                              : item.description;
+                            return (
+                              <button
+                                key={item.plugin_id}
+                                type="button"
+                                data-plugin-catalog-item="true"
+                                data-testid={`extension-plugin-${item.plugin_id}`}
+                                aria-current={isSelected ? 'true' : undefined}
+                                onClick={() => setSelectedPluginId(item.plugin_id)}
+                                onKeyDown={handleCatalogKeyDown}
+                                className={cn(
+                                  'flex w-full cursor-pointer flex-col gap-1 rounded-xl border p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                                  isSelected
+                                    ? 'border-primary bg-primary/6 shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--primary)_25%,transparent)]'
+                                    : 'border-border/70 bg-card hover:border-border hover:bg-muted/35'
+                                )}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="truncate text-xs font-semibold text-foreground">
+                                    {title}
+                                  </span>
+                                  {!item.supported ? (
+                                    <Badge
+                                      variant="outline"
+                                      className="border-status-warn-border bg-status-warn-subtle text-3xs text-status-warn-fg"
+                                    >
+                                      <span>{t('plugins.unsupported_badge')}</span>
+                                    </Badge>
+                                  ) : item.loaded ? (
+                                    <Badge
+                                      variant="outline"
+                                      className="border-status-ok-border bg-status-ok-subtle text-3xs text-status-ok-fg"
+                                    >
+                                      <span>{t('plugins.staged')}</span>
+                                    </Badge>
+                                  ) : (
+                                    <Badge variant="outline" className="text-3xs">
+                                      <span>{t('plugins.not_loaded')}</span>
+                                    </Badge>
+                                  )}
+                                </div>
+                                <code className="truncate font-mono text-2xs text-muted-foreground">
+                                  {item.plugin_id}
+                                </code>
+                                {desc && (
+                                  <span className="truncate text-2xs text-muted-foreground/85">
+                                    {desc}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+                  )}
+
+                  {isJavaSite &&
+                    (!normalizedCatalogQuery || filteredScriptedPlugins.length > 0) && (
+                      <section
+                        className="flex flex-col gap-2"
+                        data-scroll-group={t('plugins.ext_section_scripted')}
+                        data-testid="plugins-scripted-list"
+                      >
+                        <div className="flex items-center justify-between gap-2 px-1">
+                          <div className="flex items-center gap-2">
+                            <span className="text-2xs font-semibold text-muted-foreground">
+                              {t('plugins.ext_section_scripted')}
                             </span>
-                            <span className="shrink-0 rounded-sm bg-muted px-2 py-1 font-mono text-3xs text-muted-foreground">
-                              {t('plugins.ext_scripted_badge')}
+                            <span className="font-mono text-3xs tabular-nums text-muted-foreground">
+                              {normalizedCatalogQuery
+                                ? `${filteredScriptedPlugins.length}/${scriptedPlugins.length}`
+                                : scriptedPlugins.length}
                             </span>
                           </div>
-                          <span className="truncate text-2xs text-muted-foreground">
-                            {item.description || item.id}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-            )}
-
-            <section className="flex flex-col gap-2" data-testid="plugins-custom-list">
-              <div className="flex items-center justify-between px-1">
-                <span className="text-xs font-semibold text-muted-foreground">
-                  {t('plugins.ext_section_custom')}
-                </span>
-                <span className="font-mono text-2xs text-muted-foreground">
-                  {customPlugins.length}
-                </span>
-              </div>
-              {customPlugins.length === 0 ? (
-                <div className="rounded-xl border border-border/70 bg-muted/20 p-3 text-xs text-muted-foreground">
-                  {t('plugins.ext_custom_empty')}
-                </div>
-              ) : (
-                <div className="flex flex-col gap-2">
-                  {customPlugins.map((item) => {
-                    const isSelected = selectedPluginId === item.pluginId;
-                    return (
-                      <button
-                        key={item.pluginId}
-                        type="button"
-                        data-testid={`custom-plugin-${item.pluginId}`}
-                        onClick={() => setSelectedPluginId(item.pluginId)}
-                        className={cn(
-                          'flex flex-col gap-1 rounded-xl border p-3 text-left transition-colors',
-                          isSelected
-                            ? 'border-primary/60 bg-primary/8'
-                            : 'border-border/70 bg-card hover:bg-muted/40'
+                          <div className="flex items-center gap-1">
+                            <input
+                              ref={scriptImportInputRef}
+                              type="file"
+                              accept=".json,application/json"
+                              className="hidden"
+                              onChange={handleImportScriptedPlugins}
+                            />
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="ghost"
+                              title={t('plugins.ext_scripted_import')}
+                              aria-label={t('plugins.ext_scripted_import')}
+                              data-testid="plugins-scripted-import-btn"
+                              onClick={() => scriptImportInputRef.current?.click()}
+                            >
+                              <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} />
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="ghost"
+                              disabled={scriptedPlugins.length === 0}
+                              title={t('plugins.ext_scripted_export')}
+                              aria-label={t('plugins.ext_scripted_export')}
+                              data-testid="plugins-scripted-export-btn"
+                              onClick={() => void handleExportScriptedPlugins()}
+                            >
+                              <HugeiconsIcon icon={Download01Icon} strokeWidth={2} />
+                            </Button>
+                          </div>
+                        </div>
+                        {filteredScriptedPlugins.length === 0 ? (
+                          <div className="rounded-xl border border-border/70 bg-muted/20 p-3 text-xs text-muted-foreground">
+                            {t('plugins.ext_scripted_empty')}
+                          </div>
+                        ) : (
+                          <div className="flex flex-col gap-2">
+                            {filteredScriptedPlugins.map((item) => {
+                              const selectionKey = `${SCRIPTED_PLUGIN_PREFIX}${item.id}`;
+                              const isSelected = selectedPluginId === selectionKey;
+                              return (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  data-plugin-catalog-item="true"
+                                  data-testid={`scripted-plugin-${item.id}`}
+                                  aria-current={isSelected ? 'true' : undefined}
+                                  onClick={() => setSelectedPluginId(selectionKey)}
+                                  onKeyDown={handleCatalogKeyDown}
+                                  className={cn(
+                                    'flex w-full cursor-pointer flex-col gap-1 rounded-xl border p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                                    isSelected
+                                      ? 'border-primary bg-primary/6 shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--primary)_25%,transparent)]'
+                                      : 'border-border/70 bg-card hover:border-border hover:bg-muted/35'
+                                  )}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="truncate text-xs font-semibold text-foreground">
+                                      {item.name}
+                                    </span>
+                                    <Badge variant="secondary" className="text-3xs">
+                                      <span>{t('plugins.ext_scripted_badge')}</span>
+                                    </Badge>
+                                  </div>
+                                  <span className="truncate text-2xs text-muted-foreground">
+                                    {item.description || item.id}
+                                  </span>
+                                  {item.method && (
+                                    <code className="truncate font-mono text-3xs text-muted-foreground/85">
+                                      #{item.method}
+                                    </code>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
                         )}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <code className="truncate font-mono text-xs font-semibold text-foreground">
-                            {item.pluginId}
-                          </code>
-                          <span
-                            className={cn(
-                              'shrink-0 rounded-sm px-2 py-1 font-mono text-3xs',
-                              item.loaded
-                                ? 'bg-status-ok-subtle text-status-ok-fg'
-                                : 'bg-muted text-muted-foreground'
-                            )}
-                          >
-                            {item.loaded ? t('plugins.staged') : t('plugins.not_loaded')}
+                      </section>
+                    )}
+
+                  {(!normalizedCatalogQuery || filteredCustomPlugins.length > 0) && (
+                    <section
+                      className="flex flex-col gap-2"
+                      data-scroll-group={t('plugins.ext_section_custom')}
+                      data-testid="plugins-custom-list"
+                    >
+                      <div className="flex items-center justify-between gap-2 px-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-2xs font-semibold text-muted-foreground">
+                            {t('plugins.ext_section_custom')}
+                          </span>
+                          <span className="font-mono text-3xs tabular-nums text-muted-foreground">
+                            {normalizedCatalogQuery
+                              ? `${filteredCustomPlugins.length}/${customPlugins.length}`
+                              : customPlugins.length}
                           </span>
                         </div>
-                        <span className="font-mono text-2xs text-muted-foreground">
-                          v{item.pluginVer}
-                          {item.cachedInfo ? ` · ${formatBytes(item.cachedInfo.SizeBytes)}` : ''}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+                        {!offlineCachedMode && !isEphemeral && (
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost"
+                            disabled={loading || Boolean(busyKey)}
+                            title={t('plugins.load_custom')}
+                            aria-label={t('plugins.load_custom')}
+                            onClick={() => setLoadOpen(true)}
+                          >
+                            <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
+                          </Button>
+                        )}
+                      </div>
+                      {filteredCustomPlugins.length === 0 ? (
+                        <div className="rounded-xl border border-border/70 bg-muted/20 p-3 text-xs text-muted-foreground">
+                          {t('plugins.ext_custom_empty')}
+                        </div>
+                      ) : (
+                        <div className="flex flex-col gap-2">
+                          {filteredCustomPlugins.map((item) => {
+                            const isSelected = selectedPluginId === item.pluginId;
+                            return (
+                              <button
+                                key={item.pluginId}
+                                type="button"
+                                data-plugin-catalog-item="true"
+                                data-testid={`custom-plugin-${item.pluginId}`}
+                                aria-current={isSelected ? 'true' : undefined}
+                                onClick={() => setSelectedPluginId(item.pluginId)}
+                                onKeyDown={handleCatalogKeyDown}
+                                className={cn(
+                                  'flex w-full cursor-pointer flex-col gap-1 rounded-xl border p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                                  isSelected
+                                    ? 'border-primary bg-primary/6 shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--primary)_25%,transparent)]'
+                                    : 'border-border/70 bg-card hover:border-border hover:bg-muted/35'
+                                )}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <code className="truncate font-mono text-xs font-semibold text-foreground">
+                                    {item.pluginId}
+                                  </code>
+                                  {item.loaded ? (
+                                    <Badge
+                                      variant="outline"
+                                      className="border-status-ok-border bg-status-ok-subtle text-3xs text-status-ok-fg"
+                                    >
+                                      <span>{t('plugins.staged')}</span>
+                                    </Badge>
+                                  ) : (
+                                    <Badge variant="outline" className="text-3xs">
+                                      <span>{t('plugins.not_loaded')}</span>
+                                    </Badge>
+                                  )}
+                                </div>
+                                <span className="font-mono text-2xs tabular-nums text-muted-foreground">
+                                  v{item.pluginVer}
+                                  {item.cachedInfo
+                                    ? ` · ${formatBytes(item.cachedInfo.SizeBytes)} · ${t('plugins.col_hits')}: ${item.cachedInfo.Hits}`
+                                    : ''}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+                  )}
+                </>
               )}
-            </section>
+            </ScrollArea>
           </aside>
 
-          {/* Right Execution & History Workbench */}
-          <div className="flex min-w-0 flex-col gap-4">
+          {/* Right Independently Scrollable Execution & History Workbench */}
+          <div className="flex min-h-0 min-w-0 flex-col overflow-hidden">
             {selectedPluginId ? (
               <>
-                <div className="flex flex-col gap-3 rounded-3xl border border-border bg-card p-4">
+                <div
+                  data-testid="plugins-workbench-header"
+                  className="flex shrink-0 flex-col gap-1 border-b border-border/70 pr-4 pb-3"
+                >
                   <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="flex min-w-0 flex-col gap-1">
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-sm font-semibold text-foreground">{activeTitle}</h3>
+                        <h3 className="font-heading text-sm font-semibold text-foreground">
+                          {activeTitle}
+                        </h3>
                         <Badge variant="outline" className="font-mono text-2xs">
                           <span>{selectedScripted ? 'java.snippet' : selectedPluginId}</span>
                         </Badge>
@@ -1564,35 +1847,46 @@ export const PluginsView: React.FC<Props> = ({
                           </Badge>
                         ) : selectedExtension && !selectedExtension.supported ? (
                           <Badge
-                            variant="secondary"
-                            className="bg-status-warn-subtle text-status-warn-fg"
+                            variant="outline"
+                            className="border-status-warn-border bg-status-warn-subtle text-status-warn-fg"
                           >
-                            {t('plugins.unsupported_badge')}
+                            <span>{t('plugins.unsupported_badge')}</span>
+                          </Badge>
+                        ) : activeLoaded ? (
+                          <Badge
+                            variant="outline"
+                            className="border-status-ok-border bg-status-ok-subtle text-status-ok-fg"
+                          >
+                            <span>{t('plugins.staged')}</span>
                           </Badge>
                         ) : (
-                          <Badge variant={activeLoaded ? 'secondary' : 'outline'}>
-                            {activeLoaded ? t('plugins.staged') : t('plugins.not_loaded')}
+                          <Badge variant="outline">
+                            <span>{t('plugins.not_loaded')}</span>
                           </Badge>
                         )}
+                        {(selectedExtension?.variant || activeCachedInfo) && (
+                          <span className="font-mono text-2xs tabular-nums text-muted-foreground">
+                            {[
+                              selectedExtension?.variant,
+                              selectedExtension && selectedExtension.size_bytes > 0
+                                ? formatBytes(selectedExtension.size_bytes)
+                                : '',
+                              activeCachedInfo
+                                ? `${t('plugins.col_hits')}: ${activeCachedInfo.Hits}`
+                                : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </span>
+                        )}
                       </div>
-                      <p className="text-xs leading-relaxed text-muted-foreground">{activeDesc}</p>
-                      {(selectedExtension?.variant || activeCachedInfo) && (
-                        <div className="flex flex-wrap items-center gap-3 font-mono text-2xs text-muted-foreground">
-                          {selectedExtension?.variant && <span>{selectedExtension.variant}</span>}
-                          {selectedExtension && selectedExtension.size_bytes > 0 && (
-                            <span>{formatBytes(selectedExtension.size_bytes)}</span>
-                          )}
-                          {activeCachedInfo && (
-                            <span>
-                              {t('plugins.col_hits')}: {activeCachedInfo.Hits}
-                            </span>
-                          )}
-                        </div>
-                      )}
+                      <p className="max-w-prose text-xs leading-relaxed font-prose text-muted-foreground">
+                        {activeDesc}
+                      </p>
                     </div>
 
                     {selectedScripted ? (
-                      <div className="flex items-center gap-1">
+                      <div className="flex shrink-0 items-center gap-1">
                         <Button
                           size="xs"
                           variant="outline"
@@ -1642,329 +1936,367 @@ export const PluginsView: React.FC<Props> = ({
                       )
                     )}
                   </div>
-
-                  <div className="border-t border-border/70 pt-3">
-                    {selectedExtension && !selectedExtension.supported ? (
-                      <Alert variant="warning" data-testid="extension-plugin-unsupported">
-                        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
-                        <AlertDescription>
-                          {t(unsupportedReasonKey(selectedExtension.unsupported_reason))}
-                        </AlertDescription>
-                      </Alert>
-                    ) : (
-                      renderSelectedForm()
-                    )}
-                  </div>
                 </div>
 
-                {liveRun &&
-                  (liveRun.pluginId === selectedPluginId ||
-                    (selectedScripted && liveRun.pluginId === selectedScripted.name)) && (
-                    <PluginLiveRunStatus
-                      pluginId={liveRun.pluginId}
-                      startedAtMs={liveRun.startedAtMs}
-                      onCancel={handleCancelExecute}
-                    />
+                <ScrollArea
+                  className="min-h-0 flex-1"
+                  viewportRef={workbenchScrollRef}
+                  viewportClassName="flex flex-col gap-4 pt-3 pr-4 pb-6"
+                  viewportProps={{ 'data-testid': 'plugins-workbench-scroll' }}
+                >
+                  {selectedExtension && !selectedExtension.supported ? (
+                    <Alert variant="warning" data-testid="extension-plugin-unsupported">
+                      <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
+                      <AlertDescription>
+                        {t(unsupportedReasonKey(selectedExtension.unsupported_reason))}
+                      </AlertDescription>
+                    </Alert>
+                  ) : selectedExtension?.plugin_id === 'net.http_download' ? (
+                    renderSelectedForm()
+                  ) : (
+                    <section
+                      data-testid="plugins-form-card"
+                      className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4"
+                    >
+                      {renderSelectedForm()}
+                    </section>
                   )}
 
-                {activeExecCancelled && !activeExecError && (
-                  <Alert
-                    role="status"
-                    className="border-status-warn-border bg-status-warn-subtle"
-                    data-testid="plugin-exec-cancelled"
-                  >
-                    <HugeiconsIcon
-                      icon={Cancel01Icon}
-                      strokeWidth={2}
-                      className="text-status-warn-fg"
-                    />
-                    <AlertDescription className="text-xs text-status-warn-fg">
-                      {t('plugins.request_cancelled')}
-                    </AlertDescription>
-                  </Alert>
-                )}
+                  {liveRun &&
+                    (liveRun.pluginId === selectedPluginId ||
+                      (selectedScripted && liveRun.pluginId === selectedScripted.name)) && (
+                      <PluginLiveRunStatus
+                        pluginId={liveRun.pluginId}
+                        startedAtMs={liveRun.startedAtMs}
+                        onCancel={handleCancelExecute}
+                      />
+                    )}
 
-                {activeExecError && (
-                  <Alert variant="destructive" data-testid="plugin-exec-error">
-                    <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-                    <AlertDescription className="text-xs">{activeExecError}</AlertDescription>
-                  </Alert>
-                )}
-
-                {activeScriptedResult && (
-                  <>
-                    <div
-                      data-testid="plugin-scripted-result-card"
-                      className="flex flex-col gap-3 rounded-3xl border border-border bg-card p-4 text-xs"
+                  {activeExecCancelled && !activeExecError && (
+                    <Alert
+                      role="status"
+                      className="border-status-warn-border bg-status-warn-subtle"
+                      data-testid="plugin-exec-cancelled"
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <HugeiconsIcon
-                            icon={
-                              activeScriptedResult.status === 'ok'
-                                ? CheckmarkCircle02Icon
-                                : AlertCircleIcon
-                            }
-                            strokeWidth={2}
-                            className={cn(
-                              'size-4',
-                              activeScriptedResult.status === 'ok'
-                                ? 'text-status-ok'
-                                : 'text-destructive'
-                            )}
-                          />
-                          <span className="font-semibold text-foreground">
-                            {t('plugins.ext_latest_result')}
-                          </span>
-                          {activeScriptedResult.data?.class_name && (
-                            <code className="font-mono text-2xs text-muted-foreground">
-                              {activeScriptedResult.data.class_name}
-                              {activeScriptedResult.data.method
-                                ? `#${activeScriptedResult.data.method}`
-                                : ''}
-                            </code>
-                          )}
-                        </div>
-                        <span className="font-mono text-2xs text-muted-foreground">
-                          cache_hit={activeScriptedResult.cache_hit ? '1' : '0'} ·{' '}
-                          {activeScriptedResult.duration_ms} ms
-                        </span>
-                      </div>
+                      <HugeiconsIcon
+                        icon={Cancel01Icon}
+                        strokeWidth={2}
+                        className="text-status-warn-fg"
+                      />
+                      <AlertDescription className="text-xs text-status-warn-fg">
+                        {t('plugins.request_cancelled')}
+                      </AlertDescription>
+                    </Alert>
+                  )}
 
-                      {activeScriptedResult.data?.result !== undefined &&
-                        activeScriptedResult.data.result !== '' && (
-                          <div className="flex flex-col gap-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-2xs font-medium text-muted-foreground">
-                                {t('je.result_return_value')}
-                              </span>
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="ghost"
-                                onClick={() =>
-                                  void handleCopyPlaintext(activeScriptedResult.data?.result ?? '')
-                                }
+                  {activeExecError && (
+                    <Alert variant="destructive" data-testid="plugin-exec-error">
+                      <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+                      <AlertDescription className="text-xs">{activeExecError}</AlertDescription>
+                    </Alert>
+                  )}
+
+                  {activeScriptedResult && (
+                    <>
+                      <div
+                        data-testid="plugin-scripted-result-card"
+                        className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <HugeiconsIcon
+                              icon={
+                                activeScriptedResult.status === 'ok'
+                                  ? CheckmarkCircle02Icon
+                                  : AlertCircleIcon
+                              }
+                              strokeWidth={2}
+                              className={cn(
+                                'size-4',
+                                activeScriptedResult.status === 'ok'
+                                  ? 'text-status-ok'
+                                  : 'text-destructive'
+                              )}
+                            />
+                            <span className="font-semibold text-foreground">
+                              {t('plugins.ext_latest_result')}
+                            </span>
+                            {activeScriptedResult.data?.class_name && (
+                              <code className="font-mono text-2xs text-muted-foreground">
+                                {activeScriptedResult.data.class_name}
+                                {activeScriptedResult.data.method
+                                  ? `#${activeScriptedResult.data.method}`
+                                  : ''}
+                              </code>
+                            )}
+                          </div>
+                          <span className="font-mono text-2xs text-muted-foreground">
+                            cache_hit={activeScriptedResult.cache_hit ? '1' : '0'} ·{' '}
+                            {activeScriptedResult.duration_ms} ms
+                          </span>
+                        </div>
+
+                        {activeScriptedResult.data?.result !== undefined &&
+                          activeScriptedResult.data.result !== '' && (
+                            <div className="flex flex-col gap-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-2xs font-medium text-muted-foreground">
+                                  {t('je.result_return_value')}
+                                </span>
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="ghost"
+                                  onClick={() =>
+                                    void handleCopyPlaintext(
+                                      activeScriptedResult.data?.result ?? ''
+                                    )
+                                  }
+                                >
+                                  <HugeiconsIcon
+                                    icon={Copy01Icon}
+                                    strokeWidth={2}
+                                    data-icon="inline-start"
+                                  />
+                                  {t('je.copy_output')}
+                                </Button>
+                              </div>
+                              <ScrollArea
+                                variant="compact"
+                                orientation="both"
+                                className="max-h-64 rounded-md border border-border/60 bg-background"
+                                viewportClassName="p-2"
                               >
-                                <HugeiconsIcon
-                                  icon={Copy01Icon}
-                                  strokeWidth={2}
-                                  data-icon="inline-start"
-                                />
-                                {t('je.copy_output')}
-                              </Button>
+                                <pre
+                                  data-testid="plugin-scripted-result-value"
+                                  className="whitespace-pre-wrap break-all font-mono text-xs text-foreground"
+                                >
+                                  {activeScriptedResult.data.result}
+                                </pre>
+                              </ScrollArea>
                             </div>
-                            <ScrollArea
-                              variant="compact"
-                              className="max-h-64 rounded-md border border-border/60 bg-background"
-                              viewportClassName="p-2"
-                            >
-                              <pre
-                                data-testid="plugin-scripted-result-value"
-                                className="whitespace-pre-wrap break-all font-mono text-xs text-foreground"
+                          )}
+
+                        <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                          <div
+                            className="flex flex-col gap-1 rounded-md border border-border/60 bg-background/70 p-2"
+                            data-testid="plugin-scripted-result-stdout"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-3xs font-medium text-muted-foreground">
+                                {t('je.result_stdout')}
+                              </span>
+                              {(activeScriptedResult.data?.stdout ??
+                                activeScriptedResult.data?.buffered_output) && (
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="ghost"
+                                  onClick={() =>
+                                    void handleCopyPlaintext(
+                                      activeScriptedResult.data?.stdout ??
+                                        activeScriptedResult.data?.buffered_output ??
+                                        ''
+                                    )
+                                  }
+                                >
+                                  <HugeiconsIcon
+                                    icon={Copy01Icon}
+                                    strokeWidth={2}
+                                    data-icon="inline-start"
+                                  />
+                                  {t('je.copy_output')}
+                                </Button>
+                              )}
+                            </div>
+                            {(activeScriptedResult.data?.stdout ??
+                            activeScriptedResult.data?.buffered_output) ? (
+                              <ScrollArea
+                                variant="compact"
+                                orientation="both"
+                                className="max-h-56"
+                                viewportClassName="p-1"
                               >
-                                {activeScriptedResult.data.result}
-                              </pre>
-                            </ScrollArea>
+                                <pre className="whitespace-pre font-mono text-2xs text-foreground">
+                                  {activeScriptedResult.data?.stdout ??
+                                    activeScriptedResult.data?.buffered_output}
+                                </pre>
+                              </ScrollArea>
+                            ) : (
+                              <span className="font-mono text-3xs text-muted-foreground">
+                                {t('je.result_stream_empty')}
+                              </span>
+                            )}
+                          </div>
+
+                          <div
+                            className="flex flex-col gap-1 rounded-md border border-border/60 bg-background/70 p-2"
+                            data-testid="plugin-scripted-result-stderr"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-3xs font-medium text-muted-foreground">
+                                {t('je.result_stderr')}
+                              </span>
+                              {activeScriptedResult.data?.stderr && (
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="ghost"
+                                  onClick={() =>
+                                    void handleCopyPlaintext(
+                                      activeScriptedResult.data?.stderr ?? ''
+                                    )
+                                  }
+                                >
+                                  <HugeiconsIcon
+                                    icon={Copy01Icon}
+                                    strokeWidth={2}
+                                    data-icon="inline-start"
+                                  />
+                                  {t('je.copy_output')}
+                                </Button>
+                              )}
+                            </div>
+                            {activeScriptedResult.data?.stderr ? (
+                              <ScrollArea
+                                variant="compact"
+                                orientation="both"
+                                className="max-h-56"
+                                viewportClassName="p-1"
+                              >
+                                <pre className="whitespace-pre font-mono text-2xs text-destructive">
+                                  {activeScriptedResult.data.stderr}
+                                </pre>
+                              </ScrollArea>
+                            ) : (
+                              <span className="font-mono text-3xs text-muted-foreground">
+                                {t('je.result_stream_empty')}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {(activeScriptedResult.data?.exception_class ||
+                          activeScriptedResult.data?.stack_trace) && (
+                          <div className="flex flex-col gap-1">
+                            <span className="font-semibold text-destructive">
+                              {t('je.exception_title')}: {activeScriptedResult.data.exception_class}{' '}
+                              {activeScriptedResult.data.exception_message}
+                            </span>
+                            {activeScriptedResult.data.stack_trace && (
+                              <ScrollArea
+                                variant="compact"
+                                orientation="both"
+                                className="max-h-56 rounded-md bg-status-danger-subtle"
+                                viewportClassName="p-2"
+                              >
+                                <pre className="whitespace-pre font-mono text-2xs text-status-danger-fg">
+                                  {activeScriptedResult.data.stack_trace}
+                                </pre>
+                              </ScrollArea>
+                            )}
                           </div>
                         )}
 
-                      <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                        <div
-                          className="flex flex-col gap-1 rounded-md border border-border/60 bg-background/70 p-2"
-                          data-testid="plugin-scripted-result-stdout"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono text-3xs font-medium text-muted-foreground">
-                              {t('je.result_stdout')}
+                        {(activeScriptedResult.data?.compile?.diagnostics?.length ?? 0) > 0 && (
+                          <div className="flex flex-col gap-1">
+                            <span className="font-semibold text-foreground">
+                              {t('je.diagnostics_title')}
                             </span>
-                            {(activeScriptedResult.data?.stdout ??
-                              activeScriptedResult.data?.buffered_output) && (
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="ghost"
-                                onClick={() =>
-                                  void handleCopyPlaintext(
-                                    activeScriptedResult.data?.stdout ??
-                                      activeScriptedResult.data?.buffered_output ??
-                                      ''
-                                  )
-                                }
-                              >
-                                <HugeiconsIcon
-                                  icon={Copy01Icon}
-                                  strokeWidth={2}
-                                  data-icon="inline-start"
-                                />
-                                {t('je.copy_output')}
-                              </Button>
-                            )}
+                            <ul className="flex flex-col gap-1 font-mono text-2xs">
+                              {activeScriptedResult.data!.compile.diagnostics.map((d, idx) => (
+                                <li
+                                  key={`${d.line}-${d.column}-${idx}`}
+                                  className={cn(
+                                    'rounded-sm px-2 py-1',
+                                    d.kind === 'ERROR'
+                                      ? 'bg-status-danger-subtle text-status-danger-fg'
+                                      : 'bg-muted text-muted-foreground'
+                                  )}
+                                >
+                                  [{d.kind}] L{d.user_line || d.line}:{d.column} {d.message}
+                                </li>
+                              ))}
+                            </ul>
                           </div>
-                          {(activeScriptedResult.data?.stdout ??
-                          activeScriptedResult.data?.buffered_output) ? (
-                            <ScrollArea
-                              variant="compact"
-                              className="max-h-56"
-                              viewportClassName="p-1"
-                            >
-                              <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-foreground">
-                                {activeScriptedResult.data?.stdout ??
-                                  activeScriptedResult.data?.buffered_output}
-                              </pre>
-                            </ScrollArea>
-                          ) : (
-                            <span className="font-mono text-3xs text-muted-foreground">
-                              {t('je.result_stream_empty')}
-                            </span>
-                          )}
-                        </div>
-
-                        <div
-                          className="flex flex-col gap-1 rounded-md border border-border/60 bg-background/70 p-2"
-                          data-testid="plugin-scripted-result-stderr"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono text-3xs font-medium text-muted-foreground">
-                              {t('je.result_stderr')}
-                            </span>
-                            {activeScriptedResult.data?.stderr && (
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="ghost"
-                                onClick={() =>
-                                  void handleCopyPlaintext(activeScriptedResult.data?.stderr ?? '')
-                                }
-                              >
-                                <HugeiconsIcon
-                                  icon={Copy01Icon}
-                                  strokeWidth={2}
-                                  data-icon="inline-start"
-                                />
-                                {t('je.copy_output')}
-                              </Button>
-                            )}
-                          </div>
-                          {activeScriptedResult.data?.stderr ? (
-                            <ScrollArea
-                              variant="compact"
-                              className="max-h-56"
-                              viewportClassName="p-1"
-                            >
-                              <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-destructive">
-                                {activeScriptedResult.data.stderr}
-                              </pre>
-                            </ScrollArea>
-                          ) : (
-                            <span className="font-mono text-3xs text-muted-foreground">
-                              {t('je.result_stream_empty')}
-                            </span>
-                          )}
-                        </div>
+                        )}
                       </div>
-
-                      {(activeScriptedResult.data?.exception_class ||
-                        activeScriptedResult.data?.stack_trace) && (
-                        <div className="flex flex-col gap-1">
-                          <span className="font-semibold text-destructive">
-                            {t('je.exception_title')}: {activeScriptedResult.data.exception_class}{' '}
-                            {activeScriptedResult.data.exception_message}
-                          </span>
-                          {activeScriptedResult.data.stack_trace && (
-                            <ScrollArea
-                              variant="compact"
-                              className="max-h-56 rounded-md bg-status-danger-subtle"
-                              viewportClassName="p-2"
-                            >
-                              <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-status-danger-fg">
-                                {activeScriptedResult.data.stack_trace}
-                              </pre>
-                            </ScrollArea>
-                          )}
-                        </div>
+                      {activeScriptedResult.logs && activeScriptedResult.logs.length > 0 && (
+                        <PluginRunLogPanel
+                          logs={activeScriptedResult.logs}
+                          status={activeScriptedResult.status === 'ok' ? 'success' : 'error'}
+                          runId={activeScriptedResult.run_id}
+                        />
                       )}
+                    </>
+                  )}
 
-                      {(activeScriptedResult.data?.compile?.diagnostics?.length ?? 0) > 0 && (
-                        <div className="flex flex-col gap-1">
-                          <span className="font-semibold text-foreground">
-                            {t('je.diagnostics_title')}
-                          </span>
-                          <ul className="flex flex-col gap-1 font-mono text-2xs">
-                            {activeScriptedResult.data!.compile.diagnostics.map((d, idx) => (
-                              <li
-                                key={`${d.line}-${d.column}-${idx}`}
-                                className={cn(
-                                  'rounded-sm px-2 py-1',
-                                  d.kind === 'ERROR'
-                                    ? 'bg-status-danger-subtle text-status-danger-fg'
-                                    : 'bg-muted text-muted-foreground'
-                                )}
-                              >
-                                [{d.kind}] L{d.user_line || d.line}:{d.column} {d.message}
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
+                  {activeExecResult && (
+                    <>
+                      <PluginExecutionResultCard
+                        response={activeExecResult}
+                        siteId={site.id}
+                        onOpenPathInFiles={onOpenPathInFiles}
+                      />
+                      {activeExecResult.logs && activeExecResult.logs.length > 0 && (
+                        <PluginRunLogPanel
+                          logs={activeExecResult.logs}
+                          status={activeExecResult.status}
+                          runId={activeExecResult.run_id}
+                          startedAt={activeExecResult.started_at}
+                        />
                       )}
-                    </div>
-                    {activeScriptedResult.logs && activeScriptedResult.logs.length > 0 && (
-                      <PluginRunLogPanel
-                        logs={activeScriptedResult.logs}
-                        status={activeScriptedResult.status === 'ok' ? 'success' : 'error'}
-                        runId={activeScriptedResult.run_id}
-                      />
-                    )}
-                  </>
-                )}
+                    </>
+                  )}
 
-                {activeExecResult && (
-                  <>
-                    <PluginExecutionResultCard
-                      response={activeExecResult}
-                      siteId={site.id}
-                      onOpenPathInFiles={onOpenPathInFiles}
-                    />
-                    {activeExecResult.logs && activeExecResult.logs.length > 0 && (
-                      <PluginRunLogPanel
-                        logs={activeExecResult.logs}
-                        status={activeExecResult.status}
-                        runId={activeExecResult.run_id}
-                        startedAt={activeExecResult.started_at}
-                      />
-                    )}
-                  </>
-                )}
+                  <PluginActionHistoryList
+                    entries={visibleHistory}
+                    siteId={site.id}
+                    hasSelectedPlugin={Boolean(selectedPluginId)}
+                    scope={historyScope}
+                    onScopeChange={setHistoryScope}
+                    onOpenPathInFiles={onOpenPathInFiles}
+                  />
+                </ScrollArea>
               </>
             ) : (
-              <EmptyState
-                size="card"
-                data-testid="plugins-empty-custom"
-                icon={{ name: 'puzzle', tone: isEphemeral ? 'neutral' : 'accent' }}
-                title={t('plugins.ext_empty_title')}
-                description={t('plugins.ext_empty_desc')}
-                actions={
-                  !offlineCachedMode && !isEphemeral
-                    ? [
-                        {
-                          label: t('plugins.load_custom'),
-                          onClick: () => setLoadOpen(true),
-                          variant: 'primary',
-                        },
-                      ]
-                    : undefined
-                }
-              />
-            )}
+              <ScrollArea
+                className="min-h-0 flex-1"
+                viewportRef={workbenchScrollRef}
+                viewportClassName="flex flex-col gap-4 pt-1 pr-4 pb-6"
+                viewportProps={{ 'data-testid': 'plugins-workbench-scroll' }}
+              >
+                <div className="rounded-2xl border border-border bg-card">
+                  <EmptyState
+                    size="card"
+                    data-testid="plugins-empty-custom"
+                    icon={{ name: 'puzzle', tone: isEphemeral ? 'neutral' : 'accent' }}
+                    title={t('plugins.ext_empty_title')}
+                    description={t('plugins.ext_empty_desc')}
+                    actions={
+                      !offlineCachedMode && !isEphemeral
+                        ? [
+                            {
+                              label: t('plugins.load_custom'),
+                              onClick: () => setLoadOpen(true),
+                              variant: 'primary',
+                            },
+                          ]
+                        : undefined
+                    }
+                  />
+                </div>
 
-            <PluginActionHistoryList
-              entries={visibleHistory}
-              siteId={site.id}
-              hasSelectedPlugin={Boolean(selectedPluginId)}
-              scope={historyScope}
-              onScopeChange={setHistoryScope}
-              onOpenPathInFiles={onOpenPathInFiles}
-            />
+                <PluginActionHistoryList
+                  entries={visibleHistory}
+                  siteId={site.id}
+                  hasSelectedPlugin={Boolean(selectedPluginId)}
+                  scope={historyScope}
+                  onScopeChange={setHistoryScope}
+                  onOpenPathInFiles={onOpenPathInFiles}
+                />
+              </ScrollArea>
+            )}
           </div>
         </div>
       )}

@@ -1277,8 +1277,8 @@ export const PluginExecutionResultCard: React.FC<Props> = ({
     <div
       data-testid="plugin-exec-result-card"
       className={cn(
-        'flex flex-col gap-3 border border-border bg-card',
-        compact ? 'rounded-xl p-3' : 'rounded-3xl p-4'
+        'flex flex-col border border-border bg-card',
+        compact ? 'gap-2 rounded-xl p-3' : 'gap-3 rounded-2xl p-4'
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">

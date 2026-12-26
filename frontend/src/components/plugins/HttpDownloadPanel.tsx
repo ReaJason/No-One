@@ -328,41 +328,45 @@ export const HttpDownloadPanel: React.FC<Props> = ({
 
   return (
     <div className="flex flex-col gap-4" data-testid="httpdl-panel">
-      {offlineCachedMode && (
-        <Alert
-          className="border-status-warn-border bg-status-warn-subtle"
-          data-testid="httpdl-offline-hint"
-        >
-          <AlertDescription className="text-xs text-status-warn-fg">
-            {t('httpdl.offline_hint')}
-          </AlertDescription>
-        </Alert>
-      )}
+      <div className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4">
+        {offlineCachedMode && (
+          <Alert
+            className="border-status-warn-border bg-status-warn-subtle"
+            data-testid="httpdl-offline-hint"
+          >
+            <AlertDescription className="text-xs text-status-warn-fg">
+              {t('httpdl.offline_hint')}
+            </AlertDescription>
+          </Alert>
+        )}
 
-      {schema.length > 0 ? (
-        <PluginSchemaForm
-          key={siteId}
-          pluginId="net.http_download"
-          schema={schema}
-          lockedAction="start"
-          hideActionField
-          disabled={formDisabled || formBusy === 'probe'}
-          executing={formBusy === 'start'}
-          submitLabel={t('httpdl.start_btn')}
-          onExecute={(payload) => void handleStart(payload)}
-          secondaryAction={{
-            label: formBusy === 'probe' ? t('httpdl.probing') : t('httpdl.probe_btn'),
-            actionValue: 'probe',
-            testId: 'httpdl-probe-btn',
-            disabled: formDisabled || formBusy === 'start',
-            onClick: (payload) => void handleProbe(payload),
-          }}
-        />
-      ) : (
-        <Alert data-testid="httpdl-schema-unavailable">
-          <AlertDescription className="text-xs">{t('httpdl.schema_unavailable')}</AlertDescription>
-        </Alert>
-      )}
+        {schema.length > 0 ? (
+          <PluginSchemaForm
+            key={siteId}
+            pluginId="net.http_download"
+            schema={schema}
+            lockedAction="start"
+            hideActionField
+            disabled={formDisabled || formBusy === 'probe'}
+            executing={formBusy === 'start'}
+            submitLabel={t('httpdl.start_btn')}
+            onExecute={(payload) => void handleStart(payload)}
+            secondaryAction={{
+              label: formBusy === 'probe' ? t('httpdl.probing') : t('httpdl.probe_btn'),
+              actionValue: 'probe',
+              testId: 'httpdl-probe-btn',
+              disabled: formDisabled || formBusy === 'start',
+              onClick: (payload) => void handleProbe(payload),
+            }}
+          />
+        ) : (
+          <Alert data-testid="httpdl-schema-unavailable">
+            <AlertDescription className="text-xs">
+              {t('httpdl.schema_unavailable')}
+            </AlertDescription>
+          </Alert>
+        )}
+      </div>
 
       {actionError && (
         <Alert variant="destructive" data-testid="httpdl-action-error">

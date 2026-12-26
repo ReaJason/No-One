@@ -5463,6 +5463,10 @@ export const ZH_MESSAGES: Record<I18nKey, string> = {
   'plugins.ext_scripted_exported_toast': '已导出 {count} 个脚本插件。',
   'plugins.ext_scripted_imported_toast': '已导入 {count} 个脚本插件。',
   'plugins.ext_scripted_import_failed': '导入脚本插件 JSON 失败。',
+  'plugins.catalog_search_placeholder': '按名称或 ID 筛选插件…',
+  'plugins.catalog_search_aria': '筛选插件',
+  'plugins.catalog_search_empty_title': '未找到匹配的插件',
+  'plugins.catalog_search_empty_desc': '请尝试其他关键词，或清空当前筛选条件。',
 
   'db.conn_java_mounted_jars_label': '已挂载内存/磁盘 JAR（点击追加 jar:<id>，零落盘加载驱动）',
   'db.conn_java_driver_libs_hint': '支持目标磁盘路径，或通过 jar:<jar_id> 直接引用代码执行工作台已挂载的内存 JAR。',
