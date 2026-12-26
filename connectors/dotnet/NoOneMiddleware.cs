@@ -127,7 +127,7 @@ namespace NoOne.Management
         public static object CreateConnector(byte[] psk, byte[] siteBaseId, byte[] assemblyBytes)
         {
             string siteBaseID = BitConverter.ToString(siteBaseId).Replace("-", "").ToLowerInvariant();
-            var context = new AssemblyLoadContext("noone-endpoint", isCollectible: true);
+            var context = new AssemblyLoadContext("app-endpoint", isCollectible: true);
             try
             {
                 using var stream = new MemoryStream(assemblyBytes, writable: false);
@@ -243,7 +243,7 @@ namespace NoOne.Management
         {
             string pskHex = Environment.GetEnvironmentVariable("NOONE_PSK_HEX") ?? "";
             string baseHex = Environment.GetEnvironmentVariable("NOONE_SITE_BASE_ID_HEX") ?? "";
-            if (pskHex.Length != 64 || baseHex.Length != 24) throw new InvalidOperationException("NoOne connector identity is not configured");
+            if (pskHex.Length != 64 || baseHex.Length != 24) throw new InvalidOperationException("Connector identity is not configured");
             SiteBaseID = baseHex;
             string path = File.Exists("NoOneConnector_net8.dll") ? "NoOneConnector_net8.dll" : "NoOneConnector.dll";
             return CreateConnector(Convert.FromHexString(pskHex), Convert.FromHexString(baseHex), File.ReadAllBytes(path));
@@ -266,7 +266,7 @@ namespace NoOne.Management
         internal static async Task InvokeCoreAsync(HttpContext context, RequestDelegate next)
         {
             if (context == null) throw new ArgumentNullException(nameof(context));
-            if (next == null) throw new InvalidOperationException("NoOne middleware pipeline is not configured");
+            if (next == null) throw new InvalidOperationException("Middleware pipeline is not configured");
             if (context.RequestServices != null)
             {
                 CacheServiceProvider(context.RequestServices);
@@ -371,7 +371,7 @@ namespace NoOne.Management
                 AssemblyLoadContext context = null;
                 try
                 {
-                    context = new AssemblyLoadContext("noone-stream-bridge", isCollectible: true);
+                    context = new AssemblyLoadContext("stream-bridge", isCollectible: true);
                     using var input = new MemoryStream(payload, writable: false);
                     Assembly assembly = context.LoadFromStream(input);
                     object bridge = Activator.CreateInstance(assembly.GetType(string.IsNullOrEmpty(className) ? "NoOneDotNetCoreStreamBridge" : className, true));

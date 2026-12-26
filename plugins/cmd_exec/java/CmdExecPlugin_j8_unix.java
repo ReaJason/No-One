@@ -130,14 +130,16 @@ public final class CmdExecPlugin_j8_unix implements Runnable {
 
     private static void execProcess(String[] argv, File cwdFile, String resolvedCwd, int timeoutMs, long t0, Map out) {
         Process proc = null;
+        InputStream inStd = null;
+        InputStream inErr = null;
         try {
             proc = new ProcessBuilder(argv).directory(cwdFile).start();
             try { proc.getOutputStream().close(); } catch (Throwable ignored) {}
 
             ByteArrayOutputStream stdBuf = new ByteArrayOutputStream();
             ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
-            InputStream inStd = proc.getInputStream();
-            InputStream inErr = proc.getErrorStream();
+            inStd = proc.getInputStream();
+            inErr = proc.getErrorStream();
             CmdExecPlugin_j8_unix pOut = new CmdExecPlugin_j8_unix(inStd, stdBuf, 262144);
             CmdExecPlugin_j8_unix pErr = new CmdExecPlugin_j8_unix(inErr, errBuf, 131072);
             Thread tOut = startPump(pOut);
@@ -156,6 +158,9 @@ public final class CmdExecPlugin_j8_unix implements Runnable {
                 closeQuietly(inStd);
                 closeQuietly(inErr);
                 joinReaders(tOut, tErr, 50L);
+            } else {
+                closeQuietly(inStd);
+                closeQuietly(inErr);
             }
 
             byte[] stdBytes = snapshot(stdBuf);
@@ -174,6 +179,8 @@ public final class CmdExecPlugin_j8_unix implements Runnable {
             if (proc != null && proc.isAlive()) {
                 try { proc.destroyForcibly(); } catch (Throwable ignored) {}
             }
+            closeQuietly(inStd);
+            closeQuietly(inErr);
             setErr(out, "exec_failed", String.valueOf(t));
         }
     }

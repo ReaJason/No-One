@@ -84,4 +84,40 @@ func TestJavaScriptedPluginsCRUDAndIdempotentImport(t *testing.T) {
 	if err := st.DeleteJavaScriptedPlugin(ctx, "sp_missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("delete missing err = %v, want ErrNotFound", err)
 	}
+
+	// Overwrite import updates existing records (preserving CreatedAt) and inserts new ones.
+	imp2, upd2, ext2, err := st.ImportJavaScriptedPluginsOpt(ctx, []JavaScriptedPluginRecord{
+		{
+			ID:             "sp_alpha",
+			Name:           "Alpha Overwritten",
+			Description:    "Updated desc",
+			Source:         `return "alpha-v2";`,
+			Method:         "run",
+			ParentSpecJSON: `{"kind":"jdk_only"}`,
+			TargetRelease:  21,
+			ArgsSchemaJSON: `[]`,
+			CreatedAt:      "2026-12-27T00:00:00Z",
+			UpdatedAt:      "2026-12-27T00:00:00Z",
+		},
+		{
+			ID:        "sp_gamma",
+			Name:      "Gamma New",
+			Source:    `return "gamma";`,
+			CreatedAt: "2026-12-27T00:00:01Z",
+			UpdatedAt: "2026-12-27T00:00:01Z",
+		},
+	}, true)
+	if err != nil {
+		t.Fatalf("ImportJavaScriptedPluginsOpt(overwrite=true): %v", err)
+	}
+	if imp2 != 1 || upd2 != 1 || ext2 != 0 {
+		t.Fatalf("ImportJavaScriptedPluginsOpt = (%d, %d, %d), want (1, 1, 0)", imp2, upd2, ext2)
+	}
+	gotAlpha, err := st.GetJavaScriptedPlugin(ctx, "sp_alpha")
+	if err != nil {
+		t.Fatalf("GetJavaScriptedPlugin(sp_alpha): %v", err)
+	}
+	if gotAlpha.Name != "Alpha Overwritten" || gotAlpha.Source != `return "alpha-v2";` || gotAlpha.TargetRelease != 21 || gotAlpha.CreatedAt != rec1.CreatedAt {
+		t.Fatalf("overwritten record mismatch: %+v (want CreatedAt=%q)", gotAlpha, rec1.CreatedAt)
+	}
 }

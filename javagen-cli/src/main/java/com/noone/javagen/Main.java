@@ -1138,7 +1138,7 @@ public class Main {
         if ("spring_webflux_handler_method".equals(comp) || "spring_webflux_handler_function".equals(comp)
                 || "raw_websocket".equals(comp) || "jakarta_raw_websocket".equals(comp)) {
             if (pat.isEmpty() || "/*".equals(pat)) {
-                return isRawWebSocketComponent(comp) ? "/ws" : "/noone";
+                return isRawWebSocketComponent(comp) ? "/ws" : "/healthz";
             }
             return pat.startsWith("/") ? pat : "/" + pat;
         }

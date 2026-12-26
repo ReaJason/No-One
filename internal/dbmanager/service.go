@@ -1719,7 +1719,7 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 		family, _, _ = m.resolveConnectionFamily(conn, sess)
 		startedTx := false
 		usedSavepoint := false
-		const spName = "noone_mutate_batch"
+		const spName = "sp_mut_batch"
 		spCreateSQL, spRollbackSQL, spReleaseSQL := savepointSQL(family, spName)
 
 		if sess.Transaction == "active" {

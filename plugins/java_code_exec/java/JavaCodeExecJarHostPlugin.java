@@ -33,7 +33,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
- * NoOne JAR host plugin (java.code_exec.jar.host v1.0.0) backing java.jar v1.0.0.
+ * JAR host plugin (java.code_exec.jar.host v1.0.0) backing java.jar v1.0.0.
  *
  * Single top-level class, Java 1.5 compatible (major 49.0), zero inner/anonymous/synthetic classes.
  */
@@ -447,10 +447,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         }
         String parentKind = argString(args, "parent_kind", "jdk_only").trim().toLowerCase();
         if (parentKind.length() == 0) parentKind = "jdk_only";
-        String parentJarId = argString(args, "parent_jar_id", "").trim();
-        if (parentJarId.length() == 0) {
-            parentJarId = argString(args, "parent_jar_ids", "").trim();
-        }
+        String parentJarId = extractParentJarIdsCsv(args);
         String parentLoaderId = argString(args, "parent_loader_id", "").trim();
         String parentRef = "loader".equals(parentKind) ? parentLoaderId : parentJarId;
         ClassLoader parent = resolveParent(host, parentKind, parentRef, allowedRootsRaw, out);
@@ -579,10 +576,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         }
         String parentKind = argString(args, "parent_kind", "jdk_only").trim().toLowerCase();
         if (parentKind.length() == 0) parentKind = "jdk_only";
-        String parentJarId = argString(args, "parent_jar_id", "").trim();
-        if (parentJarId.length() == 0) {
-            parentJarId = argString(args, "parent_jar_ids", "").trim();
-        }
+        String parentJarId = extractParentJarIdsCsv(args);
         String parentLoaderId = argString(args, "parent_loader_id", "").trim();
         String parentRef = "loader".equals(parentKind) ? parentLoaderId : parentJarId;
         ClassLoader parent = resolveParent(host, parentKind, parentRef, allowedRootsRaw, out);
@@ -742,6 +736,10 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         String jarPath = meta.length > 3 ? String.valueOf(meta[3]) : "";
         String loadedSha = meta.length > 4 && meta[4] != null ? String.valueOf(meta[4]).trim().toLowerCase() : "";
         String allowedRootsRaw = extractAllowedRoots(args);
+        if (hasAllowedRoots(allowedRootsRaw)) {
+            ClassLoader targetLoader = meta[0] instanceof ClassLoader ? (ClassLoader) meta[0] : null;
+            if (!checkJarAllowedRoots(host, targetJarId, targetLoader, allowedRootsRaw, out)) return;
+        }
         int offset = Math.max(0, parseInt(argString(args, "offset", "0"), 0));
         int maxBytes = parseInt(argString(args, "max_bytes", "262144"), 262144);
         if (maxBytes <= 0) maxBytes = 262144;
@@ -1039,17 +1037,38 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
                 }
             }
         } finally {
-            if (hostCapture) {
-                captureSnap = finishHostStreamCapture(host, hostCaptureSlot);
-            } else if (localCapture) {
-                try { if (localCapOut != null) localCapOut.flush(); } catch (Throwable ignored) {}
-                try { if (localCapErr != null) localCapErr.flush(); } catch (Throwable ignored) {}
-                byte[] ob = localOutBuf != null ? localOutBuf.toByteArray() : new byte[0];
-                byte[] eb = localErrBuf != null ? localErrBuf.toByteArray() : new byte[0];
-                captureSnap = new Object[]{ob, eb, Integer.valueOf(ob.length), Integer.valueOf(eb.length)};
-                try { System.setOut(localOrigOut); } catch (Throwable ignored) {}
-                try { System.setErr(localOrigErr); } catch (Throwable ignored) {}
-                try { LOCAL_CAPTURE_LOCK.unlock(); } catch (Throwable ignored) {}
+            try {
+                if (hostCapture) {
+                    captureSnap = finishHostStreamCapture(host, hostCaptureSlot);
+                } else if (localCapture) {
+                    try { if (localCapOut != null) localCapOut.flush(); } catch (Throwable ignored) {}
+                    try { if (localCapErr != null) localCapErr.flush(); } catch (Throwable ignored) {}
+                    int outTotal = 0;
+                    int errTotal = 0;
+                    byte[] ob = new byte[0];
+                    byte[] eb = new byte[0];
+                    if (localOutBuf != null) {
+                        synchronized (localOutBuf) {
+                            outTotal = localOutBuf.size();
+                            ob = snapshotCapped(localOutBuf, MAX_STREAM_CAPTURE_BYTES);
+                        }
+                    }
+                    if (localErrBuf != null) {
+                        synchronized (localErrBuf) {
+                            errTotal = localErrBuf.size();
+                            eb = snapshotCapped(localErrBuf, MAX_STREAM_CAPTURE_BYTES);
+                        }
+                    }
+                    captureSnap = new Object[]{ob, eb, Integer.valueOf(outTotal), Integer.valueOf(errTotal)};
+                }
+            } finally {
+                if (localCapture) {
+                    try { System.setOut(localOrigOut); } catch (Throwable ignored) {}
+                    try { System.setErr(localOrigErr); } catch (Throwable ignored) {}
+                    try { LOCAL_CAPTURE_LOCK.unlock(); } catch (Throwable ignored) {}
+                }
+                localOutBuf = null;
+                localErrBuf = null;
             }
         }
 
@@ -1118,6 +1137,18 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             return new byte[0];
         }
         return (byte[]) snap[index];
+    }
+
+    private static byte[] snapshotCapped(ByteArrayOutputStream buf, int cap) {
+        if (buf == null) return new byte[0];
+        synchronized (buf) {
+            int total = buf.size();
+            if (total <= cap) return buf.toByteArray();
+            byte[] raw = buf.toByteArray();
+            byte[] cut = new byte[cap];
+            System.arraycopy(raw, 0, cut, 0, cap);
+            return cut;
+        }
     }
 
     private static int captureSnapshotTotal(Object[] snap, int index, int fallback) {
@@ -1346,6 +1377,48 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         return stringVal(v);
     }
 
+    private static String extractParentJarIdsCsv(Map args) {
+        if (args == null) return "";
+        String ids = normalizeParentJarIdsValue(args.get("parent_jar_id"));
+        if (ids.length() == 0) {
+            ids = normalizeParentJarIdsValue(args.get("parent_jar_ids"));
+        }
+        return ids;
+    }
+
+    private static String normalizeParentJarIdsValue(Object value) {
+        if (value == null) return "";
+        List ids = new ArrayList();
+        if (value instanceof List) {
+            List items = (List) value;
+            for (int i = 0; i < items.size(); i++) {
+                addSplitParentJarIds(ids, stringVal(items.get(i)));
+            }
+        } else if (value instanceof Object[]) {
+            Object[] items = (Object[]) value;
+            for (int i = 0; i < items.length; i++) {
+                addSplitParentJarIds(ids, stringVal(items[i]));
+            }
+        } else {
+            addSplitParentJarIds(ids, stringVal(value));
+        }
+        StringBuffer out = new StringBuffer();
+        for (int i = 0; i < ids.size(); i++) {
+            if (i > 0) out.append(',');
+            out.append(String.valueOf(ids.get(i)));
+        }
+        return out.toString();
+    }
+
+    private static void addSplitParentJarIds(List ids, String raw) {
+        if (raw == null) return;
+        String[] parts = raw.split("[,\\r\\n]+");
+        for (int i = 0; i < parts.length; i++) {
+            String item = parts[i].trim();
+            if (item.length() > 0 && !ids.contains(item)) ids.add(item);
+        }
+    }
+
     private static boolean hasAllowedRoots(String allowedRootsRaw) {
         if (allowedRootsRaw == null) return false;
         String[] lines = allowedRootsRaw.split("\\r?\\n");
@@ -1511,34 +1584,60 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
     }
 
     private static ClassLoader resolveParent(Object host, String kind, String parentRef, String allowedRootsRaw, Map out) {
-        if (("jar".equalsIgnoreCase(kind) || "jars".equalsIgnoreCase(kind)) && parentRef != null && parentRef.trim().length() > 0 && hasAllowedRoots(allowedRootsRaw)) {
-            String[] parts = parentRef.split("[,\\r\\n]+");
-            for (int i = 0; i < parts.length; i++) {
-                String singleId = parts[i].trim();
-                if (singleId.length() == 0) continue;
-                Object[] jHolder = new Object[1];
-                if (host.equals(new Object[]{"get_jar", singleId, jHolder}) && jHolder[0] instanceof Object[]) {
-                    Object[] meta = (Object[]) jHolder[0];
-                    if (meta.length > 3 && "disk".equals(String.valueOf(meta[1]))) {
-                        String diskPath = String.valueOf(meta[3]);
-                        if (canonicalizeWithinAllowedRoots(diskPath, allowedRootsRaw) == null) {
-                            setErr(out, "path_not_allowed", "parent JAR handle path outside allowed_roots: " + singleId);
-                            return null;
-                        }
-                    }
-                }
+        boolean jarParent = "jar".equalsIgnoreCase(kind) || "jars".equalsIgnoreCase(kind);
+        boolean rootsRestricted = hasAllowedRoots(allowedRootsRaw);
+        boolean hostChecked = false;
+        if (host == null) {
+            setErr(out, rootsRestricted && jarParent ? "path_not_allowed" : "host_not_bound",
+                    "JAR host is not bound for parent resolution");
+            return null;
+        }
+        if (jarParent && rootsRestricted && parentRef != null && parentRef.trim().length() > 0) {
+            Object[] checkErr = new Object[1];
+            boolean checked = false;
+            try {
+                checked = host.equals(new Object[]{"check_jar_allowed_roots", parentRef, allowedRootsRaw, checkErr});
+            } catch (Throwable ignored) {}
+            if (checked) {
+                hostChecked = true;
+            } else if (checkErr[0] != null) {
+                setErrFromRaw(out, stringVal(checkErr[0]), "path_not_allowed");
+                return null;
             }
         }
         Object[] holder = new Object[1];
         Object[] errHolder = new Object[1];
-        boolean ok = host.equals(new Object[]{"resolve_parent_loader", kind, parentRef, holder, errHolder});
+        boolean ok;
+        if (rootsRestricted) {
+            ok = host.equals(new Object[]{"resolve_parent_loader", kind, parentRef, allowedRootsRaw, holder, errHolder});
+            if (!ok && errHolder[0] == null && holder[0] == null && !jarParent && !"loader".equals(kind)) {
+                ok = host.equals(new Object[]{"resolve_parent_loader", kind, parentRef, holder, errHolder});
+            }
+        } else {
+            ok = host.equals(new Object[]{"resolve_parent_loader", kind, parentRef, holder, errHolder});
+        }
         if (!ok || !(holder[0] instanceof ClassLoader)) {
-            String rawErr = errHolder[0] != null ? String.valueOf(errHolder[0]) : "handle_not_found:failed to resolve parent loader";
+            String rawErr = errHolder[0] != null
+                    ? String.valueOf(errHolder[0])
+                    : (rootsRestricted
+                            ? "path_not_allowed:failed to verify parent loader against allowed_roots"
+                            : "handle_not_found:failed to resolve parent loader");
             int colon = rawErr.indexOf(':');
             setErr(out, colon > 0 ? rawErr.substring(0, colon) : "invalid_argument", colon > 0 ? rawErr.substring(colon + 1) : rawErr);
             return null;
         }
-        return (ClassLoader) holder[0];
+        ClassLoader resolved = (ClassLoader) holder[0];
+        if (rootsRestricted && (jarParent || "loader".equals(kind))) {
+            if (jarParent && !hostChecked && !checkHostJarChainAllowedRoots(host, parentRef, allowedRootsRaw, out)) {
+                return null;
+            }
+            Object[] localErr = new Object[1];
+            if (!checkLocalAncestorAllowedRoots(resolved, allowedRootsRaw, localErr)) {
+                setErrFromRaw(out, stringVal(localErr[0]), "path_not_allowed");
+                return null;
+            }
+        }
+        return resolved;
     }
 
     private static JavaCodeExecJarHostPlugin getJarLoader(Object host, String jarId, String allowedRootsRaw, Map out) {
@@ -1556,19 +1655,186 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             return null;
         }
         Object[] meta = (Object[]) holder[0];
-        if (hasAllowedRoots(allowedRootsRaw) && meta.length > 3 && "disk".equals(String.valueOf(meta[1]))) {
-            String diskPath = String.valueOf(meta[3]);
-            if (canonicalizeWithinAllowedRoots(diskPath, allowedRootsRaw) == null) {
-                setErr(out, "path_not_allowed", "JAR handle path outside allowed_roots: " + jarId);
-                return null;
-            }
-        }
         Object loader = meta[0];
         if (!(loader instanceof JavaCodeExecJarHostPlugin)) {
             setErr(out, "handle_not_found", "JAR loader unavailable: " + jarId);
             return null;
         }
+        if (hasAllowedRoots(allowedRootsRaw)
+                && !checkJarAllowedRoots(host, jarId, (ClassLoader) loader, allowedRootsRaw, out)) {
+            return null;
+        }
         return (JavaCodeExecJarHostPlugin) loader;
+    }
+
+    private static boolean checkJarAllowedRoots(Object host, String jarId, ClassLoader loader,
+            String allowedRootsRaw, Map out) {
+        if (!hasAllowedRoots(allowedRootsRaw)) return true;
+        boolean hostVerified = false;
+        if (host != null && jarId != null && jarId.length() > 0) {
+            Object[] hostErr = new Object[1];
+            boolean ok = false;
+            try {
+                ok = host.equals(new Object[]{"check_jar_allowed_roots", jarId, allowedRootsRaw, hostErr});
+            } catch (Throwable ignored) {}
+            if (ok) {
+                hostVerified = true;
+            } else if (hostErr[0] != null) {
+                setErrFromRaw(out, stringVal(hostErr[0]), "path_not_allowed");
+                return false;
+            } else if (!checkHostJarChainAllowedRoots(host, jarId, allowedRootsRaw, out)) {
+                return false;
+            }
+        }
+        if (loader != null) {
+            Object[] localErr = new Object[1];
+            if (checkLocalAncestorAllowedRoots(loader, allowedRootsRaw, localErr)) {
+                return true;
+            }
+            if (localErr[0] != null) {
+                setErrFromRaw(out, stringVal(localErr[0]), "path_not_allowed");
+            } else {
+                setErr(out, "path_not_allowed", "unable to verify JAR ancestor allowed_roots: " + String.valueOf(jarId));
+            }
+            return false;
+        }
+        if (hostVerified) return true;
+        setErr(out, "path_not_allowed", "unable to verify JAR ancestor allowed_roots: " + String.valueOf(jarId));
+        return false;
+    }
+
+    private static boolean checkHostJarChainAllowedRoots(Object host, String jarIdCsv, String allowedRootsRaw, Map out) {
+        if (host == null) return true;
+        List ids = new ArrayList();
+        if (jarIdCsv != null) {
+            String[] parts = jarIdCsv.split("[,\\r\\n]+");
+            for (int i = 0; i < parts.length; i++) {
+                String item = parts[i].trim();
+                if (item.length() > 0 && !ids.contains(item)) ids.add(item);
+            }
+        }
+        List visited = new ArrayList();
+        for (int i = 0; i < ids.size(); i++) {
+            if (!checkHostJarChainNode(host, (String) ids.get(i), allowedRootsRaw, out, visited, 0)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean checkHostJarChainNode(Object host, String singleId, String allowedRootsRaw,
+            Map out, List visited, int depth) {
+        if (singleId == null || singleId.length() == 0 || visited.contains(singleId)) return true;
+        if (depth > 16) {
+            setErr(out, "path_not_allowed", "JAR parent chain exceeds depth limit: " + singleId);
+            return false;
+        }
+        visited.add(singleId);
+        Object[] holder = new Object[1];
+        boolean found = false;
+        try { found = host.equals(new Object[]{"get_jar", singleId, holder}); } catch (Throwable ignored) {}
+        if (!found || !(holder[0] instanceof Object[])) return true;
+        Object[] meta = (Object[]) holder[0];
+        if (meta.length > 3 && "disk".equals(String.valueOf(meta[1]))) {
+            String diskPath = String.valueOf(meta[3]);
+            if (canonicalizeWithinAllowedRoots(diskPath, allowedRootsRaw) == null) {
+                setErr(out, "path_not_allowed", "disk JAR path outside allowed_roots: " + singleId);
+                return false;
+            }
+        }
+        if (meta.length > 11 && meta[11] != null) {
+            String[] parents = String.valueOf(meta[11]).split("[,\\r\\n]+");
+            for (int i = 0; i < parents.length; i++) {
+                String parentId = parents[i].trim();
+                if (parentId.length() == 0) continue;
+                if (!checkHostJarChainNode(host, parentId, allowedRootsRaw, out, visited, depth + 1)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean checkLocalAncestorAllowedRoots(ClassLoader loader, String allowedRootsRaw, Object[] errHolder) {
+        ArrayList visited = new ArrayList();
+        return checkLocalAncestorAllowedRootsNode(loader, allowedRootsRaw, errHolder, visited, 0);
+    }
+
+    private static boolean checkLocalAncestorAllowedRootsNode(ClassLoader loader, String allowedRootsRaw,
+            Object[] errHolder, ArrayList visited, int depth) {
+        if (loader == null) return true;
+        if (visited.contains(loader)) return true;
+        if (depth >= 16) {
+            if (errHolder != null && errHolder.length > 0) {
+                errHolder[0] = "path_not_allowed:JAR parent chain exceeds depth limit";
+            }
+            return false;
+        }
+        visited.add(loader);
+        if (loader instanceof JavaCodeExecJarHostPlugin) {
+            JavaCodeExecJarHostPlugin jar = (JavaCodeExecJarHostPlugin) loader;
+            if ("disk".equals(jar.mode)) {
+                String diskPath = "";
+                try {
+                    if (jar.diskZip != null) diskPath = jar.diskZip.getName();
+                } catch (Throwable ignored) {}
+                if (canonicalizeWithinAllowedRoots(diskPath, allowedRootsRaw) == null) {
+                    if (errHolder != null && errHolder.length > 0) {
+                        errHolder[0] = "path_not_allowed:disk JAR path outside allowed_roots: " + String.valueOf(jar.jarId);
+                    }
+                    return false;
+                }
+            }
+        }
+        ClassLoader parent = null;
+        try {
+            parent = loader.getParent();
+        } catch (Throwable ignored) {
+            parent = null;
+        }
+        if (!checkLocalAncestorAllowedRootsNode(parent, allowedRootsRaw, errHolder, visited, depth + 1)) {
+            return false;
+        }
+        Object[] delegates = compositeDelegatesOf(loader);
+        for (int i = 0; delegates != null && i < delegates.length; i++) {
+            if (delegates[i] instanceof ClassLoader
+                    && !checkLocalAncestorAllowedRootsNode((ClassLoader) delegates[i], allowedRootsRaw,
+                            errHolder, visited, depth + 1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static Object[] compositeDelegatesOf(ClassLoader loader) {
+        Class cur = loader.getClass();
+        while (cur != null && cur != Object.class) {
+            try {
+                Field f = cur.getDeclaredField("compositeDelegates");
+                f.setAccessible(true);
+                Object v = f.get(loader);
+                if (v instanceof ClassLoader[]) return (ClassLoader[]) v;
+                if (v instanceof Object[]) return (Object[]) v;
+                return null;
+            } catch (NoSuchFieldException ignored) {
+                cur = cur.getSuperclass();
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static void setErrFromRaw(Map out, String rawErr, String fallbackCode) {
+        String raw = rawErr == null ? "" : rawErr;
+        int colon = raw.indexOf(':');
+        if (colon > 0) {
+            String code = raw.substring(0, colon);
+            String msg = raw.substring(colon + 1);
+            setErr(out, code.length() > 0 ? code : fallbackCode, msg.length() > 0 ? msg : raw);
+        } else {
+            setErr(out, fallbackCode, raw.length() > 0 ? raw : fallbackCode);
+        }
     }
 
     private static void buildLogicalIndex(List rawNames, boolean multiRelease, int jvmFeat, Map logicalMap, List classes, List resources) {

@@ -1,7 +1,3 @@
-// NoOne Site Database Inspector Plugin (db.inspector v1.0.0) for Classic ASP (Strict ES3 JScript).
-// Read-only, best-effort discovery of Application/Session connection strings, environment variables,
-// webroot config files (global.asa, web.config, conn.asp, config.asp, *.udl), and local DB files.
-
 if (action === "close") { return true; }
 if (action !== "exec") { return false; }
 

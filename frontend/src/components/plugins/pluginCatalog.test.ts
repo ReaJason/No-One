@@ -356,3 +356,46 @@ test('extractPluginResultOk recognizes lazy summary failure metadata', () => {
   );
   assert.deepEqual(extractPluginResultOk({ ok: '1' }), { ok: true });
 });
+
+test('getCustomPlugins excludes script: prefixed scripted plugin history entries', () => {
+  const custom = getCustomPlugins(
+    {
+      runtime: 'java',
+      cache_mode: 'memory',
+      cache_count: 2,
+      cache_cap: 16,
+      cache_bytes: 30,
+      cache_max_bytes: 2097152,
+      max_payload_bytes: 262144,
+      builtins: [],
+      plugins: [
+        { PluginID: 'script:sp_leak', PluginVer: '1.0.0', Hits: 1, SizeBytes: 10, SHA256Hex: '' },
+        { PluginID: 'custom.echo', PluginVer: '2.0.0', Hits: 1, SizeBytes: 20, SHA256Hex: '' },
+      ],
+    },
+    [
+      {
+        id: 'h1',
+        site_id: 's1',
+        action: 'exec',
+        plugin_id: 'script:sp_demo',
+        plugin_ver: '1.0.0',
+        duration_ms: 12,
+        created_at: '2026-12-26T00:00:00Z',
+      },
+      {
+        id: 'h2',
+        site_id: 's1',
+        action: 'exec',
+        plugin_id: 'custom.old',
+        plugin_ver: '1.0.0',
+        duration_ms: 5,
+        created_at: '2026-12-26T00:00:01Z',
+      },
+    ]
+  );
+  assert.deepEqual(
+    custom.map((item) => item.pluginId),
+    ['custom.echo', 'custom.old']
+  );
+});

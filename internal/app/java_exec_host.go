@@ -209,6 +209,7 @@ func (s *Service) ensureCachedPluginClientLocked(site *store.Site, kh string) *c
 			loadedJarBytes:    make(map[string][]byte),
 			loadedJarSHA:      make(map[string]string),
 			loadedJarDiskPath: make(map[string]string),
+			loadedJarMeta:     make(map[string]*loadedJarMeta),
 			pendingJarUploads: make(map[string]*pendingJarUploadSession),
 		}
 		s.pluginClients[site.ID] = cur
@@ -227,6 +228,9 @@ func (s *Service) ensureCachedPluginClientLocked(site *store.Site, kh string) *c
 	}
 	if cur.loadedJarDiskPath == nil {
 		cur.loadedJarDiskPath = make(map[string]string)
+	}
+	if cur.loadedJarMeta == nil {
+		cur.loadedJarMeta = make(map[string]*loadedJarMeta)
 	}
 	if cur.pendingJarUploads == nil {
 		cur.pendingJarUploads = make(map[string]*pendingJarUploadSession)
@@ -358,8 +362,8 @@ func (s *Service) invokeJavaExecHost(
 	if err != nil {
 		return nil, err
 	}
+	kh := hex.EncodeToString(keys.Magic[:])
 	if hid := strings.TrimSpace(ntlv.ScalarString(resp.Data["host_id"])); hid != "" {
-		kh := hex.EncodeToString(keys.Magic[:])
 		s.mu.Lock()
 		cur := s.ensureCachedPluginClientLocked(site, kh)
 		if cur.codeExecHostID != "" && cur.codeExecHostID != hid {
@@ -367,10 +371,20 @@ func (s *Service) invokeJavaExecHost(
 			clear(cur.loadedJarBytes)
 			clear(cur.loadedJarSHA)
 			clear(cur.loadedJarDiskPath)
+			clear(cur.loadedJarMeta)
 			closeAndClearPendingJarUploadsLocked(cur)
 		}
 		cur.codeExecHostID = hid
 		s.mu.Unlock()
+	}
+	if resp.OK && strings.EqualFold(strings.TrimSpace(ntlv.ScalarString(args["action"])), "probe") {
+		probeMap := ntlvStringMap(resp.Data)
+		if probeMap["ok"] != "0" {
+			s.mu.Lock()
+			_ = s.ensureCachedPluginClientLocked(site, kh)
+			s.mu.Unlock()
+			s.rememberSiteProbedJakarta(site.ID, probeMap)
+		}
 	}
 	return resp, nil
 }
@@ -581,27 +595,73 @@ func (s *Service) lookupLoadedJarSHA(siteID, jarID string) string {
 	return ""
 }
 
-const memoryJarSentinelPath = ":memory:"
+const (
+	memoryJarSentinelPath = ":memory:"
+	maxJarParentWalkDepth = 16
+)
 
-func (s *Service) rememberLoadedJarMeta(site *store.Site, keys envelope.DerivedKeys, jarID, sha, diskPath string) {
-	if jarID == "" || sha == "" {
+type hostJarGraphEntry struct {
+	jarID        string
+	mode         string
+	path         string
+	sha256       string
+	parentJarIDs []string
+}
+
+func parseJarParentIDsFromMap(entry map[string]any) []string {
+	var list []string
+	switch raw := entry["parent_jar_ids"].(type) {
+	case []any:
+		for _, item := range raw {
+			if s := strings.TrimSpace(ntlv.ScalarString(item)); s != "" {
+				list = append(list, s)
+			}
+		}
+	case []string:
+		list = append(list, raw...)
+	default:
+		if s := strings.TrimSpace(ntlv.ScalarString(raw)); s != "" {
+			list = append(list, s)
+		}
+	}
+	return javaexec.SplitJarIDRefs(ntlv.ScalarString(entry["parent_jar_id"]), list)
+}
+
+func (s *Service) rememberLoadedJarMeta(site *store.Site, keys envelope.DerivedKeys, jarID, sha, diskPath string, parentJarIDs []string) {
+	if jarID == "" {
 		return
 	}
+	normSHA := strings.ToLower(strings.TrimSpace(sha))
+	parents := javaexec.SplitJarIDRefs("", parentJarIDs)
 	kh := hex.EncodeToString(keys.Magic[:])
 	s.mu.Lock()
 	cur := s.ensureCachedPluginClientLocked(site, kh)
-	cur.loadedJarSHA[jarID] = strings.ToLower(strings.TrimSpace(sha))
+	if normSHA != "" {
+		cur.loadedJarSHA[jarID] = normSHA
+	}
 	if diskPath != "" {
 		cur.loadedJarDiskPath[jarID] = diskPath
 	}
+	meta := cur.loadedJarMeta[jarID]
+	if meta == nil {
+		meta = &loadedJarMeta{}
+		cur.loadedJarMeta[jarID] = meta
+	}
+	if normSHA != "" {
+		meta.sha256 = normSHA
+	}
+	if diskPath != "" {
+		meta.diskPath = diskPath
+	}
+	meta.parentJarIDs = parents
 	s.mu.Unlock()
 }
 
 func (s *Service) rememberLoadedJarBytes(site *store.Site, keys envelope.DerivedKeys, jarID string, raw []byte, sha string) {
-	s.rememberLoadedJarBytesWithSource(site, keys, jarID, raw, sha, "")
+	s.rememberLoadedJarBytesWithSource(site, keys, jarID, raw, sha, "", nil)
 }
 
-func (s *Service) rememberLoadedJarBytesWithSource(site *store.Site, keys envelope.DerivedKeys, jarID string, raw []byte, sha, sourcePath string) {
+func (s *Service) rememberLoadedJarBytesWithSource(site *store.Site, keys envelope.DerivedKeys, jarID string, raw []byte, sha, sourcePath string, parentJarIDs []string) {
 	if jarID == "" || len(raw) == 0 || len(raw) > javaexec.MaxJARMemoryBytes {
 		return
 	}
@@ -612,9 +672,24 @@ func (s *Service) rememberLoadedJarBytesWithSource(site *store.Site, keys envelo
 	if sha == "" {
 		sha = javaexec.SHA256Hex(raw)
 	}
-	cur.loadedJarSHA[jarID] = strings.ToLower(strings.TrimSpace(sha))
+	normSHA := strings.ToLower(strings.TrimSpace(sha))
+	cur.loadedJarSHA[jarID] = normSHA
 	if sourcePath != "" {
 		cur.loadedJarDiskPath[jarID] = sourcePath
+	}
+	meta := cur.loadedJarMeta[jarID]
+	if meta == nil && (sourcePath != "" || parentJarIDs != nil) {
+		meta = &loadedJarMeta{}
+		cur.loadedJarMeta[jarID] = meta
+	}
+	if meta != nil {
+		meta.sha256 = normSHA
+		if sourcePath != "" {
+			meta.diskPath = sourcePath
+		}
+		if parentJarIDs != nil {
+			meta.parentJarIDs = javaexec.SplitJarIDRefs("", parentJarIDs)
+		}
 	}
 	s.mu.Unlock()
 }
@@ -625,43 +700,197 @@ func (s *Service) forgetLoadedJarBytes(siteID, jarID string) {
 		delete(cur.loadedJarBytes, jarID)
 		delete(cur.loadedJarSHA, jarID)
 		delete(cur.loadedJarDiskPath, jarID)
+		delete(cur.loadedJarMeta, jarID)
 	}
 	s.mu.Unlock()
 }
 
 func (s *Service) checkCachedDiskJarAllowedRoots(siteID, jarID string, allowedRoots []string) error {
-	if len(allowedRoots) == 0 || siteID == "" || jarID == "" {
+	if len(allowedRoots) == 0 || siteID == "" || strings.TrimSpace(jarID) == "" {
 		return nil
 	}
 	s.mu.Lock()
-	var diskPath string
-	if cur := s.pluginClients[siteID]; cur != nil {
-		diskPath = cur.loadedJarDiskPath[jarID]
-	}
-	s.mu.Unlock()
-	if diskPath == "" || diskPath == memoryJarSentinelPath {
+	defer s.mu.Unlock()
+	cur := s.pluginClients[siteID]
+	if cur == nil {
 		return nil
 	}
-	return javaexec.CheckAllowedRoots(diskPath, allowedRoots)
+	visited := make(map[string]bool)
+	var walk func(id string, depth int) error
+	walk = func(id string, depth int) error {
+		id = strings.TrimSpace(id)
+		if id == "" || visited[id] {
+			return nil
+		}
+		if depth > maxJarParentWalkDepth {
+			return &javaexec.Error{Code: "path_not_allowed", Message: "path outside allowed_roots: parent JAR chain depth exceeds limit"}
+		}
+		visited[id] = true
+		diskPath := cur.loadedJarDiskPath[id]
+		meta := cur.loadedJarMeta[id]
+		if diskPath == "" && meta != nil {
+			diskPath = meta.diskPath
+		}
+		if diskPath != "" && diskPath != memoryJarSentinelPath {
+			if err := javaexec.CheckAllowedRoots(diskPath, allowedRoots); err != nil {
+				return err
+			}
+		}
+		if meta != nil {
+			for _, pid := range meta.parentJarIDs {
+				if err := walk(pid, depth+1); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return walk(jarID, 0)
 }
 
 func (s *Service) isKnownAllowedJarHandle(siteID, jarID string, allowedRoots []string) bool {
 	if len(allowedRoots) == 0 {
 		return true
 	}
-	s.mu.Lock()
-	var diskPath string
-	if cur := s.pluginClients[siteID]; cur != nil {
-		diskPath = cur.loadedJarDiskPath[jarID]
-	}
-	s.mu.Unlock()
-	if diskPath == "" {
+	if siteID == "" || strings.TrimSpace(jarID) == "" {
 		return false
 	}
-	if diskPath == memoryJarSentinelPath {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur := s.pluginClients[siteID]
+	if cur == nil {
+		return false
+	}
+	visited := make(map[string]bool)
+	var walk func(id string, depth int) bool
+	walk = func(id string, depth int) bool {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return false
+		}
+		if visited[id] {
+			return true
+		}
+		if depth > maxJarParentWalkDepth {
+			return false
+		}
+		visited[id] = true
+		meta := cur.loadedJarMeta[id]
+		if meta == nil {
+			return false
+		}
+		diskPath := cur.loadedJarDiskPath[id]
+		if diskPath == "" {
+			diskPath = meta.diskPath
+		}
+		if diskPath == "" {
+			return false
+		}
+		if diskPath != memoryJarSentinelPath {
+			if err := javaexec.CheckAllowedRoots(diskPath, allowedRoots); err != nil {
+				return false
+			}
+		}
+		for _, pid := range meta.parentJarIDs {
+			if !walk(pid, depth+1) {
+				return false
+			}
+		}
 		return true
 	}
-	return javaexec.CheckAllowedRoots(diskPath, allowedRoots) == nil
+	return walk(jarID, 0)
+}
+
+func (s *Service) refreshLoadedJarGraphFromList(site *store.Site, keys envelope.DerivedKeys, rawList []any) map[string]hostJarGraphEntry {
+	graph := make(map[string]hostJarGraphEntry, len(rawList))
+	for _, item := range rawList {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		jid := strings.TrimSpace(ntlv.ScalarString(entry["jar_id"]))
+		if jid == "" {
+			continue
+		}
+		mode := strings.ToLower(strings.TrimSpace(ntlv.ScalarString(entry["mode"])))
+		jarPath := strings.TrimSpace(ntlv.ScalarString(entry["path"]))
+		sha := strings.ToLower(strings.TrimSpace(ntlv.ScalarString(entry["sha256"])))
+		parentIDs := parseJarParentIDsFromMap(entry)
+		graph[jid] = hostJarGraphEntry{
+			jarID:        jid,
+			mode:         mode,
+			path:         jarPath,
+			sha256:       sha,
+			parentJarIDs: parentIDs,
+		}
+		sourceMarker := memoryJarSentinelPath
+		if mode == "disk" {
+			sourceMarker = jarPath
+		}
+		s.rememberLoadedJarMeta(site, keys, jid, sha, sourceMarker, parentIDs)
+	}
+	return graph
+}
+
+func (s *Service) checkJarGraphAllowedRoots(siteID, jarID string, graph map[string]hostJarGraphEntry, allowedRoots []string) error {
+	if len(allowedRoots) == 0 {
+		return nil
+	}
+	visited := make(map[string]bool)
+	var walk func(id string, depth int) error
+	walk = func(id string, depth int) error {
+		id = strings.TrimSpace(id)
+		if id == "" || visited[id] {
+			return nil
+		}
+		if depth > maxJarParentWalkDepth {
+			return &javaexec.Error{Code: "path_not_allowed", Message: "path outside allowed_roots: parent JAR chain depth exceeds limit"}
+		}
+		visited[id] = true
+		if info, ok := graph[id]; ok {
+			if info.mode == "disk" {
+				if err := javaexec.CheckAllowedRoots(info.path, allowedRoots); err != nil {
+					return err
+				}
+			}
+			for _, pid := range info.parentJarIDs {
+				if err := walk(pid, depth+1); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		// Fallback to cached metadata for an ancestor handle if it is no longer listed on host.
+		var diskPath string
+		var parentIDs []string
+		var hasMeta bool
+		s.mu.Lock()
+		if cur := s.pluginClients[siteID]; cur != nil {
+			diskPath = cur.loadedJarDiskPath[id]
+			if meta := cur.loadedJarMeta[id]; meta != nil {
+				hasMeta = true
+				if diskPath == "" {
+					diskPath = meta.diskPath
+				}
+				parentIDs = append([]string(nil), meta.parentJarIDs...)
+			}
+		}
+		s.mu.Unlock()
+		if diskPath != "" && diskPath != memoryJarSentinelPath {
+			if err := javaexec.CheckAllowedRoots(diskPath, allowedRoots); err != nil {
+				return err
+			}
+		} else if !hasMeta && diskPath == "" {
+			return &javaexec.Error{Code: "path_not_allowed", Message: "path outside allowed_roots: unable to verify ancestor JAR handle " + id}
+		}
+		for _, pid := range parentIDs {
+			if err := walk(pid, depth+1); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return walk(jarID, 0)
 }
 
 func (s *Service) lookupParentJarSHAFromHost(
@@ -690,32 +919,17 @@ func (s *Service) lookupParentJarSHAFromHost(
 		}
 	}
 	rawList, _ := resp.Data["jars"].([]any)
-	for _, item := range rawList {
-		entry, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		if strings.TrimSpace(ntlv.ScalarString(entry["jar_id"])) != trimmed {
-			continue
-		}
-		mode := strings.ToLower(strings.TrimSpace(ntlv.ScalarString(entry["mode"])))
-		jarPath := strings.TrimSpace(ntlv.ScalarString(entry["path"]))
-		sha := strings.ToLower(strings.TrimSpace(ntlv.ScalarString(entry["sha256"])))
-		sourceMarker := memoryJarSentinelPath
-		if mode == "disk" {
-			sourceMarker = jarPath
-			if len(allowedRoots) > 0 {
-				if cerr := javaexec.CheckAllowedRoots(jarPath, allowedRoots); cerr != nil {
-					return "", cerr
-				}
-			}
-		}
-		if sha != "" {
-			s.rememberLoadedJarMeta(site, keys, trimmed, sha, sourceMarker)
-		}
-		return sha, nil
+	graph := s.refreshLoadedJarGraphFromList(site, keys, rawList)
+	info, ok := graph[trimmed]
+	if !ok {
+		return "", &javaexec.Error{Code: "handle_not_found", Message: "JAR handle not found on host: " + trimmed}
 	}
-	return "", &javaexec.Error{Code: "handle_not_found", Message: "JAR handle not found on host: " + trimmed}
+	if len(allowedRoots) > 0 {
+		if cerr := s.checkJarGraphAllowedRoots(site.ID, trimmed, graph, allowedRoots); cerr != nil {
+			return "", cerr
+		}
+	}
+	return info.sha256, nil
 }
 
 func (s *Service) resolveParentJarSHAForSite(ctx context.Context, siteID, jarID string, allowedRoots []string) (string, error) {
@@ -1218,6 +1432,35 @@ func (s *Service) LoadJavaJAR(ctx context.Context, actor Actor, siteID string, i
 	if err != nil {
 		return nil, err
 	}
+	if len(allowedRoots) > 0 && (parent.Kind == "jar" || parent.Kind == "jars") {
+		for _, jid := range parent.EffectiveJarIDs() {
+			if cerr := s.checkCachedDiskJarAllowedRoots(site.ID, jid, allowedRoots); cerr != nil {
+				s.logActivityWithDetails(ctx, actor, actName, site.ID, jid, "deny", "path_not_allowed", &store.ActivityDetails{
+					Summary:    "JAR load parent JAR denied outside allowed_roots",
+					TargetPath: jid,
+					Params:     map[string]any{"action": action, "parent": parent},
+					AuthScope:  authScope,
+					Result:     errorResultDetails(cerr),
+					HighRisk:   true,
+				})
+				return nil, cerr
+			}
+			if !s.isKnownAllowedJarHandle(site.ID, jid, allowedRoots) {
+				if _, herr := s.lookupParentJarSHAFromHost(reqCtx, site, keys, pc, jid, allowedRoots); herr != nil {
+					code := errorCodeOf(herr)
+					s.logActivityWithDetails(ctx, actor, actName, site.ID, jid, decisionForJavaExecCode(code), code, &store.ActivityDetails{
+						Summary:    "JAR load parent JAR check failed",
+						TargetPath: jid,
+						Params:     map[string]any{"action": action, "parent": parent},
+						AuthScope:  authScope,
+						Result:     errorResultDetails(herr),
+						HighRisk:   true,
+					})
+					return nil, herr
+				}
+			}
+		}
+	}
 
 	layerArgs := map[string]any{
 		"parent_kind": []byte(parent.Kind),
@@ -1248,6 +1491,19 @@ func (s *Service) LoadJavaJAR(ctx context.Context, actor Actor, siteID string, i
 		p := strings.TrimSpace(in.Path)
 		if p == "" {
 			return nil, &javaexec.Error{Code: "invalid_argument", Message: "path is required for load_disk"}
+		}
+		if len(allowedRoots) > 0 {
+			if cerr := javaexec.CheckAllowedRoots(p, allowedRoots); cerr != nil {
+				s.logActivityWithDetails(ctx, actor, actName, site.ID, p, "deny", "path_not_allowed", &store.ActivityDetails{
+					Summary:    "JAR load path denied outside allowed_roots",
+					TargetPath: p,
+					Params:     map[string]any{"action": "load_disk", "path": p, "parent": parent},
+					AuthScope:  authScope,
+					Result:     errorResultDetails(cerr),
+					HighRisk:   true,
+				})
+				return nil, cerr
+			}
 		}
 		layerArgs["action"] = []byte("load_disk")
 		layerArgs["path"] = []byte(p)
@@ -1357,18 +1613,31 @@ func (s *Service) LoadJavaJAR(ctx context.Context, actor Actor, siteID string, i
 		status = "error"
 		errCode = firstNonEmpty(resp.ErrorCode, m["error_code"], "jar_load_failed")
 		errMsg = firstNonEmpty(resp.ErrorMessage, m["error_message"])
+		if errCode == "path_not_allowed" {
+			pErr := &javaexec.Error{Code: "path_not_allowed", Message: firstNonEmpty(errMsg, "path outside allowed_roots")}
+			s.logActivityWithDetails(ctx, actor, actName, site.ID, targetSummary, "deny", "path_not_allowed", &store.ActivityDetails{
+				Summary:    "JAR load denied outside allowed_roots",
+				TargetPath: targetSummary,
+				Params:     reqSummary,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(pErr),
+				HighRisk:   true,
+			})
+			return nil, pErr
+		}
 		trace.add("response", "error", "JAR load failed", map[string]any{"error_code": errCode, "error_message": errMsg})
 	} else {
 		remoteSHA := strings.ToLower(strings.TrimSpace(m["sha256"]))
+		loadedParents := javaexec.SplitJarIDRefs(m["parent_jar_id"], parent.EffectiveJarIDs())
 		switch {
 		case len(memRaw) > 0:
-			s.rememberLoadedJarBytesWithSource(site, keys, m["jar_id"], memRaw, remoteSHA, memoryJarSentinelPath)
+			s.rememberLoadedJarBytesWithSource(site, keys, m["jar_id"], memRaw, remoteSHA, memoryJarSentinelPath, loadedParents)
 		case len(pendingUploadRaw) > 0 && remoteSHA != "" && javaexec.SHA256Hex(pendingUploadRaw) == remoteSHA:
-			s.rememberLoadedJarBytesWithSource(site, keys, m["jar_id"], pendingUploadRaw, remoteSHA, memoryJarSentinelPath)
-		case (action == "load_memory" || action == "assemble_commit") && remoteSHA != "":
-			s.rememberLoadedJarMeta(site, keys, m["jar_id"], remoteSHA, memoryJarSentinelPath)
-		case action == "load_disk" && remoteSHA != "":
-			s.rememberLoadedJarMeta(site, keys, m["jar_id"], remoteSHA, firstNonEmpty(strings.TrimSpace(m["path"]), strings.TrimSpace(in.Path)))
+			s.rememberLoadedJarBytesWithSource(site, keys, m["jar_id"], pendingUploadRaw, remoteSHA, memoryJarSentinelPath, loadedParents)
+		case action == "load_memory" || action == "assemble_commit":
+			s.rememberLoadedJarMeta(site, keys, m["jar_id"], remoteSHA, memoryJarSentinelPath, loadedParents)
+		case action == "load_disk":
+			s.rememberLoadedJarMeta(site, keys, m["jar_id"], remoteSHA, firstNonEmpty(strings.TrimSpace(m["path"]), strings.TrimSpace(in.Path)), loadedParents)
 		}
 		targetSummary = firstNonEmpty(m["jar_id"], targetSummary)
 		trace.add("response", "success", "JAR handle mounted on host", map[string]any{"jar_id": m["jar_id"], "class_count": m["class_count"], "multi_release": m["multi_release"]})
@@ -1465,6 +1734,19 @@ func (s *Service) InspectJavaJAR(ctx context.Context, actor Actor, siteID string
 		return nil, err
 	}
 	defer call.cancel()
+	if strings.TrimSpace(in.JarID) != "" && action != "list_jars" && len(allowedRoots) > 0 && !s.isKnownAllowedJarHandle(call.site.ID, strings.TrimSpace(in.JarID), allowedRoots) {
+		if _, herr := s.lookupParentJarSHAFromHost(call.ctx, call.site, call.keys, call.sess, strings.TrimSpace(in.JarID), allowedRoots); herr != nil {
+			code := errorCodeOf(herr)
+			s.logActivityWithDetails(ctx, actor, actName, call.site.ID, strings.TrimSpace(in.JarID), decisionForJavaExecCode(code), code, &store.ActivityDetails{
+				Summary:    "JAR inspect denied or handle validation failed",
+				TargetPath: strings.TrimSpace(in.JarID),
+				Params:     params,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(herr),
+			})
+			return nil, herr
+		}
+	}
 	trace := newPluginRunTrace()
 	started := time.Now()
 	resp, err := s.invokeJavaExecHostLayer(call.ctx, call.site, call.keys, call.sess, javaexec.JARHostLayerID, javaexec.JARPluginVer, layerArgs, 15000)
@@ -1484,6 +1766,40 @@ func (s *Service) InspectJavaJAR(ctx context.Context, actor Actor, siteID string
 		status = "error"
 		errCode = firstNonEmpty(resp.ErrorCode, m["error_code"], "jar_inspect_failed")
 		errMsg = firstNonEmpty(resp.ErrorMessage, m["error_message"])
+		if errCode == "path_not_allowed" {
+			pErr := &javaexec.Error{Code: "path_not_allowed", Message: firstNonEmpty(errMsg, "path outside allowed_roots")}
+			target := firstNonEmpty(in.ClassName, in.ResourceName, in.JarID, action)
+			s.logActivityWithDetails(ctx, actor, actName, call.site.ID, target, "deny", "path_not_allowed", &store.ActivityDetails{
+				Summary:    "JAR inspect denied outside allowed_roots",
+				TargetPath: target,
+				Params:     params,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(pErr),
+			})
+			return nil, pErr
+		}
+	} else if action == "list_jars" {
+		if rawList, ok := resp.Data["jars"].([]any); ok {
+			graph := s.refreshLoadedJarGraphFromList(call.site, call.keys, rawList)
+			if len(allowedRoots) > 0 {
+				filtered := make([]any, 0, len(rawList))
+				for _, item := range rawList {
+					entry, ok := item.(map[string]any)
+					if !ok {
+						continue
+					}
+					jid := strings.TrimSpace(ntlv.ScalarString(entry["jar_id"]))
+					if jid == "" {
+						continue
+					}
+					if s.checkJarGraphAllowedRoots(call.site.ID, jid, graph, allowedRoots) == nil {
+						filtered = append(filtered, item)
+					}
+				}
+				resp.Data["jars"] = filtered
+				resp.Data["count"] = strconv.Itoa(len(filtered))
+			}
+		}
 	}
 	targetSummary := firstNonEmpty(in.ClassName, in.ResourceName, in.JarID, action)
 	env := &JavaExecEnvelope{
@@ -1578,6 +1894,20 @@ func (s *Service) InvokeJavaJAR(ctx context.Context, actor Actor, siteID string,
 		return nil, err
 	}
 	defer call.cancel()
+	if strings.TrimSpace(in.JarID) != "" && len(allowedRoots) > 0 && !s.isKnownAllowedJarHandle(call.site.ID, strings.TrimSpace(in.JarID), allowedRoots) {
+		if _, herr := s.lookupParentJarSHAFromHost(call.ctx, call.site, call.keys, call.sess, strings.TrimSpace(in.JarID), allowedRoots); herr != nil {
+			code := errorCodeOf(herr)
+			s.logActivityWithDetails(ctx, actor, actName, call.site.ID, strings.TrimSpace(in.JarID), decisionForJavaExecCode(code), code, &store.ActivityDetails{
+				Summary:    "JAR invoke denied or handle validation failed",
+				TargetPath: strings.TrimSpace(in.JarID),
+				Params:     reqSummary,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(herr),
+				HighRisk:   true,
+			})
+			return nil, herr
+		}
+	}
 	trace.add("dispatch", "info", "Invoking JAR entry", reqSummary)
 	started := time.Now()
 	resp, err := s.invokeJavaExecHostLayer(call.ctx, call.site, call.keys, call.sess, javaexec.JARHostLayerID, javaexec.JARPluginVer, layerArgs, timeoutMS+4000)
@@ -1598,6 +1928,19 @@ func (s *Service) InvokeJavaJAR(ctx context.Context, actor Actor, siteID string,
 		status = "error"
 		errCode = firstNonEmpty(resp.ErrorCode, m["error_code"], "invocation_failed")
 		errMsg = firstNonEmpty(resp.ErrorMessage, m["error_message"])
+		if errCode == "path_not_allowed" {
+			pErr := &javaexec.Error{Code: "path_not_allowed", Message: firstNonEmpty(errMsg, "path outside allowed_roots")}
+			target := firstNonEmpty(m["class_name"], in.ClassName, in.JarID)
+			s.logActivityWithDetails(ctx, actor, actName, call.site.ID, target, "deny", "path_not_allowed", &store.ActivityDetails{
+				Summary:    "JAR invoke denied outside allowed_roots",
+				TargetPath: target,
+				Params:     reqSummary,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(pErr),
+				HighRisk:   true,
+			})
+			return nil, pErr
+		}
 		trace.add("response", "error", "JAR invocation failed", map[string]any{"error_code": errCode, "error_message": errMsg})
 	} else {
 		trace.add("response", "success", "JAR invocation completed", map[string]any{"result_type": m["result_type"]})
@@ -1654,18 +1997,46 @@ func (s *Service) UnloadJavaJAR(ctx context.Context, actor Actor, siteID string,
 	if jarID == "" {
 		return nil, &javaexec.Error{Code: "invalid_argument", Message: "jar_id is required"}
 	}
+	allowedRoots := allowedRootsFromScope(authScope)
+	if cerr := s.checkCachedDiskJarAllowedRoots(siteID, jarID, allowedRoots); cerr != nil {
+		s.logActivityWithDetails(ctx, actor, actName, siteID, jarID, "deny", "path_not_allowed", &store.ActivityDetails{
+			Summary:    "JAR unload denied outside allowed_roots",
+			TargetPath: jarID,
+			Params:     map[string]any{"jar_id": jarID, "force": in.Force},
+			AuthScope:  authScope,
+			Result:     errorResultDetails(cerr),
+			HighRisk:   true,
+		})
+		return nil, cerr
+	}
 	call, err := s.newRemotePluginClient(ctx, siteID, s.pingTimeout)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, actName, siteID, jarID, "deny", errorCodeOf(err), &store.ActivityDetails{Summary: "JAR unload denied", Params: map[string]any{"jar_id": jarID, "force": in.Force}, AuthScope: authScope, Result: errorResultDetails(err), HighRisk: true})
 		return nil, err
 	}
 	defer call.cancel()
+	if len(allowedRoots) > 0 && !s.isKnownAllowedJarHandle(call.site.ID, jarID, allowedRoots) {
+		if _, herr := s.lookupParentJarSHAFromHost(call.ctx, call.site, call.keys, call.sess, jarID, allowedRoots); herr != nil {
+			code := errorCodeOf(herr)
+			s.logActivityWithDetails(ctx, actor, actName, call.site.ID, jarID, decisionForJavaExecCode(code), code, &store.ActivityDetails{
+				Summary:    "JAR unload denied or handle validation failed",
+				TargetPath: jarID,
+				Params:     map[string]any{"jar_id": jarID, "force": in.Force},
+				AuthScope:  authScope,
+				Result:     errorResultDetails(herr),
+				HighRisk:   true,
+			})
+			return nil, herr
+		}
+	}
 	started := time.Now()
-	resp, err := s.invokeJavaExecHostLayer(call.ctx, call.site, call.keys, call.sess, javaexec.JARHostLayerID, javaexec.JARPluginVer, map[string]any{
+	unloadArgs := map[string]any{
 		"action": []byte("unload"),
 		"jar_id": []byte(jarID),
 		"force":  []byte(boolFlag(in.Force)),
-	}, 15000)
+	}
+	applyAllowedRootsArg(unloadArgs, allowedRoots)
+	resp, err := s.invokeJavaExecHostLayer(call.ctx, call.site, call.keys, call.sess, javaexec.JARHostLayerID, javaexec.JARPluginVer, unloadArgs, 15000)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, actName, call.site.ID, jarID, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary:   "JAR unload RPC failed",
@@ -1683,6 +2054,18 @@ func (s *Service) UnloadJavaJAR(ctx context.Context, actor Actor, siteID string,
 		status = "error"
 		errCode = firstNonEmpty(resp.ErrorCode, m["error_code"], "unload_failed")
 		errMsg = firstNonEmpty(resp.ErrorMessage, m["error_message"])
+		if errCode == "path_not_allowed" {
+			pErr := &javaexec.Error{Code: "path_not_allowed", Message: firstNonEmpty(errMsg, "path outside allowed_roots")}
+			s.logActivityWithDetails(ctx, actor, actName, call.site.ID, jarID, "deny", "path_not_allowed", &store.ActivityDetails{
+				Summary:    "JAR unload denied outside allowed_roots",
+				TargetPath: jarID,
+				Params:     map[string]any{"jar_id": jarID, "force": in.Force},
+				AuthScope:  authScope,
+				Result:     errorResultDetails(pErr),
+				HighRisk:   true,
+			})
+			return nil, pErr
+		}
 	} else {
 		s.forgetLoadedJarBytes(call.site.ID, jarID)
 	}
@@ -1704,7 +2087,7 @@ func (s *Service) UnloadJavaJAR(ctx context.Context, actor Actor, siteID string,
 		Logs:          trace.logs(),
 	}
 	s.persistJavaExecHistory(call.site.ID, env, map[string]any{"jar_id": jarID, "force": in.Force})
-	s.logActivityWithDetails(ctx, actor, actName, call.site.ID, jarID, "allow", firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
+	s.logActivityWithDetails(ctx, actor, actName, call.site.ID, jarID, decisionForJavaExecCode(errCode), firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
 		Summary: "Unloaded JAR " + jarID, Params: map[string]any{"jar_id": jarID, "force": in.Force}, AuthScope: authScope,
 		Result: map[string]any{"status": status, "error_code": errCode}, HighRisk: true,
 	})

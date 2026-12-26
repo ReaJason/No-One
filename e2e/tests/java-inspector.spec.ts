@@ -352,6 +352,8 @@ test('Java Inspector workbench: 4 auto-loading views, CFR decompile, static fiel
     await constructBtn.click();
     await expect(page.getByTestId('java-exec-object-handle-badge')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('java-exec-object-handle-badge')).toContainText('obj_');
+    await page.getByTestId('java-exec-env-toggle').click();
+    await expect(page.getByTestId('java-exec-object-handle-badge')).toHaveCount(1);
     await page
       .getByTestId('java-exec-code-editor')
       .fill('return target != null ? target.getClass().getName() + ":" + objectHandle : "null";');

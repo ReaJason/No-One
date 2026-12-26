@@ -843,7 +843,7 @@ func (fs *FullServer) handleTunnelStream(ctx context.Context, ms *mux.Session, s
 
 	var allowedIPs []netip.Addr
 	for _, ip := range ips {
-		if pol.CheckIPPort(ip, req.Port) == nil {
+		if pol.CheckHostIPPort(req.Host, ip, req.Port) == nil {
 			allowedIPs = append(allowedIPs, ip)
 		}
 	}

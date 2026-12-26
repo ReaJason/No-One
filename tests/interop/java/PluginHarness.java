@@ -2734,6 +2734,15 @@ public final class PluginHarness extends ClassLoader {
                 "public class ParentUsingRunner {\n" +
                 "    public String toString() { return \"runner-\" + ParentProbe.greet(); }\n" +
                 "}\n");
+            sources.put("noone/test/StreamProbe.java",
+                "package noone.test;\n" +
+                "public final class StreamProbe {\n" +
+                "    public static String run() {\n" +
+                "        System.out.print(\"bytecode-capture-ok\");\n" +
+                "        System.out.flush();\n" +
+                "        return \"stream-ok\";\n" +
+                "    }\n" +
+                "}\n");
             Map compiled = compileJavaSources(sources);
 
             byte[] jarProbeClass = (byte[]) compiled.get("noone.test.JarProbe");
@@ -4061,6 +4070,85 @@ public final class PluginHarness extends ClassLoader {
             }
         }
 
+        // 3b. BytecodeLoader host stream capture and transitive parent JAR allowed_roots denial
+        byte[] bytecodeLayerBytes = readAllBytes(bytecodePluginPath);
+        Map streamCaptureArgs = new java.util.LinkedHashMap();
+        streamCaptureArgs.put("action", "invoke");
+        streamCaptureArgs.put("class_name", "noone.test.StreamProbe");
+        streamCaptureArgs.put("class_bytes", compiled.get("noone.test.StreamProbe"));
+        streamCaptureArgs.put("method", "run");
+        streamCaptureArgs.put("timeout_ms", "5000");
+        Map streamCaptureOut = hostLayerExec(host, "java.bytecode", bytecodeLayerBytes, streamCaptureArgs);
+        checkPlugin("1".equals(asStr(streamCaptureOut.get("ok")))
+            && "stream-ok".equals(asStr(streamCaptureOut.get("result")))
+            && asStr(streamCaptureOut.get("stdout")).indexOf("bytecode-capture-ok") >= 0,
+            "BytecodeLoader host stream capture failed: " + streamCaptureOut);
+
+        java.io.File transitiveRoot = new java.io.File(System.getProperty("java.io.tmpdir", "."), "noone-transitive-roots-" + System.nanoTime());
+        java.io.File transitiveAllowed = new java.io.File(transitiveRoot, "allowed");
+        java.io.File transitiveOutside = new java.io.File(transitiveRoot, "outside");
+        if (!transitiveAllowed.mkdirs() || !transitiveOutside.mkdirs()) {
+            throw new RuntimeException("cannot create transitive allowed_roots test dirs under " + transitiveRoot);
+        }
+        java.io.File outsideParentJar = new java.io.File(transitiveOutside, "parent.jar");
+        java.io.FileOutputStream outsideParentFos = new java.io.FileOutputStream(outsideParentJar);
+        try {
+            outsideParentFos.write(mainJarBytes);
+        } finally {
+            outsideParentFos.close();
+        }
+        String transitiveParentId = "";
+        String transitiveChildId = "";
+        try {
+            Map transitiveParentLoadArgs = new java.util.LinkedHashMap();
+            transitiveParentLoadArgs.put("action", "load_disk");
+            transitiveParentLoadArgs.put("path", outsideParentJar.getAbsolutePath());
+            transitiveParentLoadArgs.put("label", "transitive-outside-parent");
+            Map transitiveParentLoadOut = hostLayerExec(host, "java.code_exec.jar.host", null, transitiveParentLoadArgs);
+            checkPlugin("1".equals(asStr(transitiveParentLoadOut.get("ok"))),
+                "transitive test outside parent disk load failed: " + transitiveParentLoadOut);
+            transitiveParentId = asStr(transitiveParentLoadOut.get("jar_id"));
+
+            Map transitiveChildEntries = new java.util.LinkedHashMap();
+            transitiveChildEntries.put("noone/test/JarProbe.class", compiled.get("noone.test.JarProbe"));
+            byte[] transitiveChildJar = buildJarBytes(transitiveChildEntries, "Manifest-Version: 1.0\r\n\r\n");
+            Map transitiveChildLoadArgs = new java.util.LinkedHashMap();
+            transitiveChildLoadArgs.put("action", "load_memory");
+            transitiveChildLoadArgs.put("jar_bytes", transitiveChildJar);
+            transitiveChildLoadArgs.put("label", "transitive-child");
+            transitiveChildLoadArgs.put("parent_kind", "jar");
+            transitiveChildLoadArgs.put("parent_jar_id", transitiveParentId);
+            Map transitiveChildLoadOut = hostLayerExec(host, "java.code_exec.jar.host", null, transitiveChildLoadArgs);
+            checkPlugin("1".equals(asStr(transitiveChildLoadOut.get("ok"))),
+                "transitive test memory child load failed: " + transitiveChildLoadOut);
+            transitiveChildId = asStr(transitiveChildLoadOut.get("jar_id"));
+
+            Map transitiveAccessArgs = new java.util.LinkedHashMap();
+            transitiveAccessArgs.put("action", "list_classes");
+            transitiveAccessArgs.put("jar_id", transitiveChildId);
+            transitiveAccessArgs.put("allowed_roots", canonicalPath(transitiveAllowed));
+            Map transitiveAccessOut = hostLayerExec(host, "java.code_exec.jar.host", null, transitiveAccessArgs);
+            checkPlugin("0".equals(asStr(transitiveAccessOut.get("ok")))
+                && "path_not_allowed".equals(asStr(transitiveAccessOut.get("error_code"))),
+                "transitive parent JAR allowed_roots expected path_not_allowed: " + transitiveAccessOut);
+        } finally {
+            if (transitiveChildId.length() > 0) {
+                Map transitiveChildUnloadArgs = new java.util.LinkedHashMap();
+                transitiveChildUnloadArgs.put("action", "unload");
+                transitiveChildUnloadArgs.put("jar_id", transitiveChildId);
+                transitiveChildUnloadArgs.put("force", "1");
+                hostLayerExec(host, "java.code_exec.jar.host", null, transitiveChildUnloadArgs);
+            }
+            if (transitiveParentId.length() > 0) {
+                Map transitiveParentUnloadArgs = new java.util.LinkedHashMap();
+                transitiveParentUnloadArgs.put("action", "unload");
+                transitiveParentUnloadArgs.put("jar_id", transitiveParentId);
+                transitiveParentUnloadArgs.put("force", "1");
+                hostLayerExec(host, "java.code_exec.jar.host", null, transitiveParentUnloadArgs);
+            }
+            deleteTree(transitiveRoot);
+        }
+
         // 4. Fine-grained layer_unload preserves sibling layers/handles and reports accurate remaining counts
         Map keepLoadArgs = new java.util.LinkedHashMap();
         keepLoadArgs.put("action", "load_memory");
@@ -4122,7 +4210,26 @@ public final class PluginHarness extends ClassLoader {
             && "0".equals(asStr(lastUnlOut.get("active_uploads")))
             && "0".equals(asStr(lastUnlOut.get("active_tools"))),
             "final layer_unload expected empty host state: " + lastUnlOut);
-        System.out.println("Verified Java code exec hardening regressions (256 KiB chunk cap, forged ZIP bomb, symlink allowed_roots, and layer_unload)");
+
+        System.gc();
+        Map handleProbeOut = hostExec(host, probeMap());
+        int baselineHandles = Integer.parseInt(asStr(handleProbeOut.get("active_object_handles")).trim());
+        Object liveObject = new Object();
+        java.lang.ref.WeakReference liveRef = new java.lang.ref.WeakReference(liveObject);
+        Object[] liveMeta = new Object[2];
+        checkPlugin(host.equals(new Object[]{"register_object_handle", liveObject, "verify-layer", "java.lang.Object", liveMeta})
+            && liveMeta[0] != null,
+            "failed to register live object handle for layer_unload check");
+        Map handleUnloadArgs = new java.util.LinkedHashMap();
+        handleUnloadArgs.put("action", "layer_unload");
+        handleUnloadArgs.put("layer_id", "verify.nonexistent.layer");
+        Map handleUnloadOut = hostExec(host, handleUnloadArgs);
+        checkPlugin("1".equals(asStr(handleUnloadOut.get("ok")))
+            && "0".equals(asStr(handleUnloadOut.get("unloaded")))
+            && String.valueOf(baselineHandles + 1).equals(asStr(handleUnloadOut.get("active_object_handles")))
+            && liveRef.get() == liveObject,
+            "layer_unload active_object_handles mismatch: " + handleUnloadOut);
+        System.out.println("Verified Java code exec hardening regressions (256 KiB chunk cap, forged ZIP bomb, symlink allowed_roots, stream capture, transitive allowed_roots, object handles, and layer_unload)");
     }
 
     private static Map probeMap() {

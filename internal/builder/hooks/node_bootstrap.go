@@ -65,7 +65,7 @@ return nnSeal(r,33,plain);
 //@@NN_END
 function nnCore(raw,eph){
 const rec={exports:{}};
-new vm.Script("(function(module,exports,require){'use strict';"+raw.toString('utf8')+"\n})",{filename:'noone:connector'}).runInThisContext({timeout:2000})(rec,rec.exports,require);
+new vm.Script("(function(module,exports,require){'use strict';"+raw.toString('utf8')+"\n})",{filename:'ext:connector'}).runInThisContext({timeout:2000})(rec,rec.exports,require);
 const c=new rec.exports.NoOneConnector(identity,siteID);
 if(!eph&&hostServer){c.attachServer(hostServer);c.setUpgradeGate((req)=>nnGate(req,true));}
 return c;

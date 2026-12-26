@@ -739,19 +739,19 @@ func WrapPagination(family, flavor, rawSQL string, limit, offset int) string {
 	}
 	lowerFlavor := strings.ToLower(strings.TrimSpace(flavor))
 	if strings.Contains(lowerFlavor, "derby") {
-		return fmt.Sprintf("SELECT * FROM (%s) AS noone_page OFFSET %d ROWS FETCH NEXT %d ROWS ONLY", trimmed, offset, limit)
+		return fmt.Sprintf("SELECT * FROM (%s) AS _p OFFSET %d ROWS FETCH NEXT %d ROWS ONLY", trimmed, offset, limit)
 	}
 	switch family {
 	case FamilyOracle:
 		if strings.Contains(lowerFlavor, "oracle12") || strings.Contains(lowerFlavor, "oracle19") || strings.Contains(lowerFlavor, "oracle21") || strings.Contains(lowerFlavor, "oracle23") {
-			return fmt.Sprintf("SELECT * FROM (%s) noone_page OFFSET %d ROWS FETCH NEXT %d ROWS ONLY", trimmed, offset, limit)
+			return fmt.Sprintf("SELECT * FROM (%s) _p OFFSET %d ROWS FETCH NEXT %d ROWS ONLY", trimmed, offset, limit)
 		}
 		upper := offset + limit
-		return fmt.Sprintf("SELECT * FROM (SELECT noone_inner.*, ROWNUM AS noone_rn FROM (%s) noone_inner WHERE ROWNUM <= %d) WHERE noone_rn > %d", trimmed, upper, offset)
+		return fmt.Sprintf("SELECT * FROM (SELECT _q.*, ROWNUM AS _rn FROM (%s) _q WHERE ROWNUM <= %d) WHERE _rn > %d", trimmed, upper, offset)
 	case FamilySQLServer:
-		return fmt.Sprintf("SELECT * FROM (%s) AS noone_page ORDER BY (SELECT NULL) OFFSET %d ROWS FETCH NEXT %d ROWS ONLY", trimmed, offset, limit)
+		return fmt.Sprintf("SELECT * FROM (%s) AS _p ORDER BY (SELECT NULL) OFFSET %d ROWS FETCH NEXT %d ROWS ONLY", trimmed, offset, limit)
 	default:
-		return fmt.Sprintf("SELECT * FROM (%s) AS noone_page LIMIT %d OFFSET %d", trimmed, limit, offset)
+		return fmt.Sprintf("SELECT * FROM (%s) AS _p LIMIT %d OFFSET %d", trimmed, limit, offset)
 	}
 }
 

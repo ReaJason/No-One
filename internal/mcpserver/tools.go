@@ -2131,16 +2131,6 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 				}
 				parent := mergeMCPParentSpec(args.Parent, args.ParentKind, args.ParentJarID, args.ParentJarIDs, args.ParentLoaderID)
 				if args.CompileOnly {
-					compileParentJarID := strings.TrimSpace(args.ParentJarID)
-					compileParentJarIDs := append([]string(nil), args.ParentJarIDs...)
-					if parent != nil {
-						if compileParentJarID == "" {
-							compileParentJarID = parent.JarID
-						}
-						if len(compileParentJarIDs) == 0 && len(parent.JarIDs) > 0 {
-							compileParentJarIDs = append([]string(nil), parent.JarIDs...)
-						}
-					}
 					resp, err := s.app.CompileJavaSnippet(ctx, actor, args.SiteID, app.JavaSnippetCompileInput{
 						Template:        args.Template,
 						Mode:            args.Mode,
@@ -2151,8 +2141,7 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 						Body:            args.Body,
 						TargetRelease:   args.TargetRelease,
 						ClasspathJarB64: args.ClasspathJarB64,
-						ParentJarID:     compileParentJarID,
-						ParentJarIDs:    compileParentJarIDs,
+						Parent:          parent,
 					})
 					if err != nil {
 						if errors.Is(err, store.ErrNotFound) {
@@ -3136,9 +3125,9 @@ func enforceBuiltinPluginAllowedRoots(pluginID string, rawArgs map[string]string
 	}
 	pid := strings.ToLower(strings.TrimSpace(pluginID))
 	if pid != assets.PluginIDArchivePack && pid != assets.PluginIDMemoryDump &&
-		pid != assets.PluginIDHTTPDownload && pid != assets.PluginIDDesktopScreenshot &&
-		pid != fsmanager.PluginID && pid != assets.PluginIDDBInspector &&
-		pid != dbmanager.PluginID {
+		pid != assets.PluginIDBytecodeLoader && pid != assets.PluginIDHTTPDownload &&
+		pid != assets.PluginIDDesktopScreenshot && pid != fsmanager.PluginID &&
+		pid != assets.PluginIDDBInspector && pid != dbmanager.PluginID {
 		return rawArgs, "", nil
 	}
 	effective := make(map[string]string, len(rawArgs)+1)

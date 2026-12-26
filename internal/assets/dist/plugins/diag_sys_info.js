@@ -1,9 +1,5 @@
 'use strict';
 
-/**
- * NoOne Thin Diagnostic Collector Plugin (diag.sys_info v1.0.0) for Node.js 16+.
- * Collects raw target-side facts ONLY; all hashing, parsing, normalization, and derivation happen in Go.
- */
 const os = require('os');
 const v8 = require('v8');
 const fs = require('fs');

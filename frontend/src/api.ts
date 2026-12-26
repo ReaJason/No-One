@@ -18,7 +18,16 @@ import {
   buildPortScanHistoryQuery,
   parseContentDispositionFilename,
 } from './lib/portScanHistory.ts';
-import { clearLegacyScriptedPluginsStorage, loadScriptedPlugins } from './lib/javaRecipes.ts';
+import {
+  LEGACY_TYPO_SCRIPTED_PLUGINS_STORAGE_KEY,
+  SCRIPTED_PLUGINS_SKIPPED_BACKUP_KEY,
+  SCRIPTED_PLUGINS_STORAGE_KEY,
+  clearLegacyScriptedPluginsStorage,
+  loadScriptedPlugins,
+  normalizeScriptedPluginArgsSchema,
+  parseScriptedPluginsImportJson,
+  type JavaScriptedPlugin,
+} from './lib/javaRecipes.ts';
 
 export const MAX_ASYNC_UPLOAD_BYTES = 512 * 1024 * 1024;
 import type {
@@ -475,6 +484,151 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError('invalid_json', `Unexpected non-JSON response from ${path}`, res.status);
   }
   return data as T;
+}
+
+function normalizeJavaScriptedPluginRecord(
+  rec: JavaScriptedPluginRecord
+): JavaScriptedPluginRecord {
+  return {
+    ...rec,
+    args_schema: normalizeScriptedPluginArgsSchema(rec.args_schema),
+  };
+}
+
+let pendingLegacyScriptedPluginsSync: Promise<JavaScriptedPluginImportResponse | null> | null =
+  null;
+
+function readLegacyScriptedPluginsFromStorage(): {
+  plugins: JavaScriptedPlugin[];
+  rawPrimary: string | null;
+  rawTypo: string | null;
+} {
+  const primary = loadScriptedPlugins();
+  let rawPrimary: string | null = null;
+  let rawTypo: string | null = null;
+  let typoPlugins: JavaScriptedPlugin[] = [];
+  if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
+    try {
+      rawPrimary = globalThis.localStorage.getItem(SCRIPTED_PLUGINS_STORAGE_KEY);
+      rawTypo = globalThis.localStorage.getItem(LEGACY_TYPO_SCRIPTED_PLUGINS_STORAGE_KEY);
+      if (rawTypo) {
+        const parsed = parseScriptedPluginsImportJson(rawTypo);
+        if (!parsed.error) {
+          typoPlugins = parsed.plugins;
+        }
+      }
+    } catch {
+      // ignore storage read errors
+    }
+  }
+  const byId = new Map<string, JavaScriptedPlugin>();
+  for (const item of primary) {
+    byId.set(item.id, item);
+  }
+  for (const item of typoPlugins) {
+    if (!byId.has(item.id)) {
+      byId.set(item.id, item);
+    }
+  }
+  return {
+    plugins: Array.from(byId.values()),
+    rawPrimary,
+    rawTypo,
+  };
+}
+
+function saveSkippedLegacyScriptedPluginsBackup(
+  rawPrimary: string | null,
+  rawTypo: string | null,
+  skippedCount: number
+): void {
+  if (typeof globalThis === 'undefined' || !('localStorage' in globalThis)) return;
+  try {
+    globalThis.localStorage.setItem(
+      SCRIPTED_PLUGINS_SKIPPED_BACKUP_KEY,
+      JSON.stringify({
+        backed_up_at: new Date().toISOString(),
+        skipped: skippedCount,
+        primary: rawPrimary,
+        legacy_typo: rawTypo,
+      })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+async function listJavaScriptedPluginsImpl(
+  query?: string,
+  signal?: AbortSignal
+): Promise<{ plugins: JavaScriptedPluginRecord[] }> {
+  const qs = query && query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+  const res = await req<{ plugins: JavaScriptedPluginRecord[] }>(
+    `/api/java-script-plugins${qs}`,
+    signal ? { signal } : undefined
+  );
+  return {
+    plugins: (res.plugins ?? []).map(normalizeJavaScriptedPluginRecord),
+  };
+}
+
+async function syncLegacyJavaScriptedPluginsImpl(
+  signal?: AbortSignal
+): Promise<JavaScriptedPluginImportResponse | null> {
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+  if (pendingLegacyScriptedPluginsSync) {
+    return pendingLegacyScriptedPluginsSync;
+  }
+  const { plugins: legacy, rawPrimary, rawTypo } = readLegacyScriptedPluginsFromStorage();
+  if (legacy.length === 0) {
+    if (rawPrimary !== null || rawTypo !== null) {
+      if ((rawPrimary && rawPrimary.trim() !== '[]') || (rawTypo && rawTypo.trim() !== '[]')) {
+        saveSkippedLegacyScriptedPluginsBackup(rawPrimary, rawTypo, 0);
+      }
+      clearLegacyScriptedPluginsStorage();
+    }
+    return null;
+  }
+  const task = (async () => {
+    const imported = await req<JavaScriptedPluginImportResponse>(
+      '/api/java-script-plugins/import',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          plugins: legacy.map((item) => ({
+            id: item.id,
+            name: item.name,
+            description: item.description,
+            source: item.source,
+            method: item.method,
+            parent_spec: item.parent_spec ?? { kind: 'tccl' },
+            target_release: item.target_release ?? 0,
+            args_schema: item.args_schema,
+            created_at: item.created_at,
+          })),
+          overwrite: false,
+        }),
+      }
+    );
+    if ((imported.skipped ?? 0) > 0) {
+      saveSkippedLegacyScriptedPluginsBackup(rawPrimary, rawTypo, imported.skipped);
+    }
+    clearLegacyScriptedPluginsStorage();
+    return {
+      ...imported,
+      plugins: (imported.plugins ?? []).map(normalizeJavaScriptedPluginRecord),
+    };
+  })();
+  pendingLegacyScriptedPluginsSync = task;
+  try {
+    return await task;
+  } finally {
+    if (pendingLegacyScriptedPluginsSync === task) {
+      pendingLegacyScriptedPluginsSync = null;
+    }
+  }
 }
 
 export const api = {
@@ -1647,31 +1801,35 @@ export const api = {
       body: JSON.stringify(body),
       signal,
     }),
-  listJavaScriptedPlugins: (query?: string, signal?: AbortSignal) => {
-    const qs = query && query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
-    return req<{ plugins: JavaScriptedPluginRecord[] }>(
-      `/api/java-script-plugins${qs}`,
-      signal ? { signal } : undefined
-    );
-  },
-  createJavaScriptedPlugin: (body: JavaScriptedPluginInput) =>
-    req<{ plugin: JavaScriptedPluginRecord }>('/api/java-script-plugins', {
+  listJavaScriptedPlugins: (query?: string, signal?: AbortSignal) =>
+    listJavaScriptedPluginsImpl(query, signal),
+  createJavaScriptedPlugin: async (body: JavaScriptedPluginInput) => {
+    const res = await req<{ plugin: JavaScriptedPluginRecord }>('/api/java-script-plugins', {
       method: 'POST',
       body: JSON.stringify(body),
-    }),
-  updateJavaScriptedPlugin: (pluginId: string, body: JavaScriptedPluginInput) =>
-    req<{ plugin: JavaScriptedPluginRecord }>(
+    });
+    return { plugin: normalizeJavaScriptedPluginRecord(res.plugin) };
+  },
+  updateJavaScriptedPlugin: async (pluginId: string, body: JavaScriptedPluginInput) => {
+    const res = await req<{ plugin: JavaScriptedPluginRecord }>(
       `/api/java-script-plugins/${encodeURIComponent(pluginId)}`,
       {
         method: 'PUT',
         body: JSON.stringify(body),
       }
-    ),
-  importJavaScriptedPlugins: (plugins: JavaScriptedPluginInput[]) =>
-    req<JavaScriptedPluginImportResponse>('/api/java-script-plugins/import', {
+    );
+    return { plugin: normalizeJavaScriptedPluginRecord(res.plugin) };
+  },
+  importJavaScriptedPlugins: async (plugins: JavaScriptedPluginInput[], overwrite = false) => {
+    const res = await req<JavaScriptedPluginImportResponse>('/api/java-script-plugins/import', {
       method: 'POST',
-      body: JSON.stringify({ plugins }),
-    }),
+      body: JSON.stringify({ plugins, overwrite }),
+    });
+    return {
+      ...res,
+      plugins: (res.plugins ?? []).map(normalizeJavaScriptedPluginRecord),
+    };
+  },
   deleteJavaScriptedPlugin: (pluginId: string) =>
     req<{ status: string }>(`/api/java-script-plugins/${encodeURIComponent(pluginId)}`, {
       method: 'DELETE',
@@ -1690,44 +1848,17 @@ export const api = {
         signal,
       }
     ),
+  syncLegacyJavaScriptedPlugins: (signal?: AbortSignal) =>
+    syncLegacyJavaScriptedPluginsImpl(signal),
   syncAndListJavaScriptedPlugins: async (
     query?: string,
     signal?: AbortSignal
   ): Promise<JavaScriptedPluginRecord[]> => {
-    const legacy = loadScriptedPlugins();
-    if (legacy.length > 0) {
-      const imported = await req<JavaScriptedPluginImportResponse>(
-        '/api/java-script-plugins/import',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            plugins: legacy.map((item) => ({
-              id: item.id,
-              name: item.name,
-              description: item.description,
-              source: item.source,
-              method: item.method,
-              parent_spec: item.parent_spec ?? { kind: 'tccl' },
-              target_release: item.target_release ?? 0,
-              args_schema: item.args_schema,
-              created_at: item.created_at,
-            })),
-          }),
-          signal,
-        }
-      );
-      if (imported.skipped === 0) {
-        clearLegacyScriptedPluginsStorage();
-      }
-      if (!query || !query.trim()) {
-        return imported.plugins ?? [];
-      }
+    const imported = await syncLegacyJavaScriptedPluginsImpl(signal);
+    if (imported && (!query || !query.trim())) {
+      return imported.plugins ?? [];
     }
-    const qs = query && query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
-    const res = await req<{ plugins: JavaScriptedPluginRecord[] }>(
-      `/api/java-script-plugins${qs}`,
-      signal ? { signal } : undefined
-    );
+    const res = await listJavaScriptedPluginsImpl(query, signal);
     return res.plugins ?? [];
   },
   javaExecJNARuntime: (siteId: string, body: JavaJNARuntimeRequest, signal?: AbortSignal) =>

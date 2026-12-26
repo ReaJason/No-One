@@ -888,6 +888,32 @@ class CliGeneratorTest {
         assertNotSame(business, mapping.getRouterFunction());
     }
 
+    @Test
+    void springWebFluxHandlerDefaultsEmptyUrlPatternToHealthz() throws Exception {
+        System.setProperty("memshell.plugins.dir", "/nonexistent-noone-disabled");
+        String[] components = {
+                "spring_webflux_handler_method",
+                "spring_webflux_handler_function"
+        };
+        String[] patterns = {"", "/*"};
+        for (String component : components) {
+            for (String pattern : patterns) {
+                CliRequest request = baseRequest("spring_webflux", component, "class");
+                request.urlPattern = pattern;
+                CliResponse response = Main.generate(request);
+                String label = component + " urlPattern=\"" + pattern + "\"";
+                assertEquals(1, response.artifacts.size(), label);
+                assertTrue(response.deployGuide.contains("URL Pattern: /healthz\n"),
+                        label + " deploy guide:\n" + response.deployGuide);
+                byte[] injectorBytes = Base64.getDecoder().decode(response.artifacts.get(0).content);
+                String classContent = new String(injectorBytes, StandardCharsets.ISO_8859_1);
+                assertTrue(classContent.contains("/healthz"), label + " missing /healthz in injector class");
+                assertFalse(classContent.contains("/noone"), label + " emitted legacy default path in injector class");
+                assertFalse(response.deployGuide.contains("/noone"), label + " emitted legacy default path in deploy guide");
+            }
+        }
+    }
+
     public static final class RequestCounter extends io.netty.channel.ChannelInboundHandlerAdapter {
         static final java.util.concurrent.atomic.AtomicInteger INBOUND_REQUESTS = new java.util.concurrent.atomic.AtomicInteger();
 

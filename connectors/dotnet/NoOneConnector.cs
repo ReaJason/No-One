@@ -678,14 +678,14 @@ public sealed class NoOneConnector
     private static Assembly LoadAssemblyBytes(byte[] payload, out object alc)
     {
 #if NET8_MODERN
-        AssemblyLoadContext ctx = new AssemblyLoadContext("noone-ext-" + Interlocked.Increment(ref AlcSeq), true);
+        AssemblyLoadContext ctx = new AssemblyLoadContext("ext-mod-" + Interlocked.Increment(ref AlcSeq), true);
         alc = ctx;
         return ctx.LoadFromStream(new MemoryStream(payload, false));
 #else
         alc = null;
         if (AlcType != null)
         {
-            alc = Activator.CreateInstance(AlcType, new object[] { "noone-ext-" + Interlocked.Increment(ref AlcSeq), true });
+            alc = Activator.CreateInstance(AlcType, new object[] { "ext-mod-" + Interlocked.Increment(ref AlcSeq), true });
             return (Assembly)AlcLoadFromStream.Invoke(alc, new object[] { new MemoryStream(payload, false) });
         }
         return Assembly.Load(payload);

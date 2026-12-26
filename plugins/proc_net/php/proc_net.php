@@ -1,8 +1,4 @@
 <?php
-/**
- * NoOne Process & Port Collector Plugin (sys.proc_net v1.0.0) for PHP 5.3 - 8.x.
- * Linux reads /proc directly with single-pass inode->pid mapping; Windows/Unix fall back to CLI.
- */
 return function ($action, $args) {
     if ($action === 'close') return array();
     if ($action !== 'exec') throw new InvalidArgumentException('unsupported action: ' . $action);

@@ -2036,7 +2036,8 @@ export type JavaExecParentKind =
   | 'jdk_only'
   | 'jar'
   | 'jars'
-  | 'loader';
+  | 'loader'
+  | 'object';
 
 export interface JavaExecParentSpec {
   kind: JavaExecParentKind;
@@ -2105,6 +2106,9 @@ export interface JavaExecProbeData {
   active_uploads: number;
   active_jna_handles?: number;
   active_tool_leases?: number;
+  active_object_handles?: number;
+  jakarta_servlet?: boolean;
+  javax_servlet?: boolean;
   helper_available: boolean;
   helper_staged?: boolean;
   hung_exec_threads?: number;
@@ -2140,6 +2144,8 @@ export interface JavaBytecodeRunData {
   result?: string;
   stdout?: string;
   stderr?: string;
+  stdout_truncated?: boolean;
+  stderr_truncated?: boolean;
   result_encoding?: string;
   result_type?: string;
   result_total_bytes?: number;
@@ -2216,6 +2222,10 @@ export interface JavaSnippetRunRequest extends JavaSnippetCompileRequest {
   timeout_ms?: number;
 }
 
+export interface JavaScriptedPluginArgInput extends Omit<PluginArgDefinition, 'options'> {
+  options?: Array<string | PluginArgOption>;
+}
+
 export interface JavaScriptedPluginInput {
   id?: string;
   name: string;
@@ -2224,7 +2234,7 @@ export interface JavaScriptedPluginInput {
   method?: string;
   parent_spec?: JavaExecParentSpec;
   target_release?: number;
-  args_schema?: PluginArgDefinition[];
+  args_schema?: JavaScriptedPluginArgInput[];
   created_at?: string;
 }
 
@@ -2243,6 +2253,7 @@ export interface JavaScriptedPluginRecord {
 
 export interface JavaScriptedPluginImportResponse {
   imported: number;
+  updated?: number;
   existing: number;
   skipped: number;
   plugins: JavaScriptedPluginRecord[];
@@ -2272,6 +2283,8 @@ export interface JavaSnippetRunData {
   buffered_output?: string;
   stdout?: string;
   stderr?: string;
+  stdout_truncated?: boolean;
+  stderr_truncated?: boolean;
   result_type?: string;
   result_total_bytes?: number;
   truncated: boolean;

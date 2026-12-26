@@ -1,6 +1,3 @@
-// NoOne Official Risk Port Scan Plugin (net.port_scan v1.0.0) for Classic ASP (Strict ES3 JScript).
-// Uses async WinHttpRequest / ServerXMLHTTP batches for concurrent in-process TCP port probing.
-
 if (action === "close") { return true; }
 if (action !== "exec") { return false; }
 

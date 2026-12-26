@@ -1,6 +1,3 @@
-// NoOne Process & Port Collector Plugin (sys.proc_net v1.0.0) for Classic ASP (Strict ES3 JScript).
-// Collects Windows processes (WMI / tasklist) and network ports (netstat -ano) with minimal overhead.
-
 if (action === "close") { return true; }
 if (action !== "exec") { return false; }
 

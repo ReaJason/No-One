@@ -3,8 +3,10 @@ import test from 'node:test';
 
 import {
   JAVA_EXEC_RECIPES,
+  LEGACY_TYPO_SCRIPTED_PLUGINS_STORAGE_KEY,
   SCRIPTED_PLUGINS_STORAGE_KEY,
   buildReflectionCallTemplate,
+  clearLegacyScriptedPluginsStorage,
   deleteScriptedPlugin,
   exportScriptedPluginsJson,
   formatRecipeDefaultParams,
@@ -12,6 +14,7 @@ import {
   importScriptedPluginsJson,
   loadScriptedPlugins,
   normalizeScriptedPluginArgsSchema,
+  parseScriptedPluginsImportJson,
   saveScriptedPlugins,
   upsertScriptedPlugin,
   type StorageLike,
@@ -223,4 +226,122 @@ test('builds reflection invocation templates for static methods, instance method
   assert.ok(objectTpl.includes('com.zaxxer.hikari.HikariDataSource'));
   assert.ok(objectTpl.includes('Object instance = target;'));
   assert.ok(objectTpl.includes('obj_a1b2c3d4'));
+  assert.ok(
+    objectTpl.includes(
+      'ClassLoader cl = cls.getClassLoader() != null ? cls.getClassLoader() : Thread.currentThread().getContextClassLoader();'
+    )
+  );
+
+  const objectMethodTpl = buildReflectionCallTemplate({
+    className: 'java.util.HashMap',
+    methodName: 'getOrDefault',
+    params: ['java.lang.Object', 'com.example.AppValue'],
+    objectHandle: 'obj_bootstrap1',
+    objectPath: '$root.cache',
+  });
+  assert.ok(
+    objectMethodTpl.includes(
+      'ClassLoader cl = cls.getClassLoader() != null ? cls.getClassLoader() : Thread.currentThread().getContextClassLoader();'
+    )
+  );
+  assert.ok(
+    objectMethodTpl.includes(
+      'for (Class<?> cur = cls; cur != null && m == null; cur = cur.getSuperclass())'
+    )
+  );
+  assert.ok(
+    objectMethodTpl.includes(
+      'cur.getDeclaredMethod("getOrDefault", Class.forName("java.lang.Object", false, cl), Class.forName("com.example.AppValue", false, cl))'
+    )
+  );
+  assert.ok(
+    objectMethodTpl.includes(
+      'if (m == null) { m = cls.getMethod("getOrDefault", Class.forName("java.lang.Object", false, cl), Class.forName("com.example.AppValue", false, cl)); }'
+    )
+  );
+  assert.ok(objectMethodTpl.includes('m.setAccessible(true);'));
+
+  const objectZeroArgTpl = buildReflectionCallTemplate({
+    className: 'com.sun.proxy.$Proxy42',
+    methodName: 'getConnection',
+    params: [],
+    objectHandle: 'obj_proxy1',
+  });
+  assert.ok(objectZeroArgTpl.includes('cur.getDeclaredMethod("getConnection")'));
+  assert.ok(objectZeroArgTpl.includes('if (m == null) { m = cls.getMethod("getConnection"); }'));
+  assert.ok(objectZeroArgTpl.includes('Object res = m.invoke(instance);'));
+});
+
+test('parses scripted plugins import JSON directly without merging external lists', () => {
+  const envelope = JSON.stringify({
+    schema_version: 1,
+    plugins: [
+      {
+        id: 'script_alpha',
+        name: 'Alpha',
+        description: 'Desc',
+        source: 'return params.get("mode");',
+        parent_spec: { kind: 'loader', loader_id: 'webapp@1:2' },
+        target_release: 11,
+        args_schema: [
+          {
+            key: 'mode',
+            type: 'select',
+            label: 'Mode',
+            placeholder: 'Choose mode',
+            description: 'Execution mode',
+            options: ['fast', 'full'],
+            default: 'fast',
+          },
+        ],
+      },
+    ],
+  });
+  const parsedEnvelope = parseScriptedPluginsImportJson(envelope);
+  assert.equal(parsedEnvelope.error, undefined);
+  assert.equal(parsedEnvelope.plugins.length, 1);
+  assert.equal(parsedEnvelope.plugins[0].id, 'script_alpha');
+  assert.deepEqual(parsedEnvelope.plugins[0].parent_spec, {
+    kind: 'loader',
+    loader_id: 'webapp@1:2',
+  });
+  assert.equal(parsedEnvelope.plugins[0].target_release, 11);
+  assert.deepEqual(parsedEnvelope.plugins[0].args_schema[0].options, [
+    { value: 'fast' },
+    { value: 'full' },
+  ]);
+  assert.equal(parsedEnvelope.plugins[0].args_schema[0].placeholder, 'Choose mode');
+  assert.equal(parsedEnvelope.plugins[0].args_schema[0].description, 'Execution mode');
+
+  const rawArray = JSON.stringify([
+    { id: 'script_beta', name: 'Beta', source: 'return "b";', args_schema: [] },
+    { id: 'script_beta', name: 'Beta Override', source: 'return "b2";', args_schema: [] },
+  ]);
+  const parsedArray = parseScriptedPluginsImportJson(rawArray);
+  assert.equal(parsedArray.error, undefined);
+  assert.equal(parsedArray.plugins.length, 1);
+  assert.equal(parsedArray.plugins[0].name, 'Beta Override');
+
+  assert.equal(parseScriptedPluginsImportJson('{bad').error, 'invalid_json');
+  assert.equal(parseScriptedPluginsImportJson('{}').error, 'invalid_format');
+  assert.equal(parseScriptedPluginsImportJson('[{"id":""}]').error, 'no_valid_plugins');
+});
+
+test('clears both primary and legacy typo scripted plugin storage keys', () => {
+  const map = new Map<string, string>([
+    [SCRIPTED_PLUGINS_STORAGE_KEY, '[{"id":"a"}]'],
+    [LEGACY_TYPO_SCRIPTED_PLUGINS_STORAGE_KEY, '[{"id":"b"}]'],
+  ]);
+  const storage: StorageLike = {
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, val) => {
+      map.set(key, val);
+    },
+    removeItem: (key) => {
+      map.delete(key);
+    },
+  };
+  clearLegacyScriptedPluginsStorage(storage);
+  assert.equal(storage.getItem(SCRIPTED_PLUGINS_STORAGE_KEY), null);
+  assert.equal(storage.getItem(LEGACY_TYPO_SCRIPTED_PLUGINS_STORAGE_KEY), null);
 });

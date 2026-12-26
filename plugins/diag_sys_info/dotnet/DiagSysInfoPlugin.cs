@@ -332,7 +332,7 @@ public sealed class NoOnePlugin
     private static bool ProbeTempWritable(string directory)
     {
         if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory)) return false;
-        string probe = Path.Combine(directory, "noone-diag-" + Guid.NewGuid().ToString("N") + ".tmp");
+        string probe = Path.Combine(directory, ".tmp-" + Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
             using (FileStream stream = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None))
