@@ -86,7 +86,7 @@ func boolLiteral(value bool) string {
 	return "false"
 }
 
-func phpTemplateWhitespace(source string) string {
+func compactTemplateWhitespace(source string) string {
 	var out strings.Builder
 	for _, line := range strings.Split(source, "\n") {
 		line = strings.TrimSpace(line)

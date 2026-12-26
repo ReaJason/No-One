@@ -80,6 +80,13 @@ func (e *Error) Error() string {
 	return e.Code + ": " + e.Message
 }
 
+func (e *Error) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.Code)
+}
+
 type ContextInfo struct {
 	ApplicationPath string            `json:"application_path"`
 	State           string            `json:"state,omitempty"`

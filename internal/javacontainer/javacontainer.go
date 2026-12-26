@@ -68,6 +68,13 @@ func (e *Error) Error() string {
 	return e.Code
 }
 
+func (e *Error) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.Code)
+}
+
 type ContextInfo struct {
 	Path                  string            `json:"path"`
 	DocBase               string            `json:"doc_base,omitempty"`

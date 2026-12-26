@@ -77,6 +77,13 @@ func (e *Error) Unwrap() error {
 	return e.Err
 }
 
+func (e *Error) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.Code)
+}
+
 func NewError(code, message string, retryable bool, details map[string]any) *Error {
 	return &Error{Code: code, Message: message, Retryable: retryable, Details: details}
 }

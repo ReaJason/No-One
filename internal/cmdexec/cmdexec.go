@@ -29,6 +29,13 @@ func (e *Error) Error() string {
 	return e.Code
 }
 
+func (e *Error) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.Code)
+}
+
 type ExecRequest struct {
 	Cmd             string `json:"cmd"`
 	Cwd             string `json:"cwd,omitempty"`

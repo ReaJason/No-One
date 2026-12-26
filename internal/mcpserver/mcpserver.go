@@ -812,9 +812,22 @@ func projectedToolsForSite(st store.Site, activeTransport string) []string {
 	return tools
 }
 
-func toMap(v any) map[string]any {
-	b, _ := json.Marshal(v)
+func toMapChecked(v any) (map[string]any, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
 	var m map[string]any
-	_ = json.Unmarshal(b, &m)
-	return m
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func okToolResult(v any) (*mcp.CallToolResult, map[string]any, error) {
+	m, err := toMapChecked(v)
+	if err != nil {
+		return errToolResult(fmt.Errorf("marshal tool output: %w", err)), nil, nil
+	}
+	return nil, m, nil
 }

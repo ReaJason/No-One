@@ -134,8 +134,7 @@ func classifyNetworkErrorCode(err error) string {
 	if _, ok := errors.AsType[*net.DNSError](err); ok {
 		return TransportErrDNSFailed
 	}
-	var opErr *net.OpError
-	if errors.As(err, &opErr) && opErr.Op == "dial" {
+	if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "dial" {
 		return TransportErrConnectionRefused
 	}
 	return TransportErrNetwork

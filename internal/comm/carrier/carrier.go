@@ -72,6 +72,13 @@ func (e *TransportError) Unwrap() error {
 	return e.Err
 }
 
+func (e *TransportError) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.Code)
+}
+
 type EndpointConfig struct {
 	Endpoint          string
 	OperationURLs     []string

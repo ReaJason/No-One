@@ -41,6 +41,13 @@ func (e *SessionError) Unwrap() error {
 	return e.Err
 }
 
+func (e *SessionError) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.Code)
+}
+
 type PluginExecRequest struct {
 	PluginID             string
 	PluginVer            string

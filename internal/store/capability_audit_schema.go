@@ -9,66 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 
 	"noone/internal/comm/handshake"
 )
 
 const GenesisAuditHash = "0000000000000000000000000000000000000000000000000000000000000000"
-
-// EndpointRegistry abstracts persistent site & capability metadata storage so
-// single-node SQLite deployments can later swap in a clustered store (e.g. PostgreSQL).
-type EndpointRegistry interface {
-	CreateSite(ctx context.Context, site Site) error
-	GetSite(ctx context.Context, id string) (*Site, error)
-	ListSites(ctx context.Context, includeArchived bool) ([]Site, error)
-	UpdateSiteCapabilities(ctx context.Context, siteID string, caps *handshake.EndpointCapabilities) error
-	SetSitePreferredStreamMode(ctx context.Context, siteID, mode string) error
-	SetSiteLifecycleStatus(ctx context.Context, siteID, status string) error
-}
-
-// StreamRouter abstracts active stream-session ownership across single-node memory
-// or clustered Redis routing tables.
-type StreamRouter interface {
-	Bind(siteID, ownerNode, transport string)
-	Lookup(siteID string) (ownerNode, transport string, ok bool)
-	Unbind(siteID string)
-}
-
-type MemoryStreamRouter struct {
-	mu     sync.RWMutex
-	routes map[string]streamRouteEntry
-}
-
-type streamRouteEntry struct {
-	ownerNode string
-	transport string
-}
-
-func NewMemoryStreamRouter() *MemoryStreamRouter {
-	return &MemoryStreamRouter{routes: make(map[string]streamRouteEntry)}
-}
-
-func (r *MemoryStreamRouter) Bind(siteID, ownerNode, transport string) {
-	r.mu.Lock()
-	r.routes[siteID] = streamRouteEntry{ownerNode: ownerNode, transport: transport}
-	r.mu.Unlock()
-}
-
-func (r *MemoryStreamRouter) Lookup(siteID string) (string, string, bool) {
-	r.mu.RLock()
-	e, ok := r.routes[siteID]
-	r.mu.RUnlock()
-	return e.ownerNode, e.transport, ok
-}
-
-func (r *MemoryStreamRouter) Unbind(siteID string) {
-	r.mu.Lock()
-	delete(r.routes, siteID)
-	r.mu.Unlock()
-}
-
-var _ EndpointRegistry = (*Store)(nil)
 
 type CapabilityRegistryEntry struct {
 	PluginID             string   `json:"plugin_id"`
@@ -99,7 +44,7 @@ type CausalAuditEntry struct {
 	CurrHash       string `json:"curr_hash"`
 }
 
-func (s *Store) migrateNNEP2Tables() error {
+func (s *Store) migrateCapabilityAndAuditTables() error {
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS capability_registry (
 			plugin_id TEXT NOT NULL,
@@ -134,7 +79,7 @@ func (s *Store) migrateNNEP2Tables() error {
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
-			return fmt.Errorf("migrate nnep2 table failed: %w", err)
+			return fmt.Errorf("migrate capability/audit table failed: %w", err)
 		}
 	}
 
@@ -170,7 +115,7 @@ func (s *Store) migrateNNEP2Tables() error {
 	}
 	for _, stmt := range constraintStmts {
 		if _, err := s.db.Exec(stmt); err != nil {
-			return fmt.Errorf("migrate nnep2 site constraint failed: %w", err)
+			return fmt.Errorf("migrate capability/audit site constraint failed: %w", err)
 		}
 	}
 	if err := s.migratePortScanPresets(); err != nil {

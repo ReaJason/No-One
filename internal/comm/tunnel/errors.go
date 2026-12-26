@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"noone/internal/comm/carrier"
 	"noone/internal/comm/mux"
@@ -70,6 +71,16 @@ func (e *Error) Error() string {
 
 func (e *Error) Unwrap() error {
 	return e.Err
+}
+
+func (e *Error) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	if code := strings.TrimSpace(e.Code); code != "" {
+		return code
+	}
+	return "tunnel_error"
 }
 
 func ErrorFromMuxReset(err error) *Error {

@@ -93,6 +93,13 @@ func (e *Error) Error() string {
 	return e.Code + ": " + e.Message
 }
 
+func (e *Error) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.Code)
+}
+
 func NewError(code, message string) *Error {
 	return &Error{Code: code, Message: message}
 }

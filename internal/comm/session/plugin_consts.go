@@ -3,6 +3,7 @@ package session
 import (
 	"crypto/sha256"
 	"fmt"
+	"strings"
 )
 
 const (
@@ -48,6 +49,13 @@ func (e *PluginError) Error() string {
 		return fmt.Sprintf("plugin error (%s): %s", e.Code, e.Detail)
 	}
 	return fmt.Sprintf("plugin error (%s)", e.Code)
+}
+
+func (e *PluginError) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.Code)
 }
 
 func ComputePluginSHA256(payload []byte) []byte {

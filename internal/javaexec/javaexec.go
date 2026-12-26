@@ -86,6 +86,13 @@ func (e *Error) Error() string {
 	return e.Code
 }
 
+func (e *Error) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.Code)
+}
+
 func IsErrorCode(err error) (string, bool) {
 	var je *Error
 	if errors.As(err, &je) && je != nil {

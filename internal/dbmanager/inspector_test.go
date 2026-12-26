@@ -602,3 +602,61 @@ func TestManagerInspectSiteAndGenericMetaFallbackDDL(t *testing.T) {
 		t.Fatalf("expected meta_fallback calls for columns and indexes, got %v", metaOps)
 	}
 }
+
+func TestBuildSuggestedConfigOracleAddressMode(t *testing.T) {
+	raw := &SiteInspectionResult{
+		Runtime: &RuntimeInfo{Language: "java", Version: "17.0.10", OS: "Linux"},
+		Candidates: []DiscoveredDatabaseCandidate{
+			{
+				SourceType:   "config_file",
+				SourceDetail: "/app/application.properties",
+				Confidence:   "medium",
+				URL:          "jdbc:oracle:thin:scott/tiger123@//ora.local:1521/ORCLPDB1",
+			},
+			{
+				SourceType:   "config_file",
+				SourceDetail: "/app/legacy.properties",
+				Confidence:   "medium",
+				URL:          "jdbc:oracle:thin:@ora.local:1522:XE",
+			},
+		},
+	}
+
+	got := NormalizeSiteInspection("site-ora", "java", raw, nil)
+	if len(got.Candidates) != 2 {
+		t.Fatalf("candidates len = %d, want 2", len(got.Candidates))
+	}
+
+	wantModes := map[string]string{
+		"ORCLPDB1": "service",
+		"XE":       "sid",
+	}
+	for _, cand := range got.Candidates {
+		cfg := cand.SuggestedConfig
+		wantMode, ok := wantModes[cfg.Database]
+		if !ok {
+			t.Fatalf("unexpected candidate database %q", cfg.Database)
+		}
+		if cfg.Oracle == nil || cfg.Oracle.AddressMode != wantMode {
+			t.Fatalf("db=%s cfg.Oracle = %+v, want AddressMode=%q", cfg.Database, cfg.Oracle, wantMode)
+		}
+		if cfg.Java != nil && cfg.Java.OracleAddressMode != "" {
+			t.Fatalf("db=%s cfg.Java.OracleAddressMode = %q, want empty", cfg.Database, cfg.Java.OracleAddressMode)
+		}
+		addrMode, loginMode := cfg.EffectiveOracleOptions()
+		if addrMode != wantMode || loginMode != "" {
+			t.Fatalf("db=%s EffectiveOracleOptions() = (%q, %q), want (%q, %q)", cfg.Database, addrMode, loginMode, wantMode, "")
+		}
+	}
+
+	nonJavaCfg := BuildSuggestedConfig(
+		"php",
+		DiscoveredDatabaseCandidate{
+			URL: "oracle://scott:tiger@ora.local:1521/ORCLPDB1",
+		},
+		nil,
+	)
+	if nonJavaCfg.Java != nil {
+		t.Fatalf("non-java cfg.Java = %+v, want nil", nonJavaCfg.Java)
+	}
+}

@@ -34,6 +34,13 @@ func (e *Error) Error() string {
 	return e.Code
 }
 
+func (e *Error) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.Code)
+}
+
 type SnapshotRequest struct {
 	Mode      string `json:"mode,omitempty"` // all | proc | net
 	TimeoutMS int    `json:"timeout_ms,omitempty"`

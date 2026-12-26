@@ -9,9 +9,9 @@ import (
 	"noone/internal/comm/handshake"
 )
 
-func TestNNEP2SchemaCapabilitiesAndCausalAuditHashChain(t *testing.T) {
+func TestCapabilityAndAuditSchemaHashChain(t *testing.T) {
 	ctx := context.Background()
-	s, err := Open(filepath.Join(t.TempDir(), "nnep2.db"))
+	s, err := Open(filepath.Join(t.TempDir(), "capability_audit.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -93,21 +93,9 @@ func TestNNEP2SchemaCapabilitiesAndCausalAuditHashChain(t *testing.T) {
 	if _, err := s.VerifyCausalAuditChain(ctx); err == nil {
 		t.Fatal("expected VerifyCausalAuditChain to detect tampered record")
 	}
-
-	// 4. MemoryStreamRouter
-	router := NewMemoryStreamRouter()
-	router.Bind("s-cap", "local", "websocket")
-	node, tr, ok := router.Lookup("s-cap")
-	if !ok || node != "local" || tr != "websocket" {
-		t.Fatalf("StreamRouter lookup mismatch: %v %s %s", ok, node, tr)
-	}
-	router.Unbind("s-cap")
-	if _, _, ok := router.Lookup("s-cap"); ok {
-		t.Fatal("expected unbound site to be absent")
-	}
 }
 
-func TestNNEP2SiteBaseIDUniquenessAndStatusConstraints(t *testing.T) {
+func TestSiteBaseIDUniquenessAndStatusConstraints(t *testing.T) {
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "constraints.db"))
 	if err != nil {

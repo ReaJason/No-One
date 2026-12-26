@@ -24,7 +24,7 @@
 
 控制面通过 [`IsInternalPluginID`](../../internal/javaexec/javaexec.go) 将 `java.code_exec.host`、`native.loader.helper` 及所有 `java.code_exec.*` 前缀识别为内部层：
 
-- [`ListSitePlugins`](../../internal/app/app.go) 在插件列表中隐藏这些内部 ID，并同步从 `CacheCount` / `CacheBytes` 中扣除；
+- [`ListSitePlugins`](../../internal/app/plugins.go) 在插件列表中隐藏这些内部 ID，并同步从 `CacheCount` / `CacheBytes` 中扣除；
 - `LoadSitePlugin`、`UnloadSitePlugin`、`ExecSitePlugin` 直接以 `invalid_input` 拒绝外部对内部层的直接加载、卸载与执行；
 - 内部层载荷由 [`codeexecassets.go`](../../internal/assets/codeexecassets.go) 内嵌并校验魔数 `0xCAFEBABE`、major `49` 与体积上限 `262144` 字节，控制面按连接密钥哈希缓存 Java 5 通用变体并在发送前随机化类名。
 
@@ -70,7 +70,7 @@ Linux 上 `detectNoExec` 依次解析 `/proc/self/mountinfo` 与 `/proc/mounts`�
 
 ### 1.4 按公开插件 ID 的细粒度 `UnloadSitePlugin`（`layer_unload`）与级联清理
 
-宿主提供 `layer_unload`（入参 `layer_id`、`force`）按层精细回收单个内部层及其专属句柄与暂存目录，避免误伤同站点共享宿主上的其他活动层；控制面 [`UnloadSitePlugin`](../../internal/app/app.go) 按公开插件 ID 执行细粒度清理：
+宿主提供 `layer_unload`（入参 `layer_id`、`force`）按层精细回收单个内部层及其专属句柄与暂存目录，避免误伤同站点共享宿主上的其他活动层；控制面 [`UnloadSitePlugin`](../../internal/app/plugins.go) 按公开插件 ID 执行细粒度清理：
 
 - `java.snippet`：卸载独立 runner 槽与宿主 `java.code_exec.snippet.runner` 层，并调用 `cleanupSiteJavaExecArtifacts` 清空该站点的内存编译产物缓存；
 - `java.jar`：向宿主发送 `layer_unload`（`java.code_exec.jar.host`，`force=true`）强制关闭全部 JAR 句柄与 `ZipFile`/内存字节引用，同时清空控制面 `loadedJarBytes`、`loadedJarSHA` 与 `pendingJarUploads`；

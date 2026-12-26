@@ -179,7 +179,7 @@ func (s *Server) startHTTPDownloadTool(ctx context.Context, req *mcp.CallToolReq
 	if err != nil {
 		return s.httpDownloadToolError(err), nil, nil
 	}
-	return nil, map[string]any{"task": toMap(task)}, nil
+	return okToolResult(map[string]any{"task": task})
 }
 
 func (s *Server) probeHTTPDownloadTool(ctx context.Context, req *mcp.CallToolRequest, args probeHTTPDownloadArgs) (*mcp.CallToolResult, map[string]any, error) {
@@ -193,7 +193,7 @@ func (s *Server) probeHTTPDownloadTool(ctx context.Context, req *mcp.CallToolReq
 	if err != nil {
 		return s.httpDownloadToolError(err), nil, nil
 	}
-	return nil, toMap(result), nil
+	return okToolResult(result)
 }
 
 func (s *Server) manageHTTPDownloadTool(ctx context.Context, req *mcp.CallToolRequest, args manageHTTPDownloadArgs) (*mcp.CallToolResult, map[string]any, error) {
@@ -230,7 +230,7 @@ func (s *Server) listHTTPDownloadsForTool(ctx context.Context, actor app.Actor, 
 		if err != nil {
 			return s.httpDownloadToolError(err), nil, nil
 		}
-		return nil, toMap(list), nil
+		return okToolResult(list)
 	}
 	statusFilter := strings.ToLower(strings.TrimSpace(args.Status))
 	switch statusFilter {
@@ -256,7 +256,7 @@ func (s *Server) listHTTPDownloadsForTool(ctx context.Context, actor app.Actor, 
 	}
 	offset := max(args.Offset, 0)
 	list := filterHTTPDownloadTaskList(allList, roots, httpdownload.PathOSIsWindows(pathOS), statusFilter, limit, offset)
-	return nil, toMap(list), nil
+	return okToolResult(list)
 }
 
 func (s *Server) getHTTPDownloadForTool(ctx context.Context, actor app.Actor, siteID, taskID string) (*mcp.CallToolResult, map[string]any, error) {
@@ -274,7 +274,7 @@ func (s *Server) getHTTPDownloadForTool(ctx context.Context, actor app.Actor, si
 	if denied := s.checkHTTPDownloadTaskPath(ctx, actor, "manage_http_download", siteID, app.ScopeFileRead, task, roots); denied != nil {
 		return denied, nil, nil
 	}
-	return nil, map[string]any{"task": toMap(task)}, nil
+	return okToolResult(map[string]any{"task": task})
 }
 
 func (s *Server) cancelHTTPDownloadForTool(ctx context.Context, actor app.Actor, siteID, taskID string) (*mcp.CallToolResult, map[string]any, error) {
@@ -293,7 +293,7 @@ func (s *Server) cancelHTTPDownloadForTool(ctx context.Context, actor app.Actor,
 	if err != nil {
 		return s.httpDownloadToolError(err), nil, nil
 	}
-	return nil, map[string]any{"task": toMap(updated)}, nil
+	return okToolResult(map[string]any{"task": updated})
 }
 
 func (s *Server) retryHTTPDownloadForTool(ctx context.Context, actor app.Actor, args manageHTTPDownloadArgs) (*mcp.CallToolResult, map[string]any, error) {
@@ -317,7 +317,7 @@ func (s *Server) retryHTTPDownloadForTool(ctx context.Context, actor app.Actor, 
 	if err != nil {
 		return s.httpDownloadToolError(err), nil, nil
 	}
-	return nil, map[string]any{"task": toMap(updated)}, nil
+	return okToolResult(map[string]any{"task": updated})
 }
 
 func (s *Server) checkHTTPDownloadTaskPath(ctx context.Context, actor app.Actor, toolName, siteID, requiredScope string, task *httpdownload.TaskState, roots []string) *mcp.CallToolResult {

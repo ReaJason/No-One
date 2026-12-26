@@ -1149,7 +1149,13 @@ func (s *Server) handleGenerateScript(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	gen, err := s.app.GenerateScriptWithAllOptions(r.Context(), app.AdminActor(), r.PathValue("id"), body.Runtime, body.Profile, body.JavaOptions, body.DotNetOptions, targetProfile)
+	gen, err := s.app.GenerateScriptWithRequest(r.Context(), app.AdminActor(), r.PathValue("id"), app.GenerateScriptRequest{
+		Runtime:        body.Runtime,
+		Profile:        body.Profile,
+		JavaOptions:    body.JavaOptions,
+		DotNetOptions:  body.DotNetOptions,
+		TrafficProfile: targetProfile,
+	})
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -2590,16 +2596,17 @@ func writeErr(w http.ResponseWriter, err error) {
 		return
 	}
 	if te, ok := errors.AsType[*carrier.TransportError](err); ok {
+		normCode, normMsg := carrier.NormalizeErrorCode(te)
 		status := http.StatusBadGateway
-		switch te.Code {
+		switch normCode {
 		case carrier.TransportErrTimeout:
 			status = http.StatusGatewayTimeout
 		case carrier.TransportErrPayloadExceedsCarrierLimit:
 			status = http.StatusRequestEntityTooLarge
-		case carrier.TransportErrInvalidEndpoint, carrier.TransportErrInvalidCACert, carrier.TransportErrInvalidProxy, carrier.TransportErrInvalidHeaders:
+		case carrier.TransportErrInvalidEndpoint, carrier.TransportErrInvalidCACert, carrier.TransportErrInvalidTLSFingerprint, carrier.TransportErrInvalidProxy, carrier.TransportErrInvalidHeaders:
 			status = http.StatusBadRequest
 		}
-		writeErrCode(w, status, te.Code, te.Message)
+		writeErrCode(w, status, normCode, normMsg)
 		return
 	}
 	if fe, ok := errors.AsType[*fsmanager.Error](err); ok {

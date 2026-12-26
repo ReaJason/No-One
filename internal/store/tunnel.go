@@ -80,6 +80,13 @@ func (e *SiteInUseAsProxyError) Unwrap() error {
 	return ErrSiteInUseAsProxy
 }
 
+func (e *SiteInUseAsProxyError) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return "site_in_use_as_proxy"
+}
+
 type SiteTunnelPolicy struct {
 	SiteID               string `json:"site_id"`
 	PolicyMode           string `json:"policy_mode"`

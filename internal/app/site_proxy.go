@@ -35,6 +35,10 @@ func (e *TunnelHopUpgradeRequiredError) Error() string {
 	return fmt.Sprintf("tunnel_hop_upgrade_required: upstream proxy hop(s) must be upgraded first: %s", strings.Join(e.SiteIDs, ", "))
 }
 
+func (e *TunnelHopUpgradeRequiredError) ErrorCode() string {
+	return "tunnel_hop_upgrade_required"
+}
+
 type SiteProxyTopologyMeta struct {
 	ProxyMode       string   `json:"proxy_mode"`
 	ProxyChainDepth int      `json:"proxy_chain_depth"`

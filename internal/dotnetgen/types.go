@@ -3,6 +3,7 @@ package dotnetgen
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"noone/internal/builder/hooks"
 )
@@ -46,6 +47,13 @@ func (e *Error) Error() string {
 
 func (e *Error) Unwrap() error {
 	return hooks.ErrInvalidInput
+}
+
+func (e *Error) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.Code)
 }
 
 func newError(code, field, format string, args ...any) *Error {

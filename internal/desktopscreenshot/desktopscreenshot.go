@@ -35,6 +35,13 @@ func (e *Error) Error() string {
 	return prefix
 }
 
+func (e *Error) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.Code)
+}
+
 func NewUnsupportedRuntime(runtime string) error {
 	return &Error{
 		Code:    CodeUnsupportedRuntime,

@@ -1259,11 +1259,15 @@ func BuildSuggestedConfig(runtime string, cand DiscoveredDatabaseCandidate, driv
 	if len(props) > 0 {
 		cfg.Properties = props
 	}
-	if rt == "java" || driverClass != "" || len(driverLibs) > 0 || parsed.OracleAddressMode != "" || cand.PoolLocator != nil {
+	if parsed.OracleAddressMode != "" {
+		cfg.Oracle = &OracleConnectionOptions{
+			AddressMode: parsed.OracleAddressMode,
+		}
+	}
+	if rt == "java" || driverClass != "" || len(driverLibs) > 0 || cand.PoolLocator != nil {
 		javaOpts := &JavaConnectionOptions{
-			DriverClass:       driverClass,
-			DriverLibs:        driverLibs,
-			OracleAddressMode: parsed.OracleAddressMode,
+			DriverClass: driverClass,
+			DriverLibs:  driverLibs,
 		}
 		if cand.PoolLocator != nil {
 			loc := cand.PoolLocator.Normalized()

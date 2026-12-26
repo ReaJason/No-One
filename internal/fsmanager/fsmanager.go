@@ -152,6 +152,13 @@ func (e *Error) Error() string {
 	return e.Code
 }
 
+func (e *Error) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.Code)
+}
+
 type Entry struct {
 	Name          string `json:"name"`
 	Path          string `json:"path"`

@@ -90,6 +90,13 @@ func (e *Error) Error() string {
 	return e.Code
 }
 
+func (e *Error) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.Code)
+}
+
 // ==================== Request structs ====================
 
 type ThreadsListRequest struct {

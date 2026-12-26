@@ -58,97 +58,258 @@ func stringLiteral(expr ast.Expr) (string, bool) {
 	return v, true
 }
 
-func TestPluginToolAuthorizationGuardrailStatic(t *testing.T) {
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, filepath.Join(".", "tools.go"), nil, 0)
-	if err != nil {
-		t.Fatalf("parse tools.go: %v", err)
+func isServerReceiver(fn *ast.FuncDecl) bool {
+	if fn.Recv == nil || len(fn.Recv.List) != 1 {
+		return false
 	}
+	expr := fn.Recv.List[0].Type
+	if star, ok := expr.(*ast.StarExpr); ok {
+		expr = star.X
+	}
+	ident, ok := expr.(*ast.Ident)
+	return ok && ident.Name == "Server"
+}
 
-	toolCount := 0
-	ast.Inspect(file, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
+func collectDirectAuthCalls(body *ast.BlockStmt) []*ast.CallExpr {
+	var calls []*ast.CallExpr
+	ast.Inspect(body, func(n ast.Node) bool {
+		c, ok := n.(*ast.CallExpr)
 		if !ok {
 			return true
 		}
-		ident, ok := call.Fun.(*ast.Ident)
-		if !ok || ident.Name != "newToolSpec" {
-			return true
-		}
-		if len(call.Args) != 6 {
-			pos := fset.Position(call.Pos())
-			t.Errorf("tools.go:%d newToolSpec has %d args, want 6", pos.Line, len(call.Args))
-			return true
-		}
-		toolCount++
-
-		pos := fset.Position(call.Pos())
-		toolName, ok := stringLiteral(call.Args[0])
-		if !ok || toolName == "" {
-			t.Errorf("tools.go:%d newToolSpec tool name must be a non-empty string literal", pos.Line)
-			return true
-		}
-		category, ok := stringLiteral(call.Args[2])
-		if !ok || category == "" {
-			t.Errorf("tools.go:%d tool %q category must be a non-empty string literal", pos.Line, toolName)
-			return true
-		}
-		scopeExpr := exprSource(t, fset, call.Args[3])
-		hasScope := scopeExpr != `""`
-
-		if (category == "file_read" || category == "file_write") && !hasScope {
-			t.Errorf("tools.go:%d tool %q in category %q must declare non-empty requiredScope", pos.Line, toolName, category)
-		}
-
-		handlerFn, ok := call.Args[5].(*ast.FuncLit)
-		if !ok || handlerFn.Body == nil {
-			t.Errorf("tools.go:%d tool %q handler must be an inline func literal", pos.Line, toolName)
-			return true
-		}
-
-		var authCalls []*ast.CallExpr
-		ast.Inspect(handlerFn.Body, func(inner ast.Node) bool {
-			c, ok := inner.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			sel, ok := c.Fun.(*ast.SelectorExpr)
-			if ok && sel.Sel.Name == "authorizePluginTool" {
-				authCalls = append(authCalls, c)
-			}
-			return true
-		})
-
-		if !hasScope {
-			if len(authCalls) > 0 {
-				t.Errorf("tools.go:%d tool %q declares empty requiredScope but calls authorizePluginTool", pos.Line, toolName)
-			}
-			return true
-		}
-
-		if len(authCalls) != 1 {
-			t.Errorf("tools.go:%d plugin tool %q declares requiredScope=%s and must call authorizePluginTool exactly once, found %d", pos.Line, toolName, scopeExpr, len(authCalls))
-			return true
-		}
-
-		authCall := authCalls[0]
-		if len(authCall.Args) != 6 {
-			t.Errorf("tools.go:%d plugin tool %q authorizePluginTool call has %d args, want 6", pos.Line, toolName, len(authCall.Args))
-			return true
-		}
-		gotName, ok := stringLiteral(authCall.Args[2])
-		if !ok || gotName != toolName {
-			t.Errorf("tools.go:%d plugin tool %q passes toolName=%q to authorizePluginTool, want %q", pos.Line, toolName, gotName, toolName)
-		}
-		gotScope := exprSource(t, fset, authCall.Args[5])
-		if gotScope != scopeExpr {
-			t.Errorf("tools.go:%d plugin tool %q passes requiredScope=%s to authorizePluginTool, want %s", pos.Line, toolName, gotScope, scopeExpr)
+		sel, ok := c.Fun.(*ast.SelectorExpr)
+		if ok && sel.Sel.Name == "authorizePluginTool" {
+			calls = append(calls, c)
 		}
 		return true
 	})
+	return calls
+}
+
+func collectHelperAuthCalls(
+	body *ast.BlockStmt,
+	serverMethods map[string]*ast.BlockStmt,
+	pkgFuncs map[string]*ast.BlockStmt,
+) []*ast.CallExpr {
+	visited := make(map[string]bool)
+	var calls []*ast.CallExpr
+	ast.Inspect(body, func(n ast.Node) bool {
+		c, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		switch fun := c.Fun.(type) {
+		case *ast.SelectorExpr:
+			name := fun.Sel.Name
+			if name == "authorizePluginTool" || visited["method:"+name] {
+				return true
+			}
+			if calleeBody, ok := serverMethods[name]; ok {
+				visited["method:"+name] = true
+				calls = append(calls, collectDirectAuthCalls(calleeBody)...)
+			}
+		case *ast.Ident:
+			name := fun.Name
+			if visited["func:"+name] {
+				return true
+			}
+			if calleeBody, ok := pkgFuncs[name]; ok {
+				visited["func:"+name] = true
+				calls = append(calls, collectDirectAuthCalls(calleeBody)...)
+			}
+		}
+		return true
+	})
+	return calls
+}
+
+func TestPluginToolAuthorizationGuardrailStatic(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("readdir internal/mcpserver: %v", err)
+	}
+
+	fset := token.NewFileSet()
+	parsedFiles := make(map[string]*ast.File)
+	pkgFuncs := make(map[string]*ast.BlockStmt)
+	serverMethods := make(map[string]*ast.BlockStmt)
+
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, filepath.Join(".", name), nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		parsedFiles[name] = file
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			if fn.Recv == nil {
+				pkgFuncs[fn.Name.Name] = fn.Body
+			} else if isServerReceiver(fn) {
+				serverMethods[fn.Name.Name] = fn.Body
+			}
+		}
+	}
+
+	resolveHandlerBody := func(expr ast.Expr) (*ast.BlockStmt, bool) {
+		switch h := expr.(type) {
+		case *ast.FuncLit:
+			return h.Body, h.Body != nil
+		case *ast.SelectorExpr:
+			body, ok := serverMethods[h.Sel.Name]
+			return body, ok && body != nil
+		case *ast.Ident:
+			body, ok := pkgFuncs[h.Name]
+			return body, ok && body != nil
+		default:
+			return nil, false
+		}
+	}
+
+	fileNames := make([]string, 0, len(parsedFiles))
+	for name := range parsedFiles {
+		fileNames = append(fileNames, name)
+	}
+	slices.Sort(fileNames)
+
+	toolCount := 0
+	seenTools := make(map[string]bool)
+	for _, fileName := range fileNames {
+		file := parsedFiles[fileName]
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			ident, ok := call.Fun.(*ast.Ident)
+			if !ok || ident.Name != "newToolSpec" {
+				return true
+			}
+			pos := fset.Position(call.Pos())
+			if len(call.Args) != 6 {
+				t.Errorf("%s:%d newToolSpec has %d args, want 6", fileName, pos.Line, len(call.Args))
+				return true
+			}
+			toolCount++
+
+			toolName, ok := stringLiteral(call.Args[0])
+			if !ok || toolName == "" {
+				t.Errorf("%s:%d newToolSpec tool name must be a non-empty string literal", fileName, pos.Line)
+				return true
+			}
+			seenTools[toolName] = true
+			category, ok := stringLiteral(call.Args[2])
+			if !ok || category == "" {
+				t.Errorf("%s:%d tool %q category must be a non-empty string literal", fileName, pos.Line, toolName)
+				return true
+			}
+			scopeExpr := exprSource(t, fset, call.Args[3])
+			hasScope := scopeExpr != `""`
+
+			if (category == "file_read" || category == "file_write") && !hasScope {
+				t.Errorf("%s:%d tool %q in category %q must declare non-empty requiredScope", fileName, pos.Line, toolName, category)
+			}
+
+			handlerBody, ok := resolveHandlerBody(call.Args[5])
+			if !ok {
+				t.Errorf("%s:%d tool %q handler must resolve to a func literal, *Server method, or package function", fileName, pos.Line, toolName)
+				return true
+			}
+
+			directAuthCalls := collectDirectAuthCalls(handlerBody)
+			helperAuthCalls := collectHelperAuthCalls(handlerBody, serverMethods, pkgFuncs)
+
+			if !hasScope {
+				if len(directAuthCalls) > 0 || len(helperAuthCalls) > 0 {
+					t.Errorf("%s:%d tool %q declares empty requiredScope but calls authorizePluginTool", fileName, pos.Line, toolName)
+				}
+				return true
+			}
+
+			if toolName == "manage_http_download" {
+				if scopeExpr != "app.ScopeFileRead" {
+					t.Errorf("%s:%d manage_http_download requiredScope = %s, want app.ScopeFileRead", fileName, pos.Line, scopeExpr)
+				}
+				allAuthCalls := append(append([]*ast.CallExpr(nil), directAuthCalls...), helperAuthCalls...)
+				if len(allAuthCalls) < 2 {
+					t.Errorf("%s:%d manage_http_download must enforce file:read and file:write via authorizePluginTool, found %d calls", fileName, pos.Line, len(allAuthCalls))
+					return true
+				}
+				scopesFound := make(map[string]bool)
+				for _, authCall := range allAuthCalls {
+					if len(authCall.Args) != 6 {
+						t.Errorf("%s:%d manage_http_download authorizePluginTool call has %d args, want 6", fileName, pos.Line, len(authCall.Args))
+						continue
+					}
+					gotName, ok := stringLiteral(authCall.Args[2])
+					if !ok || gotName != toolName {
+						t.Errorf("%s:%d manage_http_download passes toolName=%q to authorizePluginTool, want %q", fileName, pos.Line, gotName, toolName)
+					}
+					scopesFound[exprSource(t, fset, authCall.Args[5])] = true
+				}
+				if !scopesFound["app.ScopeFileRead"] || !scopesFound["app.ScopeFileWrite"] {
+					t.Errorf("%s:%d manage_http_download must enforce both app.ScopeFileRead and app.ScopeFileWrite, found scopes=%v", fileName, pos.Line, scopesFound)
+				}
+				for s := range scopesFound {
+					if s != "app.ScopeFileRead" && s != "app.ScopeFileWrite" {
+						t.Errorf("%s:%d manage_http_download enforces unexpected scope %s", fileName, pos.Line, s)
+					}
+				}
+				return true
+			}
+
+			primaryAuthCalls := directAuthCalls
+			if len(primaryAuthCalls) == 0 {
+				primaryAuthCalls = helperAuthCalls
+			}
+			if len(primaryAuthCalls) != 1 {
+				t.Errorf("%s:%d plugin tool %q declares requiredScope=%s and must call authorizePluginTool exactly once, found %d", fileName, pos.Line, toolName, scopeExpr, len(primaryAuthCalls))
+				return true
+			}
+
+			authCall := primaryAuthCalls[0]
+			if len(authCall.Args) != 6 {
+				t.Errorf("%s:%d plugin tool %q authorizePluginTool call has %d args, want 6", fileName, pos.Line, toolName, len(authCall.Args))
+				return true
+			}
+			gotName, ok := stringLiteral(authCall.Args[2])
+			if !ok || gotName != toolName {
+				t.Errorf("%s:%d plugin tool %q passes toolName=%q to authorizePluginTool, want %q", fileName, pos.Line, toolName, gotName, toolName)
+			}
+			gotScope := exprSource(t, fset, authCall.Args[5])
+			if gotScope != scopeExpr {
+				t.Errorf("%s:%d plugin tool %q passes requiredScope=%s to authorizePluginTool, want %s", fileName, pos.Line, toolName, gotScope, scopeExpr)
+			}
+
+			if len(directAuthCalls) > 0 {
+				for _, extraCall := range helperAuthCalls {
+					if len(extraCall.Args) != 6 {
+						t.Errorf("%s:%d plugin tool %q helper authorizePluginTool call has %d args, want 6", fileName, pos.Line, toolName, len(extraCall.Args))
+						continue
+					}
+					extraName, ok := stringLiteral(extraCall.Args[2])
+					if !ok || extraName != toolName {
+						t.Errorf("%s:%d plugin tool %q helper passes toolName=%q to authorizePluginTool, want %q", fileName, pos.Line, toolName, extraName, toolName)
+					}
+				}
+			}
+			return true
+		})
+	}
 
 	if toolCount < 18 {
-		t.Fatalf("expected >= 18 newToolSpec definitions in tools.go, found %d", toolCount)
+		t.Fatalf("expected >= 18 newToolSpec definitions in internal/mcpserver, found %d", toolCount)
+	}
+	for _, required := range []string{"start_http_download", "probe_http_download", "manage_http_download"} {
+		if !seenTools[required] {
+			t.Errorf("static authorization guardrail missed tool %q", required)
+		}
 	}
 }
 
@@ -1036,16 +1197,16 @@ func TestBuiltinPluginsCoveredByMCPTools(t *testing.T) {
 
 	for pluginID, supportedRuntimes := range runtimesByPlugin {
 		if _, ok := capByPlugin[pluginID]; !ok {
-			t.Errorf("builtin plugin %q is missing from capability_registry (internal/store/nnep2_schema.go)", pluginID)
+			t.Errorf("builtin plugin %q is missing from capability_registry (internal/store/capability_audit_schema.go)", pluginID)
 		}
 		tools, ok := builtinPluginMCPTools[pluginID]
 		if !ok || len(tools) == 0 {
-			t.Errorf("builtin plugin %q has no MCP tool mapping in TestBuiltinPluginsCoveredByMCPTools (register tool in internal/mcpserver/tools.go)", pluginID)
+			t.Errorf("builtin plugin %q has no MCP tool mapping in TestBuiltinPluginsCoveredByMCPTools (register tool in internal/mcpserver)", pluginID)
 			continue
 		}
 		for _, toolName := range tools {
 			if !registeredTools[toolName] {
-				t.Errorf("builtin plugin %q maps to MCP tool %q, which is not registered in internal/mcpserver/tools.go", pluginID, toolName)
+				t.Errorf("builtin plugin %q maps to MCP tool %q, which is not registered in internal/mcpserver", pluginID, toolName)
 			}
 			for _, rt := range allRuntimes {
 				projected := slices.Contains(projectedByRuntime[rt], toolName)

@@ -790,7 +790,7 @@ func (s *Store) migrate() error {
 	if err := s.migrateGeneratorHistoryTable(); err != nil {
 		return err
 	}
-	if err := s.migrateNNEP2Tables(); err != nil {
+	if err := s.migrateCapabilityAndAuditTables(); err != nil {
 		return err
 	}
 	if err := s.migrateDatabaseTables(); err != nil {
