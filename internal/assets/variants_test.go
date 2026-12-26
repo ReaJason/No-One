@@ -392,3 +392,68 @@ func TestJavaContainerSplitVariantSelectionAndSizes(t *testing.T) {
 		}
 	}
 }
+
+func TestDotNetConfigAuditVariantSelection(t *testing.T) {
+	variants := ListPluginVariants(PluginIDDotNetConfigAudit, "dotnet")
+	if len(variants) != 2 {
+		t.Fatalf("expected 2 dotnet variants for %s, got %d", PluginIDDotNetConfigAudit, len(variants))
+	}
+	if !variants[0].Baseline || variants[0].VariantID != "net35-universal" {
+		t.Fatalf("expected baseline net35-universal variant, got %+v", variants[0])
+	}
+	if variants[1].VariantID != "net8-universal" || variants[1].MinMajor != 8 || !variants[1].RequireCore {
+		t.Fatalf("expected net8-universal variant, got %+v", variants[1])
+	}
+
+	cases := []struct {
+		name        string
+		target      TargetProfile
+		wantVariant string
+	}{
+		{
+			name:        "net framework 4.8 selects net35-universal",
+			target:      BuildTargetProfile("dotnet", "Microsoft Windows NT 10.0", `\`, "4.0.30319.42000", "appdomain_mem"),
+			wantVariant: "net35-universal",
+		},
+		{
+			name:        "mono 6.12 selects net35-universal",
+			target:      BuildTargetProfile("dotnet", "Linux", "/", "Mono 6.12.0", "appdomain_mem"),
+			wantVariant: "net35-universal",
+		},
+		{
+			name:        "dotnet 8 selects net8-universal",
+			target:      BuildTargetProfile("dotnet", "Linux 6.6.12", "/", ".NET 8.0.10", "collectible_alc"),
+			wantVariant: "net8-universal",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var best *PluginVariantSpec
+			bestScore := -1
+			for i := range variants {
+				score, ok := matchVariantScore(variants[i], tc.target)
+				if ok && score > bestScore {
+					bestScore = score
+					best = &variants[i]
+				}
+			}
+			if best == nil || best.VariantID != tc.wantVariant {
+				t.Fatalf("selected %+v, want %q", best, tc.wantVariant)
+			}
+			if _, err := readCached(best.DistPath); err == nil {
+				res, err := ResolvePluginArtifact(PluginIDDotNetConfigAudit, tc.target)
+				if err != nil {
+					t.Fatalf("ResolvePluginArtifact: %v", err)
+				}
+				if res.Spec.VariantID != tc.wantVariant || len(res.Payload) == 0 {
+					t.Fatalf("ResolvePluginArtifact got %+v (len=%d), want %q", res.Spec, len(res.Payload), tc.wantVariant)
+				}
+			}
+		})
+	}
+
+	if _, err := ResolvePluginArtifact(PluginIDDotNetConfigAudit, BuildTargetProfile("java", "Linux", "/", "17.0.17", "")); !errors.Is(err, ErrUnsupportedRuntime) {
+		t.Fatalf("expected ErrUnsupportedRuntime for java, got %v", err)
+	}
+}

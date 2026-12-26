@@ -20,6 +20,7 @@ const (
 	PluginIDHTTPDownload      = "net.http_download"
 	PluginIDJavaContainer     = "java.container"
 	PluginIDDotNetContainer   = "dotnet.container"
+	PluginIDDotNetConfigAudit = "dotnet.config_audit"
 	PluginIDJavaInspector     = "java.inspector"
 	PluginIDArchivePack       = "archive.pack"
 	PluginIDMemoryDump        = "java.memory_dump"
@@ -316,6 +317,10 @@ var builtinPluginVariants = []PluginVariantSpec{
 	{VariantID: "net8-universal", PluginID: "dotnet.container.mvc", Runtime: "dotnet", MinMajor: 8, RequireCore: true, DistPath: "dist/plugins/DotNetContainerMvcPlugin_net8.dll", SourcePath: "plugins/dotnet_container/dotnet/DotNetContainerMvcPlugin.cs", Entry: "DotNetContainerMvcPlugin"},
 	{VariantID: "net35-universal", PluginID: "dotnet.container.aspnet_core", Runtime: "dotnet", DistPath: "dist/plugins/DotNetContainerAspNetCorePlugin.dll", SourcePath: "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePlugin.cs", Entry: "DotNetContainerAspNetCorePlugin", Baseline: true},
 	{VariantID: "net8-universal", PluginID: "dotnet.container.aspnet_core", Runtime: "dotnet", MinMajor: 8, RequireCore: true, DistPath: "dist/plugins/DotNetContainerAspNetCorePlugin_net8.dll", SourcePath: "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePlugin.cs", Entry: "DotNetContainerAspNetCorePlugin"},
+
+	// ==================== dotnet.config_audit ====================
+	{VariantID: "net35-universal", PluginID: PluginIDDotNetConfigAudit, Runtime: "dotnet", DistPath: "dist/plugins/DotNetConfigAuditPlugin.dll", SourcePath: "plugins/dotnet_config_audit/dotnet/DotNetConfigAuditPlugin.cs", Entry: "NoOnePlugin", Baseline: true},
+	{VariantID: "net8-universal", PluginID: PluginIDDotNetConfigAudit, Runtime: "dotnet", MinMajor: 8, RequireCore: true, DistPath: "dist/plugins/DotNetConfigAuditPlugin_net8.dll", SourcePath: "plugins/dotnet_config_audit/dotnet/DotNetConfigAuditPlugin.cs", Entry: "NoOnePlugin"},
 
 	// ==================== archive.pack ====================
 	{VariantID: "java5-universal", PluginID: PluginIDArchivePack, Runtime: "java", DistPath: "dist/plugins/ArchivePackPlugin.class", SourcePath: "plugins/archive_pack/java/ArchivePackPlugin.java", BytecodeMajor: 49, Baseline: true},

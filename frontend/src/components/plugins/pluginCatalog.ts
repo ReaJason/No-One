@@ -35,6 +35,7 @@ export type WorkbenchPluginOwner = (typeof WORKBENCH_PLUGIN_OWNERS)[WorkbenchOwn
 export const EXTENSION_PLUGIN_IDS = [
   'java.shiro_key',
   'desktop.screenshot',
+  'dotnet.config_audit',
   'net.http_download',
 ] as const;
 
@@ -59,6 +60,12 @@ export const EXTENSION_PLUGIN_META: Record<ExtensionPluginId, ExtensionPluginMet
     titleKey: 'plugins.ext_desktop_name',
     descKey: 'plugins.ext_desktop_desc',
     defaultTimeoutMS: 60000,
+  },
+  'dotnet.config_audit': {
+    id: 'dotnet.config_audit',
+    titleKey: 'plugins.ext_dotnet_config_audit_name',
+    descKey: 'plugins.ext_dotnet_config_audit_desc',
+    defaultTimeoutMS: 30000,
   },
   'net.http_download': {
     id: 'net.http_download',

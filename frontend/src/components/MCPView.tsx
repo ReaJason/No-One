@@ -485,6 +485,34 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     required_scope: 'container:manage',
   },
   {
+    name: 'audit_dotnet_config',
+    description:
+      'Run pure-managed .NET configuration, ProtectedConfigurationSection, machineKey, IDataProtection KeyRing, IIS APP_POOL_CONFIG, and cloud IMDS/Kubernetes posture audit on a .NET target site',
+    category: 'dotnet_config_audit',
+    required_scope: 'plugin:manage',
+  },
+  {
+    name: 'inspect_dotnet_native',
+    description:
+      'Probe a .NET target host for native helper OS/architecture, staging directory writability, Linux noexec mount status, and optional helper binary verification',
+    category: 'dotnet_native',
+    required_scope: 'codeexec:read',
+  },
+  {
+    name: 'execute_dotnet_native_shellcode',
+    description:
+      'Execute platform-matched shellcode via the isolated 6-platform native helper process on a .NET target site',
+    category: 'dotnet_native',
+    required_scope: 'native:execute',
+  },
+  {
+    name: 'execute_dotnet_native_pe',
+    description:
+      'Execute a Windows x86/x64 PE image inside the isolated Windows native helper process on a .NET target site',
+    category: 'dotnet_native',
+    required_scope: 'native:execute',
+  },
+  {
     name: 'inspect_java_code_exec',
     description:
       'Probe Java target JVM metadata, classfile major, staging writability, noexec status, and local ECJ status',

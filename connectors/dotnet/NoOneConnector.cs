@@ -5,14 +5,13 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 #if NET8_MODERN
 using System.Buffers;
 using System.Runtime.Loader;
-#else
-using System.Runtime.InteropServices;
 #endif
 
 public sealed class NoOneConnector
@@ -114,9 +113,9 @@ public sealed class NoOneConnector
 
     public NoOneConnector(byte[] psk, byte[] siteBaseId, int flags, object hostHook)
     {
-        if (psk == null || psk.Length != 32) throw new ArgumentException("PSK must be 32 bytes.", "psk");
+        if (psk == null || psk.Length != 32) throw new ArgumentException("bad psk", "psk");
         if (siteBaseId == null || siteBaseId.Length == 0) siteBaseId = DefaultSiteBaseId(psk);
-        if (siteBaseId.Length != 12) throw new ArgumentException("SiteBaseID must be 12 bytes.", "siteBaseId");
+        if (siteBaseId.Length != 12) throw new ArgumentException("bad id", "siteBaseId");
         _siteBaseId = (byte[])siteBaseId.Clone();
         _prk = HmacSha256(siteBaseId, psk, 0, psk.Length);
         byte[][] keys = new byte[5][];
@@ -452,7 +451,7 @@ public sealed class NoOneConnector
 
     private byte[] PackResponse(int mode, int flags, int suite, byte[] trace, byte[] plain)
     {
-        if (plain.Length > MaxFramePayload) throw new InvalidOperationException("frame payload exceeds 1 MiB");
+        if (plain.Length > MaxFramePayload) throw new InvalidOperationException("too big");
         byte[] nonce = new byte[12];
         _rng.GetBytes(nonce);
         WriteUInt32BE(nonce, 0, (uint)CurrentUnixSec());
@@ -528,7 +527,7 @@ public sealed class NoOneConnector
         while (done < padded)
         {
             int n = ecb.TransformBlock(ctrBuf, done, padded - done, ksBuf, done);
-            if (n <= 0) throw new CryptographicException("AES ECB transform failed");
+            if (n <= 0) throw new CryptographicException("aes err");
             done += n;
         }
         for (int i = 0; i < len; i++) dst[dstOff + i] = (byte)(src[srcOff + i] ^ ksBuf[i]);
@@ -555,7 +554,7 @@ public sealed class NoOneConnector
         {
             string pluginId = GetString(req, "plugin_id");
             bool internalCall = GetBool(req, "internal", false);
-            if (IsInternalPluginId(pluginId) && !internalCall) return Error("internal_plugin", "internal plugin cannot be unloaded through generic plugin APIs");
+            if (IsInternalPluginId(pluginId) && !internalCall) return Error("internal_plugin", "internal");
             return Success(Map().A("unloaded", UnloadPlugins(pluginId, internalCall)));
         }
         return Error("unknown_op", "unsupported");
@@ -563,7 +562,7 @@ public sealed class NoOneConnector
 
     private Dictionary<string, object> StageTransport(Dictionary<string, object> request)
     {
-        if ((_runtimeFlags & (CapabilityReactive | CapabilityHTTPDuplex)) == 0) return Error("capability_unsupported", "streams unsupported");
+        if ((_runtimeFlags & (CapabilityReactive | CapabilityHTTPDuplex)) == 0) return Error("capability_unsupported", "unsupported");
         lock (_transportLock)
         {
             byte[] muxPayload = GetBytes(request, "mux_payload");
@@ -571,13 +570,13 @@ public sealed class NoOneConnector
             byte[] bridgePayload = GetBytes(request, "bridge_payload");
             byte[] bridgeDigest = GetBytes(request, "bridge_sha256");
             if (muxPayload == null || muxPayload.Length == 0 || muxDigest == null || muxDigest.Length != 32 || !ConstantTimeEquals(Sha256(muxPayload), muxDigest))
-                return Error("digest_mismatch", "mux payload sha256 mismatch");
+                return Error("digest_mismatch", "mux sha256");
             if (bridgePayload != null && (bridgeDigest == null || bridgeDigest.Length != 32 || !ConstantTimeEquals(Sha256(bridgePayload), bridgeDigest)))
-                return Error("digest_mismatch", "bridge payload sha256 mismatch");
+                return Error("digest_mismatch", "bridge sha256");
             if (bridgePayload == null && bridgeDigest != null)
-                return Error("digest_mismatch", "bridge digest requires payload");
+                return Error("digest_mismatch", "bridge payload");
             if ((_hostHook == null && (bridgePayload != null || (_runtimeFlags & CapabilityReactive) == 0)) || (bridgePayload != null && (_runtimeFlags & CapabilityReactive) == 0))
-                return Error("stage_failed", "host bridge is unavailable");
+                return Error("stage_failed", "no bridge");
 
             bool sameMux = _muxEngine != null && ConstantTimeEquals(_muxSha256, muxDigest);
             bool sameBridge = _bridgeSha256 == null ? bridgeDigest == null : ConstantTimeEquals(_bridgeSha256, bridgeDigest);
@@ -593,11 +592,11 @@ public sealed class NoOneConnector
                 string entry = GetString(request, "mux_class");
                 if (entry.Length == 0) entry = "NoOneMuxEngine";
                 mux = assembly.CreateInstance(entry);
-                if (mux == null || !mux.Equals(new object[] { "mux_init", this })) throw new InvalidOperationException("mux initialization failed");
+                if (mux == null || !mux.Equals(new object[] { "mux_init", this })) throw new InvalidOperationException("mux init");
                 object[] install = (_runtimeFlags & CapabilityReactive) == 0
                     ? new object[] { "install_ashx_bridge", assembly.GetType("NoOneAshxStreamBridge", true) }
                     : bridgePayload == null ? null : new object[] { "install_bridge", GetString(request, "bridge_class"), bridgePayload, this };
-                if (install != null && !_hostHook.Equals(install)) throw new InvalidOperationException("bridge initialization failed");
+                if (install != null && !_hostHook.Equals(install)) throw new InvalidOperationException("bridge init");
                 _muxEngine = mux;
                 _muxAlc = alc;
                 _muxSha256 = (byte[])muxDigest.Clone();
@@ -727,7 +726,7 @@ public sealed class NoOneConnector
 
     private Dictionary<string, object> Handshake(Dictionary<string, object> request)
     {
-        if (GetInt(request, "ver", 0) != ProtocolVer) return Error("unsupported_version", "handshake ver must be 4");
+        if (GetInt(request, "ver", 0) != ProtocolVer) return Error("unsupported_version", "bad ver");
         Dictionary<string, object> result = Success(Map());
         result["runtime"] = RuntimeInfo();
         result["capabilities"] = Capabilities();
@@ -786,17 +785,73 @@ public sealed class NoOneConnector
 
     private Dictionary<string, object> RuntimeInfo()
     {
+#if NET8_MODERN
+        string desc = RuntimeInformation.OSDescription;
+        string os = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? desc
+            : (RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ? "Darwin " + desc
+            : (RuntimeInformation.IsOSPlatform(OSPlatform.Linux) ? "Linux " + desc : desc));
+        Architecture pa = RuntimeInformation.ProcessArchitecture;
+        string arch = pa == Architecture.X64 ? "amd64"
+            : (pa == Architecture.X86 ? "x86"
+            : (pa == Architecture.Arm64 ? "arm64" : pa.ToString().ToLowerInvariant()));
+#else
+        string os = DetectNet35Os();
+        string arch = DetectNet35Arch();
+#endif
         return Map()
             .A("language", "dotnet")
             .A("version", Environment.Version.ToString())
             .A("container", "dotnet")
-            .A("os", Environment.OSVersion.ToString())
-            .A("arch", IntPtr.Size == 8 ? "amd64" : "386")
+            .A("os", os)
+            .A("arch", arch)
             .A("work_dir", Environment.CurrentDirectory)
             .A("path_sep", Path.DirectorySeparatorChar.ToString())
             .A("worker_model", "resident")
             .A("reactive", (_runtimeFlags & CapabilityReactive) != 0);
     }
+
+#if !NET8_MODERN
+    private static string DetectNet35Os()
+    {
+        string v = Environment.OSVersion.Version.ToString();
+        if (Path.DirectorySeparatorChar == '\\') return "Windows " + v;
+        try
+        {
+            if (File.Exists("/proc/sys/kernel/ostype") && File.ReadAllText("/proc/sys/kernel/ostype").IndexOf("Linux", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "Linux " + v;
+        }
+        catch { }
+        try
+        {
+            if (File.Exists("/System/Library/CoreServices/SystemVersion.plist")) return "Darwin " + v;
+        }
+        catch { }
+        return Environment.OSVersion.ToString();
+    }
+
+    private static string DetectNet35Arch()
+    {
+        try
+        {
+            Type ri = Type.GetType("System.Runtime.InteropServices.RuntimeInformation")
+                ?? Type.GetType("System.Runtime.InteropServices.RuntimeInformation, System.Runtime.InteropServices.RuntimeInformation");
+            if (ri != null)
+            {
+                PropertyInfo p = ri.GetProperty("ProcessArchitecture");
+                if (p != null)
+                {
+                    string a = Convert.ToString(p.GetValue(null, null), CultureInfo.InvariantCulture);
+                    if (a == "X64") return "amd64";
+                    if (a == "X86") return "x86";
+                    if (a == "Arm64") return "arm64";
+                    if (!string.IsNullOrEmpty(a)) return a.ToLowerInvariant();
+                }
+            }
+        }
+        catch { }
+        return IntPtr.Size == 8 ? "amd64" : "x86";
+    }
+#endif
 
     private List<object> CachedPluginList()
     {
@@ -808,7 +863,7 @@ public sealed class NoOneConnector
     private Dictionary<string, object> HandleAPI(string method, Dictionary<string, object> args)
     {
         if (method == "sys.env_probe") return EnvironmentProbe();
-        return Error("invalid_method", "unknown builtin API");
+        return Error("invalid_method", "bad api");
     }
 
     private Dictionary<string, object> EnvironmentProbe()
@@ -1018,14 +1073,12 @@ public sealed class NoOneConnector
         string id = GetString(req, "plugin_id");
         string ver = GetString(req, "plugin_ver");
         if (IsInternalPluginId(id) && !GetBool(req, "internal", false))
-            return Error("internal_plugin", IsPrivilegeInternalPluginId(id)
-                ? "priv.core cannot be loaded through generic plugin APIs"
-                : "internal plugin cannot be loaded through generic plugin APIs");
+            return Error("internal_plugin", "internal");
         byte[] payload = GetBytes(req, "payload");
         if (IsValidId(id) && IsValidIdentifier(ver, 32) && payload != null && payload.Length > 0 && payload.Length <= MaxPayloadBytes)
         {
             string shaHex;
-            if (!VerifyPayloadSha(payload, req, out shaHex)) return Error("load_failed", "payload sha256 mismatch");
+            if (!VerifyPayloadSha(payload, req, out shaHex)) return Error("load_failed", "sha256 mismatch");
             PluginEntry existing = LookupPlugin(id, ver);
             if (existing != null && string.Equals(existing.Sha256Hex, shaHex, StringComparison.OrdinalIgnoreCase))
                 return Success(Map().A("plugin_id", existing.Id).A("plugin_ver", existing.Version).A("already_loaded", true));
@@ -1039,9 +1092,9 @@ public sealed class NoOneConnector
     private Dictionary<string, object> HandlePluginExec(Dictionary<string, object> req)
     {
         string id = GetString(req, "plugin_id");
-        if (!IsValidId(id)) return Error("invalid_plugin_id", "invalid plugin_id");
+        if (!IsValidId(id)) return Error("invalid_plugin_id", "bad id");
         if (IsInternalPluginId(id) && !GetBool(req, "internal", false))
-            return Error("internal_plugin", "internal plugin cannot be invoked through generic plugin APIs");
+            return Error("internal_plugin", "internal");
         string ver = GetString(req, "plugin_ver");
         PluginEntry entry = LookupPlugin(id, ver);
         bool ephemeral = false;
@@ -1052,14 +1105,14 @@ public sealed class NoOneConnector
         if (payload != null && payload.Length > 0)
         {
             string actualHex;
-            if (!VerifyPayloadSha(payload, req, out actualHex)) return Error("load_failed", "payload sha256 mismatch");
+            if (!VerifyPayloadSha(payload, req, out actualHex)) return Error("load_failed", "sha256 mismatch");
             if (entry != null && !string.Equals(entry.Sha256Hex, actualHex, StringComparison.OrdinalIgnoreCase))
                 entry = null;
         }
         else if (entry != null && expectedSha != null && expectedSha.Length == 32 &&
             !string.Equals(entry.Sha256Hex, HexEncode(expectedSha), StringComparison.OrdinalIgnoreCase))
         {
-            return Error("plugin_version_mismatch", "cached plugin digest differs");
+            return Error("plugin_version_mismatch", "sha256 differs");
         }
         if (entry == null && payload != null && payload.Length > 0)
         {
@@ -1067,16 +1120,17 @@ public sealed class NoOneConnector
             if (failure != null) return Error("load_failed", failure);
             ephemeral = !cachePayload;
         }
-        if (entry == null) return Error("plugin_not_staged", "plugin not staged");
+        if (entry == null) return Error("plugin_not_staged", "not staged");
         Dictionary<string, object> args = GetMap(req, "args") ?? Map();
         Dictionary<string, object> o = Map();
         Stopwatch sw = Stopwatch.StartNew();
         try
         {
-            object[] invocation = IsDotNetContainerInternalPluginId(id)
+            bool needsHostHook = IsDotNetContainerInternalPluginId(id) || string.Equals(id, "dotnet.config_audit", StringComparison.OrdinalIgnoreCase);
+            object[] invocation = needsHostHook
                 ? new object[] { "exec", args, o, _hostHook }
                 : new object[] { "exec", args, o };
-            if (!entry.Instance.Equals(invocation)) return Error("abi_mismatch", "plugin rejected nested NTLV ABI");
+            if (!entry.Instance.Equals(invocation)) return Error("abi_mismatch", "abi mismatch");
         }
         catch (Exception ex) { return Error("exec_failed", DescribeError(ex)); }
         finally { if (ephemeral) DisposeEntry(entry); }
@@ -1127,11 +1181,11 @@ public sealed class NoOneConnector
     {
         entry = null;
         string id = GetString(req, "plugin_id"); string ver = GetString(req, "plugin_ver");
-        if (!IsValidId(id) || !IsValidIdentifier(ver, 32)) return "invalid plugin identity";
+        if (!IsValidId(id) || !IsValidIdentifier(ver, 32)) return "bad id";
         byte[] payload = GetBytes(req, "payload");
-        if (payload == null || payload.Length == 0 || payload.Length > MaxPayloadBytes) return "invalid payload";
+        if (payload == null || payload.Length == 0 || payload.Length > MaxPayloadBytes) return "bad payload";
         string shaHex;
-        if (!VerifyPayloadSha(payload, req, out shaHex)) return "payload sha256 mismatch";
+        if (!VerifyPayloadSha(payload, req, out shaHex)) return "sha256 mismatch";
         try { entry = InstantiatePlugin(id, ver, payload, GetString(req, "entry")); }
         catch (Exception ex) { return DescribeError(ex); }
         entry.Sha256Hex = shaHex;
@@ -1139,7 +1193,7 @@ public sealed class NoOneConnector
         List<PluginEntry> dispose = new List<PluginEntry>();
         bool stored;
         lock (_cacheLock) stored = PutPlugin(entry, dispose);
-        if (!stored) { DisposeEntry(entry); return "plugin cache is full"; }
+        if (!stored) { DisposeEntry(entry); return "cache full"; }
         DisposeEntries(dispose);
         return null;
     }
@@ -1244,7 +1298,7 @@ public sealed class NoOneConnector
                     if (eq != null && eq.DeclaringType == t) { instance = Activator.CreateInstance(t); break; }
                 }
             }
-            if (instance == null) throw new InvalidOperationException("no valid plugin entry class found");
+            if (instance == null) throw new InvalidOperationException("no entry");
         }
         catch { UnloadAlc(alc); throw; }
         return new PluginEntry { Id = id, Version = ver, Instance = instance, LoadContext = alc, SizeBytes = payload.Length };
@@ -1346,7 +1400,7 @@ public sealed class NoOneConnector
         private int _elements;
         public NtlvStream() { }
         public NtlvStream(byte[] bytes) : base(bytes, false) { }
-        private static Exception Invalid() { return new InvalidDataException("invalid NTLV"); }
+        private static Exception Invalid() { return new InvalidDataException("ntlv"); }
         private void Check(int depth) { if (depth > MaxNTLVDepth || ++_elements > MaxNTLVElements) throw Invalid(); }
         private uint ReadU32() { if (Length - Position < 4) throw Invalid(); byte[] b = new byte[4]; Read(b, 0, 4); return ReadUInt32BE(b, 0); }
         private void WriteU32(uint value) { byte[] b = new byte[4]; WriteUInt32BE(b, 0, value); Write(b, 0, 4); }
@@ -1422,7 +1476,7 @@ public sealed class NoOneConnector
 
     private static byte[] DefaultSiteBaseId(byte[] psk)
     {
-        if (psk == null || psk.Length != 32) throw new ArgumentException("PSK must be 32 bytes.", "psk");
+        if (psk == null || psk.Length != 32) throw new ArgumentException("bad psk", "psk");
         byte[] i = new byte[8 + psk.Length]; Buffer.BlockCopy(Encoding.ASCII.GetBytes("NNEP2-EP"), 0, i, 0, 8); Buffer.BlockCopy(psk, 0, i, 8, psk.Length);
         return Slice(Sha256(i), 0, 12);
     }

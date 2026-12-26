@@ -284,6 +284,12 @@ func (s *Store) seedBuiltinCapabilities() error {
 			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["list","remove"]},"application_path":{"type":"string"},"type":{"type":"string"},"scope":{"type":"string"},"name":{"type":"string"},"class_name":{"type":"string"},"url_pattern":{"type":"string"},"route_pattern":{"type":"string"},"force":{"type":"boolean"}}}`,
 		},
 		{
+			PluginID: "dotnet.config_audit", Version: "1.0.0",
+			RiskLevel: "read_only", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"dotnet"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["audit","aspnetcore_config","protected_config","machine_key","data_protection","iis_config","cloud_k8s"]},"app_path":{"type":"string"},"config_path":{"type":"string"},"include_cloud":{"type":"boolean"},"timeout_ms":{"type":"integer","minimum":1000,"maximum":30000},"allowed_roots":{"type":"string"}}}`,
+		},
+		{
 			PluginID: "archive.pack", Version: "1.1.0",
 			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs"},

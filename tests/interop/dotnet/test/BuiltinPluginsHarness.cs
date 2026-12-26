@@ -718,6 +718,11 @@ public static class BuiltinPluginsHarness
                         }
                     }
                 }
+                else if (path.IndexOf("DotNetConfigAudit", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    int auditRc = VerifyDotNetConfigAudit(plugin, root, Path.GetFileNameWithoutExtension(path));
+                    if (auditRc != 0) return auditRc;
+                }
                 else
                 {
                     argsMap = new Dictionary<string, object> { { "cmd", "printf nested-dotnet" }, { "cwd", root }, { "timeout_ms", 5000 } };
@@ -1235,6 +1240,238 @@ public static class BuiltinPluginsHarness
         JsonElement ms17p = CallReconFixture(plugin, ms17PatchedArgs);
         Require(Equals(JStr(ms17p, "status"), "patched"), "ms17 patched status " + ms17p.ToString());
         Require(!JBool(ms17p, "vulnerable") && JBool(ms17p, "access_denied"), "ms17 patched flags " + ms17p.ToString());
+    }
+
+    private static int VerifyDotNetConfigAudit(object plugin, string root, string tag)
+    {
+        string auditDir = Path.Combine(root, "config_audit_" + tag);
+        Directory.CreateDirectory(auditDir);
+        string webCfg = Path.Combine(auditDir, "web.config");
+        File.WriteAllText(webCfg, @"<?xml version=""1.0"" encoding=""utf-8""?>
+<configuration>
+  <configProtectedData defaultProvider=""CustomRsaProvider"">
+    <providers>
+      <add name=""CustomRsaProvider"" type=""System.Configuration.RsaProtectedConfigurationProvider"" keyContainerName=""NoOneInteropRsaContainer"" useMachineContainer=""true"" />
+    </providers>
+  </configProtectedData>
+  <connectionStrings>
+    <add name=""AuditDb"" connectionString=""Server=10.0.0.5;Database=prod;User Id=sa;Password=AuditPlaintextPass!99"" />
+  </connectionStrings>
+  <appSettings>
+    <add key=""JwtSigningSecret"" value=""interop-jwt-secret-plain-xyz"" />
+  </appSettings>
+  <system.web>
+    <machineKey validationKey=""AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899"" decryptionKey=""00112233445566778899AABBCCDDEEFF0011223344556677"" validation=""HMACSHA256"" decryption=""AES"" />
+    <pages enableViewStateMac=""true"" viewStateEncryptionMode=""Always"" validateRequest=""true"" />
+  </system.web>
+</configuration>", Encoding.UTF8);
+
+        string poolCfg = Path.Combine(auditDir, "app_pool.config");
+        File.WriteAllText(poolCfg, @"<?xml version=""1.0"" encoding=""utf-8""?>
+<configuration>
+  <system.applicationHost>
+    <applicationPools>
+      <add name=""AuditInteropPool"" managedRuntimeVersion=""v4.0"" managedPipelineMode=""Integrated"">
+        <processModel identityType=""SpecificUser"" userName=""CORP\\svc_audit"" password=""PoolPlainSecret#2026"" />
+      </add>
+    </applicationPools>
+    <sites>
+      <site name=""AuditInteropSite"" id=""42"">
+        <bindings>
+          <binding protocol=""http"" bindingInformation=""*:8080:"" />
+        </bindings>
+        <application path=""/"" applicationPool=""AuditInteropPool"">
+          <virtualDirectory path=""/"" physicalPath=""C:\inetpub\audit"" />
+        </application>
+      </site>
+    </sites>
+  </system.applicationHost>
+</configuration>", Encoding.UTF8);
+
+        // 1. Invalid action
+        var badActOut = ExecPlugin(plugin, new Dictionary<string, object> { { "action", "bogus" } }, "dotnet.config_audit bad action");
+        if (!Equals(OutStr(badActOut, "ok"), "0") || !Equals(OutStr(badActOut, "error_code"), "invalid_action"))
+        {
+            Console.Error.WriteLine("dotnet.config_audit expected invalid_action");
+            return 130;
+        }
+
+        // 2. allowed_roots rejects out-of-bounds config_path, dangling symlinks, and dangling symlink ancestors
+        string outsideDir = Path.Combine(root, "outside_audit_" + tag);
+        Directory.CreateDirectory(outsideDir);
+        string outsideCfg = Path.Combine(outsideDir, "noone-outside-audit-" + tag + ".config");
+        var escapeOut = ExecPlugin(plugin, new Dictionary<string, object>
+        {
+            { "action", "machine_key" },
+            { "config_path", outsideCfg },
+            { "allowed_roots", auditDir }
+        }, "dotnet.config_audit escape");
+        if (!Equals(OutStr(escapeOut, "ok"), "0") || !Equals(OutStr(escapeOut, "error_code"), "path_not_allowed"))
+        {
+            Console.Error.WriteLine("dotnet.config_audit expected path_not_allowed for out-of-bounds config_path");
+            return 131;
+        }
+
+        string danglingFile = Path.Combine(auditDir, "dangling.config");
+        string danglingDir = Path.Combine(auditDir, "danglingdir");
+        try
+        {
+            File.CreateSymbolicLink(danglingFile, Path.Combine(outsideDir, "missing.config"));
+            var danglingFileOut = ExecPlugin(plugin, new Dictionary<string, object>
+            {
+                { "action", "machine_key" },
+                { "config_path", danglingFile },
+                { "allowed_roots", auditDir }
+            }, "dotnet.config_audit dangling symlink");
+            if (!Equals(OutStr(danglingFileOut, "ok"), "0") || !Equals(OutStr(danglingFileOut, "error_code"), "path_not_allowed"))
+            {
+                Console.Error.WriteLine("dotnet.config_audit expected path_not_allowed for dangling symlink, got ok=" + OutStr(danglingFileOut, "ok") + " code=" + OutStr(danglingFileOut, "error_code"));
+                return 137;
+            }
+
+            Directory.CreateSymbolicLink(danglingDir, Path.Combine(outsideDir, "missingdir"));
+            var danglingDirOut = ExecPlugin(plugin, new Dictionary<string, object>
+            {
+                { "action", "machine_key" },
+                { "config_path", Path.Combine(danglingDir, "web.config") },
+                { "allowed_roots", auditDir }
+            }, "dotnet.config_audit dangling symlink ancestor");
+            if (!Equals(OutStr(danglingDirOut, "ok"), "0") || !Equals(OutStr(danglingDirOut, "error_code"), "path_not_allowed"))
+            {
+                Console.Error.WriteLine("dotnet.config_audit expected path_not_allowed for dangling symlink ancestor, got ok=" + OutStr(danglingDirOut, "ok") + " code=" + OutStr(danglingDirOut, "error_code"));
+                return 138;
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("dotnet.config_audit dangling symlink setup failed: " + ex.Message);
+            return 139;
+        }
+
+        // 3. Real local HTTP IMDSv1/v2 fixture + full audit with include_cloud=1
+        HttpListener imds = new HttpListener();
+        int imdsPort;
+        using (TcpListener portProbe = new TcpListener(IPAddress.Loopback, 0))
+        {
+            portProbe.Start();
+            imdsPort = ((IPEndPoint)portProbe.LocalEndpoint).Port;
+        }
+        string imdsPrefix = "http://127.0.0.1:" + imdsPort + "/";
+        imds.Prefixes.Add(imdsPrefix);
+        imds.Start();
+        System.Threading.Tasks.Task imdsTask = System.Threading.Tasks.Task.Run(() =>
+        {
+            while (imds.IsListening)
+            {
+                try
+                {
+                    HttpListenerContext ctx = imds.GetContext();
+                    string path = ctx.Request.Url.AbsolutePath;
+                    string respText = "";
+                    int status = 200;
+                    if (ctx.Request.HttpMethod == "PUT" && path == "/latest/api/token")
+                    {
+                        respText = "interop-imdsv2-token-plain";
+                    }
+                    else if (path == "/latest/meta-data/iam/security-credentials/")
+                    {
+                        respText = "interop-iam-role\n";
+                    }
+                    else if (path == "/latest/meta-data/iam/security-credentials/interop-iam-role")
+                    {
+                        respText = "{\"Code\":\"Success\",\"AccessKeyId\":\"AKIAINTEROPPLAINKEY\",\"SecretAccessKey\":\"interopSecretKeyPlain123\",\"Token\":\"interopSessionTokPlain\"}";
+                    }
+                    else
+                    {
+                        status = 404;
+                    }
+                    byte[] body = Encoding.UTF8.GetBytes(respText);
+                    ctx.Response.StatusCode = status;
+                    ctx.Response.ContentLength64 = body.Length;
+                    ctx.Response.OutputStream.Write(body, 0, body.Length);
+                    ctx.Response.Close();
+                }
+                catch { break; }
+            }
+        });
+
+        try
+        {
+            var auditArgs = new Dictionary<string, object>
+            {
+                { "action", "audit" },
+                { "config_path", webCfg },
+                { "allowed_roots", auditDir },
+                { "include_cloud", "1" },
+                { "timeout_ms", "4000" },
+                { "imds_url", imdsPrefix.TrimEnd('/') }
+            };
+            var auditOut = ExecPlugin(plugin, auditArgs, "dotnet.config_audit full");
+            if (!Equals(OutStr(auditOut, "ok"), "1") || !Equals(OutStr(auditOut, "machine_key_present"), "1"))
+            {
+                Console.Error.WriteLine("dotnet.config_audit full failed: " + OutStr(auditOut, "error_code") + " " + OutStr(auditOut, "error_message"));
+                return 132;
+            }
+            string auditJson = DecodeConfigAuditPayload(auditOut);
+            if (auditJson.IndexOf("AuditPlaintextPass!99", StringComparison.Ordinal) < 0 ||
+                auditJson.IndexOf("interop-jwt-secret-plain-xyz", StringComparison.Ordinal) < 0 ||
+                auditJson.IndexOf("AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899", StringComparison.Ordinal) < 0 ||
+                auditJson.IndexOf("NoOneInteropRsaContainer", StringComparison.Ordinal) < 0 ||
+                auditJson.IndexOf("AKIAINTEROPPLAINKEY", StringComparison.Ordinal) < 0 ||
+                auditJson.IndexOf("interopSecretKeyPlain123", StringComparison.Ordinal) < 0 ||
+                auditJson.IndexOf("interop-imdsv2-token-plain", StringComparison.Ordinal) < 0)
+            {
+                Console.Error.WriteLine("dotnet.config_audit omitted plaintext values: " + auditJson);
+                return 133;
+            }
+
+            // 4. iis_config dimension with APP_POOL_CONFIG XML
+            var iisOut = ExecPlugin(plugin, new Dictionary<string, object>
+            {
+                { "action", "iis_config" },
+                { "config_path", poolCfg },
+                { "allowed_roots", auditDir }
+            }, "dotnet.config_audit iis_config");
+            if (!Equals(OutStr(iisOut, "ok"), "1") || !Equals(OutStr(iisOut, "iis_site_count"), "1"))
+            {
+                Console.Error.WriteLine("dotnet.config_audit iis_config failed");
+                return 134;
+            }
+            string iisJson = DecodeConfigAuditPayload(iisOut);
+            if (iisJson.IndexOf("AuditInteropPool", StringComparison.Ordinal) < 0 ||
+                iisJson.IndexOf("PoolPlainSecret#2026", StringComparison.Ordinal) < 0 ||
+                iisJson.IndexOf("AuditInteropSite", StringComparison.Ordinal) < 0)
+            {
+                Console.Error.WriteLine("dotnet.config_audit iis_config missing plaintext pool credentials: " + iisJson);
+                return 135;
+            }
+        }
+        finally
+        {
+            try { imds.Stop(); imds.Close(); } catch { }
+            try { imdsTask.Wait(1000); } catch { }
+        }
+
+        if (!plugin.Equals(new object[] { "close" })) return 136;
+        return 0;
+    }
+
+    private static string DecodeConfigAuditPayload(Dictionary<string, object> output)
+    {
+        if (!output.ContainsKey("d") || output["d"] == null) return "";
+        byte[] raw = output["d"] as byte[] ?? Encoding.UTF8.GetBytes(Convert.ToString(output["d"]) ?? "");
+        string z = OutStr(output, "z");
+        if (z == "g")
+        {
+            using (var ms = new MemoryStream(raw))
+            using (var gz = new GZipStream(ms, CompressionMode.Decompress))
+            using (var dst = new MemoryStream())
+            {
+                gz.CopyTo(dst);
+                raw = dst.ToArray();
+            }
+        }
+        return Encoding.UTF8.GetString(raw);
     }
 
     private static string DecodeDbPayload(Dictionary<string, object> output)

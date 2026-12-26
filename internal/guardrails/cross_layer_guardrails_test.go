@@ -842,8 +842,29 @@ func TestMCPProjectedToolsAndScopeFilterParity(t *testing.T) {
 			slices.Contains(names, "execute_native_shellcode") || slices.Contains(names, "execute_native_pe")) {
 			t.Errorf("non-java runtime %q leaked java tools in tools/list: %v", rt, names)
 		}
-		if rt != "dotnet" && (slices.Contains(names, "list_dotnet_components") || slices.Contains(names, "remove_dotnet_component")) {
-			t.Errorf("non-dotnet runtime %q leaked dotnet_container tools in tools/list: %v", rt, names)
+		if rt != "dotnet" && (slices.Contains(names, "list_dotnet_components") || slices.Contains(names, "remove_dotnet_component") ||
+			slices.Contains(names, "audit_dotnet_config") || slices.Contains(names, "inspect_dotnet_native") ||
+			slices.Contains(names, "execute_dotnet_native_shellcode") || slices.Contains(names, "execute_dotnet_native_pe")) {
+			t.Errorf("non-dotnet runtime %q leaked dotnet tools in tools/list: %v", rt, names)
+		}
+		if rt == "dotnet" {
+			for _, wantTool := range []string{
+				"list_dotnet_components",
+				"remove_dotnet_component",
+				"audit_dotnet_config",
+				"inspect_dotnet_native",
+				"execute_dotnet_native_shellcode",
+				"execute_dotnet_native_pe",
+			} {
+				if !slices.Contains(names, wantTool) {
+					t.Errorf("dotnet runtime omitted expected tool %q in tools/list: %v", wantTool, names)
+				}
+			}
+			for _, javaOnlyTool := range []string{"execute_native_shellcode", "execute_native_pe"} {
+				if slices.Contains(names, javaOnlyTool) {
+					t.Errorf("dotnet runtime leaked Java-only tool %q in tools/list: %v", javaOnlyTool, names)
+				}
+			}
 		}
 	}
 

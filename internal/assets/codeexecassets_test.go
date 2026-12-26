@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 	"testing"
 
@@ -32,7 +33,9 @@ func TestResolveNativeHelperBinaryAllPlatforms(t *testing.T) {
 		{name: "darwin_x86_64", osName: "Mac OS X", osArch: "x86_64", wantPlatform: "darwin-x86_64", wantMagic: "macho64"},
 		{name: "windows_x86_64", osName: "Windows Server 2022", osArch: "amd64", wantPlatform: "windows-x86_64", wantMagic: "pe"},
 		{name: "windows_x86", osName: "Windows 10", osArch: "x86", wantPlatform: "windows-x86", wantMagic: "pe"},
+		{name: "windows_386", osName: "Windows 10", osArch: "386", wantPlatform: "windows-x86", wantMagic: "pe"},
 		{name: "windows_pe_override_x86", osName: "Windows 11", osArch: "amd64", peArch: "i386", wantPlatform: "windows-x86", wantMagic: "pe"},
+		{name: "windows_pe_override_386", osName: "Windows 11", osArch: "amd64", peArch: "386", wantPlatform: "windows-x86", wantMagic: "pe"},
 		{name: "windows_pe_override_x64", osName: "Windows 11", osArch: "x86", peArch: "x64", wantPlatform: "windows-x86_64", wantMagic: "pe"},
 	}
 
@@ -471,5 +474,74 @@ func TestVerifyNativeHelperArtifactRealEd25519Signatures(t *testing.T) {
 		PublicKeyB64:  update.EffectivePublicKey(),
 	}); !errors.Is(err, update.ErrSignatureVerification) {
 		t.Fatalf("expected ErrSignatureVerification with wrong public key, got %v", err)
+	}
+}
+
+func TestSelectAndValidateDotNetNativeHelperPlugin(t *testing.T) {
+	cases := []struct {
+		name        string
+		target      assets.TargetProfile
+		wantPath    string
+		wantVariant string
+	}{
+		{
+			name:        "net35_framework_windows",
+			target:      assets.BuildTargetProfile("dotnet", "Windows 4.0.30319.42000", `\`, "4.0.30319.42000", "appdomain_mem"),
+			wantPath:    assets.DotNetNativeHelperDistPath,
+			wantVariant: "net35-universal",
+		},
+		{
+			name:        "mono_linux",
+			target:      assets.BuildTargetProfile("dotnet", "Linux 6.8.0", "/", "Mono 6.14.1", "appdomain_mem"),
+			wantPath:    assets.DotNetNativeHelperDistPath,
+			wantVariant: "net35-universal",
+		},
+		{
+			name:        "net6_core_falls_back_to_net35",
+			target:      assets.BuildTargetProfile("dotnet", "Linux 6.8.0", "/", "6.0.32", "collectible_alc"),
+			wantPath:    assets.DotNetNativeHelperDistPath,
+			wantVariant: "net35-universal",
+		},
+		{
+			name:        "net8_core_selects_net8",
+			target:      assets.BuildTargetProfile("dotnet", "Darwin 24.0.0", "/", "8.0.10", "collectible_alc"),
+			wantPath:    assets.DotNetNativeHelperModernDistPath,
+			wantVariant: "net8-universal",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotPath, gotVariant := assets.SelectDotNetNativeHelperVariant(tc.target)
+			if gotPath != tc.wantPath || gotVariant != tc.wantVariant {
+				t.Fatalf("SelectDotNetNativeHelperVariant = (%q, %q), want (%q, %q)", gotPath, gotVariant, tc.wantPath, tc.wantVariant)
+			}
+			payload, variant, err := assets.ResolveDotNetNativeHelperPlugin(tc.target)
+			if err != nil {
+				if errors.Is(err, fs.ErrNotExist) {
+					return
+				}
+				t.Fatalf("ResolveDotNetNativeHelperPlugin: %v", err)
+			}
+			if variant != tc.wantVariant {
+				t.Fatalf("variant = %q, want %q", variant, tc.wantVariant)
+			}
+			if len(payload) < 2 || string(payload[:2]) != "MZ" || len(payload) > assets.JavaCodeExecMaxClassBytes {
+				t.Fatalf("unexpected resolved payload len=%d", len(payload))
+			}
+		})
+	}
+
+	if _, err := assets.ValidateDotNetNativeHelperPayload("test.dll", []byte("ELF")); err == nil {
+		t.Fatal("expected non-MZ payload rejection")
+	}
+	oversized := make([]byte, assets.JavaCodeExecMaxClassBytes+1)
+	oversized[0], oversized[1] = 'M', 'Z'
+	if _, err := assets.ValidateDotNetNativeHelperPayload("test.dll", oversized); err == nil {
+		t.Fatal("expected oversized payload rejection")
+	}
+	valid, err := assets.ValidateDotNetNativeHelperPayload("test.dll", []byte("MZ\x90\x00"))
+	if err != nil || len(valid) != 4 {
+		t.Fatalf("ValidateDotNetNativeHelperPayload valid failed: %v", err)
 	}
 }

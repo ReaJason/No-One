@@ -209,3 +209,37 @@ func TestJavaCodeExecOpsecCatalogRoutesAndTools(t *testing.T) {
 		}
 	}
 }
+
+func TestDotNetNativeAndConfigAuditOpsecCatalogRoutesAndTools(t *testing.T) {
+	for _, id := range []string{OperationDotNetNativeRead, OperationDotNetNativePay} {
+		op, ok := Lookup(id)
+		if !ok || !op.NoOpsec {
+			t.Fatalf("Lookup(%q) = %+v, %v; want registered NO OPSEC operation", id, op, ok)
+		}
+	}
+
+	routes := map[string]string{
+		"POST /api/sites/{id}/dotnet-native/probe":     OperationDotNetNativeRead,
+		"POST /api/sites/{id}/dotnet-native/shellcode": OperationDotNetNativePay,
+		"POST /api/sites/{id}/dotnet-native/pe":        OperationDotNetNativePay,
+	}
+	for pat, wantID := range routes {
+		op, ok := RoutePatternOperation(pat)
+		if !ok || op.ID != wantID || !op.NoOpsec {
+			t.Fatalf("RoutePatternOperation(%q) = %+v, %v; want %q (no_opsec=true)", pat, op, ok, wantID)
+		}
+	}
+
+	tools := map[string]string{
+		"audit_dotnet_config":             OperationPluginExec,
+		"inspect_dotnet_native":           OperationDotNetNativeRead,
+		"execute_dotnet_native_shellcode": OperationDotNetNativePay,
+		"execute_dotnet_native_pe":        OperationDotNetNativePay,
+	}
+	for tool, wantID := range tools {
+		op, ok := ToolOperation(tool)
+		if !ok || op.ID != wantID || !op.NoOpsec {
+			t.Fatalf("ToolOperation(%q) = %+v, %v; want %q (no_opsec=true)", tool, op, ok, wantID)
+		}
+	}
+}

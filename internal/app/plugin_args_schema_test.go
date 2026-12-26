@@ -265,3 +265,69 @@ func TestShiroKeyArgSchemaAndNormalization(t *testing.T) {
 		t.Fatalf("expected invalid action error, got %v", err)
 	}
 }
+
+func TestDotNetConfigAuditArgSchemaAndNormalization(t *testing.T) {
+	schema := pluginArgsSchemaFor(assets.PluginIDDotNetConfigAudit)
+	if len(schema) != 5 {
+		t.Fatalf("dotnet.config_audit schema len = %d, want 5: %+v", len(schema), schema)
+	}
+	if schema[0].Key != "action" || schema[0].Default != "audit" || len(schema[0].Options) != 7 {
+		t.Fatalf("unexpected dotnet.config_audit action field: %+v", schema[0])
+	}
+
+	defaults, err := normalizePluginArgs(assets.PluginIDDotNetConfigAudit, map[string]string{})
+	if err != nil {
+		t.Fatalf("default dotnet.config_audit args rejected: %v", err)
+	}
+	if defaults["action"] != "audit" || defaults["include_cloud"] != "1" || defaults["timeout_ms"] != "10000" {
+		t.Fatalf("unexpected defaults: %+v", defaults)
+	}
+
+	focused, err := normalizePluginArgs(assets.PluginIDDotNetConfigAudit, map[string]string{
+		"action":        "ASPNETCORE_CONFIG",
+		"app_path":      "/app",
+		"config_path":   `C:\inetpub\wwwroot\web.config`,
+		"include_cloud": "false",
+		"timeout_ms":    "15000",
+		"allowed_roots": `C:\inetpub\wwwroot`,
+	})
+	if err != nil {
+		t.Fatalf("focused dotnet.config_audit args rejected: %v", err)
+	}
+	if focused["action"] != "aspnetcore_config" || focused["app_path"] != "/app" ||
+		focused["config_path"] != `C:\inetpub\wwwroot\web.config` || focused["timeout_ms"] != "15000" ||
+		focused["allowed_roots"] != `C:\inetpub\wwwroot` {
+		t.Fatalf("unexpected focused normalized args: %+v", focused)
+	}
+	if _, exists := focused["include_cloud"]; exists {
+		t.Fatalf("hidden include_cloud must be stripped when action != audit: %+v", focused)
+	}
+
+	auditFalse, err := normalizePluginArgs(assets.PluginIDDotNetConfigAudit, map[string]string{
+		"action":        "audit",
+		"include_cloud": "false",
+	})
+	if err != nil || auditFalse["include_cloud"] != "0" {
+		t.Fatalf("include_cloud=false not canonicalized: %+v err=%v", auditFalse, err)
+	}
+
+	cases := []struct {
+		name string
+		args map[string]string
+		want string
+	}{
+		{"invalid action", map[string]string{"action": "bogus"}, "must be one of"},
+		{"invalid timeout below min", map[string]string{"timeout_ms": "500"}, "must be >= 1000"},
+		{"invalid timeout above max", map[string]string{"timeout_ms": "31000"}, "must be <= 30000"},
+		{"non-integer timeout", map[string]string{"timeout_ms": "1500.5"}, "must be an integer"},
+		{"invalid boolean", map[string]string{"action": "audit", "include_cloud": "maybe"}, "must be a boolean"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := normalizePluginArgs(assets.PluginIDDotNetConfigAudit, tc.args)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("normalizePluginArgs error=%v, want substring %q", err, tc.want)
+			}
+		})
+	}
+}
