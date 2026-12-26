@@ -481,10 +481,18 @@
   -webkit-appearance: none;
   appearance: none;
   width: 200px;
-  height: var(--sp-2);
+  height: var(--sp-6);
+  min-height: var(--sp-6);
   margin: 0;
+  padding: 0;
   border-radius: 9999px;
   cursor: pointer;
+  background: transparent;
+}
+
+.noone-range::-webkit-slider-runnable-track {
+  height: var(--sp-2);
+  border-radius: 9999px;
   background: linear-gradient(
     to right,
     var(--primary) var(--range-fill, 0%),
@@ -497,6 +505,7 @@
   appearance: none;
   width: var(--sp-6);
   height: var(--sp-4);
+  margin-top: calc((var(--sp-2) - var(--sp-4)) / 2);
   border-radius: 9999px;
   background: var(--background);
   box-shadow:
@@ -507,6 +516,16 @@
 
 .noone-range:active::-webkit-slider-thumb {
   transform: scale(1.04);
+}
+
+.noone-range::-moz-range-track {
+  height: var(--sp-2);
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    var(--primary) var(--range-fill, 0%),
+    color-mix(in oklab, var(--muted-foreground) 26%, var(--muted)) var(--range-fill, 0%)
+  );
 }
 
 .noone-range::-moz-range-thumb {
@@ -522,7 +541,7 @@
 
 .noone-range:focus-visible {
   outline: 2px solid var(--ring);
-  outline-offset: 4px;
+  outline-offset: 2px;
 }
 
 @layer base {

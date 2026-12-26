@@ -94,13 +94,15 @@ export const SitesToolbar: React.FC<Props> = ({
           className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground"
           data-testid="sites-group-breadcrumb"
         >
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="xs"
             onClick={() => onSelectGroup(null)}
-            className="cursor-pointer transition-colors hover:text-foreground"
+            className="px-1.5 font-normal text-muted-foreground hover:text-foreground"
           >
             {t('nav.home')}
-          </button>
+          </Button>
           {breadcrumbGroups.map((group, idx) => {
             const isLast = idx === breadcrumbGroups.length - 1;
             const label = getGroupDisplayName(group, defaultGroupLabel);
@@ -114,13 +116,15 @@ export const SitesToolbar: React.FC<Props> = ({
                 {isLast ? (
                   <span className="font-medium text-foreground">{label}</span>
                 ) : (
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="xs"
                     onClick={() => onSelectGroup(group.id)}
-                    className="cursor-pointer transition-colors hover:text-foreground"
+                    className="px-1.5 font-normal text-muted-foreground hover:text-foreground"
                   >
                     {label}
-                  </button>
+                  </Button>
                 )}
               </React.Fragment>
             );
