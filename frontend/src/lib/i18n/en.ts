@@ -16,6 +16,8 @@ export const EN_MESSAGES = {
   'common.copied': 'Copied',
   'common.apply': 'Apply',
   'common.clear': 'Clear',
+  'common.combobox_toggle': 'Toggle options',
+  'common.combobox_clear': 'Clear selection',
   'common.reset': 'Reset',
   'common.reset_filters': 'Reset Filters',
   'common.loading': 'Loading...',

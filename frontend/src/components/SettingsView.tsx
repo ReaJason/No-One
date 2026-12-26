@@ -233,13 +233,11 @@ function CustomAccentPicker({
   onSelect,
   triggerButtonRef,
   onRadioKeyDown,
-  tabIndex,
 }: {
   value: AccentColorId;
   onSelect: (hex: CustomHexColor) => void;
   triggerButtonRef?: (el: HTMLButtonElement | null) => void;
   onRadioKeyDown?: (e: React.KeyboardEvent<HTMLButtonElement>) => void;
-  tabIndex?: number;
 }) {
   const { t } = useI18n();
   const customSelected = isCustomAccent(value);
@@ -291,7 +289,7 @@ function CustomAccentPicker({
             : t('settings.accent_custom')
         }
         side="top"
-        disabled={open}
+        shouldOpen={() => !open}
       >
         <PopoverTrigger
           render={
@@ -301,13 +299,15 @@ function CustomAccentPicker({
                 triggerButtonRef?.(el);
               }}
               type="button"
-              role="radio"
-              tabIndex={tabIndex}
-              aria-checked={customSelected}
+              aria-pressed={customSelected}
               aria-label={t('settings.accent_custom')}
               data-testid="accent-option-custom"
               style={customSelected ? { backgroundColor: currentHex } : undefined}
-              onKeyDown={onRadioKeyDown}
+              onKeyDown={(e) => {
+                if (!open) {
+                  onRadioKeyDown?.(e);
+                }
+              }}
               className={cn(
                 'inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full transition-transform outline-none hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
                 customSelected
@@ -1059,46 +1059,47 @@ export const SettingsView: React.FC<Props> = ({
                 description={t('settings.accent_desc')}
                 control={
                   <TooltipGroup tight side="top" sideOffset={4}>
-                    <div
-                      role="radiogroup"
-                      aria-labelledby="settings-accent-label"
-                      data-testid="appearance-accent-group"
-                      className="flex items-center gap-3 py-1"
-                    >
-                      {ACCENT_OPTIONS.map((opt, idx) => {
-                        const checked = appearance.accent === opt.id;
-                        const label = t(ACCENT_LABEL_KEYS[opt.id]);
-                        const hasSelection =
-                          ACCENT_OPTIONS.some((o) => o.id === appearance.accent) ||
-                          isCustomAccent(appearance.accent);
-                        return (
-                          <TooltipLabel key={opt.id} content={label} side="top">
-                            <button
-                              ref={(el) => {
-                                accentRadioRefs.current[idx] = el;
-                              }}
-                              type="button"
-                              role="radio"
-                              tabIndex={checked || (!hasSelection && idx === 0) ? 0 : -1}
-                              aria-checked={checked}
-                              aria-label={label}
-                              data-testid={`accent-option-${opt.id}`}
-                              style={{ backgroundColor: opt.swatch }}
-                              onClick={() => onUpdateAppearance({ accent: opt.id })}
-                              onKeyDown={(e) => handleAccentRadioKeyDown(idx, e)}
-                              className={cn(
-                                'size-6 shrink-0 cursor-pointer rounded-full border-0 transition-transform outline-none hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-                                checked &&
-                                  'shadow-[0_0_0_2px_var(--background),0_0_0_4px_var(--foreground)]'
-                              )}
-                            />
-                          </TooltipLabel>
-                        );
-                      })}
+                    <div className="flex items-center gap-3 py-1">
+                      <div
+                        role="radiogroup"
+                        aria-labelledby="settings-accent-label"
+                        data-testid="appearance-accent-group"
+                        className="flex items-center gap-3"
+                      >
+                        {ACCENT_OPTIONS.map((opt, idx) => {
+                          const checked = appearance.accent === opt.id;
+                          const label = t(ACCENT_LABEL_KEYS[opt.id]);
+                          const hasPresetSelection = ACCENT_OPTIONS.some(
+                            (o) => o.id === appearance.accent
+                          );
+                          return (
+                            <TooltipLabel key={opt.id} content={label} side="top">
+                              <button
+                                ref={(el) => {
+                                  accentRadioRefs.current[idx] = el;
+                                }}
+                                type="button"
+                                role="radio"
+                                tabIndex={checked || (!hasPresetSelection && idx === 0) ? 0 : -1}
+                                aria-checked={checked}
+                                aria-label={label}
+                                data-testid={`accent-option-${opt.id}`}
+                                style={{ backgroundColor: opt.swatch }}
+                                onClick={() => onUpdateAppearance({ accent: opt.id })}
+                                onKeyDown={(e) => handleAccentRadioKeyDown(idx, e)}
+                                className={cn(
+                                  'size-6 shrink-0 cursor-pointer rounded-full border-0 transition-transform outline-none hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
+                                  checked &&
+                                    'shadow-[0_0_0_2px_var(--background),0_0_0_4px_var(--foreground)]'
+                                )}
+                              />
+                            </TooltipLabel>
+                          );
+                        })}
+                      </div>
                       <CustomAccentPicker
                         value={appearance.accent}
                         onSelect={(hex) => onUpdateAppearance({ accent: hex })}
-                        tabIndex={isCustomAccent(appearance.accent) ? 0 : -1}
                         triggerButtonRef={(el) => {
                           accentRadioRefs.current[ACCENT_OPTIONS.length] = el;
                         }}
