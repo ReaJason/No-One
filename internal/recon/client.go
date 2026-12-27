@@ -9,21 +9,16 @@ import (
 
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
+	"noone/internal/pluginclient"
 )
 
 type Client struct {
-	pc      session.EndpointSession
-	payload []byte
-	sha256  []byte
-	entry   string
+	invoker pluginclient.Invoker
 }
 
 func NewClient(pc session.EndpointSession, payload []byte, entry string) *Client {
 	return &Client{
-		pc:      pc,
-		payload: payload,
-		sha256:  session.ComputePluginSHA256(payload),
-		entry:   entry,
+		invoker: pluginclient.NewInvoker(pc, PluginID, PluginVer, payload, entry),
 	}
 }
 
@@ -44,23 +39,9 @@ func boolArg(value bool) string {
 }
 
 func (c *Client) invoke(ctx context.Context, action string, args map[string]any, timeoutMS int, out any) (execMeta, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	resp, err := c.pc.InvokePlugin(ctx, session.PluginExecRequest{
-		PluginID:  PluginID,
-		PluginVer: PluginVer,
-		Payload:   c.payload,
-		SHA256:    c.sha256,
-		Entry:     c.entry,
-		Args:      args,
-		TimeoutMS: pluginTimeoutMS(timeoutMS),
-	})
+	resp, err := pluginclient.InvokeCoded[errorTag](ctx, c.invoker, args, pluginTimeoutMS(timeoutMS))
 	if err != nil {
 		return execMeta{}, err
-	}
-	if !resp.OK {
-		return execMeta{}, &Error{Code: resp.ErrorCode, Message: resp.ErrorMessage}
 	}
 	if ntlv.ScalarString(resp.Data["ok"]) != "1" {
 		code := ntlv.ScalarString(resp.Data["error_code"])

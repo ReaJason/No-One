@@ -5,20 +5,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-)
 
-func stripHexWhitespace(raw string) string {
-	var b strings.Builder
-	b.Grow(len(raw))
-	for _, r := range raw {
-		switch r {
-		case ' ', '\t', '\n', '\r', '\f', '\v':
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
-}
+	"noone/internal/pluginclient"
+)
 
 func normalizeRecordType(raw string) (string, error) {
 	recordType := strings.ToUpper(strings.TrimSpace(raw))
@@ -215,7 +204,7 @@ func NormalizeDNSBulk(req DNSBulkRequest) (NormalizedDNSBulk, error) {
 }
 
 func normalizePayload(payloadHexRaw, payloadText string, maxBytes int) ([]byte, string, error) {
-	payloadHex := stripHexWhitespace(payloadHexRaw)
+	payloadHex := pluginclient.StripHexWhitespace(payloadHexRaw)
 	if payloadHex != "" && payloadText != "" {
 		return nil, "", &Error{Code: "invalid_payload", Message: "payload_hex and payload_text are mutually exclusive"}
 	}

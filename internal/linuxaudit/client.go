@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"noone/internal/comm/session"
+	"noone/internal/pluginclient"
 )
 
 func NormalizeAuditRequest(req AuditRequest) (AuditRequest, error) {
@@ -96,44 +97,24 @@ func EncodeAuditArgs(req AuditRequest) (map[string]any, int, error) {
 }
 
 type Client struct {
-	pc      session.EndpointSession
-	payload []byte
-	sha256  []byte
-	entry   string
+	invoker pluginclient.Invoker
 }
 
 func NewClient(pc session.EndpointSession, payload []byte, entry string) *Client {
 	return &Client{
-		pc:      pc,
-		payload: payload,
-		sha256:  session.ComputePluginSHA256(payload),
-		entry:   entry,
+		invoker: pluginclient.NewInvoker(pc, PluginID, PluginVer, payload, entry),
 	}
 }
 
 func (c *Client) Audit(ctx context.Context, req AuditRequest) (*AuditReport, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	args, timeoutMS, err := EncodeAuditArgs(req)
 	if err != nil {
 		return nil, err
 	}
 	pluginTimeout := min(uint32(timeoutMS+4000), session.MaxTimeoutMS)
-	resp, err := c.pc.InvokePlugin(ctx, session.PluginExecRequest{
-		PluginID:  PluginID,
-		PluginVer: PluginVer,
-		Payload:   c.payload,
-		SHA256:    c.sha256,
-		Entry:     c.entry,
-		Args:      args,
-		TimeoutMS: pluginTimeout,
-	})
+	resp, err := pluginclient.InvokeCoded[errorTag](ctx, c.invoker, args, pluginTimeout)
 	if err != nil {
 		return nil, err
-	}
-	if !resp.OK {
-		return nil, &Error{Code: resp.ErrorCode, Message: resp.ErrorMessage}
 	}
 	return DecodeResponseData(resp.Data, resp.DurationMS)
 }

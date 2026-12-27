@@ -2,18 +2,15 @@ package linuxaudit
 
 import (
 	"bytes"
-	"compress/gzip"
 	"encoding/json"
-	"fmt"
-	"io"
 	"slices"
 	"sort"
 	"strings"
 
-	"noone/internal/comm/ntlv"
+	"noone/internal/pluginclient"
 )
 
-const maxDecompressedAuditBytes = 32 * 1024 * 1024
+const maxDecompressedAuditBytes = pluginclient.DefaultMaxDecompressedBytes
 
 func severityRank(sev string) int {
 	switch sev {
@@ -169,52 +166,13 @@ func AnalyzePayload(rawJSON []byte, fallbackDurationMS int64) (*AuditReport, err
 }
 
 func DecodeResponseData(data map[string]any, fallbackDurationMS int64) (*AuditReport, error) {
-	if ntlv.ScalarString(data["ok"]) != "1" {
-		code := strings.TrimSpace(ntlv.ScalarString(data["error_code"]))
-		if code == "" {
-			code = "linux_audit_failed"
-		}
-		msg := strings.TrimSpace(ntlv.ScalarString(data["error_message"]))
-		if msg == "" {
-			msg = strings.TrimSpace(ntlv.ScalarString(data["error"]))
-		}
-		return nil, &Error{Code: code, Message: msg}
+	rawBytes, err := pluginclient.UnpackEnvelopeCoded[errorTag](data, pluginclient.UnpackOptions{
+		DefaultErrorCode:     "linux_audit_failed",
+		PreferDataField:      true,
+		MaxDecompressedBytes: maxDecompressedAuditBytes,
+	})
+	if err != nil {
+		return nil, err
 	}
-
-	rawField := data["data"]
-	if rawField == nil {
-		rawField = data["d"]
-	}
-	var rawBytes []byte
-	switch x := rawField.(type) {
-	case []byte:
-		rawBytes = x
-	case string:
-		rawBytes = []byte(x)
-	default:
-		return nil, &Error{Code: "decode_failed", Message: fmt.Sprintf("invalid linux.priv_audit payload field type %T", rawField)}
-	}
-
-	zFlag := strings.TrimSpace(ntlv.ScalarString(data["z"]))
-	switch zFlag {
-	case "", "0":
-	case "g":
-		gr, err := gzip.NewReader(bytes.NewReader(rawBytes))
-		if err != nil {
-			return nil, &Error{Code: "decode_failed", Message: "invalid gzip stream: " + err.Error()}
-		}
-		unpacked, err := io.ReadAll(io.LimitReader(gr, maxDecompressedAuditBytes+1))
-		_ = gr.Close()
-		if err != nil {
-			return nil, &Error{Code: "decode_failed", Message: "gzip read failed: " + err.Error()}
-		}
-		if len(unpacked) > maxDecompressedAuditBytes {
-			return nil, &Error{Code: "payload_too_large", Message: "decompressed linux.priv_audit payload exceeds 32 MiB limit"}
-		}
-		rawBytes = unpacked
-	default:
-		return nil, &Error{Code: "decode_failed", Message: fmt.Sprintf("unsupported compression flag %q", zFlag)}
-	}
-
 	return AnalyzePayload(rawBytes, fallbackDurationMS)
 }

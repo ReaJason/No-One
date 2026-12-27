@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"noone/internal/pluginclient"
 )
 
 const (
@@ -67,24 +69,9 @@ var allowedRecordTypes = map[string]bool{
 	"NS": true, "PTR": true, "SRV": true, "CAA": true, "SOA": true, "ANY": true,
 }
 
-type Error struct {
-	Code    string `json:"error_code"`
-	Message string `json:"error_message"`
-}
+type errorTag struct{}
 
-func (e *Error) Error() string {
-	if e.Message != "" {
-		return e.Code + ": " + e.Message
-	}
-	return e.Code
-}
-
-func (e *Error) ErrorCode() string {
-	if e == nil {
-		return ""
-	}
-	return strings.TrimSpace(e.Code)
-}
+type Error = pluginclient.CodedError[errorTag]
 
 type StringList []string
 

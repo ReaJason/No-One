@@ -7,6 +7,7 @@ import (
 
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
+	"noone/internal/pluginclient"
 )
 
 const (
@@ -23,25 +24,10 @@ const (
 	BackendNativeHelper   = "native_helper"
 )
 
+type errorTag struct{}
+
 // Error represents a standardized cmd.exec plugin error.
-type Error struct {
-	Code    string `json:"error_code"`
-	Message string `json:"error_message"`
-}
-
-func (e *Error) Error() string {
-	if e.Message != "" {
-		return e.Code + ": " + e.Message
-	}
-	return e.Code
-}
-
-func (e *Error) ErrorCode() string {
-	if e == nil {
-		return ""
-	}
-	return strings.TrimSpace(e.Code)
-}
+type Error = pluginclient.CodedError[errorTag]
 
 type ExecRequest struct {
 	Cmd             string `json:"cmd"`
@@ -110,18 +96,12 @@ type ExecResponse struct {
 
 // Client invokes cmd.exec v1.0.0 over an NNEP/3.0 endpoint session.
 type Client struct {
-	pc      session.EndpointSession
-	payload []byte
-	sha256  []byte
-	entry   string
+	invoker pluginclient.Invoker
 }
 
 func NewClient(pc session.EndpointSession, payload []byte, entry string) *Client {
 	return &Client{
-		pc:      pc,
-		payload: payload,
-		sha256:  session.ComputePluginSHA256(payload),
-		entry:   entry,
+		invoker: pluginclient.NewInvoker(pc, PluginID, PluginVer, payload, entry),
 	}
 }
 
@@ -180,20 +160,9 @@ func (c *Client) ExecContext(ctx context.Context, req ExecRequest) (*ExecRespons
 
 	pluginTimeout := min(uint32(timeoutMS+4000), session.MaxTimeoutMS)
 
-	resp, err := c.pc.InvokePlugin(ctx, session.PluginExecRequest{
-		PluginID:  PluginID,
-		PluginVer: PluginVer,
-		Payload:   c.payload,
-		SHA256:    c.sha256,
-		Entry:     c.entry,
-		Args:      args,
-		TimeoutMS: pluginTimeout,
-	})
+	resp, err := pluginclient.InvokeCoded[errorTag](ctx, c.invoker, args, pluginTimeout)
 	if err != nil {
 		return nil, err
-	}
-	if !resp.OK {
-		return nil, &Error{Code: resp.ErrorCode, Message: resp.ErrorMessage}
 	}
 
 	dur, _ := strconv.ParseInt(ntlv.ScalarString(resp.Data["duration_ms"]), 10, 64)

@@ -12,6 +12,7 @@ import (
 
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
+	"noone/internal/pluginclient"
 )
 
 const (
@@ -28,24 +29,9 @@ const (
 	MaxPorts           = 1024
 )
 
-type Error struct {
-	Code    string `json:"error_code"`
-	Message string `json:"error_message"`
-}
+type errorTag struct{}
 
-func (e *Error) Error() string {
-	if e.Message != "" {
-		return e.Code + ": " + e.Message
-	}
-	return e.Code
-}
-
-func (e *Error) ErrorCode() string {
-	if e == nil {
-		return ""
-	}
-	return strings.TrimSpace(e.Code)
-}
+type Error = pluginclient.CodedError[errorTag]
 
 type ScanRequest struct {
 	IP                     string `json:"ip"`
@@ -432,18 +418,12 @@ func BuildResponseWithCatalog(ip string, requested, openPorts []int, checked int
 }
 
 type Client struct {
-	pc      session.EndpointSession
-	payload []byte
-	sha256  []byte
-	entry   string
+	invoker pluginclient.Invoker
 }
 
 func NewClient(pc session.EndpointSession, payload []byte, entry string) *Client {
 	return &Client{
-		pc:      pc,
-		payload: payload,
-		sha256:  session.ComputePluginSHA256(payload),
-		entry:   entry,
+		invoker: pluginclient.NewInvoker(pc, PluginID, PluginVer, payload, entry),
 	}
 }
 
@@ -491,20 +471,9 @@ func (c *Client) ScanWithCatalogContext(ctx context.Context, req ScanRequest, ca
 		pluginTimeout = min(uint32(norm.DeadlineMS+budget+2000), session.MaxTimeoutMS)
 	}
 
-	resp, err := c.pc.InvokePlugin(ctx, session.PluginExecRequest{
-		PluginID:  PluginID,
-		PluginVer: PluginVer,
-		Payload:   c.payload,
-		SHA256:    c.sha256,
-		Entry:     c.entry,
-		Args:      args,
-		TimeoutMS: pluginTimeout,
-	})
+	resp, err := pluginclient.InvokeCoded[errorTag](ctx, c.invoker, args, pluginTimeout)
 	if err != nil {
 		return nil, err
-	}
-	if !resp.OK {
-		return nil, &Error{Code: resp.ErrorCode, Message: resp.ErrorMessage}
 	}
 	if ntlv.ScalarString(resp.Data["ok"]) != "1" {
 		code := ntlv.ScalarString(resp.Data["error_code"])

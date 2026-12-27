@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"noone/internal/comm/ntlv"
+	"noone/internal/pluginclient"
 )
 
 const (
@@ -91,19 +92,6 @@ func clampInt(value, low, high int) int {
 	return value
 }
 
-func stripHexWhitespace(raw string) string {
-	var b strings.Builder
-	b.Grow(len(raw))
-	for _, r := range raw {
-		switch r {
-		case ' ', '\t', '\n', '\r', '\f', '\v':
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
-}
-
 func normalizeEnhancement(req ScanRequest) (normalizedEnhancement, error) {
 	out := normalizedEnhancement{
 		GrabBanners:      req.GrabBanners,
@@ -148,7 +136,7 @@ func normalizeEnhancement(req ScanRequest) (normalizedEnhancement, error) {
 		slices.Sort(ports)
 		out.UDPProbePorts = ports
 	}
-	cleanedHex := stripHexWhitespace(req.UDPPayloadHex)
+	cleanedHex := pluginclient.StripHexWhitespace(req.UDPPayloadHex)
 	hasHex := cleanedHex != ""
 	hasText := req.UDPPayloadText != ""
 	if (hasHex || hasText) && len(out.UDPProbePorts) == 0 {
