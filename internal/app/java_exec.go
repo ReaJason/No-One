@@ -80,10 +80,6 @@ func ntlvStringMap(raw map[string]any) map[string]string {
 	return appjava.NTLVStringMap(raw)
 }
 
-func boolFlag(b bool) string {
-	return appjava.BoolFlag(b)
-}
-
 func firstNonEmpty(vals ...string) string {
 	return hostdeps.FirstNonEmpty(vals...)
 }

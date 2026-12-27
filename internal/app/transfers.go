@@ -4,7 +4,6 @@ import (
 	"context"
 
 	apptransfers "noone/internal/app/transfers"
-	"noone/internal/store"
 )
 
 type (
@@ -37,10 +36,6 @@ const (
 
 func isTerminalTransferStatus(st TransferStatus) bool {
 	return apptransfers.IsTerminalTransferStatus(st)
-}
-
-func validateTransferCarrierForSite(site *store.Site, direction TransferDirection, chunkSize int) error {
-	return apptransfers.ValidateTransferCarrierForSite(site, direction, chunkSize)
 }
 
 func (s *Service) TransferStagingDir() (string, error) {

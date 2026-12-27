@@ -112,26 +112,43 @@ func (m *Manager) makeProgressCallback(entry *transferEntry) func(fsmanager.Tran
 	}
 }
 
+type entryTransferResult struct {
+	site          *store.Site
+	cli           *fsmanager.Client
+	cancelClient  context.CancelFunc
+	upResp        *fsmanager.UploadResponse
+	dlResp        *fsmanager.DownloadResponse
+	uploadStarted bool
+}
+
 func (m *Manager) executeEntryTransfer(
 	ctx context.Context,
 	spec entryRunSpec,
 	opts fsmanager.TransferOptions,
 	onProgress func(fsmanager.TransferProgress),
-) (site *store.Site, cli *fsmanager.Client, cancelClient context.CancelFunc, upResp *fsmanager.UploadResponse, dlResp *fsmanager.DownloadResponse, uploadStarted bool, runErr error) {
+) (entryTransferResult, error) {
 	site, cli, cancelClient, clientErr := m.host.NewFSClient(ctx, spec.siteID)
 	if clientErr != nil {
-		return site, nil, nil, nil, nil, false, clientErr
+		return entryTransferResult{site: site}, clientErr
+	}
+	res := entryTransferResult{
+		site:         site,
+		cli:          cli,
+		cancelClient: cancelClient,
 	}
 	if spec.direction == TransferDirectionUpload {
-		upResp, runErr = cli.UploadFileWithOptionsContext(ctx, spec.remotePath, spec.stagedPath, spec.createParents, opts, spec.allowedRoots, onProgress)
-		return site, cli, cancelClient, upResp, nil, true, runErr
+		upResp, runErr := cli.UploadFileWithOptionsContext(ctx, spec.remotePath, spec.stagedPath, spec.createParents, opts, spec.allowedRoots, onProgress)
+		res.upResp = upResp
+		res.uploadStarted = true
+		return res, runErr
 	}
 	destPath := spec.targetLocalPath
 	if spec.destination == TransferDestBrowser {
 		destPath = spec.stagedPath
 	}
-	dlResp, runErr = cli.DownloadToFileWithOptionsContext(ctx, spec.remotePath, destPath, opts, spec.allowedRoots, onProgress)
-	return site, cli, cancelClient, nil, dlResp, false, runErr
+	dlResp, runErr := cli.DownloadToFileWithOptionsContext(ctx, spec.remotePath, destPath, opts, spec.allowedRoots, onProgress)
+	res.dlResp = dlResp
+	return res, runErr
 }
 
 func applyCompletedEntryLocked(entry *transferEntry, spec entryRunSpec, now string, upResp *fsmanager.UploadResponse, dlResp *fsmanager.DownloadResponse) []string {
@@ -294,7 +311,13 @@ func (m *Manager) runEntry(ctx context.Context, entry *transferEntry, doneCh cha
 		OnCheckpoint:          m.makeCheckpointCallback(entry, spec.direction),
 	}
 
-	site, cli, cancelClient, upResp, dlResp, uploadStarted, runErr := m.executeEntryTransfer(ctx, spec, opts, m.makeProgressCallback(entry))
+	execRes, runErr := m.executeEntryTransfer(ctx, spec, opts, m.makeProgressCallback(entry))
+	site := execRes.site
+	cli := execRes.cli
+	cancelClient := execRes.cancelClient
+	upResp := execRes.upResp
+	dlResp := execRes.dlResp
+	uploadStarted := execRes.uploadStarted
 	if cancelClient != nil {
 		defer cancelClient()
 	}

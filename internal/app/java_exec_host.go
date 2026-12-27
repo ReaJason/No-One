@@ -30,10 +30,6 @@ type JavaNativeShellcodeInput = appjava.JavaNativeShellcodeInput
 type JavaNativePEInput = appjava.JavaNativePEInput
 type JavaNativeBOFInput = appjava.JavaNativeBOFInput
 
-func (s *Service) resolveCodeExecLayerPayload(site *store.Site, keys envelope.DerivedKeys, layerID string) ([]byte, error) {
-	return s.javaExec.ResolveCodeExecLayerPayload(site, keys, layerID)
-}
-
 func (s *Service) invokeJavaExecHost(
 	ctx context.Context,
 	site *store.Site,
@@ -66,10 +62,6 @@ func (s *Service) lookupLoadedJarSHA(siteID, jarID string) string {
 	return (&serviceHostAdapter{svc: s}).LookupLoadedJarSHA(siteID, jarID)
 }
 
-func (s *Service) lookupLoadedJarBytes(siteID, jarID string) ([]byte, string) {
-	return (&serviceHostAdapter{svc: s}).LookupLoadedJarBytes(siteID, jarID)
-}
-
 func (s *Service) checkCachedDiskJarAllowedRoots(siteID, jarID string, allowedRoots []string) error {
 	return s.javaExec.CheckCachedDiskJarAllowedRoots(siteID, jarID, allowedRoots)
 }
@@ -87,17 +79,6 @@ func (s *Service) lookupParentJarSHAFromHost(
 	allowedRoots []string,
 ) (string, error) {
 	return s.javaExec.LookupParentJarSHAFromHost(ctx, site, keys, pc, jarID, allowedRoots)
-}
-
-func (s *Service) fetchOrLookupLoadedJarForCompile(
-	ctx context.Context,
-	site *store.Site,
-	keys envelope.DerivedKeys,
-	pc session.EndpointSession,
-	jarID string,
-	allowedRoots []string,
-) ([]byte, string, error) {
-	return s.javaExec.FetchOrLookupLoadedJarForCompile(ctx, site, keys, pc, jarID, allowedRoots)
 }
 
 func (s *Service) LoadJavaJAR(ctx context.Context, actor Actor, siteID string, in JavaJARLoadInput) (*JavaExecEnvelope, error) {
@@ -164,14 +145,6 @@ func (s *Service) uploadChunkedToHost(
 	return s.javaExec.UploadChunkedToHost(ctx, site, keys, pc, kind, data, timeoutMS)
 }
 
-func (s *Service) abortHostUpload(ctx context.Context, site *store.Site, keys envelope.DerivedKeys, pc session.EndpointSession, uploadID string) {
-	s.javaExec.AbortHostUpload(ctx, site, keys, pc, uploadID)
-}
-
 func (s *Service) ensureCachedPluginClientLocked(site *store.Site, keyHash string) *cachedPluginClient {
 	return (&serviceHostAdapter{svc: s}).ensurePluginClientLocked(site, keyHash)
-}
-
-func toNTLVMap(in map[string]any) map[string]any {
-	return appjava.ToNTLVMap(in)
 }

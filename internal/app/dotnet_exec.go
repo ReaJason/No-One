@@ -46,10 +46,8 @@ func blobChunkCount(sizeBytes int) int {
 	return appdotnet.BlobChunkCount(sizeBytes)
 }
 
-func ntlvAnyString(v any) string { return appdotnet.NTLVAnyString(v) }
-func ntlvAnyBool(v any) bool     { return appdotnet.NTLVAnyBool(v) }
-func ntlvAnyInt(v any) int       { return appdotnet.NTLVAnyInt(v) }
-func ntlvAnyInt64(v any) int64   { return appdotnet.NTLVAnyInt64(v) }
+func ntlvAnyBool(v any) bool { return appdotnet.NTLVAnyBool(v) }
+func ntlvAnyInt(v any) int   { return appdotnet.NTLVAnyInt(v) }
 func ntlvString(m map[string]any, k string) string {
 	return appdotnet.NTLVString(m, k)
 }

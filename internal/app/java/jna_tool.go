@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -54,8 +55,8 @@ func (s *Service) ManageJavaJNATool(ctx context.Context, actor hostdeps.Actor, s
 		resp, err = s.invokeJNALifecycle(ctx, actor, actName, authScope, call, action, in, allowedRoots, trace)
 	}
 	if err != nil {
-		if _, isHandled := err.(jnaLoggedError); isHandled {
-			return nil, err.(jnaLoggedError).err
+		if logged, ok := errors.AsType[jnaLoggedError](err); ok {
+			return nil, logged.err
 		}
 		s.h.LogActivityWithDetails(ctx, actor, actName, call.Site.ID, action, "allow", s.h.ErrorCodeOf(err), &store.ActivityDetails{
 			Summary: "JNA runtime RPC failed", Params: map[string]any{"action": action, "force": in.Force},

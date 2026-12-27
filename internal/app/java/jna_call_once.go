@@ -91,10 +91,15 @@ func (s *Service) invokeJavaJNACallOnce(
 	authScope *store.ActivityAuthScope,
 	in JavaJNANativeInput,
 ) (*JavaExecEnvelope, error) {
-	library, symbol, stagingPath, retType, parsedArgs, err := s.validateJNACallOnceInput(ctx, actor, siteID, actName, authScope, in)
+	validated, err := s.validateJNACallOnceInput(ctx, actor, siteID, actName, authScope, in)
 	if err != nil {
 		return nil, err
 	}
+	library := validated.library
+	symbol := validated.symbol
+	stagingPath := validated.stagingPath
+	retType := validated.retType
+	parsedArgs := validated.parsedArgs
 	targetSummary := library + "!" + symbol
 	reqSummary := map[string]any{
 		"action": "call_once", "library": library, "symbol": symbol,

@@ -239,6 +239,14 @@ type jnaOutAllocSpec struct {
 	memID string
 }
 
+type jnaValidatedCallOnceInput struct {
+	library     string
+	symbol      string
+	stagingPath string
+	retType     string
+	parsedArgs  []jnaParsedArg
+}
+
 func (s *Service) validateJNACallOnceInput(
 	ctx context.Context,
 	actor hostdeps.Actor,
@@ -246,17 +254,17 @@ func (s *Service) validateJNACallOnceInput(
 	actName string,
 	authScope *store.ActivityAuthScope,
 	in JavaJNANativeInput,
-) (library, symbol, stagingPath, retType string, parsedArgs []jnaParsedArg, err error) {
-	library = strings.TrimSpace(in.Library)
-	symbol = strings.TrimSpace(in.Symbol)
+) (jnaValidatedCallOnceInput, error) {
+	library := strings.TrimSpace(in.Library)
+	symbol := strings.TrimSpace(in.Symbol)
 	if library == "" {
-		return "", "", "", "", nil, &javaexec.Error{Code: "invalid_argument", Message: "library is required for call_once"}
+		return jnaValidatedCallOnceInput{}, &javaexec.Error{Code: "invalid_argument", Message: "library is required for call_once"}
 	}
 	if symbol == "" {
-		return "", "", "", "", nil, &javaexec.Error{Code: "invalid_argument", Message: "symbol is required for call_once"}
+		return jnaValidatedCallOnceInput{}, &javaexec.Error{Code: "invalid_argument", Message: "symbol is required for call_once"}
 	}
 	allowedRoots := hostdeps.AllowedRootsFromScope(authScope)
-	stagingPath = strings.TrimSpace(in.StagingPath)
+	stagingPath := strings.TrimSpace(in.StagingPath)
 	if stagingPath != "" && len(allowedRoots) > 0 {
 		if cerr := javaexec.CheckAllowedRoots(stagingPath, allowedRoots); cerr != nil {
 			s.h.LogActivityWithDetails(ctx, actor, actName, siteID, stagingPath, "deny", "path_not_allowed", &store.ActivityDetails{
@@ -264,7 +272,7 @@ func (s *Service) validateJNACallOnceInput(
 				Params:    map[string]any{"action": "call_once", "library": library, "symbol": symbol, "staging_path": stagingPath},
 				AuthScope: authScope, Result: s.h.ErrorResultDetails(cerr), HighRisk: true,
 			})
-			return "", "", "", "", nil, cerr
+			return jnaValidatedCallOnceInput{}, cerr
 		}
 	}
 	if len(allowedRoots) > 0 && javaexec.IsSharedLibraryOrPathLike(library) {
@@ -274,36 +282,36 @@ func (s *Service) validateJNACallOnceInput(
 				Params:    map[string]any{"action": "call_once", "library": library, "symbol": symbol},
 				AuthScope: authScope, Result: s.h.ErrorResultDetails(cerr), HighRisk: true,
 			})
-			return "", "", "", "", nil, cerr
+			return jnaValidatedCallOnceInput{}, cerr
 		}
 	}
-	retType = normalizeJNAArgType(in.ReturnType)
+	retType := normalizeJNAArgType(in.ReturnType)
 	if retType == "" {
 		retType = "void"
 	}
-	parsedArgs = make([]jnaParsedArg, len(in.NativeArgs))
+	parsedArgs := make([]jnaParsedArg, len(in.NativeArgs))
 	var totalOutBytes int64
 	for i, a := range in.NativeArgs {
 		t := normalizeJNAArgType(a.Type)
 		if t == "" {
-			return "", "", "", "", nil, &javaexec.Error{Code: "invalid_argument", Message: fmt.Sprintf("args[%d].type is required", i)}
+			return jnaValidatedCallOnceInput{}, &javaexec.Error{Code: "invalid_argument", Message: fmt.Sprintf("args[%d].type is required", i)}
 		}
 		if t == "out_buffer" || t == "out_string" {
 			if a.Size < 1 || a.Size > maxJNACallOnceOutBufferBytes {
-				return "", "", "", "", nil, &javaexec.Error{
+				return jnaValidatedCallOnceInput{}, &javaexec.Error{
 					Code:    "invalid_argument",
 					Message: fmt.Sprintf("args[%d].size must be between 1 and %d for %s", i, maxJNACallOnceOutBufferBytes, t),
 				}
 			}
 			if t == "out_string" && a.Wide && a.Size < 4 {
-				return "", "", "", "", nil, &javaexec.Error{
+				return jnaValidatedCallOnceInput{}, &javaexec.Error{
 					Code:    "invalid_argument",
 					Message: fmt.Sprintf("args[%d].size must be at least 4 when wide=true for out_string", i),
 				}
 			}
 			totalOutBytes += a.Size
 			if totalOutBytes > maxJNACallOnceTotalOutBytes {
-				return "", "", "", "", nil, &javaexec.Error{
+				return jnaValidatedCallOnceInput{}, &javaexec.Error{
 					Code:    "allocation_limit_exceeded",
 					Message: fmt.Sprintf("total out parameter allocation %d exceeds %d byte call_once limit", totalOutBytes, maxJNACallOnceTotalOutBytes),
 				}
@@ -311,5 +319,11 @@ func (s *Service) validateJNACallOnceInput(
 		}
 		parsedArgs[i] = jnaParsedArg{index: i, typ: t, value: a.Value, size: a.Size, wide: a.Wide}
 	}
-	return library, symbol, stagingPath, retType, parsedArgs, nil
+	return jnaValidatedCallOnceInput{
+		library:     library,
+		symbol:      symbol,
+		stagingPath: stagingPath,
+		retType:     retType,
+		parsedArgs:  parsedArgs,
+	}, nil
 }

@@ -174,21 +174,36 @@ func (m *Manager) StartFileUploadTransfer(ctx context.Context, actor hostdeps.Ac
 	return &snap, nil
 }
 
-func (m *Manager) prepareDownloadPaths(dest TransferDestination, saveAs, taskID string) (resolvedSaveAs, targetLocalPath, stagedPath, partPath, failReason string, err error) {
+type preparedDownloadPaths struct {
+	saveAs          string
+	targetLocalPath string
+	stagedPath      string
+	partPath        string
+}
+
+func (m *Manager) prepareDownloadPaths(dest TransferDestination, saveAs, taskID string) (preparedDownloadPaths, string, error) {
 	if dest == TransferDestWorkspace {
 		safeDest, err := fsmanager.EnsureWithinLocalDir(m.host.DownloadsDir(), saveAs)
 		if err != nil {
-			return "", "", "", "", "destination rejected", err
+			return preparedDownloadPaths{}, "destination rejected", err
 		}
-		return saveAs, safeDest, "", safeDest + ".noone-" + taskID + ".part", "", nil
+		return preparedDownloadPaths{
+			saveAs:          saveAs,
+			targetLocalPath: safeDest,
+			partPath:        safeDest + ".noone-" + taskID + ".part",
+		}, "", nil
 	}
-	resolvedSaveAs = remoteBaseName(saveAs)
+	resolvedSaveAs := remoteBaseName(saveAs)
 	stageDir, err := m.EnsureStagingDir()
 	if err != nil {
-		return "", "", "", "", "staging failed", err
+		return preparedDownloadPaths{}, "staging failed", err
 	}
-	stagedPath = filepath.Join(stageDir, "dl-"+taskID+".bin")
-	return resolvedSaveAs, "", stagedPath, stagedPath + ".part", "", nil
+	stagedPath := filepath.Join(stageDir, "dl-"+taskID+".bin")
+	return preparedDownloadPaths{
+		saveAs:     resolvedSaveAs,
+		stagedPath: stagedPath,
+		partPath:   stagedPath + ".part",
+	}, "", nil
 }
 
 func (m *Manager) StartFileDownloadTransfer(ctx context.Context, actor hostdeps.Actor, siteID string, in StartDownloadTransferInput) (*FileTransferTask, error) {
@@ -247,10 +262,14 @@ func (m *Manager) StartFileDownloadTransfer(ctx context.Context, actor hostdeps.
 		saveAs = fileName
 	}
 	taskID := hostdeps.NewID("xfer")
-	saveAs, targetLocalPath, stagedPath, partPath, failReason, err := m.prepareDownloadPaths(in.Destination, saveAs, taskID)
+	paths, failReason, err := m.prepareDownloadPaths(in.Destination, saveAs, taskID)
 	if err != nil {
 		return fail(err, "Async file download "+failReason)
 	}
+	saveAs = paths.saveAs
+	targetLocalPath := paths.targetLocalPath
+	stagedPath := paths.stagedPath
+	partPath := paths.partPath
 
 	now := hostdeps.NowRFC3339()
 	entry := &transferEntry{

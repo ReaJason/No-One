@@ -287,7 +287,7 @@ func (s *Service) RemoveLoadedBundle(siteID, bundleID string) int {
 	return rem
 }
 
-func (s *Service) UpdateInteropRuntime(siteID, action string, ok bool, hasExplicitCounts bool, handles, leases int) (pinWanted, changed bool) {
+func (s *Service) UpdateInteropRuntime(siteID, action string, ok, hasExplicitCounts bool, handles, leases int) (pinWanted, changed bool) {
 	s.mu.Lock()
 	rt := s.getOrCreateRuntimeLocked(siteID)
 	switch action {
