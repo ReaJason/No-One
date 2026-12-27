@@ -214,12 +214,12 @@ func (s *Service) ListSnapshotMetas(ctx context.Context, siteID string, limit in
 	return s.store.ListSnapshotMetas(ctx, siteID, limit)
 }
 
-func (s *Service) GetAllSiteSnapshotStats(ctx context.Context) (map[string]store.SiteSnapshotStat, error) {
-	return s.store.GetAllSiteSnapshotStats(ctx)
+func (s *Service) GetAllSiteSnapshotStats(ctx context.Context, filter ...store.SiteListFilter) (map[string]store.SiteSnapshotStat, error) {
+	return s.store.GetAllSiteSnapshotStats(ctx, filter...)
 }
 
-func (s *Service) GetAllSiteLatestRuns(ctx context.Context) (map[string]store.CollectionRun, error) {
-	return s.store.GetAllSiteLatestRuns(ctx)
+func (s *Service) GetAllSiteLatestRuns(ctx context.Context, filter ...store.SiteListFilter) (map[string]store.CollectionRun, error) {
+	return s.store.GetAllSiteLatestRuns(ctx, filter...)
 }
 
 func (s *Service) GetSnapshot(ctx context.Context, siteID, runID string) (*store.Snapshot, error) {

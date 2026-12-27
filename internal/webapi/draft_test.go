@@ -79,7 +79,7 @@ func TestPreviewScriptAndCreateWithDraftID(t *testing.T) {
 		t.Fatalf("expected preview2 to reuse server-held draft PSK")
 	}
 
-	// 3. Create site passing the draft_id, then verify GenerateScript produces the exact same SHA-256
+	// 3. Create site passing the draft_id, then verify GenerateScriptWithRequest produces the exact same SHA-256
 	createBody, _ := json.Marshal(map[string]any{
 		"name":     "Draft PHP Site",
 		"runtime":  "php",

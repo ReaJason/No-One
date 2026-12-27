@@ -54,7 +54,11 @@ DESKTOP_CROSS_OS_EXACT = {
     "scripts/ci_classify_changes.py",
 }
 
-WEBKIT_E2E_PREFIXES = ("cmd/",)
+WEBKIT_E2E_PREFIXES = (
+    "cmd/",
+    "frontend/",
+    "e2e/tests/helpers/",
+)
 
 WEBKIT_E2E_EXACT = {
     "e2e/tests/webkit-compat.spec.ts",
@@ -150,7 +154,7 @@ INTEROP_CORE_PREFIXES = (
     "javagen-cli/",
     "lab/",
     "tests/interop/",
-    "e2e/helpers/",
+    "e2e/tests/helpers/",
     "scripts/",
 )
 

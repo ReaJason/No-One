@@ -431,9 +431,9 @@ func generatePHPMatrixScript(
 	profile string,
 ) *scriptgen.GeneratedScript {
 	t.Helper()
-	gen, err := svc.GenerateScriptWithProfile(ctx, app.AdminActor(), siteID, profile)
+	gen, err := svc.GenerateScriptWithRequest(ctx, app.AdminActor(), siteID, app.GenerateScriptRequest{Profile: profile})
 	if err != nil {
-		t.Fatalf("GenerateScriptWithProfile(php, %s): %v", profile, err)
+		t.Fatalf("GenerateScriptWithRequest(php, %s): %v", profile, err)
 	}
 	wantFilename := "noone.php"
 	if profile == "prepend" {

@@ -58,8 +58,10 @@ interface NotificationStoreState {
   items: AppNotification[];
   dismissingIds: Set<string>;
   newestId: string | null;
-  announcement: string;
-  announceSeq: number;
+  politeAnnouncement: string;
+  politeAnnounceSeq: number;
+  assertiveAnnouncement: string;
+  assertiveAnnounceSeq: number;
 }
 
 type Listener = () => void;
@@ -77,8 +79,10 @@ let storeState: NotificationStoreState = {
   items: [],
   dismissingIds: new Set(),
   newestId: null,
-  announcement: '',
-  announceSeq: 0,
+  politeAnnouncement: '',
+  politeAnnounceSeq: 0,
+  assertiveAnnouncement: '',
+  assertiveAnnounceSeq: 0,
 };
 
 function emit() {
@@ -127,15 +131,21 @@ export function pushNotification(input: NotificationInput): string {
   const nextDismissing = new Set(storeState.dismissingIds);
   nextDismissing.delete(id);
 
-  const shouldAnnounce =
-    record.requiresDecision || record.tone === 'error' || record.tone === 'warning';
+  const isAssertive = record.requiresDecision || record.tone === 'error';
+  const announcementText = `${record.title}. ${record.body}`;
 
   storeState = {
     items: nextItems,
     dismissingIds: nextDismissing,
     newestId: id,
-    announcement: shouldAnnounce ? `${record.title}. ${record.body}` : storeState.announcement,
-    announceSeq: shouldAnnounce ? storeState.announceSeq + 1 : storeState.announceSeq,
+    politeAnnouncement: isAssertive ? storeState.politeAnnouncement : announcementText,
+    politeAnnounceSeq: isAssertive
+      ? storeState.politeAnnounceSeq
+      : storeState.politeAnnounceSeq + 1,
+    assertiveAnnouncement: isAssertive ? announcementText : storeState.assertiveAnnouncement,
+    assertiveAnnounceSeq: isAssertive
+      ? storeState.assertiveAnnounceSeq + 1
+      : storeState.assertiveAnnounceSeq,
   };
   emit();
 
@@ -260,8 +270,10 @@ export function useNotifications() {
     visibleItems,
     dismissingIds: storeState.dismissingIds,
     newestId: storeState.newestId,
-    announcement: storeState.announcement,
-    announceSeq: storeState.announceSeq,
+    politeAnnouncement: storeState.politeAnnouncement,
+    politeAnnounceSeq: storeState.politeAnnounceSeq,
+    assertiveAnnouncement: storeState.assertiveAnnouncement,
+    assertiveAnnounceSeq: storeState.assertiveAnnounceSeq,
     waitingCount,
   };
 }
@@ -337,6 +349,7 @@ interface StackCardProps {
   item: AppNotification;
   index: number;
   expanded: boolean;
+  canExpand: boolean;
   dismissing: boolean;
   isNewest: boolean;
   frontHeight: number;
@@ -344,12 +357,15 @@ interface StackCardProps {
   measuredHeight: number;
   onMeasure: (id: string, height: number) => void;
   onExpandByTap: () => void;
+  onExpand: () => void;
+  onCollapse: () => void;
 }
 
 const NotificationStackCard: React.FC<StackCardProps> = ({
   item,
   index,
   expanded,
+  canExpand,
   dismissing,
   isNewest,
   frontHeight,
@@ -357,6 +373,8 @@ const NotificationStackCard: React.FC<StackCardProps> = ({
   measuredHeight,
   onMeasure,
   onExpandByTap,
+  onExpand,
+  onCollapse,
 }) => {
   const { t, locale } = useI18n();
   const innerRef = useRef<HTMLDivElement | null>(null);
@@ -408,11 +426,16 @@ const NotificationStackCard: React.FC<StackCardProps> = ({
     (a, b) => Number(Boolean(a.primary)) - Number(Boolean(b.primary))
   );
 
+  const isBehindCollapsed = index > 0 && !expanded;
+
   return (
     <div
+      role="group"
+      aria-label={item.title}
       data-testid={`notification-card-${item.id}`}
       data-notification-card=""
-      tabIndex={0}
+      inert={isBehindCollapsed}
+      tabIndex={isBehindCollapsed ? -1 : 0}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
       onClick={(e) => {
@@ -423,8 +446,23 @@ const NotificationStackCard: React.FC<StackCardProps> = ({
       }}
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
+          e.preventDefault();
           e.stopPropagation();
-          dismissNotificationFromScreen(item.id);
+          if (expanded) {
+            onCollapse();
+          } else {
+            dismissNotificationFromScreen(item.id);
+          }
+        } else if (
+          (e.key === 'Enter' || e.key === ' ') &&
+          e.target === e.currentTarget &&
+          !expanded &&
+          canExpand &&
+          index === 0
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          onExpand();
         }
       }}
       onPointerDown={(e) => {
@@ -466,7 +504,7 @@ const NotificationStackCard: React.FC<StackCardProps> = ({
           : 'transform 380ms cubic-bezier(0.32, 0.72, 0, 1), height 380ms cubic-bezier(0.32, 0.72, 0, 1), box-shadow 380ms cubic-bezier(0.32, 0.72, 0, 1), opacity 260ms ease',
       }}
       className={cn(
-        'noone-notif-card pointer-events-auto relative outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        'group/notif-card noone-notif-card pointer-events-auto relative outline-none focus-visible:ring-2 focus-visible:ring-ring',
         isNewest && 'noone-notif-arrive'
       )}
     >
@@ -482,7 +520,7 @@ const NotificationStackCard: React.FC<StackCardProps> = ({
           dismissNotificationFromScreen(item.id);
         }}
         className={cn(
-          'absolute -top-2 -left-2 z-20 bg-popover text-muted-foreground shadow-sm transition-opacity duration-150 hover:bg-muted hover:text-foreground focus-visible:opacity-100',
+          'absolute -top-2 -left-2 z-20 bg-popover text-muted-foreground shadow-sm transition-opacity duration-150 hover:bg-muted hover:text-foreground group-focus-within/notif-card:pointer-events-auto group-focus-within/notif-card:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100',
           hovered || expanded ? 'opacity-100' : 'pointer-events-none opacity-0'
         )}
       >
@@ -541,7 +579,15 @@ const NotificationStackCard: React.FC<StackCardProps> = ({
 
 export const NotificationHost: React.FC = () => {
   const { t } = useI18n();
-  const { visibleItems, dismissingIds, newestId, announcement, announceSeq } = useNotifications();
+  const {
+    visibleItems,
+    dismissingIds,
+    newestId,
+    politeAnnouncement,
+    politeAnnounceSeq,
+    assertiveAnnouncement,
+    assertiveAnnounceSeq,
+  } = useNotifications();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [heights, setHeights] = useState<Record<string, number>>({});
@@ -580,6 +626,19 @@ export const NotificationHost: React.FC = () => {
     setHeights((prev) => (prev[id] === height ? prev : { ...prev, [id]: height }));
   }, []);
 
+  const handleCollapseStack = React.useCallback(() => {
+    setExpanded(false);
+    const host = hostRef.current;
+    if (!host) return;
+    const activeEl = document.activeElement;
+    if (activeEl && host.contains(activeEl)) {
+      const frontCard = host.querySelector<HTMLElement>('[data-notification-card]');
+      if (frontCard && !frontCard.contains(activeEl)) {
+        frontCard.focus();
+      }
+    }
+  }, []);
+
   if (typeof document === 'undefined') return null;
 
   const frontHeight = shown[0] ? heights[shown[0].id] || 96 : 0;
@@ -601,9 +660,18 @@ export const NotificationHost: React.FC = () => {
         aria-live="polite"
         aria-atomic="true"
         className="sr-only"
-        data-notif-announce-seq={announceSeq}
+        data-notif-announce-seq={politeAnnounceSeq}
       >
-        {announcement}
+        {politeAnnouncement}
+      </div>
+      <div
+        role="alert"
+        aria-live="assertive"
+        aria-atomic="true"
+        className="sr-only"
+        data-notif-alert-announce-seq={assertiveAnnounceSeq}
+      >
+        {assertiveAnnouncement}
       </div>
 
       <div
@@ -615,6 +683,23 @@ export const NotificationHost: React.FC = () => {
           if (shown.length > 1) setExpanded(true);
         }}
         onPointerLeave={() => setExpanded(false)}
+        onFocus={(e) => {
+          if (shown.length > 1 && !e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setExpanded(true);
+          }
+        }}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setExpanded(false);
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && expanded) {
+            e.preventDefault();
+            e.stopPropagation();
+            handleCollapseStack();
+          }
+        }}
         onPointerDown={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.stopPropagation()}
       >
@@ -633,6 +718,7 @@ export const NotificationHost: React.FC = () => {
                   item={item}
                   index={idx}
                   expanded={expanded}
+                  canExpand={shown.length > 1}
                   dismissing={dismissingIds.has(item.id)}
                   isNewest={item.id === newestId && idx === 0}
                   frontHeight={frontHeight}
@@ -640,6 +726,8 @@ export const NotificationHost: React.FC = () => {
                   measuredHeight={heights[item.id] || 0}
                   onMeasure={handleMeasure}
                   onExpandByTap={() => setExpanded((prev) => !prev)}
+                  onExpand={() => setExpanded(true)}
+                  onCollapse={handleCollapseStack}
                 />
               ))}
             </div>
