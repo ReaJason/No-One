@@ -171,6 +171,7 @@ export const QuickSwitcher: React.FC<Props> = ({
   const [activeIndex, setActiveIndex] = useState(0);
   const [activeSubToolIndex, setActiveSubToolIndex] = useState(-1);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) {
@@ -447,6 +448,7 @@ export const QuickSwitcher: React.FC<Props> = ({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         scrollable={false}
+        initialFocus={searchInputRef}
         className="gap-3 sm:max-w-lg"
         data-testid="quick-switcher-modal"
       >
@@ -459,7 +461,7 @@ export const QuickSwitcher: React.FC<Props> = ({
             <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
           </InputGroupAddon>
           <InputGroupInput
-            autoFocus
+            ref={searchInputRef}
             aria-label={t('quick.placeholder')}
             placeholder={t('quick.placeholder')}
             value={query}

@@ -58,6 +58,7 @@ export const DatabaseQuickJumpDialog: React.FC<Props> = ({
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) {
@@ -187,7 +188,12 @@ export const DatabaseQuickJumpDialog: React.FC<Props> = ({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent scrollable={false} className="sm:max-w-lg" data-testid="db-quick-jump-dialog">
+      <DialogContent
+        scrollable={false}
+        initialFocus={searchInputRef}
+        className="sm:max-w-lg"
+        data-testid="db-quick-jump-dialog"
+      >
         <DialogHeader>
           <DialogTitle>{t('db.quick_jump_title')}</DialogTitle>
         </DialogHeader>
@@ -197,7 +203,7 @@ export const DatabaseQuickJumpDialog: React.FC<Props> = ({
             <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
           </InputGroupAddon>
           <InputGroupInput
-            autoFocus
+            ref={searchInputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}

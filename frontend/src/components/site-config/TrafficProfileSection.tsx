@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   ArrowDown01Icon,
@@ -134,6 +134,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
   const [cloneModalOpen, setCloneModalOpen] = useState(false);
   const [cloneName, setCloneName] = useState('');
   const [cloneDesc, setCloneDesc] = useState('');
+  const cloneNameInputRef = useRef<HTMLInputElement>(null);
 
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -644,7 +645,11 @@ export const TrafficProfileSection: React.FC<Props> = ({
 
       {/* Save As Copy Dialog */}
       <Dialog open={cloneModalOpen} onOpenChange={setCloneModalOpen}>
-        <DialogContent className="sm:max-w-md" data-testid="tp-clone-dialog">
+        <DialogContent
+          initialFocus={cloneNameInputRef}
+          className="sm:max-w-md"
+          data-testid="tp-clone-dialog"
+        >
           <DialogHeader>
             <DialogTitle>{t('tp.clone_dialog_title')}</DialogTitle>
           </DialogHeader>
@@ -653,10 +658,10 @@ export const TrafficProfileSection: React.FC<Props> = ({
               <Field>
                 <FieldLabel htmlFor="tp-clone-name-input">{t('tp.profile_name')}</FieldLabel>
                 <Input
+                  ref={cloneNameInputRef}
                   id="tp-clone-name-input"
                   size="sm"
                   data-testid="tp-clone-name-input"
-                  autoFocus
                   value={cloneName}
                   onChange={(e) => setCloneName(e.target.value)}
                   required

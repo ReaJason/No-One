@@ -2883,6 +2883,7 @@ export const TerminalView: React.FC<Props> = ({
                   placeholder={
                     offlineCachedMode ? t('term.cached_input_placeholder') : t('term.placeholder')
                   }
+                  // oxlint-disable-next-line jsx-a11y/no-autofocus -- non-modal terminal command input
                   autoFocus={!offlineCachedMode}
                 />
               </InputGroup>

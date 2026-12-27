@@ -330,6 +330,7 @@ const DatabaseGridRow = React.memo(function DatabaseGridRow({
               <div className="flex items-center gap-1">
                 <Input
                   size="sm"
+                  // oxlint-disable-next-line jsx-a11y/no-autofocus -- non-modal inline grid cell editor
                   autoFocus
                   aria-label={t('db.cell_edit_label')}
                   value={editingDraft}
@@ -978,6 +979,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                           <div className="flex items-center gap-1">
                             <Input
                               size="sm"
+                              // oxlint-disable-next-line jsx-a11y/no-autofocus -- non-modal inline grid cell editor
                               autoFocus
                               aria-label={t('db.cell_edit_label')}
                               value={editingCell.draft}
