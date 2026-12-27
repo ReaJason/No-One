@@ -11,6 +11,7 @@ Polyglot local desktop management platform for isolated blue-team security resea
 ## Engineering Boundaries & Commands
 
 - Release signing, notarization, shared lab locking, and Windows IIS privilege lab runbook: [docs/subsystems/packaging-lab.md](docs/subsystems/packaging-lab.md).
+- `go run ./scripts/tools/packaging update-validate-key` & `CGO_ENABLED=0 go test -count=1 ./scripts/tools/packaging/... ./internal/update/...` — validate `NOONE_UPDATE_SIGNING_KEY` against embedded `update.DefaultPublicKey` and run packaging/update signing tests.
 - `just check` — full fast guardrails, tests, linters, i18n check, typecheck, and frontend build.
 - `just build-assets` — rebuild embedded connector/plugin binaries after editing `connectors/` or `plugins/`.
 - `just test-javagen && ./scripts/build-javagen.sh build/javagen` — verify and rebuild JavaGen CLI after editing `javagen-cli/`.

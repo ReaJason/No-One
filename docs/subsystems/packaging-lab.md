@@ -28,8 +28,9 @@
 | `windows-verify` | Windows PE 文件 | 校验资源树、PNG 合法性/正方形/最大 256、group 引用与 `bytesInRes`、必需 7 尺寸、manifest XML、版本资源固定签名 |
 | `linux-assets` | 配置、二进制文件名、输出目录 | 生成 `<bin>.desktop` 与 512×512 `<bin>.png` |
 | `update-keygen` | 输出参数 | 生成离线 Ed25519 更新签名密钥对（Base64 私钥与公钥） |
-| `update-sign` | `SHA256SUMS.txt`、`NOONE_UPDATE_SIGNING_KEY` | 生成分离签名 `SHA256SUMS.txt.sig` |
-| `update-verify` | `SHA256SUMS.txt`、`.sig`、公钥 | 校验 Ed25519 分离签名 |
+| `update-validate-key` | `NOONE_UPDATE_SIGNING_KEY`、可选 `-expected-pub`（默认读取 `internal/update.DefaultPublicKey`） | 校验私钥可解码且派生公钥与内嵌公钥一致，缺失或不匹配时非零退出 |
+| `update-sign` | `SHA256SUMS.txt`、`NOONE_UPDATE_SIGNING_KEY`、可选 `-expected-pub`（默认 `internal/update.DefaultPublicKey`） | 生成并自检分离签名 `SHA256SUMS.txt.sig` |
+| `update-verify` | `SHA256SUMS.txt`、`.sig`、可选 `-pub`（默认 `internal/update.DefaultPublicKey`） | 校验 Ed25519 分离签名 |
 | `version-pick` | 标准输入标签列表、`-channel`、`-allow-empty` | 按 CalVer `YYYY.MM.MICRO`（兼容历史 `0.x.y`）与预发布规则选出指定通道最高版本标签（保留 `semver-pick` 兼容别名） |
 | `calver-validate` | `-version` 或位置参数版本列表 | 校验裸发布版本号是否符合 `YYYY.MM.MICRO[-PRERELEASE][+BUILD]` 规范 |
 | `release-notes` | 版本、仓库、GitHub 生成说明与 git 提交列表 | 渲染变更置顶、精简 `Install` 清单置底的 GitHub Release 说明 |
@@ -106,7 +107,7 @@ CI 测试与发布流水线分为四层，由 [`scripts/ci_classify_changes.py`]
    - 三端打包冒烟在启用 `include_javagen` 时均以无头模式在隔离目录启动交付二进制，通过 `/api/javagen/status` 校验标准包 `bundled_jre == true`（`-no-jre` 包 `bundled_jre == false`），并通过 `POST /api/scripts/preview` 调用内嵌 `jlink` JRE 与 `javagen-cli.jar` 真实生成一份 Tomcat Filter Base64 载荷，阻断 JRE 模块裁剪遗漏或签名/权限异常。
    - 产物命名：每个交付文件独立上传为单个 artifact，artifact 名称与最终交付文件名完全一致（`noone-<version>-<arch>[-no-jre].dmg`、`noone-<version>-windows-amd64[-no-jre].zip`、`noone-<version>-linux-<arch>[-no-jre].tar.gz`，不附加嵌套子目录且设置 `compression-level: 0`）；`release.yml` 的 `publish` 阶段通过 `pattern: 'noone-*'` + `merge-multiple: true` 平铺汇聚到 `dist/`。签名步骤受 `sign_artifacts` 控制，`false` 时始终 ad-hoc/未签名。
 4. **发布门禁与分发调用方**：
-   - `.github/workflows/release.yml`：`prepare` 预检 shell 语法与核心 Go 护栏测试，解析 tag/手动输入版本、目标提交 SHA、预发布标记与 javagen 模式；`verify-ci` 核查目标提交在 GitHub Actions 上的 `Test` 与 `Interop & Lab Verification` 状态（运行中则等待完成，存在失败则阻断发布，若该提交尚未触发过 `Test` 则内联补跑 Go、前端与 5 语言互通核心回归）；`package` 同步构建标准版与 `-no-jre` 轻量版，输出 `macos_signed`/`macos_notarized`/`windows_signed` 状态；`publish` 依赖 `prepare`、`verify-ci` 与 `package` 全部通过，汇聚全部单文件桌面产物，校验产物总数（10 个双变体包或 5 个无 javagen 包）、校验全部 `.tar.gz`/`.zip` 归档完整性与 `sha256sum -c SHA256SUMS.txt`，在配置 `NOONE_UPDATE_SIGNING_KEY` 时生成并校验 `SHA256SUMS.txt.sig`，执行 `actions/attest-build-provenance`，使用 `version-pick -channel stable -allow-empty` 计算 `latest`，通过 `packaging release-notes` 生成精简 Release 说明并通过草稿上传重试与资产数量断言完成发布，最后调用 `./scripts/update-channels.sh`（底层复用 `packaging channel-manifests`）更新 `channels` 孤儿分支的 `stable.json`、`preview.json` 以及 `notes-stable.json` 与 `notes-preview.json`。
+   - `.github/workflows/release.yml`：`prepare` 预检 shell 语法与核心 Go 护栏测试，并在正式发布（`push` 标签或 `workflow_dispatch` 且 `publish=true`）时调用 `packaging update-validate-key` 校验 `NOONE_UPDATE_SIGNING_KEY` 与 `internal/update.DefaultPublicKey` 匹配（`publish=false` 演练跳过该密钥门禁），解析 tag/手动输入版本、目标提交 SHA、预发布标记与 javagen 模式；`verify-ci` 核查目标提交在 GitHub Actions 上的 `Test` 与 `Interop & Lab Verification` 状态（运行中则等待完成，存在失败则阻断发布，若该提交尚未触发过 `Test` 则内联补跑 Go、前端与 5 语言互通核心回归）；`package` 同步构建标准版与 `-no-jre` 轻量版，输出 `macos_signed`/`macos_notarized`/`windows_signed` 状态；`publish` 依赖 `prepare`、`verify-ci` 与 `package` 全部通过，汇聚全部单文件桌面产物，校验产物总数（10 个双变体包或 5 个无 javagen 包）、校验全部 `.tar.gz`/`.zip` 归档完整性与 `sha256sum -c SHA256SUMS.txt`，强制使用 `NOONE_UPDATE_SIGNING_KEY` 生成并经 `update-verify` 校验 `SHA256SUMS.txt.sig`（缺失或验签失败直接阻断），确认 `dist/SHA256SUMS.txt.sig` 非空后执行 `actions/attest-build-provenance`，使用 `version-pick -channel stable -allow-empty` 计算 `latest`，通过 `packaging release-notes` 生成精简 Release 说明，并通过草稿上传重试、资产总数及 `SHA256SUMS.txt`/`SHA256SUMS.txt.sig` 存在性断言后才取消草稿发布，最后调用 `./scripts/update-channels.sh`（底层复用 `packaging channel-manifests`）更新 `channels` 孤儿分支的 `stable.json`、`preview.json` 以及 `notes-stable.json` 与 `notes-preview.json`。
    - `.github/workflows/channels.yml`：监听 Release `published/edited/deleted/prereleased/released` 事件及手动触发，保持 `channels` 分支清单与 GitHub Releases 同步。
    - `.github/workflows/build-artifacts.yml`：手动触发构建产物，版本默认读取 `mygo.json`，`sign_artifacts: false`，不传递 Secrets，产物保留 3 天，不发布 Release。
 
@@ -135,7 +136,7 @@ CI 测试与发布流水线分为四层，由 [`scripts/ci_classify_changes.py`]
 | Linux 扩展素材 | AppStream metainfo XML、MimeType/Actions/本地化桌面字段 | 发行版应用商店或桌面集成 | 当前生成固定桌面字段与 512 PNG；扩展字段需要修改 `scripts/tools/packaging/linux.go` 与配置 |
 | Linux 打包元数据 | `linux.maintainer`（`Name <email>`）、`linux.depends`、系统包描述与主页 | 启用 `linux.formats` 中 deb/rpm/PKGBUILD 时的包元数据 | 当前 `linux.formats` 为空，仅输出 tar.gz |
 | 应用内更新签名密钥 | `go tool mygo keygen` 生成的密钥对，私钥仅存 Secret/本机安全位置 | 启用 mygo `updates` 时签名更新包 | 当前未配置 `updates` |
-| 校验文件分离签名密钥 | 用于对 `SHA256SUMS` 生成 `.sig` 的私钥与公钥 | 离线校验发布资产 | 当前仅提供 `SHA256SUMS.txt` 与 GitHub 构建来源证明 |
+| 校验文件分离签名密钥 | Secret `NOONE_UPDATE_SIGNING_KEY`（私钥）与 `internal/update/key.go` 中的 `DefaultPublicKey`（公钥） | 为 `SHA256SUMS.txt` 生成并离线校验必选分离签名 `SHA256SUMS.txt.sig` | 正式发布强制要求；`SHA256SUMS.txt.sig` 为必选发布资产，缺失或不匹配将在 `prepare` 与 `publish` 阶段直接失败退出（`workflow_dispatch` 且 `publish=false` 演练跳过） |
 | 分发渠道凭据 | Homebrew tap、Scoop/winget 仓库 token 或 manifest 模板 | 自动更新第三方包索引 | 当前未集成；需要时再提供对应仓库与 token |
 
 ## 互斥与发布边界
@@ -147,7 +148,8 @@ CI 测试与发布流水线分为四层，由 [`scripts/ci_classify_changes.py`]
 
 - `bash -n scripts/*.sh scripts/lib/*.sh`
 - `CGO_ENABLED=0 go vet ./scripts/tools/packaging`
-- `CGO_ENABLED=0 go test -count=1 ./scripts/tools/packaging`
+- `CGO_ENABLED=0 go test -count=1 ./scripts/tools/packaging/... ./internal/update/...`
+- `go run ./scripts/tools/packaging update-validate-key`（配置 `NOONE_UPDATE_SIGNING_KEY` 时本地校验私钥与内嵌 `DefaultPublicKey` 匹配）
 - `just check`（包含 `gofmt`、Go 单测含打包工具、`go vet`、golangci-lint、前端检查与构建）
 - 构建入口：`./scripts/build-linux.sh --help`、`./scripts/build-windows.sh --help`、`./scripts/build-macos.sh --help`。
 
