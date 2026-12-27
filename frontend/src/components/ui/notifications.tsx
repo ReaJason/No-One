@@ -58,8 +58,10 @@ interface NotificationStoreState {
   items: AppNotification[];
   dismissingIds: Set<string>;
   newestId: string | null;
-  announcement: string;
-  announceSeq: number;
+  politeAnnouncement: string;
+  politeAnnounceSeq: number;
+  assertiveAnnouncement: string;
+  assertiveAnnounceSeq: number;
 }
 
 type Listener = () => void;
@@ -77,8 +79,10 @@ let storeState: NotificationStoreState = {
   items: [],
   dismissingIds: new Set(),
   newestId: null,
-  announcement: '',
-  announceSeq: 0,
+  politeAnnouncement: '',
+  politeAnnounceSeq: 0,
+  assertiveAnnouncement: '',
+  assertiveAnnounceSeq: 0,
 };
 
 function emit() {
@@ -127,15 +131,21 @@ export function pushNotification(input: NotificationInput): string {
   const nextDismissing = new Set(storeState.dismissingIds);
   nextDismissing.delete(id);
 
-  const shouldAnnounce =
-    record.requiresDecision || record.tone === 'error' || record.tone === 'warning';
+  const isAssertive = record.requiresDecision || record.tone === 'error';
+  const announcementText = `${record.title}. ${record.body}`;
 
   storeState = {
     items: nextItems,
     dismissingIds: nextDismissing,
     newestId: id,
-    announcement: shouldAnnounce ? `${record.title}. ${record.body}` : storeState.announcement,
-    announceSeq: shouldAnnounce ? storeState.announceSeq + 1 : storeState.announceSeq,
+    politeAnnouncement: isAssertive ? storeState.politeAnnouncement : announcementText,
+    politeAnnounceSeq: isAssertive
+      ? storeState.politeAnnounceSeq
+      : storeState.politeAnnounceSeq + 1,
+    assertiveAnnouncement: isAssertive ? announcementText : storeState.assertiveAnnouncement,
+    assertiveAnnounceSeq: isAssertive
+      ? storeState.assertiveAnnounceSeq + 1
+      : storeState.assertiveAnnounceSeq,
   };
   emit();
 
@@ -260,8 +270,10 @@ export function useNotifications() {
     visibleItems,
     dismissingIds: storeState.dismissingIds,
     newestId: storeState.newestId,
-    announcement: storeState.announcement,
-    announceSeq: storeState.announceSeq,
+    politeAnnouncement: storeState.politeAnnouncement,
+    politeAnnounceSeq: storeState.politeAnnounceSeq,
+    assertiveAnnouncement: storeState.assertiveAnnouncement,
+    assertiveAnnounceSeq: storeState.assertiveAnnounceSeq,
     waitingCount,
   };
 }
@@ -541,7 +553,15 @@ const NotificationStackCard: React.FC<StackCardProps> = ({
 
 export const NotificationHost: React.FC = () => {
   const { t } = useI18n();
-  const { visibleItems, dismissingIds, newestId, announcement, announceSeq } = useNotifications();
+  const {
+    visibleItems,
+    dismissingIds,
+    newestId,
+    politeAnnouncement,
+    politeAnnounceSeq,
+    assertiveAnnouncement,
+    assertiveAnnounceSeq,
+  } = useNotifications();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [heights, setHeights] = useState<Record<string, number>>({});
@@ -601,9 +621,18 @@ export const NotificationHost: React.FC = () => {
         aria-live="polite"
         aria-atomic="true"
         className="sr-only"
-        data-notif-announce-seq={announceSeq}
+        data-notif-announce-seq={politeAnnounceSeq}
       >
-        {announcement}
+        {politeAnnouncement}
+      </div>
+      <div
+        role="alert"
+        aria-live="assertive"
+        aria-atomic="true"
+        className="sr-only"
+        data-notif-alert-announce-seq={assertiveAnnounceSeq}
+      >
+        {assertiveAnnouncement}
       </div>
 
       <div

@@ -97,6 +97,7 @@ class RouteErrorBoundaryCore extends React.Component<BoundaryProps, BoundaryStat
     return (
       <EmptyState
         size="page"
+        announce="assertive"
         data-testid="route-error-boundary"
         icon={{ name: 'alert', tone: 'accent' }}
         title={this.props.title}

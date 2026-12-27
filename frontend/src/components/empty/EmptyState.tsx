@@ -26,7 +26,7 @@ export interface EmptyStateProps {
   picture?: React.ReactNode;
   icon?: { name: EmptyIconName; tone: EmptyTone };
   actions?: readonly [EmptyAction] | readonly [EmptyAction, EmptyAction];
-  announce?: boolean;
+  announce?: boolean | 'polite' | 'assertive';
   children?: React.ReactNode;
   className?: string;
   'data-testid'?: string;
@@ -76,7 +76,12 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   className,
   'data-testid': testId,
 }) => {
-  const liveProps = announce ? ({ role: 'status', 'aria-live': 'polite' } as const) : {};
+  const liveProps =
+    announce === 'assertive'
+      ? ({ role: 'alert' } as const)
+      : announce === true || announce === 'polite'
+        ? ({ role: 'status', 'aria-live': 'polite' } as const)
+        : {};
 
   if (size === 'menu') {
     return (
