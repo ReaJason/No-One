@@ -29,30 +29,34 @@ func (c *Client) resolveUploadResumeOffset(ctx context.Context, uploadID string,
 	}
 	maxRetries := max(opts.ChunkMaxRetries, 0)
 	baseBackoff := chunkRetryBaseBackoff(opts)
+	var probe *UploadProbeResult
+	var err error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
-		probe, err := c.QueryUploadOffsetContext(ctx, uploadID, allowedRoots)
-		if err != nil {
-			if !isRetryableChunkError(ctx, err) || attempt >= maxRetries {
-				return 0, false, err
-			}
-			if onRetry != nil {
-				onRetry()
-			}
-			if waitErr := waitChunkRetryBackoff(ctx, baseBackoff, attempt); waitErr != nil {
-				return 0, false, waitErr
-			}
-			continue
+		probe, err = c.QueryUploadOffsetContext(ctx, uploadID, allowedRoots)
+		if err == nil {
+			break
 		}
-		if !probe.Supported {
-			return opts.ResumeOffset, false, nil
+		if !isRetryableChunkError(ctx, err) || attempt >= maxRetries {
+			return 0, false, err
 		}
-		if !probe.Exists || probe.ReceivedBytes <= 0 {
-			return 0, true, nil
+		if onRetry != nil {
+			onRetry()
 		}
-		if totalSize >= 0 && probe.ReceivedBytes > totalSize {
-			return 0, true, nil
+		if waitErr := waitChunkRetryBackoff(ctx, baseBackoff, attempt); waitErr != nil {
+			return 0, false, waitErr
 		}
-		return probe.ReceivedBytes, true, nil
+	}
+	if probe != nil && probe.Supported {
+		if probe.Exists && probe.ReceivedBytes > 0 && (totalSize < 0 || probe.ReceivedBytes <= totalSize) {
+			return probe.ReceivedBytes, true, nil
+		}
+		return 0, true, nil
+	}
+	if probe == nil || !probe.LegacyStrictOffset {
+		return 0, false, nil
+	}
+	if totalSize >= 0 && opts.ResumeOffset > totalSize {
+		return 0, false, nil
 	}
 	return opts.ResumeOffset, false, nil
 }
