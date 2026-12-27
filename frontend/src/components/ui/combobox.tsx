@@ -11,13 +11,25 @@ import {
 } from '@/components/ui/input-group';
 import { FieldControlScope, useFieldControl } from '@/components/ui/field';
 import { ScrollBarOverlay } from '@/components/ui/scroll-area';
+import { useI18n } from '@/lib/i18n';
 import { cn } from 'cn';
 
 const Combobox = ComboboxPrimitive.Root;
 
-function ComboboxTrigger({ className, children, ...props }: ComboboxPrimitive.Trigger.Props) {
+function ComboboxTrigger({
+  className,
+  children,
+  'aria-label': ariaLabel,
+  ...props
+}: ComboboxPrimitive.Trigger.Props) {
+  const { t } = useI18n();
   return (
-    <ComboboxPrimitive.Trigger data-slot="combobox-trigger" className={cn(className)} {...props}>
+    <ComboboxPrimitive.Trigger
+      data-slot="combobox-trigger"
+      aria-label={ariaLabel ?? t('common.combobox_toggle')}
+      className={cn(className)}
+      {...props}
+    >
       {children}
       <HugeiconsIcon
         icon={ArrowDown01Icon}
@@ -28,10 +40,16 @@ function ComboboxTrigger({ className, children, ...props }: ComboboxPrimitive.Tr
   );
 }
 
-function ComboboxClear({ className, ...props }: ComboboxPrimitive.Clear.Props) {
+function ComboboxClear({
+  className,
+  'aria-label': ariaLabel,
+  ...props
+}: ComboboxPrimitive.Clear.Props) {
+  const { t } = useI18n();
   return (
     <ComboboxPrimitive.Clear
       data-slot="combobox-clear"
+      aria-label={ariaLabel ?? t('common.combobox_clear')}
       render={<InputGroupButton variant="ghost" size="icon-xs" />}
       className={cn(className)}
       {...props}
@@ -121,7 +139,7 @@ function ComboboxContent({
         <ComboboxPrimitive.Popup
           data-slot="combobox-content"
           className={cn(
-            'group/combobox-content relative max-h-(--available-height) w-(--anchor-width) max-w-(--available-width) origin-(--transform-origin) overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 data-[anchor-hidden]:invisible data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 *:data-[slot=input-group]:m-1 *:data-[slot=input-group]:mb-0 *:data-[slot=input-group]:h-8 *:data-[slot=input-group]:border-input/30 *:data-[slot=input-group]:bg-input/30 *:data-[slot=input-group]:shadow-none',
+            'group/combobox-content relative max-h-(--available-height) w-(--anchor-width) max-w-(--available-width) origin-(--transform-origin) overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 data-[anchor-hidden]:invisible data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 *:data-[slot=input-group]:m-1 *:data-[slot=input-group]:mb-0 *:data-[slot=input-group]:h-8 *:data-[slot=input-group]:border-control-border *:data-[slot=input-group]:bg-input/30 *:data-[slot=input-group]:shadow-none',
             className
           )}
           {...props}

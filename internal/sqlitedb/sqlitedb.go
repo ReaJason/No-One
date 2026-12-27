@@ -10,12 +10,86 @@ package sqlitedb
 import (
 	"errors"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 
 	"modernc.org/libc"
 	sqlite "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
+
+type readObserver struct {
+	id       uint64
+	dsnMatch string
+	onRead   func(table, column string)
+}
+
+var (
+	readObserverOnce sync.Once
+	readObserverMu   sync.RWMutex
+	readObserverNext uint64
+	readObservers    []readObserver
+)
+
+// RegisterReadObserver registers an observer invoked whenever a SQLite
+// connection whose DSN contains dsnMatch authorizes a column read on
+// table.column. Calling the returned cleanup function unregisters the observer.
+func RegisterReadObserver(dsnMatch string, onRead func(table, column string)) func() {
+	readObserverOnce.Do(func() {
+		sqlite.RegisterConnectionHook(func(driverConn sqlite.ExecQuerierContext, dsn string) error {
+			readObserverMu.RLock()
+			hasMatch := false
+			for _, obs := range readObservers {
+				if obs.dsnMatch == "" || strings.Contains(dsn, obs.dsnMatch) {
+					hasMatch = true
+					break
+				}
+			}
+			readObserverMu.RUnlock()
+			if !hasMatch {
+				return nil
+			}
+			reg, ok := driverConn.(sqlite.AuthorizerRegisterer)
+			if !ok {
+				return nil
+			}
+			return reg.RegisterAuthorizer(func(action sqlite.AuthorizerActionCode, arg1, arg2, _, _ string) sqlite.AuthorizerReturnCode {
+				if action == sqlite.AuthRead {
+					readObserverMu.RLock()
+					for _, obs := range readObservers {
+						if obs.dsnMatch == "" || strings.Contains(dsn, obs.dsnMatch) {
+							obs.onRead(arg1, arg2)
+						}
+					}
+					readObserverMu.RUnlock()
+				}
+				return sqlite.AuthorizerOK
+			})
+		})
+	})
+
+	readObserverMu.Lock()
+	readObserverNext++
+	id := readObserverNext
+	readObservers = append(readObservers, readObserver{
+		id:       id,
+		dsnMatch: dsnMatch,
+		onRead:   onRead,
+	})
+	readObserverMu.Unlock()
+
+	return func() {
+		readObserverMu.Lock()
+		for i, obs := range readObservers {
+			if obs.id == id {
+				readObservers = slices.Delete(readObservers, i, i+1)
+				break
+			}
+		}
+		readObserverMu.Unlock()
+	}
+}
 
 func init() {
 	libc.SetEnviron(nil, WellFormedEnviron(os.Environ()))

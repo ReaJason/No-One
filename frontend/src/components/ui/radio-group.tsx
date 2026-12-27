@@ -42,7 +42,7 @@ function RadioGroupItem<Value = string>({ className, ...props }: RadioPrimitive.
     <RadioPrimitive.Root
       data-slot="radio-group-item"
       className={cn(
-        'peer relative flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full border border-input bg-transparent transition-colors outline-none after:absolute after:-inset-3 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-1 aria-invalid:ring-destructive/20 dark:bg-input/30 data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground dark:data-checked:bg-primary',
+        'peer relative flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full border border-control-border bg-transparent transition-colors focus-ring focus-visible:border-ring after:absolute after:-inset-3 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-1 aria-invalid:ring-destructive/20 dark:bg-input/30 data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground dark:data-checked:bg-primary',
         className
       )}
       {...props}
@@ -95,7 +95,7 @@ function RadioOption<Value = string>({
         disabled={disabled}
         aria-describedby={resolvedDescribedBy}
         className={cn(
-          'group/radio-card flex cursor-pointer flex-col gap-0 rounded-md border border-border bg-card p-2 text-left transition-colors outline-none data-unchecked:hover:border-foreground/25 data-unchecked:hover:bg-muted/30 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 data-checked:border-primary data-checked:bg-primary/10 data-checked:ring-1 data-checked:ring-primary/30',
+          'group/radio-card flex cursor-pointer flex-col gap-0 rounded-md border border-border bg-card p-2 text-left transition-colors focus-ring focus-visible:border-ring data-unchecked:hover:border-foreground/25 data-unchecked:hover:bg-muted/30 disabled:cursor-not-allowed disabled:opacity-50 data-checked:border-primary data-checked:bg-primary/10 data-checked:ring-1 data-checked:ring-primary/30',
           className
         )}
         {...props}
@@ -124,7 +124,7 @@ function RadioOption<Value = string>({
         disabled={disabled}
         aria-describedby={resolvedDescribedBy}
         className={cn(
-          'group/radio-card flex cursor-pointer flex-col gap-1 rounded-md border border-border bg-card p-4 text-left transition-colors outline-none data-unchecked:hover:border-foreground/25 data-unchecked:hover:bg-muted/30 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 data-checked:border-primary data-checked:bg-primary/5 data-checked:ring-1 data-checked:ring-primary/30',
+          'group/radio-card flex cursor-pointer flex-col gap-1 rounded-md border border-border bg-card p-4 text-left transition-colors focus-ring focus-visible:border-ring data-unchecked:hover:border-foreground/25 data-unchecked:hover:bg-muted/30 disabled:cursor-not-allowed disabled:opacity-50 data-checked:border-primary data-checked:bg-primary/5 data-checked:ring-1 data-checked:ring-primary/30',
           className
         )}
         {...props}
@@ -133,7 +133,7 @@ function RadioOption<Value = string>({
           <div className="flex min-w-0 items-center gap-2">
             <span
               aria-hidden="true"
-              className="flex size-4 shrink-0 items-center justify-center rounded-full border border-input transition-colors group-data-checked/radio-card:border-primary group-data-checked/radio-card:bg-primary group-data-checked/radio-card:text-primary-foreground"
+              className="flex size-4 shrink-0 items-center justify-center rounded-full border border-control-border transition-colors group-data-checked/radio-card:border-primary group-data-checked/radio-card:bg-primary group-data-checked/radio-card:text-primary-foreground"
             >
               <span className="hidden size-2 rounded-full bg-current group-data-checked/radio-card:block" />
             </span>

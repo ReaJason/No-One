@@ -39,10 +39,152 @@ import {
   TooltipLabel,
 } from '@/components/ui/tooltip';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
-import { formatTransferConfigSummary } from '@/hooks/useSiteTransfers';
+import {
+  formatTransferConfigSummary,
+  useSiteTransferSelector,
+  type SiteTransferState,
+  type SiteTransfersController,
+} from '@/hooks/useSiteTransfers';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
 import type { FileTransferSettings, FsListResponse, RuntimeType } from '@/types';
+
+interface ToolbarTransferSlice {
+  settings: FileTransferSettings;
+  active: number;
+  failed: number;
+  pendingExport: number;
+  total: number;
+}
+
+function selectToolbarTransferSlice(state: SiteTransferState): ToolbarTransferSlice {
+  return {
+    settings: state.settings,
+    active: state.summary.active,
+    failed: state.summary.failed,
+    pendingExport: state.pendingBrowserExportCount,
+    total: state.summary.total,
+  };
+}
+
+function areToolbarTransferSlicesEqual(a: ToolbarTransferSlice, b: ToolbarTransferSlice): boolean {
+  return (
+    a.settings === b.settings &&
+    a.active === b.active &&
+    a.failed === b.failed &&
+    a.pendingExport === b.pendingExport &&
+    a.total === b.total
+  );
+}
+
+const FileManagerTransferButtons: React.FC<{
+  transfers?: SiteTransfersController;
+  offlineCachedMode: boolean;
+  onOpenTransferSettings?: () => void;
+  onOpenTransfers?: () => void;
+}> = ({ transfers, offlineCachedMode, onOpenTransferSettings, onOpenTransfers }) => {
+  const { t } = useI18n();
+  const { settings, active, failed, pendingExport, total } = useSiteTransferSelector(
+    transfers,
+    selectToolbarTransferSlice,
+    areToolbarTransferSlicesEqual
+  );
+
+  const transferSummaryLabel = transfers ? formatTransferConfigSummary(settings, t) : '';
+  const transfersDisabledReason =
+    offlineCachedMode && total === 0 ? t('ws.transfers_disabled_cached') : undefined;
+
+  const transferTooltipParts: string[] = [];
+  if (active > 0) {
+    transferTooltipParts.push(t('fm.transfers_badge_active', { count: active }));
+  }
+  if (failed > 0) {
+    transferTooltipParts.push(t('fm.transfers_badge_failed', { count: failed }));
+  }
+  if (pendingExport > 0) {
+    transferTooltipParts.push(t('fm.transfers_badge_pending_export', { count: pendingExport }));
+  }
+  if (total > 0) {
+    transferTooltipParts.push(t('fm.transfers_badge_total', { count: total }));
+  }
+  const transfersTooltipText =
+    transferTooltipParts.length > 0
+      ? t('fm.transfers_summary_tooltip', { summary: transferTooltipParts.join(' · ') })
+      : t('fm.open_transfers_tooltip');
+
+  return (
+    <>
+      {onOpenTransferSettings && (
+        <TooltipLabel content={t('fm.transfer_settings_title')}>
+          <Button
+            size="sm"
+            variant="ghost"
+            data-testid="fs-transfer-settings-btn"
+            onClick={onOpenTransferSettings}
+            disabled={offlineCachedMode}
+            className="font-mono text-2xs text-muted-foreground hover:text-foreground"
+          >
+            <HugeiconsIcon icon={SlidersHorizontalIcon} strokeWidth={2} data-icon="inline-start" />
+            {transferSummaryLabel || t('fm.transfer_settings')}
+          </Button>
+        </TooltipLabel>
+      )}
+      {onOpenTransfers &&
+        (() => {
+          const transfersButton = (
+            <Button
+              size="sm"
+              variant={active > 0 ? 'secondary' : 'ghost'}
+              data-testid="fs-open-transfers-btn"
+              aria-label={transfersTooltipText}
+              disabled={Boolean(transfersDisabledReason)}
+              onClick={onOpenTransfers}
+            >
+              {active > 0 ? (
+                <Spinner className="size-3 text-primary" data-icon="inline-start" />
+              ) : (
+                <HugeiconsIcon
+                  icon={ArrowDataTransferVerticalIcon}
+                  strokeWidth={2}
+                  data-icon="inline-start"
+                />
+              )}
+              {t('fm.open_transfers')}
+              {(active > 0 || failed > 0 || pendingExport > 0 || total > 0) && (
+                <Badge
+                  variant={active > 0 ? 'default' : failed > 0 ? 'destructive' : 'secondary'}
+                  className={cn(
+                    'ms-1 h-4 px-2 font-mono text-2xs tabular-nums',
+                    active === 0 &&
+                      failed === 0 &&
+                      pendingExport > 0 &&
+                      'bg-status-warn/15 text-status-warn'
+                  )}
+                  data-testid="fs-transfers-count-badge"
+                >
+                  {active > 0
+                    ? active
+                    : failed > 0
+                      ? failed
+                      : pendingExport > 0
+                        ? pendingExport
+                        : total}
+                </Badge>
+              )}
+            </Button>
+          );
+
+          return transfersDisabledReason ? (
+            <DisabledTooltipWrapper reason={transfersDisabledReason} side="bottom">
+              {transfersButton}
+            </DisabledTooltipWrapper>
+          ) : (
+            <TooltipLabel content={transfersTooltipText}>{transfersButton}</TooltipLabel>
+          );
+        })()}
+    </>
+  );
+};
 
 export interface BreadcrumbItem {
   label: string;
@@ -84,13 +226,8 @@ interface Props {
   clipboard?: FsClipboardState | null;
   onPasteClipboard?: () => void;
   onClearClipboard?: () => void;
-  transferSettings?: FileTransferSettings;
+  transfers?: SiteTransfersController;
   onOpenTransferSettings?: () => void;
-  activeTransferCount?: number;
-  failedTransferCount?: number;
-  pendingExportCount?: number;
-  totalTransferCount?: number;
-  transfersDisabledReason?: string;
   onOpenTransfers?: () => void;
   onOpenTerminalAtPath?: (dirPath: string) => void;
 }
@@ -129,40 +266,13 @@ export const FileManagerToolbar: React.FC<Props> = ({
   clipboard,
   onPasteClipboard,
   onClearClipboard,
-  transferSettings,
+  transfers,
   onOpenTransferSettings,
-  activeTransferCount = 0,
-  failedTransferCount = 0,
-  pendingExportCount = 0,
-  totalTransferCount = 0,
-  transfersDisabledReason,
   onOpenTransfers,
   onOpenTerminalAtPath,
 }) => {
   const { t } = useI18n();
   const showRefreshSpin = useDelayedLoading(refreshing);
-  const transferSummaryLabel = transferSettings
-    ? formatTransferConfigSummary(transferSettings, t)
-    : '';
-  const transferTooltipParts: string[] = [];
-  if (activeTransferCount > 0) {
-    transferTooltipParts.push(t('fm.transfers_badge_active', { count: activeTransferCount }));
-  }
-  if (failedTransferCount > 0) {
-    transferTooltipParts.push(t('fm.transfers_badge_failed', { count: failedTransferCount }));
-  }
-  if (pendingExportCount > 0) {
-    transferTooltipParts.push(
-      t('fm.transfers_badge_pending_export', { count: pendingExportCount })
-    );
-  }
-  if (totalTransferCount > 0) {
-    transferTooltipParts.push(t('fm.transfers_badge_total', { count: totalTransferCount }));
-  }
-  const transfersTooltipText =
-    transferTooltipParts.length > 0
-      ? t('fm.transfers_summary_tooltip', { summary: transferTooltipParts.join(' · ') })
-      : t('fm.open_transfers_tooltip');
 
   return (
     <TooltipGroup side="bottom" sideOffset={4}>
@@ -281,87 +391,12 @@ export const FileManagerToolbar: React.FC<Props> = ({
             className="hidden"
             onChange={onUploadChange}
           />
-          {onOpenTransferSettings && (
-            <TooltipLabel content={t('fm.transfer_settings_title')}>
-              <Button
-                size="sm"
-                variant="ghost"
-                data-testid="fs-transfer-settings-btn"
-                onClick={onOpenTransferSettings}
-                disabled={offlineCachedMode}
-                className="font-mono text-2xs text-muted-foreground hover:text-foreground"
-              >
-                <HugeiconsIcon
-                  icon={SlidersHorizontalIcon}
-                  strokeWidth={2}
-                  data-icon="inline-start"
-                />
-                {transferSummaryLabel || t('fm.transfer_settings')}
-              </Button>
-            </TooltipLabel>
-          )}
-          {onOpenTransfers &&
-            (() => {
-              const transfersButton = (
-                <Button
-                  size="sm"
-                  variant={activeTransferCount > 0 ? 'secondary' : 'ghost'}
-                  data-testid="fs-open-transfers-btn"
-                  aria-label={transfersTooltipText}
-                  disabled={Boolean(transfersDisabledReason)}
-                  onClick={onOpenTransfers}
-                >
-                  {activeTransferCount > 0 ? (
-                    <Spinner className="size-3 text-primary" data-icon="inline-start" />
-                  ) : (
-                    <HugeiconsIcon
-                      icon={ArrowDataTransferVerticalIcon}
-                      strokeWidth={2}
-                      data-icon="inline-start"
-                    />
-                  )}
-                  {t('fm.open_transfers')}
-                  {(activeTransferCount > 0 ||
-                    failedTransferCount > 0 ||
-                    pendingExportCount > 0 ||
-                    totalTransferCount > 0) && (
-                    <Badge
-                      variant={
-                        activeTransferCount > 0
-                          ? 'default'
-                          : failedTransferCount > 0
-                            ? 'destructive'
-                            : 'secondary'
-                      }
-                      className={cn(
-                        'ms-1 h-4 px-2 font-mono text-2xs tabular-nums',
-                        activeTransferCount === 0 &&
-                          failedTransferCount === 0 &&
-                          pendingExportCount > 0 &&
-                          'bg-status-warn/15 text-status-warn'
-                      )}
-                      data-testid="fs-transfers-count-badge"
-                    >
-                      {activeTransferCount > 0
-                        ? activeTransferCount
-                        : failedTransferCount > 0
-                          ? failedTransferCount
-                          : pendingExportCount > 0
-                            ? pendingExportCount
-                            : totalTransferCount}
-                    </Badge>
-                  )}
-                </Button>
-              );
-
-              return transfersDisabledReason ? (
-                <DisabledTooltipWrapper reason={transfersDisabledReason} side="bottom">
-                  {transfersButton}
-                </DisabledTooltipWrapper>
-              ) : (
-                <TooltipLabel content={transfersTooltipText}>{transfersButton}</TooltipLabel>
-              );
-            })()}
+          <FileManagerTransferButtons
+            transfers={transfers}
+            offlineCachedMode={offlineCachedMode}
+            onOpenTransferSettings={onOpenTransferSettings}
+            onOpenTransfers={onOpenTransfers}
+          />
         </div>
       </div>
 

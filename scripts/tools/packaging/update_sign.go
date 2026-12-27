@@ -143,8 +143,8 @@ func runUpdateVerify(args []string, stderr io.Writer) error {
 	return nil
 }
 
-func runSemverPick(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	fs := newFlagSet("semver-pick", stderr)
+func runVersionPick(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	fs := newFlagSet("version-pick", stderr)
 	channel := fs.String("channel", "preview", "channel filter: stable or preview")
 	allowEmpty := fs.Bool("allow-empty", false, "exit 0 with empty output when no tag matches")
 	if err := fs.Parse(args); err != nil {
@@ -173,7 +173,7 @@ func runSemverPick(args []string, stdin io.Reader, stdout, stderr io.Writer) err
 		if ch == "stable" && buildinfo.IsPrerelease(tag) {
 			continue
 		}
-		if best == "" || buildinfo.CompareSemver(tag, best) > 0 {
+		if best == "" || buildinfo.CompareVersions(tag, best) > 0 {
 			best = tag
 		}
 	}
@@ -184,5 +184,27 @@ func runSemverPick(args []string, stdin io.Reader, stdout, stderr io.Writer) err
 		return fmt.Errorf("no matching release tag found for channel %q", ch)
 	}
 	fmt.Fprintln(stdout, best)
+	return nil
+}
+
+func runCalVerValidate(args []string, stderr io.Writer) error {
+	fs := newFlagSet("calver-validate", stderr)
+	version := fs.String("version", "", "bare CalVer release version (YYYY.MM.MICRO[-PRERELEASE][+BUILD])")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	var inputs []string
+	if *version != "" {
+		inputs = append(inputs, *version)
+	}
+	inputs = append(inputs, fs.Args()...)
+	if len(inputs) == 0 {
+		return fmt.Errorf("calver-validate requires -version or at least one version argument")
+	}
+	for _, v := range inputs {
+		if err := buildinfo.ValidateCalVerRelease(v); err != nil {
+			return err
+		}
+	}
 	return nil
 }
