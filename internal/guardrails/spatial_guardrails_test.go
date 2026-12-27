@@ -626,13 +626,13 @@ func TestFrontendControlScaleConsistencyGuardrail(t *testing.T) {
 	}
 
 	// 2. Core interactive UI primitives must default to canonical sm scale, and
-	//    SegmentedControl / TabsList sm items must share the exact compact h-6 px-2 text-2xs pill geometry.
+	//    SegmentedControl / TabsList sm items must share the exact compact min-h-(--control-h-xs) px-2 text-2xs pill geometry.
 	primitiveChecks := []struct {
 		file     string
 		required []string
 	}{
-		{"segmented-control.tsx", []string{"size: 'sm'", "h-6 px-2 text-2xs"}},
-		{"tabs.tsx", []string{"size: 'sm'", "h-6 px-2 text-2xs"}},
+		{"segmented-control.tsx", []string{"size: 'sm'", "min-h-(--control-h-xs) px-2 text-2xs"}},
+		{"tabs.tsx", []string{"size: 'sm'", "min-h-(--control-h-xs) px-2 text-2xs"}},
 		{"button.tsx", []string{"size: 'sm'", "size = 'sm'"}},
 		{"toggle.tsx", []string{"size: 'sm'", "size = 'sm'"}},
 		{"toggle-group.tsx", []string{"size: 'sm'", "size = 'sm'"}},

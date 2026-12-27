@@ -29,8 +29,8 @@ const segmentedItemVariants = cva(
   {
     variants: {
       size: {
-        xs: "min-h-[1.25rem] px-2 py-0.5 text-3xs [&_svg:not([class*='size-'])]:size-3",
-        sm: 'min-h-(--control-h-xs) px-2 py-1 text-2xs',
+        xs: "min-h-[1.25rem] px-2 text-3xs [&_svg:not([class*='size-'])]:size-3",
+        sm: 'min-h-(--control-h-xs) px-2 text-2xs',
         default: 'min-h-(--control-h-sm) px-3 py-1 text-xs',
       },
     },

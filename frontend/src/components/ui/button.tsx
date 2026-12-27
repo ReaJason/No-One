@@ -24,9 +24,9 @@ const buttonVariants = cva(
       size: {
         default:
           'min-h-(--control-h-md) gap-2 px-3 py-1 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2',
-        xs: "min-h-(--control-h-xs) gap-1 px-2 py-0.5 text-xs has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 [&_svg:not([class*='size-'])]:size-3",
+        xs: "min-h-(--control-h-xs) gap-1 px-2 py-1 text-xs has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 [&_svg:not([class*='size-'])]:size-3",
         sm: "min-h-(--control-h-sm) gap-1 px-2 py-1 has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 [&_svg:not([class*='size-'])]:size-4",
-        lg: 'min-h-(--control-h-lg) gap-2 px-4 py-1.5 has-data-[icon=inline-end]:pr-3 has-data-[icon=inline-start]:pl-3',
+        lg: 'min-h-(--control-h-lg) gap-2 px-4 py-2 has-data-[icon=inline-end]:pr-3 has-data-[icon=inline-start]:pl-3',
         icon: 'size-(--control-h-md)',
         'icon-xs': "size-(--control-h-xs) [&_svg:not([class*='size-'])]:size-3",
         'icon-sm': 'size-(--control-h-sm)',

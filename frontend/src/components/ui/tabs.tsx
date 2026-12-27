@@ -45,7 +45,7 @@ const tabsTriggerVariants = cva(
   {
     variants: {
       size: {
-        sm: 'min-h-(--control-h-xs) px-2 py-0.5 text-2xs',
+        sm: 'min-h-(--control-h-xs) px-2 text-2xs',
         default: 'min-h-(--control-h-sm) px-3 py-1 text-xs',
       },
     },
