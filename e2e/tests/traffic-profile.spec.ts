@@ -97,8 +97,61 @@ test('Traffic Profile full workflow: library CRUD, live Node.js connector handsh
     1
   );
 
+  const originalViewport = page.viewportSize();
+  await page.setViewportSize({ width: 1600, height: 900 });
   const jsonBuiltinCard = page.getByTestId('traffic-profile-card-nnep-json-api-v1');
   await expect(jsonBuiltinCard).toBeVisible();
+  await jsonBuiltinCard.click();
+
+  const headerLayout = await page.evaluate(() => {
+    const libHeader = document.querySelector<HTMLElement>('[data-testid="tp-library-header"]')!;
+    const detailHeader = document.querySelector<HTMLElement>('[data-testid="tp-detail-header"]')!;
+    const newBtn = document.querySelector<HTMLElement>('[data-testid="tp-library-new-btn"]')!;
+    const importBtn = document.querySelector<HTMLElement>('[data-testid="tp-library-import-btn"]')!;
+    const refreshBtn = document.querySelector<HTMLElement>(
+      '[data-testid="tp-library-refresh-btn"]'
+    )!;
+    const titleEl = detailHeader.querySelector<HTMLElement>('h3')!;
+    const previewBtn = document.querySelector<HTMLElement>(
+      '[data-testid="tp-library-preview-btn"]'
+    )!;
+    const exportBtn = document.querySelector<HTMLElement>('[data-testid="tp-library-export-btn"]')!;
+    const libRect = libHeader.getBoundingClientRect();
+    const detailRect = detailHeader.getBoundingClientRect();
+    const newRect = newBtn.getBoundingClientRect();
+    const importRect = importBtn.getBoundingClientRect();
+    const refreshRect = refreshBtn.getBoundingClientRect();
+    const titleRect = titleEl.getBoundingClientRect();
+    const previewRect = previewBtn.getBoundingClientRect();
+    const exportRect = exportBtn.getBoundingClientRect();
+    return {
+      libTop: libRect.top,
+      detailTop: detailRect.top,
+      detailLeft: detailRect.left,
+      detailRight: detailRect.right,
+      newRight: newRect.right,
+      importRight: importRect.right,
+      refreshRight: refreshRect.right,
+      titleTop: titleRect.top,
+      previewTop: previewRect.top,
+      exportTop: exportRect.top,
+      exportRight: exportRect.right,
+    };
+  });
+  expect(Math.abs(headerLayout.libTop - headerLayout.detailTop)).toBeLessThanOrEqual(2);
+  expect(headerLayout.newRight).toBeLessThanOrEqual(headerLayout.detailLeft);
+  expect(headerLayout.importRight).toBeLessThanOrEqual(headerLayout.detailLeft);
+  expect(headerLayout.refreshRight).toBeLessThanOrEqual(headerLayout.detailLeft);
+  expect(Math.abs(headerLayout.titleTop - headerLayout.previewTop)).toBeLessThanOrEqual(4);
+  expect(Math.abs(headerLayout.titleTop - headerLayout.exportTop)).toBeLessThanOrEqual(4);
+  expect(headerLayout.exportRight).toBeLessThanOrEqual(headerLayout.detailRight + 1);
+
+  await page.getByTestId('traffic-profile-card-nnep-soap-v1').click();
+  await expect(page.getByTestId('tp-detail-header')).toContainText('SOAP 1.1 XML envelope');
+
+  if (originalViewport) {
+    await page.setViewportSize(originalViewport);
+  }
   await jsonBuiltinCard.click();
   await expect(page.getByTestId('tp-library-save-btn')).toHaveCount(0);
   await expect(page.getByTestId('tp-library-delete-btn')).toHaveCount(0);
