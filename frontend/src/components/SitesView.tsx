@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Download01Icon, PlusSignIcon } from '@hugeicons/core-free-icons';
 
 import { api, formatErrorHint } from '@/api';
@@ -163,7 +163,28 @@ export const SitesView: React.FC<Props> = ({
   const [siteRttMs, setSiteRttMs] = useState<Record<string, number>>({});
   const [busySiteId, setBusySiteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [selectedSiteIds, setSelectedSiteIds] = useState<Set<string>>(() => new Set());
+  const [selectedSiteState, setSelectedSiteState] = useState<{
+    groupId: string | null;
+    ids: Set<string>;
+  }>(() => ({ groupId: selectedGroupId, ids: new Set() }));
+  const selectedSiteIds = useMemo(
+    () =>
+      selectedSiteState.groupId === selectedGroupId ? selectedSiteState.ids : new Set<string>(),
+    [selectedSiteState, selectedGroupId]
+  );
+  const updateSelectedSiteIds = useCallback(
+    (updater: Set<string> | ((prev: Set<string>) => Set<string>)) => {
+      setSelectedSiteState((prev) => {
+        const current = prev.groupId === selectedGroupId ? prev.ids : new Set<string>();
+        const next = typeof updater === 'function' ? updater(current) : updater;
+        if (prev.groupId === selectedGroupId && next === prev.ids) {
+          return prev;
+        }
+        return { groupId: selectedGroupId, ids: next };
+      });
+    },
+    [selectedGroupId]
+  );
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkGroupId, setBulkGroupId] = useState('');
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
@@ -172,10 +193,6 @@ export const SitesView: React.FC<Props> = ({
   const showPingingSpinner = useDelayedLoading(pingingIds.size > 0);
   const showCheckingAllSpinner = useDelayedLoading(checkingAll);
   const showDeletingSpinner = useDelayedLoading(deleting);
-
-  useEffect(() => {
-    setSelectedSiteIds(new Set());
-  }, [selectedGroupId]);
 
   const selectedGroup = useMemo(
     () => (selectedGroupId ? groups.find((g) => g.id === selectedGroupId) || null : null),
@@ -204,13 +221,13 @@ export const SitesView: React.FC<Props> = ({
 
   useEffect(() => {
     const scopedIds = new Set(scopedSites.map((site) => site.id));
-    setSelectedSiteIds((prev) => {
+    updateSelectedSiteIds((prev) => {
       const next = new Set([...prev].filter((id) => scopedIds.has(id)));
       return next.size === prev.size ? prev : next;
     });
     const allIds = new Set(sites.map((site) => site.id));
     setInspectedSiteId((prev) => (prev && !allIds.has(prev) ? null : prev));
-  }, [sites, scopedSites]);
+  }, [sites, scopedSites, updateSelectedSiteIds]);
 
   const statusCounts = useMemo<SitesStatusCounts>(() => {
     const counts: SitesStatusCounts = {
@@ -306,7 +323,7 @@ export const SitesView: React.FC<Props> = ({
   );
 
   function clearHiddenSelectedSites() {
-    setSelectedSiteIds((prev) => {
+    updateSelectedSiteIds((prev) => {
       const next = new Set([...prev].filter((id) => visibleSiteIdSet.has(id)));
       return next.size === prev.size ? prev : next;
     });
@@ -325,7 +342,7 @@ export const SitesView: React.FC<Props> = ({
   function removeSucceededFromSelection(succeededIds: Iterable<string>) {
     const done = new Set(succeededIds);
     if (done.size === 0) return;
-    setSelectedSiteIds((prev) => {
+    updateSelectedSiteIds((prev) => {
       const next = new Set([...prev].filter((id) => !done.has(id)));
       return next.size === prev.size ? prev : next;
     });
@@ -854,7 +871,7 @@ export const SitesView: React.FC<Props> = ({
     selectedGroupId === null || (scopedGroupIds !== null && scopedGroupIds.size > 1);
 
   function toggleSiteSelection(siteId: string, checked: boolean) {
-    setSelectedSiteIds((prev) => {
+    updateSelectedSiteIds((prev) => {
       const next = new Set(prev);
       if (checked) next.add(siteId);
       else next.delete(siteId);
@@ -863,7 +880,7 @@ export const SitesView: React.FC<Props> = ({
   }
 
   function toggleVisibleSelection(checked: boolean) {
-    setSelectedSiteIds((prev) => {
+    updateSelectedSiteIds((prev) => {
       const next = new Set(prev);
       for (const site of filteredSites) {
         if (checked) next.add(site.id);
@@ -1002,7 +1019,7 @@ export const SitesView: React.FC<Props> = ({
         onMoveGroup={(groupId) => void handleBulkMoveGroup(groupId)}
         onRequestDelete={() => setBulkDeleteOpen(true)}
         onClearHiddenSelection={clearHiddenSelectedSites}
-        onClearSelection={() => setSelectedSiteIds(new Set())}
+        onClearSelection={() => updateSelectedSiteIds(new Set())}
       />
 
       {bulkFailures.length > 0 && (

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { Alert02Icon } from '@hugeicons/core-free-icons';
 
@@ -35,15 +35,15 @@ interface Props {
 
 export const DotNetExecConfirmDialog: React.FC<Props> = ({ state, busy = false, onClose }) => {
   const { t } = useI18n();
-  const [checked, setChecked] = useState(false);
-
-  useEffect(() => {
-    setChecked(false);
-  }, [state]);
+  const [checkedState, setCheckedState] = useState<{
+    state: DotNetExecConfirmState | null;
+    checked: boolean;
+  }>({ state, checked: false });
+  const checked = checkedState.state === state ? checkedState.checked : false;
 
   const handleOpenChange = (open: boolean) => {
     if (!open && !busy) {
-      setChecked(false);
+      setCheckedState({ state, checked: false });
       onClose();
     }
   };
@@ -54,7 +54,7 @@ export const DotNetExecConfirmDialog: React.FC<Props> = ({ state, busy = false, 
     try {
       await state.onConfirm();
     } finally {
-      setChecked(false);
+      setCheckedState({ state, checked: false });
       onClose();
     }
   };
@@ -86,7 +86,7 @@ export const DotNetExecConfirmDialog: React.FC<Props> = ({ state, busy = false, 
               id="dotnet-exec-confirm-ack"
               data-testid="dotnet-exec-confirm-checkbox"
               checked={checked}
-              onCheckedChange={(v) => setChecked(v)}
+              onCheckedChange={(v) => setCheckedState({ state, checked: v })}
             />
             <FieldLabel
               htmlFor="dotnet-exec-confirm-ack"

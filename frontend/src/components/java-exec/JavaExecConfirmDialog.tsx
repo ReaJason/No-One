@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -28,15 +28,15 @@ interface Props {
 
 export const JavaExecConfirmDialog: React.FC<Props> = ({ state, busy = false, onClose }) => {
   const { t } = useI18n();
-  const [checked, setChecked] = useState(false);
-
-  useEffect(() => {
-    setChecked(false);
-  }, [state]);
+  const [checkedState, setCheckedState] = useState<{
+    state: JavaExecConfirmState | null;
+    checked: boolean;
+  }>({ state, checked: false });
+  const checked = checkedState.state === state ? checkedState.checked : false;
 
   const handleOpenChange = (open: boolean) => {
     if (!open && !busy) {
-      setChecked(false);
+      setCheckedState({ state, checked: false });
       onClose();
     }
   };
@@ -47,7 +47,7 @@ export const JavaExecConfirmDialog: React.FC<Props> = ({ state, busy = false, on
     try {
       await state.onConfirm();
     } finally {
-      setChecked(false);
+      setCheckedState({ state, checked: false });
       onClose();
     }
   };
@@ -64,7 +64,7 @@ export const JavaExecConfirmDialog: React.FC<Props> = ({ state, busy = false, on
             <Checkbox
               data-testid="java-exec-confirm-checkbox"
               checked={checked}
-              onCheckedChange={(v) => setChecked(v)}
+              onCheckedChange={(v) => setCheckedState({ state, checked: v })}
             />
             <span>{state.requireCheckboxLabel}</span>
           </label>

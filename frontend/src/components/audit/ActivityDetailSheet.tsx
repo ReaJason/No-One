@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
@@ -53,18 +53,23 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
   badge,
   children,
 }) => {
-  const [open, setOpen] = useState(defaultOpen);
-
-  useEffect(() => {
-    setOpen(defaultOpen);
-  }, [defaultOpen]);
+  const [openState, setOpenState] = useState<{ defaultOpen: boolean; open: boolean }>({
+    defaultOpen,
+    open: defaultOpen,
+  });
+  const open = openState.defaultOpen === defaultOpen ? openState.open : defaultOpen;
 
   return (
     <section className="border-t border-border/60" data-testid={testId}>
       <button
         type="button"
         className="flex w-full items-center justify-between gap-2 py-2 text-start text-xs font-medium text-foreground hover:text-primary"
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() =>
+          setOpenState((prev) => {
+            const current = prev.defaultOpen === defaultOpen ? prev.open : defaultOpen;
+            return { defaultOpen, open: !current };
+          })
+        }
         aria-expanded={open}
       >
         <span className="flex items-center gap-2">
