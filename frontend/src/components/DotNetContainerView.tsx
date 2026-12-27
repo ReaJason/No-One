@@ -16,7 +16,6 @@ import { ApiError, api, classifyError, type AppError } from '@/api';
 import {
   ContainerDetailList,
   ContainerDetailRow,
-  useVirtualContainerTable,
 } from '@/components/container/ContainerInspectorShared';
 import { EmptyState } from '@/components/empty/EmptyState';
 import { DiagnosticsWireframe } from '@/components/empty/EmptyWireframes';
@@ -48,6 +47,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { pushToast } from '@/components/ui/toast';
+import { useVirtualTableRows } from '@/hooks/useVirtualTableRows';
 import { copyText } from '@/lib/clipboard';
 import {
   buildVisibleDotNetComponentTypes,
@@ -266,7 +266,7 @@ const DotNetContainerTableRow = memo(function DotNetContainerTableRow({
   return (
     <TableRow
       data-testid="dotnet-container-row"
-      data-component-id={component.id}
+      data-vrow-id={component.id}
       className={cn(
         'cursor-pointer',
         active && 'bg-accent/50',
@@ -644,16 +644,18 @@ export function DotNetContainerView({
     () => filterDotNetContainerComponents(components, typeFilter, suspiciousOnly, searchTrimmed),
     [components, searchTrimmed, suspiciousOnly, typeFilter]
   );
-  const {
-    setViewportEl: handleTableViewportRef,
-    tbodyRef,
-    virtualLayout,
-    renderedItems: renderedComponents,
-  } = useVirtualContainerTable({
+  const { viewportCallbackRef, tbodyRef, virtualLayout } = useVirtualTableRows({
     items: filteredComponents,
     getItemId: getDotNetComponentId,
-    rowDataAttr: 'data-component-id',
+    estimatedRowHeight: 76,
+    overscan: 10,
+    headerHeight: 36,
+    defaultViewportHeight: 640,
   });
+  const renderedComponents = useMemo(
+    () => filteredComponents.slice(virtualLayout.startIndex, virtualLayout.endIndex),
+    [filteredComponents, virtualLayout.endIndex, virtualLayout.startIndex]
+  );
   const visibleTypes = useMemo(
     () => buildVisibleDotNetComponentTypes(snapshot, typeFilter),
     [snapshot, typeFilter]
@@ -941,7 +943,7 @@ export function DotNetContainerView({
             <ScrollArea
               orientation="both"
               className="min-h-0 flex-1"
-              viewportRef={handleTableViewportRef}
+              viewportRef={viewportCallbackRef}
               viewportClassName="pr-4 pb-4"
               viewportProps={{ 'data-testid': 'dotnet-container-table-scroll' }}
             >
