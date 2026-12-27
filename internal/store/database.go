@@ -457,42 +457,23 @@ func (s *Store) AppendDatabaseQueryHistory(ctx context.Context, entry DatabaseQu
 	}
 	entry.ExecutedAt = normalizeSQLiteTimestamp(entry.ExecutedAt)
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO database_query_history
-		 (id, site_id, connection_id, connection_name, engine, sql_text, kind, status,
-		  error_code, error_message, sql_state, vendor_code, elapsed_ms, row_count,
-		  affected_rows, truncated, result_preview_json, executed_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		entry.ID, entry.SiteID, nullableForeignID(entry.ConnectionID), entry.ConnectionName,
-		entry.Engine, entry.SQLText, entry.Kind, entry.Status, entry.ErrorCode,
-		entry.ErrorMessage, entry.SQLState, entry.VendorCode, entry.ElapsedMS,
-		entry.RowCount, entry.AffectedRows, boolToInt(entry.Truncated),
-		string(entry.ResultPreviewJSON), entry.ExecutedAt,
-	); err != nil {
-		return nil, err
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM database_query_history
-		 WHERE site_id = ?
-		   AND id NOT IN (
-		       SELECT id FROM database_query_history
-		       WHERE site_id = ?
-		       ORDER BY executed_at DESC, id DESC
-		       LIMIT ?
-		   )`,
-		entry.SiteID, entry.SiteID, maxPerSite,
-	); err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO database_query_history
+			 (id, site_id, connection_id, connection_name, engine, sql_text, kind, status,
+			  error_code, error_message, sql_state, vendor_code, elapsed_ms, row_count,
+			  affected_rows, truncated, result_preview_json, executed_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			entry.ID, entry.SiteID, nullableForeignID(entry.ConnectionID), entry.ConnectionName,
+			entry.Engine, entry.SQLText, entry.Kind, entry.Status, entry.ErrorCode,
+			entry.ErrorMessage, entry.SQLState, entry.VendorCode, entry.ElapsedMS,
+			entry.RowCount, entry.AffectedRows, boolToInt(entry.Truncated),
+			string(entry.ResultPreviewJSON), entry.ExecutedAt,
+		); err != nil {
+			return err
+		}
+		return pruneSiteHistoryTx(ctx, tx, historySpecDatabaseQuery, entry.SiteID, maxPerSite)
+	}); err != nil {
 		return nil, err
 	}
 	return &entry, nil
