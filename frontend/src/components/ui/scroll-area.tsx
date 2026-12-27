@@ -1072,11 +1072,16 @@ export interface ScrollAreaProps extends Omit<React.HTMLAttributes<HTMLDivElemen
   viewportClassName?: string;
   viewportRef?: React.Ref<HTMLElement>;
   viewportProps?: React.HTMLAttributes<HTMLElement> & Record<string, unknown>;
+  scrollPaddingTop?: string;
   padContent?: boolean;
   searchMatches?: ScrollSearchMatch[];
   landmarks?: ScrollLandmark[];
   groupSelector?: string;
 }
+
+type ScrollViewportStyle = React.CSSProperties & {
+  '--table-scroll-padding-top'?: string;
+};
 
 function assignRef<T>(ref: React.Ref<T> | undefined, value: T | null): void {
   if (!ref) return;
@@ -1097,6 +1102,7 @@ export function ScrollArea({
   viewportClassName,
   viewportRef,
   viewportProps,
+  scrollPaddingTop,
   padContent = true,
   searchMatches,
   landmarks,
@@ -1138,6 +1144,14 @@ export function ScrollArea({
     viewportClassName
   );
 
+  const viewportStyle: ScrollViewportStyle | undefined =
+    scrollPaddingTop !== undefined
+      ? {
+          '--table-scroll-padding-top': scrollPaddingTop,
+          ...(viewportProps?.style as React.CSSProperties | undefined),
+        }
+      : (viewportProps?.style as ScrollViewportStyle | undefined);
+
   return (
     <div
       ref={ref}
@@ -1150,6 +1164,7 @@ export function ScrollArea({
           ref={setViewportNode as React.Ref<HTMLPreElement>}
           data-slot="scroll-area-viewport"
           {...(viewportProps as React.HTMLAttributes<HTMLPreElement>)}
+          style={viewportStyle}
           className={sharedViewportClass}
         >
           {children}
@@ -1159,6 +1174,7 @@ export function ScrollArea({
           ref={setViewportNode as React.Ref<HTMLDivElement>}
           data-slot="scroll-area-viewport"
           {...(viewportProps as React.HTMLAttributes<HTMLDivElement>)}
+          style={viewportStyle}
           className={sharedViewportClass}
         >
           {children}

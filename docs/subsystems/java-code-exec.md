@@ -36,6 +36,7 @@
 | `java.code_exec.snippet.runner` | `1.0.0` | 内部片段执行层 | [`JavaCodeExecRunnerPlugin.java`](../../plugins/java_code_exec/java/JavaCodeExecRunnerPlugin.java) |
 | `java.code_exec.jar.host` | `1.0.0` | 内部 JAR 宿主分层 | [`JavaCodeExecJarHostPlugin.java`](../../plugins/java_code_exec/java/JavaCodeExecJarHostPlugin.java) |
 | `java.code_exec.jna.adapter` | `1.0.0` | 内部 JNA 适配层 | [`JavaCodeExecJnaAdapterPlugin.java`](../../plugins/java_code_exec/java/JavaCodeExecJnaAdapterPlugin.java) |
+| `java.code_exec.ffm.adapter` | `1.0.0` | 内部 FFM 零落盘原生适配层（JDK 22+ `java.lang.foreign` 纯反射 + Linux `memfd_create`） | [`JavaCodeExecFfmAdapterPlugin.java`](../../plugins/java_code_exec/java/JavaCodeExecFfmAdapterPlugin.java) |
 | `native.loader.helper` | `1.0.0` | 内部原生 helper 分层 | [`JavaCodeExecNativeHelperPlugin.java`](../../plugins/java_code_exec/java/JavaCodeExecNativeHelperPlugin.java) |
 | `java.bytecode` | `1.1.0` | 公共字节码插件（`parent_kind=jar` 时经宿主层路由） | [`BytecodeLoaderPlugin.java`](../../plugins/bytecode_loader/java/BytecodeLoaderPlugin.java) |
 
@@ -65,8 +66,8 @@ Linux 上 `detectNoExec` 依次解析 `/proc/self/mountinfo` 与 `/proc/mounts`�
 
 - 目标 JVM 与平台：`java_version`、`java_vm_version`、`java_vendor`、`java_vm_name`、`class_version`、`class_major`、`pid`、`os_name`、`os_arch`、`bits`、`endian`；
 - 目录与挂载属性：`tmp_dir`、`work_dir`、`staging_dir`、`staging_writable`、`staging_noexec`；
-- 宿主活动运行态计数：`jna_status`、`active_jars`、`active_uploads`、`active_jna_handles`、`active_tool_leases`、`helper_staged`、`hung_exec_threads`（单宿主未退出的超时悬挂执行线程总数）；
-- 控制面增补字段：`recommended_target_release`（由 [`RecommendedTargetRelease`](../../internal/javaexec/javaexec.go) 根据 `class_major` 计算）、`compiler` ECJ 能力矩阵、`helper_available`（内嵌平台 helper 校验通过或目标已暂存）与 `bytecode_loaded`/`runner_loaded`。
+- 宿主活动运行态计数与 FFM/`memfd` 能力：`jna_status`、`ffm_supported`（目标 `class_major >= 66` 且存在 `java.lang.foreign.Linker`）、`ffm_available`（`Linker.nativeLinker()` 原生访问已放行）、`ffm_status`（`available`/`installed`/`restricted`/`unsupported`）、`active_jars`、`active_uploads`、`active_jna_handles`、`active_tool_leases`、`helper_staged`、`hung_exec_threads`（单宿主未退出的超时悬挂执行线程总数）；其中 FFM `probe` 与 `native/probe` 进一步上报 `memfd_available`、`memory_load_mode`（`auto`/`memfd`/`disk`）、`load_method` 与 `noexec_bypassed`；
+- 控制面增补字段：`recommended_target_release`（由 [`RecommendedTargetRelease`](../../internal/javaexec/javaexec.go) 根据 `class_major` 计算，支持至 JDK `25`）、`compiler` ECJ 能力矩阵、`helper_available`（内嵌平台 helper 校验通过或目标已暂存）与 `bytecode_loaded`/`runner_loaded`。
 
 ### 1.4 按公开插件 ID 的细粒度 `UnloadSitePlugin`（`layer_unload`）与级联清理
 
@@ -93,7 +94,7 @@ Linux 上 `detectNoExec` 依次解析 `/proc/self/mountinfo` 与 `/proc/mounts`�
 
 ### 2.2 `java.snippet` v1.0.0（ECJ 编译、编译期 classpath 与 SHA-256 校验）
 
-- **本地编译器**：[`build.gradle.kts`](../../javagen-cli/build.gradle.kts) 以 `runtimeOnly` 引入 `org.eclipse.jdt:ecj:3.38.0`（支持 `-source/-target` `1.5` 至 `21`），复用 `build/javagen/jre`（含 `java.xml`、`java.net.http` 等常用标准模块）。[`Main.java`](../../javagen-cli/src/main/java/com/noone/javagen/Main.java)（`compile` 标准输入上限 `24 MiB` 以承载 Base64 编码的依赖 JAR）与 [`SnippetCompiler.java`](../../javagen-cli/src/main/java/com/noone/javagen/SnippetCompiler.java)（优先显式加载 ECJ，宿主具备 `ct.sym` 且目标 `>= 8` 时启用 `--release`）提供 `--compiler-info` 与 `compile` 子命令；控制面经 [`compile.go`](../../internal/javagen/compile.go) 的 `Runner.CompileSnippet` 调用。
+- **本地编译器**：[`build.gradle.kts`](../../javagen-cli/build.gradle.kts) 以 `runtimeOnly` 引入 `org.eclipse.jdt:ecj:3.44.0`（支持 `-source/-target` `1.5` 至 `25`，即 `5, 6, 7, 8, 11, 17, 21, 25`），复用 `build/javagen/jre`（含 `java.xml`、`java.net.http` 等常用标准模块）。[`Main.java`](../../javagen-cli/src/main/java/com/noone/javagen/Main.java)（`compile` 标准输入上限 `24 MiB` 以承载 Base64 编码的依赖 JAR）与 [`SnippetCompiler.java`](../../javagen-cli/src/main/java/com/noone/javagen/SnippetCompiler.java)（优先显式加载 ECJ，宿主具备 `ct.sym` 且目标 `>= 8` 时启用 `--release`）提供 `--compiler-info` 与 `compile` 子命令；控制面经 [`compile.go`](../../internal/javagen/compile.go) 的 `Runner.CompileSnippet` 调用。
 - **模板与诊断行号映射**：[`BuildBodySnippetSource`](../../internal/javaexec/javaexec.go) 归一化换行符并将 `body` 模板包装为随机化类名，注入 `args`、`params` 与 `StringWriter`/`PrintWriter`（`print`/`println`/`printf`；当无显式返回值回退采用缓冲输出时自动抑制双倍回传）；`class` 模式通过 [`WrapSource`](../../internal/javaexec/javaexec.go) 推断源码文件名与主类 FQCN。`/snippet/compile`、`/snippet/run` 与 `run_java_snippet` 同时兼容 `"mode"` 作为 `"template"` 的别名。控制面 [`java_exec.go`](../../internal/app/java_exec.go) 将 ECJ 诊断行号与顶层错误消息回算并钳位为用户编辑器行号 `user_line`。限制：源码上限 `64 KiB`、单次最多 `16` 个类、总产物上限 `256 KiB`。
 - **编译期 classpath 与运行时父 JAR 摘要解耦**：控制面同时支持显式 `classpath_jar_b64`（解码上限 `16 MiB`）与运行时 `parent_kind="jar"`（`parent_jar_id`）：
   - `classpath_jar_b64` 仅追加入编译期 `classpath_jars_b64`（例如为 `> 16 MiB` 磁盘父 JAR 提供轻量接口 stub），不覆盖运行时父 JAR 期望摘要；
@@ -124,6 +125,7 @@ Linux 上 `detectNoExec` 依次解析 `/proc/self/mountinfo` 与 `/proc/mounts`�
   - `alloc` 在同一同步锁内校验 `installed` 并原子预占 `totalAllocated` 配额（单次 `<= 16 MiB`、累计 `<= 64 MiB`、单次读取 `<= 128 KiB`），所有 `mem_`/`str_` 句柄读写执行无溢出区间校验 `offset < 0 || len < 0 || offset > cap || len > cap - offset`；
   - 宽字符串反射读取 `com.sun.jna.Native.WCHAR_SIZE`（Windows 为 `2` 字节 UTF-16LE，Linux/macOS 为 `4` 字节 UTF-32）分配容量与对齐扫描终止符，`read_string` 在有界字节缓冲内扫描 NUL 终止符，杜绝无终止符原生堆越界 `strlen`/`wcslen`。
 - **跨插件 `tools` 桥接与子动作隔离**：宿主 `tools_bridge` 子动作包括 `has`、`status`、`describe`、`acquire`、`invoke`、`release`、`consumer_unloaded`。`JnaAdapter.handleToolCall` 与控制面双端对 `tools` 桥调用实施显式子动作白名单（仅开放 `status`、`list_handles`、`load_library`、`get_function`、`invoke`、`alloc`、`alloc_string`、`read_memory`、`write_memory`、`read_string`、`write_string`、`free`、`release_library`），拒绝经工具桥调用 `install`、`uninstall` 或 `exec_in_process_shellcode`。
+- **JDK 22+ FFM 零落盘原生适配层（`java.code_exec.ffm.adapter`）**：[`JavaCodeExecFfmAdapterPlugin.java`](../../plugins/java_code_exec/java/JavaCodeExecFfmAdapterPlugin.java) 保持 Java 1.5（major `49.0`）单顶层类且零静态引用 `java.lang.foreign.*` / `java.lang.invoke.*`，在 JDK 22+ 且原生访问已放行时以纯反射驱动 `Linker.nativeLinker()`，向宿主注册 `ffm` 工具提供者（供 `POST /api/sites/{id}/java-exec/jna/runtime` 经 `action="bridge_invoke"`、`tool_id="ffm"` 调用）。支持 `probe`（返回 `ffm_supported`、`ffm_available`、`memfd_available`）、`call`、`alloc`/`read_memory`/`write_memory`/`free`（配额同为单次 `<= 16 MiB`、累计 `<= 64 MiB`、单次读取 `<= 128 KiB`）、`load_library`/`release_library`、`list_handles`、`upcall_test`，以及 Linux 专用 `dlopen_memfd`/`create_memfd`/`close_fd`（经 `memfd_create` 将共享库或原生 helper 写入内存描述符 `/proc/self/fd/<fd>` 加载，在 `memory_load_mode=auto|memfd` 下实现零落盘执行与 `noexec` 挂载绕过）。
 
 ## 5. Phase 4：`native.loader` v1.0.0
 
@@ -152,7 +154,7 @@ Linux 上 `detectNoExec` 依次解析 `/proc/self/mountinfo` 与 `/proc/mounts`�
 - **双槽暂存与规范路径校验**：Java 层对暂存目录、`inspect_pe_file` 与 `payload_path` 全面执行规范路径 `allowed_roots` 校验，校验 `helper_sha256`、可写性与非 Linux `noexec`，按 `helper_sha256` 维护最多 2 个同步暂存槽位（支持 64 位 Windows 上 x86 与 x64 helper 并存复用，避免运行中 `.exe` 删除冲突）。
 - **并发输出、前置超时看门狗与进程树强杀**：`runHelperFrame` 在向子进程 `stdin.write` 之前即启动超时看门狗（默认 `10000 ms`、上限 `60000 ms`），由两个守护线程并发排空 stdout/stderr 并共享 `MAX_COMBINED_OUTPUT_BYTES = 160 * 1024` 预算。超时后：POSIX 优先通过公开基类反射 `Process.class.getMethod("pid")`（兼容 JDK 9–21+ 模块强封装，Java 5–8 回退 `UNIXProcess.pid`）获取 PID 并执行 `kill -KILL -- -<pid>` 强杀整个 `setpgid` 进程组，随后反射调用 `destroyForcibly`（回退 `destroy`）并关闭子进程流；Windows 由 helper 启动时绑定的 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object 保证整个子进程树随 helper 退出。
 - **崩溃与错误码判定**：按行扫描 `stderr` 中的 `NNHP_ERR:` 且对退出码 `64..68` 强制映射结构化错误；非超时崩溃标记按目标 OS 区分（POSIX 为 `exitCode < 0 || exitCode >= 128` 且排除 `64..68`，Windows 仅对有符号 `exitCode < 0` 的 NTSTATUS 异常标记 `crashed=1`），崩溃仅终止隔离 helper 子进程，目标 JVM 保持存活。
-- **Windows PE 用户态装载器**（`helper_windows.c` 的 `run_pe`）：仅 Windows 目标启用；控制面 [`DetectPEMachine`](../../internal/javaexec/javaexec.go) 或远端 `inspect_pe_file` 校验 PE 架构（x86 `0x014c` / x86_64 `0x8664`）并分派对应位宽 helper。C 层基于 64 位无溢出区间检查全面校验 DOS/NT/OptionalHeader、`DataDirectory` 计数、节原始与虚拟边界、重定位块及每条重定位写入边界（基址偏移非零但缺失重定位时报错中止）、导入表与 `FirstThunk`/`OriginalFirstThunk` 逐项边界、导出表三数组与转发导出拦截、TLS 目录与回调指针范围及入口点边界，全部在隔离 helper 进程内完成。
+- **Windows PE 用户态装载器与 COFF/BOF 执行**：`helper_windows.c` 在隔离 helper 进程内支持 `run_pe` 与 Windows x86/x64 COFF Beacon Object File（BOF）执行。PE 装载前由控制面 [`DetectPEMachine`](../../internal/javaexec/javaexec.go) 或远端 `inspect_pe_file` 校验 PE 架构（x86 `0x014c` / x86_64 `0x8664`）并分派对应位宽 helper，C 层基于 64 位无溢出区间检查全面校验 DOS/NT/OptionalHeader、`DataDirectory` 计数、节原始与虚拟边界、重定位块及每条重定位写入边界（基址偏移非零但缺失重定位时报错中止）、导入表与 `FirstThunk`/`OriginalFirstThunk` 逐项边界、导出表三数组与转发导出拦截、TLS 目录与回调指针范围及入口点边界。BOF 执行（[`bof.go`](../../internal/javaexec/bof.go)）支持默认入口 `go`、BeaconDataPack 结构化参数 `args` 或原始 `bof_args_b64`（上限 `1 MiB`），在隔离 helper 中捕获 `BeaconOutput` 与 `stdout`/`stderr` 并以明文返回；Linux 目标的原生 helper 还可结合 `memory_load_mode`（`auto`/`memfd`/`disk`）优先通过 FFM/JNA `memfd_create` 内存执行。
 - **显式确认的进程内模式**：`execution_mode=in_process` 要求 `confirm_in_process=true`（否则返回 `confirmation_required`），仅接受内联载荷并双端校验声明平台三元组一致。适配层 `exec_in_process_shellcode` 按目标指针位宽与 32 位 Windows `StdCallLibrary` 适配系统调用签名：Windows 校验 `VirtualProtect` 返回非零后再跳转并在 `finally` 释放缓冲与映射；POSIX 使用标准 W^X `mmap(RW) + mprotect(RX)`，当 `darwin/arm64` 因硬化运行时拒绝 `mprotect(RX)` 时安全释放映射并返回 `mem_protect_failed`（不在 Java/JNI 边界切换线程级 `MAP_JIT` 写保护，引导改用纯 C 闭环的隔离 `helper` 模式）。
 
 ## 6. 统一信封、WebAPI、MCP 与 OPSEC
@@ -162,9 +164,9 @@ Linux 上 `detectNoExec` 依次解析 `/proc/self/mountinfo` 与 `/proc/mounts`�
 - **统一信封与前置运行时校验**：[`JavaExecEnvelope`](../../internal/app/java_exec.go) 携带 `entry_id`、`panel`、`action`、`source`、`plugin_id`、`layer_id`、`plugin_ver`、`run_id`、`host_id`、`status`、`target_summary`、`cache_hit`、`duration_ms`、`truncated`、`error_code`、`error_message`、`data` 与明文运行 `logs`（遵循 NoOne 全可见零脱敏策略）。全部 15 个服务方法入口均前置本地校验 `site.Runtime == "java"`，非 Java 站点立即返回 `400 unsupported_runtime`。
 - **只追加历史**：[`site_java_exec_history`](../../internal/store/site_cache.go) 不提供删除/清空接口，入库前先生成 `entry_id`（`jex_*`）写入信封再序列化 `response_json`，事务内每站点保留最新 `50` 条（查询上限 `200`）；支持按 `panel` 与 `include_response=all|latest|none` 查询及 `?mode=cached` 离线只读回放（离线模式下全部子面板交互控件与类/资源条目点击均置禁用态）。
 
-### 6.2 WebAPI 路由（15 个端点）
+### 6.2 WebAPI 路由
 
-路由定义位于 [`routes.go`](../../internal/webapi/routes.go)，处理函数位于 [`java_exec.go`](../../internal/webapi/java_exec.go)，全部使用 `RouteAuthSession` 会话鉴权，错误码经 `javaExecHTTPStatus` 映射为 `400`、`413`、`404`、`409`、`503` 或默认 `422`。
+路由定义位于 [`routes.go`](../../internal/webapi/routes.go)，处理函数位于 [`java_exec.go`](../../internal/webapi/java_exec.go)，全部使用 `RouteAuthSession` 会话鉴权，错误码经 `javaExecHTTPStatus` 映射为 `400`、`413`、`404`、`409`、`503` 或默认 `422`。核心端点如下：
 
 | 方法 | 路径 | 审计动作 | 请求体上限/说明 |
 | --- | --- | --- | --- |
@@ -172,21 +174,22 @@ Linux 上 `detectNoExec` 依次解析 `/proc/self/mountinfo` 与 `/proc/mounts`�
 | `POST` | `/api/sites/{id}/java-exec/bytecode` | `java.code_exec.bytecode` | `6 MiB`（最多 2 MiB 类字节的 Base64/Hex JSON） |
 | `POST` | `/api/sites/{id}/java-exec/snippet/compile` | `java.code_exec.snippet.compile` | `24 MiB`（可含编译期 classpath JAR） |
 | `POST` | `/api/sites/{id}/java-exec/snippet/run` | `java.code_exec.snippet.run` | `24 MiB` |
-| `POST` | `/api/sites/{id}/java-exec/jna/runtime` | `java.code_exec.jna_runtime` | `2 MiB` |
+| `POST` | `/api/sites/{id}/java-exec/jna/runtime` | `java.code_exec.jna_runtime` | `2 MiB`（含 `tool_id="ffm"` 桥接调用） |
 | `POST` | `/api/sites/{id}/java-exec/jna/native` | `java.code_exec.native_library` | `24 MiB`（可含最多 16 MiB 内联数据） |
 | `POST` | `/api/sites/{id}/java-exec/jar/load` | `java.code_exec.jar_load` | `24 MiB`（可含最多 16 MiB 内存 JAR 的 Base64） |
 | `POST` | `/api/sites/{id}/java-exec/jar/inspect` | `java.code_exec.jar_inspect` | `1 MiB` |
 | `POST` | `/api/sites/{id}/java-exec/jar/invoke` | `java.code_exec.jar_invoke` | `1 MiB` |
 | `POST` | `/api/sites/{id}/java-exec/jar/unload` | `java.code_exec.jar_unload` | `1 MiB` |
-| `POST` | `/api/sites/{id}/java-exec/native/probe` | `java.code_exec.native_probe` | `1 MiB` |
+| `POST` | `/api/sites/{id}/java-exec/native/probe` | `java.code_exec.native_probe` | `1 MiB`（返回 `ffm_available`、`memfd_available`、`memory_load_mode` 等能力） |
 | `POST` | `/api/sites/{id}/java-exec/native/shellcode` | `java.code_exec.native_payload` | `2 MiB`（最多 256 KiB 内联载荷） |
 | `POST` | `/api/sites/{id}/java-exec/native/pe` | `java.code_exec.native_payload` | `2 MiB` |
+| `POST` | `/api/sites/{id}/java-exec/native/bof` | `java.code_exec.native_bof` | `2 MiB`（Windows x86/x64 COFF BOF 载荷、`bof_entry` 与 BeaconDataPack `args`/`bof_args_b64`） |
 | `GET` | `/api/sites/{id}/java-exec/history` | 无 | `limit` 默认 50、最大 200；`panel`；`include_response=all|latest|none` |
 | `GET` | `/api/sites/{id}/java-exec/artifacts/{artifactId}` | 无 | 单类返回 `.class`（`application/java-vm`），多类返回内存 `.jar`（`application/java-archive`）；可选 `?class=` 选取多类中的指定类，响应带 `X-Content-Type-Options: nosniff` |
 
-### 6.3 MCP 作用域、10 个 Java 投影工具与 `allowed_roots` 边界
+### 6.3 MCP 作用域、Java 投影工具与 `allowed_roots` 边界
 
-作用域常量定义于 [`app.go`](../../internal/app/app.go)：`codeexec:read`（非高危）、`codeexec:manage`（高危）与 `native:execute`（`ScopeNativeExecute`，高危）。工具定义于 [`tools.go`](../../internal/mcpserver/tools.go) 的 `javaCodeExecTools`，按站点权限与投影筛选定义在 [`mcpserver.go`](../../internal/mcpserver/mcpserver.go)，仅对拥有未过期授权且 `runtime == "java"` 的站点暴露。
+作用域常量定义于 [`app.go`](../../internal/app/app.go)：`codeexec:read`（非高危）、`codeexec:manage`（高危）与 `native:execute`（`ScopeNativeExecute`，高危）。工具定义于 [`tools_java.go`](../../internal/mcpserver/tools_java.go) 的 `javaCodeExecTools`，按站点权限与投影筛选定义在 [`mcpserver.go`](../../internal/mcpserver/mcpserver.go)，仅对拥有未过期授权且 `runtime == "java"` 的站点暴露。
 
 | MCP 工具 | 作用域 | 关键边界与路径校验 |
 | --- | --- | --- |
@@ -200,6 +203,7 @@ Linux 上 `detectNoExec` 依次解析 `/proc/self/mountinfo` 与 `/proc/mounts`�
 | `unload_java_jar` | `codeexec:manage` | 卸载句柄并关闭 ClassLoader/释放内存字节，`force=true` 可越过父引用检查；保留原始磁盘文件 |
 | `execute_native_shellcode` | `native:execute` | `payload_path` 与 `staging_path` 经控制面与目标端规范路径双重 `allowed_roots` 校验；`execution_mode=helper`（默认）或 `in_process`（必须 `confirm_in_process=true`） |
 | `execute_native_pe` | `native:execute` | 仅 Windows 目标与 x86/x64 PE；`payload_path` 与 `staging_path` 经双重 `allowed_roots` 校验；可选 `export_name` 调用 DLL 导出 |
+| `java_exec_native_bof` | `native:execute` | Windows x86/x64 COFF BOF 隔离执行；`bof_path` 与 `staging_path` 经控制面与目标端规范路径双重 `allowed_roots` 校验；支持 `bof_bytes_b64`/`bof_bytes_hex`/`bof_path`、`bof_entry`（默认 `go`）、BeaconDataPack `args`/`bof_args_b64` 与 `memory_load_mode` |
 
 ### 6.4 OPSEC 目录操作
 
@@ -216,14 +220,15 @@ Linux 上 `detectNoExec` 依次解析 `/proc/self/mountinfo` 与 `/proc/mounts`�
 | `java.code_exec.jar_invoke` | Java JAR execution | `POST .../jar/invoke` | `invoke_java_jar` |
 | `java.code_exec.jar_unload` | Java JAR unload | `POST .../jar/unload` | `unload_java_jar` |
 | `java.code_exec.native_payload` | Native payload execution | `POST .../native/shellcode`、`POST .../native/pe` | `execute_native_shellcode`、`execute_native_pe` |
+| `java.code_exec.native_bof` | Native COFF/BOF execution | `POST .../native/bof` | `java_exec_native_bof` |
 
-### 6.5 前端工作台、一步 JNA、实战模板与跨工作台联动
+### 6.5 前端工作台、一步 JNA、FFM/BOF、实战模板与跨工作台联动
 
-[`JavaExecView.tsx`](../../frontend/src/components/JavaExecView.tsx) 基于共享壳层 [`JavaWorkbenchShell.tsx`](../../frontend/src/components/workbench/JavaWorkbenchShell.tsx) 与 [`java-exec/`](../../frontend/src/components/java-exec) 下的 `JavaExecJarPanel.tsx`、`JavaExecJnaPanel.tsx`、`JavaExecNativePanel.tsx`、`JavaExecConfirmDialog.tsx` 组成**三视图工作台**（`Java 执行` / `依赖库 (JAR)` / `原生调用`）加右侧可折叠「历史与运行日志」抽屉，仅对 Java 站点展示 `site-nav-java-exec`；站点侧边栏按 `核心运维` → `网络与探测` → `容器与运行时` → `扩展`（`插件管理` 固定置底）划分，并严格按可见顺序为前 9 项分配数字快捷键 `⌘1..⌘9` / `Ctrl+1..Ctrl+9`（第 10 项起不绑定字母快捷键以避免冲突）。目标环境与运行态信息由系统诊断（`diag.sys_info`）统一采集，前端通过 `latestSnapData`（回退 `site.capabilities.runtime`）同步推导推荐编译目标版本与原生平台三元组（OS / Arch / 位宽），工作台顶部与原生子页保持单行导航，不重复提供环境探测按钮与环境摘要浮层；后端 `POST /api/sites/{id}/java-exec/probe`、`POST /api/sites/{id}/java-exec/native/probe` 与 MCP `inspect_java_code_exec` 保持兼容供无头 API/MCP 场景使用：
+[`JavaExecView.tsx`](../../frontend/src/components/JavaExecView.tsx) 基于共享壳层 [`JavaWorkbenchShell.tsx`](../../frontend/src/components/workbench/JavaWorkbenchShell.tsx) 与 [`java-exec/`](../../frontend/src/components/java-exec) 下的 `JavaExecJarPanel.tsx`、`JavaExecJnaPanel.tsx`、[`JavaExecFfmPanel.tsx`](../../frontend/src/components/java-exec/JavaExecFfmPanel.tsx)、`JavaExecNativePanel.tsx`、`JavaExecConfirmDialog.tsx` 组成**三视图工作台**（`Java 执行` / `依赖库 (JAR)` / `原生调用`）加右侧可折叠「历史与运行日志」抽屉，仅对 Java 站点展示 `site-nav-java-exec`；站点侧边栏按 `核心运维` → `网络与探测` → `容器与运行时` → `扩展`（`插件管理` 固定置底）划分，并严格按可见顺序为前 9 项分配数字快捷键 `⌘1..⌘9` / `Ctrl+1..Ctrl+9`（第 10 项起不绑定字母快捷键以避免冲突）。目标环境与运行态信息由系统诊断（`diag.sys_info`）统一采集，前端通过 `latestSnapData`（回退 `site.capabilities.runtime`）同步推导推荐编译目标版本与原生平台三元组（OS / Arch / 位宽），工作台顶部与原生子页保持单行导航，不重复提供环境探测按钮与环境摘要浮层；后端 `POST /api/sites/{id}/java-exec/probe`、`POST /api/sites/{id}/java-exec/native/probe` 与 MCP `inspect_java_code_exec` 保持兼容供无头 API/MCP 场景使用：
 
 - **Java 执行（合并源码与字节码）**：默认智能 `WrapSource`（自动识别代码片段或完整类源码并提升顶层 `import`、自动探测入口方法与编译期 Servlet/Spring API Stub），支持线程级无全局污染 `stdout` / `stderr` 明文捕获与回显；工具栏内置 6 个开箱实战模板（[`javaRecipes.ts`](../../frontend/src/lib/javaRecipes.ts)）以及「保存为脚本插件」弹窗，可将任意 Java 片段及其参数 schema 持久化至本地工作区并在 `PluginsView` 的「脚本插件」分组中通过 `PluginSchemaForm` 一键参数化运行。
 - **依赖库 (JAR) 与零落盘 JDBC 驱动**：支持拖放内存挂载、父加载器多选（`jars` / `loader`）、类与方法浏览及构造调用；数据库管理配置弹窗在 Java 站点下自动静默列举已挂载 `jar_*` 句柄，点击芯片一键追加 `jar:<jar_id>` 至 `java.driver_libs` 实现目标端零落盘加载 JDBC 驱动。
-- **原生调用（JNA / Shellcode / Windows PE）**：`C-ABI (JNA)` 默认采用**一步调用 (`action="call_once"`)** 视图（支持常用库快捷选择、`out_buffer`/`out_string` 自动分配与读回、按需自动安装 JNA 与自动释放句柄，并明文渲染 `return_value`、`last_error` 与 `out_params[]` 的 UTF-8/Hex/Base64），原有的分步有状态句柄会话保留在可折叠的「高级句柄会话模式」中。
+- **原生调用（JNA / FFM / Shellcode / Windows PE / BOF）**：`C-ABI (JNA)` 默认采用**一步调用 (`action="call_once"`)** 视图（支持常用库快捷选择、`out_buffer`/`out_string` 自动分配与读回、按需自动安装 JNA 与自动释放句柄，并明文渲染 `return_value`、`last_error` 与 `out_params[]` 的 UTF-8/Hex/Base64），原有的分步有状态句柄会话保留在可折叠的「高级句柄会话模式」中；[`JavaExecFfmPanel.tsx`](../../frontend/src/components/java-exec/JavaExecFfmPanel.tsx) 为 JDK 22+ 提供 FFM 能力探测、零落盘 C-ABI 符号调用、Linux `memfd_create` 内存 `.so` 加载（`dlopen_memfd`）与活动句柄查看；`JavaExecNativePanel.tsx` 同时承载 `Shellcode`、`Windows PE` 与 `COFF/BOF`（结构化 BeaconDataPack 参数或 Base64 参数、显式确认弹窗）执行表单。
 - **跨工作台联动与深链回放**：支持 `?tab=java_exec&panel=...&action=...` 深链与旧面板别名归一化、离线 `?mode=cached` 只读回放，以及接收来自 `JavaInspectorView` 的 ClassLoader 绑定（`parent: { kind: "loader", loader_id }`）与反射调用样板预填。
 
 ## 7. 本地验证命令

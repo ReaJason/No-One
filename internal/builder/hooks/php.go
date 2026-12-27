@@ -88,7 +88,7 @@ func boolLiteral(value bool) string {
 
 func compactTemplateWhitespace(source string) string {
 	var out strings.Builder
-	for _, line := range strings.Split(source, "\n") {
+	for line := range strings.SplitSeq(source, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue

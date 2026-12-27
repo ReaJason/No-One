@@ -142,8 +142,7 @@ public final class NoOneConnector extends ClassLoader {
             return true;
         }
         if ("set_host_hook".equals(action)) return false;
-        if ("mux_open".equals(action) || "mux_feed".equals(action) || "mux_close".equals(action) || "mux_flush".equals(action)
-                || "mux_writable".equals(action) || "mux_duplex_up".equals(action) || "mux_open_duplex".equals(action)) {
+        if (action.startsWith("mux_")) {
             Object engine = muxEngine;
             return engine != null && engine.equals(ctx);
         }

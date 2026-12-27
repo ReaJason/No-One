@@ -115,6 +115,7 @@ func (c *GRPCStreamCarrier) Dial(ctx context.Context) (*DialedStream, error) {
 	q := u.Query()
 	hdrs := http.Header{}
 	applyProfileGateHeadersAndQuery(hdrs, q, c.cfg)
+	applyStickyCookiesToHeader(hdrs, u, c.stack)
 	hdrs.Set(UpgradeAuthHeader, authVal)
 	if c.grpcWeb {
 		hdrs.Set("Content-Type", ContentTypeGRPCWeb)
@@ -170,6 +171,9 @@ func (c *GRPCStreamCarrier) Dial(ctx context.Context) (*DialedStream, error) {
 		return nil, classifyNetError(ctx.Err())
 	}
 
+	if c.stack != nil && c.stack.StickyCookies() != nil {
+		c.stack.StickyCookies().ObserveResponse(req.URL, resp)
+	}
 	if resp.StatusCode != http.StatusOK {
 		cancel()
 		_ = pw.Close()

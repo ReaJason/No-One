@@ -37,10 +37,11 @@ class SnippetCompilerTest {
         assertTrue(info.supportedReleases.contains(8));
         assertTrue(info.supportedReleases.contains(17));
         assertTrue(info.supportedReleases.contains(21));
+        assertTrue(info.supportedReleases.contains(25));
     }
 
     @Test
-    void compilesAcrossTargetReleasesFromJava5To21() {
+    void compilesAcrossTargetReleasesFromJava5To25() {
         int[][] matrix = new int[][]{
                 {5, 49},
                 {6, 50},
@@ -49,6 +50,7 @@ class SnippetCompilerTest {
                 {11, 55},
                 {17, 61},
                 {21, 65},
+                {25, 69},
         };
         for (int[] pair : matrix) {
             SnippetCompiler.CompileRequest req = new SnippetCompiler.CompileRequest();

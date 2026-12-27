@@ -23,12 +23,21 @@ export const BASELINE_SERVLET_TYPES: JavaContainerComponentType[] = [
 export const EXTENDED_JAVA_COMPONENT_TYPES: JavaContainerComponentType[] = [
   'customizer',
   'websocket',
+  'upgrade',
+  'handler',
   'interceptor',
   'controller',
   'webflux_filter',
   'webflux_handler_method',
   'webflux_handler_function',
+  'scg_global_filter',
   'netty_handler',
+  'dubbo_filter',
+  'triple_service',
+  'grpc_interceptor',
+  'grpc_service',
+  'xxljob_job_handler',
+  'quartz_job',
   'agent',
 ];
 
@@ -92,6 +101,10 @@ export function javaContainerFilterLabelKey(filter: JavaContainerTypeFilter): I1
       return 'jc.filter_customizer';
     case 'websocket':
       return 'jc.filter_websocket';
+    case 'upgrade':
+      return 'jc.filter_upgrade';
+    case 'handler':
+      return 'jc.filter_handler';
     case 'interceptor':
       return 'jc.filter_interceptor';
     case 'controller':
@@ -102,8 +115,22 @@ export function javaContainerFilterLabelKey(filter: JavaContainerTypeFilter): I1
       return 'jc.filter_webflux_handler_method';
     case 'webflux_handler_function':
       return 'jc.filter_webflux_handler_function';
+    case 'scg_global_filter':
+      return 'jc.filter_scg_global_filter';
     case 'netty_handler':
       return 'jc.filter_netty_handler';
+    case 'dubbo_filter':
+      return 'jc.filter_dubbo_filter';
+    case 'triple_service':
+      return 'jc.filter_triple_service';
+    case 'grpc_interceptor':
+      return 'jc.filter_grpc_interceptor';
+    case 'grpc_service':
+      return 'jc.filter_grpc_service';
+    case 'xxljob_job_handler':
+      return 'jc.filter_xxljob_job_handler';
+    case 'quartz_job':
+      return 'jc.filter_quartz_job';
     case 'agent':
       return 'jc.filter_agent';
   }
@@ -120,12 +147,21 @@ export function buildJavaContainerTabCounts(
     valve: 0,
     customizer: 0,
     websocket: 0,
+    upgrade: 0,
+    handler: 0,
     interceptor: 0,
     controller: 0,
     webflux_filter: 0,
     webflux_handler_method: 0,
     webflux_handler_function: 0,
+    scg_global_filter: 0,
     netty_handler: 0,
+    dubbo_filter: 0,
+    triple_service: 0,
+    grpc_interceptor: 0,
+    grpc_service: 0,
+    xxljob_job_handler: 0,
+    quartz_job: 0,
     agent: 0,
   };
   if (!snapshot) {
@@ -139,12 +175,21 @@ export function buildJavaContainerTabCounts(
     valve: 0,
     customizer: 0,
     websocket: 0,
+    upgrade: 0,
+    handler: 0,
     interceptor: 0,
     controller: 0,
     webflux_filter: 0,
     webflux_handler_method: 0,
     webflux_handler_function: 0,
+    scg_global_filter: 0,
     netty_handler: 0,
+    dubbo_filter: 0,
+    triple_service: 0,
+    grpc_interceptor: 0,
+    grpc_service: 0,
+    xxljob_job_handler: 0,
+    quartz_job: 0,
     agent: 0,
   };
   let suspiciousFromComponents = 0;
@@ -163,12 +208,22 @@ export function buildJavaContainerTabCounts(
   byType.valve = summary.valve_count || componentCounts.valve;
   byType.customizer = summary.customizer_count ?? componentCounts.customizer;
   byType.websocket = summary.websocket_count ?? componentCounts.websocket;
+  byType.upgrade = summary.upgrade_count ?? componentCounts.upgrade;
+  byType.handler = summary.handler_count ?? componentCounts.handler;
   byType.interceptor = summary.interceptor_count ?? componentCounts.interceptor;
   byType.controller = summary.controller_count ?? componentCounts.controller;
   byType.webflux_filter = summary.webflux_filter_count ?? componentCounts.webflux_filter;
   byType.webflux_handler_method = componentCounts.webflux_handler_method;
   byType.webflux_handler_function = componentCounts.webflux_handler_function;
+  byType.scg_global_filter = summary.scg_global_filter_count ?? componentCounts.scg_global_filter;
   byType.netty_handler = summary.netty_handler_count ?? componentCounts.netty_handler;
+  byType.dubbo_filter = summary.dubbo_filter_count ?? componentCounts.dubbo_filter;
+  byType.triple_service = summary.triple_service_count ?? componentCounts.triple_service;
+  byType.grpc_interceptor = summary.grpc_interceptor_count ?? componentCounts.grpc_interceptor;
+  byType.grpc_service = summary.grpc_service_count ?? componentCounts.grpc_service;
+  byType.xxljob_job_handler =
+    summary.xxljob_job_handler_count ?? componentCounts.xxljob_job_handler;
+  byType.quartz_job = summary.quartz_job_count ?? componentCounts.quartz_job;
   byType.agent = summary.agent_count ?? componentCounts.agent;
 
   return {
@@ -186,6 +241,9 @@ export function componentMatchesEndpointPath(
     comp.type === 'customizer' ||
     comp.type === 'netty_handler' ||
     comp.type === 'webflux_filter' ||
+    comp.type === 'scg_global_filter' ||
+    comp.type === 'dubbo_filter' ||
+    comp.type === 'grpc_interceptor' ||
     comp.type === 'agent'
   ) {
     return true;
@@ -247,17 +305,26 @@ export function typeBadgeVariant(
   switch (type) {
     case 'filter':
     case 'webflux_filter':
+    case 'scg_global_filter':
+    case 'dubbo_filter':
+    case 'grpc_interceptor':
     case 'interceptor':
       return 'default';
     case 'listener':
     case 'websocket':
+    case 'upgrade':
+    case 'quartz_job':
+    case 'xxljob_job_handler':
       return 'outline';
     case 'agent':
     case 'valve':
+    case 'handler':
     case 'customizer':
     case 'netty_handler':
     case 'servlet':
     case 'controller':
+    case 'triple_service':
+    case 'grpc_service':
     case 'webflux_handler_method':
     case 'webflux_handler_function':
       return 'secondary';
@@ -268,9 +335,13 @@ export function isOrderedPipelineComponent(type: JavaContainerComponentType): bo
   return (
     type === 'filter' ||
     type === 'valve' ||
+    type === 'handler' ||
     type === 'customizer' ||
     type === 'interceptor' ||
     type === 'webflux_filter' ||
+    type === 'scg_global_filter' ||
+    type === 'dubbo_filter' ||
+    type === 'grpc_interceptor' ||
     type === 'netty_handler'
   );
 }

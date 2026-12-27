@@ -3,14 +3,19 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.nio.ByteBuffer;
+import java.nio.channels.DatagramChannel;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
+import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -33,7 +38,7 @@ import javax.crypto.spec.SecretKeySpec;
 /** NNEP/4.0 Java 5 single-class NIO Selector multiplexed stream & tunnel engine (suite 0x02). */
 public final class NoOneMuxEngine implements Runnable {
     private static final int MUX_VERSION = 4;
-    private static final int MUX_LOCAL_FLAGS = 0x001D;
+    private static final int MUX_LOCAL_FLAGS = 0x00FD;
     private static final int COALESCE_MAX_BYTES = 262144;
     private static final int ROLE_ENGINE = 0;
     private static final int ROLE_SESSION = 1;
@@ -42,6 +47,8 @@ public final class NoOneMuxEngine implements Runnable {
     private static final int ROLE_SELECTOR = 4;
     private static final int ROLE_DNS = 5;
     private static final int ROLE_PLUGIN = 6;
+    private static final int ROLE_PTY = 7;
+    private static final int ROLE_PTY_IN = 8;
 
     private static final int SUITE_AES_128_CTR_HMAC = 0x02;
     private static final int STATELESS_FLAG_RESPONSE = 0x01;
@@ -109,6 +116,18 @@ public final class NoOneMuxEngine implements Runnable {
     private static final int CMD_SHUTDOWN_OUT = 3;
     private static final int CMD_RESUME_READ = 4;
     private static final int CMD_CLOSE = 5;
+    private static final int CMD_UDP_OPEN = 6;
+    private static final int CMD_UDP_SEND = 7;
+    private static final int CMD_BIND_REG = 8;
+    private static final int CMD_BIND_CLOSE = 9;
+    private static final int CMD_RESUME_ALL = 10;
+
+    private static final long DEFAULT_GRACE_MS = 30000L;
+    private static final long MIN_GRACE_MS = 5000L;
+    private static final long MAX_GRACE_MS = 120000L;
+    private static final int RETRANSMIT_MAX_BYTES = 4 * 1024 * 1024;
+    private static final int RETRANSMIT_MAX_FRAMES = 512;
+    private static final int HLP_MODE_PTY = 5;
 
     private static final Object FIN_MARKER = new Object();
 
@@ -166,6 +185,18 @@ public final class NoOneMuxEngine implements Runnable {
     private LinkedList controlQueue;
     private LinkedList activeUpStreams;
     private long totalUpQueuedBytes;
+    private int totalUpQueuedFrames;
+    private boolean isDuplexSession;
+    private boolean rawBinaryMode;
+    private long graceMs;
+    private volatile boolean detached;
+    private volatile long detachDeadlineMs;
+    private LinkedList downRing;
+    private long downRingBytes;
+    private LinkedList pendingReplay;
+    private long nextReverseStreamId;
+    private LinkedHashMap reverseBinds;
+    private LinkedHashMap udpDnsCache;
     private volatile Selector selector;
     private ConcurrentLinkedQueue selectorCmds;
     private Object dnsLock;
@@ -173,9 +204,11 @@ public final class NoOneMuxEngine implements Runnable {
     private int dnsWorkers;
     private int dnsIdleWorkers;
 
-    // Stream fields (ROLE_STREAM / ROLE_PLUGIN)
+    // Stream fields (ROLE_STREAM / ROLE_PLUGIN / ROLE_PTY)
     private long streamId;
     private boolean isTunnel;
+    private boolean isUdp;
+    private boolean isPty;
     private volatile boolean streamClosed;
     private boolean remoteFin;
     private boolean localFinQueued;
@@ -202,10 +235,24 @@ public final class NoOneMuxEngine implements Runnable {
     private InetAddress[] candidateAddrs;
     private int candidateIdx;
     private SocketChannel socketChannel;
+    private DatagramChannel udpChannel;
+    private ByteArrayOutputStream udpInAccum;
+    private LinkedList udpSendQueue;
     private SelectionKey selectionKey;
     private boolean readPaused;
     private int incompStreak;
     private int skipCompressLeft;
+    private byte[] ptyMetaPayload;
+    private int ptyCols;
+    private int ptyRows;
+    private String ptyShell;
+    private String ptyCwd;
+    private Map ptyEnv;
+    private String ptyTerm;
+    private boolean ptyAllowPipe;
+    private volatile Process ptyProc;
+    private volatile OutputStream ptyStdin;
+    private volatile boolean ptyHelperMode;
 
     // Generic/plugin stream fields
     private String genericTarget;
@@ -257,6 +304,7 @@ public final class NoOneMuxEngine implements Runnable {
         if ("mux_feed".equals(action)) return muxFeed(ctx);
         if ("mux_duplex_up".equals(action)) return muxDuplexUp(ctx);
         if ("mux_writable".equals(action)) return muxWritable(ctx);
+        if ("mux_detach".equals(action)) return muxDetach(ctx);
         if ("mux_close".equals(action)) return muxClose(ctx);
         if ("mux_shutdown".equals(action) || "close_all".equals(action)) {
             closeAllSessions();
@@ -270,6 +318,8 @@ public final class NoOneMuxEngine implements Runnable {
         else if (role == ROLE_SELECTOR) engine.runSelectorLoop(session);
         else if (role == ROLE_DNS) engine.runDnsWorkerLoop(session);
         else if (role == ROLE_PLUGIN) runPluginStream();
+        else if (role == ROLE_PTY) engine.runPtyStream(session, (NoOneMuxEngine) fileHandle);
+        else if (role == ROLE_PTY_IN) engine.runPtyInputLoop(session, (NoOneMuxEngine) fileHandle);
     }
 
     private NoOneMuxEngine createSession(Object writerObj, String channelHex) {
@@ -289,6 +339,11 @@ public final class NoOneMuxEngine implements Runnable {
         s.senderLock = new Object();
         s.controlQueue = new LinkedList();
         s.activeUpStreams = new LinkedList();
+        s.downRing = new LinkedList();
+        s.pendingReplay = new LinkedList();
+        s.nextReverseStreamId = 2L;
+        s.reverseBinds = new LinkedHashMap();
+        s.udpDnsCache = new LinkedHashMap();
         s.selectorCmds = new ConcurrentLinkedQueue();
         s.dnsLock = new Object();
         s.dnsQueue = new LinkedList();
@@ -340,19 +395,109 @@ public final class NoOneMuxEngine implements Runnable {
         int flags = ((Integer) frame[1]).intValue();
         if (mode != MODE_UNARY || (flags & STATELESS_FLAG_DUPLEX) == 0) return false;
         Map req = coreDecodeMap((byte[]) frame[2]);
-        if (req == null || !"duplex_open".equals(stringValue(req.get("op")))) return false;
+        if (req == null) return false;
+        String op = stringValue(req.get("op"));
         String channel = stringValue(req.get("channel")).toLowerCase(Locale.ENGLISH);
         if (!isValidHex32(channel)) return false;
+        if ("duplex_rebind".equals(op)) {
+            return muxRebindDuplex(ctx, req, channel);
+        }
+        if (!"duplex_open".equals(op)) return false;
         NoOneMuxEngine s = createSession(ctx[4], channel);
         if (s == null) return false;
+        s.isDuplexSession = true;
+        s.rawBinaryMode = boolValue(req.get("raw_binary"), false);
+        if (req.containsKey("grace_ms")) {
+            long g = longValue(req.get("grace_ms"), DEFAULT_GRACE_MS);
+            s.graceMs = g <= 0L ? 0L : Math.max(MIN_GRACE_MS, Math.min(MAX_GRACE_MS, g));
+        } else {
+            s.graceMs = DEFAULT_GRACE_MS;
+        }
         if (!completeSessionHandshake(s, frame, req, now)) {
             closeSession(s);
             return false;
         }
         ((Object[]) ctx[3])[0] = s.sessionId;
         Object[] rawOut = (Object[]) ctx[5];
-        rawOut[0] = Boolean.valueOf(boolValue(req.get("raw_binary"), false));
+        rawOut[0] = Boolean.valueOf(s.rawBinaryMode);
         if (rawOut.length >= 2) rawOut[1] = channel;
+        return true;
+    }
+
+    private boolean muxRebindDuplex(Object[] ctx, Map req, String channel) {
+        NoOneMuxEngine s;
+        synchronized (engineLock) {
+            s = (NoOneMuxEngine) duplexChannels.get(channel);
+        }
+        if (s == null || s.sessionClosed || !s.handshakeDone || !s.isDuplexSession || s.graceMs <= 0L) return false;
+        String reqSid = stringValue(req.get("session_id"));
+        if (reqSid.length() > 0 && !reqSid.equals(s.sessionId)) return false;
+        long ackSeq = Math.max(0L, longValue(req.get("ack_seq"), 0L));
+        Object oldWriter = null;
+        boolean expired = false;
+        synchronized (s.senderLock) {
+            if (s.sessionClosed) return false;
+            if (s.detached && s.detachDeadlineMs > 0L && System.currentTimeMillis() > s.detachDeadlineMs) {
+                expired = true;
+            } else {
+                oldWriter = s.writer;
+                s.writer = ctx[4];
+                s.detached = false;
+                s.detachDeadlineMs = 0L;
+                s.bridgeWritable = true;
+                while (!s.downRing.isEmpty()) {
+                    Object[] head = (Object[]) s.downRing.getFirst();
+                    long hSeq = ((Long) head[0]).longValue();
+                    if (compareUnsigned(hSeq, ackSeq) >= 0) break;
+                    s.downRing.removeFirst();
+                    s.downRingBytes = Math.max(0L, s.downRingBytes - ((byte[]) head[1]).length);
+                }
+                s.pendingReplay.clear();
+                for (Iterator it = s.downRing.iterator(); it.hasNext();) {
+                    Object[] entry = (Object[]) it.next();
+                    s.pendingReplay.addLast(entry[1]);
+                }
+                s.senderLock.notifyAll();
+            }
+        }
+        if (expired) {
+            closeSession(s);
+            return false;
+        }
+        if (oldWriter != null && oldWriter != ctx[4]) {
+            try { oldWriter.equals(new Object[]{"mux_eof", s.sessionId}); } catch (Throwable ignored) {}
+        }
+        postSelectorCmd(s, CMD_RESUME_ALL, null);
+        ((Object[]) ctx[3])[0] = s.sessionId;
+        Object[] rawOut = (Object[]) ctx[5];
+        rawOut[0] = Boolean.valueOf(s.rawBinaryMode);
+        if (rawOut.length >= 2) rawOut[1] = channel;
+        return true;
+    }
+
+    private boolean muxDetach(Object[] ctx) {
+        if (ctx.length < 2 || !(ctx[1] instanceof String)) return false;
+        NoOneMuxEngine s;
+        synchronized (engineLock) { s = (NoOneMuxEngine) sessions.get(ctx[1]); }
+        if (s == null || s.sessionClosed) return false;
+        Object expectedWriter = ctx.length >= 3 ? ctx[2] : null;
+        if (!s.isDuplexSession || s.graceMs <= 0L) {
+            synchronized (s.senderLock) {
+                if (expectedWriter != null && s.writer != expectedWriter) return true;
+            }
+            closeSession(s);
+            return true;
+        }
+        synchronized (s.senderLock) {
+            if (s.sessionClosed) return false;
+            if (expectedWriter != null && s.writer != expectedWriter) return true;
+            if (!s.detached) {
+                s.detached = true;
+                s.bridgeWritable = false;
+                s.detachDeadlineMs = System.currentTimeMillis() + s.graceMs;
+                s.senderLock.notifyAll();
+            }
+        }
         return true;
     }
 
@@ -733,6 +878,18 @@ public final class NoOneMuxEngine implements Runnable {
             }
             if (plain.length < 4) { closeSession(s); return false; }
             byte[] ntlvIn = slice(plain, 4, plain.length - 4);
+            Map reqMap = coreDecodeMap(ntlvIn);
+            if (reqMap != null) {
+                String op = stringValue(reqMap.get("op"));
+                if ("bind_open".equals(op)) {
+                    handleBindOpen(s, plain, reqMap);
+                    return true;
+                }
+                if ("bind_close".equals(op)) {
+                    handleBindClose(s, plain, reqMap);
+                    return true;
+                }
+            }
             Object[] out = new Object[2];
             if (!core.equals(new Object[]{"_handle_stream0_rpc", ntlvIn, out}) || !(out[0] instanceof byte[])) {
                 closeSession(s);
@@ -750,6 +907,10 @@ public final class NoOneMuxEngine implements Runnable {
     }
 
     private void handleStreamOpen(NoOneMuxEngine s, long sid, byte[] payload) {
+        if (sid == 0L || (sid & 1L) != 1L) {
+            sendResetRaw(s, sid, ERR_PROTOCOL, "client stream id must be odd");
+            return;
+        }
         if (payload == null || payload.length < 1) {
             sendResetRaw(s, sid, ERR_PROTOCOL, "empty open payload");
             return;
@@ -759,6 +920,10 @@ public final class NoOneMuxEngine implements Runnable {
             openTunnelStream(s, sid, payload);
         } else if (targetType == 0x00) {
             openGenericStream(s, sid, payload);
+        } else if (targetType == 0x02) {
+            openPtyStream(s, sid, payload);
+        } else if (targetType == 0x03) {
+            openUdpStream(s, sid, payload);
         } else {
             sendResetRaw(s, sid, ERR_PROTOCOL, "unknown target type: " + targetType);
         }
@@ -915,6 +1080,10 @@ public final class NoOneMuxEngine implements Runnable {
                 return;
             }
         }
+        if (st.isUdp) {
+            handleUdpInboundData(s, st, data, fin);
+            return;
+        }
         if (st.isTunnel) {
             synchronized (st) {
                 if (st.streamClosed) return;
@@ -929,6 +1098,21 @@ public final class NoOneMuxEngine implements Runnable {
                 if (fin) st.remoteFin = true;
             }
             postSelectorCmd(s, CMD_WRITE, st);
+            return;
+        }
+        if (st.isPty) {
+            synchronized (st) {
+                if (st.streamClosed) return;
+                st.lastActivityMs = System.currentTimeMillis();
+                if (st.recvInFlight + data.length > st.recvWindow) {
+                    abortStreamLocal(s, st, true, ERR_WINDOW_VIOLATION, "receive window exceeded");
+                    return;
+                }
+                st.recvInFlight += data.length;
+                if (data.length > 0) st.downQueue.add(data);
+                if (fin) st.remoteFin = true;
+                st.notifyAll();
+            }
             return;
         }
         try {
@@ -1003,7 +1187,12 @@ public final class NoOneMuxEngine implements Runnable {
         synchronized (st) {
             if (st.streamClosed) return;
             st.remoteFin = true;
-            if (!st.isTunnel) st.notifyAll();
+            if (!st.isTunnel || st.isPty) st.notifyAll();
+        }
+        if (st.isPty) return;
+        if (st.isUdp) {
+            abortStreamLocal(s, st, false, 0, null);
+            return;
         }
         if (st.isTunnel) {
             postSelectorCmd(s, CMD_SHUTDOWN_OUT, st);
@@ -1054,7 +1243,7 @@ public final class NoOneMuxEngine implements Runnable {
     private void runDnsWorkerLoop(NoOneMuxEngine s) {
         try {
             while (!s.sessionClosed) {
-                NoOneMuxEngine st = null;
+                Object qItem = null;
                 synchronized (s.dnsLock) {
                     if (s.dnsQueue.isEmpty()) {
                         s.dnsIdleWorkers++;
@@ -1062,8 +1251,13 @@ public final class NoOneMuxEngine implements Runnable {
                         s.dnsIdleWorkers--;
                         if (s.dnsQueue.isEmpty()) return;
                     }
-                    st = (NoOneMuxEngine) s.dnsQueue.removeFirst();
+                    qItem = s.dnsQueue.removeFirst();
                 }
+                if (qItem instanceof Object[]) {
+                    resolveUdpDns(s, (Object[]) qItem);
+                    continue;
+                }
+                NoOneMuxEngine st = (NoOneMuxEngine) qItem;
                 if (st == null || st.streamClosed || s.sessionClosed) continue;
                 if (System.currentTimeMillis() >= st.connectDeadlineMs) {
                     abortStreamLocal(s, st, true, ERR_CONNECT_TIMEOUT, "connect timeout during dns");
@@ -1134,9 +1328,22 @@ public final class NoOneMuxEngine implements Runnable {
                     while (it.hasNext()) {
                         SelectionKey key = (SelectionKey) it.next();
                         it.remove();
-                        NoOneMuxEngine st = (NoOneMuxEngine) key.attachment();
+                        Object att = key.attachment();
+                        if (att instanceof Object[]) {
+                            if (key.isValid() && key.isAcceptable()) {
+                                handleReverseAccept(s, (Object[]) att, key);
+                            }
+                            continue;
+                        }
+                        NoOneMuxEngine st = (NoOneMuxEngine) att;
                         if (st == null || st.streamClosed || !key.isValid()) {
                             closeChannelOnSelector(st);
+                            continue;
+                        }
+                        if (st.isUdp) {
+                            if (key.isValid() && key.isReadable()) {
+                                handleUdpChannelRead(s, st, key);
+                            }
                             continue;
                         }
                         if (key.isConnectable()) handleFinishConnect(s, st, key);
@@ -1170,6 +1377,50 @@ public final class NoOneMuxEngine implements Runnable {
         Object[] cmd;
         while ((cmd = (Object[]) s.selectorCmds.poll()) != null) {
             int type = ((Integer) cmd[0]).intValue();
+            if (type == CMD_BIND_REG) {
+                Object[] bindEntry = (Object[]) cmd[1];
+                if (bindEntry != null && bindEntry[1] instanceof ServerSocketChannel) {
+                    ServerSocketChannel ssc = (ServerSocketChannel) bindEntry[1];
+                    try {
+                        if (!s.sessionClosed && s.selector != null && s.selector.isOpen() && ssc.isOpen()) {
+                            bindEntry[2] = ssc.register(s.selector, SelectionKey.OP_ACCEPT, bindEntry);
+                        } else {
+                            try { ssc.close(); } catch (Throwable ignored) {}
+                        }
+                    } catch (Throwable t) {
+                        try { ssc.close(); } catch (Throwable ignored) {}
+                    }
+                }
+                continue;
+            }
+            if (type == CMD_BIND_CLOSE) {
+                Object[] bindEntry = (Object[]) cmd[1];
+                if (bindEntry != null) {
+                    if (bindEntry[2] instanceof SelectionKey) {
+                        try { ((SelectionKey) bindEntry[2]).cancel(); } catch (Throwable ignored) {}
+                        bindEntry[2] = null;
+                    }
+                    if (bindEntry[1] instanceof ServerSocketChannel) {
+                        try { ((ServerSocketChannel) bindEntry[1]).close(); } catch (Throwable ignored) {}
+                    }
+                }
+                continue;
+            }
+            if (type == CMD_RESUME_ALL) {
+                List snap;
+                synchronized (s.streams) { snap = new ArrayList(s.streams.values()); }
+                for (int i = 0; i < snap.size(); i++) {
+                    NoOneMuxEngine st = (NoOneMuxEngine) snap.get(i);
+                    if (st != null && !st.streamClosed && st.connected && !st.localFinQueued
+                            && st.selectionKey != null && st.selectionKey.isValid() && st.readPaused) {
+                        if (canResumeRead(s, st)) {
+                            st.readPaused = false;
+                            addInterestOp(st.selectionKey, SelectionKey.OP_READ);
+                        }
+                    }
+                }
+                continue;
+            }
             NoOneMuxEngine st = (NoOneMuxEngine) cmd[1];
             if (type == CMD_CLOSE) {
                 closeChannelOnSelector(st);
@@ -1179,7 +1430,11 @@ public final class NoOneMuxEngine implements Runnable {
                 closeChannelOnSelector(st);
                 continue;
             }
-            if (type == CMD_CONNECT) {
+            if (type == CMD_UDP_OPEN) {
+                startUdpOnSelector(s, st);
+            } else if (type == CMD_UDP_SEND) {
+                flushUdpSendQueue(s, st);
+            } else if (type == CMD_CONNECT) {
                 startConnectOnSelector(s, st);
             } else if (type == CMD_WRITE) {
                 if (st.connected && st.selectionKey != null && st.selectionKey.isValid()) {
@@ -1397,9 +1652,19 @@ public final class NoOneMuxEngine implements Runnable {
             }
             return;
         }
-        if (shouldPause || upBytes >= STREAM_UP_HIGH || s.totalUpQueuedBytes >= SESSION_UP_HIGH) {
+        if (shouldPause || upBytes >= STREAM_UP_HIGH || s.totalUpQueuedBytes >= SESSION_UP_HIGH
+                || isDetachedBufferFull(s)) {
             st.readPaused = true;
             removeInterestOp(key, SelectionKey.OP_READ);
+        }
+    }
+
+    private boolean isDetachedBufferFull(NoOneMuxEngine s) {
+        if (!s.detached) return false;
+        synchronized (s.senderLock) {
+            if (!s.detached) return false;
+            return (s.totalUpQueuedBytes + s.downRingBytes) >= RETRANSMIT_MAX_BYTES
+                    || (s.totalUpQueuedFrames + s.downRing.size()) >= RETRANSMIT_MAX_FRAMES;
         }
     }
 
@@ -1420,6 +1685,10 @@ public final class NoOneMuxEngine implements Runnable {
             if (st.sendWindow <= 0L) return false;
         }
         synchronized (s.senderLock) {
+            if (s.detached && ((s.totalUpQueuedBytes + s.downRingBytes) >= RETRANSMIT_MAX_BYTES
+                    || (s.totalUpQueuedFrames + s.downRing.size()) >= RETRANSMIT_MAX_FRAMES)) {
+                return false;
+            }
             return st.upQueuedBytes <= STREAM_UP_LOW && s.totalUpQueuedBytes <= SESSION_UP_LOW;
         }
     }
@@ -1472,6 +1741,9 @@ public final class NoOneMuxEngine implements Runnable {
         SocketChannel ch = st.socketChannel;
         st.socketChannel = null;
         closeSocketQuiet(ch);
+        DatagramChannel dc = st.udpChannel;
+        st.udpChannel = null;
+        if (dc != null) { try { dc.close(); } catch (Throwable ignored) {} }
     }
 
     private static void closeSocketQuiet(SocketChannel ch) {
@@ -1510,6 +1782,7 @@ public final class NoOneMuxEngine implements Runnable {
             st.upQueue.addLast(chunk);
             st.upQueuedBytes += chunk.length;
             s.totalUpQueuedBytes += chunk.length;
+            s.totalUpQueuedFrames++;
             if (!st.inActiveUp) {
                 st.inActiveUp = true;
                 s.activeUpStreams.addLast(st);
@@ -1524,6 +1797,7 @@ public final class NoOneMuxEngine implements Runnable {
         synchronized (s.senderLock) {
             if (s.sessionClosed) return;
             st.upQueue.addLast(FIN_MARKER);
+            s.totalUpQueuedFrames++;
             if (!st.inActiveUp) {
                 st.inActiveUp = true;
                 s.activeUpStreams.addLast(st);
@@ -1538,22 +1812,56 @@ public final class NoOneMuxEngine implements Runnable {
         ByteArrayOutputStream coalesceBuf = new ByteArrayOutputStream(32768);
         try {
             while (!s.sessionClosed) {
+                boolean graceExpired = false;
                 synchronized (s.senderLock) {
-                    while (!s.sessionClosed && (!s.bridgeWritable || (s.controlQueue.isEmpty() && s.activeUpStreams.isEmpty()))) {
+                    while (!s.sessionClosed) {
+                        if (s.detached && s.detachDeadlineMs > 0L && System.currentTimeMillis() >= s.detachDeadlineMs) {
+                            graceExpired = true;
+                            break;
+                        }
+                        if (s.bridgeWritable && (!s.pendingReplay.isEmpty() || !s.controlQueue.isEmpty() || !s.activeUpStreams.isEmpty())) {
+                            break;
+                        }
                         try { s.senderLock.wait(250L); } catch (InterruptedException ignored) {}
                     }
                     if (s.sessionClosed) return;
                 }
+                if (graceExpired) {
+                    closeSession(s);
+                    return;
+                }
                 boolean coalesce = s.peerCoalesce;
                 boolean deferredFlush = false;
+                boolean writeBroken = false;
                 coalesceBuf.reset();
 
-                // 1. Drain high-priority controlQueue first
+                // 0. Drain pendingReplay frames from duplex_rebind first (already sealed with e2cSeq)
+                while (!s.sessionClosed) {
+                    byte[] rWire = null;
+                    boolean hasMore;
+                    synchronized (s.senderLock) {
+                        if (!s.bridgeWritable || s.pendingReplay.isEmpty()) break;
+                        rWire = (byte[]) s.pendingReplay.removeFirst();
+                        hasMore = !s.pendingReplay.isEmpty() || !s.controlQueue.isEmpty() || !s.activeUpStreams.isEmpty();
+                    }
+                    if (!muxWrite(s, rWire, !hasMore)) {
+                        synchronized (s.senderLock) {
+                            if (!s.sessionClosed) s.pendingReplay.addFirst(rWire);
+                        }
+                        if (!handleBridgeWriteFailure(s)) return;
+                        writeBroken = true;
+                        break;
+                    }
+                    deferredFlush = hasMore;
+                }
+                if (writeBroken) continue;
+
+                // 1. Drain high-priority controlQueue
                 while (!s.sessionClosed) {
                     Object[] ctrl = null;
                     boolean hasMore;
                     synchronized (s.senderLock) {
-                        if (!s.bridgeWritable || s.controlQueue.isEmpty()) break;
+                        if (!s.bridgeWritable || !s.pendingReplay.isEmpty() || s.controlQueue.isEmpty()) break;
                         ctrl = (Object[]) s.controlQueue.removeFirst();
                         hasMore = !s.controlQueue.isEmpty() || !s.activeUpStreams.isEmpty();
                     }
@@ -1569,15 +1877,24 @@ public final class NoOneMuxEngine implements Runnable {
                     if (wire == null) { closeSession(s); return; }
                     if (coalesce) {
                         if (coalesceBuf.size() > 0 && coalesceBuf.size() + wire.length > COALESCE_MAX_BYTES) {
-                            if (!muxWrite(s, coalesceBuf.toByteArray(), true)) { closeSession(s); return; }
+                            if (!muxWrite(s, coalesceBuf.toByteArray(), true)) {
+                                if (!handleBridgeWriteFailure(s)) return;
+                                writeBroken = true;
+                                break;
+                            }
                             coalesceBuf.reset();
                         }
                         coalesceBuf.write(wire, 0, wire.length);
                     } else {
-                        if (!muxWrite(s, wire, !hasMore)) { closeSession(s); return; }
+                        if (!muxWrite(s, wire, !hasMore)) {
+                            if (!handleBridgeWriteFailure(s)) return;
+                            writeBroken = true;
+                            break;
+                        }
                         deferredFlush = hasMore;
                     }
                 }
+                if (writeBroken) continue;
 
                 // 2. Data time-slice: up to 2ms or 512 KiB before re-checking controlQueue
                 long startNs = System.nanoTime();
@@ -1588,13 +1905,14 @@ public final class NoOneMuxEngine implements Runnable {
                     boolean wakeRead = false;
                     boolean hasMore;
                     synchronized (s.senderLock) {
-                        if (!s.bridgeWritable || !s.controlQueue.isEmpty() || s.activeUpStreams.isEmpty()) break;
+                        if (!s.bridgeWritable || !s.pendingReplay.isEmpty() || !s.controlQueue.isEmpty() || s.activeUpStreams.isEmpty()) break;
                         st = (NoOneMuxEngine) s.activeUpStreams.removeFirst();
                         if (st.upQueue.isEmpty()) {
                             st.inActiveUp = false;
                             continue;
                         }
                         item = st.upQueue.removeFirst();
+                        if (s.totalUpQueuedFrames > 0) s.totalUpQueuedFrames--;
                         if (item instanceof byte[]) {
                             int len = ((byte[]) item).length;
                             st.upQueuedBytes = Math.max(0L, st.upQueuedBytes - len);
@@ -1639,19 +1957,31 @@ public final class NoOneMuxEngine implements Runnable {
                     boolean sliceContinues = hasMore && batchBytes < BATCH_BYTE_CAP && (System.nanoTime() - startNs < BATCH_SLICE_NS);
                     if (coalesce) {
                         if (coalesceBuf.size() > 0 && coalesceBuf.size() + wire.length > COALESCE_MAX_BYTES) {
-                            if (!muxWrite(s, coalesceBuf.toByteArray(), true)) { closeSession(s); return; }
+                            if (!muxWrite(s, coalesceBuf.toByteArray(), true)) {
+                                if (!handleBridgeWriteFailure(s)) return;
+                                writeBroken = true;
+                                break;
+                            }
                             coalesceBuf.reset();
                         }
                         coalesceBuf.write(wire, 0, wire.length);
                     } else {
-                        if (!muxWrite(s, wire, !sliceContinues)) { closeSession(s); return; }
+                        if (!muxWrite(s, wire, !sliceContinues)) {
+                            if (!handleBridgeWriteFailure(s)) return;
+                            writeBroken = true;
+                            break;
+                        }
                         deferredFlush = sliceContinues;
                     }
                     if (!sliceContinues && !hasMore) break;
                     if (System.nanoTime() - startNs >= BATCH_SLICE_NS) break;
                 }
+                if (writeBroken) continue;
                 if (coalesce && coalesceBuf.size() > 0) {
-                    if (!muxWrite(s, coalesceBuf.toByteArray(), true)) { closeSession(s); return; }
+                    if (!muxWrite(s, coalesceBuf.toByteArray(), true)) {
+                        if (!handleBridgeWriteFailure(s)) return;
+                        continue;
+                    }
                     coalesceBuf.reset();
                 } else if (deferredFlush) {
                     muxFlush(s);
@@ -1664,6 +1994,36 @@ public final class NoOneMuxEngine implements Runnable {
         }
     }
 
+    private boolean handleBridgeWriteFailure(NoOneMuxEngine s) {
+        if (!s.isDuplexSession || s.graceMs <= 0L) {
+            closeSession(s);
+            return false;
+        }
+        synchronized (s.senderLock) {
+            if (s.sessionClosed) return false;
+            if (!s.detached) {
+                s.detached = true;
+                s.bridgeWritable = false;
+                s.detachDeadlineMs = System.currentTimeMillis() + s.graceMs;
+                s.senderLock.notifyAll();
+            }
+        }
+        return true;
+    }
+
+    private void recordDownRing(NoOneMuxEngine s, long seq, byte[] wire) {
+        if (!s.isDuplexSession || s.graceMs <= 0L || wire == null) return;
+        synchronized (s.senderLock) {
+            if (s.sessionClosed) return;
+            s.downRing.addLast(new Object[]{new Long(seq), wire});
+            s.downRingBytes += wire.length;
+            while (s.downRing.size() > RETRANSMIT_MAX_FRAMES || s.downRingBytes > RETRANSMIT_MAX_BYTES) {
+                Object[] old = (Object[]) s.downRing.removeFirst();
+                s.downRingBytes = Math.max(0L, s.downRingBytes - ((byte[]) old[1]).length);
+            }
+        }
+    }
+
     private byte[] packStatefulBytes(NoOneMuxEngine s, int mode, int flags, long sid, byte[] plain) {
         if (plain == null) plain = new byte[0];
         int plen = plain.length;
@@ -1672,7 +2032,8 @@ public final class NoOneMuxEngine implements Runnable {
         writeBE32(wire, 1, (int) sid);
         writeBE32(wire, 5, plen);
         byte[] nonce = new byte[12];
-        computeNonce(s.e2cIv, s.e2cSeq++, nonce);
+        long seq = s.e2cSeq++;
+        computeNonce(s.e2cIv, seq, nonce);
         try {
             if (plen > 0) {
                 byte[] iv = new byte[16];
@@ -1686,6 +2047,7 @@ public final class NoOneMuxEngine implements Runnable {
             s.e2cMac.update(wire, 0, 9 + plen);
             byte[] tag = s.e2cMac.doFinal();
             System.arraycopy(tag, 0, wire, 9 + plen, 16);
+            recordDownRing(s, seq, wire);
             return wire;
         } catch (Throwable t) {
             return null;
@@ -2374,8 +2736,20 @@ public final class NoOneMuxEngine implements Runnable {
                         s.totalUpQueuedBytes = Math.max(0L, s.totalUpQueuedBytes - st.upQueuedBytes);
                         st.upQueuedBytes = 0L;
                     }
+                    s.totalUpQueuedFrames = Math.max(0, s.totalUpQueuedFrames - st.upQueue.size());
                     st.upQueue.clear();
                 }
+            }
+            if (st.isPty) {
+                Process pp = st.ptyProc;
+                st.ptyProc = null;
+                if (pp != null) { try { pp.destroy(); } catch (Throwable ignored) {} }
+                OutputStream pos = st.ptyStdin;
+                st.ptyStdin = null;
+                if (pos != null) { try { pos.close(); } catch (Throwable ignored) {} }
+            }
+            if (st.isUdp) {
+                postSelectorCmd(s, CMD_CLOSE, st);
             }
             cleanupFiles(st);
         }
@@ -2433,12 +2807,30 @@ public final class NoOneMuxEngine implements Runnable {
         for (int i = 0; i < closing.size(); i++) {
             NoOneMuxEngine st = (NoOneMuxEngine) closing.get(i);
             synchronized (st) { st.streamClosed = true; st.notifyAll(); }
+            Process pp = st.ptyProc;
+            st.ptyProc = null;
+            if (pp != null) { try { pp.destroy(); } catch (Throwable ignored) {} }
             cleanupFiles(st);
+        }
+        List binds;
+        synchronized (s.reverseBinds) {
+            binds = new ArrayList(s.reverseBinds.values());
+            s.reverseBinds.clear();
+        }
+        for (int i = 0; i < binds.size(); i++) {
+            Object[] be = (Object[]) binds.get(i);
+            if (be != null && be[1] instanceof ServerSocketChannel) {
+                try { ((ServerSocketChannel) be[1]).close(); } catch (Throwable ignored) {}
+            }
         }
         synchronized (s.senderLock) {
             s.controlQueue.clear();
             s.activeUpStreams.clear();
+            s.pendingReplay.clear();
+            s.downRing.clear();
+            s.downRingBytes = 0L;
             s.totalUpQueuedBytes = 0L;
+            s.totalUpQueuedFrames = 0;
             s.senderLock.notifyAll();
         }
         synchronized (s.dnsLock) {
@@ -2706,5 +3098,822 @@ public final class NoOneMuxEngine implements Runnable {
             out[i * 2 + 1] = chars[data[off + i] & 15];
         }
         return new String(out);
+    }
+
+    // ==================== D4 Reverse Bind (StreamID=0 UnaryRPC + ServerSocketChannel) ====================
+
+    private void handleBindOpen(NoOneMuxEngine s, byte[] plain4, Map req) {
+        long bindId = longValue(req.get("bind_id"), 0L);
+        String bindHost = stringValue(req.get("bind_host")).trim();
+        if (bindHost.length() == 0) bindHost = "0.0.0.0";
+        int bindPort = (int) longValue(req.get("bind_port"), 0L);
+        boolean singleAccept = boolValue(req.get("single_accept"), false);
+        Map ack = new LinkedHashMap();
+        ack.put("op", "bind_ack");
+        ack.put("bind_id", new Long(bindId));
+        if (bindId <= 0L || bindPort < 0 || bindPort > 65535) {
+            ack.put("status", "error");
+            ack.put("ok", Boolean.FALSE);
+            ack.put("bound_port", new Integer(0));
+            ack.put("error_code", "invalid_argument");
+            ack.put("error_message", "invalid bind_id or bind_port");
+            sendBindUnaryAck(s, plain4, ack, true);
+            return;
+        }
+        ServerSocketChannel ssc = null;
+        try {
+            InetAddress addr = InetAddress.getByName(bindHost);
+            ssc = ServerSocketChannel.open();
+            ssc.configureBlocking(false);
+            try { ssc.socket().setReuseAddress(true); } catch (Throwable ignored) {}
+            ssc.socket().bind(new InetSocketAddress(addr, bindPort));
+            int boundPort = ssc.socket().getLocalPort();
+            Object[] entry = new Object[]{new Long(bindId), ssc, null, Boolean.valueOf(singleAccept), bindHost, new Integer(boundPort)};
+            Object[] replaced;
+            synchronized (s.reverseBinds) {
+                if (s.sessionClosed) {
+                    try { ssc.close(); } catch (Throwable ignored) {}
+                    return;
+                }
+                replaced = (Object[]) s.reverseBinds.put(new Long(bindId), entry);
+            }
+            if (replaced != null) {
+                s.selectorCmds.add(new Object[]{new Integer(CMD_BIND_CLOSE), replaced});
+            }
+            s.selectorCmds.add(new Object[]{new Integer(CMD_BIND_REG), entry});
+            Selector sel = s.selector;
+            if (sel != null) sel.wakeup();
+
+            ack.put("status", "ok");
+            ack.put("ok", Boolean.TRUE);
+            ack.put("bound_host", bindHost);
+            ack.put("bound_port", new Integer(boundPort));
+            sendBindUnaryAck(s, plain4, ack, false);
+        } catch (Throwable t) {
+            if (ssc != null) { try { ssc.close(); } catch (Throwable ignored) {} }
+            ack.put("status", "error");
+            ack.put("ok", Boolean.FALSE);
+            ack.put("bound_port", new Integer(0));
+            ack.put("error_code", "bind_failed");
+            ack.put("error_message", describeThrowable(t));
+            sendBindUnaryAck(s, plain4, ack, true);
+        }
+    }
+
+    private void handleBindClose(NoOneMuxEngine s, byte[] plain4, Map req) {
+        long bindId = longValue(req.get("bind_id"), 0L);
+        Object[] removed;
+        synchronized (s.reverseBinds) {
+            removed = (Object[]) s.reverseBinds.remove(new Long(bindId));
+        }
+        if (removed != null) {
+            s.selectorCmds.add(new Object[]{new Integer(CMD_BIND_CLOSE), removed});
+            Selector sel = s.selector;
+            if (sel != null) sel.wakeup();
+        }
+        Map ack = new LinkedHashMap();
+        ack.put("status", "ok");
+        ack.put("op", "bind_ack");
+        ack.put("bind_id", new Long(bindId));
+        ack.put("ok", Boolean.TRUE);
+        ack.put("closed", Boolean.TRUE);
+        sendBindUnaryAck(s, plain4, ack, false);
+    }
+
+    private void sendBindUnaryAck(NoOneMuxEngine s, byte[] plain4, Map ack, boolean isErr) {
+        byte[] ntlvOut = coreEncodeNTLV(ack);
+        if (ntlvOut == null) return;
+        byte[] resp = new byte[4 + ntlvOut.length];
+        System.arraycopy(plain4, 0, resp, 0, 4);
+        System.arraycopy(ntlvOut, 0, resp, 4, ntlvOut.length);
+        enqueueControl(s, MODE_UNARY, SESS_FLAG_RESPONSE | (isErr ? SESS_FLAG_ERROR : 0), 0L, resp);
+    }
+
+    private void handleReverseAccept(NoOneMuxEngine s, Object[] bindEntry, SelectionKey key) {
+        long bindId = ((Long) bindEntry[0]).longValue();
+        ServerSocketChannel ssc = (ServerSocketChannel) bindEntry[1];
+        boolean singleAccept = Boolean.TRUE.equals(bindEntry[3]);
+        SocketChannel accepted = null;
+        try {
+            accepted = ssc.accept();
+            if (accepted == null) return;
+            accepted.configureBlocking(false);
+            try { accepted.socket().setTcpNoDelay(true); } catch (Throwable ignored) {}
+            InetSocketAddress remote = (InetSocketAddress) accepted.socket().getRemoteSocketAddress();
+            byte[] peerIp = (remote != null && remote.getAddress() != null) ? remote.getAddress().getAddress() : new byte[4];
+            int peerPort = remote != null ? remote.getPort() : 0;
+            int atyp = peerIp.length == 16 ? 4 : 1;
+            if (peerIp.length != 4 && peerIp.length != 16) peerIp = new byte[4];
+
+            NoOneMuxEngine st;
+            long sid;
+            synchronized (s.streams) {
+                if (s.sessionClosed) { closeSocketQuiet(accepted); return; }
+                int adminCount = s.streams.size() - s.tunnelStreamCount;
+                int freeForTunnel = s.maxTotalStreams - Math.max(adminCount, s.reservedAdminStreams);
+                if (s.streams.size() >= s.maxTotalStreams || s.tunnelStreamCount >= s.maxTunnelStreams
+                        || s.tunnelStreamCount >= freeForTunnel
+                        || (s.sessionAllocatedRecvBuf + s.initialWindowBytes > s.sessionBufferBytes)) {
+                    closeSocketQuiet(accepted);
+                    return;
+                }
+                int sidAttempts = 0;
+                do {
+                    sid = s.nextReverseStreamId;
+                    s.nextReverseStreamId += 2L;
+                    if (s.nextReverseStreamId > 0xffffffffL || s.nextReverseStreamId <= 0L) s.nextReverseStreamId = 2L;
+                    sidAttempts++;
+                } while (s.streams.containsKey(new Long(sid)) && sidAttempts <= s.maxTotalStreams + 1);
+                if (s.streams.containsKey(new Long(sid))) {
+                    closeSocketQuiet(accepted);
+                    return;
+                }
+                st = new NoOneMuxEngine(this, s, ROLE_STREAM);
+                st.streamId = sid;
+                st.isTunnel = true;
+                st.connected = true;
+                st.sendWindow = s.initialWindowBytes;
+                st.recvWindow = s.initialWindowBytes;
+                st.upQueue = new LinkedList();
+                st.downQueue = new LinkedList();
+                st.lastActivityMs = System.currentTimeMillis();
+                st.socketChannel = accepted;
+                st.selectionKey = accepted.register(s.selector, SelectionKey.OP_READ, st);
+                s.streams.put(new Long(sid), st);
+                s.tunnelStreamCount++;
+                s.sessionAllocatedRecvBuf += s.initialWindowBytes;
+            }
+            byte[] openPayload = new byte[1 + 4 + 1 + peerIp.length + 2];
+            openPayload[0] = 0x04;
+            writeBE32(openPayload, 1, (int) bindId);
+            openPayload[5] = (byte) atyp;
+            System.arraycopy(peerIp, 0, openPayload, 6, peerIp.length);
+            writeBE16(openPayload, 6 + peerIp.length, peerPort);
+            enqueueControl(s, MODE_OPEN, SESS_FLAG_RESPONSE, sid, openPayload);
+
+            if (singleAccept) {
+                synchronized (s.reverseBinds) { s.reverseBinds.remove(new Long(bindId)); }
+                try { key.cancel(); } catch (Throwable ignored) {}
+                bindEntry[2] = null;
+                try { ssc.close(); } catch (Throwable ignored) {}
+            }
+        } catch (Throwable t) {
+            closeSocketQuiet(accepted);
+        }
+    }
+
+    // ==================== D4 UDP Tunnel (StreamTargetUDPTunnel = 0x03) ====================
+
+    private void openUdpStream(NoOneMuxEngine s, long sid, byte[] p) {
+        if (p.length != 8) { sendResetRaw(s, sid, ERR_PROTOCOL, "invalid UDP open length"); return; }
+        int ver = p[1] & 255;
+        int family = p[2] & 255;
+        long idleTimeoutMs = readBE32(p, 4) & 0xffffffffL;
+        if (ver != 1 || (family != 0 && family != 4 && family != 6)) {
+            sendResetRaw(s, sid, ERR_INVALID_ARG, "invalid UDP open arguments");
+            return;
+        }
+        NoOneMuxEngine st;
+        synchronized (s.streams) {
+            if (s.sessionClosed) return;
+            if (s.streams.containsKey(new Long(sid))) { sendResetRaw(s, sid, ERR_PROTOCOL, "duplicate stream id"); return; }
+            int adminCount = s.streams.size() - s.tunnelStreamCount;
+            int freeForTunnel = s.maxTotalStreams - Math.max(adminCount, s.reservedAdminStreams);
+            if (s.streams.size() >= s.maxTotalStreams || s.tunnelStreamCount >= s.maxTunnelStreams
+                    || s.tunnelStreamCount >= freeForTunnel) {
+                sendResetRaw(s, sid, ERR_STREAM_LIMIT, "tunnel stream limit reached");
+                return;
+            }
+            if (s.sessionAllocatedRecvBuf + s.initialWindowBytes > s.sessionBufferBytes) {
+                sendResetRaw(s, sid, ERR_BUSY, "session receive buffer budget exhausted");
+                return;
+            }
+            st = new NoOneMuxEngine(this, s, ROLE_STREAM);
+            st.streamId = sid;
+            st.isTunnel = true;
+            st.isUdp = true;
+            st.sendWindow = s.initialWindowBytes;
+            st.recvWindow = s.initialWindowBytes;
+            st.upQueue = new LinkedList();
+            st.downQueue = new LinkedList();
+            st.udpInAccum = new ByteArrayOutputStream();
+            st.udpSendQueue = new LinkedList();
+            st.lastActivityMs = System.currentTimeMillis();
+            st.idleTimeoutMs = idleTimeoutMs;
+            st.targetFamily = family;
+            s.streams.put(new Long(sid), st);
+            s.tunnelStreamCount++;
+            s.sessionAllocatedRecvBuf += s.initialWindowBytes;
+        }
+        postSelectorCmd(s, CMD_UDP_OPEN, st);
+    }
+
+    private void startUdpOnSelector(NoOneMuxEngine s, NoOneMuxEngine st) {
+        if (st.streamClosed || s.sessionClosed) return;
+        DatagramChannel dc = null;
+        try {
+            dc = DatagramChannel.open();
+            dc.configureBlocking(false);
+            dc.socket().bind(new InetSocketAddress(0));
+            st.udpChannel = dc;
+            st.selectionKey = dc.register(s.selector, SelectionKey.OP_READ, st);
+            st.connected = true;
+            st.lastActivityMs = System.currentTimeMillis();
+            enqueueControl(s, MODE_OPEN, SESS_FLAG_RESPONSE, st.streamId, new byte[0]);
+        } catch (Throwable t) {
+            if (dc != null) { try { dc.close(); } catch (Throwable ignored) {} }
+            st.udpChannel = null;
+            st.selectionKey = null;
+            abortStreamLocal(s, st, true, mapIoError(t), describeThrowable(t));
+        }
+    }
+
+    private void handleUdpInboundData(NoOneMuxEngine s, NoOneMuxEngine st, byte[] data, boolean fin) {
+        List readyPackets = null;
+        int consumedForWin = 0;
+        synchronized (st) {
+            if (st.streamClosed) return;
+            st.lastActivityMs = System.currentTimeMillis();
+            if (st.recvInFlight + data.length > st.recvWindow) {
+                abortStreamLocal(s, st, true, ERR_WINDOW_VIOLATION, "receive window exceeded");
+                return;
+            }
+            if (data.length > 0) {
+                st.udpInAccum.write(data, 0, data.length);
+            }
+            byte[] buf = st.udpInAccum.toByteArray();
+            int off = 0;
+            while (off < buf.length) {
+                int atyp = buf[off] & 255;
+                int addrOff = off + 1;
+                int addrLen;
+                if (atyp == 1) {
+                    addrLen = 4;
+                } else if (atyp == 4) {
+                    addrLen = 16;
+                } else if (atyp == 3) {
+                    if (addrOff >= buf.length) break;
+                    addrLen = buf[addrOff] & 255;
+                    addrOff++;
+                } else {
+                    abortStreamLocal(s, st, true, ERR_PROTOCOL, "invalid UDP atyp: " + atyp);
+                    return;
+                }
+                if (buf.length - addrOff < addrLen + 4) break;
+                int port = readBE16(buf, addrOff + addrLen);
+                int plen = readBE16(buf, addrOff + addrLen + 2);
+                if (buf.length - (addrOff + addrLen + 4) < plen) break;
+                byte[] addrBytes = slice(buf, addrOff, addrLen);
+                byte[] payload = slice(buf, addrOff + addrLen + 4, plen);
+                if (readyPackets == null) readyPackets = new ArrayList();
+                readyPackets.add(new Object[]{new Integer(atyp), addrBytes, new Integer(port), payload});
+                off = addrOff + addrLen + 4 + plen;
+            }
+            if (off > 0) {
+                int rem = buf.length - off;
+                st.udpInAccum.reset();
+                if (rem > 0) st.udpInAccum.write(buf, off, rem);
+                consumedForWin = off;
+            }
+            st.recvInFlight = st.udpInAccum.size();
+            if (fin) st.remoteFin = true;
+        }
+        if (consumedForWin > 0) {
+            int credit = 0;
+            synchronized (st) {
+                st.unackedRecvBytes += consumedForWin;
+                if (!st.remoteFin && st.unackedRecvBytes >= 65536) {
+                    credit = st.unackedRecvBytes;
+                    st.unackedRecvBytes = 0;
+                }
+            }
+            if (credit > 0) {
+                byte[] win = new byte[4];
+                writeBE32(win, 0, credit);
+                enqueueControl(s, MODE_WINDOW, SESS_FLAG_RESPONSE, st.streamId, win);
+            }
+        }
+        if (readyPackets != null) {
+            for (int i = 0; i < readyPackets.size(); i++) {
+                Object[] pkt = (Object[]) readyPackets.get(i);
+                int atyp = ((Integer) pkt[0]).intValue();
+                byte[] addrBytes = (byte[]) pkt[1];
+                int port = ((Integer) pkt[2]).intValue();
+                byte[] payload = (byte[]) pkt[3];
+                if (port < 1 || port > 65535) continue;
+                if (atyp == 1 || atyp == 4) {
+                    try {
+                        InetAddress dst = InetAddress.getByAddress(addrBytes);
+                        if (checkPolicyAllowed(s.policySnapshot, dst.getHostAddress(), addrBytes, port)) {
+                            synchronized (st.udpSendQueue) {
+                                st.udpSendQueue.addLast(new Object[]{dst, new Integer(port), payload});
+                            }
+                            postSelectorCmd(s, CMD_UDP_SEND, st);
+                        }
+                    } catch (Throwable ignored) {}
+                } else if (atyp == 3) {
+                    String host = utf8String(addrBytes, 0, addrBytes.length);
+                    InetAddress cached = null;
+                    synchronized (s.udpDnsCache) { cached = (InetAddress) s.udpDnsCache.get(host); }
+                    if (cached != null) {
+                        if (checkPolicyAllowed(s.policySnapshot, host, cached.getAddress(), port)) {
+                            synchronized (st.udpSendQueue) {
+                                st.udpSendQueue.addLast(new Object[]{cached, new Integer(port), payload});
+                            }
+                            postSelectorCmd(s, CMD_UDP_SEND, st);
+                        }
+                    } else {
+                        enqueueUdpDns(s, st, host, port, payload);
+                    }
+                }
+            }
+        }
+        if (fin) {
+            abortStreamLocal(s, st, false, 0, null);
+        }
+    }
+
+    private void enqueueUdpDns(NoOneMuxEngine s, NoOneMuxEngine st, String host, int port, byte[] payload) {
+        int maxQueue = Math.max(16, s.maxConnectConcurrency * 2);
+        boolean spawn = false;
+        synchronized (s.dnsLock) {
+            if (s.sessionClosed || st.streamClosed) return;
+            if (s.dnsQueue.size() >= maxQueue) return;
+            s.dnsQueue.addLast(new Object[]{st, host, new Integer(port), payload});
+            if (s.dnsIdleWorkers == 0 && s.dnsWorkers < MAX_DNS_THREADS) {
+                s.dnsWorkers++;
+                spawn = true;
+            }
+            s.dnsLock.notify();
+        }
+        if (spawn) {
+            try {
+                Thread t = new Thread(new NoOneMuxEngine(this, s, ROLE_DNS), "nio-mux-resolver-" + s.sessionId.substring(0, 8));
+                t.setDaemon(true);
+                t.start();
+            } catch (Throwable err) {
+                synchronized (s.dnsLock) { s.dnsWorkers--; }
+            }
+        }
+    }
+
+    private void resolveUdpDns(NoOneMuxEngine s, Object[] item) {
+        NoOneMuxEngine st = (NoOneMuxEngine) item[0];
+        String host = (String) item[1];
+        int port = ((Integer) item[2]).intValue();
+        byte[] payload = (byte[]) item[3];
+        if (st == null || st.streamClosed || s.sessionClosed) return;
+        try {
+            InetAddress[] resolved = InetAddress.getAllByName(host);
+            InetAddress picked = null;
+            for (int i = 0; resolved != null && i < resolved.length; i++) {
+                InetAddress a = resolved[i];
+                if (st.targetFamily == 4 && !(a instanceof Inet4Address)) continue;
+                if (st.targetFamily == 6 && !(a instanceof Inet6Address)) continue;
+                if (checkPolicyAllowed(s.policySnapshot, host, a.getAddress(), port)) {
+                    picked = a;
+                    break;
+                }
+            }
+            if (picked == null) return;
+            synchronized (s.udpDnsCache) {
+                if (s.udpDnsCache.size() >= 256) {
+                    Iterator it = s.udpDnsCache.keySet().iterator();
+                    if (it.hasNext()) { it.next(); it.remove(); }
+                }
+                s.udpDnsCache.put(host, picked);
+            }
+            synchronized (st.udpSendQueue) {
+                if (!st.streamClosed) st.udpSendQueue.addLast(new Object[]{picked, new Integer(port), payload});
+            }
+            postSelectorCmd(s, CMD_UDP_SEND, st);
+        } catch (Throwable ignored) {}
+    }
+
+    private void flushUdpSendQueue(NoOneMuxEngine s, NoOneMuxEngine st) {
+        DatagramChannel dc = st.udpChannel;
+        if (dc == null || !dc.isOpen() || st.streamClosed) return;
+        while (true) {
+            Object[] pkt;
+            synchronized (st.udpSendQueue) {
+                if (st.udpSendQueue.isEmpty()) break;
+                pkt = (Object[]) st.udpSendQueue.removeFirst();
+            }
+            try {
+                InetAddress dst = (InetAddress) pkt[0];
+                int port = ((Integer) pkt[1]).intValue();
+                byte[] payload = (byte[]) pkt[2];
+                dc.send(ByteBuffer.wrap(payload), new InetSocketAddress(dst, port));
+                st.lastActivityMs = System.currentTimeMillis();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void handleUdpChannelRead(NoOneMuxEngine s, NoOneMuxEngine st, SelectionKey key) {
+        DatagramChannel dc = st.udpChannel;
+        if (dc == null || !dc.isOpen()) return;
+        ByteBuffer buf = ByteBuffer.allocate(65535);
+        for (int iter = 0; iter < 8; iter++) {
+            buf.clear();
+            SocketAddress sa;
+            try {
+                sa = dc.receive(buf);
+            } catch (Throwable t) {
+                abortStreamLocal(s, st, true, mapIoError(t), describeThrowable(t));
+                return;
+            }
+            if (sa == null) break;
+            if (!(sa instanceof InetSocketAddress)) continue;
+            InetSocketAddress isa = (InetSocketAddress) sa;
+            InetAddress addr = isa.getAddress();
+            if (addr == null) continue;
+            byte[] ipBytes = addr.getAddress();
+            int atyp = ipBytes.length == 16 ? 4 : 1;
+            if (ipBytes.length != 4 && ipBytes.length != 16) continue;
+            buf.flip();
+            int plen = buf.remaining();
+            byte[] framed = new byte[1 + ipBytes.length + 4 + plen];
+            framed[0] = (byte) atyp;
+            System.arraycopy(ipBytes, 0, framed, 1, ipBytes.length);
+            writeBE16(framed, 1 + ipBytes.length, isa.getPort());
+            writeBE16(framed, 3 + ipBytes.length, plen);
+            if (plen > 0) buf.get(framed, 5 + ipBytes.length, plen);
+            synchronized (st) {
+                st.lastActivityMs = System.currentTimeMillis();
+                if (st.sendWindow < framed.length) continue;
+                st.sendWindow -= framed.length;
+            }
+            enqueueStreamData(s, st, framed);
+        }
+    }
+
+    // ==================== A2 Interactive PTY / ConPTY (StreamTargetPTY = 0x02) ====================
+
+    private void openPtyStream(NoOneMuxEngine s, long sid, byte[] p) {
+        if (p.length < 12) { sendResetRaw(s, sid, ERR_PROTOCOL, "PTY open payload truncated"); return; }
+        int off = 1;
+        int cols = readBE16(p, off);
+        int rows = readBE16(p, off + 2);
+        off += 4;
+        if (cols <= 0) cols = 80;
+        if (rows <= 0) rows = 24;
+        if (p.length - off < 2) { sendResetRaw(s, sid, ERR_PROTOCOL, "PTY shell len truncated"); return; }
+        int shellLen = readBE16(p, off); off += 2;
+        if (p.length - off < shellLen + 2) { sendResetRaw(s, sid, ERR_PROTOCOL, "PTY shell truncated"); return; }
+        String shell = utf8String(p, off, shellLen); off += shellLen;
+        int cwdLen = readBE16(p, off); off += 2;
+        if (p.length - off < cwdLen + 2) { sendResetRaw(s, sid, ERR_PROTOCOL, "PTY cwd truncated"); return; }
+        String cwd = utf8String(p, off, cwdLen); off += cwdLen;
+        int envCnt = readBE16(p, off); off += 2;
+        Map envMap = new LinkedHashMap();
+        for (int i = 0; i < envCnt; i++) {
+            if (p.length - off < 2) { sendResetRaw(s, sid, ERR_PROTOCOL, "PTY env key len truncated"); return; }
+            int kLen = readBE16(p, off); off += 2;
+            if (p.length - off < kLen + 2) { sendResetRaw(s, sid, ERR_PROTOCOL, "PTY env key truncated"); return; }
+            String k = utf8String(p, off, kLen); off += kLen;
+            int vLen = readBE16(p, off); off += 2;
+            if (p.length - off < vLen) { sendResetRaw(s, sid, ERR_PROTOCOL, "PTY env val truncated"); return; }
+            String v = utf8String(p, off, vLen); off += vLen;
+            envMap.put(k, v);
+        }
+        if (p.length - off < 2) { sendResetRaw(s, sid, ERR_PROTOCOL, "PTY term len truncated"); return; }
+        int termLen = readBE16(p, off); off += 2;
+        if (p.length - off != termLen + 1) { sendResetRaw(s, sid, ERR_PROTOCOL, "PTY term/flags mismatch"); return; }
+        String term = utf8String(p, off, termLen); off += termLen;
+        if (term.length() == 0) term = "xterm-256color";
+        int flags = p[off] & 255;
+
+        NoOneMuxEngine st;
+        synchronized (s.streams) {
+            if (s.sessionClosed) return;
+            if (s.streams.containsKey(new Long(sid))) { sendResetRaw(s, sid, ERR_PROTOCOL, "duplicate stream id"); return; }
+            if (s.streams.size() >= s.maxTotalStreams) {
+                sendResetRaw(s, sid, ERR_STREAM_LIMIT, "max total streams reached");
+                return;
+            }
+            st = new NoOneMuxEngine(this, s, ROLE_STREAM);
+            st.streamId = sid;
+            st.isTunnel = false;
+            st.isPty = true;
+            st.sendWindow = s.initialWindowBytes;
+            st.recvWindow = s.initialWindowBytes;
+            st.upQueue = new LinkedList();
+            st.downQueue = new LinkedList();
+            st.lastActivityMs = System.currentTimeMillis();
+            st.ptyMetaPayload = slice(p, 1, p.length - 1);
+            st.ptyCols = cols;
+            st.ptyRows = rows;
+            st.ptyShell = shell;
+            st.ptyCwd = cwd;
+            st.ptyEnv = envMap;
+            st.ptyTerm = term;
+            st.ptyAllowPipe = (flags & 1) != 0;
+            s.streams.put(new Long(sid), st);
+        }
+        try {
+            NoOneMuxEngine runner = new NoOneMuxEngine(this, s, ROLE_PTY);
+            runner.fileHandle = st;
+            Thread t = new Thread(runner, "nio-mux-pty-" + sid);
+            t.setDaemon(true);
+            t.start();
+        } catch (Throwable t) {
+            abortStreamLocal(s, st, true, ERR_RESOURCE_EXHAUSTED, describeThrowable(t));
+        }
+    }
+
+    private File resolveStagedHelperPath() {
+        if (core == null) return null;
+        String[] pluginIds = new String[]{"java.code_exec.native_helper", "native.loader.helper"};
+        for (int i = 0; i < pluginIds.length; i++) {
+            Object[] out = new Object[1];
+            if (core.equals(new Object[]{"_get_cached_plugin", pluginIds[i], out}) && out[0] != null) {
+                Map hArgs = new LinkedHashMap();
+                hArgs.put("action", "native_status");
+                Map hOut = new LinkedHashMap();
+                try {
+                    if (out[0].equals(new Object[]{"exec", hArgs, hOut}) && "1".equals(stringValue(hOut.get("helper_staged")))) {
+                        String hp = stringValue(hOut.get("helper_path"));
+                        if (hp.length() > 0) {
+                            File f = new File(hp);
+                            if (f.isFile()) return f;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        Object[] hostOut = new Object[1];
+        if (core.equals(new Object[]{"_get_cached_plugin", "java.code_exec.host", hostOut}) && hostOut[0] != null) {
+            Map lArgs = new LinkedHashMap();
+            lArgs.put("action", "native_status");
+            Map req = new LinkedHashMap();
+            req.put("action", "layer_exec");
+            req.put("layer_id", "native.loader.helper");
+            req.put("layer_args", lArgs);
+            Map hOut = new LinkedHashMap();
+            try {
+                if (hostOut[0].equals(new Object[]{"exec", req, hOut}) && "1".equals(stringValue(hOut.get("helper_staged")))) {
+                    String hp = stringValue(hOut.get("helper_path"));
+                    if (hp.length() > 0) {
+                        File f = new File(hp);
+                        if (f.isFile()) return f;
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    private void runPtyStream(NoOneMuxEngine s, NoOneMuxEngine st) {
+        if (s == null || st == null) return;
+        File helper = resolveStagedHelperPath();
+        boolean startedNative = false;
+        if (helper != null) {
+            Process proc = null;
+            try {
+                ProcessBuilder pb = new ProcessBuilder(new String[]{helper.getPath()});
+                proc = pb.start();
+                OutputStream os = proc.getOutputStream();
+                byte[] hdr = new byte[20];
+                hdr[0] = 'R'; hdr[1] = 'T'; hdr[2] = 'H'; hdr[3] = 'P';
+                hdr[4] = 1;
+                hdr[5] = (byte) HLP_MODE_PTY;
+                writeBE32(hdr, 12, st.ptyMetaPayload.length);
+                os.write(hdr);
+                os.write(st.ptyMetaPayload);
+                os.flush();
+
+                InputStream is = proc.getInputStream();
+                byte[] firstHdr = new byte[5];
+                if (readFullyStream(is, firstHdr, 0, 5) && (firstHdr[0] & 255) == 0) {
+                    int rLen = readBE32(firstHdr, 1);
+                    if (rLen >= 0 && rLen <= 1048576) {
+                        byte[] readyPay = new byte[rLen];
+                        if (rLen == 0 || readFullyStream(is, readyPay, 0, rLen)) {
+                            startedNative = true;
+                            st.ptyProc = proc;
+                            st.ptyStdin = os;
+                            st.ptyHelperMode = true;
+                            sendPtySubframe(s, st, 0, readyPay);
+
+                            NoOneMuxEngine inRunner = new NoOneMuxEngine(this, s, ROLE_PTY_IN);
+                            inRunner.fileHandle = st;
+                            Thread inThread = new Thread(inRunner, "nio-mux-pty-in-" + st.streamId);
+                            inThread.setDaemon(true);
+                            inThread.start();
+
+                            boolean sentExit = false;
+                            byte[] fHdr = new byte[5];
+                            while (!st.streamClosed && !s.sessionClosed && readFullyStream(is, fHdr, 0, 5)) {
+                                int sub = fHdr[0] & 255;
+                                int len = readBE32(fHdr, 1);
+                                if (len < 0 || len > 1048576) break;
+                                byte[] pay = new byte[len];
+                                if (len > 0 && !readFullyStream(is, pay, 0, len)) break;
+                                sendPtySubframe(s, st, sub, pay);
+                                if (sub == 2) {
+                                    sentExit = true;
+                                    break;
+                                }
+                            }
+                            if (!sentExit && !st.streamClosed && !s.sessionClosed) {
+                                int ec = 0;
+                                try { ec = proc.waitFor(); } catch (Throwable ignored) {}
+                                byte[] exitPay = new byte[4];
+                                writeBE32(exitPay, 0, ec);
+                                sendPtySubframe(s, st, 2, exitPay);
+                            }
+                            if (!st.streamClosed) {
+                                enqueueStreamFin(s, st);
+                                removeStream(s, st.streamId, false);
+                            }
+                            return;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (!startedNative && proc != null) {
+                    try { proc.destroy(); } catch (Throwable ignored) {}
+                }
+            }
+        }
+
+        if (!st.ptyAllowPipe) {
+            abortStreamLocal(s, st, true, ERR_UNSUPPORTED, "native PTY helper unavailable and pipe fallback disabled");
+            return;
+        }
+
+        // Pipe fallback using ProcessBuilder
+        Process proc = null;
+        try {
+            String osName = System.getProperty("os.name", "").toLowerCase(Locale.ENGLISH);
+            boolean isWin = osName.indexOf("win") >= 0;
+            String shell = st.ptyShell;
+            if (shell == null || shell.length() == 0) {
+                shell = isWin ? "cmd.exe" : "/bin/sh";
+            }
+            ProcessBuilder pb = new ProcessBuilder(new String[]{shell});
+            if (st.ptyCwd != null && st.ptyCwd.length() > 0) {
+                File dir = new File(st.ptyCwd);
+                if (dir.isDirectory()) pb.directory(dir);
+            }
+            Map env = pb.environment();
+            if (st.ptyEnv != null) {
+                for (Iterator it = st.ptyEnv.entrySet().iterator(); it.hasNext();) {
+                    Map.Entry e = (Map.Entry) it.next();
+                    env.put(String.valueOf(e.getKey()), String.valueOf(e.getValue()));
+                }
+            }
+            if (st.ptyTerm != null && st.ptyTerm.length() > 0) env.put("TERM", st.ptyTerm);
+            env.put("COLUMNS", String.valueOf(st.ptyCols));
+            env.put("LINES", String.valueOf(st.ptyRows));
+            pb.redirectErrorStream(true);
+            proc = pb.start();
+            st.ptyProc = proc;
+            st.ptyStdin = proc.getOutputStream();
+            st.ptyHelperMode = false;
+
+            String readyJson = "{\"pty_mode\":\"pipe\",\"pid\":0,\"shell\":\"" + jsonEscape(shell)
+                    + "\",\"cols\":" + st.ptyCols + ",\"rows\":" + st.ptyRows + "}";
+            sendPtySubframe(s, st, 0, utf8Bytes(readyJson));
+
+            NoOneMuxEngine inRunner = new NoOneMuxEngine(this, s, ROLE_PTY_IN);
+            inRunner.fileHandle = st;
+            Thread inThread = new Thread(inRunner, "nio-mux-pty-in-" + st.streamId);
+            inThread.setDaemon(true);
+            inThread.start();
+
+            InputStream is = proc.getInputStream();
+            int chunkMax = Math.max(256, Math.min(32768, s.maxChunkBytes - 1));
+            byte[] buf = new byte[chunkMax];
+            int n;
+            while (!st.streamClosed && !s.sessionClosed && (n = is.read(buf)) >= 0) {
+                if (n == 0) continue;
+                sendPtySubframe(s, st, 1, slice(buf, 0, n));
+            }
+            int ec = 0;
+            try { ec = proc.waitFor(); } catch (Throwable ignored) {}
+            if (!st.streamClosed && !s.sessionClosed) {
+                byte[] exitPay = new byte[4];
+                writeBE32(exitPay, 0, ec);
+                sendPtySubframe(s, st, 2, exitPay);
+                enqueueStreamFin(s, st);
+                removeStream(s, st.streamId, false);
+            }
+        } catch (Throwable t) {
+            if (proc != null) { try { proc.destroy(); } catch (Throwable ignored) {} }
+            abortStreamLocal(s, st, true, ERR_IO_FAILED, describeThrowable(t));
+        }
+    }
+
+    private void runPtyInputLoop(NoOneMuxEngine s, NoOneMuxEngine st) {
+        try {
+            while (true) {
+                byte[] frame = null;
+                synchronized (st) {
+                    while (st.downQueue.isEmpty()) {
+                        if (st.remoteFin || st.streamClosed || s.sessionClosed) return;
+                        try { st.wait(); } catch (InterruptedException e) { return; }
+                    }
+                    frame = (byte[]) st.downQueue.removeFirst();
+                    st.recvInFlight = Math.max(0L, st.recvInFlight - frame.length);
+                    st.unackedRecvBytes += frame.length;
+                }
+                int credit = 0;
+                synchronized (st) {
+                    if (st.unackedRecvBytes >= 65536) {
+                        credit = st.unackedRecvBytes;
+                        st.unackedRecvBytes = 0;
+                    }
+                }
+                if (credit > 0) {
+                    byte[] win = new byte[4];
+                    writeBE32(win, 0, credit);
+                    enqueueControl(s, MODE_WINDOW, SESS_FLAG_RESPONSE, st.streamId, win);
+                }
+                if (frame.length < 1) continue;
+                int sub = frame[0] & 255;
+                OutputStream os = st.ptyStdin;
+                if (os == null) return;
+                if (st.ptyHelperMode) {
+                    int plen = frame.length - 1;
+                    byte[] hdr = new byte[5];
+                    hdr[0] = (byte) sub;
+                    writeBE32(hdr, 1, plen);
+                    os.write(hdr);
+                    if (plen > 0) os.write(frame, 1, plen);
+                    os.flush();
+                } else {
+                    if (sub == 1 && frame.length > 1) {
+                        os.write(frame, 1, frame.length - 1);
+                        os.flush();
+                    } else if (sub == 3 && frame.length >= 2) {
+                        int sig = frame[1] & 255;
+                        if (sig == 9 || sig == 15) {
+                            Process p = st.ptyProc;
+                            if (p != null) { try { p.destroy(); } catch (Throwable ignored) {} }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            OutputStream os = st.ptyStdin;
+            if (os != null) { try { os.close(); } catch (Throwable ignored) {} }
+        }
+    }
+
+    private void sendPtySubframe(NoOneMuxEngine s, NoOneMuxEngine st, int subType, byte[] payload) {
+        int maxPart = Math.max(256, s.maxChunkBytes - 1);
+        if (payload == null) payload = new byte[0];
+        if (subType != 1 || payload.length <= maxPart) {
+            byte[] framed = new byte[1 + payload.length];
+            framed[0] = (byte) subType;
+            if (payload.length > 0) System.arraycopy(payload, 0, framed, 1, payload.length);
+            waitAndEnqueuePtyData(s, st, framed);
+            return;
+        }
+        int off = 0;
+        while (off < payload.length && !st.streamClosed && !s.sessionClosed) {
+            int n = Math.min(maxPart, payload.length - off);
+            byte[] framed = new byte[1 + n];
+            framed[0] = (byte) subType;
+            System.arraycopy(payload, off, framed, 1, n);
+            waitAndEnqueuePtyData(s, st, framed);
+            off += n;
+        }
+    }
+
+    private void waitAndEnqueuePtyData(NoOneMuxEngine s, NoOneMuxEngine st, byte[] framed) {
+        synchronized (st) {
+            while (st.sendWindow < framed.length) {
+                if (st.streamClosed || s.sessionClosed) return;
+                try { st.wait(100L); } catch (InterruptedException e) { return; }
+            }
+            if (st.streamClosed || s.sessionClosed) return;
+            st.sendWindow -= framed.length;
+        }
+        enqueueStreamData(s, st, framed);
+    }
+
+    private static boolean readFullyStream(InputStream is, byte[] out, int off, int len) throws IOException {
+        int pos = off;
+        while (pos < off + len) {
+            int n = is.read(out, pos, off + len - pos);
+            if (n < 0) return false;
+            pos += n;
+        }
+        return true;
+    }
+
+    private static String jsonEscape(String s) {
+        if (s == null) return "";
+        StringBuffer sb = new StringBuffer(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\' || c == '"') { sb.append('\\').append(c); }
+            else if (c >= 0x20) sb.append(c);
+        }
+        return sb.toString();
     }
 }

@@ -5,8 +5,13 @@ import com.noone.javagen.snippet.CompileApiStubs;
 import com.noone.javagen.snippet.DynamicStubGenerator;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.tree.AbstractInsnNode;
+import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.InvokeDynamicInsnNode;
+import org.objectweb.asm.tree.MethodNode;
 
 import javax.tools.Diagnostic;
 import javax.tools.DiagnosticCollector;
@@ -52,7 +57,7 @@ public final class SnippetCompiler {
     public static final int MAX_STUB_CLASSES = 128;
     public static final int MAX_ARTIFACT_BYTES = 256 * 1024;
     private static final String ECJ_COMPILER_CLASS = "org.eclipse.jdt.internal.compiler.tool.EclipseCompiler";
-    private static final List<Integer> SUPPORTED_RELEASES = Arrays.asList(5, 6, 7, 8, 11, 17, 21);
+    private static final List<Integer> SUPPORTED_RELEASES = Arrays.asList(5, 6, 7, 8, 11, 17, 21, 25);
     private static final Pattern ECJ_IMPORT_UNRESOLVED = Pattern.compile("The import ([A-Za-z0-9_$.*]+) cannot be resolved");
     private static final Pattern ECJ_PKG_IMPORT_UNRESOLVED = Pattern.compile("Only a type can be imported\\. ([A-Za-z0-9_$.]+) resolves to a package");
     private static final Pattern ECJ_TYPE_UNRESOLVED = Pattern.compile("([A-Za-z0-9_$.]+) cannot be resolved to a type");
@@ -105,7 +110,7 @@ public final class SnippetCompiler {
         if (levelFlag == null) {
             return CompileResponse.error(
                     "unsupported_target_release",
-                    "unsupported target_release " + release + " (supported: 5, 6, 7, 8, 11, 17, 21)");
+                    "unsupported target_release " + release + " (supported: 5, 6, 7, 8, 11, 17, 21, 25)");
         }
 
         String fileBase = sanitizeSourceFileBase(req.sourceName, req.className);
@@ -188,10 +193,11 @@ public final class SnippetCompiler {
                 options.add("--release");
                 options.add(String.valueOf(release));
             } else {
+                String effectiveFlag = release < 8 ? "1.8" : levelFlag;
                 options.add("-source");
-                options.add(levelFlag);
+                options.add(effectiveFlag);
                 options.add("-target");
-                options.add(levelFlag);
+                options.add(effectiveFlag);
             }
             options.add("-proc:none");
             options.add("-encoding");
@@ -278,6 +284,18 @@ public final class SnippetCompiler {
         int totalBytes = 0;
         for (Map.Entry<String, byte[]> entry : outputs.entrySet()) {
             byte[] bytes = entry.getValue();
+            if (release < 8) {
+                String compatErr = checkPreJava8Compatibility(bytes, release);
+                if (compatErr != null) {
+                    resp.ok = false;
+                    resp.errorCode = "compile_error";
+                    resp.errorMessage = compatErr;
+                    resp.classes.clear();
+                    resp.durationMs = elapsedMillis(started);
+                    return resp;
+                }
+                bytes = retargetClassVersion(bytes, 44 + release, release == 5);
+            }
             totalBytes += bytes.length;
             if (totalBytes > MAX_ARTIFACT_BYTES) {
                 resp.ok = false;
@@ -295,6 +313,33 @@ public final class SnippetCompiler {
         resp.classCount = resp.classes.size();
         resp.durationMs = elapsedMillis(started);
         return resp;
+    }
+
+    private static String checkPreJava8Compatibility(byte[] bytes, int release) {
+        ClassNode node = new ClassNode(Opcodes.ASM9);
+        new ClassReader(bytes).accept(node, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        if (node.methods != null) {
+            for (MethodNode method : node.methods) {
+                if (method.instructions == null) {
+                    continue;
+                }
+                for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                    if (insn instanceof InvokeDynamicInsnNode) {
+                        return "invokedynamic/lambda expressions are not supported for target_release " + release;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static byte[] retargetClassVersion(byte[] bytes, int targetMajor, boolean stripFrames) {
+        ClassNode node = new ClassNode(Opcodes.ASM9);
+        new ClassReader(bytes).accept(node, stripFrames ? ClassReader.SKIP_FRAMES : 0);
+        node.version = targetMajor;
+        ClassWriter writer = new ClassWriter(0);
+        node.accept(writer);
+        return writer.toByteArray();
     }
 
     private static JavaCompiler resolveCompiler() {
@@ -356,6 +401,8 @@ public final class SnippetCompiler {
                 return "17";
             case 21:
                 return "21";
+            case 25:
+                return "25";
             default:
                 return null;
         }

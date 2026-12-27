@@ -204,8 +204,13 @@ public final class NoOneServletStreamBridge implements InvocationHandler {
             }
             synchronized (state) {
                 List pending = (List) pending(state);
-                state[ST_PENDING] = null;
                 OutputStream out = resp.getOutputStream();
+                if (!raw) {
+                    out.write(ssePaddingRecord());
+                    out.flush();
+                    resp.flushBuffer();
+                }
+                state[ST_PENDING] = null;
                 for (int i = 0; i < pending.size(); i++) {
                     byte[] frame = (byte[]) pending.get(i);
                     if (raw) out.write(frame);
@@ -216,8 +221,7 @@ public final class NoOneServletStreamBridge implements InvocationHandler {
             }
             awaitMux(state);
         } finally {
-            closeMux(sessionId(state), channelKey);
-            closeState(state);
+            detachMux(state, channelKey);
         }
     }
 
@@ -376,6 +380,36 @@ public final class NoOneServletStreamBridge implements InvocationHandler {
                     Integer.valueOf((int) (System.currentTimeMillis() / 1000L))})) return false;
         }
         return true;
+    }
+
+    private static byte[] ssePaddingRecord() {
+        byte[] rec = new byte[4100];
+        rec[0] = ':';
+        rec[1] = ' ';
+        for (int i = 2; i < 4098; i++) rec[i] = ' ';
+        rec[4098] = '\n';
+        rec[4099] = '\n';
+        return rec;
+    }
+
+    private void detachMux(Object[] state, String channel) {
+        if (state == null) return;
+        String sid = sessionId(state);
+        Object w = writer(state);
+        if (channel != null) {
+            synchronized (muxBridges) {
+                if (muxBridges.get(channel) == state) muxBridges.remove(channel);
+            }
+        }
+        try {
+            if (sid != null && connector != null) {
+                if (shutdown) connector.equals(new Object[]{"mux_close", sid});
+                else connector.equals(new Object[]{"mux_detach", sid, w});
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            closeState(state);
+        }
     }
 
     private void closeMux(String sessionId, String channel) {

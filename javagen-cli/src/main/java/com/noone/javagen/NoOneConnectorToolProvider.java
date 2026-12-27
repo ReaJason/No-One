@@ -3,6 +3,7 @@ package com.noone.javagen;
 import com.noone.javagen.adapter.NoOneAgentAdapter;
 import com.noone.javagen.adapter.NoOneFilterAdapter;
 import com.noone.javagen.adapter.NoOneJettyCustomizerAdapter;
+import com.noone.javagen.adapter.NoOneJettyHandlerAdapter;
 import com.noone.javagen.adapter.NoOneListenerAdapter;
 import com.noone.javagen.adapter.NoOneRawWebSocketAdapter;
 import com.noone.javagen.adapter.NoOneServletAdapter;
@@ -12,7 +13,9 @@ import com.noone.javagen.adapter.NoOneSpringWebFluxHandlerFunctionAdapter;
 import com.noone.javagen.adapter.NoOneSpringWebFluxHandlerMethodAdapter;
 import com.noone.javagen.adapter.NoOneSpringWebFluxNettyHandlerAdapter;
 import com.noone.javagen.adapter.NoOneSpringWebFluxWebFilterAdapter;
+import com.noone.javagen.adapter.NoOneUpgradeAdapter;
 import com.noone.javagen.adapter.NoOneValveAdapter;
+import com.noone.javagen.adapter.NoOneWebSocketAdapter;
 import com.reajason.javaweb.ShellGenerator;
 import com.reajason.javaweb.memshell.ShellType;
 import com.reajason.javaweb.memshell.config.ShellToolConfig;
@@ -50,6 +53,22 @@ public class NoOneConnectorToolProvider implements ShellToolProvider {
                 .addShellClass(ShellType.SPRING_WEBMVC_AGENT_FRAMEWORK_SERVLET, NoOneAgentAdapter.class.getName())
                 .addShellClass(ShellType.RAW_WEBSOCKET, NoOneRawWebSocketAdapter.class.getName())
                 .addShellClass(ShellType.JAKARTA_RAW_WEBSOCKET, NoOneRawWebSocketAdapter.class.getName())
+                .addShellClass(ShellType.WEBSOCKET, NoOneWebSocketAdapter.class.getName())
+                .addShellClass(ShellType.JAKARTA_WEBSOCKET, NoOneWebSocketAdapter.class.getName())
+                .addShellClass(ShellType.WEBLOGIC_AGENT_SERVLET_CONTEXT, NoOneAgentAdapter.class.getName())
+                .addShellClass(ShellType.WAS_AGENT_FILTER_MANAGER, NoOneAgentAdapter.class.getName())
+                .addShellClass(ShellType.UPGRADE, NoOneUpgradeAdapter.class.getName())
+                .addShellClass(ShellType.PROXY_VALVE, NoOneValveAdapter.class.getName())
+                .addShellClass(ShellType.JAKARTA_PROXY_VALVE, NoOneValveAdapter.class.getName())
+                .addShellClass(ShellType.HANDLER, NoOneJettyHandlerAdapter.class.getName())
+                .addShellClass(ShellType.JAKARTA_HANDLER, NoOneJettyHandlerAdapter.class.getName())
+                .addShellClass(com.noone.javagen.injector.ExtendedServers.SHELL_DUBBO_FILTER, com.noone.javagen.adapter.NoOneDubboFilterAdapter.class.getName())
+                .addShellClass(com.noone.javagen.injector.ExtendedServers.SHELL_TRIPLE_SERVICE, com.noone.javagen.adapter.NoOneDubboTripleAdapter.class.getName())
+                .addShellClass(com.noone.javagen.injector.ExtendedServers.SHELL_GRPC_INTERCEPTOR, com.noone.javagen.adapter.NoOneGrpcAdapter.class.getName())
+                .addShellClass(com.noone.javagen.injector.ExtendedServers.SHELL_GRPC_SERVICE, com.noone.javagen.adapter.NoOneGrpcAdapter.class.getName())
+                .addShellClass(com.noone.javagen.injector.ExtendedServers.SHELL_SCG_GLOBAL_FILTER, com.noone.javagen.adapter.NoOneScgFilterAdapter.class.getName())
+                .addShellClass(com.noone.javagen.injector.ExtendedServers.SHELL_XXLJOB_HANDLER, com.noone.javagen.adapter.NoOneXxlJobHandlerAdapter.class.getName())
+                .addShellClass(com.noone.javagen.injector.ExtendedServers.SHELL_QUARTZ_JOB, com.noone.javagen.adapter.NoOneQuartzJobAdapter.class.getName())
                 .build();
     }
 

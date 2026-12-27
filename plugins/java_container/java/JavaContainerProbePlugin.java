@@ -88,6 +88,13 @@ public final class JavaContainerProbePlugin {
         if (hasClass("org.springframework.web.reactive.DispatcherHandler")
                 || hasClass("org.springframework.web.server.WebFilter")) return "spring_webflux";
         if (hasClass("io.netty.channel.ChannelPipeline")) return "netty";
+        if (hasClass("org.apache.dubbo.rpc.Protocol")
+                || hasClass("com.alibaba.dubbo.rpc.Protocol")
+                || hasClass("io.grpc.InternalChannelz")
+                || hasClass("io.grpc.Server")) return "rpc";
+        if (hasClass("com.xxl.job.core.executor.XxlJobExecutor")
+                || hasClass("org.quartz.impl.SchedulerRepository")
+                || hasClass("org.quartz.Scheduler")) return "scheduler";
         return "";
     }
 
@@ -98,6 +105,26 @@ public final class JavaContainerProbePlugin {
         }
         if (!"netty".equals(primary) && hasClass("io.netty.channel.ChannelPipeline")) {
             out.add("netty");
+        }
+        if (("tomcat".equals(primary) || hasClass("org.apache.catalina.core.StandardContext"))
+                && hasClass("org.apache.coyote.UpgradeProtocol")) {
+            out.add("tomcat_ext");
+        }
+        if (("jetty".equals(primary) || hasClass("org.eclipse.jetty.server.Server"))
+                && (hasClass("org.eclipse.jetty.server.Server") || hasClass("org.eclipse.jetty.server.Handler"))) {
+            out.add("jetty_ext");
+        }
+        if (!"rpc".equals(primary) && (hasClass("org.apache.dubbo.rpc.Protocol")
+                || hasClass("com.alibaba.dubbo.rpc.Protocol")
+                || hasClass("org.apache.dubbo.rpc.protocol.tri.TripleProtocol")
+                || hasClass("io.grpc.InternalChannelz")
+                || hasClass("io.grpc.Server"))) {
+            out.add("rpc");
+        }
+        if (!"scheduler".equals(primary) && (hasClass("com.xxl.job.core.executor.XxlJobExecutor")
+                || hasClass("org.quartz.impl.SchedulerRepository")
+                || hasClass("org.quartz.Scheduler"))) {
+            out.add("scheduler");
         }
         if (primary.length() > 0 || !out.isEmpty() || hasClass("java.lang.instrument.Instrumentation")) {
             if (primary.length() > 0 || !out.isEmpty()) out.add("agent");

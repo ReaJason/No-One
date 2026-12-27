@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"sort"
+	"slices"
 	"strings"
 
 	"noone/internal/desktopscreenshot"
@@ -35,6 +35,7 @@ var highRiskActions = map[string]bool{
 	"mcp.unload_plugin":                   true,
 	"mcp.exec_plugin":                     true,
 	"cmd.exec":                            true,
+	"cmd.pty":                             true,
 	"site.rotate_key":                     true,
 	"site.share":                          true,
 	"site.delete":                         true,
@@ -61,6 +62,13 @@ var highRiskActions = map[string]bool{
 	"java.code_exec.jar_invoke":           true,
 	"java.code_exec.jar_unload":           true,
 	"java.code_exec.native_payload":       true,
+	"java.code_exec.native_bof":           true,
+	"mcp.java_exec_native_bof":            true,
+	"reverse_tunnel.create":               true,
+	"reverse_tunnel.delete":               true,
+	"reverse_tunnel.start":                true,
+	"reverse_tunnel.stop":                 true,
+	"mcp.reverse_tunnel_manage":           true,
 	"mcp.run_java_bytecode":               true,
 	"mcp.run_java_snippet":                true,
 	"mcp.run_java_script_plugin":          true,
@@ -111,7 +119,7 @@ func sortedMapKeys(m map[string]string) []string {
 			keys = append(keys, trimmed)
 		}
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }
 

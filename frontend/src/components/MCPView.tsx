@@ -21,8 +21,15 @@ import type { SysInfoSnapshotData } from '@/components/diagnostics/formatters';
 import { useDelayedAction } from '@/hooks/useDelayedLoading';
 import { copyText } from '@/lib/clipboard';
 import { type I18nKey, type TranslateFn, useI18n } from '@/lib/i18n';
+import {
+  type MCPScopeDefinition,
+  buildScopePresets,
+  getActiveScopePreset,
+  getSelectedRiskWarnings,
+  groupPluginScopes,
+} from '@/lib/mcpScopes';
 import { formatLocalDateTime, formatRelativeTime, utcIsoToLocalDatetimeInput } from '@/lib/time';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -34,7 +41,9 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { pushToast } from '@/components/ui/toast';
+import { ToolPageHeader } from '@/components/ui/tool-page-header';
 import { TooltipGroup, TooltipLabel } from '@/components/ui/tooltip';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -69,14 +78,7 @@ import {
 } from '@/components/ui/table';
 import { TruncatedTooltip } from '@/components/ui/tooltip';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
-import type {
-  IssuedMCPKey,
-  MCPKeyConfig,
-  MCPSitePermission,
-  MCPStatus,
-  MCPToolInfo,
-  Site,
-} from '@/types';
+import type { MCPKeyConfig, MCPSitePermission, MCPStatus, MCPToolInfo, Site } from '@/types';
 
 interface Props {
   sites: Site[];
@@ -113,127 +115,171 @@ const HIGH_RISK_SCOPES = new Set([
   'db:write',
 ]);
 
-const PLUGIN_SCOPES: Array<{
-  id: string;
-  label: string;
-  descKey: I18nKey;
-  highRisk: boolean;
-}> = [
+const PLUGIN_SCOPES: MCPScopeDefinition[] = [
+  // Diagnostics & Inspection
   {
     id: 'diag:read',
     label: 'diag:read',
+    domain: 'diagnostics',
     descKey: 'mcp.scope_diag_read_desc',
-    highRisk: false,
-  },
-  {
-    id: 'port:scan',
-    label: 'port:scan',
-    descKey: 'mcp.scope_port_scan_desc',
     highRisk: false,
   },
   {
     id: 'proc:read',
     label: 'proc:read',
+    domain: 'diagnostics',
     descKey: 'mcp.scope_proc_read_desc',
     highRisk: false,
   },
   {
-    id: 'http:send',
-    label: 'http:send',
-    descKey: 'mcp.scope_http_send_desc',
-    highRisk: true,
-  },
-  {
-    id: 'container:read',
-    label: 'container:read',
-    descKey: 'mcp.scope_container_read_desc',
-    highRisk: false,
-  },
-  {
-    id: 'container:manage',
-    label: 'container:manage',
-    descKey: 'mcp.scope_container_manage_desc',
-    highRisk: true,
-  },
-  {
-    id: 'codeexec:read',
-    label: 'codeexec:read',
-    descKey: 'mcp.scope_codeexec_read_desc',
-    highRisk: false,
-  },
-  {
-    id: 'codeexec:manage',
-    label: 'codeexec:manage',
-    descKey: 'mcp.scope_codeexec_manage_desc',
-    highRisk: true,
-  },
-  {
-    id: 'native:execute',
-    label: 'native:execute',
-    descKey: 'mcp.scope_native_execute_desc',
-    highRisk: true,
-  },
-  {
     id: 'inspector:read',
     label: 'inspector:read',
+    domain: 'diagnostics',
     descKey: 'mcp.scope_inspector_read_desc',
     highRisk: false,
   },
   {
     id: 'inspector:manage',
     label: 'inspector:manage',
+    domain: 'diagnostics',
     descKey: 'mcp.scope_inspector_manage_desc',
     highRisk: true,
+    warningKey: 'mcp.inspector_manage_warning',
+    warningTestId: 'inspector-manage-risk-warning',
   },
+
+  // Filesystem & Data
   {
     id: 'file:read',
     label: 'file:read',
+    domain: 'filesystem_data',
     descKey: 'mcp.scope_file_read_desc',
     highRisk: false,
   },
   {
     id: 'file:write',
     label: 'file:write',
+    domain: 'filesystem_data',
     descKey: 'mcp.scope_file_write_desc',
     highRisk: true,
-  },
-  {
-    id: 'cmd:exec',
-    label: 'cmd:exec',
-    descKey: 'mcp.scope_cmd_exec_desc',
-    highRisk: true,
-  },
-  {
-    id: 'plugin:manage',
-    label: 'plugin:manage',
-    descKey: 'mcp.scope_plugin_manage_desc',
-    highRisk: true,
-  },
-  {
-    id: 'priv:read',
-    label: 'priv:read',
-    descKey: 'mcp.scope_priv_read_desc',
-    highRisk: false,
-  },
-  {
-    id: 'priv:manage',
-    label: 'priv:manage',
-    descKey: 'mcp.scope_priv_manage_desc',
-    highRisk: true,
+    warningKey: 'mcp.file_write_warning',
+    warningTestId: 'file-write-risk-warning',
   },
   {
     id: 'db:read',
     label: 'db:read',
+    domain: 'filesystem_data',
     descKey: 'mcp.scope_db_read_desc',
     highRisk: false,
   },
   {
     id: 'db:write',
     label: 'db:write',
+    domain: 'filesystem_data',
     descKey: 'mcp.scope_db_write_desc',
     highRisk: true,
+    warningKey: 'mcp.db_write_warning',
+    warningTestId: 'db-write-risk-warning',
+  },
+
+  // Execution & Runtime
+  {
+    id: 'cmd:exec',
+    label: 'cmd:exec',
+    domain: 'execution_runtime',
+    descKey: 'mcp.scope_cmd_exec_desc',
+    highRisk: true,
+    warningKey: 'mcp.cmd_exec_warning',
+    warningTestId: 'cmd-exec-risk-warning',
+  },
+  {
+    id: 'native:execute',
+    label: 'native:execute',
+    domain: 'execution_runtime',
+    descKey: 'mcp.scope_native_execute_desc',
+    highRisk: true,
+    warningKey: 'mcp.native_execute_warning',
+    warningTestId: 'native-execute-risk-warning',
+  },
+  {
+    id: 'codeexec:read',
+    label: 'codeexec:read',
+    domain: 'execution_runtime',
+    descKey: 'mcp.scope_codeexec_read_desc',
+    highRisk: false,
+  },
+  {
+    id: 'codeexec:manage',
+    label: 'codeexec:manage',
+    domain: 'execution_runtime',
+    descKey: 'mcp.scope_codeexec_manage_desc',
+    highRisk: true,
+    warningKey: 'mcp.codeexec_manage_warning',
+    warningTestId: 'codeexec-manage-risk-warning',
+  },
+  {
+    id: 'container:read',
+    label: 'container:read',
+    domain: 'execution_runtime',
+    descKey: 'mcp.scope_container_read_desc',
+    highRisk: false,
+  },
+  {
+    id: 'container:manage',
+    label: 'container:manage',
+    domain: 'execution_runtime',
+    descKey: 'mcp.scope_container_manage_desc',
+    highRisk: true,
+    warningKey: 'mcp.container_manage_warning',
+    warningTestId: 'container-manage-risk-warning',
+  },
+
+  // Network & Privileges
+  {
+    id: 'port:scan',
+    label: 'port:scan',
+    domain: 'network_privileges',
+    descKey: 'mcp.scope_port_scan_desc',
+    highRisk: false,
+  },
+  {
+    id: 'http:send',
+    label: 'http:send',
+    domain: 'network_privileges',
+    descKey: 'mcp.scope_http_send_desc',
+    highRisk: true,
+    warningKey: 'mcp.http_send_warning',
+    warningTestId: 'http-send-risk-warning',
+  },
+  {
+    id: 'priv:read',
+    label: 'priv:read',
+    domain: 'network_privileges',
+    descKey: 'mcp.scope_priv_read_desc',
+    highRisk: false,
+  },
+  {
+    id: 'priv:manage',
+    label: 'priv:manage',
+    domain: 'network_privileges',
+    descKey: 'mcp.scope_priv_manage_desc',
+    highRisk: true,
+    warningKey: 'mcp.priv_manage_warning',
+    warningTestId: 'priv-manage-risk-warning',
+  },
+  {
+    id: 'plugin:manage',
+    label: 'plugin:manage',
+    domain: 'network_privileges',
+    descKey: 'mcp.scope_plugin_manage_desc',
+    highRisk: true,
+    warningKey: 'mcp.plugin_manage_warning',
+    warningTestId: 'plugin-manage-risk-warning',
   },
 ];
+
+const MCP_SCOPE_GROUPS = groupPluginScopes(PLUGIN_SCOPES);
+const MCP_SCOPE_PRESETS = buildScopePresets(PLUGIN_SCOPES);
 
 type ClientTemplateFormat = 'claude-code' | 'cursor' | 'codex' | 'json';
 
@@ -467,6 +513,12 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     required_scope: 'native:execute',
   },
   {
+    name: 'java_exec_native_bof',
+    description: '',
+    category: 'java_code_exec',
+    required_scope: 'native:execute',
+  },
+  {
     name: 'inspect_java_instrumentation',
     description: '',
     category: 'java_code_exec',
@@ -624,6 +676,17 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
   { name: 'db_inspect', description: '', category: 'database', required_scope: 'db:read' },
   { name: 'db_query', description: '', category: 'database', required_scope: 'db:read' },
   { name: 'db_execute', description: '', category: 'database', required_scope: 'db:write' },
+  {
+    name: 'linux_priv_audit',
+    description: '',
+    category: 'diagnostics',
+    required_scope: 'priv:read',
+  },
+  {
+    name: 'reverse_tunnel_manage',
+    description: '',
+    category: 'tunnel',
+  },
 ];
 
 const FALLBACK_SCOPE_BY_TOOL = new Map<string, string>(
@@ -864,9 +927,6 @@ export const MCPView: React.FC<Props> = ({
   const [retrying, setRetrying] = useState(false);
   const [loadedOnce, setLoadedOnce] = useState(false);
   const [initialError, setInitialError] = useState<AppError | null>(null);
-  const [issuedKey, setIssuedKey] = useState<IssuedMCPKey | null>(null);
-  const [hasCopiedIssuedKey, setHasCopiedIssuedKey] = useState(false);
-  const [dismissKeyConfirmOpen, setDismissKeyConfirmOpen] = useState(false);
   const [keyActionConfirm, setKeyActionConfirm] = useState<'rotate' | 'disable' | null>(null);
   const [revokePermTarget, setRevokePermTarget] = useState<Site | null>(null);
   const [permissions, setPermissions] = useState<Record<string, MCPSitePermission>>({});
@@ -930,16 +990,6 @@ export const MCPView: React.FC<Props> = ({
     void loadAllRef.current(true);
   }, []);
 
-  useEffect(() => {
-    if (!issuedKey || hasCopiedIssuedKey) return;
-    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [issuedKey, hasCopiedIssuedKey]);
-
   async function handleToggleServer() {
     setBusyAction('toggle-server');
     try {
@@ -967,10 +1017,11 @@ export const MCPView: React.FC<Props> = ({
     try {
       const hadKey = keyConfig.configured;
       const res = await api.rotateMCPKey();
-      setIssuedKey(res);
-      setHasCopiedIssuedKey(false);
-      setDismissKeyConfirmOpen(false);
-      setKeyConfig(res.key);
+      setKeyConfig({
+        ...res.key,
+        token: res.key.token || res.token,
+      });
+      setShowConfigTemplate(true);
       pushToast(
         hadKey ? t('mcp.toast_key_rotated') : t('mcp.toast_key_generated'),
         'success',
@@ -1131,11 +1182,10 @@ export const MCPView: React.FC<Props> = ({
     mcpURL,
     keyConfig.token || '<YOUR_PLATFORM_MCP_KEY>'
   );
-  const mcpSnippet = issuedKey ? buildClientConfig(templateFormat, mcpURL, issuedKey.token) : '';
   const activeTools = status.tools && status.tools.length > 0 ? status.tools : FALLBACK_MCP_TOOLS;
   const toolGroups = groupMcpTools(activeTools, t);
 
-  async function copyIssuedSecret(
+  async function copyPlatformText(
     text: string,
     successKey: 'mcp.toast_copied_token' | 'mcp.toast_copied_setup'
   ) {
@@ -1144,27 +1194,17 @@ export const MCPView: React.FC<Props> = ({
       pushToast(t('common.copy_failed'), 'error');
       return;
     }
-    setHasCopiedIssuedKey(true);
     pushToast(t(successKey), 'success');
   }
 
-  async function handleCopyIssuedToken() {
-    if (!issuedKey) return;
-    await copyIssuedSecret(issuedKey.token, 'mcp.toast_copied_token');
+  async function handleCopyToken() {
+    if (!keyConfig.token) return;
+    await copyPlatformText(keyConfig.token, 'mcp.toast_copied_token');
   }
 
-  async function handleCopyIssuedConfig() {
-    if (!issuedKey) return;
-    await copyIssuedSecret(mcpSnippet, 'mcp.toast_copied_setup');
-  }
-
-  function handleDismissIssuedKey() {
-    if (hasCopiedIssuedKey) {
-      setIssuedKey(null);
-      setHasCopiedIssuedKey(false);
-      return;
-    }
-    setDismissKeyConfirmOpen(true);
+  async function handleCopySetup() {
+    if (!keyConfig.configured || !keyConfig.token) return;
+    await copyPlatformText(templateSnippet, 'mcp.toast_copied_setup');
   }
 
   function setExpiryPresetHours(hours: number | null) {
@@ -1202,7 +1242,17 @@ export const MCPView: React.FC<Props> = ({
   }
 
   return (
-    <div className="flex flex-col gap-8" data-testid="mcp-view">
+    <div className="flex flex-col gap-6" data-testid="mcp-view">
+      <ToolPageHeader
+        icon={McpServerIcon}
+        title={t('nav.mcp')}
+        subtitle={t('mcp.subtitle')}
+        badges={
+          <Badge variant={status.running ? 'success' : 'secondary'}>
+            {status.running ? t('nav.mcp_running') : t('nav.mcp_stopped')}
+          </Badge>
+        }
+      />
       {initialError && loadedOnce && (
         <div className="flex flex-col gap-2" data-testid="mcp-refresh-error">
           <ErrorFeedbackPanel error={initialError} compact />
@@ -1267,29 +1317,67 @@ export const MCPView: React.FC<Props> = ({
               />
               <ZhHeadingText>{t('mcp.platform_key')}</ZhHeadingText>
             </h2>
-            <span
-              className={cn(
-                'inline-flex items-center gap-2 text-xs font-medium',
+            <Badge
+              variant={
                 !keyConfig.configured
-                  ? 'text-muted-foreground'
+                  ? 'secondary'
                   : keyConfig.status === 'active'
-                    ? 'text-status-ok'
-                    : 'text-destructive'
-              )}
+                    ? 'success'
+                    : 'destructive'
+              }
               data-testid="mcp-key-status"
             >
+              {keyConfig.configured && (
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'size-2 rounded-full',
+                    keyConfig.status === 'active' ? 'bg-status-ok' : 'bg-destructive'
+                  )}
+                />
+              )}
               {!keyConfig.configured
                 ? t('mcp.key_not_generated')
                 : keyConfig.status === 'active'
                   ? t('mcp.key_active')
                   : t('mcp.key_disabled')}
-            </span>
+            </Badge>
           </div>
+
+          {keyConfig.configured && keyConfig.token && (
+            <div className="flex flex-wrap items-center gap-2" data-testid="mcp-token-card">
+              <div
+                className="min-w-0 flex-1 rounded-md border border-border bg-muted/40 px-3 py-1 select-all"
+                data-testid="mcp-token-value"
+              >
+                <span className="font-mono text-xs break-all text-foreground">
+                  {keyConfig.token}
+                </span>
+              </div>
+              <Button
+                size="sm"
+                data-testid="copy-mcp-token-btn"
+                onClick={() => void handleCopyToken()}
+              >
+                <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
+                {t('mcp.copy_token')}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                data-testid="copy-mcp-config-btn"
+                onClick={() => void handleCopySetup()}
+              >
+                {t('mcp.copy_setup')}
+              </Button>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <Button
-                size="sm"
+                size={keyConfig.configured ? 'xs' : 'sm'}
+                variant={keyConfig.configured ? 'ghost' : 'default'}
                 data-testid="mcp-rotate-key-btn"
                 onClick={() => {
                   if (keyConfig.configured) {
@@ -1309,8 +1397,8 @@ export const MCPView: React.FC<Props> = ({
               </Button>
               {keyConfig.configured && (
                 <Button
-                  size="sm"
-                  variant="outline"
+                  size="xs"
+                  variant="ghost"
                   data-testid="mcp-key-toggle-btn"
                   onClick={() => {
                     if (keyConfig.status === 'active') {
@@ -1324,18 +1412,16 @@ export const MCPView: React.FC<Props> = ({
                   {keyConfig.status === 'active' ? t('mcp.disable_key') : t('mcp.enable_key')}
                 </Button>
               )}
-              {!issuedKey && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  aria-expanded={showConfigTemplate}
-                  aria-controls="mcp-client-template-panel"
-                  data-testid="mcp-template-toggle-btn"
-                  onClick={() => setShowConfigTemplate((v) => !v)}
-                >
-                  {showConfigTemplate ? t('mcp.hide_template') : t('mcp.client_template')}
-                </Button>
-              )}
+              <Button
+                size={keyConfig.configured ? 'xs' : 'sm'}
+                variant="ghost"
+                aria-expanded={showConfigTemplate}
+                aria-controls="mcp-client-template-panel"
+                data-testid="mcp-template-toggle-btn"
+                onClick={() => setShowConfigTemplate((v) => !v)}
+              >
+                {showConfigTemplate ? t('mcp.hide_template') : t('mcp.client_template')}
+              </Button>
             </div>
           </div>
 
@@ -1392,7 +1478,7 @@ export const MCPView: React.FC<Props> = ({
             </TooltipGroup>
           )}
 
-          {!issuedKey && showConfigTemplate && (
+          {showConfigTemplate && (
             <div
               id="mcp-client-template-panel"
               className="flex flex-col gap-2 pt-1"
@@ -1428,6 +1514,7 @@ export const MCPView: React.FC<Props> = ({
                 orientation="both"
                 className="max-h-56 rounded-md bg-muted/40"
                 viewportClassName="p-3 pr-4 pb-4 font-mono text-xs leading-relaxed text-foreground"
+                viewportProps={{ 'data-testid': 'mcp-setup-preview' }}
                 padContent={false}
               >
                 {templateSnippet}
@@ -1436,77 +1523,6 @@ export const MCPView: React.FC<Props> = ({
           )}
         </section>
       </div>
-
-      {/* Newly generated/rotated token panel */}
-      {issuedKey && (
-        <section
-          className="flex flex-col gap-3 rounded-3xl bg-muted/30 p-4"
-          data-testid="mcp-token-card"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="flex items-center gap-2 font-heading text-sm font-semibold text-foreground">
-              <HugeiconsIcon icon={Key01Icon} strokeWidth={2} className="size-4 text-status-ok" />
-              {t('mcp.new_key_title')}
-            </h2>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                size="xs"
-                data-testid="copy-mcp-token-btn"
-                onClick={() => void handleCopyIssuedToken()}
-              >
-                <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
-                {t('mcp.copy_token')}
-              </Button>
-              <Button
-                size="xs"
-                variant="outline"
-                data-testid="copy-mcp-config-btn"
-                onClick={() => void handleCopyIssuedConfig()}
-              >
-                {t('mcp.copy_setup')}
-              </Button>
-              <Button
-                size="xs"
-                variant="ghost"
-                data-testid="dismiss-mcp-key-btn"
-                onClick={handleDismissIssuedKey}
-              >
-                {t('common.dismiss')}
-              </Button>
-            </div>
-          </div>
-
-          <div
-            className="flex flex-col gap-1 rounded-md border border-border/70 bg-background p-3 select-text"
-            data-testid="mcp-token-value"
-          >
-            <span className="font-mono text-xs break-all text-foreground">{issuedKey.token}</span>
-          </div>
-          <div className="flex flex-col gap-2">
-            <SegmentedControl
-              size="sm"
-              aria-label={t('mcp.template_format_aria')}
-              value={templateFormat}
-              onValueChange={(v) => setTemplateFormat(v)}
-            >
-              <SegmentedControlItem value="claude-code">Claude Code</SegmentedControlItem>
-              <SegmentedControlItem value="cursor">Cursor</SegmentedControlItem>
-              <SegmentedControlItem value="codex">Codex</SegmentedControlItem>
-              <SegmentedControlItem value="json">JSON</SegmentedControlItem>
-            </SegmentedControl>
-            <ScrollArea
-              as="pre"
-              orientation="both"
-              className="max-h-64 rounded-md bg-background"
-              viewportClassName="p-3 pr-4 pb-4 font-mono text-xs leading-relaxed text-foreground"
-              viewportProps={{ 'data-testid': 'mcp-setup-preview' }}
-              padContent={false}
-            >
-              {mcpSnippet}
-            </ScrollArea>
-          </div>
-        </section>
-      )}
 
       {/* Per-Site Plugin Authorizations */}
       <section className="flex flex-col gap-3">
@@ -1730,18 +1746,14 @@ export const MCPView: React.FC<Props> = ({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-foreground">{cat.group}</span>
-                  <span
-                    className={cn(
-                      'shrink-0 rounded-sm px-2 py-1 font-mono text-3xs',
-                      cat.tone === 'danger'
-                        ? 'bg-status-danger-subtle text-status-danger-fg'
-                        : cat.tone === 'ok'
-                          ? 'bg-status-ok-subtle text-status-ok-fg'
-                          : 'bg-status-info-subtle text-status-info-fg'
-                    )}
+                  <Badge
+                    variant={
+                      cat.tone === 'danger' ? 'destructive' : cat.tone === 'ok' ? 'success' : 'info'
+                    }
+                    className="font-mono text-3xs"
                   >
                     {cat.badge}
-                  </span>
+                  </Badge>
                 </div>
                 <div className="flex flex-col gap-2">
                   {cat.tools.map((tool) => (
@@ -1766,7 +1778,7 @@ export const MCPView: React.FC<Props> = ({
           if (!open) closeSitePermModal();
         }}
       >
-        <DialogContent className="max-h-[90vh] sm:max-w-lg" data-testid="mcp-site-perm-modal">
+        <DialogContent className="max-h-[90vh] sm:max-w-2xl" data-testid="mcp-site-perm-modal">
           <DialogHeader>
             <DialogTitle>
               {t('mcp.perm_modal_title', { name: editingSite?.name || '' })}
@@ -1790,93 +1802,101 @@ export const MCPView: React.FC<Props> = ({
             )}
             <FieldGroup>
               <FieldSet>
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-col gap-2">
                   <FieldLegend variant="label" className="mb-0">
                     {t('mcp.col_scopes')}
                   </FieldLegend>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      data-testid="mcp-scopes-select-all"
-                      onClick={() => setSelectedScopes(PLUGIN_SCOPES.map((sc) => sc.id))}
-                    >
-                      {t('mcp.select_all_scopes')}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      data-testid="mcp-scopes-clear"
-                      onClick={() => setSelectedScopes([])}
-                    >
-                      {t('mcp.clear_scopes')}
-                    </Button>
-                  </div>
-                </div>
-                <FieldGroup className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {PLUGIN_SCOPES.map((sc) => {
-                    const scopeDescId = `mcp-scope-desc-${sc.id}`;
+                  {(() => {
+                    const activePreset = getActiveScopePreset(MCP_SCOPE_PRESETS, selectedScopes);
                     return (
-                      <div key={sc.id} className="flex items-start gap-2">
-                        <Checkbox
-                          id={`mcp-scope-check-${sc.id}`}
-                          data-testid={`mcp-scope-${sc.id}`}
-                          aria-describedby={scopeDescId}
-                          checked={selectedScopes.includes(sc.id)}
-                          onCheckedChange={(checked) => setScopeChecked(sc.id, checked)}
-                        />
-                        <div className="flex min-w-0 flex-1 flex-col gap-1">
-                          <FieldLabel
-                            htmlFor={`mcp-scope-check-${sc.id}`}
-                            className={cn(
-                              'font-mono font-normal',
-                              sc.highRisk && 'font-medium text-destructive'
-                            )}
-                          >
-                            {sc.label}
-                          </FieldLabel>
-                          <span
-                            id={scopeDescId}
-                            className="text-2xs leading-relaxed text-muted-foreground"
-                          >
-                            {t(sc.descKey)}
-                          </span>
-                        </div>
+                      <div
+                        className="flex flex-wrap items-center gap-2"
+                        data-testid="mcp-scope-presets"
+                      >
+                        {MCP_SCOPE_PRESETS.map((preset) => {
+                          const isActive = activePreset === preset.id;
+                          return (
+                            <Button
+                              key={preset.id}
+                              type="button"
+                              size="xs"
+                              variant={isActive ? 'default' : 'outline'}
+                              data-testid={preset.testId}
+                              aria-pressed={isActive}
+                              onClick={() => setSelectedScopes([...preset.scopes])}
+                            >
+                              {t(preset.labelKey)}
+                            </Button>
+                          );
+                        })}
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          data-testid="mcp-scopes-clear"
+                          onClick={() => setSelectedScopes([])}
+                        >
+                          {t('mcp.clear_scopes')}
+                        </Button>
                       </div>
                     );
-                  })}
-                </FieldGroup>
+                  })()}
+                </div>
+                <div
+                  className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+                  data-testid="mcp-scope-domain-groups"
+                >
+                  {MCP_SCOPE_GROUPS.map((group) => (
+                    <div
+                      key={group.id}
+                      data-testid={`mcp-scope-group-${group.id}`}
+                      className="flex flex-col gap-2 rounded-lg border border-border/80 bg-muted/30 p-3"
+                    >
+                      <h4 className="text-xs font-semibold text-foreground">{t(group.titleKey)}</h4>
+                      <div className="grid grid-cols-2 gap-2">
+                        {group.scopes.map((sc) => (
+                          <div
+                            key={sc.id}
+                            className="flex items-center gap-2"
+                            title={t(sc.descKey)}
+                          >
+                            <Checkbox
+                              id={`mcp-scope-check-${sc.id}`}
+                              data-testid={`mcp-scope-${sc.id}`}
+                              checked={selectedScopes.includes(sc.id)}
+                              onCheckedChange={(checked) => setScopeChecked(sc.id, checked)}
+                            />
+                            <FieldLabel
+                              htmlFor={`mcp-scope-check-${sc.id}`}
+                              className={cn(
+                                'cursor-pointer font-mono text-2xs font-normal',
+                                sc.highRisk && 'font-medium text-destructive'
+                              )}
+                            >
+                              {sc.label}
+                            </FieldLabel>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
                 {(() => {
-                  const riskWarnings = [
-                    selectedScopes.includes('file:write') && {
-                      testId: 'file-write-risk-warning',
-                      text: t('mcp.file_write_warning'),
-                    },
-                    selectedScopes.includes('cmd:exec') && {
-                      testId: 'cmd-exec-risk-warning',
-                      text: t('mcp.cmd_exec_warning'),
-                    },
-                    selectedScopes.includes('plugin:manage') && {
-                      testId: 'plugin-manage-risk-warning',
-                      text: t('mcp.plugin_manage_warning'),
-                    },
-                    selectedScopes.includes('priv:manage') && {
-                      testId: 'priv-manage-risk-warning',
-                      text: t('mcp.priv_manage_warning'),
-                    },
-                  ].filter((item): item is { testId: string; text: string } => Boolean(item));
+                  const riskWarnings = getSelectedRiskWarnings(PLUGIN_SCOPES, selectedScopes);
                   if (riskWarnings.length === 0) return null;
                   return (
                     <Alert variant="warning" className="p-3" data-testid="mcp-high-risk-warnings">
                       <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-                      <AlertDescription className="flex flex-col gap-1">
-                        {riskWarnings.map((item) => (
-                          <div key={item.testId} data-testid={item.testId}>
-                            {item.text}
-                          </div>
-                        ))}
+                      <AlertTitle>{t('mcp.high_risk_warnings_title')}</AlertTitle>
+                      <AlertDescription>
+                        <ul className="mt-1 flex list-disc flex-col gap-1 pl-4 text-2xs">
+                          {riskWarnings.map((item) => (
+                            <li key={item.id} data-testid={item.testId}>
+                              <code className="font-mono font-semibold">{item.id}</code> —{' '}
+                              {t(item.warningKey)}
+                            </li>
+                          ))}
+                        </ul>
                       </AlertDescription>
                     </Alert>
                   );
@@ -1943,7 +1963,7 @@ export const MCPView: React.FC<Props> = ({
                         type="button"
                         size="xs"
                         variant="ghost"
-                        className="h-5 font-mono text-3xs text-muted-foreground hover:text-foreground"
+                        className="font-mono text-3xs text-muted-foreground hover:text-foreground"
                         onClick={() => appendSuggestedRoot(r)}
                       >
                         + {r}
@@ -1979,7 +1999,7 @@ export const MCPView: React.FC<Props> = ({
                       type="button"
                       size="xs"
                       variant="ghost"
-                      className="h-5 font-mono text-3xs text-muted-foreground hover:text-foreground"
+                      className="font-mono text-3xs text-muted-foreground hover:text-foreground"
                       onClick={() => setExpiryPresetHours(preset.hours)}
                     >
                       {preset.label}
@@ -2092,31 +2112,6 @@ export const MCPView: React.FC<Props> = ({
             >
               {busyAction === 'revoke-perm' && <Spinner data-icon="inline-start" />}
               {t('mcp.revoke')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <AlertDialog open={dismissKeyConfirmOpen} onOpenChange={setDismissKeyConfirmOpen}>
-        <AlertDialogContent data-testid="mcp-dismiss-key-dialog">
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('mcp.dismiss_uncopied_title')}</AlertDialogTitle>
-            <AlertDialogDescription>{t('mcp.dismiss_uncopied_desc')}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel onClick={() => setDismissKeyConfirmOpen(false)}>
-              {t('common.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              data-testid="confirm-dismiss-mcp-key-btn"
-              onClick={() => {
-                setDismissKeyConfirmOpen(false);
-                setIssuedKey(null);
-                setHasCopiedIssuedKey(false);
-              }}
-            >
-              {t('mcp.dismiss_uncopied_confirm')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

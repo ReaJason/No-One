@@ -1,12 +1,12 @@
 package privilege
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -103,7 +103,7 @@ func (m *Manager) Elevate(ctx context.Context, siteID string, req ElevateRequest
 		return nil, err
 	}
 	if !siteSupportsWindowsPrivilege(target) {
-		return nil, NewError(CodeElevationUnsupported, "privilege runtime supports Windows .NET targets only", false, nil)
+		return nil, NewError(CodeElevationUnsupported, "privilege runtime supports Windows .NET and Java targets only", false, nil)
 	}
 	if target.ExistingRoot {
 		return nil, NewError(CodeAlreadyElevated, "target process already runs with an elevated identity", false, map[string]any{
@@ -539,7 +539,7 @@ func (m *Manager) Unelevate(ctx context.Context, siteID string) (*PrivilegeView,
 		return nil, err
 	}
 	if !siteSupportsWindowsPrivilege(target) {
-		return nil, NewError(CodeElevationUnsupported, "privilege runtime supports Windows .NET targets only", false, nil)
+		return nil, NewError(CodeElevationUnsupported, "privilege runtime supports Windows .NET and Java targets only", false, nil)
 	}
 	if target.ExistingRoot {
 		return nil, NewError(CodeCannotUnelevateExistingRoot, "target process already runs with an elevated identity", false, nil)
@@ -618,7 +618,7 @@ func (m *Manager) BindCommandSession(ctx context.Context, siteID, rawIdentity st
 		return nil, nil, err
 	}
 	if !siteSupportsWindowsPrivilege(target) {
-		return nil, nil, NewError(CodeElevationUnsupported, "privilege runtime supports Windows .NET targets only", false, nil)
+		return nil, nil, NewError(CodeElevationUnsupported, "privilege runtime supports Windows .NET and Java targets only", false, nil)
 	}
 	if target.ExistingRoot {
 		return base, &CommandMeta{
@@ -657,6 +657,7 @@ func (m *Manager) BindCommandSession(ctx context.Context, siteID, rawIdentity st
 			EndpointSession: base,
 			manager:         m,
 			siteID:          siteID,
+			runtime:         strings.ToLower(strings.TrimSpace(target.SiteRuntime)),
 			capabilityID:    snapshot.CapabilityID,
 			bootInstanceID:  snapshot.BootInstanceID,
 		}
@@ -776,11 +777,8 @@ func (m *Manager) buildCandidates(target TargetContext, req ElevateRequest) []Ch
 		}
 	}
 	descriptors := assets.ListWindowsPrivChains()
-	sort.SliceStable(descriptors, func(i, j int) bool {
-		if descriptors[i].Priority != descriptors[j].Priority {
-			return descriptors[i].Priority > descriptors[j].Priority
-		}
-		return descriptors[i].ID < descriptors[j].ID
+	slices.SortStableFunc(descriptors, func(a, b assets.PrivChainDescriptor) int {
+		return cmp.Or(cmp.Compare(b.Priority, a.Priority), cmp.Compare(a.ID, b.ID))
 	})
 	candidates := make([]ChainCandidate, 0, len(descriptors))
 	for _, descriptor := range descriptors {
@@ -1260,7 +1258,8 @@ func normalizeStoredChains(chains []string) []string {
 }
 
 func siteSupportsWindowsPrivilege(target TargetContext) bool {
-	if !strings.EqualFold(strings.TrimSpace(target.SiteRuntime), "dotnet") {
+	rt := strings.ToLower(strings.TrimSpace(target.SiteRuntime))
+	if rt != "dotnet" && rt != "java" {
 		return false
 	}
 	osFamily := strings.TrimSpace(target.Profile.OSFamily)
@@ -1340,6 +1339,7 @@ type scopedSession struct {
 	session.EndpointSession
 	manager        *Manager
 	siteID         string
+	runtime        string
 	capabilityID   string
 	bootInstanceID string
 }
@@ -1371,7 +1371,7 @@ func (s *scopedSession) InvokePlugin(ctx context.Context, req session.PluginExec
 	return &session.PluginExecResponse{
 		OK:             true,
 		Data:           data,
-		Runtime:        "dotnet",
+		Runtime:        firstNonEmpty(strings.ToLower(strings.TrimSpace(s.runtime)), "dotnet"),
 		PluginID:       cmdexec.PluginID,
 		PluginVer:      cmdexec.PluginVer,
 		DurationMS:     result.DurationMS,

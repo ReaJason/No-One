@@ -82,6 +82,7 @@ interface Props {
   onOpenTrafficProfilesLibrary?: () => void;
   onOpenGenerator?: (profileId?: string) => void;
   onOpenProxyPresetsSettings?: () => void;
+  onOpenOpsecSettings?: () => void;
   onOpenTunnelProxies?: () => void;
 }
 
@@ -118,6 +119,7 @@ export const SitesView: React.FC<Props> = ({
   onOpenTrafficProfilesLibrary,
   onOpenGenerator,
   onOpenProxyPresetsSettings,
+  onOpenOpsecSettings,
   onOpenTunnelProxies,
 }) => {
   const { t } = useI18n();
@@ -1139,6 +1141,7 @@ export const SitesView: React.FC<Props> = ({
         onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
         onOpenGenerator={onOpenGenerator}
         onOpenProxyPresetsSettings={onOpenProxyPresetsSettings}
+        onOpenOpsecSettings={onOpenOpsecSettings}
         onSwitchToImport={!editingSite ? () => setImportModalOpen(true) : undefined}
         onCreated={async (created, { enterAfter }) => {
           await onRefresh(created.id);

@@ -293,7 +293,7 @@ func testSessionNonce(iv [12]byte, seq uint64) [12]byte {
 	n := iv
 	var b [8]byte
 	binary.BigEndian.PutUint64(b[:], seq)
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		n[4+i] ^= b[i]
 	}
 	return n
@@ -468,10 +468,7 @@ foreach (string encoded in File.ReadLines(args[0])) {
 			badKeys := testDeriveNnep3Keys(badPSK, testDefaultSiteBaseID(badPSK))
 			chunkSize := (len(bundle) + 1) / 2
 			chunkStage := func(index, total int) []byte {
-				end := (index + 1) * chunkSize
-				if end > len(bundle) {
-					end = len(bundle)
-				}
+				end := min((index+1)*chunkSize, len(bundle))
 				plain := make([]byte, 56)
 				copy(plain, []byte{'N', 'N', 'B', 'S', 4, 1})
 				plain[6] = gzipFlag
@@ -510,7 +507,7 @@ foreach (string encoded in File.ReadLines(args[0])) {
 				t.Fatalf("bootstrap protocol execution failed: %v\n%s", err, output)
 			}
 			responses := map[string][]byte{}
-			for _, line := range bytes.Split(bytes.TrimSpace(output), []byte{'\n'}) {
+			for line := range bytes.SplitSeq(bytes.TrimSpace(output), []byte{'\n'}) {
 				parts := bytes.SplitN(bytes.TrimSpace(line), []byte{':'}, 2)
 				if len(parts) != 2 {
 					t.Fatalf("unexpected protocol output: %q", output)

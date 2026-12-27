@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -11,7 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,7 +22,7 @@ import (
 )
 
 const (
-	SchemaVersion    = 17
+	SchemaVersion    = 18
 	DefaultGroupID   = "default"
 	DefaultGroupName = "Default"
 
@@ -443,11 +444,8 @@ func (s *Store) PruneMigrationBackups(keepLatest int) (int, error) {
 		}
 		items = append(items, backupItem{path: p, modTime: mt})
 	}
-	sort.Slice(items, func(i, j int) bool {
-		if !items[i].modTime.Equal(items[j].modTime) {
-			return items[i].modTime.After(items[j].modTime)
-		}
-		return items[i].path > items[j].path
+	slices.SortFunc(items, func(a, b backupItem) int {
+		return cmp.Or(b.modTime.Compare(a.modTime), cmp.Compare(b.path, a.path))
 	})
 	removed := 0
 	for _, item := range items[keepLatest:] {
@@ -853,6 +851,9 @@ func (s *Store) migrate() error {
 		return err
 	}
 	if err := s.migrateJavaScriptedPlugins(); err != nil {
+		return err
+	}
+	if err := s.migrateLinuxAuditHistoryTables(); err != nil {
 		return err
 	}
 	if _, err := s.db.Exec(

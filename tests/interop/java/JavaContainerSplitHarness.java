@@ -1529,7 +1529,35 @@ public final class JavaContainerSplitHarness {
         verifySpringWebFlux(workRoot, probeBytes, readAllBytes(new File(pluginsDir, "SpringWebFluxContainerPlugin.class")));
         verifyNetty(workRoot, probeBytes, readAllBytes(new File(pluginsDir, "NettyContainerPlugin.class")));
         verifyJavaAgent(workRoot, readAllBytes(new File(pluginsDir, "JavaAgentContainerPlugin.class")));
+        String[] extraContainers = new String[]{
+            "TomcatExtContainerPlugin.class",
+            "JettyExtContainerPlugin.class",
+            "JavaRpcContainerPlugin.class",
+            "JavaSchedulerContainerPlugin.class"
+        };
+        for (int i = 0; i < extraContainers.length; i++) {
+            Object extraPlugin = new IsolatedPluginLoader(JavaContainerSplitHarness.class.getClassLoader())
+                    .instantiate(readAllBytes(new File(pluginsDir, extraContainers[i])));
+            Map extraArgs = new LinkedHashMap();
+            extraArgs.put("a", "list");
+            Map extraOut = execPlugin(extraPlugin, extraArgs);
+            String okVal = String.valueOf(extraOut.get("ok"));
+            if ("1".equals(okVal)) {
+                String extraSnap = decodeSnapshotJson(extraOut);
+                assertContains(extraContainers[i], extraSnap, "\"items\"");
+            } else if ("0".equals(okVal)) {
+                Object rawEc = extraOut.get("error_code") != null ? extraOut.get("error_code") : extraOut.get("ec");
+                String ecVal = rawEc instanceof byte[]
+                        ? new String((byte[]) rawEc, "UTF-8")
+                        : String.valueOf(rawEc);
+                if (!"container_not_detected".equals(ecVal)) {
+                    throw new RuntimeException(extraContainers[i] + " unexpected error: " + extraOut);
+                }
+            } else {
+                throw new RuntimeException(extraContainers[i] + " unexpected output: " + extraOut);
+            }
+        }
 
-        System.out.println("Verified all 18 split java.container plugins (probe, discovery, lockout protection, and live removal)");
+        System.out.println("Verified all 22 split java.container plugins (probe, discovery, lockout protection, and live removal)");
     }
 }

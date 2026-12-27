@@ -13,7 +13,7 @@ const (
 	maxCompileStdoutBytes       = 4 * 1024 * 1024
 )
 
-var supportedECJReleases = []int{5, 6, 7, 8, 11, 17, 21}
+var supportedECJReleases = []int{5, 6, 7, 8, 11, 17, 21, 25}
 
 type StubInnerClassSpec struct {
 	Name      string `json:"name"`

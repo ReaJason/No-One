@@ -81,8 +81,20 @@ function Table({
   );
 }
 
-function TableHeader({ className, ...props }: React.ComponentProps<'thead'>) {
-  return <thead data-slot="table-header" className={cn('[&_tr]:border-b', className)} {...props} />;
+function TableHeader({
+  className,
+  sticky,
+  ...props
+}: React.ComponentProps<'thead'> & { sticky?: boolean }) {
+  const isSticky = sticky ?? Boolean(className?.split(/\s+/).includes('sticky'));
+  return (
+    <thead
+      data-slot="table-header"
+      data-sticky={isSticky ? 'true' : undefined}
+      className={cn('[&_tr]:border-b', sticky && 'sticky top-0 z-10', className)}
+      {...props}
+    />
+  );
 }
 
 function TableBody({ className, ...props }: React.ComponentProps<'tbody'>) {

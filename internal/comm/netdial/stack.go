@@ -81,6 +81,7 @@ type EndpointStack struct {
 	uaFamily        string
 	h2Client        *http.Client
 	h1Client        *http.Client
+	stickyCookies   *StickyCookieStore
 
 	closed    atomic.Bool
 	mu        sync.Mutex
@@ -102,8 +103,9 @@ func NewEndpointStack(cfg StackConfig) (*EndpointStack, error) {
 	}
 
 	stack := &EndpointStack{
-		routeKey:  cfg.RouteKey,
-		openConns: make(map[*trackedConn]struct{}),
+		routeKey:      cfg.RouteKey,
+		stickyCookies: NewStickyCookieStore(),
+		openConns:     make(map[*trackedConn]struct{}),
 	}
 
 	var wrappedDial DialFunc
@@ -176,6 +178,12 @@ func (s *EndpointStack) RouteKey() string        { return s.routeKey }
 func (s *EndpointStack) UAFamily() string        { return s.uaFamily }
 func (s *EndpointStack) EffectivePreset() string { return s.effectivePreset }
 func (s *EndpointStack) JA3Hash() string         { return s.ja3Hash }
+func (s *EndpointStack) StickyCookies() *StickyCookieStore {
+	if s == nil {
+		return nil
+	}
+	return s.stickyCookies
+}
 
 func (s *EndpointStack) CloseIdleConnections() {
 	if s == nil {

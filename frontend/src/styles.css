@@ -196,6 +196,8 @@
   --control-h-md: 32px;
   --control-h-lg: 36px;
   --header-h: 48px;
+  --table-header-h: var(--sp-10);
+  --table-header-h-compact: var(--sp-8);
   --z-sticky: 10;
   --z-rail: 20;
   --z-scrollbar: 30;
@@ -484,10 +486,18 @@
   -webkit-appearance: none;
   appearance: none;
   width: 200px;
-  height: var(--sp-2);
+  height: var(--sp-6);
+  min-height: var(--sp-6);
   margin: 0;
+  padding: 0;
   border-radius: 9999px;
   cursor: pointer;
+  background: transparent;
+}
+
+.noone-range::-webkit-slider-runnable-track {
+  height: var(--sp-2);
+  border-radius: 9999px;
   background: linear-gradient(
     to right,
     var(--primary) var(--range-fill, 0%),
@@ -500,6 +510,7 @@
   appearance: none;
   width: var(--sp-6);
   height: var(--sp-4);
+  margin-top: calc((var(--sp-2) - var(--sp-4)) / 2);
   border-radius: 9999px;
   background: var(--background);
   box-shadow:
@@ -510,6 +521,16 @@
 
 .noone-range:active::-webkit-slider-thumb {
   transform: scale(1.04);
+}
+
+.noone-range::-moz-range-track {
+  height: var(--sp-2);
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    var(--primary) var(--range-fill, 0%),
+    color-mix(in oklab, var(--muted-foreground) 26%, var(--muted)) var(--range-fill, 0%)
+  );
 }
 
 .noone-range::-moz-range-thumb {
@@ -525,7 +546,7 @@
 
 .noone-range:focus-visible {
   outline: 2px solid var(--ring);
-  outline-offset: 4px;
+  outline-offset: 2px;
 }
 
 @layer base {
@@ -537,6 +558,7 @@
   }
   html {
     @apply font-sans;
+    scroll-padding-top: calc(var(--header-h) + var(--sp-2));
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
@@ -1605,6 +1627,44 @@ html.noone-page-scroll-custom::-webkit-scrollbar {
 
   .noone-scroll-pad-x {
     padding-bottom: 16px;
+  }
+
+  /* Keep keyboard-focused table controls clear of sticky TableHeader bars (WCAG 2.2 SC 2.4.11 / C43). */
+  [data-slot='scroll-area-viewport']:has([data-slot='table-header'][data-sticky='true']),
+  [data-slot='scroll-area-viewport']:has([data-slot='table-header'].sticky),
+  [data-slot='table-container']:has([data-slot='table-header'][data-sticky='true']),
+  [data-slot='table-container']:has([data-slot='table-header'].sticky) {
+    scroll-padding-top: var(--table-scroll-padding-top, calc(var(--table-header-h) + var(--sp-2)));
+  }
+
+  [data-slot='scroll-area-viewport']:has(
+    [data-slot='table'][data-density='compact'] [data-slot='table-header'][data-sticky='true']
+  ),
+  [data-slot='scroll-area-viewport']:has(
+    [data-slot='table'][data-density='compact'] [data-slot='table-header'].sticky
+  ),
+  [data-slot='scroll-area-viewport']:has(
+    [data-slot='table-header'][data-sticky='true'] [data-slot='table-head'].h-8
+  ),
+  [data-slot='scroll-area-viewport']:has(
+    [data-slot='table-header'].sticky [data-slot='table-head'].h-8
+  ),
+  [data-slot='table-container']:has(
+    [data-slot='table'][data-density='compact'] [data-slot='table-header'][data-sticky='true']
+  ),
+  [data-slot='table-container']:has(
+    [data-slot='table'][data-density='compact'] [data-slot='table-header'].sticky
+  ),
+  [data-slot='table-container']:has(
+    [data-slot='table-header'][data-sticky='true'] [data-slot='table-head'].h-8
+  ),
+  [data-slot='table-container']:has(
+    [data-slot='table-header'].sticky [data-slot='table-head'].h-8
+  ) {
+    scroll-padding-top: var(
+      --table-scroll-padding-top,
+      calc(var(--table-header-h-compact) + var(--sp-2))
+    );
   }
 }
 

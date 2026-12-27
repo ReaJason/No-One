@@ -1,9 +1,9 @@
 package dotnetcontainer
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -169,27 +169,20 @@ func incrementTypeCount(sum *Summary, compType string) {
 }
 
 func sortContexts(contexts []ContextInfo) {
-	sort.Slice(contexts, func(i, j int) bool {
-		return contexts[i].ApplicationPath < contexts[j].ApplicationPath
+	slices.SortFunc(contexts, func(a, b ContextInfo) int {
+		return cmp.Compare(a.ApplicationPath, b.ApplicationPath)
 	})
 }
 
 func sortComponents(components []ComponentEntry) {
-	sort.Slice(components, func(i, j int) bool {
-		a, b := components[i], components[j]
-		if a.ApplicationPath != b.ApplicationPath {
-			return a.ApplicationPath < b.ApplicationPath
-		}
-		if rankA, rankB := typeSortRank(a.Type), typeSortRank(b.Type); rankA != rankB {
-			return rankA < rankB
-		}
-		if a.Order != b.Order {
-			return a.Order < b.Order
-		}
-		if a.Name != b.Name {
-			return a.Name < b.Name
-		}
-		return a.ClassName < b.ClassName
+	slices.SortFunc(components, func(a, b ComponentEntry) int {
+		return cmp.Or(
+			cmp.Compare(a.ApplicationPath, b.ApplicationPath),
+			cmp.Compare(typeSortRank(a.Type), typeSortRank(b.Type)),
+			cmp.Compare(a.Order, b.Order),
+			cmp.Compare(a.Name, b.Name),
+			cmp.Compare(a.ClassName, b.ClassName),
+		)
 	})
 }
 

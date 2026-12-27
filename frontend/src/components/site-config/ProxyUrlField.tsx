@@ -3,6 +3,7 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import { Settings01Icon } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
+import { Button } from '@/components/ui/button';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { TooltipLabel } from '@/components/ui/tooltip';
@@ -40,14 +41,16 @@ export const ProxyUrlField: React.FC<ProxyUrlFieldProps> = ({
       <div className="flex items-center justify-between gap-2">
         <FieldLabel htmlFor={inputId}>{t('modal.proxy')}</FieldLabel>
         {value.trim() && (
-          <button
+          <Button
             type="button"
-            className="cursor-pointer text-2xs text-muted-foreground transition-colors hover:text-foreground"
+            variant="ghost"
+            size="xs"
+            className="px-1 text-2xs font-normal text-muted-foreground hover:text-foreground"
             data-testid="clear-site-proxy-btn"
             onClick={() => onChange('')}
           >
             {t('common.clear')}
-          </button>
+          </Button>
         )}
       </div>
 
@@ -75,34 +78,38 @@ export const ProxyUrlField: React.FC<ProxyUrlFieldProps> = ({
             const endpointBadge = formatProxyPresetEndpointBadge(preset.url);
             return (
               <TooltipLabel key={preset.id} content={preset.url}>
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="xs"
                   aria-pressed={active}
                   data-testid={`proxy-preset-${preset.id}`}
                   onClick={() => onChange(preset.url)}
                   className={cn(
-                    'inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-2xs leading-none transition-colors',
+                    'border text-2xs leading-none font-normal',
                     active
-                      ? 'border-primary/40 bg-primary/10 text-primary'
-                      : 'border-border bg-muted/40 text-muted-foreground hover:border-primary/40 hover:text-foreground'
+                      ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary'
+                      : 'border-border bg-muted/40 text-muted-foreground hover:border-primary/40 hover:bg-muted/60 hover:text-foreground'
                   )}
                 >
                   <span>{preset.name}</span>
                   <span className="font-mono text-3xs opacity-75">{endpointBadge}</span>
-                </button>
+                </Button>
               </TooltipLabel>
             );
           })}
           {onManagePresets && (
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="xs"
               data-testid="manage-proxy-presets-btn"
               onClick={onManagePresets}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-2xs leading-none text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              className="text-2xs leading-none font-normal text-muted-foreground hover:bg-muted hover:text-foreground"
             >
               <HugeiconsIcon icon={Settings01Icon} strokeWidth={2} className="size-3" />
               <span>{t('modal.manage_proxy_presets')}</span>
-            </button>
+            </Button>
           )}
         </div>
       )}

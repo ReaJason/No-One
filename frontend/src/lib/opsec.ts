@@ -48,6 +48,8 @@ export function notifyOpsecStatusChanged(enabled: boolean): void {
 
 export const OPSEC_OPERATION_LABEL_KEYS: Record<string, I18nKey> = {
   'cmd.exec': 'opsec.op_cmd_exec',
+  'cmd.pty': 'opsec.op_cmd_pty',
+  'linux.priv_audit': 'opsec.op_linux_priv_audit',
   'file.write': 'opsec.op_file_write',
   'file.upload': 'opsec.op_file_upload',
   'file.delete': 'opsec.op_file_delete',
@@ -84,6 +86,7 @@ export const OPSEC_OPERATION_LABEL_KEYS: Record<string, I18nKey> = {
   'java.code_exec.jar_invoke': 'opsec.op_java_code_exec_jar_invoke',
   'java.code_exec.jar_unload': 'opsec.op_java_code_exec_jar_unload',
   'java.code_exec.native_payload': 'opsec.op_java_code_exec_native_payload',
+  'java.code_exec.native_bof': 'opsec.op_java_code_exec_native_bof',
   'java.code_exec.instrument': 'opsec.op_java_code_exec_instrument',
   'java.code_exec.secrets_read': 'opsec.op_java_code_exec_secrets_read',
   'java.code_exec.redis_read': 'opsec.op_java_code_exec_redis_read',
@@ -101,10 +104,13 @@ export const OPSEC_OPERATION_LABEL_KEYS: Record<string, I18nKey> = {
   'db.exec': 'opsec.op_db_exec',
   'tunnel.policy': 'opsec.op.tunnel_policy',
   'tunnel.proxy': 'opsec.op.tunnel_proxy',
+  'tunnel.reverse': 'opsec.op.tunnel_reverse',
 };
 
 export const OPSEC_OPERATION_WARNING_KEYS: Record<string, I18nKey> = {
   'cmd.exec': 'opsec.op_cmd_exec_desc',
+  'cmd.pty': 'opsec.op_cmd_pty_desc',
+  'linux.priv_audit': 'opsec.op_linux_priv_audit_desc',
   'file.write': 'opsec.op_file_write_desc',
   'file.upload': 'opsec.op_file_upload_desc',
   'file.delete': 'opsec.op_file_delete_desc',
@@ -141,6 +147,7 @@ export const OPSEC_OPERATION_WARNING_KEYS: Record<string, I18nKey> = {
   'java.code_exec.jar_invoke': 'opsec.op_java_code_exec_jar_invoke_desc',
   'java.code_exec.jar_unload': 'opsec.op_java_code_exec_jar_unload_desc',
   'java.code_exec.native_payload': 'opsec.op_java_code_exec_native_payload_desc',
+  'java.code_exec.native_bof': 'opsec.op_java_code_exec_native_bof_desc',
   'java.code_exec.instrument': 'opsec.op_java_code_exec_instrument_desc',
   'java.code_exec.secrets_read': 'opsec.op_java_code_exec_secrets_read_desc',
   'java.code_exec.redis_read': 'opsec.op_java_code_exec_redis_read_desc',
@@ -158,6 +165,7 @@ export const OPSEC_OPERATION_WARNING_KEYS: Record<string, I18nKey> = {
   'db.exec': 'opsec.op_db_exec_desc',
   'tunnel.policy': 'opsec.warn.tunnel_policy',
   'tunnel.proxy': 'opsec.warn.tunnel_proxy',
+  'tunnel.reverse': 'opsec.warn.tunnel_reverse',
 };
 
 export interface OpsecWarningDetail {

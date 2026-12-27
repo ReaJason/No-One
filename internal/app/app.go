@@ -172,6 +172,7 @@ type tunnelTopologyState struct {
 	policyEpochSeq  atomic.Uint32
 	tunnels         *tunnel.Manager
 	tunnelProxies   *tunnelproxy.Manager
+	reverseTunnels  *tunnelproxy.ReverseManager
 	evictUnsubs     map[string]siteEvictSub
 }
 
@@ -209,6 +210,78 @@ type Service struct {
 	tunnelTopologyState
 	cidrScanState
 	javaExecState
+
+	ptyMu       sync.Mutex
+	ptySessions map[string]*ptySessionRuntime
+
+	protectedPortsMu       sync.RWMutex
+	protectedPorts         map[int]int
+	protectedPortProviders map[string]func() []int
+}
+
+func (s *Service) RegisterProtectedControlPlanePort(port int) {
+	if s == nil || port < 1 || port > 65535 {
+		return
+	}
+	s.protectedPortsMu.Lock()
+	if s.protectedPorts == nil {
+		s.protectedPorts = make(map[int]int)
+	}
+	s.protectedPorts[port]++
+	s.protectedPortsMu.Unlock()
+}
+
+func (s *Service) UnregisterProtectedControlPlanePort(port int) {
+	if s == nil || port < 1 || port > 65535 {
+		return
+	}
+	s.protectedPortsMu.Lock()
+	if s.protectedPorts != nil {
+		if n := s.protectedPorts[port]; n <= 1 {
+			delete(s.protectedPorts, port)
+		} else {
+			s.protectedPorts[port] = n - 1
+		}
+	}
+	s.protectedPortsMu.Unlock()
+}
+
+func (s *Service) SetProtectedControlPlanePortProvider(name string, provider func() []int) {
+	if s == nil || strings.TrimSpace(name) == "" {
+		return
+	}
+	s.protectedPortsMu.Lock()
+	if provider == nil {
+		delete(s.protectedPortProviders, name)
+	} else {
+		if s.protectedPortProviders == nil {
+			s.protectedPortProviders = make(map[string]func() []int)
+		}
+		s.protectedPortProviders[name] = provider
+	}
+	s.protectedPortsMu.Unlock()
+}
+
+func (s *Service) isProtectedControlPlanePort(port int) bool {
+	if s == nil || port < 1 || port > 65535 {
+		return false
+	}
+	s.protectedPortsMu.RLock()
+	if s.protectedPorts[port] > 0 {
+		s.protectedPortsMu.RUnlock()
+		return true
+	}
+	providers := make([]func() []int, 0, len(s.protectedPortProviders))
+	for _, fn := range s.protectedPortProviders {
+		providers = append(providers, fn)
+	}
+	s.protectedPortsMu.RUnlock()
+	for _, fn := range providers {
+		if slices.Contains(fn(), port) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) SetSiteChangeListener(fn func(siteID string)) {
@@ -704,6 +777,7 @@ func Open(opts Options) (*Service, error) {
 	svc.fileTimeout = fileT
 	svc.draftPSKs = make(map[string]draftPSKEntry)
 	svc.evictUnsubs = make(map[string]siteEvictSub)
+	svc.ptySessions = make(map[string]*ptySessionRuntime)
 	svc.cidrTasks = make(map[string]*portScanCIDRTaskRuntime)
 	svc.javaExecArtifacts = make(map[string]map[string]*javaExecCachedArtifact)
 	tunnelSettings, err := st.GetTunnelSettings(context.Background())
@@ -732,6 +806,7 @@ func Open(opts Options) (*Service, error) {
 	}
 	svc.tunnels = tunnelMgr
 	svc.tunnelProxies = tunnelproxy.NewManager(tunnelMgr)
+	svc.reverseTunnels = tunnelproxy.NewReverseManager(tunnelMgr)
 	svc.privileges = privilege.NewManager(&privilegeBackend{svc: svc}, st)
 	svc.transfers = newTransferManager(svc, opts.WorkspaceDir)
 	svc.httpDownloads = newHTTPDownloadManager(svc)
@@ -752,6 +827,7 @@ func Open(opts Options) (*Service, error) {
 	}
 	svc.initUpdateManager()
 	svc.autoStartTunnelProxies(context.Background())
+	svc.autoStartReverseTunnels(context.Background())
 	svc.recoverPortScanCIDRTaskHistories(context.Background(), recoveredCIDRTasks)
 	return svc, nil
 }
@@ -830,6 +906,10 @@ func (s *Service) Close() error {
 	if s.httpDownloads != nil {
 		s.httpDownloads.close()
 	}
+	s.closeAllPTYSessions()
+	if s.reverseTunnels != nil {
+		_ = s.reverseTunnels.Close()
+	}
 	if s.tunnelProxies != nil {
 		_ = s.tunnelProxies.Close()
 	}
@@ -860,6 +940,10 @@ func (s *Service) Close() error {
 
 func (s *Service) invalidateSiteCache(siteID string, closeTransport bool) {
 	if closeTransport {
+		s.closeSitePTYSessions(siteID)
+		if s.reverseTunnels != nil {
+			s.reverseTunnels.InvalidateSite(siteID)
+		}
 		s.unregisterSiteEvictIdle(siteID)
 		s.sessions.RevokeSite(siteID)
 	}
@@ -1068,13 +1152,6 @@ func sha256Hex(s string) string {
 
 func nowRFC3339() string {
 	return time.Now().UTC().Format(time.RFC3339Nano)
-}
-
-func minInt64(a, b int64) int64 {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 // SetCodeExecLayerOverrideForTest overrides code-exec layer payload resolution during tests

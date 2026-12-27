@@ -17,7 +17,7 @@ func compactJavaSource(source string) string {
 
 func trimJavaSourceLines(source string) string {
 	var out strings.Builder
-	for _, line := range strings.Split(source, "\n") {
+	for line := range strings.SplitSeq(source, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
 			continue
@@ -520,7 +520,7 @@ return output.toByteArray();
 		responseTemplate = "private static final String NN_S_PREFIX = " + quote(respPrefix) + ";\nprivate static final String NN_S_SUFFIX = " + quote(respSuffix) + ";\n"
 	}
 
-	formatArguments := []interface{}{
+	formatArguments := []any{
 		format.header,
 		quote(pskHex),
 		quote(siteBaseIDHex),

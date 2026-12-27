@@ -12,6 +12,7 @@ import {
   Link01Icon,
   RefreshIcon,
   TestTube01Icon,
+  VenetianMaskIcon,
 } from '@hugeicons/core-free-icons';
 
 import { cn } from 'cn';
@@ -102,6 +103,7 @@ interface Props {
   sessionSnapshot?: GeneratorSessionSnapshot | null;
   onSessionSnapshotChange?: (snapshot: GeneratorSessionSnapshot) => void;
   pairModalOpen?: boolean;
+  onOpenTrafficProfilesLibrary?: () => void;
   onPairSite?: (
     runtime: RuntimeType,
     profileId: string,
@@ -165,6 +167,7 @@ export const GeneratorView: React.FC<Props> = ({
   sessionSnapshot,
   onSessionSnapshotChange,
   pairModalOpen = false,
+  onOpenTrafficProfilesLibrary,
   onPairSite,
 }) => {
   const { t, locale } = useI18n();
@@ -1245,21 +1248,39 @@ export const GeneratorView: React.FC<Props> = ({
                       >
                         {t('gen.profile_label')}
                       </FieldLabel>
-                      {selectedProfile && (
-                        <div className="flex flex-wrap items-center gap-1 font-mono text-3xs text-muted-foreground">
-                          <span className="rounded-sm bg-primary/10 px-1 py-0 font-medium text-primary">
-                            {effectiveTrafficProtocol(selectedProfile).toUpperCase()}
-                          </span>
-                          <span>
-                            {selectedProfile.request.method} ·{' '}
-                            {selectedProfile.request.carrier.type} ·{' '}
-                            {selectedProfile.request.encoding}
-                          </span>
-                          {selectedProfile.hash && (
-                            <span>#{shortContractHash(selectedProfile.hash)}</span>
-                          )}
-                        </div>
-                      )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {selectedProfile && (
+                          <div className="flex flex-wrap items-center gap-1 font-mono text-3xs text-muted-foreground">
+                            <span className="rounded-sm bg-primary/10 px-1 py-0 font-medium text-primary">
+                              {effectiveTrafficProtocol(selectedProfile).toUpperCase()}
+                            </span>
+                            <span>
+                              {selectedProfile.request.method} ·{' '}
+                              {selectedProfile.request.carrier.type} ·{' '}
+                              {selectedProfile.request.encoding}
+                            </span>
+                            {selectedProfile.hash && (
+                              <span>#{shortContractHash(selectedProfile.hash)}</span>
+                            )}
+                          </div>
+                        )}
+                        {onOpenTrafficProfilesLibrary && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            data-testid={isSuo5Tool ? undefined : 'generator-manage-profiles-btn'}
+                            onClick={onOpenTrafficProfilesLibrary}
+                          >
+                            <HugeiconsIcon
+                              icon={VenetianMaskIcon}
+                              strokeWidth={2}
+                              data-icon="inline-start"
+                            />
+                            {t('gen.manage_profiles')}
+                          </Button>
+                        )}
+                      </div>
                     </div>
                     <NativeSelect
                       id={isSuo5Tool ? undefined : 'generator-profile-select'}

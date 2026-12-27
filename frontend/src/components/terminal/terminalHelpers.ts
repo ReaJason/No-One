@@ -77,7 +77,13 @@ const ENCODING_LABELS = {
 } satisfies Record<string, string>;
 
 const BACKEND_LABELS = {
+  auto: 'Auto',
+  process_builder: 'Java ProcessBuilder',
   processbuilder: 'Java ProcessBuilder',
+  fork_and_exec: 'Java fork_and_exec',
+  jna: 'Java JNA',
+  ffm: 'Java FFM',
+  native_helper: 'Native Helper',
   runtime_exec: 'Java Runtime.exec',
   proc_open: 'PHP proc_open',
   popen: 'PHP popen',

@@ -14,7 +14,6 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +68,7 @@ func validateOpsecCrossLayerIntegrity(in opsecIntegrityInput) []string {
 		opsec.OperationFileRename:         true,
 		opsec.OperationFileSetAttr:        true,
 		opsec.OperationFileTransfer:       true,
+		opsec.OperationCmdPTY:             true,
 		opsec.OperationTunnelPolicyManage: true,
 		opsec.OperationTunnelProxyManage:  true,
 	}
@@ -566,7 +566,7 @@ func validateHistoryAndFrontendBoundaries(storeMethods []string, routes []webapi
 			}
 		}
 	}
-	sort.Strings(violations)
+	slices.Sort(violations)
 	return violations
 }
 
@@ -678,7 +678,7 @@ func validateMCPToolProjectionAndScopeParity(
 			violations = append(violations, fmt.Sprintf("site-bound MCP tool %q is registered but never projected in projectedToolsForSite for any runtime", name))
 		}
 	}
-	sort.Strings(violations)
+	slices.Sort(violations)
 	return violations
 }
 

@@ -7,11 +7,23 @@ import org.benf.cfr.reader.api.OutputSinkFactory;
 import org.benf.cfr.reader.api.SinkReturns;
 import org.benf.cfr.reader.bytecode.analysis.parse.utils.Pair;
 import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.tree.AbstractInsnNode;
+import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldInsnNode;
+import org.objectweb.asm.tree.FieldNode;
+import org.objectweb.asm.tree.IntInsnNode;
+import org.objectweb.asm.tree.LdcInsnNode;
+import org.objectweb.asm.tree.MethodInsnNode;
+import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.TypeInsnNode;
+import org.objectweb.asm.tree.VarInsnNode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.Collections;
@@ -101,6 +113,69 @@ public final class CfrDecompiler {
                     started);
         }
 
+        int maxMajor = maxMajorVersion(classMap);
+        CfrAttempt attempt = runCfr(classMap, primaryName, primaryPath);
+        if (attempt.sourceCode != null && !attempt.sourceCode.trim().isEmpty()) {
+            DecompileResponse resp = new DecompileResponse();
+            resp.ok = true;
+            resp.className = primaryName;
+            resp.decompiler = DECOMPILER_NAME;
+            resp.sourceCode = attempt.sourceCode;
+            resp.warnings = attempt.warnings;
+            resp.durationMs = elapsedMillis(started);
+            return resp;
+        }
+
+        if (maxMajor > 62) {
+            Map<String, byte[]> clampedMap = clampClassVersions(classMap, 62);
+            CfrAttempt clampedAttempt = runCfr(clampedMap, primaryName, primaryPath);
+            if (clampedAttempt.sourceCode != null && !clampedAttempt.sourceCode.trim().isEmpty()) {
+                DecompileResponse resp = new DecompileResponse();
+                resp.ok = true;
+                resp.className = primaryName;
+                resp.decompiler = DECOMPILER_NAME;
+                resp.sourceCode = clampedAttempt.sourceCode;
+                resp.warnings.add("classfile_version_clamped: original_major=" + maxMajor + " clamped_to=62");
+                resp.warnings.addAll(clampedAttempt.warnings);
+                resp.durationMs = elapsedMillis(started);
+                return resp;
+            }
+            byte[] primaryBytes = classMap.get(primaryPath);
+            String fallbackSource = asmFallbackDecompile(primaryBytes, primaryName, maxMajor);
+            if (fallbackSource != null && !fallbackSource.trim().isEmpty()) {
+                DecompileResponse resp = new DecompileResponse();
+                resp.ok = true;
+                resp.className = primaryName;
+                resp.decompiler = DECOMPILER_NAME + "+asm-fallback";
+                resp.sourceCode = fallbackSource;
+                resp.warnings.add("decompiler_fallback: asm (major=" + maxMajor + ")");
+                resp.warnings.addAll(attempt.warnings);
+                resp.durationMs = elapsedMillis(started);
+                return resp;
+            }
+        }
+
+        String msg = attempt.errorMessage != null && !attempt.errorMessage.isEmpty()
+                ? attempt.errorMessage
+                : (attempt.warnings.isEmpty() ? "CFR produced empty output" : attempt.warnings.get(0));
+        DecompileResponse errResp = DecompileResponse.error("decompile_failed", primaryName, msg, started);
+        errResp.warnings.addAll(attempt.warnings);
+        return errResp;
+    }
+
+    private static final class CfrAttempt {
+        final String sourceCode;
+        final List<String> warnings;
+        final String errorMessage;
+
+        CfrAttempt(String sourceCode, List<String> warnings, String errorMessage) {
+            this.sourceCode = sourceCode;
+            this.warnings = warnings;
+            this.errorMessage = errorMessage;
+        }
+    }
+
+    private static CfrAttempt runCfr(Map<String, byte[]> classMap, final String primaryName, String primaryPath) {
         final List<String> warnings = new ArrayList<>();
         final List<String> javaOutputs = new ArrayList<>();
         final String[] primaryOutput = new String[1];
@@ -212,30 +287,148 @@ public final class CfrDecompiler {
             driver.analyse(Collections.singletonList(primaryPath));
         } catch (Throwable t) {
             String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
-            DecompileResponse errResp = DecompileResponse.error("decompile_failed", primaryName, msg, started);
-            errResp.warnings.addAll(warnings);
-            return errResp;
+            return new CfrAttempt(null, warnings, msg);
         }
 
         String sourceCode = primaryOutput[0];
         if ((sourceCode == null || sourceCode.trim().isEmpty()) && !javaOutputs.isEmpty()) {
             sourceCode = javaOutputs.get(0);
         }
-        if (sourceCode == null || sourceCode.trim().isEmpty()) {
-            String msg = warnings.isEmpty() ? "CFR produced empty output" : warnings.get(0);
-            DecompileResponse errResp = DecompileResponse.error("decompile_failed", primaryName, msg, started);
-            errResp.warnings.addAll(warnings);
-            return errResp;
-        }
+        return new CfrAttempt(sourceCode, warnings, null);
+    }
 
-        DecompileResponse resp = new DecompileResponse();
-        resp.ok = true;
-        resp.className = primaryName;
-        resp.decompiler = DECOMPILER_NAME;
-        resp.sourceCode = sourceCode;
-        resp.warnings = warnings;
-        resp.durationMs = elapsedMillis(started);
-        return resp;
+    private static int maxMajorVersion(Map<String, byte[]> classMap) {
+        int max = 0;
+        for (byte[] bytes : classMap.values()) {
+            if (bytes != null && bytes.length >= 8) {
+                int major = ((bytes[6] & 0xFF) << 8) | (bytes[7] & 0xFF);
+                if (major > max) {
+                    max = major;
+                }
+            }
+        }
+        return max;
+    }
+
+    private static Map<String, byte[]> clampClassVersions(Map<String, byte[]> classMap, int targetMajor) {
+        Map<String, byte[]> out = new LinkedHashMap<>(classMap.size());
+        for (Map.Entry<String, byte[]> entry : classMap.entrySet()) {
+            byte[] src = entry.getValue();
+            if (src != null && src.length >= 8) {
+                int major = ((src[6] & 0xFF) << 8) | (src[7] & 0xFF);
+                if (major > targetMajor) {
+                    byte[] copy = Arrays.copyOf(src, src.length);
+                    copy[4] = 0;
+                    copy[5] = 0;
+                    copy[6] = (byte) ((targetMajor >>> 8) & 0xFF);
+                    copy[7] = (byte) (targetMajor & 0xFF);
+                    out.put(entry.getKey(), copy);
+                    continue;
+                }
+            }
+            out.put(entry.getKey(), src);
+        }
+        return out;
+    }
+
+    private static String asmFallbackDecompile(byte[] classBytes, String primaryName, int major) {
+        if (classBytes == null || classBytes.length < 8) {
+            return null;
+        }
+        try {
+            ClassNode node = new ClassNode(Opcodes.ASM9);
+            new ClassReader(classBytes).accept(node, 0);
+            StringBuilder sb = new StringBuilder(1024);
+            sb.append("/* Decompiled with ASM fallback for classfile major ").append(major).append(" */\n");
+            String fqcn = node.name != null ? node.name.replace('/', '.') : primaryName;
+            int dot = fqcn.lastIndexOf('.');
+            if (dot > 0) {
+                sb.append("package ").append(fqcn, 0, dot).append(";\n\n");
+            }
+            String simple = dot >= 0 ? fqcn.substring(dot + 1) : fqcn;
+            if ((node.access & Opcodes.ACC_PUBLIC) != 0) sb.append("public ");
+            if ((node.access & Opcodes.ACC_FINAL) != 0) sb.append("final ");
+            if ((node.access & Opcodes.ACC_INTERFACE) != 0) {
+                sb.append("interface ");
+            } else if ((node.access & Opcodes.ACC_ENUM) != 0) {
+                sb.append("enum ");
+            } else {
+                if ((node.access & Opcodes.ACC_ABSTRACT) != 0) sb.append("abstract ");
+                sb.append("class ");
+            }
+            sb.append(simple);
+            if (node.superName != null && !"java/lang/Object".equals(node.superName)) {
+                sb.append(" extends ").append(node.superName.replace('/', '.'));
+            }
+            if (node.interfaces != null && !node.interfaces.isEmpty()) {
+                sb.append((node.access & Opcodes.ACC_INTERFACE) != 0 ? " extends " : " implements ");
+                for (int i = 0; i < node.interfaces.size(); i++) {
+                    if (i > 0) sb.append(", ");
+                    sb.append(node.interfaces.get(i).replace('/', '.'));
+                }
+            }
+            sb.append(" {\n");
+            if (node.fields != null) {
+                for (FieldNode f : node.fields) {
+                    sb.append("  ").append(formatModifiers(f.access))
+                            .append(f.desc).append(' ').append(f.name).append(";\n");
+                }
+            }
+            if (node.methods != null) {
+                for (MethodNode m : node.methods) {
+                    sb.append("\n  ").append(formatModifiers(m.access))
+                            .append(m.name).append(m.desc).append(" {\n");
+                    if (m.instructions != null) {
+                        for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                            String line = formatInsn(insn);
+                            if (line != null) {
+                                sb.append("    // ").append(line).append('\n');
+                            }
+                        }
+                    }
+                    sb.append("  }\n");
+                }
+            }
+            sb.append("}\n");
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String formatModifiers(int access) {
+        StringBuilder sb = new StringBuilder();
+        if ((access & Opcodes.ACC_PUBLIC) != 0) sb.append("public ");
+        if ((access & Opcodes.ACC_PROTECTED) != 0) sb.append("protected ");
+        if ((access & Opcodes.ACC_PRIVATE) != 0) sb.append("private ");
+        if ((access & Opcodes.ACC_STATIC) != 0) sb.append("static ");
+        if ((access & Opcodes.ACC_FINAL) != 0) sb.append("final ");
+        if ((access & Opcodes.ACC_ABSTRACT) != 0) sb.append("abstract ");
+        return sb.toString();
+    }
+
+    private static String formatInsn(AbstractInsnNode insn) {
+        if (insn instanceof MethodInsnNode) {
+            MethodInsnNode m = (MethodInsnNode) insn;
+            return "CALL " + m.owner.replace('/', '.') + "." + m.name + m.desc;
+        }
+        if (insn instanceof FieldInsnNode) {
+            FieldInsnNode f = (FieldInsnNode) insn;
+            return "FIELD " + f.owner.replace('/', '.') + "." + f.name + ":" + f.desc;
+        }
+        if (insn instanceof LdcInsnNode) {
+            return "LDC " + ((LdcInsnNode) insn).cst;
+        }
+        if (insn instanceof TypeInsnNode) {
+            return "TYPE " + ((TypeInsnNode) insn).desc.replace('/', '.');
+        }
+        if (insn instanceof IntInsnNode) {
+            return "INT " + ((IntInsnNode) insn).operand;
+        }
+        if (insn instanceof VarInsnNode) {
+            return "VAR #" + ((VarInsnNode) insn).var;
+        }
+        return null;
     }
 
     private static String formatExceptionWarning(SinkReturns.ExceptionMessage msg) {

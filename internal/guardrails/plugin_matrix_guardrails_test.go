@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,6 +30,7 @@ type pluginMatrixSpec struct {
 var fullPluginMatrixSpecs = []pluginMatrixSpec{
 	{
 		runtime:         "java",
+		targetOS:        assets.OSLinux,
 		variantMapFile:  "tests/integration/tomcat_matrix_integration_test.go",
 		variantMapNames: []string{"java5PluginVariants", "java8LinuxPluginVariants", "java11LinuxPluginVariants"},
 		suiteFile:       "tests/integration/java_plugin_matrix_helpers_test.go",
@@ -75,6 +75,12 @@ var windowsOnlyPluginSuiteSpecs = map[string]struct {
 	requiredLiterals []string
 }{
 	"dotnet/" + assets.PluginIDPrivCore: {
+		suiteFile:        "tests/integration/windows_iis_privilege_integration_test.go",
+		verificationKind: "internal_plugin_isolation",
+		verifyFunc:       "verifyWindowsLabInternalPluginIsolation",
+		requiredCalls:    []string{"ListSitePlugins", "LoadSitePlugin", "UnloadSitePlugin", "ExecSitePlugin"},
+	},
+	"java/" + assets.PluginIDPrivCore: {
 		suiteFile:        "tests/integration/windows_iis_privilege_integration_test.go",
 		verificationKind: "internal_plugin_isolation",
 		verifyFunc:       "verifyWindowsLabInternalPluginIsolation",
@@ -482,7 +488,7 @@ func collectCalledFuncNamesWithPrefix(fn *ast.FuncDecl, prefix string) []string 
 	for name := range seen {
 		out = append(out, name)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -517,6 +523,6 @@ func sortedMapKeys[V any](m map[string]V) []string {
 	for k := range m {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }

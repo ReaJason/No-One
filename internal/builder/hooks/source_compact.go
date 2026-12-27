@@ -175,7 +175,7 @@ func compactCSharpSource(source string) string {
 		out.WriteString(compactSourceWhitespace(run.String()))
 		run.Reset()
 	}
-	for _, line := range strings.Split(protected, "\n") {
+	for line := range strings.SplitSeq(protected, "\n") {
 		trimmed := strings.TrimSpace(line)
 		lower := strings.ToLower(trimmed)
 		keep := strings.HasPrefix(trimmed, "#") ||

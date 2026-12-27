@@ -50,7 +50,7 @@ func (s *Service) GetMCPConfig(ctx context.Context) (*store.MCPConfig, error) {
 }
 
 // RotateMCPKey generates the single platform MCP Bearer token (or rotates it if already configured).
-// The plaintext token is returned once and only its SHA-256 hash is persisted in SQLite.
+// Both the plaintext token (per the local full-visibility policy) and its SHA-256 hash are persisted in SQLite.
 func (s *Service) RotateMCPKey(ctx context.Context) (*IssuedMCPKey, error) {
 	cur, err := s.store.GetMCPConfig(ctx)
 	if err != nil {

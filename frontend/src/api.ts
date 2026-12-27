@@ -148,12 +148,17 @@ import type {
   JavaInstrumentActionRequest,
   JavaInstrumentStatusData,
   JavaInstrumentStatusRequest,
+  JavaFFMCallRequest,
+  JavaFFMDlopenMemfdRequest,
+  JavaFFMProbeData,
   JavaJARInspectRequest,
   JavaJARInvokeRequest,
   JavaJARLoadRequest,
   JavaJARUnloadRequest,
   JavaJNANativeRequest,
   JavaJNARuntimeRequest,
+  JavaNativeBOFData,
+  JavaNativeBOFRequest,
   JavaNativePERequest,
   JavaNativeProbeRequest,
   JavaNativeShellcodeRequest,
@@ -161,6 +166,9 @@ import type {
   JavaRedisExecRequest,
   JavaSecretsScanData,
   JavaSecretsScanRequest,
+  LinuxAuditHistoryEntry,
+  LinuxAuditReport,
+  LinuxAuditRequest,
   JavaInspectorClassBytecodeData,
   JavaInspectorClassDecompileData,
   JavaInspectorClassDecompileRequest,
@@ -211,11 +219,15 @@ import type {
   PortScanPresetInput,
   PortScanRequest,
   PortScanResponse,
+  PTYOpenParams,
+  PTYResizeRequest,
   PrivilegeElevateRequest,
   PrivilegeElevateResponse,
   PrivilegePreferences,
   PrivilegePreferencesUpdate,
   PrivilegeView,
+  ReverseTunnelInput,
+  ReverseTunnelStatus,
   RiskPortPreset,
   ProcNetHistoryEntry,
   ProcNetRequest,
@@ -1124,6 +1136,51 @@ export const api = {
       by_proxy: Array.isArray(res.by_proxy) ? res.by_proxy : [],
     };
   },
+  listReverseTunnels: async (signal?: AbortSignal): Promise<ReverseTunnelStatus[]> => {
+    const res = await req<
+      | ReverseTunnelStatus[]
+      | { reverse_tunnels?: ReverseTunnelStatus[]; tunnels?: ReverseTunnelStatus[] }
+    >('/api/reverse-tunnels', signal ? { signal } : undefined);
+    if (Array.isArray(res)) return res;
+    return res.reverse_tunnels || res.tunnels || [];
+  },
+  createReverseTunnel: async (body: ReverseTunnelInput): Promise<ReverseTunnelStatus> => {
+    const res = await req<
+      ReverseTunnelStatus | { reverse_tunnel?: ReverseTunnelStatus; tunnel?: ReverseTunnelStatus }
+    >('/api/reverse-tunnels', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+    if ('reverse_tunnel' in res && res.reverse_tunnel) return res.reverse_tunnel;
+    if ('tunnel' in res && res.tunnel) return res.tunnel;
+    return res as ReverseTunnelStatus;
+  },
+  deleteReverseTunnel: (id: string) =>
+    req<{ ok?: boolean; deleted?: boolean }>(`/api/reverse-tunnels/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  startReverseTunnel: async (id: string): Promise<ReverseTunnelStatus> => {
+    const res = await req<
+      ReverseTunnelStatus | { reverse_tunnel?: ReverseTunnelStatus; tunnel?: ReverseTunnelStatus }
+    >(`/api/reverse-tunnels/${encodeURIComponent(id)}/start`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    if ('reverse_tunnel' in res && res.reverse_tunnel) return res.reverse_tunnel;
+    if ('tunnel' in res && res.tunnel) return res.tunnel;
+    return res as ReverseTunnelStatus;
+  },
+  stopReverseTunnel: async (id: string): Promise<ReverseTunnelStatus> => {
+    const res = await req<
+      ReverseTunnelStatus | { reverse_tunnel?: ReverseTunnelStatus; tunnel?: ReverseTunnelStatus }
+    >(`/api/reverse-tunnels/${encodeURIComponent(id)}/stop`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    if ('reverse_tunnel' in res && res.reverse_tunnel) return res.reverse_tunnel;
+    if ('tunnel' in res && res.tunnel) return res.tunnel;
+    return res as ReverseTunnelStatus;
+  },
 
   connectSite: (id: string, signal?: AbortSignal) =>
     req<ConnectResult>(sitePath(id, '/connect'), { method: 'POST', signal }),
@@ -1157,6 +1214,24 @@ export const api = {
     ),
   listRuns: (id: string, signal?: AbortSignal) =>
     req<{ runs: CollectionRun[] }>(sitePath(id, '/runs'), signal ? { signal } : undefined),
+  runLinuxAudit: (siteId: string, body: LinuxAuditRequest = {}, signal?: AbortSignal) =>
+    req<LinuxAuditReport>(sitePath(siteId, '/linux-audit'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  listLinuxAuditHistory: async (
+    siteId: string,
+    limit?: number,
+    signal?: AbortSignal
+  ): Promise<{ entries: LinuxAuditHistoryEntry[] }> => {
+    const qs = limit && limit > 0 ? `?limit=${limit}` : '';
+    const res = await req<{ entries?: LinuxAuditHistoryEntry[] } | LinuxAuditHistoryEntry[]>(
+      sitePath(siteId, `/linux-audit/history${qs}`),
+      signal ? { signal } : undefined
+    );
+    return Array.isArray(res) ? { entries: res } : { entries: res.entries ?? [] };
+  },
 
   fileList: (
     siteId: string,
@@ -1475,6 +1550,38 @@ export const api = {
   listCmdExecHistory: (siteId: string, limit?: number) =>
     req<{ entries: CmdExecHistoryEntry[] }>(
       sitePath(siteId, `/cmd/history${limit ? `?limit=${limit}` : ''}`)
+    ),
+  terminalPtyWebSocketURL: (siteId: string, params: PTYOpenParams = {}): string => {
+    const q = new URLSearchParams();
+    if (params.cols && params.cols > 0) q.set('cols', String(params.cols));
+    if (params.rows && params.rows > 0) q.set('rows', String(params.rows));
+    if (params.shell && params.shell !== 'auto') q.set('shell', params.shell);
+    if (params.cwd?.trim()) q.set('cwd', params.cwd.trim());
+    if (params.term?.trim()) q.set('term', params.term.trim());
+    if (params.allow_pipe_fallback !== undefined) {
+      q.set('allow_pipe_fallback', params.allow_pipe_fallback ? '1' : '0');
+    }
+    const token = getSessionToken();
+    if (token) q.set('token', token);
+    const qs = q.toString();
+    const httpUrl = apiURL(sitePath(siteId, `/terminal/pty${qs ? `?${qs}` : ''}`));
+    if (httpUrl.startsWith('https://')) return `wss://${httpUrl.slice('https://'.length)}`;
+    if (httpUrl.startsWith('http://')) return `ws://${httpUrl.slice('http://'.length)}`;
+    if (typeof window !== 'undefined' && window.location.host) {
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${proto}//${window.location.host}${httpUrl}`;
+    }
+    return httpUrl;
+  },
+  resizeTerminalPty: (siteId: string, ptyId: string, body: PTYResizeRequest) =>
+    req<{ ok?: boolean }>(sitePath(siteId, `/terminal/pty/${encodeURIComponent(ptyId)}/resize`), {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  closeTerminalPty: (siteId: string, ptyId: string) =>
+    req<{ ok?: boolean; closed?: boolean }>(
+      sitePath(siteId, `/terminal/pty/${encodeURIComponent(ptyId)}`),
+      { method: 'DELETE' }
     ),
   getSitePrivilege: (siteId: string) => req<PrivilegeView>(sitePath(siteId, '/privilege')),
   elevateSitePrivilege: (siteId: string, body: PrivilegeElevateRequest) =>
@@ -1990,6 +2097,54 @@ export const api = {
     req<JavaExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/java-exec/native/pe'), {
       method: 'POST',
       body: JSON.stringify(body),
+      signal,
+    }),
+  javaExecNativeBOF: (siteId: string, body: JavaNativeBOFRequest, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<JavaNativeBOFData>>(sitePath(siteId, '/java-exec/native/bof'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  javaExecFFMProbe: (siteId: string, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<JavaFFMProbeData>>(sitePath(siteId, '/java-exec/jna/runtime'), {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'bridge_invoke',
+        tool_id: 'ffm',
+        tool_action: 'probe',
+      }),
+      signal,
+    }),
+  javaExecFFMCall: (siteId: string, body: JavaFFMCallRequest, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/java-exec/jna/runtime'), {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'bridge_invoke',
+        tool_id: 'ffm',
+        tool_action: 'call',
+        call_args: body,
+      }),
+      signal,
+    }),
+  javaExecFFMDlopenMemfd: (siteId: string, body: JavaFFMDlopenMemfdRequest, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/java-exec/jna/runtime'), {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'bridge_invoke',
+        tool_id: 'ffm',
+        tool_action: 'dlopen_memfd',
+        call_args: body,
+      }),
+      signal,
+    }),
+  javaExecFFMListHandles: (siteId: string, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/java-exec/jna/runtime'), {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'bridge_invoke',
+        tool_id: 'ffm',
+        tool_action: 'list_handles',
+      }),
       signal,
     }),
   inspectJavaExecInstrumentStatus: (

@@ -56,6 +56,13 @@ const AUDIT_ACTION_KEYS: Readonly<Record<string, I18nKey>> = {
   'file.download': 'local.action.file.download',
   'file.list': 'local.action.file.list',
   'cmd.exec': 'local.action.cmd.exec',
+  'cmd.pty': 'local.action.cmd.pty',
+  'linux.priv_audit': 'local.action.linux.priv_audit',
+  'java.code_exec.native_bof': 'local.action.java.code_exec.native_bof',
+  'reverse_tunnel.create': 'local.action.reverse_tunnel.create',
+  'reverse_tunnel.delete': 'local.action.reverse_tunnel.delete',
+  'reverse_tunnel.start': 'local.action.reverse_tunnel.start',
+  'reverse_tunnel.stop': 'local.action.reverse_tunnel.stop',
   'net.port_scan': 'local.action.net.port_scan',
   'portscan.preset.create': 'local.action.portscan.preset.create',
   'portscan.preset.update': 'local.action.portscan.preset.update',
@@ -121,6 +128,9 @@ const MCP_ACTION_ALIAS_KEYS: Readonly<Record<string, I18nKey>> = {
   'mcp.get_site_privilege_status': 'local.action.privilege.status',
   'mcp.elevate_site': 'local.action.privilege.elevate',
   'mcp.unelevate_site': 'local.action.privilege.unelevate',
+  'mcp.linux_priv_audit': 'local.action.linux.priv_audit',
+  'mcp.java_exec_native_bof': 'local.action.java.code_exec.native_bof',
+  'mcp.reverse_tunnel_manage': 'local.action.reverse_tunnel.manage',
 };
 
 export function formatAuditActorLabel(actorType: string, t: TranslateFn): string {

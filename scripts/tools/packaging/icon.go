@@ -56,7 +56,9 @@ func toNRGBA(img image.Image) *image.NRGBA {
 	dst := image.NewNRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
 	for y := range bounds.Dy() {
 		for x := range bounds.Dx() {
-			dst.Set(x, y, img.At(bounds.Min.X+x, bounds.Min.Y+y))
+			if c, ok := color.NRGBAModel.Convert(img.At(bounds.Min.X+x, bounds.Min.Y+y)).(color.NRGBA); ok {
+				dst.SetNRGBA(x, y, c)
+			}
 		}
 	}
 	return dst

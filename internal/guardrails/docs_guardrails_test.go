@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -59,7 +59,7 @@ func collectTrackedMarkdownFiles(t *testing.T, root string) []string {
 		t.Fatalf("walk docs: %v", err)
 	}
 
-	sort.Strings(files)
+	slices.Sort(files)
 	return files
 }
 

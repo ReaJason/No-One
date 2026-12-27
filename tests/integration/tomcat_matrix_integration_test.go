@@ -37,6 +37,7 @@ var (
 		assets.PluginIDShiroKey:          "java5-universal",
 		assets.PluginIDDBManager:         "java5-universal",
 		assets.PluginIDDBInspector:       "java5-universal",
+		assets.PluginIDLinuxPrivAudit:    "java5-linux",
 	}
 	java8LinuxPluginVariants = map[string]string{
 		assets.PluginIDDiagSysInfo:       "java5-universal",
@@ -56,6 +57,7 @@ var (
 		assets.PluginIDShiroKey:          "java5-universal",
 		assets.PluginIDDBManager:         "java5-universal",
 		assets.PluginIDDBInspector:       "java5-universal",
+		assets.PluginIDLinuxPrivAudit:    "java5-linux",
 	}
 	java11LinuxPluginVariants = map[string]string{
 		assets.PluginIDDiagSysInfo:       "java5-universal",
@@ -75,6 +77,7 @@ var (
 		assets.PluginIDShiroKey:          "java5-universal",
 		assets.PluginIDDBManager:         "java5-universal",
 		assets.PluginIDDBInspector:       "java5-universal",
+		assets.PluginIDLinuxPrivAudit:    "java5-linux",
 	}
 )
 

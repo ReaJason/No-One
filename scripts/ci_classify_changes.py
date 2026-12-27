@@ -363,13 +363,18 @@ def classify_interop_lab(
             (
                 "connectors/java/",
                 "plugins/java/",
+                "plugins/java_container/",
+                "plugins/java_code_exec/",
                 "plugins/java_inspector/",
+                "plugins/linux_priv_audit/",
                 "plugins/memory_dump/",
+                "plugins/priv_core/",
                 "javagen-cli/",
                 "internal/javagen/",
                 "internal/javacontainer/",
                 "internal/javainspector/",
                 "internal/javaclass/",
+                "internal/linuxaudit/",
             )
             + JAVA_MATRIX_TEST_PREFIXES
         )

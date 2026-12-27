@@ -33,6 +33,11 @@ test('probe unsupported combinations match control-plane validation', () => {
   assert.equal(isJavaProbeUnsupported('tomcat', 'xxljob_netty_handler'), true);
   assert.equal(isJavaProbeUnsupported('tomcat', 'agent_filter_chain'), true);
   assert.equal(isJavaProbeUnsupported('jetty', 'jetty_agent_handler'), true);
+  assert.equal(isJavaProbeUnsupported('spring_cloud_gateway', 'scg_global_filter'), true);
+  assert.equal(isJavaProbeUnsupported('dubbo', 'dubbo_filter'), true);
+  assert.equal(isJavaProbeUnsupported('grpc', 'grpc_interceptor'), true);
+  assert.equal(isJavaProbeUnsupported('quartz', 'quartz_job'), true);
+  assert.equal(isJavaProbeUnsupported('xxljob', 'xxljob_job_handler'), true);
 });
 
 test('probe state normalization fills defaults without mutating input', () => {

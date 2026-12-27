@@ -28,6 +28,7 @@ const (
 	PluginIDShiroKey          = "java.shiro_key"
 	PluginIDDesktopScreenshot = "desktop.screenshot"
 	PluginIDPrivCore          = "priv.core"
+	PluginIDLinuxPrivAudit    = "linux.priv_audit"
 	PluginIDDBManager         = "db.manager"
 	PluginIDDBInspector       = "db.inspector"
 )
@@ -176,8 +177,12 @@ func readDigitsInt(s string, start int) (int, int) {
 
 var builtinPluginVariants = []PluginVariantSpec{
 	// ==================== priv.core (internal privilege runtime) ====================
+	{VariantID: "java5-windows", PluginID: PluginIDPrivCore, Runtime: "java", OSFamilies: []string{OSWindows}, DistPath: "dist/plugins/PrivCorePlugin.class", SourcePath: "plugins/priv_core/java/PrivCorePlugin.java", BytecodeMajor: 49, Baseline: true},
 	{VariantID: "net35-universal", PluginID: PluginIDPrivCore, Runtime: "dotnet", OSFamilies: []string{OSWindows}, DistPath: "dist/priv/PrivCorePlugin.dll", SourcePath: "plugins/priv_core/dotnet/PrivCorePlugin.cs", Entry: "NoOnePlugin", Baseline: true},
 	{VariantID: "net8-windows", PluginID: PluginIDPrivCore, Runtime: "dotnet", MinMajor: 8, RequireCore: true, OSFamilies: []string{OSWindows}, DistPath: "dist/priv/PrivCorePlugin_net8_win.dll", SourcePath: "plugins/priv_core/dotnet/PrivCorePlugin.cs", Entry: "NoOnePlugin"},
+
+	// ==================== linux.priv_audit ====================
+	{VariantID: "java5-linux", PluginID: PluginIDLinuxPrivAudit, Runtime: "java", OSFamilies: []string{OSLinux}, DistPath: "dist/plugins/LinuxPrivAuditPlugin.class", SourcePath: "plugins/linux_priv_audit/java/LinuxPrivAuditPlugin.java", BytecodeMajor: 49, Baseline: true},
 
 	// ==================== diag.sys_info (always minimum-version universal baseline) ====================
 	{VariantID: "java5-universal", PluginID: PluginIDDiagSysInfo, Runtime: "java", DistPath: "dist/plugins/DiagSysInfoPlugin.class", SourcePath: "plugins/diag_sys_info/java/DiagSysInfoPlugin.java", BytecodeMajor: 49, Baseline: true},
@@ -307,6 +312,10 @@ var builtinPluginVariants = []PluginVariantSpec{
 	{VariantID: "java5-spring-webflux", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"spring_webflux"}, DistPath: "dist/plugins/SpringWebFluxContainerPlugin.class", SourcePath: "plugins/java_container/java/SpringWebFluxContainerPlugin.java", BytecodeMajor: 49},
 	{VariantID: "java5-netty", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"netty"}, DistPath: "dist/plugins/NettyContainerPlugin.class", SourcePath: "plugins/java_container/java/NettyContainerPlugin.java", BytecodeMajor: 49},
 	{VariantID: "java5-agent", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"agent"}, DistPath: "dist/plugins/JavaAgentContainerPlugin.class", SourcePath: "plugins/java_container/java/JavaAgentContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-tomcat-ext", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"tomcat_ext"}, DistPath: "dist/plugins/TomcatExtContainerPlugin.class", SourcePath: "plugins/java_container/java/TomcatExtContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-jetty-ext", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"jetty_ext"}, DistPath: "dist/plugins/JettyExtContainerPlugin.class", SourcePath: "plugins/java_container/java/JettyExtContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-rpc", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"rpc"}, DistPath: "dist/plugins/JavaRpcContainerPlugin.class", SourcePath: "plugins/java_container/java/JavaRpcContainerPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-scheduler", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"scheduler"}, DistPath: "dist/plugins/JavaSchedulerContainerPlugin.class", SourcePath: "plugins/java_container/java/JavaSchedulerContainerPlugin.java", BytecodeMajor: 49},
 
 	// ==================== dotnet.container (internal runtime inspection layers) ====================
 	{VariantID: "net35-universal", PluginID: "dotnet.container.probe", Runtime: "dotnet", DistPath: "dist/plugins/DotNetContainerProbePlugin.dll", SourcePath: "plugins/dotnet_container/dotnet/DotNetContainerProbePlugin.cs", Entry: "DotNetContainerProbePlugin", Baseline: true},
@@ -421,10 +430,18 @@ func NormalizeJavaContainerID(raw string) string {
 		return "apusic"
 	case "spring_mvc", "spring mvc", "spring_webmvc", "spring webmvc":
 		return "spring_mvc"
-	case "spring_webflux", "spring webflux", "webflux":
+	case "spring_webflux", "spring webflux", "webflux", "spring_cloud_gateway", "spring cloud gateway":
 		return "spring_webflux"
-	case "netty", "reactor netty", "reactor_netty", "xxljob", "xxl_job":
+	case "netty", "reactor netty", "reactor_netty":
 		return "netty"
+	case "tomcat_ext":
+		return "tomcat_ext"
+	case "jetty_ext":
+		return "jetty_ext"
+	case "rpc", "dubbo", "apache dubbo", "grpc", "grpc_java", "triple":
+		return "rpc"
+	case "scheduler", "xxljob", "xxl_job", "quartz":
+		return "scheduler"
 	case "agent", "java_agent":
 		return "agent"
 	}
@@ -441,18 +458,26 @@ func NormalizeJavaContainerID(raw string) string {
 		return "websphere"
 	case strings.Contains(lower, "undertow") || strings.Contains(lower, "wildfly"):
 		return "undertow"
+	case strings.Contains(lower, "tomcat_ext"):
+		return "tomcat_ext"
 	case strings.Contains(lower, "tomcat"):
 		return "tomcat"
+	case strings.Contains(lower, "jetty_ext"):
+		return "jetty_ext"
 	case strings.Contains(lower, "jetty"):
 		return "jetty"
 	case strings.Contains(lower, "resin"):
 		return "resin"
 	case strings.Contains(lower, "apusic"):
 		return "apusic"
-	case strings.Contains(lower, "webflux"):
+	case strings.Contains(lower, "webflux") || strings.Contains(lower, "cloud_gateway"):
 		return "spring_webflux"
-	case strings.Contains(lower, "netty") || strings.Contains(lower, "xxl"):
+	case strings.Contains(lower, "netty"):
 		return "netty"
+	case strings.Contains(lower, "xxl") || strings.Contains(lower, "quartz") || strings.Contains(lower, "scheduler"):
+		return "scheduler"
+	case strings.Contains(lower, "dubbo") || strings.Contains(lower, "grpc") || strings.Contains(lower, "triple"):
+		return "rpc"
 	default:
 		return ""
 	}
