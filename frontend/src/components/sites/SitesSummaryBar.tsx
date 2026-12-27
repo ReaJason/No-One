@@ -2,12 +2,10 @@ import React from 'react';
 import { Radio as RadioPrimitive } from '@base-ui/react/radio';
 import { RadioGroup as RadioGroupPrimitive } from '@base-ui/react/radio-group';
 import { HugeiconsIcon } from '@hugeicons/react';
-import { Alert02Icon, AppWindowIcon } from '@hugeicons/core-free-icons';
+import { Alert02Icon } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { TruncatedTooltip } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
-import type { Site } from '@/types';
 
 export type SitesStatusFilter =
   | 'all'
@@ -34,16 +32,12 @@ interface Props {
   counts: SitesStatusCounts;
   statusFilter: SitesStatusFilter;
   onChangeStatusFilter: (next: SitesStatusFilter) => void;
-  openSites: Site[];
-  onFocusSite: (site: Site) => void;
 }
 
 export const SitesSummaryBar: React.FC<Props> = ({
   counts,
   statusFilter,
   onChangeStatusFilter,
-  openSites,
-  onFocusSite,
 }) => {
   const { t } = useI18n();
 
@@ -136,34 +130,6 @@ export const SitesSummaryBar: React.FC<Props> = ({
           </RadioPrimitive.Root>
         )}
       </RadioGroupPrimitive>
-
-      {openSites.length > 0 && (
-        <div
-          className="flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-muted/20 p-2 text-xs"
-          data-testid="sites-active-windows-bar"
-        >
-          <span className="inline-flex items-center gap-2 text-2xs text-muted-foreground">
-            <HugeiconsIcon icon={AppWindowIcon} strokeWidth={2} className="size-4" />
-            {t('sites.active_windows_label')}:
-          </span>
-          {openSites.map((st) => (
-            <button
-              key={st.id}
-              type="button"
-              onClick={() => onFocusSite(st)}
-              className="inline-flex cursor-pointer items-center gap-2 rounded-sm border border-border bg-background px-2 py-1 text-2xs font-medium text-foreground transition-colors hover:border-primary/40 hover:text-primary"
-            >
-              <span
-                aria-hidden="true"
-                className="size-2 shrink-0 rounded-full bg-sidebar-primary"
-              />
-              <TruncatedTooltip focusable={false} className="max-w-36" content={st.name}>
-                {st.name}
-              </TruncatedTooltip>
-            </button>
-          ))}
-        </div>
-      )}
     </div>
   );
 };

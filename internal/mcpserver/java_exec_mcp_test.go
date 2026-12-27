@@ -370,7 +370,7 @@ func TestJavaExecMCPExtendedParentMethodAndScriptedPluginTools(t *testing.T) {
 		Scopes: []string{
 			app.ScopeCodeExecRead,
 			app.ScopeCodeExecManage,
-			app.ScopeJavaContainerRead,
+			app.ScopeContainerRead,
 		},
 	}); err != nil {
 		t.Fatalf("SetMCPSitePermission: %v", err)

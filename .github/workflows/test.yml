@@ -105,10 +105,62 @@ jobs:
           CGO_ENABLED=0 go test -count=1 ./internal/guardrails/...
           python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
 
+  javagen-stage:
+    name: stage javagen payload
+    needs: changes
+    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.javagen == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Cache shared Gradle wrapper and dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-modules-v1-${{ runner.os }}-${{ hashFiles('javagen-cli/build.gradle.kts', 'javagen-cli/gradle.lockfile', 'javagen-cli/gradle/verification-metadata.xml', 'javagen-cli/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-modules-v1-${{ runner.os }}-
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-disabled: true
+
+      - name: Build, test, and stage javagen payload
+        timeout-minutes: 20
+        run: |
+          for attempt in 1 2 3 4; do
+            if ./scripts/build-javagen.sh build/javagen; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              exit 1
+            fi
+            echo "build-javagen failed (attempt $attempt, e.g. Maven Central 429); retrying in $((attempt * 20))s..."
+            sleep $((attempt * 20))
+          done
+
+      - name: Upload staged javagen payload
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-javagen-stage
+          path: |
+            build/javagen
+            javagen-cli/build/classes/java/main/com/noone/javagen/adapter
+          if-no-files-found: error
+          retention-days: 1
+
   go:
     name: go (${{ matrix.os }}${{ matrix.part && format(', {0}', matrix.part) || '' }}${{ matrix.e2e_webkit && ', webkit e2e' || '' }})
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, javagen-stage]
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.javagen-stage.result == 'success' }}
     # actions: write 用于在主分支 push 结束时清理同前缀旧 Go 缓存，避免占满仓库 10GB 缓存配额。
     permissions:
       contents: read
@@ -187,51 +239,12 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Cache shared Gradle wrapper and dependencies (Linux & Windows go)
+      - name: Download staged javagen payload (Linux & Windows)
         if: (runner.os == 'Linux' || runner.os == 'Windows') && matrix.part == ''
-        uses: actions/cache@v6
+        uses: actions/download-artifact@v8
         with:
-          path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/wrapper
-          key: gradle-modules-v1-${{ runner.os }}-${{ hashFiles('javagen-cli/build.gradle.kts', 'javagen-cli/gradle.lockfile', 'javagen-cli/gradle/verification-metadata.xml', 'javagen-cli/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-modules-v1-${{ runner.os }}-
-            gradle-modules-v1-
-
-      - uses: gradle/actions/setup-gradle@v6
-        if: (runner.os == 'Linux' || runner.os == 'Windows') && matrix.part == ''
-        with:
-          cache-disabled: true
-
-      - name: Stage javagen payload for real-JVM Go tests (Linux & Windows)
-        if: (runner.os == 'Linux' || runner.os == 'Windows') && matrix.part == ''
-        timeout-minutes: 15
-        shell: bash
-        run: |
-          set -euo pipefail
-          if ! python3 -c "import sys; assert sys.version_info >= (3, 8)" >/dev/null 2>&1; then
-            py_bin="$(command -v python || true)"
-            if [ -z "$py_bin" ]; then
-              echo "::error::Neither working python3 nor python found"
-              exit 1
-            fi
-            shim_dir="$RUNNER_TEMP/pyshim"
-            mkdir -p "$shim_dir"
-            printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$py_bin" > "$shim_dir/python3"
-            chmod +x "$shim_dir/python3"
-            export PATH="$shim_dir:$PATH"
-          fi
-          for attempt in 1 2 3; do
-            if ./scripts/build-javagen.sh build/javagen; then
-              exit 0
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
-            echo "build-javagen failed (attempt $attempt); retrying in $((attempt * 15))s..."
-            sleep $((attempt * 15))
-          done
+          name: test-javagen-stage
+          path: .
 
       - uses: actions/setup-dotnet@v6
         if: runner.os == 'Linux' && matrix.part == ''
@@ -631,56 +644,29 @@ jobs:
 
   javagen:
     name: javagen-cli & distribution
-    needs: changes
-    if: needs.changes.outputs.javagen == 'true'
+    needs: [changes, javagen-stage]
+    if: ${{ !cancelled() && needs.changes.outputs.javagen == 'true' && needs.javagen-stage.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v6
+      - name: Download staged javagen payload
+        uses: actions/download-artifact@v8
         with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Cache shared Gradle wrapper and dependencies
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/wrapper
-          key: gradle-modules-v1-${{ hashFiles('javagen-cli/build.gradle.kts', 'javagen-cli/gradle.lockfile', 'javagen-cli/gradle/verification-metadata.xml', 'javagen-cli/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-modules-v1-
-
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-disabled: true
-
-      - name: Run javagen-cli Gradle tests
-        working-directory: javagen-cli
-        run: |
-          for attempt in 1 2 3; do
-            if ./gradlew test --console=plain; then
-              exit 0
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
-            echo "Gradle test failed (attempt $attempt, e.g. Maven Central 429); retrying in $((attempt * 15))s..."
-            sleep $((attempt * 15))
-          done
+          name: test-javagen-stage
+          path: .
 
       - name: Run distribution script unit tests
         run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
 
-      - name: Stage and verify javagen payload
-        run: ./scripts/build-javagen.sh build/javagen
+      - name: Verify staged javagen payload
+        run: python3 -I scripts/javagen_distribution.py verify build/javagen
 
   e2e-headless:
     name: e2e (headless, ${{ matrix.project }})
-    needs: [changes, frontend-and-e2e-build]
-    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.frontend-and-e2e-build.result == 'success' }}
+    needs: [changes, frontend-and-e2e-build, javagen-stage]
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.frontend-and-e2e-build.result == 'success' && needs.javagen-stage.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -689,10 +675,6 @@ jobs:
         project: ${{ fromJSON(needs.changes.outputs.e2e_projects) }}
     steps:
       - uses: actions/checkout@v7
-
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
 
       - uses: pnpm/action-setup@v6
         with:
@@ -711,33 +693,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Cache shared Gradle wrapper and dependencies (e2e)
-        uses: actions/cache@v6
+      - name: Download staged javagen payload
+        uses: actions/download-artifact@v8
         with:
-          path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/wrapper
-          key: gradle-modules-v1-${{ hashFiles('javagen-cli/build.gradle.kts', 'javagen-cli/gradle.lockfile', 'javagen-cli/gradle/verification-metadata.xml', 'javagen-cli/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-modules-v1-
-
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-disabled: true
-
-      - name: Stage javagen payload for real-JVM E2E
-        timeout-minutes: 15
-        run: |
-          for attempt in 1 2 3; do
-            if ./scripts/build-javagen.sh build/javagen; then
-              exit 0
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
-            echo "build-javagen failed (attempt $attempt); retrying in $((attempt * 15))s..."
-            sleep $((attempt * 15))
-          done
+          name: test-javagen-stage
+          path: .
 
       - uses: actions/setup-dotnet@v6
         with:
@@ -763,13 +723,6 @@ jobs:
       - name: Install Playwright browser (${{ matrix.project }})
         timeout-minutes: 15
         run: pnpm --dir e2e exec playwright install --with-deps ${{ matrix.project }}
-
-      - name: Ensure sqlite3 CLI (Linux)
-        run: |
-          if ! command -v sqlite3 >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends sqlite3
-          fi
 
       - name: Run headless Playwright specs
         timeout-minutes: 20
@@ -926,6 +879,7 @@ jobs:
     needs:
       - changes
       - docs-guardrails
+      - javagen-stage
       - go
       - frontend-and-e2e-build
       - cross-compile-nogui
@@ -942,6 +896,7 @@ jobs:
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           DOCS_GUARDRAILS_RESULT: ${{ needs.docs-guardrails.result }}
+          JAVAGEN_STAGE_RESULT: ${{ needs.javagen-stage.result }}
           GO_RESULT: ${{ needs.go.result }}
           FRONTEND_AND_E2E_BUILD_RESULT: ${{ needs.frontend-and-e2e-build.result }}
           CROSS_COMPILE_NOGUI_RESULT: ${{ needs.cross-compile-nogui.result }}
@@ -971,6 +926,7 @@ jobs:
           }
 
           check_job "docs-guardrails" "$DOCS_GUARDRAILS_RESULT"
+          check_job "javagen-stage" "$JAVAGEN_STAGE_RESULT"
           check_job "go" "$GO_RESULT"
           check_job "frontend-and-e2e-build" "$FRONTEND_AND_E2E_BUILD_RESULT"
           check_job "cross-compile-nogui" "$CROSS_COMPILE_NOGUI_RESULT"

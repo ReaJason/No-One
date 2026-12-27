@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+go_files=()
+sh_files=()
+run_frontend_fmt=0
+run_script_tests=0
+shebang_re='^#![[:space:]]*(/.*)?(/bin/|/env[[:space:]]+(-S[[:space:]]+)?)(ba)?sh([[:space:]]|$)'
+
+while IFS= read -r -d '' path; do
+    index_mode=""
+    IFS=' ' read -r index_mode _ < <(git --literal-pathspecs ls-files -s -- "$path") || true
+    case "$index_mode" in
+        100644|100755)
+            ;;
+        *)
+            continue
+            ;;
+    esac
+
+    case "$path" in
+        *.go)
+            go_files+=("$path")
+            ;;
+        *.sh)
+            sh_files+=("$path")
+            ;;
+        .githooks/*)
+            first_line=""
+            IFS= read -r first_line < <(git show ":$path") || true
+            first_line="${first_line%$'\r'}"
+            if [[ "$first_line" =~ $shebang_re ]]; then
+                sh_files+=("$path")
+            fi
+            ;;
+    esac
+
+    case "$path" in
+        frontend/*)
+            run_frontend_fmt=1
+            ;;
+        scripts/*|justfile)
+            run_script_tests=1
+            ;;
+    esac
+done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+
+if [ "${#go_files[@]}" -gt 0 ]; then
+    if ! command -v gofmt >/dev/null 2>&1; then
+        echo "pre-commit: gofmt not found in PATH; install Go or fix PATH before committing." >&2
+        exit 1
+    fi
+    tmp_dir="$(mktemp -d)"
+    trap 'rm -rf "$tmp_dir"' EXIT
+    staged_file="$tmp_dir/staged.go"
+    formatted_file="$tmp_dir/formatted.go"
+    err_file="$tmp_dir/gofmt.err"
+    unformatted_go_files=()
+    gofmt_parse_failed=0
+
+    for go_file in "${go_files[@]}"; do
+        git show ":$go_file" >"$staged_file"
+        if ! gofmt <"$staged_file" >"$formatted_file" 2>"$err_file"; then
+            echo "pre-commit: gofmt failed to parse staged file: $go_file" >&2
+            cat "$err_file" >&2
+            gofmt_parse_failed=1
+        elif ! cmp -s "$staged_file" "$formatted_file"; then
+            unformatted_go_files+=("$go_file")
+        fi
+    done
+
+    if [ "${#unformatted_go_files[@]}" -gt 0 ]; then
+        echo "pre-commit: unformatted Go files detected:" >&2
+        printf '%s\n' "${unformatted_go_files[@]}" >&2
+        echo "Fix with: git ls-files -z '*.go' | xargs -0 gofmt -w" >&2
+        exit 1
+    fi
+    if [ "$gofmt_parse_failed" -ne 0 ]; then
+        exit 1
+    fi
+fi
+
+if [ "${#sh_files[@]}" -gt 0 ]; then
+    for sh_file in "${sh_files[@]}"; do
+        if ! git show ":$sh_file" | bash -n; then
+            echo "pre-commit: shell syntax check failed for staged file: $sh_file" >&2
+            echo "Fix and re-check with: bash -n \"$sh_file\" (or just shell-check)" >&2
+            exit 1
+        fi
+    done
+fi
+
+if [ "$run_frontend_fmt" -eq 1 ]; then
+    if ! command -v pnpm >/dev/null 2>&1; then
+        echo "pre-commit: pnpm not found in PATH; install pnpm before committing frontend changes." >&2
+        exit 1
+    fi
+    if ! pnpm --dir frontend run fmt:check; then
+        echo "pre-commit: frontend formatting check failed." >&2
+        echo "Fix with: pnpm --dir frontend run fmt (or just frontend-fmt)" >&2
+        exit 1
+    fi
+fi
+
+if [ "$run_script_tests" -eq 1 ]; then
+    py_bin=""
+    if command -v python3 >/dev/null 2>&1 && python3 -c "import sys; assert sys.version_info >= (3, 8)" >/dev/null 2>&1; then
+        py_bin="python3"
+    elif command -v python >/dev/null 2>&1 && python -c "import sys; assert sys.version_info >= (3, 8)" >/dev/null 2>&1; then
+        py_bin="python"
+    else
+        echo "pre-commit: Python 3.8+ not found in PATH; cannot run scripts/tests." >&2
+        exit 1
+    fi
+    if ! "$py_bin" -m unittest discover -s scripts/tests -p 'test_*.py' -v; then
+        echo "pre-commit: Python script unit tests failed." >&2
+        echo "Re-run with: just script-test (or python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v)" >&2
+        exit 1
+    fi
+fi

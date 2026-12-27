@@ -242,6 +242,11 @@ export const DatabaseSidebar: React.FC<Props> = ({
           <InputGroupInput
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
+            aria-label={
+              pane === 'objects'
+                ? t('db.filter_objects_placeholder')
+                : t('db.filter_queries_placeholder')
+            }
             placeholder={
               pane === 'objects'
                 ? t('db.filter_objects_placeholder')

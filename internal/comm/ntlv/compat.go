@@ -30,29 +30,6 @@ func ScalarString(value any) string {
 	}
 }
 
-func LegacyArgs(args map[string][]byte) map[string]any {
-	if args == nil {
-		return nil
-	}
-	out := make(map[string]any, len(args))
-	for key, value := range args {
-		out[key] = value
-	}
-	return out
-}
-
-func EncodeLegacyMap(data map[string][]byte) ([]byte, error) {
-	return EncodeMap(LegacyArgs(data))
-}
-
-func DecodeLegacyMap(raw []byte) (map[string][]byte, error) {
-	decoded, err := DecodeMap(raw)
-	if err != nil {
-		return nil, err
-	}
-	return LegacyResult(decoded)
-}
-
 func LegacyResult(data map[string]any) (map[string][]byte, error) {
 	out := make(map[string][]byte, len(data))
 	for key, value := range data {

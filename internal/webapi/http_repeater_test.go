@@ -23,19 +23,19 @@ func TestHTTPRepeaterWebAPICompatibilityDefaultsAndExplicitValues(t *testing.T) 
 	h := srv.Handler()
 
 	var mu sync.Mutex
-	var capturedArgs []map[string][]byte
+	var capturedArgs []map[string]any
 
 	siteID, _ := newSiteWithLocalNNEPServer(t, svc, func(_ envelope.DerivedKeys, _ envelope.Header, req map[string][]byte) (map[string][]byte, error) {
 		switch string(req["op"]) {
 		case session.OpPluginExec:
-			args, err := ntlv.DecodeLegacyMap(req["args"])
+			args, err := ntlv.DecodeMap(req["args"])
 			if err != nil {
 				return nil, err
 			}
 			mu.Lock()
 			capturedArgs = append(capturedArgs, args)
 			mu.Unlock()
-			result, err := ntlv.EncodeLegacyMap(map[string][]byte{
+			result, err := ntlv.EncodeMap(map[string]any{
 				"ok": []byte("1"),
 				"sc": []byte("200"),
 				"st": []byte("OK"),
@@ -46,7 +46,7 @@ func TestHTTPRepeaterWebAPICompatibilityDefaultsAndExplicitValues(t *testing.T) 
 				"tr": []byte("0"),
 				"ms": []byte("5"),
 				"b":  []byte("http"),
-				"fu": args["u"],
+				"fu": []byte(ntlv.ScalarString(args["u"])),
 			})
 			if err != nil {
 				return nil, err
@@ -117,23 +117,23 @@ func TestHTTPRepeaterWebAPICompatibilityDefaultsAndExplicitValues(t *testing.T) 
 	}
 
 	first := capturedArgs[0]
-	if string(first["m"]) != "GET" ||
-		string(first["u"]) != "http://127.0.0.1:8080/health" ||
-		string(first["t"]) != "10000" ||
-		string(first["r"]) != "0" ||
-		string(first["k"]) != "1" ||
-		string(first["mx"]) != "2097152" {
+	if ntlv.ScalarString(first["m"]) != "GET" ||
+		ntlv.ScalarString(first["u"]) != "http://127.0.0.1:8080/health" ||
+		ntlv.ScalarString(first["t"]) != "10000" ||
+		ntlv.ScalarString(first["r"]) != "0" ||
+		ntlv.ScalarString(first["k"]) != "1" ||
+		ntlv.ScalarString(first["mx"]) != "2097152" {
 		t.Fatalf("unexpected default plugin args: m=%q u=%q t=%q r=%q k=%q mx=%q",
 			first["m"], first["u"], first["t"], first["r"], first["k"], first["mx"])
 	}
 
 	second := capturedArgs[1]
-	if string(second["m"]) != "POST" ||
-		string(second["u"]) != "https://127.0.0.1:8443/api" ||
-		string(second["t"]) != "500" ||
-		string(second["r"]) != "1" ||
-		string(second["k"]) != "0" ||
-		string(second["mx"]) != "1024" {
+	if ntlv.ScalarString(second["m"]) != "POST" ||
+		ntlv.ScalarString(second["u"]) != "https://127.0.0.1:8443/api" ||
+		ntlv.ScalarString(second["t"]) != "500" ||
+		ntlv.ScalarString(second["r"]) != "1" ||
+		ntlv.ScalarString(second["k"]) != "0" ||
+		ntlv.ScalarString(second["mx"]) != "1024" {
 		t.Fatalf("unexpected explicit plugin args: m=%q u=%q t=%q r=%q k=%q mx=%q",
 			second["m"], second["u"], second["t"], second["r"], second["k"], second["mx"])
 	}

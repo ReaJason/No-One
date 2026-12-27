@@ -201,6 +201,7 @@ export const DatabaseQuickJumpDialog: React.FC<Props> = ({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
+            aria-label={t('db.quick_jump_placeholder')}
             placeholder={t('db.quick_jump_placeholder')}
             data-testid="db-quick-jump-input"
           />

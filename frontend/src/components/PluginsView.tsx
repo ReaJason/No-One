@@ -30,6 +30,7 @@ import { PluginActionHistoryList } from '@/components/plugins/PluginActionHistor
 import { PluginExecutionResultCard } from '@/components/plugins/PluginExecutionResultCard';
 import { PluginLiveRunStatus, PluginRunLogPanel } from '@/components/plugins/PluginRunLogPanel';
 import { PluginSchemaForm } from '@/components/plugins/PluginSchemaForm';
+import { ScriptPluginParamEditor } from '@/components/plugins/ScriptPluginParamEditor';
 import {
   EXTENSION_PLUGIN_META,
   SHIRO_KEY_FALLBACK_SCHEMA,
@@ -57,7 +58,6 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog,
   DialogContent,
@@ -90,7 +90,10 @@ import {
   exportScriptedPluginsJson,
   notifyScriptedPluginsChanged,
   parseScriptedPluginsImportJson,
+  pluginArgsSchemaToDrafts,
+  serializeScriptPluginParamDrafts,
   type JavaScriptedPlugin,
+  type ScriptPluginParamDraft,
 } from '@/lib/javaRecipes';
 import { saveFileWithPicker } from '@/lib/saveFile';
 import { formatLocalDateTime } from '@/lib/time';
@@ -99,24 +102,12 @@ import type {
   JavaExecEnvelope,
   JavaSnippetRunData,
   PluginActionHistoryEntry,
-  PluginArgType,
   PluginExecResponse,
   Site,
   SitePluginsResponse,
 } from '@/types';
 
 const SCRIPTED_PLUGIN_PREFIX = 'script:';
-
-interface EditScriptParamDraft {
-  key: string;
-  label: string;
-  type: PluginArgType;
-  defaultValue: string;
-  options: string;
-  placeholder?: string;
-  description?: string;
-  required: boolean;
-}
 
 interface Props {
   site: Site;
@@ -201,7 +192,7 @@ export const PluginsView: React.FC<Props> = ({
   const [editScriptParentLoaderId, setEditScriptParentLoaderId] = useState('');
   const [editScriptParentJarIds, setEditScriptParentJarIds] = useState('');
   const [editScriptTargetRelease, setEditScriptTargetRelease] = useState('auto');
-  const [editScriptParams, setEditScriptParams] = useState<EditScriptParamDraft[]>([]);
+  const [editScriptParams, setEditScriptParams] = useState<ScriptPluginParamDraft[]>([]);
   const [editScriptError, setEditScriptError] = useState('');
   const scriptImportInputRef = useRef<HTMLInputElement | null>(null);
   const [shiroAction, setShiroAction] = useState<'show' | 'set'>('show');
@@ -809,22 +800,7 @@ export const PluginsView: React.FC<Props> = ({
     setEditScriptTargetRelease(
       item.target_release && item.target_release > 0 ? String(item.target_release) : 'auto'
     );
-    setEditScriptParams(
-      item.args_schema.map((arg) => ({
-        key: arg.key,
-        label: arg.label,
-        type: arg.type,
-        defaultValue: arg.default ?? '',
-        options: (arg.options ?? [])
-          .map((opt) => (typeof opt === 'string' ? opt : opt.value))
-          .map((val) => val.trim())
-          .filter((val) => val.length > 0)
-          .join(', '),
-        placeholder: arg.placeholder,
-        description: arg.description,
-        required: Boolean(arg.required),
-      }))
-    );
+    setEditScriptParams(pluginArgsSchemaToDrafts(item.args_schema));
     setEditScriptError('');
   }
 
@@ -859,27 +835,7 @@ export const PluginsView: React.FC<Props> = ({
         method: editScriptMethod.trim() || undefined,
         parent_spec: parentBuild.spec,
         target_release: targetRel > 0 ? targetRel : 0,
-        args_schema: editScriptParams
-          .filter((row) => row.key.trim().length > 0)
-          .map((row) => {
-            const parsedOptions =
-              row.type === 'select'
-                ? row.options
-                    .split(',')
-                    .map((opt) => opt.trim())
-                    .filter((opt) => opt.length > 0)
-                : undefined;
-            return {
-              key: row.key.trim(),
-              label: row.label.trim() || row.key.trim(),
-              type: row.type,
-              default: row.defaultValue.trim() || undefined,
-              required: row.required || undefined,
-              placeholder: row.placeholder?.trim() || undefined,
-              description: row.description?.trim() || undefined,
-              ...(parsedOptions && parsedOptions.length > 0 ? { options: parsedOptions } : {}),
-            };
-          }),
+        args_schema: serializeScriptPluginParamDrafts(editScriptParams),
       });
       await refreshScriptedPlugins();
       notifyScriptedPluginsChanged();
@@ -1428,7 +1384,16 @@ export const PluginsView: React.FC<Props> = ({
             </Alert>
           )}
 
-          {error && data && <ErrorFeedbackPanel error={error} compact />}
+          {error && data && (
+            <ErrorFeedbackPanel
+              error={error}
+              compact
+              onRetry={!offlineCachedMode ? () => void loadPlugins(true) : undefined}
+              retryDisabled={loading || Boolean(busyKey)}
+              retrying={loading}
+              onDismiss={() => setErrorRaw(null)}
+            />
+          )}
 
           {offlineCachedMode && cachedSnapshotAt && (
             <Alert
@@ -2628,147 +2593,14 @@ export const PluginsView: React.FC<Props> = ({
               </Field>
             </FieldGroup>
 
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-foreground">
-                  {t('je.script_plugin_params_title')}
-                </span>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  onClick={() =>
-                    setEditScriptParams((prev) => [
-                      ...prev,
-                      {
-                        key: '',
-                        label: '',
-                        type: 'string',
-                        defaultValue: '',
-                        options: '',
-                        required: false,
-                      },
-                    ])
-                  }
-                >
-                  <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />
-                  <span>{t('je.script_plugin_add_param')}</span>
-                </Button>
-              </div>
-              {editScriptParams.length > 0 && (
-                <ScrollArea
-                  variant="compact"
-                  className="max-h-44 rounded-md border border-border/70"
-                  viewportClassName="flex flex-col gap-2 p-2"
-                >
-                  {editScriptParams.map((row, idx) => (
-                    <div
-                      key={idx}
-                      className="grid grid-cols-1 gap-2 rounded-md border border-border/60 bg-background p-2 sm:grid-cols-[1fr_1fr_104px_1fr_auto_auto]"
-                    >
-                      <Input
-                        size="sm"
-                        className="font-mono"
-                        aria-label={t('je.script_plugin_param_key')}
-                        placeholder={t('je.script_plugin_param_key')}
-                        value={row.key}
-                        onChange={(e) => {
-                          const next = editScriptParams.slice();
-                          next[idx] = { ...row, key: e.target.value };
-                          setEditScriptParams(next);
-                        }}
-                      />
-                      <Input
-                        size="sm"
-                        aria-label={t('je.script_plugin_param_label')}
-                        placeholder={t('je.script_plugin_param_label')}
-                        value={row.label}
-                        onChange={(e) => {
-                          const next = editScriptParams.slice();
-                          next[idx] = { ...row, label: e.target.value };
-                          setEditScriptParams(next);
-                        }}
-                      />
-                      <NativeSelect
-                        size="sm"
-                        aria-label={t('je.script_plugin_param_type')}
-                        value={row.type}
-                        onChange={(e) => {
-                          const next = editScriptParams.slice();
-                          next[idx] = { ...row, type: e.target.value as PluginArgType };
-                          setEditScriptParams(next);
-                        }}
-                      >
-                        <NativeSelectOption value="string">
-                          {t('je.script_param_type_string')}
-                        </NativeSelectOption>
-                        <NativeSelectOption value="textarea">
-                          {t('je.script_param_type_textarea')}
-                        </NativeSelectOption>
-                        <NativeSelectOption value="number">
-                          {t('je.script_param_type_number')}
-                        </NativeSelectOption>
-                        <NativeSelectOption value="boolean">
-                          {t('je.script_param_type_boolean')}
-                        </NativeSelectOption>
-                        <NativeSelectOption value="select">
-                          {t('je.script_param_type_select')}
-                        </NativeSelectOption>
-                      </NativeSelect>
-                      <Input
-                        size="sm"
-                        className="font-mono"
-                        aria-label={t('je.script_plugin_param_default')}
-                        placeholder={t('je.script_plugin_param_default')}
-                        value={row.defaultValue}
-                        onChange={(e) => {
-                          const next = editScriptParams.slice();
-                          next[idx] = { ...row, defaultValue: e.target.value };
-                          setEditScriptParams(next);
-                        }}
-                      />
-                      <label className="flex items-center gap-1 px-1 text-2xs text-foreground">
-                        <Checkbox
-                          checked={row.required}
-                          onCheckedChange={(checked) => {
-                            const next = editScriptParams.slice();
-                            next[idx] = { ...row, required: checked };
-                            setEditScriptParams(next);
-                          }}
-                        />
-                        <span>{t('je.script_plugin_param_required')}</span>
-                      </label>
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={t('je.script_plugin_param_remove')}
-                        onClick={() =>
-                          setEditScriptParams(editScriptParams.filter((_, i) => i !== idx))
-                        }
-                      >
-                        <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
-                      </Button>
-                      {row.type === 'select' && (
-                        <Input
-                          size="sm"
-                          className="font-mono sm:col-span-full"
-                          aria-label={t('je.script_plugin_param_options')}
-                          placeholder={t('je.script_plugin_param_options')}
-                          data-testid={`plugins-edit-script-param-options-${idx}`}
-                          value={row.options}
-                          onChange={(e) => {
-                            const next = editScriptParams.slice();
-                            next[idx] = { ...row, options: e.target.value };
-                            setEditScriptParams(next);
-                          }}
-                        />
-                      )}
-                    </div>
-                  ))}
-                </ScrollArea>
-              )}
-            </div>
+            <ScriptPluginParamEditor
+              params={editScriptParams}
+              onChange={setEditScriptParams}
+              scrollAreaClassName="max-h-44"
+              testIds={{
+                optionsPrefix: 'plugins-edit-script-param-options',
+              }}
+            />
 
             <DialogFooter>
               <Button

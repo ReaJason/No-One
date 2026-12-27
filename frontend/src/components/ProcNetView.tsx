@@ -1849,7 +1849,13 @@ export const ProcNetView: React.FC<Props> = ({
 
       {error && (
         <div className="shrink-0">
-          <ErrorFeedbackPanel error={error} />
+          <ErrorFeedbackPanel
+            error={error}
+            onRetry={!offlineCachedMode ? () => void runCollect('all') : undefined}
+            retryDisabled={loadingMode !== null}
+            retrying={loadingMode !== null}
+            onDismiss={() => setErrorRaw(null)}
+          />
         </div>
       )}
 

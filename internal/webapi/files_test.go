@@ -42,23 +42,23 @@ func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
 		if string(req["op"]) == session.OpPluginLoad {
 			return map[string][]byte{"status": []byte("ok"), "runtime": []byte("node"), "cache_mode": []byte(session.CacheModeVMContext)}, nil
 		}
-		args, _ := ntlv.DecodeLegacyMap(req["args"])
-		action := string(args["action"])
-		target := string(args["path"])
-		var res map[string][]byte
+		args, _ := ntlv.DecodeMap(req["args"])
+		action := ntlv.ScalarString(args["action"])
+		target := ntlv.ScalarString(args["path"])
+		var res map[string]any
 		switch action {
 		case "read":
 			data, ok := files[target]
 			if !ok {
-				res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("path_not_found")}
+				res = map[string]any{"ok": []byte("0"), "error_code": []byte("path_not_found")}
 			} else {
-				off, _ := strconv.Atoi(string(args["offset"]))
-				limit, _ := strconv.Atoi(string(args["limit"]))
+				off, _ := strconv.Atoi(ntlv.ScalarString(args["offset"]))
+				limit, _ := strconv.Atoi(ntlv.ScalarString(args["limit"]))
 				if limit <= 0 {
 					limit = 65536
 				}
 				if off < 0 || off > len(data) {
-					res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("invalid_range")}
+					res = map[string]any{"ok": []byte("0"), "error_code": []byte("invalid_range")}
 					break
 				}
 				end := min(off+limit, len(data))
@@ -73,7 +73,7 @@ func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
 				if end >= len(data) {
 					eof = "1"
 				}
-				res = map[string][]byte{
+				res = map[string]any{
 					"ok":            []byte("1"),
 					"resolved_path": []byte(target),
 					"file_size":     []byte(strconv.Itoa(len(data))),
@@ -86,32 +86,33 @@ func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
 				}
 			}
 		case "upload":
-			uid := string(args["upload_id"])
+			uid := ntlv.ScalarString(args["upload_id"])
 			buf, ok := uploads[uid]
 			if !ok {
 				buf = &bytes.Buffer{}
 				uploads[uid] = buf
 			}
-			buf.Write(args["chunk"])
-			if string(args["is_last"]) == "1" {
+			chunk, _ := ntlv.GetBytes(args, "chunk")
+			buf.Write(chunk)
+			if ntlv.ScalarString(args["is_last"]) == "1" {
 				sum := sha256.Sum256(buf.Bytes())
 				files[target] = append([]byte(nil), buf.Bytes()...)
 				delete(uploads, uid)
-				res = map[string][]byte{
+				res = map[string]any{
 					"ok":            []byte("1"),
 					"resolved_path": []byte(target),
 					"sha256":        []byte(hex.EncodeToString(sum[:])),
 				}
 			} else {
-				res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target)}
+				res = map[string]any{"ok": []byte("1"), "resolved_path": []byte(target)}
 			}
 		case "download":
 			data, ok := files[target]
 			if !ok {
-				res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("path_not_found")}
+				res = map[string]any{"ok": []byte("0"), "error_code": []byte("path_not_found")}
 			} else {
 				sum := sha256.Sum256(data)
-				res = map[string][]byte{
+				res = map[string]any{
 					"ok":            []byte("1"),
 					"resolved_path": []byte(target),
 					"file_size":     []byte(strconv.Itoa(len(data))),
@@ -122,9 +123,9 @@ func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
 				}
 			}
 		default:
-			res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("invalid_action")}
+			res = map[string]any{"ok": []byte("0"), "error_code": []byte("invalid_action")}
 		}
-		resBytes, _ := ntlv.EncodeLegacyMap(res)
+		resBytes, _ := ntlv.EncodeMap(res)
 		return map[string][]byte{
 			"status":      []byte("ok"),
 			"runtime":     []byte("node"),

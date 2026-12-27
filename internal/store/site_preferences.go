@@ -671,7 +671,7 @@ func (s *Store) GetSiteWorkspacePreferences(ctx context.Context, siteID string) 
 	if strings.TrimSpace(siteID) == "" {
 		return nil, fmt.Errorf("site workspace preferences site_id is required")
 	}
-	row := s.db.QueryRowContext(
+	row := s.reader().QueryRowContext(
 		ctx,
 		`SELECT preferences_json, updated_at FROM site_workspace_preferences WHERE site_id = ?`,
 		siteID,
@@ -708,7 +708,7 @@ func (s *Store) GetSiteWorkspacePreferences(ctx context.Context, siteID string) 
 // preferences_json are skipped so callers fall back to an empty
 // SiteConnectionPreferences without aborting the batch load.
 func (s *Store) ListAllSiteConnectionPreferences(ctx context.Context) (map[string]SiteConnectionPreferences, error) {
-	rows, err := s.db.QueryContext(
+	rows, err := s.reader().QueryContext(
 		ctx,
 		`SELECT site_id, preferences_json FROM site_workspace_preferences`,
 	)
