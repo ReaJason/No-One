@@ -12,7 +12,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Switch } from '@/components/ui/switch';
 import { pushToast } from '@/components/ui/toast';
 import { copyText } from '@/lib/clipboard';
-import { asString } from '@/lib/dotnetExecHelpers';
+import { asString } from '@/lib/dotnet/dotnetExecHelpers';
 import { useI18n } from '@/lib/i18n';
 import type { DotNetExecEnvelope, DotNetInteropArgSpec } from '@/types';
 import type { DotNetExecConfirmState } from './DotNetExecConfirmDialog';

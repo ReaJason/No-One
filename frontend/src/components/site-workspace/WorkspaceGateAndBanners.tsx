@@ -17,7 +17,7 @@ import { TooltipLabel } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
-import { shortContractHash } from '@/lib/trafficProfile';
+import { shortContractHash } from '@/lib/traffic/trafficProfile';
 import type { Site } from '@/types';
 
 interface WorkspaceGateScreenProps {

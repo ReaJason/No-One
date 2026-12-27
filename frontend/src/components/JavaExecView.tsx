@@ -45,14 +45,14 @@ import {
   formatJavaMajorVersion,
   resolveJavaExecInitialAction,
   type JavaExecInitialActionKind,
-} from '@/lib/javaExecHelpers';
+} from '@/lib/java/javaExecHelpers';
 import {
   createEmptyScriptPluginParamDraft,
   getRecipeById,
   notifyScriptedPluginsChanged,
   serializeScriptPluginParamDrafts,
   type ScriptPluginParamDraft,
-} from '@/lib/javaRecipes';
+} from '@/lib/java/javaRecipes';
 import type {
   JavaExecBridgeTarget,
   JavaExecEnvelope,

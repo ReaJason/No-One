@@ -1,4 +1,4 @@
-import type { ScriptPluginParamDraft } from '@/lib/javaRecipes';
+import type { ScriptPluginParamDraft } from '@/lib/java/javaRecipes';
 
 export type JavaExecBusyPanelKey = 'jar' | 'jna' | 'ffm' | 'native';
 

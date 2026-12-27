@@ -22,7 +22,7 @@
 ### 1.1 前端扩展目录去重、缓存水位与 Java 脚本插件
 
 - **去重目录归属与运行时过滤**：[`pluginCatalog.ts`](../../frontend/src/components/plugins/pluginCatalog.ts) 维护 `WORKBENCH_PLUGIN_OWNERS`，将已拥有专属工作台的 `java.bytecode`（归属 `java_exec`）、`java.memory_dump`（归属 `java_inspector`）与 `archive.pack`（归属 `files`）从 `PluginsView` 扩展/自定义目录中去重；同时 `getExtensionPlugins` 仅展示当前站点 `supported=true` 的官方扩展插件，不向操作界面渲染跨运行时或目标平台不支持的扩展卡片（后端 `GET /api/sites/{id}/plugins` 的 `builtins[]` 仍完整返回并填充 `unsupported_reason`，以兼容 API/MCP）；顶部展示连接器 16 槽 LRU 缓存水位条（接近上限时高亮提示）。
-- **Java 脚本插件分组**：在 Java 站点的 `PluginsView` 左侧目录中新增本地工作区「脚本插件 (Scripted Plugins)」分组（存储于 `localStorage`，由 [`javaRecipes.ts`](../../frontend/src/lib/javaRecipes.ts) 管理持久化与 JSON 导入/导出）。操作者可在 `JavaExecView` 将任意 Java 片段及其自定义 `PluginArgDefinition[]` 保存为脚本插件，随后在 `PluginsView` 中统一通过 `PluginSchemaForm` 渲染参数并调用 `POST /api/sites/{id}/java-exec/snippet/run`（表单值传入 `params`）执行，明文回显返回值、`stdout`、`stderr` 与运行日志，并支持就地编辑与删除。
+- **Java 脚本插件分组**：在 Java 站点的 `PluginsView` 左侧目录中新增本地工作区「脚本插件 (Scripted Plugins)」分组（存储于 `localStorage`，由 [`javaRecipes.ts`](../../frontend/src/lib/java/javaRecipes.ts) 管理持久化与 JSON 导入/导出）。操作者可在 `JavaExecView` 将任意 Java 片段及其自定义 `PluginArgDefinition[]` 保存为脚本插件，随后在 `PluginsView` 中统一通过 `PluginSchemaForm` 渲染参数并调用 `POST /api/sites/{id}/java-exec/snippet/run`（表单值传入 `params`）执行，明文回显返回值、`stdout`、`stderr` 与运行日志，并支持就地编辑与删除。
 
 ## 2. 插件运行日志与状态
 

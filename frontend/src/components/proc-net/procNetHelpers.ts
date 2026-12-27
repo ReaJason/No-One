@@ -1,5 +1,5 @@
 import type { EmptyAction, EmptyStateProps } from '@/components/empty/EmptyState';
-import type { ProcessTagRule } from '@/lib/processTagRules';
+import type { ProcessTagRule } from '@/lib/process/processTagRules';
 import type { PortEntry, ProcessEntry, ProcNetSummary } from '@/types';
 
 export const EMPTY_PROC_TAGS: readonly ProcessTagRule[] = [];

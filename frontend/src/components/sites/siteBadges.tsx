@@ -1,8 +1,8 @@
 import { cn } from 'cn';
 
 import type { TranslateFn } from '@/lib/i18n';
-import { computeSiteProxyChain } from '@/lib/siteProxy';
-import { isNativeWebSocketSite } from '@/lib/trafficProfile';
+import { computeSiteProxyChain } from '@/lib/site/siteProxy';
+import { isNativeWebSocketSite } from '@/lib/traffic/trafficProfile';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import type { Site } from '@/types';
 

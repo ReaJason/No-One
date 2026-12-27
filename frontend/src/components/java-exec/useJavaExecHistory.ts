@@ -4,7 +4,7 @@ import { api, classifyError, formatErrorMessage } from '@/api';
 import type { JavaWorkbenchHistoryItem } from '@/components/workbench/JavaWorkbenchShell';
 import { usePendingAction } from '@/hooks/usePendingAction';
 import type { TranslateFn, useI18n } from '@/lib/i18n';
-import { classifyJavaExecSource, mapHistoryEntryToRefill } from '@/lib/javaExecHelpers';
+import { classifyJavaExecSource, mapHistoryEntryToRefill } from '@/lib/java/javaExecHelpers';
 import type { JavaExecHistoryEntry } from '@/types';
 
 interface UseJavaExecHistoryParams {

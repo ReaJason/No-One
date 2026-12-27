@@ -128,7 +128,6 @@ export const TerminalView: React.FC<Props> = ({
   );
 
   const [screenViewportHeight, setScreenViewportHeight] = useState(320);
-  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
   const [landmarks, setLandmarks] = useState<ScrollLandmark[]>([]);
   const [searchMatches, setSearchMatches] = useState<ScrollSearchMatch[]>([]);
 
@@ -448,10 +447,12 @@ export const TerminalView: React.FC<Props> = ({
     !hasFilter && clearAnchorIndex > 0 && clearAnchorIndex <= entries.length ? clearAnchorIndex : 0;
   const entriesBeforeClear = effectiveClearAnchor > 0 ? entries.slice(0, effectiveClearAnchor) : [];
   const entriesAfterClear = effectiveClearAnchor > 0 ? entries.slice(effectiveClearAnchor) : [];
-
-  useEffect(() => {
-    setActiveMatchIdx(0);
-  }, [outputFilter, displayedEntries.length]);
+  const matchScopeKey = `${outputFilter}\0${displayedEntries.length}`;
+  const [activeMatchState, setActiveMatchState] = useState<{ key: string; idx: number }>({
+    key: matchScopeKey,
+    idx: 0,
+  });
+  const activeMatchIdx = activeMatchState.key === matchScopeKey ? activeMatchState.idx : 0;
 
   useEffect(() => {
     const viewport = scrollRef.current;
@@ -495,7 +496,7 @@ export const TerminalView: React.FC<Props> = ({
           viewport,
           'mark[data-scroll-match="true"]',
           activeMatchIdx,
-          (idx) => setActiveMatchIdx(idx),
+          (idx) => setActiveMatchState({ key: matchScopeKey, idx }),
           (el) =>
             el.closest('[data-terminal-match-tag]')?.getAttribute('data-terminal-match-tag') ??
             undefined
@@ -517,7 +518,7 @@ export const TerminalView: React.FC<Props> = ({
       cancelAnimationFrame(rafId);
       ro?.disconnect();
     };
-  }, [displayedEntries, entries, effectiveClearAnchor, hasFilter, activeMatchIdx]);
+  }, [displayedEntries, entries, effectiveClearAnchor, hasFilter, activeMatchIdx, matchScopeKey]);
 
   const jumpToSearchMatch = useCallback(
     (delta: 1 | -1) => {
@@ -528,13 +529,13 @@ export const TerminalView: React.FC<Props> = ({
       );
       if (marks.length === 0) return;
       const nextIdx = (activeMatchIdx + delta + marks.length) % marks.length;
-      setActiveMatchIdx(nextIdx);
+      setActiveMatchState({ key: matchScopeKey, idx: nextIdx });
       const target = marks[nextIdx];
       if (target) {
         scrollElementIntoViewport(viewport, target, { topOffsetPx: 72, durationMs: 240 });
       }
     },
-    [activeMatchIdx, hasFilter]
+    [activeMatchIdx, hasFilter, matchScopeKey]
   );
 
   if (site.archived_at && !offlineCachedMode) {

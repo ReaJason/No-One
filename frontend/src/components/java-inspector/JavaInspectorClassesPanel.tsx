@@ -54,7 +54,7 @@ import {
   flattenClassloaderTree,
   formatBytecodeHexPreview,
   isBootstrapClassloaderId,
-} from '@/lib/javaInspectorHelpers';
+} from '@/lib/java/javaInspectorHelpers';
 import type {
   JavaInspectorClassBytecodeData,
   JavaInspectorClassDecompileData,

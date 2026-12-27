@@ -419,8 +419,7 @@ func (s *Server) handleSetTheme(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Mode string `json:"mode"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	mode := strings.TrimSpace(strings.ToLower(body.Mode))
@@ -440,8 +439,7 @@ func (s *Server) handleSetTextSize(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Size int `json:"size"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	switch body.Size {
@@ -470,14 +468,12 @@ func validateSaveFilename(raw string) (string, error) {
 }
 
 func (s *Server) handleSaveDesktopFile(w http.ResponseWriter, r *http.Request) {
-	defer r.Body.Close()
 	var body struct {
 		Filename string `json:"filename"`
 		Content  string `json:"content"`
 		Encoding string `json:"encoding"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxDesktopSavePayloadBytes)).Decode(&body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, jsonDecodeOptions{maxBytes: maxDesktopSavePayloadBytes}, "") {
 		return
 	}
 	filename, err := validateSaveFilename(body.Filename)
@@ -668,8 +664,7 @@ func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 	var in app.CreateSiteGroupInput
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &in, decodeStandard, "") {
 		return
 	}
 	grp, err := s.app.CreateSiteGroup(r.Context(), in)
@@ -685,8 +680,7 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var raw map[string]json.RawMessage
-	if err := decodeJSON(r, &raw); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &raw, decodeStandard, "") {
 		return
 	}
 	var in app.UpdateSiteGroupInput
@@ -981,55 +975,21 @@ func (s *Server) handleListSites(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"sites": out})
 }
 
+func (s *Server) writeEnrichedSite(w http.ResponseWriter, r *http.Request, status int, site *store.Site, err error) {
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, status, map[string]any{"site": s.enrichSite(r.Context(), *site)})
+}
+
 func (s *Server) handleCreateSite(w http.ResponseWriter, r *http.Request) {
 	var in app.CreateSiteInput
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &in, decodeStandard, "") {
 		return
 	}
 	site, err := s.app.CreateSite(r.Context(), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"site": s.enrichSite(r.Context(), *site)})
-}
-
-func (s *Server) handleListTrafficProfiles(w http.ResponseWriter, r *http.Request) {
-	profiles, err := s.app.ListTrafficProfiles(r.Context())
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"traffic_profiles": profiles})
-}
-
-func (s *Server) handleCreateTrafficProfile(w http.ResponseWriter, r *http.Request) {
-	var profile traffic.TrafficProfile
-	if err := decodeJSON(r, &profile); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	created, err := s.app.CreateTrafficProfile(r.Context(), profile)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"traffic_profile": created})
-}
-
-func (s *Server) handleUpdateTrafficProfile(w http.ResponseWriter, r *http.Request) {
-	var profile traffic.TrafficProfile
-	if err := decodeJSON(r, &profile); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	updated, err := s.app.UpdateTrafficProfile(r.Context(), r.PathValue("id"), profile)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"traffic_profile": updated})
+	s.writeEnrichedSite(w, r, http.StatusCreated, site, err)
 }
 
 func (s *Server) handleUpdateTrafficProfilePassword(w http.ResponseWriter, r *http.Request) {
@@ -1037,24 +997,11 @@ func (s *Server) handleUpdateTrafficProfilePassword(w http.ResponseWriter, r *ht
 		Password string `json:"password"`
 		Rotate   bool   `json:"rotate"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	updated, err := s.app.UpdateTrafficProfilePassword(r.Context(), r.PathValue("id"), body.Password, body.Rotate)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"traffic_profile": updated})
-}
-
-func (s *Server) handleDeleteTrafficProfile(w http.ResponseWriter, r *http.Request) {
-	if err := s.app.DeleteTrafficProfile(r.Context(), r.PathValue("id")); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeKeyedResult(w, http.StatusOK, "traffic_profile", updated, err)
 }
 
 func (s *Server) handlePreviewTrafficProfile(w http.ResponseWriter, r *http.Request) {
@@ -1063,8 +1010,7 @@ func (s *Server) handlePreviewTrafficProfile(w http.ResponseWriter, r *http.Requ
 		TrafficProfileID string                  `json:"traffic_profile_id,omitempty"`
 		Sample           string                  `json:"sample,omitempty"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	profile := body.TrafficProfile
@@ -1085,39 +1031,21 @@ func (s *Server) handlePreviewTrafficProfile(w http.ResponseWriter, r *http.Requ
 		sample = []byte("NNEP-SAMPLE-FRAME-0000000000001")
 	}
 	preview, err := s.app.PreviewTrafficProfile(*profile, sample, time.Now())
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, preview)
+	writeResult(w, http.StatusOK, preview, err)
 }
 
 func (s *Server) handleGetSite(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	site, err := s.app.GetSite(r.Context(), id)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	view := s.enrichSite(r.Context(), *site)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"site": view,
-	})
+	site, err := s.app.GetSite(r.Context(), r.PathValue("id"))
+	s.writeEnrichedSite(w, r, http.StatusOK, site, err)
 }
 
 func (s *Server) handleUpdateSite(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
 	var in app.UpdateSiteInput
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &in, decodeStandard, "") {
 		return
 	}
-	site, err := s.app.UpdateSite(r.Context(), id, in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"site": s.enrichSite(r.Context(), *site)})
+	site, err := s.app.UpdateSite(r.Context(), r.PathValue("id"), in)
+	s.writeEnrichedSite(w, r, http.StatusOK, site, err)
 }
 
 func (s *Server) handleDeleteSite(w http.ResponseWriter, r *http.Request) {
@@ -1137,29 +1065,17 @@ func (s *Server) handleDeleteSite(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleArchiveSite(w http.ResponseWriter, r *http.Request) {
 	site, err := s.app.ArchiveSite(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"site": s.enrichSite(r.Context(), *site)})
+	s.writeEnrichedSite(w, r, http.StatusOK, site, err)
 }
 
 func (s *Server) handleUnarchiveSite(w http.ResponseWriter, r *http.Request) {
 	site, err := s.app.UnarchiveSite(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"site": s.enrichSite(r.Context(), *site)})
+	s.writeEnrichedSite(w, r, http.StatusOK, site, err)
 }
 
 func (s *Server) handleConfirmCredential(w http.ResponseWriter, r *http.Request) {
 	site, err := s.app.ConfirmCredentialBinding(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"site": s.enrichSite(r.Context(), *site)})
+	s.writeEnrichedSite(w, r, http.StatusOK, site, err)
 }
 
 func (s *Server) handleJavaGenStatus(w http.ResponseWriter, r *http.Request) {
@@ -1170,16 +1086,11 @@ func (s *Server) handleUpdateJavaGenConfig(w http.ResponseWriter, r *http.Reques
 	var body struct {
 		JavaPath string `json:"java_path"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	status, err := s.app.UpdateJavaGenConfig(r.Context(), app.AdminActor(), body.JavaPath)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, status)
+	writeResult(w, http.StatusOK, status, err)
 }
 
 type scriptGenerationRequest struct {
@@ -1200,8 +1111,7 @@ func (s *Server) resolveScriptTrafficProfile(ctx context.Context, inline *traffi
 
 func (s *Server) decodeScriptGenerationRequest(w http.ResponseWriter, r *http.Request) (scriptGenerationRequest, *traffic.TrafficProfile, bool) {
 	var body scriptGenerationRequest
-	if err := decodeOptionalJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeOptional, "") {
 		return body, nil, false
 	}
 	targetProfile, err := s.resolveScriptTrafficProfile(r.Context(), body.TrafficProfile, body.TrafficProfileID)
@@ -1224,27 +1134,18 @@ func (s *Server) handleGenerateScript(w http.ResponseWriter, r *http.Request) {
 		DotNetOptions:  body.DotNetOptions,
 		TrafficProfile: targetProfile,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, gen)
+	writeResult(w, http.StatusOK, gen, err)
 }
 
 func (s *Server) handleConfirmDeployment(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		TrafficProfileHash string `json:"traffic_profile_hash"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	site, err := s.app.ConfirmDeployment(r.Context(), app.AdminActor(), r.PathValue("id"), body.TrafficProfileHash)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"site": s.enrichSite(r.Context(), *site)})
+	s.writeEnrichedSite(w, r, http.StatusOK, site, err)
 }
 
 func (s *Server) handleRotateKey(w http.ResponseWriter, r *http.Request) {
@@ -1253,11 +1154,7 @@ func (s *Server) handleRotateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	gen, err := s.app.RotateSiteKeyWithAllOptions(r.Context(), r.PathValue("id"), body.Runtime, body.Profile, body.JavaOptions, body.DotNetOptions, targetProfile)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, gen)
+	writeResult(w, http.StatusOK, gen, err)
 }
 
 // ==================== Connection & Diagnostics ====================
@@ -1272,8 +1169,7 @@ func (s *Server) handlePreviewScript(w http.ResponseWriter, r *http.Request) {
 		JavaOptions      *javagen.JavaOptions     `json:"java_options,omitempty"`
 		DotNetOptions    *scriptgen.DotNetOptions `json:"dotnet_options,omitempty"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	targetProfile, loadErr := s.resolveScriptTrafficProfile(r.Context(), body.TrafficProfile, body.TrafficProfileID)
@@ -1282,11 +1178,7 @@ func (s *Server) handlePreviewScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.app.PreviewScriptWithAllOptions(r.Context(), body.Runtime, body.Profile, body.DraftID, body.JavaOptions, body.DotNetOptions, targetProfile)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
+	writeResult(w, http.StatusOK, res, err)
 }
 
 func (s *Server) handleConvertFileToMemory(w http.ResponseWriter, r *http.Request) {
@@ -1298,8 +1190,7 @@ func (s *Server) handleConvertFileToMemory(w http.ResponseWriter, r *http.Reques
 		TrafficProfileID string                  `json:"traffic_profile_id,omitempty"`
 		JavaOptions      *javagen.JavaOptions    `json:"java_options"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	targetProfile, loadErr := s.resolveScriptTrafficProfile(r.Context(), body.TrafficProfile, body.TrafficProfileID)
@@ -1308,25 +1199,7 @@ func (s *Server) handleConvertFileToMemory(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	res, err := s.app.ConvertFileToMemory(r.Context(), body.Runtime, body.Profile, body.SourceScript, body.JavaOptions, targetProfile)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Server) handleTestDraftConnection(w http.ResponseWriter, r *http.Request) {
-	var in app.DraftConnectionInput
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	res, err := s.app.TestDraftConnection(r.Context(), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
+	writeResult(w, http.StatusOK, res, err)
 }
 
 func (s *Server) handleConnectSite(w http.ResponseWriter, r *http.Request) {
@@ -1353,8 +1226,7 @@ func (s *Server) handleCheckConnection(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		AllowHopUpgrade bool `json:"allow_hop_upgrade"`
 	}
-	if err := decodeOptionalJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeOptional, "") {
 		return
 	}
 	start := time.Now()
@@ -1376,8 +1248,7 @@ func (s *Server) handleUpgradeSiteTransport(w http.ResponseWriter, r *http.Reque
 	var body struct {
 		Preferred string `json:"preferred"`
 	}
-	if err := decodeOptionalJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeOptional, "") {
 		return
 	}
 	result, err := s.app.UpgradeSiteTransport(r.Context(), app.AdminActor(), r.PathValue("id"), body.Preferred)
@@ -1439,22 +1310,9 @@ func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"snapshots": snaps})
 }
 
-func (s *Server) handleGetSnapshot(w http.ResponseWriter, r *http.Request) {
-	snap, err := s.app.GetSnapshot(r.Context(), r.PathValue("id"), r.PathValue("runId"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"snapshot": snap})
-}
-
 func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 	runs, err := s.app.ListRuns(r.Context(), r.PathValue("id"), queryInt(r, "limit", 50))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+	writeKeyedResult(w, http.StatusOK, "runs", runs, err)
 }
 
 // ==================== File Manager ====================
@@ -1501,8 +1359,7 @@ func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 		CreateParents bool   `json:"create_parents"`
 		Overwrite     *bool  `json:"overwrite"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	overwrite := true
@@ -1515,11 +1372,7 @@ func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 		CreateParents: body.CreateParents,
 		Overwrite:     overwrite,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
@@ -1607,8 +1460,7 @@ func (s *Server) handleFileDownloadToWorkspace(w http.ResponseWriter, r *http.Re
 		ChecksumAlgorithm string `json:"checksum_algorithm"`
 		VerifyChecksum    *bool  `json:"verify_checksum"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	remotePath := strings.TrimSpace(body.Path)
@@ -1626,11 +1478,7 @@ func (s *Server) handleFileDownloadToWorkspace(w http.ResponseWriter, r *http.Re
 		saveAs = fsmanager.RemoteBaseName(remotePath)
 	}
 	resp, err := s.app.FileDownloadToFileWithOptions(r.Context(), app.AdminActor(), r.PathValue("id"), remotePath, saveAs, opts, nil, true)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
@@ -1700,19 +1548,14 @@ func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 		Path      string `json:"path"`
 		Recursive bool   `json:"recursive"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	resp, err := s.app.FileDelete(r.Context(), app.AdminActor(), r.PathValue("id"), fsmanager.DeleteRequest{
 		Path:      body.Path,
 		Recursive: body.Recursive,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
@@ -1720,8 +1563,7 @@ func (s *Server) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
 		Path          string `json:"path"`
 		CreateParents *bool  `json:"create_parents"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	createParents := true
@@ -1732,11 +1574,7 @@ func (s *Server) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
 		Path:          body.Path,
 		CreateParents: createParents,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
@@ -1745,8 +1583,7 @@ func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
 		NewPath   string `json:"new_path"`
 		Overwrite bool   `json:"overwrite"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	resp, err := s.app.FileRename(r.Context(), app.AdminActor(), r.PathValue("id"), fsmanager.RenameRequest{
@@ -1754,11 +1591,7 @@ func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
 		NewPath:   body.NewPath,
 		Overwrite: body.Overwrite,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleFileCopy(w http.ResponseWriter, r *http.Request) {
@@ -1769,8 +1602,7 @@ func (s *Server) handleFileCopy(w http.ResponseWriter, r *http.Request) {
 		Recursive     *bool  `json:"recursive,omitempty"`
 		CreateParents bool   `json:"create_parents,omitempty"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	if strings.TrimSpace(body.Path) == "" || strings.TrimSpace(body.NewPath) == "" {
@@ -1784,11 +1616,7 @@ func (s *Server) handleFileCopy(w http.ResponseWriter, r *http.Request) {
 		Recursive:     body.Recursive,
 		CreateParents: body.CreateParents,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleFileSetAttributes(w http.ResponseWriter, r *http.Request) {
@@ -1798,8 +1626,7 @@ func (s *Server) handleFileSetAttributes(w http.ResponseWriter, r *http.Request)
 		Mtime *int64 `json:"mtime"`
 		Atime *int64 `json:"atime"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	resp, err := s.app.FileSetAttributes(r.Context(), app.AdminActor(), r.PathValue("id"), fsmanager.SetAttributesRequest{
@@ -1808,17 +1635,12 @@ func (s *Server) handleFileSetAttributes(w http.ResponseWriter, r *http.Request)
 		Mtime: body.Mtime,
 		Atime: body.Atime,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleFileArchive(w http.ResponseWriter, r *http.Request) {
 	var body app.FileArchiveRequest
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	if len(body.Paths) == 0 || strings.TrimSpace(body.Output) == "" {
@@ -1826,17 +1648,12 @@ func (s *Server) handleFileArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := s.app.FilePackArchive(r.Context(), app.AdminActor(), r.PathValue("id"), body)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleFileArchiveList(w http.ResponseWriter, r *http.Request) {
 	var body app.FileListArchiveRequest
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	if strings.TrimSpace(body.Archive) == "" {
@@ -1844,17 +1661,12 @@ func (s *Server) handleFileArchiveList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := s.app.FileListArchive(r.Context(), app.AdminActor(), r.PathValue("id"), body)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleFileArchiveExtract(w http.ResponseWriter, r *http.Request) {
 	var body app.FileExtractArchiveRequest
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	if strings.TrimSpace(body.Archive) == "" || strings.TrimSpace(body.Output) == "" {
@@ -1862,94 +1674,21 @@ func (s *Server) handleFileArchiveExtract(w http.ResponseWriter, r *http.Request
 		return
 	}
 	resp, err := s.app.FileExtractArchive(r.Context(), app.AdminActor(), r.PathValue("id"), body)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 // ==================== Command Terminal & Remote Plugin Manager ====================
 
 func (s *Server) handleCmdExec(w http.ResponseWriter, r *http.Request) {
 	var in cmdexec.ExecRequest
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &in, decodeStandard, "") {
 		return
 	}
 	// The OPSEC gate is enforced at the control-plane entry point; the JSON
 	// body cannot opt out of it because EnforceOpsec is json:"-".
 	in.EnforceOpsec = true
 	resp, err := s.app.ExecCommand(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleListCmdExecHistory(w http.ResponseWriter, r *http.Request) {
-	limit := store.DefaultCmdExecHistoryLimit
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		v, err := strconv.Atoi(raw)
-		if err != nil || v <= 0 {
-			writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
-			return
-		}
-		limit = v
-	}
-	entries, err := s.app.ListCmdExecHistory(r.Context(), r.PathValue("id"), limit)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
-}
-
-func (s *Server) handleGetSitePrivilege(w http.ResponseWriter, r *http.Request) {
-	view, err := s.app.GetSitePrivilege(r.Context(), app.AdminActor(), r.PathValue("id"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, view)
-}
-
-func (s *Server) handleElevateSite(w http.ResponseWriter, r *http.Request) {
-	var in privilege.ElevateRequest
-	if err := decodeOptionalJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.ElevateSite(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleUnelevateSite(w http.ResponseWriter, r *http.Request) {
-	view, err := s.app.UnelevateSite(r.Context(), app.AdminActor(), r.PathValue("id"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, view)
-}
-
-func (s *Server) handleUpdateSitePrivilegePreferences(w http.ResponseWriter, r *http.Request) {
-	var in privilege.PrivilegePreferencesUpdate
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	preferences, err := s.app.UpdateSitePrivilegePreferences(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, preferences)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handlePortScanCatalog(w http.ResponseWriter, r *http.Request) {
@@ -1965,144 +1704,6 @@ func (s *Server) handlePortScanCatalog(w http.ResponseWriter, r *http.Request) {
 		"default_timeout": portscan.DefaultTimeoutMS,
 		"max_ports":       portscan.MaxPorts,
 	})
-}
-
-func (s *Server) handleListPortScanPresets(w http.ResponseWriter, r *http.Request) {
-	presets, err := s.app.ListPortScanPresets(r.Context())
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"presets": presets})
-}
-
-func (s *Server) handleCreatePortScanPreset(w http.ResponseWriter, r *http.Request) {
-	var in app.PortScanPresetInput
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	preset, err := s.app.CreatePortScanPreset(r.Context(), app.AdminActor(), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"preset": preset})
-}
-
-func (s *Server) handleUpdatePortScanPreset(w http.ResponseWriter, r *http.Request) {
-	var in app.PortScanPresetInput
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	preset, err := s.app.UpdatePortScanPreset(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"preset": preset})
-}
-
-func (s *Server) handleDeletePortScanPreset(w http.ResponseWriter, r *http.Request) {
-	if err := s.app.DeletePortScanPreset(r.Context(), app.AdminActor(), r.PathValue("id")); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
-}
-
-func (s *Server) handleResetPortScanPresets(w http.ResponseWriter, r *http.Request) {
-	presets, err := s.app.ResetPortScanPresets(r.Context(), app.AdminActor())
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"presets": presets})
-}
-
-func (s *Server) handlePortScan(w http.ResponseWriter, r *http.Request) {
-	var in portscan.ScanRequest
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.ScanPorts(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleCollectProcNet(w http.ResponseWriter, r *http.Request) {
-	var in procnet.SnapshotRequest
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.CollectProcNet(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleInspectJavaContainer(w http.ResponseWriter, r *http.Request) {
-	var in javacontainer.InspectRequest
-	if err := decodeOptionalJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.InspectJavaContainer(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleRemoveJavaComponent(w http.ResponseWriter, r *http.Request) {
-	var in javacontainer.RemoveRequest
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.RemoveJavaComponent(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleInspectDotNetContainer(w http.ResponseWriter, r *http.Request) {
-	var in dotnetcontainer.InspectRequest
-	if err := decodeOptionalJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.InspectDotNetContainer(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleRemoveDotNetComponent(w http.ResponseWriter, r *http.Request) {
-	var in dotnetcontainer.RemoveRequest
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.RemoveDotNetComponent(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
 }
 
 type httpRepeaterRequest struct {
@@ -2166,20 +1767,11 @@ func resolveHTTPRepeaterRequest(in httpRepeaterRequest) httprepeater.SendRequest
 
 func (s *Server) handleHTTPRepeater(w http.ResponseWriter, r *http.Request) {
 	var in httpRepeaterRequest
-	if err := decodeJSONLimit(w, r, &in, 12<<20); err != nil {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			writeErrCode(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds 12 MiB limit")
-			return
-		}
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &in, decodeLimit(12<<20), "request body exceeds 12 MiB limit") {
 		return
 	}
 	resp, err := s.app.SendHTTPRequest(r.Context(), app.AdminActor(), r.PathValue("id"), resolveHTTPRepeaterRequest(in))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handlePreviewHTTPRepeater(w http.ResponseWriter, r *http.Request) {
@@ -2188,12 +1780,7 @@ func (s *Server) handlePreviewHTTPRepeater(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var in httpRepeaterRequest
-	if err := decodeJSONLimit(w, r, &in, 12<<20); err != nil {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			writeErrCode(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds 12 MiB limit")
-			return
-		}
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &in, decodeLimit(12<<20), "request body exceeds 12 MiB limit") {
 		return
 	}
 	norm, err := httprepeater.NormalizeRequest(resolveHTTPRepeaterRequest(in))
@@ -2209,26 +1796,12 @@ func (s *Server) handlePreviewHTTPRepeater(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleListHTTPRepeaterHistory(w http.ResponseWriter, r *http.Request) {
-	limit := store.DefaultHTTPRepeaterHistoryLimit
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		v, err := strconv.Atoi(raw)
-		if err != nil || v <= 0 {
-			writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
-			return
-		}
-		limit = v
+	limit, ok := parseLimitOrWriteErr(w, r, store.DefaultHTTPRepeaterHistoryLimit)
+	if !ok {
+		return
 	}
-	rawMode := strings.TrimSpace(r.URL.Query().Get("include_response"))
-	var mode store.HTTPRepeaterHistoryResponseMode
-	switch rawMode {
-	case "", string(store.HTTPRepeaterHistoryResponseAll):
-		mode = store.HTTPRepeaterHistoryResponseAll
-	case string(store.HTTPRepeaterHistoryResponseLatest):
-		mode = store.HTTPRepeaterHistoryResponseLatest
-	case string(store.HTTPRepeaterHistoryResponseNone):
-		mode = store.HTTPRepeaterHistoryResponseNone
-	default:
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "include_response must be one of all, latest, none")
+	mode, ok := parseHistoryResponseMode[store.HTTPRepeaterHistoryResponseMode](w, r, false)
+	if !ok {
 		return
 	}
 	entries, err := s.app.QueryHTTPRepeaterHistory(r.Context(), r.PathValue("id"), store.HTTPRepeaterHistoryQuery{
@@ -2236,82 +1809,27 @@ func (s *Server) handleListHTTPRepeaterHistory(w http.ResponseWriter, r *http.Re
 		EntryID:      strings.TrimSpace(r.URL.Query().Get("entry_id")),
 		ResponseMode: mode,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+	writeKeyedResult(w, http.StatusOK, "entries", entries, err)
 }
 
 func (s *Server) handleAppendHTTPRepeaterHistory(w http.ResponseWriter, r *http.Request) {
 	var in store.HTTPRepeaterHistoryEntry
-	if err := decodeJSONLimit(w, r, &in, 16<<20); err != nil {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			writeErrCode(w, http.StatusRequestEntityTooLarge, "payload_too_large", "history entry exceeds 16 MiB limit")
-			return
-		}
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &in, decodeLimit(16<<20), "history entry exceeds 16 MiB limit") {
 		return
 	}
 	saved, err := s.app.AppendHTTPRepeaterHistory(r.Context(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"entry": saved})
-}
-
-func (s *Server) handleListSitePlugins(w http.ResponseWriter, r *http.Request) {
-	resp, err := s.app.ListSitePlugins(r.Context(), app.AdminActor(), r.PathValue("id"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleLoadSitePlugin(w http.ResponseWriter, r *http.Request) {
-	var in app.LoadSitePluginInput
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.LoadSitePlugin(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeKeyedResult(w, http.StatusCreated, "entry", saved, err)
 }
 
 func (s *Server) handleUnloadSitePlugin(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		PluginID string `json:"plugin_id"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	resp, err := s.app.UnloadSitePlugin(r.Context(), app.AdminActor(), r.PathValue("id"), body.PluginID)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleExecSitePlugin(w http.ResponseWriter, r *http.Request) {
-	var in app.ExecSitePluginInput
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.ExecSitePlugin(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 // ==================== MCP Server, Key & Site Authorizations ====================
@@ -2353,69 +1871,15 @@ func (s *Server) handleMCPStop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.mcpStatusPayload(s.mcp.Status()))
 }
 
-func (s *Server) handleGetMCPKey(w http.ResponseWriter, r *http.Request) {
-	cfg, err := s.app.GetMCPConfig(r.Context())
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"key": cfg})
-}
-
-func (s *Server) handleRotateMCPKey(w http.ResponseWriter, r *http.Request) {
-	issued, err := s.app.RotateMCPKey(r.Context())
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, issued)
-}
-
 func (s *Server) handleUpdateMCPKey(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Status string `json:"status"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	cfg, err := s.app.SetMCPKeyStatus(r.Context(), body.Status)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"key": cfg})
-}
-
-func (s *Server) handleListMCPPermissions(w http.ResponseWriter, r *http.Request) {
-	perms, err := s.app.ListMCPSitePermissions(r.Context())
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"permissions": perms})
-}
-
-func (s *Server) handleSetMCPPermission(w http.ResponseWriter, r *http.Request) {
-	var in app.MCPSitePermissionInput
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	perm, err := s.app.SetMCPSitePermission(r.Context(), r.PathValue("siteId"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"permission": perm})
-}
-
-func (s *Server) handleRevokeMCPPermission(w http.ResponseWriter, r *http.Request) {
-	if err := s.app.RevokeMCPSitePermission(r.Context(), r.PathValue("siteId")); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeKeyedResult(w, http.StatusOK, "key", cfg, err)
 }
 
 // ==================== Static SPA ====================
@@ -2504,30 +1968,6 @@ func isMissingStaticAssetPath(cleanPath string) bool {
 }
 
 // ==================== Helpers ====================
-
-func decodeJSON(r *http.Request, dst any) error {
-	defer r.Body.Close()
-	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
-	return dec.Decode(dst)
-}
-
-func decodeJSONLimit(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64) error {
-	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
-	defer r.Body.Close()
-	return json.NewDecoder(r.Body).Decode(dst)
-}
-
-func decodeOptionalJSON(r *http.Request, dst any) error {
-	if r.Body == nil || r.ContentLength == 0 {
-		return nil
-	}
-	defer r.Body.Close()
-	err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(dst)
-	if errors.Is(err, io.EOF) {
-		return nil
-	}
-	return err
-}
 
 func queryInt(r *http.Request, key string, def int) int {
 	v := strings.TrimSpace(r.URL.Query().Get(key))

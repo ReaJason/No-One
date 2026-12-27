@@ -47,7 +47,7 @@ import {
   processTagBadgeClass,
   processTagDotClass,
   type ProcessTagRule,
-} from '@/lib/processTagRules';
+} from '@/lib/process/processTagRules';
 import type { ProcNetMode } from '@/types';
 
 interface ProcNetPortPaneProps {

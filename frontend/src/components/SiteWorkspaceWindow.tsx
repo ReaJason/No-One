@@ -45,7 +45,7 @@ import { useSiteTransfers } from '@/hooks/useSiteTransfers';
 import { listCachedDirs } from '@/lib/fsCache';
 import { useI18n } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
-import { hasTrafficProfileDrift } from '@/lib/trafficProfile';
+import { hasTrafficProfileDrift } from '@/lib/traffic/trafficProfile';
 import {
   focusControlHubWindow,
   postSyncMessage,

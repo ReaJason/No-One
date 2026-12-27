@@ -14,9 +14,7 @@ func (s *Server) handleCreateSiteShareLinks(w http.ResponseWriter, r *http.Reque
 		SiteIDs      []string `json:"site_ids"`
 		IncludeProxy *bool    `json:"include_proxy,omitempty"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxSiteShareBodyBytes)
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeLimit(maxSiteShareBodyBytes), "") {
 		return
 	}
 	includeProxy := true
@@ -47,9 +45,7 @@ func (s *Server) handleParseSiteShareLinks(w http.ResponseWriter, r *http.Reques
 		RawText string   `json:"raw_text,omitempty"`
 		Links   []string `json:"links,omitempty"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxSiteShareBodyBytes)
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeLimit(maxSiteShareBodyBytes), "") {
 		return
 	}
 	items, err := s.app.ParseSiteShareLinks(r.Context(), body.RawText, body.Links)
@@ -105,9 +101,7 @@ func (s *Server) handleImportSiteShareLinks(w http.ResponseWriter, r *http.Reque
 		OverrideProxyURL  string   `json:"override_proxy_url,omitempty"`
 		NameOverride      string   `json:"name_override,omitempty"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxSiteShareBodyBytes)
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeLimit(maxSiteShareBodyBytes), "") {
 		return
 	}
 	conflictPolicy := strings.TrimSpace(body.ConflictPolicy)

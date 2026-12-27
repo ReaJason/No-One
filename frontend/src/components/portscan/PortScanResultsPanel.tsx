@@ -35,7 +35,7 @@ import {
   buildHttpUrlForPort,
   formatHostPort,
   formatPresetDisplayName,
-} from '@/lib/portScanPresets';
+} from '@/lib/portscan/portScanPresets';
 import type { PortScanFinding, PortScanResponse, RiskPortLevel, RiskPortPreset } from '@/types';
 import { PortScanEnhancedSections } from './PortScanEnhancedSections';
 import { CATEGORY_LABEL_KEY, RISK_SORT_WEIGHT, RiskLevelBadge, RiskLevelIcon } from './portScanUi';

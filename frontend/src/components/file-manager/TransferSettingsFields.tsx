@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { cn } from 'cn';
 
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
@@ -45,36 +45,41 @@ export const TransferSettingsFields: React.FC<Props> = ({
   const matchedPreset = CHUNK_SIZE_PRESETS_KIB.find((p) => p === settings.chunkSizeKiB);
   const matchedRetryPreset = CHUNK_MAX_RETRIES_PRESETS.find((p) => p === settings.chunkMaxRetries);
 
-  const [chunkDraft, setChunkDraft] = useState(String(settings.chunkSizeKiB));
+  const [chunkDraftState, setChunkDraftState] = useState<{ base: number; value: string } | null>(
+    null
+  );
+  const chunkDraft =
+    chunkDraftState && chunkDraftState.base === settings.chunkSizeKiB
+      ? chunkDraftState.value
+      : String(settings.chunkSizeKiB);
   const [chunkClamped, setChunkClamped] = useState(false);
-  const [retriesDraft, setRetriesDraft] = useState(String(settings.chunkMaxRetries));
+  const [retriesDraftState, setRetriesDraftState] = useState<{
+    base: number;
+    value: string;
+  } | null>(null);
+  const retriesDraft =
+    retriesDraftState && retriesDraftState.base === settings.chunkMaxRetries
+      ? retriesDraftState.value
+      : String(settings.chunkMaxRetries);
   const [retriesClamped, setRetriesClamped] = useState(false);
-
-  useEffect(() => {
-    setChunkDraft(String(settings.chunkSizeKiB));
-  }, [settings.chunkSizeKiB]);
-
-  useEffect(() => {
-    setRetriesDraft(String(settings.chunkMaxRetries));
-  }, [settings.chunkMaxRetries]);
 
   function commitChunkDraft() {
     const trimmed = chunkDraft.trim();
     if (trimmed === '') {
-      setChunkDraft(String(settings.chunkSizeKiB));
+      setChunkDraftState(null);
       setChunkClamped(false);
       return;
     }
     const parsed = Number(trimmed);
     if (!Number.isFinite(parsed)) {
-      setChunkDraft(String(settings.chunkSizeKiB));
+      setChunkDraftState(null);
       setChunkClamped(false);
       return;
     }
     const clamped = clampChunkSizeKiB(parsed);
     const wasClamped = Math.round(parsed) !== clamped;
     setChunkClamped(wasClamped);
-    setChunkDraft(String(clamped));
+    setChunkDraftState(null);
     if (clamped !== settings.chunkSizeKiB) {
       onChange({ chunkSizeKiB: clamped });
     }
@@ -83,20 +88,20 @@ export const TransferSettingsFields: React.FC<Props> = ({
   function commitRetriesDraft() {
     const trimmed = retriesDraft.trim();
     if (trimmed === '') {
-      setRetriesDraft(String(settings.chunkMaxRetries));
+      setRetriesDraftState(null);
       setRetriesClamped(false);
       return;
     }
     const parsed = Number(trimmed);
     if (!Number.isFinite(parsed)) {
-      setRetriesDraft(String(settings.chunkMaxRetries));
+      setRetriesDraftState(null);
       setRetriesClamped(false);
       return;
     }
     const clamped = clampChunkMaxRetries(parsed);
     const wasClamped = Math.round(parsed) !== clamped;
     setRetriesClamped(wasClamped);
-    setRetriesDraft(String(clamped));
+    setRetriesDraftState(null);
     if (clamped !== settings.chunkMaxRetries) {
       onChange({ chunkMaxRetries: clamped });
     }
@@ -147,7 +152,7 @@ export const TransferSettingsFields: React.FC<Props> = ({
                 value={chunkDraft}
                 onChange={(e) => {
                   const raw = e.target.value;
-                  setChunkDraft(raw);
+                  setChunkDraftState({ base: settings.chunkSizeKiB, value: raw });
                   setChunkClamped(false);
                   const trimmed = raw.trim();
                   if (trimmed === '') return;
@@ -265,7 +270,7 @@ export const TransferSettingsFields: React.FC<Props> = ({
               value={retriesDraft}
               onChange={(e) => {
                 const raw = e.target.value;
-                setRetriesDraft(raw);
+                setRetriesDraftState({ base: settings.chunkMaxRetries, value: raw });
                 setRetriesClamped(false);
                 const trimmed = raw.trim();
                 if (trimmed === '') return;

@@ -132,7 +132,18 @@ export const FileViewerPanel: React.FC<Props> = ({
   const showSaveSpinner = useDelayedLoading(busy && editing);
   const showChunkSpinner = useDelayedLoading(loadingFile && !editing);
 
-  const [previewSearch, setPreviewSearch] = useState('');
+  const [previewSearchState, setPreviewSearchState] = useState<{ path: string; value: string }>({
+    path: activeFile.resolved_path,
+    value: '',
+  });
+  const previewSearch =
+    previewSearchState.path === activeFile.resolved_path ? previewSearchState.value : '';
+  const setPreviewSearch = useCallback(
+    (value: string) => {
+      setPreviewSearchState({ path: activeFile.resolved_path, value });
+    },
+    [activeFile.resolved_path]
+  );
   const [binaryViewMode, setBinaryViewMode] = useState<'image' | 'hex'>('image');
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
   const [imageDims, setImageDims] = useState<{ w: number; h: number } | null>(null);
@@ -196,23 +207,11 @@ export const FileViewerPanel: React.FC<Props> = ({
     pagination.effectiveMode === 'lines'
       ? String(pagination.rangeStart)
       : String(pagination.currentPage);
-  const [jumpInput, setJumpInput] = useState(syncedJumpValue);
+  const jumpSyncKey = `${syncedJumpValue}\0${activeFile.resolved_path}\0${activeFile.offset}\0${activeFile.next_offset}\0${pagination.effectiveMode}\0${pagination.chunkLimit}`;
+  const [jumpInputState, setJumpInputState] = useState<{ key: string; value: string } | null>(null);
+  const jumpInput =
+    jumpInputState && jumpInputState.key === jumpSyncKey ? jumpInputState.value : syncedJumpValue;
   const [jumpError, setJumpError] = useState('');
-
-  useEffect(() => {
-    setPreviewSearch('');
-  }, [activeFile.resolved_path]);
-
-  useEffect(() => {
-    setJumpInput(syncedJumpValue);
-  }, [
-    syncedJumpValue,
-    activeFile.resolved_path,
-    activeFile.offset,
-    activeFile.next_offset,
-    pagination.effectiveMode,
-    pagination.chunkLimit,
-  ]);
 
   useEffect(() => {
     if (textScrollRef.current) textScrollRef.current.scrollTop = 0;
@@ -267,13 +266,15 @@ export const FileViewerPanel: React.FC<Props> = ({
     [activeFile.content_text, pagination.effectiveMode, activeFile.offset, previewSearch]
   );
 
-  const [activePreviewMatchIdx, setActivePreviewMatchIdx] = useState(0);
   const [previewScrollMatches, setPreviewScrollMatches] = useState<ScrollSearchMatch[]>([]);
   const trimmedPreviewSearch = previewSearch.trim();
-
-  useEffect(() => {
-    setActivePreviewMatchIdx(0);
-  }, [trimmedPreviewSearch, activeFile.resolved_path, activeFile.offset]);
+  const previewMatchScopeKey = `${trimmedPreviewSearch}\0${activeFile.resolved_path}\0${activeFile.offset}`;
+  const [activePreviewMatchState, setActivePreviewMatchState] = useState<{
+    key: string;
+    idx: number;
+  }>({ key: previewMatchScopeKey, idx: 0 });
+  const activePreviewMatchIdx =
+    activePreviewMatchState.key === previewMatchScopeKey ? activePreviewMatchState.idx : 0;
 
   useEffect(() => {
     const vp = textScrollRef.current;
@@ -287,7 +288,7 @@ export const FileViewerPanel: React.FC<Props> = ({
         vp,
         'mark[data-scroll-match="true"]',
         activePreviewMatchIdx,
-        (idx) => setActivePreviewMatchIdx(idx),
+        (idx) => setActivePreviewMatchState({ key: previewMatchScopeKey, idx }),
         (el) => el.closest('[data-preview-line]')?.getAttribute('data-preview-line') ?? undefined
       );
       setPreviewScrollMatches(next);
@@ -304,7 +305,7 @@ export const FileViewerPanel: React.FC<Props> = ({
       cancelAnimationFrame(rafId);
       ro?.disconnect();
     };
-  }, [trimmedPreviewSearch, previewLines, activePreviewMatchIdx]);
+  }, [trimmedPreviewSearch, previewLines, activePreviewMatchIdx, previewMatchScopeKey]);
 
   const totalPreviewMatches = useMemo(() => {
     if (!trimmedPreviewSearch || previewLines.length === 0) return 0;
@@ -408,7 +409,7 @@ export const FileViewerPanel: React.FC<Props> = ({
     if (busy) return;
     if (!onJumpChunk(jumpInput)) {
       setJumpError(t('fm.chunk_jump_invalid'));
-      setJumpInput(syncedJumpValue);
+      setJumpInputState(null);
     } else {
       setJumpError('');
     }
@@ -419,11 +420,15 @@ export const FileViewerPanel: React.FC<Props> = ({
   const stepPreviewMatch = useCallback(
     (delta: 1 | -1) => {
       if (navigableMatchCount <= 0) return;
-      setActivePreviewMatchIdx(
-        (prev) => (prev + delta + navigableMatchCount) % navigableMatchCount
-      );
+      setActivePreviewMatchState((prev) => {
+        const current = prev.key === previewMatchScopeKey ? prev.idx : 0;
+        return {
+          key: previewMatchScopeKey,
+          idx: (current + delta + navigableMatchCount) % navigableMatchCount,
+        };
+      });
     },
-    [navigableMatchCount]
+    [navigableMatchCount, previewMatchScopeKey]
   );
 
   return (
@@ -960,7 +965,7 @@ export const FileViewerPanel: React.FC<Props> = ({
                   value={jumpInput}
                   disabled={busy || offlineCachedMode}
                   onChange={(e) => {
-                    setJumpInput(e.target.value);
+                    setJumpInputState({ key: jumpSyncKey, value: e.target.value });
                     if (jumpError) setJumpError('');
                   }}
                 />

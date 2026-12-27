@@ -16,7 +16,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { ToolPageHeader } from '@/components/ui/tool-page-header';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
-import type { ProcessListAnalysis, SignatureCategory } from '@/lib/processSignatures';
+import type { ProcessListAnalysis, SignatureCategory } from '@/lib/process/processSignatures';
 import { formatLocalDateTime } from '@/lib/time';
 import type { ProcNetHistoryEntry, ProcNetMode } from '@/types';
 

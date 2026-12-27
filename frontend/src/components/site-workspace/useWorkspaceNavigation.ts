@@ -8,9 +8,9 @@ import {
 } from '@/components/site-workspace/workspaceHelpers';
 import type { WorkspaceUiAction } from '@/components/site-workspace/workspaceUiReducer';
 import { createInitialTerminalSession, type TerminalSessionState } from '@/components/TerminalView';
-import { parseDotNetExecQueryParams } from '@/lib/dotnetExecHelpers';
-import { parseJavaExecQueryParams } from '@/lib/javaExecHelpers';
-import { parseJavaInspectorQueryParams } from '@/lib/javaInspectorHelpers';
+import { parseDotNetExecQueryParams } from '@/lib/dotnet/dotnetExecHelpers';
+import { parseJavaExecQueryParams } from '@/lib/java/javaExecHelpers';
+import { parseJavaInspectorQueryParams } from '@/lib/java/javaInspectorHelpers';
 import { buildSiteWindowUrl } from '@/lib/windowSync';
 import type {
   DotNetExecPanelId,

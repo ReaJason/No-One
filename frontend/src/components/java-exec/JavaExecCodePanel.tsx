@@ -33,8 +33,8 @@ import {
   formatJavaMajorVersion,
   type ClassHeaderInfo,
   type SnippetHandoffArtifact,
-} from '@/lib/javaExecHelpers';
-import { JAVA_EXEC_RECIPES } from '@/lib/javaRecipes';
+} from '@/lib/java/javaExecHelpers';
+import { JAVA_EXEC_RECIPES } from '@/lib/java/javaRecipes';
 import type { JavaJARHandle, JavaSnippetCompileData } from '@/types';
 
 import type { JavaExecWorkbenchParentMode } from './useJavaExecRunner';

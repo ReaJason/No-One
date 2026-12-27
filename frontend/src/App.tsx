@@ -34,7 +34,7 @@ import { DeferredImportSiteModal } from '@/components/DeferredImportSiteModal';
 import { DeferredSiteConfigModal } from '@/components/DeferredSiteConfigModal';
 import { GroupModal } from '@/components/GroupModal';
 import { OpsecAlertHost } from '@/components/OpsecAlertHost';
-import { finalizeSiteShareImport } from '@/lib/siteShare';
+import { finalizeSiteShareImport } from '@/lib/site/siteShare';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { LocaleSwitcher } from '@/components/LocaleSwitcher';
 import { QuickSwitcher } from '@/components/QuickSwitcher';
@@ -97,7 +97,7 @@ import {
   getGroupDisplayName,
   getGroupPathLabel,
   type SiteGroupTreeNode,
-} from '@/lib/siteGroups';
+} from '@/lib/site/siteGroups';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
 import {
   buildHubRouteUrl,

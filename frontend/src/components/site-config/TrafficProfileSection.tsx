@@ -51,12 +51,12 @@ import {
   serializeTrafficProfile,
   shortContractHash,
   suggestCloneName,
-} from '@/lib/trafficProfile';
+} from '@/lib/traffic/trafficProfile';
 import {
   copyTrafficProfileJSON,
   showTrafficProfileImportToast,
   type ImportTrafficProfileResultSummary,
-} from '@/lib/trafficProfileClipboard';
+} from '@/lib/traffic/trafficProfileClipboard';
 import type { Site, TrafficProfile, TrafficProfilePreview, TrafficProfileProtocol } from '@/types';
 
 interface Props {

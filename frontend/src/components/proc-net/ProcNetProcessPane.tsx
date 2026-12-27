@@ -33,13 +33,13 @@ import { Table, TableBody, TableHead, TableHeader, TableRow } from '@/components
 import { TooltipLabel } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
 import type { VirtualRowLayout } from '@/lib/virtualTable';
-import type { ProcessIdentification } from '@/lib/processSignatures';
+import type { ProcessIdentification } from '@/lib/process/processSignatures';
 import {
   formatProcessTagRuleLabel,
   processTagBadgeClass,
   processTagDotClass,
   type ProcessTagRule,
-} from '@/lib/processTagRules';
+} from '@/lib/process/processTagRules';
 import type { ProcessEntry, ProcNetMode } from '@/types';
 
 interface ProcNetProcessPaneProps {

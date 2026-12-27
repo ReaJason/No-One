@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, classifyError, formatErrorMessage } from '@/api';
 import { usePendingAction } from '@/hooks/usePendingAction';
 import type { TranslateFn, useI18n } from '@/lib/i18n';
-import type { JavaExecUiParentMode, SnippetHandoffArtifact } from '@/lib/javaExecHelpers';
+import type { JavaExecUiParentMode, SnippetHandoffArtifact } from '@/lib/java/javaExecHelpers';
 import type {
   JavaBytecodeRunData,
   JavaExecEnvelope,

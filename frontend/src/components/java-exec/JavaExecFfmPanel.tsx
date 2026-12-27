@@ -22,7 +22,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { pushToast } from '@/components/ui/toast';
 import { useI18n } from '@/lib/i18n';
-import { bytesToBase64, type JavaTargetEnv } from '@/lib/javaExecHelpers';
+import { bytesToBase64, type JavaTargetEnv } from '@/lib/java/javaExecHelpers';
 import type { JavaExecEnvelope, JavaFFMCallArg } from '@/types';
 
 interface Props {

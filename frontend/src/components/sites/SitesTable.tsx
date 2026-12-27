@@ -47,11 +47,11 @@ import {
 import { formatErrorMessage } from '@/lib/errors';
 import { useI18n } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
-import { resolveSiteOsDisplay } from '@/lib/siteOs';
-import { resolveSiteRuntimeDisplay } from '@/lib/siteRuntime';
+import { resolveSiteOsDisplay } from '@/lib/site/siteOs';
+import { resolveSiteRuntimeDisplay } from '@/lib/site/siteRuntime';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
-import { canShareSite, getShareSiteDisabledReason } from '@/lib/siteShare';
-import { hasTrafficProfileDrift, shortContractHash } from '@/lib/trafficProfile';
+import { canShareSite, getShareSiteDisabledReason } from '@/lib/site/siteShare';
+import { hasTrafficProfileDrift, shortContractHash } from '@/lib/traffic/trafficProfile';
 import { DEFAULT_GROUP_ID, type Site } from '@/types';
 
 function attachSiteDragPreview(dataTransfer: DataTransfer, label: string): void {

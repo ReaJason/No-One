@@ -20,8 +20,8 @@ import {
   parseJavaExecParams,
   type ClassHeaderInfo,
   type SnippetHandoffArtifact,
-} from '@/lib/javaExecHelpers';
-import { formatRecipeDefaultParams, getRecipeById } from '@/lib/javaRecipes';
+} from '@/lib/java/javaExecHelpers';
+import { formatRecipeDefaultParams, getRecipeById } from '@/lib/java/javaRecipes';
 import type {
   JavaExecBridgeTarget,
   JavaExecHistoryEntry,

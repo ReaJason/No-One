@@ -11,7 +11,7 @@ import {
   MAX_UDP_PROBE_PORTS,
   type BuildPortScanEnhanceResult,
   type PortScanEnhanceErrorField,
-} from '@/lib/portScanEnhanced';
+} from '@/lib/portscan/portScanEnhanced';
 import type { RiskPortLevel } from '@/types';
 
 export const RISK_LABEL_KEY = {

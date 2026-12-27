@@ -58,7 +58,7 @@ import {
   dotnetTypeBadgeVariant,
   filterDotNetContainerComponents,
   type DotNetContainerTypeFilter,
-} from '@/lib/dotnetContainerHelpers';
+} from '@/lib/dotnet/dotnetContainerHelpers';
 import { useI18n, type I18nKey, type TranslateFn } from '@/lib/i18n';
 import { formatLocalDateTime } from '@/lib/time';
 import type {
