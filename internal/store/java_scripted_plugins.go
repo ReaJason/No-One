@@ -79,7 +79,7 @@ func scanJavaScriptedPlugin(sc rowScanner) (*JavaScriptedPluginRecord, error) {
 }
 
 func (s *Store) ListJavaScriptedPlugins(ctx context.Context) ([]JavaScriptedPluginRecord, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, name, description, source, method, parent_spec_json, target_release, args_schema_json, created_at, updated_at
 		 FROM java_scripted_plugins
 		 ORDER BY updated_at DESC, name ASC, id ASC`)
@@ -100,7 +100,7 @@ func (s *Store) ListJavaScriptedPlugins(ctx context.Context) ([]JavaScriptedPlug
 }
 
 func (s *Store) GetJavaScriptedPlugin(ctx context.Context, id string) (*JavaScriptedPluginRecord, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader().QueryRowContext(ctx,
 		`SELECT id, name, description, source, method, parent_spec_json, target_release, args_schema_json, created_at, updated_at
 		 FROM java_scripted_plugins WHERE id = ?`, id)
 	return scanJavaScriptedPlugin(row)

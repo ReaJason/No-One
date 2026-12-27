@@ -90,7 +90,7 @@ func (s *Store) ListDotNetContainerHistory(
 	if limit <= 0 || limit > MaxDotNetContainerHistoryLimit {
 		limit = DefaultDotNetContainerHistoryLimit
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT `+dotNetContainerHistoryColumns+`,
 		        duration_ms, error_message, response_json
 		 FROM site_dotnet_container_history
@@ -157,7 +157,7 @@ func (s *Store) getDotNetContainerHistoryByID(
 	ctx context.Context,
 	siteID, entryID string,
 ) ([]DotNetContainerHistoryEntry, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader().QueryRowContext(ctx,
 		`SELECT `+dotNetContainerHistoryColumns+`,
 		        duration_ms, error_message, response_json
 		 FROM site_dotnet_container_history
@@ -186,7 +186,7 @@ func (s *Store) listDotNetContainerHistoryMetas(
 	if limit <= 0 || limit > MaxDotNetContainerHistoryLimit {
 		limit = DefaultDotNetContainerHistoryLimit
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT `+dotNetContainerHistoryColumns+`,
 		        duration_ms, error_message, CASE WHEN response_json != '' THEN 1 ELSE 0 END
 		 FROM site_dotnet_container_history
@@ -226,7 +226,7 @@ func (s *Store) getDotNetContainerHistoryResponseJSON(
 	siteID, entryID string,
 ) (json.RawMessage, error) {
 	var responseJSON string
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader().QueryRowContext(ctx,
 		`SELECT response_json
 		 FROM site_dotnet_container_history
 		 WHERE site_id = ? AND id = ?

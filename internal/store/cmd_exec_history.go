@@ -40,7 +40,7 @@ func (s *Store) ListCmdExecHistory(ctx context.Context, siteID string, limit int
 	if limit <= 0 || limit > MaxCmdExecHistoryLimit {
 		limit = DefaultCmdExecHistoryLimit
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, site_id, created_at, cmd, cwd_before, cwd_after, shell, encoding,
 		        exit_code, stdout, stderr, backend, duration_ms, truncated, timed_out, error_message, privilege_json
 		 FROM (
