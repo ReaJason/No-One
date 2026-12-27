@@ -66,16 +66,14 @@ export function useWorkspaceConnectionActions({
   const tRef = useRef(t);
   tRef.current = t;
 
-  const transportAction = usePendingAction();
-  const confirmBindAction = usePendingAction();
-  const transportChanging = transportAction.pending;
-  const confirmingBind = confirmBindAction.pending;
+  const { pending: transportChanging, run: runTransportAction } = usePendingAction();
+  const { pending: confirmingBind, run: runConfirmBindAction } = usePendingAction();
   const showConfirmBindSpinner = useDelayedLoading(confirmingBind);
 
   const handleConfirmCredentialInline = useCallback(async () => {
     const current = siteRef.current;
     if (!current) return;
-    await confirmBindAction.run(async () => {
+    await runConfirmBindAction(async () => {
       try {
         const { site: bound } = await api.confirmCredential(current.id);
         setSite(bound);
@@ -85,7 +83,7 @@ export function useWorkspaceConnectionActions({
         pushToast(formatErrorHint(err), 'error', 4500);
       }
     });
-  }, [confirmBindAction, setSite, siteRef]);
+  }, [runConfirmBindAction, setSite, siteRef]);
 
   const handleRefreshStatus = useCallback(async () => {
     const current = siteRef.current;
@@ -167,7 +165,7 @@ export function useWorkspaceConnectionActions({
   const handleUpgradeTransport = useCallback(async () => {
     const current = siteRef.current;
     if (!current) return;
-    await transportAction.run(async () => {
+    await runTransportAction(async () => {
       dispatchUi({ type: 'SET_INSPECTOR_ERROR', error: '' });
       try {
         const result = await api.upgradeSiteTransport(current.id);
@@ -194,12 +192,12 @@ export function useWorkspaceConnectionActions({
         });
       }
     });
-  }, [announceLive, dispatchUi, setSite, siteRef, transportAction]);
+  }, [announceLive, dispatchUi, runTransportAction, setSite, siteRef]);
 
   const handleDowngradeTransport = useCallback(async () => {
     const current = siteRef.current;
     if (!current) return;
-    await transportAction.run(async () => {
+    await runTransportAction(async () => {
       dispatchUi({ type: 'SET_INSPECTOR_ERROR', error: '' });
       try {
         const result = await api.downgradeSiteTransport(current.id);
@@ -226,7 +224,7 @@ export function useWorkspaceConnectionActions({
         });
       }
     });
-  }, [announceLive, dispatchUi, setSite, siteRef, transportAction]);
+  }, [announceLive, dispatchUi, runTransportAction, setSite, siteRef]);
 
   return {
     transportChanging,

@@ -93,7 +93,7 @@ export function useJavaExecRunner({
   const [snippetRunResult, setSnippetRunResult] = useState<JavaSnippetRunData | null>(null);
   const [bytecodeRunResult, setBytecodeRunResult] = useState<JavaBytecodeRunData | null>(null);
   const [stagedJarArtifact, setStagedJarArtifact] = useState<SnippetHandoffArtifact | null>(null);
-  const mountJarAction = usePendingAction();
+  const { pending: mountingJar, run: runMountJar } = usePendingAction();
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -323,7 +323,7 @@ export function useJavaExecRunner({
 
   const handleMountMemoryJar = useCallback(async () => {
     if (controlsDisabled || !codeSource.trim()) return;
-    await mountJarAction.run(async () => {
+    await runMountJar(async () => {
       setErrorBanner(null);
       setInfoNotice(null);
       try {
@@ -391,11 +391,11 @@ export function useJavaExecRunner({
     historyFilter,
     loadHistory,
     locale,
-    mountJarAction,
     onCacheSummaryChange,
     parentLoaderId,
     parentMode,
     refreshJarHandlesSilent,
+    runMountJar,
     setErrorBanner,
     setInfoNotice,
     siteId,
@@ -427,7 +427,7 @@ export function useJavaExecRunner({
     bytecodeRunResult,
     stagedJarArtifact,
     snippetArtifact,
-    mountingJar: mountJarAction.pending,
+    mountingJar,
     handleCompileSource,
     handleRunSource,
     handleRunBytecode,

@@ -27,7 +27,7 @@ export function useJavaExecHistory({
   const [historyFilter, setHistoryFilter] = useState<string>('all');
   const [historyEntries, setHistoryEntries] = useState<JavaExecHistoryEntry[]>([]);
   const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
-  const historyLoadAction = usePendingAction();
+  const { pending: historyLoading, run: runHistoryLoad } = usePendingAction();
 
   const mountedRef = useRef(true);
   const historyRefreshTimerRef = useRef<number | null>(null);
@@ -45,7 +45,7 @@ export function useJavaExecHistory({
 
   const loadHistory = useCallback(
     async (filterPanel = historyFilter, modeOverride?: 'all' | 'none') => {
-      await historyLoadAction.run(async () => {
+      await runHistoryLoad(async () => {
         try {
           const res = await api.listJavaExecHistory(siteId, {
             limit: 100,
@@ -61,7 +61,7 @@ export function useJavaExecHistory({
         }
       });
     },
-    [historyFilter, historyLoadAction, historyOpen, locale, offlineCachedMode, onError, siteId]
+    [historyFilter, historyOpen, locale, offlineCachedMode, onError, runHistoryLoad, siteId]
   );
 
   const scheduleHistoryRefresh = useCallback(
@@ -131,7 +131,7 @@ export function useJavaExecHistory({
     historyFilter,
     setHistoryFilter,
     historyEntries,
-    historyLoading: historyLoadAction.pending,
+    historyLoading,
     selectedHistoryId,
     setSelectedHistoryId,
     loadHistory,

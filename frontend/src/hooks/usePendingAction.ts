@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   DEFAULT_LOADING_DELAY_MS,
@@ -59,11 +59,14 @@ export function usePendingAction(options: PendingActionOptions = {}): PendingAct
     }
   }, []);
 
-  return {
-    pending,
-    showSpinner,
-    run,
-  };
+  return useMemo(
+    () => ({
+      pending,
+      showSpinner,
+      run,
+    }),
+    [pending, showSpinner, run]
+  );
 }
 
 export function usePendingItemActions<K extends string = string>(
@@ -142,11 +145,14 @@ export function usePendingItemActions<K extends string = string>(
     [visibleSpinnerKeys]
   );
 
-  return {
-    pendingKeys,
-    hasAnyPending: pendingKeys.size > 0,
-    isPending,
-    isShowingSpinner,
-    run,
-  };
+  return useMemo(
+    () => ({
+      pendingKeys,
+      hasAnyPending: pendingKeys.size > 0,
+      isPending,
+      isShowingSpinner,
+      run,
+    }),
+    [pendingKeys, isPending, isShowingSpinner, run]
+  );
 }

@@ -30,29 +30,28 @@ export function useFileTransferActions({
   setSelectedTaskIds,
   t,
 }: UseFileTransferActionsParams) {
-  const retryFailedBatchAction = usePendingAction();
-  const submitUploadAction = usePendingAction();
-  const submitDownloadAction = usePendingAction();
-  const deleteTaskAction = usePendingAction();
-  const deleteSelectedAction = usePendingAction();
-  const clearFinishedAction = usePendingAction();
+  const { pending: retryingFailedBatch, run: runRetryFailedBatch } = usePendingAction();
+  const { pending: submittingUpload, run: runSubmitUpload } = usePendingAction();
+  const { pending: submittingDownload, run: runSubmitDownload } = usePendingAction();
+  const { pending: deletingTask, run: runDeleteTask } = usePendingAction();
+  const { pending: deletingSelected, run: runDeleteSelected } = usePendingAction();
+  const { pending: clearingFinished, run: runClearFinished } = usePendingAction();
   const cancelTaskActions = usePendingItemActions();
   const retryTaskActions = usePendingItemActions();
+  const { run: runRetryTask } = retryTaskActions;
   const conflictHandledRef = useRef(false);
 
   const handleRetrySingleTask = useCallback(
     async (taskId: string, useCurrentSettings = true, restart = false) => {
       if (!readyForTransfers) return;
-      await retryTaskActions.run(taskId, () =>
-        transfers.retryTask(taskId, useCurrentSettings, restart)
-      );
+      await runRetryTask(taskId, () => transfers.retryTask(taskId, useCurrentSettings, restart));
     },
-    [readyForTransfers, retryTaskActions, transfers]
+    [readyForTransfers, runRetryTask, transfers]
   );
 
   const handleRetryAllFailed = useCallback(async () => {
     if (!readyForTransfers || retryableFailedTasks.length === 0) return;
-    await retryFailedBatchAction.run(async () => {
+    await runRetryFailedBatch(async () => {
       let succeededCount = 0;
       for (const task of retryableFailedTasks) {
         const ok = await transfers.retryTask(task.id, true, false);
@@ -62,22 +61,22 @@ export function useFileTransferActions({
         pushToast(t('xfer.retry_failed_started', { count: succeededCount }), 'info');
       }
     });
-  }, [readyForTransfers, retryFailedBatchAction, retryableFailedTasks, t, transfers]);
+  }, [readyForTransfers, retryableFailedTasks, runRetryFailedBatch, t, transfers]);
 
   const handleDeleteSingleTask = useCallback(async () => {
     if (dialog.kind !== 'delete-task') return;
     const targetId = dialog.task.id;
-    await deleteTaskAction.run(async () => {
+    await runDeleteTask(async () => {
       const ok = await transfers.deleteTask(targetId);
       if (ok) {
         dispatch({ type: 'CLOSE_DIALOG', expectedKind: 'delete-task' });
       }
     });
-  }, [deleteTaskAction, dialog, dispatch, transfers]);
+  }, [dialog, dispatch, runDeleteTask, transfers]);
 
   const handleDeleteSelected = useCallback(async () => {
     if (selectedFinishedIds.length === 0) return;
-    await deleteSelectedAction.run(async () => {
+    await runDeleteSelected(async () => {
       const targetIds = [...selectedFinishedIds];
       const deletedIds: string[] = [];
       for (const id of targetIds) {
@@ -96,23 +95,23 @@ export function useFileTransferActions({
         dispatch({ type: 'CLOSE_DIALOG', expectedKind: 'delete-selected' });
       }
     });
-  }, [deleteSelectedAction, dispatch, selectedFinishedIds, setSelectedTaskIds, t, transfers]);
+  }, [dispatch, runDeleteSelected, selectedFinishedIds, setSelectedTaskIds, t, transfers]);
 
   const handleClearFinished = useCallback(async () => {
-    await clearFinishedAction.run(async () => {
+    await runClearFinished(async () => {
       const ok = await transfers.clearFinished();
       if (ok) {
         setSelectedTaskIds(new Set());
         dispatch({ type: 'CLOSE_DIALOG', expectedKind: 'clear-finished' });
       }
     });
-  }, [clearFinishedAction, dispatch, setSelectedTaskIds, transfers]);
+  }, [dispatch, runClearFinished, setSelectedTaskIds, transfers]);
 
   const queueUploadItems = useCallback(
     async (items: UploadQueueItem[]): Promise<{ handled: boolean; hadConflict: boolean }> => {
       if (items.length === 0) return { handled: false, hadConflict: false };
       let hadConflict = false;
-      const created = await submitUploadAction.run(() =>
+      const created = await runSubmitUpload(() =>
         transfers.enqueueUploads(items, {
           onConflict: (conflict) => {
             hadConflict = true;
@@ -123,7 +122,7 @@ export function useFileTransferActions({
       );
       return { handled: (created?.length ?? 0) > 0 || hadConflict, hadConflict };
     },
-    [dispatch, submitUploadAction, transfers]
+    [dispatch, runSubmitUpload, transfers]
   );
 
   const handleSubmitUpload = useCallback(
@@ -151,7 +150,7 @@ export function useFileTransferActions({
       if (dialog.kind !== 'download') return;
       const remotePath = dialog.remotePath.trim();
       if (!remotePath) return;
-      await submitDownloadAction.run(async () => {
+      await runSubmitDownload(async () => {
         const task = await transfers.enqueueDownload({
           remotePath,
           destination: dialog.destination,
@@ -162,16 +161,16 @@ export function useFileTransferActions({
         }
       });
     },
-    [dialog, dispatch, submitDownloadAction, transfers]
+    [dialog, dispatch, runSubmitDownload, transfers]
   );
 
   return {
-    retryingFailedBatch: retryFailedBatchAction.pending,
-    submittingUpload: submitUploadAction.pending,
-    submittingDownload: submitDownloadAction.pending,
-    deletingTask: deleteTaskAction.pending,
-    deletingSelected: deleteSelectedAction.pending,
-    clearingFinished: clearFinishedAction.pending,
+    retryingFailedBatch,
+    submittingUpload,
+    submittingDownload,
+    deletingTask,
+    deletingSelected,
+    clearingFinished,
     cancelTaskActions,
     retryTaskActions,
     conflictHandledRef,
