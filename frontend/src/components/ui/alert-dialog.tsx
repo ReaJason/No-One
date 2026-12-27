@@ -5,7 +5,7 @@ import { AlertDialog as AlertDialogPrimitive } from '@base-ui/react/alert-dialog
 import { cn } from 'cn';
 
 import { Button } from '@/components/ui/button';
-import { applyZhHeadingBreaks } from '@/components/ui/zh-heading-text';
+import { useZhHeadingBreaks } from '@/components/ui/zh-heading-text';
 
 function AlertDialog({ ...props }: AlertDialogPrimitive.Root.Props) {
   return <AlertDialogPrimitive.Root data-slot="alert-dialog" {...props} />;
@@ -100,7 +100,7 @@ function AlertDialogTitle({
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Title>) {
   const isFlex = typeof className === 'string' && /\bflex\b/.test(className);
-  const { content, segmented } = applyZhHeadingBreaks(children, isFlex);
+  const { content, segmented } = useZhHeadingBreaks(children, isFlex);
   return (
     <AlertDialogPrimitive.Title
       data-slot="alert-dialog-title"

@@ -546,11 +546,14 @@ func (s *Service) rebuildTopologySnapshotLocked(ctx context.Context, policyEpoch
 		policyBySite[p.SiteID] = p
 	}
 
+	connPrefsByID, err := s.store.ListAllSiteConnectionPreferences(dbCtx)
+	if err != nil || connPrefsByID == nil {
+		connPrefsByID = map[string]store.SiteConnectionPreferences{}
+	}
+
 	siteByID := make(map[string]store.Site, len(sites))
-	connPrefsByID := make(map[string]store.SiteConnectionPreferences, len(sites))
 	for _, st := range sites {
 		siteByID[st.ID] = st
-		connPrefsByID[st.ID] = s.siteConnectionPreferences(dbCtx, st.ID)
 	}
 
 	var prevGen uint64

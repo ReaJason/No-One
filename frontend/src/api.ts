@@ -22,16 +22,35 @@ import {
   buildPortScanHistoryQuery,
   parseContentDispositionFilename,
 } from './lib/portScanHistory.ts';
-import {
-  LEGACY_TYPO_SCRIPTED_PLUGINS_STORAGE_KEY,
-  SCRIPTED_PLUGINS_SKIPPED_BACKUP_KEY,
-  SCRIPTED_PLUGINS_STORAGE_KEY,
-  clearLegacyScriptedPluginsStorage,
-  loadScriptedPlugins,
-  normalizeScriptedPluginArgsSchema,
-  parseScriptedPluginsImportJson,
-  type JavaScriptedPlugin,
-} from './lib/javaRecipes.ts';
+import type { JavaScriptedPlugin } from './lib/javaRecipes.ts';
+
+const SCRIPTED_PLUGINS_STORAGE_KEY = 'noone:java_scripted_plugins:v1';
+const LEGACY_TYPO_SCRIPTED_PLUGINS_STORAGE_KEY = 'noone:scripted_plugins:v1';
+const SCRIPTED_PLUGINS_SKIPPED_BACKUP_KEY = 'noone:java_scripted_plugins:skipped_backup_v1';
+
+type JavaRecipesModule = typeof import('./lib/javaRecipes.ts');
+let javaRecipesModulePromise: Promise<JavaRecipesModule> | null = null;
+let javaRecipesModuleLoaded = false;
+
+function loadJavaRecipesModule(): Promise<JavaRecipesModule> {
+  if (!javaRecipesModulePromise) {
+    javaRecipesModulePromise = import('./lib/javaRecipes.ts')
+      .then((mod) => {
+        javaRecipesModuleLoaded = true;
+        return mod;
+      })
+      .catch((err) => {
+        javaRecipesModulePromise = null;
+        throw err;
+      });
+  }
+  return javaRecipesModulePromise;
+}
+
+/** @internal Exposed for unit tests verifying lazy loading of javaRecipes.ts. */
+export function isJavaRecipesModuleLoadedForTest(): boolean {
+  return javaRecipesModuleLoaded;
+}
 
 export const MAX_ASYNC_UPLOAD_BYTES = 512 * 1024 * 1024;
 import type {
@@ -511,39 +530,60 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
-function normalizeJavaScriptedPluginRecord(
+async function normalizeJavaScriptedPluginRecord(
   rec: JavaScriptedPluginRecord
-): JavaScriptedPluginRecord {
+): Promise<JavaScriptedPluginRecord> {
+  const { normalizeScriptedPluginArgsSchema } = await loadJavaRecipesModule();
   return {
     ...rec,
     args_schema: normalizeScriptedPluginArgsSchema(rec.args_schema),
   };
 }
 
+async function normalizeJavaScriptedPluginRecords(
+  records: readonly JavaScriptedPluginRecord[] | undefined
+): Promise<JavaScriptedPluginRecord[]> {
+  if (!records || records.length === 0) {
+    return [];
+  }
+  const { normalizeScriptedPluginArgsSchema } = await loadJavaRecipesModule();
+  return records.map((rec) => ({
+    ...rec,
+    args_schema: normalizeScriptedPluginArgsSchema(rec.args_schema),
+  }));
+}
+
 let pendingLegacyScriptedPluginsSync: Promise<JavaScriptedPluginImportResponse | null> | null =
   null;
 
-function readLegacyScriptedPluginsFromStorage(): {
-  plugins: JavaScriptedPlugin[];
+function readRawLegacyScriptedPluginsStorage(): {
   rawPrimary: string | null;
   rawTypo: string | null;
 } {
-  const primary = loadScriptedPlugins();
   let rawPrimary: string | null = null;
   let rawTypo: string | null = null;
-  let typoPlugins: JavaScriptedPlugin[] = [];
   if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
     try {
       rawPrimary = globalThis.localStorage.getItem(SCRIPTED_PLUGINS_STORAGE_KEY);
       rawTypo = globalThis.localStorage.getItem(LEGACY_TYPO_SCRIPTED_PLUGINS_STORAGE_KEY);
-      if (rawTypo) {
-        const parsed = parseScriptedPluginsImportJson(rawTypo);
-        if (!parsed.error) {
-          typoPlugins = parsed.plugins;
-        }
-      }
     } catch {
       // ignore storage read errors
+    }
+  }
+  return { rawPrimary, rawTypo };
+}
+
+function readLegacyScriptedPluginsFromStorage(
+  javaRecipes: JavaRecipesModule,
+  rawPrimary: string | null,
+  rawTypo: string | null
+): JavaScriptedPlugin[] {
+  const primary = javaRecipes.loadScriptedPlugins();
+  let typoPlugins: JavaScriptedPlugin[] = [];
+  if (rawTypo) {
+    const parsed = javaRecipes.parseScriptedPluginsImportJson(rawTypo);
+    if (!parsed.error) {
+      typoPlugins = parsed.plugins;
     }
   }
   const byId = new Map<string, JavaScriptedPlugin>();
@@ -555,11 +595,7 @@ function readLegacyScriptedPluginsFromStorage(): {
       byId.set(item.id, item);
     }
   }
-  return {
-    plugins: Array.from(byId.values()),
-    rawPrimary,
-    rawTypo,
-  };
+  return Array.from(byId.values());
 }
 
 function saveSkippedLegacyScriptedPluginsBackup(
@@ -593,7 +629,7 @@ async function listJavaScriptedPluginsImpl(
     signal ? { signal } : undefined
   );
   return {
-    plugins: (res.plugins ?? []).map(normalizeJavaScriptedPluginRecord),
+    plugins: await normalizeJavaScriptedPluginRecords(res.plugins),
   };
 }
 
@@ -606,17 +642,23 @@ async function syncLegacyJavaScriptedPluginsImpl(
   if (pendingLegacyScriptedPluginsSync) {
     return pendingLegacyScriptedPluginsSync;
   }
-  const { plugins: legacy, rawPrimary, rawTypo } = readLegacyScriptedPluginsFromStorage();
-  if (legacy.length === 0) {
-    if (rawPrimary !== null || rawTypo !== null) {
-      if ((rawPrimary && rawPrimary.trim() !== '[]') || (rawTypo && rawTypo.trim() !== '[]')) {
-        saveSkippedLegacyScriptedPluginsBackup(rawPrimary, rawTypo, 0);
-      }
-      clearLegacyScriptedPluginsStorage();
-    }
+  const { rawPrimary, rawTypo } = readRawLegacyScriptedPluginsStorage();
+  if (rawPrimary === null && rawTypo === null) {
     return null;
   }
   const task = (async () => {
+    const javaRecipes = await loadJavaRecipesModule();
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const legacy = readLegacyScriptedPluginsFromStorage(javaRecipes, rawPrimary, rawTypo);
+    if (legacy.length === 0) {
+      if ((rawPrimary && rawPrimary.trim() !== '[]') || (rawTypo && rawTypo.trim() !== '[]')) {
+        saveSkippedLegacyScriptedPluginsBackup(rawPrimary, rawTypo, 0);
+      }
+      javaRecipes.clearLegacyScriptedPluginsStorage();
+      return null;
+    }
     const imported = await req<JavaScriptedPluginImportResponse>(
       '/api/java-script-plugins/import',
       {
@@ -640,10 +682,13 @@ async function syncLegacyJavaScriptedPluginsImpl(
     if ((imported.skipped ?? 0) > 0) {
       saveSkippedLegacyScriptedPluginsBackup(rawPrimary, rawTypo, imported.skipped);
     }
-    clearLegacyScriptedPluginsStorage();
+    javaRecipes.clearLegacyScriptedPluginsStorage();
     return {
       ...imported,
-      plugins: (imported.plugins ?? []).map(normalizeJavaScriptedPluginRecord),
+      plugins: (imported.plugins ?? []).map((rec) => ({
+        ...rec,
+        args_schema: javaRecipes.normalizeScriptedPluginArgsSchema(rec.args_schema),
+      })),
     };
   })();
   pendingLegacyScriptedPluginsSync = task;
@@ -1928,7 +1973,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     });
-    return { plugin: normalizeJavaScriptedPluginRecord(res.plugin) };
+    return { plugin: await normalizeJavaScriptedPluginRecord(res.plugin) };
   },
   updateJavaScriptedPlugin: async (pluginId: string, body: JavaScriptedPluginInput) => {
     const res = await req<{ plugin: JavaScriptedPluginRecord }>(
@@ -1938,7 +1983,7 @@ export const api = {
         body: JSON.stringify(body),
       }
     );
-    return { plugin: normalizeJavaScriptedPluginRecord(res.plugin) };
+    return { plugin: await normalizeJavaScriptedPluginRecord(res.plugin) };
   },
   importJavaScriptedPlugins: async (plugins: JavaScriptedPluginInput[], overwrite = false) => {
     const res = await req<JavaScriptedPluginImportResponse>('/api/java-script-plugins/import', {
@@ -1947,7 +1992,7 @@ export const api = {
     });
     return {
       ...res,
-      plugins: (res.plugins ?? []).map(normalizeJavaScriptedPluginRecord),
+      plugins: await normalizeJavaScriptedPluginRecords(res.plugins),
     };
   },
   deleteJavaScriptedPlugin: (pluginId: string) =>

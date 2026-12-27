@@ -641,6 +641,10 @@ func (s *Service) ListSites(ctx context.Context, includeArchived bool) ([]store.
 	return s.store.ListSites(ctx, includeArchived)
 }
 
+func (s *Service) ListSitesFiltered(ctx context.Context, filter store.SiteListFilter) ([]store.Site, error) {
+	return s.store.ListSitesFiltered(ctx, filter)
+}
+
 type DraftConnectionInput struct {
 	Runtime           string                  `json:"runtime"`
 	Endpoint          string                  `json:"endpoint"`
@@ -1026,6 +1030,15 @@ func (s *Service) ConnectSite(ctx context.Context, actor Actor, siteID string) (
 	}
 	// Check if site already has a snapshot; if not, auto-collect initial diagnostic snapshot!
 	if _, err := s.store.GetLatestSnapshot(ctx, siteID); errors.Is(err, store.ErrNotFound) {
+		if actor.Type == "mcp" {
+			if _, authErr := s.AuthorizeMCPPlugin(ctx, siteID, ScopeDiagRead); authErr != nil {
+				code := errorCodeOf(authErr)
+				s.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "diag.collect", siteID, "", code)
+				res.AutoCollectErr = code
+				ReportProgress(ctx, 2, 2, "connected")
+				return res, nil
+			}
+		}
 		ReportProgress(ctx, 1, 2, "connected; collecting initial diagnostic snapshot")
 		collectCtx := WithProgress(ctx, func(p, total float64, msg string) {
 			if total > 0 {

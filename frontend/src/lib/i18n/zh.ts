@@ -18,6 +18,8 @@ export const ZH_MESSAGES: Record<I18nKey, string> = {
   'common.copied': '已复制',
   'common.apply': '应用',
   'common.clear': '清除',
+  'common.combobox_toggle': '切换选项列表',
+  'common.combobox_clear': '清除选择',
   'common.reset': '重置',
   'common.reset_filters': '重置筛选',
   'common.loading': '加载中...',

@@ -1477,6 +1477,8 @@ export const MCPView: React.FC<Props> = ({
                 <Button
                   size="sm"
                   variant="ghost"
+                  aria-expanded={showConfigTemplate}
+                  aria-controls="mcp-client-template-panel"
                   data-testid="mcp-template-toggle-btn"
                   onClick={() => setShowConfigTemplate((v) => !v)}
                 >
@@ -1530,7 +1532,11 @@ export const MCPView: React.FC<Props> = ({
           )}
 
           {!issuedKey && showConfigTemplate && (
-            <div className="flex flex-col gap-2 pt-1" data-testid="mcp-client-template-panel">
+            <div
+              id="mcp-client-template-panel"
+              className="flex flex-col gap-2 pt-1"
+              data-testid="mcp-client-template-panel"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <SegmentedControl
                   size="sm"
@@ -1840,6 +1846,8 @@ export const MCPView: React.FC<Props> = ({
           <Button
             size="xs"
             variant="ghost"
+            aria-expanded={showToolsCatalog}
+            aria-controls="mcp-tools-catalog"
             data-testid="mcp-tools-catalog-toggle"
             onClick={() => setShowToolsCatalog((v) => !v)}
           >
@@ -1849,6 +1857,7 @@ export const MCPView: React.FC<Props> = ({
 
         {showToolsCatalog && (
           <div
+            id="mcp-tools-catalog"
             className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3"
             data-testid="mcp-tools-catalog"
           >
