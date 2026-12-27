@@ -93,29 +93,29 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
   await expect(page.getByTestId('quick-switcher-modal')).toBeVisible();
   const quickInput = page.getByTestId('quick-switcher-input');
   await expect(quickInput).toBeVisible();
-  await expect(quickInput).toHaveAttribute(
-    'aria-activedescendant',
-    'quick-switcher-option-nav:home'
+  await expect(page.locator('#quick-switcher-option-nav\\:home')).toHaveAttribute(
+    'data-quick-active',
+    'true'
   );
   await quickInput.press('ArrowDown');
-  await expect(quickInput).toHaveAttribute(
-    'aria-activedescendant',
-    'quick-switcher-option-nav:generator'
+  await expect(page.locator('#quick-switcher-option-nav\\:generator')).toHaveAttribute(
+    'data-quick-active',
+    'true'
   );
   await quickInput.press('ArrowDown');
-  await expect(quickInput).toHaveAttribute(
-    'aria-activedescendant',
-    'quick-switcher-option-nav:traffic-profiles'
+  await expect(page.locator('#quick-switcher-option-nav\\:traffic-profiles')).toHaveAttribute(
+    'data-quick-active',
+    'true'
   );
   await quickInput.press('ArrowDown');
-  await expect(quickInput).toHaveAttribute(
-    'aria-activedescendant',
-    'quick-switcher-option-nav:tunnel-proxies'
+  await expect(page.locator('#quick-switcher-option-nav\\:tunnel-proxies')).toHaveAttribute(
+    'data-quick-active',
+    'true'
   );
   await quickInput.press('ArrowUp');
-  await expect(quickInput).toHaveAttribute(
-    'aria-activedescendant',
-    'quick-switcher-option-nav:traffic-profiles'
+  await expect(page.locator('#quick-switcher-option-nav\\:traffic-profiles')).toHaveAttribute(
+    'data-quick-active',
+    'true'
   );
   await quickInput.press('Enter');
   await expect(page.getByTestId('quick-switcher-modal')).toHaveCount(0);

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -346,6 +347,82 @@ func (s *Service) CancelPortScanCIDRTask(ctx context.Context, actor Actor, siteI
 	return task, nil
 }
 
+const (
+	defaultPortScanCIDRHostConcurrency = 6
+	defaultPortScanCIDRFlushInterval   = time.Second
+	defaultPortScanCIDRFlushBatch      = 16
+)
+
+func (s *Service) effectiveCIDRHostConcurrency(hostCount int) int {
+	if hostCount <= 0 {
+		return 0
+	}
+	workers := s.cidrHostConcurrency
+	if workers <= 0 {
+		workers = defaultPortScanCIDRHostConcurrency
+	}
+	if workers > hostCount {
+		workers = hostCount
+	}
+	return workers
+}
+
+func (s *Service) effectiveCIDRFlushInterval() time.Duration {
+	if s.cidrFlushInterval > 0 {
+		return s.cidrFlushInterval
+	}
+	return defaultPortScanCIDRFlushInterval
+}
+
+func (s *Service) effectiveCIDRFlushBatch() int {
+	if s.cidrFlushBatch > 0 {
+		return s.cidrFlushBatch
+	}
+	return defaultPortScanCIDRFlushBatch
+}
+
+type indexedCIDRHostResult struct {
+	index  int
+	result PortScanCIDRHostResult
+}
+
+func buildPortScanCIDRHostResult(host string, resp *portscan.ScanResponse, scanErr error) PortScanCIDRHostResult {
+	hostResult := PortScanCIDRHostResult{Host: host, Status: "ok"}
+	if scanErr != nil {
+		hostResult.Status = "error"
+		hostResult.ErrorCode = errorCodeOf(scanErr)
+		hostResult.ErrorMessage = scanErr.Error()
+		return hostResult
+	}
+	if resp != nil {
+		if resp.IP != "" {
+			hostResult.Host = resp.IP
+		}
+		hostResult.OpenPorts = append([]int(nil), resp.OpenPorts...)
+		hostResult.OpenCount = resp.Summary.OpenCount
+		hostResult.CheckedCount = resp.Summary.CheckedCount
+		hostResult.Backend = resp.Backend
+		hostResult.DurationMS = resp.DurationMS
+		hostResult.Enhanced = resp.Enhanced
+		hostResult.BannerCount = resp.Summary.BannerCount
+		hostResult.FingerprintCount = resp.Summary.FingerprintCount
+		hostResult.UDPProbeCount = resp.Summary.UDPProbeCount
+		hostResult.UDPRespondedCount = resp.Summary.UDPRespondedCount
+		hostResult.Response = resp
+	}
+	return hostResult
+}
+
+func compactCIDRHostResults(slots []PortScanCIDRHostResult, completed []bool, count int) []PortScanCIDRHostResult {
+	out := make([]PortScanCIDRHostResult, 0, count)
+	for i := range slots {
+		if completed[i] {
+			out = append(out, slots[i])
+		}
+	}
+	return out
+}
+
 func (s *Service) runPortScanCIDRTask(rt *portScanCIDRTaskRuntime, task store.PortScanCIDRTask) {
 	defer s.cidrWG.Done()
 	defer func() {
@@ -362,62 +439,121 @@ func (s *Service) runPortScanCIDRTask(rt *portScanCIDRTaskRuntime, task store.Po
 	task.Status = store.PortScanCIDRStatusRunning
 	task.UpdatedAt = nowStart
 	task.Results = json.RawMessage("[]")
-	if err := s.store.UpdatePortScanCIDRTask(context.Background(), task); err != nil {
+	if err := s.store.UpdatePortScanCIDRTaskProgress(context.Background(), task); err != nil {
 		log.Printf("runPortScanCIDRTask: mark running task %s: %v", task.ID, err)
 		if errors.Is(err, store.ErrNotFound) {
 			return
 		}
 	}
-	results := make([]PortScanCIDRHostResult, 0, len(rt.hosts))
-	for _, host := range rt.hosts {
-		if rt.ctx.Err() != nil {
-			break
+
+	hostCount := len(rt.hosts)
+	slots := make([]PortScanCIDRHostResult, hostCount)
+	completed := make([]bool, hostCount)
+	completedHosts := 0
+	taskDeleted := false
+
+	if hostCount > 0 {
+		workerCount := s.effectiveCIDRHostConcurrency(hostCount)
+		flushInterval := s.effectiveCIDRFlushInterval()
+		flushBatch := s.effectiveCIDRFlushBatch()
+
+		doneCh := make(chan indexedCIDRHostResult, workerCount)
+		var nextIdx atomic.Int64
+		var workerWG sync.WaitGroup
+		workerWG.Add(workerCount)
+		for range workerCount {
+			go func() {
+				defer workerWG.Done()
+				for {
+					if rt.ctx.Err() != nil {
+						return
+					}
+					idx := int(nextIdx.Add(1) - 1)
+					if idx >= hostCount {
+						return
+					}
+					host := rt.hosts[idx]
+					hostReq := rt.template.toScanRequest(host)
+					resp, scanErr := s.scanHost(rt.ctx, rt.actor, task.SiteID, hostReq, rt.catalog, map[string]any{}, nil, false, false)
+					if rt.ctx.Err() != nil {
+						return
+					}
+					doneCh <- indexedCIDRHostResult{
+						index:  idx,
+						result: buildPortScanCIDRHostResult(host, resp, scanErr),
+					}
+				}
+			}()
 		}
-		hostReq := rt.template.toScanRequest(host)
-		resp, scanErr := s.scanHost(rt.ctx, rt.actor, task.SiteID, hostReq, rt.catalog, map[string]any{}, nil, false, false)
-		if rt.ctx.Err() != nil {
-			break
+		go func() {
+			workerWG.Wait()
+			close(doneCh)
+		}()
+
+		var ticker *time.Ticker
+		var tickerCh <-chan time.Time
+		if flushInterval > 0 {
+			ticker = time.NewTicker(flushInterval)
+			defer ticker.Stop()
+			tickerCh = ticker.C
 		}
-		hostResult := PortScanCIDRHostResult{Host: host, Status: "ok"}
-		if scanErr != nil {
-			hostResult.Status = "error"
-			hostResult.ErrorCode = errorCodeOf(scanErr)
-			hostResult.ErrorMessage = scanErr.Error()
-		} else if resp != nil {
-			if resp.IP != "" {
-				hostResult.Host = resp.IP
-			}
-			hostResult.OpenPorts = append([]int(nil), resp.OpenPorts...)
-			hostResult.OpenCount = resp.Summary.OpenCount
-			hostResult.CheckedCount = resp.Summary.CheckedCount
-			hostResult.Backend = resp.Backend
-			hostResult.DurationMS = resp.DurationMS
-			hostResult.Enhanced = resp.Enhanced
-			hostResult.BannerCount = resp.Summary.BannerCount
-			hostResult.FingerprintCount = resp.Summary.FingerprintCount
-			hostResult.UDPProbeCount = resp.Summary.UDPProbeCount
-			hostResult.UDPRespondedCount = resp.Summary.UDPRespondedCount
-			hostResult.Response = resp
-		}
-		results = append(results, hostResult)
-		task.CompletedHosts = len(results)
-		task.CheckedPorts += hostResult.CheckedCount
-		if hostResult.OpenCount > 0 {
-			task.OpenHostCount++
-		}
-		task.OpenPortCount += hostResult.OpenCount
-		resultsRaw, marshalErr := json.Marshal(results)
-		if marshalErr == nil {
-			task.Results = resultsRaw
-		}
-		task.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		if updateErr := s.store.UpdatePortScanCIDRTask(context.Background(), task); updateErr != nil {
-			log.Printf("runPortScanCIDRTask: update progress task %s: %v", task.ID, updateErr)
-			if errors.Is(updateErr, store.ErrNotFound) {
+
+		dirtyCount := 0
+		flushProgress := func() {
+			if dirtyCount == 0 || taskDeleted {
 				return
+			}
+			compact := compactCIDRHostResults(slots, completed, completedHosts)
+			resultsRaw, marshalErr := json.Marshal(compact)
+			if marshalErr == nil {
+				task.Results = resultsRaw
+			}
+			task.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+			if updateErr := s.store.UpdatePortScanCIDRTaskProgress(context.Background(), task); updateErr != nil {
+				log.Printf("runPortScanCIDRTask: update progress task %s: %v", task.ID, updateErr)
+				if errors.Is(updateErr, store.ErrNotFound) {
+					taskDeleted = true
+					rt.cancel()
+				}
+			}
+			dirtyCount = 0
+		}
+
+		for {
+			select {
+			case item, ok := <-doneCh:
+				if !ok {
+					goto workersDone
+				}
+				slots[item.index] = item.result
+				completed[item.index] = true
+				completedHosts++
+				task.CompletedHosts = completedHosts
+				task.CheckedPorts += item.result.CheckedCount
+				if item.result.OpenCount > 0 {
+					task.OpenHostCount++
+				}
+				task.OpenPortCount += item.result.OpenCount
+				dirtyCount++
+				if flushBatch > 0 && dirtyCount >= flushBatch && !taskDeleted {
+					flushProgress()
+					if ticker != nil {
+						ticker.Reset(flushInterval)
+					}
+				}
+			case <-tickerCh:
+				if dirtyCount > 0 && !taskDeleted {
+					flushProgress()
+				}
 			}
 		}
 	}
+
+workersDone:
+	if taskDeleted {
+		return
+	}
+	results := compactCIDRHostResults(slots, completed, completedHosts)
 	_, firstErrorMessage := firstCIDRHostError(results)
 	status := store.PortScanCIDRStatusCompleted
 	errorMessage := ""

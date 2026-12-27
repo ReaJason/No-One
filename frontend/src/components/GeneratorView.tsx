@@ -1064,23 +1064,18 @@ export const GeneratorView: React.FC<Props> = ({
           return (
             <div
               key={entry.id}
-              role="button"
-              tabIndex={0}
-              aria-current={isCurrent ? 'true' : undefined}
-              data-testid={`generator-history-item-${entry.id}`}
-              onClick={() => handleRestoreHistoryEntry(entry)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  handleRestoreHistoryEntry(entry);
-                }
-              }}
               className={cn(
-                'flex cursor-pointer flex-wrap items-center justify-between gap-2 px-3 py-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                'flex flex-wrap items-center justify-between gap-2 px-3 py-2 transition-colors',
                 isCurrent ? 'bg-primary/5' : 'hover:bg-muted/30'
               )}
             >
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <button
+                type="button"
+                aria-current={isCurrent ? 'true' : undefined}
+                data-testid={`generator-history-item-${entry.id}`}
+                onClick={() => handleRestoreHistoryEntry(entry)}
+                className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="truncate font-mono text-xs font-semibold text-foreground">
                     {entry.filename}
@@ -1127,7 +1122,7 @@ export const GeneratorView: React.FC<Props> = ({
                     <span>{formatRelativeTime(entry.created_at, locale)}</span>
                   </TooltipLabel>
                 </div>
-              </div>
+              </button>
 
               <div className="flex shrink-0 items-center gap-1">
                 {canPairEntry && (
@@ -1136,10 +1131,7 @@ export const GeneratorView: React.FC<Props> = ({
                     size="xs"
                     variant="outline"
                     data-testid={`generator-history-pair-${entry.id}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handlePairHistoryEntry(entry);
-                    }}
+                    onClick={() => handlePairHistoryEntry(entry)}
                   >
                     <HugeiconsIcon icon={Link01Icon} strokeWidth={2} data-icon="inline-start" />
                     {t('gen.history_pair')}
@@ -1152,8 +1144,7 @@ export const GeneratorView: React.FC<Props> = ({
                     variant="ghost"
                     aria-label={t('gen.history_delete')}
                     data-testid={`generator-history-delete-${entry.id}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
+                    onClick={() => {
                       void handleDeleteHistoryEntry(entry.id);
                     }}
                   >
@@ -1925,31 +1916,28 @@ export const GeneratorView: React.FC<Props> = ({
                               return (
                                 <div
                                   key={`${art.filename}-${idx}`}
-                                  role="button"
-                                  tabIndex={0}
-                                  aria-current={selected ? 'true' : undefined}
-                                  onClick={() => setActiveArtifactIndex(idx)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter' || e.key === ' ') {
-                                      e.preventDefault();
-                                      setActiveArtifactIndex(idx);
-                                    }
-                                  }}
                                   className={cn(
-                                    'flex max-w-full cursor-pointer items-center gap-2 rounded-md border px-2 py-1 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                                    'flex max-w-full items-center gap-2 rounded-md border px-2 py-1 text-xs transition-colors',
                                     selected
                                       ? 'border-primary bg-background text-foreground shadow-xs'
                                       : 'border-border/70 bg-card/60 text-muted-foreground hover:bg-card hover:text-foreground'
                                   )}
                                 >
-                                  <span className="truncate font-mono font-medium">
-                                    {art.filename}
-                                  </span>
-                                  {byteLen > 0 && (
-                                    <span className="shrink-0 font-mono text-3xs text-muted-foreground">
-                                      {formatBytes(byteLen)}
+                                  <button
+                                    type="button"
+                                    aria-current={selected ? 'true' : undefined}
+                                    onClick={() => setActiveArtifactIndex(idx)}
+                                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                                  >
+                                    <span className="truncate font-mono font-medium">
+                                      {art.filename}
                                     </span>
-                                  )}
+                                    {byteLen > 0 && (
+                                      <span className="shrink-0 font-mono text-3xs text-muted-foreground">
+                                        {formatBytes(byteLen)}
+                                      </span>
+                                    )}
+                                  </button>
                                   <TooltipLabel content={t('modal.download')} side="top">
                                     <Button
                                       type="button"
@@ -1958,8 +1946,7 @@ export const GeneratorView: React.FC<Props> = ({
                                       aria-label={`${t('modal.download')} ${art.filename}`}
                                       data-testid={`generator-download-artifact-${idx}`}
                                       disabled={scriptLoading || downloading}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
+                                      onClick={() => {
                                         void handleDownloadArtifact(art);
                                       }}
                                     >

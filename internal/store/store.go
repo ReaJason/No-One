@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	SchemaVersion    = 16
+	SchemaVersion    = 17
 	DefaultGroupID   = "default"
 	DefaultGroupName = "Default"
 
@@ -835,6 +835,9 @@ func (s *Store) migrate() error {
 	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_sites_proxy_site_id ON sites(proxy_site_id)`); err != nil {
 		return fmt.Errorf("create idx_sites_proxy_site_id: %w", err)
 	}
+	if err := s.migrateSiteSnapshotSummaries(); err != nil {
+		return err
+	}
 	if err := s.checkForeignKeys(); err != nil {
 		return err
 	}
@@ -1637,78 +1640,77 @@ func extractSnapshotSummaryFromBody(bodyJSON string) (*SiteHostOS, *SiteRuntimeI
 }
 
 func (s *Store) GetSiteSnapshotStat(ctx context.Context, siteID string) (SiteSnapshotStat, error) {
-	var stat SiteSnapshotStat
-	var latest, bodyJSON sql.NullString
-	err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*), MAX(received_at),
-		        (SELECT body_json FROM snapshots WHERE site_id = ? ORDER BY received_at DESC, run_id DESC LIMIT 1)
-		 FROM snapshots WHERE site_id = ?`, siteID, siteID,
-	).Scan(&stat.Count, &latest, &bodyJSON)
-	if err != nil {
-		return SiteSnapshotStat{}, err
+	row := s.db.QueryRowContext(ctx,
+		`SELECT snapshot_count, latest_received_at,
+		        has_host_os, os_family, os_name, os_version, kernel_version, arch,
+		        is_container, container_runtime, k8s_detected,
+		        has_runtime_info, runtime_version, runtime_container, runtime_sapi_or_host
+		 FROM site_snapshot_summaries
+		 WHERE site_id = ?`, siteID,
+	)
+	stat, err := scanSiteSnapshotSummaryStat(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SiteSnapshotStat{}, nil
 	}
-	stat.LatestAt = latest.String
-	stat.HostOS, stat.RuntimeInfo, err = extractSnapshotSummaryFromBody(bodyJSON.String)
 	if err != nil {
 		return SiteSnapshotStat{}, err
 	}
 	return stat, nil
 }
 
-func (s *Store) GetAllSiteSnapshotStats(ctx context.Context) (map[string]SiteSnapshotStat, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT agg.site_id, agg.cnt, agg.latest_at, COALESCE(latest.body_json, '')
-		 FROM (
-		   SELECT site_id, COUNT(*) AS cnt, MAX(received_at) AS latest_at
-		   FROM snapshots
-		   GROUP BY site_id
-		 ) agg
-		 LEFT JOIN (
-		   SELECT site_id, body_json
-		   FROM (
-		     SELECT site_id, body_json,
-		            ROW_NUMBER() OVER (PARTITION BY site_id ORDER BY received_at DESC, run_id DESC) AS rn
-		     FROM snapshots
-		   )
-		   WHERE rn = 1
-		 ) latest ON latest.site_id = agg.site_id`,
+func (s *Store) GetAllSiteSnapshotStats(ctx context.Context, filter ...SiteListFilter) (map[string]SiteSnapshotStat, error) {
+	f := resolveSiteListFilter(filter)
+	var (
+		q    string
+		args []any
 	)
+	if f.GroupID == "" && f.IncludeArchived {
+		q = `SELECT site_id, snapshot_count, latest_received_at,
+		            has_host_os, os_family, os_name, os_version, kernel_version, arch,
+		            is_container, container_runtime, k8s_detected,
+		            has_runtime_info, runtime_version, runtime_container, runtime_sapi_or_host
+		     FROM site_snapshot_summaries`
+	} else {
+		where, wArgs := buildSiteWhereClause("s", f)
+		q = `SELECT ss.site_id, ss.snapshot_count, ss.latest_received_at,
+		            ss.has_host_os, ss.os_family, ss.os_name, ss.os_version, ss.kernel_version, ss.arch,
+		            ss.is_container, ss.container_runtime, ss.k8s_detected,
+		            ss.has_runtime_info, ss.runtime_version, ss.runtime_container, ss.runtime_sapi_or_host
+		     FROM sites s
+		     JOIN site_snapshot_summaries ss ON ss.site_id = s.id` + where
+		args = wArgs
+	}
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := make(map[string]SiteSnapshotStat)
 	for rows.Next() {
-		var siteID string
-		var cnt int
-		var latest, bodyJSON sql.NullString
-		if err := rows.Scan(&siteID, &cnt, &latest, &bodyJSON); err != nil {
-			return nil, err
-		}
-		hostOS, runtimeInfo, err := extractSnapshotSummaryFromBody(bodyJSON.String)
+		siteID, stat, err := scanSiteSnapshotSummaryWithSiteID(rows)
 		if err != nil {
 			return nil, err
 		}
-		out[siteID] = SiteSnapshotStat{
-			Count:       cnt,
-			LatestAt:    latest.String,
-			HostOS:      hostOS,
-			RuntimeInfo: runtimeInfo,
-		}
+		out[siteID] = stat
 	}
 	return out, rows.Err()
 }
 
-func (s *Store) GetAllSiteLatestRuns(ctx context.Context) (map[string]CollectionRun, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, site_id, client_id, idempotency_key, params_hash, status, started_at, finished_at, error_code, error_detail
-		 FROM (
-		   SELECT id, site_id, client_id, idempotency_key, params_hash, status, started_at, finished_at, error_code, error_detail,
-		          ROW_NUMBER() OVER (PARTITION BY site_id ORDER BY started_at DESC, id DESC) AS rn
-		   FROM collection_runs
-		 )
-		 WHERE rn = 1`,
-	)
+func (s *Store) GetAllSiteLatestRuns(ctx context.Context, filter ...SiteListFilter) (map[string]CollectionRun, error) {
+	f := resolveSiteListFilter(filter)
+	where, args := buildSiteWhereClause("s", f)
+	q := `SELECT r.id, r.site_id, r.client_id, r.idempotency_key, r.params_hash,
+	             r.status, r.started_at, r.finished_at, r.error_code, r.error_detail
+	      FROM sites s
+	      JOIN collection_runs r
+	        ON r.id = (
+	          SELECT cr.id
+	          FROM collection_runs cr
+	          WHERE cr.site_id = s.id
+	          ORDER BY cr.started_at DESC, cr.id DESC
+	          LIMIT 1
+	        )` + where
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1732,12 +1734,14 @@ func (s *Store) GetSite(ctx context.Context, id string) (*Site, error) {
 }
 
 func (s *Store) ListSites(ctx context.Context, includeArchived bool) ([]Site, error) {
-	q := `SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, proxy_site_id, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status FROM sites`
-	if !includeArchived {
-		q += ` WHERE archived_at IS NULL`
-	}
-	q += ` ORDER BY created_at ASC, id ASC`
-	rows, err := s.db.QueryContext(ctx, q)
+	return s.ListSitesFiltered(ctx, SiteListFilter{IncludeArchived: includeArchived})
+}
+
+func (s *Store) ListSitesFiltered(ctx context.Context, filter SiteListFilter) ([]Site, error) {
+	f := resolveSiteListFilter([]SiteListFilter{filter})
+	where, args := buildSiteWhereClause("", f)
+	q := `SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, proxy_site_id, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status FROM sites` + where + ` ORDER BY created_at ASC, id ASC`
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2326,8 +2330,13 @@ func scanRun(sc rowScanner) (*CollectionRun, error) {
 	return &r, nil
 }
 
-// CompleteCollectionRun atomically marks a run succeeded, inserts the snapshot, updates site last_connected_at, and writes activity_log.
+// CompleteCollectionRun atomically marks a run succeeded, inserts the snapshot, updates the site's
+// materialized snapshot summary, updates site last_connected_at, and writes activity_log.
 func (s *Store) CompleteCollectionRun(ctx context.Context, snap Snapshot, act ActivityEntry) error {
+	hostOS, runtimeInfo, err := extractSnapshotSummaryFromBody(snap.BodyJSON)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -2345,6 +2354,9 @@ func (s *Store) CompleteCollectionRun(ctx context.Context, snap Snapshot, act Ac
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		snap.RunID, snap.SiteID, snap.ObservedAt, snap.ReceivedAt, snap.SchemaVersion, snap.CollectorVersion, snap.Runtime, snap.SummaryText, snap.BodyJSON,
 	); err != nil {
+		return err
+	}
+	if err := upsertSiteSnapshotSummaryTx(ctx, tx, snap, hostOS, runtimeInfo); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx,

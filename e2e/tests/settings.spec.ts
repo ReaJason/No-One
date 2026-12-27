@@ -152,13 +152,13 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       .first();
     await firstPaletteDot.click();
     await expect(page.getByTestId('accent-color-popover')).toHaveCount(0);
-    await expect(page.getByTestId('accent-option-custom')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('accent-option-custom')).toHaveAttribute('aria-pressed', 'true');
 
     await page.getByTestId('accent-option-custom').click();
     await page.getByTestId('accent-custom-hex-input').fill('#e11d48');
     await page.getByTestId('accent-custom-apply-btn').click();
     await expect(page.locator('html')).toHaveAttribute('data-accent', '#e11d48');
-    await expect(page.getByTestId('accent-option-custom')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('accent-option-custom')).toHaveAttribute('aria-pressed', 'true');
 
     await page.getByTestId('appearance-interface-font').selectOption('Inter');
     await page.getByTestId('appearance-mono-font').selectOption('JetBrains Mono');
