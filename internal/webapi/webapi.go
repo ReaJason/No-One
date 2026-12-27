@@ -886,7 +886,11 @@ func (s *Server) enrichSite(ctx context.Context, st store.Site) siteView {
 func (s *Server) handleListSites(w http.ResponseWriter, r *http.Request) {
 	includeArchived := r.URL.Query().Get("include_archived") != "0"
 	groupFilter := strings.TrimSpace(r.URL.Query().Get("group_id"))
-	sites, err := s.app.ListSites(r.Context(), includeArchived)
+	filter := store.SiteListFilter{
+		GroupID:         groupFilter,
+		IncludeArchived: includeArchived,
+	}
+	sites, err := s.app.ListSitesFiltered(r.Context(), filter)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -896,13 +900,10 @@ func (s *Server) handleListSites(w http.ResponseWriter, r *http.Request) {
 	for _, g := range groups {
 		groupNameByID[g.ID] = g.Name
 	}
-	statsBySite, _ := s.app.GetAllSiteSnapshotStats(r.Context())
-	runsBySite, _ := s.app.GetAllSiteLatestRuns(r.Context())
+	statsBySite, _ := s.app.GetAllSiteSnapshotStats(r.Context(), filter)
+	runsBySite, _ := s.app.GetAllSiteLatestRuns(r.Context(), filter)
 	out := make([]siteView, 0, len(sites))
 	for _, st := range sites {
-		if groupFilter != "" && st.GroupID != groupFilter {
-			continue
-		}
 		var latestRun *store.CollectionRun
 		if lr, ok := runsBySite[st.ID]; ok {
 			rCopy := lr

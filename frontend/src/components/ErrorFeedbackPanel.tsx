@@ -27,6 +27,8 @@ export const ErrorFeedbackPanel: React.FC<Props> = ({
 
   return (
     <div
+      role={isWarning ? 'status' : 'alert'}
+      aria-live={isWarning ? 'polite' : undefined}
       className={cn(
         'flex flex-col gap-3 rounded-md border p-4 text-xs',
         isWarning
@@ -41,6 +43,7 @@ export const ErrorFeedbackPanel: React.FC<Props> = ({
         <HugeiconsIcon
           icon={AlertCircleIcon}
           strokeWidth={2}
+          aria-hidden="true"
           className={cn('size-4 shrink-0', isWarning ? 'text-status-warn' : 'text-destructive')}
         />
         <div className="flex min-w-0 flex-1 flex-col gap-1">

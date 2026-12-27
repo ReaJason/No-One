@@ -267,12 +267,9 @@ const DotNetContainerTableRow = memo(function DotNetContainerTableRow({
     <TableRow
       data-testid="dotnet-container-row"
       data-vrow-id={component.id}
-      className={cn(
-        'cursor-pointer',
-        active && 'bg-accent/50',
-        component.suspicious && 'bg-destructive/5'
-      )}
-      onClick={() => onSelect(component.id)}
+      selected={active}
+      onActivate={() => onSelect(component.id)}
+      className={cn(active && 'bg-accent/50', component.suspicious && 'bg-destructive/5')}
     >
       <TableCell className="align-top">
         <div className="flex min-w-0 flex-col items-start gap-1">
