@@ -37,6 +37,7 @@ export interface PortScanCIDRWorkspace {
   startTask: (body: PortScanCIDRRequest, signal?: AbortSignal) => Promise<PortScanCIDRTask>;
   cancelTask: (taskId: string) => Promise<PortScanCIDRTask>;
   reloadTasks: () => Promise<void>;
+  clearError: () => void;
 }
 
 export function usePortScanCIDRWorkspace(
@@ -122,6 +123,10 @@ export function usePortScanCIDRWorkspace(
     if (!enabledRef.current) return;
     await loadTasksInternal(true);
   }, [loadTasksInternal]);
+
+  const clearError = useCallback(() => {
+    setErrorRaw(null);
+  }, []);
 
   useEffect(() => {
     genRef.current += 1;
@@ -289,5 +294,6 @@ export function usePortScanCIDRWorkspace(
     startTask,
     cancelTask,
     reloadTasks,
+    clearError,
   };
 }

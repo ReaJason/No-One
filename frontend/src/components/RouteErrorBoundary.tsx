@@ -1,8 +1,10 @@
 import React, { useEffect, useRef } from 'react';
 import { RefreshIcon } from '@hugeicons/core-free-icons';
 
+import { ErrorDetailsDisclosure } from '@/components/ErrorDetailsDisclosure';
 import { EmptyState, type EmptyAction } from '@/components/empty/EmptyState';
 import { useSidebar } from '@/components/ui/sidebar';
+import { buildBoundaryAppError } from '@/lib/errors';
 import { useI18n } from '@/lib/i18n';
 
 interface BoundaryProps {
@@ -94,15 +96,19 @@ class RouteErrorBoundaryCore extends React.Component<BoundaryProps, BoundaryStat
         ]
       : [primaryAction];
 
+    const boundaryError = buildBoundaryAppError(error, this.props.title, this.props.description);
+
     return (
       <EmptyState
         size="page"
         data-testid="route-error-boundary"
         icon={{ name: 'alert', tone: 'accent' }}
         title={this.props.title}
-        description={error.message || this.props.description}
+        description={this.props.description}
         actions={actions}
-      />
+      >
+        <ErrorDetailsDisclosure error={boundaryError} className="mt-4 w-full text-left" />
+      </EmptyState>
     );
   }
 }
@@ -110,10 +116,12 @@ class RouteErrorBoundaryCore extends React.Component<BoundaryProps, BoundaryStat
 export function RouteErrorBoundary({
   resetKey,
   onGoHome,
+  homeLabel,
   children,
 }: {
   resetKey: string;
   onGoHome?: () => void;
+  homeLabel?: string;
   children: React.ReactNode;
 }) {
   const { t } = useI18n();
@@ -125,7 +133,7 @@ export function RouteErrorBoundary({
       description={t('route_error.desc')}
       retryLabel={t('empty.try_again')}
       reloadLabel={t('route_error.reload')}
-      homeLabel={t('empty.back_to_hub')}
+      homeLabel={homeLabel ?? t('empty.back_to_hub')}
     >
       {children}
     </RouteErrorBoundaryCore>
