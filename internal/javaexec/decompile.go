@@ -18,7 +18,6 @@ import (
 )
 
 const (
-	DecompileSchemaVersion  = "noone.decompile.v1"
 	DefaultDecompileTimeout = 20 * time.Second
 	MaxDecompileTimeout     = 60 * time.Second
 	maxDecompileStdoutBytes = 16 * 1024 * 1024
