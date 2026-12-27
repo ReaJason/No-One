@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -27,6 +28,7 @@ const (
 	maxExtractedBytes     = 1 << 30   // 1 GiB extracted payload safety cap
 	maxExtractedEntries   = 20000     // maximum archive entries
 	maxSymlinkTargetBytes = 4096      // maximum symlink target length
+	maxSymlinkHops        = 40        // maximum symlink dereference depth
 )
 
 type Progress struct {
@@ -336,6 +338,9 @@ func sanitizeArchivePath(name string) (string, error) {
 }
 
 func validateSymlinkTarget(realDest, destDir, entryRelPath, linkTarget string) (string, error) {
+	if len(linkTarget) > maxSymlinkTargetBytes {
+		return "", fmt.Errorf("symlink target too long for %q", entryRelPath)
+	}
 	if linkTarget == "" || strings.ContainsRune(linkTarget, '\x00') {
 		return "", fmt.Errorf("invalid symlink target for %q", entryRelPath)
 	}
@@ -360,6 +365,86 @@ func validateSymlinkTarget(realDest, destDir, entryRelPath, linkTarget string) (
 		return "", fmt.Errorf("symlink %q target %q escapes destination", entryRelPath, linkTarget)
 	}
 	return filepath.FromSlash(normalized), nil
+}
+
+func verifyExtractedSymlinks(root *os.Root, symlinks []string) error {
+	for _, entryRelPath := range symlinks {
+		if err := verifySymlinkWithinRoot(root, entryRelPath); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func verifySymlinkWithinRoot(root *os.Root, entryRelPath string) error {
+	remaining := splitSlashComponents(filepath.ToSlash(entryRelPath))
+	resolved := make([]string, 0, len(remaining))
+	linksFollowed := 0
+
+	for len(remaining) > 0 {
+		part := remaining[0]
+		remaining = remaining[1:]
+
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			if len(resolved) == 0 {
+				return fmt.Errorf("symlink %q resolves outside destination", entryRelPath)
+			}
+			resolved = resolved[:len(resolved)-1]
+			continue
+		}
+
+		resolved = append(resolved, part)
+		candidate := filepath.Join(resolved...)
+		info, err := root.Lstat(candidate)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+				continue
+			}
+			return fmt.Errorf("inspect symlink path %q via %q: %w", entryRelPath, candidate, err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		// Pop the symlink component itself so its target resolves relative to its parent directory.
+		resolved = resolved[:len(resolved)-1]
+
+		linksFollowed++
+		if linksFollowed > maxSymlinkHops {
+			return fmt.Errorf("symlink %q exceeds maximum dereference depth (%d)", entryRelPath, maxSymlinkHops)
+		}
+		target, err := root.Readlink(candidate)
+		if err != nil {
+			return fmt.Errorf("read symlink %q: %w", candidate, err)
+		}
+		if len(target) > maxSymlinkTargetBytes {
+			return fmt.Errorf("symlink target too long for %q", entryRelPath)
+		}
+		if target == "" || strings.ContainsRune(target, '\x00') {
+			return fmt.Errorf("invalid symlink target for %q", entryRelPath)
+		}
+		normalized := strings.ReplaceAll(target, "\\", "/")
+		if strings.HasPrefix(normalized, "/") || filepath.IsAbs(target) || filepath.VolumeName(target) != "" || hasWindowsDrivePrefix(normalized) {
+			return fmt.Errorf("symlink %q resolves to absolute target %q", entryRelPath, target)
+		}
+
+		remaining = slices.Concat(splitSlashComponents(normalized), remaining)
+	}
+
+	return nil
+}
+
+func splitSlashComponents(p string) []string {
+	var parts []string
+	for part := range strings.SplitSeq(p, "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		parts = append(parts, part)
+	}
+	return parts
 }
 
 func copyLimitedFile(root *os.Root, relPath string, perm os.FileMode, src io.Reader, totalBytes *int64, maxBytes int64) error {
@@ -501,8 +586,10 @@ func extractZipWithLimits(zipPath, destDir string, maxBytes int64, maxEntries in
 	defer zr.Close()
 
 	var (
-		entries    int
-		totalBytes int64
+		entries         int
+		totalBytes      int64
+		createdSymlinks []string
+		seenSymlinks    = make(map[string]struct{})
 	)
 	for _, f := range zr.File {
 		entries++
@@ -541,9 +628,6 @@ func extractZipWithLimits(zipPath, destDir string, maxBytes int64, maxEntries in
 			if err != nil {
 				return err
 			}
-			if len(linkBytes) > maxSymlinkTargetBytes {
-				return fmt.Errorf("symlink target too long for %q", f.Name)
-			}
 			validatedTarget, err := validateSymlinkTarget(realDest, destDir, relPath, string(linkBytes))
 			if err != nil {
 				return err
@@ -551,6 +635,10 @@ func extractZipWithLimits(zipPath, destDir string, maxBytes int64, maxEntries in
 			_ = root.Remove(relPath)
 			if err := root.Symlink(validatedTarget, relPath); err != nil {
 				return err
+			}
+			if _, ok := seenSymlinks[relPath]; !ok {
+				seenSymlinks[relPath] = struct{}{}
+				createdSymlinks = append(createdSymlinks, relPath)
 			}
 			continue
 		}
@@ -567,7 +655,7 @@ func extractZipWithLimits(zipPath, destDir string, maxBytes int64, maxEntries in
 			return copyErr
 		}
 	}
-	return nil
+	return verifyExtractedSymlinks(root, createdSymlinks)
 }
 
 func extractTarGz(tarGzPath, destDir string) error {
@@ -599,13 +687,15 @@ func extractTarGzWithLimits(tarGzPath, destDir string, maxBytes int64, maxEntrie
 	tr := tar.NewReader(gzr)
 
 	var (
-		entries    int
-		totalBytes int64
+		entries         int
+		totalBytes      int64
+		createdSymlinks []string
+		seenSymlinks    = make(map[string]struct{})
 	)
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			break
 		}
 		if err != nil {
 			return err
@@ -646,6 +736,10 @@ func extractTarGzWithLimits(tarGzPath, destDir string, maxBytes int64, maxEntrie
 			if err := root.Symlink(validatedTarget, relPath); err != nil {
 				return err
 			}
+			if _, ok := seenSymlinks[relPath]; !ok {
+				seenSymlinks[relPath] = struct{}{}
+				createdSymlinks = append(createdSymlinks, relPath)
+			}
 		case tar.TypeReg:
 			if relPath == "." {
 				return fmt.Errorf("archive entry cannot overwrite destination root: %q", hdr.Name)
@@ -665,6 +759,7 @@ func extractTarGzWithLimits(tarGzPath, destDir string, maxBytes int64, maxEntrie
 			return fmt.Errorf("unsupported tar entry type %q for %q", hdr.Typeflag, hdr.Name)
 		}
 	}
+	return verifyExtractedSymlinks(root, createdSymlinks)
 }
 
 func unwrapSingleTopDir(unpackDir string) (string, error) {
