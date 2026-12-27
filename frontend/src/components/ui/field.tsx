@@ -44,11 +44,7 @@ const FieldContext = createContext<FieldContextValue | null>(null);
 const FieldControlRegisteredContext = createContext<boolean>(false);
 
 function FieldControlScope({ children }: { children: React.ReactNode }) {
-  return (
-    <FieldControlRegisteredContext.Provider value={true}>
-      {children}
-    </FieldControlRegisteredContext.Provider>
-  );
+  return <FieldControlRegisteredContext value={true}>{children}</FieldControlRegisteredContext>;
 }
 
 function useFieldDescribedBy(explicit?: string): string | undefined {
@@ -62,12 +58,13 @@ function useFieldControl(options: UseFieldControlOptions = {}): UseFieldControlR
   const token = useId();
   const mode = options.mode ?? 'htmlFor';
   const labelable = mode !== 'aria-labelledby';
+  const registerControl = field?.registerControl;
   const registeredId = options.id ?? field?.controlId;
 
   useLayoutEffect(() => {
-    if (!field || alreadyRegistered || !registeredId) return;
-    return field.registerControl(token, registeredId, labelable);
-  }, [field, alreadyRegistered, token, registeredId, labelable]);
+    if (!registerControl || alreadyRegistered || !registeredId) return;
+    return registerControl(token, registeredId, labelable);
+  }, [registerControl, alreadyRegistered, token, registeredId, labelable]);
 
   if (alreadyRegistered) {
     return {
@@ -219,7 +216,7 @@ function Field({
   );
 
   return (
-    <FieldContext.Provider value={contextValue}>
+    <FieldContext value={contextValue}>
       <div
         role="group"
         data-slot="field"
@@ -229,7 +226,7 @@ function Field({
       >
         {children}
       </div>
-    </FieldContext.Provider>
+    </FieldContext>
   );
 }
 
@@ -246,12 +243,13 @@ function FieldContent({ className, ...props }: React.ComponentProps<'div'>) {
 function FieldLabel({ className, id, htmlFor, ...props }: React.ComponentProps<typeof Label>) {
   const field = useContext(FieldContext);
   const autoSuffix = useId();
+  const registerLabel = field?.registerLabel;
   const resolvedId = id ?? (field ? `${field.defaultLabelId}${autoSuffix}` : undefined);
 
   useLayoutEffect(() => {
-    if (!field || !resolvedId) return;
-    return field.registerLabel(resolvedId);
-  }, [field, resolvedId]);
+    if (!registerLabel || !resolvedId) return;
+    return registerLabel(resolvedId);
+  }, [registerLabel, resolvedId]);
 
   const resolvedHtmlFor = resolveFieldLabelHtmlFor(htmlFor, field?.associatedControlId);
 
@@ -286,12 +284,13 @@ function FieldTitle({ className, ...props }: React.ComponentProps<'div'>) {
 function FieldDescription({ className, id, ...props }: React.ComponentProps<'p'>) {
   const field = useContext(FieldContext);
   const autoSuffix = useId();
+  const registerDescription = field?.registerDescription;
   const resolvedId = id ?? (field ? `${field.defaultDescriptionId}${autoSuffix}` : undefined);
 
   useLayoutEffect(() => {
-    if (!field || !resolvedId) return;
-    return field.registerDescription(resolvedId);
-  }, [field, resolvedId]);
+    if (!registerDescription || !resolvedId) return;
+    return registerDescription(resolvedId);
+  }, [registerDescription, resolvedId]);
 
   return (
     <p
@@ -348,6 +347,7 @@ function FieldError({
 }) {
   const field = useContext(FieldContext);
   const autoSuffix = useId();
+  const registerError = field?.registerError;
   const resolvedId = id ?? (field ? `${field.defaultErrorId}${autoSuffix}` : undefined);
 
   const content = useMemo(() => {
@@ -372,10 +372,12 @@ function FieldError({
     );
   }, [children, errors]);
 
+  const hasContent = Boolean(content);
+
   useLayoutEffect(() => {
-    if (!field || !resolvedId || !content) return;
-    return field.registerError(resolvedId);
-  }, [field, resolvedId, content]);
+    if (!registerError || !resolvedId || !hasContent) return;
+    return registerError(resolvedId);
+  }, [registerError, resolvedId, hasContent]);
 
   if (!content) {
     return null;
