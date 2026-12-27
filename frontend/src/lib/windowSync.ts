@@ -42,6 +42,7 @@ import {
   postSyncMessage,
   subscribeSyncMessages,
   THEME_STORAGE_KEY,
+  type ControlHubTarget,
   type ThemeMode,
 } from '@/lib/windowSyncCore';
 
@@ -51,6 +52,7 @@ export {
   subscribeSyncMessages,
   normalizeThemeMode,
   THEME_STORAGE_KEY,
+  type ControlHubTarget,
   type SyncMessage,
   type ThemeMode,
 } from '@/lib/windowSyncCore';
@@ -505,13 +507,15 @@ export function openSiteInNewTab(siteId: string, tab?: SiteTab): void {
 
 export async function focusControlHubWindow(
   desktopMode?: boolean,
-  target?: { tab: 'settings'; settingsTab?: string }
+  target?: ControlHubTarget
 ): Promise<void> {
   if (target) {
     postSyncMessage({
       type: 'navigate-control-hub',
       tab: target.tab,
+      groupId: target.groupId,
       settingsTab: target.settingsTab,
+      action: target.action,
     });
   }
   if (desktopMode) {
@@ -525,8 +529,9 @@ export async function focusControlHubWindow(
   const nextUrl = target
     ? buildHubRouteUrl({
         tab: target.tab,
-        groupId: null,
+        groupId: target.groupId ?? null,
         settingsTab: isSettingsTab(target.settingsTab) ? target.settingsTab : 'appearance',
+        ...(target.action ? { action: target.action } : {}),
       })
     : '/';
   const currentUrl = `${window.location.pathname}${window.location.search}`;

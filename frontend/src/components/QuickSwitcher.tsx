@@ -4,25 +4,38 @@ import {
   Activity01Icon,
   ArrowUpRight01Icon,
   Audit02Icon,
+  BinocularsIcon,
+  CodeIcon,
   CommandLineIcon,
+  CpuIcon,
+  Database01Icon,
   Database02Icon,
   Folder01Icon,
+  Globe02Icon,
   Home01Icon,
   McpServerIcon,
+  PlusSignIcon,
   PuzzleIcon,
   Radar01Icon,
+  RefreshIcon,
   Route01Icon,
   Search01Icon,
   Settings01Icon,
   TestTube01Icon,
   VenetianMaskIcon,
+  Wifi01Icon,
 } from '@hugeicons/core-free-icons';
 
 import type { HubTab } from '@/lib/hubRoute';
 import { EmptyState } from '@/components/empty/EmptyState';
 import { useI18n, type TranslateFn } from '@/lib/i18n';
+import {
+  filterQuickGroups,
+  getEligibleSiteTabs,
+  matchesSiteToolQuery,
+} from '@/lib/quickSwitcherHelpers';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
-import { buildGroupPathMap, flattenGroupOptions } from '@/lib/siteGroups';
+import { buildGroupPathMap } from '@/lib/siteGroups';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -39,48 +52,95 @@ interface Props {
   onEnterSite: (site: Site, tab?: SiteTab) => void;
   onSelectGroup: (groupId: string) => void;
   onSwitchHubTab: (tab: HubTab) => void;
+  currentSite?: Site | null;
+  currentSiteTab?: SiteTab;
+  currentSiteCachedMode?: boolean;
+  currentSiteGateActive?: boolean;
+  onSelectCurrentSiteTab?: (tab: SiteTab) => void;
+  onNewSite?: () => void;
+  onGenerateArtifact?: () => void;
+  onOpenSiteSettings?: () => void;
+  onOpenConnectionInspector?: () => void;
+  onRefreshSiteStatus?: () => void;
 }
 
 interface SiteQuickTool {
   tab: SiteTab;
   label: string;
+  openLabel: string;
   icon: typeof Activity01Icon;
   testId?: string;
 }
 
-function buildSiteQuickTools(st: Site, t: TranslateFn): SiteQuickTool[] {
-  const canFiles =
-    !st.archived_at &&
-    Boolean(st.endpoint) &&
-    st.credential_bound &&
-    st.status !== 'pending_deploy';
-  const tools: SiteQuickTool[] = [
-    { tab: 'diagnostics', label: t('quick.open_diagnostics'), icon: Activity01Icon },
-  ];
-  if (canFiles && st.runtime !== 'asp') {
-    tools.push(
-      { tab: 'files', label: t('quick.open_files'), icon: Folder01Icon },
-      { tab: 'terminal', label: t('quick.open_terminal'), icon: CommandLineIcon }
-    );
+interface QuickActionItem {
+  id: string;
+  label: string;
+  keywords: readonly string[];
+  icon: typeof Activity01Icon;
+  run: () => void;
+}
+
+const SITE_TAB_ICON: Readonly<Record<SiteTab, typeof Activity01Icon>> = {
+  diagnostics: Activity01Icon,
+  files: Folder01Icon,
+  terminal: CommandLineIcon,
+  database: Database02Icon,
+  portscan: Radar01Icon,
+  procnet: CpuIcon,
+  http_repeater: Globe02Icon,
+  recon: BinocularsIcon,
+  container: Database01Icon,
+  java_exec: CodeIcon,
+  java_inspector: Activity01Icon,
+  plugins: PuzzleIcon,
+};
+
+function getSiteTabLabels(tab: SiteTab, t: TranslateFn): { label: string; openLabel: string } {
+  switch (tab) {
+    case 'diagnostics':
+      return { label: t('nav.diagnostics'), openLabel: t('quick.open_diagnostics') };
+    case 'files':
+      return { label: t('nav.files'), openLabel: t('quick.open_files') };
+    case 'terminal':
+      return { label: t('nav.terminal'), openLabel: t('quick.open_terminal') };
+    case 'database':
+      return { label: t('nav.database'), openLabel: t('quick.open_database') };
+    case 'portscan':
+      return { label: t('nav.portscan'), openLabel: t('quick.open_portscan') };
+    case 'procnet':
+      return { label: t('nav.procnet'), openLabel: t('quick.open_procnet') };
+    case 'http_repeater':
+      return { label: t('nav.http_repeater'), openLabel: t('quick.open_http_repeater') };
+    case 'recon':
+      return { label: t('nav.recon'), openLabel: t('quick.open_recon') };
+    case 'container':
+      return { label: t('nav.container'), openLabel: t('quick.open_container') };
+    case 'java_exec':
+      return { label: t('nav.java_exec'), openLabel: t('quick.open_java_exec') };
+    case 'java_inspector':
+      return { label: t('nav.java_inspector'), openLabel: t('quick.open_java_inspector') };
+    case 'plugins':
+      return { label: t('nav.plugins'), openLabel: t('quick.open_plugins') };
   }
-  if (canFiles) {
-    tools.push(
-      {
-        tab: 'recon',
-        label: t('quick.open_recon'),
-        icon: Radar01Icon,
-        testId: `quick-open-recon-${st.id}`,
-      },
-      {
-        tab: 'database',
-        label: t('quick.open_database'),
-        icon: Database02Icon,
-        testId: `quick-open-db-${st.id}`,
-      },
-      { tab: 'plugins', label: t('quick.open_plugins'), icon: PuzzleIcon }
-    );
-  }
-  return tools;
+}
+
+function getSiteToolTestId(siteId: string, tab: SiteTab): string | undefined {
+  if (tab === 'recon') return `quick-open-recon-${siteId}`;
+  if (tab === 'database') return `quick-open-db-${siteId}`;
+  return undefined;
+}
+
+function buildSiteQuickTools(st: Site, t: TranslateFn, cachedMode = false): SiteQuickTool[] {
+  return getEligibleSiteTabs(st, cachedMode).map((tab) => {
+    const { label, openLabel } = getSiteTabLabels(tab, t);
+    return {
+      tab,
+      label,
+      openLabel,
+      icon: SITE_TAB_ICON[tab],
+      testId: getSiteToolTestId(st.id, tab),
+    };
+  });
 }
 
 export const QuickSwitcher: React.FC<Props> = ({
@@ -92,6 +152,15 @@ export const QuickSwitcher: React.FC<Props> = ({
   onEnterSite,
   onSelectGroup,
   onSwitchHubTab,
+  currentSite,
+  currentSiteCachedMode = false,
+  currentSiteGateActive = false,
+  onSelectCurrentSiteTab,
+  onNewSite,
+  onGenerateArtifact,
+  onOpenSiteSettings,
+  onOpenConnectionInspector,
+  onRefreshSiteStatus,
 }) => {
   const { t } = useI18n();
   const defaultGroupLabel = t('groups.default_name');
@@ -118,34 +187,117 @@ export const QuickSwitcher: React.FC<Props> = ({
     [groups, defaultGroupLabel]
   );
 
+  const currentSiteTools = useMemo(() => {
+    if (!currentSite || currentSiteGateActive) return [];
+    const tools = buildSiteQuickTools(currentSite, t, currentSiteCachedMode);
+    const q = query.trim();
+    if (!q) return tools;
+    return tools.filter((tool) => matchesSiteToolQuery(tool.tab, tool.label, tool.openLabel, q));
+  }, [currentSite, currentSiteCachedMode, currentSiteGateActive, query, t]);
+
+  const allSiteToolsById = useMemo(() => {
+    const map = new Map<string, SiteQuickTool[]>();
+    for (const st of sites) {
+      map.set(st.id, buildSiteQuickTools(st, t));
+    }
+    return map;
+  }, [sites, t]);
+
   const filteredSites = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return sites;
-    return sites.filter((s) => {
+    const candidates = currentSite ? sites.filter((s) => s.id !== currentSite.id) : sites;
+    if (!q) return candidates;
+    return candidates.filter((s) => {
       const gPath = (
         groupPathById.get(s.group_id) ||
         (s.group_id === DEFAULT_GROUP_ID ? defaultGroupLabel : s.group_name) ||
         ''
       ).toLowerCase();
-      return (
+      if (
         s.name.toLowerCase().includes(q) ||
         s.id.toLowerCase().includes(q) ||
         s.runtime.toLowerCase().includes(q) ||
         gPath.includes(q) ||
         (s.endpoint || '').toLowerCase().includes(q)
-      );
+      ) {
+        return true;
+      }
+      const tools = allSiteToolsById.get(s.id) ?? [];
+      return tools.some((tool) => matchesSiteToolQuery(tool.tab, tool.label, tool.openLabel, q));
     });
-  }, [sites, query, groupPathById, defaultGroupLabel]);
+  }, [sites, currentSite, query, groupPathById, defaultGroupLabel, allSiteToolsById]);
 
-  const filteredGroups = useMemo(() => {
-    const allOpts = flattenGroupOptions(groups, {
-      includeDefault: true,
-      defaultLabel: defaultGroupLabel,
-    });
+  const quickActions = useMemo<QuickActionItem[]>(() => {
+    const items: QuickActionItem[] = [];
+    if (onNewSite) {
+      items.push({
+        id: 'new-site',
+        label: t('quick.action_new_site'),
+        keywords: ['new site', 'create site', 'add site', 'onboard'],
+        icon: PlusSignIcon,
+        run: onNewSite,
+      });
+    }
+    if (onGenerateArtifact) {
+      items.push({
+        id: 'generate-artifact',
+        label: t('quick.action_generate_artifact'),
+        keywords: ['generate artifact', 'generator', 'payload', 'connector', 'script'],
+        icon: TestTube01Icon,
+        run: onGenerateArtifact,
+      });
+    }
+    if (currentSite && onOpenSiteSettings) {
+      items.push({
+        id: 'site-settings',
+        label: t('quick.action_site_settings'),
+        keywords: ['site settings', 'settings', 'config', 'connection settings'],
+        icon: Settings01Icon,
+        run: onOpenSiteSettings,
+      });
+    }
+    if (currentSite && onOpenConnectionInspector) {
+      items.push({
+        id: 'connection-inspector',
+        label: t('quick.action_connection_inspector'),
+        keywords: ['connection inspector', 'inspector', 'status', 'transport', 'proxy'],
+        icon: Wifi01Icon,
+        run: onOpenConnectionInspector,
+      });
+    }
+    if (currentSite && onRefreshSiteStatus) {
+      items.push({
+        id: 'refresh-status',
+        label: t('quick.action_refresh_status'),
+        keywords: ['refresh status', 'reload', 'probe', 'test connection'],
+        icon: RefreshIcon,
+        run: onRefreshSiteStatus,
+      });
+    }
+    return items;
+  }, [
+    currentSite,
+    onGenerateArtifact,
+    onNewSite,
+    onOpenConnectionInspector,
+    onOpenSiteSettings,
+    onRefreshSiteStatus,
+    t,
+  ]);
+
+  const filteredActions = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return allOpts.length > 1 ? allOpts : [];
-    return allOpts.filter((g) => g.pathLabel.toLowerCase().includes(q));
-  }, [groups, query, defaultGroupLabel]);
+    if (!q) return quickActions;
+    return quickActions.filter(
+      (action) =>
+        action.label.toLowerCase().includes(q) || action.keywords.some((kw) => kw.includes(q))
+    );
+  }, [quickActions, query]);
+
+  const filteredGroups = useMemo(
+    () => filterQuickGroups(groups, defaultGroupLabel, query),
+    [groups, defaultGroupLabel, query]
+  );
 
   const navItems = useMemo<Array<{ id: HubTab; label: string; icon: typeof Home01Icon }>>(
     () => [
@@ -166,6 +318,20 @@ export const QuickSwitcher: React.FC<Props> = ({
     return navItems.filter((n) => n.label.toLowerCase().includes(q));
   }, [navItems, query]);
 
+  const selectCurrentSiteTool = (tab: SiteTab) => {
+    onOpenChange(false);
+    if (onSelectCurrentSiteTab) {
+      onSelectCurrentSiteTab(tab);
+    } else if (currentSite) {
+      onEnterSite(currentSite, tab);
+    }
+  };
+
+  const runAction = (action: QuickActionItem) => {
+    onOpenChange(false);
+    action.run();
+  };
+
   const selectSite = (site: Site, tab?: SiteTab) => {
     onOpenChange(false);
     onEnterSite(site, tab);
@@ -181,15 +347,15 @@ export const QuickSwitcher: React.FC<Props> = ({
     onSwitchHubTab(tab);
   };
 
-  const siteToolsById = useMemo(() => {
-    const map = new Map<string, SiteQuickTool[]>();
-    for (const st of filteredSites) {
-      map.set(st.id, buildSiteQuickTools(st, t));
-    }
-    return map;
-  }, [filteredSites, t]);
-
   const flatActions: Array<{ key: string; site?: Site; run: () => void }> = [
+    ...currentSiteTools.map((tool) => ({
+      key: `current-tool:${tool.tab}`,
+      run: () => selectCurrentSiteTool(tool.tab),
+    })),
+    ...filteredActions.map((action) => ({
+      key: `action:${action.id}`,
+      run: () => runAction(action),
+    })),
     ...filteredSites.map((st) => ({ key: `site:${st.id}`, site: st, run: () => selectSite(st) })),
     ...filteredGroups.map((g) => ({ key: `group:${g.id}`, run: () => selectGroup(g.id) })),
     ...filteredNav.map((item) => ({ key: `nav:${item.id}`, run: () => selectNav(item.id) })),
@@ -201,7 +367,7 @@ export const QuickSwitcher: React.FC<Props> = ({
   const activeKey = activeEntry?.key ?? '';
   const activeOptionId = activeKey ? `quick-switcher-option-${activeKey}` : undefined;
   const activeSite = activeEntry?.site;
-  const activeSiteTools = activeSite ? (siteToolsById.get(activeSite.id) ?? []) : [];
+  const activeSiteTools = activeSite ? (allSiteToolsById.get(activeSite.id) ?? []) : [];
 
   useEffect(() => {
     setActiveSubToolIndex(-1);
@@ -260,9 +426,28 @@ export const QuickSwitcher: React.FC<Props> = ({
     buttons[nextIdx]?.focus();
   }
 
+  const renderTrailingIndicator = (isActive: boolean) =>
+    isActive ? (
+      <span aria-hidden="true" className="shrink-0 font-mono text-xs text-muted-foreground">
+        ↵
+      </span>
+    ) : (
+      <HugeiconsIcon
+        icon={ArrowUpRight01Icon}
+        strokeWidth={2}
+        className="size-4 shrink-0 text-muted-foreground"
+      />
+    );
+
+  const currentSiteHeading = currentSite ? t('quick.current_site', { name: currentSite.name }) : '';
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent scrollable={false} className="sm:max-w-lg" data-testid="quick-switcher-modal">
+      <DialogContent
+        scrollable={false}
+        className="gap-3 sm:max-w-lg"
+        data-testid="quick-switcher-modal"
+      >
         <DialogHeader>
           <DialogTitle>{t('quick.title')}</DialogTitle>
         </DialogHeader>
@@ -287,12 +472,96 @@ export const QuickSwitcher: React.FC<Props> = ({
         </InputGroup>
 
         <ScrollArea
-          className="max-h-80"
+          className="max-h-96"
           viewportRef={listRef}
           viewportClassName="flex flex-col gap-4 pr-4"
           viewportProps={{ id: 'quick-switcher-listbox', role: 'listbox' }}
           groupSelector="[data-scroll-group]"
         >
+          {currentSite && currentSiteTools.length > 0 && (
+            <div
+              data-scroll-group={currentSiteHeading}
+              data-testid="quick-switcher-current-site-section"
+              className="flex flex-col gap-1"
+            >
+              <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
+                {currentSiteHeading}
+              </div>
+              {currentSiteTools.map((tool) => {
+                const itemKey = `current-tool:${tool.tab}`;
+                const isActive = activeKey === itemKey;
+                return (
+                  <button
+                    key={tool.tab}
+                    id={`quick-switcher-option-${itemKey}`}
+                    role="option"
+                    aria-selected={isActive}
+                    data-quick-active={isActive ? 'true' : undefined}
+                    data-testid={`quick-current-tool-${tool.tab}`}
+                    type="button"
+                    className={cn(
+                      'flex items-center justify-between gap-2 rounded-md px-2 py-2 text-left text-xs transition-colors hover:bg-muted/60',
+                      isActive && 'bg-muted/80'
+                    )}
+                    onClick={() => selectCurrentSiteTool(tool.tab)}
+                  >
+                    <span className="flex min-w-0 flex-1 items-center gap-2 font-medium text-foreground">
+                      <HugeiconsIcon
+                        icon={tool.icon}
+                        strokeWidth={2}
+                        className="size-4 shrink-0 text-muted-foreground"
+                      />
+                      <span className="min-w-0 truncate">{tool.label}</span>
+                    </span>
+                    {renderTrailingIndicator(isActive)}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {filteredActions.length > 0 && (
+            <div
+              data-scroll-group={t('quick.actions')}
+              data-testid="quick-switcher-actions-section"
+              className="flex flex-col gap-1"
+            >
+              <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
+                {t('quick.actions')}
+              </div>
+              {filteredActions.map((action) => {
+                const itemKey = `action:${action.id}`;
+                const isActive = activeKey === itemKey;
+                return (
+                  <button
+                    key={action.id}
+                    id={`quick-switcher-option-${itemKey}`}
+                    role="option"
+                    aria-selected={isActive}
+                    data-quick-active={isActive ? 'true' : undefined}
+                    data-testid={`quick-action-${action.id}`}
+                    type="button"
+                    className={cn(
+                      'flex items-center justify-between gap-2 rounded-md px-2 py-2 text-left text-xs transition-colors hover:bg-muted/60',
+                      isActive && 'bg-muted/80'
+                    )}
+                    onClick={() => runAction(action)}
+                  >
+                    <span className="flex min-w-0 flex-1 items-center gap-2 font-medium text-foreground">
+                      <HugeiconsIcon
+                        icon={action.icon}
+                        strokeWidth={2}
+                        className="size-4 shrink-0 text-muted-foreground"
+                      />
+                      <span className="min-w-0 truncate">{action.label}</span>
+                    </span>
+                    {renderTrailingIndicator(isActive)}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {filteredSites.length > 0 && (
             <div data-scroll-group={t('nav.sites')} className="flex flex-col gap-1">
               <TooltipGroup side="top" sideOffset={4} className="flex flex-col gap-1">
@@ -301,7 +570,7 @@ export const QuickSwitcher: React.FC<Props> = ({
                 </div>
                 {filteredSites.map((st) => {
                   const isOpen = openSiteIds.has(st.id);
-                  const tools = siteToolsById.get(st.id) ?? [];
+                  const tools = allSiteToolsById.get(st.id) ?? [];
                   const groupLabel =
                     groupPathById.get(st.group_id) ||
                     (st.group_id === DEFAULT_GROUP_ID ? defaultGroupLabel : st.group_name);
@@ -315,29 +584,32 @@ export const QuickSwitcher: React.FC<Props> = ({
                       aria-selected={isActive}
                       data-quick-active={isActive ? 'true' : undefined}
                       className={cn(
-                        'flex min-w-0 items-center justify-between gap-2 rounded-md px-2 py-2 transition-colors hover:bg-muted/60',
+                        'flex min-w-0 flex-col gap-2 rounded-md px-2 py-2 transition-colors hover:bg-muted/60',
                         isActive && 'bg-muted/80'
                       )}
                     >
                       <button
                         type="button"
-                        className="flex min-w-0 flex-1 flex-col items-start overflow-hidden text-left"
+                        className="flex w-full min-w-0 flex-col items-start overflow-hidden text-left"
                         onClick={() => selectSite(st)}
                       >
-                        <div className="flex w-full min-w-0 items-center gap-2">
-                          {isOpen && (
-                            <span
-                              aria-hidden="true"
-                              className="size-2 shrink-0 rounded-full bg-primary"
-                            />
-                          )}
-                          <span className="min-w-0 truncate font-medium text-foreground">
-                            {st.name}
-                          </span>
-                          <span className="max-w-36 shrink-0 truncate text-2xs text-muted-foreground">
-                            {getRuntimeMeta(st.runtime, t).label}
-                            {groupLabel ? ` · ${groupLabel}` : ''}
-                          </span>
+                        <div className="flex w-full min-w-0 items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-1 items-center gap-2">
+                            {isOpen && (
+                              <span
+                                aria-hidden="true"
+                                className="size-2 shrink-0 rounded-full bg-primary"
+                              />
+                            )}
+                            <span className="min-w-0 truncate font-medium text-foreground">
+                              {st.name}
+                            </span>
+                            <span className="max-w-36 shrink-0 truncate text-2xs text-muted-foreground">
+                              {getRuntimeMeta(st.runtime, t).label}
+                              {groupLabel ? ` · ${groupLabel}` : ''}
+                            </span>
+                          </div>
+                          {renderTrailingIndicator(isActive)}
                         </div>
                         <span className="w-full min-w-0 truncate font-mono text-2xs text-muted-foreground">
                           {st.endpoint || st.id}
@@ -346,15 +618,15 @@ export const QuickSwitcher: React.FC<Props> = ({
 
                       <TooltipGroupStrip
                         data-quick-subtools="true"
-                        className="flex shrink-0 items-center gap-1"
+                        className="flex flex-wrap items-center gap-1"
                       >
                         {tools.map((tool, toolIdx) => {
                           const isSubToolActive = isActive && activeSubToolIndex === toolIdx;
                           return (
-                            <TooltipLabel key={tool.tab} content={tool.label}>
+                            <TooltipLabel key={tool.tab} content={tool.openLabel}>
                               <button
                                 type="button"
-                                aria-label={tool.label}
+                                aria-label={tool.openLabel}
                                 data-testid={tool.testId}
                                 data-quick-subtool-active={isSubToolActive ? 'true' : undefined}
                                 className={cn(
@@ -383,7 +655,11 @@ export const QuickSwitcher: React.FC<Props> = ({
           )}
 
           {filteredGroups.length > 0 && (
-            <div data-scroll-group={t('nav.groups')} className="flex flex-col gap-1">
+            <div
+              data-scroll-group={t('nav.groups')}
+              data-testid="quick-switcher-groups-section"
+              className="flex flex-col gap-1"
+            >
               <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
                 {t('nav.groups')}
               </div>
@@ -412,11 +688,7 @@ export const QuickSwitcher: React.FC<Props> = ({
                       />
                       <span className="min-w-0 truncate">{g.pathLabel}</span>
                     </span>
-                    <HugeiconsIcon
-                      icon={ArrowUpRight01Icon}
-                      strokeWidth={2}
-                      className="size-4 shrink-0 text-muted-foreground"
-                    />
+                    {renderTrailingIndicator(isActive)}
                   </button>
                 );
               })}
@@ -453,18 +725,16 @@ export const QuickSwitcher: React.FC<Props> = ({
                       />
                       <span className="min-w-0 truncate">{item.label}</span>
                     </span>
-                    <HugeiconsIcon
-                      icon={ArrowUpRight01Icon}
-                      strokeWidth={2}
-                      className="size-4 shrink-0 text-muted-foreground"
-                    />
+                    {renderTrailingIndicator(isActive)}
                   </button>
                 );
               })}
             </div>
           )}
 
-          {filteredSites.length === 0 &&
+          {currentSiteTools.length === 0 &&
+            filteredActions.length === 0 &&
+            filteredSites.length === 0 &&
             filteredGroups.length === 0 &&
             filteredNav.length === 0 && (
               <EmptyState
@@ -475,6 +745,21 @@ export const QuickSwitcher: React.FC<Props> = ({
               />
             )}
         </ScrollArea>
+
+        <div className="-mx-4 -mb-4 flex items-center gap-4 border-t border-border/60 bg-muted/30 px-4 py-2 text-2xs text-muted-foreground">
+          <span>
+            <strong className="font-medium text-foreground/80">{t('quick.hint_up_down')}</strong>{' '}
+            {t('quick.hint_navigate')}
+          </span>
+          <span>
+            <strong className="font-medium text-foreground/80">{t('quick.hint_enter')}</strong>{' '}
+            {t('quick.hint_open')}
+          </span>
+          <span>
+            <strong className="font-medium text-foreground/80">{t('quick.hint_esc')}</strong>{' '}
+            {t('quick.hint_close')}
+          </span>
+        </div>
       </DialogContent>
     </Dialog>
   );

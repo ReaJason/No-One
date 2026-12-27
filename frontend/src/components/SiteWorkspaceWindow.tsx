@@ -25,6 +25,7 @@ import {
   Link01Icon,
   PuzzleIcon,
   Radar01Icon,
+  Search01Icon,
   Settings01Icon,
   Wifi01Icon,
 } from '@hugeicons/core-free-icons';
@@ -56,6 +57,7 @@ import type {
   JavaInspectorPanelId,
 } from '@/types';
 import { DeferredSiteConfigModal as SiteConfigModal } from '@/components/DeferredSiteConfigModal';
+import { QuickSwitcher } from '@/components/QuickSwitcher';
 import { ConnectionInspectorPopover } from '@/components/sites/ConnectionInspectorPopover';
 import { formatTransportLabel } from '@/components/sites/siteBadges';
 import { UpdateHeaderButton } from '@/components/UpdateHeaderButton';
@@ -117,6 +119,7 @@ import {
 } from '@/components/ui/notifications';
 import { syncUpdateStatusFromServer } from '@/lib/appUpdateStore';
 import { listCachedDirs } from '@/lib/fsCache';
+import type { HubTab } from '@/lib/hubRoute';
 import { isEditableKeyboardTarget } from '@/lib/keyboard';
 import { useI18n, type TranslateFn } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
@@ -125,6 +128,8 @@ import { hasTrafficProfileDrift, shortContractHash } from '@/lib/trafficProfile'
 import {
   buildSiteWindowUrl,
   focusControlHubWindow,
+  openSiteInNewTab,
+  openSiteManagementWindow,
   postSyncMessage,
   subscribeSyncMessages,
   useSyncedAppearance,
@@ -452,6 +457,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const [cacheSummary, setCacheSummary] = useState<SiteCacheSummary | null>(null);
   const [groups, setGroups] = useState<SiteGroup[]>([]);
   const [allSites, setAllSites] = useState<Site[]>([]);
+  const [openSiteIds, setOpenSiteIds] = useState<Set<string>>(() => new Set([siteId]));
+  const [quickOpen, setQuickOpen] = useState(false);
+  const quickDataFetchSeqRef = useRef(0);
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -969,11 +977,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       const seq = ++fetchSeqRef.current;
       if (!silent) setRefreshing(true);
       try {
-        const [siteRes, wsRes, grpRes, sitesRes, cacheRes] = await Promise.all([
+        const [siteRes, wsRes, cacheRes] = await Promise.all([
           api.getSite(siteId),
           api.getWorkspace(),
-          api.listGroups().catch(() => ({ groups: [] as SiteGroup[] })),
-          api.listSites(true).catch(() => ({ sites: [] as Site[] })),
           api
             .getSiteCacheSummary(siteId)
             .catch(() => ({ summary: null as SiteCacheSummary | null })),
@@ -984,8 +990,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         const loaded = siteRes.site;
         setSite(loaded);
         setCacheSummary(cacheRes.summary);
-        setGroups(grpRes.groups || []);
-        setAllSites(sitesRes.sites || []);
         setWorkspace(wsRes);
         void syncUpdateStatusFromServer();
         setSiteDeleted(false);
@@ -1463,6 +1467,106 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     }
   }, [runLiveProbe, site]);
 
+  const refreshQuickSwitcherData = useCallback(async () => {
+    const seq = ++quickDataFetchSeqRef.current;
+    const [grpRes, sitesRes, winRes] = await Promise.all([
+      api.listGroups().catch(() => ({ groups: [] as SiteGroup[] })),
+      api.listSites(true).catch(() => ({ sites: [] as Site[] })),
+      workspace?.desktop_mode ? api.listWindows().catch(() => null) : Promise.resolve(null),
+    ]);
+    if (seq !== quickDataFetchSeqRef.current) return;
+    setGroups(grpRes.groups || []);
+    setAllSites(sitesRes.sites || []);
+    if (winRes?.desktop_mode) {
+      const nextOpen = new Set(winRes.open_site_ids || []);
+      nextOpen.add(siteId);
+      setOpenSiteIds(nextOpen);
+    } else {
+      setOpenSiteIds(new Set([siteId]));
+    }
+  }, [siteId, workspace?.desktop_mode]);
+
+  useEffect(() => {
+    if (!quickOpen && !settingsOpen) return;
+    void refreshQuickSwitcherData();
+  }, [quickOpen, settingsOpen, refreshQuickSwitcherData]);
+
+  const handleQuickSelectCurrentSiteTab = useCallback(
+    (targetTab: SiteTab) => {
+      if (!canUseSiteTab(siteRef.current, targetTab, gateStateRef.current === 'cached')) return;
+      setInspectorOpen(false);
+      if (targetTab === 'files' && tabRef.current === 'files') {
+        handleFilesSubViewChange('browser');
+      } else {
+        switchTab(targetTab, true, targetTab === 'files' ? 'browser' : undefined);
+      }
+    },
+    [handleFilesSubViewChange, switchTab]
+  );
+
+  const handleQuickEnterSite = useCallback(
+    async (targetSite: Site, targetTab?: SiteTab) => {
+      if (targetSite.id === siteId) {
+        if (targetTab) {
+          handleQuickSelectCurrentSiteTab(targetTab);
+        }
+        return;
+      }
+      try {
+        const res = await openSiteManagementWindow(targetSite, {
+          desktopMode: workspace?.desktop_mode,
+          tab: targetTab,
+        });
+        if (res.blocked) {
+          pushToast(
+            t('sites.toast_popup_blocked', { name: targetSite.name }),
+            'error',
+            Number.POSITIVE_INFINITY,
+            {
+              label: t('sites.open_in_new_tab'),
+              onClick: () => openSiteInNewTab(targetSite.id, targetTab),
+            }
+          );
+        }
+      } catch (err) {
+        pushToast(formatErrorHint(err), 'error');
+      }
+    },
+    [handleQuickSelectCurrentSiteTab, siteId, t, workspace?.desktop_mode]
+  );
+
+  const handleQuickSelectGroup = useCallback(
+    (groupId: string) => {
+      void focusControlHubWindow(workspace?.desktop_mode, { tab: 'sites', groupId });
+    },
+    [workspace?.desktop_mode]
+  );
+
+  const handleQuickSwitchHubTab = useCallback(
+    (hubTab: HubTab) => {
+      void focusControlHubWindow(workspace?.desktop_mode, { tab: hubTab });
+    },
+    [workspace?.desktop_mode]
+  );
+
+  const handleQuickNewSite = useCallback(() => {
+    void focusControlHubWindow(workspace?.desktop_mode, { tab: 'home', action: 'new-site' });
+  }, [workspace?.desktop_mode]);
+
+  const handleQuickGenerateArtifact = useCallback(() => {
+    void focusControlHubWindow(workspace?.desktop_mode, { tab: 'generator' });
+  }, [workspace?.desktop_mode]);
+
+  const handleQuickOpenSiteSettings = useCallback(() => {
+    setInspectorOpen(false);
+    setSettingsOpen(true);
+  }, []);
+
+  const handleQuickOpenConnectionInspector = useCallback(() => {
+    setSettingsOpen(false);
+    setInspectorOpen(true);
+  }, []);
+
   const commitEnterCachedMode = useCallback(
     (keepProbingInBackground = false) => {
       if (!keepProbingInBackground) {
@@ -1792,18 +1896,33 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       );
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.defaultPrevented || pendingTabSwitch !== null) return;
+      if (e.isComposing || e.key === 'Process' || e.defaultPrevented || pendingTabSwitch !== null) {
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+        if (quickOpen) {
+          e.preventDefault();
+          setQuickOpen(false);
+          return;
+        }
+        if (settingsOpen || hasBlockingModal()) return;
+        e.preventDefault();
+        setInspectorOpen(false);
+        setQuickOpen(true);
+        return;
+      }
       const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (!mod || e.altKey || e.shiftKey) return;
 
       if (e.key === ',' && siteRef.current) {
         e.preventDefault();
+        setQuickOpen(false);
         setInspectorOpen(false);
         setSettingsOpen(true);
         return;
       }
 
-      if (settingsOpen || hasBlockingModal()) return;
+      if (quickOpen || settingsOpen || hasBlockingModal()) return;
 
       if (e.key.toLowerCase() === 'i' && siteRef.current) {
         if (isEditableKeyboardTarget(e.target)) return;
@@ -1832,7 +1951,15 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [gateActive, handleFilesSubViewChange, isMac, pendingTabSwitch, settingsOpen, switchTab]);
+  }, [
+    gateActive,
+    handleFilesSubViewChange,
+    isMac,
+    pendingTabSwitch,
+    quickOpen,
+    settingsOpen,
+    switchTab,
+  ]);
 
   const renderSidebarKbd = (shortcut: string, show: boolean) => {
     if (!show || !shortcutPeekVisible) return null;
@@ -3118,6 +3245,22 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             </div>
 
             <TooltipGroup side="bottom" sideOffset={4} className="flex shrink-0 items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                className="gap-2 text-muted-foreground hover:text-foreground"
+                data-testid="quick-switcher-trigger"
+                onClick={() => {
+                  setInspectorOpen(false);
+                  setQuickOpen(true);
+                }}
+              >
+                <HugeiconsIcon icon={Search01Icon} strokeWidth={2} className="size-4" />
+                <span className="hidden sm:inline">{t('nav.search')}</span>
+                <span className="hidden font-mono text-3xs text-muted-foreground sm:inline">
+                  {isMac ? '⌘K' : 'Ctrl+K'}
+                </span>
+              </Button>
               <UpdateHeaderButton
                 currentVersion={workspace?.app_version}
                 beforeRestart={handleBeforeUpdateRestart}
@@ -3757,6 +3900,26 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      <QuickSwitcher
+        open={quickOpen}
+        onOpenChange={setQuickOpen}
+        sites={allSites}
+        groups={groups}
+        openSiteIds={openSiteIds}
+        currentSite={site}
+        currentSiteTab={tab}
+        currentSiteCachedMode={cachedMode}
+        currentSiteGateActive={gateActive}
+        onSelectCurrentSiteTab={handleQuickSelectCurrentSiteTab}
+        onEnterSite={handleQuickEnterSite}
+        onSelectGroup={handleQuickSelectGroup}
+        onSwitchHubTab={handleQuickSwitchHubTab}
+        onNewSite={handleQuickNewSite}
+        onGenerateArtifact={handleQuickGenerateArtifact}
+        onOpenSiteSettings={site ? handleQuickOpenSiteSettings : undefined}
+        onOpenConnectionInspector={site ? handleQuickOpenConnectionInspector : undefined}
+        onRefreshSiteStatus={site ? () => void handleRefreshStatus() : undefined}
+      />
       <Toaster />
       <NotificationHost />
       <OpsecAlertHost />

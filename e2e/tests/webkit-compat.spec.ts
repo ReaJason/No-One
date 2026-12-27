@@ -88,6 +88,21 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
   await expect(page.getByTestId('quick-switcher-modal')).toBeVisible();
   const quickInput = page.getByTestId('quick-switcher-input');
   await expect(quickInput).toBeVisible();
+  await expect(quickInput).toHaveAttribute(
+    'aria-activedescendant',
+    'quick-switcher-option-action:new-site'
+  );
+  await quickInput.press('ArrowDown');
+  await expect(quickInput).toHaveAttribute(
+    'aria-activedescendant',
+    'quick-switcher-option-action:generate-artifact'
+  );
+  await quickInput.press('ArrowDown');
+  await expect(quickInput).toHaveAttribute(
+    'aria-activedescendant',
+    'quick-switcher-option-group:default'
+  );
+  await quickInput.press('ArrowDown');
   await expect(quickInput).toHaveAttribute('aria-activedescendant', 'quick-switcher-option-nav:home');
   await quickInput.press('ArrowDown');
   await expect(quickInput).toHaveAttribute(

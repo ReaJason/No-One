@@ -366,7 +366,9 @@ function MainControlWindow({
   const [retryingInitial, setRetryingInitial] = useState(false);
   const [openSiteIds, setOpenSiteIds] = useState<Set<string>>(() => new Set());
   const [quickOpen, setQuickOpen] = useState(false);
-  const [pendingCreateSite, setPendingCreateSite] = useState(false);
+  const [pendingCreateSite, setPendingCreateSite] = useState(
+    () => initialHubRoute.current.action === 'new-site'
+  );
   const [pendingCreateRuntime, setPendingCreateRuntime] = useState<RuntimeType | undefined>(
     undefined
   );
@@ -403,6 +405,11 @@ function MainControlWindow({
   const pingTimerRef = useRef<number | null>(null);
   const desktopModeRef = useRef(false);
   const lastRefreshAtRef = useRef(0);
+  const groupsRef = useRef<SiteGroup[]>([]);
+
+  useEffect(() => {
+    groupsRef.current = groups;
+  }, [groups]);
 
   const { themeMode, resolvedDark, setThemeMode } = useSyncedTheme();
   const { appearance, updateAppearance, resetAppearance } = useSyncedAppearance(resolvedDark);
@@ -464,7 +471,8 @@ function MainControlWindow({
   useEffect(() => {
     const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (e.isComposing || e.key === 'Process') return;
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setQuickOpen((v) => !v);
         return;
@@ -612,6 +620,26 @@ function MainControlWindow({
     postSyncMessage({ type: 'site-window-query' });
   }, [loadInitialWorkspace]);
 
+  const expandGroupAncestors = useCallback(
+    (groupId: string | null | undefined, allGroups: SiteGroup[]) => {
+      if (!groupId) return;
+      const byId = new Map(allGroups.map((g) => [g.id, g]));
+      setExpandedGroupIds((prev) => {
+        const next = new Set(prev);
+        let cur: string | null | undefined = groupId;
+        const seen = new Set<string>();
+        while (cur && !seen.has(cur)) {
+          seen.add(cur);
+          next.add(cur);
+          cur = byId.get(cur)?.parent_id;
+        }
+        saveExpandedGroups(next);
+        return next;
+      });
+    },
+    []
+  );
+
   useEffect(() => {
     const unsub = subscribeSyncMessages((msg) => {
       if (msg.type === 'sites-changed') {
@@ -636,7 +664,21 @@ function MainControlWindow({
         });
       } else if (msg.type === 'navigate-control-hub') {
         setWindowsMenuOpen(false);
-        setTab(msg.tab);
+        setQuickOpen(false);
+        if (msg.action === 'new-site') {
+          setPendingCreateSite(true);
+          setSelectedGroupId(null);
+          setTab('home');
+        } else if (msg.tab === 'sites' && msg.groupId) {
+          setTab('sites');
+          setSelectedGroupId(msg.groupId);
+          expandGroupAncestors(msg.groupId, groupsRef.current);
+        } else {
+          setTab(msg.tab);
+          if (msg.tab !== 'sites') {
+            setSelectedGroupId(null);
+          }
+        }
         if (isSettingsTab(msg.settingsTab)) {
           setSettingsTab(msg.settingsTab);
         }
@@ -692,7 +734,7 @@ function MainControlWindow({
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [refreshAll, refreshDesktopWindows, probeBrowserSiteWindows]);
+  }, [refreshAll, refreshDesktopWindows, probeBrowserSiteWindows, expandGroupAncestors]);
 
   const handleEnterSite = useCallback(
     async (site: Site, targetTab?: SiteTab, mode?: 'cached') => {
@@ -733,26 +775,6 @@ function MainControlWindow({
       return next;
     });
   }, []);
-
-  const expandGroupAncestors = useCallback(
-    (groupId: string | null | undefined, allGroups: SiteGroup[]) => {
-      if (!groupId) return;
-      const byId = new Map(allGroups.map((g) => [g.id, g]));
-      setExpandedGroupIds((prev) => {
-        const next = new Set(prev);
-        let cur: string | null | undefined = groupId;
-        const seen = new Set<string>();
-        while (cur && !seen.has(cur)) {
-          seen.add(cur);
-          next.add(cur);
-          cur = byId.get(cur)?.parent_id;
-        }
-        saveExpandedGroups(next);
-        return next;
-      });
-    },
-    []
-  );
 
   useEffect(() => {
     if (initialGroupExpandedRef.current || groups.length === 0) return;
@@ -1472,6 +1494,12 @@ function MainControlWindow({
         onEnterSite={handleEnterSite}
         onSelectGroup={handleSelectGroup}
         onSwitchHubTab={switchHubTab}
+        onNewSite={() => {
+          setPendingCreateSite(true);
+          switchHubTab('home');
+          setSelectedGroupId(null);
+        }}
+        onGenerateArtifact={() => switchHubTab('generator')}
       />
       <OpsecAlertHost />
       <Toaster />
