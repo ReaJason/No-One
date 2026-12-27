@@ -115,7 +115,7 @@ fmt-check:
     fi
     out="$(gofmt -l "${files[@]}")"
     if [ -n "$out" ]; then
-        echo "以下 Go 文件未格式化（可执行 gofmt -w \$(git ls-files '*.go') 修复）："
+        echo "以下 Go 文件未格式化（可执行 git ls-files -z '*.go' | xargs -0 gofmt -w 修复）："
         echo "$out"
         exit 1
     fi
