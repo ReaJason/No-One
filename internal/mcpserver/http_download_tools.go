@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -168,7 +167,7 @@ func (s *Server) startHTTPDownloadTool(ctx context.Context, req *mcp.CallToolReq
 	if len(roots) > 0 {
 		pathOS, osErr := s.app.HTTPDownloadPathOS(ctx, args.SiteID)
 		if osErr != nil {
-			return s.httpDownloadToolError(osErr), nil, nil
+			return mapToolError(osErr), nil, nil
 		}
 		isWindows := httpdownload.PathOSIsWindows(pathOS)
 		if err := httpdownload.ValidateDestAllowedRootsForOS(strings.TrimSpace(args.DestPath), roots, isWindows); err != nil {
@@ -176,10 +175,7 @@ func (s *Server) startHTTPDownloadTool(ctx context.Context, req *mcp.CallToolReq
 		}
 	}
 	task, err := s.app.StartHTTPDownload(ctx, actor, args.SiteID, effective)
-	if err != nil {
-		return s.httpDownloadToolError(err), nil, nil
-	}
-	return okToolResult(map[string]any{"task": task})
+	return toolResultOrErr(map[string]any{"task": task}, err)
 }
 
 func (s *Server) probeHTTPDownloadTool(ctx context.Context, req *mcp.CallToolRequest, args probeHTTPDownloadArgs) (*mcp.CallToolResult, map[string]any, error) {
@@ -190,10 +186,7 @@ func (s *Server) probeHTTPDownloadTool(ctx context.Context, req *mcp.CallToolReq
 		return denied, nil, nil
 	}
 	result, err := s.app.ProbeHTTPDownload(ctx, actor, args.SiteID, probeHTTPDownloadRawArgs(args))
-	if err != nil {
-		return s.httpDownloadToolError(err), nil, nil
-	}
-	return okToolResult(result)
+	return toolResultOrErr(result, err)
 }
 
 func (s *Server) manageHTTPDownloadTool(ctx context.Context, req *mcp.CallToolRequest, args manageHTTPDownloadArgs) (*mcp.CallToolResult, map[string]any, error) {
@@ -227,25 +220,22 @@ func (s *Server) listHTTPDownloadsForTool(ctx context.Context, actor app.Actor, 
 	}
 	if len(roots) == 0 {
 		list, err := s.app.ListHTTPDownloads(ctx, args.SiteID, args.Status, args.Limit, args.Offset)
-		if err != nil {
-			return s.httpDownloadToolError(err), nil, nil
-		}
-		return okToolResult(list)
+		return toolResultOrErr(list, err)
 	}
 	statusFilter := strings.ToLower(strings.TrimSpace(args.Status))
 	switch statusFilter {
 	case "", httpdownload.StatusQueued, httpdownload.StatusRunning, httpdownload.StatusCompleted,
 		httpdownload.StatusFailed, httpdownload.StatusCanceling, httpdownload.StatusCanceled:
 	default:
-		return s.httpDownloadToolError(httpdownload.Errorf(httpdownload.CodeInvalidArgument, "unsupported status filter %q", statusFilter)), nil, nil
+		return mapToolError(httpdownload.Errorf(httpdownload.CodeInvalidArgument, "unsupported status filter %q", statusFilter)), nil, nil
 	}
 	pathOS, pathErr := s.app.HTTPDownloadPathOS(ctx, args.SiteID)
 	if pathErr != nil {
-		return s.httpDownloadToolError(pathErr), nil, nil
+		return mapToolError(pathErr), nil, nil
 	}
 	allList, err := s.app.ListHTTPDownloads(ctx, args.SiteID, "", store.MaxHTTPDownloadListLimit, 0)
 	if err != nil {
-		return s.httpDownloadToolError(err), nil, nil
+		return mapToolError(err), nil, nil
 	}
 	limit := args.Limit
 	if limit <= 0 {
@@ -269,7 +259,7 @@ func (s *Server) getHTTPDownloadForTool(ctx context.Context, actor app.Actor, si
 	}
 	task, err := s.app.GetHTTPDownload(ctx, siteID, taskID)
 	if err != nil {
-		return s.httpDownloadToolError(err), nil, nil
+		return mapToolError(err), nil, nil
 	}
 	if denied := s.checkHTTPDownloadTaskPath(ctx, actor, "manage_http_download", siteID, app.ScopeFileRead, task, roots); denied != nil {
 		return denied, nil, nil
@@ -284,16 +274,13 @@ func (s *Server) cancelHTTPDownloadForTool(ctx context.Context, actor app.Actor,
 	}
 	task, err := s.app.GetHTTPDownload(ctx, siteID, taskID)
 	if err != nil {
-		return s.httpDownloadToolError(err), nil, nil
+		return mapToolError(err), nil, nil
 	}
 	if denied := s.checkHTTPDownloadTaskPath(ctx, actor, "manage_http_download", siteID, app.ScopeFileWrite, task, roots); denied != nil {
 		return denied, nil, nil
 	}
 	updated, err := s.app.CancelHTTPDownloadWithRoots(ctx, actor, siteID, taskID, roots)
-	if err != nil {
-		return s.httpDownloadToolError(err), nil, nil
-	}
-	return okToolResult(map[string]any{"task": updated})
+	return toolResultOrErr(map[string]any{"task": updated}, err)
 }
 
 func (s *Server) retryHTTPDownloadForTool(ctx context.Context, actor app.Actor, args manageHTTPDownloadArgs) (*mcp.CallToolResult, map[string]any, error) {
@@ -303,7 +290,7 @@ func (s *Server) retryHTTPDownloadForTool(ctx context.Context, actor app.Actor, 
 	}
 	task, err := s.app.GetHTTPDownload(ctx, args.SiteID, strings.TrimSpace(args.TaskID))
 	if err != nil {
-		return s.httpDownloadToolError(err), nil, nil
+		return mapToolError(err), nil, nil
 	}
 	if denied := s.checkHTTPDownloadTaskPath(ctx, actor, "manage_http_download", args.SiteID, app.ScopeFileWrite, task, roots); denied != nil {
 		return denied, nil, nil
@@ -314,10 +301,7 @@ func (s *Server) retryHTTPDownloadForTool(ctx context.Context, actor app.Actor, 
 		MaxBytes:     args.MaxBytes,
 		AllowedRoots: roots,
 	})
-	if err != nil {
-		return s.httpDownloadToolError(err), nil, nil
-	}
-	return okToolResult(map[string]any{"task": updated})
+	return toolResultOrErr(map[string]any{"task": updated}, err)
 }
 
 func (s *Server) checkHTTPDownloadTaskPath(ctx context.Context, actor app.Actor, toolName, siteID, requiredScope string, task *httpdownload.TaskState, roots []string) *mcp.CallToolResult {
@@ -326,7 +310,7 @@ func (s *Server) checkHTTPDownloadTaskPath(ctx context.Context, actor app.Actor,
 	}
 	pathOS, err := s.app.HTTPDownloadPathOS(ctx, siteID)
 	if err != nil {
-		return s.httpDownloadToolError(err)
+		return mapToolError(err)
 	}
 	destPath := task.Request.DestPath
 	if httpdownload.PathWithinAnyRoot(destPath, roots, httpdownload.PathOSIsWindows(pathOS)) {
@@ -447,14 +431,4 @@ func (s *Server) filterHTTPDownloadExecPluginResult(
 	}); stateErr == nil {
 		resp.Result["state_json"] = string(stateEncoded)
 	}
-}
-
-func (s *Server) httpDownloadToolError(err error) *mcp.CallToolResult {
-	if err == nil {
-		return nil
-	}
-	if errors.Is(err, store.ErrNotFound) {
-		return errToolResult(app.ErrAccessDenied)
-	}
-	return errToolResult(err)
 }

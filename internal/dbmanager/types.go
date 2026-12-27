@@ -230,11 +230,17 @@ func (c ConnectionConfig) Normalized() ConnectionConfig {
 	if out.Java != nil {
 		javaCopy := *out.Java
 		javaCopy.DriverClass = strings.TrimSpace(javaCopy.DriverClass)
+		javaCopy.OracleLoginMode = ""
+		javaCopy.OracleAddressMode = ""
 		if javaCopy.PoolLocator != nil {
 			loc := javaCopy.PoolLocator.Normalized()
 			javaCopy.PoolLocator = &loc
 		}
-		out.Java = &javaCopy
+		if javaCopy.DriverClass == "" && len(javaCopy.DriverLibs) == 0 && !javaCopy.BorrowFromPool && javaCopy.PoolLocator == nil {
+			out.Java = nil
+		} else {
+			out.Java = &javaCopy
+		}
 	}
 	if out.NodeJS != nil && len(out.NodeJS.CLIArgs) > 0 {
 		cp := *out.NodeJS
@@ -312,18 +318,6 @@ func (c ConnectionConfig) Validate() error {
 		case "", "service", "sid":
 		default:
 			return NewError(CodeInvalidArgument, "oracle.address_mode must be service or sid")
-		}
-	}
-	if norm.Java != nil {
-		switch strings.ToLower(strings.TrimSpace(norm.Java.OracleLoginMode)) {
-		case "", "normal", "sysdba", "sysoper":
-		default:
-			return NewError(CodeInvalidArgument, "java.oracle_login_mode must be normal, sysdba, or sysoper")
-		}
-		switch strings.ToLower(strings.TrimSpace(norm.Java.OracleAddressMode)) {
-		case "", "service", "sid":
-		default:
-			return NewError(CodeInvalidArgument, "java.oracle_address_mode must be service or sid")
 		}
 	}
 	if norm.NodeJS != nil {

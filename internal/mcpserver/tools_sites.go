@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -285,10 +284,7 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 				in.TrafficProfileID = args.TrafficProfileID
 				site, err := s.app.UpdateSiteAs(ctx, actor, args.SiteID, in)
 				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
+					return mapToolError(err), nil, nil
 				}
 				return nil, map[string]any{"site": s.enrichMCPSite(ctx, *site)}, nil
 			},
@@ -311,10 +307,7 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 				}
 				dl, err := s.app.DownloadScriptToWorkspaceWithAllOptions(ctx, actor, args.SiteID, args.SaveAs, args.Profile, args.JavaOptions, args.DotNetOptions, targetProfile)
 				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
+					return mapToolError(err), nil, nil
 				}
 				out := map[string]any{
 					"site_id":                dl.SiteID,
@@ -406,10 +399,7 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 					IncludeProxy: includeProxy,
 				})
 				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
+					return mapToolError(err), nil, nil
 				}
 				links := make([]string, 0, len(items))
 				for _, it := range items {

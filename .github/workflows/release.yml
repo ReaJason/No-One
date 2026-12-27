@@ -1,7 +1,7 @@
 name: Release
 
 # 推送 v* 标签或手动 workflow_dispatch 触发跨平台双变体打包、平台校验、GitHub Release 发布与 channels 通道更新。
-# 打包任务由 .github/workflows/package.yml 复用；签名、公证、Windows 签名与更新清单 Ed25519 签名在对应 Secrets 配置后自动启用。
+# 打包任务由 .github/workflows/package.yml 复用；macOS/Windows 签名公证在对应 Secrets 配置后自动启用，正式发布的更新清单 Ed25519 签名（NOONE_UPDATE_SIGNING_KEY）为强制门禁。
 
 on:
   push:
@@ -63,6 +63,14 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
+      - name: Validate Ed25519 update signing key
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
+        env:
+          NOONE_UPDATE_SIGNING_KEY: ${{ secrets.NOONE_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          go run ./scripts/tools/packaging update-validate-key
 
       - name: Preflight shell syntax and release guardrails
         run: |
@@ -323,28 +331,24 @@ jobs:
           sha256sum -c SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Sign SHA256SUMS.txt with Ed25519 update key
-        id: update_sign
+      - name: Sign and verify SHA256SUMS.txt with Ed25519 update key
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           NOONE_UPDATE_SIGNING_KEY: ${{ secrets.NOONE_UPDATE_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          if [ -z "$NOONE_UPDATE_SIGNING_KEY" ]; then
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::NOONE_UPDATE_SIGNING_KEY is not configured; shipping unsigned SHA256SUMS.txt."
-            exit 0
+          go run ./scripts/tools/packaging update-sign \
+            -version "$VERSION" \
+            -sums dist/SHA256SUMS.txt \
+            -out dist/SHA256SUMS.txt.sig
+          go run ./scripts/tools/packaging update-verify \
+            -version "$VERSION" \
+            -sums dist/SHA256SUMS.txt \
+            -sig dist/SHA256SUMS.txt.sig
+          if [ ! -s dist/SHA256SUMS.txt.sig ]; then
+            echo "::error::Missing or empty dist/SHA256SUMS.txt.sig after Ed25519 signing"
+            exit 1
           fi
-          PUB_KEY="$(sed -nE 's/^[[:space:]]*(const|var)[[:space:]]+DefaultPublicKey[[:space:]]*=[[:space:]]*"([^"]+)".*/\2/p' internal/update/key.go | head -n 1)"
-          sign_args=(-version "$VERSION" -sums dist/SHA256SUMS.txt -out dist/SHA256SUMS.txt.sig)
-          if [ -n "$PUB_KEY" ]; then
-            sign_args+=(-expected-pub "$PUB_KEY")
-          fi
-          go run ./scripts/tools/packaging update-sign "${sign_args[@]}"
-          if [ -n "$PUB_KEY" ]; then
-            go run ./scripts/tools/packaging update-verify -version "$VERSION" -sums dist/SHA256SUMS.txt -sig dist/SHA256SUMS.txt.sig -pub "$PUB_KEY"
-          fi
-          echo "signed=true" >> "$GITHUB_OUTPUT"
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v4
@@ -361,7 +365,6 @@ jobs:
           MACOS_SIGNED: ${{ needs.package.outputs.macos_signed }}
           MACOS_NOTARIZED: ${{ needs.package.outputs.macos_notarized }}
           WINDOWS_SIGNED: ${{ needs.package.outputs.windows_signed }}
-          UPDATE_SIGNED: ${{ steps.update_sign.outputs.signed }}
         run: |
           set -euo pipefail
           latest=false
@@ -442,11 +445,18 @@ jobs:
             exit 1
           fi
 
-          remote_assets="$(gh release view "$REF" -R "$GITHUB_REPOSITORY" --json assets -q '.assets | length')"
+          remote_asset_names="$(gh release view "$REF" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')"
+          remote_assets="$(printf '%s\n' "$remote_asset_names" | sed '/^$/d' | wc -l | tr -d '[:space:]')"
           if [ "$remote_assets" -lt "$expected_assets" ]; then
             echo "::error::Remote release has $remote_assets assets, expected at least $expected_assets"
             exit 1
           fi
+          for required_asset in SHA256SUMS.txt SHA256SUMS.txt.sig; do
+            if ! printf '%s\n' "$remote_asset_names" | grep -Fxq "$required_asset"; then
+              echo "::error::Draft release $REF is missing required asset $required_asset"
+              exit 1
+            fi
+          done
 
           gh release edit "$REF" -R "$GITHUB_REPOSITORY" \
             --draft=false \

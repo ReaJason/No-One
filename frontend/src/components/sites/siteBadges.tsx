@@ -1,16 +1,42 @@
+import { cn } from 'cn';
+
 import type { TranslateFn } from '@/lib/i18n';
 import { computeSiteProxyChain } from '@/lib/siteProxy';
 import { isNativeWebSocketSite } from '@/lib/trafficProfile';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import type { Site } from '@/types';
 
-export function renderStatusBadge(site: Site, t: TranslateFn) {
+export interface StatusBadgeOptions {
+  cachedMode?: boolean;
+  testId?: string;
+  className?: string;
+}
+
+export function renderStatusBadge(site: Site, t: TranslateFn, options?: StatusBadgeOptions) {
+  const testId = options?.testId ?? `site-status-${site.id}`;
+  if (options?.cachedMode) {
+    return (
+      <span
+        className={cn(
+          'inline-flex items-center gap-2 text-xs font-medium text-status-warn',
+          options.className
+        )}
+        data-testid={testId}
+      >
+        <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-status-warn" />
+        {t('ws.cached_badge')}
+      </span>
+    );
+  }
   switch (site.status) {
     case 'connected':
       return (
         <span
-          className="inline-flex items-center gap-2 text-xs font-medium text-status-ok"
-          data-testid={`site-status-${site.id}`}
+          className={cn(
+            'inline-flex items-center gap-2 text-xs font-medium text-status-ok',
+            options?.className
+          )}
+          data-testid={testId}
         >
           <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-status-ok" />
           {t('sites.status_connected')}
@@ -19,8 +45,11 @@ export function renderStatusBadge(site: Site, t: TranslateFn) {
     case 'offline':
       return (
         <span
-          className="inline-flex items-center gap-2 text-xs font-medium text-destructive"
-          data-testid={`site-status-${site.id}`}
+          className={cn(
+            'inline-flex items-center gap-2 text-xs font-medium text-destructive',
+            options?.className
+          )}
+          data-testid={testId}
         >
           <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-destructive" />
           {t('sites.status_offline')}
@@ -29,8 +58,11 @@ export function renderStatusBadge(site: Site, t: TranslateFn) {
     case 'archived':
       return (
         <span
-          className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground"
-          data-testid={`site-status-${site.id}`}
+          className={cn(
+            'inline-flex items-center gap-2 text-xs font-medium text-muted-foreground',
+            options?.className
+          )}
+          data-testid={testId}
         >
           <span
             aria-hidden="true"
@@ -42,8 +74,11 @@ export function renderStatusBadge(site: Site, t: TranslateFn) {
     case 'credential_unbound':
       return (
         <span
-          className="inline-flex items-center gap-2 text-xs font-medium text-status-warn"
-          data-testid={`site-status-${site.id}`}
+          className={cn(
+            'inline-flex items-center gap-2 text-xs font-medium text-status-warn',
+            options?.className
+          )}
+          data-testid={testId}
         >
           <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-status-warn" />
           {t('sites.status_rebind')}
@@ -52,8 +87,11 @@ export function renderStatusBadge(site: Site, t: TranslateFn) {
     default:
       return (
         <span
-          className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground"
-          data-testid={`site-status-${site.id}`}
+          className={cn(
+            'inline-flex items-center gap-2 text-xs font-medium text-muted-foreground',
+            options?.className
+          )}
+          data-testid={testId}
         >
           <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-primary" />
           {t('sites.status_pending')}

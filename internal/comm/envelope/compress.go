@@ -3,6 +3,7 @@ package envelope
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/binary"
 	"errors"
 	"io"
 	"math/bits"
@@ -14,12 +15,31 @@ const (
 	GzipSavingsRatioNum = 85
 	GzipSavingsRatioDen = 100
 	gzipDistinctCutoff  = 136
+	maxPooledGzipBufCap = 256 * 1024
 )
 
-var ErrGzipDecompressLimit = errors.New("envelope: decompressed payload exceeds limit")
+var (
+	ErrGzipDecompressLimit = errors.New("envelope: decompressed payload exceeds limit")
+	errGzipTooLarge        = errors.New("envelope: compressed payload exceeds savings threshold")
+)
+
+type limitedSliceWriter struct {
+	dst []byte
+	n   int
+}
+
+func (w *limitedSliceWriter) Write(p []byte) (int, error) {
+	if len(p) > len(w.dst)-w.n {
+		return 0, errGzipTooLarge
+	}
+	copy(w.dst[w.n:], p)
+	w.n += len(p)
+	return len(p), nil
+}
 
 type pooledGzipWriter struct {
 	buf bytes.Buffer
+	sw  limitedSliceWriter
 	zw  *gzip.Writer
 }
 
@@ -32,7 +52,87 @@ var gzipWriterPool = sync.Pool{
 	},
 }
 
+type pooledGzipReader struct {
+	br bytes.Reader
+	zr *gzip.Reader
+}
+
 var gzipReaderPool sync.Pool
+
+func acquireGzipWriter() *pooledGzipWriter {
+	pw, ok := gzipWriterPool.Get().(*pooledGzipWriter)
+	if !ok || pw == nil {
+		zw, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		pw = &pooledGzipWriter{zw: zw}
+	}
+	return pw
+}
+
+func releaseGzipWriter(pw *pooledGzipWriter) {
+	pw.sw.dst = nil
+	pw.sw.n = 0
+	if pw.buf.Cap() <= maxPooledGzipBufCap {
+		pw.buf.Reset()
+		gzipWriterPool.Put(pw)
+	}
+}
+
+func acquireGzipReader(compressed []byte) (*pooledGzipReader, error) {
+	var (
+		pr  *pooledGzipReader
+		err error
+	)
+	if cached, ok := gzipReaderPool.Get().(*pooledGzipReader); ok && cached != nil {
+		pr = cached
+		pr.br.Reset(compressed)
+		err = pr.zr.Reset(&pr.br)
+	} else {
+		pr = &pooledGzipReader{}
+		pr.br.Reset(compressed)
+		pr.zr, err = gzip.NewReader(&pr.br)
+	}
+	if err != nil {
+		pr.br.Reset(nil)
+		return nil, err
+	}
+	return pr, nil
+}
+
+func releaseGzipReader(pr *pooledGzipReader) {
+	pr.br.Reset(nil)
+	gzipReaderPool.Put(pr)
+}
+
+func gzipInitialCap(compressed []byte, maxBytes int) int {
+	capLimit := min(maxBytes, SlabLargePayload)
+	if len(compressed) >= 18 {
+		isize := binary.LittleEndian.Uint32(compressed[len(compressed)-4:])
+		if isize > 0 {
+			if uint64(isize) >= uint64(capLimit) {
+				return capLimit
+			}
+			return int(isize)
+		}
+	}
+	hint := max(len(compressed)*2, 512)
+	return min(hint, capLimit)
+}
+
+func nextDecompressSlabCap(curCap, maxBytes int) int {
+	var nextCap int
+	switch {
+	case curCap < SlabMediumPayload:
+		nextCap = SlabMediumPayload
+	case curCap < SlabLargePayload:
+		nextCap = SlabLargePayload
+	default:
+		nextCap = curCap * 2
+	}
+	if nextCap > maxBytes || nextCap <= curCap {
+		return maxBytes
+	}
+	return nextCap
+}
 
 // LikelyCompressible performs a constant-time 256-byte distinct-symbol check to
 // bypass compression on encrypted, compressed, or high-entropy random blocks.
@@ -61,11 +161,7 @@ func TryCompressGzip(plain []byte) ([]byte, bool) {
 		return nil, false
 	}
 	maxWanted := (len(plain) * GzipSavingsRatioNum) / GzipSavingsRatioDen
-	pw, okPool := gzipWriterPool.Get().(*pooledGzipWriter)
-	if !okPool || pw == nil {
-		zw, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
-		pw = &pooledGzipWriter{zw: zw}
-	}
+	pw := acquireGzipWriter()
 	pw.buf.Reset()
 	pw.zw.Reset(&pw.buf)
 	_, err := pw.zw.Write(plain)
@@ -78,10 +174,7 @@ func TryCompressGzip(plain []byte) ([]byte, bool) {
 		out = append([]byte(nil), pw.buf.Bytes()...)
 		ok = true
 	}
-	if pw.buf.Cap() <= 256*1024 {
-		pw.buf.Reset()
-		gzipWriterPool.Put(pw)
-	}
+	releaseGzipWriter(pw)
 	return out, ok
 }
 
@@ -93,40 +186,193 @@ func TryCompressGzipAdaptive(plain []byte) ([]byte, bool) {
 	return TryCompressGzip(plain)
 }
 
+// TryCompressGzipSlab compresses plain with gzip.BestSpeed directly into a pooled Slab
+// and returns the slab and compressed length only when output achieves at least 15% size
+// reduction. When ok is false, no slab is returned and the caller need not release anything.
+func TryCompressGzipSlab(plain []byte) (*Slab, int, bool) {
+	if len(plain) < MinGzipBytes {
+		return nil, 0, false
+	}
+	maxWanted := (len(plain) * GzipSavingsRatioNum) / GzipSavingsRatioDen
+	if maxWanted <= 0 {
+		return nil, 0, false
+	}
+	slab := AcquireSlab(maxWanted)
+	pw := acquireGzipWriter()
+	pw.sw.dst = slab.PayloadSlice(maxWanted)
+	pw.sw.n = 0
+	pw.zw.Reset(&pw.sw)
+	_, err := pw.zw.Write(plain)
+	if err == nil {
+		err = pw.zw.Close()
+	}
+	n := pw.sw.n
+	if err == nil || errors.Is(err, errGzipTooLarge) {
+		releaseGzipWriter(pw)
+	} else {
+		pw.sw.dst = nil
+		pw.sw.n = 0
+	}
+	if err == nil && n > 0 && n <= maxWanted {
+		return slab, n, true
+	}
+	slab.Release()
+	return nil, 0, false
+}
+
+// TryCompressGzipAdaptiveSlab runs LikelyCompressible before attempting BestSpeed slab compression.
+func TryCompressGzipAdaptiveSlab(plain []byte) (*Slab, int, bool) {
+	if !LikelyCompressible(plain) {
+		return nil, 0, false
+	}
+	return TryCompressGzipSlab(plain)
+}
+
+// DecompressGzipSlabLimited inflates a gzip payload directly into a pooled Slab while
+// strictly bounding output to maxBytes. On error or empty output, any acquired slab is
+// released and nil is returned.
+func DecompressGzipSlabLimited(compressed []byte, maxBytes int) (*Slab, []byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = MaxFramePayloadBytes
+	}
+	pr, err := acquireGzipReader(compressed)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	slab := AcquireSlab(gzipInitialCap(compressed, maxBytes))
+	dst := slab.PayloadSlice(min(slab.PayloadCap(), maxBytes))
+	var (
+		n       int
+		readErr error
+		probe   [1]byte
+	)
+	for {
+		if n < len(dst) {
+			rn, rErr := pr.zr.Read(dst[n:])
+			n += rn
+			if errors.Is(rErr, io.EOF) {
+				break
+			}
+			if rErr != nil {
+				readErr = rErr
+				break
+			}
+			continue
+		}
+
+		pn, pErr := pr.zr.Read(probe[:])
+		if pn > 0 {
+			if n >= maxBytes {
+				readErr = ErrGzipDecompressLimit
+				break
+			}
+			nextCap := nextDecompressSlabCap(len(dst), maxBytes)
+			nextSlab := AcquireSlab(nextCap)
+			nextDst := nextSlab.PayloadSlice(min(nextSlab.PayloadCap(), maxBytes))
+			copy(nextDst, dst[:n])
+			nextDst[n] = probe[0]
+			n++
+			slab.Release()
+			slab = nextSlab
+			dst = nextDst
+		}
+		if errors.Is(pErr, io.EOF) {
+			break
+		}
+		if pErr != nil {
+			readErr = pErr
+			break
+		}
+	}
+
+	closeErr := pr.zr.Close()
+	if (readErr == nil || errors.Is(readErr, ErrGzipDecompressLimit)) && closeErr == nil {
+		releaseGzipReader(pr)
+	} else {
+		pr.br.Reset(nil)
+	}
+	if readErr != nil {
+		slab.Release()
+		return nil, nil, readErr
+	}
+	if closeErr != nil {
+		slab.Release()
+		return nil, nil, closeErr
+	}
+	if n == 0 {
+		slab.Release()
+		return nil, nil, nil
+	}
+	return slab, dst[:n], nil
+}
+
 // DecompressGzipLimited inflates a gzip payload while strictly bounding output to maxBytes.
 func DecompressGzipLimited(compressed []byte, maxBytes int) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = MaxFramePayloadBytes
 	}
-	br := bytes.NewReader(compressed)
-	var (
-		zr  *gzip.Reader
-		err error
-	)
-	if cached, okCached := gzipReaderPool.Get().(*gzip.Reader); okCached && cached != nil {
-		zr = cached
-		err = zr.Reset(br)
-	} else {
-		zr, err = gzip.NewReader(br)
-	}
+	pr, err := acquireGzipReader(compressed)
 	if err != nil {
 		return nil, err
 	}
 
-	limited := io.LimitReader(zr, int64(maxBytes)+1)
-	out, readErr := io.ReadAll(limited)
-	closeErr := zr.Close()
-	if readErr == nil && closeErr == nil {
-		gzipReaderPool.Put(zr)
+	out := make([]byte, gzipInitialCap(compressed, maxBytes))
+	var (
+		n       int
+		readErr error
+		probe   [1]byte
+	)
+	for {
+		if n < len(out) {
+			rn, rErr := pr.zr.Read(out[n:])
+			n += rn
+			if errors.Is(rErr, io.EOF) {
+				break
+			}
+			if rErr != nil {
+				readErr = rErr
+				break
+			}
+			continue
+		}
+
+		pn, pErr := pr.zr.Read(probe[:])
+		if pn > 0 {
+			if n >= maxBytes {
+				readErr = ErrGzipDecompressLimit
+				break
+			}
+			nextCap := max(len(out)*2, 1024)
+			if nextCap > maxBytes || nextCap <= len(out) {
+				nextCap = maxBytes
+			}
+			nextOut := make([]byte, nextCap)
+			copy(nextOut, out[:n])
+			nextOut[n] = probe[0]
+			n++
+			out = nextOut
+		}
+		if errors.Is(pErr, io.EOF) {
+			break
+		}
+		if pErr != nil {
+			readErr = pErr
+			break
+		}
+	}
+
+	closeErr := pr.zr.Close()
+	if (readErr == nil || errors.Is(readErr, ErrGzipDecompressLimit)) && closeErr == nil {
+		releaseGzipReader(pr)
+	} else {
+		pr.br.Reset(nil)
 	}
 	if readErr != nil {
 		return nil, readErr
 	}
-	if len(out) > maxBytes {
-		return nil, ErrGzipDecompressLimit
-	}
 	if closeErr != nil {
 		return nil, closeErr
 	}
-	return out, nil
+	return out[:n], nil
 }

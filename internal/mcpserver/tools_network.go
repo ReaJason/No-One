@@ -191,6 +191,29 @@ func resolveMCPHTTPRepeaterRequest(args sendHTTPRequestArgs) httprepeater.SendRe
 	}
 }
 
+func (s *Server) verifyMCPProxyChain(ctx context.Context, actor app.Actor, toolName, siteID string) *mcp.CallToolResult {
+	st, err := s.app.GetSite(ctx, siteID)
+	if err != nil || st == nil {
+		return nil
+	}
+	proxySiteID := strings.TrimSpace(st.ProxySiteID)
+	if proxySiteID == "" {
+		return nil
+	}
+	if chainErr := s.app.VerifyMCPProxyChainPermission(ctx, proxySiteID); chainErr != nil {
+		code := "mcp_proxy_site_unauthorized"
+		var coded interface{ ErrorCode() string }
+		if errors.As(chainErr, &coded) {
+			if errCode := strings.TrimSpace(coded.ErrorCode()); errCode != "" {
+				code = errCode
+			}
+		}
+		s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp."+toolName, siteID, proxySiteID, code)
+		return errToolResult(chainErr)
+	}
+	return nil
+}
+
 func (s *Server) diagTools() []ToolSpec {
 	return []ToolSpec{
 		newToolSpec(
@@ -202,12 +225,13 @@ func (s *Server) diagTools() []ToolSpec {
 			func(ctx context.Context, req *mcp.CallToolRequest, args upgradeTransportArgs) (*mcp.CallToolResult, map[string]any, error) {
 				ctx, cleanup := withToolContext(ctx, req)
 				defer cleanup()
-				result, err := s.app.UpgradeSiteTransport(ctx, actorFromCtx(ctx), args.SiteID, args.Preferred)
-				if errors.Is(err, store.ErrNotFound) {
-					err = app.ErrAccessDenied
+				actor := actorFromCtx(ctx)
+				if denied := s.verifyMCPProxyChain(ctx, actor, "upgrade_site_transport", args.SiteID); denied != nil {
+					return denied, nil, nil
 				}
+				result, err := s.app.UpgradeSiteTransport(ctx, actor, args.SiteID, args.Preferred)
 				if err != nil {
-					return errToolResult(err), nil, nil
+					return mapToolError(err), nil, nil
 				}
 				return nil, map[string]any{
 					"site_id":              args.SiteID,
@@ -226,12 +250,13 @@ func (s *Server) diagTools() []ToolSpec {
 			func(ctx context.Context, req *mcp.CallToolRequest, args siteIDArgs) (*mcp.CallToolResult, map[string]any, error) {
 				ctx, cleanup := withToolContext(ctx, req)
 				defer cleanup()
-				result, err := s.app.DowngradeSiteTransport(ctx, actorFromCtx(ctx), args.SiteID)
-				if errors.Is(err, store.ErrNotFound) {
-					err = app.ErrAccessDenied
+				actor := actorFromCtx(ctx)
+				if denied := s.verifyMCPProxyChain(ctx, actor, "downgrade_site_transport", args.SiteID); denied != nil {
+					return denied, nil, nil
 				}
+				result, err := s.app.DowngradeSiteTransport(ctx, actor, args.SiteID)
 				if err != nil {
-					return errToolResult(err), nil, nil
+					return mapToolError(err), nil, nil
 				}
 				return nil, map[string]any{
 					"site_id":              args.SiteID,
@@ -251,12 +276,12 @@ func (s *Server) diagTools() []ToolSpec {
 				ctx, cleanup := withToolContext(ctx, req)
 				defer cleanup()
 				actor := actorFromCtx(ctx)
+				if denied := s.verifyMCPProxyChain(ctx, actor, "connect_site", args.SiteID); denied != nil {
+					return denied, nil, nil
+				}
 				res, err := s.app.ConnectSite(ctx, actor, args.SiteID)
 				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
+					return mapToolError(err), nil, nil
 				}
 				out := map[string]any{
 					"ok":               true,
@@ -289,17 +314,12 @@ func (s *Server) diagTools() []ToolSpec {
 				ctx, cleanup := withToolContext(ctx, req)
 				defer cleanup()
 				actor := actorFromCtx(ctx)
-				if st, getErr := s.app.GetSite(ctx, args.SiteID); getErr == nil && st != nil && strings.TrimSpace(st.ProxySiteID) != "" {
-					if chainErr := s.app.VerifyMCPProxyChainPermission(ctx, st.ProxySiteID); chainErr != nil {
-						return errToolResult(chainErr), nil, nil
-					}
+				if denied := s.verifyMCPProxyChain(ctx, actor, "check_connection", args.SiteID); denied != nil {
+					return denied, nil, nil
 				}
 				rt, err := s.app.CheckConnection(ctx, actor, args.SiteID)
 				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
+					return mapToolError(err), nil, nil
 				}
 				return nil, map[string]any{"ok": true, "site_id": args.SiteID, "runtime": rt, "runtime_reported": rt}, nil
 			},
@@ -395,10 +415,7 @@ func (s *Server) diagPluginTools() []ToolSpec {
 				}
 				snap, run, err := s.app.CollectSnapshot(ctx, actor, args.SiteID, args.IdempotencyKey)
 				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
+					return mapToolError(err), nil, nil
 				}
 				out := map[string]any{
 					"run_id":  run.ID,
@@ -450,16 +467,39 @@ func (s *Server) portScanTools() []ToolSpec {
 					UDPMaxBytes:            args.UDPMaxBytes,
 					EnhancedBudgetMS:       args.EnhancedBudgetMS,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 	}
+}
+
+func reconHostPortProbeTool[Res any](
+	s *Server,
+	name string,
+	description string,
+	probe func(context.Context, app.Actor, string, recon.HostPortRequest) (Res, error),
+) ToolSpec {
+	return newToolSpec[reconHostPortProbeArgs](
+		name,
+		description,
+		"recon",
+		app.ScopePortScan,
+		[]string{"net." + name, "mcp." + name},
+		func(ctx context.Context, req *mcp.CallToolRequest, args reconHostPortProbeArgs) (*mcp.CallToolResult, map[string]any, error) {
+			ctx, cleanup := withToolContext(ctx, req)
+			defer cleanup()
+			actor := actorFromCtx(ctx)
+			if _, denied := s.authorizePluginTool(ctx, actor, name, args.SiteID, strings.TrimSpace(args.Host), app.ScopePortScan); denied != nil {
+				return denied, nil, nil
+			}
+			resp, err := probe(ctx, actor, args.SiteID, recon.HostPortRequest{
+				Host:      args.Host,
+				Port:      args.Port,
+				TimeoutMS: args.TimeoutMS,
+			})
+			return toolResultOrErr(resp, err)
+		},
+	)
 }
 
 func (s *Server) reconTools() []ToolSpec {
@@ -490,13 +530,7 @@ func (s *Server) reconTools() []ToolSpec {
 					TimeoutMS:    args.TimeoutMS,
 					Concurrency:  args.Concurrency,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -520,13 +554,7 @@ func (s *Server) reconTools() []ToolSpec {
 					ServerPort:   args.ServerPort,
 					TimeoutMS:    args.TimeoutMS,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -551,13 +579,7 @@ func (s *Server) reconTools() []ToolSpec {
 					TimeoutMS:    args.TimeoutMS,
 					MaxBytes:     args.MaxBytes,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -577,13 +599,7 @@ func (s *Server) reconTools() []ToolSpec {
 					Host:      args.Host,
 					TimeoutMS: args.TimeoutMS,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -608,122 +624,32 @@ func (s *Server) reconTools() []ToolSpec {
 					TimeoutMS:      args.TimeoutMS,
 					MaxBytes:       args.MaxBytes,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
-		newToolSpec(
+		reconHostPortProbeTool(
+			s,
 			"smb_probe",
 			"Negotiate SMB and inspect dialect, signing, capabilities, and security blob from a target site via the net.recon plugin (requires per-site port:scan authorization).",
-			"recon",
-			app.ScopePortScan,
-			[]string{"net.smb_probe", "mcp.smb_probe"},
-			func(ctx context.Context, req *mcp.CallToolRequest, args reconHostPortProbeArgs) (*mcp.CallToolResult, map[string]any, error) {
-				ctx, cleanup := withToolContext(ctx, req)
-				defer cleanup()
-				actor := actorFromCtx(ctx)
-				if _, denied := s.authorizePluginTool(ctx, actor, "smb_probe", args.SiteID, strings.TrimSpace(args.Host), app.ScopePortScan); denied != nil {
-					return denied, nil, nil
-				}
-				resp, err := s.app.ReconSMBProbe(ctx, actor, args.SiteID, recon.HostPortRequest{
-					Host:      args.Host,
-					Port:      args.Port,
-					TimeoutMS: args.TimeoutMS,
-				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
-			},
+			s.app.ReconSMBProbe,
 		),
-		newToolSpec(
+		reconHostPortProbeTool(
+			s,
 			"netbios_probe",
 			"Query NetBIOS node status for names, workgroup, and MAC address from a target site via the net.recon plugin (requires per-site port:scan authorization).",
-			"recon",
-			app.ScopePortScan,
-			[]string{"net.netbios_probe", "mcp.netbios_probe"},
-			func(ctx context.Context, req *mcp.CallToolRequest, args reconHostPortProbeArgs) (*mcp.CallToolResult, map[string]any, error) {
-				ctx, cleanup := withToolContext(ctx, req)
-				defer cleanup()
-				actor := actorFromCtx(ctx)
-				if _, denied := s.authorizePluginTool(ctx, actor, "netbios_probe", args.SiteID, strings.TrimSpace(args.Host), app.ScopePortScan); denied != nil {
-					return denied, nil, nil
-				}
-				resp, err := s.app.ReconNetBIOSProbe(ctx, actor, args.SiteID, recon.HostPortRequest{
-					Host:      args.Host,
-					Port:      args.Port,
-					TimeoutMS: args.TimeoutMS,
-				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
-			},
+			s.app.ReconNetBIOSProbe,
 		),
-		newToolSpec(
+		reconHostPortProbeTool(
+			s,
 			"oxid_probe",
 			"Resolve DCOM OXID endpoint bindings through the target IRemoteSCMActivator interface via the net.recon plugin (requires per-site port:scan authorization).",
-			"recon",
-			app.ScopePortScan,
-			[]string{"net.oxid_probe", "mcp.oxid_probe"},
-			func(ctx context.Context, req *mcp.CallToolRequest, args reconHostPortProbeArgs) (*mcp.CallToolResult, map[string]any, error) {
-				ctx, cleanup := withToolContext(ctx, req)
-				defer cleanup()
-				actor := actorFromCtx(ctx)
-				if _, denied := s.authorizePluginTool(ctx, actor, "oxid_probe", args.SiteID, strings.TrimSpace(args.Host), app.ScopePortScan); denied != nil {
-					return denied, nil, nil
-				}
-				resp, err := s.app.ReconOXIDProbe(ctx, actor, args.SiteID, recon.HostPortRequest{
-					Host:      args.Host,
-					Port:      args.Port,
-					TimeoutMS: args.TimeoutMS,
-				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
-			},
+			s.app.ReconOXIDProbe,
 		),
-		newToolSpec(
+		reconHostPortProbeTool(
+			s,
 			"ms17_probe",
 			"Inspect SMB extended security and named pipe state for MS17-010 exposure from a target site via the net.recon plugin (requires per-site port:scan authorization).",
-			"recon",
-			app.ScopePortScan,
-			[]string{"net.ms17_probe", "mcp.ms17_probe"},
-			func(ctx context.Context, req *mcp.CallToolRequest, args reconHostPortProbeArgs) (*mcp.CallToolResult, map[string]any, error) {
-				ctx, cleanup := withToolContext(ctx, req)
-				defer cleanup()
-				actor := actorFromCtx(ctx)
-				if _, denied := s.authorizePluginTool(ctx, actor, "ms17_probe", args.SiteID, strings.TrimSpace(args.Host), app.ScopePortScan); denied != nil {
-					return denied, nil, nil
-				}
-				resp, err := s.app.ReconMS17Probe(ctx, actor, args.SiteID, recon.HostPortRequest{
-					Host:      args.Host,
-					Port:      args.Port,
-					TimeoutMS: args.TimeoutMS,
-				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
-			},
+			s.app.ReconMS17Probe,
 		),
 	}
 }
@@ -747,13 +673,7 @@ func (s *Server) procNetTools() []ToolSpec {
 					Mode:      args.Mode,
 					TimeoutMS: args.TimeoutMS,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 	}
@@ -775,13 +695,7 @@ func (s *Server) httpRepeaterTools() []ToolSpec {
 					return denied, nil, nil
 				}
 				resp, err := s.app.SendHTTPRequest(ctx, actor, args.SiteID, resolveMCPHTTPRepeaterRequest(args))
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 	}
@@ -1019,13 +933,7 @@ func (s *Server) targetToolkitTools() []ToolSpec {
 					return s.denyBuiltinPluginPath(ctx, actor, "run_target_toolkit", args.SiteID, app.ScopePluginManage, pluginID, deniedPath, pathErr), nil, nil
 				}
 				resp, err := s.app.ExecBuiltinPlugin(ctx, actor, args.SiteID, pluginID, effectiveArgs, args.TimeoutMS)
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 	}
