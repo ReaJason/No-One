@@ -49,6 +49,10 @@ test('formats known actions and MCP actions in EN and ZH with raw fallback', () 
   assert.equal(formatAuditActionLabel('file.write', tZh), '写入文件');
   assert.equal(formatAuditActionLabel('mcp.exec_command', tEn), 'MCP · Execute Command');
   assert.equal(formatAuditActionLabel('mcp.exec_command', tZh), 'MCP · 执行命令');
+  assert.equal(formatAuditActionLabel('dotnet.code_exec.snippet', tEn), 'Run .NET C# Snippet');
+  assert.equal(formatAuditActionLabel('dotnet.code_exec.snippet', tZh), '执行 .NET C# 代码片段');
+  assert.equal(formatAuditActionLabel('mcp.run_dotnet_assembly', tEn), 'MCP · Run .NET Assembly');
+  assert.equal(formatAuditActionLabel('mcp.run_dotnet_assembly', tZh), 'MCP · 执行 .NET 程序集');
   assert.equal(formatAuditActionLabel('mcp.custom_tool', tZh), 'MCP · custom_tool');
   assert.equal(formatAuditActionLabel('future.custom.action', tEn), 'future.custom.action');
 });

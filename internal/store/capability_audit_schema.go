@@ -241,6 +241,30 @@ func (s *Store) seedBuiltinCapabilities() error {
 			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["audit","aspnetcore_config","protected_config","machine_key","data_protection","iis_config","cloud_k8s"]},"app_path":{"type":"string"},"config_path":{"type":"string"},"include_cloud":{"type":"boolean"},"timeout_ms":{"type":"integer","minimum":1000,"maximum":30000},"allowed_roots":{"type":"string"}}}`,
 		},
 		{
+			PluginID: "dotnet.assembly", Version: "1.0.0",
+			RiskLevel: "critical", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"dotnet"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["inspect","invoke","run_main","list_handles","unload"]},"asm_id":{"type":"string"},"payload":{"type":"string"},"blob_id":{"type":"string"},"type_name":{"type":"string"},"method":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"timeout_ms":{"type":"integer"}}}`,
+		},
+		{
+			PluginID: "dotnet.snippet", Version: "1.0.0",
+			RiskLevel: "critical", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"dotnet"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["compiler_status","compiler_install","compiler_uninstall","compile","run"]},"mode":{"type":"string","enum":["body","class"]},"source":{"type":"string"},"imports":{"type":"array","items":{"type":"string"}},"references":{"type":"array","items":{"type":"string"}},"entry_class":{"type":"string"},"method":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"params":{"type":"object"},"timeout_ms":{"type":"integer"},"allowed_roots":{"type":"string"}}}`,
+		},
+		{
+			PluginID: "dotnet.interop", Version: "1.0.0",
+			RiskLevel: "critical", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"dotnet"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["status","bridge_status","bridge_release","list_handles","list_leases","load_library","get_export","release_library","cleanup","call","alloc","free","alloc_string","read_memory","write_memory","read_string","read_cstring","write_string","write_cstring","get_last_error"]},"library":{"type":"string"},"lib_id":{"type":"string"},"symbol":{"type":"string"},"fn_ptr":{"type":"string"},"calling_conv":{"type":"string","enum":["cdecl","stdcall"]},"return_type":{"type":"string"},"allowed_roots":{"type":"string"}}}`,
+		},
+		{
+			PluginID: "dotnet.bundle", Version: "1.0.0",
+			RiskLevel: "critical", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"dotnet"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["load","list_bundles","inspect","list_assemblies","list_types","list_resources","describe","invoke","run_main","unload"]},"mode":{"type":"string","enum":["disk","memory"]},"path":{"type":"string"},"bundle_id":{"type":"string"},"assembly_name":{"type":"string"},"type_name":{"type":"string"},"method":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"timeout_ms":{"type":"integer"},"allowed_roots":{"type":"string"}}}`,
+		},
+		{
 			PluginID: "archive.pack", Version: "1.1.0",
 			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs"},

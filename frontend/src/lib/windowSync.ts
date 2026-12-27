@@ -472,7 +472,7 @@ export function buildSiteWindowUrl(
     if (tab === 'files' && filesView === 'transfers') {
       params.set('view', 'transfers');
     }
-    if (tab === 'java_exec' || tab === 'java_inspector') {
+    if (tab === 'dotnet_exec' || tab === 'java_exec' || tab === 'java_inspector') {
       if (extra?.panel) params.set('panel', extra.panel);
       if (extra?.action) params.set('action', extra.action);
     }

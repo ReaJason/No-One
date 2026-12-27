@@ -34,7 +34,13 @@ public sealed class NoOneConnector
     private const byte FlagError = 16;
     private const int MaxPayloadBytes = 262144;
     private const int MaxCachedPlugins = 16;
-    private const int MaxCacheBytes = 2097152;
+    private const int MaxCacheBytes = 4194304;
+    private const int MaxBlobBytes = 33554432;
+    private const int MaxTotalBlobBytes = 67108864;
+    private const int MaxActiveBlobs = 8;
+    private const int DefaultBlobTtlMs = 600000;
+    private const int MaxBlobTtlMs = 900000;
+    private const int MaxBlobChunkBytes = 262144;
     private const int CapabilityReactive = 1;
     private const int CapabilityWebSocket = 2;
     private const int CapabilityHTTPDuplex = 4;
@@ -63,7 +69,42 @@ public sealed class NoOneConnector
         public int SizeBytes;
         public string Sha256Hex;
         public long Hits;
+        public bool Pinned;
         public LinkedListNode<string> LruNode;
+    }
+
+    private sealed class BlobEntry
+    {
+        public string Id;
+        public int TotalSize;
+        public int Written;
+        public byte[] Data;
+        public byte[] ExpectedSha256;
+        public int TtlMs;
+        public long ExpiresAtTicks;
+        public bool Ready;
+    }
+
+    private sealed class HostBlobBridge
+    {
+        private readonly NoOneConnector _conn;
+        public HostBlobBridge(NoOneConnector conn) { _conn = conn; }
+        public override bool Equals(object obj)
+        {
+            object[] args = obj as object[];
+            if (args == null || args.Length < 2) return false;
+            string op = args[0] as string;
+            string blobId = args[1] as string;
+            if (string.IsNullOrEmpty(op) || string.IsNullOrEmpty(blobId)) return false;
+            if (op == "release") return _conn.BlobTakeOrRead(blobId, true, null);
+            if (args.Length < 3) return false;
+            object[] outHolder = args[2] as object[];
+            if (outHolder == null || outHolder.Length < 1) return false;
+            if (op == "take") return _conn.BlobTakeOrRead(blobId, true, outHolder);
+            if (op == "read") return _conn.BlobTakeOrRead(blobId, false, outHolder);
+            return false;
+        }
+        public override int GetHashCode() { return 0x48424231; }
     }
 
     private readonly byte[] _siteBaseId;
@@ -99,6 +140,11 @@ public sealed class NoOneConnector
     private readonly Dictionary<string, PluginEntry> _cache = new Dictionary<string, PluginEntry>();
     private readonly LinkedList<string> _lru = new LinkedList<string>();
     private int _cacheBytes;
+    private readonly object _blobLock = new object();
+    private readonly Dictionary<string, BlobEntry> _blobs = new Dictionary<string, BlobEntry>();
+    private long _totalBlobBytes;
+    private readonly Dictionary<string, object> _hostServices = new Dictionary<string, object>();
+    private readonly HostBlobBridge _blobBridge;
     private readonly int _runtimeFlags;
     private readonly object _hostHook;
     private readonly object _transportLock = new object();
@@ -147,6 +193,7 @@ public sealed class NoOneConnector
         _rng.GetBytes(rnd);
         Buffer.BlockCopy(rnd, 0, _endpointId, 12, 4);
         _bootInstanceId = HexEncode(Slice(rnd, 4, 8));
+        _blobBridge = new HostBlobBridge(this);
         _runtimeFlags = flags;
         _hostHook = hostHook;
     }
@@ -550,6 +597,7 @@ public sealed class NoOneConnector
         if (op == "plugin_load") return HandlePluginLoad(req);
         if (op == "plugin_exec") return HandlePluginExec(req);
         if (op == "plugin_list") return HandlePluginList();
+        if (op == "plugin_pin") return HandlePluginPin(req);
         if (op == "plugin_unload")
         {
             string pluginId = GetString(req, "plugin_id");
@@ -557,6 +605,9 @@ public sealed class NoOneConnector
             if (IsInternalPluginId(pluginId) && !internalCall) return Error("internal_plugin", "internal");
             return Success(Map().A("unloaded", UnloadPlugins(pluginId, internalCall)));
         }
+        if (op == "blob_begin") return HandleBlobBegin(req);
+        if (op == "blob_append") return HandleBlobAppend(req);
+        if (op == "blob_abort") return HandleBlobAbort(req);
         return Error("unknown_op", "unsupported");
     }
 
@@ -641,6 +692,7 @@ public sealed class NoOneConnector
     {
         UnstageTransport();
         UnloadPlugins("*", true);
+        ClearBlobs();
         lock (_c2eCryptoLock)
         {
 #if NET8_MODERN
@@ -727,6 +779,7 @@ public sealed class NoOneConnector
     private Dictionary<string, object> Handshake(Dictionary<string, object> request)
     {
         if (GetInt(request, "ver", 0) != ProtocolVer) return Error("unsupported_version", "bad ver");
+        SweepExpiredBlobs();
         Dictionary<string, object> result = Success(Map());
         result["runtime"] = RuntimeInfo();
         result["capabilities"] = Capabilities();
@@ -760,7 +813,11 @@ public sealed class NoOneConnector
             .A("host_track", HostTrack())
             .A("runtime_tier", RuntimeTier())
             .A("gzip_supported", true)
-            .A("cipher_suites", suites);
+            .A("cipher_suites", suites)
+            .A("host_ctx", true)
+            .A("blob_stage", true)
+            .A("plugin_pin", true)
+            .A("host_id", "host_" + _bootInstanceId);
     }
 
     private string RuntimeTier()
@@ -1081,12 +1138,20 @@ public sealed class NoOneConnector
             if (!VerifyPayloadSha(payload, req, out shaHex)) return Error("load_failed", "sha256 mismatch");
             PluginEntry existing = LookupPlugin(id, ver);
             if (existing != null && string.Equals(existing.Sha256Hex, shaHex, StringComparison.OrdinalIgnoreCase))
-                return Success(Map().A("plugin_id", existing.Id).A("plugin_ver", existing.Version).A("already_loaded", true));
+            {
+                bool pinned;
+                lock (_cacheLock)
+                {
+                    if (req.ContainsKey("pinned")) existing.Pinned = GetBool(req, "pinned", false);
+                    pinned = existing.Pinned;
+                }
+                return Success(Map().A("plugin_id", existing.Id).A("plugin_ver", existing.Version).A("already_loaded", true).A("pinned", pinned));
+            }
         }
         PluginEntry entry;
         string message = LoadOrFetchPlugin(req, true, out entry);
         if (message != null) return Error("load_failed", message);
-        return Success(Map().A("plugin_id", entry.Id).A("plugin_ver", entry.Version).A("already_loaded", false));
+        return Success(Map().A("plugin_id", entry.Id).A("plugin_ver", entry.Version).A("already_loaded", false).A("pinned", entry.Pinned));
     }
 
     private Dictionary<string, object> HandlePluginExec(Dictionary<string, object> req)
@@ -1120,6 +1185,11 @@ public sealed class NoOneConnector
             if (failure != null) return Error("load_failed", failure);
             ephemeral = !cachePayload;
         }
+        else if (entry != null && req.ContainsKey("pinned"))
+        {
+            bool pinFlag = GetBool(req, "pinned", false);
+            lock (_cacheLock) entry.Pinned = pinFlag;
+        }
         if (entry == null) return Error("plugin_not_staged", "not staged");
         Dictionary<string, object> args = GetMap(req, "args") ?? Map();
         Dictionary<string, object> o = Map();
@@ -1127,9 +1197,10 @@ public sealed class NoOneConnector
         try
         {
             bool needsHostHook = IsDotNetContainerInternalPluginId(id) || string.Equals(id, "dotnet.config_audit", StringComparison.OrdinalIgnoreCase);
+            Dictionary<string, object> hostCtx = BuildHostCtx(id);
             object[] invocation = needsHostHook
-                ? new object[] { "exec", args, o, _hostHook }
-                : new object[] { "exec", args, o };
+                ? new object[] { "exec", args, o, _hostHook, hostCtx }
+                : new object[] { "exec", args, o, hostCtx };
             if (!entry.Instance.Equals(invocation)) return Error("abi_mismatch", "abi mismatch");
         }
         catch (Exception ex) { return Error("exec_failed", DescribeError(ex)); }
@@ -1138,8 +1209,41 @@ public sealed class NoOneConnector
         return Success(Map().A("data", o).A("plugin_id", entry.Id).A("plugin_ver", entry.Version).A("duration_ms", sw.ElapsedMilliseconds));
     }
 
+    private Dictionary<string, object> BuildHostCtx(string pluginId)
+    {
+        return Map()
+            .A("host_id", "host_" + _bootInstanceId)
+            .A("plugin_id", pluginId)
+            .A("services", _hostServices)
+            .A("blob", _blobBridge);
+    }
+
+    private Dictionary<string, object> HandlePluginPin(Dictionary<string, object> req)
+    {
+        SweepExpiredBlobs();
+        string pluginId = GetString(req, "plugin_id");
+        if (!IsValidId(pluginId)) return Error("invalid_plugin_id", "bad id");
+        bool pinned = GetBool(req, "pinned", false);
+        PluginEntry matched = null;
+        lock (_cacheLock)
+        {
+            foreach (PluginEntry candidate in _cache.Values)
+            {
+                if (candidate.Id == pluginId || (candidate.Id + "@" + candidate.Version) == pluginId)
+                {
+                    candidate.Pinned = pinned;
+                    if (candidate.LruNode != null) TouchEntry(candidate);
+                    matched = candidate;
+                }
+            }
+        }
+        if (matched == null) return Error("plugin_not_staged", "not staged");
+        return Success(Map().A("plugin_id", matched.Id).A("pinned", pinned));
+    }
+
     private Dictionary<string, object> HandlePluginList()
     {
+        SweepExpiredBlobs();
         List<object> ids = new List<object>();
         List<object> details = new List<object>();
         int totalBytes;
@@ -1157,7 +1261,8 @@ public sealed class NoOneConnector
                         .A("plugin_ver", item.Version)
                         .A("size", item.SizeBytes)
                         .A("hits", Interlocked.Read(ref item.Hits))
-                        .A("sha256", item.Sha256Hex ?? ""));
+                        .A("sha256", item.Sha256Hex ?? "")
+                        .A("pinned", item.Pinned));
                 }
             }
         }
@@ -1190,6 +1295,7 @@ public sealed class NoOneConnector
         catch (Exception ex) { return DescribeError(ex); }
         entry.Sha256Hex = shaHex;
         if (!cache) return null;
+        entry.Pinned = GetBool(req, "pinned", false);
         List<PluginEntry> dispose = new List<PluginEntry>();
         bool stored;
         lock (_cacheLock) stored = PutPlugin(entry, dispose);
@@ -1198,7 +1304,7 @@ public sealed class NoOneConnector
         return null;
     }
 
-    private int UnloadPlugins(string id, bool includePriv)
+    private int UnloadPlugins(string id, bool includeInternal)
     {
         List<PluginEntry> dispose = new List<PluginEntry>();
         lock (_cacheLock)
@@ -1209,7 +1315,7 @@ public sealed class NoOneConnector
                 PluginEntry removed = _cache[key];
                 if (id == "*")
                 {
-                    if (!includePriv && removed != null && IsPrivilegeInternalPluginId(removed.Id)) continue;
+                    if (!includeInternal && removed != null && (removed.Pinned || IsInternalPluginId(removed.Id))) continue;
                     dispose.Add(removed);
                     RemoveEntry(key, removed);
                 }
@@ -1242,7 +1348,7 @@ public sealed class NoOneConnector
     {
         string key = entry.Id + "@" + entry.Version;
         bool isInternal = IsInternalPluginId(entry.Id);
-        int regularCount = 0, regularBytes = 0;
+        int usedCount = 0, usedBytes = 0;
         List<string> evictions = new List<string>();
         foreach (string k in _lru)
         {
@@ -1253,21 +1359,21 @@ public sealed class NoOneConnector
                 continue;
             }
             if (IsInternalPluginId(item.Id)) continue;
-            regularCount++;
-            regularBytes += item.SizeBytes;
+            usedCount++;
+            usedBytes += item.SizeBytes;
         }
         if (!isInternal)
         {
             foreach (string k in _lru)
             {
-                if (regularCount + 1 <= MaxCachedPlugins && regularBytes + entry.SizeBytes <= MaxCacheBytes) break;
+                if (usedCount + 1 <= MaxCachedPlugins && usedBytes + entry.SizeBytes <= MaxCacheBytes) break;
                 PluginEntry item = _cache[k];
-                if (k == key || IsInternalPluginId(item.Id)) continue;
+                if (k == key || item.Pinned || IsInternalPluginId(item.Id)) continue;
                 evictions.Add(k);
-                regularCount--;
-                regularBytes -= item.SizeBytes;
+                usedCount--;
+                usedBytes -= item.SizeBytes;
             }
-            if (regularCount + 1 > MaxCachedPlugins || regularBytes + entry.SizeBytes > MaxCacheBytes) return false;
+            if (usedCount + 1 > MaxCachedPlugins || usedBytes + entry.SizeBytes > MaxCacheBytes) return false;
         }
         for (int i = 0; i < evictions.Count; i++)
         {
@@ -1277,6 +1383,193 @@ public sealed class NoOneConnector
         }
         entry.LruNode = _lru.AddLast(key); _cache[key] = entry; _cacheBytes += entry.SizeBytes;
         return true;
+    }
+
+    private void ClearBlobs()
+    {
+        lock (_blobLock)
+        {
+            _blobs.Clear();
+            _totalBlobBytes = 0;
+        }
+    }
+
+    private void SweepExpiredBlobs()
+    {
+        long nowTicks = DateTime.UtcNow.Ticks;
+        lock (_blobLock) SweepExpiredBlobsLocked(nowTicks);
+    }
+
+    private void SweepExpiredBlobsLocked(long nowTicks)
+    {
+        if (_blobs.Count == 0) return;
+        List<string> expired = null;
+        foreach (KeyValuePair<string, BlobEntry> kv in _blobs)
+        {
+            if (kv.Value.ExpiresAtTicks <= nowTicks)
+            {
+                if (expired == null) expired = new List<string>();
+                expired.Add(kv.Key);
+            }
+        }
+        if (expired == null) return;
+        for (int i = 0; i < expired.Count; i++) RemoveBlobLocked(expired[i]);
+    }
+
+    private bool RemoveBlobLocked(string blobId)
+    {
+        BlobEntry removed;
+        if (!_blobs.TryGetValue(blobId, out removed)) return false;
+        _blobs.Remove(blobId);
+        _totalBlobBytes -= removed.TotalSize;
+        if (_totalBlobBytes < 0) _totalBlobBytes = 0;
+        return true;
+    }
+
+    private bool BlobTakeOrRead(string blobId, bool remove, object[] outHolder)
+    {
+        long nowTicks = DateTime.UtcNow.Ticks;
+        lock (_blobLock)
+        {
+            SweepExpiredBlobsLocked(nowTicks);
+            BlobEntry entry;
+            if (!_blobs.TryGetValue(blobId, out entry)) return false;
+            if (outHolder != null)
+            {
+                if (!entry.Ready) return false;
+                outHolder[0] = entry.Data;
+            }
+            if (remove) RemoveBlobLocked(blobId);
+            return true;
+        }
+    }
+
+    private Dictionary<string, object> HandleBlobBegin(Dictionary<string, object> req)
+    {
+        long totalSize = GetLong(req, "total_size", -1);
+        if (totalSize <= 0) return Error("invalid_argument", "total_size must be positive");
+        if (totalSize > MaxBlobBytes) return Error("blob_quota_exceeded", "blob exceeds max size");
+        byte[] expectedSha;
+        if (!TryParseOptionalSha256(req, out expectedSha)) return Error("invalid_argument", "invalid sha256");
+        int ttlMs = DefaultBlobTtlMs;
+        if (req.ContainsKey("ttl_ms"))
+        {
+            long reqTtl = GetLong(req, "ttl_ms", -1);
+            if (reqTtl <= 0) return Error("invalid_argument", "ttl_ms must be positive");
+            ttlMs = reqTtl > MaxBlobTtlMs ? MaxBlobTtlMs : (int)reqTtl;
+        }
+        byte[] rnd = new byte[8];
+        _rng.GetBytes(rnd);
+        string blobId = "blob_" + HexEncode(rnd);
+        long nowTicks = DateTime.UtcNow.Ticks;
+        lock (_blobLock)
+        {
+            SweepExpiredBlobsLocked(nowTicks);
+            if (_blobs.Count >= MaxActiveBlobs) return Error("too_many_blobs", "too many active blobs");
+            if (_totalBlobBytes + totalSize > MaxTotalBlobBytes) return Error("blob_quota_exceeded", "total blob quota exceeded");
+            BlobEntry entry = new BlobEntry();
+            entry.Id = blobId;
+            entry.TotalSize = (int)totalSize;
+            entry.Data = new byte[(int)totalSize];
+            entry.ExpectedSha256 = expectedSha;
+            entry.TtlMs = ttlMs;
+            entry.ExpiresAtTicks = nowTicks + (long)ttlMs * TimeSpan.TicksPerMillisecond;
+            _blobs[blobId] = entry;
+            _totalBlobBytes += totalSize;
+        }
+        return Success(Map().A("blob_id", blobId).A("max_chunk_bytes", MaxBlobChunkBytes));
+    }
+
+    private Dictionary<string, object> HandleBlobAppend(Dictionary<string, object> req)
+    {
+        string blobId = GetString(req, "blob_id");
+        if (blobId.Length == 0) return Error("invalid_argument", "missing blob_id");
+        long offset = GetLong(req, "offset", -1);
+        if (offset < 0) return Error("invalid_argument", "invalid offset");
+        byte[] chunk = GetBytes(req, "chunk");
+        if (chunk == null || chunk.Length == 0) return Error("invalid_argument", "empty chunk");
+        if (chunk.Length > MaxBlobChunkBytes) return Error("invalid_argument", "chunk exceeds max_chunk_bytes");
+        long nowTicks = DateTime.UtcNow.Ticks;
+        int written;
+        bool ready;
+        lock (_blobLock)
+        {
+            SweepExpiredBlobsLocked(nowTicks);
+            BlobEntry entry;
+            if (!_blobs.TryGetValue(blobId, out entry)) return Error("blob_not_found", "blob not found");
+            if (entry.Ready) return Error("invalid_argument", "blob already finalized");
+            if (offset != entry.Written || (long)entry.Written + chunk.Length > entry.TotalSize)
+                return Error("invalid_argument", "offset or size mismatch");
+            Buffer.BlockCopy(chunk, 0, entry.Data, entry.Written, chunk.Length);
+            entry.Written += chunk.Length;
+            entry.ExpiresAtTicks = nowTicks + (long)entry.TtlMs * TimeSpan.TicksPerMillisecond;
+            if (entry.Written == entry.TotalSize)
+            {
+                if (entry.ExpectedSha256 != null && !ConstantTimeEquals(Sha256(entry.Data), entry.ExpectedSha256))
+                {
+                    RemoveBlobLocked(blobId);
+                    return Error("digest_mismatch", "blob sha256 mismatch");
+                }
+                entry.Ready = true;
+            }
+            written = entry.Written;
+            ready = entry.Ready;
+        }
+        return Success(Map().A("blob_id", blobId).A("received_bytes", written).A("ready", ready));
+    }
+
+    private Dictionary<string, object> HandleBlobAbort(Dictionary<string, object> req)
+    {
+        string blobId = GetString(req, "blob_id");
+        if (blobId.Length == 0) return Error("invalid_argument", "missing blob_id");
+        bool removed;
+        long nowTicks = DateTime.UtcNow.Ticks;
+        lock (_blobLock)
+        {
+            SweepExpiredBlobsLocked(nowTicks);
+            removed = RemoveBlobLocked(blobId);
+        }
+        return Success(Map().A("aborted", removed));
+    }
+
+    private static bool TryParseOptionalSha256(Dictionary<string, object> req, out byte[] digest)
+    {
+        digest = null;
+        object val;
+        if (req == null || !req.TryGetValue("sha256", out val) || val == null) return true;
+        if (val is byte[])
+        {
+            byte[] raw = (byte[])val;
+            if (raw.Length == 0) return true;
+            if (raw.Length != 32) return false;
+            digest = (byte[])raw.Clone();
+            return true;
+        }
+        if (val is string)
+        {
+            string s = ((string)val).Trim();
+            if (s.Length == 0) return true;
+            if (s.Length != 64) return false;
+            byte[] buf = new byte[32];
+            for (int i = 0; i < 32; i++)
+            {
+                int hi = HexNibble(s[i * 2]);
+                int lo = HexNibble(s[i * 2 + 1]);
+                if (hi < 0 || lo < 0) return false;
+                buf[i] = (byte)((hi << 4) | lo);
+            }
+            digest = buf;
+            return true;
+        }
+        return false;
+    }
+
+    private static int HexNibble(char c)
+    {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
     }
 
     private static PluginEntry InstantiatePlugin(string id, string ver, byte[] payload, string entryName)

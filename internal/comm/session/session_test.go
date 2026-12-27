@@ -2356,3 +2356,348 @@ func TestSessionHandshakeFallsBackAcrossTieredCipherSuites(t *testing.T) {
 		}
 	})
 }
+
+func TestSessionBlobStageAndPluginPin(t *testing.T) {
+	psk := bytes.Repeat([]byte{0x3c}, envelope.KeySize)
+	base, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(psk, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := envelope.MakeEndpointID(base, [envelope.WorkerSubIDSize]byte{0, 0, 0, 7})
+
+	var (
+		mu          sync.Mutex
+		blobs       = make(map[string][]byte)
+		aborted     []string
+		uploadHits  atomic.Int32
+		opHits      atomic.Int32
+		failChunkAt = -1
+		pinnedMap   = make(map[string]bool)
+		execPinned  bool
+		loadPinned  bool
+	)
+
+	handleRPC := func(path string, raw []byte) ([]byte, int) {
+		if path == "/upload" {
+			uploadHits.Add(1)
+		} else {
+			opHits.Add(1)
+		}
+		hdr, plain, uErr := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{
+			ExpectResponse: false,
+			NowUnix:        uint32(time.Now().Unix()),
+		})
+		if uErr != nil {
+			return nil, http.StatusBadRequest
+		}
+		var respMap map[string]any
+		var extraFlags uint8
+		if hdr.Mode == envelope.ModeHandshake {
+			rawCaps, _ := handshake.EncodeResponse(&handshake.EndpointCapabilities{
+				Status:         "ok",
+				BootInstanceID: "boot-blob-1",
+				Runtime:        handshake.RuntimeInfo{Language: "dotnet", WorkerModel: "resident"},
+				Capabilities: handshake.Capabilities{
+					MemoryResident:  true,
+					LocalCacheStore: handshake.CacheCollectibleALC,
+					HostCtx:         true,
+					BlobStage:       true,
+					PluginPin:       true,
+					HostID:          "host_boot-blob-1",
+				},
+			})
+			respMap, _ = ntlv.DecodeMap(rawCaps)
+		} else {
+			reqMap, _ := ntlv.DecodeMap(plain)
+			op, _ := ntlv.GetString(reqMap, "op")
+			switch op {
+			case "blob_begin":
+				totalSize, _ := ntlv.GetInt64(reqMap, "total_size")
+				id := "blob_0011223344556677"
+				mu.Lock()
+				blobs[id] = make([]byte, 0, totalSize)
+				mu.Unlock()
+				respMap = map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-blob-1",
+					"blob_id":          id,
+					"max_chunk_bytes":  int32(DefaultBlobChunkBytes),
+				}
+			case "blob_append":
+				id, _ := ntlv.GetString(reqMap, "blob_id")
+				offset, _ := ntlv.GetInt64(reqMap, "offset")
+				chunk, _ := ntlv.GetBytes(reqMap, "chunk")
+				mu.Lock()
+				if failChunkAt >= 0 && int(offset) == failChunkAt {
+					mu.Unlock()
+					respMap = map[string]any{
+						"status":           "error",
+						"error_code":       "digest_mismatch",
+						"error":            "injected chunk failure",
+						"boot_instance_id": "boot-blob-1",
+					}
+					extraFlags = envelope.FlagError
+					break
+				}
+				buf := blobs[id]
+				buf = append(buf, chunk...)
+				blobs[id] = buf
+				ready := len(buf) == cap(buf)
+				mu.Unlock()
+				respMap = map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-blob-1",
+					"blob_id":          id,
+					"received_bytes":   int32(len(buf)),
+					"ready":            ready,
+				}
+			case "blob_abort":
+				id, _ := ntlv.GetString(reqMap, "blob_id")
+				mu.Lock()
+				_, existed := blobs[id]
+				delete(blobs, id)
+				aborted = append(aborted, id)
+				mu.Unlock()
+				respMap = map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-blob-1",
+					"aborted":          existed,
+				}
+			case "plugin_load":
+				id, _ := ntlv.GetString(reqMap, "plugin_id")
+				p, _ := ntlv.GetBool(reqMap, "pinned")
+				mu.Lock()
+				pinnedMap[id] = p
+				loadPinned = p
+				mu.Unlock()
+				respMap = map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-blob-1",
+					"plugin_id":        id,
+					"plugin_ver":       "1.0.0",
+					"already_loaded":   false,
+				}
+			case "plugin_exec":
+				id, _ := ntlv.GetString(reqMap, "plugin_id")
+				if p, ok := ntlv.GetBool(reqMap, "pinned"); ok {
+					mu.Lock()
+					pinnedMap[id] = p
+					execPinned = p
+					mu.Unlock()
+				}
+				respMap = map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-blob-1",
+					"plugin_id":        id,
+					"plugin_ver":       "1.0.0",
+					"data":             map[string]any{"ok": true},
+				}
+			case "plugin_pin":
+				id, _ := ntlv.GetString(reqMap, "plugin_id")
+				p, _ := ntlv.GetBool(reqMap, "pinned")
+				mu.Lock()
+				pinnedMap[id] = p
+				mu.Unlock()
+				respMap = map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-blob-1",
+					"plugin_id":        id,
+					"pinned":           p,
+				}
+			case "plugin_list":
+				mu.Lock()
+				details := []any{
+					map[string]any{
+						"plugin_id":  "dotnet.assembly",
+						"plugin_ver": "1.0.0",
+						"size":       int64(1024),
+						"hits":       int64(2),
+						"sha256":     "abcd",
+						"pinned":     pinnedMap["dotnet.assembly"],
+					},
+				}
+				mu.Unlock()
+				respMap = map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-blob-1",
+					"runtime":          "dotnet 8.0.0",
+					"cache_mode":       "collectible_alc",
+					"cache_count":      int32(1),
+					"plugin_details":   details,
+				}
+			default:
+				respMap = map[string]any{"status": "ok", "boot_instance_id": "boot-blob-1"}
+			}
+		}
+		respPlain, _ := ntlv.EncodeMap(respMap)
+		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		respWire, _ := envelope.PackFrame(keys, envelope.Header{
+			Mode:        hdr.Mode,
+			Flags:       envelope.FlagResponse | extraFlags,
+			CipherSuite: hdr.CipherSuite,
+			EndpointID:  ep,
+			Nonce:       nonce,
+			TraceID:     hdr.TraceID,
+		}, respPlain)
+		return respWire, http.StatusOK
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		respWire, code := handleRPC(r.URL.Path, raw)
+		if code != http.StatusOK {
+			w.WriteHeader(code)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(respWire)
+	}))
+	defer srv.Close()
+
+	mgr := NewManager()
+	defer mgr.Close()
+	sess, err := mgr.RegisterSite(SiteSpec{
+		SiteID:        "blob-site",
+		SiteBaseID:    base,
+		PSK:           psk,
+		Endpoint:      srv.URL + "/op",
+		OperationURLs: []string{srv.URL + "/op"},
+		UploadURLs:    []string{srv.URL + "/upload"},
+	})
+	if err != nil {
+		t.Fatalf("RegisterSite: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Multi-chunk UploadBlob routes via UploadURLs
+	data := bytes.Repeat([]byte{0x5a}, 600*1024)
+	blobID, err := sess.UploadBlob(ctx, data, nil, 600000)
+	if err != nil {
+		t.Fatalf("UploadBlob: %v", err)
+	}
+	if blobID != "blob_0011223344556677" {
+		t.Fatalf("blobID = %q", blobID)
+	}
+	mu.Lock()
+	gotBlob := blobs[blobID]
+	mu.Unlock()
+	if !bytes.Equal(gotBlob, data) {
+		t.Fatalf("uploaded blob mismatch: got %d bytes, want %d", len(gotBlob), len(data))
+	}
+	if uploadHits.Load() != 4 || opHits.Load() != 0 {
+		t.Fatalf("expected 4 upload requests (1 begin + 3 chunks) and 0 op requests, got upload=%d op=%d", uploadHits.Load(), opHits.Load())
+	}
+
+	// 2. Chunk failure invokes best-effort BlobAbort before returning error
+	mu.Lock()
+	failChunkAt = DefaultBlobChunkBytes
+	aborted = nil
+	mu.Unlock()
+	if _, err := sess.UploadBlob(ctx, data, nil, 0); err == nil {
+		t.Fatal("expected UploadBlob to fail on injected chunk error")
+	}
+	mu.Lock()
+	gotAborted := append([]string(nil), aborted...)
+	mu.Unlock()
+	if !slices.Contains(gotAborted, "blob_0011223344556677") {
+		t.Fatalf("expected BlobAbort on failed UploadBlob, got aborted=%v", gotAborted)
+	}
+
+	// 3. PluginLoad / InvokePlugin Pinned + PluginPin + PluginList
+	if _, err := sess.PluginLoad(ctx, PluginLoadRequest{
+		PluginID:  "dotnet.assembly",
+		PluginVer: "1.0.0",
+		Payload:   []byte("dll-bytes"),
+		Pinned:    true,
+	}); err != nil {
+		t.Fatalf("PluginLoad: %v", err)
+	}
+	mu.Lock()
+	lp := loadPinned
+	mu.Unlock()
+	if !lp {
+		t.Fatal("expected PluginLoad to forward pinned=true")
+	}
+
+	pinResp, err := sess.PluginPin(ctx, "dotnet.assembly", false)
+	if err != nil || pinResp.Pinned {
+		t.Fatalf("PluginPin(false) = %+v, err=%v", pinResp, err)
+	}
+	if _, err := sess.InvokePlugin(ctx, PluginExecRequest{
+		PluginID:  "dotnet.assembly",
+		PluginVer: "1.0.0",
+		Pinned:    true,
+	}); err != nil {
+		t.Fatalf("InvokePlugin(pinned=true): %v", err)
+	}
+	mu.Lock()
+	epPin := execPinned
+	mu.Unlock()
+	if !epPin {
+		t.Fatal("expected InvokePlugin to forward pinned=true")
+	}
+
+	listResp, err := sess.PluginList(ctx)
+	if err != nil || len(listResp.Plugins) != 1 || !listResp.Plugins[0].Pinned {
+		t.Fatalf("PluginList = %+v, err=%v", listResp, err)
+	}
+}
+
+func TestObserveEndpointClearsHostIDOnBootChange(t *testing.T) {
+	mgr := NewManager()
+	defer mgr.Close()
+	psk := bytes.Repeat([]byte{0x44}, envelope.KeySize)
+	base, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := envelope.MakeEndpointID(base, [envelope.WorkerSubIDSize]byte{0, 0, 0, 2})
+	sess, err := mgr.RegisterSite(SiteSpec{
+		SiteID: "host-reset", SiteBaseID: base, PSK: psk, Endpoint: "http://127.0.0.1:1/unused",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	es, ok := sess.(*endpointSession)
+	if !ok {
+		t.Fatalf("unexpected session type %T", sess)
+	}
+	es.mu.Lock()
+	es.endpointID = ep
+	es.caps = &handshake.EndpointCapabilities{
+		Status:         "ok",
+		BootInstanceID: "boot-1",
+		Capabilities: handshake.Capabilities{
+			MemoryResident: true,
+			HostCtx:        true,
+			HostID:         "host-old",
+			StreamStaged:   true,
+		},
+	}
+	es.mu.Unlock()
+
+	if cached := es.CachedCapabilities(); cached == nil || cached.Capabilities.HostID != "host-old" {
+		t.Fatalf("expected cached HostID host-old, got %+v", cached)
+	}
+
+	es.observeEndpoint(ep, "boot-2", time.Now())
+
+	cached := es.CachedCapabilities()
+	if cached == nil {
+		t.Fatal("expected non-nil CachedCapabilities after observeEndpoint")
+	}
+	if cached.BootInstanceID != "boot-2" {
+		t.Fatalf("BootInstanceID = %q, want boot-2", cached.BootInstanceID)
+	}
+	if cached.Capabilities.HostID != "" {
+		t.Fatalf("expected stale HostID cleared on BootInstanceID change, got %q", cached.Capabilities.HostID)
+	}
+	if cached.Capabilities.StreamStaged {
+		t.Fatal("expected StreamStaged cleared on BootInstanceID change")
+	}
+}

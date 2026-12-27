@@ -31,9 +31,15 @@ DESKTOP_CROSS_OS_PREFIXES = (
     "native/",
     "packaging/",
     "plugins/java_code_exec/",
+    "plugins/dotnet_assembly/",
+    "plugins/dotnet_snippet/",
+    "plugins/dotnet_interop/",
+    "plugins/dotnet_bundle/",
+    "plugins/dotnet_shared/",
     "scripts/lib/",
     "scripts/tools/packaging/",
     "internal/javaexec/",
+    "internal/dotnetexec/",
     "internal/update/",
     "internal/desktopscreenshot/",
     "internal/applog/",
@@ -113,6 +119,7 @@ DOTNET_MATRIX_TEST_PREFIXES = (
     "tests/integration/dotnet_mono_matrix",
     "tests/integration/dotnet_matrix_helpers",
     "tests/integration/dotnet_plugin_matrix",
+    "tests/integration/dotnet_code_exec",
     "tests/integration/testdata/dotnet_matrix/",
 )
 
@@ -387,12 +394,20 @@ def classify_interop_lab(
     )
     dotnet_matrix = any(
         p in SHARED_MATRIX_HELPERS
+        or p == "scripts/build-roslyn-pack.sh"
         or p.startswith(
             (
                 "connectors/dotnet/",
                 "plugins/dotnet/",
+                "plugins/dotnet_assembly/",
+                "plugins/dotnet_snippet/",
+                "plugins/dotnet_interop/",
+                "plugins/dotnet_bundle/",
+                "plugins/dotnet_shared/",
+                "plugins/dotnet_native_helper/",
                 "internal/dotnetgen/",
                 "internal/dotnetcontainer/",
+                "internal/dotnetexec/",
             )
             + DOTNET_MATRIX_TEST_PREFIXES
         )

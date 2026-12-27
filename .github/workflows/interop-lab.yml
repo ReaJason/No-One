@@ -220,6 +220,20 @@ jobs:
           CGO_ENABLED=0 go test -v -count=1 -timeout 15m ./tests/integration \
             -run '^TestShiroKeyRealDependencyIntegration$'
 
+      - name: Stage net8 Roslyn compiler pack for .NET interop
+        timeout-minutes: 10
+        run: |
+          for attempt in 1 2 3; do
+            if ./scripts/build-roslyn-pack.sh; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "build-roslyn-pack failed (attempt $attempt); retrying in $((attempt * 15))s..."
+            sleep $((attempt * 15))
+          done
+
       - name: Verify embedded connectors and plugins across 5 runtimes
         timeout-minutes: 25
         env:
@@ -301,6 +315,22 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '8.0.x'
+
+      - name: Stage optional net8 Roslyn compiler pack for lab integration
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          for attempt in 1 2; do
+            if ./scripts/build-roslyn-pack.sh; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 2 ]; then
+              echo "::warning::build-roslyn-pack failed after 2 attempts; continuing without staged Roslyn pack"
+              exit 1
+            fi
+            echo "build-roslyn-pack failed (attempt $attempt); retrying in 15s..."
+            sleep 15
+          done
 
       - uses: actions/setup-java@v6
         with:
@@ -592,6 +622,25 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Stage net8 Roslyn compiler pack (ASP.NET Core matrix)
+        if: matrix.suite == 'aspnetcore'
+        timeout-minutes: 10
+        run: |
+          for attempt in 1 2 3; do
+            if ./scripts/build-roslyn-pack.sh; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "build-roslyn-pack failed (attempt $attempt); retrying in $((attempt * 15))s..."
+            sleep $((attempt * 15))
+          done
 
       - name: Run .NET ${{ matrix.suite }} container matrix
         timeout-minutes: 60

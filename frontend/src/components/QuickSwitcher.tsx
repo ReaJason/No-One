@@ -90,6 +90,7 @@ const SITE_TAB_ICON: Readonly<Record<SiteTab, typeof Activity01Icon>> = {
   http_repeater: Globe02Icon,
   recon: BinocularsIcon,
   container: Database01Icon,
+  dotnet_exec: CodeIcon,
   java_exec: CodeIcon,
   java_inspector: Activity01Icon,
   plugins: PuzzleIcon,
@@ -115,6 +116,8 @@ function getSiteTabLabels(tab: SiteTab, t: TranslateFn): { label: string; openLa
       return { label: t('nav.recon'), openLabel: t('quick.open_recon') };
     case 'container':
       return { label: t('nav.container'), openLabel: t('quick.open_container') };
+    case 'dotnet_exec':
+      return { label: t('nav.dotnet_exec'), openLabel: t('quick.open_dotnet_exec') };
     case 'java_exec':
       return { label: t('nav.java_exec'), openLabel: t('quick.open_java_exec') };
     case 'java_inspector':

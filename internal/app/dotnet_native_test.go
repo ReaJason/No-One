@@ -320,8 +320,8 @@ func TestDotNetNativeRealKestrelAndHelper(t *testing.T) {
 		DeclaredBits: hostBits,
 		TimeoutMS:    250,
 	})
-	if err != nil || loopEnv == nil || loopEnv.Status != "error" || loopEnv.ErrorCode != "execution_timeout" {
-		t.Fatalf("expected execution_timeout for infinite-loop shellcode, got env=%+v err=%v", loopEnv, err)
+	if err != nil || loopEnv == nil || loopEnv.Status != "error" || loopEnv.ErrorCode != "timeout" {
+		t.Fatalf("expected timeout for infinite-loop shellcode, got env=%+v err=%v", loopEnv, err)
 	}
 	loopData, _ := loopEnv.Data.(map[string]any)
 	if loopData["timed_out"] != "1" {
@@ -406,9 +406,30 @@ func TestDotNetNativeRealKestrelAndHelper(t *testing.T) {
 		t.Fatalf("expected staged rt-hlp-* dirs cleaned up on unload, remaining=%v", remaining)
 	}
 
-	// 12. Verify high-risk audit logs recorded for dotnet.native.payload.
+	// 12. Verify high-risk audit logs recorded for dotnet.native.payload and native history persisted.
 	count, err := svc.CountActivityFiltered(ctx, store.ActivityFilter{SiteID: site.ID, Action: "mcp.execute_dotnet_native_shellcode"})
 	if err != nil || count == 0 {
 		t.Fatalf("expected mcp.execute_dotnet_native_shellcode activity logs, count=%d err=%v", count, err)
+	}
+
+	// 13. Confirmed in_process shellcode execution (returns 42 in-process on supported host or structured error) + history entry_id check.
+	inProcEnv, err := svc.ExecuteDotNetNativeShellcode(ctx, admin, site.ID, app.DotNetNativeShellcodeInput{
+		PayloadB64:       base64.StdEncoding.EncodeToString(exit42),
+		DeclaredOS:       hostOS,
+		DeclaredArch:     hostArch,
+		DeclaredBits:     hostBits,
+		ExecutionMode:    "in_process",
+		ConfirmInProcess: true,
+	})
+	if err != nil || inProcEnv == nil || inProcEnv.EntryID == "" {
+		t.Fatalf("confirmed in_process ExecuteDotNetNativeShellcode failed: env=%+v err=%v", inProcEnv, err)
+	}
+
+	hist, err := svc.ListDotNetExecHistory(ctx, admin, site.ID, store.DotNetExecHistoryQuery{Panel: "native", Limit: 20})
+	if err != nil {
+		t.Fatalf("ListDotNetExecHistory(native): %v", err)
+	}
+	if len(hist) == 0 || hist[0].ID != inProcEnv.EntryID || hist[0].Panel != "native" {
+		t.Fatalf("expected native history entry %q, got %+v", inProcEnv.EntryID, hist)
 	}
 }

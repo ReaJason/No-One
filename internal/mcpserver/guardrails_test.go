@@ -266,6 +266,38 @@ func TestPluginToolAuthorizationGuardrailStatic(t *testing.T) {
 				return true
 			}
 
+			if toolName == "manage_dotnet_compiler" {
+				if scopeExpr != "app.ScopeCodeExecManage" {
+					t.Errorf("%s:%d manage_dotnet_compiler requiredScope = %s, want app.ScopeCodeExecManage", fileName, pos.Line, scopeExpr)
+				}
+				allAuthCalls := append(append([]*ast.CallExpr(nil), directAuthCalls...), helperAuthCalls...)
+				if len(allAuthCalls) < 2 {
+					t.Errorf("%s:%d manage_dotnet_compiler must enforce codeexec:read and codeexec:manage via authorizePluginTool, found %d calls", fileName, pos.Line, len(allAuthCalls))
+					return true
+				}
+				scopesFound := make(map[string]bool)
+				for _, authCall := range allAuthCalls {
+					if len(authCall.Args) != 6 {
+						t.Errorf("%s:%d manage_dotnet_compiler authorizePluginTool call has %d args, want 6", fileName, pos.Line, len(authCall.Args))
+						continue
+					}
+					gotName, ok := stringLiteral(authCall.Args[2])
+					if !ok || gotName != toolName {
+						t.Errorf("%s:%d manage_dotnet_compiler passes toolName=%q to authorizePluginTool, want %q", fileName, pos.Line, gotName, toolName)
+					}
+					scopesFound[exprSource(t, fset, authCall.Args[5])] = true
+				}
+				if !scopesFound["app.ScopeCodeExecRead"] || !scopesFound["app.ScopeCodeExecManage"] {
+					t.Errorf("%s:%d manage_dotnet_compiler must enforce both app.ScopeCodeExecRead and app.ScopeCodeExecManage, found scopes=%v", fileName, pos.Line, scopesFound)
+				}
+				for s := range scopesFound {
+					if s != "app.ScopeCodeExecRead" && s != "app.ScopeCodeExecManage" {
+						t.Errorf("%s:%d manage_dotnet_compiler enforces unexpected scope %s", fileName, pos.Line, s)
+					}
+				}
+				return true
+			}
+
 			primaryAuthCalls := directAuthCalls
 			if len(primaryAuthCalls) == 0 {
 				primaryAuthCalls = helperAuthCalls
@@ -333,6 +365,17 @@ func pluginToolArgsForSite(siteID string) map[string]map[string]any {
 		"inspect_dotnet_native":           {"site_id": siteID},
 		"execute_dotnet_native_shellcode": {"site_id": siteID, "payload_hex": "90", "declared_os": "linux", "declared_arch": "x86_64", "declared_bits": "64"},
 		"execute_dotnet_native_pe":        {"site_id": siteID, "payload_hex": "4d5a"},
+		"inspect_dotnet_code_exec":        {"site_id": siteID},
+		"inspect_dotnet_assembly":         {"site_id": siteID, "action": "list_handles"},
+		"run_dotnet_assembly":             {"site_id": siteID, "asm_id": "asm_1", "type_name": "A", "method": "Run"},
+		"run_dotnet_snippet":              {"site_id": siteID, "mode": "body", "body": "return 1;"},
+		"manage_dotnet_compiler":          {"site_id": siteID, "action": "status"},
+		"manage_dotnet_interop_tool":      {"site_id": siteID, "action": "status"},
+		"invoke_dotnet_native":            {"site_id": siteID, "action": "list_handles"},
+		"load_dotnet_bundle":              {"site_id": siteID, "mode": "disk", "path": "/sandbox/a.dll"},
+		"inspect_dotnet_bundle":           {"site_id": siteID, "action": "list_bundles"},
+		"invoke_dotnet_bundle":            {"site_id": siteID, "bundle_id": "bnd_1", "type_name": "A", "method": "Run"},
+		"unload_dotnet_bundle":            {"site_id": siteID, "bundle_id": "bnd_1"},
 		"inspect_java_code_exec":          {"site_id": siteID},
 		"run_java_bytecode":               {"site_id": siteID, "class_bytes_b64": "yv66vg==", "method": "run"},
 		"run_java_snippet":                {"site_id": siteID, "template": "body", "body": "return \"ok\";"},
@@ -1165,6 +1208,10 @@ func TestBuiltinPluginsCoveredByMCPTools(t *testing.T) {
 		"dotnet.container.mvc":              {"list_dotnet_components", "remove_dotnet_component"},
 		"dotnet.container.aspnet_core":      {"list_dotnet_components", "remove_dotnet_component"},
 		assets.PluginIDDotNetConfigAudit:    {"audit_dotnet_config"},
+		assets.PluginIDDotNetAssembly:       {"inspect_dotnet_assembly", "run_dotnet_assembly"},
+		assets.PluginIDDotNetSnippet:        {"run_dotnet_snippet", "manage_dotnet_compiler"},
+		assets.PluginIDDotNetInterop:        {"manage_dotnet_interop_tool", "invoke_dotnet_native"},
+		assets.PluginIDDotNetBundle:         {"load_dotnet_bundle", "inspect_dotnet_bundle", "invoke_dotnet_bundle", "unload_dotnet_bundle"},
 		assets.PluginIDJavaInspector:        {"inspect_java_runtime", "inspect_java_threads", "interrupt_java_thread", "search_java_objects", "search_java_classes", "inspect_java_classloaders"},
 		assets.PluginIDArchivePack:          {"file_archive", "file_archive_list", "file_archive_extract"},
 		assets.PluginIDDesktopScreenshot:    {"capture_desktop"},
@@ -1477,8 +1524,8 @@ func TestMCPDatabaseToolsCountReadOnlyAndAllowedRoots(t *testing.T) {
 	if dbTools != 4 {
 		t.Fatalf("database MCP tools = %d, want 4", dbTools)
 	}
-	if got := len(mcpSrv.Tools()); got != 93 {
-		t.Fatalf("total MCP tools = %d, want 93", got)
+	if got := len(mcpSrv.Tools()); got != 104 {
+		t.Fatalf("total MCP tools = %d, want 104", got)
 	}
 	if got := len(app.AllMCPPluginScopes()); got != 19 {
 		t.Fatalf("total MCP scopes = %d, want 19", got)

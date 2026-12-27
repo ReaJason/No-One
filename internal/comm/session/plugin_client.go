@@ -61,6 +61,7 @@ type PluginExecRequest struct {
 	Cache                *bool
 	ForceUnary           bool
 	Internal             bool
+	Pinned               bool
 }
 
 type PluginExecResponse struct {
@@ -84,6 +85,7 @@ type PluginLoadRequest struct {
 	SHA256    []byte
 	Entry     string
 	Internal  bool
+	Pinned    bool
 }
 
 type PluginLoadResponse struct {
@@ -100,6 +102,41 @@ type CachedPluginInfo struct {
 	SizeBytes int64
 	Hits      int64
 	SHA256Hex string
+	Pinned    bool
+}
+
+const DefaultBlobChunkBytes = 262144
+
+type BlobBeginRequest struct {
+	TotalSize int
+	SHA256    []byte
+	TTLMS     int
+}
+
+type BlobBeginResponse struct {
+	BlobID        string
+	MaxChunkBytes int
+}
+
+type BlobAppendRequest struct {
+	BlobID string
+	Offset int
+	Chunk  []byte
+}
+
+type BlobAppendResponse struct {
+	BlobID        string
+	ReceivedBytes int
+	Ready         bool
+}
+
+type BlobAbortResponse struct {
+	Aborted bool
+}
+
+type PluginPinResponse struct {
+	PluginID string
+	Pinned   bool
 }
 
 type PluginListResponse struct {
@@ -240,6 +277,7 @@ func (s *endpointSession) replaceStalePlugin(ctx context.Context, req PluginExec
 		SHA256:    expectedSHA,
 		Entry:     req.Entry,
 		Internal:  req.Internal,
+		Pinned:    req.Pinned,
 	}, req.ForceUnary)
 	if err == nil {
 		return staleReplaceLoaded, nil
@@ -330,6 +368,9 @@ func (s *endpointSession) execPluginOnce(ctx context.Context, req PluginExecRequ
 	if req.Internal {
 		reqMap["internal"] = true
 	}
+	if req.Pinned && canCache && !cacheDisabled {
+		reqMap["pinned"] = true
+	}
 
 	respHdr, respMap, err := s.unaryRPCWithCarrier(ctx, flags, reqMap, req.ForceUnary && s.unary != nil)
 	if err != nil {
@@ -415,6 +456,9 @@ func (s *endpointSession) pluginLoadWithCarrier(ctx context.Context, req PluginL
 	}
 	if req.Internal {
 		reqMap["internal"] = true
+	}
+	if req.Pinned {
+		reqMap["pinned"] = true
 	}
 	respHdr, respMap, err := s.unaryRPCWithCarrier(ctx, 0, reqMap, forceUnary && s.unary != nil)
 	if err != nil {
@@ -506,6 +550,171 @@ func (s *endpointSession) PluginUnload(ctx context.Context, pluginID string) (*P
 	return &PluginUnloadResponse{Runtime: stringField(respMap, "runtime"), Unloaded: int(intField(respMap, "unloaded"))}, nil
 }
 
+func (s *endpointSession) PluginPin(ctx context.Context, pluginID string, pinned bool) (*PluginPinResponse, error) {
+	if s.isRevoked() {
+		return nil, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
+	}
+	if strings.TrimSpace(pluginID) == "" {
+		return nil, errors.New("session: plugin_id is required")
+	}
+	respHdr, respMap, err := s.unaryRPC(ctx, map[string]any{
+		"op":        "plugin_pin",
+		"plugin_id": pluginID,
+		"pinned":    pinned,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := checkResponse(respHdr, respMap); err != nil {
+		return nil, err
+	}
+	s.observeEndpoint(respHdr.EndpointID, stringField(respMap, "boot_instance_id"), s.mgr.nowFunc())
+	return &PluginPinResponse{
+		PluginID: stringField(respMap, "plugin_id"),
+		Pinned:   boolField(respMap, "pinned"),
+	}, nil
+}
+
+func (s *endpointSession) BlobBegin(ctx context.Context, req BlobBeginRequest) (*BlobBeginResponse, error) {
+	ctx = carrier.WithRequestClass(ctx, carrier.RequestClassUpload)
+	if s.isRevoked() {
+		return nil, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
+	}
+	if req.TotalSize <= 0 {
+		return nil, errors.New("session: total_size must be positive")
+	}
+	reqMap := map[string]any{
+		"op":         "blob_begin",
+		"total_size": int64(req.TotalSize),
+	}
+	if len(req.SHA256) > 0 {
+		reqMap["sha256"] = req.SHA256
+	}
+	if req.TTLMS > 0 {
+		reqMap["ttl_ms"] = int64(req.TTLMS)
+	}
+	respHdr, respMap, err := s.unaryRPC(ctx, reqMap)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkResponse(respHdr, respMap); err != nil {
+		return nil, err
+	}
+	s.observeEndpoint(respHdr.EndpointID, stringField(respMap, "boot_instance_id"), s.mgr.nowFunc())
+	return &BlobBeginResponse{
+		BlobID:        stringField(respMap, "blob_id"),
+		MaxChunkBytes: int(intField(respMap, "max_chunk_bytes")),
+	}, nil
+}
+
+func (s *endpointSession) BlobAppend(ctx context.Context, req BlobAppendRequest) (*BlobAppendResponse, error) {
+	ctx = carrier.WithRequestClass(ctx, carrier.RequestClassUpload)
+	if s.isRevoked() {
+		return nil, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
+	}
+	if strings.TrimSpace(req.BlobID) == "" {
+		return nil, errors.New("session: blob_id is required")
+	}
+	if req.Offset < 0 {
+		return nil, errors.New("session: offset must be non-negative")
+	}
+	if len(req.Chunk) == 0 {
+		return nil, errors.New("session: chunk must not be empty")
+	}
+	respHdr, respMap, err := s.unaryRPC(ctx, map[string]any{
+		"op":      "blob_append",
+		"blob_id": req.BlobID,
+		"offset":  int64(req.Offset),
+		"chunk":   req.Chunk,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := checkResponse(respHdr, respMap); err != nil {
+		return nil, err
+	}
+	s.observeEndpoint(respHdr.EndpointID, stringField(respMap, "boot_instance_id"), s.mgr.nowFunc())
+	return &BlobAppendResponse{
+		BlobID:        stringField(respMap, "blob_id"),
+		ReceivedBytes: int(intField(respMap, "received_bytes")),
+		Ready:         boolField(respMap, "ready"),
+	}, nil
+}
+
+func (s *endpointSession) BlobAbort(ctx context.Context, blobID string) (*BlobAbortResponse, error) {
+	ctx = carrier.WithRequestClass(ctx, carrier.RequestClassUpload)
+	if s.isRevoked() {
+		return nil, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
+	}
+	if strings.TrimSpace(blobID) == "" {
+		return nil, errors.New("session: blob_id is required")
+	}
+	respHdr, respMap, err := s.unaryRPC(ctx, map[string]any{
+		"op":      "blob_abort",
+		"blob_id": blobID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := checkResponse(respHdr, respMap); err != nil {
+		return nil, err
+	}
+	s.observeEndpoint(respHdr.EndpointID, stringField(respMap, "boot_instance_id"), s.mgr.nowFunc())
+	return &BlobAbortResponse{
+		Aborted: boolField(respMap, "aborted"),
+	}, nil
+}
+
+func (s *endpointSession) UploadBlob(ctx context.Context, data, sha256Sum []byte, ttlMS int) (string, error) {
+	ctx = carrier.WithRequestClass(ctx, carrier.RequestClassUpload)
+	if s.isRevoked() {
+		return "", &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
+	}
+	if len(data) == 0 {
+		return "", errors.New("session: blob data must not be empty")
+	}
+	digest := sha256Sum
+	if len(digest) == 0 {
+		digest = ComputePluginSHA256(data)
+	}
+	beginResp, err := s.BlobBegin(ctx, BlobBeginRequest{
+		TotalSize: len(data),
+		SHA256:    digest,
+		TTLMS:     ttlMS,
+	})
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(beginResp.BlobID) == "" {
+		return "", errors.New("session: blob_begin returned empty blob_id")
+	}
+	chunkSize := beginResp.MaxChunkBytes
+	if chunkSize <= 0 || chunkSize > DefaultBlobChunkBytes {
+		chunkSize = DefaultBlobChunkBytes
+	}
+	for offset := 0; offset < len(data); offset += chunkSize {
+		end := min(offset+chunkSize, len(data))
+		appendResp, err := s.BlobAppend(ctx, BlobAppendRequest{
+			BlobID: beginResp.BlobID,
+			Offset: offset,
+			Chunk:  data[offset:end],
+		})
+		if err != nil {
+			abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.streamAttemptTimeout())
+			_, _ = s.BlobAbort(abortCtx, beginResp.BlobID)
+			cancel()
+			return "", err
+		}
+		if end == len(data) && !appendResp.Ready {
+			abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.streamAttemptTimeout())
+			_, _ = s.BlobAbort(abortCtx, beginResp.BlobID)
+			cancel()
+			return "", errors.New("session: blob upload completed without ready state")
+		}
+	}
+	return beginResp.BlobID, nil
+}
+
 func checkResponse(hdr envelope.Header, resp map[string]any) error {
 	status, _ := ntlv.GetString(resp, "status")
 	if status != "error" && hdr.Flags&envelope.FlagError == 0 {
@@ -583,6 +792,7 @@ func decodeCachedPlugins(value any) ([]CachedPluginInfo, error) {
 				SizeBytes: sizeBytes,
 				Hits:      intField(entry, "hits"),
 				SHA256Hex: stringField(entry, "sha256"),
+				Pinned:    boolField(entry, "pinned"),
 			})
 		}
 		return out, nil

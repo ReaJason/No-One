@@ -104,6 +104,47 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(interop["run_interop"], "true")
         self.assertEqual(interop["run_lab_integration"], "true")
 
+    def test_dotnet_code_exec_paths_trigger_cross_os_and_dotnet_matrix(self):
+        for path in (
+            "plugins/dotnet_assembly/dotnet/DotNetAssemblyPlugin.cs",
+            "plugins/dotnet_snippet/dotnet/DotNetSnippetPlugin.cs",
+            "plugins/dotnet_interop/dotnet/DotNetInteropPlugin.cs",
+            "plugins/dotnet_bundle/dotnet/DotNetBundlePlugin.cs",
+            "plugins/dotnet_shared/DotNetExecCommon.cs",
+            "internal/dotnetexec/dotnetexec.go",
+        ):
+            test_out = run_classifier(["--workflow", "test", "--event-name", "pull_request"], [path])
+            self.assertEqual(test_out["desktop_cross_os"], "true", path)
+            self.assertEqual(len(json.loads(test_out["go_matrix"])), 4, path)
+
+            interop_out = run_classifier(
+                ["--workflow", "interop-lab", "--event-name", "pull_request"],
+                [path],
+            )
+            self.assertEqual(interop_out["run_interop"], "true", path)
+            self.assertEqual(interop_out["run_dotnet_matrix"], "true", path)
+            self.assertEqual(interop_out["run_java_matrix"], "false", path)
+
+        matrix_test = run_classifier(
+            ["--workflow", "interop-lab", "--event-name", "push"],
+            ["tests/integration/dotnet_code_exec_integration_test.go"],
+        )
+        self.assertEqual(matrix_test["run_dotnet_matrix"], "true")
+        self.assertEqual(matrix_test["run_interop"], "false")
+        self.assertEqual(matrix_test["need_javagen_stage"], "false")
+
+        for extra_path in (
+            "plugins/dotnet_native_helper/dotnet/DotNetNativeHelperPlugin.cs",
+            "scripts/build-roslyn-pack.sh",
+        ):
+            extra_out = run_classifier(
+                ["--workflow", "interop-lab", "--event-name", "pull_request"],
+                [extra_path],
+            )
+            self.assertEqual(extra_out["run_interop"], "true", extra_path)
+            self.assertEqual(extra_out["run_dotnet_matrix"], "true", extra_path)
+            self.assertEqual(extra_out["run_java_matrix"], "false", extra_path)
+
     def test_test_workflow_schedule_enables_all_and_fuzz(self):
         out = run_classifier(["--workflow", "test", "--event-name", "schedule"])
         self.assertEqual(out["code"], "true")

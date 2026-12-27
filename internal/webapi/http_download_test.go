@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"testing"
@@ -490,5 +491,68 @@ func TestHTTPDownloadRestartReconciliationAndRuntimeGuards(t *testing.T) {
 	})
 	if archivedRec.Code != http.StatusConflict || !containsJSONText(archivedRec.Body.Bytes(), "site_archived") {
 		t.Fatalf("archived start = %d body=%s", archivedRec.Code, archivedRec.Body.String())
+	}
+}
+
+func TestHTTPDownloadTerminalGetSynchronizesWithList(t *testing.T) {
+	srv, svc, token := newTestServer(t)
+	h := srv.Handler()
+	siteID := newHTTPDownloadTestSite(t, svc, "php", "8.3.0", func(_ context.Context, args map[string]string) (map[string]string, error) {
+		if args["action"] != "start" {
+			return httpDownloadErrorPluginResult(httpdownload.CodeInvalidArgument, "unexpected action", false), nil
+		}
+		return httpDownloadStatePluginResult(httpdownload.TaskState{
+			ID: args["task_id"], Status: httpdownload.StatusCompleted, Mode: httpdownload.ModeChunked,
+			BytesDownloaded: 4096, TotalBytes: 4096, TotalBytesKnown: true, NextOffset: 4096,
+			HTTPStatus: 200, FinalURL: "http://artifacts.internal/final/pkg.bin",
+		})
+	})
+
+	for i := range 20 {
+		startRec := doAuthedJSON(t, h, token, http.MethodPost, "/api/sites/"+siteID+"/http-downloads", map[string]any{
+			"url":       "http://artifacts.internal/start",
+			"dest_path": "/sandbox/sync-" + strconv.Itoa(i) + ".bin",
+		})
+		if startRec.Code != http.StatusAccepted {
+			t.Fatalf("iter %d start = %d body=%s", i, startRec.Code, startRec.Body.String())
+		}
+		var startBody struct {
+			Task httpdownload.TaskState `json:"task"`
+		}
+		if err := json.Unmarshal(startRec.Body.Bytes(), &startBody); err != nil {
+			t.Fatalf("iter %d decode start: %v", i, err)
+		}
+		deadline := time.Now().Add(8 * time.Second)
+		completed := false
+		for time.Now().Before(deadline) {
+			rec := doAuthedJSON(t, h, token, http.MethodGet, "/api/sites/"+siteID+"/http-downloads/"+startBody.Task.ID, nil)
+			if rec.Code == http.StatusOK {
+				var body struct {
+					Task httpdownload.TaskState `json:"task"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err == nil && body.Task.Status == httpdownload.StatusCompleted {
+					completed = true
+					break
+				}
+			}
+			runtime.Gosched()
+		}
+		if !completed {
+			t.Fatalf("iter %d task %s did not complete", i, startBody.Task.ID)
+		}
+		listRec := doAuthedJSON(t, h, token, http.MethodGet, "/api/sites/"+siteID+"/http-downloads?status=completed&limit=1&offset=0", nil)
+		if listRec.Code != http.StatusOK {
+			t.Fatalf("iter %d list = %d body=%s", i, listRec.Code, listRec.Body.String())
+		}
+		var list httpdownload.TaskListResponse
+		if err := json.Unmarshal(listRec.Body.Bytes(), &list); err != nil {
+			t.Fatalf("iter %d decode list: %v", i, err)
+		}
+		if list.Total != 1 || len(list.Tasks) != 1 || list.Summary.Completed != 1 || list.Limit != 1 {
+			t.Fatalf("iter %d list saw stale state right after completed get: %+v", i, list)
+		}
+		if del := doAuthedJSON(t, h, token, http.MethodDelete, "/api/sites/"+siteID+"/http-downloads/"+startBody.Task.ID, nil); del.Code != http.StatusOK {
+			t.Fatalf("iter %d delete = %d body=%s", i, del.Code, del.Body.String())
+		}
 	}
 }

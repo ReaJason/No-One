@@ -28,6 +28,8 @@ const (
 	MaxDotNetContainerHistoryLimit     = 200
 	DefaultJavaExecHistoryLimit        = 50
 	MaxJavaExecHistoryLimit            = 200
+	DefaultDotNetExecHistoryLimit      = 50
+	MaxDotNetExecHistoryLimit          = 200
 	DefaultJavaInspectorHistoryLimit   = 50
 	MaxJavaInspectorHistoryLimit       = 200
 	DefaultPluginHistoryLimit          = 100
@@ -275,6 +277,37 @@ type JavaExecHistoryQuery struct {
 	IncludeResponse string // all | latest | none
 }
 
+type DotNetExecHistoryEntry struct {
+	ID            string          `json:"id"`
+	SiteID        string          `json:"site_id"`
+	CreatedAt     string          `json:"created_at"`
+	Panel         string          `json:"panel"`
+	Action        string          `json:"action"`
+	Source        string          `json:"source,omitempty"`
+	PluginID      string          `json:"plugin_id,omitempty"`
+	LayerID       string          `json:"layer_id,omitempty"`
+	PluginVer     string          `json:"plugin_ver,omitempty"`
+	RunID         string          `json:"run_id,omitempty"`
+	HostID        string          `json:"host_id,omitempty"`
+	Status        string          `json:"status"`
+	TargetSummary string          `json:"target_summary,omitempty"`
+	CacheHit      bool            `json:"cache_hit"`
+	DurationMS    int64           `json:"duration_ms"`
+	Truncated     bool            `json:"truncated"`
+	ErrorCode     string          `json:"error_code,omitempty"`
+	ErrorMessage  string          `json:"error_message,omitempty"`
+	Request       json.RawMessage `json:"request,omitempty"`
+	Response      json.RawMessage `json:"response,omitempty"`
+}
+
+type DotNetExecHistoryQuery struct {
+	Limit           int
+	Panel           string
+	Status          string
+	EntryID         string
+	IncludeResponse string // all | latest | none
+}
+
 type JavaInspectorHistoryEntry struct {
 	ID              string          `json:"id"`
 	SiteID          string          `json:"site_id"`
@@ -319,6 +352,7 @@ type SiteCacheSummary struct {
 	JavaContainer        int    `json:"java_container"`
 	DotNetContainer      int    `json:"dotnet_container"`
 	JavaExec             int    `json:"java_exec"`
+	DotNetExec           int    `json:"dotnet_exec"`
 	JavaInspector        int    `json:"java_inspector"`
 	PluginsSnapshot      bool   `json:"plugins_snapshot"`
 	PluginActions        int    `json:"plugin_actions"`
@@ -548,6 +582,30 @@ func (s *Store) migrateSiteCacheTables() error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_site_java_exec_history_site_created
 			ON site_java_exec_history(site_id, created_at DESC, id DESC);`,
+		`CREATE TABLE IF NOT EXISTS site_dotnet_exec_history (
+			id TEXT PRIMARY KEY,
+			site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+			created_at TEXT NOT NULL,
+			panel TEXT NOT NULL DEFAULT '',
+			action TEXT NOT NULL DEFAULT '',
+			source TEXT NOT NULL DEFAULT 'dotnet_exec',
+			plugin_id TEXT NOT NULL DEFAULT '',
+			layer_id TEXT NOT NULL DEFAULT '',
+			plugin_ver TEXT NOT NULL DEFAULT '',
+			run_id TEXT NOT NULL DEFAULT '',
+			host_id TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'ok',
+			target_summary TEXT NOT NULL DEFAULT '',
+			cache_hit INTEGER NOT NULL DEFAULT 0,
+			duration_ms INTEGER NOT NULL DEFAULT 0,
+			truncated INTEGER NOT NULL DEFAULT 0,
+			error_code TEXT NOT NULL DEFAULT '',
+			error_message TEXT NOT NULL DEFAULT '',
+			request_json TEXT NOT NULL DEFAULT '',
+			response_json TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_site_dotnet_exec_history_site_created
+			ON site_dotnet_exec_history(site_id, created_at DESC, id DESC);`,
 		`CREATE TABLE IF NOT EXISTS site_java_inspector_history (
 			id TEXT PRIMARY KEY,
 			site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
@@ -2230,6 +2288,170 @@ func (s *Store) ListJavaExecHistory(ctx context.Context, siteID string, q JavaEx
 	return out, rows.Err()
 }
 
+// ==================== .NET Code Exec History (append-only) ====================
+
+func (s *Store) AppendDotNetExecHistory(ctx context.Context, entry DotNetExecHistoryEntry, maxPerSite int) (*DotNetExecHistoryEntry, error) {
+	if strings.TrimSpace(entry.ID) == "" || strings.TrimSpace(entry.SiteID) == "" {
+		return nil, fmt.Errorf("dotnet exec history id and site_id are required")
+	}
+	if len(entry.Request) > 0 && !json.Valid(entry.Request) {
+		return nil, fmt.Errorf("dotnet exec history request must be valid JSON")
+	}
+	if len(entry.Response) > 0 && !json.Valid(entry.Response) {
+		return nil, fmt.Errorf("dotnet exec history response must be valid JSON")
+	}
+	if maxPerSite <= 0 || maxPerSite > MaxDotNetExecHistoryLimit {
+		maxPerSite = DefaultDotNetExecHistoryLimit
+	}
+	if strings.TrimSpace(entry.CreatedAt) == "" {
+		entry.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	entry.CreatedAt = normalizeSQLiteTimestamp(entry.CreatedAt)
+	if strings.TrimSpace(entry.Source) == "" {
+		entry.Source = "dotnet_exec"
+	}
+	if strings.TrimSpace(entry.Status) == "" {
+		if entry.ErrorCode != "" || entry.ErrorMessage != "" {
+			entry.Status = "error"
+		} else {
+			entry.Status = "ok"
+		}
+	}
+	cacheHitInt := 0
+	if entry.CacheHit {
+		cacheHitInt = 1
+	}
+	truncInt := 0
+	if entry.Truncated {
+		truncInt = 1
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO site_dotnet_exec_history
+		 (id, site_id, created_at, panel, action, source, plugin_id, layer_id, plugin_ver,
+		  run_id, host_id, status, target_summary, cache_hit, duration_ms, truncated,
+		  error_code, error_message, request_json, response_json)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		entry.ID, entry.SiteID, entry.CreatedAt, entry.Panel, entry.Action, entry.Source,
+		entry.PluginID, entry.LayerID, entry.PluginVer, entry.RunID, entry.HostID, entry.Status,
+		entry.TargetSummary, cacheHitInt, entry.DurationMS, truncInt,
+		entry.ErrorCode, entry.ErrorMessage, string(entry.Request), string(entry.Response),
+	); err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM site_dotnet_exec_history
+		 WHERE site_id = ?
+		   AND id NOT IN (
+		       SELECT id FROM site_dotnet_exec_history
+		       WHERE site_id = ?
+		       ORDER BY created_at DESC, id DESC
+		       LIMIT ?
+		   )`,
+		entry.SiteID, entry.SiteID, maxPerSite,
+	); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &entry, nil
+}
+
+func (s *Store) ListDotNetExecHistory(ctx context.Context, siteID string, q DotNetExecHistoryQuery) ([]DotNetExecHistoryEntry, error) {
+	limit := q.Limit
+	if limit <= 0 {
+		limit = DefaultDotNetExecHistoryLimit
+	}
+	if limit > MaxDotNetExecHistoryLimit {
+		limit = MaxDotNetExecHistoryLimit
+	}
+	inc := strings.ToLower(strings.TrimSpace(q.IncludeResponse))
+	if inc == "" {
+		inc = "all"
+	}
+	panel := strings.ToLower(strings.TrimSpace(q.Panel))
+	statusFilter := strings.ToLower(strings.TrimSpace(q.Status))
+	entryID := strings.TrimSpace(q.EntryID)
+
+	conds := []string{"site_id = ?"}
+	args := []any{siteID}
+	if entryID != "" {
+		conds = append(conds, "id = ?")
+		args = append(args, entryID)
+	}
+	if panel != "" {
+		conds = append(conds, "panel = ?")
+		args = append(args, panel)
+	}
+	if statusFilter != "" {
+		conds = append(conds, "status = ?")
+		args = append(args, statusFilter)
+	}
+	args = append(args, limit)
+
+	// #nosec G201 -- WHERE clauses are static column checks with bound parameters.
+	querySQL := `SELECT id, site_id, created_at, panel, action, source, plugin_id, layer_id, plugin_ver,
+	        run_id, host_id, status, target_summary, cache_hit, duration_ms, truncated,
+	        error_code, error_message, request_json, response_json
+	 FROM site_dotnet_exec_history
+	 WHERE ` + strings.Join(conds, " AND ") + `
+	 ORDER BY created_at DESC, id DESC
+	 LIMIT ?`
+
+	rows, err := s.reader().QueryContext(ctx, querySQL, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []DotNetExecHistoryEntry{}
+	idx := 0
+	for rows.Next() {
+		var (
+			item        DotNetExecHistoryEntry
+			cacheHitInt int
+			truncInt    int
+			reqJSON     string
+			respJSON    string
+		)
+		if err := rows.Scan(
+			&item.ID, &item.SiteID, &item.CreatedAt, &item.Panel, &item.Action, &item.Source,
+			&item.PluginID, &item.LayerID, &item.PluginVer, &item.RunID, &item.HostID, &item.Status,
+			&item.TargetSummary, &cacheHitInt, &item.DurationMS, &truncInt,
+			&item.ErrorCode, &item.ErrorMessage, &reqJSON, &respJSON,
+		); err != nil {
+			return nil, err
+		}
+		item.CacheHit = cacheHitInt != 0
+		item.Truncated = truncInt != 0
+		if reqJSON != "" {
+			if !json.Valid([]byte(reqJSON)) {
+				return nil, fmt.Errorf("invalid site_dotnet_exec_history request_json for %s", item.ID)
+			}
+			item.Request = json.RawMessage(reqJSON)
+		}
+		includeThisResp := entryID != "" || inc == "all" || (inc == "latest" && idx == 0)
+		if includeThisResp && respJSON != "" {
+			if !json.Valid([]byte(respJSON)) {
+				return nil, fmt.Errorf("invalid site_dotnet_exec_history response_json for %s", item.ID)
+			}
+			item.Response = json.RawMessage(respJSON)
+		}
+		out = append(out, item)
+		idx++
+	}
+	return out, rows.Err()
+}
+
 // ==================== Java Inspector History (append-only) ====================
 
 func (s *Store) AppendJavaInspectorHistory(ctx context.Context, entry JavaInspectorHistoryEntry, maxPerSite int) (*JavaInspectorHistoryEntry, error) {
@@ -2403,9 +2625,9 @@ func (s *Store) GetSiteCacheSummary(ctx context.Context, siteID string) (*SiteCa
 		tsDest *string
 	}
 	var (
-		snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, portCIDRTS, procTS, httpTS, javaContTS, dotNetContTS, javaExecTS, javaInspTS, plugSnapTS, plugActTS string
-		dbHistTS, dbSavedTS, dbExpTS                                                                                                                      string
-		plugSnapCount                                                                                                                                     int
+		snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, portCIDRTS, procTS, httpTS, javaContTS, dotNetContTS, javaExecTS, dotNetExecTS, javaInspTS, plugSnapTS, plugActTS string
+		dbHistTS, dbSavedTS, dbExpTS                                                                                                                                    string
+		plugSnapCount                                                                                                                                                   int
 	)
 	queries := []countQuery{
 		{`SELECT COUNT(*), COALESCE(MAX(received_at), '') FROM snapshots WHERE site_id = ?`, &summary.Snapshots, &snapTS},
@@ -2420,6 +2642,7 @@ func (s *Store) GetSiteCacheSummary(ctx context.Context, siteID string) (*SiteCa
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_java_container_history WHERE site_id = ?`, &summary.JavaContainer, &javaContTS},
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_dotnet_container_history WHERE site_id = ?`, &summary.DotNetContainer, &dotNetContTS},
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_java_exec_history WHERE site_id = ?`, &summary.JavaExec, &javaExecTS},
+		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_dotnet_exec_history WHERE site_id = ?`, &summary.DotNetExec, &dotNetExecTS},
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_java_inspector_history WHERE site_id = ?`, &summary.JavaInspector, &javaInspTS},
 		{`SELECT COUNT(*), COALESCE(MAX(cached_at), '') FROM site_plugin_snapshots WHERE site_id = ?`, &plugSnapCount, &plugSnapTS},
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_plugin_history WHERE site_id = ?`, &summary.PluginActions, &plugActTS},
@@ -2436,10 +2659,10 @@ func (s *Store) GetSiteCacheSummary(ctx context.Context, siteID string) (*SiteCa
 	summary.PluginsSnapshot = plugSnapCount > 0
 	summary.TotalRecords = summary.Snapshots + summary.FSDirs + summary.FSFiles + summary.FSTransfers +
 		summary.CmdHistory + summary.PortScans + summary.PortScanCIDRTasks + summary.ProcNet + summary.HTTPRepeater +
-		summary.JavaContainer + summary.DotNetContainer + summary.JavaExec + summary.JavaInspector + plugSnapCount + summary.PluginActions +
+		summary.JavaContainer + summary.DotNetContainer + summary.JavaExec + summary.DotNetExec + summary.JavaInspector + plugSnapCount + summary.PluginActions +
 		summary.DatabaseHistory + summary.DatabaseSavedQueries + summary.DatabaseExports
 
-	for _, ts := range []string{snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, portCIDRTS, procTS, httpTS, javaContTS, dotNetContTS, javaExecTS, javaInspTS, plugSnapTS, plugActTS, dbHistTS, dbSavedTS, dbExpTS} {
+	for _, ts := range []string{snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, portCIDRTS, procTS, httpTS, javaContTS, dotNetContTS, javaExecTS, dotNetExecTS, javaInspTS, plugSnapTS, plugActTS, dbHistTS, dbSavedTS, dbExpTS} {
 		if ts != "" && ts > summary.LatestAt {
 			summary.LatestAt = ts
 		}
