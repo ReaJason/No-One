@@ -75,8 +75,11 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
+import { UnsavedChangesDialog } from '@/components/ui/unsaved-changes-dialog';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useDelayedAction, useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { useDirtyCloseGuard } from '@/hooks/useDirtyCloseGuard';
+import { usePendingAction } from '@/hooks/usePendingAction';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
 import {
@@ -211,6 +214,45 @@ export const PluginsView: React.FC<Props> = ({
   const [customPayloadB64, setCustomPayloadB64] = useState('');
   const [customPayloadBytes, setCustomPayloadBytes] = useState(0);
   const [loadCustomError, setLoadCustomError] = useState('');
+  const [editScriptInitialSnapshot, setEditScriptInitialSnapshot] = useState('');
+  const loadedPluginsSiteIdRef = useRef<string>('');
+  const saveScriptedAction = usePendingAction();
+  const deleteScriptedAction = usePendingAction();
+
+  const currentEditScriptSnapshot = useMemo(
+    () =>
+      editScriptedTarget
+        ? JSON.stringify({
+            name: editScriptName,
+            description: editScriptDesc,
+            method: editScriptMethod,
+            source: editScriptSource,
+            parentKind: editScriptParentKind,
+            parentLoaderId: editScriptParentLoaderId,
+            parentJarIds: editScriptParentJarIds,
+            targetRelease: editScriptTargetRelease,
+            params: editScriptParams,
+          })
+        : '',
+    [
+      editScriptDesc,
+      editScriptMethod,
+      editScriptName,
+      editScriptParams,
+      editScriptParentJarIds,
+      editScriptParentKind,
+      editScriptParentLoaderId,
+      editScriptSource,
+      editScriptTargetRelease,
+      editScriptedTarget,
+    ]
+  );
+
+  const editScriptedCloseGuard = useDirtyCloseGuard({
+    isDirty: Boolean(editScriptedTarget) && currentEditScriptSnapshot !== editScriptInitialSnapshot,
+    busy: saveScriptedAction.pending,
+    onClose: () => setEditScriptedTarget(null),
+  });
 
   const loadPluginsCache = useCallback(
     async (signal?: AbortSignal) => {
@@ -227,7 +269,10 @@ export const PluginsView: React.FC<Props> = ({
           setData(null);
           setCachedSnapshotAt('');
         }
-      } catch {
+      } catch (err) {
+        if (offlineCachedMode && !signal?.aborted) {
+          throw err;
+        }
         // non-blocking cache fetch
       }
     },
@@ -245,11 +290,19 @@ export const PluginsView: React.FC<Props> = ({
       listAbortRef.current = ctrl;
       if (offlineCachedMode) {
         if (showSpinner) setLoading(true);
-        await loadPluginsCache(ctrl.signal);
-        if (listAbortRef.current !== ctrl || ctrl.signal.aborted) return;
-        listAbortRef.current = null;
-        setErrorRaw(null);
-        setLoading(false);
+        try {
+          await loadPluginsCache(ctrl.signal);
+          if (listAbortRef.current !== ctrl || ctrl.signal.aborted) return;
+          setErrorRaw(null);
+        } catch (err) {
+          if (listAbortRef.current !== ctrl || ctrl.signal.aborted) return;
+          setErrorRaw(err);
+        } finally {
+          if (listAbortRef.current === ctrl) {
+            listAbortRef.current = null;
+            setLoading(false);
+          }
+        }
         return;
       }
       if (showSpinner) setLoading(true);
@@ -297,14 +350,23 @@ export const PluginsView: React.FC<Props> = ({
     setShiroFormNonce(0);
     setPendingShiroSetPayload(null);
     setErrorRaw(null);
-    void loadPlugins(true);
     return () => {
       execAbortRef.current?.abort();
       execAbortRef.current = null;
       listAbortRef.current?.abort();
       listAbortRef.current = null;
     };
-  }, [loadPlugins]);
+  }, [site.id]);
+
+  useEffect(() => {
+    const switchedSite = loadedPluginsSiteIdRef.current !== site.id;
+    loadedPluginsSiteIdRef.current = site.id;
+    void loadPlugins(switchedSite);
+    return () => {
+      listAbortRef.current?.abort();
+      listAbortRef.current = null;
+    };
+  }, [loadPlugins, site.id]);
 
   const isJavaSite = site.runtime === 'java';
 
@@ -788,19 +850,34 @@ export const PluginsView: React.FC<Props> = ({
   }
 
   function openEditScriptedModal(item: JavaScriptedPlugin) {
+    const parentState = extractUiParentStateFromSpec(item.parent_spec);
+    const nextParentJarIds = parentState.jarIds.join(', ');
+    const nextTargetRelease =
+      item.target_release && item.target_release > 0 ? String(item.target_release) : 'auto';
+    const nextParams = pluginArgsSchemaToDrafts(item.args_schema);
     setEditScriptedTarget(item);
     setEditScriptName(item.name);
     setEditScriptDesc(item.description);
     setEditScriptMethod(item.method ?? '');
     setEditScriptSource(item.source);
-    const parentState = extractUiParentStateFromSpec(item.parent_spec);
     setEditScriptParentKind(parentState.mode);
     setEditScriptParentLoaderId(parentState.loaderId);
-    setEditScriptParentJarIds(parentState.jarIds.join(', '));
-    setEditScriptTargetRelease(
-      item.target_release && item.target_release > 0 ? String(item.target_release) : 'auto'
+    setEditScriptParentJarIds(nextParentJarIds);
+    setEditScriptTargetRelease(nextTargetRelease);
+    setEditScriptParams(nextParams);
+    setEditScriptInitialSnapshot(
+      JSON.stringify({
+        name: item.name,
+        description: item.description,
+        method: item.method ?? '',
+        source: item.source,
+        parentKind: parentState.mode,
+        parentLoaderId: parentState.loaderId,
+        parentJarIds: nextParentJarIds,
+        targetRelease: nextTargetRelease,
+        params: nextParams,
+      })
     );
-    setEditScriptParams(pluginArgsSchemaToDrafts(item.args_schema));
     setEditScriptError('');
   }
 
@@ -827,45 +904,51 @@ export const PluginsView: React.FC<Props> = ({
     }
     const targetRel =
       editScriptTargetRelease === 'auto' ? 0 : Number.parseInt(editScriptTargetRelease, 10) || 0;
-    try {
-      const res = await api.updateJavaScriptedPlugin(editScriptedTarget.id, {
-        name: trimmedName,
-        description: editScriptDesc.trim(),
-        source: editScriptSource,
-        method: editScriptMethod.trim() || undefined,
-        parent_spec: parentBuild.spec,
-        target_release: targetRel > 0 ? targetRel : 0,
-        args_schema: serializeScriptPluginParamDrafts(editScriptParams),
-      });
-      await refreshScriptedPlugins();
-      notifyScriptedPluginsChanged();
-      setEditScriptedTarget(null);
-      pushToast(t('je.script_plugin_saved_toast', { name: res.plugin.name }), 'success', 2400);
-    } catch (err) {
-      setEditScriptError(formatErrorHint(err));
-    }
+    const targetId = editScriptedTarget.id;
+    const parentSpec = parentBuild.spec;
+    await saveScriptedAction.run(async () => {
+      try {
+        const res = await api.updateJavaScriptedPlugin(targetId, {
+          name: trimmedName,
+          description: editScriptDesc.trim(),
+          source: editScriptSource,
+          method: editScriptMethod.trim() || undefined,
+          parent_spec: parentSpec,
+          target_release: targetRel > 0 ? targetRel : 0,
+          args_schema: serializeScriptPluginParamDrafts(editScriptParams),
+        });
+        await refreshScriptedPlugins();
+        notifyScriptedPluginsChanged();
+        setEditScriptedTarget(null);
+        pushToast(t('je.script_plugin_saved_toast', { name: res.plugin.name }), 'success', 2400);
+      } catch (err) {
+        setEditScriptError(formatErrorHint(err));
+      }
+    });
   }
 
   async function handleConfirmDeleteScripted() {
     if (!deleteScriptedTarget) return;
     const removed = deleteScriptedTarget;
-    try {
-      await api.deleteJavaScriptedPlugin(removed.id);
-      const next = await api.syncAndListJavaScriptedPlugins();
-      setScriptedPlugins(next);
-      notifyScriptedPluginsChanged();
-      if (selectedPluginId === `${SCRIPTED_PLUGIN_PREFIX}${removed.id}`) {
-        setSelectedPluginId(
-          next.length > 0
-            ? `${SCRIPTED_PLUGIN_PREFIX}${next[0].id}`
-            : (extensionPlugins[0]?.plugin_id ?? customPlugins[0]?.pluginId ?? null)
-        );
+    await deleteScriptedAction.run(async () => {
+      try {
+        await api.deleteJavaScriptedPlugin(removed.id);
+        const next = await api.syncAndListJavaScriptedPlugins();
+        setScriptedPlugins(next);
+        notifyScriptedPluginsChanged();
+        if (selectedPluginId === `${SCRIPTED_PLUGIN_PREFIX}${removed.id}`) {
+          setSelectedPluginId(
+            next.length > 0
+              ? `${SCRIPTED_PLUGIN_PREFIX}${next[0].id}`
+              : (extensionPlugins[0]?.plugin_id ?? customPlugins[0]?.pluginId ?? null)
+          );
+        }
+        setDeleteScriptedTarget(null);
+        pushToast(t('plugins.ext_scripted_deleted_toast', { name: removed.name }), 'info', 2200);
+      } catch (err) {
+        pushToast(formatErrorHint(err), 'error', 3200);
       }
-      setDeleteScriptedTarget(null);
-      pushToast(t('plugins.ext_scripted_deleted_toast', { name: removed.name }), 'info', 2200);
-    } catch (err) {
-      pushToast(formatErrorHint(err), 'error', 3200);
-    }
+    });
   }
 
   async function handleExportScriptedPlugins() {
@@ -2434,9 +2517,7 @@ export const PluginsView: React.FC<Props> = ({
       {/* Edit Scripted Plugin Dialog */}
       <Dialog
         open={Boolean(editScriptedTarget)}
-        onOpenChange={(open) => {
-          if (!open) setEditScriptedTarget(null);
-        }}
+        onOpenChange={editScriptedCloseGuard.handleOpenChange}
       >
         <DialogContent className="sm:max-w-2xl" data-testid="plugins-edit-scripted-dialog">
           <DialogHeader>
@@ -2607,11 +2688,18 @@ export const PluginsView: React.FC<Props> = ({
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => setEditScriptedTarget(null)}
+                disabled={saveScriptedAction.pending}
+                onClick={editScriptedCloseGuard.requestClose}
               >
                 {t('common.cancel')}
               </Button>
-              <Button type="submit" size="sm" data-testid="plugins-edit-scripted-submit">
+              <Button
+                type="submit"
+                size="sm"
+                disabled={saveScriptedAction.pending}
+                data-testid="plugins-edit-scripted-submit"
+              >
+                {saveScriptedAction.showSpinner && <Spinner data-icon="inline-start" />}
                 {t('common.save')}
               </Button>
             </DialogFooter>
@@ -2619,11 +2707,20 @@ export const PluginsView: React.FC<Props> = ({
         </DialogContent>
       </Dialog>
 
+      <UnsavedChangesDialog
+        open={editScriptedCloseGuard.confirmOpen}
+        onOpenChange={editScriptedCloseGuard.setConfirmOpen}
+        onConfirmDiscard={editScriptedCloseGuard.confirmDiscard}
+        contentTestId="plugins-edit-scripted-unsaved-modal"
+        keepTestId="plugins-edit-scripted-unsaved-keep-btn"
+        discardTestId="plugins-edit-scripted-unsaved-discard-btn"
+      />
+
       {/* Delete Scripted Plugin Confirmation */}
       <AlertDialog
         open={Boolean(deleteScriptedTarget)}
         onOpenChange={(open) => {
-          if (!open) setDeleteScriptedTarget(null);
+          if (!open && !deleteScriptedAction.pending) setDeleteScriptedTarget(null);
         }}
       >
         <AlertDialogContent data-testid="plugins-delete-scripted-dialog">
@@ -2636,14 +2733,19 @@ export const PluginsView: React.FC<Props> = ({
             <AlertDialogDescription>{t('plugins.ext_scripted_delete_desc')}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel onClick={() => setDeleteScriptedTarget(null)}>
+            <AlertDialogCancel
+              disabled={deleteScriptedAction.pending}
+              onClick={() => setDeleteScriptedTarget(null)}
+            >
               {t('common.cancel')}
             </AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
+              disabled={deleteScriptedAction.pending}
               data-testid="plugins-confirm-delete-scripted-btn"
-              onClick={handleConfirmDeleteScripted}
+              onClick={() => void handleConfirmDeleteScripted()}
             >
+              {deleteScriptedAction.showSpinner && <Spinner data-icon="inline-start" />}
               {t('plugins.ext_scripted_delete')}
             </AlertDialogAction>
           </AlertDialogFooter>
