@@ -343,6 +343,24 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(interop_out["run_lab_integration"], "true")
         self.assertEqual(interop_out["run_lab_e2e"], "true")
 
+    def test_javagen_ui_spec_triggers_javagen_and_skips_interop_lab(self):
+        test_out = run_classifier(
+            ["--workflow", "test", "--event-name", "pull_request"],
+            ["e2e/tests/javagen-ui.spec.ts"],
+        )
+        self.assertEqual(test_out["docs_only"], "false")
+        self.assertEqual(test_out["code"], "true")
+        self.assertEqual(test_out["javagen"], "true")
+        self.assertEqual(test_out["desktop_cross_os"], "false")
+        self.assertEqual(json.loads(test_out["e2e_projects"]), ["chromium"])
+
+        interop_out = run_classifier(
+            ["--workflow", "interop-lab", "--event-name", "pull_request"],
+            ["e2e/tests/javagen-ui.spec.ts"],
+        )
+        self.assertEqual(interop_out["run_interop"], "false")
+        self.assertEqual(interop_out["run_lab_e2e"], "false")
+
     def test_configured_path_constants_exist_in_repo(self):
         classifier = load_classifier_module()
 

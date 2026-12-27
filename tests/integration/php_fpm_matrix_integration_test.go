@@ -2,14 +2,10 @@ package integration_test
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"net/netip"
 	"strings"
 	"testing"
 
-	"github.com/moby/moby/api/types/container"
-	"github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
 	tclog "github.com/testcontainers/testcontainers-go/log"
 	tcnetwork "github.com/testcontainers/testcontainers-go/network"
@@ -153,16 +149,7 @@ func startPHPFPMMatrixContainer(t *testing.T, ctx context.Context, target phpMat
 				WithStartupTimeout(phpMatrixStartWait),
 		),
 		testcontainers.WithLogger(tclog.TestLogger(t)),
-	}
-	if daemonHost, err := resolveDockerDaemonHost(ctx); err == nil && isLoopbackDockerHost(daemonHost) {
-		nginxOpts = append(nginxOpts, testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
-			if hc.PortBindings == nil {
-				hc.PortBindings = network.PortMap{}
-			}
-			hc.PortBindings[network.MustParsePort(phpMatrixPort)] = []network.PortBinding{
-				{HostIP: netip.MustParseAddr("127.0.0.1")},
-			}
-		}))
+		withLoopbackPortBindings(phpMatrixPort),
 	}
 	nginxCtr, err := testcontainers.Run(ctx, phpFPMNginxImage, nginxOpts...)
 	testcontainers.CleanupContainer(t, nginxCtr)
@@ -171,21 +158,10 @@ func startPHPFPMMatrixContainer(t *testing.T, ctx context.Context, target phpMat
 			target.image, err, readContainerLogs(nginxCtr), readContainerLogs(fpmCtr))
 	}
 
-	host, err := nginxCtr.Host(ctx)
-	if err != nil {
-		t.Fatalf("resolve nginx host for %s: %v", target.image, err)
-	}
-	if host == "localhost" {
-		host = "127.0.0.1"
-	}
-	mappedPort, err := nginxCtr.MappedPort(ctx, phpMatrixPort)
-	if err != nil {
-		t.Fatalf("resolve nginx mapped port for %s: %v", target.image, err)
-	}
 	return &phpMatrixContainer{
 		ctr:         nginxCtr,
 		fileCtr:     fpmCtr,
-		baseURL:     fmt.Sprintf("http://%s:%s", host, mappedPort.Port()),
+		baseURL:     containerHTTPBaseURL(t, ctx, nginxCtr, phpMatrixPort),
 		webRoot:     phpFPMWebRoot,
 		prependMode: phpPrependUserINI,
 	}

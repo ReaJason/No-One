@@ -1,7 +1,6 @@
 package integration_test
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"strings"
@@ -85,23 +84,6 @@ var glassfishComponents = []javaMatrixComponent{
 	{name: "raw_websocket", rawWS: true},
 }
 
-func buildGlassFishBusinessWAR(t *testing.T) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	w, err := zw.Create(javaMatrixBusinessName)
-	if err != nil {
-		t.Fatalf("create WAR entry %s: %v", javaMatrixBusinessName, err)
-	}
-	if _, err := w.Write([]byte(javaMatrixBusinessPage)); err != nil {
-		t.Fatalf("write WAR entry %s: %v", javaMatrixBusinessName, err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatalf("close WAR archive: %v", err)
-	}
-	return buf.Bytes()
-}
-
 func startGlassFishMatrixContainer(t *testing.T, ctx context.Context, target javaMatrixTarget) *javaMatrixContainer {
 	t.Helper()
 	layout, ok := glassfishLayouts[target.version]
@@ -141,7 +123,9 @@ func startGlassFishMatrixContainer(t *testing.T, ctx context.Context, target jav
 
 	files := []testcontainers.ContainerFile{
 		{
-			Reader:            bytes.NewReader(buildGlassFishBusinessWAR(t)),
+			Reader: bytes.NewReader(buildJavaMatrixWAR(t, map[string]string{
+				javaMatrixBusinessName: javaMatrixBusinessPage,
+			})),
 			ContainerFilePath: layout.domainDir + "/autodeploy/" + glassfishAppName + ".war",
 			FileMode:          0o644,
 		},

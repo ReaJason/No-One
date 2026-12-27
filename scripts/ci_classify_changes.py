@@ -83,6 +83,7 @@ JAVAGEN_PREFIXES = (
 )
 
 JAVAGEN_EXACT = {
+    "e2e/tests/javagen-ui.spec.ts",
     "scripts/javagen_distribution.py",
     "scripts/build-javagen.sh",
     "scripts/ensure-dev-javagen.sh",

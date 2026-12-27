@@ -584,34 +584,12 @@ func buildAndPrepareDotNetContainerHost(
 	}
 	hostDLL := buildDotNetRequestDelegateHost(t, ctx, dotnetBin, hostFiles)
 
-	connectorProjects, err := filepath.Glob(filepath.Join(root, "connectors", "dotnet", "*ConnectorModern.csproj"))
-	if err != nil || len(connectorProjects) != 1 {
-		t.Fatalf("locate modern .NET connector project: files=%v err=%v", connectorProjects, err)
-	}
-	connectorOut := t.TempDir()
-	build := exec.CommandContext(
-		ctx,
-		dotnetBin,
-		"build",
-		connectorProjects[0],
-		"-c", "Release",
-		"-o", connectorOut,
-		"--nologo",
-		"-v", "quiet",
-	)
-	if output, buildErr := build.CombinedOutput(); buildErr != nil {
-		t.Fatalf("build modern .NET connector: %v\n%s", buildErr, output)
-	}
-	connectorFiles, err := filepath.Glob(filepath.Join(connectorOut, "*Connector_net8.dll"))
-	if err != nil || len(connectorFiles) != 1 {
-		t.Fatalf("locate built modern connector: files=%v err=%v", connectorFiles, err)
-	}
-	connectorBytes, err := os.ReadFile(connectorFiles[0])
+	connectorBytes, err := os.ReadFile(filepath.Join(root, "internal", "assets", "dist", "NoOneConnector_net8.dll"))
 	if err != nil {
-		t.Fatalf("read built modern connector: %v", err)
+		t.Fatalf("read embedded modern connector: %v", err)
 	}
 	if err := os.WriteFile(
-		filepath.Join(filepath.Dir(hostDLL), filepath.Base(connectorFiles[0])),
+		filepath.Join(filepath.Dir(hostDLL), "NoOneConnector_net8.dll"),
 		connectorBytes,
 		0o600,
 	); err != nil {

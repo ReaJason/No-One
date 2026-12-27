@@ -1,17 +1,22 @@
-import { test, expect, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 
-import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
+import {
+  createSessionClient,
+  startHeadlessServer,
+  type HeadlessServerHandle,
+} from './helpers/server';
 import {
   ensureAdvancedOptionsExpanded,
   openCreateSiteWizard,
   openGenerator,
   selectWizardRuntime,
+  switchEditSiteTab,
 } from './helpers/siteWizard';
 
 let server: HeadlessServerHandle | null = null;
 
 async function createSiteViaAPI(
-  page: Page,
+  baseURL: string,
   body: {
     name: string;
     runtime: 'java' | 'dotnet' | 'nodejs' | 'php' | 'asp';
@@ -21,24 +26,12 @@ async function createSiteViaAPI(
     proxy_url?: string;
   }
 ): Promise<{ id: string; name: string }> {
-  const created = await page.evaluate(async (payload) => {
-    const token =
-      document.querySelector('meta[name="noone-token"]')?.getAttribute('content')?.trim() || '';
-    const res = await fetch('/api/sites', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { 'X-NoOne-Token': token } : {}),
-      },
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) {
-      throw new Error(`POST /api/sites failed: ${res.status} ${await res.text()}`);
-    }
-    const data = (await res.json()) as { site: { id: string; name: string } };
-    return data.site;
-  }, body);
-  return created;
+  const client = await createSessionClient(baseURL);
+  const res = await client.json<{ site: { id: string; name: string } }>('POST', '/api/sites', body);
+  if (!res.ok) {
+    throw new Error(`POST /api/sites failed: ${res.status} ${JSON.stringify(res.data)}`);
+  }
+  return res.data.site;
 }
 
 test.beforeAll(async () => {
@@ -137,7 +130,7 @@ test('Hub /tunnel-proxies navigation, loopback validation, local proxy CRUD, and
   await page.goto(server!.baseURL);
   await expect(page.getByTestId('nav-home')).toBeVisible();
 
-  const outletSite = await createSiteViaAPI(page, {
+  const outletSite = await createSiteViaAPI(server!.baseURL, {
     name: 'E2E Outlet Java',
     runtime: 'java',
     endpoint: 'http://127.0.0.1:19001/entry.jsp',
@@ -232,12 +225,12 @@ test('SiteProxyField 3-mode switching, 409 hop-upgrade confirmation, 409 site_in
   await page.goto(server!.baseURL);
   await expect(page.getByTestId('nav-home')).toBeVisible();
 
-  const hopSite = await createSiteViaAPI(page, {
+  const hopSite = await createSiteViaAPI(server!.baseURL, {
     name: 'E2E Upstream Hop',
     runtime: 'nodejs',
     endpoint: 'http://127.0.0.1:19002/hop',
   });
-  await createSiteViaAPI(page, {
+  await createSiteViaAPI(server!.baseURL, {
     name: 'E2E PHP Excluded',
     runtime: 'php',
     endpoint: 'http://127.0.0.1:19003/index.php',
@@ -319,7 +312,7 @@ test('SiteProxyField 3-mode switching, 409 hop-upgrade confirmation, 409 site_in
   await page.getByTestId(`site-actions-menu-${hopSite.id}`).click();
   await page.getByTestId(`edit-site-${hopSite.id}`).click();
   await expect(page.getByTestId('edit-site-modal')).toBeVisible();
-  await page.getByTestId('edit-site-tab-tunnel').click();
+  await switchEditSiteTab(page, 'tunnel');
   await expect(page.getByTestId('site-tunnel-policy-editor')).toBeVisible();
 
   await page.getByTestId('tunnel-policy-mode-select').selectOption('allowlist');

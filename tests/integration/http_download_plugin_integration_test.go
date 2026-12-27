@@ -1,7 +1,6 @@
 package integration_test
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -15,15 +14,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"noone/tests/interop/httpdlrunner"
 )
 
 type httpDownloadFixture struct {
@@ -146,7 +144,7 @@ func (f *httpDownloadFixture) serveFile(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "not implemented", http.StatusNotImplemented)
 		return
 	case "/chunked":
-		f.serveStreaming(w, r, f.payload, false)
+		f.serveStreaming(w, f.payload, false)
 		return
 	case "/close-delimited":
 		f.serveCloseDelimited(w, f.payload)
@@ -210,7 +208,7 @@ func (f *httpDownloadFixture) recordRequest(origin string, r *http.Request) {
 	})
 }
 
-func (f *httpDownloadFixture) serveStreaming(w http.ResponseWriter, r *http.Request, data []byte, closeDelimited bool) {
+func (f *httpDownloadFixture) serveStreaming(w http.ResponseWriter, data []byte, closeDelimited bool) {
 	w.Header().Set("ETag", `"stream"`)
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -424,241 +422,17 @@ func validProxyAuth(value string) bool {
 	return value == expected
 }
 
-type httpDownloadSession struct {
-	t      *testing.T
-	name   string
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	lines  chan string
-	stderr bytes.Buffer
-	mu     sync.Mutex
-	local  bytes.Buffer
-	closed bool
-}
+type httpDownloadSession = httpdlrunner.Session
 
 func startHTTPDownloadSession(t *testing.T, runtimeName, pluginPath string, extraArgs []string) *httpDownloadSession {
 	t.Helper()
-	root := repoRoot(t)
-	var cmd *exec.Cmd
-	switch runtimeName {
-	case "java":
-		javac, err := exec.LookPath("javac")
-		if err != nil {
-			t.Skip("javac unavailable")
-		}
-		javaBin, err := exec.LookPath("java")
-		if err != nil {
-			t.Skip("java unavailable")
-		}
-		classes := t.TempDir()
-		build := exec.Command(javac, "-d", classes, filepath.Join(root, "tests", "interop", "java", "HttpDownloadRunner.java"))
-		if out, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("compile Java runner: %v\n%s", err, out)
-		}
-		args := append([]string{}, extraArgs...)
-		args = append(args, "-cp", classes, "HttpDownloadRunner", pluginPath)
-		cmd = exec.Command(javaBin, args...)
-	case "dotnet8", "mono35":
-		cmd = prepareDotNetDownloadRunner(t, runtimeName, root, pluginPath)
-	case "php":
-		phpBin, err := exec.LookPath("php")
-		if err != nil {
-			t.Skip("php unavailable")
-		}
-		args := append([]string{}, extraArgs...)
-		args = append(args, filepath.Join(root, "tests", "interop", "php", "http_download_runner.php"), pluginPath)
-		cmd = exec.Command(phpBin, args...)
-	case "node":
-		nodeBin, err := exec.LookPath("node")
-		if err != nil {
-			t.Skip("node unavailable")
-		}
-		cmd = exec.Command(nodeBin, filepath.Join(root, "tests", "interop", "node", "http_download_runner.js"), pluginPath)
-	default:
-		t.Fatalf("unknown runtime %q", runtimeName)
-	}
-	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "HTTP_DOWNLOAD_RUNNER=1")
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatalf("stdin pipe: %v", err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatalf("stdout pipe: %v", err)
-	}
-	session := &httpDownloadSession{
-		t: t, name: runtimeName, cmd: cmd, stdin: stdin, lines: make(chan string, 64),
-	}
-	cmd.Stderr = &session.stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start %s runner: %v", runtimeName, err)
-	}
-	go func() {
-		scanner := bufio.NewScanner(stdout)
-		scanner.Buffer(make([]byte, 1024*1024), 16*1024*1024)
-		for scanner.Scan() {
-			line := scanner.Text()
-			if strings.HasPrefix(line, "RESULT\t") || strings.HasPrefix(line, "RUNNER_ERROR\t") {
-				session.lines <- line
-				continue
-			}
-			session.mu.Lock()
-			session.local.WriteString(line)
-			session.local.WriteByte('\n')
-			session.mu.Unlock()
-		}
-		close(session.lines)
-	}()
-	t.Cleanup(func() {
-		if !session.closed {
-			_ = session.stdin.Close()
-			_ = session.cmd.Process.Kill()
-			_, _ = session.cmd.Process.Wait()
-		}
+	return httpdlrunner.Start(t, httpdlrunner.Options{
+		Name:       runtimeName,
+		Runtime:    runtimeName,
+		RepoRoot:   repoRoot(t),
+		PluginPath: pluginPath,
+		ExtraArgs:  extraArgs,
 	})
-	return session
-}
-
-func prepareDotNetDownloadRunner(t *testing.T, runtimeName, root, pluginPath string) *exec.Cmd {
-	t.Helper()
-	if runtimeName == "mono35" {
-		mcs, err := exec.LookPath("mcs")
-		if err != nil {
-			t.Skip("mcs unavailable")
-		}
-		mono, err := exec.LookPath("mono")
-		if err != nil {
-			t.Skip("mono unavailable")
-		}
-		exe := filepath.Join(t.TempDir(), "HttpDownloadRunner.exe")
-		build := exec.Command(mcs, "-out:"+exe, filepath.Join(root, "tests", "interop", "dotnet", "HttpDownloadRunner.cs"))
-		if out, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("compile mono runner: %v\n%s", err, out)
-		}
-		return exec.Command(mono, exe, pluginPath)
-	}
-	dotnet, err := exec.LookPath("dotnet")
-	if err != nil {
-		t.Skip("dotnet unavailable")
-	}
-	dir := t.TempDir()
-	source, err := os.ReadFile(filepath.Join(root, "tests", "interop", "dotnet", "HttpDownloadRunner.cs"))
-	if err != nil {
-		t.Fatalf("read dotnet runner source: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "HttpDownloadRunner.cs"), source, 0o644); err != nil {
-		t.Fatalf("write dotnet runner source: %v", err)
-	}
-	project := `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>disable</Nullable><ImplicitUsings>disable</ImplicitUsings><EnableDefaultCompileItems>false</EnableDefaultCompileItems><AssemblyName>HttpDownloadRunner</AssemblyName></PropertyGroup><ItemGroup><Compile Include="HttpDownloadRunner.cs" /></ItemGroup></Project>`
-	if err := os.WriteFile(filepath.Join(dir, "HttpDownloadRunner.csproj"), []byte(project), 0o644); err != nil {
-		t.Fatalf("write dotnet runner project: %v", err)
-	}
-	outDir := filepath.Join(dir, "out")
-	build := exec.Command(dotnet, "build", dir, "-c", "Release", "-o", outDir, "-nologo", "-v", "quiet")
-	build.Env = append(os.Environ(), "DOTNET_CLI_TELEMETRY_OPTOUT=1", "DOTNET_NOLOGO=1")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build dotnet runner: %v\n%s", err, out)
-	}
-	return exec.Command(dotnet, filepath.Join(outDir, "HttpDownloadRunner.dll"), pluginPath)
-}
-
-func (s *httpDownloadSession) call(args map[string]string) map[string]string {
-	s.t.Helper()
-	var parts []string
-	parts = append(parts, "RUN")
-	for key, value := range args {
-		parts = append(parts, base64.StdEncoding.EncodeToString([]byte(key))+":"+base64.StdEncoding.EncodeToString([]byte(value)))
-	}
-	if _, err := io.WriteString(s.stdin, strings.Join(parts, "\t")+"\n"); err != nil {
-		s.t.Fatalf("%s runner write: %v", s.name, err)
-	}
-	select {
-	case line, ok := <-s.lines:
-		if !ok {
-			s.t.Fatalf("%s runner exited unexpectedly: %s%s", s.name, s.stderr.String(), s.localDiagnostics())
-		}
-		return parseHTTPDownloadRunnerLine(s.t, s.name, line)
-	case <-time.After(90 * time.Second):
-		s.t.Fatalf("%s runner timed out waiting for response", s.name)
-		return nil
-	}
-}
-
-func (s *httpDownloadSession) closePlugin() map[string]string {
-	s.t.Helper()
-	if _, err := io.WriteString(s.stdin, "CLOSE\n"); err != nil {
-		s.t.Fatalf("%s runner close write: %v", s.name, err)
-	}
-	select {
-	case line, ok := <-s.lines:
-		if !ok {
-			s.closed = true
-			s.t.Fatalf("%s runner exited on close: %s%s", s.name, s.stderr.String(), s.localDiagnostics())
-		}
-		if raw, ok := strings.CutPrefix(line, "RUNNER_ERROR\t"); ok {
-			message, _ := strings.CutPrefix(raw, "message:")
-			decoded, err := base64.StdEncoding.DecodeString(message)
-			if err != nil {
-				decoded = []byte(message)
-			}
-			s.t.Fatalf("%s runner close error: %s", s.name, decoded)
-		}
-		if !strings.HasPrefix(line, "RESULT\t") {
-			s.t.Fatalf("%s runner close returned unexpected line: %q", s.name, line)
-		}
-		return map[string]string{"ok": "1"}
-	case <-time.After(10 * time.Second):
-		s.t.Fatalf("%s runner close timed out", s.name)
-		return nil
-	}
-}
-
-func (s *httpDownloadSession) stop() {
-	if s.closed {
-		return
-	}
-	s.closed = true
-	_ = s.stdin.Close()
-	_ = s.cmd.Process.Kill()
-	_, _ = s.cmd.Process.Wait()
-}
-
-func (s *httpDownloadSession) localDiagnostics() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.local.Len() == 0 {
-		return ""
-	}
-	return "\nrunner local output:\n" + s.local.String()
-}
-
-func parseHTTPDownloadRunnerLine(t *testing.T, runtimeName, line string) map[string]string {
-	t.Helper()
-	parts := strings.Split(line, "\t")
-	if len(parts) == 0 {
-		t.Fatalf("%s runner returned empty line", runtimeName)
-	}
-	out := map[string]string{}
-	for _, item := range parts[1:] {
-		keyPart, valuePart, ok := strings.Cut(item, ":")
-		if !ok {
-			continue
-		}
-		key, err := base64.StdEncoding.DecodeString(keyPart)
-		if err != nil {
-			t.Fatalf("%s runner invalid key encoding: %v", runtimeName, err)
-		}
-		value, err := base64.StdEncoding.DecodeString(valuePart)
-		if err != nil {
-			t.Fatalf("%s runner invalid value encoding: %v", runtimeName, err)
-		}
-		out[string(key)] = string(value)
-	}
-	if parts[0] == "RUNNER_ERROR" {
-		t.Fatalf("%s runner error: %s", runtimeName, out["message"])
-	}
-	return out
 }
 
 func sha256Hex(data []byte) string {

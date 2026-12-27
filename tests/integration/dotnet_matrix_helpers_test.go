@@ -5,18 +5,20 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
+	tclog "github.com/testcontainers/testcontainers-go/log"
+	"github.com/testcontainers/testcontainers-go/wait"
 
 	"noone/internal/app"
 	"noone/internal/assets"
@@ -91,10 +93,107 @@ type dotnetMatrixExpectation struct {
 }
 
 func dotnetMatrixTargetTimeout(scenarioCount int) time.Duration {
-	if scenarioCount <= 1 {
-		return dotnetMatrixTargetBaseTimeout
+	return matrixTargetTimeout(dotnetMatrixTargetBaseTimeout, dotnetMatrixPerScenarioBuffer, scenarioCount)
+}
+
+func startDotNetMatrixContainer(
+	t *testing.T,
+	ctx context.Context,
+	label string,
+	repo string,
+	dockerfile string,
+	files map[string][]byte,
+	env map[string]string,
+	scopeLabel string,
+) (*testcontainers.DockerContainer, string) {
+	t.Helper()
+	archive, tag := dotnetBuildContextArchive(t, dockerfile, files)
+	req := testcontainers.ContainerRequest{
+		FromDockerfile: testcontainers.FromDockerfile{
+			ContextArchive: archive,
+			Dockerfile:     "Dockerfile",
+			Repo:           repo,
+			Tag:            tag,
+			KeepImage:      true,
+			BuildLogWriter: os.Stderr,
+		},
+		ExposedPorts: []string{dotnetMatrixPort},
+		Env:          env,
+		WaitingFor: wait.ForHTTP(dotnetMatrixBusinessPath).
+			WithPort(dotnetMatrixPort).
+			WithForcedIPv4LocalHost().
+			WithStatusCodeMatcher(func(code int) bool { return code == http.StatusOK }).
+			WithResponseMatcher(javaMatrixBusinessResponseOK).
+			WithPollInterval(time.Second).
+			WithStartupTimeout(dotnetMatrixStartWait),
+		Labels: map[string]string{"org.noone.test.scope": scopeLabel},
 	}
-	return dotnetMatrixTargetBaseTimeout + time.Duration(scenarioCount-1)*dotnetMatrixPerScenarioBuffer
+	opts := []testcontainers.ContainerCustomizer{
+		testcontainers.WithLogger(tclog.TestLogger(t)),
+		testcontainers.CustomizeRequest(testcontainers.GenericContainerRequest{ContainerRequest: req}),
+		withLoopbackPortBindings(dotnetMatrixPort),
+	}
+	ctr, err := testcontainers.Run(ctx, "", opts...)
+	testcontainers.CleanupContainer(t, ctr)
+	if err != nil {
+		t.Fatalf("start %s: %v\n%s", label, err, readContainerLogs(ctr))
+	}
+	return ctr, containerHTTPBaseURL(t, ctx, ctr, dotnetMatrixPort)
+}
+
+func filterDotNetMatrixTargets[T any](targets []T, filter string, match func(T) (version, image string)) []T {
+	if filter == "" {
+		return append([]T(nil), targets...)
+	}
+	var matched []T
+	for _, target := range targets {
+		version, image := match(target)
+		if strings.Contains(version, filter) || strings.Contains(image, filter) {
+			matched = append(matched, target)
+		}
+	}
+	return matched
+}
+
+func runDotNetMatrixTargets[T any](
+	t *testing.T,
+	targets []T,
+	meta func(T) (version string, fullPlugins bool),
+	runTarget func(t *testing.T, ctx context.Context, target T),
+) {
+	t.Helper()
+	javaMatrixRequireDocker(t)
+	concurrency := javaMatrixConcurrency(t, dotnetMatrixConcurrencyEnv)
+	sem := make(chan struct{}, concurrency)
+	var maxTargetTimeout time.Duration
+	for _, target := range targets {
+		_, fullPlugins := meta(target)
+		scenarios := 3
+		if fullPlugins {
+			scenarios++
+		}
+		maxTargetTimeout = max(maxTargetTimeout, dotnetMatrixTargetTimeout(scenarios))
+	}
+	requireContainerMatrixTimeoutBudget(t, maxTargetTimeout)
+
+	for _, target := range targets {
+		version, fullPlugins := meta(target)
+		t.Run(version, func(t *testing.T) {
+			if concurrency > 1 {
+				t.Parallel()
+			}
+			sem <- struct{}{}
+			t.Cleanup(func() { <-sem })
+
+			scenarios := 3
+			if fullPlugins {
+				scenarios++
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), dotnetMatrixTargetTimeout(scenarios))
+			defer cancel()
+			runTarget(t, ctx, target)
+		})
+	}
 }
 
 func dotnetMatrixCustomTrafficProfile(t *testing.T, gateValue string) *traffic.TrafficProfile {
@@ -135,19 +234,7 @@ func dotnetMatrixCustomTrafficProfile(t *testing.T, gateValue string) *traffic.T
 
 func assertDotNetMatrixBusinessOK(t *testing.T, targetURL string) {
 	t.Helper()
-	cli := &http.Client{Timeout: javaMatrixExecTimeout}
-	resp, err := cli.Get(targetURL)
-	if err != nil {
-		t.Fatalf("business request %s failed: %v", targetURL, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("read business response %s: %v", targetURL, err)
-	}
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"business_ok":true`) {
-		t.Fatalf("business request %s unexpected status=%d body=%s", targetURL, resp.StatusCode, string(body))
-	}
+	assertHTTPBusinessOK(t, targetURL)
 }
 
 func assertDotNetMatrixFallback(t *testing.T, targetURL string, wantStatus int, wantBodySubstr string) {
@@ -223,10 +310,7 @@ func assertDotNetMatrixConnected(
 		t.Fatalf("first connection did not auto-collect diagnostics: auto_collected=%v error=%q %s\n%s",
 			result.AutoCollected, result.AutoCollectErr, diagnosticRunDetail(t, ctx, env, siteID), logsFn())
 	}
-	var snapshot diag.SysInfoSnapshot
-	if err := json.Unmarshal([]byte(result.InitialSnapshot.BodyJSON), &snapshot); err != nil {
-		t.Fatalf("decode snapshot body: %v", err)
-	}
+	snapshot := mustDecodeSysInfoSnapshot(t, result.InitialSnapshot.BodyJSON)
 	assertDotNetMatrixDiagnostics(t, &snapshot, expect)
 
 	storedSite, err := env.svc.GetSite(ctx, siteID)
@@ -312,14 +396,7 @@ func dotnetBuildContextArchive(t *testing.T, dockerfile string, files map[string
 	for name := range files {
 		names = append(names, name)
 	}
-	// Deterministic tar & digest ordering.
-	for i := 0; i < len(names); i++ {
-		for j := i + 1; j < len(names); j++ {
-			if names[j] < names[i] {
-				names[i], names[j] = names[j], names[i]
-			}
-		}
-	}
+	slices.Sort(names)
 	for _, name := range names {
 		writeEntry(name, files[name])
 	}

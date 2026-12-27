@@ -18,15 +18,12 @@ import (
 	"math/big"
 	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/moby/moby/api/types/container"
-	"github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	tclog "github.com/testcontainers/testcontainers-go/log"
@@ -398,10 +395,7 @@ func buildNodeMatrixTargetRuns(targets []nodeMatrixTarget, components []nodeMatr
 }
 
 func nodeMatrixTargetTimeout(componentCount int) time.Duration {
-	if componentCount <= 1 {
-		return nodeMatrixTargetBaseTimeout
-	}
-	return nodeMatrixTargetBaseTimeout + time.Duration(componentCount-1)*nodeMatrixPerComponentBuffer
+	return matrixTargetTimeout(nodeMatrixTargetBaseTimeout, nodeMatrixPerComponentBuffer, componentCount)
 }
 
 func nodeMatrixScriptFilename(componentName, scriptProfile string) string {
@@ -420,20 +414,6 @@ func nodeMatrixScriptFilename(componentName, scriptProfile string) string {
 		b.WriteString(".js")
 	}
 	return b.String()
-}
-
-func appendLoopbackPortBinding(ctx context.Context, opts []testcontainers.ContainerCustomizer, port string) []testcontainers.ContainerCustomizer {
-	if daemonHost, err := resolveDockerDaemonHost(ctx); err == nil && isLoopbackDockerHost(daemonHost) {
-		opts = append(opts, testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
-			if hc.PortBindings == nil {
-				hc.PortBindings = network.PortMap{}
-			}
-			hc.PortBindings[network.MustParsePort(port)] = []network.PortBinding{
-				{HostIP: netip.MustParseAddr("127.0.0.1")},
-			}
-		}))
-	}
-	return opts
 }
 
 func startNodeMatrixContainer(t *testing.T, ctx context.Context, target nodeMatrixTarget) *nodeMatrixContainer {
@@ -468,8 +448,8 @@ func startNodeMatrixContainer(t *testing.T, ctx context.Context, target nodeMatr
 				WithStartupTimeout(nodeMatrixStartWait),
 		),
 		testcontainers.WithLogger(tclog.TestLogger(t)),
+		withLoopbackPortBindings(nodeMatrixPort),
 	}
-	opts = appendLoopbackPortBinding(ctx, opts, nodeMatrixPort)
 
 	ctr, err := testcontainers.Run(ctx, target.image, opts...)
 	testcontainers.CleanupContainer(t, ctr)

@@ -1,12 +1,15 @@
 import { expect, test } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
-import { loadNodeMiddleware } from './helpers/nodeMiddleware';
-import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
+import { startInProcessNodeTarget, type InProcessNodeTarget } from './helpers/nodeMiddleware';
+import {
+  createSessionClient,
+  startHeadlessServer,
+  type HeadlessServerHandle,
+} from './helpers/server';
 import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
 function verifyZip(
@@ -28,26 +31,12 @@ function verifyZip(
 
 test.describe('Plugin schema, run logs and encrypted archive E2E', () => {
   let server: HeadlessServerHandle;
-  let targetServer: http.Server;
-  let activeMiddleware:
-    | ((req: http.IncomingMessage, res: http.ServerResponse, next: () => void) => void)
-    | null = null;
+  let nodeTarget: InProcessNodeTarget;
   let rootDir = '';
 
   test.beforeEach(async () => {
     server = await startHeadlessServer('noone-plugin-archive-system-');
-    targetServer = http.createServer((req, res) => {
-      if (activeMiddleware) {
-        activeMiddleware(req, res, () => {
-          res.writeHead(404);
-          res.end('not handled');
-        });
-        return;
-      }
-      res.writeHead(503);
-      res.end('no middleware');
-    });
-    await new Promise<void>((resolve) => targetServer.listen(0, '127.0.0.1', () => resolve()));
+    nodeTarget = await startInProcessNodeTarget({ pathname: '/nnep' });
     rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-archive-plugin-e2e-'));
     fs.mkdirSync(path.join(rootDir, 'dir', 'sub'), { recursive: true });
     fs.writeFileSync(path.join(rootDir, 'a.txt'), 'alpha payload for archive system\n');
@@ -55,7 +44,7 @@ test.describe('Plugin schema, run logs and encrypted archive E2E', () => {
   });
 
   test.afterEach(async () => {
-    await new Promise<void>((resolve) => targetServer.close(() => resolve()));
+    await nodeTarget.stop();
     if (rootDir) fs.rmSync(rootDir, { recursive: true, force: true });
     if (server) await server.stop();
   });
@@ -63,8 +52,7 @@ test.describe('Plugin schema, run logs and encrypted archive E2E', () => {
   test('archive.pack is a schema-driven extension, emits live and persisted run logs, and creates password-protected multi-path archives', async ({
     page,
   }) => {
-    const targetPort = (targetServer.address() as { port: number }).port;
-    const endpoint = `http://127.0.0.1:${targetPort}/nnep`;
+    const endpoint = nodeTarget.url;
 
     await page.goto(server.baseURL);
     await openGenerator(page);
@@ -75,7 +63,7 @@ test.describe('Plugin schema, run logs and encrypted archive E2E', () => {
     await page.getByTestId('builtin-generate-btn').click();
     const preview = await previewPromise;
     expect(preview.ok()).toBeTruthy();
-    activeMiddleware = loadNodeMiddleware((await preview.json()).script.content);
+    nodeTarget.setMiddlewareFromCode((await preview.json()).script.content);
 
     await page.getByTestId('generator-pair-site-btn').click();
     await expect(page.getByTestId('create-site-modal')).toBeVisible();
@@ -96,29 +84,20 @@ test.describe('Plugin schema, run logs and encrypted archive E2E', () => {
     await page.getByTestId('extension-plugin-net.http_download').click();
     await expect(page.getByTestId('httpdl-panel')).toBeVisible();
 
-    // Backend archive.pack API remains 100% compatible with declarative args_schema, encrypted compress, extract & persisted run logs.
     const archivePath = path.join(rootDir, 'protected-bundle.zip');
     const password = 'p@ss-密码';
-    const tokenHtml = await (await fetch(server.baseURL)).text();
-    const sessionToken = tokenHtml.match(/name="noone-token" content="([^"]+)"/)?.[1] || '';
-    const apiHeaders = {
-      'Content-Type': 'application/json',
-      'X-NoOne-Token': sessionToken,
-    };
-    const listPluginsRes = await fetch(`${server.baseURL}/api/sites/${createdSiteId}/plugins`, {
-      headers: apiHeaders,
-    });
-    expect(listPluginsRes.ok).toBe(true);
-    const listPluginsBody = (await listPluginsRes.json()) as {
+    const client = await createSessionClient(server.baseURL);
+    const listPluginsRes = await client.json<{
       builtins: Array<{ plugin_id: string; args_schema?: Array<{ key: string }> }>;
-    };
-    const archiveBuiltin = listPluginsBody.builtins.find((b) => b.plugin_id === 'archive.pack');
+    }>('GET', `/api/sites/${createdSiteId}/plugins`);
+    expect(listPluginsRes.ok).toBe(true);
+    const archiveBuiltin = listPluginsRes.data.builtins.find((b) => b.plugin_id === 'archive.pack');
     expect(archiveBuiltin?.args_schema?.some((f) => f.key === 'password')).toBe(true);
 
-    const packRes = await fetch(`${server.baseURL}/api/sites/${createdSiteId}/plugins/exec`, {
-      method: 'POST',
-      headers: apiHeaders,
-      body: JSON.stringify({
+    const packRes = await client.json<{ logs?: Array<{ stage: string }> }>(
+      'POST',
+      `/api/sites/${createdSiteId}/plugins/exec`,
+      {
         builtin_id: 'archive.pack',
         args: {
           action: 'compress',
@@ -127,11 +106,10 @@ test.describe('Plugin schema, run logs and encrypted archive E2E', () => {
           level: '9',
           password,
         },
-      }),
-    });
+      }
+    );
     expect(packRes.ok).toBe(true);
-    const packBody = (await packRes.json()) as { logs?: Array<{ stage: string }> };
-    expect((packBody.logs ?? []).length).toBeGreaterThanOrEqual(4);
+    expect((packRes.data.logs ?? []).length).toBeGreaterThanOrEqual(4);
 
     // The encrypted archive is real ZipCrypto readable by Python's zipfile with the password.
     const zipCheck = verifyZip(archivePath, password);
@@ -141,18 +119,14 @@ test.describe('Plugin schema, run logs and encrypted archive E2E', () => {
     expect(zipCheck.names).toContain('dir/sub/b.bin');
 
     const workbenchExtractDir = path.join(rootDir, 'workbench-extracted');
-    const extractRes = await fetch(`${server.baseURL}/api/sites/${createdSiteId}/plugins/exec`, {
-      method: 'POST',
-      headers: apiHeaders,
-      body: JSON.stringify({
-        builtin_id: 'archive.pack',
-        args: {
-          action: 'extract',
-          archive: archivePath,
-          output: workbenchExtractDir,
-          password,
-        },
-      }),
+    const extractRes = await client.json('POST', `/api/sites/${createdSiteId}/plugins/exec`, {
+      builtin_id: 'archive.pack',
+      args: {
+        action: 'extract',
+        archive: archivePath,
+        output: workbenchExtractDir,
+        password,
+      },
     });
     expect(extractRes.ok).toBe(true);
     expect(fs.readFileSync(path.join(workbenchExtractDir, 'a.txt'), 'utf8')).toBe(

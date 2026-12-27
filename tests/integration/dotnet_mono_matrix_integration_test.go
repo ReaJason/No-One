@@ -3,19 +3,11 @@ package integration_test
 import (
 	"context"
 	"fmt"
-	"net"
-	"net/http"
-	"net/netip"
 	"os"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/moby/moby/api/types/container"
-	"github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
-	tclog "github.com/testcontainers/testcontainers-go/log"
-	"github.com/testcontainers/testcontainers-go/wait"
 
 	"noone/internal/app"
 	"noone/internal/comm/handshake"
@@ -109,112 +101,38 @@ func startDotNetMonoContainer(t *testing.T, ctx context.Context, target dotnetMo
 	dfRaw := string(dotnetReadTestdataFile(t, root, "mono.Dockerfile"))
 	df := strings.ReplaceAll(dfRaw, "${MONO_IMAGE}", target.image)
 
-	archive, tag := dotnetBuildContextArchive(t, df, map[string][]byte{
-		"MonoAshxMatrixHost.cs": dotnetReadTestdataFile(t, root, "MonoAshxMatrixHost.cs"),
-	})
-	req := testcontainers.ContainerRequest{
-		FromDockerfile: testcontainers.FromDockerfile{
-			ContextArchive: archive,
-			Dockerfile:     "Dockerfile",
-			Repo:           "noone-dotnet-mono-matrix",
-			Tag:            tag,
-			KeepImage:      true,
-			BuildLogWriter: os.Stderr,
+	ctr, baseURL := startDotNetMatrixContainer(
+		t,
+		ctx,
+		fmt.Sprintf("Mono %s (%s)", target.version, target.image),
+		"noone-dotnet-mono-matrix",
+		df,
+		map[string][]byte{
+			"MonoAshxMatrixHost.cs": dotnetReadTestdataFile(t, root, "MonoAshxMatrixHost.cs"),
 		},
-		ExposedPorts: []string{dotnetMatrixPort},
-		WaitingFor: wait.ForHTTP(dotnetMatrixBusinessPath).
-			WithPort(dotnetMatrixPort).
-			WithForcedIPv4LocalHost().
-			WithStatusCodeMatcher(func(code int) bool { return code == http.StatusOK }).
-			WithResponseMatcher(javaMatrixBusinessResponseOK).
-			WithPollInterval(time.Second).
-			WithStartupTimeout(dotnetMatrixStartWait),
-		Labels: map[string]string{"org.noone.test.scope": "dotnet-mono-matrix"},
-	}
-	opts := []testcontainers.ContainerCustomizer{
-		testcontainers.WithLogger(tclog.TestLogger(t)),
-		testcontainers.CustomizeRequest(testcontainers.GenericContainerRequest{ContainerRequest: req}),
-	}
-	if daemonHost, err := resolveDockerDaemonHost(ctx); err == nil && isLoopbackDockerHost(daemonHost) {
-		opts = append(opts, testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
-			if hc.PortBindings == nil {
-				hc.PortBindings = network.PortMap{}
-			}
-			hc.PortBindings[network.MustParsePort(dotnetMatrixPort)] = []network.PortBinding{
-				{HostIP: netip.MustParseAddr("127.0.0.1")},
-			}
-		}))
-	}
-
-	ctr, err := testcontainers.Run(ctx, "", opts...)
-	testcontainers.CleanupContainer(t, ctr)
-	if err != nil {
-		t.Fatalf("start Mono %s (%s): %v\n%s", target.version, target.image, err, readContainerLogs(ctr))
-	}
-	host, err := ctr.Host(ctx)
-	if err != nil {
-		t.Fatalf("resolve host for %s: %v", target.version, err)
-	}
-	if host == "localhost" {
-		host = "127.0.0.1"
-	}
-	port, err := ctr.MappedPort(ctx, dotnetMatrixPort)
-	if err != nil {
-		t.Fatalf("resolve port for %s: %v", target.version, err)
-	}
-	return &dotnetMonoContainer{
-		ctr:     ctr,
-		baseURL: fmt.Sprintf("http://%s", net.JoinHostPort(host, port.Port())),
-	}
+		nil,
+		"dotnet-mono-matrix",
+	)
+	return &dotnetMonoContainer{ctr: ctr, baseURL: baseURL}
 }
 
 func filterDotNetMonoTargets(targets []dotnetMonoTarget, filter string) []dotnetMonoTarget {
-	if filter == "" {
-		return append([]dotnetMonoTarget(nil), targets...)
-	}
-	var matched []dotnetMonoTarget
-	for _, target := range targets {
-		if strings.Contains(target.version, filter) || strings.Contains(target.image, filter) {
-			matched = append(matched, target)
-		}
-	}
-	return matched
+	return filterDotNetMatrixTargets(targets, filter, func(target dotnetMonoTarget) (string, string) {
+		return target.version, target.image
+	})
 }
 
 func TestDotNetMonoAshxMatrix(t *testing.T) {
-	javaMatrixRequireDocker(t)
-	concurrency := javaMatrixConcurrency(t, dotnetMatrixConcurrencyEnv)
-	sem := make(chan struct{}, concurrency)
 	filter := strings.TrimSpace(os.Getenv(dotnetMatrixFilterEnv))
 	targets := filterDotNetMonoTargets(dotnetMonoTargets, filter)
 	if len(targets) == 0 {
 		t.Fatalf("no Mono matrix targets match %s=%q", dotnetMatrixFilterEnv, filter)
 	}
-	var maxTargetTimeout time.Duration
-	for _, target := range targets {
-		scenarios := 3
-		if target.fullPlugins {
-			scenarios++
-		}
-		maxTargetTimeout = max(maxTargetTimeout, dotnetMatrixTargetTimeout(scenarios))
-	}
-	requireContainerMatrixTimeoutBudget(t, maxTargetTimeout)
-
-	for _, target := range targets {
-		t.Run(target.version, func(t *testing.T) {
-			if concurrency > 1 {
-				t.Parallel()
-			}
-			sem <- struct{}{}
-			t.Cleanup(func() { <-sem })
-
-			scenarios := 3
-			if target.fullPlugins {
-				scenarios++
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), dotnetMatrixTargetTimeout(scenarios))
-			defer cancel()
-
+	runDotNetMatrixTargets(
+		t,
+		targets,
+		func(target dotnetMonoTarget) (string, bool) { return target.version, target.fullPlugins },
+		func(t *testing.T, ctx context.Context, target dotnetMonoTarget) {
 			ctr := startDotNetMonoContainer(t, ctx, target)
 			expect := ctr.expectationFor(target)
 			logsFn := func() string { return readContainerLogs(ctr.ctr) }
@@ -235,8 +153,8 @@ func TestDotNetMonoAshxMatrix(t *testing.T) {
 					runDotNetMonoScenario(t, ctx, ctr, target, expect, "plugins.ashx", nil, "", true, logsFn)
 				})
 			}
-		})
-	}
+		},
+	)
 }
 
 func runDotNetMonoScenario(

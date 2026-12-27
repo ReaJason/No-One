@@ -13,7 +13,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,7 +26,6 @@ import (
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
-	"github.com/moby/moby/api/types/network"
 	specs "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
@@ -157,10 +155,7 @@ func currentGoTestRunFlag() string {
 }
 
 func springMatrixTargetTimeout(componentCount int) time.Duration {
-	if componentCount <= 1 {
-		return springMatrixTargetBaseTimeout
-	}
-	return springMatrixTargetBaseTimeout + time.Duration(componentCount-1)*springMatrixPerComponentBuffer
+	return matrixTargetTimeout(springMatrixTargetBaseTimeout, springMatrixPerComponentBuffer, componentCount)
 }
 
 func springMatrixGateValueFor(component string) string {
@@ -258,7 +253,7 @@ func executeSpringMatrixRuns(
 func runSpringMatrix(t *testing.T, containerName string, targets []springMatrixTarget) {
 	t.Helper()
 	javaMatrixRequireDocker(t)
-	javaMatrixRequireJavaGen(t)
+	requireJavaGenRuntime(t)
 	concurrency := javaMatrixConcurrency(t, springMatrixConcurrency)
 	filter := strings.TrimSpace(os.Getenv(springMatrixFilterEnv))
 	runs := buildSpringMatrixTargetRuns(containerName, targets, filter)
@@ -958,11 +953,7 @@ func startSpringMatrixContainer(t *testing.T, ctx context.Context, target spring
 				ReadOnly: true,
 			})
 		}),
-	}
-	if daemonHost, err := resolveDockerDaemonHost(ctx); err == nil && isLoopbackDockerHost(daemonHost) {
-		opts = append(opts, testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
-			hc.PortBindings = network.PortMap{network.MustParsePort(springMatrixPort): []network.PortBinding{{HostIP: netip.MustParseAddr("127.0.0.1")}}}
-		}))
+		withLoopbackPortBindings(springMatrixPort),
 	}
 	ctr, err := testcontainers.Run(ctx, target.image, opts...)
 	testcontainers.CleanupContainer(t, ctr)

@@ -22,83 +22,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"noone/internal/app"
 	"noone/internal/assets"
 	"noone/internal/comm/carrier"
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
 	"noone/internal/javagen"
-	"noone/internal/mcpserver"
 	"noone/internal/scriptgen"
 	_ "noone/internal/sqlitedb"
-	"noone/internal/webapi"
 )
 
-func requireRealJavaGenDir(t *testing.T) string {
-	t.Helper()
-	if env := strings.TrimSpace(os.Getenv("NOONE_JAVAGEN_DIR")); env != "" {
-		if _, err := os.Stat(filepath.Join(env, "javagen-cli.jar")); err == nil {
-			return env
-		}
-	}
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	dir := wd
-	for {
-		candidate := filepath.Join(dir, "build", "javagen")
-		if _, err := os.Stat(filepath.Join(candidate, "javagen-cli.jar")); err == nil {
-			t.Setenv("NOONE_JAVAGEN_DIR", candidate)
-			return candidate
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			if requireLabMode() {
-				t.Fatal("build/javagen/javagen-cli.jar not staged while NOONE_REQUIRE_LAB=1; run ./scripts/build-javagen.sh && ./scripts/build-jre.sh")
-			}
-			t.Skip("build/javagen/javagen-cli.jar not staged; run ./scripts/build-javagen.sh && ./scripts/build-jre.sh")
-		}
-		dir = parent
-	}
-}
-
-type testEnv struct {
-	ws     string
-	svc    *app.Service
-	mcpSrv *mcpserver.Server
-	ts     *httptest.Server
-	token  string
-}
-
-func newTestEnv(t *testing.T) *testEnv {
-	t.Helper()
-	ws := t.TempDir()
-	svc, err := app.Open(app.Options{
-		WorkspaceDir: ws,
-	})
-	if err != nil {
-		t.Fatalf("app.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = svc.Close() })
-
-	mcpSrv := mcpserver.New(svc)
-	const token = "test-javagen-token"
-	srv := webapi.NewWithToken(svc, mcpSrv, nil, "", token)
-	ts := httptest.NewServer(srv.Handler())
-	t.Cleanup(ts.Close)
-	return &testEnv{
-		ws:     ws,
-		svc:    svc,
-		mcpSrv: mcpSrv,
-		ts:     ts,
-		token:  token,
-	}
-}
-
-func newMockNNEPPingServer(t *testing.T, pskHex string, gateCheck func(r *http.Request) bool) *httptest.Server {
+func startNNEPHandshakeFixtureServer(t *testing.T, pskHex string, gateCheck func(r *http.Request) bool) *httptest.Server {
 	t.Helper()
 	pskRaw, err := hex.DecodeString(pskHex)
 	if err != nil {
@@ -192,38 +126,6 @@ func javaAdapterMatchesQuery(rawQuery, name, expected string) bool {
 	return false
 }
 
-func doJSONReq(t *testing.T, ts *httptest.Server, token, method, path string, body any) *http.Response {
-	t.Helper()
-	var buf bytes.Buffer
-	if body != nil {
-		if err := json.NewEncoder(&buf).Encode(body); err != nil {
-			t.Fatalf("encode body: %v", err)
-		}
-	}
-	req, err := http.NewRequest(method, ts.URL+path, &buf)
-	if err != nil {
-		t.Fatalf("NewRequest: %v", err)
-	}
-	req.Header.Set("X-NoOne-Token", token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("HTTP %s %s: %v", method, path, err)
-	}
-	return resp
-}
-
-type authRoundTripper struct {
-	token string
-	base  http.RoundTripper
-}
-
-func (a authRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
-	r2 := r.Clone(r.Context())
-	r2.Header.Set("Authorization", "Bearer "+a.token)
-	return a.base.RoundTrip(r2)
-}
-
 var (
 	reJavaStringConcat = regexp.MustCompile(`"\)?\s*(?:\+|\.concat\()\s*"`)
 	reBase64Run        = regexp.MustCompile(`[A-Za-z0-9+/]{64,}={0,2}`)
@@ -303,18 +205,17 @@ func TestContainsEmbeddedPSKBehindClassUTF8LengthPrefix(t *testing.T) {
 }
 
 func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
-	requireRealJavaGenDir(t)
+	requireJavaGenRuntime(t)
 	env := newTestEnv(t)
 	svc, mcpSrv, ts, token := env.svc, env.mcpSrv, env.ts, env.token
+	reqCtx := context.Background()
 
-	// 1. Verify /api/javagen/status
-	stResp := doJSONReq(t, ts, token, http.MethodGet, "/api/javagen/status", nil)
-	defer stResp.Body.Close()
-	if stResp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/javagen/status = %d", stResp.StatusCode)
+	stStatus, _, stBody := getJSONWebAPI(t, reqCtx, ts.URL+"/api/javagen/status", token)
+	if stStatus != http.StatusOK {
+		t.Fatalf("GET /api/javagen/status = %d", stStatus)
 	}
 	var st javagen.Status
-	if err := json.NewDecoder(stResp.Body).Decode(&st); err != nil {
+	if err := json.Unmarshal(stBody, &st); err != nil {
 		t.Fatal(err)
 	}
 	if !st.Available {
@@ -331,8 +232,7 @@ func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
 		t.Fatalf("connector sha mismatch: got %s, want %s", st.ConnectorSHA256, wantConnSHA)
 	}
 
-	// 2. Preview Tomcat Jakarta Filter JSP via /api/scripts/preview
-	prevResp := doJSONReq(t, ts, token, http.MethodPost, "/api/scripts/preview", map[string]any{
+	prevStatus, _, prevBody := postJSONWebAPI(t, reqCtx, ts.URL+"/api/scripts/preview", token, map[string]any{
 		"runtime": "java",
 		"java_options": map[string]any{
 			"container":   "tomcat",
@@ -347,12 +247,11 @@ func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
 			},
 		},
 	})
-	defer prevResp.Body.Close()
-	if prevResp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/scripts/preview = %d", prevResp.StatusCode)
+	if prevStatus != http.StatusOK {
+		t.Fatalf("POST /api/scripts/preview = %d", prevStatus)
 	}
 	var prev app.PreviewScriptResult
-	if err := json.NewDecoder(prevResp.Body).Decode(&prev); err != nil {
+	if err := json.Unmarshal(prevBody, &prev); err != nil {
 		t.Fatal(err)
 	}
 	if prev.Script == nil || prev.Script.ConnectorSHA256 != wantConnSHA {
@@ -365,20 +264,18 @@ func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
 		t.Fatalf("expected JSP content")
 	}
 
-	// 3. Create site using draft_id from preview so the previewed PSK is bound to the site
 	if prev.DraftID == "" {
 		t.Fatalf("expected non-empty draft_id from /api/scripts/preview")
 	}
-	createResp := doJSONReq(t, ts, token, http.MethodPost, "/api/sites", map[string]any{
+	createStatus, _, createBody := postJSONWebAPI(t, reqCtx, ts.URL+"/api/sites", token, map[string]any{
 		"name":                "JavaGen Valve Site",
 		"runtime":             "java",
 		"draft_id":            prev.DraftID,
 		"custom_headers":      map[string]string{"X-NoOne-Gate": "integ-token-1"},
 		"custom_query_params": map[string]string{"nn_gate": "q123"},
 	})
-	defer createResp.Body.Close()
-	if createResp.StatusCode != http.StatusCreated && createResp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/sites = %d", createResp.StatusCode)
+	if createStatus != http.StatusCreated && createStatus != http.StatusOK {
+		t.Fatalf("POST /api/sites = %d", createStatus)
 	}
 	var created struct {
 		Site struct {
@@ -387,13 +284,11 @@ func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
 			CustomQueryParams map[string]string `json:"custom_query_params"`
 		} `json:"site"`
 	}
-	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
+	if err := json.Unmarshal(createBody, &created); err != nil {
 		t.Fatal(err)
 	}
 
-	// Verify previewed PSK was bound to the created site (both preview and regenerated script embed the site's bound PSK,
-	// while class names are randomized independently per generation).
-	sameGenResp := doJSONReq(t, ts, token, http.MethodPost, "/api/sites/"+created.Site.ID+"/script", map[string]any{
+	sameGenStatus, _, sameGenBody := postJSONWebAPI(t, reqCtx, ts.URL+"/api/sites/"+created.Site.ID+"/script", token, map[string]any{
 		"java_options": map[string]any{
 			"container":   "tomcat",
 			"component":   "JakartaFilter",
@@ -407,15 +302,14 @@ func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
 			},
 		},
 	})
-	defer sameGenResp.Body.Close()
-	if sameGenResp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/sites/{id}/script (matching preview) = %d", sameGenResp.StatusCode)
+	if sameGenStatus != http.StatusOK {
+		t.Fatalf("POST /api/sites/{id}/script (matching preview) = %d", sameGenStatus)
 	}
 	var sameGen scriptgen.GeneratedScript
-	if err := json.NewDecoder(sameGenResp.Body).Decode(&sameGen); err != nil {
+	if err := json.Unmarshal(sameGenBody, &sameGen); err != nil {
 		t.Fatal(err)
 	}
-	boundSite, err := svc.GetSite(context.Background(), created.Site.ID)
+	boundSite, err := svc.GetSite(reqCtx, created.Site.ID)
 	if err != nil {
 		t.Fatalf("GetSite(%s): %v", created.Site.ID, err)
 	}
@@ -433,18 +327,16 @@ func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
 		t.Fatalf("regenerated site script does not embed bound site PSK")
 	}
 
-	// Reusing the consumed draft_id must be rejected
-	reuseResp := doJSONReq(t, ts, token, http.MethodPost, "/api/sites", map[string]any{
+	reuseStatus, _, _ := postJSONWebAPI(t, reqCtx, ts.URL+"/api/sites", token, map[string]any{
 		"name":     "JavaGen Reuse Draft Should Fail",
 		"runtime":  "java",
 		"draft_id": prev.DraftID,
 	})
-	defer reuseResp.Body.Close()
-	if reuseResp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("reusing consumed draft_id: status = %d, want 400", reuseResp.StatusCode)
+	if reuseStatus != http.StatusBadRequest {
+		t.Fatalf("reusing consumed draft_id: status = %d, want 400", reuseStatus)
 	}
 
-	genResp := doJSONReq(t, ts, token, http.MethodPost, "/api/sites/"+created.Site.ID+"/script", map[string]any{
+	genStatus, _, genBody := postJSONWebAPI(t, reqCtx, ts.URL+"/api/sites/"+created.Site.ID+"/script", token, map[string]any{
 		"java_options": map[string]any{
 			"container":  "tomcat",
 			"component":  "jakarta_valve",
@@ -457,12 +349,11 @@ func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
 			},
 		},
 	})
-	defer genResp.Body.Close()
-	if genResp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/sites/{id}/script = %d", genResp.StatusCode)
+	if genStatus != http.StatusOK {
+		t.Fatalf("POST /api/sites/{id}/script = %d", genStatus)
 	}
 	var gen scriptgen.GeneratedScript
-	if err := json.NewDecoder(genResp.Body).Decode(&gen); err != nil {
+	if err := json.Unmarshal(genBody, &gen); err != nil {
 		t.Fatal(err)
 	}
 	if len(gen.Artifacts) != 1 || gen.Artifacts[0].Encoding != "base64" {
@@ -476,8 +367,7 @@ func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
 		t.Fatalf("expected suggested_query_params in connection_patch, got %+v", gen.ConnectionPatch)
 	}
 
-	// 4. Rotate key with java_options
-	rotResp := doJSONReq(t, ts, token, http.MethodPost, "/api/sites/"+created.Site.ID+"/rotate-key", map[string]any{
+	rotStatus, _, _ := postJSONWebAPI(t, reqCtx, ts.URL+"/api/sites/"+created.Site.ID+"/rotate-key", token, map[string]any{
 		"java_options": map[string]any{
 			"container":  "spring_mvc",
 			"component":  "spring_interceptor",
@@ -490,12 +380,10 @@ func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
 			},
 		},
 	})
-	defer rotResp.Body.Close()
-	if rotResp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/sites/{id}/rotate-key = %d", rotResp.StatusCode)
+	if rotStatus != http.StatusOK {
+		t.Fatalf("POST /api/sites/{id}/rotate-key = %d", rotStatus)
 	}
 
-	// 5. MCP download_script with java_options writes binary .class file to disk
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	mcpStatus, err := mcpSrv.Start("127.0.0.1:0")
@@ -508,42 +396,27 @@ func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RotateMCPKey: %v", err)
 	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0.0"}, nil)
-	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint:   mcpStatus.URL,
-		HTTPClient: &http.Client{Transport: authRoundTripper{token: issued.Token, base: http.DefaultTransport}},
-	}, nil)
-	if err != nil {
-		t.Fatalf("MCP Connect: %v", err)
-	}
-	defer session.Close()
+	session := connectTestMCP(t, mcpStatus.URL, issued.Token)
 
-	res, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "download_script",
-		Arguments: map[string]any{
-			"site_id": created.Site.ID,
-			"java_options": map[string]any{
-				"container":  "tomcat",
-				"component":  "jakarta_valve",
-				"target_jdk": 17,
-				"packer":     "class",
-				"traffic_match": map[string]any{
-					"mode":  "req_param",
-					"name":  "nn_gate",
-					"value": "q123",
-				},
+	dlText, dlIsErr := callTestMCPTool(t, ctx, session, "download_script", map[string]any{
+		"site_id": created.Site.ID,
+		"java_options": map[string]any{
+			"container":  "tomcat",
+			"component":  "jakarta_valve",
+			"target_jdk": 17,
+			"packer":     "class",
+			"traffic_match": map[string]any{
+				"mode":  "req_param",
+				"name":  "nn_gate",
+				"value": "q123",
 			},
 		},
 	})
-	if err != nil || res.IsError {
-		t.Fatalf("MCP download_script failed: err=%v res=%+v", err, res)
+	if dlIsErr {
+		t.Fatalf("MCP download_script failed: %s", dlText)
 	}
 	var dlOut map[string]any
-	textContent, ok := res.Content[0].(*mcp.TextContent)
-	if !ok {
-		t.Fatalf("unexpected MCP content type %T", res.Content[0])
-	}
-	if err := json.Unmarshal([]byte(textContent.Text), &dlOut); err != nil {
+	if err := json.Unmarshal([]byte(dlText), &dlOut); err != nil {
 		t.Fatal(err)
 	}
 	localPath, _ := dlOut["local_path"].(string)
@@ -593,12 +466,12 @@ func TestRotateSiteKeyWithOptionsFailurePreservesPSK(t *testing.T) {
 	env := newTestEnv(t)
 
 	const oldPSKHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	mockSrv := newMockNNEPPingServer(t, oldPSKHex, nil)
+	targetSrv := startNNEPHandshakeFixtureServer(t, oldPSKHex, nil)
 
 	site, err := env.svc.CreateSite(ctx, app.CreateSiteInput{
 		Name:     "Rotate Atomicity Site",
 		Runtime:  "java",
-		Endpoint: mockSrv.URL,
+		Endpoint: targetSrv.URL,
 		PSKHex:   oldPSKHex,
 	})
 	if err != nil {
@@ -651,16 +524,14 @@ func TestRotateSiteKeyWithOptionsFailurePreservesPSK(t *testing.T) {
 	}
 	assertOldPSKIntact("invalid_options_service")
 
-	badResp := doJSONReq(t, env.ts, env.token, http.MethodPost, "/api/sites/"+site.ID+"/rotate-key", map[string]any{
+	badStatus, _, _ := postJSONWebAPI(t, ctx, env.ts.URL+"/api/sites/"+site.ID+"/rotate-key", env.token, map[string]any{
 		"java_options": badOpts,
 	})
-	_ = badResp.Body.Close()
-	if badResp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid java_options rotate-key, got %d", badResp.StatusCode)
+	if badStatus != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid java_options rotate-key, got %d", badStatus)
 	}
 	assertOldPSKIntact("invalid_options_http")
 
-	// 2. Failure via unavailable javagen runtime
 	t.Setenv("NOONE_JAVAGEN_DIR", filepath.Join(t.TempDir(), "missing-javagen"))
 	validOpts := &javagen.JavaOptions{
 		Container:    "tomcat",
@@ -674,12 +545,11 @@ func TestRotateSiteKeyWithOptionsFailurePreservesPSK(t *testing.T) {
 	}
 	assertOldPSKIntact("unavailable_runtime")
 
-	unavailResp := doJSONReq(t, env.ts, env.token, http.MethodPost, "/api/sites/"+site.ID+"/rotate-key", map[string]any{
+	unavailStatus, _, _ := postJSONWebAPI(t, ctx, env.ts.URL+"/api/sites/"+site.ID+"/rotate-key", env.token, map[string]any{
 		"java_options": validOpts,
 	})
-	_ = unavailResp.Body.Close()
-	if unavailResp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503 for unavailable javagen rotate-key, got %d", unavailResp.StatusCode)
+	if unavailStatus != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for unavailable javagen rotate-key, got %d", unavailStatus)
 	}
 	assertOldPSKIntact("unavailable_runtime_http")
 
@@ -719,65 +589,58 @@ func TestCustomQueryParamsDraftAndSiteCRUDPersistence(t *testing.T) {
 		gateMu.Unlock()
 	}
 
-	mockSrv := newMockNNEPPingServer(t, draftPSKHex, func(r *http.Request) bool {
+	targetSrv := startNNEPHandshakeFixtureServer(t, draftPSKHex, func(r *http.Request) bool {
 		gateMu.RLock()
 		want := expectedGate
 		gateMu.RUnlock()
 		return javaAdapterMatchesQuery(r.URL.RawQuery, "nn_gate", want)
 	})
 
-	// 1. TestDraftConnection: fails without matching custom_query_params, succeeds with matching params
 	if _, err := env.svc.TestDraftConnection(ctx, app.DraftConnectionInput{
 		Runtime:  "java",
-		Endpoint: mockSrv.URL,
+		Endpoint: targetSrv.URL,
 		PSKHex:   draftPSKHex,
 	}); err == nil {
 		t.Fatal("expected TestDraftConnection without custom_query_params to fail against gated endpoint")
 	}
 
-	draftFailResp := doJSONReq(t, env.ts, env.token, http.MethodPost, "/api/sites/test-draft", map[string]any{
+	draftFailStatus, _, _ := postJSONWebAPI(t, ctx, env.ts.URL+"/api/sites/test-draft", env.token, map[string]any{
 		"runtime":             "java",
-		"endpoint":            mockSrv.URL,
+		"endpoint":            targetSrv.URL,
 		"psk_hex":             draftPSKHex,
 		"custom_query_params": map[string]string{"nn_gate": "wrong-value"},
 	})
-	_ = draftFailResp.Body.Close()
-	if draftFailResp.StatusCode == http.StatusOK {
+	if draftFailStatus == http.StatusOK {
 		t.Fatalf("expected /api/sites/test-draft with wrong custom_query_params to fail, got 200")
 	}
 
-	draftOKResp := doJSONReq(t, env.ts, env.token, http.MethodPost, "/api/sites/test-draft", map[string]any{
+	draftOKStatus, _, draftOKBody := postJSONWebAPI(t, ctx, env.ts.URL+"/api/sites/test-draft", env.token, map[string]any{
 		"runtime":             "java",
-		"endpoint":            mockSrv.URL,
+		"endpoint":            targetSrv.URL,
 		"psk_hex":             draftPSKHex,
 		"custom_query_params": map[string]string{"nn_gate": "draft-gate-1"},
 	})
-	defer draftOKResp.Body.Close()
-	if draftOKResp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(draftOKResp.Body)
-		t.Fatalf("POST /api/sites/test-draft = %d (%s)", draftOKResp.StatusCode, string(body))
+	if draftOKStatus != http.StatusOK {
+		t.Fatalf("POST /api/sites/test-draft = %d (%s)", draftOKStatus, string(draftOKBody))
 	}
 	var draftRes app.DraftConnectionResult
-	if err := json.NewDecoder(draftOKResp.Body).Decode(&draftRes); err != nil {
+	if err := json.Unmarshal(draftOKBody, &draftRes); err != nil {
 		t.Fatal(err)
 	}
 	if !draftRes.OK || draftRes.RuntimeReported != "java" || !draftRes.RuntimeMatch {
 		t.Fatalf("unexpected TestDraftConnection result: %+v", draftRes)
 	}
 
-	// 2. CreateSite with custom_query_params and verify via GetSite (HTTP + Service)
 	setExpectedGate("gate-v1")
-	createResp := doJSONReq(t, env.ts, env.token, http.MethodPost, "/api/sites", map[string]any{
+	createStatus, _, createBody := postJSONWebAPI(t, ctx, env.ts.URL+"/api/sites", env.token, map[string]any{
 		"name":                "Query CRUD Site",
 		"runtime":             "java",
-		"endpoint":            mockSrv.URL,
+		"endpoint":            targetSrv.URL,
 		"psk_hex":             draftPSKHex,
 		"custom_query_params": map[string]string{"nn_gate": "gate-v1", "extra": "alpha"},
 	})
-	defer createResp.Body.Close()
-	if createResp.StatusCode != http.StatusCreated {
-		body, _ := io.ReadAll(createResp.Body)
-		t.Fatalf("POST /api/sites = %d (%s)", createResp.StatusCode, string(body))
+	if createStatus != http.StatusCreated {
+		t.Fatalf("POST /api/sites = %d (%s)", createStatus, string(createBody))
 	}
 	var created struct {
 		Site struct {
@@ -785,17 +648,16 @@ func TestCustomQueryParamsDraftAndSiteCRUDPersistence(t *testing.T) {
 			CustomQueryParamNames []string `json:"custom_query_param_names"`
 		} `json:"site"`
 	}
-	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
+	if err := json.Unmarshal(createBody, &created); err != nil {
 		t.Fatal(err)
 	}
 	siteID := created.Site.ID
 
 	fetchSiteView := func() (map[string]string, []string) {
 		t.Helper()
-		resp := doJSONReq(t, env.ts, env.token, http.MethodGet, "/api/sites/"+siteID, nil)
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("GET /api/sites/%s = %d", siteID, resp.StatusCode)
+		status, _, body := getJSONWebAPI(t, ctx, env.ts.URL+"/api/sites/"+siteID, env.token)
+		if status != http.StatusOK {
+			t.Fatalf("GET /api/sites/%s = %d", siteID, status)
 		}
 		var out struct {
 			Site struct {
@@ -803,7 +665,7 @@ func TestCustomQueryParamsDraftAndSiteCRUDPersistence(t *testing.T) {
 				CustomQueryParamNames []string          `json:"custom_query_param_names"`
 			} `json:"site"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		if err := json.Unmarshal(body, &out); err != nil {
 			t.Fatal(err)
 		}
 		return out.Site.CustomQueryParams, out.Site.CustomQueryParamNames
@@ -820,13 +682,11 @@ func TestCustomQueryParamsDraftAndSiteCRUDPersistence(t *testing.T) {
 		t.Fatalf("CheckConnection after create failed: rt=%q err=%v", rt, err)
 	}
 
-	// 3. UpdateSite omitting custom_query_params preserves existing params
-	keepResp := doJSONReq(t, env.ts, env.token, http.MethodPatch, "/api/sites/"+siteID, map[string]any{
+	keepStatus, _, _ := callWebAPI(t, ctx, http.MethodPatch, env.ts.URL+"/api/sites/"+siteID, env.token, map[string]any{
 		"name": "Query CRUD Site Renamed",
 	})
-	_ = keepResp.Body.Close()
-	if keepResp.StatusCode != http.StatusOK {
-		t.Fatalf("PATCH /api/sites/%s (preserve) = %d", siteID, keepResp.StatusCode)
+	if keepStatus != http.StatusOK {
+		t.Fatalf("PATCH /api/sites/%s (preserve) = %d", siteID, keepStatus)
 	}
 	gotParams, gotNames = fetchSiteView()
 	if len(gotParams) != 2 || gotParams["nn_gate"] != "gate-v1" || gotParams["extra"] != "alpha" {
@@ -836,14 +696,12 @@ func TestCustomQueryParamsDraftAndSiteCRUDPersistence(t *testing.T) {
 		t.Fatalf("omitting custom_query_params did not preserve names: %+v", gotNames)
 	}
 
-	// 4. UpdateSite replacing custom_query_params updates values and names
 	setExpectedGate("gate-v2")
-	updResp := doJSONReq(t, env.ts, env.token, http.MethodPatch, "/api/sites/"+siteID, map[string]any{
+	updStatus, _, _ := callWebAPI(t, ctx, http.MethodPatch, env.ts.URL+"/api/sites/"+siteID, env.token, map[string]any{
 		"custom_query_params": map[string]string{"nn_gate": "gate-v2"},
 	})
-	_ = updResp.Body.Close()
-	if updResp.StatusCode != http.StatusOK {
-		t.Fatalf("PATCH /api/sites/%s (update) = %d", siteID, updResp.StatusCode)
+	if updStatus != http.StatusOK {
+		t.Fatalf("PATCH /api/sites/%s (update) = %d", siteID, updStatus)
 	}
 	gotParams, gotNames = fetchSiteView()
 	if len(gotParams) != 1 || gotParams["nn_gate"] != "gate-v2" {
@@ -878,13 +736,11 @@ func TestCustomQueryParamsDraftAndSiteCRUDPersistence(t *testing.T) {
 		t.Fatalf("persisted query params mismatch after reopen: names=%v params=%v", reopenedSite.CustomQueryParamNames, reopenedParams)
 	}
 
-	// 5. UpdateSite with empty {} clears custom_query_params completely
-	clearResp := doJSONReq(t, env.ts, env.token, http.MethodPatch, "/api/sites/"+siteID, map[string]any{
+	clearStatus, _, _ := callWebAPI(t, ctx, http.MethodPatch, env.ts.URL+"/api/sites/"+siteID, env.token, map[string]any{
 		"custom_query_params": map[string]string{},
 	})
-	_ = clearResp.Body.Close()
-	if clearResp.StatusCode != http.StatusOK {
-		t.Fatalf("PATCH /api/sites/%s (clear) = %d", siteID, clearResp.StatusCode)
+	if clearStatus != http.StatusOK {
+		t.Fatalf("PATCH /api/sites/%s (clear) = %d", siteID, clearStatus)
 	}
 	gotParams, gotNames = fetchSiteView()
 	if len(gotParams) != 0 || len(gotNames) != 0 {
@@ -1067,7 +923,7 @@ public class QueryMatchProbe {
 }
 
 func TestMCPDownloadUpdateAndConnectSiteFlow(t *testing.T) {
-	requireRealJavaGenDir(t)
+	requireJavaGenRuntime(t)
 	env := newTestEnv(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1083,33 +939,14 @@ func TestMCPDownloadUpdateAndConnectSiteFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RotateMCPKey: %v", err)
 	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "test-mcp-flow", Version: "1.0.0"}, nil)
-	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint:   mcpStatus.URL,
-		HTTPClient: &http.Client{Transport: authRoundTripper{token: issued.Token, base: http.DefaultTransport}},
-	}, nil)
-	if err != nil {
-		t.Fatalf("MCP Connect: %v", err)
-	}
-	defer session.Close()
+	session := connectTestMCP(t, mcpStatus.URL, issued.Token)
 
 	callToolJSON := func(t *testing.T, name string, args map[string]any) (map[string]any, bool, string) {
 		t.Helper()
-		res, callErr := session.CallTool(ctx, &mcp.CallToolParams{
-			Name:      name,
-			Arguments: args,
-		})
-		if callErr != nil {
-			t.Fatalf("MCP %s transport error: %v", name, callErr)
-		}
-		tc, ok := res.Content[0].(*mcp.TextContent)
-		if !ok {
-			t.Fatalf("MCP %s unexpected content type %T", name, res.Content[0])
-		}
-		raw := tc.Text
+		raw, isErr := callTestMCPTool(t, ctx, session, name, args)
 		var parsed map[string]any
 		_ = json.Unmarshal([]byte(raw), &parsed)
-		return parsed, res.IsError, raw
+		return parsed, isErr, raw
 	}
 
 	subtests := []struct {
@@ -1189,7 +1026,7 @@ func TestMCPDownloadUpdateAndConnectSiteFlow(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetSite: %v", err)
 			}
-			mockSrv := newMockNNEPPingServer(t, storedSite.PSKHex, tc.gateCheck)
+			targetSrv := startNNEPHandshakeFixtureServer(t, storedSite.PSKHex, tc.gateCheck)
 
 			// 2. download_script -> artifact saved on disk + connection_patch returned
 			dlOut, isErr, raw := callToolJSON(t, "download_script", map[string]any{
@@ -1219,7 +1056,7 @@ func TestMCPDownloadUpdateAndConnectSiteFlow(t *testing.T) {
 			// 3. update_site with endpoint only -> connect_site must fail because traffic gate is missing
 			_, isErr, raw = callToolJSON(t, "update_site", map[string]any{
 				"site_id":  siteID,
-				"endpoint": mockSrv.URL,
+				"endpoint": targetSrv.URL,
 			})
 			if isErr {
 				t.Fatalf("update_site(endpoint) failed: %s", raw)

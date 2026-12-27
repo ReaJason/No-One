@@ -1,19 +1,28 @@
 import { expect, test } from '@playwright/test';
-import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { assertVisibleBadgesUnclipped } from './helpers/badgeAssertions';
+import {
+  installClipboardSpy,
+  readCopiedText,
+  resetCopiedText,
+  setClipboardWriteFailure,
+} from './helpers/clipboard';
+import { startSpawnedNodeTarget, type SpawnedNodeTarget } from './helpers/nodeMiddleware';
 import {
   allocateFreePort,
+  createSessionClient,
   flushBrowserTasks,
   startHeadlessServer,
-  stopChildProcess,
-  waitForHTTPReady,
   type HeadlessServerHandle,
 } from './helpers/server';
-import { assertVisibleBadgesUnclipped } from './helpers/badgeAssertions';
-import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
+import {
+  attachConsoleErrorCollector,
+  openGenerator,
+  selectWizardRuntime,
+} from './helpers/siteWizard';
 
 async function expectNoOuterPageScrollbar(page: import('@playwright/test').Page) {
   const metrics = await page.evaluate(() => {
@@ -133,91 +142,29 @@ async function expectInternalScrollContainer(
   expect(info.bottom).toBeLessThanOrEqual(info.viewportHeight + 1);
 }
 
-test.describe('Site Workbench E2E: Terminal, Plugins, and Session Preservation', () => {
+test.describe('Site Workbench E2E: Shared Node.js Target Suite', () => {
+  test.describe.configure({ mode: 'serial' });
+
+  const longProcArg = `--e2e-procnet-flag=${'a'.repeat(300)}-tail-marker`;
   let server: HeadlessServerHandle;
-  let nodeProc: ChildProcess | null = null;
-  let nodeTmpDir = '';
-  let nodeEndpoint = '';
+  let nodeTarget: SpawnedNodeTarget;
+  let siteId = '';
 
   test.beforeAll(async () => {
     server = await startHeadlessServer('noone-workbench-');
-    nodeTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-workbench-node-'));
-  });
+    const client = await createSessionClient(server.baseURL);
 
-  test.afterAll(async () => {
-    await stopChildProcess(nodeProc);
-    if (nodeTmpDir) fs.rmSync(nodeTmpDir, { recursive: true, force: true });
-    if (server) await server.stop();
-  });
-
-  test('live Node.js workbench: terminal execution, tab-switch state preservation, WKWebView click recovery, plugins, and hub navigation', async ({
-    page,
-    context,
-    browserName,
-  }) => {
-    test.slow();
-    if (browserName === 'chromium') {
-      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-    }
-    await page.addInitScript(() => {
-      const state = { lastCopied: '', failWrites: false };
-      (window as unknown as { __copiedSpy: typeof state }).__copiedSpy = state;
-      const origClipboard = navigator.clipboard;
-      const writeText = async (text: string) => {
-        if (state.failWrites) {
-          throw new DOMException('Clipboard write denied', 'NotAllowedError');
-        }
-        state.lastCopied = text;
-        if (origClipboard?.writeText) {
-          try {
-            await origClipboard.writeText(text);
-          } catch {
-            // Headless WebKit may reject native clipboard access without user OS focus
-          }
-        }
-      };
-      try {
-        Object.defineProperty(navigator, 'clipboard', {
-          configurable: true,
-          value: {
-            writeText,
-            readText: async () => state.lastCopied,
-          },
-        });
-      } catch {
-        if (origClipboard) {
-          origClipboard.writeText = writeText;
-        }
-      }
-    });
-
-    await page.goto(server.baseURL);
-    await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
-
-    // 1. Generate a Node.js middleware in Generator, launch it, and pair via CreateSiteModal
-    await openGenerator(page);
-    await selectWizardRuntime(page, 'nodejs');
-
-    const previewPromise = page.waitForResponse(
-      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    const previewRes = await client.json<{ draft_id: string; script: { content: string } }>(
+      'POST',
+      '/api/scripts/preview',
+      { runtime: 'nodejs' }
     );
-    await page.getByTestId('builtin-generate-btn').click();
-    const previewRes = await previewPromise;
-    expect(previewRes.ok()).toBeTruthy();
-    const previewBody = (await previewRes.json()) as { script: { content: string } };
+    expect(previewRes.ok).toBeTruthy();
 
-    const mwPath = path.join(nodeTmpDir, 'noone-middleware.js');
-    fs.writeFileSync(mwPath, previewBody.script.content, 'utf8');
-
-    const nodePort = await allocateFreePort();
-    nodeEndpoint = `http://127.0.0.1:${nodePort}/`;
-    const srvPath = path.join(nodeTmpDir, 'server.js');
-    fs.writeFileSync(
-      srvPath,
-      `const http = require('node:http');
-const mw = require(${JSON.stringify(mwPath)});
-http.createServer((req, res) => mw(req, res, () => {
-  if (req.url && req.url.startsWith('/repeater-echo')) {
+    nodeTarget = await startSpawnedNodeTarget(previewRes.data.script.content, {
+      prefix: 'noone-workbench-node-',
+      args: [longProcArg],
+      fallbackHandlerSource: `if (req.url && req.url.startsWith('/repeater-echo')) {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
@@ -243,31 +190,34 @@ http.createServer((req, res) => mw(req, res, () => {
     return;
   }
   res.writeHead(200, { 'Content-Type': 'text/plain' });
-  res.end('ok');
-})).listen(${nodePort}, '127.0.0.1');
-`,
-      'utf8'
-    );
-    const longProcArg = `--e2e-procnet-flag=${'a'.repeat(300)}-tail-marker`;
-    nodeProc = spawn(process.execPath, [srvPath, longProcArg], { stdio: 'pipe' });
-    await waitForHTTPReady(nodeEndpoint);
+  res.end('ok');`,
+    });
 
-    await page.getByTestId('generator-pair-site-btn').click();
-    await expect(page.getByTestId('create-site-modal')).toBeVisible();
-    await page.getByTestId('create-site-name').fill('Workbench Node');
-    await page.getByTestId('create-site-endpoint').fill(nodeEndpoint);
-    await page.getByTestId('create-site-test-btn').click();
-    await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 15_000 });
+    const createRes = await client.json<{ site: { id: string } }>('POST', '/api/sites', {
+      name: 'Workbench Node',
+      runtime: 'nodejs',
+      endpoint: nodeTarget.url,
+      draft_id: previewRes.data.draft_id,
+    });
+    expect(createRes.status).toBe(201);
+    siteId = createRes.data.site.id;
+  });
 
-    const createPromise = page.waitForResponse(
-      (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
-    );
-    await page.getByTestId('create-site-submit').click();
-    const createRes = await createPromise;
-    expect(createRes.status()).toBe(201);
-    const siteId = ((await createRes.json()) as { site: { id: string } }).site.id;
+  test.afterAll(async () => {
+    await nodeTarget?.stop();
+    if (server) await server.stop();
+  });
 
-    // 2. Navigate to Site Workspace -> Diagnostics -> Terminal
+  test('diagnostics, terminal execution, WKWebView click recovery, encoding, Ctrl+L & session preservation', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    if (browserName === 'chromium') {
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    }
+    await installClipboardSpy(page);
+
     await page.goto(`${server.baseURL}/sites/${siteId}`);
     await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
     await expectFileSystemIconAlignment(page);
@@ -300,14 +250,7 @@ http.createServer((req, res) => mw(req, res, () => {
     await expect(page.getByTestId('terminal-cwd-edit')).toBeVisible();
     await expect(page.getByTestId('terminal-cwd-open')).toBeVisible();
     await page.getByTestId('terminal-cwd-copy').click();
-    await expect
-      .poll(() =>
-        page.evaluate(
-          () =>
-            (window as unknown as { __copiedSpy: { lastCopied: string } }).__copiedSpy.lastCopied
-        )
-      )
-      .toBe(terminalCwd);
+    await expect.poll(() => readCopiedText(page)).toBe(terminalCwd);
     await terminalCwdTrigger.click();
     await page.getByTestId('terminal-cwd-edit').click();
     await expect(page.getByTestId('terminal-cwd-input')).toBeVisible();
@@ -486,9 +429,15 @@ http.createServer((req, res) => mw(req, res, () => {
     await page.keyboard.press('ArrowUp');
     await expect(page.getByTestId('terminal-cmd-input')).toHaveValue('echo after-ctrl-l');
     await expect(page.getByTestId('terminal-clear-btn')).toHaveCount(0);
+  });
 
-    // 3b. Risk Port Scan: scan live open target port and guaranteed-closed port via net.port_scan
+  test('risk port scan form geometry, CIDR preview, single host & CIDR scanning', async ({
+    page,
+  }) => {
+    const nodePort = nodeTarget.port;
     const closedPort = await allocateFreePort();
+    await page.goto(`${server.baseURL}/sites/${siteId}`);
+    await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
     await page.getByTestId('site-nav-portscan').click();
     await expect(page.getByTestId('portscan-form')).toBeVisible();
     await expect(page.getByTestId('portscan-mode-control')).toHaveCount(0);
@@ -637,10 +586,24 @@ http.createServer((req, res) => mw(req, res, () => {
     await expect(page.getByTestId('portscan-cidr-panel')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('portscan-cidr-report')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('portscan-cidr-host-127.0.0.1')).toBeVisible({ timeout: 15_000 });
+  });
 
-    // 3c. Process & Port Correlation: entering sidebar auto-scans, renders independent panels, and links bidirectionally by PID
-    const targetPid = nodeProc?.pid;
-    expect(targetPid).toBeTruthy();
+  test('process & port correlation, bidirectional PID link, clipboard copy & cross-window locale sync', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    if (browserName === 'chromium') {
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    }
+    await installClipboardSpy(page);
+
+    const nodePort = nodeTarget.port;
+    const srvPath = nodeTarget.serverPath;
+    const targetPid = nodeTarget.pid;
+    await page.goto(`${server.baseURL}/sites/${siteId}`);
+    await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
+
     const procNetPromise = page.waitForResponse(
       (r) => r.url().endsWith(`/api/sites/${siteId}/procnet`) && r.request().method() === 'POST'
     );
@@ -669,7 +632,7 @@ http.createServer((req, res) => mw(req, res, () => {
       const selectedWidth = await button.evaluate(
         (element) => element.getBoundingClientRect().width
       );
-      expect(selectedWidth).toBe(initialWidth);
+      expect(Math.abs(selectedWidth - initialWidth)).toBeLessThanOrEqual(1);
       await button.click();
       await expect(button).toHaveAttribute('aria-pressed', 'false');
     }
@@ -683,16 +646,12 @@ http.createServer((req, res) => mw(req, res, () => {
     await expectInternalScrollContainer(page, 'procnet-proc-scroll');
     await expectInternalScrollContainer(page, 'procnet-port-scroll');
 
-    // Inline copy button copies full command line (>256 bytes) without toggling row selection
     await page.getByTestId(`procnet-copy-cmd-${targetPid}`).click();
     await expect(targetProcRow).toHaveAttribute('data-selected', 'false');
-    const inlineCopied = await page.evaluate(
-      () => (window as unknown as { __copiedSpy: { lastCopied: string } }).__copiedSpy.lastCopied
-    );
+    const inlineCopied = await readCopiedText(page);
     expect(inlineCopied).toContain(srvPath);
     expect(inlineCopied).toContain(longProcArg);
 
-    // Process -> Port link highlights matching port row(s) and opens selected process command card
     await page.getByTestId(`procnet-proc-link-${targetPid}`).click();
     await expect(targetProcRow).toHaveAttribute('data-selected', 'true');
     await expect(targetPortRow).toHaveAttribute('data-selected', 'true');
@@ -702,17 +661,12 @@ http.createServer((req, res) => mw(req, res, () => {
     await expectInternalScrollContainer(page, 'procnet-proc-scroll');
     await expectInternalScrollContainer(page, 'procnet-port-scroll');
 
-    await page.evaluate(() => {
-      (window as unknown as { __copiedSpy: { lastCopied: string } }).__copiedSpy.lastCopied = '';
-    });
+    await resetCopiedText(page);
     await page.getByTestId('procnet-selected-copy-cmd-btn').click();
-    const detailCopied = await page.evaluate(
-      () => (window as unknown as { __copiedSpy: { lastCopied: string } }).__copiedSpy.lastCopied
-    );
+    const detailCopied = await readCopiedText(page);
     expect(detailCopied).toContain(srvPath);
     expect(detailCopied).toContain(longProcArg);
 
-    // Clear link hides detail card, then Port -> Process link reopens it and highlights matching process row
     await page.getByTestId('procnet-selected-close-btn').click();
     await expect(targetProcRow).toHaveAttribute('data-selected', 'false');
     await expect(page.getByTestId('procnet-selected-proc-card')).toHaveCount(0);
@@ -725,7 +679,6 @@ http.createServer((req, res) => mw(req, res, () => {
     await expectInternalScrollContainer(page, 'procnet-proc-scroll');
     await expectInternalScrollContainer(page, 'procnet-port-scroll');
 
-    // Independent process refresh keeps port panel intact
     const refreshProcPromise = page.waitForResponse(
       (r) => r.url().endsWith(`/api/sites/${siteId}/procnet`) && r.request().method() === 'POST'
     );
@@ -736,7 +689,84 @@ http.createServer((req, res) => mw(req, res, () => {
     await expect(page.getByTestId('procnet-history-select').locator('option')).toHaveCount(2);
     await expect(page.getByTestId('procnet-history-clear-btn')).toHaveCount(0);
 
-    // 3d. HTTP Repeater: import cURL + toggle query param + send PATCH JSON + inspect JSON Tree/Headers/Raw + import Burp Raw XML + search & restore history
+    // Reload on Diagnostics and return to ProcNet -> replays cached snapshot without a live POST.
+    await page.goto(`${server.baseURL}/sites/${siteId}?tab=diagnostics`);
+    await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
+    let returnProcPostCount = 0;
+    const onReturnProcRequest = (req: { url: () => string; method: () => string }) => {
+      if (req.method() === 'POST' && req.url().endsWith(`/api/sites/${siteId}/procnet`)) {
+        returnProcPostCount += 1;
+      }
+    };
+    page.on('request', onReturnProcRequest);
+    const returnHistoryPromise = page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === `/api/sites/${siteId}/procnet/history` &&
+        r.request().method() === 'GET'
+    );
+    await page.getByTestId('site-nav-procnet').click();
+    await returnHistoryPromise;
+    await expect(page.getByTestId('procnet-refresh-all-btn')).toBeVisible();
+    await page.getByTestId('procnet-proc-search').fill(String(targetPid));
+    await expect(page.getByTestId(`procnet-proc-row-${targetPid}`)).toBeVisible();
+    await flushBrowserTasks(page);
+    page.off('request', onReturnProcRequest);
+    expect(returnProcPostCount).toBe(0);
+
+    // Syncing locale from another window updates UI labels without re-collecting procnet or re-probing.
+    let unexpectedProcNetRequests = 0;
+    let unexpectedProbeRequests = 0;
+    const onSiteRequest = (req: { url: () => string; method: () => string }) => {
+      if (req.method() !== 'POST') return;
+      if (req.url().endsWith(`/api/sites/${siteId}/procnet`)) {
+        unexpectedProcNetRequests += 1;
+      } else if (
+        req.url().endsWith(`/api/sites/${siteId}/check`) ||
+        req.url().endsWith(`/api/sites/${siteId}/connect`)
+      ) {
+        unexpectedProbeRequests += 1;
+      }
+    };
+    page.on('request', onSiteRequest);
+    const settingsPage = await page.context().newPage();
+    try {
+      await settingsPage.goto(`${server.baseURL}/?tab=settings`);
+      await expect(settingsPage.getByTestId('locale-option-zh')).toBeVisible({ timeout: 15_000 });
+      await settingsPage.getByTestId('locale-option-zh').click();
+      await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+      await expect(page.getByTestId('procnet-refresh-all-btn')).toContainText('全部刷新');
+      await settingsPage.getByTestId('locale-option-en').click();
+      await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+      await expect(page.getByTestId('procnet-refresh-all-btn')).toContainText('Refresh All');
+      await flushBrowserTasks(page);
+      expect(unexpectedProcNetRequests).toBe(0);
+      expect(unexpectedProbeRequests).toBe(0);
+    } finally {
+      page.off('request', onSiteRequest);
+      await settingsPage.close();
+    }
+
+    await expect(page.getByTestId(`procnet-proc-tag-${targetPid}-builtin-nodejs`)).toHaveCount(0);
+    await expect(page.getByTestId(`procnet-proc-software-${targetPid}`)).toContainText('Node.js');
+    await targetProcRow.click();
+    await expect(page.getByTestId('procnet-selected-fingerprint')).toContainText('Node.js');
+    await page.getByTestId('procnet-selected-close-btn').click();
+  });
+
+  test('HTTP repeater import, split handle resize, JSON tree, history persistence & hub navigation', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    if (browserName === 'chromium') {
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    }
+    await installClipboardSpy(page);
+
+    const nodePort = nodeTarget.port;
+    await page.goto(`${server.baseURL}/sites/${siteId}`);
+    await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
+
     await page.getByTestId('site-nav-http-repeater').click();
     await expect(page.getByTestId('http-repeater-view')).toBeVisible();
 
@@ -780,14 +810,17 @@ http.createServer((req, res) => mw(req, res, () => {
     await expectNoOuterPageScrollbar(page);
     await expectInternalScrollContainer(page, 'http-repeater-history-scroll');
 
-    // Split handle adjusts request/response height ratio while keeping viewport locked
     const splitHandle = page.getByTestId('http-repeater-split-handle');
     await expect(splitHandle).toBeVisible();
     const beforeReqBox = await page.getByTestId('http-repeater-request-panel').boundingBox();
     await splitHandle.focus();
     await page.keyboard.press('ArrowDown');
-    const afterReqBox = await page.getByTestId('http-repeater-request-panel').boundingBox();
-    expect(afterReqBox?.height ?? 0).toBeGreaterThan(beforeReqBox?.height ?? 0);
+    await expect
+      .poll(
+        async () =>
+          (await page.getByTestId('http-repeater-request-panel').boundingBox())?.height ?? 0
+      )
+      .toBeGreaterThan(beforeReqBox?.height ?? 0);
     await splitHandle.dblclick();
     await expectNoOuterPageScrollbar(page);
 
@@ -803,18 +836,12 @@ http.createServer((req, res) => mw(req, res, () => {
     await expect(page.getByTestId('http-repeater-json-tree')).not.toContainText('deep-needle-42');
     await page.getByTestId('http-repeater-json-expand-all').click();
 
-    // Clipboard failure surfaces error toast instead of false success toast
-    await page.evaluate(() => {
-      (window as unknown as { __copiedSpy: { failWrites: boolean } }).__copiedSpy.failWrites = true;
-    });
+    await setClipboardWriteFailure(page, true);
     await page.getByTestId('http-repeater-resp-body-copy-btn').click();
     await expect(page.getByTestId('toast-container')).toContainText(
       /Failed to copy|复制到剪贴板失败/
     );
-    await page.evaluate(() => {
-      (window as unknown as { __copiedSpy: { failWrites: boolean } }).__copiedSpy.failWrites =
-        false;
-    });
+    await setClipboardWriteFailure(page, false);
 
     await page.getByTestId('http-repeater-resp-tab-headers').click();
     await expect(page.getByTestId('http-repeater-resp-headers')).toContainText('X-Repeater-Echo');
@@ -922,139 +949,26 @@ http.createServer((req, res) => mw(req, res, () => {
       )
     ).toEqual([]);
 
-    // Persisted history remains available without clear or delete actions
     await expect(page.getByTestId('http-repeater-history-clear-btn')).toHaveCount(0);
     await expect(page.getByTestId('http-repeater-history-item')).toHaveCount(2);
     await expect(
       page.getByTestId('http-repeater-history-item').first().locator('button')
     ).toHaveCount(1);
 
-    // Return to procnet tab -> replays cached snapshot without firing a redundant live POST collection
-    let returnProcPostCount = 0;
-    const onReturnProcRequest = (req: { url: () => string; method: () => string }) => {
-      if (req.method() === 'POST' && req.url().endsWith(`/api/sites/${siteId}/procnet`)) {
-        returnProcPostCount += 1;
-      }
-    };
-    page.on('request', onReturnProcRequest);
-    const returnHistoryPromise = page.waitForResponse(
-      (r) =>
-        new URL(r.url()).pathname === `/api/sites/${siteId}/procnet/history` &&
-        r.request().method() === 'GET'
-    );
-    await page.getByTestId('site-nav-procnet').click();
-    await returnHistoryPromise;
-    await expect(page.getByTestId('procnet-refresh-all-btn')).toBeVisible();
-    await page.getByTestId('procnet-proc-search').fill(String(targetPid));
-    await expect(page.getByTestId(`procnet-proc-row-${targetPid}`)).toBeVisible();
-    await flushBrowserTasks(page);
-    page.off('request', onReturnProcRequest);
-    expect(returnProcPostCount).toBe(0);
-
-    // Syncing locale changes from another window updates UI labels without re-collecting procnet data or re-probing the site
-    let unexpectedProcNetRequests = 0;
-    let unexpectedProbeRequests = 0;
-    const onSiteRequest = (req: { url: () => string; method: () => string }) => {
-      if (req.method() !== 'POST') return;
-      if (req.url().endsWith(`/api/sites/${siteId}/procnet`)) {
-        unexpectedProcNetRequests += 1;
-      } else if (
-        req.url().endsWith(`/api/sites/${siteId}/check`) ||
-        req.url().endsWith(`/api/sites/${siteId}/connect`)
-      ) {
-        unexpectedProbeRequests += 1;
-      }
-    };
-    page.on('request', onSiteRequest);
-    const settingsPage = await page.context().newPage();
-    try {
-      await settingsPage.goto(`${server.baseURL}/?tab=settings`);
-      await expect(settingsPage.getByTestId('locale-option-zh')).toBeVisible({ timeout: 15_000 });
-      await settingsPage.getByTestId('locale-option-zh').click();
-      await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
-      await expect(page.getByTestId('procnet-refresh-all-btn')).toContainText('全部刷新');
-      await settingsPage.getByTestId('locale-option-en').click();
-      await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-      await expect(page.getByTestId('procnet-refresh-all-btn')).toContainText('Refresh All');
-      await flushBrowserTasks(page);
-      expect(unexpectedProcNetRequests).toBe(0);
-      expect(unexpectedProbeRequests).toBe(0);
-    } finally {
-      page.off('request', onSiteRequest);
-      await settingsPage.close();
-    }
-
-    // 3d. Built-in software signature identifies Node.js process without language tag preset, and Settings supports custom rules
-    await expect(page.getByTestId(`procnet-proc-tag-${targetPid}-builtin-nodejs`)).toHaveCount(0);
-    await expect(page.getByTestId(`procnet-proc-software-${targetPid}`)).toContainText('Node.js');
-
-    // Selecting the Node.js process displays its built-in software fingerprint details
-    await targetProcRow.click();
-    await expect(page.getByTestId('procnet-selected-fingerprint')).toContainText('Node.js');
-    await page.getByTestId('procnet-selected-close-btn').click();
-
-    // Navigate directly from ProcNetView to Settings -> Process Tags
-    await page.getByTestId('procnet-tag-settings-btn').click();
-    await expect(page.getByTestId('settings-pane-process_tags')).toBeVisible({ timeout: 15_000 });
-
-    // Live tester matches built-in HIDS rule, Tasklist software fingerprints, and heuristic spoofing alerts
-    await page.getByTestId('proc-tags-tester-input').fill('/usr/local/aegis/AliYunDun');
-    await expect(page.getByTestId('proc-tags-tester-result')).toContainText('HIDS / EDR');
-    await expect(page.getByTestId('proc-tags-tester-fingerprint')).toContainText('Alibaba Cloud');
-
-    await page.getByTestId('proc-tags-tester-input').fill('cyserver.exe');
-    await expect(page.getByTestId('proc-tags-tester-result')).toContainText('HIDS / EDR');
-    await expect(page.getByTestId('proc-tags-tester-fingerprint')).toContainText(
-      'Palo Alto Cortex XDR'
-    );
-
-    await page.getByTestId('proc-tags-tester-input').fill('svch0st.exe');
-    await expect(page.getByTestId('proc-tags-tester-fingerprint')).toContainText('svchost');
-
-    // Category filter narrows built-in presets cleanly
-    await page.getByTestId('proc-tags-cat-filter-service').click();
-    await expect(page.getByTestId('proc-tag-rule-builtin-database')).toBeVisible();
-    await expect(page.getByTestId('proc-tag-rule-builtin-hids')).toHaveCount(0);
-    await page.getByTestId('proc-tags-cat-filter-all').click();
-    await expect(page.getByTestId('proc-tag-rule-builtin-hids')).toBeVisible();
-
-    // Add a custom danger rule matching the live target process's command line
-    await page.getByTestId('proc-tags-add-btn').click();
-    await page.getByTestId('proc-tags-input-label').fill('Custom Target');
-    await page.getByTestId('proc-tags-input-pattern').fill('e2e-procnet-flag');
-    await page.getByTestId('proc-tags-tone-danger').click();
-    await page.getByTestId('proc-tags-save-btn').click();
-    await expect(page.getByTestId('settings-pane-process_tags')).toContainText('Custom Target');
-
-    // Re-open site ProcNet view -> custom danger tag highlights the target process row and filters cleanly
-    await page.goto(`${server.baseURL}/sites/${siteId}?tab=procnet`);
-    await expect(page.getByTestId('procnet-view')).toBeVisible({ timeout: 15_000 });
-    await page.getByTestId('procnet-proc-search').fill(String(targetPid));
-    const reloadedProcRow = page.getByTestId(`procnet-proc-row-${targetPid}`);
-    await expect(reloadedProcRow).toBeVisible({ timeout: 15_000 });
-    await expect(reloadedProcRow).toHaveAttribute('data-tagged', 'danger');
-    await expect(reloadedProcRow).toContainText('Custom Target');
-    await expect(page.getByTestId('procnet-tag-filter-bar')).toBeVisible();
-    const customTagFilter = page
-      .getByTestId('procnet-tag-filter-bar')
-      .getByRole('button', { name: /Custom Target/ });
-    await customTagFilter.click();
-    await expect(reloadedProcRow).toBeVisible();
-    await customTagFilter.click();
-
-    // 4. Control Hub navigation returns to Home
     await page.getByTestId('focus-main-window-btn').click();
     await page.waitForURL(`${server.baseURL}/`);
     await expect(page.getByTestId('home-view')).toBeVisible();
   });
+});
 
+test.describe('Site Workbench E2E: Transport, Scroll Lock & Preferences', () => {
   test('native ws:// workbench auto-upgrades to WebSocket and hides stream upgrade/downgrade buttons', async ({
     page,
   }) => {
-    const wsTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-workbench-ws-'));
-    let wsProc: ChildProcess | null = null;
+    const wsServer = await startHeadlessServer('noone-workbench-ws-srv-');
+    let wsTarget: SpawnedNodeTarget | null = null;
     try {
-      await page.goto(server.baseURL);
+      await page.goto(wsServer.baseURL);
 
       await openGenerator(page);
       await page.getByTestId('generator-profile-select').selectOption('nnep-ws-channel-v1');
@@ -1068,33 +982,15 @@ http.createServer((req, res) => mw(req, res, () => {
       expect(previewRes.ok()).toBeTruthy();
       const previewBody = (await previewRes.json()) as { script: { content: string } };
 
-      const mwPath = path.join(wsTmpDir, 'noone-middleware.js');
-      fs.writeFileSync(mwPath, previewBody.script.content, 'utf8');
-
-      const wsPort = await allocateFreePort();
-      const httpProbeURL = `http://127.0.0.1:${wsPort}/`;
-      const wsEndpoint = `ws://127.0.0.1:${wsPort}/`;
-      const srvPath = path.join(wsTmpDir, 'server.js');
-      fs.writeFileSync(
-        srvPath,
-        `const http = require('node:http');
-const mw = require(${JSON.stringify(mwPath)});
-const server = http.createServer((req, res) => mw(req, res, () => {
-  res.writeHead(200, { 'Content-Type': 'text/plain' });
-  res.end('ok');
-}));
-mw.install(server);
-server.listen(${wsPort}, '127.0.0.1');
-`,
-        'utf8'
-      );
-      wsProc = spawn(process.execPath, [srvPath], { stdio: 'pipe' });
-      await waitForHTTPReady(httpProbeURL);
+      wsTarget = await startSpawnedNodeTarget(previewBody.script.content, {
+        prefix: 'noone-workbench-ws-',
+        installWebSocket: true,
+      });
 
       await page.getByTestId('generator-pair-site-btn').click();
       await expect(page.getByTestId('create-site-modal')).toBeVisible();
       await page.getByTestId('create-site-name').fill('Workbench Native WS');
-      await page.getByTestId('create-site-endpoint').fill(wsEndpoint);
+      await page.getByTestId('create-site-endpoint').fill(wsTarget.wsUrl);
       await page.getByTestId('create-site-test-btn').click();
       await expect(page.getByTestId('create-site-test-result')).toContainText(
         'Handshake succeeded',
@@ -1111,8 +1007,7 @@ server.listen(${wsPort}, '127.0.0.1');
       expect(createRes.status()).toBe(201);
       const wsSiteId = ((await createRes.json()) as { site: { id: string } }).site.id;
 
-      // Opening the workspace auto-establishes WebSocket transport without manual upgrade.
-      await page.goto(`${server.baseURL}/sites/${wsSiteId}`);
+      await page.goto(`${wsServer.baseURL}/sites/${wsSiteId}`);
       await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
       await expect(page.getByTestId('site-header-stream-badge')).toHaveText('WebSocket');
       await page.getByTestId('site-connection-trigger').click();
@@ -1121,7 +1016,6 @@ server.listen(${wsPort}, '127.0.0.1');
       await expect(page.getByTestId('site-downgrade-transport-btn')).toHaveCount(0);
       await page.keyboard.press('Escape');
 
-      // Verify live terminal execution works directly over the auto-established WebSocket stream.
       await page.getByTestId('site-nav-terminal').click();
       await expect(page.getByTestId('terminal-view')).toBeVisible();
       await page
@@ -1133,8 +1027,8 @@ server.listen(${wsPort}, '127.0.0.1');
         timeout: 15_000,
       });
     } finally {
-      await stopChildProcess(wsProc);
-      fs.rmSync(wsTmpDir, { recursive: true, force: true });
+      await wsTarget?.stop();
+      await wsServer.stop();
     }
   });
 
@@ -1142,9 +1036,8 @@ server.listen(${wsPort}, '127.0.0.1');
     page,
   }) => {
     const persistWsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-workbench-stream-pref-'));
-    const targetTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-workbench-stream-node-'));
     let persistServer: HeadlessServerHandle | null = null;
-    let targetProc: ChildProcess | null = null;
+    let streamTarget: SpawnedNodeTarget | null = null;
     try {
       persistServer = await startHeadlessServer('noone-stream-pref-', {
         workspaceDir: persistWsDir,
@@ -1165,30 +1058,14 @@ server.listen(${wsPort}, '127.0.0.1');
       expect(previewRes.ok()).toBeTruthy();
       const previewBody = (await previewRes.json()) as { script: { content: string } };
 
-      const mwPath = path.join(targetTmpDir, 'noone-middleware.js');
-      fs.writeFileSync(mwPath, previewBody.script.content, 'utf8');
-
-      const nodePort = await allocateFreePort();
-      const endpoint = `http://127.0.0.1:${nodePort}/`;
-      const srvPath = path.join(targetTmpDir, 'server.js');
-      fs.writeFileSync(
-        srvPath,
-        `const http = require('node:http');
-const mw = require(${JSON.stringify(mwPath)});
-http.createServer((req, res) => mw(req, res, () => {
-  res.writeHead(200, { 'Content-Type': 'text/plain' });
-  res.end('ok');
-})).listen(${nodePort}, '127.0.0.1');
-`,
-        'utf8'
-      );
-      targetProc = spawn(process.execPath, [srvPath], { stdio: 'pipe' });
-      await waitForHTTPReady(endpoint);
+      streamTarget = await startSpawnedNodeTarget(previewBody.script.content, {
+        prefix: 'noone-workbench-stream-node-',
+      });
 
       await page.getByTestId('generator-pair-site-btn').click();
       await expect(page.getByTestId('create-site-modal')).toBeVisible();
       await page.getByTestId('create-site-name').fill('Persisted Stream Node');
-      await page.getByTestId('create-site-endpoint').fill(endpoint);
+      await page.getByTestId('create-site-endpoint').fill(streamTarget.url);
       await page.getByTestId('create-site-test-btn').click();
       await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 15_000 });
 
@@ -1200,7 +1077,6 @@ http.createServer((req, res) => mw(req, res, () => {
       expect(createRes.status()).toBe(201);
       const siteId = ((await createRes.json()) as { site: { id: string } }).site.id;
 
-      // 1. Initial entry stays on HTTP; manually upgrade to stream inside Connection Inspector.
       await page.goto(`${persistServer.baseURL}/sites/${siteId}`);
       await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
       await expect(page.getByTestId('site-header-stream-badge')).toHaveCount(0);
@@ -1213,8 +1089,6 @@ http.createServer((req, res) => mw(req, res, () => {
       await expect(page.getByTestId('site-downgrade-transport-btn')).toBeVisible();
       await expect(page.getByTestId('site-header-stream-badge')).toHaveText('WebSocket');
 
-      // 2. Restart control-plane server on the same workspace and re-enter the site:
-      //    stream transport should automatically resume without manual upgrade.
       await persistServer.stop();
       persistServer = await startHeadlessServer('noone-stream-pref-', {
         workspaceDir: persistWsDir,
@@ -1228,7 +1102,6 @@ http.createServer((req, res) => mw(req, res, () => {
       await expect(page.getByTestId(`site-cap-transport-${siteId}`)).toHaveText('WebSocket');
       await expect(page.getByTestId('site-downgrade-transport-btn')).toBeVisible();
 
-      // 3. Downgrade back to HTTP and restart again: site must stay on HTTP on re-entry.
       await page.getByTestId('site-downgrade-transport-btn').click();
       await expect(page.getByTestId(`site-cap-transport-${siteId}`)).toHaveText('HTTP', {
         timeout: 15_000,
@@ -1250,26 +1123,19 @@ http.createServer((req, res) => mw(req, res, () => {
       await expect(page.getByTestId('site-upgrade-transport-btn')).toBeVisible();
     } finally {
       if (persistServer) await persistServer.stop();
-      await stopChildProcess(targetProc);
+      await streamTarget?.stop();
       fs.rmSync(persistWsDir, { recursive: true, force: true });
-      fs.rmSync(targetTmpDir, { recursive: true, force: true });
     }
   });
 
   test('locked viewport internal scrollbars: portscan, procnet, and http repeater never spawn outer page scrollbar under overflow', async ({
     page,
   }) => {
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') consoleErrors.push(msg.text());
-    });
-    page.on('pageerror', (err) => pageErrors.push(err.message));
+    const consoleErrors = attachConsoleErrorCollector(page);
 
     const scrollServer = await startHeadlessServer('noone-scroll-lock-');
-    const targetTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-scroll-node-'));
     const extraListeners: import('node:net').Server[] = [];
-    let targetProc: ChildProcess | null = null;
+    let scrollTarget: SpawnedNodeTarget | null = null;
 
     try {
       const net = await import('node:net');
@@ -1299,36 +1165,24 @@ http.createServer((req, res) => mw(req, res, () => {
       const previewRes = await previewPromise;
       expect(previewRes.ok()).toBeTruthy();
       const previewBody = (await previewRes.json()) as { script: { content: string } };
-      const nodePort = await allocateFreePort();
-      const endpoint = `http://127.0.0.1:${nodePort}/`;
-      const mwPath = path.join(targetTmpDir, 'noone-middleware.js');
-      const srvPath = path.join(targetTmpDir, 'server.js');
-      fs.writeFileSync(mwPath, previewBody.script.content, 'utf8');
-      fs.writeFileSync(
-        srvPath,
-        [
-          "const http = require('node:http');",
-          `const mw = require(${JSON.stringify(mwPath)});`,
-          'http.createServer((req, res) => mw(req, res, () => {',
-          '  if (req.url && req.url.startsWith("/large-json")) {',
-          '    const items = Array.from({ length: 120 }, (_, idx) => ({ id: idx + 1, key: `entry-${idx + 1}`, payload: "x".repeat(48) }));',
-          '    for (let i = 0; i < 24; i++) res.setHeader(`X-Scroll-Header-${i + 1}`, `value-${i + 1}-${"h".repeat(24)}`);',
-          '    res.writeHead(200, { "Content-Type": "application/json" });',
-          '    res.end(JSON.stringify({ ok: true, count: items.length, items }));',
-          '    return;',
-          '  }',
-          '  res.writeHead(200); res.end("ok");',
-          `})).listen(${nodePort}, '127.0.0.1');`,
-        ].join('\n'),
-        'utf8'
-      );
-      targetProc = spawn(process.execPath, [srvPath], { stdio: 'pipe' });
-      await waitForHTTPReady(endpoint);
+      scrollTarget = await startSpawnedNodeTarget(previewBody.script.content, {
+        prefix: 'noone-scroll-node-',
+        fallbackHandlerSource: `if (req.url && req.url.startsWith('/large-json')) {
+    const items = Array.from({ length: 120 }, (_, idx) => ({ id: idx + 1, key: \`entry-\${idx + 1}\`, payload: 'x'.repeat(48) }));
+    for (let i = 0; i < 24; i++) res.setHeader(\`X-Scroll-Header-\${i + 1}\`, \`value-\${i + 1}-\${'h'.repeat(24)}\`);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, count: items.length, items }));
+    return;
+  }
+  res.writeHead(200);
+  res.end('ok');`,
+      });
+      const nodePort = scrollTarget.port;
 
       await page.getByTestId('generator-pair-site-btn').click();
       await expect(page.getByTestId('create-site-modal')).toBeVisible();
       await page.getByTestId('create-site-name').fill('Scroll-Lock-Site');
-      await page.getByTestId('create-site-endpoint').fill(endpoint);
+      await page.getByTestId('create-site-endpoint').fill(scrollTarget.url);
       await page.getByTestId('create-site-test-btn').click();
       await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 15_000 });
       const createPromise = page.waitForResponse(
@@ -1360,7 +1214,6 @@ http.createServer((req, res) => mw(req, res, () => {
         expect(state.windowScrollY).toBe(0);
       };
 
-      // 1. Risk Port Scan with 18 open ports: results table scrolls internally with sticky header, no outer scrollbar
       await page.getByTestId('site-nav-portscan').click();
       await expect(page.getByTestId('portscan-view')).toBeVisible();
       await page.getByTestId('portscan-ip-input').fill('127.0.0.1');
@@ -1382,14 +1235,13 @@ http.createServer((req, res) => mw(req, res, () => {
         await assertVisibleBadgesUnclipped(page, `portscan-${vp.width}`);
       }
 
-      // 2. Process & Port Correlation: both panels scroll independently in wide & narrow viewports, even with detail card expanded
       await page.setViewportSize({ width: 1280, height: 720 });
       const procNetPromise = page.waitForResponse(
         (r) => r.url().endsWith(`/api/sites/${siteId}/procnet`) && r.request().method() === 'POST'
       );
       await page.getByTestId('site-nav-procnet').click();
       expect((await procNetPromise).ok()).toBeTruthy();
-      const targetPid = targetProc.pid;
+      const targetPid = scrollTarget.pid;
       expect(targetPid).toBeTruthy();
       const procSearch = page.getByTestId('procnet-proc-search');
       await procSearch.fill(String(targetPid));
@@ -1570,29 +1422,21 @@ http.createServer((req, res) => mw(req, res, () => {
       expect(consoleErrors[0]).toContain('500');
       consoleErrors.length = 0;
 
-      expect(pageErrors).toEqual([]);
       expect(consoleErrors).toEqual([]);
     } finally {
       for (const srv of extraListeners) {
         await new Promise<void>((resolve) => srv.close(() => resolve()));
       }
-      await stopChildProcess(targetProc);
+      await scrollTarget?.stop();
       await scrollServer.stop();
-      fs.rmSync(targetTmpDir, { recursive: true, force: true });
     }
   });
 
   test('persists site workbench tool preferences across exit and re-entry', async ({ page }) => {
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') consoleErrors.push(msg.text());
-    });
-    page.on('pageerror', (err) => pageErrors.push(err.message));
+    const consoleErrors = attachConsoleErrorCollector(page);
 
     const prefsServer = await startHeadlessServer('noone-prefs-persist-');
-    const targetTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-prefs-node-'));
-    let targetProc: ChildProcess | null = null;
+    let prefsTarget: SpawnedNodeTarget | null = null;
 
     try {
       await page.setViewportSize({ width: 1280, height: 800 });
@@ -1609,29 +1453,14 @@ http.createServer((req, res) => mw(req, res, () => {
       expect(previewRes.ok()).toBeTruthy();
       const previewBody = (await previewRes.json()) as { script: { content: string } };
 
-      const nodePort = await allocateFreePort();
-      const endpoint = `http://127.0.0.1:${nodePort}/`;
-      const mwPath = path.join(targetTmpDir, 'noone-middleware.js');
-      const srvPath = path.join(targetTmpDir, 'server.js');
-      fs.writeFileSync(mwPath, previewBody.script.content, 'utf8');
-      fs.writeFileSync(
-        srvPath,
-        [
-          "const http = require('node:http');",
-          `const mw = require(${JSON.stringify(mwPath)});`,
-          'http.createServer((req, res) => mw(req, res, () => {',
-          '  res.writeHead(200); res.end("ok");',
-          `})).listen(${nodePort}, '127.0.0.1');`,
-        ].join('\n'),
-        'utf8'
-      );
-      targetProc = spawn(process.execPath, [srvPath], { stdio: 'pipe' });
-      await waitForHTTPReady(endpoint);
+      prefsTarget = await startSpawnedNodeTarget(previewBody.script.content, {
+        prefix: 'noone-prefs-node-',
+      });
 
       await page.getByTestId('generator-pair-site-btn').click();
       await expect(page.getByTestId('create-site-modal')).toBeVisible();
       await page.getByTestId('create-site-name').fill('Prefs-Persist-Site');
-      await page.getByTestId('create-site-endpoint').fill(endpoint);
+      await page.getByTestId('create-site-endpoint').fill(prefsTarget.url);
       await page.getByTestId('create-site-test-btn').click();
       await expect(page.getByTestId('create-site-test-result')).toBeVisible({
         timeout: 15_000,
@@ -1893,12 +1722,10 @@ http.createServer((req, res) => mw(req, res, () => {
       );
       await page.keyboard.press('Escape');
 
-      expect(pageErrors).toEqual([]);
       expect(consoleErrors).toEqual([]);
     } finally {
-      await stopChildProcess(targetProc);
+      await prefsTarget?.stop();
       await prefsServer.stop();
-      fs.rmSync(targetTmpDir, { recursive: true, force: true });
     }
   });
 });

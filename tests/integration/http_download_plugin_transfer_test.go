@@ -36,14 +36,13 @@ func TestHTTPDownloadPluginMatrix(t *testing.T) {
 		t.Run(runtimeCase.name, func(t *testing.T) {
 			root := repoRoot(t)
 			session := startHTTPDownloadSession(t, runtimeCase.name, filepath.Join(root, runtimeCase.pluginRel), runtimeCase.extraPHPArg)
-			t.Cleanup(session.stop)
 			fixture := newHTTPDownloadFixture(t)
 
 			t.Run("streaming_and_checksum", func(t *testing.T) {
 				testHTTPDownloadStreamingAndChecksum(t, session, runtimeCase, fixture)
 			})
 			t.Run("explicit_chunked_slices", func(t *testing.T) {
-				testHTTPDownloadExplicitChunkedSlices(t, session, runtimeCase, fixture)
+				testHTTPDownloadExplicitChunkedSlices(t, session, fixture)
 			})
 			t.Run("overwrite_and_path_types", func(t *testing.T) {
 				testHTTPDownloadOverwriteAndPathTypes(t, session, runtimeCase, fixture)
@@ -141,7 +140,6 @@ func testHTTPDownloadStreamingAndChecksum(
 func testHTTPDownloadExplicitChunkedSlices(
 	t *testing.T,
 	session *httpDownloadSession,
-	runtimeCase httpDownloadRuntimeCase,
 	fixture *httpDownloadFixture,
 ) {
 	t.Helper()
@@ -158,7 +156,7 @@ func testHTTPDownloadExplicitChunkedSlices(
 		"slice_ms":      "30000",
 		"allowed_roots": workDir,
 	}
-	response := session.call(args)
+	response := session.Call(args)
 	requireHTTPDownloadOK(t, response, "chunked start")
 	nonTerminalSlices := 0
 	for response["status"] != "completed" {
@@ -179,7 +177,7 @@ func testHTTPDownloadExplicitChunkedSlices(
 		if response["total_bytes"] != "" && response["total_bytes"] != "0" {
 			next["expected_total_bytes"] = response["total_bytes"]
 		}
-		response = session.call(next)
+		response = session.Call(next)
 		requireHTTPDownloadOK(t, response, "chunked resume")
 	}
 	if nonTerminalSlices < 4 {
@@ -281,7 +279,7 @@ func downloadToTerminal(
 	args map[string]string,
 ) map[string]string {
 	t.Helper()
-	response := session.call(args)
+	response := session.Call(args)
 	if response["ok"] != "1" {
 		return response
 	}
@@ -304,7 +302,7 @@ func downloadToTerminal(
 		if response["total_bytes"] != "" && response["total_bytes"] != "0" {
 			next["expected_total_bytes"] = response["total_bytes"]
 		}
-		response = session.call(next)
+		response = session.Call(next)
 		if response["ok"] != "1" {
 			return response
 		}
@@ -328,7 +326,7 @@ func waitHTTPDownloadBackground(
 	}
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
-		response := session.call(statusArgs)
+		response := session.Call(statusArgs)
 		if response["ok"] != "1" {
 			return response
 		}
@@ -338,7 +336,7 @@ func waitHTTPDownloadBackground(
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("%s background task %s did not terminate in 60s", session.name, startArgs["task_id"])
+	t.Fatalf("%s background task %s did not terminate in 60s", session.Name(), startArgs["task_id"])
 	return nil
 }
 
@@ -383,16 +381,6 @@ func cloneStringMap(source map[string]string) map[string]string {
 	out := make(map[string]string, len(source))
 	maps.Copy(out, source)
 	return out
-}
-
-func canonicalTempDir(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	realDir, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		t.Fatalf("resolve temp dir %s: %v", dir, err)
-	}
-	return realDir
 }
 
 func httpDownloadPartPath(destPath, taskID string) string {

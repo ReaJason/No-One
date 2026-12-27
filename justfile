@@ -244,12 +244,12 @@ desloppify-init:
         exit 1
     fi
     "$bin" config set generate_scorecard false >/dev/null
-    for p in build bin frontend/dist internal/uiassets/dist internal/assets e2e/test-results e2e/playwright-report javagen-cli/.gradle lab packaging native .claude .mygo .impeccable .alma-snapshots; do
+    for p in build bin frontend/dist frontend/node_modules e2e/node_modules internal/uiassets/dist internal/assets e2e/test-results e2e/playwright-report javagen-cli/.gradle javagen-cli connectors plugins lab packaging native .claude .mygo .impeccable .alma-snapshots; do
         "$bin" exclude "$p" >/dev/null
     done
     "$bin" directives set review "Follow AGENTS.md Full-Visibility / No-Redaction Policy: never request credential masking, redaction, type=password, or secret-store isolation. Respect connectors/plugins independent payload budgets." >/dev/null
 
-# 运行 NoOne 分域 desloppify 扫描（默认扫描 Go、TypeScript 与 Python 核心源码，可透传自定义参数）
+# 运行 NoOne 分域 desloppify 扫描（默认扫描 Go 全模块、TypeScript 前端与 Python 脚本，可透传自定义参数）
 [group('check')]
 desloppify-scan *args: desloppify-init
     #!/usr/bin/env bash
@@ -257,9 +257,23 @@ desloppify-scan *args: desloppify-init
     export PATH="$(go env GOPATH)/bin:${HOME}/.local/bin:${PATH}"
     bin="$(command -v desloppify || echo "${HOME}/.local/bin/desloppify")"
     if [ $# -eq 0 ]; then
-        "$bin" --lang go scan --path ./internal --no-badge
+        "$bin" --lang go scan --path . --no-badge
         "$bin" --lang typescript scan --path ./frontend/src --no-badge
         "$bin" --lang python scan --path ./scripts --no-badge
+    else
+        "$bin" "$@"
+    fi
+
+# 运行集成测试与 E2E 测试域 desloppify 专项扫描（覆盖 tests/ 与 e2e/tests，独立状态文件与客观剖面）
+[group('check')]
+desloppify-scan-tests *args: desloppify-init
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PATH="$(go env GOPATH)/bin:${HOME}/.local/bin:${PATH}"
+    bin="$(command -v desloppify || echo "${HOME}/.local/bin/desloppify")"
+    if [ $# -eq 0 ]; then
+        "$bin" --lang go scan --path ./tests --state .desloppify/state-tests-go.json --profile objective --no-badge
+        "$bin" --lang typescript scan --path ./e2e/tests --state .desloppify/state-tests-ts.json --profile objective --no-badge
     else
         "$bin" "$@"
     fi

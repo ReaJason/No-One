@@ -214,7 +214,15 @@ func (s *Service) resolveCachedDotNetNativePlatform(ctx context.Context, siteID 
 		}
 	}
 	tgtOS, tgtArch, tgtBits := javaexec.NormalizePlatformTriple(osName, osArch, bits)
-	if tgtOS == "" || tgtArch == "" || tgtBits == "" {
+	if tgtOS != "linux" && tgtOS != "darwin" && tgtOS != "windows" {
+		if family := strings.TrimSpace(snap.Host.OSFamily); family != "" && family != osName {
+			tgtOS, tgtArch, tgtBits = javaexec.NormalizePlatformTriple(family, osArch, bits)
+			if tgtOS == "linux" || tgtOS == "darwin" || tgtOS == "windows" {
+				osName = family
+			}
+		}
+	}
+	if (tgtOS != "linux" && tgtOS != "darwin" && tgtOS != "windows") || tgtArch == "" || tgtBits == "" {
 		return nil, false
 	}
 	out := map[string]string{

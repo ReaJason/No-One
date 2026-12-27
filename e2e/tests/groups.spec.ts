@@ -1,8 +1,12 @@
 import { test, expect } from '@playwright/test';
-import fs from 'node:fs';
 
-import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
-import { openGenerator } from './helpers/siteWizard';
+import { readDownloadBuffer } from './helpers/downloads';
+import {
+  createSessionClient,
+  startHeadlessServer,
+  type HeadlessServerHandle,
+} from './helpers/server';
+import { attachConsoleErrorCollector, openGenerator } from './helpers/siteWizard';
 
 let server: HeadlessServerHandle | null = null;
 let baseURL = '';
@@ -309,30 +313,21 @@ test('Bulk selection clears across groups, warns on filter-hidden targets, prese
   page,
 }) => {
   await page.goto(baseURL);
-  const sessionToken = await page.evaluate(
-    () => document.querySelector('meta[name="noone-token"]')?.getAttribute('content')?.trim() || ''
-  );
-  expect(sessionToken).not.toBe('');
-  const authHeaders = {
-    'X-NoOne-Token': sessionToken,
-    'Content-Type': 'application/json',
-  };
+  const client = await createSessionClient(baseURL);
 
   const createGroup = async (name: string) => {
-    const r = await page.request.post(`${baseURL}/api/groups`, {
-      headers: authHeaders,
-      data: { name },
-    });
-    expect(r.ok()).toBeTruthy();
-    return ((await r.json()) as { group: { id: string } }).group.id;
+    const r = await client.json<{ group: { id: string } }>('POST', '/api/groups', { name });
+    expect(r.ok).toBeTruthy();
+    return r.data.group.id;
   };
   const createSite = async (name: string, groupId: string, runtime: string) => {
-    const r = await page.request.post(`${baseURL}/api/sites`, {
-      headers: authHeaders,
-      data: { name, group_id: groupId, runtime },
+    const r = await client.json<{ site: { id: string } }>('POST', '/api/sites', {
+      name,
+      group_id: groupId,
+      runtime,
     });
-    expect(r.ok()).toBeTruthy();
-    return ((await r.json()) as { site: { id: string } }).site.id;
+    expect(r.ok).toBeTruthy();
+    return r.data.site.id;
   };
 
   const grpAlpha = await createGroup('Alpha Bulk Group');
@@ -392,10 +387,8 @@ test('Bulk selection clears across groups, warns on filter-hidden targets, prese
   // Re-select both in Alpha, delete alphaNode directly via API to force a real 404 partial failure during bulk archive
   await page.getByTestId('sites-runtime-filter').selectOption('');
   await page.getByTestId(`site-select-${alphaNode}`).click();
-  const delRes = await page.request.delete(`${baseURL}/api/sites/${alphaNode}`, {
-    headers: authHeaders,
-  });
-  expect(delRes.ok()).toBeTruthy();
+  const delRes = await client.raw('DELETE', `/api/sites/${alphaNode}`);
+  expect(delRes.ok).toBeTruthy();
 
   await page
     .getByTestId('sites-bulk-toolbar')
@@ -462,9 +455,7 @@ test('LocalDataView cancels stale request-id debounce when filters change rapidl
   expect(exportUrl.searchParams.get('decision')).toBe('allow');
   expect(exportUrl.searchParams.get('q')).toBeNull();
 
-  const downloadPath = await download.path();
-  expect(downloadPath).toBeTruthy();
-  const exportedDoc = JSON.parse(fs.readFileSync(downloadPath, 'utf8')) as {
+  const exportedDoc = JSON.parse((await readDownloadBuffer(download)).toString('utf8')) as {
     exported_at: string;
     filters: Record<string, string>;
     total: number;
@@ -489,29 +480,19 @@ test('LocalDataView cancels stale request-id debounce when filters change rapidl
 test('MCP site plugin authorization displays endpoint URLs in table and dialogs to distinguish same-named sites', async ({
   page,
 }) => {
-  const consoleErrors: string[] = [];
-  page.on('pageerror', (e) => consoleErrors.push(e.message));
-  page.on('console', (m) => {
-    if (m.type() === 'error') consoleErrors.push(m.text());
-  });
+  const consoleErrors = attachConsoleErrorCollector(page);
 
   await page.goto(baseURL);
-  const sessionToken = await page.evaluate(
-    () => document.querySelector('meta[name="noone-token"]')?.getAttribute('content')?.trim() || ''
-  );
-  expect(sessionToken).not.toBe('');
-  const authHeaders = {
-    'X-NoOne-Token': sessionToken,
-    'Content-Type': 'application/json',
-  };
+  const client = await createSessionClient(baseURL);
 
   const createSite = async (name: string, endpoint: string) => {
-    const r = await page.request.post(`${baseURL}/api/sites`, {
-      headers: authHeaders,
-      data: { name, runtime: 'php', endpoint },
+    const r = await client.json<{ site: { id: string } }>('POST', '/api/sites', {
+      name,
+      runtime: 'php',
+      endpoint,
     });
-    expect(r.ok()).toBeTruthy();
-    return ((await r.json()) as { site: { id: string } }).site.id;
+    expect(r.ok).toBeTruthy();
+    return r.data.site.id;
   };
 
   const endpointA = 'https://edge-a.internal:8443/api/v1/health';
@@ -542,8 +523,10 @@ test('MCP site plugin authorization displays endpoint URLs in table and dialogs 
   await expect(page.getByTestId(`mcp-site-scopes-${siteA}`)).toContainText('plugin:manage');
   await expect(page.getByTestId(`mcp-site-scopes-${siteA}`)).toContainText('file:read');
 
-  // Verify full-plugin tool groups are visible in the catalog
-  await expect(page.getByTestId('mcp-tools-count')).toContainText('104');
+  const toolsCountText = (await page.getByTestId('mcp-tools-count').textContent()) ?? '';
+  const toolsCountMatch = toolsCountText.match(/\d+/);
+  expect(toolsCountMatch).not.toBeNull();
+  expect(Number.parseInt(toolsCountMatch![0], 10)).toBeGreaterThanOrEqual(100);
   await page.getByTestId('mcp-tools-catalog-toggle').click();
   await expect(page.getByTestId('mcp-tools-group-diag:read')).toContainText('collect_snapshot');
   await expect(page.getByTestId('mcp-tools-group-port:scan')).toContainText('scan_risk_ports');

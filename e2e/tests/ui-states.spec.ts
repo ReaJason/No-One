@@ -1,35 +1,20 @@
 import { expect, test } from '@playwright/test';
-import { spawn, type ChildProcess } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 
-import {
-  allocateFreePort,
-  startHeadlessServer,
-  stopChildProcess,
-  waitForHTTPReady,
-  type HeadlessServerHandle,
-} from './helpers/server';
+import { startSpawnedNodeTarget, type SpawnedNodeTarget } from './helpers/nodeMiddleware';
+import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
 import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
 test.describe('UI States & Regression Guards E2E (Isolated Workspace)', () => {
   let server: HeadlessServerHandle;
-  let nodeProc: ChildProcess | null = null;
-  let nodeTmpDir = '';
+  let nodeTarget: SpawnedNodeTarget | null = null;
 
   test.beforeEach(async () => {
     server = await startHeadlessServer('noone-ui-states-');
-    nodeTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-ui-states-node-'));
   });
 
   test.afterEach(async () => {
-    await stopChildProcess(nodeProc);
-    nodeProc = null;
-    if (nodeTmpDir) {
-      fs.rmSync(nodeTmpDir, { recursive: true, force: true });
-      nodeTmpDir = '';
-    }
+    await nodeTarget?.stop();
+    nodeTarget = null;
     if (server) {
       await server.stop();
     }
@@ -103,29 +88,14 @@ test.describe('UI States & Regression Guards E2E (Isolated Workspace)', () => {
     await page.getByTestId('builtin-generate-btn').click();
     const previewBody = (await (await previewPromise).json()) as { script: { content: string } };
 
-    const mwPath = path.join(nodeTmpDir, 'noone-middleware.js');
-    fs.writeFileSync(mwPath, previewBody.script.content, 'utf8');
-    const nodePort = await allocateFreePort();
-    const nodeEndpoint = `http://127.0.0.1:${nodePort}/`;
-    const srvPath = path.join(nodeTmpDir, 'server.js');
-    fs.writeFileSync(
-      srvPath,
-      `const http = require('node:http');
-const mw = require(${JSON.stringify(mwPath)});
-http.createServer((req, res) => mw(req, res, () => {
-  res.writeHead(200, { 'Content-Type': 'text/plain' });
-  res.end('ok');
-})).listen(${nodePort}, '127.0.0.1');
-`,
-      'utf8'
-    );
-    nodeProc = spawn(process.execPath, [srvPath], { stdio: 'pipe' });
-    await waitForHTTPReady(nodeEndpoint);
+    nodeTarget = await startSpawnedNodeTarget(previewBody.script.content, {
+      prefix: 'noone-ui-states-node-',
+    });
 
     await page.getByTestId('generator-pair-site-btn').click();
     await expect(page.getByTestId('create-site-modal')).toBeVisible();
     await page.getByTestId('create-site-name').fill('Compact Workbench Node');
-    await page.getByTestId('create-site-endpoint').fill(nodeEndpoint);
+    await page.getByTestId('create-site-endpoint').fill(nodeTarget.url);
     await page.getByTestId('create-site-test-btn').click();
     await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 15_000 });
 

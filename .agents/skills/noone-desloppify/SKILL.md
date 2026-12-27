@@ -22,7 +22,8 @@ just desloppify-init
 Run domain-scoped scans (keep Go control plane, React 19 frontend, and Python scripts separated instead of mixing build artifacts or embedded payloads):
 
 ```bash
-just desloppify-scan                     # scans Go (cmd/internal), TypeScript (frontend/src), Python (scripts)
+just desloppify-scan                     # scans Go (cmd/internal/tests), TypeScript (frontend/src), Python (scripts)
+just desloppify-scan-tests               # scans Go integration/interop tests (tests/) and Playwright E2E (e2e/tests)
 just desloppify-status                   # show per-language scores via --by-language
 just desloppify-next --lang go --count 10
 just desloppify-next --lang typescript --count 10
@@ -41,8 +42,8 @@ just desloppify-scan --lang csharp --path ./connectors/dotnet
 
 Always keep these non-source, generated, or lab runtime paths excluded from `desloppify`:
 
-- `build`, `bin`, `frontend/dist`, `internal/uiassets/dist`, `internal/assets`
-- `e2e/test-results`, `e2e/playwright-report`, `javagen-cli/.gradle`
+- `build`, `bin`, `frontend/dist`, `frontend/node_modules`, `e2e/node_modules`, `internal/uiassets/dist`, `internal/assets`
+- `e2e/test-results`, `e2e/playwright-report`, `javagen-cli`, `javagen-cli/.gradle`, `connectors`, `plugins`
 - `lab`, `packaging`, `native`
 - `.claude`, `.mygo`, `.impeccable`, `.alma-snapshots`
 

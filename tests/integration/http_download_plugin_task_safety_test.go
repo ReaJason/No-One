@@ -22,7 +22,7 @@ func testHTTPDownloadCancelAndPathSafety(
 	if err := os.WriteFile(chunkedPart, []byte("partial"), 0o600); err != nil {
 		t.Fatalf("write chunked cancel part: %v", err)
 	}
-	chunkedCanceled := session.call(map[string]string{
+	chunkedCanceled := session.Call(map[string]string{
 		"action":        "cancel",
 		"task_id":       "cancel-chunked",
 		"dest_path":     chunkedDest,
@@ -35,7 +35,7 @@ func testHTTPDownloadCancelAndPathSafety(
 	if runtimeCase.background {
 		activeDest := filepath.Join(workDir, "cancel-active.bin")
 		activePart := httpDownloadPartPath(activeDest, "cancel-active")
-		started := session.call(map[string]string{
+		started := session.Call(map[string]string{
 			"action":          "start",
 			"task_id":         "cancel-active",
 			"url":             fixture.httpSrv.URL + "/stall",
@@ -46,7 +46,7 @@ func testHTTPDownloadCancelAndPathSafety(
 		})
 		requireHTTPDownloadOK(t, started, "start active download for cancel")
 		waitHTTPDownloadPartExists(t, activePart, 5*time.Second)
-		cancelResponse := session.call(map[string]string{
+		cancelResponse := session.Call(map[string]string{
 			"action":        "cancel",
 			"task_id":       "cancel-active",
 			"dest_path":     activeDest,
@@ -66,7 +66,7 @@ func testHTTPDownloadCancelAndPathSafety(
 	}
 
 	outsideDest := filepath.Join(filepath.Dir(workDir), "http-download-escape-"+runtimeCase.name+".bin")
-	requireHTTPDownloadError(t, session.call(map[string]string{
+	requireHTTPDownloadError(t, session.Call(map[string]string{
 		"action":         "start",
 		"task_id":        "escape-dotdot",
 		"url":            fixture.httpSrv.URL + "/payload",
@@ -88,7 +88,7 @@ func testHTTPDownloadCancelAndPathSafety(
 		t.Fatalf("create parent symlink: %v", err)
 	}
 	linkedDest := filepath.Join(linkPath, "out.bin")
-	requireHTTPDownloadError(t, session.call(map[string]string{
+	requireHTTPDownloadError(t, session.Call(map[string]string{
 		"action":        "start",
 		"task_id":       "escape-symlink",
 		"url":           fixture.httpSrv.URL + "/payload",
@@ -138,7 +138,7 @@ func testHTTPDownloadCloseMarksInterrupted(
 	fixture := newHTTPDownloadFixture(t)
 	destPath := filepath.Join(workDir, "close-interrupted.bin")
 	partPath := httpDownloadPartPath(destPath, "close-interrupted")
-	started := session.call(map[string]string{
+	started := session.Call(map[string]string{
 		"action":          "start",
 		"task_id":         "close-interrupted",
 		"url":             fixture.httpSrv.URL + "/stall",
@@ -149,7 +149,7 @@ func testHTTPDownloadCloseMarksInterrupted(
 	})
 	requireHTTPDownloadOK(t, started, "start download before close")
 	waitHTTPDownloadPartExists(t, partPath, 5*time.Second)
-	closed := session.closePlugin()
+	closed := session.ClosePlugin()
 	requireHTTPDownloadOK(t, closed, "close plugin")
 	terminal := waitHTTPDownloadBackground(t, session, map[string]string{
 		"task_id":       "close-interrupted",

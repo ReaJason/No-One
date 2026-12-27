@@ -217,6 +217,43 @@ function buildCroppedJre(tempDir: string, jlinkExecutable: string): string {
   }
 }
 
+const compiledJavaTargetCache = new Map<string, string>();
+let javaCacheCleanupRegistered = false;
+
+function getOrCompileDesktopScreenshotTarget(javacExecutable: string): string {
+  const cached = compiledJavaTargetCache.get(javacExecutable);
+  if (cached && fs.existsSync(path.join(cached, 'DesktopScreenshotTarget.class'))) {
+    return cached;
+  }
+  const classesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-desktop-target-cls-'));
+  try {
+    runCommand(javacExecutable, [
+      '-g:none',
+      '-source',
+      '1.8',
+      '-target',
+      '1.8',
+      '-d',
+      classesDir,
+      JAVA_TARGET_SOURCE,
+    ]);
+  } catch (error) {
+    fs.rmSync(classesDir, { recursive: true, force: true });
+    throw error;
+  }
+  compiledJavaTargetCache.set(javacExecutable, classesDir);
+  if (!javaCacheCleanupRegistered) {
+    javaCacheCleanupRegistered = true;
+    process.once('exit', () => {
+      for (const dir of compiledJavaTargetCache.values()) {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+      compiledJavaTargetCache.clear();
+    });
+  }
+  return classesDir;
+}
+
 async function startJavaHost(
   tempDir: string,
   pskHex: string,
@@ -226,18 +263,7 @@ async function startJavaHost(
   const jlinkExecutable =
     options.jlinkExecutable ??
     resolveSiblingExecutable(options.javaExecutable ?? options.javacExecutable, 'jlink');
-  const classesDir = path.join(tempDir, 'classes');
-  fs.mkdirSync(classesDir, { recursive: true });
-  runCommand(javacExecutable, [
-    '-g:none',
-    '-source',
-    '1.8',
-    '-target',
-    '1.8',
-    '-d',
-    classesDir,
-    JAVA_TARGET_SOURCE,
-  ]);
+  const classesDir = getOrCompileDesktopScreenshotTarget(javacExecutable);
 
   const readyFile = path.join(tempDir, 'ready.json');
   const headless = options.headless ?? true;

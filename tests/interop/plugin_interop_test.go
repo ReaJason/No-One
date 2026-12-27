@@ -3,6 +3,7 @@
 package interop
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -11,11 +12,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -263,8 +263,6 @@ type nodeBridge struct {
 	command *exec.Cmd
 	stdin   io.WriteCloser
 	stdout  io.ReadCloser
-	lines   chan string
-	errors  chan error
 	done    chan struct{}
 	address string
 }
@@ -276,10 +274,6 @@ func startNodeBridge(t *testing.T) *nodeBridge {
 			t.Fatalf("node not available: %v", err)
 		}
 		t.Skip("node not available")
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
 	}
 	const bridge = `
 const http = require('http');
@@ -302,80 +296,80 @@ const server = http.createServer((req, res) => {
   });
 });
 connector.attachServer(server);
-server.listen(Number(process.env.NNEP_PORT), '127.0.0.1', () => console.log('ready'));
+server.listen(0, '127.0.0.1', () => {
+  const addr = server.address();
+  console.log('READY:' + addr.port);
+});
 for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => server.close(() => process.exit(0)));
 `
 	vectors, _ := goldenVectors(t)
 	command := exec.Command("node", "-e", bridge)
 	command.Dir = repoRoot()
-	tcpAddr, ok := listener.Addr().(*net.TCPAddr)
-	if !ok {
-		_ = listener.Close()
-		t.Fatalf("unexpected listener address type %T", listener.Addr())
-	}
 	command.Env = append(os.Environ(),
 		"NNEP_PSK="+vectors.Keys.PSKHex, "NNEP_BASE="+vectors.Keys.SiteBaseIDHex,
-		"NNEP_PORT="+fmt.Sprint(tcpAddr.Port),
 		"APP_ENV=lab-isolated", testSecretEnvKey+"="+testSecretEnvVal,
 	)
 	stdin, err := command.StdinPipe()
 	if err != nil {
-		_ = listener.Close()
 		t.Fatal(err)
 	}
 	stdout, err := command.StdoutPipe()
 	if err != nil {
-		_ = listener.Close()
 		t.Fatal(err)
 	}
 	command.Stderr = os.Stderr
 	if err := command.Start(); err != nil {
-		_ = listener.Close()
 		t.Fatal(err)
 	}
-	bridgeState := &nodeBridge{command: command, stdin: stdin, stdout: stdout, lines: make(chan string), errors: make(chan error, 1), done: make(chan struct{}), address: listener.Addr().String()}
-	go func() {
-		buffer := make([]byte, 64)
-		for {
-			count, readErr := stdout.Read(buffer)
-			if count > 0 && strings.Contains(string(buffer[:count]), "ready") {
-				close(bridgeState.lines)
-			}
-			if readErr != nil {
-				bridgeState.errors <- readErr
-				return
-			}
-		}
-	}()
+	bridgeState := &nodeBridge{command: command, stdin: stdin, stdout: stdout, done: make(chan struct{})}
 	go func() {
 		_ = command.Wait()
 		close(bridgeState.done)
 	}()
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() {
 		_ = stdin.Close()
 		_ = stdout.Close()
 		_ = command.Process.Kill()
 		<-bridgeState.done
 	})
-	deadline := time.NewTimer(10 * time.Second)
-	defer deadline.Stop()
-	for {
-		client := &http.Client{Timeout: 200 * time.Millisecond}
-		response, err := client.Get("http://" + listener.Addr().String())
-		if err == nil {
-			_ = response.Body.Close()
-			return bridgeState
+
+	type readyResult struct {
+		addr string
+		err  error
+	}
+	readyCh := make(chan readyResult, 1)
+	go func() {
+		reader := bufio.NewReader(stdout)
+		for {
+			line, readErr := reader.ReadString('\n')
+			trimmed := strings.TrimSpace(line)
+			if portStr, ok := strings.CutPrefix(trimmed, "READY:"); ok {
+				port, convErr := strconv.Atoi(portStr)
+				if convErr != nil || port <= 0 {
+					readyCh <- readyResult{err: fmt.Errorf("invalid READY port %q", portStr)}
+					return
+				}
+				readyCh <- readyResult{addr: fmt.Sprintf("127.0.0.1:%d", port)}
+				_, _ = io.Copy(io.Discard, reader)
+				return
+			}
+			if readErr != nil {
+				readyCh <- readyResult{err: readErr}
+				return
+			}
 		}
-		select {
-		case readErr := <-bridgeState.errors:
-			t.Fatalf("Node bridge exited before readiness: %v", readErr)
-		case <-deadline.C:
-			t.Fatal("Node bridge readiness timeout")
-		case <-time.After(20 * time.Millisecond):
+	}()
+
+	select {
+	case res := <-readyCh:
+		if res.err != nil {
+			t.Fatalf("Node bridge exited before readiness: %v", res.err)
 		}
+		bridgeState.address = res.addr
+		return bridgeState
+	case <-time.After(10 * time.Second):
+		t.Fatal("Node bridge readiness timeout")
+		return nil
 	}
 }
 

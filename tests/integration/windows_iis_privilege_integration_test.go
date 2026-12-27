@@ -225,12 +225,12 @@ func TestWindowsIISPrivilegeIntegration(t *testing.T) {
 		t.Fatalf("Windows lab manifest contains no ready sites: %s", manifestPath)
 	}
 	startedAt := time.Now().UTC()
-	repoRoot := findWindowsLabRepoRoot(t)
-	resultsPath := filepath.Join(repoRoot, "build", "windows-lab", "privilege-results.json")
+	root := repoRoot(t)
+	resultsPath := filepath.Join(root, "build", "windows-lab", "privilege-results.json")
 	if override := strings.TrimSpace(os.Getenv("NOONE_WINDOWS_LAB_RESULTS")); override != "" {
 		resultsPath = override
 		if !filepath.IsAbs(resultsPath) {
-			resultsPath = filepath.Join(repoRoot, resultsPath)
+			resultsPath = filepath.Join(root, resultsPath)
 		}
 	}
 	results := make([]windowsLabSiteResult, len(manifest.Sites))
@@ -249,7 +249,7 @@ func TestWindowsIISPrivilegeIntegration(t *testing.T) {
 		}
 	}
 	defer func() {
-		report := buildWindowsLabReport(manifestPath, manifest, results, crashResults)
+		report := buildWindowsLabReport(manifestPath, results, crashResults)
 		if err := writeWindowsLabReport(resultsPath, report); err != nil {
 			t.Errorf("write Windows lab privilege report: %v", err)
 			return
@@ -257,25 +257,46 @@ func TestWindowsIISPrivilegeIntegration(t *testing.T) {
 		t.Logf("Windows lab privilege report: %s", resultsPath)
 	}()
 
-	spoolerSite := selectWindowsLabSpoolerSite(manifest.Sites)
-	appxServiceSite := selectWindowsLabAppxServiceSite(manifest.Sites)
-	concurrencySite := selectWindowsLabConcurrencySite(manifest.Sites)
-	restoreAppxServices := prepareWindowsLabAppxServices(t, repoRoot, manifest)
-	for i := range manifest.Sites {
-		site := manifest.Sites[i]
-		name := fmt.Sprintf("%s/%s", site.Host, site.Name)
-		t.Run(name, func(t *testing.T) {
-			runWindowsLabSite(
-				t,
-				repoRoot,
-				site,
-				&results[i],
-				spoolerSite[site.Host] == site.ID,
-				appxServiceSite[site.Host] == site.ID,
-				concurrencySite[site.Host] == site.ID,
-			)
-		})
+	spoolerSite := selectFirstSitePerHost(manifest.Sites, nil)
+	appxServiceSite := selectFirstSitePerHost(manifest.Sites, func(site windowsLabSiteRef) bool {
+		supported, known := windowsLabAppxMetadataSupported(site.OSBuild)
+		return known && supported
+	})
+	concurrencySite := selectFirstSitePerHost(manifest.Sites, func(site windowsLabSiteRef) bool {
+		return windowsLabConcurrencyChainForBuild(site.OSBuild) != ""
+	})
+	restoreAppxServices := prepareWindowsLabAppxServices(t, root, manifest)
+
+	hostOrder := make([]string, 0)
+	hostSiteIndices := make(map[string][]int)
+	for i, site := range manifest.Sites {
+		if _, ok := hostSiteIndices[site.Host]; !ok {
+			hostOrder = append(hostOrder, site.Host)
+		}
+		hostSiteIndices[site.Host] = append(hostSiteIndices[site.Host], i)
 	}
+	t.Run("hosts", func(t *testing.T) {
+		for _, host := range hostOrder {
+			indices := hostSiteIndices[host]
+			t.Run(host, func(t *testing.T) {
+				t.Parallel()
+				for _, idx := range indices {
+					site := manifest.Sites[idx]
+					t.Run(site.Name, func(t *testing.T) {
+						runWindowsLabSite(
+							t,
+							root,
+							site,
+							&results[idx],
+							spoolerSite[site.Host] == site.ID,
+							appxServiceSite[site.Host] == site.ID,
+							concurrencySite[site.Host] == site.ID,
+						)
+					})
+				}
+			})
+		}
+	})
 	restoreAppxServices()
 
 	verifiedChains := 0
@@ -288,7 +309,7 @@ func TestWindowsIISPrivilegeIntegration(t *testing.T) {
 		t.Errorf("no Windows privilege chain reached a verified SYSTEM command; inspect %s", resultsPath)
 	}
 	verifyWindowsLabManifestCoverage(t, manifest)
-	crashResults = verifyWindowsLabCrashEvents(t, repoRoot, manifest, startedAt)
+	crashResults = verifyWindowsLabCrashEvents(t, root, manifest, startedAt)
 }
 
 func runWindowsLabSite(t *testing.T, repoRoot string, site windowsLabSiteRef, result *windowsLabSiteResult, runSpooler, runAppxService, runConcurrency bool) {
@@ -339,12 +360,13 @@ func runWindowsLabSite(t *testing.T, repoRoot string, site windowsLabSiteRef, re
 	if connected.InitialSnapshot == nil {
 		t.Fatalf("connect did not collect an initial diagnostic snapshot")
 	}
-	snapshot := parseWindowsLabSnapshot(t, connected.InitialSnapshot.BodyJSON)
+	snapshotVal := mustDecodeSysInfoSnapshot(t, connected.InitialSnapshot.BodyJSON)
+	snapshot := &snapshotVal
 	summary := buildWindowsLabSnapshotSummary(snapshot)
 	result.Snapshot = &summary
 	verifyWindowsLabSnapshot(t, site, snapshot, &summary)
 
-	defaultResponse := execWindowsLabCommand(t, ctx, env, created.ID, "whoami", "")
+	defaultResponse := execWindowsLabCommand(t, ctx, env, created.ID, "")
 	originalIdentity := strings.TrimSpace(defaultResponse.Stdout)
 	result.OriginalIdentity = originalIdentity
 	verifyWindowsLabSnapshotProcessUser(t, summary.ProcessUser, site.AppPool)
@@ -354,12 +376,12 @@ func runWindowsLabSite(t *testing.T, repoRoot string, site windowsLabSiteRef, re
 	}
 	verifyWindowsLabCommandMetadata(t, defaultResponse, privilege.IdentityOriginal, privilege.IdentityOriginal, false, "", "native")
 
-	originalResponse := execWindowsLabCommand(t, ctx, env, created.ID, "whoami", privilege.IdentityOriginal)
+	originalResponse := execWindowsLabCommand(t, ctx, env, created.ID, privilege.IdentityOriginal)
 	verifyWindowsLabCommandMetadata(t, originalResponse, privilege.IdentityOriginal, privilege.IdentityOriginal, false, "", "native")
 	if strings.TrimSpace(originalResponse.Stdout) != originalIdentity {
 		t.Errorf("original identity changed before elevation: got %q, want %q", strings.TrimSpace(originalResponse.Stdout), originalIdentity)
 	}
-	_, err = execWindowsLabCommandResult(ctx, env, created.ID, "whoami", privilege.IdentityElevated)
+	_, err = execWindowsLabCommandResult(ctx, env, created.ID, privilege.IdentityElevated)
 	if code := windowsLabErrorCode(err); code != privilege.CodeElevationRequired {
 		t.Errorf("pre-elevation elevated command error code = %q, want %q (err=%v)", code, privilege.CodeElevationRequired, err)
 	}
@@ -456,24 +478,6 @@ func readWindowsLabManifest(t *testing.T, path string) windowsLabManifest {
 	return manifest
 }
 
-func findWindowsLabRepoRoot(t *testing.T) string {
-	t.Helper()
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	for {
-		if _, statErr := os.Stat(filepath.Join(dir, "go.mod")); statErr == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("repository root containing go.mod was not found")
-		}
-		dir = parent
-	}
-}
-
 func deployWindowsLabArtifact(t *testing.T, repoRoot string, site windowsLabSiteRef, filename, content string) string {
 	t.Helper()
 	sourcePath := filepath.Join(t.TempDir(), filename)
@@ -540,9 +544,9 @@ func runWindowsLabCLIResult(repoRoot string, args ...string) (string, error) {
 	return string(output), err
 }
 
-func runWindowsLabControl(t *testing.T, repoRoot, target, host, action string, extra ...string) windowsLabControlResult {
+func runWindowsLabControl(t *testing.T, repoRoot, target, host, action string) windowsLabControlResult {
 	t.Helper()
-	result, output, err := runWindowsLabControlResult(repoRoot, target, host, action, extra...)
+	result, output, err := runWindowsLabControlResult(repoRoot, target, host, action)
 	if err != nil {
 		t.Fatalf("lab control %s failed: %v\n%s", action, err, output)
 	}
@@ -570,15 +574,6 @@ func runWindowsLabControlResult(repoRoot, target, host, action string, extra ...
 		return result, output, fmt.Errorf("lab control %s returned ok=false", action)
 	}
 	return result, output, nil
-}
-
-func parseWindowsLabSnapshot(t *testing.T, body string) *diag.SysInfoSnapshot {
-	t.Helper()
-	var snapshot diag.SysInfoSnapshot
-	if err := json.Unmarshal([]byte(body), &snapshot); err != nil {
-		t.Fatalf("parse diag.sys_info snapshot: %v", err)
-	}
-	return &snapshot
 }
 
 func buildWindowsLabSnapshotSummary(snapshot *diag.SysInfoSnapshot) windowsLabSnapshotSummary {
@@ -725,26 +720,32 @@ func windowsLabHasTokenPrivilege(privileges []string, required string) bool {
 	return false
 }
 
-func execWindowsLabCommand(t *testing.T, ctx context.Context, env *testEnv, siteID, command, identity string) *cmdexec.ExecResponse {
+func execWindowsLabCommand(t *testing.T, ctx context.Context, env *testEnv, siteID, identity string) *cmdexec.ExecResponse {
 	t.Helper()
-	response, err := execWindowsLabCommandResult(ctx, env, siteID, command, identity)
+	response, err := execWindowsLabCommandResult(ctx, env, siteID, identity)
 	if err != nil {
-		t.Fatalf("execute %q as %s: %v", command, identity, err)
+		t.Fatalf("execute whoami as %s: %v", identity, err)
 	}
 	if response.ExitCode != 0 {
-		t.Fatalf("execute %q as %s exited %d: stdout=%q stderr=%q", command, identity, response.ExitCode, response.Stdout, response.Stderr)
+		t.Fatalf("execute whoami as %s exited %d: stdout=%q stderr=%q", identity, response.ExitCode, response.Stdout, response.Stderr)
 	}
 	return response
 }
 
-func execWindowsLabCommandResult(ctx context.Context, env *testEnv, siteID, command, identity string) (*cmdexec.ExecResponse, error) {
-	callCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
-	defer cancel()
-	return env.svc.ExecCommand(callCtx, app.AdminActor(), siteID, cmdexec.ExecRequest{
-		Cmd:       command,
-		Identity:  identity,
-		TimeoutMS: 15000,
+func execWindowsLabCommandResult(ctx context.Context, env *testEnv, siteID, identity string) (*cmdexec.ExecResponse, error) {
+	return withWindowsLabTimeout(ctx, 40*time.Second, func(callCtx context.Context) (*cmdexec.ExecResponse, error) {
+		return env.svc.ExecCommand(callCtx, app.AdminActor(), siteID, cmdexec.ExecRequest{
+			Cmd:       "whoami",
+			Identity:  identity,
+			TimeoutMS: 15000,
+		})
 	})
+}
+
+func withWindowsLabTimeout[T any](ctx context.Context, timeout time.Duration, fn func(context.Context) (T, error)) (T, error) {
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return fn(callCtx)
 }
 
 func verifyWindowsLabCommandMetadata(t *testing.T, response *cmdexec.ExecResponse, requested, effective string, elevated bool, scope, executor string) {
@@ -1115,13 +1116,13 @@ func verifyWindowsLabElevatedState(t *testing.T, ctx context.Context, env *testE
 		verified = false
 	}
 
-	response := execWindowsLabCommand(t, ctx, env, siteID, "whoami", privilege.IdentityElevated)
+	response := execWindowsLabCommand(t, ctx, env, siteID, privilege.IdentityElevated)
 	if !strings.EqualFold(strings.TrimSpace(response.Stdout), "nt authority\\system") {
 		t.Errorf("%s: elevated whoami = %q, want NT AUTHORITY\\SYSTEM", label, strings.TrimSpace(response.Stdout))
 		verified = false
 	}
 	verifyWindowsLabCommandMetadata(t, response, privilege.IdentityElevated, privilege.IdentityElevated, true, "host", privilege.ExecutorWindowsToken)
-	originalResponse := execWindowsLabCommand(t, ctx, env, siteID, "whoami", privilege.IdentityOriginal)
+	originalResponse := execWindowsLabCommand(t, ctx, env, siteID, privilege.IdentityOriginal)
 	if !strings.EqualFold(strings.TrimSpace(originalResponse.Stdout), strings.TrimSpace(originalIdentity)) {
 		t.Errorf("%s: original whoami = %q, want %q", label, strings.TrimSpace(originalResponse.Stdout), originalIdentity)
 		verified = false
@@ -1161,7 +1162,7 @@ func verifyWindowsLabWildcardUnloadPreservesCapability(t *testing.T, ctx context
 		t.Errorf("wildcard plugin unload returned no response")
 		return
 	}
-	command := execWindowsLabCommand(t, ctx, env, siteID, "whoami", privilege.IdentityElevated)
+	command := execWindowsLabCommand(t, ctx, env, siteID, privilege.IdentityElevated)
 	if !strings.EqualFold(strings.TrimSpace(command.Stdout), "nt authority\\system") {
 		t.Errorf("whoami after wildcard plugin unload = %q, want NT AUTHORITY\\SYSTEM", strings.TrimSpace(command.Stdout))
 	}
@@ -1479,7 +1480,7 @@ func runWindowsLabRecycle(t *testing.T, ctx context.Context, repoRoot string, en
 		if view.Status != privilege.StatusNone {
 			t.Errorf("baseline status after application pool recycle = %q, want %q", view.Status, privilege.StatusNone)
 		}
-		restoredCommand := execWindowsLabCommand(t, ctx, env, siteID, "whoami", privilege.IdentityOriginal)
+		restoredCommand := execWindowsLabCommand(t, ctx, env, siteID, privilege.IdentityOriginal)
 		result.OriginalIdentityAfter = strings.TrimSpace(restoredCommand.Stdout)
 		if !strings.EqualFold(result.OriginalIdentityAfter, strings.TrimSpace(originalIdentity)) {
 			t.Errorf("baseline identity after recycle = %q, want %q", result.OriginalIdentityAfter, originalIdentity)
@@ -1494,7 +1495,7 @@ func runWindowsLabRecycle(t *testing.T, ctx context.Context, repoRoot string, en
 		t.Errorf("last_error_code after application pool recycle = %q, want %q", view.LastErrorCode, privilege.CodeCapabilityExpired)
 	}
 
-	_, err = execWindowsLabCommandResult(ctx, env, siteID, "whoami", privilege.IdentityElevated)
+	_, err = execWindowsLabCommandResult(ctx, env, siteID, privilege.IdentityElevated)
 	result.ExecErrorCode = windowsLabErrorCode(err)
 	if result.ExecErrorCode != privilege.CodeCapabilityExpired {
 		t.Errorf("elevated command after recycle error code = %q, want %q (err=%v)", result.ExecErrorCode, privilege.CodeCapabilityExpired, err)
@@ -1509,7 +1510,7 @@ func runWindowsLabRecycle(t *testing.T, ctx context.Context, repoRoot string, en
 			t.Errorf("status after unelevating expired capability = %q, want %q", cleanupView.Status, privilege.StatusNone)
 		}
 	}
-	restoredCommand := execWindowsLabCommand(t, ctx, env, siteID, "whoami", privilege.IdentityOriginal)
+	restoredCommand := execWindowsLabCommand(t, ctx, env, siteID, privilege.IdentityOriginal)
 	result.OriginalIdentityAfter = strings.TrimSpace(restoredCommand.Stdout)
 	if !strings.EqualFold(result.OriginalIdentityAfter, strings.TrimSpace(originalIdentity)) {
 		t.Errorf("identity after recycle cleanup = %q, want %q", result.OriginalIdentityAfter, originalIdentity)
@@ -1630,34 +1631,10 @@ func firstWindowsLabAttemptChain(attempt windowsLabElevationResult) string {
 	return "default"
 }
 
-func selectWindowsLabSpoolerSite(sites []windowsLabSiteRef) map[string]string {
+func selectFirstSitePerHost(sites []windowsLabSiteRef, predicate func(windowsLabSiteRef) bool) map[string]string {
 	selected := make(map[string]string)
 	for _, site := range sites {
-		if _, exists := selected[site.Host]; !exists {
-			selected[site.Host] = site.ID
-		}
-	}
-	return selected
-}
-
-func selectWindowsLabConcurrencySite(sites []windowsLabSiteRef) map[string]string {
-	selected := make(map[string]string)
-	for _, site := range sites {
-		if windowsLabConcurrencyChainForBuild(site.OSBuild) == "" {
-			continue
-		}
-		if _, exists := selected[site.Host]; !exists {
-			selected[site.Host] = site.ID
-		}
-	}
-	return selected
-}
-
-func selectWindowsLabAppxServiceSite(sites []windowsLabSiteRef) map[string]string {
-	selected := make(map[string]string)
-	for _, site := range sites {
-		supported, known := windowsLabAppxMetadataSupported(site.OSBuild)
-		if !known || !supported {
+		if predicate != nil && !predicate(site) {
 			continue
 		}
 		if _, exists := selected[site.Host]; !exists {
@@ -1901,7 +1878,7 @@ func verifyWindowsLabManifestCoverage(t *testing.T, manifest windowsLabManifest)
 	}
 }
 
-func buildWindowsLabReport(manifestPath string, manifest windowsLabManifest, results []windowsLabSiteResult, crashResults []windowsLabHostCrashResult) windowsLabReport {
+func buildWindowsLabReport(manifestPath string, results []windowsLabSiteResult, crashResults []windowsLabHostCrashResult) windowsLabReport {
 	builds := make(map[int]bool)
 	hosts := make(map[string]bool)
 	verified := 0

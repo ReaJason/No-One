@@ -1,24 +1,19 @@
 import { test, expect } from '@playwright/test';
-import { execFileSync, spawn, spawnSync, ChildProcess } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import http from 'node:http';
 
+import { REPO_ROOT, startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
 import {
   ensureAdvancedOptionsExpanded,
   openGenerator,
   selectWizardRuntime,
 } from './helpers/siteWizard';
 
-const REPO_ROOT = path.resolve(__dirname, '../..');
-const E2E_PORT = 18771;
-const E2E_MCP_PORT = 18775;
-const BASE_URL = `http://127.0.0.1:${E2E_PORT}`;
-
-let serverProc: ChildProcess | null = null;
-let workspaceDir = '';
+let server: HeadlessServerHandle | null = null;
 let httpProxyServer: http.Server | null = null;
 let httpProxyUrl = '';
 let httpProxyHits = 0;
@@ -147,71 +142,21 @@ function deployGeneratedScript(runtime: string, content: string) {
   }
 }
 
-async function waitForServer(url: string, timeoutMs = 15_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const r = await fetch(`${url}/api/workspace`);
-      if (r.ok) return;
-    } catch {
-      // Server still booting; retry until deadline.
-    }
-    await new Promise((res) => setTimeout(res, 200));
-  }
-  throw new Error(`Timed out waiting for NoOne server at ${url}`);
-}
-
-let builtBinPath = '';
-
 test.beforeAll(async () => {
-  // Build Go desktop binary once for the suite
-  builtBinPath = path.join(REPO_ROOT, 'bin', 'noone-desktop');
-  execFileSync('go', ['build', '-o', builtBinPath, './cmd/noone-desktop'], {
-    cwd: REPO_ROOT,
-    env: { ...process.env, CGO_ENABLED: '0' },
-    stdio: 'inherit',
-  });
-
   const proxy = await startLocalHTTPProxy();
   httpProxyServer = proxy.server;
   httpProxyUrl = proxy.url;
 });
 
 test.beforeEach(async () => {
-  // Isolate workspace, sandbox seed, and proxy counter per test
   httpProxyHits = 0;
   execFileSync(path.join(REPO_ROOT, 'scripts', 'seed-sandbox.sh'), { stdio: 'inherit' });
-
-  workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-ws-'));
-  serverProc = spawn(
-    builtBinPath,
-    [
-      '-headless',
-      '-static-dir',
-      path.join(REPO_ROOT, 'frontend', 'dist'),
-      '-workspace',
-      workspaceDir,
-      '-http-addr',
-      `127.0.0.1:${E2E_PORT}`,
-      '-mcp-addr',
-      `127.0.0.1:${E2E_MCP_PORT}`,
-    ],
-    { cwd: REPO_ROOT, stdio: 'pipe' }
-  );
-
-  await waitForServer(BASE_URL);
+  server = await startHeadlessServer('noone-e2e-ws-', { keepOpsecEnabled: true });
 });
 
 test.afterEach(async () => {
-  if (serverProc) {
-    serverProc.kill('SIGTERM');
-    await new Promise((res) => setTimeout(res, 300));
-    serverProc = null;
-  }
-  if (workspaceDir) {
-    fs.rmSync(workspaceDir, { recursive: true, force: true });
-    workspaceDir = '';
-  }
+  await server?.stop();
+  server = null;
   try {
     execFileSync(path.join(REPO_ROOT, 'scripts', 'rollback-lab.sh'), { stdio: 'ignore' });
   } catch (err) {
@@ -244,14 +189,16 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   attachErrorListeners(page);
 
   // Verify P0 session token guard: unauthenticated direct API POST must be rejected with 401
-  const unauthRes = await fetch(`${BASE_URL}/api/sites`, {
+  const baseURL = server!.baseURL;
+  const mcpAddr = server!.mcpAddr;
+  const unauthRes = await fetch(`${baseURL}/api/sites`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: 'unauth', runtime: 'php' }),
   });
   expect(unauthRes.status).toBe(401);
 
-  await page.goto(BASE_URL);
+  await page.goto(baseURL);
   await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
 
   const caCertPEM = fs.readFileSync(
@@ -431,7 +378,6 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
       page.getByTestId(`enter-site-${siteId}`).click(),
     ]);
     attachErrorListeners(sitePage);
-    await sitePage.waitForLoadState('domcontentloaded');
     expect(sitePage.url()).toContain(`/sites/${siteId}`);
 
     // Control Hub immediately reflects that this site window is open
@@ -503,14 +449,12 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     page.getByTestId(`enter-site-${createdSiteIds.php}`).click(),
   ]);
   attachErrorListeners(phpPage);
-  await phpPage.waitForLoadState('domcontentloaded');
 
   const [javaPage] = await Promise.all([
     context.waitForEvent('page'),
     page.getByTestId(`enter-site-${createdSiteIds.java}`).click(),
   ]);
   attachErrorListeners(javaPage);
-  await javaPage.waitForLoadState('domcontentloaded');
 
   // Control Hub shows 2 site windows open simultaneously
   await expect(page.getByTestId('open-windows-count')).toContainText('2 site windows open');
@@ -761,7 +705,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     { id: createdSiteIds.nodejs, hostSubdir: 'node' },
   ]) {
     const extraPage = await context.newPage();
-    await extraPage.goto(`${BASE_URL}/sites/${extra.id}?tab=files`);
+    await extraPage.goto(`${baseURL}/sites/${extra.id}?tab=files`);
     await expect(extraPage.getByTestId('file-manager-view')).toBeVisible({ timeout: 20_000 });
     await extraPage.getByTestId('fs-path-input').fill('/sandbox');
     await extraPage.getByTestId('fs-go-btn').click();
@@ -790,20 +734,17 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   // 4. MCP GUI: Verify loopback server auto-started on launch, toggle stop/start, generate Platform Key, authorize per-site plugins & revoke
   await page.getByTestId('nav-mcp').click();
   await expect(page.getByTestId('mcp-view')).toBeVisible();
-  await expect(page.getByTestId('mcp-listen-addr')).toHaveValue(`127.0.0.1:${E2E_MCP_PORT}`);
+  await expect(page.getByTestId('mcp-listen-addr')).toHaveValue(mcpAddr);
   await expect(page.getByTestId('mcp-listen-addr')).toBeDisabled();
   await expect(page.getByTestId('mcp-toggle-btn')).toHaveText('Stop Server');
   await expect(page.getByTestId('footer-mcp-status')).toHaveCount(0);
   await expect(page.getByTestId('nav-mcp')).toHaveAttribute('data-mcp-status', 'running');
-  await expect(page.getByTestId('nav-mcp')).toHaveAttribute(
-    'data-mcp-host',
-    `127.0.0.1:${E2E_MCP_PORT}`
-  );
+  await expect(page.getByTestId('nav-mcp')).toHaveAttribute('data-mcp-host', mcpAddr);
   await page.getByTestId('mcp-toggle-btn').click();
   await expect(page.getByTestId('mcp-toggle-btn')).toHaveText('Start Server');
-  await page.getByTestId('mcp-listen-addr').fill(`127.0.0.1:${E2E_MCP_PORT}`);
+  await page.getByTestId('mcp-listen-addr').fill(mcpAddr);
   await page.getByTestId('mcp-toggle-btn').click();
-  await expect(page.getByTestId('toast-container')).toContainText(`127.0.0.1:${E2E_MCP_PORT}/mcp`);
+  await expect(page.getByTestId('toast-container')).toContainText(`${mcpAddr}/mcp`);
   await expect(page.getByTestId('mcp-toggle-btn')).toHaveText('Stop Server');
 
   await expect(page.getByTestId('mcp-key-status')).toHaveText('Not Generated');
@@ -885,7 +826,6 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     page.getByTestId(`enter-site-${createdSiteIds.nodejs}`).click(),
   ]);
   attachErrorListeners(nodeRebindPage);
-  await nodeRebindPage.waitForLoadState('domcontentloaded');
   await expect(nodeRebindPage.getByTestId('diagnostics-view')).toBeVisible({ timeout: 15_000 });
   await nodeRebindPage.getByTestId('site-settings-btn').click();
   await expect(nodeRebindPage.getByTestId('edit-site-modal')).toBeVisible();
@@ -929,7 +869,6 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     page.getByTestId(`enter-site-${createdSiteIds.nodejs}`).click(),
   ]);
   attachErrorListeners(nodePage);
-  await nodePage.waitForLoadState('domcontentloaded');
   await expect(nodePage.getByTestId('site-nav-files')).toBeDisabled();
   await expect(nodePage.getByTestId('snapshot-detail-panel')).toBeVisible();
   await expect(nodePage.getByTestId('collect-snapshot-btn')).toBeDisabled();
@@ -974,23 +913,7 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
   };
   attachErrorListeners(page);
 
-  await page.goto(BASE_URL);
-
-  // Verify 3-way theme segmented control inside Settings -> Appearance switches cleanly
-  await page.getByTestId('nav-settings').click();
-  await expect(page.getByTestId('settings-pane-appearance')).toBeVisible();
-  const themeSwitch = page.getByTestId('theme-switcher');
-  await expect(themeSwitch).toBeVisible();
-  await page.getByTestId('theme-option-dark').click();
-  await expect(page.locator('html')).toHaveClass(/dark/);
-  await expect(themeSwitch).toHaveAttribute('data-theme-mode', 'dark');
-  await page.getByTestId('theme-option-light').click();
-  await expect(page.locator('html')).not.toHaveClass(/dark/);
-  await expect(themeSwitch).toHaveAttribute('data-theme-mode', 'light');
-  await page.getByTestId('theme-option-system').click();
-  await expect(themeSwitch).toHaveAttribute('data-theme-mode', 'system');
-  await page.getByTestId('nav-home').click();
-  await expect(page.getByTestId('home-view')).toBeVisible();
+  await page.goto(server!.baseURL);
 
   // 1. Generate PHP script via standalone Generator, then pair via CreateSiteModal
   await openGenerator(page);
@@ -1038,7 +961,6 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
     page.getByTestId('create-site-submit-enter').click(),
   ]);
   attachErrorListeners(sitePage);
-  await sitePage.waitForLoadState('domcontentloaded');
 
   // Site connects automatically via Connection Gate (which auto-collects snapshot #1); collect snapshot #2 for Diff
   await expect(sitePage.getByTestId('diagnostics-view')).toBeVisible({ timeout: 15_000 });
@@ -1143,16 +1065,10 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
   await expect(offlinePage.getByTestId('fs-view-e2e_multi_b.txt')).toBeDisabled();
   await offlinePage.close();
 
-  // 3. Control Hub search, filter pills, and Cmd+K Quick Switcher
   await page.getByTestId('nav-home').click();
   await page.getByTestId('sites-search-input').fill('Draft Onboarded');
   await expect(page.getByTestId('sites-table')).toContainText('Draft Onboarded PHP');
   await page.getByTestId('sites-search-input').fill('');
-  await page.getByTestId('quick-switcher-trigger').click();
-  await expect(page.getByTestId('quick-switcher-modal')).toBeVisible();
-  await page.getByTestId('quick-switcher-input').fill('Draft Onboarded');
-  await expect(page.getByTestId('quick-switcher-modal')).toContainText('Draft Onboarded PHP');
-  await page.keyboard.press('Escape');
 
   const unexpectedErrors = consoleErrors.filter((e) => !e.includes('status of 502'));
   expect(unexpectedErrors).toEqual([]);

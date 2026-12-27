@@ -17,7 +17,11 @@ import (
 )
 
 func repoRoot() string {
-	return filepath.Join("..", "..")
+	abs, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		return filepath.Join("..", "..")
+	}
+	return abs
 }
 
 func interopWorkDir() string {
@@ -75,31 +79,36 @@ type endpointTestOutput struct {
 	AvgOpMicros             int64  `json:"avg_op_micros"`
 }
 
-func unpackResponse(t *testing.T, runtime string, keys envelope.DerivedKeys, now uint32, wireHex string) (envelope.Header, map[string]any) {
+func unpackResponseBytes(t *testing.T, label string, keys envelope.DerivedKeys, now uint32, wire []byte) (envelope.Header, map[string]any) {
 	t.Helper()
-	wire, err := hex.DecodeString(wireHex)
-	if err != nil {
-		t.Fatalf("[%s] decode response hex: %v", runtime, err)
-	}
 	header, plain, err := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{ExpectResponse: true, NowUnix: now})
 	if errors.Is(err, envelope.ErrTimestampSkew) && len(wire) >= envelope.HeaderSize {
 		responseNow := binary.BigEndian.Uint32(wire[24:28])
 		header, plain, err = envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{ExpectResponse: true, NowUnix: responseNow})
 	}
 	if err != nil {
-		t.Fatalf("[%s] UnpackFrame response: %v", runtime, err)
+		t.Fatalf("[%s] UnpackFrame response: %v", label, err)
 	}
 	if (header.Flags&envelope.FlagGzip) != 0 && (header.Flags&envelope.FlagBootstrap) == 0 && len(plain) > 0 {
 		plain, err = envelope.DecompressGzipLimited(plain, envelope.MaxFramePayloadBytes)
 		if err != nil {
-			t.Fatalf("[%s] DecompressGzipLimited response: %v", runtime, err)
+			t.Fatalf("[%s] DecompressGzipLimited response: %v", label, err)
 		}
 	}
 	response, err := ntlv.DecodeMap(plain)
 	if err != nil {
-		t.Fatalf("[%s] decode response NTLV: %v", runtime, err)
+		t.Fatalf("[%s] decode response NTLV: %v", label, err)
 	}
 	return header, response
+}
+
+func unpackResponse(t *testing.T, runtime string, keys envelope.DerivedKeys, now uint32, wireHex string) (envelope.Header, map[string]any) {
+	t.Helper()
+	wire, err := hex.DecodeString(wireHex)
+	if err != nil {
+		t.Fatalf("[%s] decode response hex: %v", runtime, err)
+	}
+	return unpackResponseBytes(t, runtime, keys, now, wire)
 }
 
 func verifyEndpointOutputFile(t *testing.T, path string) {

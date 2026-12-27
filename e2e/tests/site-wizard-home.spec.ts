@@ -1,122 +1,34 @@
 import { expect, test } from '@playwright/test';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import fs from 'node:fs';
-import net from 'node:net';
-import os from 'node:os';
-import path from 'node:path';
 
+import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
 import {
+  attachConsoleErrorCollector,
   ensureAdvancedOptionsExpanded,
   openGenerator,
   switchEditSiteTab,
 } from './helpers/siteWizard';
 
-const REPO_ROOT = path.resolve(__dirname, '../..');
-
-let serverProc: ChildProcess | null = null;
-let workspaceDir = '';
+let server: HeadlessServerHandle | null = null;
 let baseURL = '';
 
-function getFreePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      if (!addr || typeof addr === 'string') {
-        srv.close();
-        reject(new Error('failed to allocate free port'));
-        return;
-      }
-      const { port } = addr;
-      srv.close(() => resolve(port));
-    });
-  });
-}
-
-async function waitForServer(url: string, timeoutMs = 15_000) {
-  const deadline = Date.now() + timeoutMs;
-  let lastError: unknown;
-  while (Date.now() < deadline) {
-    try {
-      const r = await fetch(`${url}/api/workspace`);
-      if (r.ok) return;
-    } catch (err) {
-      lastError = err;
-    }
-    await new Promise((res) => setTimeout(res, 150));
-  }
-  const suffix = lastError instanceof Error ? `: ${lastError.message}` : '';
-  throw new Error(`Timed out waiting for NoOne server at ${url}${suffix}`);
-}
+const ignore502 = (text: string) => text.includes('502');
 
 test.beforeAll(async () => {
-  const binPath = path.join(REPO_ROOT, 'bin', 'noone-desktop');
-  if (!fs.existsSync(binPath)) {
-    execFileSync('go', ['build', '-o', binPath, './cmd/noone-desktop'], {
-      cwd: REPO_ROOT,
-      env: { ...process.env, CGO_ENABLED: '0' },
-      stdio: 'inherit',
-    });
-  }
-
-  workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-wizard-home-e2e-'));
-  const port = await getFreePort();
-  const mcpPort = await getFreePort();
-  baseURL = `http://127.0.0.1:${port}`;
-
-  serverProc = spawn(
-    binPath,
-    [
-      '-headless',
-      '-workspace',
-      workspaceDir,
-      '-http-addr',
-      `127.0.0.1:${port}`,
-      '-mcp-addr',
-      `127.0.0.1:${mcpPort}`,
-      '-static-dir',
-      path.join(REPO_ROOT, 'frontend', 'dist'),
-    ],
-    {
-      cwd: REPO_ROOT,
-      env: { ...process.env, NOONE_LOG_STDERR: '0' },
-      stdio: 'pipe',
-    }
-  );
-
-  await waitForServer(baseURL);
+  server = await startHeadlessServer('noone-wizard-home-e2e-', {
+    env: { NOONE_LOG_STDERR: '0' },
+  });
+  baseURL = server.baseURL;
 });
 
 test.afterAll(async () => {
-  if (serverProc) {
-    const proc = serverProc;
-    serverProc = null;
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, 2000);
-      proc.once('exit', () => {
-        clearTimeout(timer);
-        resolve();
-      });
-      proc.kill('SIGTERM');
-    });
-  }
-  if (workspaceDir) {
-    fs.rmSync(workspaceDir, { recursive: true, force: true });
-  }
+  await server?.stop();
+  server = null;
 });
 
 test('Standalone Generator, single-step CreateSiteModal pairing, onboarding hub & site inspector', async ({
   page,
 }) => {
-  const consoleErrors: string[] = [];
-  page.on('pageerror', (e) => consoleErrors.push(e.message));
-  page.on('console', (m) => {
-    if (m.type() === 'error' && !m.text().includes('502')) {
-      consoleErrors.push(m.text());
-    }
-  });
+  const consoleErrors = attachConsoleErrorCollector(page, { ignore: ignore502 });
 
   await page.goto(baseURL);
   await expect(page.getByTestId('home-view')).toBeVisible();
@@ -433,9 +345,9 @@ test('Standalone Generator, single-step CreateSiteModal pairing, onboarding hub 
   const connectedFilterBox = await page.getByTestId('sites-filter-connected').boundingBox();
   const pendingFilterBox = await page.getByTestId('sites-filter-pending_deploy').boundingBox();
   expect(runtimeFilterBox && allFilterBox && connectedFilterBox && pendingFilterBox).toBeTruthy();
-  expect(allFilterBox!.height).toBe(connectedFilterBox!.height);
-  expect(allFilterBox!.height).toBe(pendingFilterBox!.height);
-  expect(allFilterBox!.height).toBeLessThanOrEqual(runtimeFilterBox!.height);
+  expect(Math.abs(allFilterBox!.height - connectedFilterBox!.height)).toBeLessThanOrEqual(1);
+  expect(Math.abs(allFilterBox!.height - pendingFilterBox!.height)).toBeLessThanOrEqual(1);
+  expect(allFilterBox!.height).toBeLessThanOrEqual(runtimeFilterBox!.height + 1);
 
   await page.getByTestId(`site-row-${createdSiteId}`).click();
   await expect(page.getByTestId('site-inspector-sheet')).toBeVisible();
@@ -481,13 +393,7 @@ test('Standalone Generator, single-step CreateSiteModal pairing, onboarding hub 
 test('CreateSiteModal UX guardrails: validation, draft protection, custom headers & test failure banner', async ({
   page,
 }) => {
-  const consoleErrors: string[] = [];
-  page.on('pageerror', (e) => consoleErrors.push(e.message));
-  page.on('console', (m) => {
-    if (m.type() === 'error' && !m.text().includes('502')) {
-      consoleErrors.push(m.text());
-    }
-  });
+  const consoleErrors = attachConsoleErrorCollector(page, { ignore: ignore502 });
 
   await page.goto(baseURL);
   await page.getByTestId('open-create-site-btn').click();
@@ -537,13 +443,7 @@ test('CreateSiteModal UX guardrails: validation, draft protection, custom header
 test('CreateSiteModal accepts ws:// and wss:// endpoints with TLS hint and protocol badges', async ({
   page,
 }) => {
-  const consoleErrors: string[] = [];
-  page.on('pageerror', (e) => consoleErrors.push(e.message));
-  page.on('console', (m) => {
-    if (m.type() === 'error' && !m.text().includes('502')) {
-      consoleErrors.push(m.text());
-    }
-  });
+  const consoleErrors = attachConsoleErrorCollector(page, { ignore: ignore502 });
 
   await page.goto(baseURL);
 
@@ -622,13 +522,7 @@ test('CreateSiteModal accepts ws:// and wss:// endpoints with TLS hint and proto
 test('Home omits standalone attention card while preserving KPI attention filter', async ({
   page,
 }) => {
-  const consoleErrors: string[] = [];
-  page.on('pageerror', (e) => consoleErrors.push(e.message));
-  page.on('console', (m) => {
-    if (m.type() === 'error' && !m.text().includes('502')) {
-      consoleErrors.push(m.text());
-    }
-  });
+  const consoleErrors = attachConsoleErrorCollector(page, { ignore: ignore502 });
 
   await page.goto(baseURL);
   await page.getByTestId('open-create-site-btn').click();

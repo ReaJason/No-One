@@ -1,99 +1,35 @@
-import { test, expect } from '@playwright/test';
-import { spawn, ChildProcess } from 'node:child_process';
-import fs from 'node:fs';
-import http from 'node:http';
-import net from 'node:net';
-import os from 'node:os';
-import path from 'node:path';
+import { expect, test, type Page } from '@playwright/test';
 
-import { DESKTOP_BIN, ensureDesktopBinary } from './helpers/server';
-import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
+import {
+  loadNodeMiddleware,
+  startInProcessNodeTarget,
+  type InProcessNodeTarget,
+} from './helpers/nodeMiddleware';
+import { allocateFreePort, startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
+import {
+  attachConsoleErrorCollector,
+  openCreateSiteWizard,
+  openGenerator,
+  selectWizardRuntime,
+} from './helpers/siteWizard';
 
-const REPO_ROOT = path.resolve(__dirname, '../..');
-
-let serverProc: ChildProcess | null = null;
-let workspaceDir = '';
+let server: HeadlessServerHandle | null = null;
 let baseURL = '';
 
-function getFreePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      if (!addr || typeof addr === 'string') {
-        srv.close();
-        reject(new Error('failed to allocate free port'));
-        return;
-      }
-      const { port } = addr;
-      srv.close(() => resolve(port));
-    });
-  });
-}
-
-async function waitForServer(url: string, timeoutMs = 15_000) {
-  const deadline = Date.now() + timeoutMs;
-  let lastError: unknown;
-  while (Date.now() < deadline) {
-    try {
-      const r = await fetch(`${url}/api/workspace`);
-      if (r.ok) return;
-      lastError = new Error(`HTTP ${r.status}`);
-    } catch (err) {
-      lastError = err;
-    }
-    await new Promise((r) => setTimeout(r, 200));
-  }
-  throw new Error(`NoOne headless server did not become ready at ${url}: ${String(lastError)}`);
-}
+const ignore502 = (text: string) => text.includes('502 (Bad Gateway)');
 
 test.beforeAll(async () => {
-  ensureDesktopBinary(DESKTOP_BIN);
-  workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-feedback-'));
-  const port = await getFreePort();
-  baseURL = `http://127.0.0.1:${port}`;
-
-  serverProc = spawn(
-    DESKTOP_BIN,
-    [
-      '-headless',
-      '-workspace',
-      workspaceDir,
-      '-http-addr',
-      `127.0.0.1:${port}`,
-      '-static-dir',
-      path.join(REPO_ROOT, 'frontend/dist'),
-    ],
-    {
-      cwd: REPO_ROOT,
-      stdio: 'pipe',
-    }
-  );
-
-  await waitForServer(baseURL);
+  server = await startHeadlessServer('noone-e2e-feedback-');
+  baseURL = server.baseURL;
 });
 
 test.afterAll(async () => {
-  if (serverProc && !serverProc.killed) {
-    serverProc.kill('SIGTERM');
-  }
-  if (workspaceDir) {
-    fs.rmSync(workspaceDir, { recursive: true, force: true });
-  }
+  await server?.stop();
+  server = null;
 });
 
-async function createSiteViaWizard(
-  page: import('@playwright/test').Page,
-  name: string,
-  endpoint?: string
-): Promise<string> {
-  const createBtn = page
-    .getByTestId('open-create-site-btn')
-    .or(page.getByTestId('onboarding-create-site-btn'));
-  await createBtn.first().click();
-  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+async function createSiteViaWizard(page: Page, name: string, endpoint?: string): Promise<string> {
+  await openCreateSiteWizard(page);
   await page.getByTestId('create-site-name').fill(name);
   if (endpoint) {
     await page.getByTestId('create-site-endpoint').fill(endpoint);
@@ -113,36 +49,27 @@ async function createSiteViaWizard(
 test('Toast geometry, Undo archive restore, Ping inline error, and MCP field validation', async ({
   page,
 }) => {
-  const consoleErrors: string[] = [];
-  page.on('console', (msg) => {
-    if (msg.type() === 'error' && !msg.text().includes('502 (Bad Gateway)')) {
-      consoleErrors.push(msg.text());
-    }
-  });
-  page.on('pageerror', (err) => consoleErrors.push(err.message));
+  const consoleErrors = attachConsoleErrorCollector(page, { ignore: ignore502 });
 
   await page.goto(baseURL);
   await expect(page.getByTestId('notification-bell-btn')).toBeVisible();
 
-  // Persistent screen reader status region is mounted even before any toast appears
   const liveRegion = page.locator('[role="status"][aria-live="polite"]').first();
   await expect(liveRegion).toBeAttached();
 
-  // Create a site pointing to an unreachable loopback port so Ping fails predictably
-  const deadPort = await getFreePort();
+  const deadPort = await allocateFreePort();
   const siteId = await createSiteViaWizard(
     page,
     'Alpha Feedback',
     `http://127.0.0.1:${deadPort}/dead.php`
   );
 
-  // Verify Action Toast geometry & concentric radii after site creation
   const toastContainer = page.getByTestId('toast-container');
   const toastItem = toastContainer.locator('[data-sonner-toast]').first();
   await expect(toastItem).toBeVisible();
   await expect(toastItem).toHaveAttribute('data-toast-kind', 'action');
 
-  // Wait for 500ms enter animation (scale 0.96 -> 1) to settle before asserting exact 40px geometry
+  // Wait for enter animation (scale 0.96 -> 1) to settle before asserting 40px geometry.
   await expect
     .poll(async () => toastItem.evaluate((el) => Math.round(el.getBoundingClientRect().height)))
     .toBe(40);
@@ -164,12 +91,10 @@ test('Toast geometry, Undo archive restore, Ping inline error, and MCP field val
   expect(geometry.rightOffset).toBeLessThanOrEqual(24);
   expect(geometry.borderRadius).toBe('16px');
 
-  // Escape dismisses focused toast
   await toastItem.focus();
   await page.keyboard.press('Escape');
   await expect(toastContainer.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 3000 });
 
-  // Single-site Ping failure must NOT show an error toast; status updates inline to offline with error summary
   const row = page.getByTestId(`site-row-${siteId}`);
   await expect(row).toBeVisible();
   const checkResp = page.waitForResponse(
@@ -183,18 +108,14 @@ test('Toast geometry, Undo archive restore, Ping inline error, and MCP field val
     0
   );
 
-  // Batch Check All shows Progress Toast -> morphs in place to completion with View issues action
-  const checkAllBtn = page.getByTestId('check-all-sites-btn');
-  await checkAllBtn.click();
+  await page.getByTestId('check-all-sites-btn').click();
   await expect(toastItem).toBeVisible();
   await expect(toastItem).toContainText(/0\/1|reachable|可达/, { timeout: 8000 });
 
-  // Dismiss current toast before testing Archive + Undo
   await toastItem.focus();
   await page.keyboard.press('Escape');
   await expect(toastContainer.locator('[data-sonner-toast]')).toHaveCount(0, { timeout: 3000 });
 
-  // Archive site -> Undo Action Toast appears with countdown -> click Undo -> morphs to restored & site is active again
   await page.getByTestId(`site-actions-menu-${siteId}`).click();
   await page.getByTestId(`archive-site-${siteId}`).click();
   await expect(toastItem).toBeVisible();
@@ -203,11 +124,9 @@ test('Toast geometry, Undo archive restore, Ping inline error, and MCP field val
   await expect(undoBtn).toBeVisible();
   await undoBtn.click();
 
-  // After Undo, toast morphs in place to restored confirmation and site status is no longer archived
   await expect(toastItem).toHaveAttribute('data-toast-kind', 'status', { timeout: 4000 });
   await expect(page.getByTestId(`site-status-${siteId}`)).not.toContainText(/Archived|已归档/);
 
-  // MCP Site Permission modal: past expiry shows inline FieldError without error toast
   await page.getByTestId('nav-mcp').click();
   await expect(page.getByTestId('mcp-view')).toBeVisible();
   await page.getByTestId(`edit-mcp-site-perm-${siteId}`).click();
@@ -219,13 +138,11 @@ test('Toast geometry, Undo archive restore, Ping inline error, and MCP field val
   );
   await page.keyboard.press('Escape');
 
-  // Verify NotificationBell inbox opens cleanly and dark mode + mobile viewport have zero overflow
   await page.getByTestId('notification-bell-btn').click();
   await expect(page.getByTestId('notification-inbox')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('notification-inbox')).toBeHidden();
 
-  // Dark mode + reduced motion + mobile layout check
   await page.getByTestId('nav-home').click();
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -243,19 +160,13 @@ test('Toast geometry, Undo archive restore, Ping inline error, and MCP field val
 test('Notification stack arrival, title count, bell inbox persistence and clear all', async ({
   page,
 }) => {
-  const consoleErrors: string[] = [];
-  page.on('console', (msg) => {
-    if (msg.type() === 'error' && !msg.text().includes('502 (Bad Gateway)')) {
-      consoleErrors.push(msg.text());
-    }
-  });
-  page.on('pageerror', (err) => consoleErrors.push(err.message));
+  const consoleErrors = attachConsoleErrorCollector(page, { ignore: ignore502 });
 
   await page.goto(baseURL);
-  const deadPort = await getFreePort();
+  const deadPort = await allocateFreePort();
   await createSiteViaWizard(page, 'Notif Probe', `http://127.0.0.1:${deadPort}/dead.php`);
 
-  // Simulate hidden page during Check All so a real requiresDecision notification is raised
+  // Simulate hidden page so Check All raises a requiresDecision notification.
   await page.evaluate(() => {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
   });
@@ -265,40 +176,35 @@ test('Notification stack arrival, title count, bell inbox persistence and clear 
   const cards = notifStack.locator('[data-notification-card]');
   await expect(cards).toHaveCount(1, { timeout: 8000 });
 
-  // Bell count & page title both show waiting count (1)
   await expect(page.getByTestId('notification-bell-count')).toHaveText('1');
   await expect.poll(() => page.title()).toBe('(1) Home - NoOne');
 
-  // Hover card to reveal macOS top-left close button and dismiss from screen
   const firstCard = cards.first();
   await firstCard.hover();
   await firstCard.locator('[data-testid^="notification-close-"]').click();
   await expect(cards).toHaveCount(0, { timeout: 3000 });
 
-  // Because the notification requires decision (unreachable site), it stays in the bell inbox even after clearing from screen
   await expect(page.getByTestId('notification-bell-count')).toHaveText('1');
   await page.getByTestId('notification-bell-btn').click();
   const inbox = page.getByTestId('notification-inbox');
   await expect(inbox).toBeVisible();
   await expect(inbox.locator('[data-testid^="notification-inbox-item-"]')).toHaveCount(1);
 
-  // Clicking the action button inside inbox handles the notification and clears the waiting count
   await inbox.getByRole('button', { name: /View issues|查看异常/ }).click();
   await expect(page.getByTestId('notification-bell-count')).toHaveCount(0);
   await expect.poll(() => page.title()).toBe('Home - NoOne');
 
-  // Trigger two notifications while hidden, expand the stack, and verify "Clear all" dismisses all on-screen cards while keeping decision items in bell inbox
   await page.getByTestId('check-all-sites-btn').click();
   await expect(cards).toHaveCount(1, { timeout: 8000 });
   await expect(page.getByTestId('notification-bell-count')).toHaveText('1');
-  // The first notification card floats over the top-right actions bar, so activate Check All via keyboard to raise a second notification.
+  // The first notification card floats over the top-right actions bar, so activate Check All via keyboard.
   await page.getByTestId('check-all-sites-btn').focus();
   await page.keyboard.press('Enter');
   await expect(cards).toHaveCount(2, { timeout: 8000 });
   await expect(page.getByTestId('notification-bell-count')).toHaveText('2');
   await expect.poll(() => page.title()).toBe('(2) Home - NoOne');
 
-  // Move pointer away first so hovering the stacked card fires a fresh pointerenter event to expand the stack.
+  // Move pointer away first so hovering the stacked card fires a fresh pointerenter event.
   await page.mouse.move(0, 0);
   await cards.first().hover();
   const clearAllBtn = page.getByTestId('notification-clear-all-btn');
@@ -307,7 +213,6 @@ test('Notification stack arrival, title count, bell inbox persistence and clear 
   await expect(cards).toHaveCount(0, { timeout: 3000 });
   await expect(page.getByTestId('notification-bell-count')).toHaveText('2');
 
-  // Handle both remaining unhandled notifications from bell inbox (newest items sit at top) and verify Clear handled empties inbox
   await page.getByTestId('notification-bell-btn').click();
   await expect(inbox).toBeVisible();
   const inboxItems = inbox.locator('[data-testid^="notification-inbox-item-"]');
@@ -339,23 +244,22 @@ test('Site connection failure from site window and edit modal syncs table status
   page,
 }) => {
   const consoleErrors: string[] = [];
-  const attachErrorListeners = (target: import('@playwright/test').Page) => {
+  const collectErrors = (target: Page) => {
     target.on('console', (msg) => {
-      if (msg.type() === 'error' && !msg.text().includes('502 (Bad Gateway)')) {
+      if (msg.type() === 'error' && !ignore502(msg.text())) {
         consoleErrors.push(msg.text());
       }
     });
     target.on('pageerror', (err) => consoleErrors.push(err.message));
   };
-  attachErrorListeners(page);
+  collectErrors(page);
 
   await page.goto(baseURL);
   await expect(page.getByTestId('notification-bell-btn')).toBeVisible();
 
-  const targetPort = await getFreePort();
+  const targetPort = await allocateFreePort();
   const endpoint = `http://127.0.0.1:${targetPort}/noone`;
 
-  // Create a real Node.js middleware via Generator and pair it in CreateSiteModal.
   await openGenerator(page);
   await selectWizardRuntime(page, 'nodejs');
 
@@ -366,42 +270,19 @@ test('Site connection failure from site window and edit modal syncs table status
   const previewResp = await previewPromise;
   expect(previewResp.ok()).toBeTruthy();
   const previewBody = (await previewResp.json()) as { script: { content: string } };
+  const middleware = loadNodeMiddleware(previewBody.script.content, 'sync-target-middleware.cjs');
 
-  const middlewarePath = path.join(workspaceDir, 'sync-target-middleware.cjs');
-  fs.writeFileSync(middlewarePath, previewBody.script.content, 'utf8');
-  delete require.cache[middlewarePath];
-  const middleware = require(middlewarePath) as (
-    req: http.IncomingMessage,
-    res: http.ServerResponse,
-    next: () => void
-  ) => void;
-
-  let targetServer: http.Server | null = null;
-  const startTarget = () =>
-    new Promise<void>((resolve, reject) => {
-      const srv = http.createServer((req, res) => {
-        middleware(req, res, () => {
-          res.statusCode = 404;
-          res.end('not found');
-        });
-      });
-      srv.on('error', reject);
-      srv.listen(targetPort, '127.0.0.1', () => {
-        targetServer = srv;
-        resolve();
-      });
-    });
-  const stopTarget = () =>
-    new Promise<void>((resolve) => {
-      if (!targetServer) {
-        resolve();
-        return;
-      }
-      const srv = targetServer;
-      targetServer = null;
-      srv.closeAllConnections?.();
-      srv.close(() => resolve());
-    });
+  let target: InProcessNodeTarget | null = null;
+  const startTarget = async () => {
+    target = await startInProcessNodeTarget({ port: targetPort, pathname: '/noone' });
+    target.setMiddleware(middleware);
+  };
+  const stopTarget = async () => {
+    if (!target) return;
+    const current = target;
+    target = null;
+    await current.stop();
+  };
 
   try {
     await startTarget();
@@ -422,23 +303,21 @@ test('Site connection failure from site window and edit modal syncs table status
     await expect(page.getByTestId('create-site-modal')).toBeHidden();
     await page.getByTestId('nav-home').click();
 
-    // 1. Open site window while target is alive -> connects and syncs table to Connected.
     const [connectedPage] = await Promise.all([
       context.waitForEvent('page'),
       page.getByTestId(`enter-site-${siteId}`).click(),
     ]);
-    attachErrorListeners(connectedPage);
+    collectErrors(connectedPage);
     await expect(connectedPage.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
     await expect(page.getByTestId(`site-status-${siteId}`)).toContainText(/Connected|已连接/);
     await connectedPage.close();
 
-    // 2. Stop target and open site window -> connection fails and table syncs to Offline without manual refresh.
     await stopTarget();
     const [failedPage] = await Promise.all([
       context.waitForEvent('page'),
       page.getByTestId(`enter-site-${siteId}`).click(),
     ]);
-    attachErrorListeners(failedPage);
+    collectErrors(failedPage);
     await expect(failedPage.getByTestId('site-connect-failed')).toBeVisible({ timeout: 15_000 });
     await expect(failedPage.getByTestId(`site-status-${siteId}`)).toContainText(/Offline|离线/);
     await expect(page.getByTestId(`site-status-${siteId}`)).toContainText(/Offline|离线/, {
@@ -446,7 +325,6 @@ test('Site connection failure from site window and edit modal syncs table status
     });
     await failedPage.close();
 
-    // 3. Restart target and Ping from table -> recovers to Connected.
     await page.bringToFront();
     await startTarget();
     await expect(async () => {
@@ -460,7 +338,6 @@ test('Site connection failure from site window and edit modal syncs table status
       timeout: 10_000,
     });
 
-    // 4. Stop target again and fail connection test inside Edit modal -> table syncs to Offline.
     await stopTarget();
     await expect(async () => {
       const editItem = page.getByTestId(`edit-site-${siteId}`);

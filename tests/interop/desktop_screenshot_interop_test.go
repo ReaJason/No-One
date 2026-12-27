@@ -10,7 +10,6 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -179,30 +178,7 @@ func (target *desktopScreenshotJavaTarget) send(mode uint8, request map[string]a
 	default:
 		target.t.Fatalf("unsupported response carrier %q", target.ready.ResponseCarrier)
 	}
-	header, responsePlain, err := envelope.UnpackFrame(target.keys, responseWire, envelope.UnpackOptions{
-		ExpectResponse: true,
-		NowUnix:        uint32(time.Now().Unix()),
-	})
-	if errors.Is(err, envelope.ErrTimestampSkew) && len(responseWire) >= envelope.HeaderSize {
-		responseNow := binary.BigEndian.Uint32(responseWire[24:28])
-		header, responsePlain, err = envelope.UnpackFrame(target.keys, responseWire, envelope.UnpackOptions{
-			ExpectResponse: true,
-			NowUnix:        responseNow,
-		})
-	}
-	if err != nil {
-		target.t.Fatalf("UnpackFrame: %v", err)
-	}
-	if (header.Flags&envelope.FlagGzip) != 0 && (header.Flags&envelope.FlagBootstrap) == 0 && len(responsePlain) > 0 {
-		responsePlain, err = envelope.DecompressGzipLimited(responsePlain, envelope.MaxFramePayloadBytes)
-		if err != nil {
-			target.t.Fatalf("DecompressGzipLimited: %v", err)
-		}
-	}
-	decoded, err := ntlv.DecodeMap(responsePlain)
-	if err != nil {
-		target.t.Fatalf("DecodeMap: %v", err)
-	}
+	header, decoded := unpackResponseBytes(target.t, "desktop_screenshot", target.keys, uint32(time.Now().Unix()), responseWire)
 	return desktopScreenshotRPC{header: header, response: decoded}
 }
 
@@ -459,9 +435,6 @@ func TestDesktopScreenshotJavaInterop(t *testing.T) {
 	})
 
 	t.Run("graphical", func(t *testing.T) {
-		if os.Getenv("DESKTOP_SCREENSHOT_JAVA_GRAPHICAL_READY") == "" {
-			t.Skip("DESKTOP_SCREENSHOT_JAVA_GRAPHICAL_READY is not set")
-		}
 		graphical := loadDesktopScreenshotTarget(t, "DESKTOP_SCREENSHOT_JAVA_GRAPHICAL_READY")
 		graphical.requireHandshake()
 		if graphical.ready.Headless || !graphical.ready.DesktopModulePresent {
@@ -660,9 +633,6 @@ func TestDesktopScreenshotJavaInterop(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if os.Getenv(tc.envName) == "" {
-				t.Skipf("%s is not set", tc.envName)
-			}
 			target := loadDesktopScreenshotTarget(t, tc.envName)
 			runDesktopNonBodyControlPlane(t, target, tc.carrier, tc.field, tc.contentType)
 		})

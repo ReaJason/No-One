@@ -100,7 +100,7 @@ func testHTTPDownloadProxyAndTLS(
 	sniSeen := append([]string(nil), fixture.sniSeen...)
 	connectSeen := append([]string(nil), fixture.connectSeen...)
 	fixture.mu.Unlock()
-	if !httpDownloadContainsString(sniSeen, "localhost") {
+	if !slices.Contains(sniSeen, "localhost") {
 		t.Fatalf("%s TLS SNI = %v, want localhost", runtimeCase.name, sniSeen)
 	}
 	if len(connectSeen) == 0 {
@@ -131,10 +131,6 @@ func lastHTTPDownloadRecord(fixture *httpDownloadFixture, origin, path string) *
 		}
 	}
 	return nil
-}
-
-func httpDownloadContainsString(values []string, want string) bool {
-	return slices.Contains(values, want)
 }
 
 func testHTTPDownloadResumeAndMaxBytes(
@@ -303,7 +299,7 @@ func TestHTTPDownloadJavaVerifiedTLSAndHostnameCheck(t *testing.T) {
 		"-Djavax.net.ssl.trustStorePassword=changeit",
 		"-Djavax.net.ssl.trustStoreType=PKCS12",
 	})
-	defer session.stop()
+	defer session.Stop()
 
 	destPath := filepath.Join(workDir, "verified.bin")
 	res := downloadToTerminal(t, session, httpDownloadRuntimeCase{name: "java", background: true}, map[string]string{

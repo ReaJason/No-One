@@ -32,7 +32,6 @@ func TestHTTPDownloadPHPSourceAndNoCurlFallback(t *testing.T) {
 		filepath.Join(root, "internal", "assets", "dist", "plugins", "http_download.php"),
 		disabled,
 	)
-	t.Cleanup(session.stop)
 	fixture := newHTTPDownloadFixture(t)
 	workDir := canonicalTempDir(t)
 	expectedSHA := sha256Hex(fixture.payload)

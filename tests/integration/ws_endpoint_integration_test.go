@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"noone/internal/app"
 	"noone/internal/comm/carrier"
@@ -25,7 +24,6 @@ import (
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/mux"
 	"noone/internal/comm/ntlv"
-	"noone/internal/diag"
 	"noone/internal/javagen"
 )
 
@@ -50,6 +48,110 @@ func (t *integrationWSFrameTransport) WriteFrame(ctx context.Context, wire []byt
 
 func (t *integrationWSFrameTransport) Close() error {
 	return t.conn.Close(websocket.StatusNormalClosure, "closed")
+}
+
+func serveRawWSUpgrade(
+	w http.ResponseWriter,
+	r *http.Request,
+	keys envelope.DerivedKeys,
+	epID [envelope.EndpointIDSize]byte,
+	staged *atomic.Bool,
+	handleStateless func(envelope.Header, []byte) ([]byte, error),
+) {
+	if r.Header.Get(carrier.UpgradeAuthHeader) == "" || !staged.Load() {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	conn, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "done")
+	tr := &integrationWSFrameTransport{conn: conn}
+	for {
+		firstWire, err := tr.ReadFrame(r.Context())
+		if err != nil {
+			return
+		}
+		hdr, plain, err := envelope.UnpackFrame(keys, firstWire, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
+		if err != nil {
+			return
+		}
+		if hdr.Mode == envelope.ModeHandshake {
+			if hsReq, sErr := handshake.DecodeSessionOpenRequest(plain); sErr == nil {
+				serveRawWSSessionOpen(r.Context(), tr, keys, epID, hdr, &hsReq)
+				return
+			}
+		}
+		respWire, err := handleStateless(hdr, plain)
+		if err != nil || tr.WriteFrame(r.Context(), respWire) != nil {
+			return
+		}
+	}
+}
+
+func serveRawWSSessionOpen(
+	ctx context.Context,
+	tr *integrationWSFrameTransport,
+	keys envelope.DerivedKeys,
+	epID [envelope.EndpointIDSize]byte,
+	hdr envelope.Header,
+	hsReq *handshake.SessionOpenRequest,
+) {
+	var serverSalt [envelope.SessionSaltSize]byte
+	if _, err := rand.Read(serverSalt[:]); err != nil {
+		return
+	}
+	suite := hdr.CipherSuite
+	if !envelope.ValidCipherSuite(suite) {
+		suite = envelope.DefaultCipherSuite
+	}
+	sessKeys, err := envelope.DeriveSessionKeys(keys.PRK, suite, hsReq.ClientSalt, serverSalt)
+	if err != nil {
+		return
+	}
+	hsRespPlain, err := ntlv.EncodeMap(map[string]any{
+		"status":      "ok",
+		"suite":       int32(suite),
+		"server_salt": serverSalt[:],
+	})
+	if err != nil {
+		return
+	}
+	hsNonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+	if err != nil {
+		return
+	}
+	hsRespWire, err := envelope.PackFrame(keys, envelope.Header{
+		Mode:        envelope.ModeHandshake,
+		Flags:       envelope.FlagResponse,
+		CipherSuite: suite,
+		EndpointID:  epID,
+		Nonce:       hsNonce,
+		TraceID:     hdr.TraceID,
+	}, hsRespPlain)
+	if err != nil || tr.WriteFrame(ctx, hsRespWire) != nil {
+		return
+	}
+	sessCodec, err := envelope.NewSessionCodec(sessKeys, false)
+	if err != nil {
+		return
+	}
+	srvMux, err := mux.NewSession(tr, mux.Config{
+		Role:  mux.RoleServer,
+		Codec: sessCodec,
+		UnaryHandler: func(ctx context.Context, reqMap map[string]any) (map[string]any, uint8, error) {
+			return map[string]any{
+				"status":           "ok",
+				"boot_instance_id": "integration-raw-ws",
+			}, 0, nil
+		},
+	})
+	if err != nil {
+		return
+	}
+	srvMux.Wait()
+	srvMux.Close()
 }
 
 func startRawWSIntegrationEndpoint(t *testing.T, pskHex, gateHeader, gateValue string, useTLS bool) (*httptest.Server, string, string) {
@@ -149,89 +251,8 @@ func startRawWSIntegrationEndpoint(t *testing.T, pskHex, gateHeader, gateValue s
 			return
 		}
 		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-			if r.Header.Get(carrier.UpgradeAuthHeader) == "" || !staged.Load() {
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
-			conn, err := websocket.Accept(w, r, nil)
-			if err != nil {
-				return
-			}
-			defer conn.Close(websocket.StatusNormalClosure, "done")
-			tr := &integrationWSFrameTransport{conn: conn}
-			for {
-				firstWire, err := tr.ReadFrame(r.Context())
-				if err != nil {
-					return
-				}
-				hdr, plain, err := envelope.UnpackFrame(keys, firstWire, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
-				if err != nil {
-					return
-				}
-				if hdr.Mode == envelope.ModeHandshake {
-					if hsReq, sErr := handshake.DecodeSessionOpenRequest(plain); sErr == nil {
-						var serverSalt [envelope.SessionSaltSize]byte
-						if _, err := rand.Read(serverSalt[:]); err != nil {
-							return
-						}
-						suite := hdr.CipherSuite
-						if !envelope.ValidCipherSuite(suite) {
-							suite = envelope.DefaultCipherSuite
-						}
-						sessKeys, err := envelope.DeriveSessionKeys(keys.PRK, suite, hsReq.ClientSalt, serverSalt)
-						if err != nil {
-							return
-						}
-						hsRespPlain, err := ntlv.EncodeMap(map[string]any{
-							"status":      "ok",
-							"suite":       int32(suite),
-							"server_salt": serverSalt[:],
-						})
-						if err != nil {
-							return
-						}
-						hsNonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-						if err != nil {
-							return
-						}
-						hsRespWire, err := envelope.PackFrame(keys, envelope.Header{
-							Mode:        envelope.ModeHandshake,
-							Flags:       envelope.FlagResponse,
-							CipherSuite: suite,
-							EndpointID:  epID,
-							Nonce:       hsNonce,
-							TraceID:     hdr.TraceID,
-						}, hsRespPlain)
-						if err != nil || tr.WriteFrame(r.Context(), hsRespWire) != nil {
-							return
-						}
-						sessCodec, err := envelope.NewSessionCodec(sessKeys, false)
-						if err != nil {
-							return
-						}
-						srvMux, err := mux.NewSession(tr, mux.Config{
-							Role:  mux.RoleServer,
-							Codec: sessCodec,
-							UnaryHandler: func(ctx context.Context, reqMap map[string]any) (map[string]any, uint8, error) {
-								return map[string]any{
-									"status":           "ok",
-									"boot_instance_id": "integration-raw-ws",
-								}, 0, nil
-							},
-						})
-						if err != nil {
-							return
-						}
-						srvMux.Wait()
-						srvMux.Close()
-						return
-					}
-				}
-				respWire, err := handleStatelessFrame(hdr, plain)
-				if err != nil || tr.WriteFrame(r.Context(), respWire) != nil {
-					return
-				}
-			}
+			serveRawWSUpgrade(w, r, keys, epID, &staged, handleStatelessFrame)
+			return
 		}
 
 		body, err := io.ReadAll(r.Body)
@@ -270,7 +291,7 @@ func startRawWSIntegrationEndpoint(t *testing.T, pskHex, gateHeader, gateValue s
 }
 
 func TestJavaGenRawWebSocketMCPAndWebAPIWithWSAndWSSEndpoints(t *testing.T) {
-	requireRealJavaGenDir(t)
+	requireJavaGenRuntime(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
@@ -285,31 +306,14 @@ func TestJavaGenRawWebSocketMCPAndWebAPIWithWSAndWSSEndpoints(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = env.mcpSrv.Stop(context.Background()) })
 
-	client := mcp.NewClient(&mcp.Implementation{Name: "ws-integration-client", Version: "1.0.0"}, nil)
-	httpClient := &http.Client{Transport: authRoundTripper{token: issued.Token, base: http.DefaultTransport}}
-	sess, err := client.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint:   st.URL,
-		HTTPClient: httpClient,
-	}, nil)
-	if err != nil {
-		t.Fatalf("MCP connect: %v", err)
-	}
-	t.Cleanup(func() { _ = sess.Close() })
+	sess := connectTestMCP(t, st.URL, issued.Token)
 
 	callToolJSON := func(t *testing.T, name string, args map[string]any) (map[string]any, bool, string) {
 		t.Helper()
-		res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
-		if err != nil {
-			t.Fatalf("CallTool(%s): %v", name, err)
-		}
-		tc, ok := res.Content[0].(*mcp.TextContent)
-		if !ok {
-			t.Fatalf("CallTool(%s) unexpected content type %T", name, res.Content[0])
-		}
-		raw := tc.Text
+		raw, isErr := callTestMCPTool(t, ctx, sess, name, args)
 		var parsed map[string]any
 		_ = json.Unmarshal([]byte(raw), &parsed)
-		return parsed, res.IsError, raw
+		return parsed, isErr, raw
 	}
 
 	cases := []struct {
@@ -409,11 +413,9 @@ func TestJavaGenRawWebSocketMCPAndWebAPIWithWSAndWSSEndpoints(t *testing.T) {
 				t.Fatalf("update_site failed: %s", raw)
 			}
 
-			// Verify WebAPI site view exposes ws/wss protocol and tls_mode accurately.
-			resp := doJSONReq(t, env.ts, env.token, http.MethodGet, "/api/sites/"+siteID, nil)
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				t.Fatalf("GET /api/sites/%s status=%d", siteID, resp.StatusCode)
+			viewStatus, _, viewBody := getJSONWebAPI(t, ctx, env.ts.URL+"/api/sites/"+siteID, env.token)
+			if viewStatus != http.StatusOK {
+				t.Fatalf("GET /api/sites/%s status=%d", siteID, viewStatus)
 			}
 			var view struct {
 				Site struct {
@@ -422,7 +424,7 @@ func TestJavaGenRawWebSocketMCPAndWebAPIWithWSAndWSSEndpoints(t *testing.T) {
 					TLSMode  string `json:"tls_mode"`
 				} `json:"site"`
 			}
-			if err := json.NewDecoder(resp.Body).Decode(&view); err != nil {
+			if err := json.Unmarshal(viewBody, &view); err != nil {
 				t.Fatalf("decode site view: %v", err)
 			}
 			if view.Site.Endpoint != endpointURL || view.Site.Protocol != tc.wantProtocol || view.Site.TLSMode != tc.wantTLSMode {
@@ -471,7 +473,7 @@ func TestJavaGenRawWebSocketMCPAndWebAPIWithWSAndWSSEndpoints(t *testing.T) {
 
 func TestTomcatRawWebSocketRealContainerWSAndWSS(t *testing.T) {
 	javaMatrixRequireDocker(t)
-	javaMatrixRequireJavaGen(t)
+	requireJavaGenRuntime(t)
 	requireContainerMatrixTimeoutBudget(t, 6*time.Minute)
 
 	cases := []struct {
@@ -541,7 +543,7 @@ func TestTomcatRawWebSocketRealContainerWSAndWSS(t *testing.T) {
 				t.Fatalf("expected X-WS-Channel=live in connection_patch, got %+v", gen.ConnectionPatch)
 			}
 			ctr.triggerInjector(t, ctx, gen.Content)
-			assertBusinessOK(t, ctr.baseURL+ctr.contextPath+"/"+javaMatrixBusinessName)
+			assertHTTPBusinessOK(t, ctr.baseURL+ctr.contextPath+"/"+javaMatrixBusinessName)
 
 			pskHex := site.PSKHex
 
@@ -597,10 +599,7 @@ func TestTomcatRawWebSocketRealContainerWSAndWSS(t *testing.T) {
 				t.Fatalf("expected auto-collected diagnostics on first connect, auto_collected=%v err=%q\n%s",
 					result.AutoCollected, result.AutoCollectErr, ctr.diagnostics())
 			}
-			var snapshot diag.SysInfoSnapshot
-			if err := json.Unmarshal([]byte(result.InitialSnapshot.BodyJSON), &snapshot); err != nil {
-				t.Fatalf("decode snapshot: %v", err)
-			}
+			snapshot := mustDecodeSysInfoSnapshot(t, result.InitialSnapshot.BodyJSON)
 			assertJavaMatrixDiagnostics(t, &snapshot, "Apache Tomcat", javaMatrixCase{target: tc.target})
 
 			stored, err := env.svc.GetSite(ctx, site.ID)

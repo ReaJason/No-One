@@ -7,6 +7,7 @@ cd "$repo_root"
 go_files=()
 sh_files=()
 run_frontend_fmt=0
+run_e2e_fmt=0
 run_script_tests=0
 shebang_re='^#![[:space:]]*(/.*)?(/bin/|/env[[:space:]]+(-S[[:space:]]+)?)(ba)?sh([[:space:]]|$)'
 
@@ -41,6 +42,9 @@ while IFS= read -r -d '' path; do
     case "$path" in
         frontend/*)
             run_frontend_fmt=1
+            ;;
+        e2e/*)
+            run_e2e_fmt=1
             ;;
         scripts/*|justfile)
             run_script_tests=1
@@ -101,6 +105,18 @@ if [ "$run_frontend_fmt" -eq 1 ]; then
     if ! pnpm --dir frontend run fmt:check; then
         echo "pre-commit: frontend formatting check failed." >&2
         echo "Fix with: pnpm --dir frontend run fmt (or just frontend-fmt)" >&2
+        exit 1
+    fi
+fi
+
+if [ "$run_e2e_fmt" -eq 1 ]; then
+    if ! command -v pnpm >/dev/null 2>&1; then
+        echo "pre-commit: pnpm not found in PATH; install pnpm before committing e2e changes." >&2
+        exit 1
+    fi
+    if ! pnpm --dir e2e run fmt:check; then
+        echo "pre-commit: e2e formatting check failed." >&2
+        echo "Fix with: pnpm --dir e2e run fmt (or just e2e-fmt)" >&2
         exit 1
     fi
 fi

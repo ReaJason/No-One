@@ -117,8 +117,8 @@ func startNextJSRSCContainer(t *testing.T, ctx context.Context) *nodeMatrixConta
 				WithStartupTimeout(nextJSRSCStartWait),
 		),
 		testcontainers.WithLogger(tclog.TestLogger(t)),
+		withLoopbackPortBindings(nextJSRSCPort),
 	}
-	opts = appendLoopbackPortBinding(ctx, opts, nextJSRSCPort)
 
 	ctr, err := testcontainers.Run(ctx, nextJSRSCImage, opts...)
 	testcontainers.CleanupContainer(t, ctr)

@@ -1,36 +1,35 @@
-import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { installClipboardSpy, readCopiedText } from './helpers/clipboard';
 import {
   startDesktopScreenshotHost,
   type DesktopScreenshotHost,
   type DesktopScreenshotRuntime,
 } from './helpers/desktopScreenshotHosts';
-import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
+import { readDownloadBuffer } from './helpers/downloads';
+import {
+  createMCPClient,
+  mcpStructured,
+  mcpText,
+  rotateMCPKey,
+  setMCPPermission,
+} from './helpers/mcpClient';
+import {
+  createSessionClient,
+  startHeadlessServer,
+  type HeadlessServerHandle,
+  type JsonResponse,
+  type SessionClient,
+} from './helpers/server';
 
 const graphicalCondition =
   process.platform !== 'linux' ||
   !process.env.DISPLAY ||
   process.env.DESKTOP_SCREENSHOT_E2E_GRAPHICAL !== '1';
-
-interface JsonResponse<T = Record<string, unknown>> {
-  status: number;
-  ok: boolean;
-  data: T;
-}
-
-interface SessionClient {
-  token: string;
-  raw: (method: string, route: string, body?: unknown) => Promise<Response>;
-  json: <T = Record<string, unknown>>(
-    method: string,
-    route: string,
-    body?: unknown
-  ) => Promise<JsonResponse<T>>;
-}
 
 interface SiteRecord {
   id: string;
@@ -77,40 +76,6 @@ interface TrafficCarrierProfile {
     carrier: { type: string; field_name?: string };
     encoding: string;
   };
-}
-
-let mcpRequestID = 1;
-
-async function createSessionClient(server: HeadlessServerHandle): Promise<SessionClient> {
-  const html = await (await fetch(server.baseURL)).text();
-  const matchedToken = html.match(/name="noone-token" content="([^"]+)"/)?.[1];
-  if (!matchedToken) throw new Error('headless server did not expose a session token');
-  const token: string = matchedToken;
-
-  async function raw(method: string, route: string, body?: unknown): Promise<Response> {
-    const headers: Record<string, string> = {
-      'X-NoOne-Token': token,
-    };
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
-    return fetch(`${server.baseURL}${route}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  }
-
-  async function json<T = Record<string, unknown>>(
-    method: string,
-    route: string,
-    body?: unknown
-  ): Promise<JsonResponse<T>> {
-    const res = await raw(method, route, body);
-    const text = await res.text();
-    const data = (text ? JSON.parse(text) : {}) as T;
-    return { status: res.status, ok: res.ok, data };
-  }
-
-  return { token, raw, json };
 }
 
 async function createConnectedSite(
@@ -217,136 +182,6 @@ async function openDesktopPlugins(page: Page, server: HeadlessServerHandle, site
   await expect(page.getByTestId('plugin-form-desktop.screenshot')).toBeVisible();
 }
 
-async function installClipboardSpy(context: BrowserContext): Promise<void> {
-  await context.addInitScript(() => {
-    const state = { lastCopied: '' };
-    (window as unknown as { __copiedSpy: typeof state }).__copiedSpy = state;
-    const originalClipboard = navigator.clipboard;
-    const writeText = async (text: string) => {
-      state.lastCopied = text;
-      if (originalClipboard?.writeText) {
-        try {
-          await originalClipboard.writeText(text);
-        } catch {
-          void 0;
-        }
-      }
-    };
-    const readText = async () => state.lastCopied;
-    try {
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: { writeText, readText },
-      });
-    } catch {
-      if (originalClipboard) {
-        originalClipboard.writeText = writeText;
-        originalClipboard.readText = readText;
-      }
-    }
-  });
-}
-
-async function readCopiedText(page: Page): Promise<string> {
-  return page.evaluate(
-    () =>
-      (window as unknown as { __copiedSpy?: { lastCopied: string } }).__copiedSpy?.lastCopied || ''
-  );
-}
-
-async function rotateMCPKey(client: SessionClient): Promise<string> {
-  const rotated = await client.json<{ token: string }>('POST', '/api/mcp/key/rotate');
-  expect(rotated.status, JSON.stringify(rotated.data)).toBe(200);
-  return rotated.data.token;
-}
-
-async function setMCPPermission(
-  client: SessionClient,
-  siteId: string,
-  scopes: string[],
-  allowedRoots: string[]
-): Promise<void> {
-  const response = await client.json('PUT', `/api/mcp/permissions/${siteId}`, {
-    scopes,
-    allowed_roots: allowedRoots,
-  });
-  expect(response.status, JSON.stringify(response.data)).toBe(200);
-}
-
-async function mcpRpc(
-  server: HeadlessServerHandle,
-  token: string,
-  method: string,
-  params: Record<string, unknown>,
-  siteId?: string
-): Promise<Record<string, any>> {
-  const suffix = siteId ? `?site_id=${encodeURIComponent(siteId)}` : '';
-  const response = await fetch(`http://${server.mcpAddr}/mcp${suffix}`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json, text/event-stream',
-    },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: mcpRequestID++,
-      method,
-      params,
-    }),
-  });
-  expect(response.status, await response.clone().text()).toBe(200);
-  return (await response.json()) as Record<string, any>;
-}
-
-async function mcpTools(
-  server: HeadlessServerHandle,
-  token: string,
-  siteId?: string
-): Promise<string[]> {
-  const rpc = await mcpRpc(server, token, 'tools/list', {}, siteId);
-  return ((rpc.result?.tools ?? []) as Array<{ name: string }>).map((tool) => tool.name);
-}
-
-async function mcpCall(
-  server: HeadlessServerHandle,
-  token: string,
-  name: string,
-  args: Record<string, unknown>,
-  siteId?: string
-): Promise<Record<string, any>> {
-  const rpc = await mcpRpc(server, token, 'tools/call', { name, arguments: args }, siteId);
-  return rpc.result as Record<string, any>;
-}
-
-function mcpText(result: Record<string, any>): string {
-  return ((result.content ?? []) as Array<{ type: string; text?: string }>)
-    .filter((item) => item.type === 'text' && item.text)
-    .map((item) => item.text)
-    .join('\n');
-}
-
-function mcpStructured(result: Record<string, any>): Record<string, any> {
-  if (result.structuredContent && typeof result.structuredContent === 'object') {
-    return result.structuredContent as Record<string, any>;
-  }
-  const text = mcpText(result);
-  if (!text) throw new Error('MCP tool result has no structured content');
-  return JSON.parse(text) as Record<string, any>;
-}
-
-function resetMcpRequestID(): void {
-  mcpRequestID = 1;
-}
-
-async function readDownloadBuffer(download: {
-  path: () => Promise<string | null>;
-}): Promise<Buffer> {
-  const downloadedPath = await download.path();
-  if (!downloadedPath) throw new Error('browser download path is unavailable');
-  return fs.readFileSync(downloadedPath);
-}
-
 async function runDesktopCaptureInUI(
   page: Page,
   siteId: string,
@@ -381,9 +216,8 @@ async function runDesktopCaptureInUI(
 test.describe('desktop.screenshot headless, API and MCP integration', () => {
   test('五运行时支持矩阵与不支持运行时零派发', async () => {
     test.setTimeout(180_000);
-    resetMcpRequestID();
     const server = await startHeadlessServer('noone-desktop-matrix-');
-    const client = await createSessionClient(server);
+    const client = await createSessionClient(server.baseURL);
     try {
       const runtimes: DesktopScreenshotRuntime[] = ['java', 'dotnet', 'nodejs', 'php', 'asp'];
       for (const runtime of runtimes) {
@@ -431,10 +265,9 @@ test.describe('desktop.screenshot headless, API and MCP integration', () => {
   });
 
   test('Java headless 表单、本地校验、探测结果与历史懒加载', async ({ page }) => {
-    resetMcpRequestID();
     const server = await startHeadlessServer('noone-desktop-java-form-');
     const host = await startDesktopScreenshotHost('java', { headless: true });
-    const client = await createSessionClient(server);
+    const client = await createSessionClient(server.baseURL);
     try {
       const site = await createConnectedSite(client, host, 'Desktop Java Headless', undefined);
       const execRequests: string[] = [];
@@ -533,7 +366,7 @@ test.describe('desktop.screenshot headless, API and MCP integration', () => {
     const dotnetHost = await startDesktopScreenshotHost('dotnet');
     const phpHost = await startDesktopScreenshotHost('php');
     const aspHost = await startDesktopScreenshotHost('asp');
-    const client = await createSessionClient(server);
+    const client = await createSessionClient(server.baseURL);
     try {
       // 1. .NET target: backend still reports java.shiro_key as unsupported_runtime,
       // while PluginsView only shows .NET-supported extensions and never renders Unsupported cards.
@@ -631,7 +464,7 @@ test.describe('desktop.screenshot headless, API and MCP integration', () => {
       headless: false,
       croppedJre: true,
     });
-    const client = await createSessionClient(server);
+    const client = await createSessionClient(server.baseURL);
     try {
       expect(host.javaReady?.desktop_module_present).toBe(false);
       const site = await createConnectedSite(client, host, 'Desktop Cropped JRE', undefined);
@@ -662,7 +495,7 @@ test.describe('desktop.screenshot headless, API and MCP integration', () => {
   test('Web API allowed_roots 越界在分发前拒绝并写入历史与审计', async () => {
     const server = await startHeadlessServer('noone-desktop-allowed-roots-');
     const host = await startDesktopScreenshotHost('java', { headless: true });
-    const client = await createSessionClient(server);
+    const client = await createSessionClient(server.baseURL);
     const allowedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-desktop-root-'));
     const outsideRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-desktop-out-'));
     try {
@@ -720,24 +553,24 @@ test.describe('desktop.screenshot headless, API and MCP integration', () => {
 
   test('MCP 工具投影、授权与路径越界在分发前拒绝', async () => {
     test.setTimeout(180_000);
-    resetMcpRequestID();
     const server = await startHeadlessServer('noone-desktop-mcp-');
     const javaHost = await startDesktopScreenshotHost('java', { headless: true });
     const phpHost = await startDesktopScreenshotHost('php');
-    const client = await createSessionClient(server);
+    const client = await createSessionClient(server.baseURL);
     const allowedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-mcp-desktop-'));
     const outsidePath = path.join(os.tmpdir(), 'noone-mcp-outside.png');
     try {
       const javaSite = await createConnectedSite(client, javaHost, 'MCP Desktop Java', undefined);
       const phpSite = await createConnectedSite(client, phpHost, 'MCP Desktop PHP', undefined);
       const token = await rotateMCPKey(client);
-      const javaTools = await mcpTools(server, token, javaSite.id);
-      const phpTools = await mcpTools(server, token, phpSite.id);
+      const mcp = createMCPClient(server.mcpAddr, token);
+      const javaTools = await mcp.tools(javaSite.id);
+      const phpTools = await mcp.tools(phpSite.id);
       expect(javaTools).toContain('capture_desktop');
       expect(phpTools).not.toContain('capture_desktop');
 
       const framesBefore = await javaHost.frames();
-      const unauthorized = await mcpCall(server, token, 'capture_desktop', {
+      const unauthorized = await mcp.call('capture_desktop', {
         site_id: javaSite.id,
         action: 'capture',
         target: 'primary',
@@ -749,7 +582,7 @@ test.describe('desktop.screenshot headless, API and MCP integration', () => {
       expect((await getHistory(client, javaSite.id)).history).toHaveLength(0);
 
       await setMCPPermission(client, javaSite.id, ['plugin:manage'], [allowedRoot]);
-      const captureDenied = await mcpCall(server, token, 'capture_desktop', {
+      const captureDenied = await mcp.call('capture_desktop', {
         site_id: javaSite.id,
         action: 'capture',
         target: 'primary',
@@ -759,7 +592,7 @@ test.describe('desktop.screenshot headless, API and MCP integration', () => {
       expect(mcpText(captureDenied)).toContain('permission_denied');
       expect(mcpText(captureDenied)).toContain('path_outside_allowed_roots');
 
-      const execDenied = await mcpCall(server, token, 'exec_plugin', {
+      const execDenied = await mcp.call('exec_plugin', {
         site_id: javaSite.id,
         plugin_id: 'desktop.screenshot',
         args: {
@@ -788,12 +621,12 @@ test.describe('desktop.screenshot headless, API and MCP integration', () => {
         ).toBe(true);
       }
 
-      const probeCall = await mcpCall(server, token, 'capture_desktop', {
+      const probeCall = await mcp.call('capture_desktop', {
         site_id: javaSite.id,
         action: 'probe',
       });
       expect(probeCall.isError).not.toBe(true);
-      const probePayload = mcpStructured(probeCall);
+      const probePayload = mcpStructured(probeCall) as { result?: Record<string, string> };
       expect(probePayload.result?.ok).toBe('1');
       expect(probePayload.result?.available).toBe('0');
       expect(probePayload.result?.reason_code).toBe('headless_jvm');
@@ -816,7 +649,7 @@ test.describe('desktop.screenshot headless, API and MCP integration', () => {
       responseField: 'X-Desktop-Frame',
       responseContentType: 'text/plain; charset=utf-8',
     });
-    const client = await createSessionClient(server);
+    const client = await createSessionClient(server.baseURL);
     try {
       const profile = carrierTrafficProfile(
         'header',
@@ -845,7 +678,7 @@ test.describe('desktop.screenshot graphical capture @graphical', () => {
     test.setTimeout(180_000);
     const server = await startHeadlessServer('noone-desktop-graphical-api-');
     const host = await startDesktopScreenshotHost('java', { headless: false });
-    const client = await createSessionClient(server);
+    const client = await createSessionClient(server.baseURL);
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-desktop-files-'));
     try {
       const site = await createConnectedSite(client, host, 'Desktop Graphical Java', undefined);
@@ -1040,7 +873,7 @@ test.describe('desktop.screenshot graphical capture @graphical', () => {
     test.setTimeout(240_000);
     const server = await startHeadlessServer('noone-desktop-graphical-ui-');
     const host = await startDesktopScreenshotHost('java', { headless: false });
-    const client = await createSessionClient(server);
+    const client = await createSessionClient(server.baseURL);
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-desktop-ui-'));
     try {
       const site = await createConnectedSite(client, host, 'Desktop Graphical UI', undefined);
@@ -1148,7 +981,7 @@ test.describe('desktop.screenshot graphical capture @graphical', () => {
     test.setTimeout(180_000);
     const server = await startHeadlessServer('noone-desktop-graphical-preview-');
     const host = await startDesktopScreenshotHost('java', { headless: false });
-    const client = await createSessionClient(server);
+    const client = await createSessionClient(server.baseURL);
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-desktop-preview-'));
     try {
       const site = await createConnectedSite(client, host, 'Desktop Graphical Preview', undefined);
@@ -1216,7 +1049,7 @@ test.describe('desktop.screenshot graphical capture @graphical', () => {
     test.setTimeout(180_000);
     const server = await startHeadlessServer('noone-desktop-graphical-history-');
     const host = await startDesktopScreenshotHost('java', { headless: false });
-    const client = await createSessionClient(server);
+    const client = await createSessionClient(server.baseURL);
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-desktop-history-'));
     try {
       const site = await createConnectedSite(client, host, 'Desktop Graphical History', undefined);
@@ -1295,7 +1128,7 @@ test.describe('desktop.screenshot graphical capture @graphical', () => {
         responseField: carrierCase.field,
         responseContentType: carrierCase.contentType,
       });
-      const client = await createSessionClient(server);
+      const client = await createSessionClient(server.baseURL);
       const tempRoot = fs.mkdtempSync(
         path.join(os.tmpdir(), `noone-desktop-${carrierCase.carrier}-`)
       );
@@ -1344,18 +1177,18 @@ test.describe('desktop.screenshot graphical capture @graphical', () => {
 
   test('MCP capture_desktop 默认不内联并返回显式 image/png 内容块 @graphical', async () => {
     test.setTimeout(180_000);
-    resetMcpRequestID();
     const server = await startHeadlessServer('noone-desktop-graphical-mcp-');
     const host = await startDesktopScreenshotHost('java', { headless: false });
-    const client = await createSessionClient(server);
+    const client = await createSessionClient(server.baseURL);
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-desktop-mcp-'));
     try {
       const site = await createConnectedSite(client, host, 'Desktop Graphical MCP', undefined);
       const token = await rotateMCPKey(client);
+      const mcp = createMCPClient(server.mcpAddr, token);
       await setMCPPermission(client, site.id, ['plugin:manage'], [tempRoot]);
 
       const defaultPath = path.join(tempRoot, 'mcp-default.png');
-      const defaultCall = await mcpCall(server, token, 'capture_desktop', {
+      const defaultCall = await mcp.call('capture_desktop', {
         site_id: site.id,
         action: 'capture',
         target: 'primary',
@@ -1377,7 +1210,7 @@ test.describe('desktop.screenshot graphical capture @graphical', () => {
       expect(defaultResult.sha256).toBe(sha256Hex(defaultBytes));
 
       const inlinePath = path.join(tempRoot, 'mcp-inline.png');
-      const inlineCall = await mcpCall(server, token, 'capture_desktop', {
+      const inlineCall = await mcp.call('capture_desktop', {
         site_id: site.id,
         action: 'capture',
         target: 'primary',

@@ -4,15 +4,18 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"noone/internal/app"
 	"noone/internal/assets"
+	"noone/internal/diag"
 	"noone/internal/javaexec"
 	"noone/internal/store"
 )
@@ -431,5 +434,113 @@ func TestDotNetNativeRealKestrelAndHelper(t *testing.T) {
 	}
 	if len(hist) == 0 || hist[0].ID != inProcEnv.EntryID || hist[0].Panel != "native" {
 		t.Fatalf("expected native history entry %q, got %+v", inProcEnv.EntryID, hist)
+	}
+}
+
+func TestDotNetNativeNonCanonicalOSSnapshotFallsBackToRemoteProbe(t *testing.T) {
+	hostOS, hostArch, hostBits := hostDotNetNativeTriple(t)
+	ctx := context.Background()
+	psk := make([]byte, 32)
+	for i := range psk {
+		psk[i] = byte(0x50 + i)
+	}
+	host := startRealDotNet8AuditHost(t, psk, "")
+
+	workspace := evalRealTempDir(t)
+	svc, err := app.Open(app.Options{WorkspaceDir: workspace})
+	if err != nil {
+		t.Fatalf("app.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:             "RealDotNet8NonCanonicalSnapshot",
+		Runtime:          "dotnet",
+		Endpoint:         host.baseURL + "/agent",
+		PSKHex:           hex.EncodeToString(psk),
+		TrafficProfileID: "nnep-http-raw-v1",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	admin := app.AdminActor()
+	if _, err := svc.ConnectSite(ctx, admin, site.ID); err != nil {
+		t.Fatalf("ConnectSite: %v\n%s", err, host.logs.String())
+	}
+
+	st, err := store.Open(filepath.Join(workspace, "noone.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	osName := "Unix 27.4.0.0"
+	bitness := 64
+	if hostBits == "32" {
+		bitness = 32
+	}
+	snapBody, err := json.Marshal(diag.SysInfoSnapshot{
+		SchemaVersion: "2.0",
+		Host: diag.HostInfo{
+			OSFamily: "Unix",
+			OSName:   &osName,
+			Arch:     hostArch,
+		},
+		Runtime: diag.RuntimeInfo{
+			Language: "dotnet",
+			Bitness:  &bitness,
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	runID := "run-noncanonical-unix-snapshot"
+	if _, _, err := st.StartCollectionRun(ctx, store.CollectionRun{
+		ID:        runID,
+		SiteID:    site.ID,
+		ClientID:  "test",
+		StartedAt: now,
+	}); err != nil {
+		t.Fatalf("StartCollectionRun: %v", err)
+	}
+	if err := st.CompleteCollectionRun(ctx, store.Snapshot{
+		RunID:            runID,
+		SiteID:           site.ID,
+		ObservedAt:       now,
+		ReceivedAt:       now,
+		SchemaVersion:    "2.0",
+		CollectorVersion: "test",
+		Runtime:          "dotnet",
+		SummaryText:      "Unix 27.4.0.0",
+		BodyJSON:         string(snapBody),
+	}, store.ActivityEntry{
+		ID:           "act-noncanonical-unix-snapshot",
+		CreatedAt:    now,
+		ActorType:    "admin",
+		Action:       "diag.collect",
+		TargetSiteID: site.ID,
+		Decision:     "allow",
+		ResultCode:   "ok",
+	}); err != nil {
+		t.Fatalf("CompleteCollectionRun: %v", err)
+	}
+
+	exit42 := buildTestHostExit42Shellcode(hostArch)
+	env, err := svc.ExecuteDotNetNativeShellcode(ctx, admin, site.ID, app.DotNetNativeShellcodeInput{
+		PayloadB64:   base64.StdEncoding.EncodeToString(exit42),
+		DeclaredOS:   hostOS,
+		DeclaredArch: hostArch,
+		DeclaredBits: hostBits,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteDotNetNativeShellcode should fall back to remote native_probe instead of failing: %v", err)
+	}
+	if env == nil || env.Status != "ok" {
+		t.Fatalf("unexpected ExecuteDotNetNativeShellcode envelope: %+v", env)
+	}
+	data, _ := env.Data.(map[string]any)
+	if data["exit_code"] != "42" || data["crashed"] != "0" || data["timed_out"] != "0" {
+		t.Fatalf("unexpected exit42 data after remote probe fallback: %+v", data)
 	}
 }

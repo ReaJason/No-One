@@ -1,12 +1,19 @@
-import { test, expect, type Download, type Page } from '@playwright/test';
-import fs from 'node:fs';
+import { test, expect, type Page } from '@playwright/test';
 
+import { readDownloadBuffer } from './helpers/downloads';
 import {
+  createSessionClient,
   flushBrowserTasks,
   startHeadlessServer,
   type HeadlessServerHandle,
 } from './helpers/server';
-import { openGenerator, selectWizardRuntime, switchEditSiteTab } from './helpers/siteWizard';
+import {
+  attachConsoleErrorCollector,
+  getSelectOptionValues,
+  openGenerator,
+  selectWizardRuntime,
+  switchEditSiteTab,
+} from './helpers/siteWizard';
 
 let server: HeadlessServerHandle | null = null;
 
@@ -16,13 +23,6 @@ async function ensureTrafficProfileExpanded(page: Page) {
     await page.getByTestId('toggle-traffic-profile-btn').click();
   }
   await expect(select).toBeVisible();
-}
-
-async function optionValues(page: Page, testId: string): Promise<string[]> {
-  return page
-    .getByTestId(testId)
-    .locator('option')
-    .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value));
 }
 
 async function findOptionValueByText(page: Page, testId: string, text: string): Promise<string> {
@@ -38,18 +38,6 @@ async function findOptionValueByText(page: Page, testId: string, text: string): 
     );
 }
 
-async function readDownload(download: Download): Promise<Buffer> {
-  const downloadPath = await download.path();
-  if (downloadPath) return fs.readFileSync(downloadPath);
-  const stream = await download.createReadStream();
-  if (!stream) throw new Error('download stream unavailable');
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream) {
-    chunks.push(Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks);
-}
-
 test.beforeAll(async () => {
   server = await startHeadlessServer('noone-e2e-dotnet-profiles-');
 });
@@ -62,13 +50,8 @@ test.afterAll(async () => {
 test('Dotnet ASPX and ASMX profiles: SOAP auto-selection, filtered templates, generated scripts, and edit stability', async ({
   page,
 }) => {
-  const consoleErrors: string[] = [];
-  const pageErrors: string[] = [];
-  page.on('console', (msg) => {
-    if (msg.type() !== 'error') return;
-    consoleErrors.push(msg.text());
-  });
-  page.on('pageerror', (err) => pageErrors.push(err.message));
+  const consoleErrors = attachConsoleErrorCollector(page);
+  const client = await createSessionClient(server!.baseURL);
 
   await page.goto(server!.baseURL);
   await expect(page.getByTestId('nav-home')).toBeVisible();
@@ -118,7 +101,7 @@ test('Dotnet ASPX and ASMX profiles: SOAP auto-selection, filtered templates, ge
     'E2E SOAP Clone'
   );
   expect(customSoapId).not.toBe('');
-  const asmxProfileOptions = await optionValues(page, 'generator-profile-select');
+  const asmxProfileOptions = await getSelectOptionValues(page, 'generator-profile-select');
   expect(new Set(asmxProfileOptions.filter((value) => value !== ''))).toEqual(
     new Set(['nnep-soap-v1', customSoapId])
   );
@@ -177,7 +160,7 @@ test('Dotnet ASPX and ASMX profiles: SOAP auto-selection, filtered templates, ge
     page.getByTestId('create-site-download-script').click(),
   ]);
   expect(asmxDownload.suggestedFilename()).toBe('noone.asmx');
-  const asmxContent = (await readDownload(asmxDownload)).toString('utf8');
+  const asmxContent = (await readDownloadBuffer(asmxDownload)).toString('utf8');
   for (const marker of [
     '<%@ WebService',
     'RuntimeFlags = 16',
@@ -202,14 +185,11 @@ test('Dotnet ASPX and ASMX profiles: SOAP auto-selection, filtered templates, ge
   const asmxSiteId = (await createAsmxResponse.json()).site.id as string;
   await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
 
-  const asmxSite = await page.evaluate(async (siteId) => {
-    const token = (window as unknown as { __NOONE__?: { token?: string } }).__NOONE__?.token || '';
-    const response = await fetch(`/api/sites/${siteId}`, {
-      headers: { 'X-NoOne-Token': token },
-    });
-    return response.json();
-  }, asmxSiteId);
-  expect(asmxSite.site.traffic_profile?.id).toBe(customSoapId);
+  const asmxSite = await client.json<{ site: { traffic_profile?: { id?: string } } }>(
+    'GET',
+    `/api/sites/${asmxSiteId}`
+  );
+  expect(asmxSite.data.site.traffic_profile?.id).toBe(customSoapId);
 
   // Generate and download the ASPX Web Forms artifact.
   await openGenerator(page);
@@ -240,7 +220,7 @@ test('Dotnet ASPX and ASMX profiles: SOAP auto-selection, filtered templates, ge
     page.getByTestId('create-site-download-script').click(),
   ]);
   expect(aspxDownload.suggestedFilename()).toBe('noone.aspx');
-  const aspxContent = (await readDownload(aspxDownload)).toString('utf8');
+  const aspxContent = (await readDownloadBuffer(aspxDownload)).toString('utf8');
   for (const marker of [
     '<%@ Page',
     'RuntimeFlags = 8',
@@ -297,5 +277,4 @@ test('Dotnet ASPX and ASMX profiles: SOAP auto-selection, filtered templates, ge
   await expect(page.getByTestId('edit-site-modal')).toHaveCount(0);
 
   expect(consoleErrors).toEqual([]);
-  expect(pageErrors).toEqual([]);
 });

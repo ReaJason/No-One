@@ -278,28 +278,14 @@ func TestDotNetAspNetCoreBuiltinRequestDelegateWrapperIntegration(t *testing.T) 
 	if err != nil {
 		t.Fatalf("read built-in middleware: %v", err)
 	}
-	connectorOut := t.TempDir()
-	build := exec.CommandContext(
-		ctx,
-		dotnetBin,
-		"build",
-		filepath.Join(root, "connectors", "dotnet", "NoOneConnectorModern.csproj"),
-		"-c", "Release",
-		"-o", connectorOut,
-		"--nologo",
-		"-v", "quiet",
-	)
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build modern .NET connector: %v\n%s", err, output)
-	}
 	hostDLL := buildDotNetRequestDelegateHost(t, ctx, dotnetBin, map[string]string{
 		"RequestDelegateHost.csproj": dotNetRequestDelegateHostProject,
 		"Program.cs":                 dotNetBuiltinRequestDelegateHostProgram,
 		"NoOneMiddleware.cs":         string(builtinSource),
 	})
-	connectorBytes, err := os.ReadFile(filepath.Join(connectorOut, "NoOneConnector_net8.dll"))
+	connectorBytes, err := os.ReadFile(filepath.Join(root, "internal", "assets", "dist", "NoOneConnector_net8.dll"))
 	if err != nil {
-		t.Fatalf("read modern .NET connector: %v", err)
+		t.Fatalf("read embedded modern .NET connector: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(filepath.Dir(hostDLL), "NoOneConnector_net8.dll"), connectorBytes, 0o600); err != nil {
 		t.Fatalf("copy modern .NET connector beside host: %v", err)

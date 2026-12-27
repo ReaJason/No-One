@@ -3,7 +3,12 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 
 import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
-import { ensureAdvancedOptionsExpanded, selectWizardRuntime } from './helpers/siteWizard';
+import {
+  attachConsoleErrorCollector,
+  ensureAdvancedOptionsExpanded,
+  openCreateSiteWizard,
+  selectWizardRuntime,
+} from './helpers/siteWizard';
 
 test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', () => {
   let server: HeadlessServerHandle;
@@ -21,23 +26,17 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
   test('top-right removes GitHub/locale/theme controls and Settings renders two-column layout with Appearance and About', async ({
     page,
   }) => {
-    const consoleErrors: string[] = [];
-    page.on('pageerror', (e) => consoleErrors.push(e.message));
-    page.on('console', (m) => {
-      if (m.type() === 'error') consoleErrors.push(m.text());
-    });
+    const consoleErrors = attachConsoleErrorCollector(page);
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(server.baseURL);
     await expect(page.getByTestId('home-view')).toBeVisible();
 
-    // Header no longer displays GitHub, locale switcher, theme switcher, or duplicate Settings button
     await expect(page.getByTestId('github-link')).toHaveCount(0);
     await expect(page.getByTestId('locale-switcher')).toHaveCount(0);
     await expect(page.getByTestId('theme-switcher')).toHaveCount(0);
     await expect(page.getByTestId('header-settings-btn')).toHaveCount(0);
 
-    // Verify Settings navigation button lives inside SidebarFooter and opens Settings
     const footerSettings = page.locator(
       '[data-slot="sidebar-footer"] [data-testid="nav-settings"]'
     );
@@ -47,7 +46,6 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await expect(footerSettings).toHaveAttribute('aria-current', 'page');
     await expect(page.getByTestId('settings-pane-appearance')).toBeVisible();
 
-    // Verify Kiri-style two-column layout: every pane sits to the right of the left tab rail
     const tabsBox = (await page.getByTestId('settings-tabs').boundingBox())!;
     const tabIds = [
       'appearance',
@@ -69,12 +67,10 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       expect(paneBox.x).toBeGreaterThanOrEqual(tabsBox.x + tabsBox.width);
     }
 
-    // Verify About contains GitHub link pointing to ReaJason/No-One
     const githubLink = page.getByTestId('github-link');
     await expect(githubLink).toBeVisible();
     await expect(githubLink).toHaveAttribute('href', 'https://github.com/ReaJason/No-One');
 
-    // Switch back to Appearance and verify Language (defaults to system) + Theme + Preview Cards
     await page.getByTestId('settings-tab-appearance').click();
     await expect(page.getByTestId('locale-switcher')).toBeVisible();
     await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale-mode', 'system');
@@ -82,7 +78,6 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await expect(page.getByTestId('locale-option-system')).toBeVisible();
     await expect(page.getByTestId('theme-switcher')).toBeVisible();
 
-    // Switch language to Chinese and verify UI updates
     await page.getByTestId('locale-option-zh').click();
     await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale-mode', 'zh');
     await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale', 'zh');
@@ -90,7 +85,6 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await expect(page.getByTestId('settings-tab-appearance')).toContainText('外观');
     await expect(page.getByTestId('settings-tab-about')).toContainText('关于');
 
-    // Verify Chinese descriptions stay left-aligned (never justified) and include CJK fallbacks
     await page.getByTestId('settings-tab-transfers').click();
     await expect(page.getByTestId('settings-pane-transfers')).toBeVisible();
     const zhTypography = await page.evaluate(() =>
@@ -113,7 +107,6 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     }
     await page.getByTestId('settings-tab-appearance').click();
 
-    // Switch back to English and then System
     await page.getByTestId('locale-option-en').click();
     await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale-mode', 'en');
     await expect(page.getByTestId('hub-page-title')).toHaveText('Settings');
@@ -121,7 +114,6 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale-mode', 'system');
     await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale', 'en');
 
-    // Switch theme via segmented control & preview cards
     await page.getByTestId('theme-option-dark').click();
     await expect(page.locator('html')).toHaveClass(/dark/);
     await expect(page.getByTestId('theme-card-dark')).toHaveAttribute('aria-pressed', 'true');
@@ -136,7 +128,6 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await page.getByTestId('theme-option-system').click();
     await expect(page.getByTestId('theme-switcher')).toHaveAttribute('data-theme-mode', 'system');
 
-    // Verify Accent presets + keyboard arrow navigation + custom color palette popover and arbitrary hex input
     await page.getByTestId('accent-option-purple').click();
     await expect(page.locator('html')).toHaveAttribute('data-accent', 'purple');
     await expect(page.getByTestId('accent-option-purple')).toHaveAttribute('aria-checked', 'true');
@@ -163,7 +154,6 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await page.getByTestId('appearance-interface-font').selectOption('Inter');
     await page.getByTestId('appearance-mono-font').selectOption('JetBrains Mono');
 
-    // Measure icon visual size before and after switching Magpie-style discrete Text size
     const iconBefore = (await page
       .getByTestId('settings-tab-appearance')
       .locator('svg')
@@ -199,7 +189,6 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     expect(domAppearance.cssZoom).toBe('1.25');
     expect(domAppearance.logFontSize).toBe('15px');
 
-    // Verify left tab rail stays static while the right Settings pane body scrolls
     const tabsBefore = (await page.getByTestId('settings-tabs').boundingBox())!;
     const scrolled = await page.evaluate(() => {
       const body = document.querySelector<HTMLElement>('[data-testid="settings-body"]');
@@ -211,14 +200,23 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     const tabsAfter = (await page.getByTestId('settings-tabs').boundingBox())!;
     expect(Math.abs(tabsAfter.y - tabsBefore.y)).toBeLessThanOrEqual(1);
 
-    // Verify Reset Appearance restores all defaults
     await page.getByTestId('appearance-reset-btn').click();
     await expect(page.locator('html')).toHaveAttribute('data-accent', 'blue');
     await expect(page.getByTestId('appearance-text-size')).toHaveAttribute('data-text-size', '100');
     await expect(page.getByTestId('appearance-log-font-size-value')).toHaveText('11px');
 
-    // Verify Transfers settings persist and reset cleanly
-    await page.getByTestId('settings-tab-transfers').click();
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test('manages Transfers, Risk Port presets, and Local Data settings with SQLite persistence', async ({
+    page,
+  }) => {
+    const consoleErrors = attachConsoleErrorCollector(page);
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`${server.baseURL}/?tab=settings&settingsTab=transfers`);
+    await expect(page.getByTestId('settings-pane-transfers')).toBeVisible();
+
     await page.getByTestId('settings-xfer-chunk-preset-512').click();
     await expect(page.getByTestId('settings-xfer-chunk-input')).toHaveValue('512');
     await page.getByTestId('settings-xfer-retries-preset-5').click();
@@ -242,7 +240,6 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await expect(page.getByTestId('settings-xfer-chunk-input')).toHaveValue('256');
     await expect(page.getByTestId('settings-xfer-retries-input')).toHaveValue('3');
 
-    // Verify Risk Port presets tab: create custom preset, edit built-in preset, persist across reload, delete custom, and reset defaults
     await page.getByTestId('settings-tab-portscan').click();
     await expect(page.getByTestId('settings-portscan-list')).toBeVisible();
     await expect(page.getByTestId('settings-portscan-preset-database')).toBeVisible();
@@ -258,7 +255,6 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await expect(page.getByTestId('settings-portscan-list')).toContainText('Custom Ops');
     await expect(page.getByTestId('settings-portscan-list')).toContainText('9091');
 
-    // Edit built-in Database & Cache preset
     await page.getByTestId('settings-portscan-edit-database').click();
     await expect(page.getByTestId('portscan-preset-dialog')).toBeVisible();
     await page.getByTestId('portscan-preset-name-input').fill('Core DBs');
@@ -267,13 +263,11 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await expect(page.getByTestId('settings-portscan-preset-database')).toContainText('Core DBs');
     await expect(page.getByTestId('settings-portscan-preset-database')).toContainText('6380');
 
-    // Reload directly into Settings -> Risk Ports via deep-link and confirm SQLite persistence
     await page.goto(`${server.baseURL}/?tab=settings&settingsTab=portscan`);
     await expect(page.getByTestId('settings-pane-portscan')).toBeVisible();
     await expect(page.getByTestId('settings-portscan-list')).toContainText('Custom Ops');
     await expect(page.getByTestId('settings-portscan-preset-database')).toContainText('Core DBs');
 
-    // Reset built-in defaults (restores database preset while keeping Custom Ops)
     await page.getByTestId('settings-portscan-reset-btn').click();
     await page.getByTestId('portscan-preset-reset-confirm-btn').click();
     await expect(page.getByTestId('settings-portscan-preset-database')).toContainText(
@@ -281,7 +275,6 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     );
     await expect(page.getByTestId('settings-portscan-list')).toContainText('Custom Ops');
 
-    // Delete Custom Ops preset
     const customDeleteBtn = page
       .locator('[data-testid^="settings-portscan-delete-preset_"]')
       .first();
@@ -289,7 +282,6 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await page.getByTestId('portscan-preset-delete-confirm-btn').click();
     await expect(page.getByTestId('settings-portscan-list')).not.toContainText('Custom Ops');
 
-    // Verify Local Data tab shows local paths & export without redundant MCP/Audit links, and Audit Log view omits local workspace block
     await expect(page.getByTestId('nav-local')).toContainText('Audit Log');
     await expect(page.getByTestId('settings-tab-workspace')).toHaveText('Local Data');
     await page.getByTestId('settings-tab-workspace').click();
@@ -311,11 +303,7 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
   test('manages custom proxy presets in Settings, persists across reload, and applies them in site connection settings', async ({
     page,
   }) => {
-    const consoleErrors: string[] = [];
-    page.on('pageerror', (e) => consoleErrors.push(e.message));
-    page.on('console', (m) => {
-      if (m.type() === 'error') consoleErrors.push(m.text());
-    });
+    const consoleErrors = attachConsoleErrorCollector(page);
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(`${server.baseURL}/?tab=settings&settingsTab=proxy_presets`);
@@ -356,14 +344,8 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await expect(page.getByTestId('settings-pane-proxy_presets')).toContainText('Corp Lab');
     await expect(page.getByTestId('proxy-preset-item-burp')).toContainText('http://127.0.0.1:8081');
 
-    // Open single-step Create Site modal, expand Advanced Options, and apply custom preset + edited Burp preset
     await page.getByTestId('nav-home').click();
-    await page
-      .getByTestId('open-create-site-btn')
-      .or(page.getByTestId('onboarding-create-site-btn'))
-      .first()
-      .click();
-    await expect(page.getByTestId('create-site-modal')).toBeVisible();
+    await openCreateSiteWizard(page);
     await selectWizardRuntime(page, 'php');
     await page.getByTestId('create-site-name').fill('Custom Proxy Lab');
     await ensureAdvancedOptionsExpanded(page);
@@ -761,20 +743,14 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
 
     expect(consoleErrors).toEqual([]);
   });
+});
 
+test.describe('Settings Updates & Workspace Java Runtime E2E', () => {
   test('validates Workspace Java Runtime config and checks About Software Updates against local feed', async ({
     page,
   }) => {
-    const pageErrors: string[] = [];
-    const unexpectedConsoleErrors: string[] = [];
-    page.on('pageerror', (e) => pageErrors.push(e.message));
-    page.on('console', (m) => {
-      if (
-        m.type() === 'error' &&
-        !m.text().includes('the server responded with a status of 400 (Bad Request)')
-      ) {
-        unexpectedConsoleErrors.push(m.text());
-      }
+    const unexpectedConsoleErrors = attachConsoleErrorCollector(page, {
+      ignore: (text) => text.includes('the server responded with a status of 400 (Bad Request)'),
     });
 
     const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
@@ -1027,7 +1003,6 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       await expect(page.getByTestId('settings-updates-result')).toHaveCount(0);
       await expect(page.getByTestId('header-update-btn')).toHaveCount(0);
 
-      expect(pageErrors).toEqual([]);
       expect(unexpectedConsoleErrors).toEqual([]);
     } finally {
       await customServer.stop();

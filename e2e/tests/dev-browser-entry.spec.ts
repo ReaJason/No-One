@@ -1,44 +1,22 @@
 import { expect, test } from '@playwright/test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
-const ROOT = path.resolve(__dirname, '../..');
-const BIN = path.join(ROOT, 'bin', 'noone-desktop');
-const FRONTEND_DIR = path.join(ROOT, 'frontend');
+import {
+  allocateFreePort,
+  DESKTOP_BIN,
+  ensureDesktopBinary,
+  REPO_ROOT,
+  stopChildProcess,
+  waitForHTTPReady,
+} from './helpers/server';
+
+const FRONTEND_DIR = path.join(REPO_ROOT, 'frontend');
 const VITE_BIN = path.join(FRONTEND_DIR, 'node_modules', 'vite', 'bin', 'vite.js');
 
-async function getFreePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = http.createServer();
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      if (!addr || typeof addr === 'string') {
-        srv.close();
-        reject(new Error('failed to allocate port'));
-        return;
-      }
-      const port = addr.port;
-      srv.close(() => resolve(port));
-    });
-  });
-}
-
-async function waitForHTTP(url: string, timeoutMs = 20_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(url);
-      if (res.status > 0) return;
-    } catch {
-      // retry until ready
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error(`Timed out waiting for ${url}`);
-}
+const acceptAnyStatus = (status: number) => status > 0;
 
 async function waitForMatch(
   getBuffer: () => string,
@@ -54,13 +32,31 @@ async function waitForMatch(
   throw new Error(`Timed out waiting for pattern ${pattern} in output:\n${getBuffer()}`);
 }
 
-function stopChild(proc?: ChildProcess) {
-  if (!proc || proc.killed) return;
+async function startViteDevServer(
+  vitePort: number,
+  apiUrl: string
+): Promise<{ proc: ChildProcess; url: string }> {
+  const url = `http://127.0.0.1:${vitePort}`;
+  let stderr = '';
+  const proc = spawn(
+    process.execPath,
+    [VITE_BIN, '--host', '127.0.0.1', '--port', String(vitePort), '--bypass-lock'],
+    {
+      cwd: FRONTEND_DIR,
+      env: { ...process.env, NOONE_API_URL: apiUrl },
+      stdio: 'pipe',
+    }
+  );
+  proc.stderr?.on('data', (chunk) => {
+    stderr += chunk.toString('utf8');
+  });
   try {
-    proc.kill('SIGTERM');
-  } catch {
-    // ignore cleanup error
+    await waitForHTTPReady(`${url}/`, 20_000, () => proc.exitCode !== null, acceptAnyStatus);
+  } catch (err) {
+    await stopChildProcess(proc);
+    throw new Error(`${String(err)}\nvite stderr:\n${stderr}`, { cause: err });
   }
+  return { proc, url };
 }
 
 test.describe('Dev Browser Entry Workflow', () => {
@@ -70,22 +66,23 @@ test.describe('Dev Browser Entry Workflow', () => {
   let viteUrl: string;
   let debugUrl: string;
   let debugToken: string;
-  let desktopProc: ChildProcess;
-  let viteProc: ChildProcess;
+  let desktopProc: ChildProcess | null = null;
+  let viteProc: ChildProcess | null = null;
 
   test.beforeAll(async () => {
+    ensureDesktopBinary(DESKTOP_BIN);
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-dev-entry-e2e-'));
     wsDir = path.join(tmpDir, 'ws');
     fs.mkdirSync(wsDir, { recursive: true });
 
-    const apiPort = await getFreePort();
-    const vitePort = await getFreePort();
+    const apiPort = await allocateFreePort();
+    const vitePort = await allocateFreePort();
     apiUrl = `http://127.0.0.1:${apiPort}`;
     viteUrl = `http://127.0.0.1:${vitePort}`;
 
     let stdoutBuf = '';
     desktopProc = spawn(
-      BIN,
+      DESKTOP_BIN,
       [
         '-headless',
         '-workspace',
@@ -102,7 +99,12 @@ test.describe('Dev Browser Entry Workflow', () => {
       stdoutBuf += chunk.toString('utf8');
     });
 
-    await waitForHTTP(`${apiUrl}/api/workspace`);
+    await waitForHTTPReady(
+      `${apiUrl}/api/workspace`,
+      20_000,
+      () => desktopProc?.exitCode !== null,
+      acceptAnyStatus
+    );
     const urlMatch = await waitForMatch(
       () => stdoutBuf,
       /NoOne Dev Browser URL:\s+(http:\/\/127\.0\.0\.1:\d+\/#noone-dev-token=([0-9a-f]+))/
@@ -113,41 +115,17 @@ test.describe('Dev Browser Entry Workflow', () => {
 
     const appLogPath = path.join(wsDir, 'logs', 'app.log');
     if (fs.existsSync(appLogPath)) {
-      const logContent = fs.readFileSync(appLogPath, 'utf8');
-      expect(logContent).not.toContain(debugToken);
+      expect(fs.readFileSync(appLogPath, 'utf8')).not.toContain(debugToken);
     }
 
-    let viteStderr = '';
-    viteProc = spawn(
-      process.execPath,
-      [VITE_BIN, '--host', '127.0.0.1', '--port', String(vitePort), '--bypass-lock'],
-      {
-        cwd: FRONTEND_DIR,
-        env: {
-          ...process.env,
-          NOONE_API_URL: apiUrl,
-        },
-        stdio: 'pipe',
-      }
-    );
-    viteProc.stderr?.on('data', (chunk) => {
-      viteStderr += chunk.toString('utf8');
-    });
-    try {
-      await waitForHTTP(`${viteUrl}/`);
-    } catch (err) {
-      throw new Error(`${String(err)}\nvite stderr:\n${viteStderr}`, { cause: err });
-    }
+    const vite = await startViteDevServer(vitePort, apiUrl);
+    viteProc = vite.proc;
   });
 
-  test.afterAll(() => {
-    stopChild(viteProc);
-    stopChild(desktopProc);
-    try {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    } catch {
-      // ignore temp cleanup errors
-    }
+  test.afterAll(async () => {
+    await stopChildProcess(viteProc);
+    await stopChildProcess(desktopProc);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   test('direct Vite visit displays API, workspace, and session status and enters dev browser session', async ({
@@ -207,16 +185,15 @@ test.describe('Dev Browser Entry Workflow', () => {
     const nonDevDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-nondev-e2e-'));
     const nonDevWs = path.join(nonDevDir, 'ws');
     fs.mkdirSync(nonDevWs, { recursive: true });
-    const nonDevApiPort = await getFreePort();
-    const nonDevVitePort = await getFreePort();
+    const nonDevApiPort = await allocateFreePort();
+    const nonDevVitePort = await allocateFreePort();
     const nonDevApiUrl = `http://127.0.0.1:${nonDevApiPort}`;
-    const nonDevViteUrl = `http://127.0.0.1:${nonDevVitePort}`;
 
-    let nonDevDesktop: ChildProcess | undefined;
-    let nonDevVite: ChildProcess | undefined;
+    let nonDevDesktop: ChildProcess | null = null;
+    let nonDevVite: ChildProcess | null = null;
     try {
       nonDevDesktop = spawn(
-        BIN,
+        DESKTOP_BIN,
         [
           '-headless',
           '-workspace',
@@ -227,28 +204,17 @@ test.describe('Dev Browser Entry Workflow', () => {
         ],
         { stdio: 'pipe' }
       );
-      await waitForHTTP(`${nonDevApiUrl}/api/workspace`);
-
-      let nonDevViteStderr = '';
-      nonDevVite = spawn(
-        process.execPath,
-        [VITE_BIN, '--host', '127.0.0.1', '--port', String(nonDevVitePort), '--bypass-lock'],
-        {
-          cwd: FRONTEND_DIR,
-          env: { ...process.env, NOONE_API_URL: nonDevApiUrl },
-          stdio: 'pipe',
-        }
+      await waitForHTTPReady(
+        `${nonDevApiUrl}/api/workspace`,
+        20_000,
+        () => nonDevDesktop?.exitCode !== null,
+        acceptAnyStatus
       );
-      nonDevVite.stderr?.on('data', (chunk) => {
-        nonDevViteStderr += chunk.toString('utf8');
-      });
-      try {
-        await waitForHTTP(`${nonDevViteUrl}/`);
-      } catch (err) {
-        throw new Error(`${String(err)}\nvite stderr:\n${nonDevViteStderr}`, { cause: err });
-      }
 
-      await page.goto(nonDevViteUrl);
+      const vite = await startViteDevServer(nonDevVitePort, nonDevApiUrl);
+      nonDevVite = vite.proc;
+
+      await page.goto(vite.url);
       await expect(page.getByTestId('session-token-guide')).toBeVisible();
       await expect(page.getByTestId('session-status-api-url')).toHaveText(nonDevApiUrl);
       await expect(page.getByTestId('session-status-workspace')).toHaveText(nonDevWs);
@@ -263,13 +229,9 @@ test.describe('Dev Browser Entry Workflow', () => {
       });
       expect(status).toBe(401);
     } finally {
-      stopChild(nonDevVite);
-      stopChild(nonDevDesktop);
-      try {
-        fs.rmSync(nonDevDir, { recursive: true, force: true });
-      } catch {
-        // ignore cleanup error
-      }
+      await stopChildProcess(nonDevVite);
+      await stopChildProcess(nonDevDesktop);
+      fs.rmSync(nonDevDir, { recursive: true, force: true });
     }
   });
 });

@@ -207,11 +207,14 @@ func runShiroKeyMavenPackage(t *testing.T, mavenBin, projectDir string) {
 	}
 
 	configuredRepo := strings.TrimRight(strings.TrimSpace(os.Getenv(springMatrixMavenRepoEnv)), "/")
-	mirrorCandidates := make([]string, 0, 3)
+	var mirrorCandidates []string
 	if configuredRepo != "" {
-		mirrorCandidates = append(mirrorCandidates, configuredRepo, configuredRepo, configuredRepo)
+		mirrorCandidates = []string{configuredRepo}
+		if configuredRepo != fallbackMirrorURL {
+			mirrorCandidates = append(mirrorCandidates, fallbackMirrorURL)
+		}
 	} else {
-		mirrorCandidates = append(mirrorCandidates, "", fallbackMirrorURL, fallbackMirrorURL)
+		mirrorCandidates = []string{"", fallbackMirrorURL}
 	}
 
 	logDir := filepath.Join(projectDir, "target")
@@ -220,7 +223,7 @@ func runShiroKeyMavenPackage(t *testing.T, mavenBin, projectDir string) {
 	var lastErr error
 	for idx, mirrorURL := range mirrorCandidates {
 		if idx > 0 {
-			time.Sleep(time.Duration(idx) * 10 * time.Second)
+			time.Sleep(time.Duration(idx) * 2 * time.Second)
 		}
 		args := []string{
 			"--batch-mode",

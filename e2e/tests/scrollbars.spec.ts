@@ -807,10 +807,16 @@ conn.close()`,
 
     // Drag left catalog thumb to verify group position bubble
     const catThumb = catalogBarY.locator('[data-slot="scroll-thumb"]');
-    const catThumbBox = await catThumb.boundingBox();
     const catBarBox = await catalogBarY.boundingBox();
-    expect(catThumbBox).not.toBeNull();
     expect(catBarBox).not.toBeNull();
+    await expect
+      .poll(async () => {
+        const box = await catThumb.boundingBox();
+        return box ? box.y - catBarBox!.y : 0;
+      })
+      .toBeGreaterThan(20);
+    const catThumbBox = await catThumb.boundingBox();
+    expect(catThumbBox).not.toBeNull();
     await page.mouse.move(
       catThumbBox!.x + catThumbBox!.width / 2,
       catThumbBox!.y + catThumbBox!.height / 2

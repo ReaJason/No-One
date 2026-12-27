@@ -1,43 +1,31 @@
 import { expect, test } from '@playwright/test';
-import { spawn, type ChildProcess } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 
-import {
-  allocateFreePort,
-  startHeadlessServer,
-  stopChildProcess,
-  waitForHTTPReady,
-  type HeadlessServerHandle,
-} from './helpers/server';
 import { assertVisibleBadgesUnclipped } from './helpers/badgeAssertions';
-import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
+import { startSpawnedNodeTarget, type SpawnedNodeTarget } from './helpers/nodeMiddleware';
+import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
+import {
+  attachConsoleErrorCollector,
+  openGenerator,
+  selectWizardRuntime,
+} from './helpers/siteWizard';
 
 test.describe('Process Recognition Presets & ProcNet Fingerprinting E2E', () => {
   let server: HeadlessServerHandle;
-  let nodeProc: ChildProcess | null = null;
-  let nodeTmpDir = '';
+  let nodeTarget: SpawnedNodeTarget | null = null;
 
   test.beforeAll(async () => {
     server = await startHeadlessServer('noone-proc-tags-');
-    nodeTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-proc-tags-node-'));
   });
 
   test.afterAll(async () => {
-    await stopChildProcess(nodeProc);
-    if (nodeTmpDir) fs.rmSync(nodeTmpDir, { recursive: true, force: true });
+    await nodeTarget?.stop();
     if (server) await server.stop();
   });
 
   test('settings presets, live signature/heuristic tester, category filters, and live ProcNetView correlation', async ({
     page,
   }) => {
-    const consoleErrors: string[] = [];
-    page.on('pageerror', (e) => consoleErrors.push(e.message));
-    page.on('console', (m) => {
-      if (m.type() === 'error') consoleErrors.push(m.text());
-    });
+    const consoleErrors = attachConsoleErrorCollector(page);
 
     // 1. Verify Settings -> Process Tags upgraded presets, live tester, and category/search filters
     await page.goto(`${server.baseURL}/?tab=settings&settingsTab=process_tags`);
@@ -106,31 +94,16 @@ test.describe('Process Recognition Presets & ProcNet Fingerprinting E2E', () => 
     expect(previewRes.ok()).toBeTruthy();
     const previewBody = (await previewRes.json()) as { script: { content: string } };
 
-    const mwPath = path.join(nodeTmpDir, 'noone-middleware.js');
-    fs.writeFileSync(mwPath, previewBody.script.content, 'utf8');
-
-    const nodePort = await allocateFreePort();
-    const nodeEndpoint = `http://127.0.0.1:${nodePort}/`;
-    const srvPath = path.join(nodeTmpDir, 'server.js');
-    fs.writeFileSync(
-      srvPath,
-      `const http = require('node:http');
-const mw = require(${JSON.stringify(mwPath)});
-http.createServer((req, res) => mw(req, res, () => {
-  res.writeHead(200, { 'Content-Type': 'text/plain' });
-  res.end('ok');
-})).listen(${nodePort}, '127.0.0.1');
-`,
-      'utf8'
-    );
-    nodeProc = spawn(process.execPath, [srvPath, '--e2e-proc-tag-marker'], { stdio: 'pipe' });
-    await waitForHTTPReady(nodeEndpoint);
-    const targetPid = nodeProc.pid!;
+    nodeTarget = await startSpawnedNodeTarget(previewBody.script.content, {
+      prefix: 'noone-proc-tags-node-',
+      args: ['--e2e-proc-tag-marker'],
+    });
+    const targetPid = nodeTarget.pid;
 
     await page.getByTestId('generator-pair-site-btn').click();
     await expect(page.getByTestId('create-site-modal')).toBeVisible();
     await page.getByTestId('create-site-name').fill('ProcTags Live Node');
-    await page.getByTestId('create-site-endpoint').fill(nodeEndpoint);
+    await page.getByTestId('create-site-endpoint').fill(nodeTarget.url);
     await page.getByTestId('create-site-test-btn').click();
     await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 15_000 });
 

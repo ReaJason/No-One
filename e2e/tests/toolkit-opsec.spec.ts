@@ -1,43 +1,18 @@
 import { expect, test } from '@playwright/test';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
-import { loadNodeMiddleware } from './helpers/nodeMiddleware';
+import { prepareRealJavaGenDir } from './helpers/javagen';
+import { startInProcessNodeTarget } from './helpers/nodeMiddleware';
 import {
-  FRONTEND_DIST_DIR,
-  REPO_ROOT,
-  allocateFreePort,
-  ensureDesktopBinary,
+  createSessionClient,
   startHeadlessServer,
-  stopChildProcess,
-  waitForHTTPReady,
   type HeadlessServerHandle,
 } from './helpers/server';
 import { openGenerator, selectWizardRuntime, switchEditSiteTab } from './helpers/siteWizard';
 
-const REAL_JAVAGEN_DIR = path.join(REPO_ROOT, 'javagen-cli', 'build', 'javagen-dist');
-const JAVAGEN_DISTRIBUTION_TOOL = path.join(REPO_ROOT, 'scripts', 'javagen_distribution.py');
-
-function prepareRealJavaGenDir(): { dir: string; cleanup: () => void } | null {
-  if (!fs.existsSync(path.join(REAL_JAVAGEN_DIR, 'javagen-cli.jar'))) {
-    return null;
-  }
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-javagen-toolkit-'));
-  const dir = path.join(tmpDir, 'runtime');
-  execFileSync('python3', ['-I', JAVAGEN_DISTRIBUTION_TOOL, 'prepare', REPO_ROOT, dir], {
-    cwd: REPO_ROOT,
-    stdio: 'pipe',
-  });
-  return {
-    dir,
-    cleanup: () => fs.rmSync(tmpDir, { recursive: true, force: true }),
-  };
-}
-
-test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
+test.describe('OPSEC and Traffic Customizer E2E', () => {
   let server: HeadlessServerHandle;
 
   test.beforeEach(async () => {
@@ -53,23 +28,8 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
   test('OPSEC alerts fire in SiteWorkspaceWindow on executed requests, skip 400 rejections, and sync across windows', async ({
     browser,
   }) => {
-    let activeMiddleware:
-      | ((req: http.IncomingMessage, res: http.ServerResponse, next: () => void) => void)
-      | null = null;
-    const targetServer = http.createServer((req, res) => {
-      if (activeMiddleware) {
-        activeMiddleware(req, res, () => {
-          res.writeHead(404);
-          res.end('not handled');
-        });
-        return;
-      }
-      res.writeHead(503);
-      res.end('no middleware');
-    });
-    await new Promise<void>((resolve) => targetServer.listen(0, '127.0.0.1', () => resolve()));
-    const targetPort = (targetServer.address() as { port: number }).port;
-    const targetUrl = `http://127.0.0.1:${targetPort}/nnep`;
+    const target = await startInProcessNodeTarget({ pathname: '/nnep' });
+    const client = await createSessionClient(server.baseURL);
 
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const hubPage = await context.newPage();
@@ -89,11 +49,11 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       const previewResp = await previewPromise;
       expect(previewResp.ok()).toBeTruthy();
       const scriptContent: string = (await previewResp.json()).script.content;
-      activeMiddleware = loadNodeMiddleware(scriptContent);
+      target.setMiddlewareFromCode(scriptContent);
 
       await hubPage.getByTestId('generator-pair-site-btn').click();
       await hubPage.getByTestId('create-site-name').fill('OPSEC Node Target');
-      await hubPage.getByTestId('create-site-endpoint').fill(targetUrl);
+      await hubPage.getByTestId('create-site-endpoint').fill(target.url);
       await expect(hubPage.getByTestId('create-site-disable-opsec')).toHaveCount(0);
       await expect(hubPage.getByTestId('create-site-opsec-note')).toBeVisible({
         timeout: 15_000,
@@ -127,15 +87,10 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       expect(badHeader.opsec).toBeNull();
       await expect(sitePage.getByTestId('opsec-no-opsec-alert')).toHaveCount(0);
 
-      const readOpsecEnabled = async (target: typeof hubPage) =>
-        await target.evaluate(async () => {
-          const token =
-            document.querySelector('meta[name="noone-token"]')?.getAttribute('content') || '';
-          const res = await fetch('/api/opsec', {
-            headers: token ? { 'X-NoOne-Token': token } : {},
-          });
-          return (await res.json()).enabled as boolean;
-        });
+      const readOpsecEnabled = async () => {
+        const res = await client.json<{ enabled: boolean }>('GET', '/api/opsec');
+        return res.data.enabled;
+      };
 
       // OPSEC intercepts the first command before it reaches the target.
       const cmdInput = sitePage.getByTestId('terminal-cmd-input');
@@ -146,7 +101,7 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       await expect(blocked).toContainText('echo opsec_live_check');
       await expect(sitePage.getByTestId('terminal-entry')).toHaveCount(1);
       await expect(sitePage.getByTestId('opsec-no-opsec-alert')).toHaveCount(0);
-      expect(await readOpsecEnabled(hubPage)).toBe(true);
+      expect(await readOpsecEnabled()).toBe(true);
 
       // The warning's Disable OPSEC button turns the workspace setting off and reruns the command.
       const disableRespPromise = sitePage.waitForResponse(
@@ -158,7 +113,7 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       await expect(sitePage.getByTestId('terminal-opsec-warning')).toHaveCount(0);
       await expect(sitePage.getByTestId('terminal-entry')).toHaveCount(2, { timeout: 15_000 });
       await expect(sitePage.getByTestId('terminal-entry').nth(1)).toContainText('opsec_live_check');
-      expect(await readOpsecEnabled(hubPage)).toBe(false);
+      expect(await readOpsecEnabled()).toBe(false);
 
       // In-process runtime code (archive.pack) handles common operations without cmd.exec.
       const codeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-code-op-'));
@@ -212,28 +167,20 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       await expect(lastEntry).toContainText('NOONE_TEMPLATE_START');
       await expect(lastEntry).toContainText('NOONE_TEMPLATE_END');
       await expect
-        .poll(async () =>
-          sitePage.evaluate(async (siteId) => {
-            const token =
-              document.querySelector('meta[name="noone-token"]')?.getAttribute('content') || '';
-            const res = await fetch(`/api/sites/${encodeURIComponent(siteId)}/preferences`, {
-              headers: token ? { 'X-NoOne-Token': token } : {},
-            });
-            return (await res.json()).preferences?.terminal?.shell_path ?? '';
-          }, createdSiteId)
-        )
+        .poll(async () => {
+          const res = await client.json<{
+            preferences?: { terminal?: { shell_path?: string } };
+          }>('GET', `/api/sites/${encodeURIComponent(createdSiteId)}/preferences`);
+          return res.data.preferences?.terminal?.shell_path ?? '';
+        })
         .toBe('/bin/bash');
       await expect
-        .poll(async () =>
-          sitePage.evaluate(async (siteId) => {
-            const token =
-              document.querySelector('meta[name="noone-token"]')?.getAttribute('content') || '';
-            const res = await fetch(`/api/sites/${encodeURIComponent(siteId)}/preferences`, {
-              headers: token ? { 'X-NoOne-Token': token } : {},
-            });
-            return (await res.json()).preferences?.terminal?.command_template ?? '';
-          }, createdSiteId)
-        )
+        .poll(async () => {
+          const res = await client.json<{
+            preferences?: { terminal?: { command_template?: string } };
+          }>('GET', `/api/sites/${encodeURIComponent(createdSiteId)}/preferences`);
+          return res.data.preferences?.terminal?.command_template ?? '';
+        })
         .toBe(commandTemplate);
 
       // Re-enabling OPSEC in Settings syncs to the open SiteWorkspaceWindow via BroadcastChannel.
@@ -291,7 +238,7 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       await expect(sitePage.getByTestId('terminal-opsec-warning')).toHaveCount(0, {
         timeout: 10_000,
       });
-      expect(await readOpsecEnabled(hubPage)).toBe(false);
+      expect(await readOpsecEnabled()).toBe(false);
       await expect(hubPage.getByTestId('opsec-mode-switch')).toHaveAttribute(
         'aria-checked',
         'false'
@@ -304,7 +251,7 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       expect(consoleErrors).toEqual([]);
     } finally {
       await context.close();
-      await new Promise<void>((resolve) => targetServer.close(() => resolve()));
+      await target.stop();
     }
   });
 
@@ -330,13 +277,9 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
     await page.getByTestId('create-site-open-opsec-settings-btn').click();
     await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
     await expect(page.getByTestId('settings-view')).toBeVisible();
-    const enabled = await page.evaluate(async () => {
-      const token =
-        document.querySelector('meta[name="noone-token"]')?.getAttribute('content') || '';
-      const res = await fetch('/api/opsec', { headers: token ? { 'X-NoOne-Token': token } : {} });
-      return (await res.json()).enabled as boolean;
-    });
-    expect(enabled).toBe(true);
+    const client = await createSessionClient(server.baseURL);
+    const opsecStatus = await client.json<{ enabled: boolean }>('GET', '/api/opsec');
+    expect(opsecStatus.data.enabled).toBe(true);
     expect(consoleErrors).toEqual([]);
   });
 
@@ -381,41 +324,27 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
 
     expect(consoleErrors).toEqual([]);
   });
+});
 
+test.describe('Suo5 & File-to-Memory JavaGen E2E', () => {
   test('GeneratorView exposes Suo5 and File-to-Memory history while CreateSiteModal hides Suo5', async ({
     page,
   }) => {
-    const javagen = prepareRealJavaGenDir();
+    const javagen = prepareRealJavaGenDir('noone-e2e-javagen-toolkit-');
     test.skip(!javagen, 'javagen-cli/build/javagen-dist not built');
 
-    ensureDesktopBinary();
-    const httpPort = await allocateFreePort();
-    const mcpPort = await allocateFreePort();
-    const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-suo5-'));
-    const baseURL = `http://127.0.0.1:${httpPort}`;
-    const env: NodeJS.ProcessEnv = { ...process.env, NOONE_JAVAGEN_DIR: javagen!.dir };
-    delete env.MYGO_DEV;
-    delete env.MYGO_DEV_URL;
-    delete env.MYGO_ENV;
-    const proc: ChildProcess = spawn(
-      path.join(REPO_ROOT, 'bin', 'noone-desktop'),
-      [
-        '-headless',
-        '-static-dir',
-        FRONTEND_DIST_DIR,
-        '-workspace',
-        wsDir,
-        '-http-addr',
-        `127.0.0.1:${httpPort}`,
-        '-mcp-addr',
-        `127.0.0.1:${mcpPort}`,
-      ],
-      { cwd: REPO_ROOT, env, stdio: 'pipe' }
-    );
+    const javagenServer = await startHeadlessServer('noone-e2e-suo5-', {
+      keepOpsecEnabled: true,
+      env: {
+        NOONE_JAVAGEN_DIR: javagen!.dir,
+        MYGO_DEV: undefined,
+        MYGO_DEV_URL: undefined,
+        MYGO_ENV: undefined,
+      },
+    });
 
     try {
-      await waitForHTTPReady(`${baseURL}/api/workspace`);
-      await page.goto(baseURL);
+      await page.goto(javagenServer.baseURL);
 
       // GeneratorView DOES expose Suo5 selector and File-to-Memory appends history
       await openGenerator(page);
@@ -542,8 +471,7 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       await expect(page.getByTestId('javagen-advanced-form')).toBeVisible({ timeout: 15_000 });
       await expect(page.getByTestId('javagen-shell-tool')).toHaveCount(0);
     } finally {
-      await stopChildProcess(proc);
-      fs.rmSync(wsDir, { recursive: true, force: true });
+      await javagenServer.stop();
       javagen!.cleanup();
     }
   });

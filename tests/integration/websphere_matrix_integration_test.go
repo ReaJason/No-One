@@ -89,9 +89,10 @@ func waitWebSphereDeployMonitor(t *testing.T, ctx context.Context, ctr *javaMatr
 func startWebSphereMatrixContainer(t *testing.T, ctx context.Context, target javaMatrixTarget) *javaMatrixContainer {
 	t.Helper()
 	target.port = "9080/tcp"
+	warBytes := buildWebSphereBusinessWAR(t)
 	files := []testcontainers.ContainerFile{
 		{
-			Reader:            bytes.NewReader(buildWebSphereBusinessWAR(t)),
+			Reader:            bytes.NewReader(warBytes),
 			ContainerFilePath: "/work/" + webSphereAppName + ".war",
 			FileMode:          0o644,
 		},
@@ -114,7 +115,7 @@ func startWebSphereMatrixContainer(t *testing.T, ctx context.Context, target jav
 	})
 	monitored := waitWebSphereDeployMonitor(t, ctx, ctr)
 	if monitored {
-		if err := ctr.ctr.CopyToContainer(ctx, buildWebSphereBusinessWAR(t), webSphereDeployDir+"/"+webSphereAppName+".war", 0o644); err != nil {
+		if err := ctr.ctr.CopyToContainer(ctx, warBytes, webSphereDeployDir+"/"+webSphereAppName+".war", 0o644); err != nil {
 			t.Fatalf("copy WebSphere application into deployment monitor: %v\n%s", err, ctr.diagnostics())
 		}
 	} else {

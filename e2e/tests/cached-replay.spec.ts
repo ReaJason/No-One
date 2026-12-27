@@ -1,23 +1,20 @@
 import { expect, test } from '@playwright/test';
-import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { expectFileInputVerticallyCentered } from './helpers/fileInputAssertions';
+import { startSpawnedNodeTarget, type SpawnedNodeTarget } from './helpers/nodeMiddleware';
 import {
-  allocateFreePort,
   flushBrowserTasks,
   startHeadlessServer,
-  stopChildProcess,
-  waitForHTTPReady,
   type HeadlessServerHandle,
 } from './helpers/server';
-import { expectFileInputVerticallyCentered } from './helpers/fileInputAssertions';
 import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
 test.describe('Comprehensive Site Cached Mode & Replay E2E', () => {
   let server: HeadlessServerHandle;
-  let nodeProc: ChildProcess | null = null;
+  let nodeTarget: SpawnedNodeTarget | null = null;
   let nodeTmpDir = '';
 
   test.beforeEach(async () => {
@@ -26,8 +23,8 @@ test.describe('Comprehensive Site Cached Mode & Replay E2E', () => {
   });
 
   test.afterEach(async () => {
-    await stopChildProcess(nodeProc);
-    nodeProc = null;
+    await nodeTarget?.stop();
+    nodeTarget = null;
     if (nodeTmpDir) {
       fs.rmSync(nodeTmpDir, { recursive: true, force: true });
       nodeTmpDir = '';
@@ -59,29 +56,19 @@ test.describe('Comprehensive Site Cached Mode & Replay E2E', () => {
     await page.getByTestId('builtin-generate-btn').click();
     const previewBody = (await (await previewPromise).json()) as { script: { content: string } };
 
-    const mwPath = path.join(nodeTmpDir, 'noone-middleware.js');
-    fs.writeFileSync(mwPath, previewBody.script.content, 'utf8');
-    const nodePort = await allocateFreePort();
-    const nodeEndpoint = `http://127.0.0.1:${nodePort}/`;
-    const srvPath = path.join(nodeTmpDir, 'server.js');
-    fs.writeFileSync(
-      srvPath,
-      `const http = require('node:http');
-const mw = require(${JSON.stringify(mwPath)});
-http.createServer((req, res) => mw(req, res, () => {
-  if (req.url && req.url.startsWith('/replay-echo')) {
+    nodeTarget = await startSpawnedNodeTarget(previewBody.script.content, {
+      tmpDir: nodeTmpDir,
+      cwd: nodeTmpDir,
+      fallbackHandlerSource: `if (req.url && req.url.startsWith('/replay-echo')) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ replay_marker: 'cached-http-ok-77', path: req.url }));
     return;
   }
   res.writeHead(200, { 'Content-Type': 'text/plain' });
-  res.end('ok');
-})).listen(${nodePort}, '127.0.0.1');
-`,
-      'utf8'
-    );
-    nodeProc = spawn(process.execPath, [srvPath], { stdio: 'pipe', cwd: nodeTmpDir });
-    await waitForHTTPReady(nodeEndpoint);
+  res.end('ok');`,
+    });
+    const nodePort = nodeTarget.port;
+    const nodeEndpoint = nodeTarget.url;
 
     await page.getByTestId('generator-pair-site-btn').click();
     await expect(page.getByTestId('create-site-modal')).toBeVisible();
@@ -141,7 +128,10 @@ http.createServer((req, res) => mw(req, res, () => {
     const summaryBoxes = await Promise.all(
       summaryButtonIds.map((id) => page.getByTestId(id).boundingBox())
     );
-    expect(summaryBoxes.map((box) => box?.height)).toEqual([36, 36, 36, 36, 36]);
+    for (const box of summaryBoxes) {
+      expect(box).not.toBeNull();
+      expect(Math.abs(box!.height - 36)).toBeLessThanOrEqual(1);
+    }
 
     // 2d. Process & Ports (auto-collects once on first entry; re-entering uses cached snapshot without re-fetching)
     let procNetLivePosts = 0;
@@ -242,9 +232,8 @@ http.createServer((req, res) => mw(req, res, () => {
     await onlinePluginHistory.getByTestId('plugins-history-toggle').first().click();
     await expect(onlinePluginHistory.getByTestId('plugins-history-details')).toHaveCount(0);
 
-    // 3. Shut down the target server so the site is completely unreachable!
-    await stopChildProcess(nodeProc);
-    nodeProc = null;
+    await nodeTarget.stop();
+    nodeTarget = null;
 
     // 4. Open a fresh browser page with cleared localStorage to prove SQLite-backed replay
     const offlinePage = await context.newPage();

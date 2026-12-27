@@ -1,16 +1,13 @@
 package integration_test
 
 import (
-	"archive/zip"
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,8 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/moby/moby/api/types/container"
-	"github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	tclog "github.com/testcontainers/testcontainers-go/log"
@@ -135,21 +130,11 @@ type javaMatrixContainer struct {
 
 func buildJavaMatrixWAR(t *testing.T, entries map[string]string) []byte {
 	t.Helper()
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
+	raw := make(map[string][]byte, len(entries))
 	for name, content := range entries {
-		w, err := zw.Create(name)
-		if err != nil {
-			t.Fatalf("create WAR entry %s: %v", name, err)
-		}
-		if _, err := w.Write([]byte(content)); err != nil {
-			t.Fatalf("write WAR entry %s: %v", name, err)
-		}
+		raw[name] = []byte(content)
 	}
-	if err := zw.Close(); err != nil {
-		t.Fatalf("close WAR: %v", err)
-	}
-	return buf.Bytes()
+	return buildInMemoryZip(t, raw)
 }
 
 func javaMatrixEffectiveContainer(cfg javaMatrixSuiteConfig, target javaMatrixTarget) string {
@@ -332,10 +317,7 @@ func buildJavaMatrixTargetRuns(targets []javaMatrixTarget, defaultComponents []j
 }
 
 func javaMatrixTargetTimeout(componentCount int) time.Duration {
-	if componentCount <= 1 {
-		return javaMatrixTargetBaseTimeout
-	}
-	return javaMatrixTargetBaseTimeout + time.Duration(componentCount-1)*javaMatrixPerComponentBuffer
+	return matrixTargetTimeout(javaMatrixTargetBaseTimeout, javaMatrixPerComponentBuffer, componentCount)
 }
 
 func javaMatrixGateValue(baseGate, componentName string) string {
@@ -473,13 +455,11 @@ func resolveDockerDaemonHost(ctx context.Context) (host string, err error) {
 }
 
 func containerMatrixEnabled() bool {
-	v := strings.TrimSpace(os.Getenv(containerMatrixEnv))
-	return v == "1" || strings.EqualFold(v, "true")
+	return envBool(containerMatrixEnv)
 }
 
 func labLockHeld() bool {
-	v := strings.TrimSpace(os.Getenv(labLockHeldEnv))
-	return v == "1" || strings.EqualFold(v, "true")
+	return envBool(labLockHeldEnv)
 }
 
 func checkContainerMatrixGate() (skipReason string, err error) {
@@ -546,52 +526,6 @@ func javaMatrixRequireDocker(t *testing.T) {
 	}
 	if wantRemote && isLoopbackDockerHost(daemonHost) {
 		t.Fatalf("remote Docker host required (DOCKER_HOST=%q), refusing fallback to local host %q", configuredHost, daemonHost)
-	}
-}
-
-func javaMatrixRequireJavaGen(t *testing.T) {
-	t.Helper()
-	dir := locateJavaGenDir(t)
-	// Avoid t.Setenv on the parent test because Go forbids child t.Parallel() after t.Setenv.
-	if strings.TrimSpace(os.Getenv("NOONE_JAVAGEN_DIR")) == "" {
-		if err := os.Setenv("NOONE_JAVAGEN_DIR", dir); err != nil { //nolint:usetesting // parent test spawns t.Parallel() subtests, which Go forbids after t.Setenv
-			t.Fatalf("set NOONE_JAVAGEN_DIR: %v", err)
-		}
-		t.Cleanup(func() { _ = os.Unsetenv("NOONE_JAVAGEN_DIR") })
-	}
-	status := javagen.DefaultRunner().Status()
-	if !status.Available {
-		if requireLabMode() || containerMatrixEnabled() {
-			t.Fatalf("javagen runtime unavailable at %s: %s", dir, status.Reason)
-		}
-		t.Skipf("javagen runtime unavailable at %s: %s", dir, status.Reason)
-	}
-}
-
-func locateJavaGenDir(t *testing.T) string {
-	t.Helper()
-	if env := strings.TrimSpace(os.Getenv("NOONE_JAVAGEN_DIR")); env != "" {
-		if _, err := os.Stat(filepath.Join(env, "javagen-cli.jar")); err == nil {
-			return env
-		}
-	}
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	for dir := wd; ; {
-		candidate := filepath.Join(dir, "build", "javagen")
-		if _, err := os.Stat(filepath.Join(candidate, "javagen-cli.jar")); err == nil {
-			return candidate
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			if requireLabMode() || containerMatrixEnabled() {
-				t.Fatal("build/javagen/javagen-cli.jar not staged; run ./scripts/build-javagen.sh && ./scripts/build-jre.sh")
-			}
-			t.Skip("build/javagen/javagen-cli.jar not staged; run ./scripts/build-javagen.sh && ./scripts/build-jre.sh")
-		}
-		dir = parent
 	}
 }
 
@@ -685,17 +619,7 @@ func startJavaMatrixContainer(
 				},
 			},
 		}),
-	}
-	if daemonHost, err := resolveDockerDaemonHost(ctx); err == nil && isLoopbackDockerHost(daemonHost) {
-		// Local lab isolation boundary: bind dynamic host ports on loopback only.
-		opts = append(opts, testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
-			if hc.PortBindings == nil {
-				hc.PortBindings = network.PortMap{}
-			}
-			hc.PortBindings[network.MustParsePort(containerPort)] = []network.PortBinding{
-				{HostIP: netip.MustParseAddr("127.0.0.1")},
-			}
-		}))
+		withLoopbackPortBindings(containerPort),
 	}
 	if target.platform != "" {
 		opts = append(opts, testcontainers.WithImagePlatform(target.platform))
@@ -708,20 +632,9 @@ func startJavaMatrixContainer(
 		t.Fatalf("start %s: %v\n%s", target.image, err, readContainerLogs(ctr))
 	}
 
-	host, err := ctr.Host(ctx)
-	if err != nil {
-		t.Fatalf("resolve container host for %s: %v", target.image, err)
-	}
-	if host == "localhost" {
-		host = "127.0.0.1"
-	}
-	mappedPort, err := ctr.MappedPort(ctx, containerPort)
-	if err != nil {
-		t.Fatalf("resolve mapped port for %s: %v", target.image, err)
-	}
 	matrixContainer := &javaMatrixContainer{
 		ctr:          ctr,
-		baseURL:      fmt.Sprintf("http://%s:%s", host, mappedPort.Port()),
+		baseURL:      containerHTTPBaseURL(t, ctx, ctr, containerPort),
 		contextPath:  spec.contextPath,
 		deployDir:    spec.deployDir,
 		injectSubdir: spec.injectSubdir,
@@ -1036,7 +949,7 @@ func diagnosticRunDetail(t *testing.T, ctx context.Context, env *testEnv, siteID
 func runJavaContainerMatrix(t *testing.T, cfg javaMatrixSuiteConfig) {
 	t.Helper()
 	javaMatrixRequireDocker(t)
-	javaMatrixRequireJavaGen(t)
+	requireJavaGenRuntime(t)
 	concurrency := javaMatrixConcurrency(t, cfg.concurrencyEnv)
 	sem := make(chan struct{}, concurrency)
 	runs := buildJavaMatrixTargetRuns(cfg.targets, cfg.components)

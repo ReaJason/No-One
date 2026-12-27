@@ -5,15 +5,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
-	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"noone/internal/app"
 	"noone/internal/assets"
@@ -130,30 +126,6 @@ func integrationMinimalPE64() []byte {
 	return buf
 }
 
-func postJSONWebAPI(t *testing.T, ctx context.Context, url, token string, body any) (*http.Response, []byte) {
-	t.Helper()
-	raw, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("X-NoOne-Token", token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	respBytes, err := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return resp, respBytes
-}
-
 func countStagedHelperDirs(t *testing.T, dir string) int {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -195,53 +167,47 @@ func TestDotNetNativeEndToEndIntegration(t *testing.T) {
 		t.Fatalf("ConnectSite: %v\n%s", err, host.logs.String())
 	}
 
-	stagingDir := t.TempDir()
-	if resolved, rerr := filepath.EvalSymlinks(stagingDir); rerr == nil && resolved != "" {
-		stagingDir = resolved
-	}
+	stagingDir := canonicalTempDir(t)
 
-	// 1. WebAPI POST /api/sites/{id}/dotnet-native/probe
-	probeHTTP, probeBody := postJSONWebAPI(t, ctx, env.ts.URL+"/api/sites/"+site.ID+"/dotnet-native/probe", env.token, map[string]any{
+	probeStatus, probeHeaders, probeBody := postJSONWebAPI(t, ctx, env.ts.URL+"/api/sites/"+site.ID+"/dotnet-native/probe", env.token, map[string]any{
 		"staging_path":  stagingDir,
 		"verify_helper": true,
 	})
-	if probeHTTP.StatusCode != http.StatusOK {
-		t.Fatalf("WebAPI probe status=%d body=%s", probeHTTP.StatusCode, string(probeBody))
+	if probeStatus != http.StatusOK {
+		t.Fatalf("WebAPI probe status=%d body=%s", probeStatus, string(probeBody))
 	}
-	if probeHTTP.Header.Get(opsec.HeaderOpsec) != opsec.HeaderValueNoOpsec || probeHTTP.Header.Get(opsec.HeaderOpsecOperation) != opsec.OperationDotNetNativeRead {
-		t.Fatalf("unexpected WebAPI probe OPSEC headers: %v", probeHTTP.Header)
+	if probeHeaders.Get(opsec.HeaderOpsec) != opsec.HeaderValueNoOpsec || probeHeaders.Get(opsec.HeaderOpsecOperation) != opsec.OperationDotNetNativeRead {
+		t.Fatalf("unexpected WebAPI probe OPSEC headers: %v", probeHeaders)
 	}
 	if !strings.Contains(string(probeBody), "HELPER_OK") {
 		t.Fatalf("WebAPI probe response missing HELPER_OK: %s", string(probeBody))
 	}
 
-	// 2. WebAPI POST /api/sites/{id}/dotnet-native/shellcode (exit 42)
 	exit42 := integrationExit42Shellcode(hostArch)
-	scHTTP, scBody := postJSONWebAPI(t, ctx, env.ts.URL+"/api/sites/"+site.ID+"/dotnet-native/shellcode", env.token, map[string]any{
+	scStatus, scHeaders, scBody := postJSONWebAPI(t, ctx, env.ts.URL+"/api/sites/"+site.ID+"/dotnet-native/shellcode", env.token, map[string]any{
 		"payload_hex":   hex.EncodeToString(exit42),
 		"declared_os":   hostOS,
 		"declared_arch": hostArch,
 		"declared_bits": hostBits,
 		"staging_path":  stagingDir,
 	})
-	if scHTTP.StatusCode != http.StatusOK {
-		t.Fatalf("WebAPI shellcode status=%d body=%s", scHTTP.StatusCode, string(scBody))
+	if scStatus != http.StatusOK {
+		t.Fatalf("WebAPI shellcode status=%d body=%s", scStatus, string(scBody))
 	}
-	if scHTTP.Header.Get(opsec.HeaderOpsec) != opsec.HeaderValueNoOpsec || scHTTP.Header.Get(opsec.HeaderOpsecOperation) != opsec.OperationDotNetNativePay {
-		t.Fatalf("unexpected WebAPI shellcode OPSEC headers: %v", scHTTP.Header)
+	if scHeaders.Get(opsec.HeaderOpsec) != opsec.HeaderValueNoOpsec || scHeaders.Get(opsec.HeaderOpsecOperation) != opsec.OperationDotNetNativePay {
+		t.Fatalf("unexpected WebAPI shellcode OPSEC headers: %v", scHeaders)
 	}
 	if !strings.Contains(string(scBody), `"exit_code":"42"`) {
 		t.Fatalf("WebAPI shellcode missing exit_code=42: %s", string(scBody))
 	}
 
-	// 3. WebAPI POST /api/sites/{id}/dotnet-native/pe returns unsupported_platform on non-Windows.
 	if hostOS != "windows" {
-		peHTTP, peBody := postJSONWebAPI(t, ctx, env.ts.URL+"/api/sites/"+site.ID+"/dotnet-native/pe", env.token, map[string]any{
+		peStatus, _, peBody := postJSONWebAPI(t, ctx, env.ts.URL+"/api/sites/"+site.ID+"/dotnet-native/pe", env.token, map[string]any{
 			"payload_b64":  base64.StdEncoding.EncodeToString(integrationMinimalPE64()),
 			"staging_path": stagingDir,
 		})
-		if peHTTP.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(peBody), "unsupported_platform") {
-			t.Fatalf("WebAPI PE non-Windows status=%d body=%s, want 422 unsupported_platform", peHTTP.StatusCode, string(peBody))
+		if peStatus != http.StatusUnprocessableEntity || !strings.Contains(string(peBody), "unsupported_platform") {
+			t.Fatalf("WebAPI PE non-Windows status=%d body=%s, want 422 unsupported_platform", peStatus, string(peBody))
 		}
 	}
 
@@ -319,10 +285,7 @@ func TestDotNetNativeEndToEndIntegration(t *testing.T) {
 		if _, cerr := env.svc.ConnectSite(ctx, actor, monoSite.ID); cerr != nil {
 			t.Fatalf("ConnectSite(mono): %v\n%s", cerr, monoHost.logs.String())
 		}
-		monoStage := t.TempDir()
-		if resolved, rerr := filepath.EvalSymlinks(monoStage); rerr == nil && resolved != "" {
-			monoStage = resolved
-		}
+		monoStage := canonicalTempDir(t)
 		probeEnv, perr := env.svc.ProbeDotNetNative(ctx, actor, monoSite.ID, app.DotNetNativeProbeInput{
 			StagingPath:  monoStage,
 			VerifyHelper: true,

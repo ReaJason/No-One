@@ -3,19 +3,12 @@ package integration_test
 import (
 	"context"
 	"fmt"
-	"net"
-	"net/http"
-	"net/netip"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/moby/moby/api/types/container"
-	"github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
-	tclog "github.com/testcontainers/testcontainers-go/log"
-	"github.com/testcontainers/testcontainers-go/wait"
 
 	"noone/internal/app"
 	"noone/internal/comm/handshake"
@@ -148,12 +141,14 @@ func (c *dotnetAspNetCoreContainer) deployMiddleware(t *testing.T, ctx context.C
 		"dotnet build /opt/noone-dotnet/middleware/Middleware.csproj -c Release -p:MiddlewareSource=%s -o %s --nologo -v quiet && "+
 			"cp %s/NoOneMiddleware.dll /opt/noone-dotnet/deploy/NoOneMiddleware.dll.tmp && "+
 			"mv -f /opt/noone-dotnet/deploy/NoOneMiddleware.dll.tmp /opt/noone-dotnet/deploy/NoOneMiddleware.dll && "+
-			"(touch -d \"+%d seconds\" /opt/noone-dotnet/deploy/NoOneMiddleware.dll 2>/dev/null || touch /opt/noone-dotnet/deploy/NoOneMiddleware.dll)",
+			"(touch -d \"+%d seconds\" /opt/noone-dotnet/deploy/NoOneMiddleware.dll 2>/dev/null && echo NOONE_TOUCH_OK || (touch /opt/noone-dotnet/deploy/NoOneMiddleware.dll && echo NOONE_TOUCH_FALLBACK))",
 		srcPath, outDir, outDir, c.seq+1,
 	)
-	dotnetExecInContainer(t, ctx, c.ctr, "sh", "-c", buildCmd)
-	// Ensure second-granularity mtime differences are visible to ResolveDeployedHandler.
-	time.Sleep(1100 * time.Millisecond)
+	out := dotnetExecInContainer(t, ctx, c.ctr, "sh", "-c", buildCmd)
+	if !strings.Contains(out, "NOONE_TOUCH_OK") {
+		// BusyBox touch without -d falls back to current second granularity; sleep past the second boundary.
+		time.Sleep(1100 * time.Millisecond)
+	}
 }
 
 func startDotNetAspNetCoreContainer(t *testing.T, ctx context.Context, target dotnetAspNetCoreTarget) *dotnetAspNetCoreContainer {
@@ -163,117 +158,40 @@ func startDotNetAspNetCoreContainer(t *testing.T, ctx context.Context, target do
 	df := strings.ReplaceAll(dfRaw, "${SDK_IMAGE}", target.image)
 	df = strings.ReplaceAll(df, "${TFM}", target.tfm)
 
-	archive, tag := dotnetBuildContextArchive(t, df, map[string][]byte{
-		"Host.csproj":       dotnetReadTestdataFile(t, root, "Host.csproj"),
-		"Middleware.csproj": dotnetReadTestdataFile(t, root, "Middleware.csproj"),
-		"Program.cs":        dotnetReadTestdataFile(t, root, "Program.cs"),
-	})
-	req := testcontainers.ContainerRequest{
-		FromDockerfile: testcontainers.FromDockerfile{
-			ContextArchive: archive,
-			Dockerfile:     "Dockerfile",
-			Repo:           "noone-dotnet-aspnetcore-matrix",
-			Tag:            tag,
-			KeepImage:      true,
-			BuildLogWriter: os.Stderr,
+	ctr, baseURL := startDotNetMatrixContainer(
+		t,
+		ctx,
+		fmt.Sprintf("ASP.NET Core %s (%s)", target.version, target.image),
+		"noone-dotnet-aspnetcore-matrix",
+		df,
+		map[string][]byte{
+			"Host.csproj":       dotnetReadTestdataFile(t, root, "Host.csproj"),
+			"Middleware.csproj": dotnetReadTestdataFile(t, root, "Middleware.csproj"),
+			"Program.cs":        dotnetReadTestdataFile(t, root, "Program.cs"),
 		},
-		ExposedPorts: []string{dotnetMatrixPort},
-		Env: map[string]string{
-			"SERVICE_NAME": "dotnet-matrix-" + target.version,
-		},
-		WaitingFor: wait.ForHTTP(dotnetMatrixBusinessPath).
-			WithPort(dotnetMatrixPort).
-			WithForcedIPv4LocalHost().
-			WithStatusCodeMatcher(func(code int) bool { return code == http.StatusOK }).
-			WithResponseMatcher(javaMatrixBusinessResponseOK).
-			WithPollInterval(time.Second).
-			WithStartupTimeout(dotnetMatrixStartWait),
-		Labels: map[string]string{"org.noone.test.scope": "dotnet-aspnetcore-matrix"},
-	}
-	opts := []testcontainers.ContainerCustomizer{
-		testcontainers.WithLogger(tclog.TestLogger(t)),
-		testcontainers.CustomizeRequest(testcontainers.GenericContainerRequest{ContainerRequest: req}),
-	}
-	if daemonHost, err := resolveDockerDaemonHost(ctx); err == nil && isLoopbackDockerHost(daemonHost) {
-		opts = append(opts, testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
-			if hc.PortBindings == nil {
-				hc.PortBindings = network.PortMap{}
-			}
-			hc.PortBindings[network.MustParsePort(dotnetMatrixPort)] = []network.PortBinding{
-				{HostIP: netip.MustParseAddr("127.0.0.1")},
-			}
-		}))
-	}
-
-	ctr, err := testcontainers.Run(ctx, "", opts...)
-	testcontainers.CleanupContainer(t, ctr)
-	if err != nil {
-		t.Fatalf("start ASP.NET Core %s (%s): %v\n%s", target.version, target.image, err, readContainerLogs(ctr))
-	}
-	host, err := ctr.Host(ctx)
-	if err != nil {
-		t.Fatalf("resolve host for %s: %v", target.version, err)
-	}
-	if host == "localhost" {
-		host = "127.0.0.1"
-	}
-	port, err := ctr.MappedPort(ctx, dotnetMatrixPort)
-	if err != nil {
-		t.Fatalf("resolve port for %s: %v", target.version, err)
-	}
-	return &dotnetAspNetCoreContainer{
-		ctr:     ctr,
-		baseURL: fmt.Sprintf("http://%s", net.JoinHostPort(host, port.Port())),
-	}
+		map[string]string{"SERVICE_NAME": "dotnet-matrix-" + target.version},
+		"dotnet-aspnetcore-matrix",
+	)
+	return &dotnetAspNetCoreContainer{ctr: ctr, baseURL: baseURL}
 }
 
 func filterDotNetAspNetCoreTargets(targets []dotnetAspNetCoreTarget, filter string) []dotnetAspNetCoreTarget {
-	if filter == "" {
-		return append([]dotnetAspNetCoreTarget(nil), targets...)
-	}
-	var matched []dotnetAspNetCoreTarget
-	for _, target := range targets {
-		if strings.Contains(target.version, filter) || strings.Contains(target.image, filter) {
-			matched = append(matched, target)
-		}
-	}
-	return matched
+	return filterDotNetMatrixTargets(targets, filter, func(target dotnetAspNetCoreTarget) (string, string) {
+		return target.version, target.image
+	})
 }
 
 func TestDotNetAspNetCoreMatrix(t *testing.T) {
-	javaMatrixRequireDocker(t)
-	concurrency := javaMatrixConcurrency(t, dotnetMatrixConcurrencyEnv)
-	sem := make(chan struct{}, concurrency)
 	filter := strings.TrimSpace(os.Getenv(dotnetMatrixFilterEnv))
 	targets := filterDotNetAspNetCoreTargets(dotnetAspNetCoreTargets, filter)
 	if len(targets) == 0 {
 		t.Fatalf("no ASP.NET Core matrix targets match %s=%q", dotnetMatrixFilterEnv, filter)
 	}
-	var maxTargetTimeout time.Duration
-	for _, target := range targets {
-		scenarios := 3
-		if target.fullPlugins {
-			scenarios++
-		}
-		maxTargetTimeout = max(maxTargetTimeout, dotnetMatrixTargetTimeout(scenarios))
-	}
-	requireContainerMatrixTimeoutBudget(t, maxTargetTimeout)
-
-	for _, target := range targets {
-		t.Run(target.version, func(t *testing.T) {
-			if concurrency > 1 {
-				t.Parallel()
-			}
-			sem <- struct{}{}
-			t.Cleanup(func() { <-sem })
-
-			scenarios := 3
-			if target.fullPlugins {
-				scenarios++
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), dotnetMatrixTargetTimeout(scenarios))
-			defer cancel()
-
+	runDotNetMatrixTargets(
+		t,
+		targets,
+		func(target dotnetAspNetCoreTarget) (string, bool) { return target.version, target.fullPlugins },
+		func(t *testing.T, ctx context.Context, target dotnetAspNetCoreTarget) {
 			ctr := startDotNetAspNetCoreContainer(t, ctx, target)
 			expect := ctr.expectationFor(target)
 			logsFn := func() string { return readContainerLogs(ctr.ctr) }
@@ -296,8 +214,8 @@ func TestDotNetAspNetCoreMatrix(t *testing.T) {
 					runDotNetAspNetCoreScenario(t, ctx, ctr, target, expect, nil, "", true, logsFn)
 				})
 			}
-		})
-	}
+		},
+	)
 }
 
 func runDotNetAspNetCoreScenario(

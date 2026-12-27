@@ -784,6 +784,7 @@ jobs:
             tests/http-download.spec.ts \
             tests/java-code-exec.spec.ts \
             tests/java-inspector.spec.ts \
+            tests/javagen-ui.spec.ts \
             tests/plugin-archive-system.spec.ts \
             tests/process-tags.spec.ts \
             tests/scrollbars.spec.ts \

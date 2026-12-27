@@ -15,16 +15,16 @@ import (
 )
 
 type pluginMatrixSpec struct {
-	runtime          string
-	targetOS         string
-	variantMapFile   string
-	variantMapNames  []string
-	suiteFile        string
-	suiteFunc        string
-	lifecycleFunc    string
-	apcuEdgeFile     string
-	apcuEdgeFunc     string
-	apcuHelperPrefix string
+	runtime            string
+	targetOS           string
+	variantMapFile     string
+	variantMapNames    []string
+	suiteFile          string
+	suiteFunc          string
+	lifecycleFunc      string
+	apcuEdgeFile       string
+	apcuEdgeFunc       string
+	apcuHelperPrefixes []string
 }
 
 var fullPluginMatrixSpecs = []pluginMatrixSpec{
@@ -55,15 +55,15 @@ var fullPluginMatrixSpecs = []pluginMatrixSpec{
 		lifecycleFunc:   "assertNodeMatrixPluginLifecycle",
 	},
 	{
-		runtime:          "php",
-		variantMapFile:   "tests/integration/php_matrix_helpers_test.go",
-		variantMapNames:  []string{"php53PluginVariants", "php80LinuxPluginVariants"},
-		suiteFile:        "tests/integration/php_plugin_matrix_helpers_test.go",
-		suiteFunc:        "runPHPMatrixFullPluginsSuite",
-		lifecycleFunc:    "assertPHPMatrixPluginLifecycle",
-		apcuEdgeFile:     "tests/integration/php_sapi_matrix_integration_test.go",
-		apcuEdgeFunc:     "runPHPEdgeAPCuSharedCache",
-		apcuHelperPrefix: "assertPHPMatrix",
+		runtime:            "php",
+		variantMapFile:     "tests/integration/php_matrix_helpers_test.go",
+		variantMapNames:    []string{"php53PluginVariants", "php80LinuxPluginVariants"},
+		suiteFile:          "tests/integration/php_plugin_matrix_helpers_test.go",
+		suiteFunc:          "runPHPMatrixFullPluginsSuite",
+		lifecycleFunc:      "assertPHPMatrixPluginLifecycle",
+		apcuEdgeFile:       "tests/integration/php_sapi_matrix_integration_test.go",
+		apcuEdgeFunc:       "runPHPEdgeAPCuSharedCache",
+		apcuHelperPrefixes: []string{"assertPHPMatrix", "assertMatrix"},
 	},
 }
 
@@ -180,14 +180,15 @@ func TestBuiltinPluginsCoveredByFullPluginIntegrationSuites(t *testing.T) {
 				}
 			}
 
-			// 4. PHP APCu shared-cache scenario exercises the exact same assertPHPMatrix* action helpers as the full suite.
+			// 4. PHP APCu shared-cache scenario exercises the exact same action helpers as the full suite.
 			if matrix.apcuEdgeFile != "" {
-				suiteHelpers := collectCalledFuncNamesWithPrefix(suiteFn, matrix.apcuHelperPrefix)
+				suiteHelpers := collectCalledFuncNamesWithPrefixes(suiteFn, matrix.apcuHelperPrefixes)
 				edgeFile := parseGoFile(t, filepath.Join(root, filepath.FromSlash(matrix.apcuEdgeFile)))
 				edgeFn := findFuncDecl(t, edgeFile, matrix.apcuEdgeFunc, matrix.apcuEdgeFile)
-				edgeHelpers := collectCalledFuncNamesWithPrefix(edgeFn, matrix.apcuHelperPrefix)
+				edgeHelpers := collectCalledFuncNamesWithPrefixes(edgeFn, matrix.apcuHelperPrefixes)
 				for _, helper := range suiteHelpers {
-					if helper == "assertPHPMatrixPluginDiag" {
+					switch helper {
+					case "assertPHPMatrixPluginDiag", "assertMatrixPluginDispatch", "assertPHPMatrixPluginDispatch":
 						continue
 					}
 					if !slices.Contains(edgeHelpers, helper) {
@@ -471,7 +472,7 @@ func collectReferencedPluginIDs(fn *ast.FuncDecl, pluginConstToID map[string]str
 	return refs
 }
 
-func collectCalledFuncNamesWithPrefix(fn *ast.FuncDecl, prefix string) []string {
+func collectCalledFuncNamesWithPrefixes(fn *ast.FuncDecl, prefixes []string) []string {
 	seen := make(map[string]bool)
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -479,8 +480,14 @@ func collectCalledFuncNamesWithPrefix(fn *ast.FuncDecl, prefix string) []string 
 			return true
 		}
 		ident, ok := call.Fun.(*ast.Ident)
-		if ok && strings.HasPrefix(ident.Name, prefix) {
-			seen[ident.Name] = true
+		if !ok {
+			return true
+		}
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(ident.Name, prefix) {
+				seen[ident.Name] = true
+				break
+			}
 		}
 		return true
 	})

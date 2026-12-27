@@ -22,7 +22,7 @@ func testHTTPDownloadProbeAndRedirects(
 	fixture := newHTTPDownloadFixture(t)
 
 	for _, path := range []string{"/head-not-supported", "/head-not-implemented"} {
-		response := session.call(map[string]string{
+		response := session.Call(map[string]string{
 			"action": "probe",
 			"url":    fixture.httpSrv.URL + path,
 		})
@@ -34,7 +34,7 @@ func testHTTPDownloadProbeAndRedirects(
 	}
 
 	sameMarker := "same-origin-" + runtimeCase.name
-	sameResponse := session.call(map[string]string{
+	sameResponse := session.Call(map[string]string{
 		"action": "probe",
 		"url":    fixture.httpSrv.URL + "/redirect-same",
 		"headers": strings.Join([]string{
@@ -50,7 +50,7 @@ func testHTTPDownloadProbeAndRedirects(
 	})
 
 	crossMarker := "cross-origin-" + runtimeCase.name
-	crossResponse := session.call(map[string]string{
+	crossResponse := session.Call(map[string]string{
 		"action": "probe",
 		"url":    fixture.httpSrv.URL + "/redirect-cross",
 		"headers": strings.Join([]string{
@@ -69,7 +69,7 @@ func testHTTPDownloadProbeAndRedirects(
 		t.Fatalf("%s probe redirect chain missing cross-origin target: %s", runtimeCase.name, crossResponse["redirects_json"])
 	}
 
-	noFollow := session.call(map[string]string{
+	noFollow := session.Call(map[string]string{
 		"action":           "probe",
 		"url":              fixture.httpSrv.URL + "/redirect-same",
 		"follow_redirects": "0",
@@ -80,20 +80,20 @@ func testHTTPDownloadProbeAndRedirects(
 		t.Fatalf("%s probe no-follow response missing Location header: %s", runtimeCase.name, noFollow["headers_json"])
 	}
 
-	loop := session.call(map[string]string{
+	loop := session.Call(map[string]string{
 		"action": "probe",
 		"url":    fixture.httpSrv.URL + "/redirect-loop",
 	})
 	requireHTTPDownloadError(t, loop, "redirect_limit_exceeded")
 
-	notFound := session.call(map[string]string{
+	notFound := session.Call(map[string]string{
 		"action": "probe",
 		"url":    fixture.httpSrv.URL + "/status404",
 	})
 	requireHTTPDownloadError(t, notFound, "http_status_error")
 	requireHTTPDownloadField(t, notFound, "http_status", "404")
 
-	reservedHeader := session.call(map[string]string{
+	reservedHeader := session.Call(map[string]string{
 		"action":  "probe",
 		"url":     fixture.httpSrv.URL + "/payload",
 		"headers": "Range: bytes=0-1",
@@ -101,7 +101,7 @@ func testHTTPDownloadProbeAndRedirects(
 	requireHTTPDownloadError(t, reservedHeader, "invalid_argument")
 
 	userinfoURL := "http://" + "user" + ":" + "pass@" + strings.TrimPrefix(fixture.httpSrv.URL, "http://") + "/payload"
-	requireHTTPDownloadError(t, session.call(map[string]string{
+	requireHTTPDownloadError(t, session.Call(map[string]string{
 		"action": "probe",
 		"url":    userinfoURL,
 	}), "invalid_argument")
@@ -169,7 +169,7 @@ func testHTTPDownloadResponseFramingAndTimeout(
 	}
 
 	stallDest := filepath.Join(workDir, "stall.bin")
-	stalled := session.call(map[string]string{
+	stalled := session.Call(map[string]string{
 		"action":          "start",
 		"task_id":         "stall-timeout",
 		"url":             fixture.httpSrv.URL + "/stall",

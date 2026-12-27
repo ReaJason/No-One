@@ -1,14 +1,20 @@
-import { expect, test, type Download, type Page } from '@playwright/test';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { expect, test, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import {
+  CONNECTOR_NET8_DLL,
+  runDotNetBuild,
+  spawnDotNetHostReady,
+  type RunningDotNetHost,
+} from './helpers/dotnetTarget';
+import { readDownloadBuffer } from './helpers/downloads';
+import {
+  createSessionClient,
   flushBrowserTasks,
   REPO_ROOT,
   startHeadlessServer,
-  stopChildProcess,
   type HeadlessServerHandle,
 } from './helpers/server';
 import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
@@ -19,13 +25,6 @@ const HOST_FIXTURE_DIR = path.join(
   'tests',
   'fixtures',
   'dotnetgen-container-host'
-);
-const MODERN_CONNECTOR_PATH = path.join(
-  REPO_ROOT,
-  'internal',
-  'assets',
-  'dist',
-  'NoOneConnector_net8.dll'
 );
 const HOST_NAMESPACE = 'DotNetContainerHostApp.Generated';
 const HOST_CLASS_NAME = 'DotNetGeneratedMiddleware';
@@ -51,51 +50,7 @@ interface BuiltHost {
   dllPath: string;
 }
 
-interface RunningHost {
-  baseURL: string;
-  proc: ChildProcess;
-  stop: () => Promise<void>;
-}
-
 let server: HeadlessServerHandle | null = null;
-
-function readDownload(download: Download): Promise<Buffer> {
-  return (async () => {
-    const downloadPath = await download.path();
-    if (downloadPath) return fs.readFileSync(downloadPath);
-    const stream = await download.createReadStream();
-    if (!stream) throw new Error('download stream unavailable');
-    const chunks: Buffer[] = [];
-    for await (const chunk of stream) {
-      chunks.push(Buffer.from(chunk));
-    }
-    return Buffer.concat(chunks);
-  })();
-}
-
-function runDotNetBuild(projectPath: string, outputDir: string, workDir: string): void {
-  try {
-    execFileSync(
-      'dotnet',
-      ['build', projectPath, '-c', 'Release', '-o', outputDir, '--nologo', '-v', 'quiet'],
-      {
-        cwd: workDir,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 180_000,
-      }
-    );
-  } catch (error) {
-    const execErr = error as { stdout?: string | Buffer; stderr?: string | Buffer };
-    const formatStream = (value: string | Buffer | undefined): string =>
-      typeof value === 'string' ? value : Buffer.isBuffer(value) ? value.toString('utf8') : '';
-    const details =
-      error instanceof Error
-        ? [error.message, formatStream(execErr.stdout), formatStream(execErr.stderr)]
-        : [String(error)];
-    throw new Error(`dotnet build failed\n${details.join('\n')}`, { cause: error });
-  }
-}
 
 function extractHexConstant(source: string, name: string): string {
   const match = source.match(new RegExp(`const\\s+string\\s+${name}\\s*=\\s*"([0-9a-fA-F]+)"`));
@@ -119,11 +74,8 @@ function buildRealHost(artifacts: GeneratedArtifact[]): BuiltHost {
     fs.copyFileSync(path.join(HOST_FIXTURE_DIR, 'Program.cs'), path.join(workDir, 'Program.cs'));
     fs.writeFileSync(path.join(workDir, singleSource.filename), singleSource.content, 'utf8');
     const outputDir = path.join(workDir, 'out');
-    runDotNetBuild(path.join(workDir, 'DotNetContainerHost.csproj'), outputDir, workDir);
-    fs.copyFileSync(
-      MODERN_CONNECTOR_PATH,
-      path.join(outputDir, path.basename(MODERN_CONNECTOR_PATH))
-    );
+    runDotNetBuild('dotnet', path.join(workDir, 'DotNetContainerHost.csproj'), outputDir, workDir);
+    fs.copyFileSync(CONNECTOR_NET8_DLL, path.join(outputDir, path.basename(CONNECTOR_NET8_DLL)));
     return {
       workDir,
       dllPath: path.join(outputDir, 'DotNetContainerHost.dll'),
@@ -134,72 +86,15 @@ function buildRealHost(artifacts: GeneratedArtifact[]): BuiltHost {
   }
 }
 
-async function startRealHost(
+function startRealHost(
   dllPath: string,
   pskHex: string,
   siteBaseIDHex: string
-): Promise<RunningHost> {
-  const proc = spawn('dotnet', [dllPath], {
-    env: {
-      ...process.env,
-      NOONE_PSK_HEX: pskHex,
-      NOONE_SITE_BASE_ID_HEX: siteBaseIDHex,
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
+): Promise<RunningDotNetHost> {
+  return spawnDotNetHostReady('dotnet', dllPath, {
+    NOONE_PSK_HEX: pskHex,
+    NOONE_SITE_BASE_ID_HEX: siteBaseIDHex,
   });
-  let logs = '';
-  const baseURL = await new Promise<string>((resolve, reject) => {
-    let settled = false;
-    let buffered = '';
-    const finish = (error: Error | null, value?: string) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (error) {
-        reject(error);
-        return;
-      }
-      resolve(value || '');
-    };
-    const timer = setTimeout(() => {
-      finish(new Error(`ASP.NET Core host did not become ready\n${logs}`));
-    }, 45_000);
-    const consume = (chunk: Buffer, inspect: boolean) => {
-      const text = chunk.toString('utf8');
-      logs += text;
-      if (!inspect) return;
-      buffered += text;
-      let newline = buffered.indexOf('\n');
-      while (newline >= 0) {
-        const line = buffered.slice(0, newline).replace(/\r$/, '');
-        buffered = buffered.slice(newline + 1);
-        if (line.startsWith('READY:')) {
-          finish(null, line.slice('READY:'.length).trim());
-          return;
-        }
-        newline = buffered.indexOf('\n');
-      }
-    };
-    proc.stdout?.on('data', (chunk: Buffer) => consume(chunk, true));
-    proc.stderr?.on('data', (chunk: Buffer) => consume(chunk, false));
-    proc.once('error', (error) =>
-      finish(new Error(`failed to start ASP.NET Core host: ${error.message}`))
-    );
-    proc.once('exit', (code, signal) =>
-      finish(
-        new Error(`ASP.NET Core host exited before READY (code=${code}, signal=${signal})\n${logs}`)
-      )
-    );
-  }).catch(async (error) => {
-    await stopChildProcess(proc);
-    throw error;
-  });
-
-  return {
-    baseURL,
-    proc,
-    stop: () => stopChildProcess(proc),
-  };
 }
 
 function dotnetRow(page: Page, name: string) {
@@ -221,7 +116,7 @@ test('advanced .NET generator and live container management end to end', async (
 }) => {
   test.setTimeout(240_000);
 
-  let host: RunningHost | null = null;
+  let host: RunningDotNetHost | null = null;
   let hostWorkDir = '';
   try {
     await page.goto(server!.baseURL);
@@ -387,7 +282,7 @@ test('advanced .NET generator and live container management end to end', async (
       page.getByTestId('create-site-download-script').click(),
     ]);
     expect(download.suggestedFilename()).toBe(singleArtifact.filename);
-    expect((await readDownload(download)).toString('utf8')).toBe(singleArtifact.content);
+    expect((await readDownloadBuffer(download)).toString('utf8')).toBe(singleArtifact.content);
 
     await page.getByTestId('generator-history-toggle-btn').click();
     await expect(page.getByTestId(`generator-history-dotnetgen-${savedHistory.id}`)).toBeVisible();
@@ -536,41 +431,20 @@ test('advanced .NET generator and live container management end to end', async (
       startupFilterRow.getByTestId('dotnet-container-remove-startup_filter')
     ).toBeDisabled();
 
-    const directRemove = await sitePage.evaluate(
-      async ({ targetSiteId, endpointId }) => {
-        const token =
-          document.querySelector('meta[name="noone-token"]')?.getAttribute('content')?.trim() ||
-          (
-            window as unknown as {
-              __NOONE__?: { token?: string };
-            }
-          ).__NOONE__?.token ||
-          '';
-        const response = await fetch(`/api/sites/${targetSiteId}/dotnet-container/remove`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-NoOne-Token': token,
-          },
-          body: JSON.stringify({
-            type: 'endpoint',
-            application_path: '/',
-            route_pattern: 'api/mutable',
-            name: 'MutableEndpoint',
-            force: true,
-          }),
-        });
-        return {
-          status: response.status,
-          body: await response.json(),
-          endpointId,
-        };
-      },
-      { targetSiteId: siteId, endpointId: 'MutableEndpoint' }
+    const client = await createSessionClient(server!.baseURL);
+    const directRemove = await client.json<{ removed?: boolean }>(
+      'POST',
+      `/api/sites/${siteId}/dotnet-container/remove`,
+      {
+        type: 'endpoint',
+        application_path: '/',
+        route_pattern: 'api/mutable',
+        name: 'MutableEndpoint',
+        force: true,
+      }
     );
     expect(directRemove.status).toBe(200);
-    expect(directRemove.body.removed).toBeTruthy();
-    expect(directRemove.endpointId).toBe('MutableEndpoint');
+    expect(directRemove.data.removed).toBeTruthy();
 
     await dotnetRow(sitePage, 'MutableEndpoint')
       .getByTestId('dotnet-container-remove-endpoint')

@@ -5,13 +5,9 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
-import { loadNodeMiddleware as compileNodeMiddleware } from './helpers/nodeMiddleware';
+import { startInProcessNodeTarget, type InProcessNodeTarget } from './helpers/nodeMiddleware';
 import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
 import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
-
-function loadNodeMiddleware(code: string) {
-  return compileNodeMiddleware(code, 'noone-http-download-middleware.js');
-}
 
 function patternBuffer(size: number, seed: number): Buffer {
   const data = Buffer.alloc(size);
@@ -113,11 +109,8 @@ function serveArtifact(
 
 test.describe('net.http_download workbench E2E', () => {
   let server: HeadlessServerHandle;
-  let targetServer: http.Server;
+  let nodeTarget: InProcessNodeTarget;
   let artifactServer: http.Server;
-  let activeMiddleware:
-    | ((req: http.IncomingMessage, res: http.ServerResponse, next: () => void) => void)
-    | null = null;
   let artifactState!: ArtifactState;
   let artifactBase = '';
   let rootDir = '';
@@ -133,17 +126,7 @@ test.describe('net.http_download workbench E2E', () => {
       slowResponse: null,
       flakyRangeStarts: [],
     };
-    targetServer = http.createServer((req, res) => {
-      if (activeMiddleware) {
-        activeMiddleware(req, res, () => {
-          res.writeHead(404);
-          res.end('not handled');
-        });
-        return;
-      }
-      res.writeHead(503);
-      res.end('no middleware');
-    });
+    nodeTarget = await startInProcessNodeTarget({ pathname: '/nnep' });
     artifactServer = http.createServer((req, res) => {
       const pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname;
       if (pathname === '/redirect.bin') {
@@ -185,7 +168,6 @@ test.describe('net.http_download workbench E2E', () => {
       res.writeHead(404);
       res.end('missing artifact');
     });
-    await new Promise<void>((resolve) => targetServer.listen(0, '127.0.0.1', () => resolve()));
     await new Promise<void>((resolve) => artifactServer.listen(0, '127.0.0.1', () => resolve()));
     const artifactPort = (artifactServer.address() as { port: number }).port;
     artifactBase = `http://127.0.0.1:${artifactPort}`;
@@ -193,9 +175,8 @@ test.describe('net.http_download workbench E2E', () => {
   });
 
   test.afterEach(async () => {
-    activeMiddleware = null;
     artifactState.slowResponse?.destroy();
-    await closeServer(targetServer);
+    await nodeTarget.stop();
     await closeServer(artifactServer);
     if (rootDir) fs.rmSync(rootDir, { recursive: true, force: true });
     if (server) await server.stop();
@@ -206,8 +187,7 @@ test.describe('net.http_download workbench E2E', () => {
   }) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
-    const targetPort = (targetServer.address() as { port: number }).port;
-    const endpoint = `http://127.0.0.1:${targetPort}/nnep`;
+    const endpoint = nodeTarget.url;
     const normalDest = path.join(rootDir, 'normal.bin');
     const flakyDest = path.join(rootDir, 'flaky.bin');
     const slowDest = path.join(rootDir, 'slow.bin');
@@ -225,7 +205,10 @@ test.describe('net.http_download workbench E2E', () => {
     await page.getByTestId('builtin-generate-btn').click();
     const preview = await previewPromise;
     expect(preview.ok()).toBeTruthy();
-    activeMiddleware = loadNodeMiddleware((await preview.json()).script.content);
+    nodeTarget.setMiddlewareFromCode(
+      (await preview.json()).script.content,
+      'noone-http-download-middleware.js'
+    );
 
     await page.getByTestId('generator-pair-site-btn').click();
     await expect(page.getByTestId('create-site-modal')).toBeVisible();

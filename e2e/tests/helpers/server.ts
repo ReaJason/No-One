@@ -52,9 +52,11 @@ export async function flushBrowserTasks(page: Page): Promise<void> {
 export async function waitForHTTPReady(
   url: string,
   timeoutMs = 15_000,
-  isAborted?: () => boolean
+  isAborted?: () => boolean,
+  acceptStatus?: (status: number) => boolean
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
+  const isAccepted = acceptStatus ?? ((status: number) => status >= 200 && status < 300);
   let lastError: unknown;
   while (Date.now() < deadline) {
     if (isAborted?.()) {
@@ -62,7 +64,7 @@ export async function waitForHTTPReady(
     }
     try {
       const res = await fetch(url);
-      if (res.ok) return;
+      if (isAccepted(res.status)) return;
       lastError = new Error(`HTTP ${res.status}`);
     } catch (err) {
       lastError = err;
@@ -120,10 +122,60 @@ export interface StartHeadlessServerOptions {
   binPath?: string;
 }
 
-export async function setOpsecEnabledForTest(baseURL: string, enabled: boolean): Promise<void> {
+export interface JsonResponse<T = Record<string, unknown>> {
+  status: number;
+  ok: boolean;
+  data: T;
+}
+
+export interface SessionClient {
+  token: string;
+  raw: (method: string, route: string, body?: unknown) => Promise<Response>;
+  json: <T = Record<string, unknown>>(
+    method: string,
+    route: string,
+    body?: unknown
+  ) => Promise<JsonResponse<T>>;
+}
+
+export async function fetchSessionToken(baseURL: string): Promise<string> {
   const html = await (await fetch(baseURL)).text();
   const token = html.match(/name="noone-token" content="([^"]+)"/)?.[1];
   if (!token) throw new Error('headless server did not expose a session token');
+  return token;
+}
+
+export async function createSessionClient(baseURL: string): Promise<SessionClient> {
+  const token = await fetchSessionToken(baseURL);
+
+  async function raw(method: string, route: string, body?: unknown): Promise<Response> {
+    const headers: Record<string, string> = {
+      'X-NoOne-Token': token,
+    };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    return fetch(`${baseURL}${route}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  }
+
+  async function json<T = Record<string, unknown>>(
+    method: string,
+    route: string,
+    body?: unknown
+  ): Promise<JsonResponse<T>> {
+    const res = await raw(method, route, body);
+    const text = await res.text();
+    const data = (text ? JSON.parse(text) : {}) as T;
+    return { status: res.status, ok: res.ok, data };
+  }
+
+  return { token, raw, json };
+}
+
+export async function setOpsecEnabledForTest(baseURL: string, enabled: boolean): Promise<void> {
+  const token = await fetchSessionToken(baseURL);
   const res = await fetch(`${baseURL}/api/opsec`, {
     method: 'PUT',
     headers: {
@@ -137,6 +189,19 @@ export async function setOpsecEnabledForTest(baseURL: string, enabled: boolean):
       `set OPSEC enabled=${enabled} failed with HTTP ${res.status}: ${await res.text()}`
     );
   }
+}
+
+function buildChildEnv(overrides?: Record<string, string | undefined>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  if (!overrides) return env;
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) {
+      delete env[key];
+    } else {
+      env[key] = value;
+    }
+  }
+  return env;
 }
 
 export async function startHeadlessServer(
@@ -166,7 +231,7 @@ export async function startHeadlessServer(
       '-mcp-addr',
       mcpAddr,
     ],
-    { cwd: REPO_ROOT, env: { ...process.env, ...options.env }, stdio: 'pipe' }
+    { cwd: REPO_ROOT, env: buildChildEnv(options.env), stdio: 'pipe' }
   );
   proc.stderr?.on('data', (chunk) => stderrChunks.push(String(chunk)));
 

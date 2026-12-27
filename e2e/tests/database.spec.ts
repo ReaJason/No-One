@@ -1,11 +1,11 @@
-import { test, expect, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
-import { loadNodeMiddleware as compileNodeMiddleware } from './helpers/nodeMiddleware';
+import { readDownloadBuffer } from './helpers/downloads';
+import { startInProcessNodeTarget, type InProcessNodeTarget } from './helpers/nodeMiddleware';
 import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
 import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
@@ -14,15 +14,7 @@ let baseURL = '';
 let sandboxDir = '';
 let primaryDbPath = '';
 let secondDbPath = '';
-let targetServer: http.Server | null = null;
-let targetUrl = '';
-let activeMiddleware:
-  | ((req: http.IncomingMessage, res: http.ServerResponse, next: () => void) => void)
-  | null = null;
-
-function loadNodeMiddleware(code: string) {
-  return compileNodeMiddleware(code, 'noone-db-middleware.js');
-}
+let nodeTarget: InProcessNodeTarget | null = null;
 
 function seedSqliteDatabase(dbPath: string, sql: string): void {
   execFileSync('sqlite3', [dbPath], {
@@ -32,15 +24,10 @@ function seedSqliteDatabase(dbPath: string, sql: string): void {
 }
 
 async function stopTargetServer(): Promise<void> {
-  if (!targetServer) return;
-  const srv = targetServer;
-  targetServer = null;
-  if (typeof srv.closeAllConnections === 'function') {
-    srv.closeAllConnections();
-  }
-  await new Promise<void>((resolve) => {
-    srv.close(() => resolve());
-  });
+  if (!nodeTarget) return;
+  const current = nodeTarget;
+  nodeTarget = null;
+  await current.stop();
 }
 
 async function assertNoHorizontalOverflow(page: Page): Promise<void> {
@@ -102,21 +89,7 @@ INSERT INTO audit_events (id, event) VALUES (1, 'linked_from_fm');
 `
   );
 
-  targetServer = http.createServer((req, res) => {
-    if (activeMiddleware) {
-      activeMiddleware(req, res, () => {
-        res.writeHead(404);
-        res.end('not handled');
-      });
-      return;
-    }
-    res.writeHead(503);
-    res.end('middleware not loaded');
-  });
-  await new Promise<void>((resolve) => targetServer!.listen(0, '127.0.0.1', () => resolve()));
-  const addr = targetServer.address();
-  if (!addr || typeof addr === 'string') throw new Error('unexpected target server address');
-  targetUrl = `http://127.0.0.1:${addr.port}/`;
+  nodeTarget = await startInProcessNodeTarget();
 
   server = await startHeadlessServer('noone-e2e-db-ws-');
   baseURL = server.baseURL;
@@ -169,12 +142,12 @@ test('Database Workbench E2E: connection wizard, catalog tabs, filtering, staged
   const previewResp = await previewPromise;
   expect(previewResp.ok()).toBeTruthy();
   const scriptContent: string = (await previewResp.json()).script.content;
-  activeMiddleware = loadNodeMiddleware(scriptContent);
+  nodeTarget!.setMiddlewareFromCode(scriptContent, 'noone-db-middleware.js');
 
   await page.getByTestId('generator-pair-site-btn').click();
   await expect(page.getByTestId('create-site-modal')).toBeVisible();
   await page.getByTestId('create-site-name').fill('DB Local Node');
-  await page.getByTestId('create-site-endpoint').fill(targetUrl);
+  await page.getByTestId('create-site-endpoint').fill(nodeTarget!.url);
   const createSitePromise = page.waitForResponse(
     (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
   );
@@ -539,9 +512,7 @@ test('Database Workbench E2E: connection wizard, catalog tabs, filtering, staged
   await page.getByTestId(`db-export-download-${csvJobId}`).click();
   const [download, artifactResp] = await Promise.all([downloadPromise, artifactRespPromise]);
   expect(artifactResp.ok()).toBeTruthy();
-  const downloadedPath = await download.path();
-  expect(downloadedPath).toBeTruthy();
-  const csvContent = fs.readFileSync(downloadedPath, 'utf8');
+  const csvContent = (await readDownloadBuffer(download)).toString('utf8');
   expect(csvContent).toContain('bob.updated@example.com');
 
   // Verify deleting the SQL export job removes it from the list

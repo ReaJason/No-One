@@ -669,17 +669,19 @@ func runPHPEdgeAPCuSharedCache(t *testing.T, ctx context.Context, target phpMatr
 		t.Fatalf("expected diag capabilities.shared_memory=apcu, got %+v", snap.Capabilities.SharedMemory)
 	}
 
-	// Exercise all 6 builtin plugins and assert full APCu cache lifecycle (cached -> unload -> reload -> exec).
-	assertPHPMatrixPluginDispatch(t, ctx, env, actor, site.ID, target.expectedPluginVariants)
-	assertPHPMatrixFSManagerAllActions(t, ctx, env, actor, site.ID, target)
-	assertPHPMatrixCmdExecAllActions(t, ctx, env, actor, site.ID, target)
-	assertPHPMatrixPortScanAllActions(t, ctx, env, actor, site.ID, target.portScanTargetPort)
-	assertPHPMatrixProcNetAllModes(t, ctx, env, actor, site.ID, target)
-	assertPHPMatrixHTTPRepeaterAllActions(t, ctx, env, actor, site.ID, target)
+	assertMatrixPluginDispatch(t, ctx, env, actor, site.ID, target.expectedPluginVariants)
+	assertMatrixFSManagerAllActions(t, ctx, env, actor, site.ID, phpMatrixFSManagerOptions(t, target))
+	assertMatrixCmdExecAllActions(t, ctx, env, actor, site.ID, phpMatrixCmdExecOptions(target))
+	assertMatrixPortScanAllActions(t, ctx, env, actor, site.ID, matrixPortScanOptions{
+		OpenPort:    target.portScanTargetPort,
+		WantBackend: "stream",
+	})
+	assertMatrixProcNetAllModes(t, ctx, env, actor, site.ID, phpMatrixProcNetOptions(target))
+	assertMatrixHTTPRepeaterCommon(t, ctx, env, actor, site.ID, phpMatrixHTTPRepeaterOptions(target))
 	assertPHPMatrixHTTPDownload(t, ctx, env, actor, site.ID, target)
-	assertPHPMatrixDBManagerAllActions(t, ctx, env, actor, site.ID)
-	assertPHPMatrixDBInspector(t, ctx, env, actor, site.ID)
-	assertPHPMatrixArchivePack(t, ctx, env, actor, site.ID, target)
-	assertPHPMatrixReconAllActions(t, ctx, env, actor, site.ID)
+	assertMatrixDBManager(t, ctx, env, actor, site.ID, "sqlite", "php")
+	assertMatrixDBInspector(t, ctx, env, actor, site.ID, "php")
+	assertMatrixArchivePack(t, ctx, env, actor, site.ID, "php-"+target.version)
+	assertMatrixReconAllActions(t, ctx, env, actor, site.ID)
 	assertPHPMatrixPluginLifecycle(t, ctx, env, actor, site.ID, target)
 }

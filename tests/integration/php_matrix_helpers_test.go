@@ -6,14 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/netip"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/moby/moby/api/types/container"
-	"github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	tclog "github.com/testcontainers/testcontainers-go/log"
@@ -253,10 +250,7 @@ func handleEmptyPHPMatrixSelection(t *testing.T, suiteName, filter string) {
 }
 
 func phpMatrixTargetTimeout(profileCount int) time.Duration {
-	if profileCount <= 1 {
-		return phpMatrixTargetBaseTimeout
-	}
-	return phpMatrixTargetBaseTimeout + time.Duration(profileCount-1)*phpMatrixPerProfileBuffer
+	return matrixTargetTimeout(phpMatrixTargetBaseTimeout, phpMatrixPerProfileBuffer, profileCount)
 }
 
 func phpMatrixGateValue(baseGate, tag string) string {
@@ -341,16 +335,7 @@ func startPHPMatrixContainer(
 				WithStartupTimeout(phpMatrixStartWait),
 		),
 		testcontainers.WithLogger(tclog.TestLogger(t)),
-	}
-	if daemonHost, err := resolveDockerDaemonHost(ctx); err == nil && isLoopbackDockerHost(daemonHost) {
-		opts = append(opts, testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
-			if hc.PortBindings == nil {
-				hc.PortBindings = network.PortMap{}
-			}
-			hc.PortBindings[network.MustParsePort(containerPort)] = []network.PortBinding{
-				{HostIP: netip.MustParseAddr("127.0.0.1")},
-			}
-		}))
+		withLoopbackPortBindings(containerPort),
 	}
 	if target.platform != "" {
 		opts = append(opts, testcontainers.WithImagePlatform(target.platform))
@@ -359,20 +344,9 @@ func startPHPMatrixContainer(
 
 	ctr := runPHPContainerWithLayerRetry(t, ctx, target.image, opts)
 
-	host, err := ctr.Host(ctx)
-	if err != nil {
-		t.Fatalf("resolve container host for %s: %v", target.image, err)
-	}
-	if host == "localhost" {
-		host = "127.0.0.1"
-	}
-	mappedPort, err := ctr.MappedPort(ctx, containerPort)
-	if err != nil {
-		t.Fatalf("resolve mapped port for %s: %v", target.image, err)
-	}
 	mc := &phpMatrixContainer{
 		ctr:              ctr,
-		baseURL:          fmt.Sprintf("http://%s:%s", host, mappedPort.Port()),
+		baseURL:          containerHTTPBaseURL(t, ctx, ctr, containerPort),
 		webRoot:          spec.webRoot,
 		prependMode:      spec.prependMode,
 		prependGlobalDst: spec.prependGlobalDst,

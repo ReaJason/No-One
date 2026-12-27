@@ -1,12 +1,11 @@
 import { expect, test } from '@playwright/test';
 
-import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
-
-async function getSessionHeaders(page: import('@playwright/test').Page) {
-  const token = await page.locator('meta[name="noone-token"]').getAttribute('content');
-  expect(token).toBeTruthy();
-  return { 'X-NoOne-Token': token! };
-}
+import {
+  createSessionClient,
+  startHeadlessServer,
+  type HeadlessServerHandle,
+} from './helpers/server';
+import { attachConsoleErrorCollector } from './helpers/siteWizard';
 
 test.describe('Sidebar Refresh Persistence E2E', () => {
   let server: HeadlessServerHandle;
@@ -24,23 +23,20 @@ test.describe('Sidebar Refresh Persistence E2E', () => {
   test('preserves every control hub sidebar selection and settings sub-tab across page reload', async ({
     page,
   }) => {
-    const consoleErrors: string[] = [];
-    page.on('pageerror', (e) => consoleErrors.push(e.message));
-    page.on('console', (m) => {
-      if (m.type() === 'error') consoleErrors.push(m.text());
-    });
+    const consoleErrors = attachConsoleErrorCollector(page);
 
     await page.goto(server.baseURL);
     await expect(page.getByTestId('home-view')).toBeVisible();
 
-    const authHeaders = await getSessionHeaders(page);
+    const client = await createSessionClient(server.baseURL);
     const createGroup = async (name: string, parentId?: string) => {
-      const resp = await page.request.post(`${server.baseURL}/api/groups`, {
-        headers: authHeaders,
-        data: parentId ? { name, parent_id: parentId } : { name },
-      });
-      expect(resp.ok()).toBeTruthy();
-      return ((await resp.json()) as { group: { id: string } }).group.id;
+      const resp = await client.json<{ group: { id: string } }>(
+        'POST',
+        '/api/groups',
+        parentId ? { name, parent_id: parentId } : { name }
+      );
+      expect(resp.ok).toBeTruthy();
+      return resp.data.group.id;
     };
 
     const parentGroupId = await createGroup('Region East');
@@ -164,33 +160,25 @@ test.describe('Sidebar Refresh Persistence E2E', () => {
   test('falls back cleanly to Home and canonicalizes URL when selected group is deleted or route params are invalid', async ({
     page,
   }) => {
-    const consoleErrors: string[] = [];
-    page.on('pageerror', (e) => consoleErrors.push(e.message));
-    page.on('console', (m) => {
-      if (m.type() === 'error') consoleErrors.push(m.text());
-    });
+    const consoleErrors = attachConsoleErrorCollector(page);
 
     await page.goto(server.baseURL);
     await expect(page.getByTestId('home-view')).toBeVisible();
 
-    const authHeaders = await getSessionHeaders(page);
-    const createResp = await page.request.post(`${server.baseURL}/api/groups`, {
-      headers: authHeaders,
-      data: { name: 'Ephemeral Group' },
+    const client = await createSessionClient(server.baseURL);
+    const createResp = await client.json<{ group: { id: string } }>('POST', '/api/groups', {
+      name: 'Ephemeral Group',
     });
-    expect(createResp.ok()).toBeTruthy();
-    const { group } = (await createResp.json()) as { group: { id: string } };
+    expect(createResp.ok).toBeTruthy();
+    const { group } = createResp.data;
 
     await page.reload();
     await page.getByTestId(`group-select-${group.id}`).click();
     await expect(page.getByTestId('sites-view')).toBeVisible();
     expect(new URL(page.url()).search).toBe(`?tab=sites&group=${group.id}`);
 
-    // Delete the group via API then reload -> must fall back to Home and clear stale query params
-    const delResp = await page.request.delete(`${server.baseURL}/api/groups/${group.id}`, {
-      headers: authHeaders,
-    });
-    expect(delResp.ok()).toBeTruthy();
+    const delResp = await client.raw('DELETE', `/api/groups/${group.id}`);
+    expect(delResp.ok).toBeTruthy();
 
     await page.reload();
     await expect(page.getByTestId('home-view')).toBeVisible();
