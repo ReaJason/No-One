@@ -21,7 +21,13 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { api, classifyError, formatErrorMessage, type SessionSource } from '@/api';
+import {
+  api,
+  classifyError,
+  formatErrorInline,
+  formatErrorMessage,
+  type SessionSource,
+} from '@/api';
 import { formatBytes } from '@/components/diagnostics/formatters';
 import { OpsecSettingsPane } from '@/components/settings/OpsecSettingsPane';
 import { ProcessTagRulesPane } from '@/components/settings/ProcessTagRulesPane';
@@ -1626,9 +1632,14 @@ export const SettingsView: React.FC<Props> = ({
                       </>
                     ) : (
                       javagenStatus.reason && (
-                        <span className="text-xs text-muted-foreground">
-                          {javagenStatus.reason}
-                        </span>
+                        <div className="flex flex-col gap-1">
+                          <span className="text-xs font-medium text-foreground">
+                            {formatErrorInline(classifyError(javagenStatus.reason, locale), locale)}
+                          </span>
+                          <span className="font-mono text-2xs wrap-anywhere text-muted-foreground select-text">
+                            {javagenStatus.reason}
+                          </span>
+                        </div>
                       )
                     )}
                   </div>
