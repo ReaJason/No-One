@@ -713,9 +713,6 @@ func (s *endpointSession) OpenStream(ctx context.Context, target string, args ma
 // It performs singleflight idempotent staging, persistent NNEP/4.0 carrier dial, MUX_HELLO
 // negotiation, optional POLICY_SYNC push, and automatic re-staging on BootInstanceID change.
 func (s *endpointSession) EnsureStreamSession(ctx context.Context, opts EnsureStreamOptions) (*mux.Session, handshake.TransportMode, error) {
-	s.upgradeMu.Lock()
-	defer s.upgradeMu.Unlock()
-
 	if s.isRevoked() {
 		return nil, handshake.TransportUnaryHTTP, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
 	}
@@ -723,9 +720,35 @@ func (s *endpointSession) EnsureStreamSession(ctx context.Context, opts EnsureSt
 		return nil, handshake.TransportUnaryHTTP, err
 	}
 
+	// Fast path: reuse an open, policy-synced mux session without contending on upgradeMu.
 	s.mu.Lock()
 	existing := s.muxSess
 	existingMode := s.activeMode
+	s.mu.Unlock()
+	if existing != nil && !existing.IsClosed() && (opts.PreferredMode == "" || opts.PreferredMode == "auto" || opts.PreferredMode == existingMode) {
+		if opts.RequireTunnel {
+			if hello, ok := existing.NegotiatedHello(); ok && !hello.TunnelSupported() {
+				return nil, handshake.TransportUnaryHTTP, &SessionError{
+					Code:    ErrCodeTunnelUnsupported,
+					Message: "endpoint mux engine does not support tunnel proxy streams",
+				}
+			}
+		}
+		if len(opts.PolicyPayload) < 2 || existing.AppliedPolicyEpoch() == binary.BigEndian.Uint16(opts.PolicyPayload[:2]) {
+			return existing, existingMode, nil
+		}
+	}
+
+	s.upgradeMu.Lock()
+	defer s.upgradeMu.Unlock()
+
+	if s.isRevoked() {
+		return nil, handshake.TransportUnaryHTTP, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
+	}
+
+	s.mu.Lock()
+	existing = s.muxSess
+	existingMode = s.activeMode
 	s.mu.Unlock()
 	if existing != nil && !existing.IsClosed() && (opts.PreferredMode == "" || opts.PreferredMode == "auto" || opts.PreferredMode == existingMode) {
 		if opts.RequireTunnel {

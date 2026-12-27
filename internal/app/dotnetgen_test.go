@@ -165,18 +165,18 @@ func TestDotNetGenGenerateRotateAndDownload(t *testing.T) {
 	}
 
 	profile := advancedDotNetTrafficProfile(t, initialPSK)
-	generated, err := svc.GenerateScriptWithAllOptions(
+	generated, err := svc.GenerateScriptWithRequest(
 		ctx,
 		AdminActor(),
 		site.ID,
-		"dotnet",
-		"",
-		nil,
-		advancedDotNetOptions("net8"),
-		&profile,
+		GenerateScriptRequest{
+			Runtime:        "dotnet",
+			DotNetOptions:  advancedDotNetOptions("net8"),
+			TrafficProfile: &profile,
+		},
 	)
 	if err != nil {
-		t.Fatalf("GenerateScriptWithAllOptions: %v", err)
+		t.Fatalf("GenerateScriptWithRequest: %v", err)
 	}
 	assertSingleAdvancedArtifactHash(t, generated.Artifacts)
 	if generated.TrafficProfileHash != profile.Hash || generated.TrafficProfileID != profile.ID {

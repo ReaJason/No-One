@@ -637,31 +637,130 @@ func (h *realSQLitePluginHarness) siteContext(siteID, runtime string) *SiteConte
 						Data:           map[string]any{"ok": "0", "error_code": CodeConnectionLost, "error_message": "savepoint rollback failed"},
 					}, nil
 				}
-				// Stateless batch exec path
+				// Batch exec path (supports both stateful sessions with optional active tx savepoint and stateless mode)
 				if stList, ok := args["st"].([]any); ok && len(stList) > 0 {
-					tx, err := h.db.BeginTx(ctx, nil)
-					if err != nil {
-						return &InvokeResponse{Data: map[string]any{"ok": "0", "error_code": CodeExecFailed, "error_message": err.Error()}}, nil
+					isStateful := ntlv.ScalarString(args["sid"]) != ""
+					h.mu.Lock()
+					curTx := h.tx
+					h.mu.Unlock()
+
+					var (
+						execTx   *sql.Tx
+						tempTx   *sql.Tx
+						usedSP   bool
+						beginErr error
+					)
+					if isStateful && curTx != nil {
+						if failSP {
+							return &InvokeResponse{
+								EndpointID:     [envelope.EndpointIDSize]byte{1},
+								BootInstanceID: "boot-1",
+								Data:           map[string]any{"ok": "0", "error_code": CodeCapabilityUnsupported, "error_message": "savepoint unavailable"},
+							}, nil
+						}
+						if _, spErr := curTx.ExecContext(ctx, "SAVEPOINT sp_batch"); spErr != nil {
+							return &InvokeResponse{
+								EndpointID:     [envelope.EndpointIDSize]byte{1},
+								BootInstanceID: "boot-1",
+								Data:           map[string]any{"ok": "0", "error_code": CodeCapabilityUnsupported, "error_message": spErr.Error()},
+							}, nil
+						}
+						execTx = curTx
+						usedSP = true
+					} else {
+						tempTx, beginErr = h.db.BeginTx(ctx, nil)
+						if beginErr != nil {
+							return &InvokeResponse{Data: map[string]any{"ok": "0", "error_code": CodeExecFailed, "error_message": beginErr.Error()}}, nil
+						}
+						execTx = tempTx
 					}
+
+					rollbackBatch := func() {
+						if usedSP {
+							_, _ = execTx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT sp_batch")
+							_, _ = execTx.ExecContext(ctx, "RELEASE SAVEPOINT sp_batch")
+						} else if tempTx != nil {
+							_ = tempTx.Rollback()
+						}
+					}
+
+					stBounds, _ := args["st_bounds"].([]any)
 					var totalAff int64
+					results := make([]StatementResult, 0, len(stList))
 					for idx, rawStmt := range stList {
-						res, eErr := tx.ExecContext(ctx, ntlv.ScalarString(rawStmt))
+						res, eErr := execTx.ExecContext(ctx, ntlv.ScalarString(rawStmt))
 						if eErr != nil {
-							_ = tx.Rollback()
-							return &InvokeResponse{Data: map[string]any{
-								"ok":            "0",
-								"error_code":    ClassifyError("", eErr.Error(), "", "").Code,
-								"error_message": eErr.Error(),
-								"failed_index":  idx,
-							}}, nil
+							rollbackBatch()
+							return &InvokeResponse{
+								EndpointID:     [envelope.EndpointIDSize]byte{1},
+								BootInstanceID: "boot-1",
+								Data: map[string]any{
+									"ok":            "0",
+									"error_code":    ClassifyError("", eErr.Error(), "", "").Code,
+									"error_message": eErr.Error(),
+									"failed_index":  idx,
+								},
+							}, nil
 						}
 						aff, _ := res.RowsAffected()
+						if idx < len(stBounds) {
+							if bm, ok := stBounds[idx].(map[string]any); ok {
+								if minVal, ok := asInt(bm["min_aff"]); ok && aff < int64(minVal) {
+									rollbackBatch()
+									return &InvokeResponse{
+										EndpointID:     [envelope.EndpointIDSize]byte{1},
+										BootInstanceID: "boot-1",
+										Data: map[string]any{
+											"ok":            "0",
+											"error_code":    CodeConstraintViolation,
+											"error_message": fmt.Sprintf("statement #%d affected rows %d below min_aff %d", idx, aff, minVal),
+											"failed_index":  idx,
+										},
+									}, nil
+								}
+								if maxVal, ok := asInt(bm["max_aff"]); ok && aff > int64(maxVal) {
+									rollbackBatch()
+									return &InvokeResponse{
+										EndpointID:     [envelope.EndpointIDSize]byte{1},
+										BootInstanceID: "boot-1",
+										Data: map[string]any{
+											"ok":            "0",
+											"error_code":    CodeConstraintViolation,
+											"error_message": fmt.Sprintf("statement #%d affected rows %d above max_aff %d", idx, aff, maxVal),
+											"failed_index":  idx,
+										},
+									}, nil
+								}
+							}
+						}
 						totalAff += aff
+						results = append(results, StatementResult{
+							Index:        idx,
+							Kind:         "update",
+							AffectedRows: aff,
+						})
 					}
-					if err := tx.Commit(); err != nil {
-						return &InvokeResponse{Data: map[string]any{"ok": "0", "error_code": CodeExecFailed, "error_message": err.Error()}}, nil
+					if usedSP {
+						if _, relErr := execTx.ExecContext(ctx, "RELEASE SAVEPOINT sp_batch"); relErr != nil {
+							return &InvokeResponse{
+								EndpointID:     [envelope.EndpointIDSize]byte{1},
+								BootInstanceID: "boot-1",
+								Data:           map[string]any{"ok": "0", "error_code": CodeExecFailed, "error_message": relErr.Error()},
+							}, nil
+						}
+					} else if tempTx != nil {
+						if err := tempTx.Commit(); err != nil {
+							return &InvokeResponse{Data: map[string]any{"ok": "0", "error_code": CodeExecFailed, "error_message": err.Error()}}, nil
+						}
 					}
-					rj, _ := json.Marshal(map[string]any{"kind": "update", "affected_rows": totalAff})
+					rj, _ := json.Marshal(map[string]any{"kind": "batch", "affected_rows": totalAff, "results": results})
+					if isStateful {
+						return &InvokeResponse{
+							EndpointID:     [envelope.EndpointIDSize]byte{1},
+							BootInstanceID: "boot-1",
+							Data:           map[string]any{"ok": "1", "mode": "stateful", "sid": h.activeSID, "rj": rj},
+						}, nil
+					}
 					return &InvokeResponse{Data: map[string]any{"ok": "1", "mode": "stateless", "rj": rj}}, nil
 				}
 

@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,14 +29,15 @@ const (
 )
 
 type activeExportState struct {
-	job         ExportJob
-	runCtx      context.Context
-	cancel      context.CancelFunc
-	done        chan struct{}
-	doneClosed  bool
-	started     bool
-	siteCtxFunc func(ctx context.Context) (*SiteContext, error)
-	dbMu        sync.Mutex
+	job               ExportJob
+	generatedTableSQL bool
+	runCtx            context.Context
+	cancel            context.CancelFunc
+	done              chan struct{}
+	doneClosed        bool
+	started           bool
+	siteCtxFunc       func(ctx context.Context) (*SiteContext, error)
+	dbMu              sync.Mutex
 }
 
 func (s *activeExportState) markDoneLocked() {
@@ -188,6 +190,7 @@ func (m *Manager) StartExport(
 	}
 
 	sourceSQL := strings.TrimSpace(req.SourceSQL)
+	generatedTableSQL := false
 	if format == "ddl" {
 		if req.TableRef == nil || strings.TrimSpace(req.TableRef.Table) == "" {
 			return nil, NewError(CodeInvalidArgument, "table_ref.table is required for ddl export")
@@ -208,6 +211,7 @@ func (m *Manager) StartExport(
 				}
 			}
 			sourceSQL = buildTableSelectSQL(fam, req.TableRef)
+			generatedTableSQL = true
 			if ro := ClassifyReadOnly(fam, sourceSQL); !ro.Allowed {
 				return nil, NewError(CodeReadOnlyViolation, "export table filter must be read-only: "+ro.Reason)
 			}
@@ -257,10 +261,11 @@ func (m *Manager) StartExport(
 
 	runCtx, cancel := context.WithCancel(context.Background())
 	state := &activeExportState{
-		job:    job,
-		runCtx: runCtx,
-		cancel: cancel,
-		done:   make(chan struct{}),
+		job:               job,
+		generatedTableSQL: generatedTableSQL,
+		runCtx:            runCtx,
+		cancel:            cancel,
+		done:              make(chan struct{}),
 	}
 
 	m.mu.Lock()
@@ -539,7 +544,7 @@ func (m *Manager) executeExportPipeline(ctx context.Context, state *activeExport
 	}
 	pageSize := opts.PageSize
 	if pageSize <= 0 || pageSize > MaxRowsLimit {
-		pageSize = DefaultMaxRows
+		pageSize = MaxRowsLimit
 	}
 	previewBytes := opts.PreviewBytes
 	if previewBytes <= 0 {
@@ -596,6 +601,27 @@ func (m *Manager) executeExportPipeline(ctx context.Context, state *activeExport
 		}
 	}()
 
+	var (
+		useKeyset         bool
+		keysetCols        []ColumnMeta
+		lastKeyVals       []any
+		fallbackSourceSQL = state.job.SourceSQL
+	)
+	if !useCursor && state.job.TableRef != nil && strings.TrimSpace(state.job.TableRef.Table) != "" {
+		isGeneratedTable := state.generatedTableSQL || strings.TrimSpace(state.job.SourceSQL) == buildTableSelectSQL(family, state.job.TableRef)
+		if isGeneratedTable {
+			resolvedCols, err := m.resolveExportKeysetColumns(ctx, siteCtx, conn, sessionID, exportDB, exportSchema, state.job.TableRef)
+			if err != nil {
+				return err
+			}
+			if len(resolvedCols) > 0 {
+				useKeyset = true
+				keysetCols = resolvedCols
+				fallbackSourceSQL = buildTableSelectSQLWithOrder(family, state.job.TableRef, keysetCols)
+			}
+		}
+	}
+
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -629,7 +655,19 @@ func (m *Manager) executeExportPipeline(ctx context.Context, state *activeExport
 				cursorID = qr.CursorID
 			}
 		default:
-			pagedSQL := WrapPagination(family, flavor, state.job.SourceSQL, pageSize, offset)
+			var pagedSQL string
+			if useKeyset {
+				ksSQL, ksErr := BuildKeysetQuery(family, flavor, state.job.TableRef, keysetCols, lastKeyVals, pageSize)
+				if ksErr == nil {
+					pagedSQL = ksSQL
+				} else {
+					useKeyset = false
+					lastKeyVals = nil
+					pagedSQL = buildFallbackPaginatedSQL(family, flavor, fallbackSourceSQL, state.job.TableRef, keysetCols, pageSize, offset)
+				}
+			} else {
+				pagedSQL = buildFallbackPaginatedSQL(family, flavor, fallbackSourceSQL, state.job.TableRef, keysetCols, pageSize, offset)
+			}
 			qr, err = m.Query(ctx, siteCtx, conn, QueryRequest{
 				SessionID:    sessionID,
 				Database:     exportDB,
@@ -702,6 +740,16 @@ func (m *Manager) executeExportPipeline(ctx context.Context, state *activeExport
 			offset += len(rows)
 			if len(rows) < pageSize && !qr.HasMore && !qr.BudgetExhausted {
 				break
+			}
+			if useKeyset {
+				nextVals, updatedKeyCols, ok := extractLastKeysetValues(cols, rows[len(rows)-1], keysetCols)
+				if ok {
+					keysetCols = updatedKeyCols
+					lastKeyVals = nextVals
+				} else {
+					useKeyset = false
+					lastKeyVals = nil
+				}
 			}
 		}
 	}
@@ -806,6 +854,338 @@ func buildTableSelectSQL(family string, ref *ExportTableRef) string {
 		sql += " ORDER BY " + strings.Join(quoted, ", ")
 	}
 	return sql
+}
+
+func buildTableSelectSQLWithOrder(family string, ref *ExportTableRef, keyCols []ColumnMeta) string {
+	if ref == nil || len(keyCols) == 0 {
+		return buildTableSelectSQL(family, ref)
+	}
+	cp := *ref
+	cp.OrderCols = make([]string, len(keyCols))
+	for i, c := range keyCols {
+		cp.OrderCols[i] = c.Name
+	}
+	return buildTableSelectSQL(family, &cp)
+}
+
+func buildFallbackPaginatedSQL(family, flavor, fallbackSourceSQL string, ref *ExportTableRef, keyCols []ColumnMeta, limit, offset int) string {
+	// SQL Server rejects ORDER BY inside a derived table without TOP/OFFSET (Msg 1033).
+	// For table-ref exports with an explicit or keyset-derived ordering, emit an outer
+	// ORDER BY ... OFFSET n ROWS FETCH NEXT m ROWS ONLY directly instead of wrapping.
+	if family == FamilySQLServer && ref != nil && strings.TrimSpace(ref.Table) != "" {
+		if len(keyCols) > 0 || len(ref.OrderCols) > 0 {
+			if limit <= 0 {
+				limit = DefaultMaxRows
+			}
+			if offset < 0 {
+				offset = 0
+			}
+			baseSQL := buildTableSelectSQL(family, ref)
+			if len(keyCols) > 0 {
+				baseSQL = buildTableSelectSQLWithOrder(family, ref, keyCols)
+			}
+			if strings.TrimSpace(fallbackSourceSQL) == baseSQL {
+				return fmt.Sprintf("%s OFFSET %d ROWS FETCH NEXT %d ROWS ONLY", baseSQL, offset, limit)
+			}
+		}
+	}
+	return WrapPagination(family, flavor, fallbackSourceSQL, limit, offset)
+}
+
+func (m *Manager) resolveExportKeysetColumns(
+	ctx context.Context,
+	siteCtx *SiteContext,
+	conn *Connection,
+	sessionID, database, schema string,
+	ref *ExportTableRef,
+) ([]ColumnMeta, error) {
+	if ref == nil || strings.TrimSpace(ref.Table) == "" {
+		return nil, nil
+	}
+	colsRes, err := m.LoadCatalog(ctx, siteCtx, conn, CatalogRequest{
+		SessionID: sessionID,
+		Action:    "columns",
+		Database:  database,
+		Schema:    schema,
+		Table:     ref.Table,
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, nil
+	}
+	if colsRes == nil || len(colsRes.Columns) == 0 {
+		return nil, nil
+	}
+
+	// Fast path: single non-nullable PK column with no custom OrderCols avoids extra catalog RPCs.
+	if len(ref.OrderCols) == 0 {
+		var pkCols []ColumnMeta
+		for _, c := range colsRes.Columns {
+			if c.PrimaryKey {
+				pkCols = append(pkCols, c)
+			}
+		}
+		if len(pkCols) == 1 && !pkCols[0].Nullable {
+			return pkCols, nil
+		}
+	}
+
+	var indexes []IndexMeta
+	if idxRes, idxErr := m.LoadCatalog(ctx, siteCtx, conn, CatalogRequest{
+		SessionID: sessionID,
+		Action:    "indexes",
+		Database:  database,
+		Schema:    schema,
+		Table:     ref.Table,
+	}); idxErr != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	} else if idxRes != nil {
+		indexes = idxRes.Indexes
+	}
+
+	if selected := selectKeysetColumns(colsRes.Columns, indexes, nil, ref.OrderCols); len(selected) > 0 {
+		return selected, nil
+	}
+
+	var constraints []ConstraintMeta
+	if conRes, conErr := m.LoadCatalog(ctx, siteCtx, conn, CatalogRequest{
+		SessionID: sessionID,
+		Action:    "constraints",
+		Database:  database,
+		Schema:    schema,
+		Table:     ref.Table,
+	}); conErr != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	} else if conRes != nil {
+		constraints = conRes.Constraints
+	}
+
+	return selectKeysetColumns(colsRes.Columns, indexes, constraints, ref.OrderCols), nil
+}
+
+// selectKeysetColumns selects a verified non-nullable key ordering for keyset seek pagination.
+// If orderCols is empty, it prefers a non-nullable PRIMARY KEY (preserving index/constraint column order
+// when available) and falls back to the shortest non-nullable UNIQUE key.
+// If orderCols is non-empty, all columns in orderCols must exist, be distinct, be non-nullable,
+// and end in a verified non-nullable unique key.
+func selectKeysetColumns(cols []ColumnMeta, indexes []IndexMeta, constraints []ConstraintMeta, orderCols []string) []ColumnMeta {
+	if len(cols) == 0 {
+		return nil
+	}
+	colByLower := make(map[string]ColumnMeta, len(cols))
+	for _, c := range cols {
+		key := strings.ToLower(strings.TrimSpace(c.Name))
+		if key != "" {
+			colByLower[key] = c
+		}
+	}
+
+	resolveNonNullableTuple := func(names []string) ([]ColumnMeta, bool) {
+		if len(names) == 0 {
+			return nil, false
+		}
+		seen := make(map[string]bool, len(names))
+		resolved := make([]ColumnMeta, 0, len(names))
+		for _, raw := range names {
+			key := strings.ToLower(strings.TrimSpace(raw))
+			if key == "" || seen[key] {
+				return nil, false
+			}
+			cm, ok := colByLower[key]
+			if !ok || cm.Nullable {
+				return nil, false
+			}
+			seen[key] = true
+			resolved = append(resolved, cm)
+		}
+		return resolved, true
+	}
+
+	var primaryCandidates [][]ColumnMeta
+	var uniqueCandidates [][]ColumnMeta
+
+	for _, idx := range indexes {
+		if len(idx.Columns) == 0 {
+			continue
+		}
+		// Partial unique indexes (WHERE ...) do not guarantee uniqueness across the full table.
+		if isPartialIndexDDL(idx.DDL) || isPartialIndexDDL(idx.Definition) {
+			continue
+		}
+		if idx.Primary {
+			if tuple, ok := resolveNonNullableTuple(idx.Columns); ok {
+				primaryCandidates = append(primaryCandidates, tuple)
+			}
+		} else if idx.Unique {
+			if tuple, ok := resolveNonNullableTuple(idx.Columns); ok {
+				uniqueCandidates = append(uniqueCandidates, tuple)
+			}
+		}
+	}
+
+	for _, con := range constraints {
+		if len(con.Columns) == 0 {
+			continue
+		}
+		switch strings.ToUpper(strings.TrimSpace(con.Type)) {
+		case "PRIMARY KEY":
+			if tuple, ok := resolveNonNullableTuple(con.Columns); ok {
+				primaryCandidates = append(primaryCandidates, tuple)
+			}
+		case "UNIQUE":
+			if tuple, ok := resolveNonNullableTuple(con.Columns); ok {
+				uniqueCandidates = append(uniqueCandidates, tuple)
+			}
+		}
+	}
+
+	// Fallback to PrimaryKey flags on ColumnMeta (e.g. SQLite where index_list omits column names).
+	var colPKNames []string
+	for _, c := range cols {
+		if c.PrimaryKey {
+			colPKNames = append(colPKNames, c.Name)
+		}
+	}
+	if len(colPKNames) > 0 {
+		if tuple, ok := resolveNonNullableTuple(colPKNames); ok {
+			primaryCandidates = append(primaryCandidates, tuple)
+		}
+	}
+
+	allUniqueKeys := make([][]ColumnMeta, 0, len(primaryCandidates)+len(uniqueCandidates))
+	allUniqueKeys = append(allUniqueKeys, primaryCandidates...)
+	allUniqueKeys = append(allUniqueKeys, uniqueCandidates...)
+	if len(allUniqueKeys) == 0 {
+		return nil
+	}
+
+	if len(orderCols) == 0 {
+		if len(primaryCandidates) > 0 {
+			return primaryCandidates[0]
+		}
+		best := uniqueCandidates[0]
+		for _, cand := range uniqueCandidates[1:] {
+			if len(cand) < len(best) {
+				best = cand
+			}
+		}
+		return best
+	}
+
+	resolvedOrder, ok := resolveNonNullableTuple(orderCols)
+	if !ok {
+		return nil
+	}
+	for _, uk := range allUniqueKeys {
+		if orderEndsWithKey(resolvedOrder, uk) {
+			return resolvedOrder
+		}
+	}
+	return nil
+}
+
+func isPartialIndexDDL(ddl string) bool {
+	if strings.TrimSpace(ddl) == "" {
+		return false
+	}
+	tokens, err := tokenizeSQL(FamilySQLServer, ddl)
+	if err != nil {
+		return slices.Contains(strings.Fields(strings.ToUpper(ddl)), "WHERE")
+	}
+	depth := 0
+	for _, tok := range tokens {
+		if tok.kind == tokPunct {
+			switch tok.text {
+			case "(":
+				depth++
+			case ")":
+				if depth > 0 {
+					depth--
+				}
+			}
+			continue
+		}
+		if depth == 0 && tok.kind == tokWord && tok.upper == "WHERE" {
+			return true
+		}
+	}
+	return false
+}
+
+func orderEndsWithKey(orderCols, keyCols []ColumnMeta) bool {
+	if len(keyCols) == 0 || len(orderCols) < len(keyCols) {
+		return false
+	}
+	suffix := orderCols[len(orderCols)-len(keyCols):]
+	suffixSet := make(map[string]bool, len(suffix))
+	for _, c := range suffix {
+		suffixSet[strings.ToLower(strings.TrimSpace(c.Name))] = true
+	}
+	for _, kc := range keyCols {
+		if !suffixSet[strings.ToLower(strings.TrimSpace(kc.Name))] {
+			return false
+		}
+	}
+	return true
+}
+
+func extractLastKeysetValues(cols []ColumnMeta, lastRow []any, keyCols []ColumnMeta) ([]any, []ColumnMeta, bool) {
+	if len(keyCols) == 0 || len(cols) == 0 || len(lastRow) == 0 {
+		return nil, nil, false
+	}
+	idxByName := make(map[string]int, len(cols)*2)
+	for i, c := range cols {
+		if n := strings.ToLower(strings.TrimSpace(c.Name)); n != "" {
+			if _, exists := idxByName[n]; !exists {
+				idxByName[n] = i
+			}
+		}
+		if l := strings.ToLower(strings.TrimSpace(c.Label)); l != "" {
+			if _, exists := idxByName[l]; !exists {
+				idxByName[l] = i
+			}
+		}
+	}
+
+	vals := make([]any, len(keyCols))
+	updated := make([]ColumnMeta, len(keyCols))
+	for i, kc := range keyCols {
+		colIdx, ok := idxByName[strings.ToLower(strings.TrimSpace(kc.Name))]
+		if !ok || colIdx >= len(lastRow) {
+			return nil, nil, false
+		}
+		cell := lastRow[colIdx]
+		if cell == nil {
+			return nil, nil, false
+		}
+		switch v := cell.(type) {
+		case map[string]any:
+			if tr, _ := v["truncated"].(bool); tr {
+				return nil, nil, false
+			}
+		case BinaryCell:
+			if v.Truncated {
+				return nil, nil, false
+			}
+		case *BinaryCell:
+			if v == nil || v.Truncated {
+				return nil, nil, false
+			}
+		}
+		cm := kc
+		if (cm.Kind == "" || cm.Kind == "unknown") && cols[colIdx].Kind != "" && cols[colIdx].Kind != "unknown" {
+			cm.Kind = cols[colIdx].Kind
+		}
+		updated[i] = cm
+		vals[i] = cell
+	}
+	return vals, updated, true
 }
 
 func (m *Manager) ListExports(ctx context.Context, siteID string) ([]ExportJob, error) {

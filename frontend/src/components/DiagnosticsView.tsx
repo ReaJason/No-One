@@ -58,7 +58,14 @@ import {
 } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
-import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { dismissToast, pushProgressToast, pushToast, resolveToast } from '@/components/ui/toast';
 import {
@@ -983,6 +990,16 @@ const NetworkWidget = memo(function NetworkWidget({ data }: { data: SysInfoSnaps
         <ScrollArea className="max-h-60" viewportClassName="pe-4 pb-2">
           {rows.length > 0 ? (
             <Table containerClassName="overflow-visible" className="table-fixed">
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead scope="col" className="h-8 w-[42%] ps-0 pe-3 text-muted-foreground">
+                    {t('diag.net_col_interface')}
+                  </TableHead>
+                  <TableHead scope="col" className="h-8 w-[58%] pe-0 text-muted-foreground">
+                    {t('diag.net_col_ips')}
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
               <TableBody>
                 {rows.map((ni) => (
                   <TableRow key={ni.name}>

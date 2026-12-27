@@ -385,6 +385,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
   }, [queuePreferencesPatch]);
   const [historySearch, setHistorySearch] = useState('');
   const [historyLoadFailed, setHistoryLoadFailed] = useState(false);
+  const [historyReloadNonce, setHistoryReloadNonce] = useState(0);
   const [history, setHistory] = useState<RepeaterHistoryEntry[]>([]);
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [activeHistoryId, setActiveHistoryId] = useState<string>('');
@@ -410,6 +411,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
   const [resizingSplit, setResizingSplit] = useState(false);
   const rightWorkspaceRef = useRef<HTMLDivElement | null>(null);
   const splitDragCleanupRef = useRef<(() => void) | null>(null);
+  const multipartFileInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
 
   useEffect(() => {
     return () => {
@@ -616,7 +618,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
     return () => {
       ctrl.abort();
     };
-  }, [applyHistoryEntry, offlineCachedMode, site.id]);
+  }, [applyHistoryEntry, historyReloadNonce, offlineCachedMode, site.id]);
 
   useEffect(() => {
     if (reqTab !== 'raw') return;
@@ -1116,7 +1118,38 @@ export const HttpRepeaterView: React.FC<Props> = ({
               >
                 <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn-fg" />
                 <AlertDescription className="text-2xs leading-snug">
-                  {t('repeater.history_load_failed_storage')}
+                  <div>{t('repeater.history_load_failed_storage')}</div>
+                  <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        historyLoadFailedRef.current = false;
+                        setHistoryLoadFailed(false);
+                      }}
+                      data-testid="http-repeater-history-load-failed-dismiss"
+                    >
+                      {t('common.dismiss')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={!historyLoaded}
+                      aria-busy={!historyLoaded || undefined}
+                      onClick={() => setHistoryReloadNonce((n) => n + 1)}
+                      data-testid="http-repeater-history-load-failed-retry"
+                    >
+                      <HugeiconsIcon
+                        icon={RefreshIcon}
+                        strokeWidth={2}
+                        data-icon="inline-start"
+                        className={!historyLoaded ? 'animate-spin' : undefined}
+                      />
+                      <span>{t('common.retry')}</span>
+                    </Button>
+                  </div>
                 </AlertDescription>
               </Alert>
             )}
@@ -2006,21 +2039,39 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                   <TableCell>
                                     {row.type === 'file' ? (
                                       <div className="flex flex-wrap items-center gap-2">
-                                        <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-input bg-background px-2 py-1 text-xs hover:bg-muted">
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="xs"
+                                          onClick={() =>
+                                            multipartFileInputRefs.current.get(rowId)?.click()
+                                          }
+                                        >
                                           <HugeiconsIcon
                                             icon={Upload01Icon}
-                                            size={12}
                                             strokeWidth={2}
+                                            data-icon="inline-start"
                                           />
-                                          <span>{t('repeater.choose_file')}</span>
-                                          <input
-                                            type="file"
-                                            className="hidden"
-                                            onChange={(e) =>
-                                              void handleFilePick(rowId, e.target.files?.[0])
+                                          {t('repeater.choose_file')}
+                                        </Button>
+                                        <input
+                                          ref={(el) => {
+                                            if (el) {
+                                              multipartFileInputRefs.current.set(rowId, el);
+                                            } else {
+                                              multipartFileInputRefs.current.delete(rowId);
                                             }
-                                          />
-                                        </label>
+                                          }}
+                                          type="file"
+                                          tabIndex={-1}
+                                          aria-hidden="true"
+                                          className="hidden"
+                                          onChange={(e) => {
+                                            const file = e.target.files?.[0];
+                                            e.currentTarget.value = '';
+                                            void handleFilePick(rowId, file);
+                                          }}
+                                        />
                                         {row.file_name ? (
                                           <span className="truncate font-mono text-xs text-foreground">
                                             {row.file_name}
@@ -2349,7 +2400,14 @@ export const HttpRepeaterView: React.FC<Props> = ({
           >
             {error ? (
               <ScrollArea className="min-h-0 flex-1" viewportClassName="pr-4">
-                <ErrorFeedbackPanel error={error} showTechnicalDetails />
+                <ErrorFeedbackPanel
+                  error={error}
+                  showTechnicalDetails
+                  onRetry={!offlineCachedMode ? () => void handleSend() : undefined}
+                  retryDisabled={sending}
+                  retrying={sending}
+                  onDismiss={() => setErrorRaw(null)}
+                />
               </ScrollArea>
             ) : sending && showSendSpinner ? (
               <ScrollArea

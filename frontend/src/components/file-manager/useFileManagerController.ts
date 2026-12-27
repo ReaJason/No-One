@@ -57,9 +57,9 @@ import type {
   SiteFilesPreferences,
 } from '@/types';
 
-const DEFAULT_TREE_WIDTH = 216;
-const MIN_TREE_WIDTH = 160;
-const MAX_TREE_WIDTH = 380;
+export const DEFAULT_TREE_WIDTH = 216;
+export const MIN_TREE_WIDTH = 160;
+export const MAX_TREE_WIDTH = 380;
 const TREE_WIDTH_STORAGE_KEY = 'noone-fm-tree-width';
 
 function loadInitialTreeWidth(): number {
@@ -400,13 +400,18 @@ export function useFileManagerController(
     window.addEventListener('pointercancel', onUp);
   }
 
-  function resetTreeWidth() {
-    setTreeWidth(DEFAULT_TREE_WIDTH);
+  function setPersistedTreeWidth(nextWidth: number) {
+    const clamped = Math.round(Math.min(MAX_TREE_WIDTH, Math.max(MIN_TREE_WIDTH, nextWidth)));
+    setTreeWidth(clamped);
     try {
-      localStorage.setItem(TREE_WIDTH_STORAGE_KEY, String(DEFAULT_TREE_WIDTH));
+      localStorage.setItem(TREE_WIDTH_STORAGE_KEY, String(clamped));
     } catch {
       // ignore storage errors
     }
+  }
+
+  function resetTreeWidth() {
+    setPersistedTreeWidth(DEFAULT_TREE_WIDTH);
   }
 
   function findCachedDir(targetPath?: string): CachedDirListing | null {
@@ -1892,6 +1897,7 @@ export function useFileManagerController(
     treeWidth,
     resizingTree,
     handleTreeResizePointerDown,
+    setPersistedTreeWidth,
     resetTreeWidth,
     listing,
     resolvedPathAliases,

@@ -134,7 +134,7 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      # 为每个 OS 与 part 维护独立 Go 缓存，并在主分支推送后滚动刷新，避免仅按 go.sum 命中的冷构建退化。
+      # 拆分 GOMODCACHE（按 go.sum 不可变缓存）与 GOCACHE（仅在 Linux/Windows 主分支推送后滚动刷新，规避 macOS 缓存传输耗时高于本地编译）。
       - name: Go cache paths
         id: gocache
         shell: bash
@@ -144,18 +144,25 @@ jobs:
           {
             echo "build=$(go env GOCACHE)"
             echo "mod=$(go env GOMODCACHE)"
-            echo "key=go-${RUNNER_OS}-${RUNNER_ARCH}-${PART:-whole}-"
+            echo "build_key=go-build-${RUNNER_OS}-${RUNNER_ARCH}-${PART:-whole}-"
           } >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache/restore@v6
+      - name: Cache Go modules
+        uses: actions/cache@v6
         with:
-          path: |
-            ${{ steps.gocache.outputs.build }}
-            ${{ steps.gocache.outputs.mod }}
-          key: ${{ steps.gocache.outputs.key }}${{ github.run_id }}
+          path: ${{ steps.gocache.outputs.mod }}
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
           restore-keys: |
-            ${{ steps.gocache.outputs.key }}
-            setup-go-${{ runner.os }}-
+            go-mod-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore Go build cache
+        if: runner.os != 'macOS'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.gocache.outputs.build }}
+          key: ${{ steps.gocache.outputs.build_key }}${{ github.run_id }}
+          restore-keys: |
+            ${{ steps.gocache.outputs.build_key }}
 
       - name: Download Go modules
         timeout-minutes: 10
@@ -303,6 +310,11 @@ jobs:
         shell: bash
         run: bash -n scripts/*.sh scripts/lib/*.sh
 
+      - name: Python script unit tests
+        if: runner.os == 'Linux' && matrix.part == ''
+        shell: bash
+        run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+
       - name: Packaging tool tests
         if: runner.os == 'Linux' && matrix.part == ''
         shell: bash
@@ -315,11 +327,22 @@ jobs:
 
       - name: Golangci-lint
         if: runner.os == 'Linux' && matrix.part == ''
-        shell: bash
-        run: |
-          GOTOOLCHAIN=local go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
-          CGO_ENABLED=0 "$(go env GOPATH)/bin/golangci-lint" run ./...
-          CGO_ENABLED=0 "$(go env GOPATH)/bin/golangci-lint" run --build-tags=interop ./tests/interop/...
+        uses: golangci/golangci-lint-action@v9
+        env:
+          CGO_ENABLED: '0'
+        with:
+          version: v2.16.0
+          args: ./...
+
+      - name: Golangci-lint (interop)
+        if: runner.os == 'Linux' && matrix.part == ''
+        uses: golangci/golangci-lint-action@v9
+        env:
+          CGO_ENABLED: '0'
+        with:
+          install-mode: none
+          skip-cache: true
+          args: --build-tags=interop ./tests/interop/...
 
       - name: Compile integration tests and run matrix grouping/isolation tests
         if: matrix.part == ''
@@ -463,32 +486,30 @@ jobs:
         shell: bash
         run: CGO_ENABLED=1 go test -race -timeout 20m ./cmd/... ./internal/...
 
-      - name: Drop older Go cache
-        if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
+      - name: Drop older Go build cache
+        if: ${{ !cancelled() && runner.os != 'macOS' && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
         continue-on-error: true
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          KEY: ${{ steps.gocache.outputs.key }}
+          KEY: ${{ steps.gocache.outputs.build_key }}
         run: |
           gh cache list -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key "$KEY" --limit 100 --json id -q '.[].id' |
             while read -r id; do gh cache delete -R "$GITHUB_REPOSITORY" "$id"; done
 
-      - name: Save Go cache
-        if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
+      - name: Save Go build cache
+        if: ${{ !cancelled() && runner.os != 'macOS' && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
         uses: actions/cache/save@v6
         with:
-          path: |
-            ${{ steps.gocache.outputs.build }}
-            ${{ steps.gocache.outputs.mod }}
-          key: ${{ steps.gocache.outputs.key }}${{ github.run_id }}
+          path: ${{ steps.gocache.outputs.build }}
+          key: ${{ steps.gocache.outputs.build_key }}${{ github.run_id }}
 
-  frontend-and-cross-build:
-    name: frontend & 5-platform nogui build
+  frontend-and-e2e-build:
+    name: frontend & linux e2e build
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -523,6 +544,40 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
+      - name: Build reusable Linux headless binary for E2E jobs
+        run: |
+          mkdir -p bin
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/noone-desktop ./cmd/noone-desktop
+
+      - name: Upload reusable Linux E2E bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-e2e-bundle
+          path: |
+            frontend/dist
+            bin/noone-desktop
+          if-no-files-found: error
+          retention-days: 1
+
+  cross-compile-nogui:
+    name: 5-platform nogui build & smoke
+    needs: [changes, frontend-and-e2e-build]
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.frontend-and-e2e-build.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Download reusable Linux E2E bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: linux-e2e-bundle
+          path: .
 
       - name: Cross-compile 5-platform nogui/embedui binaries
         shell: bash
@@ -574,21 +629,6 @@ jobs:
           grep -qi '<!doctype html>' <<<"$INDEX_HTML"
           curl -fsS http://127.0.0.1:18791/api/workspace | jq -e '.workspace_dir' >/dev/null
 
-      - name: Build reusable Linux headless binary for E2E jobs
-        run: |
-          mkdir -p bin
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/noone-desktop ./cmd/noone-desktop
-
-      - name: Upload reusable Linux E2E bundle
-        uses: actions/upload-artifact@v7
-        with:
-          name: linux-e2e-bundle
-          path: |
-            frontend/dist
-            bin/noone-desktop
-          if-no-files-found: error
-          retention-days: 1
-
   javagen:
     name: javagen-cli & distribution
     needs: changes
@@ -639,8 +679,8 @@ jobs:
 
   e2e-headless:
     name: e2e (headless, ${{ matrix.project }})
-    needs: [changes, frontend-and-cross-build]
-    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.frontend-and-cross-build.result == 'success' }}
+    needs: [changes, frontend-and-e2e-build]
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.frontend-and-e2e-build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -738,6 +778,7 @@ jobs:
             --config playwright.headless.config.ts \
             --project=${{ matrix.project }} \
             --retries=1 \
+            tests/accessibility.spec.ts \
             tests/cached-replay.spec.ts \
             tests/database.spec.ts \
             tests/desktop-screenshot.spec.ts \
@@ -777,8 +818,8 @@ jobs:
 
   e2e-desktop-screenshot-graphical:
     name: e2e (Linux Xorg desktop screenshot)
-    needs: [changes, frontend-and-cross-build]
-    if: ${{ !cancelled() && needs.changes.outputs.xorg_screenshot == 'true' && needs.frontend-and-cross-build.result == 'success' }}
+    needs: [changes, frontend-and-e2e-build]
+    if: ${{ !cancelled() && needs.changes.outputs.xorg_screenshot == 'true' && needs.frontend-and-e2e-build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:

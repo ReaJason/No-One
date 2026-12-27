@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -14,7 +13,6 @@ import (
 	"noone/internal/dotnetcontainer"
 	"noone/internal/javacontainer"
 	"noone/internal/javaexec"
-	"noone/internal/store"
 )
 
 type listJavaComponentsArgs struct {
@@ -132,10 +130,7 @@ func (s *Server) javaContainerTools() []ToolSpec {
 					ContextPath: args.ContextPath,
 				})
 				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
+					return mapToolError(err), nil, nil
 				}
 				return okToolResult(filterJavaContainerSnapshot(resp, args.SuspiciousOnly, typeSet, strings.TrimSpace(args.Query)))
 			},
@@ -163,13 +158,7 @@ func (s *Server) javaContainerTools() []ToolSpec {
 					RetransformClasses: args.RetransformClasses,
 					Force:              args.Force,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 	}
@@ -212,13 +201,7 @@ func (s *Server) dotnetContainerTools() []ToolSpec {
 					ApplicationPath: args.ApplicationPath,
 					ContainerType:   args.ContainerType,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -245,13 +228,7 @@ func (s *Server) dotnetContainerTools() []ToolSpec {
 					RoutePattern:    args.RoutePattern,
 					Force:           args.Force,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 	}
@@ -285,10 +262,7 @@ func (s *Server) dotNetConfigAuditTools() []ToolSpec {
 				}
 				site, err := s.app.GetSite(ctx, args.SiteID)
 				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
+					return mapToolError(err), nil, nil
 				}
 				if !strings.EqualFold(site.Runtime, "dotnet") {
 					return errToolResult(&javaexec.Error{
@@ -321,13 +295,7 @@ func (s *Server) dotNetConfigAuditTools() []ToolSpec {
 					return s.denyBuiltinPluginPath(ctx, actor, "audit_dotnet_config", args.SiteID, app.ScopePluginManage, assets.PluginIDDotNetConfigAudit, deniedPath, pathErr), nil, nil
 				}
 				resp, err := s.app.ExecBuiltinPlugin(ctx, actor, args.SiteID, assets.PluginIDDotNetConfigAudit, effectiveArgs, args.TimeoutMS)
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 	}
@@ -381,29 +349,14 @@ func (s *Server) dotNetNativeTools() []ToolSpec {
 				if denied != nil {
 					return denied, nil, nil
 				}
-				if staging != "" && len(allowedRoots) > 0 {
-					if err := checkJavaExecMCPAllowedRoots(staging, allowedRoots); err != nil {
-						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.inspect_dotnet_native", args.SiteID, staging, "path_not_allowed", &store.ActivityDetails{
-							Summary:    "MCP .NET native staging_path denied outside allowed_roots",
-							TargetPath: staging,
-							Params:     map[string]any{"staging_path": staging},
-							AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeCodeExecRead, AllowedRoots: allowedRoots},
-							Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
-						})
-						return errToolResult(err), nil, nil
-					}
+				if denied := s.enforceJavaExecAllowedRoot(ctx, actor, "inspect_dotnet_native", args.SiteID, "staging_path", staging, allowedRoots, app.ScopeCodeExecRead, "MCP .NET native staging_path denied outside allowed_roots", nil, false); denied != nil {
+					return denied, nil, nil
 				}
 				resp, err := s.app.ProbeDotNetNative(ctx, actor, args.SiteID, app.DotNetNativeProbeInput{
 					StagingPath:  staging,
 					VerifyHelper: args.VerifyHelper,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -422,20 +375,8 @@ func (s *Server) dotNetNativeTools() []ToolSpec {
 				if denied != nil {
 					return denied, nil, nil
 				}
-				for _, p := range []struct{ key, val string }{{"payload_path", payloadPath}, {"staging_path", stagingPath}} {
-					if p.val != "" && len(allowedRoots) > 0 {
-						if err := checkJavaExecMCPAllowedRoots(p.val, allowedRoots); err != nil {
-							s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.execute_dotnet_native_shellcode", args.SiteID, p.val, "path_not_allowed", &store.ActivityDetails{
-								Summary:    "MCP .NET shellcode " + p.key + " denied outside allowed_roots",
-								TargetPath: p.val,
-								Params:     map[string]any{p.key: p.val},
-								AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeNativeExecute, AllowedRoots: allowedRoots},
-								Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
-								HighRisk:   true,
-							})
-							return errToolResult(err), nil, nil
-						}
-					}
+				if denied := s.enforceNativePayloadAllowedRoots(ctx, actor, "execute_dotnet_native_shellcode", args.SiteID, payloadPath, stagingPath, allowedRoots, "MCP .NET shellcode"); denied != nil {
+					return denied, nil, nil
 				}
 				resp, err := s.app.ExecuteDotNetNativeShellcode(ctx, actor, args.SiteID, app.DotNetNativeShellcodeInput{
 					PayloadB64:   args.PayloadB64,
@@ -449,13 +390,7 @@ func (s *Server) dotNetNativeTools() []ToolSpec {
 					StagingPath:  stagingPath,
 					TimeoutMS:    args.TimeoutMS,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -474,20 +409,8 @@ func (s *Server) dotNetNativeTools() []ToolSpec {
 				if denied != nil {
 					return denied, nil, nil
 				}
-				for _, p := range []struct{ key, val string }{{"payload_path", payloadPath}, {"staging_path", stagingPath}} {
-					if p.val != "" && len(allowedRoots) > 0 {
-						if err := checkJavaExecMCPAllowedRoots(p.val, allowedRoots); err != nil {
-							s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.execute_dotnet_native_pe", args.SiteID, p.val, "path_not_allowed", &store.ActivityDetails{
-								Summary:    "MCP .NET PE " + p.key + " denied outside allowed_roots",
-								TargetPath: p.val,
-								Params:     map[string]any{p.key: p.val},
-								AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeNativeExecute, AllowedRoots: allowedRoots},
-								Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
-								HighRisk:   true,
-							})
-							return errToolResult(err), nil, nil
-						}
-					}
+				if denied := s.enforceNativePayloadAllowedRoots(ctx, actor, "execute_dotnet_native_pe", args.SiteID, payloadPath, stagingPath, allowedRoots, "MCP .NET PE"); denied != nil {
+					return denied, nil, nil
 				}
 				resp, err := s.app.ExecuteDotNetNativePE(ctx, actor, args.SiteID, app.DotNetNativePEInput{
 					PayloadB64:  args.PayloadB64,
@@ -498,13 +421,7 @@ func (s *Server) dotNetNativeTools() []ToolSpec {
 					StagingPath: stagingPath,
 					TimeoutMS:   args.TimeoutMS,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 	}

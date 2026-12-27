@@ -17,10 +17,15 @@ import { getParentRemotePath } from '@/components/file-manager/pathUtils';
 import type { QuickPathBookmark } from '@/components/file-manager/quickPaths';
 import { TransferSettingsDialog } from '@/components/file-manager/TransferSettingsDialog';
 import { TransferStatusBanner } from '@/components/file-manager/TransferStatusBanner';
-import { useFileManagerController } from '@/components/file-manager/useFileManagerController';
+import {
+  MAX_TREE_WIDTH,
+  MIN_TREE_WIDTH,
+  useFileManagerController,
+} from '@/components/file-manager/useFileManagerController';
 import { RemoteFileTree } from '@/components/file-manager/RemoteFileTree';
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { SplitPaneSeparator } from '@/components/ui/split-pane-separator';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import { useSiteTransferSelector, type SiteTransfersController } from '@/hooks/useSiteTransfers';
 import { useI18n } from '@/lib/i18n';
@@ -366,16 +371,20 @@ export const FileManagerView: React.FC<Props> = ({
                 onReload={() => c.loadDir(c.listing?.resolved_path || c.pathInput, 1)}
               />
               <TooltipLabel content={t('fm.resize_tree_title')} side="right" touchBehavior="none">
-                <div
-                  role="separator"
+                <SplitPaneSeparator
+                  orientation="vertical"
                   aria-label={t('fm.resize_tree_aria')}
-                  aria-orientation="vertical"
-                  tabIndex={0}
+                  value={c.treeWidth}
+                  min={MIN_TREE_WIDTH}
+                  max={MAX_TREE_WIDTH}
+                  step={16}
+                  resizing={c.resizingTree}
                   data-testid="fs-tree-resize-handle"
                   onPointerDown={c.handleTreeResizePointerDown}
-                  onDoubleClick={c.resetTreeWidth}
+                  onValueChange={c.setPersistedTreeWidth}
+                  onReset={c.resetTreeWidth}
                   className={cn(
-                    'cursor-col-resize bg-border transition-colors hover:bg-primary/50',
+                    'bg-border transition-colors hover:bg-primary/50',
                     c.resizingTree && 'bg-primary'
                   )}
                 />

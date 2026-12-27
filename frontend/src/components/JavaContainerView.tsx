@@ -1,13 +1,4 @@
-import React, {
-  memo,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
-import { flushSync } from 'react-dom';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
@@ -57,6 +48,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { pushToast } from '@/components/ui/toast';
+import { useVirtualTableRows } from '@/hooks/useVirtualTableRows';
 import { copyText } from '@/lib/clipboard';
 import { useI18n, type I18nKey, type TranslateFn } from '@/lib/i18n';
 import {
@@ -64,7 +56,6 @@ import {
   buildJavaContainerTabCounts,
   buildVisibleComponentTypes,
   componentMatchesEndpointPath,
-  computeVirtualRowLayout,
   filterIndexedJavaContainerComponents,
   indexJavaContainerComponents,
   isOrderedPipelineComponent,
@@ -139,7 +130,6 @@ const TABLE_BOTTOM_PADDING = 16;
 const DEFAULT_VIEWPORT_HEIGHT = 560;
 const MAX_SCROLL_SEARCH_MATCHES = 120;
 const MATCH_SCROLL_DURATION_MS = 420;
-const FLUSH_SCROLL_JUMP_THRESHOLD = ESTIMATED_ROW_HEIGHT * VIRTUAL_OVERSCAN * 0.6;
 
 const REASON_KEY_MAP: Record<string, I18nKey> = {
   no_class_on_disk: 'jc.reason_no_class_on_disk',
@@ -215,27 +205,10 @@ export function JavaContainerView({
   const [removing, setRemoving] = useState(false);
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
 
-  const [tableViewportEl, setTableViewportEl] = useState<HTMLElement | null>(null);
-  const [scrollTop, setScrollTop] = useState(0);
-  const [viewportHeight, setViewportHeight] = useState(DEFAULT_VIEWPORT_HEIGHT);
-  const [measuredHeights, setMeasuredHeights] = useState<ReadonlyMap<string, number>>(
-    () => new Map()
-  );
-
   const abortRef = useRef<AbortController | null>(null);
   const historyFetchAbortRef = useRef<AbortController | null>(null);
   const historyResponsesRef = useRef<Map<string, JavaContainerSnapshotResponse>>(new Map());
-  const tableViewportRef = useRef<HTMLElement | null>(null);
-  const tbodyRef = useRef<HTMLTableSectionElement | null>(null);
-  const measuredHeightsRef = useRef<Map<string, number>>(new Map());
-  const committedScrollTopRef = useRef(0);
-  const lastViewportWidthRef = useRef(0);
   const matchScrollAnimRef = useRef<ScrollAnimationHandle | null>(null);
-
-  const handleTableViewportRef = useCallback((el: HTMLElement | null) => {
-    tableViewportRef.current = el;
-    setTableViewportEl(el);
-  }, []);
 
   const loadHistory = useCallback(
     async (includeResponse: 'latest' | 'none', signal?: AbortSignal) => {
@@ -482,127 +455,35 @@ export function JavaContainerView({
     [contextFilter, snapshot]
   );
 
-  useEffect(() => {
-    measuredHeightsRef.current.clear();
-    setMeasuredHeights(new Map());
-  }, [snapshot]);
+  const {
+    viewportCallbackRef,
+    viewportRef: tableViewportRef,
+    tbodyRef,
+    virtualLayout,
+    viewportHeight,
+    resetScrollTop,
+  } = useVirtualTableRows({
+    items: filteredItems,
+    getItemId: (item) => item.comp.id,
+    estimatedRowHeight: ESTIMATED_ROW_HEIGHT,
+    overscan: VIRTUAL_OVERSCAN,
+    headerHeight: TABLE_HEADER_HEIGHT,
+    defaultViewportHeight: DEFAULT_VIEWPORT_HEIGHT,
+    resetKey: snapshot,
+  });
 
   useEffect(() => {
     setActiveMatchIdx(0);
-    if (tableViewportRef.current) {
-      tableViewportRef.current.scrollTop = 0;
-    }
-    committedScrollTopRef.current = 0;
-    setScrollTop(0);
-  }, [contextFilter, searchTrimmed, snapshot, suspiciousOnly, typeFilter]);
+    resetScrollTop();
+  }, [contextFilter, resetScrollTop, searchTrimmed, snapshot, suspiciousOnly, typeFilter]);
 
-  useEffect(() => {
-    const el = tableViewportEl;
-    if (!el) return;
-
-    const initialH = el.clientHeight;
-    const initialW = el.clientWidth;
-    if (initialH > 0) {
-      setViewportHeight((prev) => (Math.abs(prev - initialH) > 1 ? initialH : prev));
-    }
-    if (initialW > 0) {
-      lastViewportWidthRef.current = initialW;
-    }
-
-    let rafId = 0;
-    const onScroll = () => {
-      const nextTop = el.scrollTop;
-      // Commit large jumps (such as scrollbar thumb dragging) synchronously so
-      // target rows mount before ScrollArea resolves data-scroll-group labels.
-      if (Math.abs(nextTop - committedScrollTopRef.current) > FLUSH_SCROLL_JUMP_THRESHOLD) {
-        if (rafId) {
-          cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
-        committedScrollTopRef.current = nextTop;
-        flushSync(() => {
-          setScrollTop(nextTop);
-        });
-        return;
-      }
-      if (rafId) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = 0;
-        const latestTop = el.scrollTop;
-        committedScrollTopRef.current = latestTop;
-        setScrollTop(latestTop);
-      });
-    };
-
-    el.addEventListener('scroll', onScroll, { passive: true });
-
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(() => {
-        const nextH = el.clientHeight;
-        const nextW = el.clientWidth;
-        // Preserve last valid dimensions while KeepAliveTabPanel hides this tab.
-        if (nextH > 0) {
-          setViewportHeight((prev) => (Math.abs(prev - nextH) > 1 ? nextH : prev));
-        }
-        if (nextW > 0) {
-          if (
-            lastViewportWidthRef.current > 0 &&
-            Math.abs(nextW - lastViewportWidthRef.current) > 4
-          ) {
-            measuredHeightsRef.current.clear();
-            setMeasuredHeights(new Map());
-          }
-          lastViewportWidthRef.current = nextW;
-        }
-      });
-      ro.observe(el);
-    }
-
-    return () => {
-      el.removeEventListener('scroll', onScroll);
-      if (rafId) cancelAnimationFrame(rafId);
-      ro?.disconnect();
+  useEffect(
+    () => () => {
       matchScrollAnimRef.current?.cancel();
       matchScrollAnimRef.current = null;
-    };
-  }, [tableViewportEl]);
-
-  const virtualLayout = useMemo(
-    () =>
-      computeVirtualRowLayout({
-        count: filteredItems.length,
-        getRowHeight: (index) =>
-          measuredHeights.get(filteredItems[index].comp.id) ?? ESTIMATED_ROW_HEIGHT,
-        scrollTop,
-        viewportHeight,
-        overscan: VIRTUAL_OVERSCAN,
-        headerHeight: TABLE_HEADER_HEIGHT,
-      }),
-    [filteredItems, measuredHeights, scrollTop, viewportHeight]
+    },
+    []
   );
-
-  useLayoutEffect(() => {
-    const tbody = tbodyRef.current;
-    if (!tbody || filteredItems.length === 0) return;
-    const rows = tbody.querySelectorAll<HTMLTableRowElement>('tr[data-jc-row-id]');
-    let totalDelta = 0;
-    for (const rowEl of rows) {
-      const id = rowEl.dataset.jcRowId;
-      if (!id) continue;
-      const h = rowEl.offsetHeight;
-      // Ignore zero-height measurements while KeepAliveTabPanel skips layout.
-      if (h <= 0) continue;
-      const prev = measuredHeightsRef.current.get(id);
-      if (prev === undefined || Math.abs(prev - h) > 1) {
-        measuredHeightsRef.current.set(id, h);
-        totalDelta += Math.abs((prev ?? ESTIMATED_ROW_HEIGHT) - h);
-      }
-    }
-    if (totalDelta > 2) {
-      setMeasuredHeights(new Map(measuredHeightsRef.current));
-    }
-  }, [filteredItems, measuredHeights, virtualLayout.startIndex, virtualLayout.endIndex]);
 
   const totalScrollHeight = Math.max(
     viewportHeight,
@@ -655,7 +536,7 @@ export function JavaContainerView({
         setActiveMatchIdx(idx);
       },
     }));
-  }, [activeMatchIdx, searchMatchSpecs, virtualLayout.offsets]);
+  }, [activeMatchIdx, searchMatchSpecs, tableViewportRef, virtualLayout.offsets]);
 
   const renderedItems = useMemo(
     () => filteredItems.slice(virtualLayout.startIndex, virtualLayout.endIndex),
@@ -997,7 +878,7 @@ export function JavaContainerView({
             <ScrollArea
               orientation="both"
               className="min-h-0 flex-1"
-              viewportRef={handleTableViewportRef}
+              viewportRef={viewportCallbackRef}
               viewportClassName="pr-4 pb-4"
               viewportProps={{ 'data-testid': 'java-container-table-scroll' }}
               searchMatches={searchMatches}
@@ -1551,16 +1432,13 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
 
   return (
     <TableRow
-      data-jc-row-id={comp.id}
+      data-vrow-id={comp.id}
       data-testid={`java-container-row-${comp.type}-${comp.name}`}
       data-scroll-group={groupLabel}
       data-scroll-match-context="true"
-      className={cn(
-        'cursor-pointer',
-        active && 'bg-accent/50',
-        comp.suspicious && 'bg-destructive/5'
-      )}
-      onClick={() => onSelect(comp.id)}
+      selected={active}
+      onActivate={() => onSelect(comp.id)}
+      className={cn(active && 'bg-accent/50', comp.suspicious && 'bg-destructive/5')}
     >
       <TableCell className="align-top">
         <div className="flex min-w-0 flex-col items-start gap-1">
