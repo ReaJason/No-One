@@ -39,6 +39,7 @@ export interface SiteConfigModalProps {
   onUpdated?: (site: Site, options?: { skipAutoProbe?: boolean }) => Promise<void> | void;
   onOpenTrafficProfilesLibrary?: () => void;
   onOpenProxyPresetsSettings?: () => void;
+  onOpenOpsecSettings?: () => void;
   onOpenGenerator?: (profileId?: string, runtime?: RuntimeType) => void;
   onSwitchToImport?: () => void;
 }
@@ -401,6 +402,9 @@ export function useSiteConfigController(
     handleCopyScript: preview.handleCopyScript,
     hasUnsavedChanges: form.hasUnsavedChanges,
     requestClose: form.requestClose,
+    closeWithDraftStash: form.closeWithDraftStash,
+    restoredShowAdvanced: form.restoredShowAdvanced,
+    restoredHasTrafficProfile: form.restoredHasTrafficProfile,
   };
 }
 

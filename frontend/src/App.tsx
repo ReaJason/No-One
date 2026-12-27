@@ -30,9 +30,11 @@ import {
   type SessionSource,
 } from '@/api';
 import { FailedState } from '@/components/empty/FailedState';
+import { DeferredImportSiteModal } from '@/components/DeferredImportSiteModal';
 import { DeferredSiteConfigModal } from '@/components/DeferredSiteConfigModal';
 import { GroupModal } from '@/components/GroupModal';
 import { OpsecAlertHost } from '@/components/OpsecAlertHost';
+import { finalizeSiteShareImport } from '@/lib/siteShare';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { LocaleSwitcher } from '@/components/LocaleSwitcher';
 import { QuickSwitcher } from '@/components/QuickSwitcher';
@@ -381,6 +383,7 @@ function MainControlWindow({
   const [generatorDraftConsumedNonce, setGeneratorDraftConsumedNonce] = useState(0);
   const [generatorSession, setGeneratorSession] = useState<GeneratorSessionSnapshot | null>(null);
   const [pairModalOpen, setPairModalOpen] = useState(false);
+  const [pairImportModalOpen, setPairImportModalOpen] = useState(false);
   const [pairModalDefaults, setPairModalDefaults] = useState<{
     runtime?: RuntimeType;
     profileId?: string;
@@ -1261,6 +1264,10 @@ function MainControlWindow({
                         setSettingsTab('proxy_presets');
                         switchHubTab('settings');
                       }}
+                      onOpenOpsecSettings={() => {
+                        setSettingsTab('opsec');
+                        switchHubTab('settings');
+                      }}
                       onOpenTunnelProxies={() => switchHubTab('tunnel-proxies')}
                       onOpenMcpAccess={() => switchHubTab('mcp')}
                     />
@@ -1286,6 +1293,10 @@ function MainControlWindow({
                         setSettingsTab('proxy_presets');
                         switchHubTab('settings');
                       }}
+                      onOpenOpsecSettings={() => {
+                        setSettingsTab('opsec');
+                        switchHubTab('settings');
+                      }}
                       onOpenTunnelProxies={() => switchHubTab('tunnel-proxies')}
                     />
                   )}
@@ -1297,6 +1308,7 @@ function MainControlWindow({
                       sessionSnapshot={generatorSession}
                       onSessionSnapshotChange={setGeneratorSession}
                       pairModalOpen={pairModalOpen}
+                      onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
                       onPairSite={(rt, profileId, connectionPatch, trafficProfile, draftId) => {
                         setPairModalDefaults({
                           runtime: rt,
@@ -1370,10 +1382,17 @@ function MainControlWindow({
         hideTrafficProfileSelector
         defaultConnectionPatch={pairModalDefaults.connectionPatch}
         defaultDraftId={pairModalDefaults.draftId}
+        onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
+        onOpenGenerator={openGeneratorWithProfile}
         onOpenProxyPresetsSettings={() => {
           setSettingsTab('proxy_presets');
           switchHubTab('settings');
         }}
+        onOpenOpsecSettings={() => {
+          setSettingsTab('opsec');
+          switchHubTab('settings');
+        }}
+        onSwitchToImport={() => setPairImportModalOpen(true)}
         onCreated={async (created, { enterAfter }) => {
           setGeneratorSession((prev) => (prev ? { ...prev, draftState: null } : prev));
           setGeneratorDraftConsumedNonce((n) => n + 1);
@@ -1388,6 +1407,25 @@ function MainControlWindow({
             });
           }
         }}
+      />
+
+      <DeferredImportSiteModal
+        open={pairImportModalOpen}
+        onOpenChange={setPairImportModalOpen}
+        groups={groups}
+        defaultGroupId={DEFAULT_GROUP_ID}
+        onManageProxyPresets={() => {
+          setSettingsTab('proxy_presets');
+          switchHubTab('settings');
+        }}
+        onImported={(res, { enterSite }) =>
+          finalizeSiteShareImport(res, {
+            enterSite,
+            t,
+            onRefresh: refreshAll,
+            onEnterSite: handleEnterSite,
+          })
+        }
       />
 
       <GroupModal

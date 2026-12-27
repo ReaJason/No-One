@@ -57,6 +57,7 @@ interface Props {
   onOpenTrafficProfilesLibrary: () => void;
   onOpenGenerator?: (profileId?: string) => void;
   onOpenProxyPresetsSettings?: () => void;
+  onOpenOpsecSettings?: () => void;
   onOpenTunnelProxies?: () => void;
   onOpenMcpAccess: () => void;
 }
@@ -81,6 +82,7 @@ export const HomeView: React.FC<Props> = ({
   onOpenTrafficProfilesLibrary,
   onOpenGenerator,
   onOpenProxyPresetsSettings,
+  onOpenOpsecSettings,
   onOpenTunnelProxies,
   onOpenMcpAccess,
 }) => {
@@ -220,6 +222,7 @@ export const HomeView: React.FC<Props> = ({
         <SitesOnboardingView
           onStartWizard={openCreateModal}
           onImportSite={() => setImportModalOpen(true)}
+          onOpenGenerator={onOpenGenerator ? () => onOpenGenerator() : undefined}
           onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
           onOpenMcpAccess={onOpenMcpAccess}
         />
@@ -454,6 +457,7 @@ export const HomeView: React.FC<Props> = ({
               onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
               onOpenGenerator={onOpenGenerator}
               onOpenProxyPresetsSettings={onOpenProxyPresetsSettings}
+              onOpenOpsecSettings={onOpenOpsecSettings}
               onOpenTunnelProxies={onOpenTunnelProxies}
             />
           </section>
@@ -480,6 +484,7 @@ export const HomeView: React.FC<Props> = ({
         onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
         onOpenGenerator={onOpenGenerator}
         onOpenProxyPresetsSettings={onOpenProxyPresetsSettings}
+        onOpenOpsecSettings={onOpenOpsecSettings}
         onSwitchToImport={() => setImportModalOpen(true)}
         onCreated={async (created, { enterAfter }) => {
           await onRefresh(created.id);
