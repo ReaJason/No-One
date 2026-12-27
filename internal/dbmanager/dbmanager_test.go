@@ -643,3 +643,241 @@ func TestManagerLifecycleAffinityConcurrencyMutateAndExports(t *testing.T) {
 		}
 	}
 }
+
+func TestOracleLegacyJavaOptionsNormalizationAndValidation(t *testing.T) {
+	t.Run("legacy_only_promoted_and_java_cleared_to_nil", func(t *testing.T) {
+		cfg := ConnectionConfig{
+			Name:     "ora-legacy",
+			Engine:   EngineOracle,
+			Host:     "10.0.0.2",
+			Database: "ORCL",
+			Java: &JavaConnectionOptions{
+				OracleAddressMode: " SID ",
+				OracleLoginMode:   " SYSDBA ",
+			},
+		}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("Validate() unexpected error: %v", err)
+		}
+		norm := cfg.Normalized()
+		if norm.Oracle == nil || norm.Oracle.AddressMode != "sid" || norm.Oracle.LoginMode != "sysdba" {
+			t.Fatalf("norm.Oracle = %+v, want address_mode=sid login_mode=sysdba", norm.Oracle)
+		}
+		if norm.Java != nil {
+			t.Fatalf("norm.Java = %+v, want nil when no other Java fields are set", norm.Java)
+		}
+		raw, err := json.Marshal(norm)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		if strings.Contains(string(raw), "oracle_address_mode") || strings.Contains(string(raw), "oracle_login_mode") {
+			t.Fatalf("normalized JSON still contains deprecated java oracle keys: %s", string(raw))
+		}
+	})
+
+	t.Run("legacy_with_other_java_fields_preserves_java_without_oracle_keys", func(t *testing.T) {
+		cfg := ConnectionConfig{
+			Name:     "ora-java-driver",
+			Engine:   EngineOracle,
+			Host:     "10.0.0.2",
+			Database: "ORCLPDB1",
+			Java: &JavaConnectionOptions{
+				DriverClass:       " oracle.jdbc.OracleDriver ",
+				OracleAddressMode: "service",
+				OracleLoginMode:   "sysoper",
+			},
+		}
+		norm := cfg.Normalized()
+		if norm.Oracle == nil || norm.Oracle.AddressMode != "service" || norm.Oracle.LoginMode != "sysoper" {
+			t.Fatalf("norm.Oracle = %+v, want address_mode=service login_mode=sysoper", norm.Oracle)
+		}
+		if norm.Java == nil {
+			t.Fatal("norm.Java = nil, want preserved DriverClass")
+		}
+		if norm.Java.DriverClass != "oracle.jdbc.OracleDriver" {
+			t.Fatalf("norm.Java.DriverClass = %q, want oracle.jdbc.OracleDriver", norm.Java.DriverClass)
+		}
+		if norm.Java.OracleAddressMode != "" || norm.Java.OracleLoginMode != "" {
+			t.Fatalf("norm.Java legacy oracle fields not cleared: %+v", norm.Java)
+		}
+	})
+
+	t.Run("canonical_oracle_takes_precedence_and_clears_legacy_java_fields", func(t *testing.T) {
+		cfg := ConnectionConfig{
+			Name:     "ora-both",
+			Engine:   EngineOracle,
+			Host:     "10.0.0.2",
+			Database: "ORCLPDB1",
+			Oracle: &OracleConnectionOptions{
+				AddressMode: "service",
+				LoginMode:   "normal",
+			},
+			Java: &JavaConnectionOptions{
+				OracleAddressMode: "sid",
+				OracleLoginMode:   "sysdba",
+			},
+		}
+		norm := cfg.Normalized()
+		if norm.Oracle == nil || norm.Oracle.AddressMode != "service" || norm.Oracle.LoginMode != "normal" {
+			t.Fatalf("norm.Oracle = %+v, want canonical service/normal", norm.Oracle)
+		}
+		if norm.Java != nil {
+			t.Fatalf("norm.Java = %+v, want nil", norm.Java)
+		}
+	})
+
+	t.Run("validate_rejects_invalid_oracle_and_legacy_java_modes", func(t *testing.T) {
+		cases := []struct {
+			name string
+			cfg  ConnectionConfig
+			want string
+		}{
+			{
+				name: "invalid_canonical_login_mode",
+				cfg: ConnectionConfig{
+					Name:   "bad1",
+					Engine: EngineOracle,
+					Host:   "10.0.0.2",
+					Oracle: &OracleConnectionOptions{LoginMode: "admin"},
+				},
+				want: "oracle.login_mode",
+			},
+			{
+				name: "invalid_canonical_address_mode",
+				cfg: ConnectionConfig{
+					Name:   "bad2",
+					Engine: EngineOracle,
+					Host:   "10.0.0.2",
+					Oracle: &OracleConnectionOptions{AddressMode: "tns"},
+				},
+				want: "oracle.address_mode",
+			},
+			{
+				name: "invalid_legacy_java_login_mode",
+				cfg: ConnectionConfig{
+					Name:   "bad3",
+					Engine: EngineOracle,
+					Host:   "10.0.0.2",
+					Java:   &JavaConnectionOptions{OracleLoginMode: "root"},
+				},
+				want: "oracle.login_mode",
+			},
+			{
+				name: "invalid_legacy_java_address_mode",
+				cfg: ConnectionConfig{
+					Name:   "bad4",
+					Engine: EngineOracle,
+					Host:   "10.0.0.2",
+					Java:   &JavaConnectionOptions{OracleAddressMode: "alias"},
+				},
+				want: "oracle.address_mode",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				err := tc.cfg.Validate()
+				if err == nil {
+					t.Fatalf("Validate() = nil, want error containing %q", tc.want)
+				}
+				if !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("Validate() error = %q, want substring %q", err.Error(), tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("persistence_strips_legacy_keys_and_unmigrated_records_remain_readable", func(t *testing.T) {
+		ctx := context.Background()
+		tmpDir := t.TempDir()
+		st, err := store.Open(filepath.Join(tmpDir, "noone.db"))
+		if err != nil {
+			t.Fatalf("store.Open: %v", err)
+		}
+		defer func() { _ = st.Close() }()
+
+		siteID := "site-ora-1"
+		if err := st.CreateSite(ctx, store.Site{
+			ID:            siteID,
+			Name:          "Oracle Test",
+			Runtime:       "java",
+			PSKHex:        strings.Repeat("22", 32),
+			CredentialRef: "key-1",
+			CreatedAt:     "2026-01-01T00:00:00Z",
+		}); err != nil {
+			t.Fatalf("CreateSite: %v", err)
+		}
+		mgr := NewManager(st, filepath.Join(tmpDir, "exports"))
+		defer mgr.Close()
+
+		created, err := mgr.CreateConnection(ctx, siteID, ConnectionConfig{
+			Name:     "ora-create",
+			Engine:   EngineOracle,
+			Host:     "10.0.0.2",
+			Database: "ORCL",
+			Java: &JavaConnectionOptions{
+				OracleAddressMode: "sid",
+				OracleLoginMode:   "sysdba",
+			},
+		})
+		if err != nil {
+			t.Fatalf("CreateConnection: %v", err)
+		}
+		if created.Oracle == nil || created.Oracle.AddressMode != "sid" || created.Oracle.LoginMode != "sysdba" {
+			t.Fatalf("created.Oracle = %+v", created.Oracle)
+		}
+		if created.Java != nil {
+			t.Fatalf("created.Java = %+v, want nil", created.Java)
+		}
+		rec, err := st.GetDatabaseConnection(ctx, siteID, created.ID)
+		if err != nil {
+			t.Fatalf("GetDatabaseConnection: %v", err)
+		}
+		if strings.Contains(rec.ConfigJSON, "oracle_address_mode") || strings.Contains(rec.ConfigJSON, "oracle_login_mode") {
+			t.Fatalf("persisted CreateConnection JSON contains legacy keys: %s", rec.ConfigJSON)
+		}
+
+		updated, _, err := mgr.UpdateConnectionWithDropped(ctx, siteID, created.ID, ConnectionConfig{
+			Name:     "ora-update",
+			Engine:   EngineOracle,
+			Host:     "10.0.0.2",
+			Database: "ORCLPDB1",
+			Java: &JavaConnectionOptions{
+				DriverClass:       "oracle.jdbc.OracleDriver",
+				OracleAddressMode: "service",
+				OracleLoginMode:   "sysoper",
+			},
+		})
+		if err != nil {
+			t.Fatalf("UpdateConnectionWithDropped: %v", err)
+		}
+		if updated.Oracle == nil || updated.Oracle.AddressMode != "service" || updated.Oracle.LoginMode != "sysoper" {
+			t.Fatalf("updated.Oracle = %+v", updated.Oracle)
+		}
+		if updated.Java == nil || updated.Java.DriverClass != "oracle.jdbc.OracleDriver" || updated.Java.OracleAddressMode != "" || updated.Java.OracleLoginMode != "" {
+			t.Fatalf("updated.Java = %+v", updated.Java)
+		}
+		rec, err = st.GetDatabaseConnection(ctx, siteID, created.ID)
+		if err != nil {
+			t.Fatalf("GetDatabaseConnection after update: %v", err)
+		}
+		if strings.Contains(rec.ConfigJSON, "oracle_address_mode") || strings.Contains(rec.ConfigJSON, "oracle_login_mode") {
+			t.Fatalf("persisted UpdateConnectionWithDropped JSON contains legacy keys: %s", rec.ConfigJSON)
+		}
+
+		// Legacy unmigrated row in SQLite remains readable via connectionFromRecord + EffectiveOracleOptions.
+		legacyConn, err := connectionFromRecord(store.DatabaseConnectionRecord{
+			ID:         "dbconn-legacy",
+			SiteID:     siteID,
+			Name:       "ora-legacy-row",
+			Engine:     EngineOracle,
+			ConfigJSON: `{"host":"10.0.0.9","database":"XE","java":{"oracle_address_mode":"sid","oracle_login_mode":"sysdba"}}`,
+		})
+		if err != nil {
+			t.Fatalf("connectionFromRecord: %v", err)
+		}
+		addrMode, loginMode := legacyConn.EffectiveOracleOptions()
+		if addrMode != "sid" || loginMode != "sysdba" {
+			t.Fatalf("EffectiveOracleOptions() = (%q, %q), want (sid, sysdba)", addrMode, loginMode)
+		}
+	})
+}

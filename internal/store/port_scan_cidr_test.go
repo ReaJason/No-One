@@ -416,3 +416,131 @@ func TestUpdatePortScanCIDRTaskWithActivityIsAtomic(t *testing.T) {
 		t.Fatalf("final activity = %+v err=%v", activities, err)
 	}
 }
+
+func TestListPortScanCIDRTaskOmitsAndSkipsValidatingResultsJSON(t *testing.T) {
+	ctx := context.Background()
+	s, site := openPortScanStoreTest(t)
+
+	validResults := json.RawMessage(`[{"host":"10.0.0.1","status":"ok","open_ports":[80,443],"open_count":2,"checked_count":10}]`)
+	if _, err := s.CreatePortScanCIDRTask(ctx, PortScanCIDRTask{
+		ID:             "task-valid",
+		SiteID:         site.ID,
+		CreatedAt:      "2026-01-01T00:00:01Z",
+		Status:         PortScanCIDRStatusCompleted,
+		CIDR:           "10.0.0.0/30",
+		Network:        "10.0.0.0/30",
+		HostCount:      2,
+		CompletedHosts: 2,
+		TotalPorts:     10,
+		CheckedPorts:   20,
+		OpenHostCount:  1,
+		OpenPortCount:  2,
+		Request:        json.RawMessage(`{"cidr":"10.0.0.0/30"}`),
+		Results:        validResults,
+		HistoryEntryID: "pscan-1",
+	}, 10); err != nil {
+		t.Fatalf("CreatePortScanCIDRTask valid: %v", err)
+	}
+	if _, err := s.CreatePortScanCIDRTask(ctx, PortScanCIDRTask{
+		ID:        "task-corrupt-results",
+		SiteID:    site.ID,
+		CreatedAt: "2026-01-01T00:00:02Z",
+		Status:    PortScanCIDRStatusCompleted,
+		CIDR:      "10.0.1.0/30",
+		Network:   "10.0.1.0/30",
+		HostCount: 2,
+		Request:   json.RawMessage(`{"cidr":"10.0.1.0/30"}`),
+		Results:   json.RawMessage(`[]`),
+	}, 10); err != nil {
+		t.Fatalf("CreatePortScanCIDRTask corrupt seed: %v", err)
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE site_port_scan_cidr_tasks SET results_json = '{not-valid-json' WHERE site_id = ? AND id = ?`,
+		site.ID, "task-corrupt-results",
+	); err != nil {
+		t.Fatalf("corrupt results_json: %v", err)
+	}
+
+	// ListPortScanCIDRTask must succeed without selecting or validating results_json.
+	listed, err := s.ListPortScanCIDRTask(ctx, site.ID, 10)
+	if err != nil {
+		t.Fatalf("ListPortScanCIDRTask should omit and skip validating results_json, got err: %v", err)
+	}
+	if len(listed) != 2 {
+		t.Fatalf("listed len = %d, want 2", len(listed))
+	}
+	if listed[0].ID != "task-corrupt-results" || len(listed[0].Results) != 0 {
+		t.Fatalf("listed[0] = %+v, want task-corrupt-results with empty Results", listed[0])
+	}
+	if listed[1].ID != "task-valid" || len(listed[1].Results) != 0 ||
+		listed[1].CompletedHosts != 2 || listed[1].OpenPortCount != 2 || listed[1].HistoryEntryID != "pscan-1" ||
+		string(listed[1].Request) != `{"cidr":"10.0.0.0/30"}` {
+		t.Fatalf("listed[1] = %+v, want task-valid summary without Results", listed[1])
+	}
+
+	// GetPortScanCIDRTask continues to return full validated results.
+	fullValid, err := s.GetPortScanCIDRTask(ctx, site.ID, "task-valid")
+	if err != nil {
+		t.Fatalf("GetPortScanCIDRTask valid: %v", err)
+	}
+	if string(fullValid.Results) != string(validResults) {
+		t.Fatalf("GetPortScanCIDRTask results = %s, want %s", string(fullValid.Results), string(validResults))
+	}
+	if _, err := s.GetPortScanCIDRTask(ctx, site.ID, "task-corrupt-results"); err == nil || !strings.Contains(err.Error(), "results_json") {
+		t.Fatalf("GetPortScanCIDRTask corrupt err = %v, want results_json validation error", err)
+	}
+}
+
+func TestUpdatePortScanCIDRTaskProgressValidation(t *testing.T) {
+	ctx := context.Background()
+	s, site := openPortScanStoreTest(t)
+
+	created, err := s.CreatePortScanCIDRTask(ctx, PortScanCIDRTask{
+		ID:        "task-progress",
+		SiteID:    site.ID,
+		Status:    PortScanCIDRStatusQueued,
+		CIDR:      "10.0.0.0/30",
+		HostCount: 2,
+		Results:   json.RawMessage(`[]`),
+	}, 10)
+	if err != nil {
+		t.Fatalf("CreatePortScanCIDRTask: %v", err)
+	}
+
+	// External UpdatePortScanCIDRTask still rejects invalid JSON.
+	badExternal := *created
+	badExternal.Results = json.RawMessage("{invalid")
+	if err := s.UpdatePortScanCIDRTask(ctx, badExternal); err == nil {
+		t.Fatal("expected UpdatePortScanCIDRTask to reject invalid results JSON")
+	}
+
+	// UpdatePortScanCIDRTaskProgress still validates metadata.
+	if err := s.UpdatePortScanCIDRTaskProgress(ctx, PortScanCIDRTask{SiteID: site.ID, CIDR: "10.0.0.0/30"}); err == nil {
+		t.Fatal("expected UpdatePortScanCIDRTaskProgress to require task ID")
+	}
+
+	updated := *created
+	updated.Status = PortScanCIDRStatusRunning
+	updated.CompletedHosts = 1
+	updated.CheckedPorts = 8
+	updated.OpenHostCount = 1
+	updated.OpenPortCount = 2
+	updated.Results = json.RawMessage(`[{"host":"10.0.0.1","status":"ok","open_ports":[22,80],"open_count":2,"checked_count":8}]`)
+	if err := s.UpdatePortScanCIDRTaskProgress(ctx, updated); err != nil {
+		t.Fatalf("UpdatePortScanCIDRTaskProgress: %v", err)
+	}
+	fetched, err := s.GetPortScanCIDRTask(ctx, site.ID, created.ID)
+	if err != nil {
+		t.Fatalf("GetPortScanCIDRTask: %v", err)
+	}
+	if fetched.Status != PortScanCIDRStatusRunning || fetched.CompletedHosts != 1 || fetched.OpenPortCount != 2 ||
+		!strings.Contains(string(fetched.Results), "10.0.0.1") {
+		t.Fatalf("unexpected fetched task after progress update: %+v", fetched)
+	}
+
+	missing := updated
+	missing.ID = "does-not-exist"
+	if err := s.UpdatePortScanCIDRTaskProgress(ctx, missing); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing progress update err = %v, want ErrNotFound", err)
+	}
+}
