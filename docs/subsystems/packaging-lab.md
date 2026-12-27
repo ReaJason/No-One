@@ -94,7 +94,7 @@ CI 测试与发布流水线分为四层，由 [`scripts/ci_classify_changes.py`]
 
 1. **日常提交与 PR 路径分级门禁（`.github/workflows/test.yml` 与 `.github/workflows/interop-lab.yml`）**：
    - `push` 与 `pull_request` 开启 `cancel-in-progress: true` 避免连续推送队列堆积；纯文档改动仅在 `test.yml` 运行 `docs-guardrails`（`internal/guardrails` 与 `scripts/tests`）。
-   - 常规代码提交在 `test.yml` 中运行 Linux Go 单测、`-race`、`frontend & 5-platform nogui build`（产物通过 `linux-e2e-bundle` 供 E2E 复用，避免重复编译）与 Chromium Headless E2E；仅在命中桌面壳/打包、WebKit、截图或 `javagen-cli` 路径时按需挂载 `macos-15-intel`、`windows-latest`、WebKit、Linux Xorg 图形截图与 `javagen` 任务。
+   - 常规代码提交在 `test.yml` 中运行 Linux Go 单测、`-race`、`frontend & linux e2e build`（产物通过 `linux-e2e-bundle` 供 E2E 与跨平台构建复用，避免重复编译），随后并行执行 `5-platform nogui build & smoke` 与 Chromium Headless E2E；仅在命中桌面壳/打包、WebKit、截图或 `javagen-cli` 路径时按需挂载 `macos-15-intel`、`windows-latest`、WebKit、Linux Xorg 图形截图与 `javagen` 任务。
    - `interop-lab.yml` 排除纯前端改动，按变更域精确触发 `5-runtime interop`、`4-runtime lab`（排除已在 `interop` 执行过的 `TestShiroKeyRealDependencyIntegration`）、`database-integration` 与 `nginx-proxy-integration`；修改 `connectors/<lang>`、`plugins/<lang>` 或跨语言矩阵公共 helper 时自动触发对应语言的容器矩阵。
 2. **每日夜间自动全量回归与 Fuzz（`schedule`）**：
    - `test.yml`（每日 03:00 UTC+8）自动开启全平台构建、双浏览器 E2E、Xorg 图形截图、`javagen` 以及 `fuzz`（全仓 9 个协议/路径边界 `Fuzz*` 目标各 15s）。
