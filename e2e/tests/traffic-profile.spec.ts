@@ -560,6 +560,9 @@ srv.listen(${connPort}, '127.0.0.1');
     page.getByTestId('tp-import-conflict-policy').locator('option[value="update_existing"]')
   ).toHaveCount(0);
   await page.keyboard.press('Escape');
+  await expect(page.getByTestId('tp-import-unsaved-modal')).toBeVisible();
+  await page.getByTestId('tp-import-unsaved-discard-btn').click();
+  await expect(page.getByTestId('tp-import-unsaved-modal')).toHaveCount(0);
   await expect(page.getByTestId('tp-import-modal')).toHaveCount(0);
 
   // Switch primarySite to nnep-form-submit-v1 via Edit Site Modal two-step guide
