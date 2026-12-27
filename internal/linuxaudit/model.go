@@ -3,6 +3,8 @@ package linuxaudit
 import (
 	"encoding/json"
 	"strings"
+
+	"noone/internal/pluginclient"
 )
 
 const (
@@ -25,24 +27,9 @@ const (
 	RiskInfo     = "info"
 )
 
-type Error struct {
-	Code    string `json:"error_code"`
-	Message string `json:"error_message"`
-}
+type errorTag struct{}
 
-func (e *Error) Error() string {
-	if e.Message != "" {
-		return e.Code + ": " + e.Message
-	}
-	return e.Code
-}
-
-func (e *Error) ErrorCode() string {
-	if e == nil {
-		return ""
-	}
-	return strings.TrimSpace(e.Code)
-}
+type Error = pluginclient.CodedError[errorTag]
 
 type AuditRequest struct {
 	Action      string   `json:"action,omitempty"`

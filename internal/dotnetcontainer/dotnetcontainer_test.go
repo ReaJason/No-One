@@ -13,6 +13,7 @@ import (
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/sessiontest"
+	"noone/internal/pluginclient"
 )
 
 func TestNormalizeApplicationPath(t *testing.T) {
@@ -595,6 +596,39 @@ func TestClientProbeDisablesRemotePluginCaching(t *testing.T) {
 	}
 	if got[3].pluginID != InternalAspNetCoreID || got[3].hasPayload {
 		t.Fatalf("second layer exec = %+v, want cached execution without payload", got[3])
+	}
+}
+
+func TestDecodeResponseDataOversizedGzipReturnsPayloadTooLarge(t *testing.T) {
+	var buf bytes.Buffer
+	gw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		t.Fatalf("gzip.NewWriterLevel: %v", err)
+	}
+	chunk := bytes.Repeat([]byte{'a'}, 64*1024)
+	remaining := pluginclient.DefaultMaxDecompressedBytes + 1
+	for remaining > 0 {
+		n := min(remaining, len(chunk))
+		if _, err := gw.Write(chunk[:n]); err != nil {
+			t.Fatalf("gzip write: %v", err)
+		}
+		remaining -= n
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+
+	_, err = DecodeResponseData(map[string]any{
+		"ok": "1",
+		"z":  "g",
+		"d":  buf.Bytes(),
+	}, 10)
+	if err == nil {
+		t.Fatal("expected payload_too_large error for >32 MiB gzip payload")
+	}
+	ce, ok := errors.AsType[*Error](err)
+	if !ok || ce.Code != "payload_too_large" {
+		t.Fatalf("got error %v, want *Error with Code=payload_too_large", err)
 	}
 }
 

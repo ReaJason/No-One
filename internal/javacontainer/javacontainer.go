@@ -1,18 +1,16 @@
 package javacontainer
 
 import (
-	"bytes"
 	"cmp"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
+	"noone/internal/pluginclient"
 )
 
 const (
@@ -73,24 +71,9 @@ func IsInternalPluginID(pluginID string) bool {
 	return strings.HasPrefix(trimmed, PluginID+".")
 }
 
-type Error struct {
-	Code    string `json:"error_code"`
-	Message string `json:"error_message"`
-}
+type errorTag struct{}
 
-func (e *Error) Error() string {
-	if e.Message != "" {
-		return e.Code + ": " + e.Message
-	}
-	return e.Code
-}
-
-func (e *Error) ErrorCode() string {
-	if e == nil {
-		return ""
-	}
-	return strings.TrimSpace(e.Code)
-}
+type Error = pluginclient.CodedError[errorTag]
 
 type ContextInfo struct {
 	Path                  string            `json:"path"`
@@ -705,51 +688,11 @@ func MergeSnapshots(primary *SnapshotResponse, extras ...*SnapshotResponse) *Sna
 }
 
 func decodeRawPayload(data map[string]any) (*rawPayload, error) {
-	if ntlv.ScalarString(data["ok"]) != "1" {
-		code := strings.TrimSpace(ntlv.ScalarString(data["error_code"]))
-		if code == "" {
-			code = "container_error"
-		}
-		msg := strings.TrimSpace(ntlv.ScalarString(data["error_message"]))
-		if msg == "" {
-			msg = strings.TrimSpace(ntlv.ScalarString(data["error"]))
-		}
-		return nil, &Error{
-			Code:    code,
-			Message: msg,
-		}
-	}
-
-	zFlag := strings.TrimSpace(ntlv.ScalarString(data["z"]))
-	rawField := data["d"]
-	if rawField == nil {
-		rawField = data["data"]
-	}
-	var rawBytes []byte
-	switch x := rawField.(type) {
-	case []byte:
-		rawBytes = x
-	case string:
-		rawBytes = []byte(x)
-	default:
-		return nil, &Error{Code: "decode_failed", Message: fmt.Sprintf("invalid payload field 'd' type %T", data["d"])}
-	}
-
-	switch zFlag {
-	case "", "0":
-	case "g":
-		gr, err := gzip.NewReader(bytes.NewReader(rawBytes))
-		if err != nil {
-			return nil, &Error{Code: "decode_failed", Message: "invalid gzip stream: " + err.Error()}
-		}
-		unpacked, err := io.ReadAll(io.LimitReader(gr, 32*1024*1024))
-		_ = gr.Close()
-		if err != nil {
-			return nil, &Error{Code: "decode_failed", Message: "gzip read failed: " + err.Error()}
-		}
-		rawBytes = unpacked
-	default:
-		return nil, &Error{Code: "decode_failed", Message: fmt.Sprintf("unsupported compression flag %q", zFlag)}
+	rawBytes, err := pluginclient.UnpackEnvelopeCoded[errorTag](data, pluginclient.UnpackOptions{
+		DefaultErrorCode: "container_error",
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	var parsed rawPayload
@@ -782,12 +725,8 @@ func DecodeResponseData(data map[string]any, fallbackDurMS int64) (*SnapshotResp
 }
 
 type Client struct {
-	pc       session.EndpointSession
-	pluginID string
-	payload  []byte
-	sha256   []byte
-	entry    string
-	isLayer  bool
+	invoker pluginclient.Invoker
+	isLayer bool
 }
 
 func NewClient(pc session.EndpointSession, payload []byte, entry string) *Client {
@@ -800,36 +739,18 @@ func NewLayerClient(pc session.EndpointSession, pluginID string, payload []byte,
 		pid = PluginID
 	}
 	return &Client{
-		pc:       pc,
-		pluginID: pid,
-		payload:  payload,
-		sha256:   session.ComputePluginSHA256(payload),
-		entry:    entry,
-		isLayer:  isLayer,
+		invoker: pluginclient.NewInvoker(pc, pid, PluginVer, payload, entry),
+		isLayer: isLayer,
 	}
 }
 
 func (c *Client) Probe(ctx context.Context) (*ProbeResult, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	resp, err := c.pc.InvokePlugin(ctx, session.PluginExecRequest{
-		PluginID:  c.pluginID,
-		PluginVer: PluginVer,
-		Payload:   c.payload,
-		SHA256:    c.sha256,
-		Entry:     c.entry,
-		Args: map[string]any{
-			"a":          "probe",
-			"probe_only": "1",
-		},
-		TimeoutMS: DefaultTimeoutMS,
-	})
+	resp, err := pluginclient.InvokeCoded[errorTag](ctx, c.invoker, map[string]any{
+		"a":          "probe",
+		"probe_only": "1",
+	}, DefaultTimeoutMS)
 	if err != nil {
 		return nil, err
-	}
-	if !resp.OK {
-		return nil, &Error{Code: resp.ErrorCode, Message: resp.ErrorMessage}
 	}
 	parsed, err := decodeRawPayload(resp.Data)
 	if err != nil {
@@ -842,9 +763,6 @@ func (c *Client) Probe(ctx context.Context) (*ProbeResult, error) {
 }
 
 func (c *Client) Inspect(ctx context.Context, req InspectRequest) (*SnapshotResponse, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	args := map[string]any{
 		"a": "list",
 	}
@@ -854,28 +772,14 @@ func (c *Client) Inspect(ctx context.Context, req InspectRequest) (*SnapshotResp
 	if c.isLayer {
 		args["layer"] = "1"
 	}
-	resp, err := c.pc.InvokePlugin(ctx, session.PluginExecRequest{
-		PluginID:  c.pluginID,
-		PluginVer: PluginVer,
-		Payload:   c.payload,
-		SHA256:    c.sha256,
-		Entry:     c.entry,
-		Args:      args,
-		TimeoutMS: DefaultTimeoutMS,
-	})
+	resp, err := pluginclient.InvokeCoded[errorTag](ctx, c.invoker, args, DefaultTimeoutMS)
 	if err != nil {
 		return nil, err
-	}
-	if !resp.OK {
-		return nil, &Error{Code: resp.ErrorCode, Message: resp.ErrorMessage}
 	}
 	return DecodeResponseData(resp.Data, resp.DurationMS)
 }
 
 func (c *Client) Remove(ctx context.Context, req RemoveRequest) (*SnapshotResponse, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	norm, err := ValidateRemoveRequest(req)
 	if err != nil {
 		return nil, err
@@ -906,20 +810,9 @@ func (c *Client) Remove(ctx context.Context, req RemoveRequest) (*SnapshotRespon
 	if c.isLayer {
 		args["layer"] = "1"
 	}
-	resp, err := c.pc.InvokePlugin(ctx, session.PluginExecRequest{
-		PluginID:  c.pluginID,
-		PluginVer: PluginVer,
-		Payload:   c.payload,
-		SHA256:    c.sha256,
-		Entry:     c.entry,
-		Args:      args,
-		TimeoutMS: DefaultTimeoutMS,
-	})
+	resp, err := pluginclient.InvokeCoded[errorTag](ctx, c.invoker, args, DefaultTimeoutMS)
 	if err != nil {
 		return nil, err
-	}
-	if !resp.OK {
-		return nil, &Error{Code: resp.ErrorCode, Message: resp.ErrorMessage}
 	}
 	return DecodeResponseData(resp.Data, resp.DurationMS)
 }

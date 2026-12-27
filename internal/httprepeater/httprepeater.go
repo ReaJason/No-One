@@ -17,6 +17,7 @@ import (
 
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
+	"noone/internal/pluginclient"
 )
 
 const (
@@ -42,24 +43,9 @@ var allowedMethods = map[string]bool{
 	"OPTIONS": true,
 }
 
-type Error struct {
-	Code    string `json:"error_code"`
-	Message string `json:"error_message"`
-}
+type errorTag struct{}
 
-func (e *Error) Error() string {
-	if e.Message != "" {
-		return e.Code + ": " + e.Message
-	}
-	return e.Code
-}
-
-func (e *Error) ErrorCode() string {
-	if e == nil {
-		return ""
-	}
-	return strings.TrimSpace(e.Code)
-}
+type Error = pluginclient.CodedError[errorTag]
 
 type KeyValue struct {
 	Key     string `json:"key"`
@@ -383,18 +369,12 @@ func NormalizeRequest(req SendRequest) (NormalizedRequest, error) {
 }
 
 type Client struct {
-	pc      session.EndpointSession
-	payload []byte
-	sha256  []byte
-	entry   string
+	invoker pluginclient.Invoker
 }
 
 func NewClient(pc session.EndpointSession, payload []byte, entry string) *Client {
 	return &Client{
-		pc:      pc,
-		payload: payload,
-		sha256:  session.ComputePluginSHA256(payload),
-		entry:   entry,
+		invoker: pluginclient.NewInvoker(pc, PluginID, PluginVer, payload, entry),
 	}
 }
 
@@ -430,15 +410,7 @@ func (c *Client) SendContext(ctx context.Context, req SendRequest) (*SendRespons
 	}
 	pluginTimeout := min(uint32(norm.TimeoutMS+4000), session.MaxTimeoutMS)
 
-	res, err := c.pc.InvokePlugin(ctx, session.PluginExecRequest{
-		PluginID:  PluginID,
-		PluginVer: PluginVer,
-		Payload:   c.payload,
-		SHA256:    c.sha256,
-		Entry:     c.entry,
-		Args:      args,
-		TimeoutMS: pluginTimeout,
-	})
+	res, err := c.invoker.Invoke(ctx, args, pluginTimeout)
 	if err != nil {
 		return nil, err
 	}

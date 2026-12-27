@@ -5,6 +5,8 @@ import (
 	"compress/gzip"
 	"errors"
 	"testing"
+
+	"noone/internal/pluginclient"
 )
 
 func TestAnalyzeAndSummarizeDetectsAnomalies(t *testing.T) {
@@ -304,5 +306,38 @@ func TestMergeSnapshotsPreservesEnrichedContextAndClassMetadata(t *testing.T) {
 	comp := merged.Components[0]
 	if comp.ClassSHA256 != "deadbeef" || comp.ClassSize != 1024 || comp.ClassMajorVersion != 55 {
 		t.Fatalf("enriched component class fingerprint not preserved during merge: %+v", comp)
+	}
+}
+
+func TestDecodeResponseDataOversizedGzipReturnsPayloadTooLarge(t *testing.T) {
+	var buf bytes.Buffer
+	gw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		t.Fatalf("gzip.NewWriterLevel: %v", err)
+	}
+	chunk := bytes.Repeat([]byte{'a'}, 64*1024)
+	remaining := pluginclient.DefaultMaxDecompressedBytes + 1
+	for remaining > 0 {
+		n := min(remaining, len(chunk))
+		if _, err := gw.Write(chunk[:n]); err != nil {
+			t.Fatalf("gzip write: %v", err)
+		}
+		remaining -= n
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+
+	_, err = DecodeResponseData(map[string]any{
+		"ok": "1",
+		"z":  "g",
+		"d":  buf.Bytes(),
+	}, 10)
+	if err == nil {
+		t.Fatal("expected payload_too_large error for >32 MiB gzip payload")
+	}
+	ce, ok := errors.AsType[*Error](err)
+	if !ok || ce.Code != "payload_too_large" {
+		t.Fatalf("got error %v, want *Error with Code=payload_too_large", err)
 	}
 }
