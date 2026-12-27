@@ -309,6 +309,9 @@ export const FileManagerToolbar: React.FC<Props> = ({
             value={pathInput}
             onChange={(e) => onPathInputChange(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && onNavigate(pathInput)}
+            aria-label={
+              runtime === 'dotnet' ? t('fm.path_placeholder_dotnet') : t('fm.path_placeholder_unix')
+            }
             placeholder={
               runtime === 'dotnet' ? t('fm.path_placeholder_dotnet') : t('fm.path_placeholder_unix')
             }
@@ -480,6 +483,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
               <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
             </InputGroupAddon>
             <InputGroupInput
+              aria-label={t('fm.filter_name')}
               placeholder={t('fm.filter_name')}
               data-testid="fs-filter-input"
               value={entryFilter}

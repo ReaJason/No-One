@@ -120,6 +120,7 @@ export const DatabaseFilterBar: React.FC<Props> = ({
             value={rawWhere}
             disabled={disabled}
             onChange={(e) => onChangeRawWhere(e.target.value)}
+            aria-label={t('db.filter_where_placeholder')}
             placeholder={t('db.filter_where_placeholder')}
             className="h-7 min-w-0 flex-1 font-mono text-xs"
             data-testid="db-raw-where-input"
@@ -196,6 +197,7 @@ export const DatabaseFilterBar: React.FC<Props> = ({
                   size="sm"
                   value={draftVal}
                   onChange={(e) => setDraftVal(e.target.value)}
+                  aria-label={t('db.filter_value_placeholder')}
                   placeholder={t('db.filter_value_placeholder')}
                   className="h-7 w-36 font-mono text-xs"
                   data-testid="db-filter-value-input"

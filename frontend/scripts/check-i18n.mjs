@@ -13,6 +13,7 @@ const I18N_ZH_FILE = path.join(SRC_DIR, 'lib', 'i18n', 'zh.ts');
 const I18N_FILES = new Set([I18N_FILE, I18N_EN_FILE, I18N_ZH_FILE]);
 
 const CHECK_ATTRS = new Set(['title', 'aria-label', 'placeholder', 'alt']);
+const CATALOG_UI_COPY_FIELDS = new Set(['description', 'label', 'badge', 'title']);
 
 // Strictly technical identifiers, brands, units, or wire-format examples that do not translate.
 const ALLOWED_EXACT_TEXT = new Set([
@@ -35,8 +36,6 @@ const ALLOWED_EXACT_TEXT = new Set([
   'px',
   'px ·',
   'EOF',
-  'admin',
-  'mcp',
   '/bin/sh',
   '/bin/bash',
   'cmd.exe',
@@ -81,12 +80,24 @@ const ALLOWED_EXACT_TEXT = new Set([
   'User-Agent',
   'Authorization',
   'Cookie',
+  '+ User-Agent',
+  '+ Authorization',
+  '+ Cookie',
   'X-NoOne-Gate',
   'MCP',
   'DEV',
   '5s',
   '10s',
   '25s',
+]);
+
+// Pre-existing static data/brand registries whose module-level labels are product names or persisted data.
+const MODULE_CATALOG_ALLOWLIST = new Set([
+  path.join(SRC_DIR, 'components', 'database', 'dbUtils.ts'),
+  path.join(SRC_DIR, 'lib', 'processTagRules.ts'),
+  path.join(SRC_DIR, 'lib', 'runtimeMeta.ts'),
+  path.join(SRC_DIR, 'lib', 'processSignaturesData.ts'),
+  path.join(SRC_DIR, 'lib', 'tlsFingerprint.ts'),
 ]);
 
 // Files where locale branching is intentional infrastructure rather than UI copy.
@@ -219,8 +230,6 @@ function isTechnicalLiteral(raw) {
     if (
       /^[a-z]{3,}$/.test(s) &&
       ![
-        'admin',
-        'mcp',
         'raw',
         'hex',
         'base64',
@@ -413,15 +422,109 @@ function checkExpressionForHardcodedText(expr, code, lineStarts, rel, contextLab
   );
 }
 
-function checkFile(filePath, catalogKeys, errors) {
+function unwrapExpression(expr) {
+  let cur = expr;
+  while (
+    cur &&
+    (cur.type === 'TSAsExpression' ||
+      cur.type === 'TSSatisfiesExpression' ||
+      cur.type === 'ParenthesizedExpression')
+  ) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
+function getPropertyKeyName(prop) {
+  if (!prop || prop.computed) return null;
+  if (prop.key?.type === 'Identifier') return prop.key.name;
+  return getStaticStringValue(prop.key);
+}
+
+function checkModuleCatalogLiteral(expr, code, lineStarts, rel, errors) {
+  const unwrapped = unwrapExpression(expr);
+  if (!unwrapped) return;
+  if (unwrapped.type === 'ArrayExpression') {
+    for (const elem of unwrapped.elements) {
+      if (!elem) continue;
+      if (elem.type === 'SpreadElement') {
+        checkModuleCatalogLiteral(elem.argument, code, lineStarts, rel, errors);
+      } else {
+        checkModuleCatalogLiteral(elem, code, lineStarts, rel, errors);
+      }
+    }
+    return;
+  }
+  if (unwrapped.type === 'ObjectExpression') {
+    let siblingCmd = null;
+    for (const prop of unwrapped.properties) {
+      if (prop.type === 'Property' && getPropertyKeyName(prop) === 'cmd') {
+        siblingCmd = getStaticStringValue(prop.value);
+        break;
+      }
+    }
+    for (const prop of unwrapped.properties) {
+      if (prop.type === 'SpreadElement') {
+        checkModuleCatalogLiteral(prop.argument, code, lineStarts, rel, errors);
+        continue;
+      }
+      if (prop.type !== 'Property') continue;
+      const keyName = getPropertyKeyName(prop);
+      if (keyName && CATALOG_UI_COPY_FIELDS.has(keyName)) {
+        if (keyName === 'label' && siblingCmd !== null) {
+          const labelVal = getStaticStringValue(prop.value);
+          if (labelVal !== null && siblingCmd.includes(labelVal)) {
+            continue;
+          }
+        }
+        checkExpressionForHardcodedText(
+          prop.value,
+          code,
+          lineStarts,
+          rel,
+          `module catalog property "${keyName}"`,
+          errors
+        );
+      } else {
+        checkModuleCatalogLiteral(prop.value, code, lineStarts, rel, errors);
+      }
+    }
+  }
+}
+
+export function checkSourceCode(filePath, code, catalogKeys, errors) {
   const rel = relPath(filePath);
-  const code = fs.readFileSync(filePath, 'utf8');
   const lineStarts = computeLineStarts(code);
   const program = parseSource(filePath, code);
   const isUiPrimitive =
     rel.startsWith('src/components/ui/') &&
     rel !== 'src/components/ui/sidebar.tsx' &&
     rel !== 'src/components/ui/spinner.tsx';
+  const isTestFile = rel.endsWith('.test.ts') || rel.endsWith('.test.tsx');
+
+  if (
+    !I18N_FILES.has(filePath) &&
+    !isUiPrimitive &&
+    !isTestFile &&
+    !LOCALE_BRANCH_ALLOWLIST.has(filePath) &&
+    !MODULE_CATALOG_ALLOWLIST.has(filePath)
+  ) {
+    // 6. Disallow untranslated UI copy fields in module-level array/object literals
+    for (const stmt of program.body ?? []) {
+      const decl =
+        stmt.type === 'ExportNamedDeclaration' && stmt.declaration?.type === 'VariableDeclaration'
+          ? stmt.declaration
+          : stmt.type === 'VariableDeclaration'
+            ? stmt
+            : null;
+      if (!decl) continue;
+      for (const declarator of decl.declarations ?? []) {
+        if (declarator.init) {
+          checkModuleCatalogLiteral(declarator.init, code, lineStarts, rel, errors);
+        }
+      }
+    }
+  }
 
   function visit(node) {
     // 1. Validate t('...') keys exist in catalog
@@ -516,21 +619,29 @@ function checkFile(filePath, catalogKeys, errors) {
   visit(program);
 }
 
-const errors = [];
-const { en } = parseCatalog(errors);
-
-for (const file of walkSourceFiles(SRC_DIR).sort((a, b) => a.localeCompare(b))) {
-  checkFile(file, en, errors);
+function checkFile(filePath, catalogKeys, errors) {
+  const code = fs.readFileSync(filePath, 'utf8');
+  checkSourceCode(filePath, code, catalogKeys, errors);
 }
 
-if (errors.length > 0) {
-  console.error(`i18n check failed with ${errors.length} issue(s):`);
-  for (const err of errors) {
-    console.error(`  - ${err}`);
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+if (isMain) {
+  const errors = [];
+  const { en } = parseCatalog(errors);
+
+  for (const file of walkSourceFiles(SRC_DIR).sort((a, b) => a.localeCompare(b))) {
+    checkFile(file, en, errors);
   }
-  process.exit(1);
-}
 
-console.log(
-  `i18n check passed (${en.size} EN/ZH keys verified, 0 hardcoded visible text violations).`
-);
+  if (errors.length > 0) {
+    console.error(`i18n check failed with ${errors.length} issue(s):`);
+    for (const err of errors) {
+      console.error(`  - ${err}`);
+    }
+    process.exit(1);
+  }
+
+  console.log(
+    `i18n check passed (${en.size} EN/ZH keys verified, 0 hardcoded visible text violations).`
+  );
+}
