@@ -9,10 +9,7 @@ function CollapsibleTrigger({ className, ...props }: CollapsiblePrimitive.Trigge
   return (
     <CollapsiblePrimitive.Trigger
       data-slot="collapsible-trigger"
-      className={cn(
-        'cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-ring/50',
-        className
-      )}
+      className={cn('cursor-pointer focus-ring', className)}
       {...props}
     />
   );

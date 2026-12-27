@@ -40,12 +40,19 @@ type PortScanCIDRTask struct {
 	HistoryEntryID string          `json:"history_entry_id,omitempty"`
 }
 
-func validatePortScanCIDRTask(task PortScanCIDRTask) error {
+func validatePortScanCIDRTaskMeta(task PortScanCIDRTask) error {
 	if strings.TrimSpace(task.ID) == "" || strings.TrimSpace(task.SiteID) == "" {
 		return fmt.Errorf("port scan cidr task id and site_id are required")
 	}
 	if strings.TrimSpace(task.CIDR) == "" {
 		return fmt.Errorf("port scan cidr task cidr is required")
+	}
+	return nil
+}
+
+func validatePortScanCIDRTask(task PortScanCIDRTask) error {
+	if err := validatePortScanCIDRTaskMeta(task); err != nil {
+		return err
 	}
 	if len(task.Request) > 0 && !json.Valid(task.Request) {
 		return fmt.Errorf("port scan cidr task request must be valid JSON")
@@ -119,9 +126,15 @@ type sqlExecer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
-func preparePortScanCIDRTaskUpdate(task PortScanCIDRTask) (PortScanCIDRTask, error) {
-	if err := validatePortScanCIDRTask(task); err != nil {
-		return task, err
+func preparePortScanCIDRTaskUpdate(task PortScanCIDRTask, validateJSON bool) (PortScanCIDRTask, error) {
+	if validateJSON {
+		if err := validatePortScanCIDRTask(task); err != nil {
+			return task, err
+		}
+	} else {
+		if err := validatePortScanCIDRTaskMeta(task); err != nil {
+			return task, err
+		}
 	}
 	if strings.TrimSpace(task.UpdatedAt) == "" {
 		task.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -157,7 +170,17 @@ func updatePortScanCIDRTask(ctx context.Context, execer sqlExecer, task PortScan
 }
 
 func (s *Store) UpdatePortScanCIDRTask(ctx context.Context, task PortScanCIDRTask) error {
-	prepared, err := preparePortScanCIDRTaskUpdate(task)
+	prepared, err := preparePortScanCIDRTaskUpdate(task, true)
+	if err != nil {
+		return err
+	}
+	return updatePortScanCIDRTask(ctx, s.db, prepared)
+}
+
+// UpdatePortScanCIDRTaskProgress updates an in-flight CIDR task whose Results
+// payload was just produced by json.Marshal, skipping redundant json.Valid scans.
+func (s *Store) UpdatePortScanCIDRTaskProgress(ctx context.Context, task PortScanCIDRTask) error {
+	prepared, err := preparePortScanCIDRTaskUpdate(task, false)
 	if err != nil {
 		return err
 	}
@@ -165,7 +188,7 @@ func (s *Store) UpdatePortScanCIDRTask(ctx context.Context, task PortScanCIDRTas
 }
 
 func (s *Store) UpdatePortScanCIDRTaskWithActivity(ctx context.Context, task PortScanCIDRTask, act ActivityEntry) error {
-	prepared, err := preparePortScanCIDRTaskUpdate(task)
+	prepared, err := preparePortScanCIDRTaskUpdate(task, true)
 	if err != nil {
 		return err
 	}
@@ -212,9 +235,35 @@ func scanPortScanCIDRTask(scanner interface{ Scan(...any) error }) (PortScanCIDR
 	return task, nil
 }
 
+func scanPortScanCIDRTaskSummary(scanner interface{ Scan(...any) error }) (PortScanCIDRTask, error) {
+	var (
+		task    PortScanCIDRTask
+		reqJSON string
+	)
+	if err := scanner.Scan(
+		&task.ID, &task.SiteID, &task.CreatedAt, &task.UpdatedAt, &task.FinishedAt,
+		&task.Status, &task.CIDR, &task.Network, &task.HostCount, &task.CompletedHosts,
+		&task.TotalPorts, &task.CheckedPorts, &task.OpenHostCount, &task.OpenPortCount,
+		&reqJSON, &task.ErrorMessage, &task.HistoryEntryID,
+	); err != nil {
+		return PortScanCIDRTask{}, err
+	}
+	if reqJSON != "" {
+		if !json.Valid([]byte(reqJSON)) {
+			return PortScanCIDRTask{}, fmt.Errorf("invalid site_port_scan_cidr_tasks request_json for %s", task.ID)
+		}
+		task.Request = json.RawMessage(reqJSON)
+	}
+	return task, nil
+}
+
 const portScanCIDRTaskSelectColumns = `id, site_id, created_at, updated_at, finished_at, status,
 	cidr, network, host_count, completed_hosts, total_ports, checked_port_count,
 	open_host_count, open_port_count, request_json, results_json, error_message, history_entry_id`
+
+const portScanCIDRTaskSummarySelectColumns = `id, site_id, created_at, updated_at, finished_at, status,
+	cidr, network, host_count, completed_hosts, total_ports, checked_port_count,
+	open_host_count, open_port_count, request_json, error_message, history_entry_id`
 
 func (s *Store) GetPortScanCIDRTask(ctx context.Context, siteID, taskID string) (*PortScanCIDRTask, error) {
 	row := s.reader().QueryRowContext(ctx,
@@ -238,7 +287,7 @@ func (s *Store) ListPortScanCIDRTask(ctx context.Context, siteID string, limit i
 		limit = DefaultPortScanCIDRTaskLimit
 	}
 	rows, err := s.reader().QueryContext(ctx,
-		`SELECT `+portScanCIDRTaskSelectColumns+`
+		`SELECT `+portScanCIDRTaskSummarySelectColumns+`
 		 FROM site_port_scan_cidr_tasks
 		 WHERE site_id = ?
 		 ORDER BY created_at DESC, id DESC
@@ -251,7 +300,7 @@ func (s *Store) ListPortScanCIDRTask(ctx context.Context, siteID string, limit i
 	defer rows.Close()
 	out := []PortScanCIDRTask{}
 	for rows.Next() {
-		task, scanErr := scanPortScanCIDRTask(rows)
+		task, scanErr := scanPortScanCIDRTaskSummary(rows)
 		if scanErr != nil {
 			return nil, scanErr
 		}
