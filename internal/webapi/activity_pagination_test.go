@@ -153,8 +153,8 @@ func TestActivityInvestigationFiltersDetailsAndExport(t *testing.T) {
 		t.Fatalf("SetMCPSitePermission: %v", err)
 	}
 
-	if _, err := svc.RotateSiteKey(ctx, site.ID); err != nil {
-		t.Fatalf("RotateSiteKey: %v", err)
+	if _, err := svc.RotateSiteKeyWithAllOptions(ctx, site.ID, "", "", nil, nil, nil); err != nil {
+		t.Fatalf("RotateSiteKeyWithAllOptions: %v", err)
 	}
 	if _, err := svc.RotateMCPKey(ctx); err != nil {
 		t.Fatalf("RotateMCPKey: %v", err)

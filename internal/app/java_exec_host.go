@@ -1092,6 +1092,74 @@ func (s *Service) probeTargetPlatformForCodeExec(ctx context.Context, site *stor
 
 // ==================== Phase 2: java.jar Service Methods ====================
 
+func parseHostUploadStatus(resp *session.PluginExecResponse) (m map[string]string, status, errCode, errMsg string) {
+	m = ntlvStringMap(resp.Data)
+	status = "ok"
+	if !resp.OK || m["ok"] == "0" {
+		status = "error"
+		errCode = firstNonEmpty(resp.ErrorCode, m["error_code"], "upload_failed")
+		errMsg = firstNonEmpty(resp.ErrorMessage, m["error_message"])
+	}
+	return m, status, errCode, errMsg
+}
+
+type jarUploadAuditContext struct {
+	actor     Actor
+	actName   string
+	siteID    string
+	action    string
+	source    string
+	reqMeta   map[string]any
+	authScope *store.ActivityAuthScope
+	trace     *pluginRunTrace
+}
+
+func (s *Service) finishJARUploadAction(
+	ctx context.Context,
+	audit jarUploadAuditContext,
+	resp *session.PluginExecResponse,
+	uploadID string,
+	summaryPrefix string,
+	persistOnOK bool,
+	includeErrMsg bool,
+) *JavaExecEnvelope {
+	m, status, errCode, errMsg := parseHostUploadStatus(resp)
+	targetSummary := firstNonEmpty(uploadID, audit.action)
+	env := &JavaExecEnvelope{
+		Panel:         javaexec.PanelJAR,
+		Action:        audit.action,
+		Source:        audit.source,
+		PluginID:      javaexec.JARPluginID,
+		LayerID:       javaexec.HostPluginID,
+		PluginVer:     javaexec.JARPluginVer,
+		RunID:         audit.trace.runID,
+		HostID:        m["host_id"],
+		Status:        status,
+		TargetSummary: targetSummary,
+		CacheHit:      resp.CacheHit,
+		DurationMS:    resp.DurationMS,
+		ErrorCode:     errCode,
+		ErrorMessage:  errMsg,
+		Data:          resp.Data,
+		Logs:          audit.trace.logs(),
+	}
+	if persistOnOK || status == "error" {
+		s.persistJavaExecHistory(audit.siteID, env, audit.reqMeta)
+		result := map[string]any{"status": status, "upload_id": uploadID, "error_code": errCode}
+		if includeErrMsg {
+			result["error_message"] = errMsg
+		}
+		s.logActivityWithDetails(ctx, audit.actor, audit.actName, audit.siteID, targetSummary, "allow", firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
+			Summary:   summaryPrefix + targetSummary,
+			Params:    audit.reqMeta,
+			AuthScope: audit.authScope,
+			Result:    result,
+			HighRisk:  true,
+		})
+	}
+	return env
+}
+
 func (s *Service) LoadJavaJAR(ctx context.Context, actor Actor, siteID string, in JavaJARLoadInput) (*JavaExecEnvelope, error) {
 	action := strings.ToLower(strings.TrimSpace(in.Action))
 	if action == "" {
@@ -1142,6 +1210,16 @@ func (s *Service) LoadJavaJAR(ctx context.Context, actor Actor, siteID string, i
 	if action == "assemble_begin" || action == "assemble_append" || action == "assemble_abort" {
 		kh := hex.EncodeToString(keys.Magic[:])
 		reqMeta := map[string]any{"action": action, "upload_id": strings.TrimSpace(in.UploadID), "total_bytes": in.TotalBytes}
+		uploadAudit := jarUploadAuditContext{
+			actor:     actor,
+			actName:   actName,
+			siteID:    site.ID,
+			action:    action,
+			source:    source,
+			reqMeta:   reqMeta,
+			authScope: authScope,
+			trace:     trace,
+		}
 		logUploadFail := func(target string, opErr error) {
 			s.logActivityWithDetails(ctx, actor, actName, site.ID, target, "allow", errorCodeOf(opErr), &store.ActivityDetails{
 				Summary:   "JAR upload " + action + " failed",
@@ -1194,14 +1272,7 @@ func (s *Service) LoadJavaJAR(ctx context.Context, actor Actor, siteID string, i
 				logUploadFail(action, rerr)
 				return nil, rerr
 			}
-			m := ntlvStringMap(resp.Data)
-			status := "ok"
-			errCode, errMsg := "", ""
-			if !resp.OK || m["ok"] == "0" {
-				status = "error"
-				errCode = firstNonEmpty(resp.ErrorCode, m["error_code"], "upload_failed")
-				errMsg = firstNonEmpty(resp.ErrorMessage, m["error_message"])
-			}
+			m, status, _, _ := parseHostUploadStatus(resp)
 			uid := firstNonEmpty(strings.TrimSpace(m["upload_id"]), strings.TrimSpace(in.UploadID))
 			if status == "ok" && uid != "" {
 				now = time.Now()
@@ -1228,34 +1299,7 @@ func (s *Service) LoadJavaJAR(ctx context.Context, actor Actor, siteID string, i
 					return nil, qerr
 				}
 			}
-			targetSummary := firstNonEmpty(uid, action)
-			env := &JavaExecEnvelope{
-				Panel:         javaexec.PanelJAR,
-				Action:        action,
-				Source:        source,
-				PluginID:      javaexec.JARPluginID,
-				LayerID:       javaexec.HostPluginID,
-				PluginVer:     javaexec.JARPluginVer,
-				RunID:         trace.runID,
-				HostID:        m["host_id"],
-				Status:        status,
-				TargetSummary: targetSummary,
-				CacheHit:      resp.CacheHit,
-				DurationMS:    resp.DurationMS,
-				ErrorCode:     errCode,
-				ErrorMessage:  errMsg,
-				Data:          resp.Data,
-				Logs:          trace.logs(),
-			}
-			s.persistJavaExecHistory(site.ID, env, reqMeta)
-			s.logActivityWithDetails(ctx, actor, actName, site.ID, targetSummary, "allow", firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
-				Summary:   "JAR upload session started: " + targetSummary,
-				Params:    reqMeta,
-				AuthScope: authScope,
-				Result:    map[string]any{"status": status, "upload_id": uid, "error_code": errCode},
-				HighRisk:  true,
-			})
-			return env, nil
+			return s.finishJARUploadAction(ctx, uploadAudit, resp, uid, "JAR upload session started: ", true, false), nil
 
 		case "assemble_append":
 			uid := strings.TrimSpace(in.UploadID)
@@ -1317,14 +1361,7 @@ func (s *Service) LoadJavaJAR(ctx context.Context, actor Actor, siteID string, i
 				logUploadFail(uid, rerr)
 				return nil, rerr
 			}
-			m := ntlvStringMap(resp.Data)
-			status := "ok"
-			errCode, errMsg := "", ""
-			if !resp.OK || m["ok"] == "0" {
-				status = "error"
-				errCode = firstNonEmpty(resp.ErrorCode, m["error_code"], "upload_failed")
-				errMsg = firstNonEmpty(resp.ErrorMessage, m["error_message"])
-			}
+			_, status, errCode, _ := parseHostUploadStatus(resp)
 			if status == "ok" {
 				s.mu.Lock()
 				if !sess.closed {
@@ -1344,35 +1381,7 @@ func (s *Service) LoadJavaJAR(ctx context.Context, actor Actor, siteID string, i
 				}
 				s.mu.Unlock()
 			}
-			env := &JavaExecEnvelope{
-				Panel:         javaexec.PanelJAR,
-				Action:        action,
-				Source:        source,
-				PluginID:      javaexec.JARPluginID,
-				LayerID:       javaexec.HostPluginID,
-				PluginVer:     javaexec.JARPluginVer,
-				RunID:         trace.runID,
-				HostID:        m["host_id"],
-				Status:        status,
-				TargetSummary: uid,
-				CacheHit:      resp.CacheHit,
-				DurationMS:    resp.DurationMS,
-				ErrorCode:     errCode,
-				ErrorMessage:  errMsg,
-				Data:          resp.Data,
-				Logs:          trace.logs(),
-			}
-			if status == "error" {
-				s.persistJavaExecHistory(site.ID, env, reqMeta)
-				s.logActivityWithDetails(ctx, actor, actName, site.ID, uid, "allow", errCode, &store.ActivityDetails{
-					Summary:   "JAR upload chunk append failed: " + uid,
-					Params:    reqMeta,
-					AuthScope: authScope,
-					Result:    map[string]any{"status": status, "upload_id": uid, "error_code": errCode, "error_message": errMsg},
-					HighRisk:  true,
-				})
-			}
-			return env, nil
+			return s.finishJARUploadAction(ctx, uploadAudit, resp, uid, "JAR upload chunk append failed: ", false, true), nil
 
 		default: // assemble_abort
 			uid := strings.TrimSpace(in.UploadID)
@@ -1398,42 +1407,7 @@ func (s *Service) LoadJavaJAR(ctx context.Context, actor Actor, siteID string, i
 				logUploadFail(firstNonEmpty(uid, action), rerr)
 				return nil, rerr
 			}
-			m := ntlvStringMap(resp.Data)
-			status := "ok"
-			errCode, errMsg := "", ""
-			if !resp.OK || m["ok"] == "0" {
-				status = "error"
-				errCode = firstNonEmpty(resp.ErrorCode, m["error_code"], "upload_failed")
-				errMsg = firstNonEmpty(resp.ErrorMessage, m["error_message"])
-			}
-			targetSummary := firstNonEmpty(uid, action)
-			env := &JavaExecEnvelope{
-				Panel:         javaexec.PanelJAR,
-				Action:        action,
-				Source:        source,
-				PluginID:      javaexec.JARPluginID,
-				LayerID:       javaexec.HostPluginID,
-				PluginVer:     javaexec.JARPluginVer,
-				RunID:         trace.runID,
-				HostID:        m["host_id"],
-				Status:        status,
-				TargetSummary: targetSummary,
-				CacheHit:      resp.CacheHit,
-				DurationMS:    resp.DurationMS,
-				ErrorCode:     errCode,
-				ErrorMessage:  errMsg,
-				Data:          resp.Data,
-				Logs:          trace.logs(),
-			}
-			s.persistJavaExecHistory(site.ID, env, reqMeta)
-			s.logActivityWithDetails(ctx, actor, actName, site.ID, targetSummary, "allow", firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
-				Summary:   "Aborted JAR upload session " + targetSummary,
-				Params:    reqMeta,
-				AuthScope: authScope,
-				Result:    map[string]any{"status": status, "upload_id": uid, "error_code": errCode},
-				HighRisk:  true,
-			})
-			return env, nil
+			return s.finishJARUploadAction(ctx, uploadAudit, resp, uid, "Aborted JAR upload session ", true, false), nil
 		}
 	}
 

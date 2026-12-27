@@ -509,6 +509,7 @@ export const SiteGroupTree: React.FC<Props> = ({
           <SidebarMenuItem>
             <SidebarMenuButton
               isActive={isHomeTab}
+              aria-current={isHomeTab ? 'page' : undefined}
               tooltip={t('nav.home')}
               data-testid="nav-home"
               onClick={onSelectHome}
