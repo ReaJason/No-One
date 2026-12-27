@@ -299,7 +299,10 @@ test('Java Inspector workbench: 4 auto-loading views, CFR decompile, static fiel
     await page.keyboard.press(`${mod}+9`);
     await expect(page.getByTestId('site-nav-container')).toHaveAttribute('aria-current', 'page');
     await page.getByTestId('site-nav-java-inspector').click();
-    await expect(page.getByTestId('site-nav-java-inspector')).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByTestId('site-nav-java-inspector')).toHaveAttribute(
+      'aria-current',
+      'page'
+    );
 
     // 4. Default Classes & Loaders view: ClassLoader tree auto-loads, loader filter binds directly,
     // class search + CFR inline decompile + safe static fields plaintext inspection.
@@ -350,7 +353,9 @@ test('Java Inspector workbench: 4 auto-loading views, CFR decompile, static fiel
     }
     await expect(constructBtn).toBeVisible({ timeout: 15_000 });
     await constructBtn.click();
-    await expect(page.getByTestId('java-exec-object-handle-badge')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('java-exec-object-handle-badge')).toBeVisible({
+      timeout: 15_000,
+    });
     await expect(page.getByTestId('java-exec-object-handle-badge')).toContainText('obj_');
     await page.getByTestId('java-exec-env-toggle').click();
     await expect(page.getByTestId('java-exec-object-handle-badge')).toHaveCount(1);
@@ -417,7 +422,12 @@ test('Java Inspector workbench: 4 auto-loading views, CFR decompile, static fiel
     await page.goto(`${server.baseURL}/sites/${site.id}?tab=java_inspector&mode=cached`);
     await expect(page.getByTestId('site-nav-java-inspector-cache-count')).toBeVisible();
     await expect(page.getByTestId('ji-offline-banner')).toBeVisible();
-    if (!(await page.getByTestId('ji-history-drawer').isVisible().catch(() => false))) {
+    if (
+      !(await page
+        .getByTestId('ji-history-drawer')
+        .isVisible()
+        .catch(() => false))
+    ) {
       await page.getByTestId('ji-history-drawer-btn').click();
     }
     await expect(page.getByTestId('ji-history-item').first()).toBeVisible();

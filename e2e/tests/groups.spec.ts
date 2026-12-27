@@ -17,7 +17,9 @@ test.afterAll(async () => {
   server = null;
 });
 
-test('Site Groups Tree E2E: Default group, nested tree, filtering, moving sites, rename & safe cascade delete', async ({ page }) => {
+test('Site Groups Tree E2E: Default group, nested tree, filtering, moving sites, rename & safe cascade delete', async ({
+  page,
+}) => {
   const consoleErrors: string[] = [];
   page.on('pageerror', (e) => consoleErrors.push(e.message));
   page.on('console', (m) => {
@@ -94,10 +96,11 @@ test('Site Groups Tree E2E: Default group, nested tree, filtering, moving sites,
   await expect(orderTreeItem).toHaveAttribute('aria-selected', 'true');
   await expect(orderTreeItem).not.toHaveAttribute('aria-expanded');
 
-  const visibleNestedButtons = await tree.evaluate((root) =>
-    Array.from(root.querySelectorAll('[role="treeitem"] button')).filter((el) =>
-      el.checkVisibility()
-    ).length
+  const visibleNestedButtons = await tree.evaluate(
+    (root) =>
+      Array.from(root.querySelectorAll('[role="treeitem"] button')).filter((el) =>
+        el.checkVisibility()
+      ).length
   );
   expect(visibleNestedButtons).toBe(0);
 
@@ -161,7 +164,10 @@ test('Site Groups Tree E2E: Default group, nested tree, filtering, moving sites,
   await expect(page.getByTestId(`group-count-${erpGroupId}`)).toHaveText('2');
 
   // Sidebar only lists group hierarchy (not individual site leaf items); selecting a group shows its sites in the table
-  await expect(page.getByTestId(`group-toggle-${orderGroupId}`)).toHaveAttribute('data-disabled', 'true');
+  await expect(page.getByTestId(`group-toggle-${orderGroupId}`)).toHaveAttribute(
+    'data-disabled',
+    'true'
+  );
   await expect(page.getByTestId(`tree-site-${orderApiId}`)).toHaveCount(0);
   await expect(page.getByTestId(`tree-site-${orderAdminId}`)).toHaveCount(0);
   await page.getByTestId(`group-select-${orderGroupId}`).click();
@@ -199,7 +205,9 @@ test('Site Groups Tree E2E: Default group, nested tree, filtering, moving sites,
   const dragMovePromise = page.waitForResponse(
     (r) => r.url().endsWith(`/api/sites/${legacySiteId}`) && r.request().method() === 'PATCH'
   );
-  await page.getByTestId(`site-row-${legacySiteId}`).dragTo(page.getByTestId('group-select-default'));
+  await page
+    .getByTestId(`site-row-${legacySiteId}`)
+    .dragTo(page.getByTestId('group-select-default'));
   expect((await dragMovePromise).status()).toBe(200);
   await expect(page.getByTestId('group-count-default')).toHaveText('1');
   await expect(page.getByTestId(`group-count-${erpGroupId}`)).toHaveText('2');
@@ -208,7 +216,9 @@ test('Site Groups Tree E2E: Default group, nested tree, filtering, moving sites,
   const dragBackPromise = page.waitForResponse(
     (r) => r.url().endsWith(`/api/sites/${legacySiteId}`) && r.request().method() === 'PATCH'
   );
-  await page.getByTestId(`site-row-${legacySiteId}`).dragTo(page.getByTestId(`group-select-${erpGroupId}`));
+  await page
+    .getByTestId(`site-row-${legacySiteId}`)
+    .dragTo(page.getByTestId(`group-select-${erpGroupId}`));
   expect((await dragBackPromise).status()).toBe(200);
   await expect(page.getByTestId('group-count-default')).toHaveText('0');
   await expect(page.getByTestId(`group-count-${erpGroupId}`)).toHaveText('3');
@@ -226,7 +236,9 @@ test('Site Groups Tree E2E: Default group, nested tree, filtering, moving sites,
   await page.getByTestId(`group-delete-${erpGroupId}`).click();
   await expect(page.getByTestId('delete-group-modal')).toBeVisible();
   await expect(page.getByTestId('delete-group-modal')).toContainText('1 nested subgroup');
-  await expect(page.getByTestId('delete-group-modal')).toContainText('3 sites inside will be moved safely to the Default group');
+  await expect(page.getByTestId('delete-group-modal')).toContainText(
+    '3 sites inside will be moved safely to the Default group'
+  );
   await page.getByTestId('confirm-delete-group-btn').click();
 
   await expect(page.getByTestId(`group-tree-node-${erpGroupId}`)).toHaveCount(0);
@@ -275,7 +287,10 @@ test('Toast renders on the topmost layer above modal dialogs (e.g. New Site)', a
       toastItem.evaluate((item) => {
         const rect = item.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0 || rect.bottom > window.innerHeight) return false;
-        const topEl = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        const topEl = document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2
+        );
         return Boolean(topEl && item.contains(topEl));
       })
     )
@@ -290,7 +305,9 @@ test('Toast renders on the topmost layer above modal dialogs (e.g. New Site)', a
   await expect(page.getByTestId('create-site-modal')).toBeVisible();
 });
 
-test('Bulk selection clears across groups, warns on filter-hidden targets, preserves search across groups, and handles partial failures', async ({ page }) => {
+test('Bulk selection clears across groups, warns on filter-hidden targets, preserves search across groups, and handles partial failures', async ({
+  page,
+}) => {
   await page.goto(baseURL);
   const sessionToken = await page.evaluate(
     () => document.querySelector('meta[name="noone-token"]')?.getAttribute('content')?.trim() || ''
@@ -339,7 +356,10 @@ test('Bulk selection clears across groups, warns on filter-hidden targets, prese
   await page.getByTestId(`group-select-${grpAlpha}`).click();
   await page.getByTestId('sites-search-input').fill('Beta Unique Beacon');
   await expect(page.getByTestId('empty-filtered-sites-hint')).toBeVisible();
-  await page.getByTestId('empty-filtered-sites-hint').getByRole('button', { name: /Search all sites|在全部站点中搜索/ }).click();
+  await page
+    .getByTestId('empty-filtered-sites-hint')
+    .getByRole('button', { name: /Search all sites|在全部站点中搜索/ })
+    .click();
   await expect(page.getByTestId('home-view')).toBeVisible();
   await expect(page.getByTestId('sites-search-input')).toHaveValue('Beta Unique Beacon');
   await expect(page.getByTestId(`site-row-${betaUnique}`)).toBeVisible();
@@ -351,12 +371,18 @@ test('Bulk selection clears across groups, warns on filter-hidden targets, prese
   await page.getByTestId('sites-runtime-filter').selectOption('php');
   await expect(page.getByTestId('sites-bulk-hidden-count')).toContainText('1');
 
-  await page.getByTestId('sites-bulk-toolbar').getByRole('button', { name: /Delete|删除/ }).click();
+  await page
+    .getByTestId('sites-bulk-toolbar')
+    .getByRole('button', { name: /Delete|删除/ })
+    .click();
   await expect(page.getByTestId('bulk-delete-sites-modal')).toBeVisible();
   await expect(page.getByTestId('bulk-delete-hidden-warning')).toContainText('1');
   await expect(page.getByTestId('bulk-delete-target-list')).toContainText('Alpha PHP Target');
   await expect(page.getByTestId('bulk-delete-target-list')).toContainText('Alpha Node Target');
-  await page.getByTestId('bulk-delete-sites-modal').getByRole('button', { name: /Cancel|取消/ }).click();
+  await page
+    .getByTestId('bulk-delete-sites-modal')
+    .getByRole('button', { name: /Cancel|取消/ })
+    .click();
 
   // Remove hidden selection leaves only visible item selected
   await page.getByTestId('sites-bulk-clear-hidden').click();
@@ -371,13 +397,18 @@ test('Bulk selection clears across groups, warns on filter-hidden targets, prese
   });
   expect(delRes.ok()).toBeTruthy();
 
-  await page.getByTestId('sites-bulk-toolbar').getByRole('button', { name: /Archive|归档/ }).click();
+  await page
+    .getByTestId('sites-bulk-toolbar')
+    .getByRole('button', { name: /Archive|归档/ })
+    .click();
   await expect(page.getByTestId('sites-bulk-error-banner')).toBeVisible();
   await expect(page.getByTestId('sites-bulk-error-banner')).toContainText('Alpha Node Target');
   await expect(page.getByTestId(`site-status-${alphaPhp}`)).toContainText(/Archived|已归档/);
 });
 
-test('LocalDataView cancels stale request-id debounce when filters change rapidly and matches exported audit records', async ({ page }) => {
+test('LocalDataView cancels stale request-id debounce when filters change rapidly and matches exported audit records', async ({
+  page,
+}) => {
   await page.clock.install();
   await page.goto(baseURL);
   // Seed at least one admin allow activity entry via Settings -> Local Data so the audit table is populated independently of test order
@@ -398,9 +429,7 @@ test('LocalDataView cancels stale request-id debounce when filters change rapidl
     if (r.request().method() !== 'GET' || !r.url().includes('/api/activity')) return false;
     const params = new URL(r.url()).searchParams;
     return (
-      params.get('actor') === 'admin' &&
-      params.get('decision') === 'allow' &&
-      !params.get('q')
+      params.get('actor') === 'admin' && params.get('decision') === 'allow' && !params.get('q')
     );
   });
   await page.getByTestId('activity-decision-allow').click();
@@ -435,7 +464,7 @@ test('LocalDataView cancels stale request-id debounce when filters change rapidl
 
   const downloadPath = await download.path();
   expect(downloadPath).toBeTruthy();
-  const exportedDoc = JSON.parse(fs.readFileSync(downloadPath!, 'utf8')) as {
+  const exportedDoc = JSON.parse(fs.readFileSync(downloadPath, 'utf8')) as {
     exported_at: string;
     filters: Record<string, string>;
     total: number;
@@ -518,7 +547,9 @@ test('MCP site plugin authorization displays endpoint URLs in table and dialogs 
   await page.getByTestId('mcp-tools-catalog-toggle').click();
   await expect(page.getByTestId('mcp-tools-group-diag:read')).toContainText('collect_snapshot');
   await expect(page.getByTestId('mcp-tools-group-port:scan')).toContainText('scan_risk_ports');
-  await expect(page.getByTestId('mcp-tools-group-proc:read')).toContainText('inspect_process_ports');
+  await expect(page.getByTestId('mcp-tools-group-proc:read')).toContainText(
+    'inspect_process_ports'
+  );
   await expect(page.getByTestId('mcp-tools-group-http:send')).toContainText('send_http_request');
   await expect(page.getByTestId('mcp-tools-group-container:read')).toContainText(
     'list_java_components'

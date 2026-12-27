@@ -6,11 +6,7 @@ import {
   startHeadlessServer,
   type HeadlessServerHandle,
 } from './helpers/server';
-import {
-  openGenerator,
-  selectWizardRuntime,
-  switchEditSiteTab,
-} from './helpers/siteWizard';
+import { openGenerator, selectWizardRuntime, switchEditSiteTab } from './helpers/siteWizard';
 
 let server: HeadlessServerHandle | null = null;
 
@@ -35,8 +31,9 @@ async function findOptionValueByText(page: Page, testId: string, text: string): 
     .locator('option')
     .evaluateAll(
       (options, needle) =>
-        options.find((option) => (option.textContent || '').includes(needle))?.getAttribute('value') ||
-        '',
+        options
+          .find((option) => (option.textContent || '').includes(needle))
+          ?.getAttribute('value') || '',
       text
     );
 }
@@ -93,9 +90,7 @@ test('Dotnet ASPX and ASMX profiles: SOAP auto-selection, filtered templates, ge
   const dotnetProfileOptionIds = await page
     .getByTestId('wizard-script-options-content')
     .locator('[data-testid^="script-profile-option-"]')
-    .evaluateAll((options) =>
-      options.map((option) => option.getAttribute('data-testid'))
-    );
+    .evaluateAll((options) => options.map((option) => option.getAttribute('data-testid')));
   expect(dotnetProfileOptionIds).toEqual([
     'script-profile-option-iis-aspx',
     'script-profile-option-aspnet-core',
@@ -164,8 +159,7 @@ test('Dotnet ASPX and ASMX profiles: SOAP auto-selection, filtered templates, ge
 
   const asmxPreviewPromise = page.waitForResponse(
     (response) =>
-      response.url().endsWith('/api/scripts/preview') &&
-      response.request().method() === 'POST'
+      response.url().endsWith('/api/scripts/preview') && response.request().method() === 'POST'
   );
   await page.getByTestId('builtin-generate-btn').click();
   const asmxPreviewResponse = await asmxPreviewPromise;
@@ -230,8 +224,7 @@ test('Dotnet ASPX and ASMX profiles: SOAP auto-selection, filtered templates, ge
 
   const aspxPreviewPromise = page.waitForResponse(
     (response) =>
-      response.url().endsWith('/api/scripts/preview') &&
-      response.request().method() === 'POST'
+      response.url().endsWith('/api/scripts/preview') && response.request().method() === 'POST'
   );
   await page.getByTestId('builtin-generate-btn').click();
   const aspxPreviewResponse = await aspxPreviewPromise;

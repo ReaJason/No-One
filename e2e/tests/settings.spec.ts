@@ -38,7 +38,9 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await expect(page.getByTestId('header-settings-btn')).toHaveCount(0);
 
     // Verify Settings navigation button lives inside SidebarFooter and opens Settings
-    const footerSettings = page.locator('[data-slot="sidebar-footer"] [data-testid="nav-settings"]');
+    const footerSettings = page.locator(
+      '[data-slot="sidebar-footer"] [data-testid="nav-settings"]'
+    );
     await expect(footerSettings).toBeVisible();
     await footerSettings.click();
     await expect(page.getByTestId('settings-view')).toBeVisible();
@@ -274,7 +276,9 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     // Reset built-in defaults (restores database preset while keeping Custom Ops)
     await page.getByTestId('settings-portscan-reset-btn').click();
     await page.getByTestId('portscan-preset-reset-confirm-btn').click();
-    await expect(page.getByTestId('settings-portscan-preset-database')).toContainText('Database & Cache');
+    await expect(page.getByTestId('settings-portscan-preset-database')).toContainText(
+      'Database & Cache'
+    );
     await expect(page.getByTestId('settings-portscan-list')).toContainText('Custom Ops');
 
     // Delete Custom Ops preset
@@ -317,7 +321,9 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await page.goto(`${server.baseURL}/?tab=settings&settingsTab=proxy_presets`);
     await expect(page.getByTestId('settings-pane-proxy_presets')).toBeVisible();
     await expect(page.getByTestId('proxy-preset-item-burp')).toContainText('http://127.0.0.1:8080');
-    await expect(page.getByTestId('proxy-preset-item-proxyman')).toContainText('http://127.0.0.1:9090');
+    await expect(page.getByTestId('proxy-preset-item-proxyman')).toContainText(
+      'http://127.0.0.1:9090'
+    );
     await expect(page.getByTestId('proxy-presets-reset-btn')).toBeDisabled();
 
     // Reject inline credentials in shared presets and add a custom SOCKS5h preset
@@ -598,11 +604,14 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     const postNavigateProxyPresets = async () => {
       await page2.evaluate(() => {
         const ch = new BroadcastChannel('noone-control-sync');
-        ch.postMessage({
+        const message = {
           type: 'navigate-control-hub',
           tab: 'settings',
           settingsTab: 'proxy_presets',
-        });
+        };
+        // BroadcastChannel.postMessage accepts a single message argument (unlike Window.postMessage).
+        // oxlint-disable-next-line unicorn/require-post-message-target-origin
+        ch.postMessage(message);
         ch.close();
       });
     };
@@ -645,13 +654,19 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
   test('Appearance language defaults to system and resolves from browser locale with override persistence', async ({
     browser,
   }) => {
-    const zhContext = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1280, height: 800 } });
+    const zhContext = await browser.newContext({
+      locale: 'zh-CN',
+      viewport: { width: 1280, height: 800 },
+    });
     try {
       const page = await zhContext.newPage();
       await page.goto(`${server.baseURL}/?tab=settings`);
       await expect(page.getByTestId('settings-pane-appearance')).toBeVisible();
       await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
-      await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale-mode', 'system');
+      await expect(page.getByTestId('locale-switcher')).toHaveAttribute(
+        'data-locale-mode',
+        'system'
+      );
       await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale', 'zh');
       await expect(page.getByTestId('hub-page-title')).toHaveText('设置');
       await expect(page.getByTestId('locale-option-system')).toContainText('跟随系统');
@@ -669,24 +684,36 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       // Switching back to System restores zh-CN and persists across reload
       await page.getByTestId('locale-option-system').click();
       await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
-      await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale-mode', 'system');
+      await expect(page.getByTestId('locale-switcher')).toHaveAttribute(
+        'data-locale-mode',
+        'system'
+      );
       await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale', 'zh');
       await expect(page.getByTestId('hub-page-title')).toHaveText('设置');
       await page.reload();
-      await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale-mode', 'system');
+      await expect(page.getByTestId('locale-switcher')).toHaveAttribute(
+        'data-locale-mode',
+        'system'
+      );
       await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale', 'zh');
       await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
     } finally {
       await zhContext.close();
     }
 
-    const frContext = await browser.newContext({ locale: 'fr-FR', viewport: { width: 1280, height: 800 } });
+    const frContext = await browser.newContext({
+      locale: 'fr-FR',
+      viewport: { width: 1280, height: 800 },
+    });
     try {
       const page = await frContext.newPage();
       await page.goto(`${server.baseURL}/?tab=settings`);
       await expect(page.getByTestId('settings-pane-appearance')).toBeVisible();
       await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-      await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale-mode', 'system');
+      await expect(page.getByTestId('locale-switcher')).toHaveAttribute(
+        'data-locale-mode',
+        'system'
+      );
       await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale', 'en');
       await expect(page.getByTestId('hub-page-title')).toHaveText('Settings');
     } finally {
@@ -866,7 +893,10 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       // Switch to About tab, wait for initial status load, and verify dynamic version + Software Updates flow.
       await Promise.all([
         page.waitForResponse(
-          (res) => res.url().includes('/api/updates/status') && res.request().method() === 'GET' && res.ok()
+          (res) =>
+            res.url().includes('/api/updates/status') &&
+            res.request().method() === 'GET' &&
+            res.ok()
         ),
         page.getByTestId('settings-tab-about').click(),
       ]);
@@ -884,7 +914,9 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       await Promise.all([
         page.waitForResponse(
           (res) =>
-            res.url().includes('/api/updates/settings') && res.request().method() === 'PUT' && res.ok()
+            res.url().includes('/api/updates/settings') &&
+            res.request().method() === 'PUT' &&
+            res.ok()
         ),
         page.getByTestId('settings-updates-autocheck').click(),
       ]);
@@ -895,7 +927,9 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       await Promise.all([
         page.waitForResponse(
           (res) =>
-            res.url().includes('/api/updates/settings') && res.request().method() === 'PUT' && res.ok()
+            res.url().includes('/api/updates/settings') &&
+            res.request().method() === 'PUT' &&
+            res.ok()
         ),
         page.getByTestId('settings-updates-autocheck').click(),
       ]);
@@ -912,19 +946,27 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       ) {
         await Promise.all([
           page.waitForResponse(
-            (res) => res.url().includes('/api/updates/settings') && res.request().method() === 'PUT' && res.ok()
+            (res) =>
+              res.url().includes('/api/updates/settings') &&
+              res.request().method() === 'PUT' &&
+              res.ok()
           ),
           stableItem.click(),
         ]);
       }
       await expect(stableItem).toHaveAttribute('aria-checked', 'true');
       await page.getByTestId('settings-updates-check-btn').click();
-      await expect(page.getByTestId('settings-updates-result')).toContainText('No published release');
+      await expect(page.getByTestId('settings-updates-result')).toContainText(
+        'No published release'
+      );
       await expect(page.getByTestId('settings-updates-live-status')).toHaveCount(0);
 
       await Promise.all([
         page.waitForResponse(
-          (res) => res.url().includes('/api/updates/settings') && res.request().method() === 'PUT' && res.ok()
+          (res) =>
+            res.url().includes('/api/updates/settings') &&
+            res.request().method() === 'PUT' &&
+            res.ok()
         ),
         page.getByTestId('settings-updates-channel-preview').click(),
       ]);
@@ -975,7 +1017,10 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       await page.getByTestId('settings-tab-about').click();
       await Promise.all([
         page.waitForResponse(
-          (res) => res.url().includes('/api/updates/settings') && res.request().method() === 'PUT' && res.ok()
+          (res) =>
+            res.url().includes('/api/updates/settings') &&
+            res.request().method() === 'PUT' &&
+            res.ok()
         ),
         page.getByTestId('settings-updates-channel-stable').click(),
       ]);

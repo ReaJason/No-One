@@ -73,7 +73,10 @@ export async function waitForHTTPReady(
   throw new Error(`Timed out waiting for ${url}${suffix}`);
 }
 
-export async function stopChildProcess(proc: ChildProcess | null, timeoutMs = 3_000): Promise<void> {
+export async function stopChildProcess(
+  proc: ChildProcess | null,
+  timeoutMs = 3_000
+): Promise<void> {
   if (!proc || proc.exitCode !== null) return;
   await new Promise<void>((resolve) => {
     const timer = setTimeout(() => {
@@ -130,7 +133,9 @@ export async function setOpsecEnabledForTest(baseURL: string, enabled: boolean):
     body: JSON.stringify({ enabled }),
   });
   if (!res.ok) {
-    throw new Error(`set OPSEC enabled=${enabled} failed with HTTP ${res.status}: ${await res.text()}`);
+    throw new Error(
+      `set OPSEC enabled=${enabled} failed with HTTP ${res.status}: ${await res.text()}`
+    );
   }
 }
 
@@ -175,7 +180,7 @@ export async function startHeadlessServer(
     if (ownsWorkspace && !options.keepWorkspaceOnStop) {
       fs.rmSync(workspaceDir, { recursive: true, force: true });
     }
-    throw new Error(`${String(err)}\nstderr:\n${stderrChunks.join('')}`);
+    throw new Error(`${String(err)}\nstderr:\n${stderrChunks.join('')}`, { cause: err });
   }
 
   return {

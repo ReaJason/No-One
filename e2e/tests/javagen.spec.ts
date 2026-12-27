@@ -25,7 +25,9 @@ const LAB_COMPOSE_FILE = path.join(REPO_ROOT, 'lab', 'compose.yaml');
 
 async function isTomcatLabReachable(): Promise<boolean> {
   try {
-    const res = await fetch(`${LAB_TOMCAT_BASE_URL}/index.jsp`, { signal: AbortSignal.timeout(2000) });
+    const res = await fetch(`${LAB_TOMCAT_BASE_URL}/index.jsp`, {
+      signal: AbortSignal.timeout(2000),
+    });
     if (!res.ok) return false;
     const body = await res.json();
     return body?.business_ok === true;
@@ -43,7 +45,9 @@ async function restartTomcatLabAndWait(timeoutMs = 20_000) {
   let lastErr: unknown;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(`${LAB_TOMCAT_BASE_URL}/index.jsp`, { signal: AbortSignal.timeout(1500) });
+      const res = await fetch(`${LAB_TOMCAT_BASE_URL}/index.jsp`, {
+        signal: AbortSignal.timeout(1500),
+      });
       if (res.ok) {
         const body = await res.json();
         if (body?.business_ok === true) return;
@@ -68,7 +72,7 @@ async function assertTomcatBusinessPostPassthrough(extra?: {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      ...(extra?.headers || {}),
+      ...extra?.headers,
     },
     body: JSON.stringify({ probe: 'ordinary-business-post', ts: Date.now() }),
   });
@@ -87,9 +91,10 @@ function prepareRealJavaGenDir(): { dir: string; cleanup: () => void } {
   }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-javagen-dist-'));
   const dir = path.join(tmpDir, 'runtime');
-  execFileSync('python3', [
-    '-I', JAVAGEN_DISTRIBUTION_TOOL, 'prepare', REPO_ROOT, dir,
-  ], { cwd: REPO_ROOT, stdio: 'pipe' });
+  execFileSync('python3', ['-I', JAVAGEN_DISTRIBUTION_TOOL, 'prepare', REPO_ROOT, dir], {
+    cwd: REPO_ROOT,
+    stdio: 'pipe',
+  });
   return {
     dir,
     cleanup: () => fs.rmSync(tmpDir, { recursive: true, force: true }),
@@ -144,7 +149,10 @@ function ensureDesktopBinary() {
   });
 }
 
-async function startNoOneServer(opts: { javagenDir?: string; prefix: string }): Promise<ServerHandle> {
+async function startNoOneServer(opts: {
+  javagenDir?: string;
+  prefix: string;
+}): Promise<ServerHandle> {
   ensureDesktopBinary();
   const httpPort = await getFreePort();
   const mcpPort = await getFreePort();
@@ -164,10 +172,14 @@ async function startNoOneServer(opts: { javagenDir?: string; prefix: string }): 
     BIN_PATH,
     [
       '-headless',
-      '-static-dir', STATIC_DIR,
-      '-workspace', workspaceDir,
-      '-http-addr', `127.0.0.1:${httpPort}`,
-      '-mcp-addr', `127.0.0.1:${mcpPort}`,
+      '-static-dir',
+      STATIC_DIR,
+      '-workspace',
+      workspaceDir,
+      '-http-addr',
+      `127.0.0.1:${httpPort}`,
+      '-mcp-addr',
+      `127.0.0.1:${mcpPort}`,
     ],
     { cwd: REPO_ROOT, env, stdio: 'pipe' }
   );
@@ -219,7 +231,10 @@ async function readDownloadBuffer(download: Download): Promise<Buffer> {
 async function openNewSiteJava(page: Page, _siteName = 'JavaGen Probe') {
   await openGenerator(page);
   await page.getByTestId('wizard-runtime-card-java').click();
-  await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute(
+    'aria-checked',
+    'true'
+  );
   await page.getByTestId('javagen-mode-builtin').click();
   const previewPromise = page.waitForResponse(
     (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
@@ -299,7 +314,9 @@ function attachConsoleErrorCollector(page: Page): string[] {
 // 1. Degraded & Availability State E2E
 // ============================================================================
 
-test('1a. 降级状态 E2E：无 NOONE_JAVAGEN_DIR 时 Advanced Connector 禁用且提示清晰，Builtin Template 预览与下载正常', async ({ page }) => {
+test('1a. 降级状态 E2E：无 NOONE_JAVAGEN_DIR 时 Advanced Connector 禁用且提示清晰，Builtin Template 预览与下载正常', async ({
+  page,
+}) => {
   const server = await startNoOneServer({ prefix: 'javagen-degraded' });
   try {
     const consoleErrors = attachConsoleErrorCollector(page);
@@ -425,7 +442,9 @@ test.describe('Real build/javagen E2E', () => {
     cleanupJavaGenDir();
   });
 
-  test('1b. 可用性状态 E2E：携带真实 build/javagen 启动时 Advanced Connector 可用', async ({ page }) => {
+  test('1b. 可用性状态 E2E：携带真实 build/javagen 启动时 Advanced Connector 可用', async ({
+    page,
+  }) => {
     const consoleErrors = attachConsoleErrorCollector(page);
     await page.goto(server.baseURL);
 
@@ -437,10 +456,28 @@ test.describe('Real build/javagen E2E', () => {
     expect(statusResp.ok()).toBeTruthy();
     const statusBody = await statusResp.json();
     expect(statusBody.available).toBe(true);
-    expect(statusBody.servers.map((server: { name: string }) => server.name)).toEqual([
-      'Tomcat', 'Jetty', 'Jetty5', 'Undertow', 'JBoss', 'Resin', 'Resin2', 'WebLogic',
-      'WebSphere', 'GlassFish', 'TongWeb', 'BES', 'InforSuite', 'Apusic', 'SpringWebMvc',
-      'SpringWebFlux', 'XXLJOB', 'Dubbo', 'Grpc', 'SpringCloudGateway', 'Quartz',
+    expect(statusBody.servers.map((item: { name: string }) => item.name)).toEqual([
+      'Tomcat',
+      'Jetty',
+      'Jetty5',
+      'Undertow',
+      'JBoss',
+      'Resin',
+      'Resin2',
+      'WebLogic',
+      'WebSphere',
+      'GlassFish',
+      'TongWeb',
+      'BES',
+      'InforSuite',
+      'Apusic',
+      'SpringWebMvc',
+      'SpringWebFlux',
+      'XXLJOB',
+      'Dubbo',
+      'Grpc',
+      'SpringCloudGateway',
+      'Quartz',
     ]);
     expect(statusBody.packers.length).toBeGreaterThan(30);
     const packerLeaves = statusBody.packers.flatMap(
@@ -487,14 +524,20 @@ test.describe('Real build/javagen E2E', () => {
     expect(Math.abs(containerBox!.y - serverVersionBox!.y)).toBeLessThan(8);
     expect(serverVersionBox!.x).toBeGreaterThan(containerBox!.x);
 
-    await expect(page.getByTestId('javagen-traffic-gate-toggle')).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByTestId('javagen-traffic-gate-toggle')).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
     await expect(page.getByTestId('javagen-traffic-gate-content')).toHaveCount(0);
     await expect(page.getByTestId('javagen-traffic-gate-badge')).toContainText('User-Agent');
     await expect(page.getByTestId('javagen-traffic-gate-toggle').locator('svg')).toHaveCount(1);
     await expect(page.getByTestId('javagen-build-options-toggle').locator('svg')).toHaveCount(1);
 
     await ensureTrafficGateExpanded(page);
-    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
     await expect(page.getByTestId('javagen-traffic-name')).toHaveValue('User-Agent');
     const initialGateToken = await page.getByTestId('javagen-traffic-value').inputValue();
     expect(initialGateToken).toMatch(/^[A-Za-z]{6}$/);
@@ -502,9 +545,15 @@ test.describe('Real build/javagen E2E', () => {
     const regeneratedGateToken = await page.getByTestId('javagen-traffic-value').inputValue();
     expect(regeneratedGateToken).toMatch(/^[A-Za-z]{6}$/);
     await page.getByTestId('javagen-traffic-gate-toggle').click();
-    await expect(page.getByTestId('javagen-traffic-gate-toggle')).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByTestId('javagen-traffic-gate-toggle')).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
     await page.getByTestId('javagen-server-version').fill('9.0');
-    await expect(page.getByTestId('javagen-build-options-toggle')).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByTestId('javagen-build-options-toggle')).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
     await expect(page.getByTestId('javagen-build-options-badge')).toHaveText('Default');
     await page.getByTestId('javagen-server-version').fill('');
 
@@ -514,14 +563,50 @@ test.describe('Real build/javagen E2E', () => {
     await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('6');
     await page.getByTestId('javagen-component').selectOption('filter');
     const supportedContainers = [
-      'tomcat', 'jetty', 'jetty5', 'undertow', 'jboss', 'resin', 'resin2', 'weblogic',
-      'websphere', 'glassfish', 'tongweb', 'bes', 'inforsuite', 'apusic', 'spring_mvc',
-      'spring_webflux', 'xxljob', 'dubbo', 'grpc', 'spring_cloud_gateway', 'quartz',
+      'tomcat',
+      'jetty',
+      'jetty5',
+      'undertow',
+      'jboss',
+      'resin',
+      'resin2',
+      'weblogic',
+      'websphere',
+      'glassfish',
+      'tongweb',
+      'bes',
+      'inforsuite',
+      'apusic',
+      'spring_mvc',
+      'spring_webflux',
+      'xxljob',
+      'dubbo',
+      'grpc',
+      'spring_cloud_gateway',
+      'quartz',
     ];
     await expect(page.getByTestId('javagen-container').locator('option')).toHaveText([
-      'Tomcat', 'Jetty', 'Jetty5', 'Undertow', 'JBoss', 'Resin', 'Resin2', 'WebLogic',
-      'WebSphere', 'GlassFish', 'TongWeb', 'BES', 'InforSuite', 'Apusic', 'Spring MVC',
-      'Spring WebFlux', 'XXL-JOB', 'Apache Dubbo', 'gRPC', 'Spring Cloud Gateway', 'Quartz',
+      'Tomcat',
+      'Jetty',
+      'Jetty5',
+      'Undertow',
+      'JBoss',
+      'Resin',
+      'Resin2',
+      'WebLogic',
+      'WebSphere',
+      'GlassFish',
+      'TongWeb',
+      'BES',
+      'InforSuite',
+      'Apusic',
+      'Spring MVC',
+      'Spring WebFlux',
+      'XXL-JOB',
+      'Apache Dubbo',
+      'gRPC',
+      'Spring Cloud Gateway',
+      'Quartz',
     ]);
     for (const container of supportedContainers) {
       await page.getByTestId('javagen-container').selectOption(container);
@@ -1088,7 +1173,9 @@ test.describe('Real build/javagen E2E', () => {
     expect(consoleErrors).toEqual([]);
   });
 
-  test('2. 表单联动与回归防线 E2E：Container/Component 联动、脏状态一致性、New/Custom PSK 重生成、切回 Builtin 不报错', async ({ page }) => {
+  test('2. 表单联动与回归防线 E2E：Container/Component 联动、脏状态一致性、New/Custom PSK 重生成、切回 Builtin 不报错', async ({
+    page,
+  }) => {
     const consoleErrors = attachConsoleErrorCollector(page);
     await page.goto(server.baseURL);
 
@@ -1124,9 +1211,15 @@ test.describe('Real build/javagen E2E', () => {
     await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('6');
     await expect(page.getByTestId('javagen-url-pattern')).toBeVisible();
     await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/*');
-    await expect(page.getByTestId('javagen-traffic-gate-toggle')).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByTestId('javagen-traffic-gate-toggle')).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
     await ensureTrafficGateExpanded(page);
-    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
     await expect(page.getByTestId('javagen-traffic-mode-none')).toBeDisabled();
     await expect(page.getByTestId('javagen-traffic-name')).toBeVisible();
     await expect(page.getByTestId('javagen-traffic-value')).toBeVisible();
@@ -1135,19 +1228,28 @@ test.describe('Real build/javagen E2E', () => {
     await page.getByTestId('javagen-component').selectOption('jakarta_filter');
     await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('17');
     await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/*');
-    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
 
     // Tomcat -> Valve (full-traffic, no URL Pattern)
     await page.getByTestId('javagen-component').selectOption('valve');
     await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('6');
     await expect(page.getByTestId('javagen-url-pattern')).toHaveCount(0);
-    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
     await expect(page.getByTestId('javagen-traffic-mode-none')).toBeDisabled();
 
     // Tomcat -> Listener (full-traffic, no URL Pattern)
     await page.getByTestId('javagen-component').selectOption('listener');
     await expect(page.getByTestId('javagen-url-pattern')).toHaveCount(0);
-    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
     await expect(page.getByTestId('javagen-traffic-mode-none')).toBeDisabled();
 
     // Tomcat -> Servlet (standalone: URL Pattern shown with /noone, Traffic Gate defaults to none)
@@ -1155,7 +1257,10 @@ test.describe('Real build/javagen E2E', () => {
     await expect(page.getByTestId('javagen-url-pattern')).toBeVisible();
     await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/noone');
     await expect(page.getByTestId('javagen-traffic-mode-none')).toBeEnabled();
-    await expect(page.getByTestId('javagen-traffic-mode-none')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-none')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
     await expect(page.getByTestId('javagen-traffic-name')).toHaveCount(0);
     await expect(page.getByTestId('javagen-traffic-value')).toHaveCount(0);
 
@@ -1163,12 +1268,18 @@ test.describe('Real build/javagen E2E', () => {
     await page.getByTestId('javagen-component').selectOption('jakarta_servlet');
     await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('17');
     await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/noone');
-    await expect(page.getByTestId('javagen-traffic-mode-none')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-none')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
 
     // Tomcat -> back to Filter (full-traffic: URL Pattern resets to /*, Traffic Gate switches back to header)
     await page.getByTestId('javagen-component').selectOption('filter');
     await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/*');
-    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
     await expect(page.getByTestId('javagen-traffic-name')).toBeVisible();
 
     // Spring MVC -> Interceptor (full-traffic, no URL Pattern) & Controller (standalone)
@@ -1182,13 +1293,19 @@ test.describe('Real build/javagen E2E', () => {
     ]);
     await expect(page.getByTestId('javagen-component')).toHaveValue('spring_interceptor');
     await expect(page.getByTestId('javagen-url-pattern')).toHaveCount(0);
-    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
     await expect(page.getByTestId('javagen-traffic-mode-none')).toBeDisabled();
 
     await page.getByTestId('javagen-component').selectOption('spring_controller');
     await expect(page.getByTestId('javagen-url-pattern')).toBeVisible();
     await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/noone');
-    await expect(page.getByTestId('javagen-traffic-mode-none')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-none')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
     await expect(page.getByTestId('javagen-traffic-mode-none')).toBeEnabled();
 
     // Jetty -> Listener / Filter / Servlet
@@ -1211,16 +1328,25 @@ test.describe('Real build/javagen E2E', () => {
     ]);
     await expect(page.getByTestId('javagen-component')).toHaveValue('listener');
     await expect(page.getByTestId('javagen-url-pattern')).toHaveCount(0);
-    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
 
     await page.getByTestId('javagen-component').selectOption('filter');
     await expect(page.getByTestId('javagen-url-pattern')).toBeVisible();
     await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/*');
-    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
 
     await page.getByTestId('javagen-component').selectOption('servlet');
     await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/noone');
-    await expect(page.getByTestId('javagen-traffic-mode-none')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-none')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
 
     // Undertow -> Listener / Filter / Servlet
     await page.getByTestId('javagen-container').selectOption('undertow');
@@ -1239,15 +1365,24 @@ test.describe('Real build/javagen E2E', () => {
     ]);
     await expect(page.getByTestId('javagen-component')).toHaveValue('listener');
     await expect(page.getByTestId('javagen-url-pattern')).toHaveCount(0);
-    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
 
     await page.getByTestId('javagen-component').selectOption('filter');
     await expect(page.getByTestId('javagen-url-pattern')).toBeVisible();
-    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
 
     await page.getByTestId('javagen-component').selectOption('servlet');
     await expect(page.getByTestId('javagen-url-pattern')).toBeVisible();
-    await expect(page.getByTestId('javagen-traffic-mode-none')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-none')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
 
     // --- 2b. Dirty state consistency between form and Generate button ---
     await page.getByTestId('javagen-container').selectOption('tomcat');
@@ -1269,7 +1404,9 @@ test.describe('Real build/javagen E2E', () => {
     expect(firstGenResp.ok()).toBeTruthy();
     const firstGenData = await firstGenResp.json();
     expect(firstGenData.script.profile).toBe('javagen:tomcat-filter-defaultbase64');
-    expect(firstGenData.script.connection_patch?.suggested_headers?.['X-Dirty-Gate']).toBe('initial-val-1');
+    expect(firstGenData.script.connection_patch?.suggested_headers?.['X-Dirty-Gate']).toBe(
+      'initial-val-1'
+    );
     const firstDraftId: string = firstGenData.draft_id;
     expect(firstDraftId).toMatch(/^draft_/);
     expect(firstGenData.psk_hex).toBeUndefined();
@@ -1297,7 +1434,9 @@ test.describe('Real build/javagen E2E', () => {
     const secondGenResp = await secondGenPromise;
     expect(secondGenResp.ok()).toBeTruthy();
     const secondGenData = await secondGenResp.json();
-    expect(secondGenData.script.connection_patch?.suggested_headers?.['X-Dirty-Gate']).toBe('mutated-val-2');
+    expect(secondGenData.script.connection_patch?.suggested_headers?.['X-Dirty-Gate']).toBe(
+      'mutated-val-2'
+    );
     await expect(page.getByTestId('javagen-generate-btn')).toHaveAttribute('data-dirty', 'false');
     await expect(page.getByTestId('javagen-dirty-hint')).toHaveCount(0);
     await expect(page.getByTestId('script-artifact-stale-badge')).toHaveCount(0);
@@ -1355,7 +1494,9 @@ test.describe('Real build/javagen E2E', () => {
     expect(consoleErrors).toEqual([]);
   });
 
-  test('3. 流量门控一键同步与持久化 E2E：header & req_param 同步、保存后 Edit Site 回显与修改/删除', async ({ page }) => {
+  test('3. 流量门控一键同步与持久化 E2E：header & req_param 同步、保存后 Edit Site 回显与修改/删除', async ({
+    page,
+  }) => {
     const consoleErrors = attachConsoleErrorCollector(page);
     await page.goto(server.baseURL);
 
@@ -1377,7 +1518,8 @@ test.describe('Real build/javagen E2E', () => {
     const defaultUaResp = await defaultUaGenPromise;
     expect(defaultUaResp.ok()).toBeTruthy();
     const defaultUaData = await defaultUaResp.json();
-    const suggestedUA: string = defaultUaData.script.connection_patch?.suggested_headers?.['User-Agent'] || '';
+    const suggestedUA: string =
+      defaultUaData.script.connection_patch?.suggested_headers?.['User-Agent'] || '';
     expect(suggestedUA).toMatch(/^Mozilla\/5\.0 \(/);
     const tokenPos = suggestedUA.indexOf(defaultToken);
     expect(tokenPos).toBeGreaterThan(0);
@@ -1512,7 +1654,10 @@ test.describe('Real build/javagen E2E', () => {
     await openNewSiteJava(page, 'Existing UA Token Site');
     await page.getByTestId('javagen-mode-advanced').click();
     await ensureTrafficGateExpanded(page);
-    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
     await expect(page.getByTestId('javagen-traffic-name')).toHaveValue('User-Agent');
     await page.getByTestId('javagen-traffic-value').fill('lLAqLK');
 
@@ -1559,7 +1704,10 @@ test.describe('Real build/javagen E2E', () => {
     await switchEditSiteTab(page, 'script');
     await page.getByTestId('javagen-mode-advanced').click();
     await ensureTrafficGateExpanded(page);
-    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
     await expect(page.getByTestId('javagen-traffic-name')).toHaveValue('User-Agent');
     await expect(page.getByTestId('javagen-traffic-value')).toHaveValue('lLAqLK');
 
@@ -1718,7 +1866,9 @@ test.describe('Real build/javagen E2E', () => {
     await expect(page.getByTestId('toast-container')).toContainText(
       `Copied ${jspScript.filename} to clipboard`
     );
-    const copiedJsp = await page.evaluate(() => (window as unknown as { __copiedSpy: { lastCopied: string } }).__copiedSpy.lastCopied);
+    const copiedJsp = await page.evaluate(
+      () => (window as unknown as { __copiedSpy: { lastCopied: string } }).__copiedSpy.lastCopied
+    );
     expect(copiedJsp).toBe(jspScript.content);
 
     const [jspDownload] = await Promise.all([
@@ -1753,7 +1903,9 @@ test.describe('Real build/javagen E2E', () => {
     await expect(page.getByTestId('toast-container')).toContainText(
       `Copied ${b64Script.filename} to clipboard`
     );
-    const copiedB64 = await page.evaluate(() => (window as unknown as { __copiedSpy: { lastCopied: string } }).__copiedSpy.lastCopied);
+    const copiedB64 = await page.evaluate(
+      () => (window as unknown as { __copiedSpy: { lastCopied: string } }).__copiedSpy.lastCopied
+    );
     expect(copiedB64).toBe(b64Script.content);
 
     const [b64Download] = await Promise.all([
@@ -1787,7 +1939,9 @@ test.describe('Real build/javagen E2E', () => {
     const artifactPanel = page.getByTestId('create-site-script-panel');
     await expect(artifactPanel).toContainText(primaryArt.filename);
     await expect(page.getByTestId('script-artifact-size')).toBeVisible();
-    await expect(page.getByTestId('script-artifact-sha256')).toContainText(primaryArt.sha256.slice(0, 16));
+    await expect(page.getByTestId('script-artifact-sha256')).toContainText(
+      primaryArt.sha256.slice(0, 16)
+    );
     await expect(page.getByTestId('create-site-copy-script')).toBeDisabled();
     await expect(page.getByTestId('create-site-download-script')).toBeEnabled();
 
@@ -1819,7 +1973,10 @@ test.describe('Real build/javagen E2E', () => {
         `Tomcat 10.1 Docker lab not reachable at ${LAB_TOMCAT_BASE_URL}/index.jsp while NOONE_REQUIRE_LAB=1`
       );
     }
-    test.skip(!labReady, `Tomcat 10.1 Docker lab not reachable at ${LAB_TOMCAT_BASE_URL}/index.jsp`);
+    test.skip(
+      !labReady,
+      `Tomcat 10.1 Docker lab not reachable at ${LAB_TOMCAT_BASE_URL}/index.jsp`
+    );
 
     // Start from a clean Tomcat 10.1 JVM so deterministic Filter/Valve class names register cleanly across runs/browsers
     await restartTomcatLabAndWait();
@@ -1909,7 +2066,8 @@ test.describe('Real build/javagen E2E', () => {
         expect(fs.existsSync(jspPath)).toBe(false);
         await expect
           .poll(
-            async () => (await fetch(`${LAB_TOMCAT_BASE_URL}/${jspName}`, { method: 'GET' })).status,
+            async () =>
+              (await fetch(`${LAB_TOMCAT_BASE_URL}/${jspName}`, { method: 'GET' })).status,
             { timeout: 10_000, intervals: [250, 500, 1000] }
           )
           .toBe(404);
@@ -1938,7 +2096,9 @@ test.describe('Real build/javagen E2E', () => {
         await page.getByTestId('create-site-test-btn').click();
         const testDraftResp = await testDraftPromise;
         expect(testDraftResp.ok(), await testDraftResp.text()).toBeTruthy();
-        await expect(page.getByTestId('create-site-test-result')).toContainText('Handshake succeeded');
+        await expect(page.getByTestId('create-site-test-result')).toContainText(
+          'Handshake succeeded'
+        );
         await expect(page.getByTestId('create-site-test-result')).toContainText('17.');
 
         // 5. Save + Enter Site -> opens Site Management Window

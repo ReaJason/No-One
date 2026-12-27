@@ -89,7 +89,9 @@ async function createSiteViaWizard(
   name: string,
   endpoint?: string
 ): Promise<string> {
-  const createBtn = page.getByTestId('open-create-site-btn').or(page.getByTestId('onboarding-create-site-btn'));
+  const createBtn = page
+    .getByTestId('open-create-site-btn')
+    .or(page.getByTestId('onboarding-create-site-btn'));
   await createBtn.first().click();
   await expect(page.getByTestId('create-site-modal')).toBeVisible();
   await page.getByTestId('create-site-name').fill(name);
@@ -128,7 +130,11 @@ test('Toast geometry, Undo archive restore, Ping inline error, and MCP field val
 
   // Create a site pointing to an unreachable loopback port so Ping fails predictably
   const deadPort = await getFreePort();
-  const siteId = await createSiteViaWizard(page, 'Alpha Feedback', `http://127.0.0.1:${deadPort}/dead.php`);
+  const siteId = await createSiteViaWizard(
+    page,
+    'Alpha Feedback',
+    `http://127.0.0.1:${deadPort}/dead.php`
+  );
 
   // Verify Action Toast geometry & concentric radii after site creation
   const toastContainer = page.getByTestId('toast-container');
@@ -138,9 +144,7 @@ test('Toast geometry, Undo archive restore, Ping inline error, and MCP field val
 
   // Wait for 500ms enter animation (scale 0.96 -> 1) to settle before asserting exact 40px geometry
   await expect
-    .poll(async () =>
-      toastItem.evaluate((el) => Math.round(el.getBoundingClientRect().height))
-    )
+    .poll(async () => toastItem.evaluate((el) => Math.round(el.getBoundingClientRect().height)))
     .toBe(40);
 
   const geometry = await toastItem.evaluate((el) => {
@@ -175,7 +179,9 @@ test('Toast geometry, Undo archive restore, Ping inline error, and MCP field val
   await page.getByTestId(`ping-site-${siteId}`).click();
   await checkResp;
   await expect(page.getByTestId(`site-status-${siteId}`)).toContainText(/Offline|离线/);
-  await expect(toastContainer.locator('[data-sonner-toast][data-toast-tone="error"]')).toHaveCount(0);
+  await expect(toastContainer.locator('[data-sonner-toast][data-toast-tone="error"]')).toHaveCount(
+    0
+  );
 
   // Batch Check All shows Progress Toast -> morphs in place to completion with View issues action
   const checkAllBtn = page.getByTestId('check-all-sites-btn');
@@ -208,7 +214,9 @@ test('Toast geometry, Undo archive restore, Ping inline error, and MCP field val
   await page.getByTestId('mcp-site-expires-at').fill('2020-01-01T00:00');
   await expect(page.getByTestId('mcp-expires-field-error')).toBeVisible();
   await page.getByTestId('mcp-site-perm-submit').click();
-  await expect(toastContainer.locator('[data-sonner-toast][data-toast-tone="error"]')).toHaveCount(0);
+  await expect(toastContainer.locator('[data-sonner-toast][data-toast-tone="error"]')).toHaveCount(
+    0
+  );
   await page.keyboard.press('Escape');
 
   // Verify NotificationBell inbox opens cleanly and dark mode + mobile viewport have zero overflow
@@ -304,11 +312,17 @@ test('Notification stack arrival, title count, bell inbox persistence and clear 
   await expect(inbox).toBeVisible();
   const inboxItems = inbox.locator('[data-testid^="notification-inbox-item-"]');
   await expect(inboxItems).toHaveCount(3);
-  await inboxItems.nth(0).getByRole('button', { name: /View issues|查看异常/ }).click();
+  await inboxItems
+    .nth(0)
+    .getByRole('button', { name: /View issues|查看异常/ })
+    .click();
   await expect(page.getByTestId('notification-bell-count')).toHaveText('1');
   await page.getByTestId('notification-bell-btn').click();
   await expect(inbox).toBeVisible();
-  await inboxItems.nth(1).getByRole('button', { name: /View issues|查看异常/ }).click();
+  await inboxItems
+    .nth(1)
+    .getByRole('button', { name: /View issues|查看异常/ })
+    .click();
   await expect(page.getByTestId('notification-bell-count')).toHaveCount(0);
   await expect.poll(() => page.title()).toBe('Home - NoOne');
 

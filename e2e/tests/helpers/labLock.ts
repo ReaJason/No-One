@@ -6,11 +6,14 @@ export default async function acquireLabLock(): Promise<() => Promise<void>> {
   const child = spawn('python3', ['-I', script, '--hold'], { stdio: ['pipe', 'pipe', 'inherit'] });
   await new Promise<void>((resolve, reject) => {
     let output = '';
-    const timeout = setTimeout(() => {
-      cleanup();
-      child.kill();
-      reject(new Error('Timed out waiting for the shared lab test lock'));
-    }, 30 * 60 * 1000);
+    const timeout = setTimeout(
+      () => {
+        cleanup();
+        child.kill();
+        reject(new Error('Timed out waiting for the shared lab test lock'));
+      },
+      30 * 60 * 1000
+    );
     const cleanup = () => {
       clearTimeout(timeout);
       child.stdout?.off('data', onData);

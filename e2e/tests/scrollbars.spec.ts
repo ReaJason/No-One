@@ -41,29 +41,29 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
     await expect
       .poll(() =>
         settingsBody.evaluate((el) => {
-          const host = el.closest('[data-slot="scroll-area"]') as HTMLElement | null;
-          const b = host?.querySelector('[data-slot="scroll-bar"][data-axis="y"]') as HTMLElement | null;
+          const host = el.closest<HTMLElement>('[data-slot="scroll-area"]');
+          const b = host?.querySelector<HTMLElement>('[data-slot="scroll-bar"][data-axis="y"]');
           const overflows = el.scrollHeight > el.clientHeight + 2;
           return !overflows || b?.getAttribute('data-scrollable') === 'true';
         })
       )
       .toBe(true);
 
-    const metrics = await settingsBody.evaluate((el) => {
-      const host = el.closest('[data-slot="scroll-area"]') as HTMLElement;
-      const bar = host?.querySelector('[data-slot="scroll-bar"][data-axis="y"]') as HTMLElement;
-      const thumb = bar?.querySelector('[data-slot="scroll-thumb"]') as HTMLElement;
+    const metrics = await settingsBody.evaluate((el: HTMLElement) => {
+      const host = el.closest<HTMLElement>('[data-slot="scroll-area"]');
+      const barEl = host?.querySelector<HTMLElement>('[data-slot="scroll-bar"][data-axis="y"]');
+      const thumb = barEl?.querySelector<HTMLElement>('[data-slot="scroll-thumb"]');
       const style = window.getComputedStyle(el);
-      const barStyle = bar ? window.getComputedStyle(bar) : null;
+      const barStyle = barEl ? window.getComputedStyle(barEl) : null;
       const thumbRect = thumb ? thumb.getBoundingClientRect() : null;
-      const barRect = bar ? bar.getBoundingClientRect() : null;
+      const barRect = barEl ? barEl.getBoundingClientRect() : null;
       return {
         scrollbarWidth: style.scrollbarWidth,
         widthLoss: el.offsetWidth - el.clientWidth,
         scrollHeight: el.scrollHeight,
         clientHeight: el.clientHeight,
-        barAriaHidden: bar?.getAttribute('aria-hidden'),
-        barScrollable: bar?.getAttribute('data-scrollable'),
+        barAriaHidden: barEl?.getAttribute('aria-hidden'),
+        barScrollable: barEl?.getAttribute('data-scrollable'),
         barWidth: barStyle?.width,
         thumbHeight: thumbRect?.height ?? 0,
         barHeight: barRect?.height ?? 0,
@@ -89,7 +89,9 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
       await expect(bar).toHaveAttribute('data-hovered', 'true');
       await expect
         .poll(() =>
-          bar.locator('[data-slot="scroll-thumb"]').evaluate((el) => el.getBoundingClientRect().width)
+          bar
+            .locator('[data-slot="scroll-thumb"]')
+            .evaluate((el) => el.getBoundingClientRect().width)
         )
         .toBeGreaterThanOrEqual(7.5);
 
@@ -117,11 +119,11 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
     // Emulate forced-colors: active -> native scrollbar restored, custom bar hidden
     await page.emulateMedia({ forcedColors: 'active' });
     const forcedState = await settingsBody.evaluate((el) => {
-      const host = el.closest('[data-slot="scroll-area"]') as HTMLElement;
-      const bar = host?.querySelector('[data-slot="scroll-bar"][data-axis="y"]') as HTMLElement;
+      const host = el.closest<HTMLElement>('[data-slot="scroll-area"]');
+      const barEl = host?.querySelector<HTMLElement>('[data-slot="scroll-bar"][data-axis="y"]');
       return {
         scrollbarWidth: window.getComputedStyle(el).scrollbarWidth,
-        barDisplay: bar ? window.getComputedStyle(bar).display : 'none',
+        barDisplay: barEl ? window.getComputedStyle(barEl).display : 'none',
       };
     });
     expect(forcedState.scrollbarWidth).toBe('auto');
@@ -131,9 +133,9 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
     // Emulate reduced motion -> transitions disabled
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const reducedTransition = await settingsBody.evaluate((el) => {
-      const host = el.closest('[data-slot="scroll-area"]') as HTMLElement;
-      const bar = host?.querySelector('[data-slot="scroll-bar"][data-axis="y"]') as HTMLElement;
-      return bar ? window.getComputedStyle(bar).transitionDuration : '';
+      const host = el.closest<HTMLElement>('[data-slot="scroll-area"]');
+      const barEl = host?.querySelector<HTMLElement>('[data-slot="scroll-bar"][data-axis="y"]');
+      return barEl ? window.getComputedStyle(barEl).transitionDuration : '';
     });
     expect(reducedTransition).toBe('0s');
     await page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -197,9 +199,9 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
     await expect
       .poll(() =>
         page.evaluate(() => {
-          const table = document.querySelector('[data-testid="sites-table"]') as HTMLElement | null;
-          const host = table?.closest('[data-slot="table-host"]') as HTMLElement | null;
-          const rail = host?.querySelector('.noone-scroll-sticky-rail') as HTMLElement | null;
+          const table = document.querySelector<HTMLElement>('[data-testid="sites-table"]');
+          const host = table?.closest<HTMLElement>('[data-slot="table-host"]');
+          const rail = host?.querySelector<HTMLElement>('.noone-scroll-sticky-rail');
           return Boolean(host && rail);
         })
       )
@@ -406,20 +408,20 @@ conn.close()`,
     await page.getByTestId('java-container-context-details-toggle').click();
     await flushBrowserTasks(page);
 
-    const jcTableScrollArea = tableViewport.locator('xpath=ancestor::*[@data-slot="scroll-area"][1]');
+    const jcTableScrollArea = tableViewport.locator(
+      'xpath=ancestor::*[@data-slot="scroll-area"][1]'
+    );
     const jcBarY = jcTableScrollArea.locator('[data-slot="scroll-bar"][data-axis="y"]');
     await expect(jcBarY).toHaveAttribute('data-scrollable', 'true');
 
-    const jcMetrics = await tableViewport.evaluate((el) => {
+    const jcMetrics = await tableViewport.evaluate((el: HTMLElement) => {
       const style = window.getComputedStyle(el);
       const thead = el.querySelector('thead');
       const theadStyle = thead ? window.getComputedStyle(thead) : null;
-      const ctxHost = document.querySelector(
+      const ctxHost = document.querySelector<HTMLElement>(
         '[data-testid="java-container-context-details"]'
-      ) as HTMLElement | null;
-      const ctxViewport = ctxHost?.querySelector(
-        '[data-slot="scroll-area-viewport"]'
-      ) as HTMLElement | null;
+      );
+      const ctxViewport = ctxHost?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
       return {
         scrollbarWidth: style.scrollbarWidth,
         widthLoss: el.offsetWidth - el.clientWidth,
@@ -484,13 +486,15 @@ conn.close()`,
     // Click a row to open detail aside and verify its ScrollArea hides native scrollbar
     await page.getByTestId('java-container-search').fill('');
     await page
-      .getByTestId('java-container-row-filter-org.apache.http.web.handlers.deploy.ArchiveRefreshFilter')
+      .getByTestId(
+        'java-container-row-filter-org.apache.http.web.handlers.deploy.ArchiveRefreshFilter'
+      )
       .first()
       .click();
     const detailAside = page.getByTestId('java-container-detail-aside');
     await expect(detailAside).toBeVisible();
     const asideMetrics = await detailAside.evaluate((el) => {
-      const vp = el.querySelector('[data-slot="scroll-area-viewport"]') as HTMLElement | null;
+      const vp = el.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
       return {
         scrollbarWidth: vp ? window.getComputedStyle(vp).scrollbarWidth : '',
         widthLoss: vp ? vp.offsetWidth - vp.clientWidth : -1,
@@ -504,8 +508,8 @@ conn.close()`,
     const connPopover = page.getByTestId('site-connection-popover');
     await expect(connPopover).toBeVisible();
     const popoverMetrics = await connPopover.evaluate((el) => {
-      const vp = el.querySelector('[data-slot="scroll-area-viewport"]') as HTMLElement | null;
-      const bar = el.querySelector('[data-slot="scroll-bar"][data-axis="y"]') as HTMLElement | null;
+      const vp = el.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
+      const bar = el.querySelector<HTMLElement>('[data-slot="scroll-bar"][data-axis="y"]');
       return {
         scrollbarWidth: vp ? window.getComputedStyle(vp).scrollbarWidth : '',
         widthLoss: vp ? vp.offsetWidth - vp.clientWidth : -1,
@@ -525,12 +529,10 @@ conn.close()`,
     const sqlTextarea = page.getByTestId('db-sql-textarea');
     await expect(sqlTextarea).toBeVisible();
     const dbMetrics = await page.evaluate(() => {
-      const stripHost = document.querySelector('[data-testid="db-tab-strip"]') as HTMLElement | null;
-      const stripVp = stripHost?.querySelector(
-        '[data-slot="scroll-area-viewport"]'
-      ) as HTMLElement | null;
-      const ta = document.querySelector('[data-testid="db-sql-textarea"]') as HTMLElement | null;
-      const sqlHost = ta?.closest('.noone-scroll-host') as HTMLElement | null;
+      const stripHost = document.querySelector<HTMLElement>('[data-testid="db-tab-strip"]');
+      const stripVp = stripHost?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
+      const ta = document.querySelector<HTMLElement>('[data-testid="db-sql-textarea"]');
+      const sqlHost = ta?.closest<HTMLElement>('.noone-scroll-host');
       const sqlBarY = sqlHost?.querySelector('[data-slot="scroll-bar"][data-axis="y"]');
       return {
         stripScrollbarWidth: stripVp ? window.getComputedStyle(stripVp).scrollbarWidth : '',
@@ -683,7 +685,12 @@ conn.close()`,
             { key: 'url', type: 'string', label: 'URL', required: true },
             { key: 'dest_path', type: 'string', label: 'Destination', required: true },
             { key: 'headers', type: 'textarea', label: 'Headers' },
-            { key: 'connect_timeout_ms', type: 'number', label: 'Connect Timeout', default: '10000' },
+            {
+              key: 'connect_timeout_ms',
+              type: 'number',
+              label: 'Connect Timeout',
+              default: '10000',
+            },
             { key: 'read_timeout_ms', type: 'number', label: 'Read Timeout', default: '30000' },
           ],
         },
@@ -809,11 +816,7 @@ conn.close()`,
       catThumbBox!.y + catThumbBox!.height / 2
     );
     await page.mouse.down();
-    await page.mouse.move(
-      catThumbBox!.x + catThumbBox!.width / 2,
-      catBarBox!.y + 12,
-      { steps: 6 }
-    );
+    await page.mouse.move(catThumbBox!.x + catThumbBox!.width / 2, catBarBox!.y + 12, { steps: 6 });
     const groupBubble = page.getByTestId('scroll-group-bubble');
     await expect(groupBubble).toHaveAttribute('data-shown', 'true');
     await page.mouse.up();

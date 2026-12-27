@@ -568,7 +568,9 @@ test('CreateSiteModal accepts ws:// and wss:// endpoints with TLS hint and proto
 
   await expect(page.getByTestId(`site-row-${wsSite.id}`)).toBeVisible();
   await expect(page.getByTestId(`site-runtime-${wsSite.id}`)).toHaveText('Java');
-  await expect(page.getByTestId(`site-runtime-${wsSite.id}`).locator('[data-runtime="java"]')).toBeVisible();
+  await expect(
+    page.getByTestId(`site-runtime-${wsSite.id}`).locator('[data-runtime="java"]')
+  ).toBeVisible();
   await expect(page.getByTestId(`site-os-${wsSite.id}`)).toHaveText(/Pending probe|待探测/);
   await expect(page.getByTestId(`site-tls-${wsSite.id}`)).toHaveText('WS');
 

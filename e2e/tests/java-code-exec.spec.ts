@@ -19,7 +19,10 @@ function resolveJdkHome(): string {
   ];
   try {
     const javacCmd = process.platform === 'win32' ? 'where' : 'which';
-    const out = execFileSync(javacCmd, ['javac'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    const out = execFileSync(javacCmd, ['javac'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
       .trim()
       .split(/\r?\n/)[0];
     if (out) {
@@ -44,8 +47,12 @@ function resolveJdkHome(): string {
 }
 
 const JDK_HOME = resolveJdkHome();
-const JAVAC_BIN = JDK_HOME ? path.join(JDK_HOME, 'bin', process.platform === 'win32' ? 'javac.exe' : 'javac') : '';
-const JAVA_BIN = JDK_HOME ? path.join(JDK_HOME, 'bin', process.platform === 'win32' ? 'java.exe' : 'java') : '';
+const JAVAC_BIN = JDK_HOME
+  ? path.join(JDK_HOME, 'bin', process.platform === 'win32' ? 'javac.exe' : 'javac')
+  : '';
+const JAVA_BIN = JDK_HOME
+  ? path.join(JDK_HOME, 'bin', process.platform === 'win32' ? 'java.exe' : 'java')
+  : '';
 const CONNECTOR_CLASS = path.join(REPO_ROOT, 'internal', 'assets', 'dist', 'NoOneConnector.class');
 const REAL_JAVAGEN_DIR = process.env.NOONE_JAVAGEN_DIR || path.join(REPO_ROOT, 'build', 'javagen');
 
@@ -353,9 +360,7 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
       `${server.baseURL}/sites/${javaSite.id}?tab=java_exec&panel=snippet&action=probe`
     );
     await expect(page.getByTestId('java-exec-code-panel')).toBeVisible();
-    await expect
-      .poll(() => new URL(page.url()).searchParams.get('action'))
-      .toBeNull();
+    await expect.poll(() => new URL(page.url()).searchParams.get('action')).toBeNull();
     await expect(page.getByTestId('java-exec-probe-btn')).toHaveCount(0);
     await expect(page.getByTestId('java-exec-details-btn')).toHaveCount(0);
 
@@ -407,7 +412,9 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
     await expect(jarHandles).toHaveCount(1, { timeout: JVM_TIMEOUT });
 
     await page.getByTestId('jar-list-classes-btn').click();
-    await expect(jarPanel.getByTestId('jar-class-item').filter({ hasText: 'demo.Multi' })).toBeVisible({
+    await expect(
+      jarPanel.getByTestId('jar-class-item').filter({ hasText: 'demo.Multi' })
+    ).toBeVisible({
       timeout: JVM_TIMEOUT,
     });
     await page.getByTestId('jar-invoke-class').fill('demo.Multi');
@@ -425,9 +432,7 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
 
     // 3c. Save as Scripted Plugin -> execute via PluginSchemaForm in PluginsView
     await page.getByTestId('java-exec-tab-code').click();
-    await page
-      .getByTestId('java-exec-code-editor')
-      .fill('return "scripted:" + params.get("tag");');
+    await page.getByTestId('java-exec-code-editor').fill('return "scripted:" + params.get("tag");');
     await page.getByTestId('java-exec-save-script-plugin-btn').click();
     await expect(page.getByTestId('java-exec-save-script-dialog')).toBeVisible();
     await page.getByTestId('java-exec-script-name-input').fill('E2E Scripted Echo');
@@ -536,9 +541,9 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
     const historyList = page.getByTestId('java-exec-history-list');
     const historyCount = await historyList.locator('li').count();
     expect(historyCount).toBeGreaterThanOrEqual(8);
-    await expect(
-      historyPanel.getByRole('button', { name: /delete|clear|删除|清空/i })
-    ).toHaveCount(0);
+    await expect(historyPanel.getByRole('button', { name: /delete|clear|删除|清空/i })).toHaveCount(
+      0
+    );
 
     await stopChildProcess(javaProc);
     javaProc = null;
@@ -556,7 +561,12 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
       await expect(page.getByTestId('java-exec-offline-banner')).toBeVisible();
       await expect(page.getByTestId('site-nav-java-exec-cache-count')).toBeVisible();
       await expect(page.getByTestId('java-exec-probe-btn')).toHaveCount(0);
-      if (!(await page.getByTestId('java-exec-history-panel').isVisible().catch(() => false))) {
+      if (
+        !(await page
+          .getByTestId('java-exec-history-panel')
+          .isVisible()
+          .catch(() => false))
+      ) {
         await page.getByTestId('java-exec-history-toggle-btn').click();
       }
       await expect(page.getByTestId('java-exec-history-list').locator('li').first()).toBeVisible();
@@ -578,9 +588,7 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
         `${server.baseURL}/sites/${javaSite.id}?tab=java_exec&action=jar_list&mode=cached`
       );
       await expect(page.getByTestId('java-exec-jar-panel')).toBeVisible();
-      await expect
-        .poll(() => new URL(page.url()).searchParams.get('action'))
-        .toBeNull();
+      await expect.poll(() => new URL(page.url()).searchParams.get('action')).toBeNull();
       expect(new URL(page.url()).searchParams.get('panel')).toBe('jar');
       expect(new URL(page.url()).searchParams.get('mode')).toBe('cached');
       await expect(page.getByTestId('jar-mode-memory')).toBeDisabled();

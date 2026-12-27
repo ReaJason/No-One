@@ -4,12 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  REPO_ROOT,
-  allocateFreePort,
-  stopChildProcess,
-  waitForHTTPReady,
-} from './server';
+import { REPO_ROOT, allocateFreePort, stopChildProcess, waitForHTTPReady } from './server';
 
 export type DesktopScreenshotRuntime = 'java' | 'dotnet' | 'nodejs' | 'php' | 'asp';
 
@@ -93,7 +88,7 @@ function runCommand(command: string, args: string[], cwd = REPO_ROOT): void {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (error) {
-    throw new Error(`${command} failed:\n${formatExecError(error)}`);
+    throw new Error(`${command} failed:\n${formatExecError(error)}`, { cause: error });
   }
 }
 
@@ -114,15 +109,13 @@ function spawnHost(
   return { proc, output: () => readOutput(chunks) };
 }
 
-async function waitForHostReady(
-  host: SpawnedHost,
-  statsURL: string,
-  label: string
-): Promise<void> {
+async function waitForHostReady(host: SpawnedHost, statsURL: string, label: string): Promise<void> {
   try {
     await waitForHTTPReady(statsURL, 20_000, () => host.proc.exitCode !== null);
   } catch (error) {
-    throw new Error(`${label} host failed to start: ${String(error)}\n${host.output()}`);
+    throw new Error(`${label} host failed to start: ${String(error)}\n${host.output()}`, {
+      cause: error,
+    });
   }
   if (host.proc.exitCode !== null) {
     throw new Error(`${label} host exited with code ${host.proc.exitCode}\n${host.output()}`);
@@ -557,17 +550,12 @@ async function startPhpHost(tempDir: string, pskHex: string): Promise<DesktopScr
   const routerPath = writePhpRouter(tempDir);
   const statsFile = path.join(tempDir, 'frames.txt');
   fs.writeFileSync(statsFile, '0', 'utf8');
-  const host = spawnHost(
-    'php',
-    ['-S', `127.0.0.1:${port}`, routerPath],
-    tempDir,
-    {
-      ...process.env,
-      DESKTOP_SCREENSHOT_PSK_HEX: pskHex,
-      DESKTOP_SCREENSHOT_STATS_FILE: statsFile,
-      DESKTOP_SCREENSHOT_CONNECTOR: path.join(CONNECTOR_DIR, 'NoOneConnector.php'),
-    }
-  );
+  const host = spawnHost('php', ['-S', `127.0.0.1:${port}`, routerPath], tempDir, {
+    ...process.env,
+    DESKTOP_SCREENSHOT_PSK_HEX: pskHex,
+    DESKTOP_SCREENSHOT_STATS_FILE: statsFile,
+    DESKTOP_SCREENSHOT_CONNECTOR: path.join(CONNECTOR_DIR, 'NoOneConnector.php'),
+  });
   const statsURL = `http://127.0.0.1:${port}/stats`;
   try {
     await waitForHostReady(host, statsURL, 'PHP');
@@ -589,12 +577,7 @@ function writeDotNetProject(tempDir: string): { projectPath: string; outputDir: 
   const projectDir = path.join(tempDir, 'dotnet-host');
   const outputDir = path.join(projectDir, 'out');
   fs.mkdirSync(projectDir, { recursive: true });
-  const middlewareSource = path.join(
-    REPO_ROOT,
-    'connectors',
-    'dotnet',
-    'NoOneMiddleware.cs'
-  );
+  const middlewareSource = path.join(REPO_ROOT, 'connectors', 'dotnet', 'NoOneMiddleware.cs');
   const projectPath = path.join(projectDir, 'DesktopScreenshotHost.csproj');
   fs.writeFileSync(
     projectPath,
@@ -671,7 +654,17 @@ public static class Program
 
 async function startDotNetHost(tempDir: string, pskHex: string): Promise<DesktopScreenshotHost> {
   const { projectPath, outputDir } = writeDotNetProject(tempDir);
-  runCommand('dotnet', ['build', projectPath, '-c', 'Release', '-nologo', '-v', 'quiet', '-o', outputDir]);
+  runCommand('dotnet', [
+    'build',
+    projectPath,
+    '-c',
+    'Release',
+    '-nologo',
+    '-v',
+    'quiet',
+    '-o',
+    outputDir,
+  ]);
   const hostDll = path.join(outputDir, 'DesktopScreenshotHost.dll');
   if (!fs.existsSync(hostDll)) {
     throw new Error(`.NET host build did not produce ${hostDll}`);
@@ -679,12 +672,7 @@ async function startDotNetHost(tempDir: string, pskHex: string): Promise<Desktop
   const port = await allocateFreePort();
   const host = spawnHost(
     'dotnet',
-    [
-      hostDll,
-      path.join(CONNECTOR_DIR, 'NoOneConnector_net8.dll'),
-      pskHex,
-      String(port),
-    ],
+    [hostDll, path.join(CONNECTOR_DIR, 'NoOneConnector_net8.dll'), pskHex, String(port)],
     outputDir,
     {
       ...process.env,

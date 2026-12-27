@@ -1,4 +1,4 @@
-import AxeBuilder from '@axe-core/playwright';
+import { AxeBuilder } from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
 import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
@@ -17,10 +17,7 @@ const GUARDED_AXE_RULES = [
 async function expectNoAriaViolations(page: Page, contextLabel: string): Promise<void> {
   const results = await new AxeBuilder({ page }).withRules(GUARDED_AXE_RULES).analyze();
   const severe = results.violations.filter(
-    (v) =>
-      v.impact === 'critical' ||
-      v.impact === 'serious' ||
-      GUARDED_AXE_RULES.includes(v.id)
+    (v) => v.impact === 'critical' || v.impact === 'serious' || GUARDED_AXE_RULES.includes(v.id)
   );
   expect(
     severe.map((v) => ({
@@ -329,7 +326,10 @@ test.describe('Accessibility (WCAG 2.2 ARIA Primitives & Axe Regression)', () =>
           `Focused element "${check.label}" on ${route.path} was obscured by sticky header (top=${check.top}, headerBottom=${check.headerBottom})`
         ).toBeGreaterThanOrEqual(check.headerBottom - 0.5);
       }
-      expect(checkedCount, `Expected to traverse controls inside <main> on ${route.path}`).toBeGreaterThan(0);
+      expect(
+        checkedCount,
+        `Expected to traverse controls inside <main> on ${route.path}`
+      ).toBeGreaterThan(0);
     }
   });
 
@@ -345,7 +345,8 @@ test.describe('Accessibility (WCAG 2.2 ARIA Primitives & Axe Regression)', () =>
     const result = await page.evaluate(() => {
       const host = document.createElement('div');
       host.id = 'a11y-sticky-table-probe';
-      host.style.cssText = 'position:fixed;inset:80px;z-index:9999;background:var(--background);display:flex;gap:16px;';
+      host.style.cssText =
+        'position:fixed;inset:80px;z-index:9999;background:var(--background);display:flex;gap:16px;';
 
       const makeTableScroll = (
         id: string,
@@ -353,7 +354,8 @@ test.describe('Accessibility (WCAG 2.2 ARIA Primitives & Axe Regression)', () =>
       ) => {
         const scrollArea = document.createElement('div');
         scrollArea.setAttribute('data-slot', 'scroll-area');
-        scrollArea.style.cssText = 'display:flex;flex-direction:column;height:220px;width:280px;overflow:hidden;';
+        scrollArea.style.cssText =
+          'display:flex;flex-direction:column;height:220px;width:280px;overflow:hidden;';
 
         const viewport = document.createElement('div');
         viewport.id = id;

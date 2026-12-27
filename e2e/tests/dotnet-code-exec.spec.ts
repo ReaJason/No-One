@@ -112,7 +112,14 @@ function resolveDotNetBin(): string {
 function resolveRoslynPackPath(): string {
   const candidates = [
     process.env.NOONE_DOTNET_ROSLYN_PACK || '',
-    path.join(os.homedir(), '.noone', 'assets', 'dotnet-code-exec', 'roslyn-net8', 'roslyn-net8.zip'),
+    path.join(
+      os.homedir(),
+      '.noone',
+      'assets',
+      'dotnet-code-exec',
+      'roslyn-net8',
+      'roslyn-net8.zip'
+    ),
   ];
   for (const candidate of candidates) {
     if (candidate && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
@@ -132,6 +139,16 @@ function defaultSiteBaseIdHex(pskHex: string): string {
     .toString('hex');
 }
 
+function formatExecOutput(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (Buffer.isBuffer(value)) {
+    return value.toString('utf8');
+  }
+  return '';
+}
+
 function runDotNetBuild(
   dotnetBin: string,
   projectDir: string,
@@ -145,15 +162,12 @@ function runDotNetBuild(
       { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 180_000 }
     );
   } catch (error) {
+    const execError = error as { stdout?: unknown; stderr?: unknown };
     const details =
       error instanceof Error
-        ? [
-            error.message,
-            String((error as { stdout?: unknown }).stdout ?? ''),
-            String((error as { stderr?: unknown }).stderr ?? ''),
-          ]
+        ? [error.message, formatExecOutput(execError.stdout), formatExecOutput(execError.stderr)]
         : [String(error)];
-    throw new Error(`dotnet build failed\n${details.join('\n')}`);
+    throw new Error(`dotnet build failed\n${details.join('\n')}`, { cause: error });
   }
 }
 
@@ -354,10 +368,7 @@ async function confirmAndProceed(page: Page, timeout = DIALOG_TIMEOUT): Promise<
 function resolvePlatformLibc(): string {
   if (process.platform === 'darwin') return 'libSystem.B.dylib';
   if (process.platform === 'win32') return 'ucrtbase.dll';
-  if (
-    fs.existsSync('/lib/ld-musl-x86_64.so.1') ||
-    fs.existsSync('/lib/ld-musl-aarch64.so.1')
-  ) {
+  if (fs.existsSync('/lib/ld-musl-x86_64.so.1') || fs.existsSync('/lib/ld-musl-aarch64.so.1')) {
     return process.arch === 'arm64' ? 'libc.musl-aarch64.so.1' : 'libc.musl-x86_64.so.1';
   }
   return 'libc.so.6';
@@ -494,9 +505,7 @@ namespace BundleDemo {
     await expect(navBtn).toBeVisible();
     await expect(page.getByTestId('site-nav-diagnostics')).toHaveAttribute('aria-current', 'page');
 
-    const isMac = await page.evaluate(() =>
-      /mac/i.test(navigator.platform || navigator.userAgent)
-    );
+    const isMac = await page.evaluate(() => /mac/i.test(navigator.platform || navigator.userAgent));
     await page.keyboard.press(isMac ? 'Meta+k' : 'Control+k');
     await expect(page.getByTestId('quick-switcher-modal')).toBeVisible();
     await page.getByTestId('quick-switcher-input').fill('dotnet_exec');
@@ -757,7 +766,9 @@ namespace BundleDemo {
       await expect(page.getByTestId('dotnet-native-run-shellcode-btn')).toBeDisabled();
 
       await page.getByTestId('dotnet-exec-history-toggle').click();
-      await expect(page.getByTestId('dotnet-exec-history-list').locator('li').first()).toBeVisible();
+      await expect(
+        page.getByTestId('dotnet-exec-history-list').locator('li').first()
+      ).toBeVisible();
 
       expect(offlinePosts).toEqual([]);
       expect(pageErrors).toEqual([]);

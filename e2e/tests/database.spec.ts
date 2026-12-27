@@ -2,11 +2,11 @@ import { test, expect, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
-import Module from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
-import { REPO_ROOT, startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
+import { loadNodeMiddleware as compileNodeMiddleware } from './helpers/nodeMiddleware';
+import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
 import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
 let server: HeadlessServerHandle | null = null;
@@ -21,14 +21,7 @@ let activeMiddleware:
   | null = null;
 
 function loadNodeMiddleware(code: string) {
-  const mod = new (Module as any)('noone-db-middleware.js');
-  mod.paths = (Module as any)._nodeModulePaths(REPO_ROOT);
-  mod._compile(code, 'noone-db-middleware.js');
-  const exported = mod.exports;
-  if (typeof exported === 'function') return exported;
-  if (typeof exported?.nooneMiddleware === 'function') return exported.nooneMiddleware;
-  if (typeof exported?.createNoOneMiddleware === 'function') return exported.createNoOneMiddleware();
-  throw new Error('Could not resolve middleware export from generated script');
+  return compileNodeMiddleware(code, 'noone-db-middleware.js');
 }
 
 function seedSqliteDatabase(dbPath: string, sql: string): void {
@@ -548,7 +541,7 @@ test('Database Workbench E2E: connection wizard, catalog tabs, filtering, staged
   expect(artifactResp.ok()).toBeTruthy();
   const downloadedPath = await download.path();
   expect(downloadedPath).toBeTruthy();
-  const csvContent = fs.readFileSync(downloadedPath!, 'utf8');
+  const csvContent = fs.readFileSync(downloadedPath, 'utf8');
   expect(csvContent).toContain('bob.updated@example.com');
 
   // Verify deleting the SQL export job removes it from the list

@@ -91,9 +91,9 @@ build-linux *args:
 update-keygen:
     go run ./scripts/tools/packaging update-keygen
 
-# 运行全套快速护栏检查（Go/前端格式检查 + Shell 语法检查 + 脚本单测 + Go 单测 + 矩阵分组隔离单测 + 前端单测 + 全模块 go vet + golangci-lint + oxlint + i18n 检查 + 前端类型检查与构建）
+# 运行全套快速护栏检查（Go/前端/E2E 格式检查 + Shell 语法检查 + 脚本单测 + Go 单测 + 矩阵分组隔离单测 + 前端单测 + 全模块 go vet + golangci-lint + oxlint + E2E 类型检查 + i18n 检查 + 前端类型检查与构建）
 [group('check')]
-check: fmt-check frontend-fmt-check shell-check script-test test check-integration-matrix frontend-test vet lint frontend-lint check-i18n frontend-build
+check: fmt-check frontend-fmt-check e2e-fmt-check shell-check script-test test check-integration-matrix frontend-test vet lint frontend-lint e2e-lint e2e-typecheck check-i18n frontend-build
 
 # 运行完整本地检查（快速护栏检查 + Go 竞态检测）
 [group('check')]
@@ -170,6 +170,26 @@ frontend-fmt:
 [group('check')]
 frontend-lint:
     pnpm --dir frontend run lint
+
+# 检查 E2E 代码格式（oxfmt）
+[group('check')]
+e2e-fmt-check:
+    pnpm --dir e2e run fmt:check
+
+# 格式化 E2E 代码（oxfmt）
+[group('check')]
+e2e-fmt:
+    pnpm --dir e2e run fmt
+
+# 运行 E2E 静态与类型感知检查（oxlint --type-aware）
+[group('check')]
+e2e-lint:
+    pnpm --dir e2e run lint
+
+# 运行 E2E TypeScript 类型检查
+[group('check')]
+e2e-typecheck:
+    pnpm --dir e2e run typecheck
 
 # 运行 Go 静态检查（默认全模块 CGO_ENABLED=0 go vet ./...，可传入自定义包路径）
 [group('check')]

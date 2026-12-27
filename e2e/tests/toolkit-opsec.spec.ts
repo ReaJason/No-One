@@ -2,10 +2,10 @@ import { expect, test } from '@playwright/test';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
-import Module from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
+import { loadNodeMiddleware } from './helpers/nodeMiddleware';
 import {
   FRONTEND_DIST_DIR,
   REPO_ROOT,
@@ -20,17 +20,6 @@ import { openGenerator, selectWizardRuntime, switchEditSiteTab } from './helpers
 
 const REAL_JAVAGEN_DIR = path.join(REPO_ROOT, 'javagen-cli', 'build', 'javagen-dist');
 const JAVAGEN_DISTRIBUTION_TOOL = path.join(REPO_ROOT, 'scripts', 'javagen_distribution.py');
-
-function loadNodeMiddleware(code: string) {
-  const mod = new (Module as any)('noone-middleware.js');
-  mod.paths = (Module as any)._nodeModulePaths(REPO_ROOT);
-  mod._compile(code, 'noone-middleware.js');
-  const exported = mod.exports;
-  if (typeof exported === 'function') return exported;
-  if (typeof exported?.nooneMiddleware === 'function') return exported.nooneMiddleware;
-  if (typeof exported?.createNoOneMiddleware === 'function') return exported.createNoOneMiddleware();
-  throw new Error('Could not resolve middleware export from generated script');
-}
 
 function prepareRealJavaGenDir(): { dir: string; cleanup: () => void } | null {
   if (!fs.existsSync(path.join(REAL_JAVAGEN_DIR, 'javagen-cli.jar'))) {
@@ -209,7 +198,8 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       await expect(shellPathInput).toBeVisible();
       await shellPathInput.fill('/bin/bash');
       await shellPathInput.press('Enter');
-      const commandTemplate = "printf 'NOONE_TEMPLATE_START\\n'; {{command}}; printf '\\nNOONE_TEMPLATE_END\\n'";
+      const commandTemplate =
+        "printf 'NOONE_TEMPLATE_START\\n'; {{command}}; printf '\\nNOONE_TEMPLATE_END\\n'";
       const templateInput = sitePage.getByTestId('terminal-command-template-input');
       await templateInput.fill(commandTemplate);
       await templateInput.press('Tab');
@@ -257,7 +247,9 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       expect(opsecDescriptions.length).toBeGreaterThanOrEqual(19);
       expect(opsecDescriptions.every((text) => text.trim().length > 0)).toBe(true);
       expect(new Set(opsecDescriptions).size).toBe(opsecDescriptions.length);
-      await expect(hubPage.locator('[data-testid^="opsec-operation-"] [data-slot="badge"]')).toHaveCount(0);
+      await expect(
+        hubPage.locator('[data-testid^="opsec-operation-"] [data-slot="badge"]')
+      ).toHaveCount(0);
       await hubPage.getByTestId('opsec-mode-switch').click();
       await expect(sitePage.getByTestId('terminal-opsec-warning')).toBeVisible({
         timeout: 10_000,
@@ -278,9 +270,7 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       const opsecAlert = sitePage.getByTestId('opsec-no-opsec-alert');
       await expect(opsecAlert).toBeVisible({ timeout: 15_000 });
       await expect(opsecAlert).toContainText(/file|文件/i);
-      await expect
-        .poll(async () => Math.round((await opsecAlert.boundingBox())?.y ?? 0))
-        .toBe(60);
+      await expect.poll(async () => Math.round((await opsecAlert.boundingBox())?.y ?? 0)).toBe(60);
       const alertBox = await opsecAlert.boundingBox();
       const viewport = sitePage.viewportSize();
       expect(alertBox).not.toBeNull();
@@ -441,12 +431,8 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       await expect(
         page.getByTestId('create-site-script-panel').getByTestId('generator-pair-site-btn')
       ).toBeVisible();
-      const rightHeaderBeforeSuo5 = await page
-        .getByTestId('generator-right-header')
-        .boundingBox();
-      const profileCardBeforeSuo5 = await page
-        .getByTestId('generator-profile-card')
-        .boundingBox();
+      const rightHeaderBeforeSuo5 = await page.getByTestId('generator-right-header').boundingBox();
+      const profileCardBeforeSuo5 = await page.getByTestId('generator-profile-card').boundingBox();
       const shellToolBeforeSuo5 = await page.getByTestId('javagen-shell-tool').boundingBox();
       await page.getByTestId('javagen-shell-tool-suo5').click();
       await expect(page.getByTestId('javagen-suo5-gate-section')).toBeVisible();
@@ -461,10 +447,7 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
         .boundingBox();
       const shellToolDuringSuo5 = await page.getByTestId('javagen-shell-tool').boundingBox();
       expect(
-        profileCardBeforeSuo5 &&
-          profileCardDuringSuo5 &&
-          shellToolBeforeSuo5 &&
-          shellToolDuringSuo5
+        profileCardBeforeSuo5 && profileCardDuringSuo5 && shellToolBeforeSuo5 && shellToolDuringSuo5
       ).toBeTruthy();
       expect(
         Math.abs(profileCardDuringSuo5!.height - profileCardBeforeSuo5!.height)
@@ -476,13 +459,9 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       await expect(page.getByTestId('generator-pair-site-btn')).toHaveCount(0);
       await expect(page.getByTestId('generator-pair-site-action')).toHaveCount(0);
       await expect(page.getByTestId('generator-suo5-external-badge')).toBeVisible();
-      const rightHeaderDuringSuo5 = await page
-        .getByTestId('generator-right-header')
-        .boundingBox();
+      const rightHeaderDuringSuo5 = await page.getByTestId('generator-right-header').boundingBox();
       expect(rightHeaderBeforeSuo5 && rightHeaderDuringSuo5).toBeTruthy();
-      expect(
-        Math.abs(rightHeaderDuringSuo5!.y - rightHeaderBeforeSuo5!.y)
-      ).toBeLessThanOrEqual(1);
+      expect(Math.abs(rightHeaderDuringSuo5!.y - rightHeaderBeforeSuo5!.y)).toBeLessThanOrEqual(1);
       expect(
         Math.abs(rightHeaderDuringSuo5!.height - rightHeaderBeforeSuo5!.height)
       ).toBeLessThanOrEqual(2);

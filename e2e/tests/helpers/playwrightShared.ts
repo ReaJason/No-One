@@ -15,8 +15,7 @@ export function resolveChromiumExecutable(): string | undefined {
     const entries = fs
       .readdirSync(cacheDir)
       .filter((d) => d.startsWith('chromium_headless_shell-'))
-      .sort()
-      .reverse();
+      .sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
     const archDir =
       process.platform === 'darwin'
         ? process.arch === 'arm64'

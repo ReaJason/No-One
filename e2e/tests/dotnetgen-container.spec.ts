@@ -86,11 +86,14 @@ function runDotNetBuild(projectPath: string, outputDir: string, workDir: string)
       }
     );
   } catch (error) {
+    const execErr = error as { stdout?: string | Buffer; stderr?: string | Buffer };
+    const formatStream = (value: string | Buffer | undefined): string =>
+      typeof value === 'string' ? value : Buffer.isBuffer(value) ? value.toString('utf8') : '';
     const details =
       error instanceof Error
-        ? [error.message, String((error as { stdout?: unknown }).stdout ?? ''), String((error as { stderr?: unknown }).stderr ?? '')]
+        ? [error.message, formatStream(execErr.stdout), formatStream(execErr.stderr)]
         : [String(error)];
-    throw new Error(`dotnet build failed\n${details.join('\n')}`);
+    throw new Error(`dotnet build failed\n${details.join('\n')}`, { cause: error });
   }
 }
 
@@ -179,9 +182,13 @@ async function startRealHost(
     };
     proc.stdout?.on('data', (chunk: Buffer) => consume(chunk, true));
     proc.stderr?.on('data', (chunk: Buffer) => consume(chunk, false));
-    proc.once('error', (error) => finish(new Error(`failed to start ASP.NET Core host: ${error.message}`)));
+    proc.once('error', (error) =>
+      finish(new Error(`failed to start ASP.NET Core host: ${error.message}`))
+    );
     proc.once('exit', (code, signal) =>
-      finish(new Error(`ASP.NET Core host exited before READY (code=${code}, signal=${signal})\n${logs}`))
+      finish(
+        new Error(`ASP.NET Core host exited before READY (code=${code}, signal=${signal})\n${logs}`)
+      )
     );
   }).catch(async (error) => {
     await stopChildProcess(proc);
@@ -266,8 +273,7 @@ test('advanced .NET generator and live container management end to end', async (
 
     const iisPreviewPromise = page.waitForResponse(
       (response) =>
-        response.url().endsWith('/api/scripts/preview') &&
-        response.request().method() === 'POST'
+        response.url().endsWith('/api/scripts/preview') && response.request().method() === 'POST'
     );
     await page.getByTestId('dotnetgen-generate-btn').click();
     const iisPreviewResponse = await iisPreviewPromise;
@@ -310,13 +316,11 @@ test('advanced .NET generator and live container management end to end', async (
 
     const previewPromise = page.waitForResponse(
       (response) =>
-        response.url().endsWith('/api/scripts/preview') &&
-        response.request().method() === 'POST'
+        response.url().endsWith('/api/scripts/preview') && response.request().method() === 'POST'
     );
     const historyAppendPromise = page.waitForResponse(
       (response) =>
-        response.url().endsWith('/api/generator/history') &&
-        response.request().method() === 'POST'
+        response.url().endsWith('/api/generator/history') && response.request().method() === 'POST'
     );
     await page.getByTestId('dotnetgen-generate-btn').click();
     const previewResponse = await previewPromise;
@@ -350,7 +354,9 @@ test('advanced .NET generator and live container management end to end', async (
     expect(singleArtifact.content).toContain(`namespace ${HOST_NAMESPACE}`);
     expect(singleArtifact.content).toContain(`public sealed class ${HOST_CLASS_NAME}`);
     expect(singleArtifact.content).toContain(HOST_ENDPOINT_PATH);
-    expect(singleArtifact.content).toContain('public static RequestDelegate Register(RequestDelegate next)');
+    expect(singleArtifact.content).toContain(
+      'public static RequestDelegate Register(RequestDelegate next)'
+    );
     expect(singleArtifact.content).toContain('public static class NoOneManagementExtensions');
     const pskHex = extractHexConstant(singleArtifact.content, 'Secret');
     const siteBaseIDHex = extractHexConstant(singleArtifact.content, 'SiteID');
@@ -398,9 +404,7 @@ test('advanced .NET generator and live container management end to end', async (
     hostWorkDir = builtHost.workDir;
     host = await startRealHost(builtHost.dllPath, pskHex, siteBaseIDHex);
     expect(
-      await (
-        await fetch(`${host.baseURL}/__state`, { signal: AbortSignal.timeout(15_000) })
-      ).text()
+      await (await fetch(`${host.baseURL}/__state`, { signal: AbortSignal.timeout(15_000) })).text()
     ).toBe('enabled');
 
     await page.getByTestId('generator-pair-site-btn').click();
@@ -411,8 +415,7 @@ test('advanced .NET generator and live container management end to end', async (
 
     const testDraftPromise = page.waitForResponse(
       (response) =>
-        response.url().endsWith('/api/sites/test-draft') &&
-        response.request().method() === 'POST'
+        response.url().endsWith('/api/sites/test-draft') && response.request().method() === 'POST'
     );
     await page.getByTestId('create-site-test-btn').click();
     const testDraftResponse = await testDraftPromise;
@@ -422,8 +425,7 @@ test('advanced .NET generator and live container management end to end', async (
     await expect(page.getByTestId('create-site-test-result')).toContainText('dotnet');
 
     const createSitePromise = page.waitForResponse(
-      (response) =>
-        response.url().endsWith('/api/sites') && response.request().method() === 'POST'
+      (response) => response.url().endsWith('/api/sites') && response.request().method() === 'POST'
     );
     const [sitePage] = await Promise.all([
       context.waitForEvent('page'),
@@ -441,8 +443,7 @@ test('advanced .NET generator and live container management end to end', async (
     // Regression check: after pairing consumes draft_id, generating again must mint a fresh draft_id instead of 400
     const secondPreviewPromise = page.waitForResponse(
       (response) =>
-        response.url().endsWith('/api/scripts/preview') &&
-        response.request().method() === 'POST'
+        response.url().endsWith('/api/scripts/preview') && response.request().method() === 'POST'
     );
     await page.getByTestId('dotnetgen-generate-btn').click();
     const secondPreviewResponse = await secondPreviewPromise;
@@ -527,7 +528,9 @@ test('advanced .NET generator and live container management end to end', async (
       .filter({ hasText: 'LabController' })
       .filter({ has: sitePage.getByTestId('dotnet-container-remove-mvc_controller') });
     await expect(controllerRow).toHaveCount(1);
-    await expect(controllerRow.getByTestId('dotnet-container-remove-mvc_controller')).toBeDisabled();
+    await expect(
+      controllerRow.getByTestId('dotnet-container-remove-mvc_controller')
+    ).toBeDisabled();
     const startupFilterRow = dotnetRow(sitePage, 'LabStartupFilter');
     await expect(
       startupFilterRow.getByTestId('dotnet-container-remove-startup_filter')
@@ -536,15 +539,13 @@ test('advanced .NET generator and live container management end to end', async (
     const directRemove = await sitePage.evaluate(
       async ({ targetSiteId, endpointId }) => {
         const token =
-          document
-            .querySelector('meta[name="noone-token"]')
-            ?.getAttribute('content')
-            ?.trim() ||
+          document.querySelector('meta[name="noone-token"]')?.getAttribute('content')?.trim() ||
           (
             window as unknown as {
               __NOONE__?: { token?: string };
             }
-          ).__NOONE__?.token || '';
+          ).__NOONE__?.token ||
+          '';
         const response = await fetch(`/api/sites/${targetSiteId}/dotnet-container/remove`, {
           method: 'POST',
           headers: {
@@ -612,9 +613,7 @@ test('advanced .NET generator and live container management end to end', async (
     expect((await disableManagedPromise).ok()).toBeTruthy();
     await expect(dotnetRow(sitePage, 'LabManagedMiddleware')).toHaveCount(0);
     expect(
-      await (
-        await fetch(`${host.baseURL}/__state`, { signal: AbortSignal.timeout(15_000) })
-      ).text()
+      await (await fetch(`${host.baseURL}/__state`, { signal: AbortSignal.timeout(15_000) })).text()
     ).toBe('disabled');
 
     await dotnetRow(sitePage, 'DotNetGeneratedMiddleware')

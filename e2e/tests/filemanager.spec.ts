@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import Module from 'node:module';
 
-import { REPO_ROOT, startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
+import { loadNodeMiddleware } from './helpers/nodeMiddleware';
+import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
 import { assertVisibleBadgesUnclipped } from './helpers/badgeAssertions';
 import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
@@ -15,22 +15,13 @@ let baseURL = '';
 let sandboxDir = '';
 let targetServer: http.Server | null = null;
 let targetUrl = '';
-let activeMiddleware: ((req: http.IncomingMessage, res: http.ServerResponse, next: () => void) => void) | null = null;
+let activeMiddleware:
+  | ((req: http.IncomingMessage, res: http.ServerResponse, next: () => void) => void)
+  | null = null;
 let targetDelayMs = 0;
 let targetFailAfterPassCount = -1;
 let targetPassedCount = 0;
 let targetUploadChunkRequestCount = 0;
-
-function loadNodeMiddleware(code: string) {
-  const mod = new (Module as any)('noone-middleware.js');
-  mod.paths = (Module as any)._nodeModulePaths(REPO_ROOT);
-  mod._compile(code, 'noone-middleware.js');
-  const exported = mod.exports;
-  if (typeof exported === 'function') return exported;
-  if (typeof exported?.nooneMiddleware === 'function') return exported.nooneMiddleware;
-  if (typeof exported?.createNoOneMiddleware === 'function') return exported.createNoOneMiddleware();
-  throw new Error('Could not resolve middleware export from generated script');
-}
 
 test.beforeAll(async () => {
   sandboxDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-fm-sandbox-')));
@@ -51,7 +42,10 @@ test.beforeAll(async () => {
   );
   fs.writeFileSync(
     path.join(sandboxDir, 'logs', 'access.log'),
-    Array.from({ length: 25 }, (_, i) => `2026-12-10T20:00:${String(i).padStart(2, '0')}Z GET /api/health 200 ok`).join('\n'),
+    Array.from(
+      { length: 25 },
+      (_, i) => `2026-12-10T20:00:${String(i).padStart(2, '0')}Z GET /api/health 200 ok`
+    ).join('\n'),
     'utf8'
   );
   const largePad = 'x'.repeat(300);
@@ -69,8 +63,15 @@ test.beforeAll(async () => {
   Buffer.from('CHUNK1MK').copy(largeBin, 65536 + 16);
   Buffer.from('CHUNK2MK').copy(largeBin, 131072 + 16);
   fs.writeFileSync(path.join(sandboxDir, 'releases', 'large_blob.bin'), largeBin);
-  fs.writeFileSync(path.join(sandboxDir, 'README.md'), '# NoOne Sandbox\nFile manager test fixture.\n', 'utf8');
-  fs.writeFileSync(path.join(sandboxDir, 'bundle.zip'), Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x01]));
+  fs.writeFileSync(
+    path.join(sandboxDir, 'README.md'),
+    '# NoOne Sandbox\nFile manager test fixture.\n',
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(sandboxDir, 'bundle.zip'),
+    Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x01])
+  );
   fs.writeFileSync(path.join(sandboxDir, 'batch_1.txt'), 'batch item 1', 'utf8');
   fs.writeFileSync(path.join(sandboxDir, 'batch_2.txt'), 'batch item 2', 'utf8');
 
@@ -124,7 +125,9 @@ test.afterAll(async () => {
   if (sandboxDir) fs.rmSync(sandboxDir, { recursive: true, force: true });
 });
 
-test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcrumbs, Line-Number Viewer & Batch Delete', async ({ page }) => {
+test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcrumbs, Line-Number Viewer & Batch Delete', async ({
+  page,
+}) => {
   test.slow();
   const consoleErrors: string[] = [];
   page.on('pageerror', (e) => consoleErrors.push(e.message));
@@ -163,7 +166,9 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
 
   // 2b. Default directory opens at the target working directory with the Working Dir quick location selected
   const expectedWorkDir = fs.realpathSync(process.cwd());
-  await expect(page.getByTestId('fs-resolved-path')).toHaveText(expectedWorkDir, { timeout: 15_000 });
+  await expect(page.getByTestId('fs-resolved-path')).toHaveText(expectedWorkDir, {
+    timeout: 15_000,
+  });
   const workingDirQuickBtn = page.getByTestId('fs-quick-path-working_dir');
   await expect(workingDirQuickBtn).toBeVisible({ timeout: 15_000 });
   await expect(workingDirQuickBtn).toHaveAttribute('data-active', 'true');
@@ -200,30 +205,45 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await expect(page.getByTestId(`fs-tree-node-${path.join(sandboxDir, 'logs')}`)).toBeVisible();
 
   const readVisibleEntryNames = async () =>
-    page.locator('[data-testid="fs-entries-table"] tbody tr[data-testid^="fs-entry-"]').evaluateAll((rows) =>
-      rows.map((row) => (row.getAttribute('data-testid') || '').replace(/^fs-entry-/, ''))
-    );
+    page
+      .locator('[data-testid="fs-entries-table"] tbody tr[data-testid^="fs-entry-"]')
+      .evaluateAll((rows) =>
+        rows.map((row) => (row.getAttribute('data-testid') || '').replace(/^fs-entry-/, ''))
+      );
 
   // Directories must appear before files across default (name asc), name desc, and size desc sorts
   const defaultOrder = await readVisibleEntryNames();
   expect(defaultOrder.slice(0, 3)).toEqual(['app', 'logs', 'releases']);
-  expect(new Set(defaultOrder.slice(3))).toEqual(new Set(['README.md', 'batch_1.txt', 'batch_2.txt', 'bundle.zip']));
+  expect(new Set(defaultOrder.slice(3))).toEqual(
+    new Set(['README.md', 'batch_1.txt', 'batch_2.txt', 'bundle.zip'])
+  );
 
   await page.getByTestId('fs-sort-header-name').click();
-  await expect.poll(async () => (await readVisibleEntryNames()).slice(0, 3)).toEqual(['releases', 'logs', 'app']);
+  await expect
+    .poll(async () => (await readVisibleEntryNames()).slice(0, 3))
+    .toEqual(['releases', 'logs', 'app']);
 
   await page.getByTestId('fs-sort-header-size').click();
   await page.getByTestId('fs-sort-header-size').click();
-  await expect.poll(async () => (await readVisibleEntryNames()).slice(0, 3)).toEqual(['app', 'logs', 'releases']);
+  await expect
+    .poll(async () => (await readVisibleEntryNames()).slice(0, 3))
+    .toEqual(['app', 'logs', 'releases']);
 
   await page.getByTestId('fs-sort-header-name').click();
-  await expect.poll(async () => (await readVisibleEntryNames()).slice(0, 3)).toEqual(['app', 'logs', 'releases']);
+  await expect
+    .poll(async () => (await readVisibleEntryNames()).slice(0, 3))
+    .toEqual(['app', 'logs', 'releases']);
 
   // 4. Click folder in the left directory tree to navigate into /app
-  await page.getByTestId(`fs-tree-node-${path.join(sandboxDir, 'app')}`).getByRole('button', { name: 'app', exact: true }).click();
+  await page
+    .getByTestId(`fs-tree-node-${path.join(sandboxDir, 'app')}`)
+    .getByRole('button', { name: 'app', exact: true })
+    .click();
   await expect(page.getByTestId('fs-resolved-path')).toHaveText(path.join(sandboxDir, 'app'));
   await expect(page.getByTestId('fs-entry-server.ts')).toBeVisible();
-  await expect(page.getByTestId(`fs-tree-node-${path.join(sandboxDir, 'app', 'config')}`)).toBeVisible();
+  await expect(
+    page.getByTestId(`fs-tree-node-${path.join(sandboxDir, 'app', 'config')}`)
+  ).toBeVisible();
 
   // 5. Open server.ts in split code-style viewer, verify small file hides chunk pagination, line-numbered content & maximize toggle
   await page.getByTestId('fs-name-btn-server.ts').click();
@@ -245,7 +265,10 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await expect(page.getByTestId('fs-file-viewer')).toHaveCount(0);
 
   // 5b. Large text file chunk pagination: bytes prev/next/jump/tail/first/chunk-size + lines prev/next/jump/out-of-range/chunk-size
-  await page.getByTestId(`fs-tree-node-${path.join(sandboxDir, 'logs')}`).getByRole('button', { name: 'logs', exact: true }).click();
+  await page
+    .getByTestId(`fs-tree-node-${path.join(sandboxDir, 'logs')}`)
+    .getByRole('button', { name: 'logs', exact: true })
+    .click();
   await expect(page.getByTestId('fs-resolved-path')).toHaveText(path.join(sandboxDir, 'logs'));
   await page.getByTestId('fs-name-btn-large_paged.log').click();
   await expect(page.getByTestId('fs-viewer-pagination')).toBeVisible();
@@ -373,7 +396,10 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await expect(page.getByTestId('fs-chunk-info')).toContainText('Lines 1–500');
 
   // 5c. Large binary file hex dump chunk pagination (prev/next, chunk-size re-read with full hex dump, lines mode disabled)
-  await page.getByTestId(`fs-tree-node-${path.join(sandboxDir, 'releases')}`).getByRole('button', { name: 'releases', exact: true }).click();
+  await page
+    .getByTestId(`fs-tree-node-${path.join(sandboxDir, 'releases')}`)
+    .getByRole('button', { name: 'releases', exact: true })
+    .click();
   await expect(page.getByTestId('fs-resolved-path')).toHaveText(path.join(sandboxDir, 'releases'));
   await page.getByTestId('fs-name-btn-large_blob.bin').click();
   await expect(page.getByTestId('fs-binary-notice')).toBeVisible();
@@ -501,14 +527,21 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
     await expect(page.getByTestId('fs-transfer-active-banner')).toBeVisible({ timeout: 10_000 });
 
     // While upload is actively transferring in the background, navigate into /app and view server.ts without blocking
-    await page.getByTestId(`fs-tree-node-${path.join(sandboxDir, 'app')}`).getByRole('button', { name: 'app', exact: true }).click();
-    await expect(page.getByTestId('fs-resolved-path')).toHaveText(path.join(sandboxDir, 'app'), { timeout: 10_000 });
+    await page
+      .getByTestId(`fs-tree-node-${path.join(sandboxDir, 'app')}`)
+      .getByRole('button', { name: 'app', exact: true })
+      .click();
+    await expect(page.getByTestId('fs-resolved-path')).toHaveText(path.join(sandboxDir, 'app'), {
+      timeout: 10_000,
+    });
     await page.getByTestId('fs-name-btn-server.ts').click();
     await expect(page.getByTestId('fs-file-viewer')).toBeVisible({ timeout: 10_000 });
     await expect(page.getByTestId('fs-file-content')).toContainText('export function start');
 
     // Wait for background MD5 upload completion toast while staying on /app
-    await expect(page.getByTestId('toast-container')).toContainText(asyncMd5.slice(0, 16), { timeout: 20_000 });
+    await expect(page.getByTestId('toast-container')).toContainText(asyncMd5.slice(0, 16), {
+      timeout: 20_000,
+    });
   } finally {
     await page.unroute(`**/api/sites/${createdSiteId}/files/list?*`);
     targetDelayMs = 0;
@@ -531,7 +564,9 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await expect(page.getByTestId('fs-transfer-settings-btn')).toContainText('32 KiB');
 
   await page.getByTestId(`fs-save-dl-${asyncUploadName}`).click();
-  await expect(page.getByTestId('toast-container')).toContainText('checksum disabled', { timeout: 15_000 });
+  await expect(page.getByTestId('toast-container')).toContainText('checksum disabled', {
+    timeout: 15_000,
+  });
 
   // 10. Open File Transfers sub-view via toolbar button (no standalone sidebar item) & verify tasks, parameters, filtering, and actions
   await expect(page.getByTestId('site-nav-transfers')).toHaveCount(0);
@@ -548,7 +583,9 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await expect(page.getByTestId(`xfer-row-${asyncUploadName}`)).toHaveCount(1);
   await expect(page.getByTestId(`xfer-row-${asyncUploadName}`).first()).toContainText('16 KiB');
   await expect(page.getByTestId(`xfer-row-${asyncUploadName}`).first()).toContainText('MD5');
-  await expect(page.getByTestId(`xfer-row-${asyncUploadName}`).first()).toContainText(asyncMd5.slice(0, 16));
+  await expect(page.getByTestId(`xfer-row-${asyncUploadName}`).first()).toContainText(
+    asyncMd5.slice(0, 16)
+  );
 
   await page.getByTestId('xfer-tab-downloads').click();
   await expect(page.getByTestId(`xfer-row-${asyncUploadName}`)).toHaveCount(1);
@@ -571,7 +608,10 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
     await page.getByTestId('xfer-download-saveas-input').fill('canceled_then_retried.bin');
     await page.getByTestId('xfer-download-submit-btn').click();
 
-    const downloadToast = page.getByTestId('toast-container').locator('[data-sonner-toast]').first();
+    const downloadToast = page
+      .getByTestId('toast-container')
+      .locator('[data-sonner-toast]')
+      .first();
     await expect(downloadToast).toBeVisible({ timeout: 5_000 });
     await expect(downloadToast).toHaveAttribute('data-toast-kind', 'status');
     await expect(downloadToast).toHaveAttribute('data-toast-tone', 'info');
@@ -580,18 +620,20 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
     const cancelBtn = page.locator('[data-testid^="xfer-cancel-"]').first();
     await expect(cancelBtn).toBeVisible({ timeout: 10_000 });
     // Transient download-started toast auto-dismisses while the transfer is still running
-    await expect(page.getByTestId('toast-container').locator('[data-sonner-toast]')).toHaveCount(0, {
-      timeout: 7_000,
-    });
+    await expect(page.getByTestId('toast-container').locator('[data-sonner-toast]')).toHaveCount(
+      0,
+      {
+        timeout: 7_000,
+      }
+    );
     await expect(cancelBtn).toBeVisible();
     const cancelTestId = await cancelBtn.getAttribute('data-testid');
     const canceledTaskId = cancelTestId?.slice('xfer-cancel-'.length);
     expect(canceledTaskId).toBeTruthy();
     const cancelResponsePromise = page.waitForResponse(
       (r) =>
-        r.url().endsWith(
-          `/api/sites/${createdSiteId}/files/transfers/${canceledTaskId}/cancel`
-        ) && r.request().method() === 'POST'
+        r.url().endsWith(`/api/sites/${createdSiteId}/files/transfers/${canceledTaskId}/cancel`) &&
+        r.request().method() === 'POST'
     );
     await cancelBtn.click();
     const cancelResponse = await cancelResponsePromise;
@@ -680,23 +722,32 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
     await expect(failedRow.locator('[data-testid^="xfer-status-"]')).toContainText(/Failed|失败/, {
       timeout: 20_000,
     });
-    await expect(failedRow.locator('[data-testid^="xfer-resumable-"]')).toBeVisible({ timeout: 5_000 });
+    await expect(failedRow.locator('[data-testid^="xfer-resumable-"]')).toBeVisible({
+      timeout: 5_000,
+    });
     await expect(failedRow.locator('[data-testid^="xfer-retries-"]')).toContainText(/1/, {
       timeout: 5_000,
     });
-    await expect(failedRow.locator('[data-testid^="xfer-restart-"]')).toBeVisible({ timeout: 5_000 });
+    await expect(failedRow.locator('[data-testid^="xfer-restart-"]')).toBeVisible({
+      timeout: 5_000,
+    });
 
     // Restore target server and resume from the failed chunk (192 KiB -> 320 KiB = 4 remaining chunks)
     targetFailAfterPassCount = -1;
     const chunksBeforeResume = targetUploadChunkRequestCount;
     await failedRow.locator('[data-testid^="xfer-retry-"]').click();
 
-    await expect(failedRow.locator('[data-testid^="xfer-status-"]')).toContainText(/Completed|已完成/, {
-      timeout: 15_000,
-    });
+    await expect(failedRow.locator('[data-testid^="xfer-status-"]')).toContainText(
+      /Completed|已完成/,
+      {
+        timeout: 15_000,
+      }
+    );
     await expect(page.getByTestId('xfer-stat-completed')).toHaveText('5', { timeout: 10_000 });
     await assertVisibleBadgesUnclipped(page, 'file-transfers-table');
-    expect(fs.readFileSync(path.join(sandboxDir, resumeUploadName)).equals(resumePayload)).toBe(true);
+    expect(fs.readFileSync(path.join(sandboxDir, resumeUploadName)).equals(resumePayload)).toBe(
+      true
+    );
     const resumeChunks = targetUploadChunkRequestCount - chunksBeforeResume;
     expect(resumeChunks).toBe(4);
   } finally {
@@ -744,7 +795,9 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   const scrollRootDir = path.join(sandboxDir, 'scroll_tree_root');
   fs.mkdirSync(scrollRootDir, { recursive: true });
   for (let i = 0; i < 45; i++) {
-    fs.mkdirSync(path.join(scrollRootDir, `dir_${String(i).padStart(2, '0')}`), { recursive: true });
+    fs.mkdirSync(path.join(scrollRootDir, `dir_${String(i).padStart(2, '0')}`), {
+      recursive: true,
+    });
   }
   const deepTailDir = path.join(scrollRootDir, 'zz_scroll_tail');
   fs.mkdirSync(deepTailDir, { recursive: true });
@@ -800,7 +853,8 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   const longFileName = 'long_scroll_test.txt';
   const longFileContent = Array.from(
     { length: 180 },
-    (_, i) => `Line ${String(i + 1).padStart(3, '0')}: sample long configuration content for scrolling verification`
+    (_, i) =>
+      `Line ${String(i + 1).padStart(3, '0')}: sample long configuration content for scrolling verification`
   ).join('\n');
 
   await page.getByTestId('fs-new-file-btn').click();
@@ -812,8 +866,12 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
 
   const layoutMetrics = await newFileModal.evaluate((modal) => {
     const fieldGroup = modal.querySelector('[data-slot="field-group"]') as HTMLElement;
-    const textarea = modal.querySelector('[data-testid="fs-new-file-content"]') as HTMLTextAreaElement;
-    const submitBtn = modal.querySelector('[data-testid="fs-new-file-submit"]') as HTMLButtonElement;
+    const textarea = modal.querySelector(
+      '[data-testid="fs-new-file-content"]'
+    ) as HTMLTextAreaElement;
+    const submitBtn = modal.querySelector(
+      '[data-testid="fs-new-file-submit"]'
+    ) as HTMLButtonElement;
     const modalRect = modal.getBoundingClientRect();
     const submitRect = submitBtn.getBoundingClientRect();
     textarea.scrollTop = 240;
@@ -885,7 +943,9 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
 
   await page.getByTestId('fs-path-input').fill(clipboardDestDir);
   await page.getByTestId('fs-go-btn').click();
-  await expect(page.getByTestId('fs-resolved-path')).toHaveText(clipboardDestDir, { timeout: 10_000 });
+  await expect(page.getByTestId('fs-resolved-path')).toHaveText(clipboardDestDir, {
+    timeout: 10_000,
+  });
   await page.getByTestId('fs-clipboard-paste-btn').click();
   await expect(page.getByTestId(`fs-entry-${copySourceName}`)).toBeVisible({ timeout: 10_000 });
   expect(fs.readFileSync(path.join(clipboardDestDir, copySourceName), 'utf8')).toBe(copySourceBody);
@@ -903,7 +963,9 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
 
   await page.getByTestId('fs-path-input').fill(clipboardDestDir);
   await page.getByTestId('fs-go-btn').click();
-  await expect(page.getByTestId('fs-resolved-path')).toHaveText(clipboardDestDir, { timeout: 10_000 });
+  await expect(page.getByTestId('fs-resolved-path')).toHaveText(clipboardDestDir, {
+    timeout: 10_000,
+  });
   await page.getByTestId('fs-clipboard-paste-btn').click();
   await expect(page.getByTestId(`fs-entry-${copiedFileName}`)).toBeVisible({ timeout: 10_000 });
   await expect(page.getByTestId('fs-clipboard-bar')).toHaveCount(0);
@@ -923,7 +985,9 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
 
   await page.getByTestId(`fs-inspect-archive-${validZipName}`).click();
   await expect(page.getByTestId('fs-archive-inspector-modal')).toBeVisible();
-  await expect(page.getByTestId('fs-archive-safety-banner')).toHaveAttribute('data-safe', 'true', { timeout: 15_000 });
+  await expect(page.getByTestId('fs-archive-safety-banner')).toHaveAttribute('data-safe', 'true', {
+    timeout: 15_000,
+  });
   await expect(page.getByTestId('fs-archive-entries-table')).toContainText(copySourceName);
   const extractedSubdir = path.join(sandboxDir, 'e2e_extracted_ok');
   await page.getByTestId('fs-archive-extract-output').fill(extractedSubdir);
@@ -936,7 +1000,7 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
     let crc = 0xffffffff;
     for (let i = 0; i < buf.length; i++) {
       crc ^= buf[i];
-      for (let b = 0; b < 8; b++) crc = (crc & 1) ? ((crc >>> 1) ^ 0xedb88320) : (crc >>> 1);
+      for (let b = 0; b < 8; b++) crc = crc & 1 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
     }
     return (crc ^ 0xffffffff) >>> 0;
   };
@@ -1008,10 +1072,16 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await expect(page.getByTestId(`fs-entry-${evilZipName}`)).toBeVisible({ timeout: 10_000 });
   await page.getByTestId(`fs-inspect-archive-${evilZipName}`).click();
   await expect(page.getByTestId('fs-archive-inspector-modal')).toBeVisible();
-  await expect(page.getByTestId('fs-archive-safety-banner')).toHaveAttribute('data-safe', 'false', { timeout: 15_000 });
+  await expect(page.getByTestId('fs-archive-safety-banner')).toHaveAttribute('data-safe', 'false', {
+    timeout: 15_000,
+  });
   await expect(page.getByTestId('fs-archive-unsafe-reason').first()).toBeVisible();
   await expect(page.getByTestId('fs-archive-extract-submit')).toBeDisabled();
-  await page.getByTestId('fs-archive-inspector-modal').getByRole('button', { name: 'Close' }).first().click();
+  await page
+    .getByTestId('fs-archive-inspector-modal')
+    .getByRole('button', { name: 'Close' })
+    .first()
+    .click();
   await expect(page.getByTestId('fs-archive-inspector-modal')).toBeHidden();
 
   const sessionToken = await page.evaluate(
