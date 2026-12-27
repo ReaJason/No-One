@@ -296,12 +296,13 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const handleOpenSettings = useCallback(() => {
     dispatchUi({ type: 'SET_SETTINGS_OPEN', open: true });
   }, []);
+  const { switchTab } = nav;
   const handleBackToDiagnostics = useCallback(() => {
-    nav.switchTab('diagnostics');
-  }, [nav]);
+    switchTab('diagnostics');
+  }, [switchTab]);
   const handleGoHomeDiagnostics = useCallback(() => {
-    nav.switchTab('diagnostics', false);
-  }, [nav]);
+    switchTab('diagnostics', false);
+  }, [switchTab]);
   const handleOpenPresetSettings = useCallback(() => {
     void focusControlHubWindow(workspace?.desktop_mode, {
       tab: 'settings',

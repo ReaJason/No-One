@@ -213,13 +213,17 @@ export const JavaExecView: React.FC<Props> = ({
   runnerControlsDisabledRef.current = Boolean(runner.runningPluginId) || runner.mountingJar;
   const controlsDisabled = offlineCachedMode || isBusy;
 
+  const { setActiveEnvelope, handleRunSource, handleRunBytecode } = runner;
+  const { historyFilter, scheduleHistoryRefresh } = history;
+  const { setCodeMode } = draft;
+
   const handlePanelEnvelope = useCallback(
     (env: JavaExecEnvelope) => {
-      runner.setActiveEnvelope(env);
+      setActiveEnvelope(env);
       onCacheSummaryChange?.();
-      history.scheduleHistoryRefresh(history.historyFilter);
+      scheduleHistoryRefresh(historyFilter);
     },
-    [history, onCacheSummaryChange, runner]
+    [historyFilter, onCacheSummaryChange, scheduleHistoryRefresh, setActiveEnvelope]
   );
 
   const actionHandledRef = useRef(false);
@@ -246,7 +250,7 @@ export const JavaExecView: React.FC<Props> = ({
       return;
     }
     if (resolved.kind === 'mode_bytecode') {
-      draft.setCodeMode('bytecode');
+      setCodeMode('bytecode');
       return;
     }
     if (resolved.kind === 'tab_jna') {
@@ -260,7 +264,7 @@ export const JavaExecView: React.FC<Props> = ({
     } else {
       setPendingSubAction(resolved.kind);
     }
-  }, [draft, initialAction, offlineCachedMode, onPanelChange, panel]);
+  }, [initialAction, offlineCachedMode, onPanelChange, panel, setCodeMode]);
 
   const clearPendingSubAction = useCallback(() => {
     setPendingSubAction(null);
@@ -268,11 +272,11 @@ export const JavaExecView: React.FC<Props> = ({
 
   const handlePrimaryExecute = useCallback(() => {
     if (draft.codeMode === 'source') {
-      void runner.handleRunSource();
+      void handleRunSource();
     } else {
-      void runner.handleRunBytecode();
+      void handleRunBytecode();
     }
-  }, [draft.codeMode, runner]);
+  }, [draft.codeMode, handleRunBytecode, handleRunSource]);
 
   const handleEditorKeyDown = (e: React.KeyboardEvent) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
