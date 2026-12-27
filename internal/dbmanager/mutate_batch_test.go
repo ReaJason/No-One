@@ -724,6 +724,354 @@ func TestStatefulMutateRowsCarrierBudgetFallback(t *testing.T) {
 	}
 }
 
+func TestStatefulMutateRowsOracleTemporalFallback(t *testing.T) {
+	ctx := context.Background()
+	mgr, _, siteID := setupStatefulBatchTestEnv(t)
+
+	oraConn, err := mgr.CreateConnection(ctx, siteID, ConnectionConfig{
+		Name:     "ora-batch",
+		Engine:   EngineOracle,
+		Host:     "127.0.0.1",
+		Database: "ORCL",
+		Schema:   "APP",
+	})
+	if err != nil {
+		t.Fatalf("CreateConnection(oracle): %v", err)
+	}
+
+	const remoteSID = "remote-sid-ora-temporal"
+	var (
+		mu             sync.Mutex
+		sawBatchST     bool
+		capturedParams []map[string]any
+	)
+	siteCtx := &SiteContext{
+		SiteID:  siteID,
+		Runtime: "java",
+		Invoke: func(_ context.Context, args map[string]any, _ InvokeOptions) (*InvokeResponse, error) {
+			act := ntlv.ScalarString(args["a"])
+			if act == "open" {
+				rj, _ := json.Marshal(map[string]any{
+					"kind": "ok",
+					"server": map[string]any{
+						"product": "Oracle",
+						"version": "19c",
+						"driver":  "oracle.jdbc.OracleDriver",
+					},
+					"capabilities": map[string]any{
+						"transactions_interactive": true,
+						"transactions_batch":       true,
+						"structured_mutate":        true,
+					},
+				})
+				return &InvokeResponse{
+					EndpointID:     [envelope.EndpointIDSize]byte{7},
+					BootInstanceID: "boot-batch-1",
+					Data:           map[string]any{"ok": "1", "mode": "stateful", "sid": remoteSID, "rj": rj},
+				}, nil
+			}
+			if act == "exec" {
+				mu.Lock()
+				if _, ok := args["st"]; ok {
+					sawBatchST = true
+				}
+				if pList, ok := args["p"].([]any); ok {
+					for _, rawP := range pList {
+						if pm, ok := rawP.(map[string]any); ok {
+							capturedParams = append(capturedParams, pm)
+						}
+					}
+				}
+				mu.Unlock()
+				rj, _ := json.Marshal(map[string]any{"kind": "update", "affected_rows": 1})
+				return &InvokeResponse{
+					EndpointID:     [envelope.EndpointIDSize]byte{7},
+					BootInstanceID: "boot-batch-1",
+					Data:           map[string]any{"ok": "1", "mode": "stateful", "sid": remoteSID, "rj": rj},
+				}, nil
+			}
+			rj, _ := json.Marshal(map[string]any{"kind": "ok"})
+			return &InvokeResponse{
+				EndpointID:     [envelope.EndpointIDSize]byte{7},
+				BootInstanceID: "boot-batch-1",
+				Data:           map[string]any{"ok": "1", "mode": "stateful", "sid": remoteSID, "rj": rj},
+			}, nil
+		},
+	}
+
+	sessRes, err := mgr.OpenSession(ctx, siteCtx, oraConn, false)
+	if err != nil {
+		t.Fatalf("OpenSession(oracle): %v", err)
+	}
+
+	res, err := mgr.MutateRows(ctx, siteCtx, oraConn, MutateRequest{
+		SessionID: sessRes.SessionID,
+		Table:     "EVENTS",
+		Operations: []MutateOperation{
+			{
+				Op:     "insert",
+				Values: map[string]any{"ID": 1, "EVENT_DATE": "2026-04-01", "CREATED_AT": "2026-04-01 12:30:45"},
+				ColumnTypes: map[string]string{
+					"ID":         "int",
+					"EVENT_DATE": "date",
+					"CREATED_AT": "timestamp",
+				},
+			},
+			{
+				Op:     "update",
+				Keys:   map[string]any{"ID": 1},
+				Values: map[string]any{"EVENT_DATE": "2026-04-02", "CREATED_AT": "2026-04-02 08:15:00"},
+				ColumnTypes: map[string]string{
+					"ID":         "int",
+					"EVENT_DATE": "date",
+					"CREATED_AT": "timestamp_tz",
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("MutateRows(oracle temporal): %v", err)
+	}
+	if !res.OK || res.AffectedRows != 2 || res.Applied != 2 {
+		t.Fatalf("MutateRows(oracle temporal) = %+v, want OK=true AffectedRows=2 Applied=2", res)
+	}
+	if sawBatchST {
+		t.Fatal("Oracle temporal mutation unexpectedly used batch st instead of parameterized fallback")
+	}
+
+	var dateCount, tsCount int
+	for _, pm := range capturedParams {
+		switch ntlv.ScalarString(pm["k"]) {
+		case "date":
+			dateCount++
+		case "timestamp":
+			tsCount++
+		}
+	}
+	if dateCount != 2 || tsCount != 2 {
+		t.Fatalf("captured temporal params: date=%d timestamp=%d, want 2 and 2 (params=%+v)", dateCount, tsCount, capturedParams)
+	}
+}
+
+func TestStatefulMutateRowsNulByteTextFallback(t *testing.T) {
+	ctx := context.Background()
+	mgr, pgConn, siteID := setupStatefulBatchTestEnv(t)
+
+	mysqlConn, err := mgr.CreateConnection(ctx, siteID, ConnectionConfig{
+		Name:     "mysql-batch",
+		Engine:   EngineMySQL,
+		Host:     "127.0.0.1",
+		Database: "appdb",
+	})
+	if err != nil {
+		t.Fatalf("CreateConnection(mysql): %v", err)
+	}
+
+	runCase := func(t *testing.T, conn *Connection, product, driver, remoteSID string) (sawBatchST bool) {
+		t.Helper()
+		var mu sync.Mutex
+		siteCtx := &SiteContext{
+			SiteID:  siteID,
+			Runtime: "java",
+			Invoke: func(_ context.Context, args map[string]any, _ InvokeOptions) (*InvokeResponse, error) {
+				act := ntlv.ScalarString(args["a"])
+				if act == "open" {
+					rj, _ := json.Marshal(map[string]any{
+						"kind": "ok",
+						"server": map[string]any{
+							"product": product,
+							"version": "1.0",
+							"driver":  driver,
+						},
+						"capabilities": map[string]any{
+							"transactions_interactive": true,
+							"transactions_batch":       true,
+							"structured_mutate":        true,
+						},
+					})
+					return &InvokeResponse{
+						EndpointID:     [envelope.EndpointIDSize]byte{7},
+						BootInstanceID: "boot-batch-1",
+						Data:           map[string]any{"ok": "1", "mode": "stateful", "sid": remoteSID, "rj": rj},
+					}, nil
+				}
+				if act == "exec" {
+					mu.Lock()
+					if stList, ok := args["st"].([]any); ok {
+						sawBatchST = true
+						mu.Unlock()
+						results := make([]StatementResult, len(stList))
+						for i := range stList {
+							results[i] = StatementResult{Index: i, Kind: "update", AffectedRows: 1}
+						}
+						rj, _ := json.Marshal(map[string]any{
+							"kind":          "batch",
+							"affected_rows": len(stList),
+							"results":       results,
+						})
+						return &InvokeResponse{
+							EndpointID:     [envelope.EndpointIDSize]byte{7},
+							BootInstanceID: "boot-batch-1",
+							Data:           map[string]any{"ok": "1", "mode": "stateful", "sid": remoteSID, "rj": rj},
+						}, nil
+					}
+					mu.Unlock()
+					rj, _ := json.Marshal(map[string]any{"kind": "update", "affected_rows": 1})
+					return &InvokeResponse{
+						EndpointID:     [envelope.EndpointIDSize]byte{7},
+						BootInstanceID: "boot-batch-1",
+						Data:           map[string]any{"ok": "1", "mode": "stateful", "sid": remoteSID, "rj": rj},
+					}, nil
+				}
+				rj, _ := json.Marshal(map[string]any{"kind": "ok"})
+				return &InvokeResponse{
+					EndpointID:     [envelope.EndpointIDSize]byte{7},
+					BootInstanceID: "boot-batch-1",
+					Data:           map[string]any{"ok": "1", "mode": "stateful", "sid": remoteSID, "rj": rj},
+				}, nil
+			},
+		}
+		sessRes, err := mgr.OpenSession(ctx, siteCtx, conn, false)
+		if err != nil {
+			t.Fatalf("OpenSession(%s): %v", conn.Engine, err)
+		}
+		res, err := mgr.MutateRows(ctx, siteCtx, conn, MutateRequest{
+			SessionID: sessRes.SessionID,
+			Table:     "notes",
+			Operations: []MutateOperation{
+				{Op: "insert", Values: map[string]any{"id": 1, "body": "abc\x00def"}, ColumnTypes: map[string]string{"id": "int", "body": "text"}},
+				{Op: "insert", Values: map[string]any{"id": 2, "body": "plain"}, ColumnTypes: map[string]string{"id": "int", "body": "text"}},
+			},
+		})
+		if err != nil || !res.OK || res.Applied != 2 {
+			t.Fatalf("MutateRows(%s) = %+v err=%v", conn.Engine, res, err)
+		}
+		return sawBatchST
+	}
+
+	if runCase(t, pgConn, "PostgreSQL", "org.postgresql.Driver", "remote-sid-pg-nul") {
+		t.Fatal("non-MySQL text containing NUL byte unexpectedly used batch st instead of parameterized fallback")
+	}
+	if !runCase(t, mysqlConn, "MySQL", "com.mysql.cj.jdbc.Driver", "remote-sid-mysql-nul") {
+		t.Fatal("MySQL text containing NUL byte unexpectedly fell back instead of using escaped batch st")
+	}
+}
+
+func TestStatefulMutateRowsActiveTxTransactionStateErrorMarksFailed(t *testing.T) {
+	ctx := context.Background()
+	mgr, conn, siteID := setupStatefulBatchTestEnv(t)
+
+	const remoteSID = "remote-sid-tx-state-err"
+	var (
+		mu        sync.Mutex
+		execCalls int
+	)
+	siteCtx := &SiteContext{
+		SiteID:  siteID,
+		Runtime: "java",
+		Invoke: func(_ context.Context, args map[string]any, _ InvokeOptions) (*InvokeResponse, error) {
+			act := ntlv.ScalarString(args["a"])
+			if act == "open" {
+				return makeStatefulOpenResponse(remoteSID), nil
+			}
+			if act == "tx" {
+				op := ntlv.ScalarString(args["op"])
+				txState := "none"
+				if op == "begin" {
+					txState = "active"
+				}
+				rj, _ := json.Marshal(map[string]any{"kind": "ok", "session": map[string]any{"transaction": txState}})
+				return &InvokeResponse{
+					EndpointID:     [envelope.EndpointIDSize]byte{7},
+					BootInstanceID: "boot-batch-1",
+					Data:           map[string]any{"ok": "1", "mode": "stateful", "sid": remoteSID, "rj": rj},
+				}, nil
+			}
+			if act == "exec" {
+				mu.Lock()
+				execCalls++
+				mu.Unlock()
+				return &InvokeResponse{
+					EndpointID:     [envelope.EndpointIDSize]byte{7},
+					BootInstanceID: "boot-batch-1",
+					Data: map[string]any{
+						"ok":            "0",
+						"error_code":    CodeTransactionStateError,
+						"error_message": "batch failed and savepoint rollback failed; outer transaction is aborted",
+						"failed_index":  "1",
+					},
+				}, nil
+			}
+			rj, _ := json.Marshal(map[string]any{"kind": "ok"})
+			return &InvokeResponse{
+				EndpointID:     [envelope.EndpointIDSize]byte{7},
+				BootInstanceID: "boot-batch-1",
+				Data:           map[string]any{"ok": "1", "mode": "stateful", "sid": remoteSID, "rj": rj},
+			}, nil
+		},
+	}
+
+	sessRes, err := mgr.OpenSession(ctx, siteCtx, conn, false)
+	if err != nil {
+		t.Fatalf("OpenSession: %v", err)
+	}
+	if _, err := mgr.Transaction(ctx, siteCtx, conn, TransactionRequest{SessionID: sessRes.SessionID, Op: "begin"}); err != nil {
+		t.Fatalf("Transaction begin: %v", err)
+	}
+
+	mutRes, mutErr := mgr.MutateRows(ctx, siteCtx, conn, MutateRequest{
+		SessionID: sessRes.SessionID,
+		Table:     "users",
+		Operations: []MutateOperation{
+			{Op: "insert", Values: map[string]any{"id": 1, "name": "a"}},
+			{Op: "insert", Values: map[string]any{"id": 2, "name": "b"}},
+		},
+	})
+	if mutErr == nil {
+		t.Fatal("expected error when remote batch returns transaction_state_error")
+	}
+	dbErr, ok := errors.AsType[*Error](mutErr)
+	if !ok || dbErr.Code != CodeTransactionStateError {
+		t.Fatalf("mutErr = %v, want %s", mutErr, CodeTransactionStateError)
+	}
+	if mutRes == nil || mutRes.OK || mutRes.ErrorCode != CodeTransactionStateError {
+		t.Fatalf("mutRes = %+v, want OK=false ErrorCode=%s", mutRes, CodeTransactionStateError)
+	}
+
+	// Verify in-memory session transaction state transitioned to "failed".
+	mgr.mu.Lock()
+	liveTx := mgr.sessions[sessRes.SessionID].Transaction
+	mgr.mu.Unlock()
+	if liveTx != "failed" {
+		t.Fatalf("session transaction state = %q, want %q", liveTx, "failed")
+	}
+
+	// Subsequent mutation on the same session must be rejected locally without hitting the remote plugin.
+	mu.Lock()
+	callsBefore := execCalls
+	mu.Unlock()
+	_, secondErr := mgr.MutateRows(ctx, siteCtx, conn, MutateRequest{
+		SessionID: sessRes.SessionID,
+		Table:     "users",
+		Operations: []MutateOperation{
+			{Op: "insert", Values: map[string]any{"id": 3, "name": "c"}},
+		},
+	})
+	if secondErr == nil {
+		t.Fatal("expected subsequent MutateRows on failed transaction to fail")
+	}
+	secondDBErr, ok := errors.AsType[*Error](secondErr)
+	if !ok || secondDBErr.Code != CodeTransactionStateError {
+		t.Fatalf("secondErr = %v, want %s", secondErr, CodeTransactionStateError)
+	}
+	mu.Lock()
+	callsAfter := execCalls
+	mu.Unlock()
+	if callsAfter != callsBefore {
+		t.Fatalf("subsequent MutateRows issued remote exec RPC (%d -> %d), want local rejection", callsBefore, callsAfter)
+	}
+}
+
 func BenchmarkStatefulMutateRows50(b *testing.B) {
 	ctx := context.Background()
 	const (

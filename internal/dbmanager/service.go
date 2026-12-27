@@ -1675,11 +1675,18 @@ func (m *Manager) evictAndBestEffortClose(ctx context.Context, siteCtx *SiteCont
 	}
 }
 
-func planHasBinaryParams(plan []PlannedMutation) bool {
+func planRequiresParameterizedExec(family string, plan []PlannedMutation) bool {
 	for _, pm := range plan {
 		for _, bp := range pm.Params {
-			if bp.Kind == "binary" {
+			switch bp.Kind {
+			case "binary", "date", "time", "timestamp", "timestamp_tz":
 				return true
+			case "text":
+				if family != FamilyMySQL {
+					if s, ok := bp.Value.(string); ok && strings.IndexByte(s, 0) >= 0 {
+						return true
+					}
+				}
 			}
 		}
 	}
@@ -1761,7 +1768,7 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 		}
 		family, _, _ = m.resolveConnectionFamily(conn, sess)
 
-		if len(plan) > 1 && !planHasBinaryParams(plan) && batchSQLBytes(previewSQLs) <= MaxBatchSQLBytes {
+		if len(plan) > 1 && !planRequiresParameterizedExec(family, plan) && batchSQLBytes(previewSQLs) <= MaxBatchSQLBytes {
 			batchParams := ActionParams{
 				Action:          "exec",
 				SID:             sess.RemoteSID,
@@ -1810,6 +1817,13 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 				if !ok || sess.Transaction != "active" || dbErr.Code != CodeCapabilityUnsupported {
 					if !ok {
 						dbErr = NewError(CodeExecFailed, execErr.Error())
+					}
+					if sess.Transaction == "active" && dbErr.Code == CodeTransactionStateError {
+						m.mu.Lock()
+						if live := m.sessions[sess.SessionID]; live != nil && live.Transaction == "active" {
+							live.Transaction = "failed"
+						}
+						m.mu.Unlock()
 					}
 					elapsed := time.Since(started).Milliseconds()
 					m.recordQueryHistory(siteCtx.SiteID, conn, strings.Join(previewSQLs, ";\n"), "update", nil, dbErr, elapsed)
