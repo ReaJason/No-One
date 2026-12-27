@@ -1372,7 +1372,7 @@ func assertMatrixRemotePluginCache(
 			t.Fatalf("expected plugin %q to be loaded in remote cache after suite: %+v", id, listResp.Builtins)
 		}
 	}
-	reloadedAny := false
+	reloadedIDs := make([]string, 0, len(opts.AllowedEvictedIDs))
 	for _, id := range opts.AllowedEvictedIDs {
 		if loadedByID[id] {
 			continue
@@ -1382,9 +1382,10 @@ func assertMatrixRemotePluginCache(
 		}); err != nil {
 			t.Fatalf("reload evicted %s: %v", id, err)
 		}
-		reloadedAny = true
+		reloadedIDs = append(reloadedIDs, id)
 	}
-	if reloadedAny {
+	currentLoadedByID := loadedByID
+	if len(reloadedIDs) > 0 {
 		reloadedList, err := env.svc.ListSitePlugins(ctx, actor, siteID)
 		if err != nil {
 			t.Fatalf("ListSitePlugins(after reloading evicted plugins): %v", err)
@@ -1393,15 +1394,24 @@ func assertMatrixRemotePluginCache(
 		for _, b := range reloadedList.Builtins {
 			reloadedByID[b.PluginID] = b.Loaded
 		}
-		for _, id := range opts.AllowedEvictedIDs {
+		for _, id := range reloadedIDs {
 			if !reloadedByID[id] {
 				t.Fatalf("expected plugin %q to be loaded after reload: %+v", id, reloadedList.Builtins)
 			}
 		}
+		currentLoadedByID = reloadedByID
 	}
 	for _, id := range opts.ExpectedUnloadedIDs {
 		if loadedByID[id] {
 			t.Fatalf("expected inline probe plugin %q to occupy 0 cache slots after suite unload", id)
+		}
+	}
+
+	if !currentLoadedByID[assets.PluginIDPortScan] {
+		if _, err := env.svc.LoadSitePlugin(ctx, actor, siteID, app.LoadSitePluginInput{
+			BuiltinID: assets.PluginIDPortScan,
+		}); err != nil {
+			t.Fatalf("ensure %s loaded before unload lifecycle check: %v", assets.PluginIDPortScan, err)
 		}
 	}
 

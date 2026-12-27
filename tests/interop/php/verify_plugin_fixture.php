@@ -103,7 +103,7 @@ assertPlugin($diagSnapshot['runtime']['language'] === 'php', 'nested diagnostic 
 assertPlugin(is_array($diagSnapshot), 'diagnostic JSON compatibility missing');
 $fullDiag = callPlugin($node, array('_name' => 'diag_full', 'op' => 'plugin_exec', 'plugin_id' => 'diag.sys_info', 'plugin_ver' => '1.0.0', 'args' => array('scope' => 'full')), $now, $counter);
 $fullSnapshot = json_decode($fullDiag['data']['data'], true);
-assertPlugin(isset($fullSnapshot['host']['load_avg']) && is_float($fullSnapshot['host']['load_avg'][0]), 'diagnostic load_avg must be numeric');
+assertPlugin(isset($fullSnapshot['host']['load_avg']) && (is_int($fullSnapshot['host']['load_avg'][0]) || is_float($fullSnapshot['host']['load_avg'][0])), 'diagnostic load_avg must be numeric');
 $cached = callPlugin($node, array('_name' => 'diag_cached', 'op' => 'plugin_exec', 'plugin_id' => 'diag.sys_info', 'plugin_ver' => '1.0.0', 'args' => array('scope' => 'basic')), $now, $counter);
 assertPlugin($cached['cache_hit'] === '1', 'diag cache miss');
 $cachedFalse = callPlugin($node, array('_name' => 'diag_cached_false', 'op' => 'plugin_exec', 'plugin_id' => 'diag.sys_info', 'plugin_ver' => '1.0.0', 'cache' => false, 'args' => array('scope' => 'basic')), $now, $counter);

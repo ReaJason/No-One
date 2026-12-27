@@ -217,6 +217,10 @@ func normalizeDotNetProbeLayers(rawLayers []string, containerType string) ([]str
 }
 
 func (s *Service) inspectDotNetContainerLayerSnapshots(ctx context.Context, site *store.Site, keys envelope.DerivedKeys, pc session.EndpointSession, probed dotNetContainerProbe, req dotnetcontainer.InspectRequest) (map[string]*dotnetcontainer.SnapshotResponse, error) {
+	target, err := s.resolveSiteTargetProfile(ctx, site, pc)
+	if err != nil {
+		return nil, err
+	}
 	snapshots := make(map[string]*dotnetcontainer.SnapshotResponse, len(probed.layers))
 	layerRequest := dotnetcontainer.InspectRequest{ApplicationPath: req.ApplicationPath}
 	for _, layer := range probed.layers {
@@ -227,8 +231,11 @@ func (s *Service) inspectDotNetContainerLayerSnapshots(ctx context.Context, site
 				Message: fmt.Sprintf("unsupported .NET container layer %q", layer),
 			}
 		}
-		variantID := dotnetcontainer.VariantForLayer(pluginID, probed.containerType)
-		payload, entry, err := s.resolveDotNetContainerPayload(site, keys, pluginID, variantID)
+		resolvedLayer, rerr := assets.ResolvePluginArtifact(pluginID, target)
+		if rerr != nil {
+			return nil, rerr
+		}
+		payload, entry, err := s.resolveDotNetContainerPayload(site, keys, pluginID, resolvedLayer.Spec.VariantID)
 		if err != nil {
 			return nil, err
 		}
@@ -654,8 +661,19 @@ func (s *Service) RemoveDotNetComponent(ctx context.Context, actor Actor, siteID
 		return nil, layerErr
 	}
 
-	variantID := dotnetcontainer.VariantForLayer(owningPluginID, probed.containerType)
-	payload, entry, err := s.resolveDotNetContainerPayload(site, keys, owningPluginID, variantID)
+	target, err := s.resolveSiteTargetProfile(reqCtx, site, pc)
+	if err != nil {
+		s.recordDotNetContainerHistory(site.ID, "remove", targetLabel, nil, err)
+		s.logDotNetContainerActivity(ctx, actor, "dotnet.container.remove", site.ID, targetLabel, "allow", err, ".NET container component removal failed to resolve target profile", params, authScope)
+		return nil, err
+	}
+	resolvedLayer, err := assets.ResolvePluginArtifact(owningPluginID, target)
+	if err != nil {
+		s.recordDotNetContainerHistory(site.ID, "remove", targetLabel, nil, err)
+		s.logDotNetContainerActivity(ctx, actor, "dotnet.container.remove", site.ID, targetLabel, "allow", err, ".NET container component removal failed to resolve the owning layer artifact", params, authScope)
+		return nil, err
+	}
+	payload, entry, err := s.resolveDotNetContainerPayload(site, keys, owningPluginID, resolvedLayer.Spec.VariantID)
 	if err != nil {
 		s.recordDotNetContainerHistory(site.ID, "remove", targetLabel, nil, err)
 		s.logDotNetContainerActivity(ctx, actor, "dotnet.container.remove", site.ID, targetLabel, "allow", err, ".NET container component removal failed to resolve the owning layer artifact", params, authScope)

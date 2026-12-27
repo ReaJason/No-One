@@ -19,7 +19,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -789,8 +788,7 @@ func waitProcessExited(t *testing.T, ctx context.Context, pid int) {
 		return
 	}
 	if err := pollUntil(ctx, 50*time.Millisecond, 5*time.Second, func() (bool, error) {
-		err := syscall.Kill(pid, 0)
-		return errors.Is(err, syscall.ESRCH), nil
+		return isUnixProcessExited(pid), nil
 	}); err != nil {
 		t.Fatalf("child process pid=%d still alive after PTY close: %v", pid, err)
 	}

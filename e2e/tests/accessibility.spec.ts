@@ -299,32 +299,33 @@ test.describe('Accessibility (WCAG 2.2 ARIA Primitives & Axe Regression)', () =>
       let checkedCount = 0;
       for (let step = 0; step < 30; step++) {
         await page.keyboard.press('Shift+Tab');
-        const check = await page.evaluate(() => {
+        const insideMain = await page.evaluate(() => {
           const active = document.activeElement as HTMLElement | null;
           const main = document.querySelector('main');
           const header = document.querySelector('header');
-          if (!active || !main || !header) {
-            return { insideMain: false, top: 0, headerBottom: 0, label: '' };
-          }
-          const insideMain = main.contains(active) && !header.contains(active);
-          const rect = active.getBoundingClientRect();
-          const headerRect = header.getBoundingClientRect();
-          return {
-            insideMain,
-            top: rect.top,
-            bottom: rect.bottom,
-            headerBottom: headerRect.bottom,
-            label: (active.innerText || active.getAttribute('aria-label') || active.tagName).trim(),
-          };
+          return Boolean(
+            active && main && header && main.contains(active) && !header.contains(active)
+          );
         });
-        if (!check.insideMain) {
+        if (!insideMain) {
           break;
         }
         checkedCount++;
-        expect(
-          check.top,
-          `Focused element "${check.label}" on ${route.path} was obscured by sticky header (top=${check.top}, headerBottom=${check.headerBottom})`
-        ).toBeGreaterThanOrEqual(check.headerBottom - 0.5);
+        await expect
+          .poll(
+            async () =>
+              page.evaluate(() => {
+                const active = document.activeElement as HTMLElement | null;
+                const header = document.querySelector('header');
+                if (!active || !header) return -999;
+                return active.getBoundingClientRect().top - header.getBoundingClientRect().bottom;
+              }),
+            {
+              timeout: 3_000,
+              message: `Focused element inside <main> on ${route.path} remained obscured by sticky header`,
+            }
+          )
+          .toBeGreaterThanOrEqual(-0.5);
       }
       expect(
         checkedCount,
@@ -442,22 +443,25 @@ test.describe('Accessibility (WCAG 2.2 ARIA Primitives & Axe Regression)', () =>
 
     // Reverse-tab from the bottom row to the top row and ensure every focused row button stays below the sticky TableHeader
     for (let step = 0; step < 19; step++) {
+      const expectedId = `probe-default-row-${18 - step}`;
       await page.keyboard.press('Shift+Tab');
-      const geometry = await page.evaluate(() => {
-        const active = document.activeElement as HTMLElement;
-        const thead = document.querySelector('#probe-default [data-slot="table-header"]')!;
-        const activeRect = active.getBoundingClientRect();
-        const theadRect = thead.getBoundingClientRect();
-        return {
-          id: active.id,
-          top: activeRect.top,
-          theadBottom: theadRect.bottom,
-        };
-      });
-      expect(
-        geometry.top,
-        `Focused table row control ${geometry.id} was obscured by sticky TableHeader (top=${geometry.top}, theadBottom=${geometry.theadBottom})`
-      ).toBeGreaterThanOrEqual(geometry.theadBottom - 0.5);
+      await expect
+        .poll(
+          async () =>
+            page.evaluate((wantId) => {
+              const active = document.activeElement as HTMLElement | null;
+              const thead = document.querySelector('#probe-default [data-slot="table-header"]')!;
+              if (!active || active.id !== wantId) {
+                return -999;
+              }
+              return active.getBoundingClientRect().top - thead.getBoundingClientRect().bottom;
+            }, expectedId),
+          {
+            timeout: 3_000,
+            message: `Focused table row control ${expectedId} remained obscured by sticky TableHeader`,
+          }
+        )
+        .toBeGreaterThanOrEqual(-0.5);
     }
 
     await page.evaluate(() => {

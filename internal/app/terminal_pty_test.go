@@ -440,7 +440,6 @@ func TestOpenTerminalPTYRejectsMuxEngineWithoutPTYCapability(t *testing.T) {
 	if err != nil {
 		t.Fatalf("app.Open: %v", err)
 	}
-	t.Cleanup(func() { _ = svc.Close() })
 
 	psk := bytes.Repeat([]byte{0x54}, 32)
 	baseID, err := envelope.DefaultSiteBaseID(psk)
@@ -457,6 +456,8 @@ func TestOpenTerminalPTYRejectsMuxEngineWithoutPTYCapability(t *testing.T) {
 	noPTYHello.Flags &^= mux.MuxHelloFlagPTYSupported
 
 	var ptyStreamOpens atomic.Int32
+	var wsMu sync.Mutex
+	var wsClosing bool
 	var wg sync.WaitGroup
 
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -465,6 +466,16 @@ func TestOpenTerminalPTYRejectsMuxEngineWithoutPTYCapability(t *testing.T) {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
+			wsMu.Lock()
+			if wsClosing {
+				wsMu.Unlock()
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			wg.Add(1)
+			wsMu.Unlock()
+			defer wg.Done()
+
 			conn, wsErr := websocket.Accept(w, r, nil)
 			if wsErr != nil {
 				return
@@ -488,6 +499,15 @@ func TestOpenTerminalPTYRejectsMuxEngineWithoutPTYCapability(t *testing.T) {
 			}
 			defer srvMux.Close()
 
+			muxDone := make(chan struct{})
+			defer close(muxDone)
+			wg.Go(func() {
+				select {
+				case <-ctx.Done():
+					_ = srvMux.Close()
+				case <-muxDone:
+				}
+			})
 			wg.Go(func() {
 				for {
 					st, accErr := srvMux.AcceptStream(ctx)
@@ -559,8 +579,12 @@ func TestOpenTerminalPTYRejectsMuxEngineWithoutPTYCapability(t *testing.T) {
 		_, _ = w.Write(respWire)
 	}))
 	defer func() {
-		remote.Close()
+		_ = svc.Close()
 		cancel()
+		wsMu.Lock()
+		wsClosing = true
+		wsMu.Unlock()
+		remote.Close()
 		wg.Wait()
 	}()
 
