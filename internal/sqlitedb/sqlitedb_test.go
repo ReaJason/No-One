@@ -95,3 +95,16 @@ func TestRegisterReadObserver(t *testing.T) {
 		t.Fatalf("observed reads after cleanup = %d, want 1", got)
 	}
 }
+
+func TestMatchesReadObserverDSNWindowsFileURI(t *testing.T) {
+	dsn := "file:C:/Users/runner%20admin/AppData/Local/Temp/ws01/noone.db?_pragma=foreign_keys(1)&_pragma=query_only(1)"
+	if !matchesReadObserverDSN(dsn, `C:\Users\runner admin\AppData\Local\Temp\ws01`) {
+		t.Fatalf("expected Windows backslash path with space to match file URI DSN %q", dsn)
+	}
+	if !matchesReadObserverDSN(dsn, `C:\Users\runner%20admin\AppData\Local\Temp\ws01`) {
+		t.Fatalf("expected Windows backslash path to match file URI DSN %q", dsn)
+	}
+	if matchesReadObserverDSN(dsn, `C:\Users\different\AppData\Local\Temp\ws01`) {
+		t.Fatalf("unexpected match for unrelated Windows path against %q", dsn)
+	}
+}

@@ -128,3 +128,52 @@ func (s *Server) handleStopTunnelProxy(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetTunnelMetrics(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.app.TunnelMetrics(r.Context()))
 }
+
+func (s *Server) handleListReverseTunnels(w http.ResponseWriter, r *http.Request) {
+	items, err := s.app.ListReverseTunnels(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reverse_tunnels": items})
+}
+
+func (s *Server) handleCreateReverseTunnel(w http.ResponseWriter, r *http.Request) {
+	var in app.ReverseTunnelInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	created, err := s.app.CreateReverseTunnel(r.Context(), app.AdminActor(), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"reverse_tunnel": created})
+}
+
+func (s *Server) handleDeleteReverseTunnel(w http.ResponseWriter, r *http.Request) {
+	if err := s.app.DeleteReverseTunnel(r.Context(), app.AdminActor(), r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": true})
+}
+
+func (s *Server) handleStartReverseTunnel(w http.ResponseWriter, r *http.Request) {
+	started, err := s.app.StartReverseTunnel(r.Context(), app.AdminActor(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reverse_tunnel": started})
+}
+
+func (s *Server) handleStopReverseTunnel(w http.ResponseWriter, r *http.Request) {
+	stopped, err := s.app.StopReverseTunnel(r.Context(), app.AdminActor(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reverse_tunnel": stopped})
+}

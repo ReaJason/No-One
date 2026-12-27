@@ -14,6 +14,8 @@ const (
 	HeaderValueNoOpsec                    = "no-opsec"
 	PolicyVersion                         = 1
 	OperationCommandExec                  = "cmd.exec"
+	OperationCmdPTY                       = "cmd.pty"
+	OperationLinuxPrivAudit               = "linux.priv_audit"
 	OperationFileWrite                    = "file.write"
 	OperationFileUpload                   = "file.upload"
 	OperationFileDelete                   = "file.delete"
@@ -50,6 +52,7 @@ const (
 	OperationJavaCodeExecJARInvoke        = "java.code_exec.jar_invoke"
 	OperationJavaCodeExecJARUnload        = "java.code_exec.jar_unload"
 	OperationJavaCodeExecNativePay        = "java.code_exec.native_payload"
+	OperationJavaExecNativeBOF            = "java.code_exec.native_bof"
 	OperationJavaCodeExecInstrument       = "java.code_exec.instrument"
 	OperationJavaCodeExecSecretsRead      = "java.code_exec.secrets_read"
 	OperationJavaCodeExecRedisRead        = "java.code_exec.redis_read"
@@ -67,6 +70,7 @@ const (
 	OperationDatabaseExec                 = "db.exec"
 	OperationTunnelPolicyManage           = "tunnel.policy"
 	OperationTunnelProxyManage            = "tunnel.proxy"
+	OperationReverseTunnel                = "tunnel.reverse"
 )
 
 type Operation struct {
@@ -78,6 +82,8 @@ type Operation struct {
 
 var catalog = []Operation{
 	{ID: OperationCommandExec, Title: "Command execution", Warning: "Spawns child processes or shells on the target; produces process creation events, OS audit logs, and command history.", NoOpsec: true},
+	{ID: OperationCmdPTY, Title: "Interactive PTY terminal", Warning: "Spawns a persistent interactive PTY/shell subprocess on the target host and streams bidirectional terminal I/O over WebSocket.", NoOpsec: true},
+	{ID: OperationLinuxPrivAudit, Title: "Linux privilege and escape audit", Warning: "Inspects /proc/self/status, mountinfo, SUID binaries, /etc/sudoers, Kubernetes ServiceAccount tokens, and Cloud IMDS endpoints.", NoOpsec: true},
 	{ID: OperationFileWrite, Title: "Remote file write", Warning: "Creates or overwrites file content on disk; updates file timestamps and triggers filesystem integrity or EDR write events.", NoOpsec: true},
 	{ID: OperationFileUpload, Title: "Remote file upload", Warning: "Writes uploaded file data or staged chunks to the target filesystem; leaves disk artifacts and file creation events.", NoOpsec: true},
 	{ID: OperationFileDelete, Title: "Remote file delete", Warning: "Unlinks files or directories on the target; updates parent directory timestamps and records filesystem deletion events.", NoOpsec: true},
@@ -114,6 +120,7 @@ var catalog = []Operation{
 	{ID: OperationJavaCodeExecJARInvoke, Title: "Java JAR execution", Warning: "Invokes methods or main() inside a loaded JAR on a target JVM worker thread with full JVM privileges.", NoOpsec: true},
 	{ID: OperationJavaCodeExecJARUnload, Title: "Java JAR unload", Warning: "Releases a loaded JAR handle and closes its ClassLoader resources on the target host.", NoOpsec: true},
 	{ID: OperationJavaCodeExecNativePay, Title: "Native payload execution", Warning: "Stages an isolated native helper binary or executes raw shellcode / Windows PE payloads on the target host; in-process mode can crash the target JVM.", NoOpsec: true},
+	{ID: OperationJavaExecNativeBOF, Title: "Native COFF/BOF execution", Warning: "Executes a Beacon Object File (COFF .o/.obj) in an isolated native helper process via memory or disk staging.", NoOpsec: true},
 	{ID: OperationJavaCodeExecInstrument, Title: "JVM instrumentation and HotSwap", Warning: "Attaches to the local JVM or acquires a native JVMTI handle, writes a temporary agent JAR when bootstrapped, opens JPMS modules, removes ClassFileTransformers, or redefines live classes in memory.", NoOpsec: true},
 	{ID: OperationJavaCodeExecSecretsRead, Title: "JVM memory credential harvest", Warning: "Reflectively traverses Spring, Nacos, Apollo, JWT, Session, cloud SDK, and Redis objects in target JVM memory to extract plaintext credentials and tokens.", NoOpsec: true},
 	{ID: OperationJavaCodeExecRedisRead, Title: "JVM Redis read inspection", Warning: "Reuses live target Redis connections or opens an outbound RESP2 socket from the target JVM to execute read-only Redis inspection commands.", NoOpsec: true},
@@ -131,6 +138,7 @@ var catalog = []Operation{
 	{ID: OperationDatabaseExec, Title: "Database mutation", Warning: "Executes write SQL, DDL, transactions, or row mutations against a target-reachable database; alters remote database state and records transaction/query logs.", NoOpsec: true},
 	{ID: OperationTunnelPolicyManage, Title: "Tunnel policy management", Warning: "Changes outbound tunnel policy or global tunnel settings for site-proxy routing.", NoOpsec: true},
 	{ID: OperationTunnelProxyManage, Title: "Local tunnel proxy listener", Warning: "Starts, stops, or modifies a local loopback tunnel proxy listener.", NoOpsec: true},
+	{ID: OperationReverseTunnel, Title: "Reverse tunnel listener", Warning: "Opens a listening port on the compromised remote target that forwards inbound traffic back to a local destination.", NoOpsec: true},
 }
 
 var byID = func() map[string]Operation {
@@ -143,6 +151,10 @@ var byID = func() map[string]Operation {
 
 var routeOperations = map[string]string{
 	"POST /api/sites/{id}/cmd/exec":                                  OperationCommandExec,
+	"GET /api/sites/{id}/terminal/pty":                               OperationCmdPTY,
+	"POST /api/sites/{id}/terminal/pty/{ptyId}/resize":               OperationCmdPTY,
+	"DELETE /api/sites/{id}/terminal/pty/{ptyId}":                    OperationCmdPTY,
+	"POST /api/sites/{id}/linux-audit":                               OperationLinuxPrivAudit,
 	"POST /api/sites/{id}/files/write":                               OperationFileWrite,
 	"POST /api/sites/{id}/files/upload":                              OperationFileUpload,
 	"POST /api/sites/{id}/files/delete":                              OperationFileDelete,
@@ -194,6 +206,7 @@ var routeOperations = map[string]string{
 	"POST /api/sites/{id}/java-exec/native/probe":                    OperationJavaCodeExecRead,
 	"POST /api/sites/{id}/java-exec/native/shellcode":                OperationJavaCodeExecNativePay,
 	"POST /api/sites/{id}/java-exec/native/pe":                       OperationJavaCodeExecNativePay,
+	"POST /api/sites/{id}/java-exec/native/bof":                      OperationJavaExecNativeBOF,
 	"POST /api/sites/{id}/java-exec/instrument/status":               OperationJavaCodeExecRead,
 	"POST /api/sites/{id}/java-exec/instrument":                      OperationJavaCodeExecInstrument,
 	"POST /api/sites/{id}/java-exec/secrets":                         OperationJavaCodeExecSecretsRead,
@@ -232,6 +245,10 @@ var routeOperations = map[string]string{
 	"DELETE /api/tunnel-proxies/{id}":                                OperationTunnelProxyManage,
 	"POST /api/tunnel-proxies/{id}/start":                            OperationTunnelProxyManage,
 	"POST /api/tunnel-proxies/{id}/stop":                             OperationTunnelProxyManage,
+	"POST /api/reverse-tunnels":                                      OperationReverseTunnel,
+	"DELETE /api/reverse-tunnels/{id}":                               OperationReverseTunnel,
+	"POST /api/reverse-tunnels/{id}/start":                           OperationReverseTunnel,
+	"POST /api/reverse-tunnels/{id}/stop":                            OperationReverseTunnel,
 }
 
 var toolOperations = map[string]string{
@@ -286,6 +303,9 @@ var toolOperations = map[string]string{
 	"unload_java_jar":                 OperationJavaCodeExecJARUnload,
 	"execute_native_shellcode":        OperationJavaCodeExecNativePay,
 	"execute_native_pe":               OperationJavaCodeExecNativePay,
+	"java_exec_native_bof":            OperationJavaExecNativeBOF,
+	"linux_priv_audit":                OperationLinuxPrivAudit,
+	"reverse_tunnel_manage":           OperationReverseTunnel,
 	"inspect_java_instrumentation":    OperationJavaCodeExecRead,
 	"manage_java_instrumentation":     OperationJavaCodeExecInstrument,
 	"harvest_java_secrets":            OperationJavaCodeExecSecretsRead,

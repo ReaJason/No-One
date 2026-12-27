@@ -30,6 +30,7 @@ import (
 	"noone/internal/javacontainer"
 	"noone/internal/javagen"
 	"noone/internal/javainspector"
+	"noone/internal/linuxaudit"
 	"noone/internal/portscan"
 	"noone/internal/procnet"
 )
@@ -126,6 +127,9 @@ func runJavaMatrixFullPluginsSuite(
 	})
 	t.Run("desktop_screenshot", func(t *testing.T) {
 		assertJavaMatrixDesktopScreenshot(t, ctx, env, actor, site.ID)
+	})
+	t.Run("linux_priv_audit", func(t *testing.T) {
+		assertJavaMatrixLinuxPrivAudit(t, ctx, env, actor, site.ID)
 	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertJavaMatrixPluginLifecycle(t, ctx, env, actor, site.ID, httpPort, target.expectedPluginVariants)
@@ -1507,7 +1511,6 @@ func assertJavaMatrixPluginLifecycle(
 		loadedByID[b.PluginID] = b.Loaded
 	}
 	for _, id := range []string{
-		assets.PluginIDFsManager,
 		assets.PluginIDCmdExec,
 		assets.PluginIDPortScan,
 		assets.PluginIDProcNet,
@@ -1522,32 +1525,36 @@ func assertJavaMatrixPluginLifecycle(
 		assets.PluginIDDBManager,
 		assets.PluginIDDBInspector,
 		assets.PluginIDDesktopScreenshot,
+		assets.PluginIDLinuxPrivAudit,
 	} {
 		if !loadedByID[id] {
 			t.Fatalf("expected plugin %q to be loaded in remote cache after suite: %+v", id, listResp.Builtins)
 		}
 	}
-	// The suite loads 16 public plugins plus internal java.container.probe (17 total) into a 16-slot LRU cache,
-	// so the earliest plugin (diag.sys_info) may be evicted and must reload cleanly on demand.
-	if !loadedByID[assets.PluginIDDiagSysInfo] {
-		if _, err := env.svc.LoadSitePlugin(ctx, actor, siteID, app.LoadSitePluginInput{
-			BuiltinID: assets.PluginIDDiagSysInfo,
-		}); err != nil {
-			t.Fatalf("reload evicted %s: %v", assets.PluginIDDiagSysInfo, err)
-		}
-		reloadedList, err := env.svc.ListSitePlugins(ctx, actor, siteID)
-		if err != nil {
-			t.Fatalf("ListSitePlugins(after reloading %s): %v", assets.PluginIDDiagSysInfo, err)
-		}
-		diagLoaded := false
-		for _, b := range reloadedList.Builtins {
-			if b.PluginID == assets.PluginIDDiagSysInfo && b.Loaded {
-				diagLoaded = true
-				break
+	// The suite loads 17 public plugins plus internal java.container.probe (18 total) into a 16-slot LRU cache,
+	// so the earliest plugins (diag.sys_info / fs.manager) may be evicted and must reload cleanly on demand.
+	for _, earlyID := range []string{assets.PluginIDDiagSysInfo, assets.PluginIDFsManager} {
+		if !loadedByID[earlyID] {
+			if _, err := env.svc.LoadSitePlugin(ctx, actor, siteID, app.LoadSitePluginInput{
+				BuiltinID: earlyID,
+			}); err != nil {
+				t.Fatalf("reload evicted %s: %v", earlyID, err)
 			}
 		}
-		if !diagLoaded {
-			t.Fatalf("expected plugin %q to be loaded after reload: %+v", assets.PluginIDDiagSysInfo, reloadedList.Builtins)
+	}
+	if !loadedByID[assets.PluginIDDiagSysInfo] || !loadedByID[assets.PluginIDFsManager] {
+		reloadedList, err := env.svc.ListSitePlugins(ctx, actor, siteID)
+		if err != nil {
+			t.Fatalf("ListSitePlugins(after reloading evicted early plugins): %v", err)
+		}
+		reloadedByID := make(map[string]bool, len(reloadedList.Builtins))
+		for _, b := range reloadedList.Builtins {
+			reloadedByID[b.PluginID] = b.Loaded
+		}
+		for _, earlyID := range []string{assets.PluginIDDiagSysInfo, assets.PluginIDFsManager} {
+			if !reloadedByID[earlyID] {
+				t.Fatalf("expected plugin %q to be loaded after reload: %+v", earlyID, reloadedList.Builtins)
+			}
 		}
 	}
 	if loadedByID[assets.PluginIDJavaInspector] {
@@ -1681,5 +1688,26 @@ func assertJavaMatrixDesktopScreenshot(t *testing.T, ctx context.Context, env *t
 		}
 	} else if capResp.Result["ok"] != "1" || capResp.Result["mime_type"] != "image/png" {
 		t.Fatalf("desktop.screenshot graphical capture result = %+v", capResp.Result)
+	}
+}
+
+func assertJavaMatrixLinuxPrivAudit(t *testing.T, ctx context.Context, env *testEnv, actor app.Actor, siteID string) {
+	t.Helper()
+	noProbe := false
+	report, err := env.svc.RunLinuxPrivAudit(ctx, actor, siteID, linuxaudit.AuditRequest{
+		Action:      linuxaudit.ActionAll,
+		ProbeK8sAPI: &noProbe,
+		ProbeIMDS:   &noProbe,
+		TimeoutMS:   15000,
+	})
+	if err != nil {
+		t.Fatalf("RunLinuxPrivAudit: %v", err)
+	}
+	if report == nil || report.PluginVer != linuxaudit.PluginVer || report.Action != linuxaudit.ActionAll {
+		t.Fatalf("RunLinuxPrivAudit unexpected report: %+v", report)
+	}
+	hist, err := env.svc.ListLinuxPrivAuditHistory(ctx, siteID, 10)
+	if err != nil || len(hist) == 0 {
+		t.Fatalf("ListLinuxPrivAuditHistory failed: len=%d err=%v", len(hist), err)
 	}
 }

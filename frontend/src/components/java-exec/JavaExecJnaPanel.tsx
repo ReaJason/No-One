@@ -27,6 +27,7 @@ import type {
   JavaJNAArgSpec,
   JavaJNACallOnceData,
   JavaJNACallOnceOutParam,
+  MemoryLoadMode,
 } from '@/types';
 import type { JavaExecConfirmState } from './JavaExecConfirmDialog';
 
@@ -144,6 +145,7 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
   // Advanced Stateful Handle Session Mode (collapsed by default)
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [stagingPath, setStagingPath] = useState('');
+  const [memoryLoadMode, setMemoryLoadMode] = useState<MemoryLoadMode>('auto');
   const [statusData, setStatusData] = useState<Record<string, unknown> | null>(null);
   const [library, setLibrary] = useState('c');
   const [libId, setLibId] = useState('');
@@ -219,6 +221,7 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
         const env = await api.javaExecJNARuntime(siteId, {
           action,
           staging_path: stagingPath.trim() || undefined,
+          memory_load_mode: action === 'install' ? memoryLoadMode : undefined,
           force,
         });
         if (!op.isCurrent()) return;
@@ -237,7 +240,17 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
         op.end();
       }
     },
-    [beginOp, locale, offlineCachedMode, onAfterRun, onEnvelope, onError, siteId, stagingPath]
+    [
+      beginOp,
+      locale,
+      memoryLoadMode,
+      offlineCachedMode,
+      onAfterRun,
+      onEnvelope,
+      onError,
+      siteId,
+      stagingPath,
+    ]
   );
 
   useEffect(() => {
@@ -857,17 +870,51 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
                       })}
                     </span>
                   </Badge>
+                  <Badge variant="outline">
+                    <span className="truncate">
+                      {t('je.jna_active_leases', {
+                        count: displayText(statusData?.active_leases ?? 0),
+                      })}
+                    </span>
+                  </Badge>
+                  {typeof statusData?.load_method === 'string' && statusData.load_method && (
+                    <Badge variant="secondary" className="font-mono text-3xs">
+                      <span>{statusData.load_method}</span>
+                    </Badge>
+                  )}
                 </div>
               </div>
-              <Field>
-                <FieldLabel>{t('je.jna_staging_label')}</FieldLabel>
-                <Input
-                  value={stagingPath}
-                  onChange={(e) => setStagingPath(e.target.value)}
-                  placeholder="/tmp"
-                  disabled={controlsDisabled}
-                />
-              </Field>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <Field>
+                  <FieldLabel>{t('je.jna_staging_label')}</FieldLabel>
+                  <Input
+                    value={stagingPath}
+                    onChange={(e) => setStagingPath(e.target.value)}
+                    placeholder="/tmp"
+                    disabled={controlsDisabled}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="jna-memory-load-mode">
+                    {t('je.native_memory_load_mode')}
+                  </FieldLabel>
+                  <NativeSelect
+                    id="jna-memory-load-mode"
+                    size="sm"
+                    className="w-full font-mono"
+                    data-testid="jna-memory-load-mode"
+                    disabled={controlsDisabled}
+                    value={memoryLoadMode}
+                    onChange={(e) => setMemoryLoadMode(e.target.value as MemoryLoadMode)}
+                  >
+                    <NativeSelectOption value="auto">{t('je.memory_load_auto')}</NativeSelectOption>
+                    <NativeSelectOption value="memfd">
+                      {t('je.memory_load_memfd')}
+                    </NativeSelectOption>
+                    <NativeSelectOption value="disk">{t('je.memory_load_disk')}</NativeSelectOption>
+                  </NativeSelect>
+                </Field>
+              </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"

@@ -9,10 +9,15 @@ import (
 	"strings"
 	"time"
 
+	"noone/internal/comm/netdial"
 	"noone/internal/comm/traffic"
 )
 
 func newProfileHTTPRequest(ctx context.Context, endpoint string, profile traffic.TrafficProfile, customHeaders, customQuery map[string]string, wire []byte, now time.Time) (*http.Request, error) {
+	return newProfileHTTPRequestWithCookies(ctx, endpoint, profile, customHeaders, customQuery, nil, wire, now)
+}
+
+func newProfileHTTPRequestWithCookies(ctx context.Context, endpoint string, profile traffic.TrafficProfile, customHeaders, customQuery map[string]string, sticky *netdial.StickyCookieStore, wire []byte, now time.Time) (*http.Request, error) {
 	encoded, err := (traffic.HTTPFrameCodec{Profile: profile}).EncodeRequest(wire, now)
 	if err != nil {
 		return nil, &TransportError{Code: ErrCodeProtocolError, Message: err.Error(), Err: err}
@@ -88,7 +93,11 @@ func newProfileHTTPRequest(ctx context.Context, endpoint string, profile traffic
 			}
 		}
 	}
-	if cookie := mergeCookieHeader(siteCookie, cookies); cookie != "" {
+	var stickyCookies map[string]string
+	if sticky != nil {
+		stickyCookies = sticky.CookiesForRequest(u)
+	}
+	if cookie := mergeCookieHeaderWithSticky(stickyCookies, siteCookie, cookies); cookie != "" {
 		req.Header.Set("Cookie", cookie)
 	}
 	return req, nil

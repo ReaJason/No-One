@@ -87,9 +87,10 @@ dependencies {
     implementation("io.github.reajason:memshell-party-packer")
     implementation("com.google.code.gson:gson:2.11.0")
     implementation("org.benf:cfr:0.152")
-    runtimeOnly("org.eclipse.jdt:ecj:3.38.0")
+    runtimeOnly("org.eclipse.jdt:ecj:3.44.0")
 
     compileOnly("javax.servlet:javax.servlet-api:3.1.0")
+    compileOnly("javax.websocket:javax.websocket-api:1.1")
     compileOnly("org.apache.tomcat:tomcat-catalina:9.0.98")
     compileOnly("org.eclipse.jetty:jetty-server:9.4.54.v20240208")
     compileOnly("org.springframework:spring-webmvc:5.3.39")
@@ -110,9 +111,17 @@ dependencies {
     testImplementation("org.springframework.boot:spring-boot:2.7.18")
     "nettyLatestTestImplementation"("io.projectreactor.netty:reactor-netty-http:1.1.25")
     testImplementation("org.apache.tomcat.embed:tomcat-embed-core:9.0.98")
+    testImplementation("org.apache.tomcat.embed:tomcat-embed-websocket:9.0.98")
     testImplementation("org.eclipse.jetty:jetty-server:9.4.54.v20240208")
     testImplementation("org.eclipse.jetty:jetty-servlet:9.4.54.v20240208")
     testImplementation("io.undertow:undertow-servlet:2.2.20.Final")
+    testImplementation("org.quartz-scheduler:quartz:2.3.2")
+    testImplementation("com.xuxueli:xxl-job-core:2.4.1")
+    testImplementation("io.grpc:grpc-api:1.68.1")
+    testImplementation("io.grpc:grpc-core:1.68.1")
+    testImplementation("io.grpc:grpc-inprocess:1.68.1")
+    testImplementation("org.apache.dubbo:dubbo:3.3.1")
+    testImplementation("org.springframework.cloud:spring-cloud-gateway-server:3.1.9")
 }
 
 application {

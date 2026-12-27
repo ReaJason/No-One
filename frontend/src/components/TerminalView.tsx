@@ -37,6 +37,7 @@ import {
   type CodeOperationCompletion,
   type TerminalCodeOperation,
 } from '@/components/terminal/CodeOperationsDialog';
+import { PtyTerminalPane } from '@/components/terminal/PtyTerminalPane';
 import {
   formatBackendLabel,
   formatEncodingLabel,
@@ -98,6 +99,7 @@ import {
   type ShellPathValidation,
 } from '@/components/terminal/terminalHelpers';
 import type {
+  CmdExecBackend,
   CommandIdentity,
   CommandPrivilege,
   CmdExecEncoding,
@@ -199,6 +201,7 @@ function mapHistoryEntries(
         stderr: item.stderr || '',
         cwd: item.cwd_after || item.cwd_before || '',
         backend: item.backend || '',
+        fallback_reason: item.fallback_reason || undefined,
         encoding: item.encoding || undefined,
         duration_ms: item.duration_ms ?? 0,
         truncated: Boolean(item.truncated),
@@ -222,6 +225,7 @@ export interface TerminalSessionState {
   shellPath: string;
   commandTemplate: string;
   encoding: TerminalEncoding;
+  backend: CmdExecBackend;
   timeoutMs: number;
   entries: TerminalTranscriptEntry[];
   clearAnchorIndex: number;
@@ -237,6 +241,7 @@ export function createInitialTerminalSession(defaultCwd = ''): TerminalSessionSt
     shellPath: '',
     commandTemplate: '',
     encoding: 'auto',
+    backend: 'auto',
     timeoutMs: 10000,
     entries: [],
     clearAnchorIndex: 0,
@@ -360,8 +365,13 @@ export const TerminalView: React.FC<Props> = ({
 }) => {
   const isActiveRef = useTabActiveRef('terminal');
   const { t } = useI18n();
-  const privilegeEnabled = !offlineCachedMode && !site.archived_at && site.runtime === 'dotnet';
+  const isWindowsTarget = osFamily.toLowerCase() === 'windows';
+  const privilegeEnabled =
+    !offlineCachedMode &&
+    !site.archived_at &&
+    (site.runtime === 'dotnet' || (site.runtime === 'java' && isWindowsTarget));
   const privilegeController = useSitePrivilege(site.id, privilegeEnabled);
+  const [terminalMode, setTerminalMode] = useState<'command' | 'pty'>('command');
   const [cwd, setCwd] = useState(
     () => initialCwdTarget?.cwd || session?.cwd || preferences?.cwd || defaultCwd
   );
@@ -382,6 +392,9 @@ export const TerminalView: React.FC<Props> = ({
   const [templateError, setTemplateError] = useState<CommandTemplateValidation>('ok');
   const [encoding, setEncoding] = useState<TerminalEncoding>(
     () => preferences?.encoding ?? session?.encoding ?? 'auto'
+  );
+  const [backend, setBackend] = useState<CmdExecBackend>(
+    () => preferences?.backend ?? session?.backend ?? 'auto'
   );
   const [timeoutMs, setTimeoutMs] = useState(
     () => preferences?.timeout_ms ?? session?.timeoutMs ?? 10000
@@ -493,7 +506,9 @@ export const TerminalView: React.FC<Props> = ({
     setShellPathError('ok');
     setTemplateError('ok');
     setEncoding(nextPrefs?.encoding ?? 'auto');
+    setBackend(nextPrefs?.backend ?? 'auto');
     setTimeoutMs(nextPrefs?.timeout_ms ?? 10000);
+    setTerminalMode('command');
     setWrapLines(nextPrefs?.wrap_lines ?? false);
     setActiveExecution(null);
     setElapsedMs(0);
@@ -525,6 +540,12 @@ export const TerminalView: React.FC<Props> = ({
       setEncoding(preferences.encoding);
     }
   }, [preferences?.encoding]);
+
+  useEffect(() => {
+    if (preferences?.backend !== undefined) {
+      setBackend(preferences.backend);
+    }
+  }, [preferences?.backend]);
 
   useEffect(() => {
     if (preferences?.timeout_ms !== undefined) {
@@ -622,6 +643,7 @@ export const TerminalView: React.FC<Props> = ({
       shellPath,
       commandTemplate,
       encoding,
+      backend,
       timeoutMs,
       entries,
       clearAnchorIndex,
@@ -635,6 +657,7 @@ export const TerminalView: React.FC<Props> = ({
     shellPath,
     commandTemplate,
     encoding,
+    backend,
     timeoutMs,
     entries,
     clearAnchorIndex,
@@ -773,7 +796,6 @@ export const TerminalView: React.FC<Props> = ({
     return () => window.removeEventListener('keydown', onWindowKeyDown);
   }, [running, isActiveRef, optionsOpen, helpOpen, handleAbortCommand]);
 
-  const isWindowsTarget = osFamily.toLowerCase() === 'windows';
   const presets = useMemo(
     () =>
       [
@@ -1061,8 +1083,8 @@ export const TerminalView: React.FC<Props> = ({
     return '';
   }
 
-  async function disableOpsec(resumePending: boolean) {
-    if (opsecDisabling) return;
+  async function disableOpsec(resumePending: boolean): Promise<boolean> {
+    if (opsecDisabling) return false;
     const pending = resumePending ? blockedCommand : null;
     setOpsecDisabling(true);
     try {
@@ -1076,8 +1098,10 @@ export const TerminalView: React.FC<Props> = ({
       } else {
         setBlockedCommand(null);
       }
+      return !status.enabled;
     } catch (err) {
       pushToast(formatErrorHint(err), 'error', 4500);
+      return false;
     } finally {
       setOpsecDisabling(false);
     }
@@ -1175,6 +1199,7 @@ export const TerminalView: React.FC<Props> = ({
           ...(shellPath.trim() ? { shell_path: shellPath.trim() } : {}),
           ...(commandTemplate.trim() ? { command_template: commandTemplate.trim() } : {}),
           encoding,
+          backend,
           identity: requestIdentity,
           timeout_ms: timeoutMs,
         },
@@ -1408,19 +1433,21 @@ export const TerminalView: React.FC<Props> = ({
   const nonDefaultShellPath = shellPath.trim() !== '';
   const nonDefaultCommandTemplate = commandTemplate.trim() !== '';
   const nonDefaultEncoding = encoding !== 'auto';
+  const nonDefaultBackend = terminalMode === 'command' && backend !== 'auto';
   const nonDefaultTimeout = timeoutMs !== 10000;
   const hasOptionOverrides =
     nonDefaultShell ||
     nonDefaultShellPath ||
     nonDefaultCommandTemplate ||
     nonDefaultEncoding ||
+    nonDefaultBackend ||
     nonDefaultTimeout;
   const shellSummary = nonDefaultShellPath
     ? shellPath.trim()
     : nonDefaultShell
       ? (SHELL_DISPLAY[shell] ?? shell)
       : t('term.interpreter_auto_short');
-  const optionsSummary = `${shellSummary}${nonDefaultCommandTemplate ? ` · ${t('term.template_active')}` : ''} · ${nonDefaultEncoding ? formatEncodingLabel(encoding) : t('term.encoding_auto_short')} · ${timeoutMs / 1000}s`;
+  const optionsSummary = `${shellSummary}${nonDefaultBackend ? ` · ${formatBackendLabel(backend)}` : ''}${nonDefaultCommandTemplate ? ` · ${t('term.template_active')}` : ''} · ${nonDefaultEncoding ? formatEncodingLabel(encoding) : t('term.encoding_auto_short')} · ${timeoutMs / 1000}s`;
   const outputWrapClass = wrapLines ? 'whitespace-pre-wrap wrap-anywhere' : 'whitespace-pre';
   const elevatedActive = privilegeController.view?.status === 'elevated';
   const interactiveIdentity =
@@ -1617,7 +1644,13 @@ export const TerminalView: React.FC<Props> = ({
                     </span>
                   )}
                   {friendlyBackend ? (
-                    <TooltipLabel content={t('term.backend_tooltip', { backend: friendlyBackend })}>
+                    <TooltipLabel
+                      content={
+                        resp.fallback_reason
+                          ? `${t('term.backend_tooltip', { backend: friendlyBackend })} (${resp.fallback_reason})`
+                          : t('term.backend_tooltip', { backend: friendlyBackend })
+                      }
+                    >
                       <span
                         className={cn(
                           'tabular-nums',
@@ -1907,80 +1940,101 @@ export const TerminalView: React.FC<Props> = ({
         className="flex shrink-0 flex-wrap items-center justify-between gap-2"
         data-testid="terminal-top-controls"
       >
-        {/* Group 1: Quick Presets (safe fill-on-click, Shift/Cmd+Click to run) */}
+        {/* Group 1: Mode Switch + Quick Presets (safe fill-on-click, Shift/Cmd+Click to run) */}
         {!offlineCachedMode && (
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <span className="text-2xs text-muted-foreground">{t('term.presets')}:</span>
-            {presets.map((p) => (
-              <TooltipLabel
-                key={p.cmd}
-                content={t('term.preset_tooltip', { cmd: p.cmd })}
-                side="bottom"
-              >
-                <button
-                  type="button"
-                  disabled={running}
-                  data-local-click-recovery="true"
-                  onMouseDown={preservePromptFocusOnMouseDown}
-                  onMouseUp={(e) =>
-                    handleButtonMouseUp(e, () => {
-                      if (e.shiftKey || e.metaKey || e.ctrlKey) {
-                        void runCommand(p.cmd);
-                      } else {
-                        focusPromptAtEnd(p.cmd);
+            <SegmentedControl
+              size="sm"
+              value={terminalMode}
+              onValueChange={(v) => setTerminalMode(v === 'pty' ? 'pty' : 'command')}
+              data-testid="terminal-mode-switch"
+            >
+              <SegmentedControlItem value="command" data-testid="terminal-mode-command">
+                {t('term.mode_command')}
+              </SegmentedControlItem>
+              <SegmentedControlItem value="pty" data-testid="terminal-mode-pty">
+                {t('term.mode_pty')}
+              </SegmentedControlItem>
+            </SegmentedControl>
+            {terminalMode === 'command' && (
+              <>
+                <span className="text-2xs text-muted-foreground">{t('term.presets')}:</span>
+                {presets.map((p) => (
+                  <TooltipLabel
+                    key={p.cmd}
+                    content={t('term.preset_tooltip', { cmd: p.cmd })}
+                    side="bottom"
+                  >
+                    <button
+                      type="button"
+                      disabled={running}
+                      data-local-click-recovery="true"
+                      onMouseDown={preservePromptFocusOnMouseDown}
+                      onMouseUp={(e) =>
+                        handleButtonMouseUp(e, () => {
+                          if (e.shiftKey || e.metaKey || e.ctrlKey) {
+                            void runCommand(p.cmd);
+                          } else {
+                            focusPromptAtEnd(p.cmd);
+                          }
+                        })
                       }
-                    })
-                  }
-                  onClick={(e) =>
-                    handleButtonClick(() => {
-                      if (e.shiftKey || e.metaKey || e.ctrlKey) {
-                        void runCommand(p.cmd);
-                      } else {
-                        focusPromptAtEnd(p.cmd);
+                      onClick={(e) =>
+                        handleButtonClick(() => {
+                          if (e.shiftKey || e.metaKey || e.ctrlKey) {
+                            void runCommand(p.cmd);
+                          } else {
+                            focusPromptAtEnd(p.cmd);
+                          }
+                        })
                       }
-                    })
-                  }
-                  className="cursor-pointer select-none rounded-sm border border-border/70 bg-muted/30 px-2 py-1 font-mono text-2xs text-foreground/85 transition-colors hover:border-primary/50 hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
-                >
-                  {p.label}
-                </button>
-              </TooltipLabel>
-            ))}
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    data-testid="terminal-code-ops-trigger"
-                  />
-                }
-              >
-                <HugeiconsIcon icon={FolderArchiveIcon} strokeWidth={2} data-icon="inline-start" />
-                {t('term.code_ops')}
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-80">
-                <div className="px-2 py-1 text-2xs leading-relaxed text-muted-foreground">
-                  {t('term.code_ops_hint')}
-                </div>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  data-testid="terminal-code-op-zip-compress"
-                  onClick={() => setCodeOperation('zip-compress')}
-                >
-                  <HugeiconsIcon icon={FolderArchiveIcon} strokeWidth={2} />
-                  {t('term.code_op_zip_compress')}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  data-testid="terminal-code-op-zip-extract"
-                  onClick={() => setCodeOperation('zip-extract')}
-                >
-                  <HugeiconsIcon icon={FolderArchiveIcon} strokeWidth={2} />
-                  {t('term.code_op_zip_extract')}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+                      className="cursor-pointer select-none rounded-sm border border-border/70 bg-muted/30 px-2 py-1 font-mono text-2xs text-foreground/85 transition-colors hover:border-primary/50 hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+                    >
+                      {p.label}
+                    </button>
+                  </TooltipLabel>
+                ))}
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        data-testid="terminal-code-ops-trigger"
+                      />
+                    }
+                  >
+                    <HugeiconsIcon
+                      icon={FolderArchiveIcon}
+                      strokeWidth={2}
+                      data-icon="inline-start"
+                    />
+                    {t('term.code_ops')}
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="w-80">
+                    <div className="px-2 py-1 text-2xs leading-relaxed text-muted-foreground">
+                      {t('term.code_ops_hint')}
+                    </div>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      data-testid="terminal-code-op-zip-compress"
+                      onClick={() => setCodeOperation('zip-compress')}
+                    >
+                      <HugeiconsIcon icon={FolderArchiveIcon} strokeWidth={2} />
+                      {t('term.code_op_zip_compress')}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      data-testid="terminal-code-op-zip-extract"
+                      onClick={() => setCodeOperation('zip-extract')}
+                    >
+                      <HugeiconsIcon icon={FolderArchiveIcon} strokeWidth={2} />
+                      {t('term.code_op_zip_extract')}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </>
+            )}
           </div>
         )}
 
@@ -2286,6 +2340,51 @@ export const TerminalView: React.FC<Props> = ({
                   </NativeSelect>
                 </div>
 
+                {terminalMode === 'command' ? (
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="terminal-backend-select"
+                      className="text-2xs font-medium text-muted-foreground"
+                    >
+                      {t('term.backend_label')}
+                    </label>
+                    <NativeSelect
+                      id="terminal-backend-select"
+                      size="sm"
+                      className="w-full font-mono"
+                      aria-label={t('term.backend_label')}
+                      data-testid="terminal-backend-select"
+                      value={backend}
+                      disabled={offlineCachedMode}
+                      onChange={(e) => {
+                        const nextBackend = e.target.value as CmdExecBackend;
+                        setBackend(nextBackend);
+                        onUpdatePreferencesRef.current?.({ backend: nextBackend });
+                      }}
+                    >
+                      <NativeSelectOption value="auto">{t('term.backend_auto')}</NativeSelectOption>
+                      <NativeSelectOption value="process_builder">
+                        {t('term.backend_process_builder')}
+                      </NativeSelectOption>
+                      <NativeSelectOption value="fork_and_exec">
+                        {t('term.backend_fork_and_exec')}
+                      </NativeSelectOption>
+                      <NativeSelectOption value="jna">{t('term.backend_jna')}</NativeSelectOption>
+                      <NativeSelectOption value="ffm">{t('term.backend_ffm')}</NativeSelectOption>
+                      <NativeSelectOption value="native_helper">
+                        {t('term.backend_native_helper')}
+                      </NativeSelectOption>
+                    </NativeSelect>
+                  </div>
+                ) : (
+                  <p
+                    className="text-2xs leading-relaxed text-muted-foreground"
+                    data-testid="terminal-pty-backend-note"
+                  >
+                    {t('term.pty_backend_note')}
+                  </p>
+                )}
+
                 <div className="flex flex-col gap-1">
                   <span
                     id="terminal-timeout-label"
@@ -2442,190 +2541,187 @@ export const TerminalView: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Flat Single-Surface Transcript Pane (zero nested cards) */}
-      <ScrollArea
-        className="min-h-0 flex-1 rounded-xl border border-border bg-card"
-        viewportRef={scrollRef}
-        viewportClassName="flex flex-col font-mono text-xs"
-        viewportProps={{ 'data-testid': 'terminal-transcript', role: 'log' }}
-        landmarks={landmarks}
-        searchMatches={searchMatches}
-      >
-        {historyLoading && entries.length === 0 ? (
-          <div className="flex flex-1 items-center justify-center p-8">
-            <Spinner className="size-4" />
-          </div>
-        ) : entries.length === 0 && !activeExecution ? (
-          <div className="flex flex-1 items-center justify-center p-4">
-            <EmptyState
-              size="page"
-              className="font-sans"
-              icon={{ name: offlineCachedMode ? 'offline' : 'terminal', tone: 'accent' }}
-              title={offlineCachedMode ? t('term.cached_empty_title') : t('term.empty_title')}
-              description={offlineCachedMode ? t('term.cached_empty_desc') : t('empty.term_desc')}
-              actions={
-                offlineCachedMode && onReconnect
-                  ? [
-                      {
-                        label: t('ws.reconnect'),
-                        onClick: onReconnect,
-                        variant: 'secondary',
-                        icon: RefreshIcon,
-                        busy: reconnecting,
-                      },
-                    ]
-                  : undefined
-              }
-            />
-          </div>
-        ) : displayedEntries.length === 0 && !activeExecution ? (
-          <div className="flex flex-1 items-center justify-center p-4">
-            <EmptyState
-              size="page"
-              announce
-              className="font-sans"
-              icon={{ name: 'search', tone: 'accent' }}
-              title={t('empty.term_no_match', { query: outputFilter.trim() })}
-              description={t('empty.term_filter_desc')}
-              actions={[
-                {
-                  label: t('empty.clear_filter'),
-                  onClick: () => setOutputFilter(''),
-                  variant: 'secondary',
-                },
-              ]}
-            />
-          </div>
-        ) : effectiveClearAnchor > 0 ? (
-          <>
-            {entriesBeforeClear.map(renderEntryBlock)}
-            <div
-              ref={currentScreenRef}
-              data-testid="terminal-current-screen"
-              className="flex shrink-0 flex-col"
-              style={{ minHeight: `${screenViewportHeight}px` }}
-            >
-              <div
-                data-testid="terminal-clear-divider"
-                className="flex shrink-0 items-center gap-2 border-b border-border/60 bg-muted/25 px-4 py-2 font-sans text-2xs text-muted-foreground select-none"
-              >
-                <span className="h-px flex-1 bg-border" />
-                <span>{t('term.clear_screen_divider')}</span>
-                <span className="h-px flex-1 bg-border" />
+      {terminalMode === 'pty' ? (
+        <div className="flex min-h-0 flex-1 flex-col gap-2">
+          {privilegeEnabled && <PrivilegeBar controller={privilegeController} embedded />}
+          <PtyTerminalPane
+            siteId={site.id}
+            shell={shell}
+            cwd={cwd}
+            disabled={offlineCachedMode || Boolean(site.archived_at)}
+            opsecEnabled={opsecEnabled}
+            opsecDisabling={opsecDisabling}
+            onDisableOpsec={() => disableOpsec(false)}
+          />
+        </div>
+      ) : (
+        <>
+          {/* Flat Single-Surface Transcript Pane (zero nested cards) */}
+          <ScrollArea
+            className="min-h-0 flex-1 rounded-xl border border-border bg-card"
+            viewportRef={scrollRef}
+            viewportClassName="flex flex-col font-mono text-xs"
+            viewportProps={{ 'data-testid': 'terminal-transcript', role: 'log' }}
+            landmarks={landmarks}
+            searchMatches={searchMatches}
+          >
+            {historyLoading && entries.length === 0 ? (
+              <div className="flex flex-1 items-center justify-center p-8">
+                <Spinner className="size-4" />
               </div>
-              {entriesAfterClear.map(renderEntryBlock)}
-              {renderActiveExecutionBlock()}
-            </div>
-          </>
-        ) : (
-          <>
-            {displayedEntries.map(renderEntryBlock)}
-            {renderActiveExecutionBlock()}
-          </>
-        )}
-      </ScrollArea>
-
-      <div
-        className="flex shrink-0 flex-col gap-2 rounded-2xl border border-border bg-card p-3"
-        data-testid="terminal-command-card"
-      >
-        {privilegeEnabled && <PrivilegeBar controller={privilegeController} embedded />}
-
-        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-2xs">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-            <div
-              className={cn(
-                'flex min-w-0 items-center gap-2',
-                editingCwd && !offlineCachedMode && 'flex-1'
-              )}
-              data-testid="terminal-prompt-context"
-              aria-label={promptContext}
-            >
-              {interactiveIdentity ? (
-                <>
-                  <TerminalIdentitySelector
-                    username={username}
-                    identity={identity}
-                    view={privilegeController.view}
-                    onIdentityChange={(next) =>
-                      void privilegeController.savePreferences({ command_identity: next })
-                    }
-                  />
-                  <span className="shrink-0">@</span>
-                </>
-              ) : (
-                promptUsername && <span className="shrink-0">{promptUsername}@</span>
-              )}
-              {editingCwd && !offlineCachedMode ? (
-                <form
-                  className="flex min-w-0 max-w-md flex-1 items-center gap-1"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    handleCommitCwdEdit();
-                  }}
+            ) : entries.length === 0 && !activeExecution ? (
+              <div className="flex flex-1 items-center justify-center p-4">
+                <EmptyState
+                  size="page"
+                  className="font-sans"
+                  icon={{ name: offlineCachedMode ? 'offline' : 'terminal', tone: 'accent' }}
+                  title={offlineCachedMode ? t('term.cached_empty_title') : t('term.empty_title')}
+                  description={
+                    offlineCachedMode ? t('term.cached_empty_desc') : t('empty.term_desc')
+                  }
+                  actions={
+                    offlineCachedMode && onReconnect
+                      ? [
+                          {
+                            label: t('ws.reconnect'),
+                            onClick: onReconnect,
+                            variant: 'secondary',
+                            icon: RefreshIcon,
+                            busy: reconnecting,
+                          },
+                        ]
+                      : undefined
+                  }
+                />
+              </div>
+            ) : displayedEntries.length === 0 && !activeExecution ? (
+              <div className="flex flex-1 items-center justify-center p-4">
+                <EmptyState
+                  size="page"
+                  announce
+                  className="font-sans"
+                  icon={{ name: 'search', tone: 'accent' }}
+                  title={t('empty.term_no_match', { query: outputFilter.trim() })}
+                  description={t('empty.term_filter_desc')}
+                  actions={[
+                    {
+                      label: t('empty.clear_filter'),
+                      onClick: () => setOutputFilter(''),
+                      variant: 'secondary',
+                    },
+                  ]}
+                />
+              </div>
+            ) : effectiveClearAnchor > 0 ? (
+              <>
+                {entriesBeforeClear.map(renderEntryBlock)}
+                <div
+                  ref={currentScreenRef}
+                  data-testid="terminal-current-screen"
+                  className="flex shrink-0 flex-col"
+                  style={{ minHeight: `${screenViewportHeight}px` }}
                 >
-                  <InputGroup size="sm" className="flex-1 bg-background">
-                    <InputGroupAddon align="inline-start">
-                      <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-4" />
-                    </InputGroupAddon>
-                    <InputGroupInput
-                      ref={cwdInputRef}
-                      aria-label={t('term.cwd_input_aria')}
-                      data-testid="terminal-cwd-input"
-                      className="font-mono text-xs"
-                      value={cwdDraft}
-                      onChange={(e) => setCwdDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Escape') {
-                          e.preventDefault();
-                          setEditingCwd(false);
-                        }
-                      }}
-                    />
-                    <InputGroupAddon align="inline-end" className="gap-1 pr-1">
-                      <InputGroupButton
-                        type="submit"
-                        size="icon-xs"
-                        aria-label={t('term.cwd_save')}
-                        data-testid="terminal-cwd-save"
-                        className="text-status-ok hover:text-status-ok"
-                      >
-                        <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="size-4" />
-                      </InputGroupButton>
-                      <InputGroupButton
-                        type="button"
-                        size="icon-xs"
-                        aria-label={t('term.cwd_cancel')}
-                        data-testid="terminal-cwd-cancel"
-                        onClick={() => setEditingCwd(false)}
-                      >
-                        <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-4" />
-                      </InputGroupButton>
-                    </InputGroupAddon>
-                  </InputGroup>
-                </form>
-              ) : offlineCachedMode && !cwd ? (
-                <span className="inline-flex h-6 max-w-64 items-center gap-1 rounded-sm px-1 font-mono text-2xs">
-                  <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-4 shrink-0" />
-                  <span className="truncate" data-testid="terminal-cwd">
-                    {cwdLabel}
-                  </span>
-                </span>
-              ) : (
-                <DropdownMenu>
-                  <TooltipLabel
-                    content={cwd.trim() ? cwd : t('term.default_cwd_title')}
-                    side="bottom"
+                  <div
+                    data-testid="terminal-clear-divider"
+                    className="flex shrink-0 items-center gap-2 border-b border-border/60 bg-muted/25 px-4 py-2 font-sans text-2xs text-muted-foreground select-none"
                   >
-                    <DropdownMenuTrigger
-                      render={
-                        <button
-                          type="button"
-                          data-testid="terminal-cwd-trigger"
-                          className="inline-flex h-6 max-w-64 shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1 font-mono text-2xs transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 data-popup-open:bg-muted/60"
-                        />
-                      }
+                    <span className="h-px flex-1 bg-border" />
+                    <span>{t('term.clear_screen_divider')}</span>
+                    <span className="h-px flex-1 bg-border" />
+                  </div>
+                  {entriesAfterClear.map(renderEntryBlock)}
+                  {renderActiveExecutionBlock()}
+                </div>
+              </>
+            ) : (
+              <>
+                {displayedEntries.map(renderEntryBlock)}
+                {renderActiveExecutionBlock()}
+              </>
+            )}
+          </ScrollArea>
+
+          <div
+            className="flex shrink-0 flex-col gap-2 rounded-2xl border border-border bg-card p-3"
+            data-testid="terminal-command-card"
+          >
+            {privilegeEnabled && <PrivilegeBar controller={privilegeController} embedded />}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-2xs">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                <div
+                  className={cn(
+                    'flex min-w-0 items-center gap-2',
+                    editingCwd && !offlineCachedMode && 'flex-1'
+                  )}
+                  data-testid="terminal-prompt-context"
+                  aria-label={promptContext}
+                >
+                  {interactiveIdentity ? (
+                    <>
+                      <TerminalIdentitySelector
+                        username={username}
+                        identity={identity}
+                        view={privilegeController.view}
+                        onIdentityChange={(next) =>
+                          void privilegeController.savePreferences({ command_identity: next })
+                        }
+                      />
+                      <span className="shrink-0">@</span>
+                    </>
+                  ) : (
+                    promptUsername && <span className="shrink-0">{promptUsername}@</span>
+                  )}
+                  {editingCwd && !offlineCachedMode ? (
+                    <form
+                      className="flex min-w-0 max-w-md flex-1 items-center gap-1"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        handleCommitCwdEdit();
+                      }}
                     >
+                      <InputGroup size="sm" className="flex-1 bg-background">
+                        <InputGroupAddon align="inline-start">
+                          <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-4" />
+                        </InputGroupAddon>
+                        <InputGroupInput
+                          ref={cwdInputRef}
+                          aria-label={t('term.cwd_input_aria')}
+                          data-testid="terminal-cwd-input"
+                          className="font-mono text-xs"
+                          value={cwdDraft}
+                          onChange={(e) => setCwdDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setEditingCwd(false);
+                            }
+                          }}
+                        />
+                        <InputGroupAddon align="inline-end" className="gap-1 pr-1">
+                          <InputGroupButton
+                            type="submit"
+                            size="icon-xs"
+                            aria-label={t('term.cwd_save')}
+                            data-testid="terminal-cwd-save"
+                            className="text-status-ok hover:text-status-ok"
+                          >
+                            <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="size-4" />
+                          </InputGroupButton>
+                          <InputGroupButton
+                            type="button"
+                            size="icon-xs"
+                            aria-label={t('term.cwd_cancel')}
+                            data-testid="terminal-cwd-cancel"
+                            onClick={() => setEditingCwd(false)}
+                          >
+                            <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-4" />
+                          </InputGroupButton>
+                        </InputGroupAddon>
+                      </InputGroup>
+                    </form>
+                  ) : offlineCachedMode && !cwd ? (
+                    <span className="inline-flex h-6 max-w-64 items-center gap-1 rounded-sm px-1 font-mono text-2xs">
                       <HugeiconsIcon
                         icon={Folder01Icon}
                         strokeWidth={2}
@@ -2634,162 +2730,200 @@ export const TerminalView: React.FC<Props> = ({
                       <span className="truncate" data-testid="terminal-cwd">
                         {cwdLabel}
                       </span>
-                      <HugeiconsIcon
-                        icon={ArrowDown01Icon}
-                        strokeWidth={2}
-                        className="size-3 shrink-0"
-                      />
-                    </DropdownMenuTrigger>
-                  </TooltipLabel>
-                  <DropdownMenuContent align="start" className="min-w-64">
-                    {!offlineCachedMode && (
-                      <DropdownMenuItem
-                        data-testid="terminal-cwd-edit"
-                        onClick={() => {
-                          setCwdDraft(cwd);
-                          setEditingCwd(true);
-                        }}
+                    </span>
+                  ) : (
+                    <DropdownMenu>
+                      <TooltipLabel
+                        content={cwd.trim() ? cwd : t('term.default_cwd_title')}
+                        side="bottom"
                       >
-                        <HugeiconsIcon icon={PencilEdit01Icon} strokeWidth={2} className="size-4" />
-                        {t('term.cwd_edit_action')}
-                      </DropdownMenuItem>
-                    )}
-                    {cwd && (
-                      <DropdownMenuItem
-                        data-testid="terminal-cwd-copy"
-                        onClick={() => {
-                          void copyText(cwd).then((ok) => {
-                            if (ok) pushToast(t('term.toast_copied_cwd'), 'success');
-                          });
-                          focusPromptAtEnd();
-                        }}
-                      >
-                        <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-4" />
-                        {t('term.cwd_copy')}
-                      </DropdownMenuItem>
-                    )}
-                    {cwd && onOpenPathInFiles && (
-                      <DropdownMenuItem
-                        data-testid="terminal-cwd-open"
-                        onClick={() => onOpenPathInFiles(cwd)}
-                      >
-                        <HugeiconsIcon icon={FolderOpenIcon} strokeWidth={2} className="size-4" />
-                        {t('term.open_cwd_in_files')}
-                      </DropdownMenuItem>
-                    )}
-                    {!offlineCachedMode && defaultCwd && cwd !== defaultCwd && (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem
-                          data-testid="terminal-cwd-reset"
-                          onClick={() => {
-                            setCwd(defaultCwd);
-                            onUpdatePreferencesRef.current?.({ cwd: '' });
-                            focusPromptAtEnd();
-                          }}
+                        <DropdownMenuTrigger
+                          render={
+                            <button
+                              type="button"
+                              data-testid="terminal-cwd-trigger"
+                              className="inline-flex h-6 max-w-64 shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1 font-mono text-2xs transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 data-popup-open:bg-muted/60"
+                            />
+                          }
                         >
-                          <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} className="size-4" />
-                          {t('term.cwd_reset_default')}
-                        </DropdownMenuItem>
-                      </>
-                    )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )}
+                          <HugeiconsIcon
+                            icon={Folder01Icon}
+                            strokeWidth={2}
+                            className="size-4 shrink-0"
+                          />
+                          <span className="truncate" data-testid="terminal-cwd">
+                            {cwdLabel}
+                          </span>
+                          <HugeiconsIcon
+                            icon={ArrowDown01Icon}
+                            strokeWidth={2}
+                            className="size-3 shrink-0"
+                          />
+                        </DropdownMenuTrigger>
+                      </TooltipLabel>
+                      <DropdownMenuContent align="start" className="min-w-64">
+                        {!offlineCachedMode && (
+                          <DropdownMenuItem
+                            data-testid="terminal-cwd-edit"
+                            onClick={() => {
+                              setCwdDraft(cwd);
+                              setEditingCwd(true);
+                            }}
+                          >
+                            <HugeiconsIcon
+                              icon={PencilEdit01Icon}
+                              strokeWidth={2}
+                              className="size-4"
+                            />
+                            {t('term.cwd_edit_action')}
+                          </DropdownMenuItem>
+                        )}
+                        {cwd && (
+                          <DropdownMenuItem
+                            data-testid="terminal-cwd-copy"
+                            onClick={() => {
+                              void copyText(cwd).then((ok) => {
+                                if (ok) pushToast(t('term.toast_copied_cwd'), 'success');
+                              });
+                              focusPromptAtEnd();
+                            }}
+                          >
+                            <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-4" />
+                            {t('term.cwd_copy')}
+                          </DropdownMenuItem>
+                        )}
+                        {cwd && onOpenPathInFiles && (
+                          <DropdownMenuItem
+                            data-testid="terminal-cwd-open"
+                            onClick={() => onOpenPathInFiles(cwd)}
+                          >
+                            <HugeiconsIcon
+                              icon={FolderOpenIcon}
+                              strokeWidth={2}
+                              className="size-4"
+                            />
+                            {t('term.open_cwd_in_files')}
+                          </DropdownMenuItem>
+                        )}
+                        {!offlineCachedMode && defaultCwd && cwd !== defaultCwd && (
+                          <>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              data-testid="terminal-cwd-reset"
+                              onClick={() => {
+                                setCwd(defaultCwd);
+                                onUpdatePreferencesRef.current?.({ cwd: '' });
+                                focusPromptAtEnd();
+                              }}
+                            >
+                              <HugeiconsIcon
+                                icon={RefreshIcon}
+                                strokeWidth={2}
+                                className="size-4"
+                              />
+                              {t('term.cwd_reset_default')}
+                            </DropdownMenuItem>
+                          </>
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
+                </div>
+
+                {offlineCachedMode && entries.length > 0 && (
+                  <span
+                    data-testid="terminal-cached-notice"
+                    className="ml-1 inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-status-warn/30 bg-status-warn/8 px-2 font-sans text-2xs font-medium text-status-warn"
+                  >
+                    <HugeiconsIcon icon={Database01Icon} strokeWidth={2} className="size-4" />
+                    <span className="tabular-nums">
+                      {t('term.cached_inline_count', { count: entries.length })}
+                    </span>
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 font-sans">
+                {!offlineCachedMode && (
+                  <span className="text-2xs text-muted-foreground">
+                    {t('term.prompt_hint_multiline')}
+                  </span>
+                )}
+              </div>
             </div>
 
-            {offlineCachedMode && entries.length > 0 && (
-              <span
-                data-testid="terminal-cached-notice"
-                className="ml-1 inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-status-warn/30 bg-status-warn/8 px-2 font-sans text-2xs font-medium text-status-warn"
+            <form
+              className="flex items-end gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleButtonClick(() => {
+                  void runCommand();
+                });
+              }}
+            >
+              <InputGroup
+                size="sm"
+                className="min-h-7 flex-1 items-start border-0 bg-background ring-1 ring-input ring-inset"
               >
-                <HugeiconsIcon icon={Database01Icon} strokeWidth={2} className="size-4" />
-                <span className="tabular-nums">
-                  {t('term.cached_inline_count', { count: entries.length })}
-                </span>
-              </span>
-            )}
+                <InputGroupAddon
+                  align="inline-start"
+                  className="pt-1 pl-3 font-mono leading-5 font-semibold text-primary"
+                >
+                  $
+                </InputGroupAddon>
+                <InputGroupTextarea
+                  ref={inputRef}
+                  rows={1}
+                  aria-label={t('term.cmd_input_aria')}
+                  className="min-h-7 py-1 font-mono text-xs leading-5"
+                  data-testid="terminal-cmd-input"
+                  value={cmdInput}
+                  onChange={(e) => setCmdInput(e.target.value)}
+                  onKeyDown={handleKeyDown}
+                  disabled={running || offlineCachedMode}
+                  placeholder={
+                    offlineCachedMode ? t('term.cached_input_placeholder') : t('term.placeholder')
+                  }
+                  // oxlint-disable-next-line jsx-a11y/no-autofocus -- non-modal terminal command input
+                  autoFocus={!offlineCachedMode}
+                />
+              </InputGroup>
+              {running && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  data-testid="terminal-abort-btn"
+                  onClick={handleAbortCommand}
+                >
+                  <HugeiconsIcon icon={StopIcon} strokeWidth={2} data-icon="inline-start" />
+                  {t('term.cancel')}
+                  <span className="ml-1 font-mono text-2xs opacity-85">{ABORT_SHORTCUT}</span>
+                </Button>
+              )}
+              <Button
+                type="submit"
+                size="sm"
+                data-testid="terminal-run-btn"
+                data-local-click-recovery="true"
+                disabled={offlineCachedMode || running || !cmdInput.trim()}
+                onMouseDown={preservePromptFocusOnMouseDown}
+                onMouseUp={(e) =>
+                  handleButtonMouseUp(e, () => {
+                    void runCommand();
+                  })
+                }
+              >
+                {showRunSpinner ? (
+                  <Spinner data-icon="inline-start" />
+                ) : (
+                  <HugeiconsIcon icon={PlayIcon} strokeWidth={2} data-icon="inline-start" />
+                )}
+                {t('term.run')}
+              </Button>
+            </form>
           </div>
-          <div className="flex flex-wrap items-center gap-2 font-sans">
-            {!offlineCachedMode && (
-              <span className="text-2xs text-muted-foreground">
-                {t('term.prompt_hint_multiline')}
-              </span>
-            )}
-          </div>
-        </div>
-
-        <form
-          className="flex items-end gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleButtonClick(() => {
-              void runCommand();
-            });
-          }}
-        >
-          <InputGroup
-            size="sm"
-            className="min-h-7 flex-1 items-start border-0 bg-background ring-1 ring-input ring-inset"
-          >
-            <InputGroupAddon
-              align="inline-start"
-              className="pt-1 pl-3 font-mono leading-5 font-semibold text-primary"
-            >
-              $
-            </InputGroupAddon>
-            <InputGroupTextarea
-              ref={inputRef}
-              rows={1}
-              aria-label={t('term.cmd_input_aria')}
-              className="min-h-7 py-1 font-mono text-xs leading-5"
-              data-testid="terminal-cmd-input"
-              value={cmdInput}
-              onChange={(e) => setCmdInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              disabled={running || offlineCachedMode}
-              placeholder={
-                offlineCachedMode ? t('term.cached_input_placeholder') : t('term.placeholder')
-              }
-              // oxlint-disable-next-line jsx-a11y/no-autofocus -- non-modal terminal command input
-              autoFocus={!offlineCachedMode}
-            />
-          </InputGroup>
-          {running && (
-            <Button
-              type="button"
-              size="sm"
-              variant="destructive"
-              data-testid="terminal-abort-btn"
-              onClick={handleAbortCommand}
-            >
-              <HugeiconsIcon icon={StopIcon} strokeWidth={2} data-icon="inline-start" />
-              {t('term.cancel')}
-              <span className="ml-1 font-mono text-2xs opacity-85">{ABORT_SHORTCUT}</span>
-            </Button>
-          )}
-          <Button
-            type="submit"
-            size="sm"
-            data-testid="terminal-run-btn"
-            data-local-click-recovery="true"
-            disabled={offlineCachedMode || running || !cmdInput.trim()}
-            onMouseDown={preservePromptFocusOnMouseDown}
-            onMouseUp={(e) =>
-              handleButtonMouseUp(e, () => {
-                void runCommand();
-              })
-            }
-          >
-            {showRunSpinner ? (
-              <Spinner data-icon="inline-start" />
-            ) : (
-              <HugeiconsIcon icon={PlayIcon} strokeWidth={2} data-icon="inline-start" />
-            )}
-            {t('term.run')}
-          </Button>
-        </form>
-      </div>
+        </>
+      )}
       <CodeOperationsDialog
         site={site}
         cwd={cwd}

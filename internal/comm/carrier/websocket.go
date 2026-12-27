@@ -102,6 +102,7 @@ func (c *WebSocketCarrier) dialRawWithSuite(ctx context.Context, suite envelope.
 		q := u.Query()
 		hdrs := http.Header{}
 		applyProfileGateHeadersAndQuery(hdrs, q, c.cfg)
+		applyStickyCookiesToHeader(hdrs, u, c.stack)
 		hdrs.Set(UpgradeAuthHeader, authVal)
 		u.RawQuery = q.Encode()
 
@@ -111,8 +112,13 @@ func (c *WebSocketCarrier) dialRawWithSuite(ctx context.Context, suite envelope.
 			HTTPClient: client,
 			HTTPHeader: hdrs,
 		})
-		if resp != nil && resp.Body != nil {
-			_ = resp.Body.Close()
+		if resp != nil {
+			if c.stack != nil && c.stack.StickyCookies() != nil {
+				c.stack.StickyCookies().ObserveResponse(u, resp)
+			}
+			if resp.Body != nil {
+				_ = resp.Body.Close()
+			}
 		}
 		if err == nil {
 			var onClose func()

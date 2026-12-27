@@ -85,6 +85,8 @@ import {
   validateIntegerRange,
 } from '@/lib/siteProxy';
 import type {
+  ReverseTunnelInput,
+  ReverseTunnelStatus,
   Site,
   TunnelMetricsSnapshot,
   TunnelProxyConfig,
@@ -115,6 +117,16 @@ interface TunnelSettingsDraft {
   global_max_streams: string;
   drain_timeout_s: string;
   auto_upgrade_site_proxy: boolean;
+}
+
+interface ReverseFormState {
+  name: string;
+  site_id: string;
+  remote_bind_host: string;
+  remote_bind_port: string;
+  local_target_host: string;
+  local_target_port: string;
+  enabled: boolean;
 }
 
 const SETTING_BOUNDS = {
@@ -187,6 +199,26 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
   const [deleteTarget, setDeleteTarget] = useState<TunnelProxyConfig | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  const [reverseTunnels, setReverseTunnels] = useState<ReverseTunnelStatus[]>([]);
+  const [reverseModalOpen, setReverseModalOpen] = useState(false);
+  const [reverseForm, setReverseForm] = useState<ReverseFormState>(() => ({
+    name: '',
+    site_id: '',
+    remote_bind_host: '0.0.0.0',
+    remote_bind_port: '0',
+    local_target_host: '127.0.0.1',
+    local_target_port: '8080',
+    enabled: true,
+  }));
+  const [reverseFormError, setReverseFormError] = useState('');
+  const [reverseSubmitting, setReverseSubmitting] = useState(false);
+  const [busyReverseIds, setBusyReverseIds] = useState<Set<string>>(() => new Set());
+  const busyReverseIdsRef = useRef<Set<string>>(new Set());
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+  const [deleteReverseTarget, setDeleteReverseTarget] = useState<ReverseTunnelStatus | null>(null);
+  const [deletingReverse, setDeletingReverse] = useState(false);
+
   const outletCandidates = useMemo(
     () => sites.filter((site) => supportsSiteProxyOutlet(site)),
     [sites]
@@ -204,14 +236,24 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
     if (showSpinner) setLoading(true);
     setLoadErrorRaw(null);
     try {
-      const [proxyList, loadedMetrics, loadedSettings] = await Promise.all([
+      let reverseError: unknown = null;
+      const [proxyList, loadedMetrics, loadedSettings, reverseList] = await Promise.all([
         api.listTunnelProxies(),
         api.getTunnelMetrics(),
         includeSettings ? api.getTunnelSettings() : Promise.resolve(null),
+        api.listReverseTunnels().catch((err: unknown) => {
+          reverseError = err;
+          return null;
+        }),
       ]);
       if (seq !== refreshSeqRef.current) return;
       setProxies(proxyList);
       setMetrics(loadedMetrics);
+      if (reverseList !== null) {
+        setReverseTunnels(reverseList);
+      } else if (reverseError !== null) {
+        pushToast(formatErrorHint(reverseError, localeRef.current), 'error', 4500);
+      }
       if (loadedSettings) {
         setSavedSettings(loadedSettings);
         setSettingsDraft(settingsToDraft(loadedSettings));
@@ -234,6 +276,116 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
     () => (loadErrorRaw ? classifyError(loadErrorRaw, locale) : null),
     [loadErrorRaw, locale]
   );
+
+  const openReverseCreateModal = () => {
+    setReverseForm({
+      name: '',
+      site_id: outletCandidates[0]?.id || '',
+      remote_bind_host: '0.0.0.0',
+      remote_bind_port: '0',
+      local_target_host: '127.0.0.1',
+      local_target_port: '8080',
+      enabled: true,
+    });
+    setReverseFormError('');
+    setReverseModalOpen(true);
+  };
+
+  const handleSubmitReverseTunnel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setReverseFormError('');
+    const remotePortRaw = reverseForm.remote_bind_port.trim();
+    const localPortRaw = reverseForm.local_target_port.trim();
+    if (!reverseForm.name.trim()) {
+      setReverseFormError(t('tunnel_proxies.reverse_name_required'));
+      return;
+    }
+    if (!reverseForm.site_id.trim()) {
+      setReverseFormError(t('tunnel_proxies.reverse_site_required'));
+      return;
+    }
+    if (!/^\d+$/.test(remotePortRaw)) {
+      setReverseFormError(t('tunnel_proxies.reverse_remote_port_error'));
+      return;
+    }
+    const remotePort = Number.parseInt(remotePortRaw, 10);
+    if (!Number.isFinite(remotePort) || remotePort < 0 || remotePort > 65535) {
+      setReverseFormError(t('tunnel_proxies.reverse_remote_port_error'));
+      return;
+    }
+    if (!reverseForm.local_target_host.trim()) {
+      setReverseFormError(t('tunnel_proxies.reverse_local_host_required'));
+      return;
+    }
+    if (!/^\d+$/.test(localPortRaw)) {
+      setReverseFormError(t('tunnel_proxies.reverse_local_port_error'));
+      return;
+    }
+    const localPort = Number.parseInt(localPortRaw, 10);
+    if (!Number.isFinite(localPort) || localPort < 1 || localPort > 65535) {
+      setReverseFormError(t('tunnel_proxies.reverse_local_port_error'));
+      return;
+    }
+    setReverseSubmitting(true);
+    try {
+      const payload: ReverseTunnelInput = {
+        name: reverseForm.name.trim(),
+        site_id: reverseForm.site_id.trim(),
+        remote_bind_host: reverseForm.remote_bind_host.trim() || '0.0.0.0',
+        remote_bind_port: remotePort,
+        local_target_host: reverseForm.local_target_host.trim(),
+        local_target_port: localPort,
+        enabled: reverseForm.enabled,
+      };
+      const created = await api.createReverseTunnel(payload);
+      setReverseModalOpen(false);
+      pushToast(t('tunnel_proxies.reverse_toast_created', { name: created.name }), 'success');
+      await refreshAll(false, false);
+    } catch (err) {
+      setReverseFormError(formatErrorHint(err, locale));
+    } finally {
+      setReverseSubmitting(false);
+    }
+  };
+
+  const handleToggleReverseRunning = async (rule: ReverseTunnelStatus) => {
+    if (busyReverseIdsRef.current.has(rule.id)) return;
+    busyReverseIdsRef.current.add(rule.id);
+    setBusyReverseIds(new Set(busyReverseIdsRef.current));
+    try {
+      if (rule.running) {
+        await api.stopReverseTunnel(rule.id);
+        pushToast(t('tunnel_proxies.reverse_toast_stopped', { name: rule.name }), 'success');
+      } else {
+        await api.startReverseTunnel(rule.id);
+        pushToast(t('tunnel_proxies.reverse_toast_started', { name: rule.name }), 'success');
+      }
+      await refreshAll(false, false);
+    } catch (err) {
+      pushToast(formatErrorHint(err, locale), 'error', 4500);
+    } finally {
+      busyReverseIdsRef.current.delete(rule.id);
+      setBusyReverseIds(new Set(busyReverseIdsRef.current));
+    }
+  };
+
+  const handleConfirmDeleteReverse = async () => {
+    if (!deleteReverseTarget) return;
+    setDeletingReverse(true);
+    try {
+      await api.deleteReverseTunnel(deleteReverseTarget.id);
+      pushToast(
+        t('tunnel_proxies.reverse_toast_deleted', { name: deleteReverseTarget.name }),
+        'success'
+      );
+      setDeleteReverseTarget(null);
+      await refreshAll(false, false);
+    } catch (err) {
+      pushToast(formatErrorHint(err, locale), 'error', 4500);
+    } finally {
+      setDeletingReverse(false);
+    }
+  };
 
   const openCreateModal = () => {
     setEditingProxy(null);
@@ -684,6 +836,13 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                         <span>{t('tunnel_proxies.auto_start_badge')}</span>
                       </Badge>
                     )}
+                    <Badge
+                      variant="info"
+                      className="font-mono text-3xs"
+                      data-testid={`tunnel-proxy-socks-caps-${proxy.id}`}
+                    >
+                      <span>{t('tunnel_proxies.socks5_caps_badge')}</span>
+                    </Badge>
                     {cipherLabel && (
                       <Badge variant="outline">
                         <span className="font-mono">{cipherLabel}</span>
@@ -854,6 +1013,129 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                     </TableCell>
                     <TableCell className="font-mono text-xs">
                       {[cipher, row.carrier_mode].filter(Boolean).join(' · ') || '—'}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        )}
+      </section>
+
+      {/* Reverse Port Forward section */}
+      <section
+        className="flex flex-col gap-3 rounded-3xl border border-border bg-card p-4"
+        data-testid="reverse-tunnels-section"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+              <HugeiconsIcon icon={Route01Icon} strokeWidth={2} className="size-4 text-primary" />
+              <span>{t('tunnel_proxies.reverse_title')}</span>
+            </div>
+            <p className="text-xs text-muted-foreground">{t('tunnel_proxies.reverse_subtitle')}</p>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            data-testid="reverse-tunnels-create-btn"
+            onClick={openReverseCreateModal}
+          >
+            <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />
+            <span>{t('tunnel_proxies.reverse_create_btn')}</span>
+          </Button>
+        </div>
+
+        {reverseTunnels.length === 0 ? (
+          <p className="text-xs text-muted-foreground">{t('tunnel_proxies.reverse_empty')}</p>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t('tunnel_proxies.reverse_col_name')}</TableHead>
+                <TableHead>{t('tunnel_proxies.reverse_col_site')}</TableHead>
+                <TableHead>{t('tunnel_proxies.reverse_col_remote_bind')}</TableHead>
+                <TableHead>{t('tunnel_proxies.reverse_col_local_target')}</TableHead>
+                <TableHead>{t('tunnel_proxies.reverse_col_stats')}</TableHead>
+                <TableHead>{t('tunnel_proxies.reverse_col_status')}</TableHead>
+                <TableHead>{t('sites.col_actions')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {reverseTunnels.map((rule) => {
+                const targetSite = siteById.get(rule.site_id);
+                const activeRemotePort =
+                  rule.running && rule.bound_port ? rule.bound_port : rule.remote_bind_port;
+                const ruleBusy = busyReverseIds.has(rule.id);
+                return (
+                  <TableRow key={rule.id} data-testid={`reverse-tunnel-row-${rule.id}`}>
+                    <TableCell className="font-medium">{rule.name}</TableCell>
+                    <TableCell className="text-xs">{targetSite?.name || rule.site_id}</TableCell>
+                    <TableCell className="font-mono text-xs">
+                      {formatListenAddress(rule.remote_bind_host || '0.0.0.0', activeRemotePort)}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">
+                      {formatListenAddress(rule.local_target_host, rule.local_target_port)}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs tabular-nums">
+                      {`${rule.active_conns} / ${rule.total_conns} · ${formatBytes(rule.bytes_in)} / ${formatBytes(rule.bytes_out)}`}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-col gap-1">
+                        <Badge
+                          variant={rule.running ? 'default' : 'secondary'}
+                          data-testid={`reverse-tunnel-status-${rule.id}`}
+                        >
+                          <span>
+                            {rule.running
+                              ? t('tunnel_proxies.status_running')
+                              : t('tunnel_proxies.status_stopped')}
+                          </span>
+                        </Badge>
+                        {rule.last_error && (
+                          <span className="font-mono text-3xs text-destructive">
+                            {rule.last_error}
+                          </span>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex items-center gap-1">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant={rule.running ? 'outline' : 'default'}
+                          disabled={ruleBusy}
+                          data-testid={`reverse-tunnel-toggle-${rule.id}`}
+                          onClick={() => void handleToggleReverseRunning(rule)}
+                        >
+                          {ruleBusy ? (
+                            <Spinner data-icon="inline-start" />
+                          ) : (
+                            <HugeiconsIcon
+                              icon={rule.running ? StopIcon : PlayIcon}
+                              strokeWidth={2}
+                              data-icon="inline-start"
+                            />
+                          )}
+                          <span>
+                            {rule.running
+                              ? t('tunnel_proxies.stop_btn')
+                              : t('tunnel_proxies.start_btn')}
+                          </span>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={t('common.delete')}
+                          disabled={ruleBusy}
+                          data-testid={`reverse-tunnel-delete-${rule.id}`}
+                          onClick={() => setDeleteReverseTarget(rule)}
+                        >
+                          <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 );
@@ -1504,6 +1786,198 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
               }}
             >
               {deleting && <Spinner data-icon="inline-start" />}
+              {t('common.delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Create Reverse Port Forward modal */}
+      <Dialog
+        open={reverseModalOpen}
+        onOpenChange={(nextOpen) => {
+          if (!reverseSubmitting) setReverseModalOpen(nextOpen);
+        }}
+      >
+        <DialogContent className="sm:max-w-lg" data-testid="reverse-tunnel-modal">
+          <DialogHeader>
+            <DialogTitle>{t('tunnel_proxies.reverse_modal_title')}</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={(e) => void handleSubmitReverseTunnel(e)} className="flex flex-col gap-4">
+            {reverseFormError && (
+              <Alert variant="destructive">
+                <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+                <AlertDescription>{reverseFormError}</AlertDescription>
+              </Alert>
+            )}
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="reverse-tunnel-name">
+                  {t('tunnel_proxies.reverse_col_name')}
+                </FieldLabel>
+                <Input
+                  id="reverse-tunnel-name"
+                  size="sm"
+                  data-testid="reverse-tunnel-name-input"
+                  value={reverseForm.name}
+                  onChange={(e) => setReverseForm((p) => ({ ...p, name: e.target.value }))}
+                  placeholder={t('tunnel_proxies.reverse_name_ph')}
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="reverse-tunnel-site">
+                  {t('tunnel_proxies.reverse_col_site')}
+                </FieldLabel>
+                <NativeSelect
+                  id="reverse-tunnel-site"
+                  size="sm"
+                  className="w-full"
+                  data-testid="reverse-tunnel-site-select"
+                  value={reverseForm.site_id}
+                  onChange={(e) => setReverseForm((p) => ({ ...p, site_id: e.target.value }))}
+                >
+                  {outletCandidates.length === 0 ? (
+                    <NativeSelectOption value="">
+                      {t('tunnel_proxies.field_outlet_empty')}
+                    </NativeSelectOption>
+                  ) : (
+                    outletCandidates.map((site) => (
+                      <NativeSelectOption key={site.id} value={site.id}>
+                        {site.name} ({site.runtime})
+                      </NativeSelectOption>
+                    ))
+                  )}
+                </NativeSelect>
+              </Field>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="reverse-bind-host">
+                    {t('tunnel_proxies.reverse_bind_host')}
+                  </FieldLabel>
+                  <Input
+                    id="reverse-bind-host"
+                    size="sm"
+                    className="font-mono"
+                    value={reverseForm.remote_bind_host}
+                    onChange={(e) =>
+                      setReverseForm((p) => ({ ...p, remote_bind_host: e.target.value }))
+                    }
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="reverse-bind-port">
+                    {t('tunnel_proxies.reverse_bind_port')}
+                  </FieldLabel>
+                  <Input
+                    id="reverse-bind-port"
+                    size="sm"
+                    type="number"
+                    min={0}
+                    max={65535}
+                    className="font-mono"
+                    value={reverseForm.remote_bind_port}
+                    onChange={(e) =>
+                      setReverseForm((p) => ({ ...p, remote_bind_port: e.target.value }))
+                    }
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="reverse-local-host">
+                    {t('tunnel_proxies.reverse_local_host')}
+                  </FieldLabel>
+                  <Input
+                    id="reverse-local-host"
+                    size="sm"
+                    className="font-mono"
+                    value={reverseForm.local_target_host}
+                    onChange={(e) =>
+                      setReverseForm((p) => ({ ...p, local_target_host: e.target.value }))
+                    }
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="reverse-local-port">
+                    {t('tunnel_proxies.reverse_local_port')}
+                  </FieldLabel>
+                  <Input
+                    id="reverse-local-port"
+                    size="sm"
+                    type="number"
+                    min={1}
+                    max={65535}
+                    className="font-mono"
+                    value={reverseForm.local_target_port}
+                    onChange={(e) =>
+                      setReverseForm((p) => ({ ...p, local_target_port: e.target.value }))
+                    }
+                  />
+                </Field>
+              </div>
+              <Field orientation="horizontal">
+                <Checkbox
+                  id="reverse-tunnel-enabled"
+                  checked={reverseForm.enabled}
+                  onCheckedChange={(checked) => setReverseForm((p) => ({ ...p, enabled: checked }))}
+                />
+                <FieldLabel htmlFor="reverse-tunnel-enabled" className="font-normal">
+                  {t('tunnel_proxies.reverse_enabled_label')}
+                </FieldLabel>
+              </Field>
+            </FieldGroup>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={reverseSubmitting}
+                onClick={() => setReverseModalOpen(false)}
+              >
+                {t('common.cancel')}
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={reverseSubmitting || outletCandidates.length === 0}
+                data-testid="reverse-tunnel-submit-btn"
+              >
+                {reverseSubmitting && <Spinner data-icon="inline-start" />}
+                <span>{t('common.create')}</span>
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Reverse Port Forward confirmation */}
+      <AlertDialog
+        open={Boolean(deleteReverseTarget)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !deletingReverse) setDeleteReverseTarget(null);
+        }}
+      >
+        <AlertDialogContent data-testid="delete-reverse-tunnel-modal">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('tunnel_proxies.reverse_delete_title', {
+                name: deleteReverseTarget?.name || '',
+              })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('tunnel_proxies.reverse_delete_desc')}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deletingReverse}>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={deletingReverse}
+              data-testid="confirm-delete-reverse-tunnel-btn"
+              onClick={(e) => {
+                e.preventDefault();
+                void handleConfirmDeleteReverse();
+              }}
+            >
+              {deletingReverse && <Spinner data-icon="inline-start" />}
               {t('common.delete')}
             </AlertDialogAction>
           </AlertDialogFooter>

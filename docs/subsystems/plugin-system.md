@@ -47,9 +47,15 @@
 
 ## 4. 内部插件族隔离
 
-`dotnet.container` 由 `dotnet.container.probe`、`dotnet.container.aspnet_framework`、`dotnet.container.mvc` 与 `dotnet.container.aspnet_core` 四个内部层插件组成，各层提供 `net35-universal` 与 `net8-universal` 变体。公共插件列表只展示 `dotnet.container` 能力名，内部层插件不会出现在 `plugins[]` 中。控制面会拒绝通过通用插件加载、卸载、预置或执行入口直接使用 `dotnet.container` 插件族及任一内部层，读写入口固定为站点的 `.NET 容器` WebAPI、MCP 工具与工作台视图。
+- **`dotnet.container`**：由 `dotnet.container.probe`、`dotnet.container.aspnet_framework`、`dotnet.container.mvc` 与 `dotnet.container.aspnet_core` 四个内部层插件组成，各层提供 `net35-universal` 与 `net8-universal` 变体。公共插件列表只展示 `dotnet.container` 能力名，内部层插件不会出现在 `plugins[]` 中。控制面会拒绝通过通用插件加载、卸载、预置或执行入口直接使用 `dotnet.container` 插件族及任一内部层，读写入口固定为站点的 `.NET 容器` WebAPI、MCP 工具与工作台视图。详细契约见 [.NET 容器组件管理](dotnet-container.md)。
+- **`java.container` 分拆插件族**：按中间件与框架拆分为单类 Java 1.5（major `49`）内部插件并由 [`javacontainer.go`](../../internal/javacontainer/javacontainer.go) 统一路由（拒绝通用插件 API 直接装载或执行）。除基础 Servlet/Spring/WebFlux/Netty/Agent 探测层外，新增 4 个独立扩展容器插件：
+  - [`TomcatExtContainerPlugin.java`](../../plugins/java_container/java/TomcatExtContainerPlugin.java)（变体 `java5-tomcat-ext`，内部 ID `java.container.tomcat_ext`，覆盖 Tomcat Upgrade 等扩展组件）；
+  - [`JettyExtContainerPlugin.java`](../../plugins/java_container/java/JettyExtContainerPlugin.java)（变体 `java5-jetty-ext`，内部 ID `java.container.jetty_ext`，覆盖 Jetty Handler 等扩展组件）；
+  - [`JavaRpcContainerPlugin.java`](../../plugins/java_container/java/JavaRpcContainerPlugin.java)（变体 `java5-rpc`，内部 ID `java.container.rpc`，覆盖 Dubbo Filter、Triple Service、gRPC Interceptor/Service）；
+  - [`JavaSchedulerContainerPlugin.java`](../../plugins/java_container/java/JavaSchedulerContainerPlugin.java)（变体 `java5-scheduler`，内部 ID `java.container.scheduler`，覆盖 XXL-JOB Handler 与 Quartz Job）。
+- **`priv.core` 内部提权运行时（含 Java Windows 变体）**：[`variants.go`](../../internal/assets/variants.go) 为 `priv.core` 提供三个 Windows 专属变体——Java 基线变体 `java5-windows`（[`PrivCorePlugin.java`](../../plugins/priv_core/java/PrivCorePlugin.java)，bytecode major `49`，单顶层类，经持久化 RTHP v2 协议拉起暂存的 `native_helper.exe` 的 `HLP_MODE_PRIV_BROKER` 模式 `6`）以及 .NET 变体 `net35-universal` 与 `net8-windows`。`priv.core` 同样受内部插件隔离保护，仅可通过 `/api/sites/{id}/privilege/*`、MCP `elevate_site`/`unelevate_site` 与站点提权面板访问。
 
-该隔离保证容器探测与变更始终经过专用的四层聚合、权限、OPSEC、活动连接器保护与历史记录流程。详细契约见 [.NET 容器组件管理](dotnet-container.md)。
+该隔离保证容器探测、组件变更与提权代理始终经过专用的聚合、权限、OPSEC、活动连接器保护与历史记录流程。
 
 ## 5. HTTP 文件下载（`net.http_download`）
 
@@ -167,3 +173,17 @@ WebAPI `plugins/exec`、MCP `exec_plugin` 与 MCP `capture_desktop` 统一映射
 结果卡将内联 `image_base64` 解码为 Blob 并创建临时对象 URL，卸载时释放。未内联结果通过文件下载接口加载预览。文件交付动作包含保存到本地桌面、下载到工作区、浏览器下载、打开所在目录、删除目标文件与明文复制。目标文件在用户触发删除前保留。中英文文案由 `frontend/src/lib/i18n/en.ts` 与 `zh.ts` 维护，并通过 `pnpm --dir frontend run check:i18n` 校验。
 
 截图 PNG、Base64、路径、显示器与 DPI 元数据、错误原文、运行日志、请求响应与历史记录均按全可见策略以明文保存、显示、返回和复制，不执行脱敏、遮盖、占位符替换、剪贴板清理或外部秘密库隔离。
+
+## 7. Linux 提权与逃逸审计（`linux.priv_audit`）
+
+`linux.priv_audit` v1.0.0（变体 `java5-linux`，源文件 [`LinuxPrivAuditPlugin.java`](../../plugins/linux_priv_audit/java/LinuxPrivAuditPlugin.java)，Java 1.5 / bytecode major `49`，限定 `OSFamilies=["linux"]`）是面向 Linux Java 站点的纯 Java 只读提权与容器逃逸态势审计插件，检查 `/proc/self/status`、挂载表与 `mountinfo`、SUID/SGID 二进制、进程与文件 Capabilities、`/etc/sudoers`、可写路径、计划任务与 systemd 单元、容器套接字/cgroup、Kubernetes ServiceAccount/RBAC 以及云厂商 IMDS 端点。
+
+- **控制面与持久化**：服务入口位于 [`linux_audit.go`](../../internal/app/linux_audit.go)，前置校验 Java 运行时与 Linux 平台（非 Java 返回 `unsupported_runtime`，非 Linux 返回 `unsupported_platform`），审计报告持久化至 SQLite `linux_priv_audit_history` 表；WebAPI 暴露 `POST /api/sites/{id}/linux-audit` 与 `GET /api/sites/{id}/linux-audit/history`。
+- **MCP 与 OPSEC**：MCP 工具 `linux_priv_audit` 要求站点级 `priv:read` 授权，支持按项筛选与可选 K8s API / Cloud IMDS 探测参数；WebAPI 与 MCP 统一映射至 OPSEC 操作 `linux.priv_audit`（`NoOpsec: true`）。所有凭据、令牌、证书、sudoers 与 IMDS 响应按全可见策略以明文存储和返回。
+
+## 8. 交互式 PTY 终端（`cmd.pty`）
+
+交互式 PTY 终端（`cmd.pty`）基于 NNEP/4.0 多路复用流 [`StreamTargetPTY`](../../internal/comm/mux/protocol.go)（`0x02`）在目标端拉起持久化交互式 PTY/Shell 子进程并双向流式传输终端输入、输出与窗口尺寸变更帧，会话管理位于 [`terminal_pty.go`](../../internal/app/terminal_pty.go)：
+
+- **WebAPI 与会话生命周期**：[`routes.go`](../../internal/webapi/routes.go) 暴露 `GET /api/sites/{id}/terminal/pty`（WebSocket 升级与双向终端 I/O，支持连接内联 `resize` 帧）、`POST /api/sites/{id}/terminal/pty/{ptyId}/resize` 与 `DELETE /api/sites/{id}/terminal/pty/{ptyId}`；站点删除（`DeleteSite`）时自动关闭该站点的全部活跃 PTY 会话。
+- **审计与 OPSEC**：所有 PTY 建链、窗口调整与关闭均记录 `cmd.pty` 活动审计并受 OPSEC 操作 [`OperationCmdPTY`](../../internal/opsec/opsec.go)（`cmd.pty`，`NoOpsec: true`）门控。

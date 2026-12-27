@@ -82,6 +82,8 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
     private volatile String platformId;
     private volatile String jnaVersion;
     private volatile String stagingDirPath;
+    private volatile String loadMethod;
+    private volatile boolean noexecBypassed;
     private volatile File extractDir;
     private volatile JavaCodeExecJnaAdapterPlugin jnaLoader;
     private volatile Class clsNative;
@@ -113,6 +115,8 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
         this.platformId = "";
         this.jnaVersion = "";
         this.stagingDirPath = "";
+        this.loadMethod = "";
+        this.noexecBypassed = false;
         this.wcharSize = 2;
         this.pointerSize = 8;
     }
@@ -331,6 +335,9 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
         out.put("jna_version", jnaVersion);
         out.put("platform_id", platformId);
         out.put("staging_dir", stagingDirPath);
+        out.put("load_method", loadMethod);
+        out.put("noexec_bypassed", noexecBypassed ? "1" : "0");
+        out.put("ffm_available", isFfmNativeAccessAvailable() ? "1" : "0");
         out.put("extract_dir", extractDir != null ? extractDir.getPath() : "");
         out.put("library_count", String.valueOf(libCnt));
         out.put("function_count", String.valueOf(fnCnt));
@@ -357,7 +364,7 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
                     host.equals(new Object[]{"take_upload", uploadId, new Object[1]});
                 } catch (Throwable ignored) {}
             }
-            if (restricted) {
+            if (restricted && !"memfd".equals(this.loadMethod)) {
                 if (reqStaging.length() > 0 && canonicalizeWithinAllowedRoots(reqStaging, allowedRootsRaw) == null) {
                     setErr(out, "path_not_allowed", "staging_dir outside allowed_roots: " + reqStaging);
                     return;
@@ -368,7 +375,7 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
                     return;
                 }
             }
-            if (reqStaging.length() > 0 && extractDir != null) {
+            if (reqStaging.length() > 0 && extractDir != null && !"memfd".equals(this.loadMethod)) {
                 String reqBase = canonicalizePath(reqStaging);
                 String curPath = canonicalizePath(extractDir.getPath());
                 if (reqBase == null || curPath == null || !pathWithinRoot(curPath, reqBase)) {
@@ -398,7 +405,10 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
             return;
         }
 
-        String staging;
+        String loadMode = argString(args, "memory_load_mode", "auto").trim().toLowerCase(Locale.ENGLISH);
+        if (loadMode.length() == 0) loadMode = "auto";
+
+        String staging = "";
         if (restricted) {
             if (reqStaging.length() > 0) {
                 String canon = canonicalizeWithinAllowedRoots(reqStaging, allowedRootsRaw);
@@ -409,26 +419,16 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
                 staging = canon;
             } else {
                 File selected = selectAllowedRootStaging(allowedRootsRaw);
-                if (selected == null) {
+                if (selected == null && !"auto".equals(loadMode) && !"memfd".equals(loadMode)) {
                     setErr(out, "path_not_allowed", "no valid staging directory within allowed_roots");
                     return;
                 }
-                staging = selected.getPath();
+                if (selected != null) staging = selected.getPath();
             }
         } else {
             String rawStaging = reqStaging.length() > 0 ? reqStaging : System.getProperty("java.io.tmpdir", "");
             String canon = canonicalizePath(rawStaging);
             staging = canon != null ? canon : rawStaging;
-        }
-
-        File stagingDir = new File(staging);
-        if (!stagingDir.isDirectory() || !probeWritable(stagingDir)) {
-            setErr(out, "staging_not_writable", "staging directory is not writable: " + staging);
-            return;
-        }
-        if (isLinuxNoExec(stagingDir)) {
-            setErr(out, "staging_noexec", "staging directory is mounted noexec: " + staging);
-            return;
         }
 
         String hostId = "host";
@@ -490,39 +490,81 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
             return;
         }
 
-        File dir = new File(stagingDir, "jna-" + hostId + "-" + randomHex(3));
-        if (!dir.mkdirs() && !dir.isDirectory()) {
-            setErr(out, "staging_not_writable", "cannot create JNA extract dir: " + dir.getPath());
-            return;
+        String normOs = normalizeOs(System.getProperty("os.name", ""));
+        int memfdFd = -1;
+        boolean usedMemfd = false;
+        boolean bypassedNoExec = false;
+        File stagingDir = staging.length() > 0 ? new File(staging) : null;
+        if ("linux".equals(normOs) && ("memfd".equals(loadMode) || "auto".equals(loadMode))) {
+            memfdFd = createJnaMemfd(host, nativeBytes);
+            if (memfdFd >= 0) {
+                usedMemfd = true;
+                bypassedNoExec = stagingDir != null && isLinuxNoExec(stagingDir);
+                byte[] origNativeCls = (byte[]) classes.get("com.sun.jna.Native");
+                if (origNativeCls != null) {
+                    classes.put("com.sun.jna.Native", patchNativeClassSkipDispatch(origNativeCls));
+                }
+                classes.put("com.sun.jna.MemfdLoader", buildMemfdLoaderClassBytes());
+            } else if ("memfd".equals(loadMode)) {
+                setErr(out, "memfd_syscall_unavailable", "memfd_create requires FFM (JDK 22+ with --enable-native-access) on Linux");
+                return;
+            }
         }
-        String canonExtract = canonicalizePath(dir.getPath());
-        if (canonExtract != null) {
-            dir = new File(canonExtract);
-        }
-        File nativeFile = new File(dir, nativeFileName);
-        FileOutputStream fos = new FileOutputStream(nativeFile);
-        try {
-            fos.write(nativeBytes);
-        } finally {
-            fos.close();
-        }
-        try {
-            Method m = File.class.getMethod("setExecutable", new Class[]{Boolean.TYPE, Boolean.TYPE});
-            m.invoke(nativeFile, new Object[]{Boolean.TRUE, Boolean.TRUE});
-        } catch (Throwable ignored) {}
 
-        if (host != null) {
-            try { host.equals(new Object[]{"register_temp_dir", dir}); } catch (Throwable ignored) {}
+        File dir = null;
+        if (!usedMemfd) {
+            if (stagingDir == null || !stagingDir.isDirectory() || !probeWritable(stagingDir)) {
+                setErr(out, "staging_not_writable", "staging directory is not writable: " + staging);
+                return;
+            }
+            if (isLinuxNoExec(stagingDir)) {
+                setErr(out, "staging_noexec", "staging directory is mounted noexec: " + staging);
+                return;
+            }
+            dir = new File(stagingDir, "jna-" + hostId + "-" + randomHex(3));
+            if (!dir.mkdirs() && !dir.isDirectory()) {
+                setErr(out, "staging_not_writable", "cannot create JNA extract dir: " + dir.getPath());
+                return;
+            }
+            String canonExtract = canonicalizePath(dir.getPath());
+            if (canonExtract != null) {
+                dir = new File(canonExtract);
+            }
+            File nativeFile = new File(dir, nativeFileName);
+            FileOutputStream fos = new FileOutputStream(nativeFile);
+            try {
+                fos.write(nativeBytes);
+            } finally {
+                fos.close();
+            }
+            try {
+                Method m = File.class.getMethod("setExecutable", new Class[]{Boolean.TYPE, Boolean.TYPE});
+                m.invoke(nativeFile, new Object[]{Boolean.TRUE, Boolean.TRUE});
+            } catch (Throwable ignored) {}
+
+            if (host != null) {
+                try { host.equals(new Object[]{"register_temp_dir", dir}); } catch (Throwable ignored) {}
+            }
         }
 
         JavaCodeExecJnaAdapterPlugin loader = new JavaCodeExecJnaAdapterPlugin(JavaCodeExecJnaAdapterPlugin.class.getClassLoader(), classes, resources);
         String prevBootPath = System.getProperty("jna.boot.library.path");
         String prevTmpDir = System.getProperty("jna.tmpdir");
         String prevNoUnpack = System.getProperty("jna.nounpack");
+        String prevDispPath = System.getProperty("jnidispatch.path");
+        String prevLoaded = System.getProperty("jna.loaded");
         try {
-            System.setProperty("jna.boot.library.path", dir.getPath());
-            System.setProperty("jna.tmpdir", dir.getPath());
-            System.setProperty("jna.nounpack", "true");
+            if (usedMemfd) {
+                String fdPath = "/proc/self/fd/" + memfdFd;
+                System.setProperty("jnidispatch.path", fdPath);
+                System.setProperty("jna.loaded", "true");
+                Class memfdLoaderCls = Class.forName("com.sun.jna.MemfdLoader", true, loader);
+                memfdLoaderCls.getMethod("load", new Class[]{String.class}).invoke(null, new Object[]{fdPath});
+            } else {
+                System.setProperty("jna.boot.library.path", dir.getPath());
+                System.setProperty("jna.tmpdir", dir.getPath());
+                System.setProperty("jna.nounpack", "true");
+            }
 
             Class nCls = Class.forName("com.sun.jna.Native", true, loader);
             Class nlCls = Class.forName("com.sun.jna.NativeLibrary", true, loader);
@@ -563,9 +605,11 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
             this.pointerSize = detectedPtrSize;
             this.wcharSize = detectedWcharSize;
             this.extractDir = dir;
-            this.stagingDirPath = stagingDir.getPath();
+            this.stagingDirPath = stagingDir != null ? stagingDir.getPath() : "";
             this.platformId = detectedPlatform;
             this.jnaVersion = ver;
+            this.loadMethod = usedMemfd ? "memfd" : "disk";
+            this.noexecBypassed = bypassedNoExec;
             this.installed = true;
 
             if (host != null) {
@@ -573,19 +617,26 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
                 meta.put("status", "installed");
                 meta.put("jna_version", ver);
                 meta.put("platform_id", detectedPlatform);
+                meta.put("load_method", this.loadMethod);
                 host.equals(new Object[]{"tool_register", "jna", this, meta});
             }
             fillStatus(out);
+            if (usedMemfd) out.put("memfd_fd", String.valueOf(memfdFd));
             out.put("already_installed", "0");
         } catch (Throwable t) {
-            deleteRecursive(dir);
+            if (dir != null) deleteRecursive(dir);
             Throwable cause = t instanceof InvocationTargetException && ((InvocationTargetException) t).getCause() != null
                     ? ((InvocationTargetException) t).getCause() : t;
             setErr(out, "jna_install_failed", cause.getClass().getName() + ": " + String.valueOf(cause.getMessage()));
         } finally {
+            if (memfdFd >= 0) closeJnaMemfd(host, memfdFd);
             restoreProp("jna.boot.library.path", prevBootPath);
             restoreProp("jna.tmpdir", prevTmpDir);
             restoreProp("jna.nounpack", prevNoUnpack);
+            if (usedMemfd) {
+                restoreProp("jnidispatch.path", prevDispPath);
+                restoreProp("jna.loaded", prevLoaded);
+            }
         }
     }
 
@@ -2123,6 +2174,306 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
         if (!f.delete()) {
             try { f.deleteOnExit(); } catch (Throwable ignored) {}
         }
+    }
+
+    private static int createJnaMemfd(Object host, byte[] data) {
+        if (data == null || data.length == 0) return -1;
+        if (host != null) {
+            try {
+                Map ffmArgs = new LinkedHashMap();
+                ffmArgs.put("tool_id", "ffm");
+                ffmArgs.put("tool_action", "create_memfd");
+                Map callArgs = new LinkedHashMap();
+                callArgs.put("bytes", data);
+                callArgs.put("name", "jnidispatch");
+                callArgs.put("cloexec", "1");
+                ffmArgs.put("call_args", callArgs);
+                Map ffmOut = new LinkedHashMap();
+                if (host.equals(new Object[]{"tools", "invoke", ffmArgs, ffmOut}) && "1".equals(argString(ffmOut, "ok", "0"))) {
+                    int fd = -1;
+                    try { fd = Integer.parseInt(argString(ffmOut, "fd", "-1").trim()); } catch (Throwable ignored) {}
+                    if (fd >= 0) return fd;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return createMemfdViaFfm(data);
+    }
+
+    private static void closeJnaMemfd(Object host, int fd) {
+        if (fd < 0) return;
+        if (host != null) {
+            try {
+                Map ffmArgs = new LinkedHashMap();
+                ffmArgs.put("tool_id", "ffm");
+                ffmArgs.put("tool_action", "close_fd");
+                Map callArgs = new LinkedHashMap();
+                callArgs.put("fd", String.valueOf(fd));
+                ffmArgs.put("call_args", callArgs);
+                Map ffmOut = new LinkedHashMap();
+                if (host.equals(new Object[]{"tools", "invoke", ffmArgs, ffmOut}) && "1".equals(argString(ffmOut, "ok", "0"))) {
+                    return;
+                }
+            } catch (Throwable ignored) {}
+        }
+        closeFdViaFfm(fd);
+    }
+
+    private static boolean isFfmNativeAccessAvailable() {
+        try {
+            String ver = System.getProperty("java.specification.version", "");
+            if (ver.startsWith("1.")) ver = ver.substring(2);
+            int dot = ver.indexOf('.');
+            if (dot > 0) ver = ver.substring(0, dot);
+            if (Integer.parseInt(ver.trim()) < 22) return false;
+            Class linkerCls = Class.forName("java.lang.foreign.Linker");
+            linkerCls.getMethod("nativeLinker", new Class[0]).invoke(null, new Object[0]);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static int createMemfdViaFfm(byte[] data) {
+        if (!isFfmNativeAccessAvailable()) return -1;
+        Object arena = null;
+        try {
+            Class linkerCls = Class.forName("java.lang.foreign.Linker");
+            Class slCls = Class.forName("java.lang.foreign.SymbolLookup");
+            Class fdCls = Class.forName("java.lang.foreign.FunctionDescriptor");
+            Class vlCls = Class.forName("java.lang.foreign.ValueLayout");
+            Class mlCls = Class.forName("java.lang.foreign.MemoryLayout");
+            Class msCls = Class.forName("java.lang.foreign.MemorySegment");
+            Class arenaCls = Class.forName("java.lang.foreign.Arena");
+            Class allocCls = Class.forName("java.lang.foreign.SegmentAllocator");
+            Class optCls = Class.forName("java.lang.foreign.Linker$Option");
+            Class mhCls = Class.forName("java.lang.invoke.MethodHandle");
+            Class optOptCls = Class.forName("java.util.Optional");
+            Class ofByteCls = Class.forName("java.lang.foreign.ValueLayout$OfByte");
+
+            Object linker = linkerCls.getMethod("nativeLinker", new Class[0]).invoke(null, new Object[0]);
+            Object defLookup = linkerCls.getMethod("defaultLookup", new Class[0]).invoke(linker, new Object[0]);
+            Method findM = slCls.getMethod("find", new Class[]{String.class});
+            Method isPres = optOptCls.getMethod("isPresent", new Class[0]);
+            Method getM = optOptCls.getMethod("get", new Class[0]);
+            Object emptyOpts = Array.newInstance(optCls, 0);
+            Method downcallM = linkerCls.getMethod("downcallHandle", new Class[]{msCls, fdCls, emptyOpts.getClass()});
+            Method invokeM = mhCls.getMethod("invokeWithArguments", new Class[]{Object[].class});
+
+            Object ptrLayout = vlCls.getField("ADDRESS").get(null);
+            Object i32Layout = vlCls.getField("JAVA_INT").get(null);
+            Object i64Layout = vlCls.getField("JAVA_LONG").get(null);
+            Object byteLayout = vlCls.getField("JAVA_BYTE").get(null);
+
+            arena = arenaCls.getMethod("ofConfined", new Class[0]).invoke(null, new Object[0]);
+            Object nameSeg = allocCls.getMethod("allocateFrom", new Class[]{String.class}).invoke(arena, new Object[]{"jnidispatch"});
+            int fd = -1;
+            Object memfdOpt = findM.invoke(defLookup, new Object[]{"memfd_create"});
+            if (Boolean.TRUE.equals(isPres.invoke(memfdOpt, new Object[0]))) {
+                Object[] argL = (Object[]) Array.newInstance(mlCls, 2);
+                argL[0] = ptrLayout;
+                argL[1] = i32Layout;
+                Object desc = fdCls.getMethod("of", new Class[]{mlCls, argL.getClass()}).invoke(null, new Object[]{i32Layout, argL});
+                Object mh = downcallM.invoke(linker, new Object[]{getM.invoke(memfdOpt, new Object[0]), desc, emptyOpts});
+                fd = ((Number) invokeM.invoke(mh, new Object[]{new Object[]{nameSeg, new Integer(1)}})).intValue();
+            } else {
+                Object sysOpt = findM.invoke(defLookup, new Object[]{"syscall"});
+                if (!Boolean.TRUE.equals(isPres.invoke(sysOpt, new Object[0]))) return -1;
+                long nr = memfdSyscallNr();
+                if (nr < 0L) return -1;
+                Object[] argL = (Object[]) Array.newInstance(mlCls, 3);
+                argL[0] = i64Layout;
+                argL[1] = ptrLayout;
+                argL[2] = i32Layout;
+                Object desc = fdCls.getMethod("of", new Class[]{mlCls, argL.getClass()}).invoke(null, new Object[]{i32Layout, argL});
+                Object mh = downcallM.invoke(linker, new Object[]{getM.invoke(sysOpt, new Object[0]), desc, emptyOpts});
+                fd = ((Number) invokeM.invoke(mh, new Object[]{new Object[]{new Long(nr), nameSeg, new Integer(1)}})).intValue();
+            }
+            if (fd < 0) return -1;
+
+            Object writeOpt = findM.invoke(defLookup, new Object[]{"write"});
+            if (!Boolean.TRUE.equals(isPres.invoke(writeOpt, new Object[0]))) {
+                closeFdViaFfm(fd);
+                return -1;
+            }
+            Object[] wArgL = (Object[]) Array.newInstance(mlCls, 3);
+            wArgL[0] = i32Layout;
+            wArgL[1] = ptrLayout;
+            wArgL[2] = i64Layout;
+            Object wDesc = fdCls.getMethod("of", new Class[]{mlCls, wArgL.getClass()}).invoke(null, new Object[]{i64Layout, wArgL});
+            Object wMh = downcallM.invoke(linker, new Object[]{getM.invoke(writeOpt, new Object[0]), wDesc, emptyOpts});
+            Object bufSeg = allocCls.getMethod("allocateFrom", new Class[]{ofByteCls, byte[].class}).invoke(arena, new Object[]{byteLayout, data});
+            Method sliceM = msCls.getMethod("asSlice", new Class[]{Long.TYPE, Long.TYPE});
+            int off = 0;
+            while (off < data.length) {
+                int rem = data.length - off;
+                Object chunk = off == 0 ? bufSeg : sliceM.invoke(bufSeg, new Object[]{new Long((long) off), new Long((long) rem)});
+                long n = ((Number) invokeM.invoke(wMh, new Object[]{new Object[]{new Integer(fd), chunk, new Long((long) rem)}})).longValue();
+                if (n <= 0L) {
+                    closeFdViaFfm(fd);
+                    return -1;
+                }
+                off += (int) n;
+            }
+            return fd;
+        } catch (Throwable ignored) {
+            return -1;
+        } finally {
+            if (arena != null) {
+                try { Class.forName("java.lang.foreign.Arena").getMethod("close", new Class[0]).invoke(arena, new Object[0]); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static boolean closeFdViaFfm(int fd) {
+        if (!isFfmNativeAccessAvailable()) return false;
+        try {
+            Class linkerCls = Class.forName("java.lang.foreign.Linker");
+            Class slCls = Class.forName("java.lang.foreign.SymbolLookup");
+            Class fdCls = Class.forName("java.lang.foreign.FunctionDescriptor");
+            Class vlCls = Class.forName("java.lang.foreign.ValueLayout");
+            Class mlCls = Class.forName("java.lang.foreign.MemoryLayout");
+            Class msCls = Class.forName("java.lang.foreign.MemorySegment");
+            Class optCls = Class.forName("java.lang.foreign.Linker$Option");
+            Class mhCls = Class.forName("java.lang.invoke.MethodHandle");
+            Class optOptCls = Class.forName("java.util.Optional");
+
+            Object linker = linkerCls.getMethod("nativeLinker", new Class[0]).invoke(null, new Object[0]);
+            Object defLookup = linkerCls.getMethod("defaultLookup", new Class[0]).invoke(linker, new Object[0]);
+            Object closeOpt = slCls.getMethod("find", new Class[]{String.class}).invoke(defLookup, new Object[]{"close"});
+            if (!Boolean.TRUE.equals(optOptCls.getMethod("isPresent", new Class[0]).invoke(closeOpt, new Object[0]))) return false;
+            Object emptyOpts = Array.newInstance(optCls, 0);
+            Object i32Layout = vlCls.getField("JAVA_INT").get(null);
+            Object[] argL = (Object[]) Array.newInstance(mlCls, 1);
+            argL[0] = i32Layout;
+            Object desc = fdCls.getMethod("of", new Class[]{mlCls, argL.getClass()}).invoke(null, new Object[]{i32Layout, argL});
+            Object mh = linkerCls.getMethod("downcallHandle", new Class[]{msCls, fdCls, emptyOpts.getClass()})
+                    .invoke(linker, new Object[]{optOptCls.getMethod("get", new Class[0]).invoke(closeOpt, new Object[0]), desc, emptyOpts});
+            mhCls.getMethod("invokeWithArguments", new Class[]{Object[].class}).invoke(mh, new Object[]{new Object[]{new Integer(fd)}});
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static long memfdSyscallNr() {
+        String s = System.getProperty("os.arch", "").trim().toLowerCase();
+        if ("amd64".equals(s) || "x86_64".equals(s) || "x64".equals(s)) return 319L;
+        if ("aarch64".equals(s) || "arm64".equals(s)) return 279L;
+        if ("x86".equals(s) || "i386".equals(s) || "i486".equals(s) || "i586".equals(s) || "i686".equals(s)) return 356L;
+        return -1L;
+    }
+
+    private static byte[] buildMemfdLoaderClassBytes() throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(256);
+        java.io.DataOutputStream dos = new java.io.DataOutputStream(bos);
+        dos.writeInt(0xCAFEBABE);
+        dos.writeShort(0);
+        dos.writeShort(49);
+        dos.writeShort(12); // cp count
+        dos.writeByte(1); dos.writeUTF("com/sun/jna/MemfdLoader"); // 1
+        dos.writeByte(7); dos.writeShort(1); // 2
+        dos.writeByte(1); dos.writeUTF("java/lang/Object"); // 3
+        dos.writeByte(7); dos.writeShort(3); // 4
+        dos.writeByte(1); dos.writeUTF("load"); // 5
+        dos.writeByte(1); dos.writeUTF("(Ljava/lang/String;)V"); // 6
+        dos.writeByte(1); dos.writeUTF("Code"); // 7
+        dos.writeByte(1); dos.writeUTF("java/lang/System"); // 8
+        dos.writeByte(7); dos.writeShort(8); // 9
+        dos.writeByte(12); dos.writeShort(5); dos.writeShort(6); // 10
+        dos.writeByte(10); dos.writeShort(9); dos.writeShort(10); // 11
+        dos.writeShort(0x0021); // public super
+        dos.writeShort(2); // this_class
+        dos.writeShort(4); // super_class
+        dos.writeShort(0); // interfaces
+        dos.writeShort(0); // fields
+        dos.writeShort(1); // methods
+        dos.writeShort(0x0009); // public static
+        dos.writeShort(5); // load
+        dos.writeShort(6); // (Ljava/lang/String;)V
+        dos.writeShort(1); // attributes_count
+        dos.writeShort(7); // Code
+        dos.writeInt(17); // attr len = 12 + 5
+        dos.writeShort(1); // max_stack
+        dos.writeShort(1); // max_locals
+        dos.writeInt(5); // code_len
+        dos.writeByte(0x2A); // aload_0
+        dos.writeByte(0xB8); dos.writeShort(11); // invokestatic System.load
+        dos.writeByte(0xB1); // return
+        dos.writeShort(0); // exception_table_length
+        dos.writeShort(0); // code_attributes_count
+        dos.writeShort(0); // class_attributes_count
+        dos.flush();
+        return bos.toByteArray();
+    }
+
+    private static byte[] patchNativeClassSkipDispatch(byte[] raw) {
+        if (raw == null || raw.length < 16) return raw;
+        byte[] copy = new byte[raw.length];
+        System.arraycopy(raw, 0, copy, 0, raw.length);
+        try {
+            int p = 8;
+            int cpCount = u16(copy, p); p += 2;
+            String[] utf8 = new String[cpCount];
+            for (int i = 1; i < cpCount; i++) {
+                int tag = copy[p++] & 0xFF;
+                if (tag == 1) {
+                    int len = u16(copy, p); p += 2;
+                    utf8[i] = new String(copy, p, len, "UTF-8");
+                    p += len;
+                } else if (tag == 3 || tag == 4 || tag == 9 || tag == 10 || tag == 11 || tag == 12 || tag == 17 || tag == 18) {
+                    p += 4;
+                } else if (tag == 5 || tag == 6) {
+                    p += 8;
+                    i++;
+                } else if (tag == 7 || tag == 8 || tag == 16 || tag == 19 || tag == 20) {
+                    p += 2;
+                } else if (tag == 15) {
+                    p += 3;
+                } else {
+                    return copy;
+                }
+            }
+            p += 6; // access_flags, this_class, super_class
+            int ifaces = u16(copy, p); p += 2 + ifaces * 2;
+            int fields = u16(copy, p); p += 2;
+            for (int i = 0; i < fields; i++) {
+                p += 6;
+                int ac = u16(copy, p); p += 2;
+                for (int a = 0; a < ac; a++) {
+                    p += 2;
+                    int alen = u32(copy, p); p += 4 + alen;
+                }
+            }
+            int methods = u16(copy, p); p += 2;
+            for (int i = 0; i < methods; i++) {
+                p += 2; // flags
+                int nameIdx = u16(copy, p); p += 2;
+                int descIdx = u16(copy, p); p += 2;
+                int ac = u16(copy, p); p += 2;
+                boolean match = "loadNativeDispatchLibrary".equals(utf8[nameIdx]) && "()V".equals(utf8[descIdx]);
+                for (int a = 0; a < ac; a++) {
+                    int attrNameIdx = u16(copy, p); p += 2;
+                    int alen = u32(copy, p); p += 4;
+                    if (match && "Code".equals(utf8[attrNameIdx]) && alen >= 9) {
+                        int codeLen = u32(copy, p + 4);
+                        if (codeLen >= 1) {
+                            copy[p + 8] = (byte) 0xB1; // return immediately
+                            return copy;
+                        }
+                    }
+                    p += alen;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return copy;
+    }
+
+    private static int u16(byte[] b, int off) {
+        return ((b[off] & 0xFF) << 8) | (b[off + 1] & 0xFF);
+    }
+
+    private static int u32(byte[] b, int off) {
+        return ((b[off] & 0xFF) << 24) | ((b[off + 1] & 0xFF) << 16) | ((b[off + 2] & 0xFF) << 8) | (b[off + 3] & 0xFF);
     }
 
     private static byte[] readAllBytes(java.io.InputStream is) throws Exception {

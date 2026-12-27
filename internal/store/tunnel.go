@@ -120,6 +120,18 @@ type TunnelProxy struct {
 	UpdatedAt            string `json:"updated_at"`
 }
 
+type ReverseTunnel struct {
+	ID              string `json:"id"`
+	SiteID          string `json:"site_id"`
+	Name            string `json:"name"`
+	RemoteBindHost  string `json:"remote_bind_host"`
+	RemoteBindPort  int    `json:"remote_bind_port"`
+	LocalTargetHost string `json:"local_target_host"`
+	LocalTargetPort int    `json:"local_target_port"`
+	Enabled         bool   `json:"enabled"`
+	CreatedAt       string `json:"created_at"`
+}
+
 func DefaultTunnelSettings() TunnelSettings {
 	return TunnelSettings{
 		DefaultConnectTimeoutMS: DefaultTunnelConnectTimeoutMS,
@@ -284,6 +296,19 @@ func (s *Store) migrateTunnelTables() error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_tunnel_proxies_outlet_site_id
 			ON tunnel_proxies(outlet_site_id);`,
+		`CREATE TABLE IF NOT EXISTS reverse_tunnels (
+			id TEXT PRIMARY KEY,
+			site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+			name TEXT NOT NULL,
+			remote_bind_host TEXT NOT NULL DEFAULT '0.0.0.0',
+			remote_bind_port INTEGER NOT NULL,
+			local_target_host TEXT NOT NULL,
+			local_target_port INTEGER NOT NULL,
+			enabled INTEGER NOT NULL DEFAULT 1,
+			created_at TEXT NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_reverse_tunnels_site_id
+			ON reverse_tunnels(site_id);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
@@ -629,6 +654,185 @@ func (s *Store) DeleteTunnelProxy(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM tunnel_proxies WHERE id = ?`, trimmed)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ==================== Reverse Tunnels ====================
+
+func ValidateReverseTunnel(rt ReverseTunnel) error {
+	if strings.TrimSpace(rt.ID) == "" {
+		return errors.New("store: reverse tunnel id is required")
+	}
+	if strings.TrimSpace(rt.SiteID) == "" {
+		return errors.New("store: reverse tunnel site_id is required")
+	}
+	if strings.TrimSpace(rt.Name) == "" {
+		return errors.New("store: reverse tunnel name is required")
+	}
+	if strings.TrimSpace(rt.RemoteBindHost) == "" {
+		return errors.New("store: reverse tunnel remote_bind_host is required")
+	}
+	if rt.RemoteBindPort < 0 || rt.RemoteBindPort > 65535 {
+		return fmt.Errorf("store: reverse tunnel remote_bind_port %d must be in [0, 65535]", rt.RemoteBindPort)
+	}
+	if strings.TrimSpace(rt.LocalTargetHost) == "" {
+		return errors.New("store: reverse tunnel local_target_host is required")
+	}
+	if rt.LocalTargetPort < 1 || rt.LocalTargetPort > 65535 {
+		return fmt.Errorf("store: reverse tunnel local_target_port %d must be in [1, 65535]", rt.LocalTargetPort)
+	}
+	return nil
+}
+
+func scanReverseTunnel(s interface {
+	Scan(dest ...any) error
+}) (*ReverseTunnel, error) {
+	var rt ReverseTunnel
+	var enabled int
+	err := s.Scan(
+		&rt.ID,
+		&rt.SiteID,
+		&rt.Name,
+		&rt.RemoteBindHost,
+		&rt.RemoteBindPort,
+		&rt.LocalTargetHost,
+		&rt.LocalTargetPort,
+		&enabled,
+		&rt.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	rt.Enabled = enabled != 0
+	rt.CreatedAt = normalizeSQLiteTimestamp(rt.CreatedAt)
+	return &rt, nil
+}
+
+func (s *Store) ListReverseTunnels(ctx context.Context) ([]ReverseTunnel, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, site_id, name, remote_bind_host, remote_bind_port, local_target_host, local_target_port, enabled, created_at
+		 FROM reverse_tunnels ORDER BY created_at ASC, id ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ReverseTunnel{}
+	for rows.Next() {
+		rt, err := scanReverseTunnel(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *rt)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListReverseTunnelsBySite(ctx context.Context, siteID string) ([]ReverseTunnel, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, site_id, name, remote_bind_host, remote_bind_port, local_target_host, local_target_port, enabled, created_at
+		 FROM reverse_tunnels WHERE site_id = ? ORDER BY created_at ASC, id ASC`,
+		strings.TrimSpace(siteID),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ReverseTunnel{}
+	for rows.Next() {
+		rt, err := scanReverseTunnel(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *rt)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetReverseTunnel(ctx context.Context, id string) (*ReverseTunnel, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, site_id, name, remote_bind_host, remote_bind_port, local_target_host, local_target_port, enabled, created_at
+		 FROM reverse_tunnels WHERE id = ?`,
+		strings.TrimSpace(id),
+	)
+	return scanReverseTunnel(row)
+}
+
+func (s *Store) CreateReverseTunnel(ctx context.Context, rt ReverseTunnel) (*ReverseTunnel, error) {
+	rt.ID = strings.TrimSpace(rt.ID)
+	rt.SiteID = strings.TrimSpace(rt.SiteID)
+	rt.Name = strings.TrimSpace(rt.Name)
+	rt.RemoteBindHost = strings.TrimSpace(rt.RemoteBindHost)
+	if rt.RemoteBindHost == "" {
+		rt.RemoteBindHost = "0.0.0.0"
+	}
+	rt.LocalTargetHost = strings.TrimSpace(rt.LocalTargetHost)
+	if err := ValidateReverseTunnel(rt); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(rt.CreatedAt) == "" {
+		rt.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	rt.CreatedAt = normalizeSQLiteTimestamp(rt.CreatedAt)
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO reverse_tunnels
+		 (id, site_id, name, remote_bind_host, remote_bind_port, local_target_host, local_target_port, enabled, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rt.ID, rt.SiteID, rt.Name, rt.RemoteBindHost, rt.RemoteBindPort,
+		rt.LocalTargetHost, rt.LocalTargetPort, boolToInt(rt.Enabled), rt.CreatedAt,
+	)
+	if err != nil {
+		if sqlitedb.IsUniqueConstraint(err) {
+			return nil, fmt.Errorf("%w: %w", ErrConflict, err)
+		}
+		return nil, err
+	}
+	return &rt, nil
+}
+
+func (s *Store) UpdateReverseTunnel(ctx context.Context, rt ReverseTunnel) (*ReverseTunnel, error) {
+	rt.ID = strings.TrimSpace(rt.ID)
+	rt.SiteID = strings.TrimSpace(rt.SiteID)
+	rt.Name = strings.TrimSpace(rt.Name)
+	rt.RemoteBindHost = strings.TrimSpace(rt.RemoteBindHost)
+	if rt.RemoteBindHost == "" {
+		rt.RemoteBindHost = "0.0.0.0"
+	}
+	rt.LocalTargetHost = strings.TrimSpace(rt.LocalTargetHost)
+	if err := ValidateReverseTunnel(rt); err != nil {
+		return nil, err
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE reverse_tunnels
+		 SET site_id = ?, name = ?, remote_bind_host = ?, remote_bind_port = ?, local_target_host = ?, local_target_port = ?, enabled = ?
+		 WHERE id = ?`,
+		rt.SiteID, rt.Name, rt.RemoteBindHost, rt.RemoteBindPort,
+		rt.LocalTargetHost, rt.LocalTargetPort, boolToInt(rt.Enabled), rt.ID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrNotFound
+	}
+	return s.GetReverseTunnel(ctx, rt.ID)
+}
+
+func (s *Store) DeleteReverseTunnel(ctx context.Context, id string) error {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return ErrNotFound
+	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM reverse_tunnels WHERE id = ?`, trimmed)
 	if err != nil {
 		return err
 	}

@@ -207,7 +207,12 @@ class NoOneServletStreamRegressionTest {
         opening.setDaemon(true);
         opening.start();
         int attempts = 0;
-        while (downstream.size() == 0 && error.get() == null && attempts++ < 100) Thread.sleep(10);
+        while (error.get() == null && attempts++ < 100) {
+            synchronized (downstream) {
+                if (downstream.toString("UTF-8").contains("data: ")) break;
+            }
+            Thread.sleep(10);
+        }
         if (error.get() != null) throw new AssertionError("JSON duplex_open failed", error.get());
         assertEquals(202, downResponse.getStatus());
         assertTrue(downResponse.getContentType().startsWith("text/event-stream"));
@@ -216,6 +221,8 @@ class NoOneServletStreamRegressionTest {
         assertTrue(downResponse.getHeader("X-NNEP-Channel") == null);
         byte[] handshake;
         synchronized (downstream) {
+            String rawSse = downstream.toString("UTF-8");
+            assertTrue(rawSse.startsWith(":"), "Expected SSE padding comment before data event");
             handshake = NoOneJsonTrafficStreamFixture.jsonSse(downstream.toByteArray(), PSK, site, 1, null);
         }
         assertNotNull(handshake);
@@ -244,6 +251,10 @@ class NoOneServletStreamRegressionTest {
                 while (split >= 0 && consumed < 2) {
                     String event = text.substring(0, split + 2);
                     text = text.substring(split + 2);
+                    if (event.startsWith(":")) {
+                        split = text.indexOf("\n\n");
+                        continue;
+                    }
                     if (consumed == 0) {
                         NoOneJsonTrafficStreamFixture.jsonSse(event.getBytes("UTF-8"), PSK, site, 1, null);
                     } else {

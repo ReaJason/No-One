@@ -76,6 +76,18 @@ func validateTargetFQCN(fqcn string) (string, error) {
 	return trimmed, nil
 }
 
+func ReadClassVersion(classBytes []byte) (major, minor uint16, err error) {
+	if len(classBytes) < 8 {
+		return 0, 0, fmt.Errorf("javaclass: unexpected EOF")
+	}
+	if binary.BigEndian.Uint32(classBytes[0:4]) != classMagic {
+		return 0, 0, fmt.Errorf("javaclass: invalid magic 0x%08x", binary.BigEndian.Uint32(classBytes[0:4]))
+	}
+	minor = binary.BigEndian.Uint16(classBytes[4:6])
+	major = binary.BigEndian.Uint16(classBytes[6:8])
+	return major, minor, nil
+}
+
 func ReadClassName(classBytes []byte) (string, error) {
 	cf, err := parseClassFile(classBytes)
 	if err != nil {
@@ -203,27 +215,47 @@ func RenameClass(classBytes []byte, targetFQCN string) ([]byte, error) {
 		}
 	}
 
-	rewriteAttrs := func(attrs []classAttribute) error {
+	var rewriteAttrs func(attrs []classAttribute) error
+	rewriteAttrs = func(attrs []classAttribute) error {
 		for i := range attrs {
 			name, err := cf.utf8At(attrs[i].nameIndex)
 			if err != nil {
 				return err
 			}
-			if name == "Signature" && len(attrs[i].info) == 2 {
-				sigIdx := binary.BigEndian.Uint16(attrs[i].info)
-				orig, err := cf.utf8At(sigIdx)
-				if err != nil {
-					return err
-				}
-				mapped := remapSignature(orig, oldInternal, newInternal)
-				if mapped != orig {
-					newIdx, err := rewriteUtf8Index(sigIdx, mapped)
+			switch name {
+			case "Signature":
+				if len(attrs[i].info) == 2 {
+					sigIdx := binary.BigEndian.Uint16(attrs[i].info)
+					orig, err := cf.utf8At(sigIdx)
 					if err != nil {
 						return err
 					}
-					infoCopy := make([]byte, 2)
-					binary.BigEndian.PutUint16(infoCopy, newIdx)
-					attrs[i].info = infoCopy
+					mapped := remapSignature(orig, oldInternal, newInternal)
+					if mapped != orig {
+						newIdx, err := rewriteUtf8Index(sigIdx, mapped)
+						if err != nil {
+							return err
+						}
+						infoCopy := make([]byte, 2)
+						binary.BigEndian.PutUint16(infoCopy, newIdx)
+						attrs[i].info = infoCopy
+					}
+				}
+			case "Record":
+				updated, err := rewriteRecordAttr(attrs[i].info, cf, oldInternal, newInternal, rewriteUtf8Index, rewriteAttrs)
+				if err != nil {
+					return err
+				}
+				if updated != nil {
+					attrs[i].info = updated
+				}
+			case "Code":
+				updated, err := rewriteCodeAttr(attrs[i].info, cf, oldInternal, newInternal, rewriteUtf8Index)
+				if err != nil {
+					return err
+				}
+				if updated != nil {
+					attrs[i].info = updated
 				}
 			}
 		}
@@ -266,6 +298,197 @@ func RenameClass(classBytes []byte, targetFQCN string) ([]byte, error) {
 	}
 
 	return cf.encode()
+}
+
+func rewriteRecordAttr(
+	info []byte,
+	cf *parsedClass,
+	oldInternal, newInternal string,
+	rewriteUtf8 func(uint16, string) (uint16, error),
+	rewriteAttrs func([]classAttribute) error,
+) ([]byte, error) {
+	r := &classReader{data: info}
+	compCount, err := r.u2()
+	if err != nil {
+		return nil, err
+	}
+	type recComp struct {
+		nameIdx uint16
+		descIdx uint16
+		attrs   []classAttribute
+	}
+	comps := make([]recComp, compCount)
+	for i := range comps {
+		ni, err := r.u2()
+		if err != nil {
+			return nil, err
+		}
+		di, err := r.u2()
+		if err != nil {
+			return nil, err
+		}
+		ac, err := r.u2()
+		if err != nil {
+			return nil, err
+		}
+		attrs := make([]classAttribute, ac)
+		for j := range attrs {
+			ani, err := r.u2()
+			if err != nil {
+				return nil, err
+			}
+			alen, err := r.u4()
+			if err != nil {
+				return nil, err
+			}
+			adata, err := r.slice(int(alen))
+			if err != nil {
+				return nil, err
+			}
+			attrs[j] = classAttribute{nameIndex: ani, info: adata}
+		}
+		origDesc, err := cf.utf8At(di)
+		if err != nil {
+			return nil, err
+		}
+		mappedDesc := remapDescriptor(origDesc, oldInternal, newInternal)
+		if mappedDesc != origDesc {
+			di, err = rewriteUtf8(di, mappedDesc)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if err := rewriteAttrs(attrs); err != nil {
+			return nil, err
+		}
+		comps[i] = recComp{nameIdx: ni, descIdx: di, attrs: attrs}
+	}
+	if r.pos != len(info) {
+		return nil, fmt.Errorf("javaclass: trailing bytes in Record attribute")
+	}
+	var out bytes.Buffer
+	var tmp2 [2]byte
+	var tmp4 [4]byte
+	binary.BigEndian.PutUint16(tmp2[:], compCount)
+	out.Write(tmp2[:])
+	for _, c := range comps {
+		binary.BigEndian.PutUint16(tmp2[:], c.nameIdx)
+		out.Write(tmp2[:])
+		binary.BigEndian.PutUint16(tmp2[:], c.descIdx)
+		out.Write(tmp2[:])
+		binary.BigEndian.PutUint16(tmp2[:], uint16(len(c.attrs)))
+		out.Write(tmp2[:])
+		for _, a := range c.attrs {
+			binary.BigEndian.PutUint16(tmp2[:], a.nameIndex)
+			out.Write(tmp2[:])
+			binary.BigEndian.PutUint32(tmp4[:], uint32(len(a.info)))
+			out.Write(tmp4[:])
+			out.Write(a.info)
+		}
+	}
+	return out.Bytes(), nil
+}
+
+func rewriteCodeAttr(
+	info []byte,
+	cf *parsedClass,
+	oldInternal, newInternal string,
+	rewriteUtf8 func(uint16, string) (uint16, error),
+) ([]byte, error) {
+	if len(info) < 10 {
+		return nil, nil
+	}
+	r := &classReader{data: info}
+	if _, err := r.slice(4); err != nil { // max_stack, max_locals
+		return nil, nil //nolint:nilerr // malformed Code attribute preserves unrewritten table
+	}
+	codeLen, err := r.u4()
+	if err != nil {
+		return nil, nil //nolint:nilerr // malformed Code attribute preserves unrewritten table
+	}
+	if _, err := r.slice(int(codeLen)); err != nil {
+		return nil, nil //nolint:nilerr // malformed Code attribute preserves unrewritten table
+	}
+	excCount, err := r.u2()
+	if err != nil {
+		return nil, nil //nolint:nilerr // malformed Code attribute preserves unrewritten table
+	}
+	if _, err := r.slice(int(excCount) * 8); err != nil {
+		return nil, nil //nolint:nilerr // malformed Code attribute preserves unrewritten table
+	}
+	attrOffset := r.pos
+	attrCount, err := r.u2()
+	if err != nil {
+		return nil, nil //nolint:nilerr // malformed Code attribute preserves unrewritten table
+	}
+	attrs := make([]classAttribute, attrCount)
+	changed := false
+	for i := range attrs {
+		ani, err := r.u2()
+		if err != nil {
+			return nil, nil //nolint:nilerr // malformed sub-attribute preserves unrewritten table
+		}
+		alen, err := r.u4()
+		if err != nil {
+			return nil, nil //nolint:nilerr // malformed sub-attribute preserves unrewritten table
+		}
+		adata, err := r.slice(int(alen))
+		if err != nil {
+			return nil, nil //nolint:nilerr // malformed sub-attribute preserves unrewritten table
+		}
+		aname, err := cf.utf8At(ani)
+		if err != nil {
+			return nil, err
+		}
+		if (aname == "LocalVariableTable" || aname == "LocalVariableTypeTable") && len(adata) >= 2 {
+			count := int(binary.BigEndian.Uint16(adata[0:2]))
+			if 2+count*10 == len(adata) {
+				copied := make([]byte, len(adata))
+				copy(copied, adata)
+				for j := range count {
+					descPos := 2 + j*10 + 6
+					idx := binary.BigEndian.Uint16(copied[descPos : descPos+2])
+					orig, err := cf.utf8At(idx)
+					if err != nil {
+						return nil, err
+					}
+					var mapped string
+					if aname == "LocalVariableTypeTable" {
+						mapped = remapSignature(orig, oldInternal, newInternal)
+					} else {
+						mapped = remapDescriptor(orig, oldInternal, newInternal)
+					}
+					if mapped != orig {
+						newIdx, err := rewriteUtf8(idx, mapped)
+						if err != nil {
+							return nil, err
+						}
+						binary.BigEndian.PutUint16(copied[descPos:descPos+2], newIdx)
+						changed = true
+					}
+				}
+				adata = copied
+			}
+		}
+		attrs[i] = classAttribute{nameIndex: ani, info: adata}
+	}
+	if !changed {
+		return nil, nil
+	}
+	var out bytes.Buffer
+	out.Write(info[:attrOffset])
+	var tmp2 [2]byte
+	var tmp4 [4]byte
+	binary.BigEndian.PutUint16(tmp2[:], attrCount)
+	out.Write(tmp2[:])
+	for _, a := range attrs {
+		binary.BigEndian.PutUint16(tmp2[:], a.nameIndex)
+		out.Write(tmp2[:])
+		binary.BigEndian.PutUint32(tmp4[:], uint32(len(a.info)))
+		out.Write(tmp4[:])
+		out.Write(a.info)
+	}
+	return out.Bytes(), nil
 }
 
 func remapClassEntry(name, oldInternal, newInternal string) string {
