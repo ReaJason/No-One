@@ -30,6 +30,7 @@ type pluginMatrixSpec struct {
 var fullPluginMatrixSpecs = []pluginMatrixSpec{
 	{
 		runtime:         "java",
+		targetOS:        assets.OSLinux,
 		variantMapFile:  "tests/integration/tomcat_matrix_integration_test.go",
 		variantMapNames: []string{"java5PluginVariants", "java8LinuxPluginVariants", "java11LinuxPluginVariants"},
 		suiteFile:       "tests/integration/java_plugin_matrix_helpers_test.go",
@@ -74,6 +75,12 @@ var windowsOnlyPluginSuiteSpecs = map[string]struct {
 	requiredLiterals []string
 }{
 	"dotnet/" + assets.PluginIDPrivCore: {
+		suiteFile:        "tests/integration/windows_iis_privilege_integration_test.go",
+		verificationKind: "internal_plugin_isolation",
+		verifyFunc:       "verifyWindowsLabInternalPluginIsolation",
+		requiredCalls:    []string{"ListSitePlugins", "LoadSitePlugin", "UnloadSitePlugin", "ExecSitePlugin"},
+	},
+	"java/" + assets.PluginIDPrivCore: {
 		suiteFile:        "tests/integration/windows_iis_privilege_integration_test.go",
 		verificationKind: "internal_plugin_isolation",
 		verifyFunc:       "verifyWindowsLabInternalPluginIsolation",

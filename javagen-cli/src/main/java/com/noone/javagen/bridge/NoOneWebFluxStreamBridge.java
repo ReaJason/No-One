@@ -274,8 +274,8 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
             return true;
         } catch (Throwable error) {
             ack[0] = null;
-            if (channel != null) closeChannel(channel);
-            if (mux != null) closeMux(mux);
+            if (channel != null && mux != null) releaseChannel(channel, mux);
+            if (mux != null) detachDuplex(mux);
             throw error instanceof RuntimeException ? (RuntimeException) error : new IllegalStateException(error);
         }
     }
@@ -332,7 +332,50 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
         Flux<org.reactivestreams.Publisher<DataBuffer>> chunks = Flux.<org.reactivestreams.Publisher<DataBuffer>>create(
                 sink -> attachMux(mux, sink, exchange.getResponse().bufferFactory(), false),
                 FluxSink.OverflowStrategy.BUFFER);
-        return exchange.getResponse().writeAndFlushWith(chunks).doFinally(signal -> closeDuplex(mux));
+        if (!rawBinary) {
+            Flux<org.reactivestreams.Publisher<DataBuffer>> padding = Flux.<org.reactivestreams.Publisher<DataBuffer>>just(
+                    Mono.just(exchange.getResponse().bufferFactory().wrap(ssePaddingRecord())));
+            chunks = Flux.concat(padding, chunks);
+        }
+        return exchange.getResponse().writeAndFlushWith(chunks).doFinally(signal -> detachDuplex(mux));
+    }
+
+    private static byte[] ssePaddingRecord() {
+        byte[] rec = new byte[4100];
+        rec[0] = ':';
+        rec[1] = ' ';
+        for (int i = 2; i < 4098; i++) rec[i] = ' ';
+        rec[4098] = '\n';
+        rec[4099] = '\n';
+        return rec;
+    }
+
+    private void releaseChannel(String channel, Object[] mux) {
+        synchronized (channels) {
+            if (channels.get(channel) == mux) channels.remove(channel);
+        }
+    }
+
+    private void detachDuplex(Object[] mux) {
+        if (mux == null) return;
+        String sessionId;
+        Object proxyObj;
+        synchronized (mux) {
+            if (closed(mux)) return;
+            mux[MUX_CLOSED] = Boolean.TRUE;
+            sessionId = sessionId(mux) instanceof String ? (String) sessionId(mux) : null;
+            proxyObj = proxy(mux);
+        }
+        closeOutput(mux);
+        muxStates.remove(proxyObj, mux);
+        String channel = findChannel(mux);
+        if (channel != null) releaseChannel(channel, mux);
+        if (sessionId != null && connector != null) {
+            try {
+                if (shutdown) connector.equals(new Object[]{"mux_close", sessionId});
+                else connector.equals(new Object[]{"mux_detach", sessionId, proxyObj});
+            } catch (Throwable ignored) {}
+        }
     }
 
     private void closeDuplex(Object[] mux) {
@@ -1014,11 +1057,16 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
             if (webSocket) mux[MUX_WEBSOCKET_SINK] = sink;
             else mux[MUX_HTTP_SINK] = sink;
         }
+        boolean isDuplex = !webSocket && mux.length > MUX_FORMAT && format(mux) != null;
         sink.onCancel(() -> {
             if (webSocket && webSocketCancel != null) webSocketCancel.run();
+            else if (isDuplex) detachDuplex(mux);
             else closeMux(mux);
         });
-        if (!webSocket) sink.onDispose(() -> closeMux(mux));
+        if (!webSocket) sink.onDispose(() -> {
+            if (isDuplex) detachDuplex(mux);
+            else closeMux(mux);
+        });
         sink.onRequest(n -> {
             AtomicLong demand = (AtomicLong) mux[MUX_DEMAND];
             if (demand != null && n > 0) {

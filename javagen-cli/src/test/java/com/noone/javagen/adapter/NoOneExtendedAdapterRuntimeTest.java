@@ -408,10 +408,16 @@ class NoOneExtendedAdapterRuntimeTest {
         int mask = 0x1a2b3c4d;
         if (payload.length < 126) {
             out.write(0x80 | payload.length);
-        } else {
+        } else if (payload.length <= 65535) {
             out.write(0x80 | 126);
             out.write(payload.length >>> 8);
             out.write(payload.length);
+        } else {
+            out.write(0x80 | 127);
+            long len = payload.length;
+            for (int shift = 56; shift >= 0; shift -= 8) {
+                out.write((int) (len >>> shift));
+            }
         }
         out.write(mask >>> 24);
         out.write(mask >>> 16);

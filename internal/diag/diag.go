@@ -269,8 +269,11 @@ type HostInfo struct {
 	OSFamily         string    `json:"os_family"`
 	OSName           *string   `json:"os_name,omitempty"`
 	OSVersion        *string   `json:"os_version,omitempty"`
+	OSBuild          *int      `json:"os_build,omitempty"`
 	KernelVersion    *string   `json:"kernel_version,omitempty"`
 	Arch             string    `json:"arch"`
+	OSArch           *string   `json:"os_arch,omitempty"`
+	PEArch           *string   `json:"pe_arch,omitempty"`
 	CPUCores         *int      `json:"cpu_cores,omitempty"`
 	LoadAvg          []float64 `json:"load_avg,omitempty"`
 	TotalMemoryBytes *int64    `json:"total_memory_bytes,omitempty"`
@@ -408,6 +411,7 @@ type SecurityContext struct {
 	SandboxRestrictions  []string          `json:"sandbox_restrictions,omitempty"`
 	TokenPrivileges      []string          `json:"token_privileges,omitempty"`
 	TokenPrivilegesKnown bool              `json:"token_privileges_known,omitempty"`
+	IntegrityLevel       *string           `json:"integrity_level,omitempty"`
 	SuggestedEnvHints    map[string]string `json:"suggested_env_hints,omitempty"`
 }
 
@@ -427,28 +431,33 @@ type DiagResult struct {
 
 // EndpointContext is the normalized read-only projection injected into AI/MCP orchestration and tool pruning.
 type EndpointContext struct {
-	InstanceFingerprint string            `json:"instance_fingerprint"`
-	Language            string            `json:"language"`
-	LanguageVersion     string            `json:"language_version"`
-	RuntimeMajor        int               `json:"runtime_major"`
-	Framework           string            `json:"framework"`
-	SAPIOrHost          string            `json:"sapi_or_host"`
-	Reactive            bool              `json:"reactive"`
-	OSFamily            string            `json:"os_family"`
-	Arch                string            `json:"arch"`
-	PathSeparator       string            `json:"path_separator"`
-	WorkingDir          string            `json:"working_dir,omitempty"`
-	AppRoot             string            `json:"app_root,omitempty"`
-	KnownLogDirs        []string          `json:"known_log_dirs,omitempty"`
-	StagingMode         string            `json:"staging_mode"`
-	MemoryResident      bool              `json:"memory_resident"`
-	CollectibleLoader   bool              `json:"collectible_loader"`
-	WebSocketUpgrade    bool              `json:"websocket_upgrade"`
-	OutboundRelayReady  bool              `json:"outbound_relay_ready"`
-	DBDrivers           []string          `json:"db_drivers,omitempty"`
-	DisabledFunctions   []string          `json:"disabled_functions,omitempty"`
-	EnvHints            map[string]string `json:"env_hints,omitempty"`
-	CapabilitiesHash    string            `json:"capabilities_hash"`
+	InstanceFingerprint  string            `json:"instance_fingerprint"`
+	Language             string            `json:"language"`
+	LanguageVersion      string            `json:"language_version"`
+	RuntimeMajor         int               `json:"runtime_major"`
+	Framework            string            `json:"framework"`
+	SAPIOrHost           string            `json:"sapi_or_host"`
+	Reactive             bool              `json:"reactive"`
+	OSFamily             string            `json:"os_family"`
+	OSBuild              int               `json:"os_build,omitempty"`
+	Arch                 string            `json:"arch"`
+	OSArch               string            `json:"os_arch,omitempty"`
+	PEArch               string            `json:"pe_arch,omitempty"`
+	PathSeparator        string            `json:"path_separator"`
+	WorkingDir           string            `json:"working_dir,omitempty"`
+	AppRoot              string            `json:"app_root,omitempty"`
+	KnownLogDirs         []string          `json:"known_log_dirs,omitempty"`
+	StagingMode          string            `json:"staging_mode"`
+	MemoryResident       bool              `json:"memory_resident"`
+	CollectibleLoader    bool              `json:"collectible_loader"`
+	WebSocketUpgrade     bool              `json:"websocket_upgrade"`
+	OutboundRelayReady   bool              `json:"outbound_relay_ready"`
+	DBDrivers            []string          `json:"db_drivers,omitempty"`
+	DisabledFunctions    []string          `json:"disabled_functions,omitempty"`
+	TokenPrivileges      []string          `json:"token_privileges,omitempty"`
+	TokenPrivilegesKnown bool              `json:"token_privileges_known,omitempty"`
+	EnvHints             map[string]string `json:"env_hints,omitempty"`
+	CapabilitiesHash     string            `json:"capabilities_hash"`
 }
 
 var (
@@ -737,6 +746,109 @@ func normalizeArch(raw string) string {
 		return "unknown"
 	}
 	return l
+}
+
+func normalizePlatformArch(raw string) string {
+	l := strings.ToLower(strings.TrimSpace(raw))
+	switch l {
+	case "amd64", "x86_64", "x64":
+		return "x86_64"
+	case "aarch64", "arm64":
+		return "aarch64"
+	case "386", "x86", "i386", "i486", "i586", "i686", "ia32":
+		return "x86"
+	default:
+		return l
+	}
+}
+
+func ParseWindowsBuild(raw string) int {
+	parts := strings.FieldsFunc(strings.TrimSpace(raw), func(r rune) bool {
+		return r < '0' || r > '9'
+	})
+	numbers := make([]int, 0, len(parts))
+	for _, part := range parts {
+		if value, err := strconv.Atoi(part); err == nil {
+			numbers = append(numbers, value)
+		}
+	}
+	if len(numbers) == 0 {
+		return 0
+	}
+	if len(numbers) == 1 {
+		return numbers[0]
+	}
+	if len(numbers) >= 3 {
+		return numbers[2]
+	}
+	return 0
+}
+
+func (s *SysInfoSnapshot) WindowsBuild() int {
+	if s == nil {
+		return 0
+	}
+	if s.Host.OSBuild != nil && *s.Host.OSBuild > 0 {
+		return *s.Host.OSBuild
+	}
+	if s.Host.KernelVersion != nil {
+		if build := ParseWindowsBuild(*s.Host.KernelVersion); build > 0 {
+			return build
+		}
+	}
+	if s.Host.OSVersion != nil {
+		return ParseWindowsBuild(*s.Host.OSVersion)
+	}
+	return 0
+}
+
+func (s *SysInfoSnapshot) EffectiveOSArch() string {
+	if s == nil {
+		return ""
+	}
+	if s.Host.OSArch != nil && strings.TrimSpace(*s.Host.OSArch) != "" {
+		return normalizePlatformArch(*s.Host.OSArch)
+	}
+	return normalizePlatformArch(s.Host.Arch)
+}
+
+func (s *SysInfoSnapshot) EffectivePEArch() string {
+	if s == nil {
+		return ""
+	}
+	if s.Host.PEArch != nil && strings.TrimSpace(*s.Host.PEArch) != "" {
+		return normalizePlatformArch(*s.Host.PEArch)
+	}
+	if s.Runtime.Bitness != nil {
+		switch *s.Runtime.Bitness {
+		case 32:
+			return "x86"
+		case 64:
+			return "x86_64"
+		}
+	}
+	if s.Host.OSFamily == "windows" {
+		if osArch := s.EffectiveOSArch(); osArch == "x86" || osArch == "x86_64" {
+			return osArch
+		}
+	}
+	return ""
+}
+
+func normalizeTokenPrivilegeList(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	var expanded []string
+	for _, item := range items {
+		for tok := range strings.SplitSeq(item, ",") {
+			cleaned := SanitizeControlChars(strings.TrimSpace(tok), false)
+			if cleaned != "" {
+				expanded = append(expanded, cleaned)
+			}
+		}
+	}
+	return dedupSort(expanded)
 }
 
 func parseSizeStringBytes(raw string) *int64 {
@@ -1052,6 +1164,40 @@ func NormalizeSnapshot(snap *SysInfoSnapshot, opts ParseDiagOptions) {
 			snap.Runtime.Bitness = &b
 		}
 	}
+	if snap.Host.OSArch != nil {
+		normOSArch := normalizePlatformArch(*snap.Host.OSArch)
+		if normOSArch != "" {
+			snap.Host.OSArch = &normOSArch
+		} else {
+			snap.Host.OSArch = nil
+		}
+	} else if snap.Host.OSFamily == "windows" {
+		wow64 := envLookup(snap.Env, "PROCESSOR_ARCHITEW6432", "PROCESSOR_ARCHITECTURE")
+		inferred := normalizePlatformArch(wow64)
+		if inferred == "" {
+			inferred = normalizePlatformArch(snap.Host.Arch)
+		}
+		if inferred != "" && inferred != "unknown" {
+			snap.Host.OSArch = &inferred
+		}
+	}
+	if snap.Host.PEArch != nil {
+		normPE := normalizePlatformArch(*snap.Host.PEArch)
+		if normPE != "" {
+			snap.Host.PEArch = &normPE
+		} else {
+			snap.Host.PEArch = nil
+		}
+	} else if snap.Host.OSFamily == "windows" {
+		if pe := snap.EffectivePEArch(); pe != "" {
+			snap.Host.PEArch = &pe
+		}
+	}
+	if snap.Host.OSFamily == "windows" && (snap.Host.OSBuild == nil || *snap.Host.OSBuild <= 0) {
+		if build := snap.WindowsBuild(); build > 0 {
+			snap.Host.OSBuild = &build
+		}
+	}
 	if snap.Host.Hostname == "" {
 		if h := envLookup(snap.Env, "HOSTNAME", "COMPUTERNAME"); h != "" {
 			snap.Host.Hostname = h
@@ -1128,6 +1274,10 @@ func NormalizeSnapshot(snap *SysInfoSnapshot, opts ParseDiagOptions) {
 		}
 	}
 	if snap.SecurityContext != nil {
+		snap.SecurityContext.TokenPrivileges = normalizeTokenPrivilegeList(snap.SecurityContext.TokenPrivileges)
+		if len(snap.SecurityContext.TokenPrivileges) > 0 {
+			snap.SecurityContext.TokenPrivilegesKnown = true
+		}
 		if snap.SecurityContext.SuggestedEnvHints == nil {
 			snap.SecurityContext.SuggestedEnvHints = map[string]string{}
 		}
@@ -1300,6 +1450,8 @@ func SanitizeSnapshot(snap *SysInfoSnapshot) {
 	sanitizePtr(snap.Host.OSName)
 	sanitizePtr(snap.Host.OSVersion)
 	sanitizePtr(snap.Host.KernelVersion)
+	sanitizePtr(snap.Host.OSArch)
+	sanitizePtr(snap.Host.PEArch)
 
 	if snap.Process != nil {
 		sanitizePtr(snap.Process.User)
@@ -1365,8 +1517,8 @@ func SanitizeSnapshot(snap *SysInfoSnapshot) {
 	}
 	if snap.SecurityContext != nil {
 		sanitizeSlice(snap.SecurityContext.SandboxRestrictions)
-		sanitizeSlice(snap.SecurityContext.TokenPrivileges)
-		snap.SecurityContext.TokenPrivileges = dedupSort(snap.SecurityContext.TokenPrivileges)
+		snap.SecurityContext.TokenPrivileges = normalizeTokenPrivilegeList(snap.SecurityContext.TokenPrivileges)
+		sanitizePtr(snap.SecurityContext.IntegrityLevel)
 		for k, v := range snap.SecurityContext.SuggestedEnvHints {
 			switch k {
 			case "runtime_env", "k8s_namespace":
@@ -1400,6 +1552,7 @@ func ParseAndValidateSysInfo(resultKV map[string][]byte, opts ...ParseDiagOption
 	if err := json.Unmarshal(raw, &snap); err != nil {
 		return nil, fmt.Errorf("diag: invalid JSON payload: %w", err)
 	}
+	applyTopLevelWindowsProbeFields(raw, &snap)
 	var opt ParseDiagOptions
 	if len(opts) > 0 {
 		opt = opts[0]
@@ -1413,6 +1566,54 @@ func ParseAndValidateSysInfo(resultKV map[string][]byte, opts ...ParseDiagOption
 		CapabilitiesHash: snap.Capabilities.CapabilitiesHash,
 		Snapshot:         &snap,
 	}, nil
+}
+
+func applyTopLevelWindowsProbeFields(raw []byte, snap *SysInfoSnapshot) {
+	if snap == nil || len(raw) == 0 {
+		return
+	}
+	var aux struct {
+		OSBuild              *int            `json:"os_build,omitempty"`
+		OSArch               *string         `json:"os_arch,omitempty"`
+		PEArch               *string         `json:"pe_arch,omitempty"`
+		TokenPrivileges      json.RawMessage `json:"token_privileges,omitempty"`
+		TokenPrivilegesKnown *bool           `json:"token_privileges_known,omitempty"`
+		IntegrityLevel       *string         `json:"integrity_level,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &aux); err != nil {
+		return
+	}
+	if aux.OSBuild != nil && *aux.OSBuild > 0 && (snap.Host.OSBuild == nil || *snap.Host.OSBuild <= 0) {
+		snap.Host.OSBuild = aux.OSBuild
+	}
+	if aux.OSArch != nil && strings.TrimSpace(*aux.OSArch) != "" && snap.Host.OSArch == nil {
+		snap.Host.OSArch = aux.OSArch
+	}
+	if aux.PEArch != nil && strings.TrimSpace(*aux.PEArch) != "" && snap.Host.PEArch == nil {
+		snap.Host.PEArch = aux.PEArch
+	}
+	if len(aux.TokenPrivileges) > 0 || aux.TokenPrivilegesKnown != nil || aux.IntegrityLevel != nil {
+		if snap.SecurityContext == nil {
+			snap.SecurityContext = &SecurityContext{}
+		}
+		if len(aux.TokenPrivileges) > 0 && len(snap.SecurityContext.TokenPrivileges) == 0 {
+			var arr []string
+			if err := json.Unmarshal(aux.TokenPrivileges, &arr); err == nil {
+				snap.SecurityContext.TokenPrivileges = arr
+			} else {
+				var s string
+				if err := json.Unmarshal(aux.TokenPrivileges, &s); err == nil && strings.TrimSpace(s) != "" {
+					snap.SecurityContext.TokenPrivileges = []string{s}
+				}
+			}
+		}
+		if aux.TokenPrivilegesKnown != nil && *aux.TokenPrivilegesKnown {
+			snap.SecurityContext.TokenPrivilegesKnown = true
+		}
+		if aux.IntegrityLevel != nil && strings.TrimSpace(*aux.IntegrityLevel) != "" && snap.SecurityContext.IntegrityLevel == nil {
+			snap.SecurityContext.IntegrityLevel = aux.IntegrityLevel
+		}
+	}
 }
 
 // ValidateSysInfo enforces mandatory cross-language schema invariants.
@@ -1479,7 +1680,10 @@ func BuildEndpointContext(s *SysInfoSnapshot) EndpointContext {
 		SAPIOrHost:          s.Runtime.SAPIOrHost,
 		Reactive:            s.Runtime.Reactive,
 		OSFamily:            s.Host.OSFamily,
+		OSBuild:             s.WindowsBuild(),
 		Arch:                s.Host.Arch,
+		OSArch:              s.EffectiveOSArch(),
+		PEArch:              s.EffectivePEArch(),
 		StagingMode:         s.Capabilities.StagingMode,
 		MemoryResident:      s.Capabilities.MemoryResident,
 		CollectibleLoader:   s.Capabilities.CollectiblePluginLoader,
@@ -1501,8 +1705,12 @@ func BuildEndpointContext(s *SysInfoSnapshot) EndpointContext {
 		ctx.DBDrivers = s.Extensions.DBDrivers
 		ctx.DisabledFunctions = s.Extensions.DisabledFunctions
 	}
-	if s.SecurityContext != nil && len(s.SecurityContext.SuggestedEnvHints) > 0 {
-		ctx.EnvHints = s.SecurityContext.SuggestedEnvHints
+	if s.SecurityContext != nil {
+		if len(s.SecurityContext.SuggestedEnvHints) > 0 {
+			ctx.EnvHints = s.SecurityContext.SuggestedEnvHints
+		}
+		ctx.TokenPrivileges = s.SecurityContext.TokenPrivileges
+		ctx.TokenPrivilegesKnown = s.SecurityContext.TokenPrivilegesKnown
 	}
 	return ctx
 }

@@ -492,6 +492,10 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
         try {
             ctx.writeAndFlush(response).sync();
             synchronized (state) {
+                if (!raw) {
+                    ctx.writeAndFlush(new io.netty.handler.codec.http.DefaultHttpContent(
+                            Unpooled.wrappedBuffer(ssePaddingRecord())));
+                }
                 state[ST_DUPLEX_STARTED] = Boolean.TRUE;
                 List pending = (List) pending(state);
                 for (int i = 0; i < pending.size(); i++) {
@@ -503,8 +507,18 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
             }
             awaitMux(state);
         } finally {
-            closeMux(state);
+            detachMux(state);
         }
+    }
+
+    private static byte[] ssePaddingRecord() {
+        byte[] rec = new byte[4100];
+        rec[0] = ':';
+        rec[1] = ' ';
+        for (int i = 2; i < 4098; i++) rec[i] = ' ';
+        rec[4098] = '\n';
+        rec[4099] = '\n';
+        return rec;
     }
 
     private static boolean reservedStreamHeader(String name) {
@@ -783,7 +797,7 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
         Object[] states = channels.values().toArray();
         for (int i = 0; i < states.length; i++) {
             Object[] state = (Object[]) states[i];
-            if (state != null && state[ST_CONTEXT] == context) closeMux(state);
+            if (state != null && state[ST_CONTEXT] == context) detachMux(state);
         }
         return true;
     }
@@ -981,6 +995,24 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
             }
             if (mode != MODE_UPGRADE && !ctx.channel().config().isAutoRead()) ctx.read();
             state.notifyAll();
+        }
+    }
+
+    private void detachMux(Object[] state) {
+        if (state == null) return;
+        synchronized (state) {
+            if (closed(state)) return;
+            state[ST_CLOSED] = Boolean.TRUE;
+        }
+        finishMux(state);
+        Object proxyObj = proxy(state);
+        muxStates.remove(proxyObj);
+        if (channel(state) != null) releaseChannel(channel(state), state);
+        if (state[ST_SESSION_ID] instanceof String && connector != null) {
+            try {
+                if (shutdown) connector.equals(new Object[]{"mux_close", sessionId(state)});
+                else connector.equals(new Object[]{"mux_detach", sessionId(state), proxyObj});
+            } catch (Throwable ignored) {}
         }
     }
 

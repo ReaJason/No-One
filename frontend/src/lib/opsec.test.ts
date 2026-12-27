@@ -31,4 +31,12 @@ test('OPSEC label and warning key maps cover identical operation IDs without dup
   assert.equal(OPSEC_OPERATION_LABEL_KEYS['net.icmp_probe'], 'opsec.op_net_icmp_probe');
   assert.equal(OPSEC_OPERATION_WARNING_KEYS['net.tcp_probe'], 'opsec.op_net_tcp_probe_desc');
   assert.equal(OPSEC_OPERATION_WARNING_KEYS['net.icmp_probe'], 'opsec.op_net_icmp_probe_desc');
+  assert.equal(
+    OPSEC_OPERATION_LABEL_KEYS['java.code_exec.native_bof'],
+    'opsec.op_java_code_exec_native_bof'
+  );
+  assert.equal(OPSEC_OPERATION_LABEL_KEYS['cmd.pty'], 'opsec.op_cmd_pty');
+  assert.equal(OPSEC_OPERATION_LABEL_KEYS['linux.priv_audit'], 'opsec.op_linux_priv_audit');
+  assert.equal(OPSEC_OPERATION_LABEL_KEYS['tunnel.reverse'], 'opsec.op.tunnel_reverse');
+  assert.equal(OPSEC_OPERATION_WARNING_KEYS['tunnel.reverse'], 'opsec.warn.tunnel_reverse');
 });

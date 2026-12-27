@@ -245,9 +245,15 @@ public class Main {
         boolean debug = req.debug != null && req.debug.booleanValue();
         boolean bypassJavaModule = req.byPassJavaModule != null && req.byPassJavaModule.booleanValue();
         boolean lambdaSuffix = req.lambdaSuffix != null && req.lambdaSuffix.booleanValue();
+        String effectiveServerVersion = valueOrEmpty(req.serverVersion).trim();
+        if ("jetty".equals(canonicalContainer(req.container))
+                && (ShellType.HANDLER.equals(componentType) || ShellType.JAKARTA_HANDLER.equals(componentType))
+                && effectiveServerVersion.isEmpty()) {
+            effectiveServerVersion = "7+";
+        }
         ShellConfig.ShellConfigBuilder shellBuilder = ShellConfig.builder()
                 .server(server)
-                .serverVersion(valueOrEmpty(req.serverVersion).trim())
+                .serverVersion(effectiveServerVersion)
                 .shellTool("NoOne")
                 .shellType(componentType)
                 .targetJreVersion(targetJreVersion)
@@ -464,6 +470,7 @@ public class Main {
     }
 
     public static ServerCatalogResponse serverCatalog() {
+        com.noone.javagen.injector.ExtendedServers.ensureRegistered();
         MemShellGenerator generator = new MemShellGenerator();
         Map<String, Map<String, List<String>>> catalog = generator.getShellTypeCatalog().asMap();
         ServerCatalogResponse response = new ServerCatalogResponse();
@@ -659,7 +666,8 @@ public class Main {
             throw new IllegalArgumentException("unsupported_combination packer=" + valueOrEmpty(req.packer));
         }
         if (req.targetJdk != 0 && req.targetJdk != 6 && req.targetJdk != 8
-                && req.targetJdk != 11 && req.targetJdk != 17 && req.targetJdk != 21) {
+                && req.targetJdk != 11 && req.targetJdk != 17 && req.targetJdk != 21
+                && req.targetJdk != 25) {
             throw new IllegalArgumentException("unsupported_combination target_jdk=" + req.targetJdk);
         }
         String headerName = valueOrEmpty(req.suo5HeaderName).trim();
@@ -724,9 +732,15 @@ public class Main {
         boolean debug = req.debug != null && req.debug.booleanValue();
         boolean bypassJavaModule = req.byPassJavaModule != null && req.byPassJavaModule.booleanValue();
         boolean lambdaSuffix = req.lambdaSuffix != null && req.lambdaSuffix.booleanValue();
+        String effectiveServerVersion = valueOrEmpty(req.serverVersion).trim();
+        if ("jetty".equals(canonicalContainer(req.container))
+                && (ShellType.HANDLER.equals(componentType) || ShellType.JAKARTA_HANDLER.equals(componentType))
+                && effectiveServerVersion.isEmpty()) {
+            effectiveServerVersion = "7+";
+        }
         ShellConfig.ShellConfigBuilder shellBuilder = ShellConfig.builder()
                 .server(server)
-                .serverVersion(valueOrEmpty(req.serverVersion).trim())
+                .serverVersion(effectiveServerVersion)
                 .shellTool("Suo5")
                 .shellType(componentType)
                 .targetJreVersion(targetJreVersion)
@@ -794,7 +808,8 @@ public class Main {
                 || "spring_controller".equals(component) || "spring_jakarta_controller".equals(component)
                 || "spring_webflux_handler_method".equals(component)
                 || "spring_webflux_handler_function".equals(component)
-                || "raw_websocket".equals(component) || "jakarta_raw_websocket".equals(component)) {
+                || "raw_websocket".equals(component) || "jakarta_raw_websocket".equals(component)
+                || "websocket".equals(component) || "jakarta_websocket".equals(component)) {
             sb.append("URL Pattern: ").append(urlPattern).append("\n");
         }
         sb.append("Traffic Gate: HTTP Header ").append(headerName).append(": ").append(headerValue).append("\n");
@@ -817,6 +832,7 @@ public class Main {
 
     public static MemShellResult generateConnector(ShellConfig config, InjectorConfig injectorConfig,
                                                    NoOneConnectorToolConfig toolConfig) throws Exception {
+        com.noone.javagen.injector.ExtendedServers.ensureRegistered();
         System.setProperty("memshell.plugins.dir", "/nonexistent-noone-disabled");
         return new MemShellGenerator().generate(config, injectorConfig, toolConfig);
     }
@@ -825,6 +841,7 @@ public class Main {
         if (container == null) {
             throw new IllegalArgumentException("container is required");
         }
+        com.noone.javagen.injector.ExtendedServers.ensureRegistered();
         String requested = normalizeServerName(container);
         MemShellGenerator generator = new MemShellGenerator();
         for (String serverName : generator.getSupportedServers()) {
@@ -842,6 +859,9 @@ public class Main {
                 return "springwebmvc";
             case "springwebflux":
                 return "springwebflux";
+            case "springcloudgateway":
+            case "scg":
+                return "springcloudgateway";
             case "xxljob":
             case "xxljobserver":
                 return "xxljob";
@@ -855,7 +875,11 @@ public class Main {
         String compact = normalized.replace("-", "").replace("_", "").replace(" ", "");
         if ("springmvc".equals(compact)) return "spring_mvc";
         if ("springwebflux".equals(compact)) return "spring_webflux";
+        if ("springcloudgateway".equals(compact) || "scg".equals(compact)) return "spring_cloud_gateway";
         if ("xxljob".equals(compact)) return "xxljob";
+        if ("dubbo".equals(compact)) return "dubbo";
+        if ("grpc".equals(compact)) return "grpc";
+        if ("quartz".equals(compact)) return "quartz";
         return normalized;
     }
 
@@ -969,6 +993,38 @@ public class Main {
                 return ShellType.RAW_WEBSOCKET;
             case "jakarta_raw_websocket":
                 return ShellType.JAKARTA_RAW_WEBSOCKET;
+            case "websocket":
+                return ShellType.WEBSOCKET;
+            case "jakarta_websocket":
+                return ShellType.JAKARTA_WEBSOCKET;
+            case "weblogic_agent_servlet_context":
+                return ShellType.WEBLOGIC_AGENT_SERVLET_CONTEXT;
+            case "was_agent_filter_manager":
+                return ShellType.WAS_AGENT_FILTER_MANAGER;
+            case "upgrade":
+                return ShellType.UPGRADE;
+            case "proxy_valve":
+                return ShellType.PROXY_VALVE;
+            case "jakarta_proxy_valve":
+                return ShellType.JAKARTA_PROXY_VALVE;
+            case "handler":
+                return ShellType.HANDLER;
+            case "jakarta_handler":
+                return ShellType.JAKARTA_HANDLER;
+            case "dubbo_filter":
+                return com.noone.javagen.injector.ExtendedServers.SHELL_DUBBO_FILTER;
+            case "triple_service":
+                return com.noone.javagen.injector.ExtendedServers.SHELL_TRIPLE_SERVICE;
+            case "grpc_interceptor":
+                return com.noone.javagen.injector.ExtendedServers.SHELL_GRPC_INTERCEPTOR;
+            case "grpc_service":
+                return com.noone.javagen.injector.ExtendedServers.SHELL_GRPC_SERVICE;
+            case "scg_global_filter":
+                return com.noone.javagen.injector.ExtendedServers.SHELL_SCG_GLOBAL_FILTER;
+            case "xxljob_job_handler":
+                return com.noone.javagen.injector.ExtendedServers.SHELL_XXLJOB_HANDLER;
+            case "quartz_job":
+                return com.noone.javagen.injector.ExtendedServers.SHELL_QUARTZ_JOB;
             default:
                 throw new IllegalArgumentException("unsupported component: " + component);
         }
@@ -1040,6 +1096,40 @@ public class Main {
                 return "raw_websocket";
             case "jakartarawwebsocket":
                 return "jakarta_raw_websocket";
+            case "jakartawebsocket":
+                return "jakarta_websocket";
+            case "agentservletcontext":
+            case "agent_servlet_context":
+            case "weblogicagentservletcontext":
+                return "weblogic_agent_servlet_context";
+            case "agentfiltermanager":
+            case "agent_filter_manager":
+            case "wasagentfiltermanager":
+                return "was_agent_filter_manager";
+            case "proxyvalve":
+                return "proxy_valve";
+            case "jakartaproxyvalve":
+                return "jakarta_proxy_valve";
+            case "jakartahandler":
+                return "jakarta_handler";
+            case "dubbofilter":
+                return "dubbo_filter";
+            case "tripleservice":
+            case "dubbo_triple":
+                return "triple_service";
+            case "grpcinterceptor":
+                return "grpc_interceptor";
+            case "grpcservice":
+                return "grpc_service";
+            case "scgglobalfilter":
+            case "global_filter":
+                return "scg_global_filter";
+            case "xxljob_handler":
+            case "xxljobhandler":
+            case "job_handler":
+                return "xxljob_job_handler";
+            case "quartzjob":
+                return "quartz_job";
             default:
                 return comp;
         }
@@ -1054,25 +1144,43 @@ public class Main {
         if ("spring_webflux".equals(container)) {
             return "spring_webflux_filter".equals(component) || "spring_webflux_netty_handler".equals(component)
                     || "spring_webflux_handler_method".equals(component)
-                    || "spring_webflux_handler_function".equals(component);
+                    || "spring_webflux_handler_function".equals(component)
+                    || "scg_global_filter".equals(component);
+        }
+        if ("spring_cloud_gateway".equals(container)) {
+            return "scg_global_filter".equals(component);
+        }
+        if ("dubbo".equals(container)) {
+            return "dubbo_filter".equals(component) || "triple_service".equals(component);
+        }
+        if ("grpc".equals(container)) {
+            return "grpc_interceptor".equals(component) || "grpc_service".equals(component);
+        }
+        if ("quartz".equals(container)) {
+            return "quartz_job".equals(component);
         }
         if ("xxljob".equals(container)) {
-            return "xxljob_netty_handler".equals(component);
+            return "xxljob_netty_handler".equals(component) || "xxljob_job_handler".equals(component);
         }
         if ("tomcat".equals(container)) {
             return "filter".equals(component) || "jakarta_filter".equals(component)
                     || "valve".equals(component) || "jakarta_valve".equals(component)
+                    || "proxy_valve".equals(component) || "jakarta_proxy_valve".equals(component)
                     || "listener".equals(component) || "jakarta_listener".equals(component)
                     || "servlet".equals(component) || "jakarta_servlet".equals(component)
+                    || "upgrade".equals(component)
                     || "agent_filter_chain".equals(component)
                     || "catalina_agent_context_valve".equals(component)
+                    || "websocket".equals(component) || "jakarta_websocket".equals(component)
                     || "raw_websocket".equals(component) || "jakarta_raw_websocket".equals(component);
         }
         if ("jetty".equals(container)) {
             return "filter".equals(component) || "jakarta_filter".equals(component)
                     || "listener".equals(component) || "jakarta_listener".equals(component)
                     || "servlet".equals(component) || "jakarta_servlet".equals(component)
+                    || "handler".equals(component) || "jakarta_handler".equals(component)
                     || "customizer".equals(component) || "jetty_agent_handler".equals(component)
+                    || "websocket".equals(component) || "jakarta_websocket".equals(component)
                     || "raw_websocket".equals(component) || "jakarta_raw_websocket".equals(component);
         }
         if ("jetty5".equals(container) || "resin2".equals(container)) {
@@ -1084,10 +1192,12 @@ public class Main {
                     || "listener".equals(component) || "jakarta_listener".equals(component)
                     || "servlet".equals(component) || "jakarta_servlet".equals(component)
                     || "undertow_agent_servlet_handler".equals(component)
+                    || "websocket".equals(component) || "jakarta_websocket".equals(component)
                     || "raw_websocket".equals(component) || "jakarta_raw_websocket".equals(component);
         }
         if ("jboss".equals(container)) {
-            return "listener".equals(component) || "filter".equals(component) || "valve".equals(component)
+            return "listener".equals(component) || "filter".equals(component)
+                    || "valve".equals(component) || "proxy_valve".equals(component)
                     || "agent_filter_chain".equals(component) || "catalina_agent_context_valve".equals(component)
                     || "raw_websocket".equals(component);
         }
@@ -1096,16 +1206,21 @@ public class Main {
                     ? "listener".equals(component) || "filter".equals(component) || "raw_websocket".equals(component)
                     || "servlet".equals(component) || "agent_filter_chain".equals(component)
                     : "listener".equals(component) || "filter".equals(component) || "servlet".equals(component)
-                    || "agent_filter_chain".equals(component) || "raw_websocket".equals(component);
+                    || "agent_filter_chain".equals(component)
+                    || "websocket".equals(component) || "raw_websocket".equals(component);
         }
         if ("websphere".equals(container)) {
             return "listener".equals(component) || "filter".equals(component) || "servlet".equals(component)
+                    || "was_agent_filter_manager".equals(component)
+                    || "websocket".equals(component) || "jakarta_websocket".equals(component)
                     || "raw_websocket".equals(component);
         }
         if ("weblogic".equals(container)) {
             return "listener".equals(component) || "jakarta_listener".equals(component)
                     || "filter".equals(component) || "jakarta_filter".equals(component)
                     || "servlet".equals(component) || "jakarta_servlet".equals(component)
+                    || "weblogic_agent_servlet_context".equals(component)
+                    || "websocket".equals(component) || "jakarta_websocket".equals(component)
                     || "raw_websocket".equals(component) || "jakarta_raw_websocket".equals(component);
         }
         if ("glassfish".equals(container) || "tongweb".equals(container)
@@ -1114,6 +1229,7 @@ public class Main {
                     || "filter".equals(component) || "jakarta_filter".equals(component)
                     || "valve".equals(component) || "jakarta_valve".equals(component)
                     || "agent_filter_chain".equals(component) || "catalina_agent_context_valve".equals(component)
+                    || "websocket".equals(component) || "jakarta_websocket".equals(component)
                     || "raw_websocket".equals(component) || "jakarta_raw_websocket".equals(component);
         }
         return false;
@@ -1121,7 +1237,8 @@ public class Main {
 
     private static boolean isRawWebSocketComponent(String component) {
         String comp = canonicalComponent(component);
-        return "raw_websocket".equals(comp) || "jakarta_raw_websocket".equals(comp);
+        return "raw_websocket".equals(comp) || "jakarta_raw_websocket".equals(comp)
+                || "websocket".equals(comp) || "jakarta_websocket".equals(comp);
     }
 
     private static boolean isStandaloneComponent(String component) {
@@ -1140,7 +1257,8 @@ public class Main {
             return pat.startsWith("/") ? pat : "/" + pat;
         }
         if ("spring_webflux_handler_method".equals(comp) || "spring_webflux_handler_function".equals(comp)
-                || "raw_websocket".equals(comp) || "jakarta_raw_websocket".equals(comp)) {
+                || "raw_websocket".equals(comp) || "jakarta_raw_websocket".equals(comp)
+                || "websocket".equals(comp) || "jakarta_websocket".equals(comp)) {
             if (pat.isEmpty() || "/*".equals(pat)) {
                 return isRawWebSocketComponent(comp) ? "/ws" : "/healthz";
             }
@@ -1186,18 +1304,21 @@ public class Main {
         String component = canonicalComponent(valueOrEmpty(req.component));
         String packer = normalizePacker(req.packer);
         if (!("tomcat".equals(container) || "spring_mvc".equals(container) || "spring_webflux".equals(container)
+                || "spring_cloud_gateway".equals(container)
                 || "jetty".equals(container) || "jetty5".equals(container) || "undertow".equals(container)
                 || "jboss".equals(container) || "resin".equals(container) || "resin2".equals(container)
                 || "weblogic".equals(container) || "websphere".equals(container) || "glassfish".equals(container)
                 || "tongweb".equals(container) || "bes".equals(container) || "inforsuite".equals(container)
-                || "apusic".equals(container) || "xxljob".equals(container))) {
+                || "apusic".equals(container) || "xxljob".equals(container)
+                || "dubbo".equals(container) || "grpc".equals(container) || "quartz".equals(container))) {
             throw new IllegalArgumentException("unsupported_combination container=" + container);
         }
         if (!packer.matches("^[A-Za-z0-9]+$")) {
             throw new IllegalArgumentException("unsupported_combination packer=" + valueOrEmpty(req.packer));
         }
         if (req.targetJdk != 0 && req.targetJdk != 6 && req.targetJdk != 8
-                && req.targetJdk != 11 && req.targetJdk != 17 && req.targetJdk != 21) {
+                && req.targetJdk != 11 && req.targetJdk != 17 && req.targetJdk != 21
+                && req.targetJdk != 25) {
             throw new IllegalArgumentException("unsupported_combination target_jdk=" + req.targetJdk);
         }
         if (!supportsComponent(container, component)) {
@@ -1210,7 +1331,11 @@ public class Main {
                 || "listener".equals(component) || "jakarta_listener".equals(component)
                 || "servlet".equals(component) || "jakarta_servlet".equals(component)
                 || "valve".equals(component) || "jakarta_valve".equals(component)
+                || "proxy_valve".equals(component) || "jakarta_proxy_valve".equals(component)
+                || "upgrade".equals(component)
+                || "handler".equals(component) || "jakarta_handler".equals(component)
                 || "agent_filter_chain".equals(component) || "catalina_agent_context_valve".equals(component)
+                || "websocket".equals(component) || "jakarta_websocket".equals(component)
                 || "raw_websocket".equals(component) || "jakarta_raw_websocket".equals(component);
     }
 
@@ -1238,7 +1363,10 @@ public class Main {
         }
         String container = canonicalContainer(req.container);
         String component = canonicalComponent(valueOrEmpty(req.component));
-        if ("spring_webflux".equals(container) || "xxljob".equals(container) || component.contains("agent")) {
+        if ("spring_webflux".equals(container) || "spring_cloud_gateway".equals(container)
+                || "xxljob".equals(container) || "dubbo".equals(container)
+                || "grpc".equals(container) || "quartz".equals(container)
+                || component.contains("agent")) {
             throw new IllegalArgumentException("unsupported_combination probe unsupported for container="
                     + container + " component=" + component);
         }
@@ -1497,7 +1625,8 @@ public class Main {
                 || "spring_controller".equals(component) || "spring_jakarta_controller".equals(component)
                 || "spring_webflux_handler_method".equals(component)
                 || "spring_webflux_handler_function".equals(component)
-                || "raw_websocket".equals(component) || "jakarta_raw_websocket".equals(component)) {
+                || "raw_websocket".equals(component) || "jakarta_raw_websocket".equals(component)
+                || "websocket".equals(component) || "jakarta_websocket".equals(component)) {
             sb.append("URL Pattern: ").append(urlPattern).append("\n");
         }
         if ("header".equals(mode)) {

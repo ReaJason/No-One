@@ -75,12 +75,15 @@ type sendChunk struct {
 }
 
 type Stream struct {
-	id         uint32
-	targetType uint8
-	target     string
-	args       map[string]any
-	tunnelOpen *TunnelOpenRequest
-	sess       *Session
+	id            uint32
+	targetType    uint8
+	target        string
+	args          map[string]any
+	tunnelOpen    *TunnelOpenRequest
+	ptyOpen       *PtyOpenRequest
+	udpOpen       *UDPOpenRequest
+	reverseAccept *ReverseAcceptInfo
+	sess          *Session
 
 	connectCh   chan struct{}
 	connectOnce sync.Once
@@ -154,13 +157,22 @@ func newStream(sess *Session, id uint32, targetType uint8, target string, args m
 	}
 }
 
-func (s *Stream) ID() uint32                     { return s.id }
-func (s *Stream) TargetType() uint8              { return s.targetType }
-func (s *Stream) Target() string                 { return s.target }
-func (s *Stream) Args() map[string]any           { return s.args }
-func (s *Stream) TunnelOpen() *TunnelOpenRequest { return s.tunnelOpen }
-func (s *Stream) IsTunnel() bool                 { return s.targetType == StreamTargetTunnel }
-func (s *Stream) WasConnected() bool             { return s.connected.Load() }
+func (s *Stream) ID() uint32                        { return s.id }
+func (s *Stream) TargetType() uint8                 { return s.targetType }
+func (s *Stream) Target() string                    { return s.target }
+func (s *Stream) Args() map[string]any              { return s.args }
+func (s *Stream) TunnelOpen() *TunnelOpenRequest    { return s.tunnelOpen }
+func (s *Stream) PTYOpen() *PtyOpenRequest          { return s.ptyOpen }
+func (s *Stream) UDPOpen() *UDPOpenRequest          { return s.udpOpen }
+func (s *Stream) ReverseAccept() *ReverseAcceptInfo { return s.reverseAccept }
+func (s *Stream) IsTunnel() bool                    { return s.targetType == StreamTargetTunnel }
+func (s *Stream) IsPTY() bool                       { return s.targetType == StreamTargetPTY }
+func (s *Stream) IsUDPTunnel() bool                 { return s.targetType == StreamTargetUDPTunnel }
+func (s *Stream) IsReverseAccept() bool             { return s.targetType == StreamTargetReverseAccept }
+func (s *Stream) isTunnelSlot() bool {
+	return s.targetType == StreamTargetTunnel || s.targetType == StreamTargetUDPTunnel || s.targetType == StreamTargetReverseAccept
+}
+func (s *Stream) WasConnected() bool { return s.connected.Load() }
 
 func (s *Stream) signalConnectFinished() {
 	s.connectOnce.Do(func() {
@@ -261,7 +273,7 @@ func (s *Stream) closeWithReset(err error, discardInbound bool) {
 	s.signalConnectFinished()
 	signalChan(s.recvNotify)
 	signalChan(s.sendNotify)
-	s.sess.removeStream(s.id, s.IsTunnel())
+	s.sess.removeStream(s.id, s.isTunnelSlot())
 }
 
 func (s *Stream) abortWindowViolation() {
@@ -697,7 +709,7 @@ func (s *Stream) AbortLocal(code uint16, message string) error {
 	s.signalConnectFinished()
 	signalChan(s.recvNotify)
 	signalChan(s.sendNotify)
-	s.sess.removeStream(s.id, s.IsTunnel())
+	s.sess.removeStream(s.id, s.isTunnelSlot())
 	return s.sess.enqueueControl(controlFrame{
 		mode:     envelope.ModeStreamReset,
 		flags:    envelope.SessFlagError,
@@ -820,7 +832,7 @@ func (s *Stream) pushDataSlab(slab *envelope.Slab, data []byte, fin bool) error 
 			s.signalConnectFinished()
 			signalChan(s.recvNotify)
 			signalChan(s.sendNotify)
-			s.sess.removeStream(s.id, s.IsTunnel())
+			s.sess.removeStream(s.id, s.isTunnelSlot())
 			return ErrWindowViolation
 		}
 		s.recvChunks = append(s.recvChunks, recvChunk{data: data, slab: slab})
@@ -952,7 +964,7 @@ func (s *Stream) finishStream(dropRecv bool) {
 	if budget > 0 {
 		s.sess.releaseRecvBudget(budget)
 	}
-	s.sess.removeStream(s.id, s.IsTunnel())
+	s.sess.removeStream(s.id, s.isTunnelSlot())
 }
 
 func (s *Stream) dropRecvChunksLocked() {

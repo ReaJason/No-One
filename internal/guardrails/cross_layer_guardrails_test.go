@@ -68,6 +68,7 @@ func validateOpsecCrossLayerIntegrity(in opsecIntegrityInput) []string {
 		opsec.OperationFileRename:         true,
 		opsec.OperationFileSetAttr:        true,
 		opsec.OperationFileTransfer:       true,
+		opsec.OperationCmdPTY:             true,
 		opsec.OperationTunnelPolicyManage: true,
 		opsec.OperationTunnelProxyManage:  true,
 	}

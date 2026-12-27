@@ -114,7 +114,8 @@ public final class SpringWebFluxContainerPlugin {
         Object cur = h;
         while (cur != null && v.add(new Integer(System.identityHashCode(cur)))) {
             String cn = cur.getClass().getName();
-            if ("org.springframework.web.server.handler.FilteringWebHandler".equals(cn)) {
+            if ("org.springframework.web.server.handler.FilteringWebHandler".equals(cn)
+                    || "org.springframework.cloud.gateway.handler.FilteringWebHandler".equals(cn)) {
                 if (seenF.add(new Integer(System.identityHashCode(cur)))) fh.add(cur);
             } else if ("org.springframework.web.reactive.DispatcherHandler".equals(cn)) {
                 if (seenD.add(new Integer(System.identityHashCode(cur)))) dh.add(cur);
@@ -159,6 +160,7 @@ public final class SpringWebFluxContainerPlugin {
         }
         String cn = objClass.getName();
         if ("org.springframework.web.server.handler.FilteringWebHandler".equals(cn)
+                || "org.springframework.cloud.gateway.handler.FilteringWebHandler".equals(cn)
                 || "org.springframework.web.reactive.DispatcherHandler".equals(cn)
                 || cn.endsWith("HttpWebHandlerAdapter")) {
             unwrapWebHandler(obj, fh, seenF, dh, seenD, ctxs, seenC);
@@ -185,6 +187,7 @@ public final class SpringWebFluxContainerPlugin {
         String[] err = new String[2];
         boolean ok;
         if ("webflux_filter".equals(type)) ok = removeWebFilter(fh, name, clsName, force, active, err);
+        else if ("scg_global_filter".equals(type)) ok = removeScgGlobalFilter(fh, name, clsName, force, active, err);
         else if ("webflux_handler_method".equals(type)) ok = removeHandlerMethod(dh, ctxs, name, clsName, force, active, err);
         else if ("webflux_handler_function".equals(type)) ok = removeHandlerFunction(dh, name, clsName, force, active, err);
         else {
@@ -235,6 +238,34 @@ public final class SpringWebFluxContainerPlugin {
     }
 
     private static void appendWebFilters(StringBuilder sb, int[] cnt, Object filteringWh, Set active) {
+        if ("org.springframework.cloud.gateway.handler.FilteringWebHandler".equals(filteringWh.getClass().getName())) {
+            List gfs = toObjList(fld(filteringWh, "globalFilters"));
+            for (int i = 0; i < gfs.size(); i++) {
+                Object gf = gfs.get(i);
+                if (gf == null) continue;
+                Class wc = gf.getClass();
+                String cn = wc.getName();
+                String ic = cn;
+                if (java.lang.reflect.Proxy.isProxyClass(wc)) {
+                    Object ih = java.lang.reflect.Proxy.getInvocationHandler(gf);
+                    Object sh = fld(ih, "shell");
+                    if (sh != null) {
+                        wc = sh.getClass();
+                        cn = wc.getName();
+                        ic = ih.getClass().getName();
+                    }
+                } else {
+                    Object del = fld(gf, "delegate");
+                    if (del != null) {
+                        wc = del.getClass();
+                        cn = wc.getName();
+                    }
+                }
+                appendComp(sb, cnt, "scg_global_filter", "/", "gateway", simpleName(cn) + "#" + i,
+                        cn, ic, i, null, null, true, wc, active);
+            }
+            return;
+        }
         List filters = extractWebFilterList(filteringWh);
         for (int i = 0; i < filters.size(); i++) {
             Object wf = filters.get(i);
@@ -407,6 +438,55 @@ public final class SpringWebFluxContainerPlugin {
                     list.addAll(kept);
                 } catch (Throwable ignored) {
                     setFld(fwh, "filters", Collections.unmodifiableList(new ArrayList(kept)));
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean removeScgGlobalFilter(List fhList, String name, String clsName, boolean force, Set active, String[] err) {
+        for (int f = 0; f < fhList.size(); f++) {
+            Object fwh = fhList.get(f);
+            if (!"org.springframework.cloud.gateway.handler.FilteringWebHandler".equals(fwh.getClass().getName())) continue;
+            List cur = toObjList(fld(fwh, "globalFilters"));
+            List kept = new ArrayList();
+            boolean hit = false;
+            for (int i = 0; i < cur.size(); i++) {
+                Object gf = cur.get(i);
+                if (gf == null) continue;
+                String cn = gf.getClass().getName();
+                String ic = cn;
+                if (java.lang.reflect.Proxy.isProxyClass(gf.getClass())) {
+                    Object ih = java.lang.reflect.Proxy.getInvocationHandler(gf);
+                    Object sh = fld(ih, "shell");
+                    if (sh != null) {
+                        cn = sh.getClass().getName();
+                        ic = ih.getClass().getName();
+                    }
+                } else {
+                    Object del = fld(gf, "delegate");
+                    if (del != null) cn = del.getClass().getName();
+                }
+                if (!hit && matches(name, clsName, simpleName(cn) + "#" + i, cn, ic)) {
+                    if (!force && isActive(cn, ic, active)) {
+                        err[0] = "cannot_remove_active_endpoint";
+                        err[1] = "Refusing to remove active SCG GlobalFilter without force=true: " + cn;
+                        return false;
+                    }
+                    hit = true;
+                    continue;
+                }
+                kept.add(gf);
+            }
+            if (!hit) continue;
+            Object raw = fld(fwh, "globalFilters");
+            if (raw instanceof List) {
+                try {
+                    ((List) raw).clear();
+                    ((List) raw).addAll(kept);
+                } catch (Throwable ignored) {
+                    setFld(fwh, "globalFilters", new ArrayList(kept));
                 }
                 return true;
             }

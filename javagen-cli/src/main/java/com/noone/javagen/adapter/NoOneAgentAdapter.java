@@ -50,6 +50,14 @@ public class NoOneAgentAdapter extends NoOneAdapterBase {
             if (candidate instanceof HttpServletRequest) {
                 return (HttpServletRequest) candidate;
             }
+            candidate = invokeNoArg(args[i], "getHttpServletRequest");
+            if (candidate instanceof HttpServletRequest) {
+                return (HttpServletRequest) candidate;
+            }
+            candidate = invokeNoArg(args[i], "getRequest");
+            if (candidate instanceof HttpServletRequest) {
+                return (HttpServletRequest) candidate;
+            }
         }
         return null;
     }
@@ -62,6 +70,10 @@ public class NoOneAgentAdapter extends NoOneAdapterBase {
         }
         for (int i = 0; i < args.length; i++) {
             Object candidate = invokeNoArg(args[i], "getServletResponse");
+            if (candidate instanceof HttpServletResponse) {
+                return (HttpServletResponse) candidate;
+            }
+            candidate = invokeNoArg(args[i], "getHttpServletResponse");
             if (candidate instanceof HttpServletResponse) {
                 return (HttpServletResponse) candidate;
             }

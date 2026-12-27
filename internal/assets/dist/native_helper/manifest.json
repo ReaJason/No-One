@@ -7,8 +7,8 @@
       "arch": "arm64",
       "bits": 64,
       "filename": "noone-native-helper-darwin-arm64",
-      "size": 34504,
-      "sha256": "7c73bb67a7d5315ad82d9a9fc5892837718711bf59c9f12c295b0a8869298942"
+      "size": 52568,
+      "sha256": "86cb41cec309833f8a9d4a397b835d525239a7cb62a03a12988e05bfb0af6afe"
     },
     {
       "platform_id": "darwin-x86_64",
@@ -16,8 +16,8 @@
       "arch": "x86_64",
       "bits": 64,
       "filename": "noone-native-helper-darwin-x86_64",
-      "size": 9432,
-      "sha256": "d4166dcfe9440a801eed9cf47d249038a7d15d1febd305750fe075e703580a4b"
+      "size": 23272,
+      "sha256": "816cbf785be5cf6c9379298f632698365dab449b7d46bc990d456b01842f0f71"
     },
     {
       "platform_id": "linux-aarch64",
@@ -25,8 +25,8 @@
       "arch": "aarch64",
       "bits": 64,
       "filename": "noone-native-helper-linux-aarch64",
-      "size": 67176,
-      "sha256": "253c9f36186d13ad5891deb6a98557a4da083faf85c73e40f539421874037cc2"
+      "size": 67192,
+      "sha256": "72ced8aa5e9c45d37bea70d396e47ead22aee9085b511d08667436ad46a8ef52"
     },
     {
       "platform_id": "linux-x86_64",
@@ -34,8 +34,8 @@
       "arch": "x86_64",
       "bits": 64,
       "filename": "noone-native-helper-linux-x86_64",
-      "size": 38616,
-      "sha256": "92892eb0ed8ec1bf7540fc041b3d0dd6bfa7f6844e9f77dc5c44dbac532bb3f1"
+      "size": 50912,
+      "sha256": "5bbaf08b79d42303a438dd0a5c90d719166e490a657fad16b0e85270d073827d"
     },
     {
       "platform_id": "windows-x86",
@@ -43,8 +43,8 @@
       "arch": "x86",
       "bits": 32,
       "filename": "noone-native-helper-windows-x86.exe",
-      "size": 48640,
-      "sha256": "6cbb3bed5b27f7679181630f1d8b4555a55887f3ee1b2f022c7aacfd3cf6d952"
+      "size": 89600,
+      "sha256": "7957fb10eb92a3d53c6c626b2dd13d082da57aaa45f921539ca78812bcfc75c7"
     },
     {
       "platform_id": "windows-x86_64",
@@ -52,8 +52,8 @@
       "arch": "x86_64",
       "bits": 64,
       "filename": "noone-native-helper-windows-x86_64.exe",
-      "size": 49152,
-      "sha256": "32c64cfc439f07b5019454d657fd93a80320bac893c77918d10cb7708fb2013b"
+      "size": 87552,
+      "sha256": "7c6c8f2343e7b5acf5f85a591490c24c46e4cd1929ecfb00e0117adfa0d52e6c"
     }
   ]
 }

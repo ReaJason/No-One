@@ -27,9 +27,9 @@ const FORBIDDEN_INTERNAL_SYMBOLS = [
   'RedissonClient',
 ];
 
-test('all 90 MCP tools have plain-language EN and ZH descriptions without internal jargon', () => {
+test('all 93 MCP tools have plain-language EN and ZH descriptions without internal jargon', () => {
   const toolNames = Object.keys(MCP_TOOL_DESC_KEYS);
-  assert.equal(toolNames.length, 90);
+  assert.equal(toolNames.length, 93);
 
   for (const name of toolNames) {
     const enDesc = resolveMcpToolDescription({ name, description: 'raw wire desc' }, tEn);

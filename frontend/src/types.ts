@@ -242,6 +242,7 @@ export type JavaContainer =
   | 'tomcat'
   | 'spring_mvc'
   | 'spring_webflux'
+  | 'spring_cloud_gateway'
   | 'jetty'
   | 'jetty5'
   | 'undertow'
@@ -255,18 +256,30 @@ export type JavaContainer =
   | 'bes'
   | 'inforsuite'
   | 'apusic'
-  | 'xxljob';
+  | 'xxljob'
+  | 'dubbo'
+  | 'grpc'
+  | 'quartz';
 export type JavaComponent =
   | 'filter'
   | 'jakarta_filter'
   | 'valve'
   | 'jakarta_valve'
+  | 'proxy_valve'
+  | 'jakarta_proxy_valve'
   | 'listener'
   | 'jakarta_listener'
   | 'servlet'
   | 'jakarta_servlet'
+  | 'upgrade'
+  | 'handler'
+  | 'jakarta_handler'
   | 'agent_filter_chain'
   | 'catalina_agent_context_valve'
+  | 'weblogic_agent_servlet_context'
+  | 'was_agent_filter_manager'
+  | 'websocket'
+  | 'jakarta_websocket'
   | 'raw_websocket'
   | 'jakarta_raw_websocket'
   | 'spring_interceptor'
@@ -278,10 +291,17 @@ export type JavaComponent =
   | 'spring_webflux_netty_handler'
   | 'spring_webflux_handler_method'
   | 'spring_webflux_handler_function'
+  | 'scg_global_filter'
   | 'customizer'
   | 'jetty_agent_handler'
   | 'undertow_agent_servlet_handler'
-  | 'xxljob_netty_handler';
+  | 'xxljob_netty_handler'
+  | 'xxljob_job_handler'
+  | 'dubbo_filter'
+  | 'triple_service'
+  | 'grpc_interceptor'
+  | 'grpc_service'
+  | 'quartz_job';
 export type JavaPacker = string;
 export type JavaTrafficMatchMode = 'header' | 'req_param' | 'none';
 export type JavaGenProbeMethod = 'ResponseBody' | 'ResponseHeader';
@@ -1050,10 +1070,242 @@ export interface PrivilegePreferencesUpdate {
   allow_file_drop?: boolean;
 }
 
-export type DiagnosticsDetailTab = 'props' | 'env' | 'caps' | 'raw';
+export type DiagnosticsDetailTab = 'props' | 'env' | 'caps' | 'linux_audit' | 'raw';
 
 export interface SiteDiagnosticsPreferences {
   active_tab?: DiagnosticsDetailTab;
+}
+
+export type LinuxAuditAction =
+  | 'all'
+  | 'capabilities'
+  | 'mounts'
+  | 'suid_sudo'
+  | 'k8s_rbac'
+  | 'cloud_imds';
+
+export interface LinuxAuditRequest {
+  action?: LinuxAuditAction;
+  checks?: LinuxAuditAction[];
+  timeout_ms?: number;
+  probe_k8s_api?: boolean;
+  probe_imds?: boolean;
+  imds_url?: string;
+  k8s_api_url?: string;
+}
+
+export interface LinuxAuditFinding {
+  id: string;
+  category: string;
+  severity: string;
+  title: string;
+  description: string;
+  evidence?: string;
+  vector?: string;
+  target?: string;
+  details?: Record<string, unknown>;
+}
+
+export interface LinuxAuditSummary {
+  overall_risk: string;
+  risk_score: number;
+  finding_count: number;
+  critical_count: number;
+  high_count: number;
+  medium_count: number;
+  low_count: number;
+  info_count: number;
+  high_risk_caps?: string[];
+  escape_vectors?: string[];
+  container_runtime?: string;
+  is_container: boolean;
+  k8s_detected: boolean;
+  imds_providers?: string[];
+}
+
+export interface LinuxAuditCapabilitiesAnalysis {
+  status_raw?: string;
+  uid?: number;
+  euid?: number;
+  suid?: number;
+  fsuid?: number;
+  gid?: number;
+  egid?: number;
+  groups?: number[];
+  cap_inh_hex?: string;
+  cap_prm_hex?: string;
+  cap_eff_hex?: string;
+  cap_bnd_hex?: string;
+  cap_amb_hex?: string;
+  cap_inh?: string[];
+  cap_prm?: string[];
+  cap_eff?: string[];
+  cap_bnd?: string[];
+  cap_amb?: string[];
+  high_risk_caps?: string[];
+  no_new_privs?: number;
+  seccomp?: number;
+  seccomp_filters?: number;
+  is_container: boolean;
+  container_runtime?: string;
+  lsm_current?: string;
+  cgroup1?: string;
+  cgroup_self?: string;
+}
+
+export interface LinuxAuditMountEntry {
+  mount_id?: number;
+  parent_id?: number;
+  major_minor?: string;
+  root: string;
+  mount_point: string;
+  mount_options?: string;
+  optional_fields?: string;
+  fs_type: string;
+  mount_source?: string;
+  super_options?: string;
+  writable: boolean;
+  sensitive: boolean;
+  reason?: string;
+}
+
+export interface LinuxAuditSocketCheck {
+  path: string;
+  exists: boolean;
+  readable: boolean;
+  writable: boolean;
+  kind: string;
+}
+
+export interface LinuxAuditMountsAnalysis {
+  mountinfo_raw?: string;
+  entries?: LinuxAuditMountEntry[];
+  sensitive_mounts?: LinuxAuditMountEntry[];
+  sockets?: LinuxAuditSocketCheck[];
+  dev_node_count?: number;
+  privileged_container: boolean;
+}
+
+export interface LinuxAuditSUIDBinary {
+  path: string;
+  mode_octal?: string;
+  kind: string;
+  size?: number;
+  owner?: string;
+  gtfobin: boolean;
+}
+
+export interface LinuxAuditSudoRule {
+  source: string;
+  raw_line: string;
+  nopasswd: boolean;
+  all_commands: boolean;
+  env_keep?: string[];
+}
+
+export interface LinuxAuditContentFile {
+  path: string;
+  content: string;
+}
+
+export interface LinuxAuditSuidSudoAnalysis {
+  suid_files?: LinuxAuditSUIDBinary[];
+  sgid_files?: LinuxAuditSUIDBinary[];
+  gtfobins?: LinuxAuditSUIDBinary[];
+  sudoers_raw?: string;
+  sudoers_d?: LinuxAuditContentFile[];
+  risky_sudo_rules?: LinuxAuditSudoRule[];
+  passwd_shells?: string[];
+  crontab_raw?: string;
+  cron_d?: LinuxAuditContentFile[];
+  ld_so_preload?: string;
+}
+
+export interface LinuxAuditK8sResourceRule {
+  verbs?: string[];
+  api_groups?: string[];
+  resources?: string[];
+  resource_names?: string[];
+  non_resource_urls?: string[];
+  high_risk: boolean;
+  reason?: string;
+}
+
+export interface LinuxAuditK8sAccessCheck {
+  resource: string;
+  subresource?: string;
+  verb: string;
+  group?: string;
+  namespace?: string;
+  allowed: boolean;
+  reason?: string;
+  response_json?: string;
+}
+
+export interface LinuxAuditK8sRBACAnalysis {
+  detected: boolean;
+  api_host?: string;
+  api_port?: string;
+  namespace?: string;
+  token?: string;
+  ca_crt?: string;
+  api_reachable: boolean;
+  cluster_version?: string;
+  rules?: LinuxAuditK8sResourceRule[];
+  access_checks?: LinuxAuditK8sAccessCheck[];
+  high_risk_allowed?: LinuxAuditK8sAccessCheck[];
+  self_subject_rules_review?: string;
+  error?: string;
+}
+
+export interface LinuxAuditIMDSAnalysis {
+  probed: boolean;
+  provider: string;
+  version?: string;
+  reachable: boolean;
+  imdsv2_token?: string;
+  instance_id?: string;
+  iam_role?: string;
+  access_key_id?: string;
+  secret_access_key?: string;
+  session_token?: string;
+  expiration?: string;
+  credentials_json?: string;
+  user_data?: string;
+  metadata_raw?: Record<string, string>;
+  error?: string;
+}
+
+export interface LinuxAuditReport {
+  id?: string;
+  site_id?: string;
+  created_at?: string;
+  plugin_id: string;
+  plugin_ver: string;
+  action: string;
+  checks?: string[];
+  duration_ms: number;
+  summary: LinuxAuditSummary;
+  capabilities?: LinuxAuditCapabilitiesAnalysis;
+  mounts?: LinuxAuditMountsAnalysis;
+  suid_sudo?: LinuxAuditSuidSudoAnalysis;
+  k8s_rbac?: LinuxAuditK8sRBACAnalysis;
+  cloud_imds?: LinuxAuditIMDSAnalysis[];
+  findings: LinuxAuditFinding[];
+  raw_json?: string;
+  warnings?: string[];
+}
+
+export interface LinuxAuditHistoryEntry {
+  id: string;
+  site_id: string;
+  action: string;
+  created_at: string;
+  duration_ms: number;
+  summary?: LinuxAuditSummary;
+  findings?: LinuxAuditFinding[];
+  report?: LinuxAuditReport;
+  raw_json?: string;
 }
 
 export interface SiteFilesPreferences {
@@ -1066,11 +1318,20 @@ export interface SiteFilesPreferences {
   lines_chunk_limit?: number;
 }
 
+export type CmdExecBackend =
+  | 'auto'
+  | 'process_builder'
+  | 'fork_and_exec'
+  | 'jna'
+  | 'ffm'
+  | 'native_helper';
+
 export interface SiteTerminalPreferences {
   shell?: 'auto' | 'sh' | 'bash' | 'cmd' | 'powershell';
   shell_path?: string;
   command_template?: string;
   encoding?: CmdExecEncoding;
+  backend?: CmdExecBackend;
   timeout_ms?: number;
   wrap_lines?: boolean;
   cwd?: string;
@@ -1189,6 +1450,7 @@ export interface CmdExecRequest {
   shell_path?: string;
   command_template?: string;
   encoding?: CmdExecEncoding;
+  backend?: CmdExecBackend;
   timeout_ms?: number;
   identity?: CommandIdentity;
 }
@@ -1200,6 +1462,7 @@ export interface CmdExecResponse {
   cwd: string;
   shell?: string;
   backend: string;
+  fallback_reason?: string;
   encoding?: string;
   duration_ms: number;
   truncated: boolean;
@@ -1220,11 +1483,55 @@ export interface CmdExecHistoryEntry {
   stdout?: string;
   stderr?: string;
   backend?: string;
+  fallback_reason?: string;
   duration_ms?: number;
   truncated?: boolean;
   timed_out?: boolean;
   error_message?: string;
   privilege?: CommandPrivilege;
+}
+
+export interface PTYOpenParams {
+  cols?: number;
+  rows?: number;
+  shell?: string;
+  cwd?: string;
+  term?: string;
+  allow_pipe_fallback?: boolean;
+}
+
+export interface PTYResizeRequest {
+  cols: number;
+  rows: number;
+}
+
+export type PTYMessageType =
+  | 'ready'
+  | 'input'
+  | 'output'
+  | 'resize'
+  | 'signal'
+  | 'exit'
+  | 'error'
+  | 'close'
+  | 'ping'
+  | 'pong';
+
+export interface PTYMessage {
+  type: PTYMessageType;
+  pty_id?: string;
+  data?: string;
+  data_b64?: string;
+  cols?: number;
+  rows?: number;
+  signal?: number;
+  signal_name?: string;
+  exit_code?: number;
+  pty_mode?: string;
+  pid?: number;
+  shell?: string;
+  error_code?: string;
+  error?: string;
 }
 
 export type RiskPortLevel = 'critical' | 'high' | 'medium' | 'info';
@@ -2625,6 +2932,8 @@ export interface JavaJARUnloadRequest {
   force?: boolean;
 }
 
+export type MemoryLoadMode = 'auto' | 'memfd' | 'disk';
+
 export interface JavaJNARuntimeRequest {
   action:
     | 'status'
@@ -2637,6 +2946,7 @@ export interface JavaJNARuntimeRequest {
     | 'bridge_release'
     | 'bridge_status';
   staging_path?: string;
+  memory_load_mode?: MemoryLoadMode;
   force?: boolean;
   tool_id?: string;
   consumer_id?: string;
@@ -2744,6 +3054,7 @@ export type JavaInspectorBridgeTarget =
 export interface JavaNativeProbeRequest {
   staging_path?: string;
   verify_helper?: boolean;
+  memory_load_mode?: MemoryLoadMode;
 }
 
 export interface JavaNativeShellcodeRequest {
@@ -2758,6 +3069,7 @@ export interface JavaNativeShellcodeRequest {
   execution_mode?: 'helper' | 'in_process';
   confirm_in_process?: boolean;
   staging_path?: string;
+  memory_load_mode?: MemoryLoadMode;
   timeout_ms?: number;
 }
 
@@ -2768,7 +3080,76 @@ export interface JavaNativePERequest {
   export_name?: string;
   arg_text?: string;
   staging_path?: string;
+  memory_load_mode?: MemoryLoadMode;
   timeout_ms?: number;
+}
+
+export type BOFArgType = 'i' | 's' | 'z' | 'Z' | 'b';
+
+export interface BOFArg {
+  type: BOFArgType;
+  value: string;
+}
+
+export interface JavaNativeBOFRequest {
+  bof_bytes_b64?: string;
+  bof_bytes_hex?: string;
+  bof_path?: string;
+  bof_entry?: string;
+  args?: BOFArg[];
+  bof_args_b64?: string;
+  timeout_ms?: number;
+  memory_load_mode?: MemoryLoadMode;
+  staging_path?: string;
+}
+
+export interface JavaNativeBOFData {
+  ok?: boolean;
+  exit_code?: number;
+  output?: string;
+  stdout?: string;
+  stderr?: string;
+  load_method?: string;
+  noexec_bypassed?: boolean;
+  duration_ms?: number;
+  truncated?: boolean;
+  error_code?: string;
+  error_message?: string;
+  [key: string]: unknown;
+}
+
+export interface JavaFFMProbeData {
+  ok?: string | boolean;
+  supported?: string | boolean;
+  java_major?: string | number;
+  native_access_permitted?: string | boolean;
+  os?: string;
+  arch?: string;
+  memfd_available?: string | boolean;
+  hint?: string;
+  [key: string]: unknown;
+}
+
+export interface JavaFFMCallArg {
+  type: string;
+  value?: unknown;
+}
+
+export interface JavaFFMCallRequest {
+  library?: string;
+  lib_id?: string;
+  symbol: string;
+  ret_type?: string;
+  arg_types_csv?: string;
+  args_json?: string;
+  native_args?: JavaFFMCallArg[];
+  capture_errno?: boolean;
+}
+
+export interface JavaFFMDlopenMemfdRequest {
+  so_b64?: string;
+  name?: string;
+  symbol?: string;
 }
 
 export interface ActivityAuthScope {
@@ -2965,12 +3346,21 @@ export type JavaContainerComponentType =
   | 'valve'
   | 'customizer'
   | 'websocket'
+  | 'upgrade'
+  | 'handler'
   | 'interceptor'
   | 'controller'
   | 'webflux_filter'
   | 'webflux_handler_method'
   | 'webflux_handler_function'
+  | 'scg_global_filter'
   | 'netty_handler'
+  | 'dubbo_filter'
+  | 'triple_service'
+  | 'grpc_interceptor'
+  | 'grpc_service'
+  | 'xxljob_job_handler'
+  | 'quartz_job'
   | 'agent';
 
 export interface JavaContainerContextInfo {
@@ -3141,11 +3531,20 @@ export interface JavaContainerSummary {
   valve_count: number;
   customizer_count?: number;
   websocket_count?: number;
+  upgrade_count?: number;
+  handler_count?: number;
   interceptor_count?: number;
   controller_count?: number;
   webflux_filter_count?: number;
   webflux_handler_count?: number;
+  scg_global_filter_count?: number;
   netty_handler_count?: number;
+  dubbo_filter_count?: number;
+  triple_service_count?: number;
+  grpc_interceptor_count?: number;
+  grpc_service_count?: number;
+  xxljob_job_handler_count?: number;
+  quartz_job_count?: number;
   agent_count?: number;
   transformer_count?: number;
   suspicious_count: number;
@@ -3875,6 +4274,34 @@ export interface TunnelProxyConfig extends TunnelProxyInput {
   last_error?: string;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface ReverseTunnelInput {
+  name: string;
+  site_id: string;
+  remote_bind_host: string;
+  remote_bind_port: number;
+  local_target_host: string;
+  local_target_port: number;
+  enabled?: boolean;
+}
+
+export interface ReverseTunnelStatus {
+  id: string;
+  site_id: string;
+  name: string;
+  remote_bind_host: string;
+  remote_bind_port: number;
+  bound_port: number;
+  local_target_host: string;
+  local_target_port: number;
+  running: boolean;
+  active_conns: number;
+  total_conns: number;
+  bytes_in: number;
+  bytes_out: number;
+  last_error: string;
+  started_at?: string;
 }
 
 export interface TunnelSiteMetric {

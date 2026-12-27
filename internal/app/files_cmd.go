@@ -1835,6 +1835,9 @@ func (s *Service) ExecCommand(ctx context.Context, actor Actor, siteID string, r
 	if enc := strings.TrimSpace(req.Encoding); enc != "" {
 		params["encoding"] = enc
 	}
+	if backend := strings.TrimSpace(req.Backend); backend != "" {
+		params["backend"] = backend
+	}
 	if reqCwd != "" {
 		params["cwd"] = reqCwd
 	}

@@ -99,6 +99,8 @@ type TargetContext struct {
 	Profile              assets.TargetProfile
 	WindowsBuild         int
 	OSVersion            string
+	OSArch               string
+	PEArch               string
 	TokenPrivileges      []string
 	TokenPrivilegesKnown bool
 	ExistingRoot         bool

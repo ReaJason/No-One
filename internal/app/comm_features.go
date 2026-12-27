@@ -81,6 +81,10 @@ func (s *Service) UpgradeSiteTransport(ctx context.Context, actor Actor, siteID,
 
 func (s *Service) DowngradeSiteTransport(ctx context.Context, actor Actor, siteID string) (TransportStatusResult, error) {
 	res, err := s.changeSiteTransport(ctx, actor, siteID, "site.transport.downgrade", "", func(sess session.EndpointSession) error {
+		if s.reverseTunnels != nil {
+			s.reverseTunnels.InvalidateSite(siteID)
+		}
+		s.closeSitePTYSessions(siteID)
 		return sess.DowngradeTransport(ctx)
 	})
 	if err == nil {
