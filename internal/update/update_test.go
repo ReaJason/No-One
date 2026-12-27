@@ -968,6 +968,86 @@ func TestArchiveExtractionTargetSideChainedSymlinkEscapeRejected(t *testing.T) {
 	}
 }
 
+func TestArchiveExtractionSymlinkAliasOverwriteEscapeRejected(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink extraction test requires unix symlink privileges")
+	}
+
+	tarCases := []struct {
+		name    string
+		entries []tarTestEntry
+	}{
+		{
+			name: "tar.gz alias overwritten with symlink",
+			entries: []tarTestEntry{
+				{name: "a", typeflag: tar.TypeDir},
+				{name: "a/p", typeflag: tar.TypeSymlink, linkname: ".."},
+				{name: "a/p/evil", typeflag: tar.TypeSymlink, linkname: "a/q/.."},
+				{name: "a/p", typeflag: tar.TypeSymlink, linkname: "."},
+				{name: "a/q", typeflag: tar.TypeSymlink, linkname: ".."},
+			},
+		},
+		{
+			name: "tar.gz alias overwritten with regular file",
+			entries: []tarTestEntry{
+				{name: "a", typeflag: tar.TypeDir},
+				{name: "a/p", typeflag: tar.TypeSymlink, linkname: ".."},
+				{name: "a/p/evil", typeflag: tar.TypeSymlink, linkname: "a/q/.."},
+				{name: "a/p", typeflag: tar.TypeReg, data: []byte("shadow")},
+				{name: "a/q", typeflag: tar.TypeSymlink, linkname: ".."},
+			},
+		},
+	}
+	for _, tc := range tarCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tarPath := filepath.Join(t.TempDir(), "alias-escape.tar.gz")
+			if err := os.WriteFile(tarPath, buildCustomTarGzBytes(t, tc.entries), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := extractTarGz(tarPath, t.TempDir()); err == nil {
+				t.Fatalf("expected %s to be rejected", tc.name)
+			}
+		})
+	}
+
+	zipCases := []struct {
+		name    string
+		entries []zipTestEntry
+	}{
+		{
+			name: "zip alias overwritten with symlink",
+			entries: []zipTestEntry{
+				{name: "a/", mode: os.ModeDir | 0o755},
+				{name: "a/p", mode: os.ModeSymlink | 0o777, data: []byte("..")},
+				{name: "a/p/evil", mode: os.ModeSymlink | 0o777, data: []byte("a/q/..")},
+				{name: "a/p", mode: os.ModeSymlink | 0o777, data: []byte(".")},
+				{name: "a/q", mode: os.ModeSymlink | 0o777, data: []byte("..")},
+			},
+		},
+		{
+			name: "zip alias overwritten with regular file",
+			entries: []zipTestEntry{
+				{name: "a/", mode: os.ModeDir | 0o755},
+				{name: "a/p", mode: os.ModeSymlink | 0o777, data: []byte("..")},
+				{name: "a/p/evil", mode: os.ModeSymlink | 0o777, data: []byte("a/q/..")},
+				{name: "a/p", mode: 0o644, data: []byte("shadow")},
+				{name: "a/q", mode: os.ModeSymlink | 0o777, data: []byte("..")},
+			},
+		},
+	}
+	for _, tc := range zipCases {
+		t.Run(tc.name, func(t *testing.T) {
+			zipPath := filepath.Join(t.TempDir(), "alias-escape.zip")
+			if err := os.WriteFile(zipPath, buildCustomZipBytes(t, tc.entries), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := extractZip(zipPath, t.TempDir()); err == nil {
+				t.Fatalf("expected %s to be rejected", tc.name)
+			}
+		})
+	}
+}
+
 func TestArchiveExtractionRejectsOversizedSymlinkTarget(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink extraction test requires unix symlink privileges")

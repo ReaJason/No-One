@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -367,13 +368,16 @@ func validateSymlinkTarget(realDest, destDir, entryRelPath, linkTarget string) (
 	return filepath.FromSlash(normalized), nil
 }
 
-func verifyExtractedSymlinks(root *os.Root, symlinks []string) error {
-	for _, entryRelPath := range symlinks {
-		if err := verifySymlinkWithinRoot(root, entryRelPath); err != nil {
+func verifyExtractedSymlinks(root *os.Root) error {
+	return fs.WalkDir(root.FS(), ".", func(walkPath string, d fs.DirEntry, err error) error {
+		if err != nil {
 			return err
 		}
-	}
-	return nil
+		if d.Type()&fs.ModeSymlink == 0 {
+			return nil
+		}
+		return verifySymlinkWithinRoot(root, walkPath)
+	})
 }
 
 func verifySymlinkWithinRoot(root *os.Root, entryRelPath string) error {
@@ -586,10 +590,8 @@ func extractZipWithLimits(zipPath, destDir string, maxBytes int64, maxEntries in
 	defer zr.Close()
 
 	var (
-		entries         int
-		totalBytes      int64
-		createdSymlinks []string
-		seenSymlinks    = make(map[string]struct{})
+		entries    int
+		totalBytes int64
 	)
 	for _, f := range zr.File {
 		entries++
@@ -636,10 +638,6 @@ func extractZipWithLimits(zipPath, destDir string, maxBytes int64, maxEntries in
 			if err := root.Symlink(validatedTarget, relPath); err != nil {
 				return err
 			}
-			if _, ok := seenSymlinks[relPath]; !ok {
-				seenSymlinks[relPath] = struct{}{}
-				createdSymlinks = append(createdSymlinks, relPath)
-			}
 			continue
 		}
 		if mode&os.ModeType != 0 {
@@ -655,7 +653,7 @@ func extractZipWithLimits(zipPath, destDir string, maxBytes int64, maxEntries in
 			return copyErr
 		}
 	}
-	return verifyExtractedSymlinks(root, createdSymlinks)
+	return verifyExtractedSymlinks(root)
 }
 
 func extractTarGz(tarGzPath, destDir string) error {
@@ -687,10 +685,8 @@ func extractTarGzWithLimits(tarGzPath, destDir string, maxBytes int64, maxEntrie
 	tr := tar.NewReader(gzr)
 
 	var (
-		entries         int
-		totalBytes      int64
-		createdSymlinks []string
-		seenSymlinks    = make(map[string]struct{})
+		entries    int
+		totalBytes int64
 	)
 	for {
 		hdr, err := tr.Next()
@@ -736,10 +732,6 @@ func extractTarGzWithLimits(tarGzPath, destDir string, maxBytes int64, maxEntrie
 			if err := root.Symlink(validatedTarget, relPath); err != nil {
 				return err
 			}
-			if _, ok := seenSymlinks[relPath]; !ok {
-				seenSymlinks[relPath] = struct{}{}
-				createdSymlinks = append(createdSymlinks, relPath)
-			}
 		case tar.TypeReg:
 			if relPath == "." {
 				return fmt.Errorf("archive entry cannot overwrite destination root: %q", hdr.Name)
@@ -759,7 +751,7 @@ func extractTarGzWithLimits(tarGzPath, destDir string, maxBytes int64, maxEntrie
 			return fmt.Errorf("unsupported tar entry type %q for %q", hdr.Typeflag, hdr.Name)
 		}
 	}
-	return verifyExtractedSymlinks(root, createdSymlinks)
+	return verifyExtractedSymlinks(root)
 }
 
 func unwrapSingleTopDir(unpackDir string) (string, error) {
