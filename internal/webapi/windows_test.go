@@ -594,14 +594,14 @@ func TestOpenSiteWindowAcceptsAllFrontendSiteTabsAndMissingAssetsReturn404(t *te
 		t.Fatalf("create site: %v", err)
 	}
 
-	typesSrc, err := os.ReadFile(filepath.Join("..", "..", "frontend", "src", "types.ts"))
+	typesSrc, err := os.ReadFile(filepath.Join("..", "..", "frontend", "src", "types", "site.ts"))
 	if err != nil {
-		t.Fatalf("read frontend/src/types.ts: %v", err)
+		t.Fatalf("read frontend/src/types/site.ts: %v", err)
 	}
 	blockRe := regexp.MustCompile(`(?s)export type SiteTab\s*=\s*(.*?);`)
 	match := blockRe.FindSubmatch(typesSrc)
 	if len(match) < 2 {
-		t.Fatal("failed to locate SiteTab union in frontend/src/types.ts")
+		t.Fatal("failed to locate SiteTab union in frontend/src/types/site.ts")
 	}
 	tabRe := regexp.MustCompile(`'([a-z_]+)'`)
 	tabMatches := tabRe.FindAllSubmatch(match[1], -1)

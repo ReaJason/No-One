@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -134,44 +135,25 @@ func (s *Store) UpsertFSFileCache(ctx context.Context, entry CachedFSFileEntry, 
 		isBin = 1
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO site_fs_file_cache
-		 (id, site_id, path_key, resolved_path, mode, offset, start_line, chunk_limit, file_size, is_binary, cached_at, response_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(site_id, path_key, mode, offset, start_line, chunk_limit) DO UPDATE SET
-		     resolved_path = excluded.resolved_path,
-		     file_size = excluded.file_size,
-		     is_binary = excluded.is_binary,
-		     cached_at = excluded.cached_at,
-		     response_json = excluded.response_json`,
-		entry.ID, entry.SiteID, pathKey, entry.ResolvedPath, entry.Mode,
-		entry.Offset, entry.StartLine, entry.ChunkLimit, entry.FileSize, isBin,
-		entry.CachedAt, string(entry.Response),
-	); err != nil {
-		return err
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM site_fs_file_cache
-		 WHERE site_id = ?
-		   AND id NOT IN (
-		       SELECT id FROM site_fs_file_cache
-		       WHERE site_id = ?
-		       ORDER BY cached_at DESC, id DESC
-		       LIMIT ?
-		   )`,
-		entry.SiteID, entry.SiteID, maxPerSite,
-	); err != nil {
-		return err
-	}
-
-	return tx.Commit()
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO site_fs_file_cache
+			 (id, site_id, path_key, resolved_path, mode, offset, start_line, chunk_limit, file_size, is_binary, cached_at, response_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(site_id, path_key, mode, offset, start_line, chunk_limit) DO UPDATE SET
+			     resolved_path = excluded.resolved_path,
+			     file_size = excluded.file_size,
+			     is_binary = excluded.is_binary,
+			     cached_at = excluded.cached_at,
+			     response_json = excluded.response_json`,
+			entry.ID, entry.SiteID, pathKey, entry.ResolvedPath, entry.Mode,
+			entry.Offset, entry.StartLine, entry.ChunkLimit, entry.FileSize, isBin,
+			entry.CachedAt, string(entry.Response),
+		); err != nil {
+			return err
+		}
+		return pruneSiteHistoryTx(ctx, tx, historySpecFSFileCache, entry.SiteID, maxPerSite)
+	})
 }
 
 // ListFSFileCacheSummary returns one latest metadata row per cached file path (omitting response body).
@@ -295,37 +277,19 @@ func (s *Store) UpsertFileTransfer(ctx context.Context, rec FileTransferRecord, 
 	rec.CreatedAt = normalizeSQLiteTimestamp(rec.CreatedAt)
 	rec.UpdatedAt = normalizeSQLiteTimestamp(rec.UpdatedAt)
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO site_file_transfers (id, site_id, created_at, updated_at, task_json)
-		 VALUES (?, ?, ?, ?, ?)
-		 ON CONFLICT(id) DO UPDATE SET
-		     updated_at = excluded.updated_at,
-		     task_json = excluded.task_json`,
-		rec.ID, rec.SiteID, rec.CreatedAt, rec.UpdatedAt, string(rec.Task),
-	); err != nil {
-		return err
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM site_file_transfers
-		 WHERE site_id = ?
-		   AND id NOT IN (
-		       SELECT id FROM site_file_transfers
-		       WHERE site_id = ?
-		       ORDER BY created_at DESC, id DESC
-		       LIMIT ?
-		   )`,
-		rec.SiteID, rec.SiteID, maxPerSite,
-	); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO site_file_transfers (id, site_id, created_at, updated_at, task_json)
+			 VALUES (?, ?, ?, ?, ?)
+			 ON CONFLICT(id) DO UPDATE SET
+			     updated_at = excluded.updated_at,
+			     task_json = excluded.task_json`,
+			rec.ID, rec.SiteID, rec.CreatedAt, rec.UpdatedAt, string(rec.Task),
+		); err != nil {
+			return err
+		}
+		return pruneSiteHistoryTx(ctx, tx, historySpecFileTransfers, rec.SiteID, maxPerSite)
+	})
 }
 
 func (s *Store) ListAllFileTransfers(ctx context.Context) ([]FileTransferRecord, error) {

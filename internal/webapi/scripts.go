@@ -19,16 +19,11 @@ func (s *Server) handleUpdateJavaGenConfig(w http.ResponseWriter, r *http.Reques
 	var body struct {
 		JavaPath string `json:"java_path"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	status, err := s.app.UpdateJavaGenConfig(r.Context(), app.AdminActor(), body.JavaPath)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, status)
+	writeResult(w, http.StatusOK, status, err)
 }
 
 type scriptGenerationRequest struct {
@@ -49,8 +44,7 @@ func (s *Server) resolveScriptTrafficProfile(ctx context.Context, inline *traffi
 
 func (s *Server) decodeScriptGenerationRequest(w http.ResponseWriter, r *http.Request) (scriptGenerationRequest, *traffic.TrafficProfile, bool) {
 	var body scriptGenerationRequest
-	if err := decodeOptionalJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeOptional, "") {
 		return body, nil, false
 	}
 	targetProfile, err := s.resolveScriptTrafficProfile(r.Context(), body.TrafficProfile, body.TrafficProfileID)
@@ -73,27 +67,18 @@ func (s *Server) handleGenerateScript(w http.ResponseWriter, r *http.Request) {
 		DotNetOptions:  body.DotNetOptions,
 		TrafficProfile: targetProfile,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, gen)
+	writeResult(w, http.StatusOK, gen, err)
 }
 
 func (s *Server) handleConfirmDeployment(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		TrafficProfileHash string `json:"traffic_profile_hash"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	site, err := s.app.ConfirmDeployment(r.Context(), app.AdminActor(), r.PathValue("id"), body.TrafficProfileHash)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"site": s.enrichSite(r.Context(), *site)})
+	s.writeEnrichedSite(w, r, http.StatusOK, site, err)
 }
 
 func (s *Server) handleRotateKey(w http.ResponseWriter, r *http.Request) {
@@ -102,11 +87,7 @@ func (s *Server) handleRotateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	gen, err := s.app.RotateSiteKeyWithAllOptions(r.Context(), r.PathValue("id"), body.Runtime, body.Profile, body.JavaOptions, body.DotNetOptions, targetProfile)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, gen)
+	writeResult(w, http.StatusOK, gen, err)
 }
 
 // ==================== Connection & Diagnostics ====================
@@ -121,8 +102,7 @@ func (s *Server) handlePreviewScript(w http.ResponseWriter, r *http.Request) {
 		JavaOptions      *javagen.JavaOptions     `json:"java_options,omitempty"`
 		DotNetOptions    *scriptgen.DotNetOptions `json:"dotnet_options,omitempty"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	targetProfile, loadErr := s.resolveScriptTrafficProfile(r.Context(), body.TrafficProfile, body.TrafficProfileID)
@@ -131,11 +111,7 @@ func (s *Server) handlePreviewScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.app.PreviewScriptWithAllOptions(r.Context(), body.Runtime, body.Profile, body.DraftID, body.JavaOptions, body.DotNetOptions, targetProfile)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
+	writeResult(w, http.StatusOK, res, err)
 }
 
 func (s *Server) handleConvertFileToMemory(w http.ResponseWriter, r *http.Request) {
@@ -147,8 +123,7 @@ func (s *Server) handleConvertFileToMemory(w http.ResponseWriter, r *http.Reques
 		TrafficProfileID string                  `json:"traffic_profile_id,omitempty"`
 		JavaOptions      *javagen.JavaOptions    `json:"java_options"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	targetProfile, loadErr := s.resolveScriptTrafficProfile(r.Context(), body.TrafficProfile, body.TrafficProfileID)
@@ -157,9 +132,5 @@ func (s *Server) handleConvertFileToMemory(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	res, err := s.app.ConvertFileToMemory(r.Context(), body.Runtime, body.Profile, body.SourceScript, body.JavaOptions, targetProfile)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
+	writeResult(w, http.StatusOK, res, err)
 }

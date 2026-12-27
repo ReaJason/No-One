@@ -12,7 +12,6 @@ import (
 	"noone/internal/app"
 	"noone/internal/cmdexec"
 	"noone/internal/fsmanager"
-	"noone/internal/store"
 )
 
 // ==================== File Manager ====================
@@ -59,8 +58,7 @@ func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 		CreateParents bool   `json:"create_parents"`
 		Overwrite     *bool  `json:"overwrite"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	overwrite := true
@@ -73,11 +71,7 @@ func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 		CreateParents: body.CreateParents,
 		Overwrite:     overwrite,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
@@ -165,8 +159,7 @@ func (s *Server) handleFileDownloadToWorkspace(w http.ResponseWriter, r *http.Re
 		ChecksumAlgorithm string `json:"checksum_algorithm"`
 		VerifyChecksum    *bool  `json:"verify_checksum"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	remotePath := strings.TrimSpace(body.Path)
@@ -184,11 +177,7 @@ func (s *Server) handleFileDownloadToWorkspace(w http.ResponseWriter, r *http.Re
 		saveAs = fsmanager.RemoteBaseName(remotePath)
 	}
 	resp, err := s.app.FileDownloadToFileWithOptions(r.Context(), app.AdminActor(), r.PathValue("id"), remotePath, saveAs, opts, nil, true)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
@@ -258,19 +247,14 @@ func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 		Path      string `json:"path"`
 		Recursive bool   `json:"recursive"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	resp, err := s.app.FileDelete(r.Context(), app.AdminActor(), r.PathValue("id"), fsmanager.DeleteRequest{
 		Path:      body.Path,
 		Recursive: body.Recursive,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
@@ -278,8 +262,7 @@ func (s *Server) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
 		Path          string `json:"path"`
 		CreateParents *bool  `json:"create_parents"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	createParents := true
@@ -290,11 +273,7 @@ func (s *Server) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
 		Path:          body.Path,
 		CreateParents: createParents,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
@@ -303,8 +282,7 @@ func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
 		NewPath   string `json:"new_path"`
 		Overwrite bool   `json:"overwrite"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	resp, err := s.app.FileRename(r.Context(), app.AdminActor(), r.PathValue("id"), fsmanager.RenameRequest{
@@ -312,11 +290,7 @@ func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
 		NewPath:   body.NewPath,
 		Overwrite: body.Overwrite,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleFileCopy(w http.ResponseWriter, r *http.Request) {
@@ -327,8 +301,7 @@ func (s *Server) handleFileCopy(w http.ResponseWriter, r *http.Request) {
 		Recursive     *bool  `json:"recursive,omitempty"`
 		CreateParents bool   `json:"create_parents,omitempty"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	if strings.TrimSpace(body.Path) == "" || strings.TrimSpace(body.NewPath) == "" {
@@ -342,11 +315,7 @@ func (s *Server) handleFileCopy(w http.ResponseWriter, r *http.Request) {
 		Recursive:     body.Recursive,
 		CreateParents: body.CreateParents,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleFileSetAttributes(w http.ResponseWriter, r *http.Request) {
@@ -356,8 +325,7 @@ func (s *Server) handleFileSetAttributes(w http.ResponseWriter, r *http.Request)
 		Mtime *int64 `json:"mtime"`
 		Atime *int64 `json:"atime"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	resp, err := s.app.FileSetAttributes(r.Context(), app.AdminActor(), r.PathValue("id"), fsmanager.SetAttributesRequest{
@@ -366,17 +334,12 @@ func (s *Server) handleFileSetAttributes(w http.ResponseWriter, r *http.Request)
 		Mtime: body.Mtime,
 		Atime: body.Atime,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleFileArchive(w http.ResponseWriter, r *http.Request) {
 	var body app.FileArchiveRequest
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	if len(body.Paths) == 0 || strings.TrimSpace(body.Output) == "" {
@@ -384,17 +347,12 @@ func (s *Server) handleFileArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := s.app.FilePackArchive(r.Context(), app.AdminActor(), r.PathValue("id"), body)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleFileArchiveList(w http.ResponseWriter, r *http.Request) {
 	var body app.FileListArchiveRequest
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	if strings.TrimSpace(body.Archive) == "" {
@@ -402,17 +360,12 @@ func (s *Server) handleFileArchiveList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := s.app.FileListArchive(r.Context(), app.AdminActor(), r.PathValue("id"), body)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleFileArchiveExtract(w http.ResponseWriter, r *http.Request) {
 	var body app.FileExtractArchiveRequest
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	if strings.TrimSpace(body.Archive) == "" || strings.TrimSpace(body.Output) == "" {
@@ -420,46 +373,19 @@ func (s *Server) handleFileArchiveExtract(w http.ResponseWriter, r *http.Request
 		return
 	}
 	resp, err := s.app.FileExtractArchive(r.Context(), app.AdminActor(), r.PathValue("id"), body)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 // ==================== Command Terminal & Remote Plugin Manager ====================
 
 func (s *Server) handleCmdExec(w http.ResponseWriter, r *http.Request) {
 	var in cmdexec.ExecRequest
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &in, decodeStandard, "") {
 		return
 	}
 	// The OPSEC gate is enforced at the control-plane entry point; the JSON
 	// body cannot opt out of it because EnforceOpsec is json:"-".
 	in.EnforceOpsec = true
 	resp, err := s.app.ExecCommand(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleListCmdExecHistory(w http.ResponseWriter, r *http.Request) {
-	limit := store.DefaultCmdExecHistoryLimit
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		v, err := strconv.Atoi(raw)
-		if err != nil || v <= 0 {
-			writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
-			return
-		}
-		limit = v
-	}
-	entries, err := s.app.ListCmdExecHistory(r.Context(), r.PathValue("id"), limit)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+	writeResult(w, http.StatusOK, resp, err)
 }

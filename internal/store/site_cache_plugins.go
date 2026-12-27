@@ -74,37 +74,18 @@ func (s *Store) AppendPluginActionHistory(ctx context.Context, entry PluginActio
 	}
 	entry.CreatedAt = normalizeSQLiteTimestamp(entry.CreatedAt)
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO site_plugin_history
-		 (id, site_id, created_at, action, plugin_id, plugin_ver, duration_ms, error_message, request_json, response_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		entry.ID, entry.SiteID, entry.CreatedAt, entry.Action, entry.PluginID, entry.PluginVer,
-		entry.DurationMS, entry.ErrorMessage, string(entry.Request), string(entry.Response),
-	); err != nil {
-		return nil, err
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM site_plugin_history
-		 WHERE site_id = ?
-		   AND id NOT IN (
-		       SELECT id FROM site_plugin_history
-		       WHERE site_id = ?
-		       ORDER BY created_at DESC, id DESC
-		       LIMIT ?
-		   )`,
-		entry.SiteID, entry.SiteID, maxPerSite,
-	); err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO site_plugin_history
+			 (id, site_id, created_at, action, plugin_id, plugin_ver, duration_ms, error_message, request_json, response_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			entry.ID, entry.SiteID, entry.CreatedAt, entry.Action, entry.PluginID, entry.PluginVer,
+			entry.DurationMS, entry.ErrorMessage, string(entry.Request), string(entry.Response),
+		); err != nil {
+			return err
+		}
+		return pruneSiteHistoryTx(ctx, tx, historySpecPluginAction, entry.SiteID, maxPerSite)
+	}); err != nil {
 		return nil, err
 	}
 	return &entry, nil
@@ -166,35 +147,27 @@ func (s *Store) ListPluginActionHistory(ctx context.Context, siteID string, limi
 }
 
 func (s *Store) QueryPluginActionHistory(ctx context.Context, siteID string, q PluginActionHistoryQuery) ([]PluginActionHistoryEntry, error) {
-	entryID := strings.TrimSpace(q.EntryID)
-	if entryID != "" {
-		return s.getPluginActionHistoryByID(ctx, siteID, entryID)
-	}
-	switch q.ResponseMode {
-	case "", PluginHistoryResponseAll:
-		return s.ListPluginActionHistory(ctx, siteID, q.Limit)
-	case PluginHistoryResponseNone:
-		return s.listPluginActionHistoryMetas(ctx, siteID, q.Limit)
-	case PluginHistoryResponseLatest:
-		entries, err := s.listPluginActionHistoryMetas(ctx, siteID, q.Limit)
-		if err != nil {
-			return nil, err
-		}
-		for i := range entries {
-			if !entries[i].HasResponse {
-				continue
-			}
-			raw, err := s.getPluginActionHistoryResponseJSON(ctx, siteID, entries[i].ID)
-			if err != nil {
-				return nil, err
-			}
-			entries[i].Response = raw
-			break
-		}
-		return entries, nil
-	default:
-		return nil, fmt.Errorf("unsupported plugin history response mode %q", q.ResponseMode)
-	}
+	return queryHistoryByResponseMode(ctx, historyQueryConfig[PluginActionHistoryEntry]{
+		entryID:      q.EntryID,
+		limit:        q.Limit,
+		responseMode: string(q.ResponseMode),
+		modeLabel:    "plugin history",
+		getByID: func(ctx context.Context, entryID string) ([]PluginActionHistoryEntry, error) {
+			return s.getPluginActionHistoryByID(ctx, siteID, entryID)
+		},
+		listAll: func(ctx context.Context, limit int) ([]PluginActionHistoryEntry, error) {
+			return s.ListPluginActionHistory(ctx, siteID, limit)
+		},
+		listMetas: func(ctx context.Context, limit int) ([]PluginActionHistoryEntry, error) {
+			return s.listPluginActionHistoryMetas(ctx, siteID, limit)
+		},
+		hasResponse: func(item *PluginActionHistoryEntry) bool { return item.HasResponse },
+		entryIDOf:   func(item *PluginActionHistoryEntry) string { return item.ID },
+		loadResponse: func(ctx context.Context, entryID string) (json.RawMessage, error) {
+			return s.getHistoryResponseJSON(ctx, historySpecPluginAction, siteID, entryID)
+		},
+		setResponse: func(item *PluginActionHistoryEntry, raw json.RawMessage) { item.Response = raw },
+	})
 }
 
 func (s *Store) getPluginActionHistoryByID(ctx context.Context, siteID, entryID string) ([]PluginActionHistoryEntry, error) {
@@ -280,27 +253,6 @@ func (s *Store) listPluginActionHistoryMetas(ctx context.Context, siteID string,
 	return out, rows.Err()
 }
 
-func (s *Store) getPluginActionHistoryResponseJSON(ctx context.Context, siteID, entryID string) (json.RawMessage, error) {
-	var respJSON string
-	err := s.reader().QueryRowContext(ctx,
-		`SELECT response_json
-		 FROM site_plugin_history
-		 WHERE site_id = ? AND id = ?
-		 LIMIT 1`,
-		siteID, entryID,
-	).Scan(&respJSON)
-	if err != nil {
-		return nil, err
-	}
-	if respJSON == "" {
-		return nil, nil
-	}
-	if !json.Valid([]byte(respJSON)) {
-		return nil, fmt.Errorf("invalid site_plugin_history response_json for %s", entryID)
-	}
-	return json.RawMessage(respJSON), nil
-}
-
 // ==================== Java Container History ====================
 
 func (s *Store) AppendJavaContainerHistory(ctx context.Context, entry JavaContainerHistoryEntry, maxPerSite int) (*JavaContainerHistoryEntry, error) {
@@ -321,40 +273,21 @@ func (s *Store) AppendJavaContainerHistory(ctx context.Context, entry JavaContai
 		entry.Action = "list"
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO site_java_container_history
-		 (id, site_id, created_at, action, target_summary, container_type, server_info,
-		  total_count, servlet_count, filter_count, listener_count, valve_count, suspicious_count,
-		  duration_ms, error_message, response_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		entry.ID, entry.SiteID, entry.CreatedAt, entry.Action, entry.TargetSummary, entry.ContainerType, entry.ServerInfo,
-		entry.TotalCount, entry.ServletCount, entry.FilterCount, entry.ListenerCount, entry.ValveCount, entry.SuspiciousCount,
-		entry.DurationMS, entry.ErrorMessage, string(entry.Response),
-	); err != nil {
-		return nil, err
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM site_java_container_history
-		 WHERE site_id = ?
-		   AND id NOT IN (
-		       SELECT id FROM site_java_container_history
-		       WHERE site_id = ?
-		       ORDER BY created_at DESC, id DESC
-		       LIMIT ?
-		   )`,
-		entry.SiteID, entry.SiteID, maxPerSite,
-	); err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO site_java_container_history
+			 (id, site_id, created_at, action, target_summary, container_type, server_info,
+			  total_count, servlet_count, filter_count, listener_count, valve_count, suspicious_count,
+			  duration_ms, error_message, response_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			entry.ID, entry.SiteID, entry.CreatedAt, entry.Action, entry.TargetSummary, entry.ContainerType, entry.ServerInfo,
+			entry.TotalCount, entry.ServletCount, entry.FilterCount, entry.ListenerCount, entry.ValveCount, entry.SuspiciousCount,
+			entry.DurationMS, entry.ErrorMessage, string(entry.Response),
+		); err != nil {
+			return err
+		}
+		return pruneSiteHistoryTx(ctx, tx, historySpecJavaContainer, entry.SiteID, maxPerSite)
+	}); err != nil {
 		return nil, err
 	}
 	return &entry, nil
@@ -405,35 +338,27 @@ func (s *Store) ListJavaContainerHistory(ctx context.Context, siteID string, lim
 }
 
 func (s *Store) QueryJavaContainerHistory(ctx context.Context, siteID string, q JavaContainerHistoryQuery) ([]JavaContainerHistoryEntry, error) {
-	entryID := strings.TrimSpace(q.EntryID)
-	if entryID != "" {
-		return s.getJavaContainerHistoryByID(ctx, siteID, entryID)
-	}
-	switch q.ResponseMode {
-	case "", JavaContainerHistoryResponseAll:
-		return s.ListJavaContainerHistory(ctx, siteID, q.Limit)
-	case JavaContainerHistoryResponseNone:
-		return s.listJavaContainerHistoryMetas(ctx, siteID, q.Limit)
-	case JavaContainerHistoryResponseLatest:
-		entries, err := s.listJavaContainerHistoryMetas(ctx, siteID, q.Limit)
-		if err != nil {
-			return nil, err
-		}
-		for i := range entries {
-			if !entries[i].HasResponse {
-				continue
-			}
-			raw, rErr := s.getJavaContainerHistoryResponseJSON(ctx, siteID, entries[i].ID)
-			if rErr != nil {
-				return nil, rErr
-			}
-			entries[i].Response = raw
-			break
-		}
-		return entries, nil
-	default:
-		return nil, fmt.Errorf("unsupported java container history response mode %q", q.ResponseMode)
-	}
+	return queryHistoryByResponseMode(ctx, historyQueryConfig[JavaContainerHistoryEntry]{
+		entryID:      q.EntryID,
+		limit:        q.Limit,
+		responseMode: string(q.ResponseMode),
+		modeLabel:    "java container history",
+		getByID: func(ctx context.Context, entryID string) ([]JavaContainerHistoryEntry, error) {
+			return s.getJavaContainerHistoryByID(ctx, siteID, entryID)
+		},
+		listAll: func(ctx context.Context, limit int) ([]JavaContainerHistoryEntry, error) {
+			return s.ListJavaContainerHistory(ctx, siteID, limit)
+		},
+		listMetas: func(ctx context.Context, limit int) ([]JavaContainerHistoryEntry, error) {
+			return s.listJavaContainerHistoryMetas(ctx, siteID, limit)
+		},
+		hasResponse: func(item *JavaContainerHistoryEntry) bool { return item.HasResponse },
+		entryIDOf:   func(item *JavaContainerHistoryEntry) string { return item.ID },
+		loadResponse: func(ctx context.Context, entryID string) (json.RawMessage, error) {
+			return s.getHistoryResponseJSON(ctx, historySpecJavaContainer, siteID, entryID)
+		},
+		setResponse: func(item *JavaContainerHistoryEntry, raw json.RawMessage) { item.Response = raw },
+	})
 }
 
 func (s *Store) getJavaContainerHistoryByID(ctx context.Context, siteID, entryID string) ([]JavaContainerHistoryEntry, error) {
@@ -507,26 +432,3 @@ func (s *Store) listJavaContainerHistoryMetas(ctx context.Context, siteID string
 	}
 	return out, rows.Err()
 }
-
-func (s *Store) getJavaContainerHistoryResponseJSON(ctx context.Context, siteID, entryID string) (json.RawMessage, error) {
-	var respJSON string
-	err := s.reader().QueryRowContext(ctx,
-		`SELECT response_json
-		 FROM site_java_container_history
-		 WHERE site_id = ? AND id = ?
-		 LIMIT 1`,
-		siteID, entryID,
-	).Scan(&respJSON)
-	if err != nil {
-		return nil, err
-	}
-	if respJSON == "" {
-		return nil, nil
-	}
-	if !json.Valid([]byte(respJSON)) {
-		return nil, fmt.Errorf("invalid site_java_container_history response_json for %s", entryID)
-	}
-	return json.RawMessage(respJSON), nil
-}
-
-// ==================== Java Code Exec History (append-only) ====================

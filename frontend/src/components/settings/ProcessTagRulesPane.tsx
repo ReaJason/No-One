@@ -36,7 +36,7 @@ import {
   localizedSignatureName,
   localizedSignatureVendor,
   signatureCategoryTone,
-} from '@/lib/processSignatures';
+} from '@/lib/process/processSignatures';
 import {
   PROCESS_TAG_CATEGORIES,
   PROCESS_TAG_TONES,
@@ -51,7 +51,7 @@ import {
   type ProcessTagCategory,
   type ProcessTagRule,
   type ProcessTagTone,
-} from '@/lib/processTagRules';
+} from '@/lib/process/processTagRules';
 import { useSyncedProcessTagRules } from '@/lib/windowSync';
 
 const CATEGORY_LABEL_KEYS: Record<ProcessTagCategory, I18nKey> = {

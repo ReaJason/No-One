@@ -22,7 +22,7 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner';
 import { useI18n } from '@/lib/i18n';
 import { getRuntimeMeta, RUNTIME_ORDER } from '@/lib/runtimeMeta';
-import { getGroupDisplayName } from '@/lib/siteGroups';
+import { getGroupDisplayName } from '@/lib/site/siteGroups';
 import type { RuntimeType, SiteGroup } from '@/types';
 
 export type ActivityFilter = '' | '24h' | '7d' | '30d' | 'none';

@@ -19,7 +19,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
-import type { GroupSelectOption } from '@/lib/siteGroups';
+import type { GroupSelectOption } from '@/lib/site/siteGroups';
 
 interface Props {
   selectedCount: number;

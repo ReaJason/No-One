@@ -20,7 +20,7 @@ import {
   getGroupDisplayName,
   MAX_GROUP_DEPTH,
   type SiteGroupTreeNode,
-} from '@/lib/siteGroups';
+} from '@/lib/site/siteGroups';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,

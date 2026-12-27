@@ -35,7 +35,7 @@ import {
   matchesSiteToolQuery,
 } from '@/lib/quickSwitcherHelpers';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
-import { buildGroupPathMap } from '@/lib/siteGroups';
+import { buildGroupPathMap } from '@/lib/site/siteGroups';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -169,7 +169,10 @@ export const QuickSwitcher: React.FC<Props> = ({
   const defaultGroupLabel = t('groups.default_name');
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
-  const [activeSubToolIndex, setActiveSubToolIndex] = useState(-1);
+  const [activeSubToolState, setActiveSubToolState] = useState<{ key: string; index: number }>({
+    key: '',
+    index: -1,
+  });
   const listRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -177,14 +180,9 @@ export const QuickSwitcher: React.FC<Props> = ({
     if (!open) {
       setQuery('');
       setActiveIndex(0);
-      setActiveSubToolIndex(-1);
+      setActiveSubToolState({ key: '', index: -1 });
     }
   }, [open]);
-
-  useEffect(() => {
-    setActiveIndex(0);
-    setActiveSubToolIndex(-1);
-  }, [query]);
 
   const groupPathById = useMemo(
     () => buildGroupPathMap(groups, defaultGroupLabel),
@@ -371,10 +369,7 @@ export const QuickSwitcher: React.FC<Props> = ({
   const activeKey = activeEntry?.key ?? '';
   const activeSite = activeEntry?.site;
   const activeSiteTools = activeSite ? (allSiteToolsById.get(activeSite.id) ?? []) : [];
-
-  useEffect(() => {
-    setActiveSubToolIndex(-1);
-  }, [activeKey]);
+  const activeSubToolIndex = activeSubToolState.key === activeKey ? activeSubToolState.index : -1;
 
   useEffect(() => {
     if (!open || !activeKey || !listRef.current) return;
@@ -387,11 +382,11 @@ export const QuickSwitcher: React.FC<Props> = ({
     if (flatActions.length === 0) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setActiveSubToolIndex(-1);
+      setActiveSubToolState({ key: '', index: -1 });
       setActiveIndex((safeActiveIndex + 1) % flatActions.length);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      setActiveSubToolIndex(-1);
+      setActiveSubToolState({ key: '', index: -1 });
       setActiveIndex((safeActiveIndex - 1 + flatActions.length) % flatActions.length);
     } else if (e.key === 'ArrowRight' && activeSite && activeSiteTools.length > 0) {
       const caretAtEnd =
@@ -399,11 +394,23 @@ export const QuickSwitcher: React.FC<Props> = ({
         e.currentTarget.selectionEnd === query.length;
       if (activeSubToolIndex >= 0 || caretAtEnd) {
         e.preventDefault();
-        setActiveSubToolIndex((prev) => (prev < activeSiteTools.length - 1 ? prev + 1 : 0));
+        setActiveSubToolState((prev) => {
+          const current = prev.key === activeKey ? prev.index : -1;
+          return {
+            key: activeKey,
+            index: current < activeSiteTools.length - 1 ? current + 1 : 0,
+          };
+        });
       }
     } else if (e.key === 'ArrowLeft' && activeSite && activeSubToolIndex >= 0) {
       e.preventDefault();
-      setActiveSubToolIndex((prev) => (prev <= 0 ? -1 : prev - 1));
+      setActiveSubToolState((prev) => {
+        const current = prev.key === activeKey ? prev.index : -1;
+        return {
+          key: activeKey,
+          index: current <= 0 ? -1 : current - 1,
+        };
+      });
     } else if (e.key === 'Enter') {
       e.preventDefault();
       if (activeSite && activeSubToolIndex >= 0 && activeSiteTools[activeSubToolIndex]) {
@@ -465,7 +472,11 @@ export const QuickSwitcher: React.FC<Props> = ({
             aria-label={t('quick.placeholder')}
             placeholder={t('quick.placeholder')}
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setActiveIndex(0);
+              setActiveSubToolState({ key: '', index: -1 });
+            }}
             onKeyDown={handleInputKeyDown}
             data-testid="quick-switcher-input"
           />

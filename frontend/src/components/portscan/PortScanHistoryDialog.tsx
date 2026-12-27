@@ -35,8 +35,8 @@ import {
   isHistoryCIDREntry,
   isPortScanCIDRReport,
   isPortScanResponse,
-} from '@/lib/portScanHistory';
-import { summarizePortScanCIDRReport } from '@/lib/portScanCIDR';
+} from '@/lib/portscan/portScanHistory';
+import { summarizePortScanCIDRReport } from '@/lib/portscan/portScanCIDR';
 import { formatLocalDateTime } from '@/lib/time';
 import type { PortScanExportFormat, PortScanHistoryEntry, PortScanHistoryFilter } from '@/types';
 import { CIDRReportBody } from './PortScanCIDRPanel';

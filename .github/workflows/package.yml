@@ -309,8 +309,8 @@ jobs:
                 preview_res="$(curl -fsS -X POST "http://127.0.0.1:${port}/api/scripts/preview" \
                   -H "X-NoOne-Token: ${token}" \
                   -H "Content-Type: application/json" \
-                  -d '{"runtime":"java","profile":"javagen","java_options":{"container":"tomcat","component":"filter","target_jdk":8,"packer":"Base64"}}')"
-                jq -e '.runtime == "java" and .profile == "javagen" and (.content | length) > 100 and (.sha256 | length) == 64' <<<"$preview_res" >/dev/null || {
+                  -d '{"runtime":"java","profile":"javagen","java_options":{"container":"tomcat","component":"filter","target_jdk":8,"packer":"Base64","traffic_match":{"mode":"header","name":"X-NoOne-Smoke","value":"1"}}}')"
+                jq -e '(.draft_id | length) > 0 and .script.runtime == "java" and .script.profile == "javagen:tomcat-filter-base64" and (.script.content | length) > 100 and (.script.sha256 | length) == 64' <<<"$preview_res" >/dev/null || {
                   echo "Unexpected macOS javagen preview response: $preview_res"
                   cat "$log"
                   kill "$pid" 2>/dev/null || true
@@ -625,12 +625,17 @@ jobs:
                       component = 'filter'
                       target_jdk = 8
                       packer = 'Base64'
+                      traffic_match = @{
+                        mode = 'header'
+                        name = 'X-NoOne-Smoke'
+                        value = '1'
+                      }
                     }
                   } | ConvertTo-Json -Depth 5
                   $preview = Invoke-RestMethod -Method Post -Uri "$baseUrl/api/scripts/preview" -Headers $tokenHeaders -ContentType 'application/json' -Body $previewBody -TimeoutSec 30
-                  if ($preview.runtime -ne 'java' -or $preview.profile -ne 'javagen' -or $preview.content.Length -le 100 -or $preview.sha256.Length -ne 64) {
+                  if (-not $preview.draft_id -or -not $preview.script -or $preview.script.runtime -ne 'java' -or $preview.script.profile -ne 'javagen:tomcat-filter-base64' -or $preview.script.content.Length -le 100 -or $preview.script.sha256.Length -ne 64) {
                     Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
-                    throw "Unexpected Windows javagen preview response: $($preview | ConvertTo-Json -Depth 4)"
+                    throw "Unexpected Windows javagen preview response: $($preview | ConvertTo-Json -Depth 5)"
                   }
                 } else {
                   if ($jg.bundled_jre) {
@@ -837,8 +842,8 @@ jobs:
               preview_res="$(curl -fsS -X POST "http://127.0.0.1:${port}/api/scripts/preview" \
                 -H "X-NoOne-Token: ${token}" \
                 -H "Content-Type: application/json" \
-                -d '{"runtime":"java","profile":"javagen","java_options":{"container":"tomcat","component":"filter","target_jdk":8,"packer":"Base64"}}')"
-              jq -e '.runtime == "java" and .profile == "javagen" and (.content | length) > 100 and (.sha256 | length) == 64' <<<"$preview_res" >/dev/null || {
+                -d '{"runtime":"java","profile":"javagen","java_options":{"container":"tomcat","component":"filter","target_jdk":8,"packer":"Base64","traffic_match":{"mode":"header","name":"X-NoOne-Smoke","value":"1"}}}')"
+              jq -e '(.draft_id | length) > 0 and .script.runtime == "java" and .script.profile == "javagen:tomcat-filter-base64" and (.script.content | length) > 100 and (.script.sha256 | length) == 64' <<<"$preview_res" >/dev/null || {
                 echo "Unexpected Linux javagen preview response: $preview_res"
                 cat "$log"
                 kill "$pid" 2>/dev/null || true

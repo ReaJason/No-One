@@ -210,7 +210,7 @@
 
 - [`DotNetAssemblyPanel.tsx`](../../frontend/src/components/dotnet-exec/DotNetAssemblyPanel.tsx)、[`DotNetSnippetPanel.tsx`](../../frontend/src/components/dotnet-exec/DotNetSnippetPanel.tsx)、[`DotNetInteropPanel.tsx`](../../frontend/src/components/dotnet-exec/DotNetInteropPanel.tsx)、[`DotNetBundlePanel.tsx`](../../frontend/src/components/dotnet-exec/DotNetBundlePanel.tsx)、[`DotNetNativePanel.tsx`](../../frontend/src/components/dotnet-exec/DotNetNativePanel.tsx)（内含 `in_process` 模式复选确认及跳转至 `interop` 面板入口）；
 - [`SiteWorkspaceWindow.tsx`](../../frontend/src/components/SiteWorkspaceWindow.tsx) 将 `'dotnet_exec'` 置于 `'container'` 之后、`'plugins'` 之前，仅在 `site.runtime === 'dotnet'` 时显示（`data-testid="site-nav-dotnet-exec"`）；侧边栏遵循全仓统一的数字快捷键策略（通过 `getWorkspaceTabShortcutNumber` 按实际渲染顺序分配数字键，不使用 `Mod+Shift+E` 组合键），并同步接入 `QuickSwitcher` 快速跳转；
-- 支持 `?tab=dotnet_exec&panel=assembly|snippet|interop|bundle|native&action=...` 深链解析（[`dotnetExecHelpers.ts`](../../frontend/src/lib/dotnetExecHelpers.ts)）与 `?mode=cached` 离线只读回放（展示 `site-nav-dotnet-exec-cache-count` 徽标并禁用全部远端执行/安装按钮，历史记录与日志可离线检索回填）；
+- 支持 `?tab=dotnet_exec&panel=assembly|snippet|interop|bundle|native&action=...` 深链解析（[`dotnetExecHelpers.ts`](../../frontend/src/lib/dotnet/dotnetExecHelpers.ts)）与 `?mode=cached` 离线只读回放（展示 `site-nav-dotnet-exec-cache-count` 徽标并禁用全部远端执行/安装按钮，历史记录与日志可离线检索回填）；
 - [`pluginCatalog.ts`](../../frontend/src/components/plugins/pluginCatalog.ts) 在 [`WORKBENCH_PLUGIN_OWNERS`](../../frontend/src/components/plugins/pluginCatalog.ts) 中将 `dotnet.assembly`、`dotnet.snippet`、`dotnet.interop`、`dotnet.bundle` 归属为 `'dotnet_exec'` 以避免在插件管理扩展目录中重复展示；[`MCPView.tsx`](../../frontend/src/components/MCPView.tsx) 的后备工具目录已同步收录全部 11 个新工具。
 
 ### 5.2 本地验证命令

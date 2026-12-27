@@ -85,41 +85,21 @@ func (s *Store) UpsertHTTPDownloadTask(ctx context.Context, rec HTTPDownloadTask
 	rec.CreatedAt = normalizeSQLiteTimestamp(rec.CreatedAt)
 	rec.UpdatedAt = normalizeSQLiteTimestamp(rec.UpdatedAt)
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO site_http_download_tasks (id, site_id, status, dest_path, created_at, updated_at, task_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(id) DO UPDATE SET
-		     status = excluded.status,
-		     dest_path = excluded.dest_path,
-		     updated_at = excluded.updated_at,
-		     task_json = excluded.task_json`,
-		rec.ID, rec.SiteID, rec.Status, rec.DestPath, rec.CreatedAt, rec.UpdatedAt, string(rec.Task),
-	); err != nil {
-		return err
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM site_http_download_tasks
-		 WHERE site_id = ?
-		   AND status IN ('completed','failed','canceled')
-		   AND id NOT IN (
-		       SELECT id FROM site_http_download_tasks
-		       WHERE site_id = ?
-		         AND status IN ('completed','failed','canceled')
-		       ORDER BY created_at DESC, id DESC
-		       LIMIT ?
-		   )`,
-		rec.SiteID, rec.SiteID, maxTerminalPerSite,
-	); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO site_http_download_tasks (id, site_id, status, dest_path, created_at, updated_at, task_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT(id) DO UPDATE SET
+			     status = excluded.status,
+			     dest_path = excluded.dest_path,
+			     updated_at = excluded.updated_at,
+			     task_json = excluded.task_json`,
+			rec.ID, rec.SiteID, rec.Status, rec.DestPath, rec.CreatedAt, rec.UpdatedAt, string(rec.Task),
+		); err != nil {
+			return err
+		}
+		return pruneSiteHistoryWithStatusTx(ctx, tx, historySpecHTTPDownloadTasks, rec.SiteID, maxTerminalPerSite)
+	})
 }
 
 func (s *Store) ListAllHTTPDownloadTasks(ctx context.Context) ([]HTTPDownloadTaskRecord, error) {

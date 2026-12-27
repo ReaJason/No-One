@@ -2,7 +2,7 @@ import React from 'react';
 
 import { ScrollArea } from '@/components/ui/scroll-area';
 import type { TranslateFn } from '@/lib/i18n';
-import { isEnhancedScanResponse } from '@/lib/portScanHistory';
+import { isEnhancedScanResponse } from '@/lib/portscan/portScanHistory';
 import type { PortScanResponse } from '@/types';
 
 interface Props {

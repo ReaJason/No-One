@@ -45,41 +45,22 @@ func (s *Store) AppendJavaExecHistory(ctx context.Context, entry JavaExecHistory
 		truncInt = 1
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO site_java_exec_history
-		 (id, site_id, created_at, panel, action, source, plugin_id, layer_id, plugin_ver,
-		  run_id, host_id, status, target_summary, cache_hit, duration_ms, truncated,
-		  error_code, error_message, request_json, response_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		entry.ID, entry.SiteID, entry.CreatedAt, entry.Panel, entry.Action, entry.Source,
-		entry.PluginID, entry.LayerID, entry.PluginVer, entry.RunID, entry.HostID, entry.Status,
-		entry.TargetSummary, cacheHitInt, entry.DurationMS, truncInt,
-		entry.ErrorCode, entry.ErrorMessage, string(entry.Request), string(entry.Response),
-	); err != nil {
-		return nil, err
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM site_java_exec_history
-		 WHERE site_id = ?
-		   AND id NOT IN (
-		       SELECT id FROM site_java_exec_history
-		       WHERE site_id = ?
-		       ORDER BY created_at DESC, id DESC
-		       LIMIT ?
-		   )`,
-		entry.SiteID, entry.SiteID, maxPerSite,
-	); err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO site_java_exec_history
+			 (id, site_id, created_at, panel, action, source, plugin_id, layer_id, plugin_ver,
+			  run_id, host_id, status, target_summary, cache_hit, duration_ms, truncated,
+			  error_code, error_message, request_json, response_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			entry.ID, entry.SiteID, entry.CreatedAt, entry.Panel, entry.Action, entry.Source,
+			entry.PluginID, entry.LayerID, entry.PluginVer, entry.RunID, entry.HostID, entry.Status,
+			entry.TargetSummary, cacheHitInt, entry.DurationMS, truncInt,
+			entry.ErrorCode, entry.ErrorMessage, string(entry.Request), string(entry.Response),
+		); err != nil {
+			return err
+		}
+		return pruneSiteHistoryTx(ctx, tx, historySpecJavaExec, entry.SiteID, maxPerSite)
+	}); err != nil {
 		return nil, err
 	}
 	return &entry, nil
@@ -208,41 +189,22 @@ func (s *Store) AppendDotNetExecHistory(ctx context.Context, entry DotNetExecHis
 		truncInt = 1
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO site_dotnet_exec_history
-		 (id, site_id, created_at, panel, action, source, plugin_id, layer_id, plugin_ver,
-		  run_id, host_id, status, target_summary, cache_hit, duration_ms, truncated,
-		  error_code, error_message, request_json, response_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		entry.ID, entry.SiteID, entry.CreatedAt, entry.Panel, entry.Action, entry.Source,
-		entry.PluginID, entry.LayerID, entry.PluginVer, entry.RunID, entry.HostID, entry.Status,
-		entry.TargetSummary, cacheHitInt, entry.DurationMS, truncInt,
-		entry.ErrorCode, entry.ErrorMessage, string(entry.Request), string(entry.Response),
-	); err != nil {
-		return nil, err
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM site_dotnet_exec_history
-		 WHERE site_id = ?
-		   AND id NOT IN (
-		       SELECT id FROM site_dotnet_exec_history
-		       WHERE site_id = ?
-		       ORDER BY created_at DESC, id DESC
-		       LIMIT ?
-		   )`,
-		entry.SiteID, entry.SiteID, maxPerSite,
-	); err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO site_dotnet_exec_history
+			 (id, site_id, created_at, panel, action, source, plugin_id, layer_id, plugin_ver,
+			  run_id, host_id, status, target_summary, cache_hit, duration_ms, truncated,
+			  error_code, error_message, request_json, response_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			entry.ID, entry.SiteID, entry.CreatedAt, entry.Panel, entry.Action, entry.Source,
+			entry.PluginID, entry.LayerID, entry.PluginVer, entry.RunID, entry.HostID, entry.Status,
+			entry.TargetSummary, cacheHitInt, entry.DurationMS, truncInt,
+			entry.ErrorCode, entry.ErrorMessage, string(entry.Request), string(entry.Response),
+		); err != nil {
+			return err
+		}
+		return pruneSiteHistoryTx(ctx, tx, historySpecDotNetExec, entry.SiteID, maxPerSite)
+	}); err != nil {
 		return nil, err
 	}
 	return &entry, nil
@@ -369,42 +331,23 @@ func (s *Store) AppendJavaInspectorHistory(ctx context.Context, entry JavaInspec
 		truncInt = 1
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO site_java_inspector_history
-		 (id, site_id, created_at, panel, action, plugin_id, layer_id, plugin_ver,
-		  run_id, status, target_summary, cache_hit, duration_ms, truncated,
-		  truncated_reason, error_code, error_message, request_json, response_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		entry.ID, entry.SiteID, entry.CreatedAt, entry.Panel, entry.Action,
-		entry.PluginID, entry.LayerID, entry.PluginVer, entry.RunID, entry.Status,
-		entry.TargetSummary, cacheHitInt, entry.DurationMS, truncInt,
-		entry.TruncatedReason, entry.ErrorCode, entry.ErrorMessage,
-		string(entry.Request), string(entry.Response),
-	); err != nil {
-		return nil, err
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM site_java_inspector_history
-		 WHERE site_id = ?
-		   AND id NOT IN (
-		       SELECT id FROM site_java_inspector_history
-		       WHERE site_id = ?
-		       ORDER BY created_at DESC, id DESC
-		       LIMIT ?
-		   )`,
-		entry.SiteID, entry.SiteID, maxPerSite,
-	); err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO site_java_inspector_history
+			 (id, site_id, created_at, panel, action, plugin_id, layer_id, plugin_ver,
+			  run_id, status, target_summary, cache_hit, duration_ms, truncated,
+			  truncated_reason, error_code, error_message, request_json, response_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			entry.ID, entry.SiteID, entry.CreatedAt, entry.Panel, entry.Action,
+			entry.PluginID, entry.LayerID, entry.PluginVer, entry.RunID, entry.Status,
+			entry.TargetSummary, cacheHitInt, entry.DurationMS, truncInt,
+			entry.TruncatedReason, entry.ErrorCode, entry.ErrorMessage,
+			string(entry.Request), string(entry.Response),
+		); err != nil {
+			return err
+		}
+		return pruneSiteHistoryTx(ctx, tx, historySpecJavaInspector, entry.SiteID, maxPerSite)
+	}); err != nil {
 		return nil, err
 	}
 	return &entry, nil

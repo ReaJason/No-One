@@ -11,7 +11,7 @@ import {
   extractHopUpgradeConflict,
   resolveSiteProxyMode,
   type HopUpgradeConflict,
-} from '@/lib/siteProxy';
+} from '@/lib/site/siteProxy';
 import { postSyncMessage } from '@/lib/windowSync';
 import {
   DEFAULT_GROUP_ID,

@@ -2,10 +2,8 @@ package webapi
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -92,8 +90,7 @@ func (s *Server) handleSetTheme(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Mode string `json:"mode"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	mode := strings.TrimSpace(strings.ToLower(body.Mode))
@@ -113,8 +110,7 @@ func (s *Server) handleSetTextSize(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Size int `json:"size"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	switch body.Size {
@@ -143,14 +139,12 @@ func validateSaveFilename(raw string) (string, error) {
 }
 
 func (s *Server) handleSaveDesktopFile(w http.ResponseWriter, r *http.Request) {
-	defer r.Body.Close()
 	var body struct {
 		Filename string `json:"filename"`
 		Content  string `json:"content"`
 		Encoding string `json:"encoding"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxDesktopSavePayloadBytes)).Decode(&body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, jsonDecodeOptions{maxBytes: maxDesktopSavePayloadBytes}, "") {
 		return
 	}
 	filename, err := validateSaveFilename(body.Filename)

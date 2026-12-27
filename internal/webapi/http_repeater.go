@@ -1,9 +1,7 @@
 package webapi
 
 import (
-	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"noone/internal/app"
@@ -72,20 +70,11 @@ func resolveHTTPRepeaterRequest(in httpRepeaterRequest) httprepeater.SendRequest
 
 func (s *Server) handleHTTPRepeater(w http.ResponseWriter, r *http.Request) {
 	var in httpRepeaterRequest
-	if err := decodeJSONLimit(w, r, &in, 12<<20); err != nil {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			writeErrCode(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds 12 MiB limit")
-			return
-		}
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &in, decodeLimit(12<<20), "request body exceeds 12 MiB limit") {
 		return
 	}
 	resp, err := s.app.SendHTTPRequest(r.Context(), app.AdminActor(), r.PathValue("id"), resolveHTTPRepeaterRequest(in))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handlePreviewHTTPRepeater(w http.ResponseWriter, r *http.Request) {
@@ -94,12 +83,7 @@ func (s *Server) handlePreviewHTTPRepeater(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var in httpRepeaterRequest
-	if err := decodeJSONLimit(w, r, &in, 12<<20); err != nil {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			writeErrCode(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds 12 MiB limit")
-			return
-		}
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &in, decodeLimit(12<<20), "request body exceeds 12 MiB limit") {
 		return
 	}
 	norm, err := httprepeater.NormalizeRequest(resolveHTTPRepeaterRequest(in))
@@ -115,26 +99,12 @@ func (s *Server) handlePreviewHTTPRepeater(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleListHTTPRepeaterHistory(w http.ResponseWriter, r *http.Request) {
-	limit := store.DefaultHTTPRepeaterHistoryLimit
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		v, err := strconv.Atoi(raw)
-		if err != nil || v <= 0 {
-			writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
-			return
-		}
-		limit = v
+	limit, ok := parseLimitOrWriteErr(w, r, store.DefaultHTTPRepeaterHistoryLimit)
+	if !ok {
+		return
 	}
-	rawMode := strings.TrimSpace(r.URL.Query().Get("include_response"))
-	var mode store.HTTPRepeaterHistoryResponseMode
-	switch rawMode {
-	case "", string(store.HTTPRepeaterHistoryResponseAll):
-		mode = store.HTTPRepeaterHistoryResponseAll
-	case string(store.HTTPRepeaterHistoryResponseLatest):
-		mode = store.HTTPRepeaterHistoryResponseLatest
-	case string(store.HTTPRepeaterHistoryResponseNone):
-		mode = store.HTTPRepeaterHistoryResponseNone
-	default:
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "include_response must be one of all, latest, none")
+	mode, ok := parseHistoryResponseMode[store.HTTPRepeaterHistoryResponseMode](w, r, false)
+	if !ok {
 		return
 	}
 	entries, err := s.app.QueryHTTPRepeaterHistory(r.Context(), r.PathValue("id"), store.HTTPRepeaterHistoryQuery{
@@ -142,27 +112,14 @@ func (s *Server) handleListHTTPRepeaterHistory(w http.ResponseWriter, r *http.Re
 		EntryID:      strings.TrimSpace(r.URL.Query().Get("entry_id")),
 		ResponseMode: mode,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+	writeKeyedResult(w, http.StatusOK, "entries", entries, err)
 }
 
 func (s *Server) handleAppendHTTPRepeaterHistory(w http.ResponseWriter, r *http.Request) {
 	var in store.HTTPRepeaterHistoryEntry
-	if err := decodeJSONLimit(w, r, &in, 16<<20); err != nil {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			writeErrCode(w, http.StatusRequestEntityTooLarge, "payload_too_large", "history entry exceeds 16 MiB limit")
-			return
-		}
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &in, decodeLimit(16<<20), "history entry exceeds 16 MiB limit") {
 		return
 	}
 	saved, err := s.app.AppendHTTPRepeaterHistory(r.Context(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"entry": saved})
+	writeKeyedResult(w, http.StatusCreated, "entry", saved, err)
 }

@@ -6,7 +6,7 @@ import { SitesView } from '@/components/SitesView';
 import { SitesOnboardingView } from '@/components/sites/SitesOnboardingView';
 import { pushToast } from '@/components/ui/toast';
 import { useI18n } from '@/lib/i18n';
-import { finalizeSiteShareImport } from '@/lib/siteShare';
+import { finalizeSiteShareImport } from '@/lib/site/siteShare';
 import {
   DEFAULT_GROUP_ID,
   type ConnectionPatch,

@@ -25,7 +25,7 @@ import {
   loadProcessTagRules,
   saveProcessTagRules,
   type ProcessTagRule,
-} from '@/lib/processTagRules';
+} from '@/lib/process/processTagRules';
 import {
   PROXY_PRESETS_STORAGE_KEY,
   cloneDefaultProxyPresets,

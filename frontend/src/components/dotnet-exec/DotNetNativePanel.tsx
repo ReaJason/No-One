@@ -14,7 +14,7 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Textarea } from '@/components/ui/textarea';
-import { asString, bytesToBase64, type DotNetTargetEnv } from '@/lib/dotnetExecHelpers';
+import { asString, bytesToBase64, type DotNetTargetEnv } from '@/lib/dotnet/dotnetExecHelpers';
 import { useI18n } from '@/lib/i18n';
 import { checkPEArchMismatch, parsePEHeader, type PEHeaderInfo } from '@/lib/peParser';
 import type { DotNetExecEnvelope } from '@/types';

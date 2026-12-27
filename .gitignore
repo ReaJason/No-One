@@ -15,6 +15,7 @@ obj/
 build/
 /dist/
 resources/*/javagen/
+resources/THIRD_PARTY_NOTICES
 javagen-cli/.gradle/
 javagen-cli/tomcat.*/
 lab/certs/generated/
@@ -27,6 +28,7 @@ __pycache__/
 .DS_Store
 
 cmd/*/winres_windows_*.syso
+cmd/*/mygo_windows_*.syso
 *.p12
 *.pfx
 *.p8

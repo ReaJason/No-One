@@ -48,7 +48,7 @@ export default defineConfig(({ mode }) => {
               },
               {
                 name: 'process-signatures',
-                test: /src[\\/]lib[\\/]processSignaturesData\.ts$/,
+                test: /src[\\/]lib[\\/]process[\\/]processSignaturesData\.ts$/,
               },
             ],
           },

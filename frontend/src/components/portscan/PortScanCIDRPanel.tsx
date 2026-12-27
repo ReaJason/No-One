@@ -26,7 +26,7 @@ import {
   summarizePortScanCIDRReport,
   summarizePortScanCIDRTask,
   type PortScanCIDRSummary,
-} from '@/lib/portScanCIDR';
+} from '@/lib/portscan/portScanCIDR';
 import { formatLocalDateTime } from '@/lib/time';
 import type {
   PortScanCIDRHostResult,

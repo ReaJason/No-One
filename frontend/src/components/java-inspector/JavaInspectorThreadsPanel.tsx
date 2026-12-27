@@ -31,7 +31,7 @@ import {
   countThreadStates,
   filterThreads,
   type ThreadStatePill,
-} from '@/lib/javaInspectorHelpers';
+} from '@/lib/java/javaInspectorHelpers';
 import type {
   JavaInspectorDeadlockData,
   JavaInspectorThreadItem,

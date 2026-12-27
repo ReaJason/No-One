@@ -29,45 +29,26 @@ func (s *Store) AppendPortScanHistory(ctx context.Context, entry PortScanHistory
 		inc = 1
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
 	enhanced := 0
 	if entry.Enhanced {
 		enhanced = 1
 	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO site_port_scan_history
-		 (id, site_id, created_at, target_ip, target_cidr, task_id, ports_expr, include_common, timeout_ms, concurrency,
-		  open_count, checked_count, duration_ms, enhanced, banner_count, fingerprint_count,
-		  udp_probe_count, udp_responded_count, error_message, response_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		entry.ID, entry.SiteID, entry.CreatedAt, entry.TargetIP, entry.TargetCIDR, entry.TaskID, entry.PortsExpr, inc,
-		entry.TimeoutMS, entry.Concurrency, entry.OpenCount, entry.CheckedCount,
-		entry.DurationMS, enhanced, entry.BannerCount, entry.FingerprintCount,
-		entry.UDPProbeCount, entry.UDPRespondedCount, entry.ErrorMessage, string(entry.Response),
-	); err != nil {
-		return nil, err
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM site_port_scan_history
-		 WHERE site_id = ?
-		   AND id NOT IN (
-		       SELECT id FROM site_port_scan_history
-		       WHERE site_id = ?
-		       ORDER BY created_at DESC, id DESC
-		       LIMIT ?
-		   )`,
-		entry.SiteID, entry.SiteID, maxPerSite,
-	); err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO site_port_scan_history
+			 (id, site_id, created_at, target_ip, target_cidr, task_id, ports_expr, include_common, timeout_ms, concurrency,
+			  open_count, checked_count, duration_ms, enhanced, banner_count, fingerprint_count,
+			  udp_probe_count, udp_responded_count, error_message, response_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			entry.ID, entry.SiteID, entry.CreatedAt, entry.TargetIP, entry.TargetCIDR, entry.TaskID, entry.PortsExpr, inc,
+			entry.TimeoutMS, entry.Concurrency, entry.OpenCount, entry.CheckedCount,
+			entry.DurationMS, enhanced, entry.BannerCount, entry.FingerprintCount,
+			entry.UDPProbeCount, entry.UDPRespondedCount, entry.ErrorMessage, string(entry.Response),
+		); err != nil {
+			return err
+		}
+		return pruneSiteHistoryTx(ctx, tx, historySpecPortScan, entry.SiteID, maxPerSite)
+	}); err != nil {
 		return nil, err
 	}
 	return &entry, nil
@@ -129,24 +110,6 @@ func scanPortScanHistoryMetaRow(rows *sql.Rows) (PortScanHistoryEntry, error) {
 	item.Enhanced = enhanced != 0
 	item.HasResponse = hasRespInt != 0
 	return item, nil
-}
-
-func (s *Store) getPortScanHistoryResponseJSON(ctx context.Context, siteID, entryID string) (json.RawMessage, error) {
-	var respJSON string
-	err := s.reader().QueryRowContext(ctx,
-		`SELECT response_json FROM site_port_scan_history WHERE site_id = ? AND id = ? LIMIT 1`,
-		siteID, entryID,
-	).Scan(&respJSON)
-	if err != nil {
-		return nil, err
-	}
-	if respJSON == "" {
-		return nil, nil
-	}
-	if !json.Valid([]byte(respJSON)) {
-		return nil, fmt.Errorf("invalid site_port_scan_history response_json for %s", entryID)
-	}
-	return json.RawMessage(respJSON), nil
 }
 
 func (s *Store) ListPortScanHistory(ctx context.Context, siteID string, limit int) ([]PortScanHistoryEntry, error) {
@@ -239,7 +202,7 @@ func (s *Store) ListPortScanHistoryFiltered(ctx context.Context, siteID string, 
 			if !out[i].HasResponse {
 				continue
 			}
-			raw, rErr := s.getPortScanHistoryResponseJSON(ctx, siteID, out[i].ID)
+			raw, rErr := s.getHistoryResponseJSON(ctx, historySpecPortScan, siteID, out[i].ID)
 			if rErr != nil {
 				return nil, rErr
 			}
@@ -320,39 +283,20 @@ func (s *Store) AppendProcNetHistory(ctx context.Context, entry ProcNetHistoryEn
 		entry.Mode = "all"
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO site_proc_net_history
-		 (id, site_id, created_at, mode, os_name, backend, process_count, port_count,
-		  listening_count, established_count, duration_ms, error_message, response_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		entry.ID, entry.SiteID, entry.CreatedAt, entry.Mode, entry.OSName, entry.Backend,
-		entry.ProcessCount, entry.PortCount, entry.ListeningCount, entry.EstablishedCount,
-		entry.DurationMS, entry.ErrorMessage, string(entry.Response),
-	); err != nil {
-		return nil, err
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM site_proc_net_history
-		 WHERE site_id = ?
-		   AND id NOT IN (
-		       SELECT id FROM site_proc_net_history
-		       WHERE site_id = ?
-		       ORDER BY created_at DESC, id DESC
-		       LIMIT ?
-		   )`,
-		entry.SiteID, entry.SiteID, maxPerSite,
-	); err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO site_proc_net_history
+			 (id, site_id, created_at, mode, os_name, backend, process_count, port_count,
+			  listening_count, established_count, duration_ms, error_message, response_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			entry.ID, entry.SiteID, entry.CreatedAt, entry.Mode, entry.OSName, entry.Backend,
+			entry.ProcessCount, entry.PortCount, entry.ListeningCount, entry.EstablishedCount,
+			entry.DurationMS, entry.ErrorMessage, string(entry.Response),
+		); err != nil {
+			return err
+		}
+		return pruneSiteHistoryTx(ctx, tx, historySpecProcNet, entry.SiteID, maxPerSite)
+	}); err != nil {
 		return nil, err
 	}
 	return &entry, nil
@@ -402,43 +346,28 @@ func (s *Store) ListProcNetHistory(ctx context.Context, siteID string, limit int
 }
 
 func (s *Store) QueryProcNetHistory(ctx context.Context, siteID string, q ProcNetHistoryQuery) ([]ProcNetHistoryEntry, error) {
-	entryID := strings.TrimSpace(q.EntryID)
-	if entryID != "" {
-		return s.getProcNetHistoryByID(ctx, siteID, entryID)
-	}
-	switch q.ResponseMode {
-	case "", ProcNetHistoryResponseAll:
-		return s.ListProcNetHistory(ctx, siteID, q.Limit)
-	case ProcNetHistoryResponseNone:
-		return s.listProcNetHistoryMetas(ctx, siteID, q.Limit)
-	case ProcNetHistoryResponseLatest, ProcNetHistoryResponseLatestPair:
-		entries, err := s.listProcNetHistoryMetas(ctx, siteID, q.Limit)
-		if err != nil {
-			return nil, err
-		}
-		want := 1
-		if q.ResponseMode == ProcNetHistoryResponseLatestPair {
-			want = 2
-		}
-		loaded := 0
-		for i := range entries {
-			if !entries[i].HasResponse {
-				continue
-			}
-			raw, rErr := s.getProcNetHistoryResponseJSON(ctx, siteID, entries[i].ID)
-			if rErr != nil {
-				return nil, rErr
-			}
-			entries[i].Response = raw
-			loaded++
-			if loaded >= want {
-				break
-			}
-		}
-		return entries, nil
-	default:
-		return nil, fmt.Errorf("unsupported procnet history response mode %q", q.ResponseMode)
-	}
+	return queryHistoryByResponseMode(ctx, historyQueryConfig[ProcNetHistoryEntry]{
+		entryID:         q.EntryID,
+		limit:           q.Limit,
+		responseMode:    string(q.ResponseMode),
+		allowLatestPair: true,
+		modeLabel:       "procnet history",
+		getByID: func(ctx context.Context, entryID string) ([]ProcNetHistoryEntry, error) {
+			return s.getProcNetHistoryByID(ctx, siteID, entryID)
+		},
+		listAll: func(ctx context.Context, limit int) ([]ProcNetHistoryEntry, error) {
+			return s.ListProcNetHistory(ctx, siteID, limit)
+		},
+		listMetas: func(ctx context.Context, limit int) ([]ProcNetHistoryEntry, error) {
+			return s.listProcNetHistoryMetas(ctx, siteID, limit)
+		},
+		hasResponse: func(item *ProcNetHistoryEntry) bool { return item.HasResponse },
+		entryIDOf:   func(item *ProcNetHistoryEntry) string { return item.ID },
+		loadResponse: func(ctx context.Context, entryID string) (json.RawMessage, error) {
+			return s.getHistoryResponseJSON(ctx, historySpecProcNet, siteID, entryID)
+		},
+		setResponse: func(item *ProcNetHistoryEntry, raw json.RawMessage) { item.Response = raw },
+	})
 }
 
 func (s *Store) getProcNetHistoryByID(ctx context.Context, siteID, entryID string) ([]ProcNetHistoryEntry, error) {
@@ -509,27 +438,6 @@ func (s *Store) listProcNetHistoryMetas(ctx context.Context, siteID string, limi
 		out = append(out, item)
 	}
 	return out, rows.Err()
-}
-
-func (s *Store) getProcNetHistoryResponseJSON(ctx context.Context, siteID, entryID string) (json.RawMessage, error) {
-	var respJSON string
-	err := s.reader().QueryRowContext(ctx,
-		`SELECT response_json
-		 FROM site_proc_net_history
-		 WHERE site_id = ? AND id = ?
-		 LIMIT 1`,
-		siteID, entryID,
-	).Scan(&respJSON)
-	if err != nil {
-		return nil, err
-	}
-	if respJSON == "" {
-		return nil, nil
-	}
-	if !json.Valid([]byte(respJSON)) {
-		return nil, fmt.Errorf("invalid site_proc_net_history response_json for %s", entryID)
-	}
-	return json.RawMessage(respJSON), nil
 }
 
 func (s *Store) GetLatestSuccessfulProcNetHistory(ctx context.Context, siteID string) (*ProcNetHistoryEntry, error) {

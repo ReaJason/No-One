@@ -11,7 +11,6 @@ import (
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/tlsfp"
 	"noone/internal/comm/traffic"
-	"noone/internal/privilege"
 	"noone/internal/store"
 )
 
@@ -41,8 +40,7 @@ func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 	var in app.CreateSiteGroupInput
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &in, decodeStandard, "") {
 		return
 	}
 	grp, err := s.app.CreateSiteGroup(r.Context(), in)
@@ -58,8 +56,7 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var raw map[string]json.RawMessage
-	if err := decodeJSON(r, &raw); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &raw, decodeStandard, "") {
 		return
 	}
 	var in app.UpdateSiteGroupInput
@@ -354,46 +351,35 @@ func (s *Server) handleListSites(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"sites": out})
 }
 
+func (s *Server) writeEnrichedSite(w http.ResponseWriter, r *http.Request, status int, site *store.Site, err error) {
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, status, map[string]any{"site": s.enrichSite(r.Context(), *site)})
+}
+
 func (s *Server) handleCreateSite(w http.ResponseWriter, r *http.Request) {
 	var in app.CreateSiteInput
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &in, decodeStandard, "") {
 		return
 	}
 	site, err := s.app.CreateSite(r.Context(), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"site": s.enrichSite(r.Context(), *site)})
+	s.writeEnrichedSite(w, r, http.StatusCreated, site, err)
 }
 
 func (s *Server) handleGetSite(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	site, err := s.app.GetSite(r.Context(), id)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	view := s.enrichSite(r.Context(), *site)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"site": view,
-	})
+	site, err := s.app.GetSite(r.Context(), r.PathValue("id"))
+	s.writeEnrichedSite(w, r, http.StatusOK, site, err)
 }
 
 func (s *Server) handleUpdateSite(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
 	var in app.UpdateSiteInput
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &in, decodeStandard, "") {
 		return
 	}
-	site, err := s.app.UpdateSite(r.Context(), id, in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"site": s.enrichSite(r.Context(), *site)})
+	site, err := s.app.UpdateSite(r.Context(), r.PathValue("id"), in)
+	s.writeEnrichedSite(w, r, http.StatusOK, site, err)
 }
 
 func (s *Server) handleDeleteSite(w http.ResponseWriter, r *http.Request) {
@@ -413,43 +399,17 @@ func (s *Server) handleDeleteSite(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleArchiveSite(w http.ResponseWriter, r *http.Request) {
 	site, err := s.app.ArchiveSite(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"site": s.enrichSite(r.Context(), *site)})
+	s.writeEnrichedSite(w, r, http.StatusOK, site, err)
 }
 
 func (s *Server) handleUnarchiveSite(w http.ResponseWriter, r *http.Request) {
 	site, err := s.app.UnarchiveSite(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"site": s.enrichSite(r.Context(), *site)})
+	s.writeEnrichedSite(w, r, http.StatusOK, site, err)
 }
 
 func (s *Server) handleConfirmCredential(w http.ResponseWriter, r *http.Request) {
 	site, err := s.app.ConfirmCredentialBinding(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"site": s.enrichSite(r.Context(), *site)})
-}
-
-func (s *Server) handleTestDraftConnection(w http.ResponseWriter, r *http.Request) {
-	var in app.DraftConnectionInput
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	res, err := s.app.TestDraftConnection(r.Context(), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
+	s.writeEnrichedSite(w, r, http.StatusOK, site, err)
 }
 
 func (s *Server) handleConnectSite(w http.ResponseWriter, r *http.Request) {
@@ -476,8 +436,7 @@ func (s *Server) handleCheckConnection(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		AllowHopUpgrade bool `json:"allow_hop_upgrade"`
 	}
-	if err := decodeOptionalJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeOptional, "") {
 		return
 	}
 	start := time.Now()
@@ -499,8 +458,7 @@ func (s *Server) handleUpgradeSiteTransport(w http.ResponseWriter, r *http.Reque
 	var body struct {
 		Preferred string `json:"preferred"`
 	}
-	if err := decodeOptionalJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeOptional, "") {
 		return
 	}
 	result, err := s.app.UpgradeSiteTransport(r.Context(), app.AdminActor(), r.PathValue("id"), body.Preferred)
@@ -562,66 +520,7 @@ func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"snapshots": snaps})
 }
 
-func (s *Server) handleGetSnapshot(w http.ResponseWriter, r *http.Request) {
-	snap, err := s.app.GetSnapshot(r.Context(), r.PathValue("id"), r.PathValue("runId"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"snapshot": snap})
-}
-
 func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 	runs, err := s.app.ListRuns(r.Context(), r.PathValue("id"), queryInt(r, "limit", 50))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
-}
-
-func (s *Server) handleGetSitePrivilege(w http.ResponseWriter, r *http.Request) {
-	view, err := s.app.GetSitePrivilege(r.Context(), app.AdminActor(), r.PathValue("id"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, view)
-}
-
-func (s *Server) handleElevateSite(w http.ResponseWriter, r *http.Request) {
-	var in privilege.ElevateRequest
-	if err := decodeOptionalJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.ElevateSite(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleUnelevateSite(w http.ResponseWriter, r *http.Request) {
-	view, err := s.app.UnelevateSite(r.Context(), app.AdminActor(), r.PathValue("id"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, view)
-}
-
-func (s *Server) handleUpdateSitePrivilegePreferences(w http.ResponseWriter, r *http.Request) {
-	var in privilege.PrivilegePreferencesUpdate
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	preferences, err := s.app.UpdateSitePrivilegePreferences(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, preferences)
+	writeKeyedResult(w, http.StatusOK, "runs", runs, err)
 }

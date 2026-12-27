@@ -68,7 +68,7 @@ import {
   notifyScriptedPluginsChanged,
   serializeScriptPluginParamDrafts,
   type ScriptPluginParamDraft,
-} from '@/lib/javaRecipes';
+} from '@/lib/java/javaRecipes';
 import {
   buildJarCallTemplate,
   buildJavaExecParentSpec,
@@ -89,7 +89,7 @@ import {
   type JavaExecInitialActionKind,
   type JavaExecUiParentMode,
   type SnippetHandoffArtifact,
-} from '@/lib/javaExecHelpers';
+} from '@/lib/java/javaExecHelpers';
 import type {
   JavaBytecodeRunData,
   JavaExecBridgeTarget,

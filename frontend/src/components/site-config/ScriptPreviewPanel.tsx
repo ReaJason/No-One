@@ -28,8 +28,8 @@ import {
   DOTNET_TARGET_VERSION_ORDER,
   formatCipherSuiteLabel,
   getDotNetTargetVersionConfig,
-} from '@/lib/siteProxy';
-import { shortContractHash } from '@/lib/trafficProfile';
+} from '@/lib/site/siteProxy';
+import { shortContractHash } from '@/lib/traffic/trafficProfile';
 import type {
   DotNetTargetVersion,
   DotNetGenMode,

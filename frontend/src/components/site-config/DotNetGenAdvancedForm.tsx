@@ -22,7 +22,7 @@ import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmente
 import { Separator } from '@/components/ui/separator';
 import { Spinner } from '@/components/ui/spinner';
 import { useI18n } from '@/lib/i18n';
-import { formatCipherSuiteLabel } from '@/lib/siteProxy';
+import { formatCipherSuiteLabel } from '@/lib/site/siteProxy';
 import type {
   DotNetComponent,
   DotNetContainer,

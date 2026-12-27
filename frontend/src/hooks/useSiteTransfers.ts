@@ -17,7 +17,7 @@ import {
   selectTransferBadgeCounts,
   type SiteTransferState,
   type TransferBadgeCounts,
-} from '@/lib/siteTransferStore';
+} from '@/lib/site/siteTransferStore';
 import {
   TRANSFER_SETTINGS_STORAGE_KEY,
   chunkSizeBytesFromKiB,

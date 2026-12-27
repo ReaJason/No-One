@@ -6,8 +6,6 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -310,30 +308,6 @@ func (s *Server) Handler() http.Handler {
 }
 
 // ==================== Helpers ====================
-
-func decodeJSON(r *http.Request, dst any) error {
-	defer r.Body.Close()
-	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
-	return dec.Decode(dst)
-}
-
-func decodeJSONLimit(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64) error {
-	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
-	defer r.Body.Close()
-	return json.NewDecoder(r.Body).Decode(dst)
-}
-
-func decodeOptionalJSON(r *http.Request, dst any) error {
-	if r.Body == nil || r.ContentLength == 0 {
-		return nil
-	}
-	defer r.Body.Close()
-	err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(dst)
-	if errors.Is(err, io.EOF) {
-		return nil
-	}
-	return err
-}
 
 func queryInt(r *http.Request, key string, def int) int {
 	v := strings.TrimSpace(r.URL.Query().Get(key))
