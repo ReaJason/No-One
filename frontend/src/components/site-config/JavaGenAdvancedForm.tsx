@@ -23,7 +23,6 @@ import { RadioGroup, RadioOption } from '@/components/ui/radio-group';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Separator } from '@/components/ui/separator';
 import { Spinner } from '@/components/ui/spinner';
-import { Switch } from '@/components/ui/switch';
 import {
   DisabledTooltipWrapper,
   TooltipGroup,
@@ -498,24 +497,44 @@ const InfoTooltip: React.FC<{ label: string; text: string }> = ({ label, text })
 const CheckboxRow: React.FC<{
   id: string;
   testId?: string;
+  sectionTestId?: string;
   icon: IconSvgElement;
   label: string;
   checked: boolean;
+  disabled?: boolean;
+  tooltip?: string;
   expanded?: boolean;
   onCheckedChange: (checked: boolean) => void;
   children?: React.ReactNode;
-}> = ({ id, testId, icon, label, checked, expanded = false, onCheckedChange, children }) => (
-  <div className="flex flex-col gap-3">
+}> = ({
+  id,
+  testId,
+  sectionTestId,
+  icon,
+  label,
+  checked,
+  disabled = false,
+  tooltip,
+  expanded = false,
+  onCheckedChange,
+  children,
+}) => (
+  <div className="flex flex-col gap-3" data-testid={sectionTestId}>
     <div className="flex items-center gap-2">
       <Checkbox
         id={id}
         data-testid={testId}
         checked={checked}
+        disabled={disabled}
         onCheckedChange={(value) => onCheckedChange(value)}
       />
       <label
         htmlFor={id}
-        className="flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground select-none"
+        className={
+          disabled
+            ? 'flex cursor-not-allowed items-center gap-2 text-xs font-medium text-foreground opacity-50 select-none'
+            : 'flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground select-none'
+        }
       >
         <HugeiconsIcon
           icon={icon}
@@ -524,6 +543,7 @@ const CheckboxRow: React.FC<{
         />
         <span>{label}</span>
       </label>
+      {tooltip && <InfoTooltip label={label} text={tooltip} />}
     </div>
     {expanded && children}
   </div>
@@ -742,6 +762,7 @@ const JavaGenProbeSection: React.FC<{
   const probeEnabled = probe.enabled;
   const probeMethod = probe.method || 'ResponseBody';
   const probeUnsupported = isJavaProbeUnsupported(javaOpts.container, javaOpts.component);
+  const probeDisabled = probeUnsupported && !probeEnabled;
   const unsupportedActive = probeEnabled && probeUnsupported;
   const headerInvalid =
     probeEnabled &&
@@ -749,120 +770,108 @@ const JavaGenProbeSection: React.FC<{
     !isJavaProbeHeaderNameValid(probe.resp_header_name);
 
   return (
-    <div className="flex flex-col gap-3" data-testid="javagen-probe-section">
-      <div className="flex items-center justify-between gap-2">
-        <label
-          htmlFor="javagen-probe"
-          className="flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground select-none"
-        >
-          <HugeiconsIcon
-            icon={MessageSquareReplyIcon}
-            strokeWidth={2}
-            className="size-4 shrink-0 text-muted-foreground"
-          />
-          <span>{t('modal.javagen_probe')}</span>
-        </label>
-        <Switch
-          id="javagen-probe"
-          data-testid="javagen-probe-switch"
-          aria-label={t('modal.javagen_probe')}
-          checked={probeEnabled}
-          disabled={probeUnsupported && !probeEnabled}
-          onCheckedChange={(checked) => {
-            onChangeOpts((prev) => ({
-              ...prev,
-              probe: checked
-                ? { enabled: true, method: 'ResponseBody', resp_header_name: '' }
-                : defaultJavaProbe(),
-            }));
-          }}
-        />
-      </div>
-      {probeEnabled && (
-        <div
-          className="grid grid-cols-1 gap-3 pl-6 sm:grid-cols-2"
-          data-testid="javagen-probe-fields"
-        >
+    <CheckboxRow
+      id="javagen-probe"
+      testId="javagen-probe-switch"
+      sectionTestId="javagen-probe-section"
+      icon={MessageSquareReplyIcon}
+      label={t('modal.javagen_probe')}
+      checked={probeEnabled}
+      disabled={probeDisabled}
+      tooltip={probeDisabled ? t('modal.javagen_probe_unsupported') : undefined}
+      expanded={probeEnabled}
+      onCheckedChange={(checked) => {
+        onChangeOpts((prev) => ({
+          ...prev,
+          probe: checked
+            ? { enabled: true, method: 'ResponseBody', resp_header_name: '' }
+            : defaultJavaProbe(),
+        }));
+      }}
+    >
+      <div
+        className="grid grid-cols-1 gap-3 pl-6 sm:grid-cols-2"
+        data-testid="javagen-probe-fields"
+      >
+        <Field>
+          <FieldLabel htmlFor="javagen-probe-method-select">
+            {t('modal.javagen_probe_method')}
+          </FieldLabel>
+          <NativeSelect
+            id="javagen-probe-method-select"
+            size="sm"
+            data-testid="javagen-probe-method"
+            className="w-full"
+            value={probeMethod}
+            onChange={(e) => {
+              const nextMethod =
+                e.target.value === 'ResponseHeader' ? 'ResponseHeader' : 'ResponseBody';
+              onChangeOpts((prev) => {
+                const prevProbe = normalizeJavaProbeState(prev.probe);
+                return {
+                  ...prev,
+                  probe: {
+                    enabled: true,
+                    method: nextMethod,
+                    resp_header_name:
+                      nextMethod === 'ResponseHeader' ? prevProbe.resp_header_name : '',
+                  },
+                };
+              });
+            }}
+          >
+            <NativeSelectOption value="ResponseBody">
+              {t('modal.javagen_probe_method_response_body')}
+            </NativeSelectOption>
+            <NativeSelectOption value="ResponseHeader">
+              {t('modal.javagen_probe_method_response_header')}
+            </NativeSelectOption>
+          </NativeSelect>
+        </Field>
+
+        {probeMethod === 'ResponseHeader' && (
           <Field>
-            <FieldLabel htmlFor="javagen-probe-method-select">
-              {t('modal.javagen_probe_method')}
+            <FieldLabel htmlFor="javagen-probe-resp-header-name-input">
+              {t('modal.javagen_probe_resp_header_name')}
             </FieldLabel>
-            <NativeSelect
-              id="javagen-probe-method-select"
+            <Input
+              id="javagen-probe-resp-header-name-input"
               size="sm"
-              data-testid="javagen-probe-method"
-              className="w-full"
-              value={probeMethod}
-              onChange={(e) => {
-                const nextMethod =
-                  e.target.value === 'ResponseHeader' ? 'ResponseHeader' : 'ResponseBody';
-                onChangeOpts((prev) => {
-                  const prevProbe = normalizeJavaProbeState(prev.probe);
-                  return {
-                    ...prev,
-                    probe: {
-                      enabled: true,
-                      method: nextMethod,
-                      resp_header_name:
-                        nextMethod === 'ResponseHeader' ? prevProbe.resp_header_name : '',
-                    },
-                  };
-                });
-              }}
-            >
-              <NativeSelectOption value="ResponseBody">
-                {t('modal.javagen_probe_method_response_body')}
-              </NativeSelectOption>
-              <NativeSelectOption value="ResponseHeader">
-                {t('modal.javagen_probe_method_response_header')}
-              </NativeSelectOption>
-            </NativeSelect>
-          </Field>
-
-          {probeMethod === 'ResponseHeader' && (
-            <Field>
-              <FieldLabel htmlFor="javagen-probe-resp-header-name-input">
-                {t('modal.javagen_probe_resp_header_name')}
-              </FieldLabel>
-              <Input
-                id="javagen-probe-resp-header-name-input"
-                size="sm"
-                data-testid="javagen-probe-resp-header-name"
-                className="font-mono text-xs"
-                value={probe.resp_header_name || ''}
-                aria-invalid={headerInvalid || undefined}
-                onChange={(e) =>
-                  onChangeOpts((prev) => ({
-                    ...prev,
-                    probe: {
-                      enabled: true,
-                      method: 'ResponseHeader',
-                      resp_header_name: e.target.value,
-                    },
-                  }))
-                }
-                placeholder={t('modal.javagen_probe_resp_header_name_placeholder')}
-              />
-              {headerInvalid && (
-                <FieldError
-                  data-testid="javagen-probe-resp-header-name-error"
-                  errors={[{ message: t('modal.javagen_probe_resp_header_name_invalid') }]}
-                />
-              )}
-            </Field>
-          )}
-
-          {unsupportedActive && (
-            <div className="sm:col-span-2">
+              data-testid="javagen-probe-resp-header-name"
+              className="font-mono text-xs"
+              value={probe.resp_header_name || ''}
+              aria-invalid={headerInvalid || undefined}
+              onChange={(e) =>
+                onChangeOpts((prev) => ({
+                  ...prev,
+                  probe: {
+                    enabled: true,
+                    method: 'ResponseHeader',
+                    resp_header_name: e.target.value,
+                  },
+                }))
+              }
+              placeholder={t('modal.javagen_probe_resp_header_name_placeholder')}
+            />
+            {headerInvalid && (
               <FieldError
-                data-testid="javagen-probe-unsupported-error"
-                errors={[{ message: t('modal.javagen_probe_unsupported') }]}
+                data-testid="javagen-probe-resp-header-name-error"
+                errors={[{ message: t('modal.javagen_probe_resp_header_name_invalid') }]}
               />
-            </div>
-          )}
-        </div>
-      )}
-    </div>
+            )}
+          </Field>
+        )}
+
+        {unsupportedActive && (
+          <div className="sm:col-span-2">
+            <FieldError
+              data-testid="javagen-probe-unsupported-error"
+              errors={[{ message: t('modal.javagen_probe_unsupported') }]}
+            />
+          </div>
+        )}
+      </div>
+    </CheckboxRow>
   );
 };
 

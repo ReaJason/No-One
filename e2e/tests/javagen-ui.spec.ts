@@ -641,6 +641,7 @@ test.describe('Real build/javagen E2E', () => {
 
     const probeSection = page.getByTestId('javagen-probe-section');
     const probeSwitch = page.getByTestId('javagen-probe-switch');
+    const probeLabel = probeSection.locator('label[for="javagen-probe"]');
     const probeFields = page.getByTestId('javagen-probe-fields');
     const probeMethod = page.getByTestId('javagen-probe-method');
     const respHeaderInput = page.getByTestId('javagen-probe-resp-header-name');
@@ -648,12 +649,24 @@ test.describe('Real build/javagen E2E', () => {
 
     await expect(probeSection).toBeVisible();
     await expect(probeSection).toContainText('Probe Mode');
+    await expect(probeSwitch).toHaveRole('checkbox');
     await expect(probeSwitch).toHaveAttribute('aria-checked', 'false');
     await expect(probeSwitch).toBeEnabled();
     await expect(probeFields).toHaveCount(0);
     await expect(buildOptionsBadge).toHaveText('Default');
 
-    await probeSwitch.click();
+    const [autoClassBox, probeBox, obfuscationBox] = await Promise.all([
+      page.getByTestId('javagen-auto-class-name-switch').boundingBox(),
+      probeSwitch.boundingBox(),
+      page.getByTestId('javagen-obfuscation-switch').boundingBox(),
+    ]);
+    expect(autoClassBox).not.toBeNull();
+    expect(probeBox).not.toBeNull();
+    expect(obfuscationBox).not.toBeNull();
+    expect(Math.abs(probeBox!.x - autoClassBox!.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(probeBox!.x - obfuscationBox!.x)).toBeLessThanOrEqual(1);
+
+    await probeLabel.click();
     await expect(probeSwitch).toHaveAttribute('aria-checked', 'true');
     await expect(probeFields).toBeVisible();
     await expect(probeMethod).toHaveValue('ResponseBody');
@@ -788,7 +801,12 @@ test.describe('Real build/javagen E2E', () => {
     await containerSelect.selectOption('spring_webflux');
     await expect(componentSelect).toHaveValue('spring_webflux_filter');
     await expect(probeSwitch).toBeDisabled();
+    await expect(probeSwitch).toHaveAttribute('data-disabled', '');
     await expect(probeSwitch).toHaveAttribute('aria-checked', 'false');
+    await probeLabel.click({ force: true });
+    await expect(probeSwitch).toHaveAttribute('aria-checked', 'false');
+    await expect(probeFields).toHaveCount(0);
+    await expect(probeSection.getByRole('button', { name: 'Probe Mode info' })).toBeVisible();
 
     await containerSelect.selectOption('xxljob');
     await expect(componentSelect).toHaveValue('xxljob_netty_handler');
