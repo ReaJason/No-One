@@ -534,7 +534,7 @@ export const SiteGroupTree: React.FC<Props> = ({
                 type="button"
                 aria-label={t('groups.modal_new')}
                 onClick={() => onCreateGroup(null)}
-                className="inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm px-2 py-0 text-2xs font-medium text-sidebar-foreground/60 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                className="inline-flex min-h-[1.25rem] cursor-pointer items-center gap-1 rounded-sm px-2 py-0.5 text-2xs font-medium text-sidebar-foreground/60 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
                 data-testid="create-group-btn"
               >
                 <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} className="size-3" />

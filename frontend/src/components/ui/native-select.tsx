@@ -29,7 +29,7 @@ function NativeSelect({
         data-slot="native-select"
         data-size={size}
         aria-describedby={describedBy}
-        className="h-8 w-full min-w-0 appearance-none items-center truncate rounded-md border border-control-border bg-transparent py-1 pr-8 pl-3 text-xs transition-colors select-none selection:bg-primary selection:text-primary-foreground placeholder:text-muted-foreground focus-ring focus-visible:border-ring disabled:pointer-events-none disabled:cursor-not-allowed aria-invalid:border-destructive aria-invalid:ring-1 aria-invalid:ring-destructive/20 data-[size=sm]:h-7 data-[size=sm]:py-0 dark:bg-input/30 dark:hover:bg-input/50 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40"
+        className="min-h-(--control-h-md) w-full min-w-0 appearance-none items-center truncate rounded-md border border-control-border bg-transparent py-1 pr-8 pl-3 text-xs transition-colors select-none selection:bg-primary selection:text-primary-foreground placeholder:text-muted-foreground focus-ring focus-visible:border-ring disabled:pointer-events-none disabled:cursor-not-allowed aria-invalid:border-destructive aria-invalid:ring-1 aria-invalid:ring-destructive/20 data-[size=sm]:min-h-(--control-h-sm) dark:bg-input/30 dark:hover:bg-input/50 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40"
         {...props}
       />
       <HugeiconsIcon

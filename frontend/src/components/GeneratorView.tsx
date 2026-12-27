@@ -1227,13 +1227,13 @@ export const GeneratorView: React.FC<Props> = ({
               viewportClassName="flex flex-col gap-3 pt-3 pr-4 pb-4"
               viewportProps={{ 'data-testid': 'generator-config-scroll' }}
             >
-              <div className="grid">
+              <div className="grid min-w-0">
                 <section
                   aria-hidden={isSuo5Tool || undefined}
                   inert={isSuo5Tool || undefined}
                   data-testid={isSuo5Tool ? undefined : 'generator-profile-card'}
                   className={cn(
-                    'col-start-1 row-start-1 flex flex-col gap-2 rounded-2xl border border-border bg-card p-3',
+                    'col-start-1 row-start-1 flex min-w-0 flex-col gap-2 rounded-2xl border border-border bg-card p-3',
                     isSuo5Tool && 'pointer-events-none invisible select-none'
                   )}
                 >
@@ -1321,7 +1321,7 @@ export const GeneratorView: React.FC<Props> = ({
 
                 {isSuo5Tool && (
                   <section
-                    className="col-start-1 row-start-1 flex flex-col gap-2 rounded-xl border border-dashed border-border/80 bg-muted/20 p-3"
+                    className="col-start-1 row-start-1 flex min-w-0 flex-col gap-2 rounded-xl border border-dashed border-border/80 bg-muted/20 p-3"
                     data-testid="generator-profile-suo5-bypass"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">

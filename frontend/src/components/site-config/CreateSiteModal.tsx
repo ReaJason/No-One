@@ -287,11 +287,11 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
               <FieldGroup className="gap-3">
                 {!hideTrafficProfileSelector && (
                   <Field>
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <FieldLabel htmlFor="create-site-profile-select">
                         {t('create_site.profile_label')}
                       </FieldLabel>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         {onOpenGenerator && (
                           <Button
                             type="button"

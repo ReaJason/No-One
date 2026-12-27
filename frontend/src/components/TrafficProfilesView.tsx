@@ -1088,7 +1088,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                   data-testid="tp-detail-header"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
                       <TruncatedTooltip
                         as="h3"
                         className="font-heading text-sm font-semibold text-foreground"
@@ -1145,7 +1145,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                       )}
                     </div>
 
-                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
                       {!selectedProfile.builtin && (
                         <DisabledTooltipWrapper
                           reason={

@@ -13,9 +13,9 @@ const segmentedControlVariants = cva(
   {
     variants: {
       size: {
-        xs: 'min-h-6',
-        sm: 'min-h-7',
-        default: 'min-h-8',
+        xs: 'min-h-(--control-h-xs)',
+        sm: 'min-h-(--control-h-sm)',
+        default: 'min-h-(--control-h-md)',
       },
     },
     defaultVariants: {
@@ -29,9 +29,9 @@ const segmentedItemVariants = cva(
   {
     variants: {
       size: {
-        xs: "h-5 px-2 text-3xs [&_svg:not([class*='size-'])]:size-3",
-        sm: 'h-6 px-2 text-2xs',
-        default: 'h-7 px-3 text-xs',
+        xs: "min-h-[1.25rem] px-2 py-0.5 text-3xs [&_svg:not([class*='size-'])]:size-3",
+        sm: 'min-h-(--control-h-xs) px-2 py-1 text-2xs',
+        default: 'min-h-(--control-h-sm) px-3 py-1 text-xs',
       },
     },
     defaultVariants: {
