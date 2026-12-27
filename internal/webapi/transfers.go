@@ -82,20 +82,7 @@ func parseTransferOptionsForm(chunkSizeRaw, checksumAlgoRaw, verifyRaw, chunkMax
 func (s *Server) handleListFileTransfers(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	resp, err := s.app.ListFileTransfers(r.Context(), r.PathValue("id"), q.Get("direction"), q.Get("status"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleGetFileTransfer(w http.ResponseWriter, r *http.Request) {
-	task, err := s.app.GetFileTransfer(r.Context(), r.PathValue("id"), r.PathValue("taskId"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"transfer": task})
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleStartFileUploadTransfer(w http.ResponseWriter, r *http.Request) {
@@ -278,8 +265,7 @@ func (s *Server) handleStartFileDownloadTransfer(w http.ResponseWriter, r *http.
 		ChecksumAlgorithm string `json:"checksum_algorithm"`
 		VerifyChecksum    *bool  `json:"verify_checksum"`
 	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
 	remotePath := strings.TrimSpace(body.Path)
@@ -309,20 +295,7 @@ func (s *Server) handleStartFileDownloadTransfer(w http.ResponseWriter, r *http.
 		ChunkMaxRetries:   &retries,
 		ChecksumAlgorithm: opts.ChecksumAlgorithm,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"transfer": task})
-}
-
-func (s *Server) handleCancelFileTransfer(w http.ResponseWriter, r *http.Request) {
-	task, err := s.app.CancelFileTransfer(r.Context(), app.AdminActor(), r.PathValue("id"), r.PathValue("taskId"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"transfer": task})
+	writeKeyedResult(w, http.StatusAccepted, "transfer", task, err)
 }
 
 func (s *Server) handleRetryFileTransfer(w http.ResponseWriter, r *http.Request) {
@@ -333,8 +306,7 @@ func (s *Server) handleRetryFileTransfer(w http.ResponseWriter, r *http.Request)
 		VerifyChecksum    *bool   `json:"verify_checksum"`
 		Restart           bool    `json:"restart"`
 	}
-	if err := decodeOptionalJSON(r, &body); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &body, decodeOptional, "") {
 		return
 	}
 	var retryIn app.RetryTransferInput
@@ -358,35 +330,18 @@ func (s *Server) handleRetryFileTransfer(w http.ResponseWriter, r *http.Request)
 		retryIn.ChecksumAlgorithm = &algo
 	}
 	task, err := s.app.RetryFileTransfer(r.Context(), app.AdminActor(), r.PathValue("id"), r.PathValue("taskId"), retryIn)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"transfer": task})
+	writeKeyedResult(w, http.StatusAccepted, "transfer", task, err)
 }
 
 func (s *Server) handleDeleteFileTransfer(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("taskId")
-	if err := s.app.DeleteFileTransfer(r.Context(), r.PathValue("id"), taskID); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":                  true,
-		"deleted_transfer_id": taskID,
-	})
+	err := s.app.DeleteFileTransfer(r.Context(), r.PathValue("id"), taskID)
+	writeResult(w, http.StatusOK, map[string]any{"ok": true, "deleted_transfer_id": taskID}, err)
 }
 
 func (s *Server) handleClearFinishedFileTransfers(w http.ResponseWriter, r *http.Request) {
 	removed, err := s.app.ClearFinishedFileTransfers(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":            true,
-		"removed_count": removed,
-	})
+	writeResult(w, http.StatusOK, map[string]any{"ok": true, "removed_count": removed}, err)
 }
 
 func (s *Server) handleDownloadFileTransferArtifact(w http.ResponseWriter, r *http.Request) {

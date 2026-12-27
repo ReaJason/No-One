@@ -1,7 +1,6 @@
 package webapi
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -10,45 +9,9 @@ import (
 	"noone/internal/store"
 )
 
-func decodeJavaInspectorActionBody(r *http.Request, dst any) error {
-	var raw map[string]json.RawMessage
-	if err := decodeJSON(r, &raw); err != nil {
-		return err
-	}
-	if argsRaw, ok := raw["args"]; ok && len(argsRaw) > 0 && string(argsRaw) != "null" {
-		var nested map[string]json.RawMessage
-		if err := json.Unmarshal(argsRaw, &nested); err != nil {
-			return err
-		}
-		for k, v := range nested {
-			if k == "action" {
-				continue
-			}
-			if _, exists := raw[k]; !exists {
-				raw[k] = v
-			}
-		}
-		delete(raw, "args")
-	}
-	merged, err := json.Marshal(raw)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(merged, dst)
-}
-
-func (s *Server) handleProbeJavaInspector(w http.ResponseWriter, r *http.Request) {
-	var in struct{}
-	if err := decodeOptionalJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.ProbeJavaInspector(r.Context(), app.AdminActor(), r.PathValue("id"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+var javaInspectorEnvelopeOpts = actionEnvelopeOptions{
+	decode:        decodeStandard,
+	mergeTopLevel: true,
 }
 
 func (s *Server) handleJavaInspectorThreads(w http.ResponseWriter, r *http.Request) {
@@ -61,8 +24,7 @@ func (s *Server) handleJavaInspectorThreads(w http.ResponseWriter, r *http.Reque
 		IncludeLocks *bool  `json:"include_locks,omitempty"`
 		IncludeStack *bool  `json:"include_stacks,omitempty"`
 	}
-	if err := decodeJavaInspectorActionBody(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeActionEnvelopeOrWriteErr(w, r, &in, javaInspectorEnvelopeOpts) {
 		return
 	}
 	action := strings.ToLower(strings.TrimSpace(in.Action))
@@ -99,25 +61,7 @@ func (s *Server) handleJavaInspectorThreads(w http.ResponseWriter, r *http.Reque
 		writeErrCode(w, http.StatusBadRequest, "invalid_action", "action must be list, stack, or deadlock")
 		return
 	}
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaInspectorThreadInterrupt(w http.ResponseWriter, r *http.Request) {
-	var in javainspector.ThreadInterruptRequest
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.InterruptJavaThread(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleJavaInspectorObjects(w http.ResponseWriter, r *http.Request) {
@@ -144,8 +88,7 @@ func (s *Server) handleJavaInspectorObjects(w http.ResponseWriter, r *http.Reque
 		TimeoutMS          int                               `json:"timeout_ms,omitempty"`
 		Path               []javainspector.ObjectPathSegment `json:"path,omitempty"`
 	}
-	if err := decodeJavaInspectorActionBody(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeActionEnvelopeOrWriteErr(w, r, &in, javaInspectorEnvelopeOpts) {
 		return
 	}
 	action := strings.ToLower(strings.TrimSpace(in.Action))
@@ -203,11 +146,7 @@ func (s *Server) handleJavaInspectorObjects(w http.ResponseWriter, r *http.Reque
 		writeErrCode(w, http.StatusBadRequest, "invalid_action", "action must be roots, search, or inspect")
 		return
 	}
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleJavaInspectorClasses(w http.ResponseWriter, r *http.Request) {
@@ -229,8 +168,7 @@ func (s *Server) handleJavaInspectorClasses(w http.ResponseWriter, r *http.Reque
 		MaxDepth       int      `json:"max_depth,omitempty"`
 		MaxClasses     int      `json:"max_classes,omitempty"`
 	}
-	if err := decodeJavaInspectorActionBody(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeActionEnvelopeOrWriteErr(w, r, &in, javaInspectorEnvelopeOpts) {
 		return
 	}
 	action := strings.ToLower(strings.TrimSpace(in.Action))
@@ -298,73 +236,12 @@ func (s *Server) handleJavaInspectorClasses(w http.ResponseWriter, r *http.Reque
 		writeErrCode(w, http.StatusBadRequest, "invalid_action", "action must be search, info, bytecode, decompile, tamper_check, or stub_metadata")
 		return
 	}
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaInspectorClassloaders(w http.ResponseWriter, r *http.Request) {
-	var in javainspector.ClassloadersTreeRequest
-	if err := decodeOptionalJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.InspectJavaClassloaders(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaInspectorHeapInfo(w http.ResponseWriter, r *http.Request) {
-	var in struct{}
-	if err := decodeOptionalJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.InspectJavaHeapInfo(r.Context(), app.AdminActor(), r.PathValue("id"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaInspectorHeapHistogram(w http.ResponseWriter, r *http.Request) {
-	var in javainspector.HeapHistogramRequest
-	if err := decodeOptionalJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.HistogramJavaHeap(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaInspectorHeapDump(w http.ResponseWriter, r *http.Request) {
-	var in javainspector.HeapDumpRequest
-	if err := decodeOptionalJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.DumpJavaHeap(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleListJavaInspectorHistory(w http.ResponseWriter, r *http.Request) {
-	limit, ok := parsePositiveLimitParam(r, store.DefaultJavaInspectorHistoryLimit)
+	limit, ok := parseLimitOrWriteErr(w, r, store.DefaultJavaInspectorHistoryLimit)
 	if !ok {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
 		return
 	}
 	includeMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("include_response")))
@@ -384,11 +261,7 @@ func (s *Server) handleListJavaInspectorHistory(w http.ResponseWriter, r *http.R
 		EntryID:         strings.TrimSpace(r.URL.Query().Get("entry_id")),
 		IncludeResponse: includeMode,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+	writeKeyedResult(w, http.StatusOK, "entries", entries, err)
 }
 
 func javaInspectorHTTPStatus(code string) int {

@@ -198,21 +198,12 @@ type ptyResizeRequestBody struct {
 
 func (s *Server) handleResizeTerminalPTY(w http.ResponseWriter, r *http.Request) {
 	var in ptyResizeRequestBody
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &in, decodeStandard, "") {
 		return
 	}
-	if err := s.app.ResizeTerminalPTY(r.Context(), app.AdminActor(), r.PathValue("id"), r.PathValue("ptyId"), in.Cols, in.Rows); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeOKResult(w, s.app.ResizeTerminalPTY(r.Context(), app.AdminActor(), r.PathValue("id"), r.PathValue("ptyId"), in.Cols, in.Rows))
 }
 
 func (s *Server) handleCloseTerminalPTY(w http.ResponseWriter, r *http.Request) {
-	if err := s.app.CloseTerminalPTY(r.Context(), app.AdminActor(), r.PathValue("id"), r.PathValue("ptyId")); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "closed": true})
+	writeResult(w, http.StatusOK, map[string]any{"ok": true, "closed": true}, s.app.CloseTerminalPTY(r.Context(), app.AdminActor(), r.PathValue("id"), r.PathValue("ptyId")))
 }

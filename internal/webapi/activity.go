@@ -16,41 +16,11 @@ import (
 
 const maxActivityExportRows = 10000
 
-func parseActivityTimeParam(name, raw string) (time.Time, string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return time.Time{}, "", nil
-	}
-	if t, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
-		return t.UTC(), t.UTC().Format(time.RFC3339Nano), nil
-	}
-	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
-		return t.UTC(), t.UTC().Format(time.RFC3339Nano), nil
-	}
-	return time.Time{}, "", fmt.Errorf("%s must be a valid RFC3339 timestamp", name)
-}
-
 func parseActivityFilter(r *http.Request) (store.ActivityFilter, error) {
 	q := r.URL.Query()
-	rawFrom := strings.TrimSpace(q.Get("from"))
-	if rawFrom == "" {
-		rawFrom = strings.TrimSpace(q.Get("since"))
-	}
-	rawTo := strings.TrimSpace(q.Get("to"))
-	if rawTo == "" {
-		rawTo = strings.TrimSpace(q.Get("until"))
-	}
-
-	fromTime, normFrom, err := parseActivityTimeParam("from", rawFrom)
+	normFrom, normTo, err := parseTimeRangeQuery(q, false)
 	if err != nil {
 		return store.ActivityFilter{}, err
-	}
-	toTime, normTo, err := parseActivityTimeParam("to", rawTo)
-	if err != nil {
-		return store.ActivityFilter{}, err
-	}
-	if !fromTime.IsZero() && !toTime.IsZero() && fromTime.After(toTime) {
-		return store.ActivityFilter{}, fmt.Errorf("from must be earlier than or equal to to")
 	}
 
 	highRiskRaw := strings.TrimSpace(q.Get("high_risk"))
