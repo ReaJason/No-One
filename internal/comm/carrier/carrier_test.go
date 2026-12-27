@@ -1706,8 +1706,7 @@ func TestWebSocketReadFrameSlabDeadlineBehavior(t *testing.T) {
 	}
 
 	// Connection must remain usable for a subsequent non-deadline read.
-	sessCtx, sessCancel := context.WithCancel(context.Background())
-	defer sessCancel()
+	sessCtx := t.Context()
 	sendFrame <- f2
 	slab2, wire2, err := tr.ReadFrameSlab(sessCtx)
 	if err != nil {

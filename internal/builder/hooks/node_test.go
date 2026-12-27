@@ -138,8 +138,8 @@ func startNodeServer(t *testing.T, source string) (string, *lockedBuffer) {
 		if err != nil {
 			t.Fatalf("Node host startup: line=%q err=%v stderr=%s", line, err, stderr)
 		}
-		if strings.HasPrefix(line, "READY:") {
-			return strings.TrimSpace(strings.TrimPrefix(line, "READY:")), stderr
+		if after, ok := strings.CutPrefix(line, "READY:"); ok {
+			return strings.TrimSpace(after), stderr
 		}
 	}
 }

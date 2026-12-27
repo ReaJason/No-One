@@ -1,10 +1,10 @@
 package update
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 
 	"noone/internal/buildinfo"
@@ -223,8 +223,8 @@ func BuildChangelogBetween(entries []ReleaseNoteEntry, afterVersion, uptoVersion
 		})
 	}
 
-	sort.SliceStable(matched, func(i, j int) bool {
-		return buildinfo.CompareVersions(matched[i].Version, matched[j].Version) > 0
+	slices.SortStableFunc(matched, func(a, b ReleaseNoteEntry) int {
+		return buildinfo.CompareVersions(b.Version, a.Version)
 	})
 
 	total := len(matched)
@@ -334,16 +334,16 @@ func mergeReleaseChangelogsForLang(entries []ReleaseNoteEntry, total int, lang s
 	b.WriteString(header)
 
 	sectionOrder := []string{"features", "improvements", "fixes", "what's changed"}
-	sort.SliceStable(sections, func(i, j int) bool {
-		ri := slices.Index(sectionOrder, sections[i].key)
-		rj := slices.Index(sectionOrder, sections[j].key)
-		if ri < 0 {
-			ri = len(sectionOrder)
+	slices.SortStableFunc(sections, func(a, b *changelogSection) int {
+		ra := slices.Index(sectionOrder, a.key)
+		rb := slices.Index(sectionOrder, b.key)
+		if ra < 0 {
+			ra = len(sectionOrder)
 		}
-		if rj < 0 {
-			rj = len(sectionOrder)
+		if rb < 0 {
+			rb = len(sectionOrder)
 		}
-		return ri < rj
+		return cmp.Compare(ra, rb)
 	})
 
 	for _, sec := range sections {

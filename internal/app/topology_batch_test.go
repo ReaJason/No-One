@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -216,7 +216,7 @@ func TestRebuildTopologySnapshotParity(t *testing.T) {
 	}
 
 	wantReverseDirect := []string{"corrupt-pref-site", "hop-1"}
-	sort.Strings(wantReverseDirect)
+	slices.Sort(wantReverseDirect)
 	if !reflect.DeepEqual(snap.Reverse["direct-site"], wantReverseDirect) {
 		t.Errorf("Reverse[direct-site] = %v, want %v", snap.Reverse["direct-site"], wantReverseDirect)
 	}

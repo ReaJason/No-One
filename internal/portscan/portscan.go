@@ -1,11 +1,12 @@
 package portscan
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"fmt"
 	"net"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -241,7 +242,7 @@ func NormalizeRequestWithCatalog(req ScanRequest, catalog []RiskPortSpec) (Norma
 	for p := range seen {
 		ports = append(ports, p)
 	}
-	sort.Ints(ports)
+	slices.Sort(ports)
 
 	timeoutMS := req.TimeoutMS
 	if timeoutMS <= 0 {
@@ -321,7 +322,7 @@ func UnpackPortsStrict(raw []byte) ([]int, error) {
 			out = append(out, p)
 		}
 	}
-	sort.Ints(out)
+	slices.Sort(out)
 	return out, nil
 }
 
@@ -341,7 +342,7 @@ func UnpackPorts(raw []byte) []int {
 			}
 		}
 	}
-	sort.Ints(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -370,7 +371,7 @@ func BuildResponseWithCatalog(ip string, requested, openPorts []int, checked int
 		seen[p] = struct{}{}
 		filteredOpen = append(filteredOpen, p)
 	}
-	sort.Ints(filteredOpen)
+	slices.Sort(filteredOpen)
 
 	summary := ScanSummary{
 		TotalRequested: len(requested),
@@ -412,12 +413,8 @@ func BuildResponseWithCatalog(ip string, requested, openPorts []int, checked int
 			summary.InfoCount++
 		}
 	}
-	sort.Slice(findings, func(i, j int) bool {
-		ri, rj := riskRank(findings[i].RiskLevel), riskRank(findings[j].RiskLevel)
-		if ri != rj {
-			return ri < rj
-		}
-		return findings[i].Port < findings[j].Port
+	slices.SortFunc(findings, func(a, b PortFinding) int {
+		return cmp.Or(cmp.Compare(riskRank(a.RiskLevel), riskRank(b.RiskLevel)), cmp.Compare(a.Port, b.Port))
 	})
 
 	if summary.CheckedCount <= 0 && len(filteredOpen) > 0 {

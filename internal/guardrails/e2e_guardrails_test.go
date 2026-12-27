@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -302,7 +302,7 @@ func collectE2ESpecs(t *testing.T, e2eDir string) []string {
 	if err != nil {
 		t.Fatalf("walk %s: %v", testsDir, err)
 	}
-	sort.Strings(specs)
+	slices.Sort(specs)
 	return specs
 }
 
@@ -377,11 +377,11 @@ func extractYAMLJobLines(content, jobName string) []string {
 }
 
 func stripYAMLComment(line string) string {
-	idx := strings.IndexByte(line, '#')
-	if idx < 0 {
+	before, _, ok := strings.Cut(line, "#")
+	if !ok {
 		return line
 	}
-	return line[:idx]
+	return before
 }
 
 func toUniqueSpecSet(t *testing.T, source string, specs []string, actualSet map[string]bool) map[string]bool {

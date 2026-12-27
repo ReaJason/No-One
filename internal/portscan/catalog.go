@@ -1,8 +1,9 @@
 package portscan
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -199,8 +200,8 @@ func EffectiveCatalogFromPresets(presets []RiskPortPreset) []RiskPortSpec {
 	for _, spec := range byPort {
 		out = append(out, spec)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].Port < out[j].Port
+	slices.SortFunc(out, func(a, b RiskPortSpec) int {
+		return cmp.Compare(a.Port, b.Port)
 	})
 	return out
 }

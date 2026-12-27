@@ -44,7 +44,7 @@ func validateLinuxBinName(binName string) error {
 	}
 	for _, r := range binName {
 		if unicode.IsControl(r) || unicode.IsSpace(r) {
-			return fmt.Errorf("Linux binary name %q contains whitespace or control characters", binName)
+			return fmt.Errorf("linux binary name %q contains whitespace or control characters", binName)
 		}
 	}
 	return nil
