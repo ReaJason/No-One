@@ -587,7 +587,9 @@ srv.listen(${connPort}, '127.0.0.1');
   await page.getByTestId('nav-mcp').click();
   await expect(page.getByTestId('mcp-view')).toBeVisible();
   await expect(page.getByTestId('mcp-listen-addr')).toHaveValue(`127.0.0.1:${mcpPort}`);
-  await expect(page.getByTestId('footer-mcp-status')).toContainText(`MCP 127.0.0.1:${mcpPort}`);
+  await expect(page.getByTestId('footer-mcp-status')).toHaveCount(0);
+  await expect(page.getByTestId('nav-mcp')).toHaveAttribute('data-mcp-status', 'running');
+  await expect(page.getByTestId('nav-mcp')).toHaveAttribute('data-mcp-host', `127.0.0.1:${mcpPort}`);
   await expect(page.getByTestId('mcp-tools-count')).toContainText('90');
   await page.getByTestId('mcp-tools-catalog-toggle').click();
   await expect(page.getByTestId('mcp-tools-catalog')).toContainText('list_traffic_profiles');
@@ -618,12 +620,13 @@ srv.listen(${connPort}, '127.0.0.1');
 
   await mcpToggleBtn.click();
   await expect(mcpToggleSpinner).toBeVisible();
-  await expect(page.getByTestId('footer-mcp-status')).toContainText(/Stopped|已停止/);
+  await expect(page.getByTestId('nav-mcp')).toHaveAttribute('data-mcp-status', 'stopped');
   await expect(mcpToggleSpinner).toHaveCount(0);
   await expect(page.getByTestId('mcp-tools-count')).toContainText('90');
   await mcpToggleBtn.click();
   await expect(mcpToggleSpinner).toBeVisible();
-  await expect(page.getByTestId('footer-mcp-status')).toContainText(`MCP 127.0.0.1:${mcpPort}`);
+  await expect(page.getByTestId('nav-mcp')).toHaveAttribute('data-mcp-status', 'running');
+  await expect(page.getByTestId('nav-mcp')).toHaveAttribute('data-mcp-host', `127.0.0.1:${mcpPort}`);
   await expect(mcpToggleSpinner).toHaveCount(0);
   await expect(page.getByTestId('mcp-tools-count')).toContainText('90');
 
