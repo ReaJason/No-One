@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"reflect"
+	"sync/atomic"
 	"testing"
 )
 
@@ -52,5 +53,45 @@ func TestOpenAndUniqueConstraint(t *testing.T) {
 	_, err = db.Exec(`INSERT INTO items (id, name) VALUES ('2', 'alpha')`)
 	if err == nil || !IsUniqueConstraint(err) {
 		t.Fatalf("expected unique violation to match IsUniqueConstraint, got err=%v", err)
+	}
+}
+
+func TestRegisterReadObserver(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "observer.db")
+	var reads atomic.Int64
+	cleanup := RegisterReadObserver(dbPath, func(table, column string) {
+		if table == "prefs" && column == "payload" {
+			reads.Add(1)
+		}
+	})
+	defer cleanup()
+
+	db, err := sql.Open("sqlite", "file:"+dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer db.Close()
+
+	if _, err := db.Exec(`CREATE TABLE prefs (id TEXT PRIMARY KEY, payload TEXT)`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO prefs (id, payload) VALUES ('1', '{}')`); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	var payload string
+	if err := db.QueryRow(`SELECT payload FROM prefs WHERE id = '1'`).Scan(&payload); err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if got := reads.Load(); got != 1 {
+		t.Fatalf("observed reads = %d, want 1", got)
+	}
+
+	cleanup()
+	if err := db.QueryRow(`SELECT payload FROM prefs WHERE id = '1'`).Scan(&payload); err != nil {
+		t.Fatalf("query after cleanup: %v", err)
+	}
+	if got := reads.Load(); got != 1 {
+		t.Fatalf("observed reads after cleanup = %d, want 1", got)
 	}
 }

@@ -641,6 +641,20 @@ func errToolResult(err error) *mcp.CallToolResult {
 	}
 }
 
+func mapToolError(err error) *mcp.CallToolResult {
+	if errors.Is(err, store.ErrNotFound) {
+		return errToolResult(app.ErrAccessDenied)
+	}
+	return errToolResult(err)
+}
+
+func toolResultOrErr(v any, err error) (*mcp.CallToolResult, map[string]any, error) {
+	if err != nil {
+		return mapToolError(err), nil, nil
+	}
+	return okToolResult(v)
+}
+
 func (s *Server) enrichMCPSite(ctx context.Context, st store.Site) map[string]any {
 	scopes, roots, expiresAt, expired := s.app.EffectiveSitePluginPermission(ctx, st.ID)
 	permInfo := map[string]any{

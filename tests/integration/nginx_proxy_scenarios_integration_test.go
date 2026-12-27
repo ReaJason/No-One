@@ -959,11 +959,14 @@ func (s *nginxProxySuite) createSite(
 	if spec.profile != nil {
 		targetProfile = spec.profile
 	}
-	gen, err := env.svc.GenerateScriptWithTrafficProfile(
-		ctx, app.AdminActor(), site.ID, scriptProfile, nil, targetProfile,
+	gen, err := env.svc.GenerateScriptWithRequest(
+		ctx, app.AdminActor(), site.ID, app.GenerateScriptRequest{
+			Profile:        scriptProfile,
+			TrafficProfile: targetProfile,
+		},
 	)
 	if err != nil {
-		t.Fatalf("GenerateScript(%s): %v", spec.name, err)
+		t.Fatalf("GenerateScriptWithRequest(%s): %v", spec.name, err)
 	}
 	deployed := make(map[string]bool)
 	for _, name := range spec.deploy {

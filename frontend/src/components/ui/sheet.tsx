@@ -4,7 +4,7 @@ import { cn } from 'cn';
 
 import { Button } from '@/components/ui/button';
 import { useI18n } from '@/lib/i18n';
-import { applyZhHeadingBreaks } from '@/components/ui/zh-heading-text';
+import { useZhHeadingBreaks } from '@/components/ui/zh-heading-text';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { Cancel01Icon } from '@hugeicons/core-free-icons';
 
@@ -97,7 +97,7 @@ function SheetFooter({ className, ...props }: React.ComponentProps<'div'>) {
 
 function SheetTitle({ className, children, ...props }: SheetPrimitive.Title.Props) {
   const isFlex = typeof className === 'string' && /\bflex\b/.test(className);
-  const { content, segmented } = applyZhHeadingBreaks(children, isFlex);
+  const { content, segmented } = useZhHeadingBreaks(children, isFlex);
   return (
     <SheetPrimitive.Title
       data-slot="sheet-title"

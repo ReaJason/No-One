@@ -309,7 +309,10 @@ func runWindowsLabSite(t *testing.T, repoRoot string, site windowsLabSiteRef, re
 		_, _ = env.svc.UnelevateSite(cleanupCtx, app.AdminActor(), created.ID)
 	})
 
-	generated, err := env.svc.GenerateScriptWithRuntime(ctx, app.AdminActor(), created.ID, "dotnet", site.Profile, nil, nil)
+	generated, err := env.svc.GenerateScriptWithRequest(ctx, app.AdminActor(), created.ID, app.GenerateScriptRequest{
+		Runtime: "dotnet",
+		Profile: site.Profile,
+	})
 	if err != nil {
 		t.Fatalf("generate %s script: %v", site.Profile, err)
 	}
