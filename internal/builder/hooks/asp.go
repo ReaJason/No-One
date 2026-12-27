@@ -64,11 +64,11 @@ func aspRemoveUnusedConfiguration(source string) string {
 		if !strings.HasPrefix(trimmed, "var NN_") {
 			continue
 		}
-		end := strings.Index(trimmed, " = ")
-		if end < 0 {
+		before, _, ok := strings.Cut(trimmed, " = ")
+		if !ok {
 			continue
 		}
-		name := strings.TrimPrefix(trimmed[:end], "var ")
+		name := strings.TrimPrefix(before, "var ")
 		runtime := strings.Join(lines[index+1:], "\n")
 		if !strings.Contains(runtime, name) {
 			lines[index] = ""

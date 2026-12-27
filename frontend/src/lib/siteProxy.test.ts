@@ -11,8 +11,11 @@ import {
   formatListenAddress,
   getDotNetTargetVersionConfig,
   isValidLoopbackListenHost,
+  msToSecondsDraft,
   normalizeDotNetTargetVersion,
   resolveSiteProxyMode,
+  secondsToMs,
+  validateIntegerRange,
 } from './siteProxy.ts';
 import type { Site } from '../types.ts';
 
@@ -166,4 +169,27 @@ test('extractHopUpgradeConflict and extractSiteInUseConflict parse 409 details',
   assert.equal(formatCipherSuiteLabel(2), 'AES-128-CTR-HMAC');
   assert.equal(formatCipherSuiteLabel(3), 'ChaCha20-Poly1305');
   assert.equal(formatCipherSuiteLabel(4), 'ChaCha20-HMAC');
+});
+
+test('msToSecondsDraft, secondsToMs, and validateIntegerRange handle seconds conversion and strict bounds', () => {
+  assert.equal(msToSecondsDraft(15000), '15');
+  assert.equal(msToSecondsDraft(300000), '300');
+  assert.equal(msToSecondsDraft(30000), '30');
+  assert.equal(msToSecondsDraft(Number.NaN), '');
+
+  assert.equal(secondsToMs(15), 15000);
+  assert.equal(secondsToMs(300), 300000);
+  assert.equal(secondsToMs(30), 30000);
+
+  assert.deepEqual(validateIntegerRange('15', 1, 120), { valid: true, value: 15 });
+  assert.deepEqual(validateIntegerRange('1', 1, 120), { valid: true, value: 1 });
+  assert.deepEqual(validateIntegerRange('120', 1, 120), { valid: true, value: 120 });
+  assert.deepEqual(validateIntegerRange(' 42 ', 1, 120), { valid: true, value: 42 });
+
+  assert.deepEqual(validateIntegerRange('0', 1, 120), { valid: false, value: null });
+  assert.deepEqual(validateIntegerRange('121', 1, 120), { valid: false, value: null });
+  assert.deepEqual(validateIntegerRange('-5', 1, 120), { valid: false, value: null });
+  assert.deepEqual(validateIntegerRange('15.5', 1, 120), { valid: false, value: null });
+  assert.deepEqual(validateIntegerRange('', 1, 120), { valid: false, value: null });
+  assert.deepEqual(validateIntegerRange('abc', 1, 120), { valid: false, value: null });
 });

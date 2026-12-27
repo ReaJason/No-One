@@ -5,6 +5,7 @@ import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
+  Audit02Icon,
   Download01Icon,
   EyeIcon,
   RefreshIcon,
@@ -53,8 +54,8 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { pushToast } from '@/components/ui/toast';
+import { ToolPageHeader } from '@/components/ui/tool-page-header';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
-import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useI18n } from '@/lib/i18n';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
 import type { ActivityEntry, ActivityExportFormat, ActivityFilterParams, Site } from '@/types';
@@ -289,74 +290,79 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
   }
 
   return (
-    <div className="flex flex-col gap-3" data-testid="local-data-view">
-      <section className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <h2 className="font-heading text-sm font-semibold text-foreground">
-              <ZhHeadingText>{t('local.audit_log')}</ZhHeadingText>
-            </h2>
-            <span className="font-mono text-2xs tabular-nums text-muted-foreground">
+    <div className="flex flex-col gap-4" data-testid="local-data-view">
+      <section className="flex flex-col gap-4">
+        <ToolPageHeader
+          icon={Audit02Icon}
+          title={t('local.audit_log')}
+          subtitle={t('local.audit_log_subtitle')}
+          badges={
+            <Badge variant="secondary" className="font-mono text-2xs tabular-nums">
               {t('common.total_count', { count: total })}
-            </span>
-          </div>
+            </Badge>
+          }
+          actions={
+            <>
+              <DropdownMenu>
+                <DisabledTooltipWrapper
+                  reason={timeRangeInvalid ? t('local.time_range_invalid') : undefined}
+                >
+                  <DropdownMenuTrigger
+                    render={
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        data-testid="activity-export-btn"
+                        disabled={exportingAudit || timeRangeInvalid}
+                      />
+                    }
+                  >
+                    {showAuditExportSpinner ? (
+                      <Spinner data-icon="inline-start" />
+                    ) : (
+                      <HugeiconsIcon
+                        icon={Download01Icon}
+                        strokeWidth={2}
+                        data-icon="inline-start"
+                      />
+                    )}
+                    {t('local.export_audit')}
+                    <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} data-icon="inline-end" />
+                  </DropdownMenuTrigger>
+                </DisabledTooltipWrapper>
+                <DropdownMenuContent align="end" className="w-40">
+                  <DropdownMenuItem
+                    data-testid="activity-export-json"
+                    onClick={() => void handleExportAudit('json')}
+                  >
+                    {t('local.export_json')}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    data-testid="activity-export-csv"
+                    onClick={() => void handleExportAudit('csv')}
+                  >
+                    {t('local.export_csv')}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <DropdownMenu>
-              <DisabledTooltipWrapper
-                reason={timeRangeInvalid ? t('local.time_range_invalid') : undefined}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={loadingActivity}
+                onClick={() => void loadActivity()}
               >
-                <DropdownMenuTrigger
-                  render={
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      data-testid="activity-export-btn"
-                      disabled={exportingAudit || timeRangeInvalid}
-                    />
-                  }
-                >
-                  {showAuditExportSpinner ? (
-                    <Spinner data-icon="inline-start" />
-                  ) : (
-                    <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
-                  )}
-                  {t('local.export_audit')}
-                  <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} data-icon="inline-end" />
-                </DropdownMenuTrigger>
-              </DisabledTooltipWrapper>
-              <DropdownMenuContent align="end" className="w-40">
-                <DropdownMenuItem
-                  data-testid="activity-export-json"
-                  onClick={() => void handleExportAudit('json')}
-                >
-                  {t('local.export_json')}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  data-testid="activity-export-csv"
-                  onClick={() => void handleExportAudit('csv')}
-                >
-                  {t('local.export_csv')}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={loadingActivity}
-              onClick={() => void loadActivity()}
-            >
-              <HugeiconsIcon
-                icon={RefreshIcon}
-                strokeWidth={2}
-                data-icon="inline-start"
-                className={cn(showRefreshSpin && 'animate-spin')}
-              />
-              {t('common.refresh')}
-            </Button>
-          </div>
-        </div>
+                <HugeiconsIcon
+                  icon={RefreshIcon}
+                  strokeWidth={2}
+                  data-icon="inline-start"
+                  className={cn(showRefreshSpin && 'animate-spin')}
+                />
+                {t('common.refresh')}
+              </Button>
+            </>
+          }
+        />
 
         <ActivityFiltersBar
           filters={filters}

@@ -18,20 +18,6 @@ on:
       - 'go.sum'
       - '.github/workflows/interop-lab.yml'
   pull_request:
-    paths:
-      - 'cmd/**'
-      - 'connectors/**'
-      - 'native/**'
-      - 'plugins/**'
-      - 'internal/**'
-      - 'javagen-cli/**'
-      - 'lab/**'
-      - 'scripts/**'
-      - 'tests/**'
-      - 'e2e/**'
-      - 'go.mod'
-      - 'go.sum'
-      - '.github/workflows/interop-lab.yml'
   schedule:
     # 每日 03:30 UTC+8（19:30 UTC）自动运行完整 5 语言互通、四语言靶场、DB/Nginx 及全部 19 项四语言容器矩阵。
     - cron: '30 19 * * *'
@@ -645,3 +631,73 @@ jobs:
         env:
           NOONE_CONTAINER_MATRIX: '1'
         run: go test -v -count=1 -timeout 45m ./tests/integration -run '^${{ matrix.test }}$'
+
+  interop-lab-gate:
+    name: interop-lab-gate
+    if: always()
+    needs:
+      - changes
+      - interop
+      - javagen-stage
+      - lab-integration
+      - database-integration
+      - nginx-proxy-integration
+      - lab-e2e
+      - java-container-matrix
+      - node-container-matrix
+      - dotnet-container-matrix
+      - php-container-matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Verify upstream job results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          INTEROP_RESULT: ${{ needs.interop.result }}
+          JAVAGEN_STAGE_RESULT: ${{ needs.javagen-stage.result }}
+          LAB_INTEGRATION_RESULT: ${{ needs.lab-integration.result }}
+          DATABASE_INTEGRATION_RESULT: ${{ needs.database-integration.result }}
+          NGINX_PROXY_INTEGRATION_RESULT: ${{ needs.nginx-proxy-integration.result }}
+          LAB_E2E_RESULT: ${{ needs.lab-e2e.result }}
+          JAVA_CONTAINER_MATRIX_RESULT: ${{ needs.java-container-matrix.result }}
+          NODE_CONTAINER_MATRIX_RESULT: ${{ needs.node-container-matrix.result }}
+          DOTNET_CONTAINER_MATRIX_RESULT: ${{ needs.dotnet-container-matrix.result }}
+          PHP_CONTAINER_MATRIX_RESULT: ${{ needs.php-container-matrix.result }}
+        run: |
+          set -euo pipefail
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::Upstream job 'changes' did not succeed (result: ${CHANGES_RESULT:-<empty>})."
+            exit 1
+          fi
+
+          failed=0
+          check_job() {
+            local job_name="$1"
+            local result="$2"
+            echo "${job_name}: ${result:-<empty>}"
+            case "$result" in
+              success|skipped) ;;
+              *)
+                echo "::error::Upstream job '${job_name}' did not succeed or skip (result: ${result:-<empty>})."
+                failed=1
+                ;;
+            esac
+          }
+
+          check_job "interop" "$INTEROP_RESULT"
+          check_job "javagen-stage" "$JAVAGEN_STAGE_RESULT"
+          check_job "lab-integration" "$LAB_INTEGRATION_RESULT"
+          check_job "database-integration" "$DATABASE_INTEGRATION_RESULT"
+          check_job "nginx-proxy-integration" "$NGINX_PROXY_INTEGRATION_RESULT"
+          check_job "lab-e2e" "$LAB_E2E_RESULT"
+          check_job "java-container-matrix" "$JAVA_CONTAINER_MATRIX_RESULT"
+          check_job "node-container-matrix" "$NODE_CONTAINER_MATRIX_RESULT"
+          check_job "dotnet-container-matrix" "$DOTNET_CONTAINER_MATRIX_RESULT"
+          check_job "php-container-matrix" "$PHP_CONTAINER_MATRIX_RESULT"
+
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+          echo "All required interop-lab workflow jobs succeeded or were skipped."

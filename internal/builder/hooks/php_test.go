@@ -329,7 +329,7 @@ func nnep3SeqNonce(iv [12]byte, seq uint64) [12]byte {
 	out := iv
 	var seqBuf [8]byte
 	binary.BigEndian.PutUint64(seqBuf[:], seq)
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		out[4+i] ^= seqBuf[i]
 	}
 	return out

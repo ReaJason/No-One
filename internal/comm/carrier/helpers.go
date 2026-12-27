@@ -1,11 +1,12 @@
 package carrier
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -38,12 +39,8 @@ func SortedHeaderNames(headers map[string]string) []string {
 	for k := range headers {
 		names = append(names, k)
 	}
-	sort.Slice(names, func(i, j int) bool {
-		li, lj := strings.ToLower(names[i]), strings.ToLower(names[j])
-		if li != lj {
-			return li < lj
-		}
-		return names[i] < names[j]
+	slices.SortFunc(names, func(a, b string) int {
+		return cmp.Or(cmp.Compare(strings.ToLower(a), strings.ToLower(b)), cmp.Compare(a, b))
 	})
 	return names
 }
@@ -57,7 +54,7 @@ func SortedQueryParamNames(params map[string]string) []string {
 	for k := range params {
 		names = append(names, k)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 

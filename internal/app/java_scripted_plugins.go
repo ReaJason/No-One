@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -329,13 +330,7 @@ func validateJavaScriptedPluginParams(schema []JavaScriptedPluginArg, raw map[st
 			}
 		case "select":
 			if len(arg.Options) > 0 {
-				matched := false
-				for _, opt := range arg.Options {
-					if opt == val {
-						matched = true
-						break
-					}
-				}
+				matched := slices.Contains(arg.Options, val)
 				if !matched {
 					return nil, &javaexec.Error{
 						Code:    "invalid_input",

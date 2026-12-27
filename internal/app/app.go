@@ -1070,13 +1070,6 @@ func nowRFC3339() string {
 	return time.Now().UTC().Format(time.RFC3339Nano)
 }
 
-func minInt64(a, b int64) int64 {
-	if a < b {
-		return a
-	}
-	return b
-}
-
 // SetCodeExecLayerOverrideForTest overrides code-exec layer payload resolution during tests
 // and returns a restore callback.
 func SetCodeExecLayerOverrideForTest(fn func(layerID string) ([]byte, error)) func() {
