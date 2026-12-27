@@ -37,9 +37,9 @@ export const PageScrollProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const state = useMemo(() => ({ landmarks, searchMatches }), [landmarks, searchMatches]);
 
   return (
-    <PageScrollActionsContext.Provider value={actions}>
-      <PageScrollStateContext.Provider value={state}>{children}</PageScrollStateContext.Provider>
-    </PageScrollActionsContext.Provider>
+    <PageScrollActionsContext value={actions}>
+      <PageScrollStateContext value={state}>{children}</PageScrollStateContext>
+    </PageScrollActionsContext>
   );
 };
 
