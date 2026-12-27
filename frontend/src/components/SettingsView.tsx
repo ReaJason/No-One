@@ -29,6 +29,7 @@ import { ProxyPresetsPane } from '@/components/settings/ProxyPresetsPane';
 import { RiskPortPresetsSettings } from '@/components/settings/RiskPortPresetsSettings';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Field, FieldError, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -233,13 +234,11 @@ function CustomAccentPicker({
   onSelect,
   triggerButtonRef,
   onRadioKeyDown,
-  tabIndex,
 }: {
   value: AccentColorId;
   onSelect: (hex: CustomHexColor) => void;
   triggerButtonRef?: (el: HTMLButtonElement | null) => void;
   onRadioKeyDown?: (e: React.KeyboardEvent<HTMLButtonElement>) => void;
-  tabIndex?: number;
 }) {
   const { t } = useI18n();
   const customSelected = isCustomAccent(value);
@@ -291,7 +290,7 @@ function CustomAccentPicker({
             : t('settings.accent_custom')
         }
         side="top"
-        disabled={open}
+        shouldOpen={() => !open}
       >
         <PopoverTrigger
           render={
@@ -301,13 +300,15 @@ function CustomAccentPicker({
                 triggerButtonRef?.(el);
               }}
               type="button"
-              role="radio"
-              tabIndex={tabIndex}
-              aria-checked={customSelected}
+              aria-pressed={customSelected}
               aria-label={t('settings.accent_custom')}
               data-testid="accent-option-custom"
               style={customSelected ? { backgroundColor: currentHex } : undefined}
-              onKeyDown={onRadioKeyDown}
+              onKeyDown={(e) => {
+                if (!open) {
+                  onRadioKeyDown?.(e);
+                }
+              }}
               className={cn(
                 'inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full transition-transform outline-none hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
                 customSelected
@@ -1059,46 +1060,47 @@ export const SettingsView: React.FC<Props> = ({
                 description={t('settings.accent_desc')}
                 control={
                   <TooltipGroup tight side="top" sideOffset={4}>
-                    <div
-                      role="radiogroup"
-                      aria-labelledby="settings-accent-label"
-                      data-testid="appearance-accent-group"
-                      className="flex items-center gap-3 py-1"
-                    >
-                      {ACCENT_OPTIONS.map((opt, idx) => {
-                        const checked = appearance.accent === opt.id;
-                        const label = t(ACCENT_LABEL_KEYS[opt.id]);
-                        const hasSelection =
-                          ACCENT_OPTIONS.some((o) => o.id === appearance.accent) ||
-                          isCustomAccent(appearance.accent);
-                        return (
-                          <TooltipLabel key={opt.id} content={label} side="top">
-                            <button
-                              ref={(el) => {
-                                accentRadioRefs.current[idx] = el;
-                              }}
-                              type="button"
-                              role="radio"
-                              tabIndex={checked || (!hasSelection && idx === 0) ? 0 : -1}
-                              aria-checked={checked}
-                              aria-label={label}
-                              data-testid={`accent-option-${opt.id}`}
-                              style={{ backgroundColor: opt.swatch }}
-                              onClick={() => onUpdateAppearance({ accent: opt.id })}
-                              onKeyDown={(e) => handleAccentRadioKeyDown(idx, e)}
-                              className={cn(
-                                'size-6 shrink-0 cursor-pointer rounded-full border-0 transition-transform outline-none hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-                                checked &&
-                                  'shadow-[0_0_0_2px_var(--background),0_0_0_4px_var(--foreground)]'
-                              )}
-                            />
-                          </TooltipLabel>
-                        );
-                      })}
+                    <div className="flex items-center gap-3 py-1">
+                      <div
+                        role="radiogroup"
+                        aria-labelledby="settings-accent-label"
+                        data-testid="appearance-accent-group"
+                        className="flex items-center gap-3"
+                      >
+                        {ACCENT_OPTIONS.map((opt, idx) => {
+                          const checked = appearance.accent === opt.id;
+                          const label = t(ACCENT_LABEL_KEYS[opt.id]);
+                          const hasPresetSelection = ACCENT_OPTIONS.some(
+                            (o) => o.id === appearance.accent
+                          );
+                          return (
+                            <TooltipLabel key={opt.id} content={label} side="top">
+                              <button
+                                ref={(el) => {
+                                  accentRadioRefs.current[idx] = el;
+                                }}
+                                type="button"
+                                role="radio"
+                                tabIndex={checked || (!hasPresetSelection && idx === 0) ? 0 : -1}
+                                aria-checked={checked}
+                                aria-label={label}
+                                data-testid={`accent-option-${opt.id}`}
+                                style={{ backgroundColor: opt.swatch }}
+                                onClick={() => onUpdateAppearance({ accent: opt.id })}
+                                onKeyDown={(e) => handleAccentRadioKeyDown(idx, e)}
+                                className={cn(
+                                  'size-6 shrink-0 cursor-pointer rounded-full border-0 transition-transform outline-none hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
+                                  checked &&
+                                    'shadow-[0_0_0_2px_var(--background),0_0_0_4px_var(--foreground)]'
+                                )}
+                              />
+                            </TooltipLabel>
+                          );
+                        })}
+                      </div>
                       <CustomAccentPicker
                         value={appearance.accent}
                         onSelect={(hex) => onUpdateAppearance({ accent: hex })}
-                        tabIndex={isCustomAccent(appearance.accent) ? 0 : -1}
                         triggerButtonRef={(el) => {
                           accentRadioRefs.current[ACCENT_OPTIONS.length] = el;
                         }}
@@ -1634,13 +1636,10 @@ export const SettingsView: React.FC<Props> = ({
                   </div>
                 )}
 
-                <div className="flex flex-col gap-2">
-                  <label
-                    htmlFor="settings-javagen-path-input"
-                    className="text-xs font-medium text-foreground"
-                  >
+                <Field>
+                  <FieldLabel htmlFor="settings-javagen-path-input">
                     {t('settings.javagen_path_label')}
-                  </label>
+                  </FieldLabel>
                   <div className="flex flex-wrap items-center gap-2">
                     <Input
                       id="settings-javagen-path-input"
@@ -1649,6 +1648,7 @@ export const SettingsView: React.FC<Props> = ({
                       spellCheck={false}
                       value={javaPathDraft}
                       aria-label={t('settings.javagen_path_aria')}
+                      aria-invalid={Boolean(javaPathError)}
                       placeholder={t('settings.javagen_path_placeholder')}
                       data-testid="settings-javagen-path-input"
                       className="min-w-60 flex-1 font-mono text-xs"
@@ -1682,14 +1682,11 @@ export const SettingsView: React.FC<Props> = ({
                     </Button>
                   </div>
                   {javaPathError && (
-                    <p
-                      data-testid="settings-javagen-error"
-                      className="text-xs leading-relaxed text-destructive"
-                    >
+                    <FieldError data-testid="settings-javagen-error" className="leading-relaxed">
                       {javaPathError}
-                    </p>
+                    </FieldError>
                   )}
-                </div>
+                </Field>
               </div>
             </TooltipGroup>
           </section>
@@ -1901,6 +1898,7 @@ export const SettingsView: React.FC<Props> = ({
 
                     {effectiveUpdateError && (
                       <p
+                        role="alert"
                         data-testid="settings-updates-error"
                         className="text-xs leading-relaxed text-destructive"
                       >
@@ -2019,19 +2017,20 @@ export const SettingsView: React.FC<Props> = ({
                       href={GITHUB_REPO_URL}
                       target="_blank"
                       rel="noreferrer"
-                      aria-label="GitHub"
                       data-testid="github-link"
                       className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 transition-colors hover:underline focus-visible:rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                     >
                       <HugeiconsIcon
                         icon={GithubIcon}
                         strokeWidth={2}
+                        aria-hidden="true"
                         className="size-4 shrink-0"
                       />
                       <span>github.com/ReaJason/No-One</span>
                       <HugeiconsIcon
                         icon={ArrowUpRight01Icon}
                         strokeWidth={2}
+                        aria-hidden="true"
                         className="size-3 shrink-0"
                       />
                     </a>

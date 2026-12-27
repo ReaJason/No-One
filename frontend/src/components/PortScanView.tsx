@@ -473,6 +473,7 @@ export const PortScanView: React.FC<Props> = ({
     errorRaw: cidrTasksErrorRaw,
     startTask: startCidrTask,
     cancelTask: cancelCidrTask,
+    loadTaskDetail: loadCidrTaskDetail,
     reloadTasks: reloadCidrTasks,
   } = usePortScanCIDRWorkspace(site.id, handleCidrTaskFinished, !offlineCachedMode);
 
@@ -496,6 +497,24 @@ export const PortScanView: React.FC<Props> = ({
   useEffect(() => {
     setCidrActionErrorRaw(null);
   }, [site.id]);
+
+  useEffect(() => {
+    if (offlineCachedMode || activeView !== 'cidr' || cidrHistoryReport) return;
+    const targetId = cidrTasks.some((item) => item.id === selectedCidrTaskId)
+      ? selectedCidrTaskId
+      : (cidrTasks[0]?.id ?? '');
+    if (!targetId) return;
+    const task = cidrTasks.find((item) => item.id === targetId);
+    if (!task || isPortScanCIDRStatusActive(task.status) || task.results !== undefined) return;
+    void loadCidrTaskDetail(task.id);
+  }, [
+    activeView,
+    cidrHistoryReport,
+    cidrTasks,
+    loadCidrTaskDetail,
+    offlineCachedMode,
+    selectedCidrTaskId,
+  ]);
 
   const loadCatalog = useCallback(async (showLoading = false) => {
     if (showLoading) setCatalogLoading(true);

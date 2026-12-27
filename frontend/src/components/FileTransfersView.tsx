@@ -85,6 +85,7 @@ import { usePendingItemActions } from '@/hooks/usePendingAction';
 import {
   checksumLabel,
   formatTransferConfigSummary,
+  useSiteTransferState,
   type SiteTransfersController,
   type UploadConflict,
   type UploadQueueItem,
@@ -301,24 +302,25 @@ export const FileTransfersView: React.FC<Props> = ({
   const cancelTaskActions = usePendingItemActions();
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
 
-  const showRefreshSpin = useDelayedLoading(transfers.loading);
+  const transferState = useSiteTransferState(transfers);
+  const showRefreshSpin = useDelayedLoading(transferState.loading);
   const archived = Boolean(site.archived_at);
   const transfersDisabledReason = resolveTransferDisabledReason(site, offlineCachedMode, t);
   const readyForTransfers = !archived && !transfersDisabledReason;
   const activeCarrier = site.traffic_profile?.request.carrier.type;
 
   const finishedCount =
-    transfers.summary.completed + transfers.summary.failed + transfers.summary.canceled;
-  const atDefaultSettings = isDefaultTransferSettings(transfers.settings);
+    transferState.summary.completed + transferState.summary.failed + transferState.summary.canceled;
+  const atDefaultSettings = isDefaultTransferSettings(transferState.settings);
 
   const retryableFailedTasks = useMemo(
-    () => transfers.transfers.filter((item) => item.status === 'failed' && item.can_retry),
-    [transfers.transfers]
+    () => transferState.transfers.filter((item) => item.status === 'failed' && item.can_retry),
+    [transferState.transfers]
   );
 
   const filteredTransfers = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const list = transfers.transfers.filter((item) => {
+    const list = transferState.transfers.filter((item) => {
       if (directionFilter !== 'all' && item.direction !== directionFilter) {
         return false;
       }
@@ -335,7 +337,7 @@ export const FileTransfersView: React.FC<Props> = ({
       return true;
     });
     return [...list].sort((a, b) => compareTransferTasks(a, b, sortMode));
-  }, [directionFilter, query, sortMode, statusFilter, transfers.transfers]);
+  }, [directionFilter, query, sortMode, statusFilter, transferState.transfers]);
 
   const selectableVisibleIds = useMemo(
     () =>
@@ -347,12 +349,12 @@ export const FileTransfersView: React.FC<Props> = ({
 
   const selectedFinishedIds = useMemo(() => {
     const existingFinished = new Set(
-      transfers.transfers
+      transferState.transfers
         .filter((item) => item.status !== 'queued' && item.status !== 'running')
         .map((item) => item.id)
     );
     return Array.from(selectedTaskIds).filter((id) => existingFinished.has(id));
-  }, [selectedTaskIds, transfers.transfers]);
+  }, [selectedTaskIds, transferState.transfers]);
 
   const allVisibleSelectableChecked =
     selectableVisibleIds.length > 0 && selectableVisibleIds.every((id) => selectedTaskIds.has(id));
@@ -369,7 +371,7 @@ export const FileTransfersView: React.FC<Props> = ({
     setLiveAnnouncement(
       t('xfer.live_showing_count', {
         shown: filteredTransfers.length,
-        total: transfers.transfers.length,
+        total: transferState.transfers.length,
       })
     );
   }, [
@@ -378,24 +380,29 @@ export const FileTransfersView: React.FC<Props> = ({
     query,
     statusFilter,
     t,
-    transfers.transfers.length,
+    transferState.transfers.length,
   ]);
 
   // Announce summary terminal status changes
   const prevSummaryKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    const key = `${transfers.summary.active}:${transfers.summary.completed}:${transfers.summary.failed}`;
+    const key = `${transferState.summary.active}:${transferState.summary.completed}:${transferState.summary.failed}`;
     if (prevSummaryKeyRef.current !== null && prevSummaryKeyRef.current !== key) {
       setLiveAnnouncement(
         t('xfer.live_summary_update', {
-          active: transfers.summary.active,
-          completed: transfers.summary.completed,
-          failed: transfers.summary.failed,
+          active: transferState.summary.active,
+          completed: transferState.summary.completed,
+          failed: transferState.summary.failed,
         })
       );
     }
     prevSummaryKeyRef.current = key;
-  }, [t, transfers.summary.active, transfers.summary.completed, transfers.summary.failed]);
+  }, [
+    t,
+    transferState.summary.active,
+    transferState.summary.completed,
+    transferState.summary.failed,
+  ]);
 
   // Keyboard shortcuts: '/' focuses search, 'r' refreshes queue
   const refreshRef = useRef(transfers.refresh);
@@ -449,7 +456,7 @@ export const FileTransfersView: React.FC<Props> = ({
     );
   }
 
-  if (offlineCachedMode && transfers.transfers.length === 0) {
+  if (offlineCachedMode && transferState.transfers.length === 0) {
     return (
       <EmptyState
         size="page"
@@ -692,7 +699,7 @@ export const FileTransfersView: React.FC<Props> = ({
     }
   }
 
-  const activeConfigSummary = formatTransferConfigSummary(transfers.settings, t);
+  const activeConfigSummary = formatTransferConfigSummary(transferState.settings, t);
   const statusFilterPills: Array<{
     key: string;
     label: string;
@@ -703,35 +710,35 @@ export const FileTransfersView: React.FC<Props> = ({
     {
       key: 'all',
       label: t('xfer.stat_total'),
-      count: transfers.summary.total,
+      count: transferState.summary.total,
       testId: 'xfer-stat-total',
       activeTone: 'text-foreground',
     },
     {
       key: 'active',
       label: t('xfer.stat_active'),
-      count: transfers.summary.active,
+      count: transferState.summary.active,
       testId: 'xfer-stat-active',
       activeTone: 'text-primary',
     },
     {
       key: 'completed',
       label: t('xfer.stat_completed'),
-      count: transfers.summary.completed,
+      count: transferState.summary.completed,
       testId: 'xfer-stat-completed',
       activeTone: 'text-status-ok',
     },
     {
       key: 'failed',
       label: t('xfer.stat_failed'),
-      count: transfers.summary.failed,
+      count: transferState.summary.failed,
       testId: 'xfer-stat-failed',
       activeTone: 'text-destructive',
     },
     {
       key: 'canceled',
       label: t('xfer.stat_canceled'),
-      count: transfers.summary.canceled,
+      count: transferState.summary.canceled,
       testId: 'xfer-stat-canceled',
       activeTone: 'text-foreground',
     },
@@ -906,7 +913,7 @@ export const FileTransfersView: React.FC<Props> = ({
         {settingsExpanded && (
           <div id="xfer-settings-body" className="border-t p-3">
             <TransferSettingsFields
-              settings={transfers.settings}
+              settings={transferState.settings}
               onChange={transfers.updateSettings}
               compact
               idPrefix="xfer-page"
@@ -1490,8 +1497,8 @@ export const FileTransfersView: React.FC<Props> = ({
                 );
               })}
 
-              {transfers.initialLoading &&
-                transfers.transfers.length === 0 &&
+              {transferState.initialLoading &&
+                transferState.transfers.length === 0 &&
                 Array.from({ length: 4 }, (_, idx) => (
                   <TableRow key={`xfer-skel-${idx}`} className="hover:bg-transparent">
                     <TableCell>
@@ -1524,26 +1531,26 @@ export const FileTransfersView: React.FC<Props> = ({
                   </TableRow>
                 ))}
 
-              {!transfers.initialLoading &&
-                transfers.transfers.length === 0 &&
-                transfers.loadError && (
+              {!transferState.initialLoading &&
+                transferState.transfers.length === 0 &&
+                transferState.loadError && (
                   <TableRow className="hover:bg-transparent">
                     <TableCell colSpan={5} className="p-0">
                       <FailedState
                         size="page"
-                        error={transfers.loadError}
+                        error={transferState.loadError}
                         title={t('empty.xfer_failed')}
                         reassurance={t('empty.xfer_failed_safe')}
                         onRetry={() => void transfers.refresh(false)}
-                        retrying={transfers.retrying}
+                        retrying={transferState.retrying}
                       />
                     </TableCell>
                   </TableRow>
                 )}
 
-              {!transfers.initialLoading &&
-                !transfers.loadError &&
-                transfers.transfers.length === 0 && (
+              {!transferState.initialLoading &&
+                !transferState.loadError &&
+                transferState.transfers.length === 0 && (
                   <TableRow className="hover:bg-transparent">
                     <TableCell colSpan={5} className="p-0">
                       <EmptyState
@@ -1575,7 +1582,7 @@ export const FileTransfersView: React.FC<Props> = ({
                   </TableRow>
                 )}
 
-              {transfers.transfers.length > 0 && filteredTransfers.length === 0 && (
+              {transferState.transfers.length > 0 && filteredTransfers.length === 0 && (
                 <TableRow className="hover:bg-transparent">
                   <TableCell colSpan={5} className="p-0">
                     <EmptyState
