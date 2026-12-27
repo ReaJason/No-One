@@ -19,7 +19,7 @@ import {
   buildJavaJARParentSpec,
   bytesToBase64,
   type SnippetHandoffArtifact,
-} from '@/lib/javaExecHelpers';
+} from '@/lib/java/javaExecHelpers';
 import type { JavaExecEnvelope, JavaJARHandle, JavaJARParentKind } from '@/types';
 import type { JavaExecConfirmState } from './JavaExecConfirmDialog';
 

@@ -67,10 +67,6 @@ export const DatabaseQuickJumpDialog: React.FC<Props> = ({
     }
   }, [open]);
 
-  useEffect(() => {
-    setActiveIndex(0);
-  }, [query]);
-
   const items = useMemo<QuickJumpItem[]>(() => {
     const q = query.trim().toLowerCase();
     const out: QuickJumpItem[] = [];
@@ -205,7 +201,10 @@ export const DatabaseQuickJumpDialog: React.FC<Props> = ({
           <InputGroupInput
             ref={searchInputRef}
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setActiveIndex(0);
+            }}
             onKeyDown={handleKeyDown}
             aria-label={t('db.quick_jump_placeholder')}
             placeholder={t('db.quick_jump_placeholder')}

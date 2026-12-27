@@ -38,45 +38,27 @@ func (s *Store) AppendDotNetContainerHistory(
 		entry.Action = "list"
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO site_dotnet_container_history
-		 (id, site_id, created_at, action, target_summary, container_type, server_info,
-		  total_count, http_module_count, http_handler_count, http_handler_factory_count,
-		  mvc_route_count, mvc_controller_count, mvc_action_count, mvc_filter_count,
-		  virtual_path_provider_count, middleware_count, endpoint_count, startup_filter_count,
-		  suspicious_count, duration_ms, error_message, response_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		entry.ID, entry.SiteID, entry.CreatedAt, entry.Action, entry.TargetSummary,
-		entry.ContainerType, entry.ServerInfo, entry.TotalCount, entry.HTTPModuleCount,
-		entry.HTTPHandlerCount, entry.HTTPHandlerFactoryCount, entry.MVCRouteCount,
-		entry.MVCControllerCount, entry.MVCActionCount, entry.MVCFilterCount,
-		entry.VirtualPathProviderCount, entry.MiddlewareCount, entry.EndpointCount,
-		entry.StartupFilterCount, entry.SuspiciousCount, entry.DurationMS,
-		entry.ErrorMessage, string(entry.Response),
-	); err != nil {
-		return nil, err
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM site_dotnet_container_history
-		 WHERE site_id = ?
-		   AND id NOT IN (
-		       SELECT id FROM site_dotnet_container_history
-		       WHERE site_id = ?
-		       ORDER BY created_at DESC, id DESC
-		       LIMIT ?
-		   )`,
-		entry.SiteID, entry.SiteID, maxPerSite,
-	); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO site_dotnet_container_history
+			 (id, site_id, created_at, action, target_summary, container_type, server_info,
+			  total_count, http_module_count, http_handler_count, http_handler_factory_count,
+			  mvc_route_count, mvc_controller_count, mvc_action_count, mvc_filter_count,
+			  virtual_path_provider_count, middleware_count, endpoint_count, startup_filter_count,
+			  suspicious_count, duration_ms, error_message, response_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			entry.ID, entry.SiteID, entry.CreatedAt, entry.Action, entry.TargetSummary,
+			entry.ContainerType, entry.ServerInfo, entry.TotalCount, entry.HTTPModuleCount,
+			entry.HTTPHandlerCount, entry.HTTPHandlerFactoryCount, entry.MVCRouteCount,
+			entry.MVCControllerCount, entry.MVCActionCount, entry.MVCFilterCount,
+			entry.VirtualPathProviderCount, entry.MiddlewareCount, entry.EndpointCount,
+			entry.StartupFilterCount, entry.SuspiciousCount, entry.DurationMS,
+			entry.ErrorMessage, string(entry.Response),
+		); err != nil {
+			return err
+		}
+		return pruneSiteHistoryTx(ctx, tx, historySpecDotNetContainer, entry.SiteID, maxPerSite)
+	}); err != nil {
 		return nil, err
 	}
 	return &entry, nil
@@ -123,34 +105,27 @@ func (s *Store) QueryDotNetContainerHistory(
 	siteID string,
 	q DotNetContainerHistoryQuery,
 ) ([]DotNetContainerHistoryEntry, error) {
-	if entryID := strings.TrimSpace(q.EntryID); entryID != "" {
-		return s.getDotNetContainerHistoryByID(ctx, siteID, entryID)
-	}
-	switch q.ResponseMode {
-	case "", DotNetContainerHistoryResponseAll:
-		return s.ListDotNetContainerHistory(ctx, siteID, q.Limit)
-	case DotNetContainerHistoryResponseNone:
-		return s.listDotNetContainerHistoryMetas(ctx, siteID, q.Limit)
-	case DotNetContainerHistoryResponseLatest:
-		entries, err := s.listDotNetContainerHistoryMetas(ctx, siteID, q.Limit)
-		if err != nil {
-			return nil, err
-		}
-		for i := range entries {
-			if !entries[i].HasResponse {
-				continue
-			}
-			raw, err := s.getDotNetContainerHistoryResponseJSON(ctx, siteID, entries[i].ID)
-			if err != nil {
-				return nil, err
-			}
-			entries[i].Response = raw
-			break
-		}
-		return entries, nil
-	default:
-		return nil, fmt.Errorf("unsupported dotnet container history response mode %q", q.ResponseMode)
-	}
+	return queryHistoryByResponseMode(ctx, historyQueryConfig[DotNetContainerHistoryEntry]{
+		entryID:      q.EntryID,
+		limit:        q.Limit,
+		responseMode: string(q.ResponseMode),
+		modeLabel:    "dotnet container history",
+		getByID: func(ctx context.Context, entryID string) ([]DotNetContainerHistoryEntry, error) {
+			return s.getDotNetContainerHistoryByID(ctx, siteID, entryID)
+		},
+		listAll: func(ctx context.Context, limit int) ([]DotNetContainerHistoryEntry, error) {
+			return s.ListDotNetContainerHistory(ctx, siteID, limit)
+		},
+		listMetas: func(ctx context.Context, limit int) ([]DotNetContainerHistoryEntry, error) {
+			return s.listDotNetContainerHistoryMetas(ctx, siteID, limit)
+		},
+		hasResponse: func(item *DotNetContainerHistoryEntry) bool { return item.HasResponse },
+		entryIDOf:   func(item *DotNetContainerHistoryEntry) string { return item.ID },
+		loadResponse: func(ctx context.Context, entryID string) (json.RawMessage, error) {
+			return s.getHistoryResponseJSON(ctx, historySpecDotNetContainer, siteID, entryID)
+		},
+		setResponse: func(item *DotNetContainerHistoryEntry, raw json.RawMessage) { item.Response = raw },
+	})
 }
 
 func (s *Store) getDotNetContainerHistoryByID(
@@ -219,30 +194,6 @@ func (s *Store) listDotNetContainerHistoryMetas(
 		out = append(out, item)
 	}
 	return out, rows.Err()
-}
-
-func (s *Store) getDotNetContainerHistoryResponseJSON(
-	ctx context.Context,
-	siteID, entryID string,
-) (json.RawMessage, error) {
-	var responseJSON string
-	err := s.reader().QueryRowContext(ctx,
-		`SELECT response_json
-		 FROM site_dotnet_container_history
-		 WHERE site_id = ? AND id = ?
-		 LIMIT 1`,
-		siteID, entryID,
-	).Scan(&responseJSON)
-	if err != nil {
-		return nil, err
-	}
-	if responseJSON == "" {
-		return nil, nil
-	}
-	if !json.Valid([]byte(responseJSON)) {
-		return nil, fmt.Errorf("invalid site_dotnet_container_history response_json for %s", entryID)
-	}
-	return json.RawMessage(responseJSON), nil
 }
 
 func scanDotNetContainerHistory(scanner rowScanner) (DotNetContainerHistoryEntry, string, error) {

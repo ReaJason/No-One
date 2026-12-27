@@ -120,12 +120,6 @@ func (s *Store) AppendCmdExecHistory(ctx context.Context, entry CmdExecHistoryEn
 		return nil, err
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
 	var exitCodeVal any
 	if entry.ExitCode != nil {
 		exitCodeVal = *entry.ExitCode
@@ -143,33 +137,20 @@ func (s *Store) AppendCmdExecHistory(ctx context.Context, entry CmdExecHistoryEn
 		timedOutVal = 1
 	}
 
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO cmd_exec_history
-		 (id, site_id, created_at, cmd, cwd_before, cwd_after, shell, encoding,
-		  exit_code, stdout, stderr, backend, duration_ms, truncated, timed_out, error_message, privilege_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		entry.ID, entry.SiteID, entry.CreatedAt, entry.Cmd, entry.CwdBefore, entry.CwdAfter,
-		entry.Shell, entry.Encoding, exitCodeVal, entry.Stdout, entry.Stderr, entry.Backend,
-		durVal, truncVal, timedOutVal, entry.ErrorMessage, privilegeJSON,
-	); err != nil {
-		return nil, err
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM cmd_exec_history
-		 WHERE site_id = ?
-		   AND id NOT IN (
-		       SELECT id FROM cmd_exec_history
-		       WHERE site_id = ?
-		       ORDER BY created_at DESC, id DESC
-		       LIMIT ?
-		   )`,
-		entry.SiteID, entry.SiteID, maxPerSite,
-	); err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO cmd_exec_history
+			 (id, site_id, created_at, cmd, cwd_before, cwd_after, shell, encoding,
+			  exit_code, stdout, stderr, backend, duration_ms, truncated, timed_out, error_message, privilege_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			entry.ID, entry.SiteID, entry.CreatedAt, entry.Cmd, entry.CwdBefore, entry.CwdAfter,
+			entry.Shell, entry.Encoding, exitCodeVal, entry.Stdout, entry.Stderr, entry.Backend,
+			durVal, truncVal, timedOutVal, entry.ErrorMessage, privilegeJSON,
+		); err != nil {
+			return err
+		}
+		return pruneSiteHistoryTx(ctx, tx, historySpecCmdExec, entry.SiteID, maxPerSite)
+	}); err != nil {
 		return nil, err
 	}
 	return &entry, nil

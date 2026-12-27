@@ -9,7 +9,10 @@ import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { useI18n } from '@/lib/i18n';
-import { createEmptyScriptPluginParamDraft, type ScriptPluginParamDraft } from '@/lib/javaRecipes';
+import {
+  createEmptyScriptPluginParamDraft,
+  type ScriptPluginParamDraft,
+} from '@/lib/java/javaRecipes';
 import type { PluginArgType } from '@/types';
 
 export interface ScriptPluginParamEditorTestIds {

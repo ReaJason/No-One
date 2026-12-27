@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useState } from 'react';
+import React, { useId, useState } from 'react';
 
 import {
   AlertDialog,
@@ -50,15 +50,15 @@ export const ExecConfirmDialog: React.FC<ExecConfirmDialogProps> = ({
 }) => {
   const generatedCheckboxId = useId();
   const resolvedCheckboxId = checkboxId ?? generatedCheckboxId;
-  const [checked, setChecked] = useState(false);
-
-  useEffect(() => {
-    setChecked(false);
-  }, [state]);
+  const [checkedState, setCheckedState] = useState<{
+    state: ExecConfirmState | null;
+    checked: boolean;
+  }>({ state, checked: false });
+  const checked = checkedState.state === state ? checkedState.checked : false;
 
   const handleOpenChange = (open: boolean) => {
     if (!open && !busy) {
-      setChecked(false);
+      setCheckedState({ state, checked: false });
       onClose();
     }
   };
@@ -69,7 +69,7 @@ export const ExecConfirmDialog: React.FC<ExecConfirmDialogProps> = ({
     try {
       await state.onConfirm();
     } finally {
-      setChecked(false);
+      setCheckedState({ state, checked: false });
       onClose();
     }
   };
@@ -91,7 +91,7 @@ export const ExecConfirmDialog: React.FC<ExecConfirmDialogProps> = ({
               id={resolvedCheckboxId}
               data-testid={checkboxTestId}
               checked={checked}
-              onCheckedChange={(v) => setChecked(v)}
+              onCheckedChange={(v) => setCheckedState({ state, checked: v })}
             />
             <FieldLabel
               htmlFor={resolvedCheckboxId}

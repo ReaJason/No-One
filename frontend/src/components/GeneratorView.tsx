@@ -51,7 +51,7 @@ import { DisabledTooltipWrapper, TooltipLabel } from '@/components/ui/tooltip';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
-import { normalizeJavaOptionsForRequest, normalizeJavaOptionsForState } from '@/lib/javaProbe';
+import { normalizeJavaOptionsForRequest, normalizeJavaOptionsForState } from '@/lib/java/javaProbe';
 import {
   DEFAULT_RUNTIME,
   getBuiltinProfiles,
@@ -64,7 +64,7 @@ import {
   formatCipherSuiteLabel,
   getDotNetTargetVersionConfig,
   normalizeDotNetTargetVersion,
-} from '@/lib/siteProxy';
+} from '@/lib/site/siteProxy';
 import { saveFileWithPicker } from '@/lib/saveFile';
 import { FileToMemoryDialog } from '@/components/FileToMemoryDialog';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
@@ -77,7 +77,7 @@ import {
   isSoapTrafficProfileCompatible,
   isTrafficProfileCompatibleWithProtocol,
   shortContractHash,
-} from '@/lib/trafficProfile';
+} from '@/lib/traffic/trafficProfile';
 import type {
   ConnectionPatch,
   DotNetGenMode,
@@ -253,7 +253,10 @@ export const GeneratorView: React.FC<Props> = ({
   );
   const [downloading, setDownloading] = useState(false);
   const [activeArtifactIndex, setActiveArtifactIndex] = useState(0);
-  const [wrapOverride, setWrapOverride] = useState<boolean | null>(null);
+  const [wrapOverrideState, setWrapOverrideState] = useState<{
+    artifactIndex: number;
+    value: boolean | null;
+  }>({ artifactIndex: 0, value: null });
   const [binaryViewMode, setBinaryViewMode] = useState<'hex' | 'base64'>('hex');
 
   const configScrollRef = useRef<HTMLDivElement | null>(null);
@@ -587,6 +590,8 @@ export const GeneratorView: React.FC<Props> = ({
     return { linesCount, charsCount, lineNumbersText, displayCode, autoWrap };
   }, [script, isBinary, activeRawContent]);
 
+  const wrapOverride =
+    wrapOverrideState.artifactIndex === safeArtifactIndex ? wrapOverrideState.value : null;
   const effectiveWrap = wrapOverride ?? textPreviewMeta.autoWrap;
 
   const binaryPreviewMeta = useMemo(() => {
@@ -598,16 +603,12 @@ export const GeneratorView: React.FC<Props> = ({
 
   useEffect(() => {
     setActiveArtifactIndex(0);
-    setWrapOverride(null);
+    setWrapOverrideState({ artifactIndex: 0, value: null });
     setBinaryViewMode('hex');
     if (resultScrollRef.current) {
       resultScrollRef.current.scrollTop = 0;
     }
   }, [script?.sha256]);
-
-  useEffect(() => {
-    setWrapOverride(null);
-  }, [safeArtifactIndex]);
 
   const handleSelectRuntime = useCallback(
     (nextRt: RuntimeType) => {
@@ -2057,7 +2058,14 @@ export const GeneratorView: React.FC<Props> = ({
                                 aria-pressed={effectiveWrap}
                                 data-testid="generator-toggle-wrap-btn"
                                 onClick={() =>
-                                  setWrapOverride((prev) => !(prev ?? textPreviewMeta.autoWrap))
+                                  setWrapOverrideState((prev) => {
+                                    const current =
+                                      prev.artifactIndex === safeArtifactIndex ? prev.value : null;
+                                    return {
+                                      artifactIndex: safeArtifactIndex,
+                                      value: !(current ?? textPreviewMeta.autoWrap),
+                                    };
+                                  })
                                 }
                               >
                                 {t('gen.wrap_lines')}

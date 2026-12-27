@@ -1420,7 +1420,7 @@ func TestNothingKeepsEveryMethod(t *testing.T) {
 
 func TestFakeUserAgentTemplatesParity(t *testing.T) {
 	root := repoRoot(t)
-	tsPath := filepath.Join(root, "frontend", "src", "lib", "javaTrafficGate.ts")
+	tsPath := filepath.Join(root, "frontend", "src", "lib", "java", "javaTrafficGate.ts")
 	raw, err := os.ReadFile(tsPath)
 	if err != nil {
 		t.Fatalf("read %s: %v", tsPath, err)

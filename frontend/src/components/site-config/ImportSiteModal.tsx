@@ -38,8 +38,8 @@ import { useDirtyCloseGuard } from '@/hooks/useDirtyCloseGuard';
 import { readClipboardText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
-import { flattenGroupOptions } from '@/lib/siteGroups';
-import { shortContractHash } from '@/lib/trafficProfile';
+import { flattenGroupOptions } from '@/lib/site/siteGroups';
+import { shortContractHash } from '@/lib/traffic/trafficProfile';
 import {
   DEFAULT_GROUP_ID,
   type ImportSiteShareResponse,

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { api } from '@/api';
-import { isPortScanCIDRStatusActive } from '@/lib/portScanCIDR';
+import { isPortScanCIDRStatusActive } from '@/lib/portscan/portScanCIDR';
 import type { PortScanCIDRRequest, PortScanCIDRTask } from '@/types';
 
 export const CIDR_POLL_INTERVAL_MS = 800;

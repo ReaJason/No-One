@@ -50,9 +50,9 @@ import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useSitePreferences } from '@/hooks/useSitePreferences';
 import { TabActiveProvider } from '@/hooks/useTabActive';
 import { useSiteTransfers } from '@/hooks/useSiteTransfers';
-import { parseDotNetExecQueryParams } from '@/lib/dotnetExecHelpers';
-import { parseJavaExecQueryParams } from '@/lib/javaExecHelpers';
-import { parseJavaInspectorQueryParams } from '@/lib/javaInspectorHelpers';
+import { parseDotNetExecQueryParams } from '@/lib/dotnet/dotnetExecHelpers';
+import { parseJavaExecQueryParams } from '@/lib/java/javaExecHelpers';
+import { parseJavaInspectorQueryParams } from '@/lib/java/javaInspectorHelpers';
 import type {
   DotNetExecPanelId,
   JavaExecBridgeTarget,
@@ -130,7 +130,7 @@ import { resolveQuickSwitcherShortcutAction } from '@/lib/quickSwitcherHelpers';
 import { useI18n, type TranslateFn } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
-import { hasTrafficProfileDrift, shortContractHash } from '@/lib/trafficProfile';
+import { hasTrafficProfileDrift, shortContractHash } from '@/lib/traffic/trafficProfile';
 import {
   buildSiteWindowUrl,
   focusControlHubWindow,

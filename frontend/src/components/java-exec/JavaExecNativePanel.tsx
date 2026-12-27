@@ -17,7 +17,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
 import { useExecPanelOp } from '@/hooks/useExecPanelOp';
 import { type I18nKey, useI18n } from '@/lib/i18n';
-import { bytesToBase64, type JavaTargetEnv } from '@/lib/javaExecHelpers';
+import { bytesToBase64, type JavaTargetEnv } from '@/lib/java/javaExecHelpers';
 import { checkPEArchMismatch, parsePEHeader, type PEHeaderInfo } from '@/lib/peParser';
 import type { BOFArg, BOFArgType, JavaExecEnvelope, MemoryLoadMode } from '@/types';
 import type { JavaExecConfirmState } from './JavaExecConfirmDialog';

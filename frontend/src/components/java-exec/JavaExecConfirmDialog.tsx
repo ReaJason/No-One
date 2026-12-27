@@ -13,7 +13,6 @@ interface Props {
 
 export const JavaExecConfirmDialog: React.FC<Props> = ({ state, busy = false, onClose }) => {
   const { t } = useI18n();
-
   return (
     <ExecConfirmDialog
       state={state}

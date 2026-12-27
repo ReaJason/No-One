@@ -82,41 +82,30 @@ func (s *Store) CreatePortScanCIDRTask(ctx context.Context, task PortScanCIDRTas
 	if strings.TrimSpace(task.Status) == "" {
 		task.Status = PortScanCIDRStatusQueued
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO site_port_scan_cidr_tasks
-		 (id, site_id, created_at, updated_at, finished_at, status, cidr, network,
-		  host_count, completed_hosts, total_ports, checked_port_count, open_host_count,
-		  open_port_count, request_json, results_json, error_message, history_entry_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		task.ID, task.SiteID, task.CreatedAt, task.UpdatedAt, task.FinishedAt, task.Status,
-		task.CIDR, task.Network, task.HostCount, task.CompletedHosts, task.TotalPorts,
-		task.CheckedPorts, task.OpenHostCount, task.OpenPortCount,
-		string(task.Request), string(task.Results), task.ErrorMessage, task.HistoryEntryID,
-	); err != nil {
-		return nil, err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM site_port_scan_cidr_tasks
-		 WHERE site_id = ?
-		   AND status NOT IN (?, ?)
-		   AND id NOT IN (
-		       SELECT id FROM site_port_scan_cidr_tasks
-		       WHERE site_id = ?
-		         AND status NOT IN (?, ?)
-		       ORDER BY created_at DESC, id DESC
-		       LIMIT ?
-		   )`,
-		task.SiteID, PortScanCIDRStatusQueued, PortScanCIDRStatusRunning,
-		task.SiteID, PortScanCIDRStatusQueued, PortScanCIDRStatusRunning, maxPerSite,
-	); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO site_port_scan_cidr_tasks
+			 (id, site_id, created_at, updated_at, finished_at, status, cidr, network,
+			  host_count, completed_hosts, total_ports, checked_port_count, open_host_count,
+			  open_port_count, request_json, results_json, error_message, history_entry_id)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			task.ID, task.SiteID, task.CreatedAt, task.UpdatedAt, task.FinishedAt, task.Status,
+			task.CIDR, task.Network, task.HostCount, task.CompletedHosts, task.TotalPorts,
+			task.CheckedPorts, task.OpenHostCount, task.OpenPortCount,
+			string(task.Request), string(task.Results), task.ErrorMessage, task.HistoryEntryID,
+		); err != nil {
+			return err
+		}
+		return pruneSiteHistoryWithStatusTx(
+			ctx,
+			tx,
+			historySpecPortScanCIDRTasks,
+			task.SiteID,
+			maxPerSite,
+			PortScanCIDRStatusQueued,
+			PortScanCIDRStatusRunning,
+		)
+	}); err != nil {
 		return nil, err
 	}
 	return &task, nil

@@ -41,7 +41,7 @@ import {
   MAX_PRESET_PORTS,
   formatPresetDisplayName,
   parsePortsExprPreview,
-} from '@/lib/portScanPresets';
+} from '@/lib/portscan/portScanPresets';
 import { postSyncMessage, subscribeSyncMessages } from '@/lib/windowSync';
 import type { RiskPortPreset } from '@/types';
 

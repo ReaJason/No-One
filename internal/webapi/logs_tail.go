@@ -22,14 +22,9 @@ func (s *Server) handleLogTail(w http.ResponseWriter, r *http.Request) {
 		}
 		offset = parsed
 	}
-	limit := 16 * 1024
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		parsed, err := strconv.Atoi(raw)
-		if err != nil || parsed <= 0 {
-			writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
-			return
-		}
-		limit = parsed
+	limit, ok := parseLimitOrWriteErr(w, r, 16*1024)
+	if !ok {
+		return
 	}
 	follow := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("follow")), "true") || r.URL.Query().Get("follow") == "1"
 

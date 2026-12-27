@@ -79,7 +79,7 @@ import {
   formatProcessHeuristic,
   localizedCategoryLabel,
   type ProcessIdentification,
-} from '@/lib/processSignatures';
+} from '@/lib/process/processSignatures';
 import {
   compileProcessTagRules,
   formatProcessTagRuleLabel,
@@ -88,7 +88,7 @@ import {
   processTagDotClass,
   type ProcessTagMatchDetail,
   type ProcessTagRule,
-} from '@/lib/processTagRules';
+} from '@/lib/process/processTagRules';
 import { formatLocalDateTime } from '@/lib/time';
 import { useSyncedProcessTagRules } from '@/lib/windowSync';
 import type {

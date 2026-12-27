@@ -44,7 +44,7 @@ import { useI18n } from '@/lib/i18n';
 import {
   filterHeapHistogramRows,
   normalizeJvmClassNameForInspect,
-} from '@/lib/javaInspectorHelpers';
+} from '@/lib/java/javaInspectorHelpers';
 import type {
   JavaInspectorHeapDumpData,
   JavaInspectorHeapHistogramData,

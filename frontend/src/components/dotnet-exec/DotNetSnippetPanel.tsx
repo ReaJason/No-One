@@ -14,7 +14,7 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
 import { copyText } from '@/lib/clipboard';
-import { parseDotNetExecParams, parseNonEmptyLines } from '@/lib/dotnetExecHelpers';
+import { parseDotNetExecParams, parseNonEmptyLines } from '@/lib/dotnet/dotnetExecHelpers';
 import { useI18n } from '@/lib/i18n';
 import type {
   DotNetBundleHandle,

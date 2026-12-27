@@ -25,7 +25,7 @@ import {
   copyTrafficProfileJSON,
   showTrafficProfileImportToast,
   type ImportTrafficProfileResultSummary,
-} from '@/lib/trafficProfileClipboard';
+} from '@/lib/traffic/trafficProfileClipboard';
 import { TrafficProfileEditorFields } from '@/components/site-config/TrafficProfileEditorFields';
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert';
 import {
@@ -79,7 +79,7 @@ import {
   serializeTrafficProfile,
   shortContractHash,
   suggestCloneName,
-} from '@/lib/trafficProfile';
+} from '@/lib/traffic/trafficProfile';
 import type { Site, TrafficProfile, TrafficProfilePreview, TrafficProfileProtocol } from '@/types';
 
 type TrafficTaskCategory =

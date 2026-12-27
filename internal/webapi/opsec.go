@@ -74,20 +74,14 @@ func (s *Server) wrapOpsecResponseWriter(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *Server) handleGetOpsec(w http.ResponseWriter, r *http.Request) {
-	status, err := s.app.GetOpsecStatus(r.Context())
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, status)
+	ctxGetHandler("", s.app.GetOpsecStatus)(w, r)
 }
 
 func (s *Server) handleSetOpsec(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Enabled *bool `json:"enabled"`
 	}
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeJSONOrWriteErr(w, r, &in, decodeStandard, "") {
 		return
 	}
 	if in.Enabled == nil {
@@ -95,9 +89,5 @@ func (s *Server) handleSetOpsec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status, err := s.app.SetOpsecEnabled(r.Context(), app.AdminActor(), *in.Enabled)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, status)
+	writeResult(w, http.StatusOK, status, err)
 }

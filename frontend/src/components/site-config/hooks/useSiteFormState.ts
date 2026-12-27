@@ -15,16 +15,16 @@ import {
 import { pushToast } from '@/components/ui/toast';
 import { validateEndpointUrl } from '@/lib/endpointUrl';
 import { useI18n } from '@/lib/i18n';
-import { doesHeaderValueSatisfyGatePatch } from '@/lib/javaTrafficGate';
+import { doesHeaderValueSatisfyGatePatch } from '@/lib/java/javaTrafficGate';
 import { DEFAULT_RUNTIME } from '@/lib/runtimeMeta';
-import { flattenGroupOptions } from '@/lib/siteGroups';
+import { flattenGroupOptions } from '@/lib/site/siteGroups';
 import {
   computeSiteProxyChain,
   DEFAULT_MAX_HOP_DEPTH,
   resolveSiteProxyMode,
-} from '@/lib/siteProxy';
+} from '@/lib/site/siteProxy';
 import { validateJA3Input } from '@/lib/tlsFingerprint';
-import { parseTrafficProfileJSON, serializeTrafficProfile } from '@/lib/trafficProfile';
+import { parseTrafficProfileJSON, serializeTrafficProfile } from '@/lib/traffic/trafficProfile';
 import {
   DEFAULT_GROUP_ID,
   type ConnectionPatch,

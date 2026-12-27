@@ -94,36 +94,17 @@ func (s *Store) AppendLinuxPrivAuditHistory(
 		return nil, fmt.Errorf("store: linux audit raw_json must be valid JSON")
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO linux_priv_audit_history
-		 (id, site_id, action, summary_json, findings_json, raw_json, duration_ms, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		entry.ID, entry.SiteID, entry.Action, summaryJSON, findingsJSON, rawJSON, entry.DurationMS, entry.CreatedAt,
-	); err != nil {
-		return nil, err
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM linux_priv_audit_history
-		 WHERE site_id = ?
-		   AND id NOT IN (
-		       SELECT id FROM linux_priv_audit_history
-		       WHERE site_id = ?
-		       ORDER BY created_at DESC, id DESC
-		       LIMIT ?
-		   )`,
-		entry.SiteID, entry.SiteID, maxPerSite,
-	); err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO linux_priv_audit_history
+			 (id, site_id, action, summary_json, findings_json, raw_json, duration_ms, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			entry.ID, entry.SiteID, entry.Action, summaryJSON, findingsJSON, rawJSON, entry.DurationMS, entry.CreatedAt,
+		); err != nil {
+			return err
+		}
+		return pruneSiteHistoryTx(ctx, tx, historySpecLinuxAudit, entry.SiteID, maxPerSite)
+	}); err != nil {
 		return nil, err
 	}
 	entry.Summary = json.RawMessage(summaryJSON)

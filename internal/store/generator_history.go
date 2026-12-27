@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -232,55 +233,39 @@ func (s *Store) AppendGeneratorHistory(ctx context.Context, entry GeneratorHisto
 	}
 	entry.CreatedAt = normalizeSQLiteTimestamp(entry.CreatedAt)
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM generator_history
+			 WHERE runtime = ? AND mode = ? AND profile_id = ? AND traffic_profile_id = ? AND sha256 = ?`,
+			entry.Runtime, entry.Mode, entry.ProfileID, entry.TrafficProfileID, entry.SHA256,
+		); err != nil {
+			return err
+		}
 
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM generator_history
-		 WHERE runtime = ? AND mode = ? AND profile_id = ? AND traffic_profile_id = ? AND sha256 = ?`,
-		entry.Runtime, entry.Mode, entry.ProfileID, entry.TrafficProfileID, entry.SHA256,
-	); err != nil {
-		return nil, err
-	}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO generator_history
+			 (id, created_at, runtime, mode, profile_id, traffic_profile_id, traffic_profile_name, traffic_profile_hash, filename, sha256, byte_size, java_options_json, dotnet_options_json, script_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			entry.ID,
+			entry.CreatedAt,
+			entry.Runtime,
+			entry.Mode,
+			entry.ProfileID,
+			entry.TrafficProfileID,
+			entry.TrafficProfileName,
+			entry.TrafficProfileHash,
+			entry.Filename,
+			entry.SHA256,
+			entry.ByteSize,
+			string(entry.JavaOptions),
+			string(entry.DotNetOptions),
+			string(entry.Script),
+		); err != nil {
+			return err
+		}
 
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO generator_history
-		 (id, created_at, runtime, mode, profile_id, traffic_profile_id, traffic_profile_name, traffic_profile_hash, filename, sha256, byte_size, java_options_json, dotnet_options_json, script_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		entry.ID,
-		entry.CreatedAt,
-		entry.Runtime,
-		entry.Mode,
-		entry.ProfileID,
-		entry.TrafficProfileID,
-		entry.TrafficProfileName,
-		entry.TrafficProfileHash,
-		entry.Filename,
-		entry.SHA256,
-		entry.ByteSize,
-		string(entry.JavaOptions),
-		string(entry.DotNetOptions),
-		string(entry.Script),
-	); err != nil {
-		return nil, err
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM generator_history
-		 WHERE id NOT IN (
-		     SELECT id FROM generator_history
-		     ORDER BY created_at DESC, id DESC
-		     LIMIT ?
-		 )`,
-		maxEntries,
-	); err != nil {
-		return nil, err
-	}
-
-	if err := tx.Commit(); err != nil {
+		return pruneGlobalHistoryTx(ctx, tx, historySpecGenerator, maxEntries)
+	}); err != nil {
 		return nil, err
 	}
 	return &entry, nil

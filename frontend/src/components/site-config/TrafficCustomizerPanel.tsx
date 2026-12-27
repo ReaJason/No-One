@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { RefreshIcon, SlidersHorizontalIcon } from '@hugeicons/core-free-icons';
 
@@ -72,13 +72,13 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
         ? 'body'
         : null;
   const random = randomSpecFrom(profile);
-  const [numericDrafts, setNumericDrafts] = useState<Partial<Record<RandomNumericField, string>>>(
-    {}
-  );
-
-  useEffect(() => {
-    setNumericDrafts({});
-  }, [profile.id, random.enabled]);
+  const numericDraftsScopeKey = `${profile.id}\0${String(random.enabled)}`;
+  const [numericDraftsState, setNumericDraftsState] = useState<{
+    key: string;
+    drafts: Partial<Record<RandomNumericField, string>>;
+  }>({ key: numericDraftsScopeKey, drafts: {} });
+  const numericDrafts =
+    numericDraftsState.key === numericDraftsScopeKey ? numericDraftsState.drafts : {};
 
   function patchRequest(patch: Partial<TrafficProfile['request']>) {
     onChangeProfile({ ...profile, request: { ...profile.request, ...patch } });
@@ -92,7 +92,10 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
   }
 
   function handleRandomNumericChange(field: RandomNumericField, raw: string) {
-    setNumericDrafts((prev) => ({ ...prev, [field]: raw }));
+    setNumericDraftsState((prev) => {
+      const current = prev.key === numericDraftsScopeKey ? prev.drafts : {};
+      return { key: numericDraftsScopeKey, drafts: { ...current, [field]: raw } };
+    });
     const trimmed = raw.trim();
     if (!/^\d+$/.test(trimmed)) return;
     const parsed = Number.parseInt(trimmed, 10);
@@ -104,11 +107,11 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
 
   function handleRandomNumericBlur(field: RandomNumericField) {
     const raw = numericDrafts[field];
-    setNumericDrafts((prev) => {
-      if (!(field in prev)) return prev;
-      const next = { ...prev };
+    setNumericDraftsState((prev) => {
+      if (prev.key !== numericDraftsScopeKey || !(field in prev.drafts)) return prev;
+      const next = { ...prev.drafts };
       delete next[field];
-      return next;
+      return { key: numericDraftsScopeKey, drafts: next };
     });
     if (raw === undefined) return;
     const trimmed = raw.trim();

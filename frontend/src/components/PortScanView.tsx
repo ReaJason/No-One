@@ -65,19 +65,19 @@ import {
   DEFAULT_PORT_SCAN_ENHANCE_INPUT,
   buildPortScanEnhanceFields,
   type PortScanEnhanceInput,
-} from '@/lib/portScanEnhanced';
+} from '@/lib/portscan/portScanEnhanced';
 import {
   MAX_CIDR_HOSTS,
   isPortScanCIDRStatusActive,
   parseUnifiedScanTarget,
-} from '@/lib/portScanCIDR';
+} from '@/lib/portscan/portScanCIDR';
 import {
   historyCriticalCount,
   historyTargetLabel,
   isHistoryCIDREntry,
   isPortScanCIDRReport,
   isPortScanResponse,
-} from '@/lib/portScanHistory';
+} from '@/lib/portscan/portScanHistory';
 import {
   DEFAULT_SCAN_DEADLINE_MS,
   MAX_PRESET_PORTS,
@@ -86,8 +86,8 @@ import {
   estimateWorstCaseScanMs,
   formatPresetDisplayName,
   parsePortsExprPreview,
-} from '@/lib/portScanPresets';
-import { hasPersistedPortScanPreferences } from '@/lib/sitePreferences';
+} from '@/lib/portscan/portScanPresets';
+import { hasPersistedPortScanPreferences } from '@/lib/site/sitePreferences';
 import { formatLocalDateTime } from '@/lib/time';
 import { subscribeSyncMessages } from '@/lib/windowSync';
 import type {
@@ -215,7 +215,18 @@ export const PortScanView: React.FC<Props> = ({
     ...DEFAULT_PORT_SCAN_ENHANCE_INPUT,
   }));
   const [cidrStarting, setCidrStarting] = useState(false);
-  const [cidrActionErrorRaw, setCidrActionErrorRaw] = useState<unknown>(null);
+  const [cidrActionErrorState, setCidrActionErrorState] = useState<{
+    siteId: string;
+    error: unknown;
+  }>({ siteId: site.id, error: null });
+  const cidrActionErrorRaw =
+    cidrActionErrorState.siteId === site.id ? cidrActionErrorState.error : null;
+  const setCidrActionErrorRaw = useCallback(
+    (error: unknown) => {
+      setCidrActionErrorState({ siteId: site.id, error });
+    },
+    [site.id]
+  );
   const [cidrCancellingTaskId, setCidrCancellingTaskId] = useState<string | null>(null);
   const [selectedCidrTaskId, setSelectedCidrTaskId] = useState('');
   const [cidrHistoryReport, setCidrHistoryReport] = useState<{
@@ -283,7 +294,7 @@ export const PortScanView: React.FC<Props> = ({
         setErrorRaw(entry.error_message || 'port_scan_failed');
       }
     },
-    []
+    [setCidrActionErrorRaw]
   );
 
   const applyHistoryEntry = useCallback(
@@ -361,6 +372,7 @@ export const PortScanView: React.FC<Props> = ({
       cancelHistoryHydration,
       hydrateHistory,
       queuePreferencesPatch,
+      setCidrActionErrorRaw,
       site.id,
     ]
   );
@@ -431,7 +443,7 @@ export const PortScanView: React.FC<Props> = ({
       historyListAbortRef.current = null;
       cancelHistoryHydration();
     };
-  }, [cancelHistoryHydration, loadHistory]);
+  }, [cancelHistoryHydration, loadHistory, setCidrActionErrorRaw]);
 
   const handleCidrTaskFinished = useCallback(
     (task: PortScanCIDRTask) => {
@@ -494,10 +506,6 @@ export const PortScanView: React.FC<Props> = ({
       setSelectedCidrTaskId(activeCidrTask.id);
     }
   }, [activeCidrTask, cidrTasksLoading, scanning]);
-
-  useEffect(() => {
-    setCidrActionErrorRaw(null);
-  }, [site.id]);
 
   useEffect(() => {
     if (offlineCachedMode || activeView !== 'cidr' || cidrHistoryReport) return;
@@ -940,6 +948,7 @@ export const PortScanView: React.FC<Props> = ({
     portsExpr,
     scanBlockReason,
     scanning,
+    setCidrActionErrorRaw,
     site.id,
     startCidrTask,
     t,
@@ -985,15 +994,18 @@ export const PortScanView: React.FC<Props> = ({
         setCidrCancellingTaskId((prev) => (prev === taskId ? null : prev));
       }
     },
-    [cancelCidrTask, cidrCancellingTaskId, offlineCachedMode]
+    [cancelCidrTask, cidrCancellingTaskId, offlineCachedMode, setCidrActionErrorRaw]
   );
 
-  const handleSelectCidrTask = useCallback((taskId: string) => {
-    setSelectedCidrTaskId(taskId);
-    setCidrHistoryReport(null);
-    setSelectedHistoryId('');
-    setCidrActionErrorRaw(null);
-  }, []);
+  const handleSelectCidrTask = useCallback(
+    (taskId: string) => {
+      setSelectedCidrTaskId(taskId);
+      setCidrHistoryReport(null);
+      setSelectedHistoryId('');
+      setCidrActionErrorRaw(null);
+    },
+    [setCidrActionErrorRaw]
+  );
 
   const handleClearCidrHistoryReport = useCallback(() => {
     setCidrHistoryReport(null);

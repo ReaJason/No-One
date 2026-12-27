@@ -1,30 +1,18 @@
 package webapi
 
 import (
+	"context"
 	"net/http"
 
 	"noone/internal/store"
 )
 
 func (s *Server) handleGetSitePreferences(w http.ResponseWriter, r *http.Request) {
-	prefs, err := s.app.GetSiteWorkspacePreferences(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"preferences": prefs})
+	siteGetHandler("preferences", s.app.GetSiteWorkspacePreferences)(w, r)
 }
 
 func (s *Server) handleUpdateSitePreferences(w http.ResponseWriter, r *http.Request) {
-	var in store.SiteWorkspacePreferences
-	if err := decodeJSON(r, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	prefs, err := s.app.UpdateSiteWorkspacePreferences(r.Context(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"preferences": prefs})
+	jsonHandler(decodeStandard, http.StatusOK, "preferences", "", func(ctx context.Context, r *http.Request, in store.SiteWorkspacePreferences) (*store.SiteWorkspacePreferences, error) {
+		return s.app.UpdateSiteWorkspacePreferences(ctx, r.PathValue("id"), in)
+	})(w, r)
 }
