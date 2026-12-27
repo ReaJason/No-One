@@ -2,6 +2,7 @@ package guardrails
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -207,9 +208,7 @@ func TestWorkflowGateScriptsBehavior(t *testing.T) {
 				for _, k := range envVars {
 					vals[k] = defaultVal
 				}
-				for k, v := range overrides {
-					vals[k] = v
-				}
+				maps.Copy(vals, overrides)
 				keys := make([]string, 0, len(vals))
 				for k := range vals {
 					keys = append(keys, k)
@@ -275,11 +274,8 @@ func extractYAMLTopLevelJobNames(content string) []string {
 		}
 		if strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "   ") {
 			trimmed := strings.TrimSpace(line)
-			if strings.HasSuffix(trimmed, ":") {
-				name := strings.TrimSuffix(trimmed, ":")
-				if name != "" {
-					jobs = append(jobs, name)
-				}
+			if name, ok := strings.CutSuffix(trimmed, ":"); ok && name != "" {
+				jobs = append(jobs, name)
 			}
 		}
 	}
@@ -296,8 +292,8 @@ func extractYAMLJobNeeds(jobLines []string) []string {
 			continue
 		}
 		if strings.HasPrefix(line, "    ") && !strings.HasPrefix(line, "     ") {
-			if strings.HasPrefix(trimmed, "needs:") {
-				rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "needs:"))
+			if after, ok := strings.CutPrefix(trimmed, "needs:"); ok {
+				rest := strings.TrimSpace(after)
 				if rest == "" {
 					inNeedsList = true
 					continue
@@ -331,8 +327,8 @@ func hasJobScalarField(jobLines []string, key, expectedVal string) bool {
 	prefix := "    " + key + ":"
 	for _, rawLine := range jobLines {
 		line := stripYAMLComment(rawLine)
-		if strings.HasPrefix(line, prefix) {
-			val := strings.TrimSpace(strings.TrimPrefix(line, prefix))
+		if after, ok := strings.CutPrefix(line, prefix); ok {
+			val := strings.TrimSpace(after)
 			val = strings.Trim(val, `"'`)
 			return val == expectedVal
 		}
@@ -358,11 +354,10 @@ func hasReadOnlyContentsPermission(jobLines []string) bool {
 			continue
 		}
 		if inPerms {
-			if trimmed == "contents: read" {
-				hasContentsRead = true
-			} else {
+			if trimmed != "contents: read" {
 				return false
 			}
+			hasContentsRead = true
 		}
 	}
 	return hasContentsRead
