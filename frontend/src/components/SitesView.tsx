@@ -48,12 +48,12 @@ import {
   getGroupBreadcrumb,
   getGroupDisplayName,
   MAX_GROUP_DEPTH,
-} from '@/lib/siteGroups';
-import { hasTrafficProfileDrift } from '@/lib/trafficProfile';
-import { resolveSiteOsDisplay } from '@/lib/siteOs';
-import { extractSiteInUseConflict, type SiteInUseConflict } from '@/lib/siteProxy';
-import { resolveSiteRuntimeDisplay } from '@/lib/siteRuntime';
-import { copySiteShareLinks, finalizeSiteShareImport } from '@/lib/siteShare';
+} from '@/lib/site/siteGroups';
+import { hasTrafficProfileDrift } from '@/lib/traffic/trafficProfile';
+import { resolveSiteOsDisplay } from '@/lib/site/siteOs';
+import { extractSiteInUseConflict, type SiteInUseConflict } from '@/lib/site/siteProxy';
+import { resolveSiteRuntimeDisplay } from '@/lib/site/siteRuntime';
+import { copySiteShareLinks, finalizeSiteShareImport } from '@/lib/site/siteShare';
 import { postSyncMessage } from '@/lib/windowSync';
 import {
   DEFAULT_GROUP_ID,

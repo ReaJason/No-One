@@ -51,7 +51,7 @@ import { DisabledTooltipWrapper, TooltipLabel } from '@/components/ui/tooltip';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
-import { normalizeJavaOptionsForRequest, normalizeJavaOptionsForState } from '@/lib/javaProbe';
+import { normalizeJavaOptionsForRequest, normalizeJavaOptionsForState } from '@/lib/java/javaProbe';
 import {
   DEFAULT_RUNTIME,
   getBuiltinProfiles,
@@ -64,7 +64,7 @@ import {
   formatCipherSuiteLabel,
   getDotNetTargetVersionConfig,
   normalizeDotNetTargetVersion,
-} from '@/lib/siteProxy';
+} from '@/lib/site/siteProxy';
 import { saveFileWithPicker } from '@/lib/saveFile';
 import { FileToMemoryDialog } from '@/components/FileToMemoryDialog';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
@@ -77,7 +77,7 @@ import {
   isSoapTrafficProfileCompatible,
   isTrafficProfileCompatibleWithProtocol,
   shortContractHash,
-} from '@/lib/trafficProfile';
+} from '@/lib/traffic/trafficProfile';
 import type {
   ConnectionPatch,
   DotNetGenMode,

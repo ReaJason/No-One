@@ -29,13 +29,13 @@ import {
 import { copyText } from '@/lib/clipboard';
 import type { TranslateFn } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
-import { canShareSite, copySiteShareLinks } from '@/lib/siteShare';
+import { canShareSite, copySiteShareLinks } from '@/lib/site/siteShare';
 import { formatTLSFingerprintLabel } from '@/lib/tlsFingerprint';
 import {
   effectiveTrafficProtocol,
   isNativeWebSocketSite,
   shortContractHash,
-} from '@/lib/trafficProfile';
+} from '@/lib/traffic/trafficProfile';
 import type { Site } from '@/types';
 
 interface Props {

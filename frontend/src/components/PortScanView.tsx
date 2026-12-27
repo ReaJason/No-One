@@ -65,19 +65,19 @@ import {
   DEFAULT_PORT_SCAN_ENHANCE_INPUT,
   buildPortScanEnhanceFields,
   type PortScanEnhanceInput,
-} from '@/lib/portScanEnhanced';
+} from '@/lib/portscan/portScanEnhanced';
 import {
   MAX_CIDR_HOSTS,
   isPortScanCIDRStatusActive,
   parseUnifiedScanTarget,
-} from '@/lib/portScanCIDR';
+} from '@/lib/portscan/portScanCIDR';
 import {
   historyCriticalCount,
   historyTargetLabel,
   isHistoryCIDREntry,
   isPortScanCIDRReport,
   isPortScanResponse,
-} from '@/lib/portScanHistory';
+} from '@/lib/portscan/portScanHistory';
 import {
   DEFAULT_SCAN_DEADLINE_MS,
   MAX_PRESET_PORTS,
@@ -86,8 +86,8 @@ import {
   estimateWorstCaseScanMs,
   formatPresetDisplayName,
   parsePortsExprPreview,
-} from '@/lib/portScanPresets';
-import { hasPersistedPortScanPreferences } from '@/lib/sitePreferences';
+} from '@/lib/portscan/portScanPresets';
+import { hasPersistedPortScanPreferences } from '@/lib/site/sitePreferences';
 import { formatLocalDateTime } from '@/lib/time';
 import { subscribeSyncMessages } from '@/lib/windowSync';
 import type {

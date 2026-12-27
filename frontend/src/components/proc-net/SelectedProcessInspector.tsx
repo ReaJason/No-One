@@ -33,13 +33,13 @@ import {
   localizedSignatureName,
   localizedSignatureVendor,
   type ProcessIdentification,
-} from '@/lib/processSignatures';
+} from '@/lib/process/processSignatures';
 import {
   formatProcessTagRuleLabel,
   processTagDotClass,
   type ProcessTagMatchDetail,
   type ProcessTagRule,
-} from '@/lib/processTagRules';
+} from '@/lib/process/processTagRules';
 import type { PortEntry, ProcessEntry } from '@/types';
 
 function formatSocketEndpoint(addr?: string, port?: number): string {

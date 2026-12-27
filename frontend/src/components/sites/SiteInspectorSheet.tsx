@@ -41,10 +41,10 @@ import {
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
-import { computeSiteProxyChain, resolveSiteProxyMode } from '@/lib/siteProxy';
-import { canShareSite, getShareSiteDisabledReason } from '@/lib/siteShare';
+import { computeSiteProxyChain, resolveSiteProxyMode } from '@/lib/site/siteProxy';
+import { canShareSite, getShareSiteDisabledReason } from '@/lib/site/siteShare';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
-import { hasTrafficProfileDrift, shortContractHash } from '@/lib/trafficProfile';
+import { hasTrafficProfileDrift, shortContractHash } from '@/lib/traffic/trafficProfile';
 import type { Site, SiteTab } from '@/types';
 
 interface Props {

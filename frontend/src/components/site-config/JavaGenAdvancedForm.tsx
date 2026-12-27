@@ -37,7 +37,7 @@ import {
   isJavaProbeUnsupported,
   javaProbeValidationErrorKey,
   normalizeJavaProbeState,
-} from '@/lib/javaProbe';
+} from '@/lib/java/javaProbe';
 import type {
   JavaComponent,
   JavaContainer,

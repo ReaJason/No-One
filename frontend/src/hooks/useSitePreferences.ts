@@ -5,7 +5,7 @@ import {
   hasAnySitePreferencesPatch,
   mergeSiteWorkspacePreferences,
   revertSiteWorkspacePreferences,
-} from '@/lib/sitePreferences';
+} from '@/lib/site/sitePreferences';
 import { postSyncMessage, subscribeSyncMessages } from '@/lib/windowSync';
 import type { SiteWorkspacePreferences } from '@/types';
 

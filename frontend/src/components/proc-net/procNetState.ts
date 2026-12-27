@@ -2,8 +2,8 @@ import type { TranslateFn } from '../../lib/i18n.tsx';
 import {
   highestHeuristicSeverity,
   type ProcessIdentification,
-} from '../../lib/processSignatures.ts';
-import type { ProcessTagRule } from '../../lib/processTagRules.ts';
+} from '../../lib/process/processSignatures.ts';
+import type { ProcessTagRule } from '../../lib/process/processTagRules.ts';
 import type { PortEntry, ProcessEntry } from '../../types.ts';
 
 export type SortDir = 'asc' | 'desc';

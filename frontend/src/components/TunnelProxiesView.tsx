@@ -83,7 +83,7 @@ import {
   secondsToMs,
   supportsSiteProxyOutlet,
   validateIntegerRange,
-} from '@/lib/siteProxy';
+} from '@/lib/site/siteProxy';
 import type {
   ReverseTunnelInput,
   ReverseTunnelStatus,

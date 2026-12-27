@@ -34,15 +34,15 @@ import { useDelayedAction, useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useDirtyCloseGuard } from '@/hooks/useDirtyCloseGuard';
 import { readClipboardText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
-import { shortContractHash } from '@/lib/trafficProfile';
-import type { ImportTrafficProfileResultSummary } from '@/lib/trafficProfileClipboard';
+import { shortContractHash } from '@/lib/traffic/trafficProfile';
+import type { ImportTrafficProfileResultSummary } from '@/lib/traffic/trafficProfileClipboard';
 import {
   parseTrafficProfileTransferText,
   resolveTrafficProfileImportPlan,
   type ParsedTrafficProfileTransferItem,
   type TrafficProfileConflictPolicy,
   type TrafficProfilePasswordMode,
-} from '@/lib/trafficProfileTransfer';
+} from '@/lib/traffic/trafficProfileTransfer';
 import type { TrafficProfile } from '@/types';
 
 export interface ImportTrafficProfileModalProps {

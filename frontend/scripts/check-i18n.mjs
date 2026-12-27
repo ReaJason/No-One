@@ -93,10 +93,10 @@ const ALLOWED_EXACT_TEXT = new Set([
 
 // Pre-existing static data/brand registries whose module-level labels are product names or persisted data.
 const MODULE_CATALOG_ALLOWLIST = new Set([
-  path.join(SRC_DIR, 'components', 'database', 'dbUtils.ts'),
-  path.join(SRC_DIR, 'lib', 'processTagRules.ts'),
+  path.join(SRC_DIR, 'components', 'database', 'dbEngines.ts'),
+  path.join(SRC_DIR, 'lib', 'process', 'processTagRules.ts'),
   path.join(SRC_DIR, 'lib', 'runtimeMeta.ts'),
-  path.join(SRC_DIR, 'lib', 'processSignaturesData.ts'),
+  path.join(SRC_DIR, 'lib', 'process', 'processSignaturesData.ts'),
   path.join(SRC_DIR, 'lib', 'tlsFingerprint.ts'),
 ]);
 
@@ -107,7 +107,7 @@ const LOCALE_BRANCH_ALLOWLIST = new Set([
   path.join(SRC_DIR, 'lib', 'i18n', 'zh.ts'),
   path.join(SRC_DIR, 'lib', 'locale.ts'),
   path.join(SRC_DIR, 'lib', 'time.ts'),
-  path.join(SRC_DIR, 'lib', 'trafficProfile.ts'),
+  path.join(SRC_DIR, 'lib', 'traffic', 'trafficProfile.ts'),
   path.join(SRC_DIR, 'lib', 'errors.ts'),
   path.join(SRC_DIR, 'components', 'LocaleSwitcher.tsx'),
 ]);

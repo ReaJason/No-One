@@ -5,7 +5,7 @@ import { AlertCircleIcon, Folder01Icon, FolderAddIcon } from '@hugeicons/core-fr
 import { api, formatErrorHint } from '@/api';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
-import { flattenGroupOptions, MAX_GROUP_DEPTH } from '@/lib/siteGroups';
+import { flattenGroupOptions, MAX_GROUP_DEPTH } from '@/lib/site/siteGroups';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {

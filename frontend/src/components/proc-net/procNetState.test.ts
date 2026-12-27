@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { analyzeProcessList, type ProcessIdentification } from '../../lib/processSignatures.ts';
+import {
+  analyzeProcessList,
+  type ProcessIdentification,
+} from '../../lib/process/processSignatures.ts';
 import {
   DEFAULT_PROCESS_TAG_RULES,
   compileProcessTagRules,
   matchProcessTags,
   type ProcessTagRule,
-} from '../../lib/processTagRules.ts';
+} from '../../lib/process/processTagRules.ts';
 import type { PortEntry, ProcessEntry } from '../../types.ts';
 import {
   buildSoftwareDrilldownFilterReset,

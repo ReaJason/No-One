@@ -37,7 +37,7 @@ import {
   parseRawHttpResponseToProfile,
   type RawHttpRequestError,
   type RawHttpResponseError,
-} from '@/lib/trafficHttpCodec';
+} from '@/lib/traffic/trafficHttpCodec';
 import {
   MATCH_LOCATIONS,
   MATCH_OPS,
@@ -58,7 +58,7 @@ import {
   isRequestCarrierAllowed,
   sanitizeTrafficProfile,
   shortContractHash,
-} from '@/lib/trafficProfile';
+} from '@/lib/traffic/trafficProfile';
 import type {
   TrafficCarrierType,
   TrafficMatchLocation,

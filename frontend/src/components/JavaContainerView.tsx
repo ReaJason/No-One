@@ -63,7 +63,7 @@ import {
   typeBadgeVariant,
   type IndexedJavaContainerComponent,
   type JavaContainerTypeFilter,
-} from '@/lib/javaContainerHelpers';
+} from '@/lib/java/javaContainerHelpers';
 import {
   animateScrollTo,
   clamp,

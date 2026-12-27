@@ -18,7 +18,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
 import { useI18n } from '@/lib/i18n';
-import { normalizeJavaOptionsForRequest } from '@/lib/javaProbe';
+import { normalizeJavaOptionsForRequest } from '@/lib/java/javaProbe';
 import type { DraftScriptPreview, GeneratedScript, JavaGenOptions } from '@/types';
 
 interface Props {
