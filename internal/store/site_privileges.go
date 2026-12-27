@@ -35,7 +35,7 @@ type SitePrivilegePreferences struct {
 }
 
 func (s *Store) GetSitePrivilege(ctx context.Context, siteID string) (*SitePrivilege, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader().QueryRowContext(ctx,
 		`SELECT site_id, status, identity, scope, technique, executor_kind, boot_instance_id,
 		        capability_id, idle_expires_at, last_error_code, last_error_message, chain_id, updated_at
 		 FROM site_privileges WHERE site_id = ?`, siteID)
@@ -95,7 +95,7 @@ func (s *Store) DeleteSitePrivilege(ctx context.Context, siteID string) error {
 }
 
 func (s *Store) ListSitePrivileges(ctx context.Context) ([]SitePrivilege, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT site_id, status, identity, scope, technique, executor_kind, boot_instance_id,
 		        capability_id, idle_expires_at, last_error_code, last_error_message, chain_id, updated_at
 		 FROM site_privileges ORDER BY site_id`)
@@ -122,7 +122,7 @@ func (s *Store) ListSitePrivileges(ctx context.Context) ([]SitePrivilege, error)
 }
 
 func (s *Store) GetSitePrivilegePreferences(ctx context.Context, siteID string) (*SitePrivilegePreferences, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader().QueryRowContext(ctx,
 		`SELECT site_id, command_identity, selected_chains_json, allow_file_drop, updated_at
 		 FROM site_privilege_preferences WHERE site_id = ?`, siteID)
 	var item SitePrivilegePreferences

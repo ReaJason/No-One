@@ -18,7 +18,7 @@ const (
 
 func (s *Store) GetAppSetting(ctx context.Context, key string) (string, error) {
 	var value string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key = ?`, strings.TrimSpace(key)).Scan(&value)
+	err := s.reader().QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key = ?`, strings.TrimSpace(key)).Scan(&value)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

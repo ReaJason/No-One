@@ -10,6 +10,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { UnsavedChangesDialog } from '@/components/ui/unsaved-changes-dialog';
 import { useI18n } from '@/lib/i18n';
 import type { HopUpgradeConflict } from '@/lib/siteProxy';
 
@@ -55,26 +56,14 @@ export const SiteConfigConfirmDialogs: React.FC<Props> = ({
         </AlertDialogContent>
       </AlertDialog>
 
-      <AlertDialog open={discardConfirmOpen} onOpenChange={onDiscardConfirmOpenChange}>
-        <AlertDialogContent data-testid="site-config-unsaved-modal">
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('modal.unsaved_title')}</AlertDialogTitle>
-            <AlertDialogDescription>{t('modal.unsaved_desc')}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel data-testid="site-config-keep-btn">
-              {t('modal.unsaved_keep')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              data-testid="site-config-discard-btn"
-              onClick={onConfirmDiscard}
-            >
-              {t('modal.unsaved_discard')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <UnsavedChangesDialog
+        open={discardConfirmOpen}
+        onOpenChange={onDiscardConfirmOpenChange}
+        onConfirmDiscard={onConfirmDiscard}
+        contentTestId="site-config-unsaved-modal"
+        keepTestId="site-config-keep-btn"
+        discardTestId="site-config-discard-btn"
+      />
 
       <AlertDialog
         open={Boolean(hopUpgradePrompt)}

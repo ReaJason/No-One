@@ -130,11 +130,11 @@ func (s *Store) ListAllHTTPDownloadTasks(ctx context.Context) ([]HTTPDownloadTas
 }
 
 func (s *Store) ListHTTPDownloadTasks(ctx context.Context, siteID, status string, limit, offset int) ([]HTTPDownloadTaskRecord, error) {
-	return listHTTPDownloadTasksWith(ctx, s.db, siteID, status, limit, offset)
+	return listHTTPDownloadTasksWith(ctx, s.reader(), siteID, status, limit, offset)
 }
 
 func (s *Store) ListAndSummarizeHTTPDownloadTasks(ctx context.Context, siteID, status string, limit, offset int) ([]HTTPDownloadTaskRecord, HTTPDownloadTaskSummary, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, HTTPDownloadTaskSummary{}, err
 	}
@@ -184,7 +184,7 @@ func listHTTPDownloadTasksWith(ctx context.Context, q httpDownloadTaskQuerier, s
 }
 
 func (s *Store) GetHTTPDownloadTask(ctx context.Context, siteID, taskID string) (*HTTPDownloadTaskRecord, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader().QueryRowContext(ctx,
 		`SELECT id, site_id, status, dest_path, created_at, updated_at, task_json
 		 FROM site_http_download_tasks
 		 WHERE site_id = ? AND id = ?`,
@@ -201,7 +201,7 @@ func (s *Store) GetHTTPDownloadTask(ctx context.Context, siteID, taskID string) 
 }
 
 func (s *Store) SummarizeHTTPDownloadTasks(ctx context.Context, siteID string) (HTTPDownloadTaskSummary, error) {
-	return summarizeHTTPDownloadTasksWith(ctx, s.db, siteID)
+	return summarizeHTTPDownloadTasksWith(ctx, s.reader(), siteID)
 }
 
 func summarizeHTTPDownloadTasksWith(ctx context.Context, q httpDownloadTaskQuerier, siteID string) (HTTPDownloadTaskSummary, error) {
@@ -303,7 +303,7 @@ type httpDownloadTaskQuerier interface {
 }
 
 func (s *Store) queryHTTPDownloadTasks(ctx context.Context, query string, args ...any) ([]HTTPDownloadTaskRecord, error) {
-	return queryHTTPDownloadTasksWith(ctx, s.db, query, args...)
+	return queryHTTPDownloadTasksWith(ctx, s.reader(), query, args...)
 }
 
 func queryHTTPDownloadTasksWith(ctx context.Context, q httpDownloadTaskQuerier, query string, args ...any) ([]HTTPDownloadTaskRecord, error) {

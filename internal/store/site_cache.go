@@ -661,7 +661,7 @@ func (s *Store) ListFSDirCache(ctx context.Context, siteID string, limit int) ([
 	if limit <= 0 || limit > MaxFSDirCacheLimit {
 		limit = DefaultFSDirCacheLimit
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT site_id, path_key, resolved_path, cached_at, listing_json
 		 FROM site_fs_dir_cache
 		 WHERE site_id = ?
@@ -769,7 +769,7 @@ func (s *Store) ListFSFileCacheSummary(ctx context.Context, siteID string, limit
 	if limit <= 0 || limit > MaxFSFileCacheLimit {
 		limit = DefaultFSFileCacheLimit
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT f.id, f.site_id, f.path_key, f.resolved_path, f.mode, f.offset, f.start_line, f.chunk_limit, f.file_size, f.is_binary, f.cached_at
 		 FROM site_fs_file_cache f
 		 INNER JOIN (
@@ -813,7 +813,7 @@ func (s *Store) ListFSFileCacheByPath(ctx context.Context, siteID, remotePath st
 	if pathKey == "" {
 		return []CachedFSFileEntry{}, nil
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, site_id, path_key, resolved_path, mode, offset, start_line, chunk_limit, file_size, is_binary, cached_at, response_json
 		 FROM site_fs_file_cache
 		 WHERE site_id = ? AND path_key = ?
@@ -919,7 +919,7 @@ func (s *Store) UpsertFileTransfer(ctx context.Context, rec FileTransferRecord, 
 }
 
 func (s *Store) ListAllFileTransfers(ctx context.Context) ([]FileTransferRecord, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, site_id, created_at, updated_at, task_json
 		 FROM site_file_transfers
 		 ORDER BY created_at ASC, id ASC`,
@@ -1100,7 +1100,7 @@ func scanPortScanHistoryMetaRow(rows *sql.Rows) (PortScanHistoryEntry, error) {
 
 func (s *Store) getPortScanHistoryResponseJSON(ctx context.Context, siteID, entryID string) (json.RawMessage, error) {
 	var respJSON string
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader().QueryRowContext(ctx,
 		`SELECT response_json FROM site_port_scan_history WHERE site_id = ? AND id = ? LIMIT 1`,
 		siteID, entryID,
 	).Scan(&respJSON)
@@ -1177,7 +1177,7 @@ func (s *Store) ListPortScanHistoryFiltered(ctx context.Context, siteID string, 
 		 ORDER BY created_at DESC, id DESC
 		 LIMIT ? OFFSET ?`
 	args = append(args, limit, offset)
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1218,7 +1218,7 @@ func (s *Store) ListPortScanHistoryFiltered(ctx context.Context, siteID string, 
 }
 
 func (s *Store) GetPortScanHistoryByTaskID(ctx context.Context, siteID, taskID string) (*PortScanHistoryEntry, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT `+portScanHistorySelectColumns+`
 		 FROM site_port_scan_history
 		 WHERE site_id = ? AND task_id = ?
@@ -1244,7 +1244,7 @@ func (s *Store) GetPortScanHistoryByTaskID(ctx context.Context, siteID, taskID s
 }
 
 func (s *Store) GetPortScanHistory(ctx context.Context, siteID, entryID string) (*PortScanHistoryEntry, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT `+portScanHistorySelectColumns+`
 		 FROM site_port_scan_history
 		 WHERE site_id = ? AND id = ?`,
@@ -1329,7 +1329,7 @@ func (s *Store) ListProcNetHistory(ctx context.Context, siteID string, limit int
 	if limit <= 0 || limit > MaxProcNetHistoryLimit {
 		limit = DefaultProcNetHistoryLimit
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, site_id, created_at, mode, os_name, backend, process_count, port_count,
 		        listening_count, established_count, duration_ms, error_message, response_json
 		 FROM site_proc_net_history
@@ -1413,7 +1413,7 @@ func (s *Store) getProcNetHistoryByID(ctx context.Context, siteID, entryID strin
 		item     ProcNetHistoryEntry
 		respJSON string
 	)
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader().QueryRowContext(ctx,
 		`SELECT id, site_id, created_at, mode, os_name, backend, process_count, port_count,
 		        listening_count, established_count, duration_ms, error_message, response_json
 		 FROM site_proc_net_history
@@ -1445,7 +1445,7 @@ func (s *Store) listProcNetHistoryMetas(ctx context.Context, siteID string, limi
 	if limit <= 0 || limit > MaxProcNetHistoryLimit {
 		limit = DefaultProcNetHistoryLimit
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, site_id, created_at, mode, os_name, backend, process_count, port_count,
 		        listening_count, established_count, duration_ms, error_message, CASE WHEN response_json != '' THEN 1 ELSE 0 END
 		 FROM site_proc_net_history
@@ -1480,7 +1480,7 @@ func (s *Store) listProcNetHistoryMetas(ctx context.Context, siteID string, limi
 
 func (s *Store) getProcNetHistoryResponseJSON(ctx context.Context, siteID, entryID string) (json.RawMessage, error) {
 	var respJSON string
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader().QueryRowContext(ctx,
 		`SELECT response_json
 		 FROM site_proc_net_history
 		 WHERE site_id = ? AND id = ?
@@ -1504,7 +1504,7 @@ func (s *Store) GetLatestSuccessfulProcNetHistory(ctx context.Context, siteID st
 		item     ProcNetHistoryEntry
 		respJSON string
 	)
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader().QueryRowContext(ctx,
 		`SELECT id, site_id, created_at, mode, os_name, backend, process_count, port_count,
 		        listening_count, established_count, duration_ms, error_message, response_json
 		 FROM site_proc_net_history
@@ -1575,7 +1575,7 @@ func (s *Store) GetPluginSnapshotCache(ctx context.Context, siteID string) (*Plu
 		item     PluginSnapshotCacheEntry
 		snapJSON string
 	)
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader().QueryRowContext(ctx,
 		`SELECT site_id, cached_at, snapshot_json
 		 FROM site_plugin_snapshots
 		 WHERE site_id = ?`,
@@ -1658,7 +1658,7 @@ func (s *Store) ListPluginActionHistory(ctx context.Context, siteID string, limi
 	if limit <= 0 || limit > MaxPluginHistoryLimit {
 		limit = DefaultPluginHistoryLimit
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, site_id, created_at, action, plugin_id, plugin_ver, duration_ms, error_message, request_json, response_json,`+pluginHistorySummarySelectColumns+`
 		 FROM site_plugin_history
 		 WHERE site_id = ?
@@ -1741,7 +1741,7 @@ func (s *Store) getPluginActionHistoryByID(ctx context.Context, siteID, entryID 
 		reqJSON  string
 		respJSON string
 	)
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader().QueryRowContext(ctx,
 		`SELECT id, site_id, created_at, action, plugin_id, plugin_ver, duration_ms, error_message, request_json, response_json,`+pluginHistorySummarySelectColumns+`
 		 FROM site_plugin_history
 		 WHERE site_id = ? AND id = ?
@@ -1778,7 +1778,7 @@ func (s *Store) listPluginActionHistoryMetas(ctx context.Context, siteID string,
 	if limit <= 0 || limit > MaxPluginHistoryLimit {
 		limit = DefaultPluginHistoryLimit
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, site_id, created_at, action, plugin_id, plugin_ver, duration_ms, error_message, request_json,
 		        CASE WHEN response_json != '' THEN 1 ELSE 0 END,`+pluginHistorySummarySelectColumns+`
 		 FROM site_plugin_history
@@ -1820,7 +1820,7 @@ func (s *Store) listPluginActionHistoryMetas(ctx context.Context, siteID string,
 
 func (s *Store) getPluginActionHistoryResponseJSON(ctx context.Context, siteID, entryID string) (json.RawMessage, error) {
 	var respJSON string
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader().QueryRowContext(ctx,
 		`SELECT response_json
 		 FROM site_plugin_history
 		 WHERE site_id = ? AND id = ?
@@ -1902,7 +1902,7 @@ func (s *Store) ListJavaContainerHistory(ctx context.Context, siteID string, lim
 	if limit <= 0 || limit > MaxJavaContainerHistoryLimit {
 		limit = DefaultJavaContainerHistoryLimit
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, site_id, created_at, action, target_summary, container_type, server_info,
 		        total_count, servlet_count, filter_count, listener_count, valve_count, suspicious_count,
 		        duration_ms, error_message, response_json
@@ -1979,7 +1979,7 @@ func (s *Store) getJavaContainerHistoryByID(ctx context.Context, siteID, entryID
 		item     JavaContainerHistoryEntry
 		respJSON string
 	)
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader().QueryRowContext(ctx,
 		`SELECT id, site_id, created_at, action, target_summary, container_type, server_info,
 		        total_count, servlet_count, filter_count, listener_count, valve_count, suspicious_count,
 		        duration_ms, error_message, response_json
@@ -2012,7 +2012,7 @@ func (s *Store) listJavaContainerHistoryMetas(ctx context.Context, siteID string
 	if limit <= 0 || limit > MaxJavaContainerHistoryLimit {
 		limit = DefaultJavaContainerHistoryLimit
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, site_id, created_at, action, target_summary, container_type, server_info,
 		        total_count, servlet_count, filter_count, listener_count, valve_count, suspicious_count,
 		        duration_ms, error_message, CASE WHEN response_json != '' THEN 1 ELSE 0 END
@@ -2048,7 +2048,7 @@ func (s *Store) listJavaContainerHistoryMetas(ctx context.Context, siteID string
 
 func (s *Store) getJavaContainerHistoryResponseJSON(ctx context.Context, siteID, entryID string) (json.RawMessage, error) {
 	var respJSON string
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader().QueryRowContext(ctx,
 		`SELECT response_json
 		 FROM site_java_container_history
 		 WHERE site_id = ? AND id = ?
@@ -2164,7 +2164,7 @@ func (s *Store) ListJavaExecHistory(ctx context.Context, siteID string, q JavaEx
 		err  error
 	)
 	if panel != "" {
-		rows, err = s.db.QueryContext(ctx,
+		rows, err = s.reader().QueryContext(ctx,
 			`SELECT id, site_id, created_at, panel, action, source, plugin_id, layer_id, plugin_ver,
 			        run_id, host_id, status, target_summary, cache_hit, duration_ms, truncated,
 			        error_code, error_message, request_json, response_json
@@ -2175,7 +2175,7 @@ func (s *Store) ListJavaExecHistory(ctx context.Context, siteID string, q JavaEx
 			siteID, panel, limit,
 		)
 	} else {
-		rows, err = s.db.QueryContext(ctx,
+		rows, err = s.reader().QueryContext(ctx,
 			`SELECT id, site_id, created_at, panel, action, source, plugin_id, layer_id, plugin_ver,
 			        run_id, host_id, status, target_summary, cache_hit, duration_ms, truncated,
 			        error_code, error_message, request_json, response_json
@@ -2347,7 +2347,7 @@ func (s *Store) ListJavaInspectorHistory(ctx context.Context, siteID string, q J
 		 ORDER BY created_at DESC, id DESC
 		 LIMIT ?`
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2429,7 +2429,7 @@ func (s *Store) GetSiteCacheSummary(ctx context.Context, siteID string) (*SiteCa
 	}
 
 	for _, q := range queries {
-		if err := s.db.QueryRowContext(ctx, q.sql, siteID).Scan(q.dest, q.tsDest); err != nil {
+		if err := s.reader().QueryRowContext(ctx, q.sql, siteID).Scan(q.dest, q.tsDest); err != nil {
 			return nil, err
 		}
 	}
