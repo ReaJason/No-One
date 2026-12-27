@@ -451,15 +451,45 @@ func TestVacuumIntoConcurrentlyWithReadsAndWrites(t *testing.T) {
 }
 
 func TestSQLiteFileURISpecialCharacters(t *testing.T) {
-	uri := sqliteFileURI("/tmp/dir#1?q%20 space/noone#db?1%25.sqlite", "mode=ro&_pragma=query_only(1)")
-	want := "file:/tmp/dir%231%3Fq%2520%20space/noone%23db%3F1%2525.sqlite?mode=ro&_pragma=query_only(1)"
-	if uri != want {
-		t.Fatalf("sqliteFileURI = %q, want %q", uri, want)
+	uriCases := []struct {
+		name  string
+		path  string
+		query string
+		want  string
+	}{
+		{
+			name:  "unix path with special chars",
+			path:  "/tmp/dir#1?q%20 space/noone#db?1%25.sqlite",
+			query: "mode=ro&_pragma=query_only(1)",
+			want:  "file:/tmp/dir%231%3Fq%2520%20space/noone%23db%3F1%2525.sqlite?mode=ro&_pragma=query_only(1)",
+		},
+		{
+			name:  "windows drive path with special chars",
+			path:  "C:/Users/demo/ws#1?q%20 space/noone#db?1%25.sqlite",
+			query: "mode=ro&_pragma=query_only(1)",
+			want:  "file:C:/Users/demo/ws%231%3Fq%2520%20space/noone%23db%3F1%2525.sqlite?mode=ro&_pragma=query_only(1)",
+		},
+	}
+	for _, tc := range uriCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sqliteFileURI(tc.path, tc.query); got != tc.want {
+				t.Fatalf("sqliteFileURI(%q, %q) = %q, want %q", tc.path, tc.query, got, tc.want)
+			}
+		})
 	}
 
 	ctx := context.Background()
-	specialDir := filepath.Join(t.TempDir(), "ws#1?q%20 space")
-	dbPath := filepath.Join(specialDir, "noone#test?1%25.db")
+	dirName := "ws#1?q%20 space"
+	dbName := "noone#test?1%25.db"
+	exportName := "export#1?q%25.db"
+	if runtime.GOOS == "windows" {
+		dirName = "ws#1%20 space"
+		dbName = "noone#test%25.db"
+		exportName = "export#1%25.db"
+	}
+
+	specialDir := filepath.Join(t.TempDir(), dirName)
+	dbPath := filepath.Join(specialDir, dbName)
 	s, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("Open(%q): %v", dbPath, err)
@@ -488,7 +518,7 @@ func TestSQLiteFileURISpecialCharacters(t *testing.T) {
 		t.Fatalf("verifySQLiteIntegrityReadOnly: %v", err)
 	}
 
-	exportPath := filepath.Join(specialDir, "export#1?q%25.db")
+	exportPath := filepath.Join(specialDir, exportName)
 	if err := s.VacuumInto(ctx, exportPath); err != nil {
 		t.Fatalf("VacuumInto: %v", err)
 	}
