@@ -1,9 +1,6 @@
 package webapi
 
 import (
-	"encoding/json"
-	"errors"
-	"io"
 	"mime"
 	"net/http"
 	"strings"
@@ -20,326 +17,20 @@ const (
 	maxJavaNativeHTTPBodyBytes   = 2 << 20  // 2 MiB for inline 256 KiB shellcode/PE in base64/hex JSON
 )
 
-// decodeActionEnvelope accepts either {"action":"...","args":{...}} or a flat JSON object.
-func decodeActionEnvelope[T any](w http.ResponseWriter, r *http.Request, maxBytes int64, dst *T) error {
-	return decodeActionEnvelopeOpt(w, r, maxBytes, false, dst)
-}
-
-func decodeActionEnvelopeOpt[T any](w http.ResponseWriter, r *http.Request, maxBytes int64, allowEmpty bool, dst *T) error {
-	if allowEmpty && (r.Body == nil || r.ContentLength == 0) {
-		return nil
-	}
-	var raw map[string]json.RawMessage
-	if err := decodeJSONLimit(w, r, &raw, maxBytes); err != nil {
-		if allowEmpty && errors.Is(err, io.EOF) {
-			return nil
-		}
-		return err
-	}
-	if len(raw) == 0 {
-		return nil
-	}
-	if argsRaw, hasArgs := raw["args"]; hasArgs {
-		var trimmed string
-		if len(argsRaw) > 0 {
-			trimmed = strings.TrimSpace(string(argsRaw))
-		}
-		if strings.HasPrefix(trimmed, "{") {
-			var inner map[string]json.RawMessage
-			if err := json.Unmarshal(argsRaw, &inner); err != nil {
-				return err
-			}
-			if actRaw, hasAct := raw["action"]; hasAct {
-				if _, already := inner["action"]; !already {
-					inner["action"] = actRaw
-				}
-			}
-			merged, err := json.Marshal(inner)
-			if err != nil {
-				return err
-			}
-			return json.Unmarshal(merged, dst)
-		}
-	}
-	flat, err := json.Marshal(raw)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(flat, dst)
-}
-
 func (s *Server) handleProbeJavaCodeExec(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		StagingPath string `json:"staging_path,omitempty"`
 	}
-	if err := decodeActionEnvelopeOpt(w, r, 1<<20, true, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	if !decodeActionEnvelopeOrWriteErr(w, r, &in, actionEnvelopeLimit(1<<20, true)) {
 		return
 	}
 	resp, err := s.app.ProbeJavaCodeExec(r.Context(), app.AdminActor(), r.PathValue("id"), in.StagingPath)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleRunJavaBytecode(w http.ResponseWriter, r *http.Request) {
-	var in app.JavaBytecodeRunInput
-	if err := decodeActionEnvelope(w, r, maxJavaBytecodeHTTPBodyBytes, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.RunJavaBytecode(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleCompileJavaSnippet(w http.ResponseWriter, r *http.Request) {
-	var in app.JavaSnippetCompileInput
-	if err := decodeActionEnvelope(w, r, maxJavaJARHTTPBodyBytes, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.CompileJavaSnippet(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleRunJavaSnippet(w http.ResponseWriter, r *http.Request) {
-	var in app.JavaSnippetRunInput
-	if err := decodeActionEnvelope(w, r, maxJavaJARHTTPBodyBytes, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.RunJavaSnippet(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaExecJNARuntime(w http.ResponseWriter, r *http.Request) {
-	var in app.JavaJNARuntimeInput
-	if err := decodeActionEnvelope(w, r, maxJavaNativeHTTPBodyBytes, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.ManageJavaJNATool(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaExecJNANative(w http.ResponseWriter, r *http.Request) {
-	var in app.JavaJNANativeInput
-	if err := decodeActionEnvelope(w, r, maxJavaJARHTTPBodyBytes, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.InvokeJavaJNANative(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaExecJARLoad(w http.ResponseWriter, r *http.Request) {
-	var in app.JavaJARLoadInput
-	if err := decodeActionEnvelope(w, r, maxJavaJARHTTPBodyBytes, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.LoadJavaJAR(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaExecJARInspect(w http.ResponseWriter, r *http.Request) {
-	var in app.JavaJARInspectInput
-	if err := decodeActionEnvelope(w, r, 1<<20, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.InspectJavaJAR(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaExecJARInvoke(w http.ResponseWriter, r *http.Request) {
-	var in app.JavaJARInvokeInput
-	if err := decodeActionEnvelope(w, r, 1<<20, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.InvokeJavaJAR(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaExecJARUnload(w http.ResponseWriter, r *http.Request) {
-	var in app.JavaJARUnloadInput
-	if err := decodeActionEnvelope(w, r, 1<<20, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.UnloadJavaJAR(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaExecNativeProbe(w http.ResponseWriter, r *http.Request) {
-	var in app.JavaNativeProbeInput
-	if err := decodeActionEnvelope(w, r, 1<<20, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.ProbeNativeLoader(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaExecNativeShellcode(w http.ResponseWriter, r *http.Request) {
-	var in app.JavaNativeShellcodeInput
-	if err := decodeActionEnvelope(w, r, maxJavaNativeHTTPBodyBytes, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.ExecuteNativeShellcode(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaExecNativePE(w http.ResponseWriter, r *http.Request) {
-	var in app.JavaNativePEInput
-	if err := decodeActionEnvelope(w, r, maxJavaNativeHTTPBodyBytes, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.ExecuteNativePE(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaExecNativeBOF(w http.ResponseWriter, r *http.Request) {
-	var in app.JavaNativeBOFInput
-	if err := decodeActionEnvelope(w, r, maxJavaNativeHTTPBodyBytes, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.ExecuteNativeBOF(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaExecInstrumentStatus(w http.ResponseWriter, r *http.Request) {
-	var in app.JavaInstrumentStatusInput
-	if err := decodeActionEnvelopeOpt(w, r, 1<<20, true, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.InspectJavaInstrumentation(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaExecInstrument(w http.ResponseWriter, r *http.Request) {
-	var in app.JavaInstrumentActionInput
-	if err := decodeActionEnvelope(w, r, maxJavaBytecodeHTTPBodyBytes, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.ManageJavaInstrumentation(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaExecSecrets(w http.ResponseWriter, r *http.Request) {
-	var in app.JavaSecretsScanInput
-	if err := decodeActionEnvelopeOpt(w, r, 1<<20, true, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.HarvestJavaSecrets(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaExecRedisRead(w http.ResponseWriter, r *http.Request) {
-	var in app.JavaRedisExecInput
-	if err := decodeActionEnvelope(w, r, 1<<20, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.InspectJavaRedis(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleJavaExecRedisExec(w http.ResponseWriter, r *http.Request) {
-	var in app.JavaRedisExecInput
-	if err := decodeActionEnvelope(w, r, 1<<20, &in); err != nil {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
-		return
-	}
-	resp, err := s.app.ExecJavaRedis(r.Context(), app.AdminActor(), r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
 
 func (s *Server) handleListJavaExecHistory(w http.ResponseWriter, r *http.Request) {
-	limit, ok := parsePositiveLimitParam(r, store.DefaultJavaExecHistoryLimit)
+	limit, ok := parseLimitOrWriteErr(w, r, store.DefaultJavaExecHistoryLimit)
 	if !ok {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
 		return
 	}
 	includeMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("include_response")))
@@ -352,17 +43,12 @@ func (s *Server) handleListJavaExecHistory(w http.ResponseWriter, r *http.Reques
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", "include_response must be all, latest, or none")
 		return
 	}
-	panel := strings.TrimSpace(r.URL.Query().Get("panel"))
 	entries, err := s.app.ListJavaExecHistory(r.Context(), r.PathValue("id"), store.JavaExecHistoryQuery{
 		Limit:           limit,
-		Panel:           panel,
+		Panel:           strings.TrimSpace(r.URL.Query().Get("panel")),
 		IncludeResponse: includeMode,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+	writeKeyedResult(w, http.StatusOK, "entries", entries, err)
 }
 
 // SanitizeJavaExecArtifactFilename strips path separators and ASCII control bytes

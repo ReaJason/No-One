@@ -2,77 +2,44 @@ package webapi
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 
 	"noone/internal/store"
 )
 
-func parsePositiveLimitParam(r *http.Request, defaultLimit int) (int, bool) {
-	raw := strings.TrimSpace(r.URL.Query().Get("limit"))
-	if raw == "" {
-		return defaultLimit, true
+func parseHistoryResponseMode[T ~string](w http.ResponseWriter, r *http.Request, allowLatestPair bool) (T, bool) {
+	rawMode := strings.TrimSpace(r.URL.Query().Get("include_response"))
+	switch rawMode {
+	case "", "all":
+		return T("all"), true
+	case "latest", "none":
+		return T(rawMode), true
+	case "latest_pair":
+		if allowLatestPair {
+			return T(rawMode), true
+		}
 	}
-	v, err := strconv.Atoi(raw)
-	if err != nil || v <= 0 {
-		return 0, false
+	if allowLatestPair {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "include_response must be one of all, latest_pair, latest, none")
+	} else {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "include_response must be one of all, latest, none")
 	}
-	return v, true
-}
-
-func (s *Server) handleGetSiteCacheSummary(w http.ResponseWriter, r *http.Request) {
-	summary, err := s.app.GetSiteCacheSummary(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"summary": summary})
-}
-
-func (s *Server) handleListCachedFSDirs(w http.ResponseWriter, r *http.Request) {
-	limit, ok := parsePositiveLimitParam(r, store.DefaultFSDirCacheLimit)
-	if !ok {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
-		return
-	}
-	dirs, err := s.app.ListCachedFSDirs(r.Context(), r.PathValue("id"), limit)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"dirs": dirs})
+	return "", false
 }
 
 func (s *Server) handleListCachedFSFiles(w http.ResponseWriter, r *http.Request) {
 	siteID := r.PathValue("id")
 	if targetPath := strings.TrimSpace(r.URL.Query().Get("path")); targetPath != "" {
 		entries, err := s.app.ListCachedFSFileReads(r.Context(), siteID, targetPath)
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+		writeKeyedResult(w, http.StatusOK, "entries", entries, err)
 		return
 	}
-	limit, ok := parsePositiveLimitParam(r, store.DefaultFSFileCacheLimit)
+	limit, ok := parseLimitOrWriteErr(w, r, store.DefaultFSFileCacheLimit)
 	if !ok {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
 		return
 	}
 	files, err := s.app.ListCachedFSFiles(r.Context(), siteID, limit)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"files": files})
-}
-
-func (s *Server) handleClearSiteFSCache(w http.ResponseWriter, r *http.Request) {
-	if err := s.app.ClearSiteFSCache(r.Context(), r.PathValue("id")); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeKeyedResult(w, http.StatusOK, "files", files, err)
 }
 
 func (s *Server) handleListPortScanHistory(w http.ResponseWriter, r *http.Request) {
@@ -82,32 +49,16 @@ func (s *Server) handleListPortScanHistory(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	entries, err := s.app.ListPortScanHistoryFiltered(r.Context(), r.PathValue("id"), filter)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+	writeKeyedResult(w, http.StatusOK, "entries", entries, err)
 }
 
 func (s *Server) handleListProcNetHistory(w http.ResponseWriter, r *http.Request) {
-	limit, ok := parsePositiveLimitParam(r, store.DefaultProcNetHistoryLimit)
+	limit, ok := parseLimitOrWriteErr(w, r, store.DefaultProcNetHistoryLimit)
 	if !ok {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
 		return
 	}
-	rawMode := strings.TrimSpace(r.URL.Query().Get("include_response"))
-	var mode store.ProcNetHistoryResponseMode
-	switch rawMode {
-	case "", string(store.ProcNetHistoryResponseAll):
-		mode = store.ProcNetHistoryResponseAll
-	case string(store.ProcNetHistoryResponseLatestPair):
-		mode = store.ProcNetHistoryResponseLatestPair
-	case string(store.ProcNetHistoryResponseLatest):
-		mode = store.ProcNetHistoryResponseLatest
-	case string(store.ProcNetHistoryResponseNone):
-		mode = store.ProcNetHistoryResponseNone
-	default:
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "include_response must be one of all, latest_pair, latest, none")
+	mode, ok := parseHistoryResponseMode[store.ProcNetHistoryResponseMode](w, r, true)
+	if !ok {
 		return
 	}
 	entries, err := s.app.QueryProcNetHistory(r.Context(), r.PathValue("id"), store.ProcNetHistoryQuery{
@@ -115,38 +66,16 @@ func (s *Server) handleListProcNetHistory(w http.ResponseWriter, r *http.Request
 		EntryID:      strings.TrimSpace(r.URL.Query().Get("entry_id")),
 		ResponseMode: mode,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
-}
-
-func (s *Server) handleDeleteProcNetHistory(w http.ResponseWriter, r *http.Request) {
-	if err := s.app.DeleteProcNetHistory(r.Context(), r.PathValue("id"), r.PathValue("entryId")); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeKeyedResult(w, http.StatusOK, "entries", entries, err)
 }
 
 func (s *Server) handleListJavaContainerHistory(w http.ResponseWriter, r *http.Request) {
-	limit, ok := parsePositiveLimitParam(r, store.DefaultJavaContainerHistoryLimit)
+	limit, ok := parseLimitOrWriteErr(w, r, store.DefaultJavaContainerHistoryLimit)
 	if !ok {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
 		return
 	}
-	rawMode := strings.TrimSpace(r.URL.Query().Get("include_response"))
-	var mode store.JavaContainerHistoryResponseMode
-	switch rawMode {
-	case "", string(store.JavaContainerHistoryResponseAll):
-		mode = store.JavaContainerHistoryResponseAll
-	case string(store.JavaContainerHistoryResponseLatest):
-		mode = store.JavaContainerHistoryResponseLatest
-	case string(store.JavaContainerHistoryResponseNone):
-		mode = store.JavaContainerHistoryResponseNone
-	default:
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "include_response must be one of all, latest, none")
+	mode, ok := parseHistoryResponseMode[store.JavaContainerHistoryResponseMode](w, r, false)
+	if !ok {
 		return
 	}
 	entries, err := s.app.QueryJavaContainerHistory(r.Context(), r.PathValue("id"), store.JavaContainerHistoryQuery{
@@ -154,30 +83,16 @@ func (s *Server) handleListJavaContainerHistory(w http.ResponseWriter, r *http.R
 		EntryID:      strings.TrimSpace(r.URL.Query().Get("entry_id")),
 		ResponseMode: mode,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+	writeKeyedResult(w, http.StatusOK, "entries", entries, err)
 }
 
 func (s *Server) handleListDotNetContainerHistory(w http.ResponseWriter, r *http.Request) {
-	limit, ok := parsePositiveLimitParam(r, store.DefaultDotNetContainerHistoryLimit)
+	limit, ok := parseLimitOrWriteErr(w, r, store.DefaultDotNetContainerHistoryLimit)
 	if !ok {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
 		return
 	}
-	rawMode := strings.TrimSpace(r.URL.Query().Get("include_response"))
-	var mode store.DotNetContainerHistoryResponseMode
-	switch rawMode {
-	case "", string(store.DotNetContainerHistoryResponseAll):
-		mode = store.DotNetContainerHistoryResponseAll
-	case string(store.DotNetContainerHistoryResponseLatest):
-		mode = store.DotNetContainerHistoryResponseLatest
-	case string(store.DotNetContainerHistoryResponseNone):
-		mode = store.DotNetContainerHistoryResponseNone
-	default:
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "include_response must be one of all, latest, none")
+	mode, ok := parseHistoryResponseMode[store.DotNetContainerHistoryResponseMode](w, r, false)
+	if !ok {
 		return
 	}
 	entries, err := s.app.QueryDotNetContainerHistory(r.Context(), r.PathValue("id"), store.DotNetContainerHistoryQuery{
@@ -185,30 +100,16 @@ func (s *Server) handleListDotNetContainerHistory(w http.ResponseWriter, r *http
 		EntryID:      strings.TrimSpace(r.URL.Query().Get("entry_id")),
 		ResponseMode: mode,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+	writeKeyedResult(w, http.StatusOK, "entries", entries, err)
 }
 
 func (s *Server) handleGetSitePluginsCache(w http.ResponseWriter, r *http.Request) {
-	limit, ok := parsePositiveLimitParam(r, store.DefaultPluginHistoryLimit)
+	limit, ok := parseLimitOrWriteErr(w, r, store.DefaultPluginHistoryLimit)
 	if !ok {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
 		return
 	}
-	rawMode := strings.TrimSpace(r.URL.Query().Get("include_response"))
-	var mode store.PluginHistoryResponseMode
-	switch rawMode {
-	case "", string(store.PluginHistoryResponseAll):
-		mode = store.PluginHistoryResponseAll
-	case string(store.PluginHistoryResponseLatest):
-		mode = store.PluginHistoryResponseLatest
-	case string(store.PluginHistoryResponseNone):
-		mode = store.PluginHistoryResponseNone
-	default:
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "include_response must be one of all, latest, none")
+	mode, ok := parseHistoryResponseMode[store.PluginHistoryResponseMode](w, r, false)
+	if !ok {
 		return
 	}
 	resp, err := s.app.QuerySitePluginsCache(r.Context(), r.PathValue("id"), store.PluginActionHistoryQuery{
@@ -216,9 +117,5 @@ func (s *Server) handleGetSitePluginsCache(w http.ResponseWriter, r *http.Reques
 		EntryID:      strings.TrimSpace(r.URL.Query().Get("entry_id")),
 		ResponseMode: mode,
 	})
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+	writeResult(w, http.StatusOK, resp, err)
 }
