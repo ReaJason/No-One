@@ -71,17 +71,17 @@ func TestAsyncFileTransferAPIEndToEnd(t *testing.T) {
 		if string(req["op"]) == session.OpPluginLoad {
 			return map[string][]byte{"status": []byte("ok"), "runtime": []byte("node"), "cache_mode": []byte(session.CacheModeVMContext)}, nil
 		}
-		args, _ := ntlv.DecodeLegacyMap(req["args"])
-		action := string(args["action"])
-		target := string(args["path"])
-		var res map[string][]byte
+		args, _ := ntlv.DecodeMap(req["args"])
+		action := ntlv.ScalarString(args["action"])
+		target := ntlv.ScalarString(args["path"])
+		var res map[string]any
 		switch action {
 		case "read":
 			data, ok := files[target]
 			if !ok {
-				res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("path_not_found")}
+				res = map[string]any{"ok": []byte("0"), "error_code": []byte("path_not_found")}
 			} else {
-				res = map[string][]byte{
+				res = map[string]any{
 					"ok":            []byte("1"),
 					"resolved_path": []byte(target),
 					"file_size":     []byte(strconv.Itoa(len(data))),
@@ -94,50 +94,51 @@ func TestAsyncFileTransferAPIEndToEnd(t *testing.T) {
 				}
 			}
 		case "upload":
-			uid := string(args["upload_id"])
-			if string(args["abort"]) == "1" {
+			uid := ntlv.ScalarString(args["upload_id"])
+			if ntlv.ScalarString(args["abort"]) == "1" {
 				delete(uploads, uid)
-				res = map[string][]byte{"ok": []byte("1"), "aborted": []byte("1")}
+				res = map[string]any{"ok": []byte("1"), "aborted": []byte("1")}
 			} else {
 				buf, ok := uploads[uid]
 				if !ok {
 					buf = &bytes.Buffer{}
 					uploads[uid] = buf
 				}
-				buf.Write(args["chunk"])
-				if string(args["is_last"]) == "1" {
+				chunk, _ := ntlv.GetBytes(args, "chunk")
+				buf.Write(chunk)
+				if ntlv.ScalarString(args["is_last"]) == "1" {
 					data := append([]byte(nil), buf.Bytes()...)
 					delete(uploads, uid)
-					algo := string(args["checksum_algo"])
+					algo := ntlv.ScalarString(args["checksum_algo"])
 					seenAlgos = append(seenAlgos, algo)
 					files[target] = data
 					switch algo {
 					case "none":
-						res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("none")}
+						res = map[string]any{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("none")}
 					case "md5":
 						sum := md5.Sum(data)
 						got := hex.EncodeToString(sum[:])
-						res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("md5"), "md5": []byte(got), "checksum": []byte(got)}
+						res = map[string]any{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("md5"), "md5": []byte(got), "checksum": []byte(got)}
 					default:
 						sum := sha256.Sum256(data)
 						got := hex.EncodeToString(sum[:])
-						res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("sha256"), "sha256": []byte(got), "checksum": []byte(got)}
+						res = map[string]any{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("sha256"), "sha256": []byte(got), "checksum": []byte(got)}
 					}
 				} else {
-					res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target)}
+					res = map[string]any{"ok": []byte("1"), "resolved_path": []byte(target)}
 				}
 			}
 		case "download":
 			data, ok := files[target]
 			if !ok {
-				res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("path_not_found")}
+				res = map[string]any{"ok": []byte("0"), "error_code": []byte("path_not_found")}
 			} else {
-				off, _ := strconv.Atoi(string(args["offset"]))
-				cs, _ := strconv.Atoi(string(args["chunk_size"]))
+				off, _ := strconv.Atoi(ntlv.ScalarString(args["offset"]))
+				cs, _ := strconv.Atoi(ntlv.ScalarString(args["chunk_size"]))
 				seenChunkSizes = append(seenChunkSizes, cs)
 				end := min(off+cs, len(data))
 				eof := "0"
-				res = map[string][]byte{
+				res = map[string]any{
 					"ok":            []byte("1"),
 					"resolved_path": []byte(target),
 					"file_size":     []byte(strconv.Itoa(len(data))),
@@ -146,11 +147,11 @@ func TestAsyncFileTransferAPIEndToEnd(t *testing.T) {
 				}
 				if end >= len(data) {
 					eof = "1"
-					if string(args["with_sha256"]) == "1" {
+					if ntlv.ScalarString(args["with_sha256"]) == "1" {
 						sum := sha256.Sum256(data)
 						res["sha256"] = []byte(hex.EncodeToString(sum[:]))
 					}
-					if string(args["with_md5"]) == "1" {
+					if ntlv.ScalarString(args["with_md5"]) == "1" {
 						sum := md5.Sum(data)
 						res["md5"] = []byte(hex.EncodeToString(sum[:]))
 					}
@@ -158,9 +159,9 @@ func TestAsyncFileTransferAPIEndToEnd(t *testing.T) {
 				res["eof"] = []byte(eof)
 			}
 		default:
-			res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("invalid_action")}
+			res = map[string]any{"ok": []byte("0"), "error_code": []byte("invalid_action")}
 		}
-		resBytes, _ := ntlv.EncodeLegacyMap(res)
+		resBytes, _ := ntlv.EncodeMap(res)
 		return map[string][]byte{
 			"status":      []byte("ok"),
 			"runtime":     []byte("node"),
@@ -350,56 +351,57 @@ func TestAsyncFileTransferAPIRetryResumeAndRestart(t *testing.T) {
 		if string(req["op"]) == session.OpPluginLoad {
 			return map[string][]byte{"status": []byte("ok"), "runtime": []byte("node"), "cache_mode": []byte(session.CacheModeVMContext)}, nil
 		}
-		args, _ := ntlv.DecodeLegacyMap(req["args"])
-		action := string(args["action"])
-		target := string(args["path"])
-		var res map[string][]byte
+		args, _ := ntlv.DecodeMap(req["args"])
+		action := ntlv.ScalarString(args["action"])
+		target := ntlv.ScalarString(args["path"])
+		var res map[string]any
 		switch action {
 		case "upload":
-			uid := string(args["upload_id"])
+			uid := ntlv.ScalarString(args["upload_id"])
 			switch {
-			case string(args["abort"]) == "1":
+			case ntlv.ScalarString(args["abort"]) == "1":
 				delete(staging, uid)
-				res = map[string][]byte{"ok": []byte("1"), "aborted": []byte("1")}
-			case string(args["probe"]) == "1":
+				res = map[string]any{"ok": []byte("1"), "aborted": []byte("1")}
+			case ntlv.ScalarString(args["probe"]) == "1":
 				if buf, ok := staging[uid]; ok {
-					res = map[string][]byte{"ok": []byte("1"), "exists": []byte("1"), "received_bytes": []byte(strconv.Itoa(len(buf)))}
+					res = map[string]any{"ok": []byte("1"), "exists": []byte("1"), "received_bytes": []byte(strconv.Itoa(len(buf)))}
 				} else {
-					res = map[string][]byte{"ok": []byte("1"), "exists": []byte("0"), "received_bytes": []byte("0")}
+					res = map[string]any{"ok": []byte("1"), "exists": []byte("0"), "received_bytes": []byte("0")}
 				}
 			default:
-				off, _ := strconv.Atoi(string(args["offset"]))
+				off, _ := strconv.Atoi(ntlv.ScalarString(args["offset"]))
 				seenUploadOffsets = append(seenUploadOffsets, off)
 				if failUploadAt >= 0 && off == failUploadAt {
 					failUploadAt = -1
-					res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("io_error"), "error_message": []byte("simulated chunk failure")}
+					res = map[string]any{"ok": []byte("0"), "error_code": []byte("io_error"), "error_message": []byte("simulated chunk failure")}
 				} else {
+					chunk, _ := ntlv.GetBytes(args, "chunk")
 					if off == 0 {
-						staging[uid] = append([]byte(nil), args["chunk"]...)
+						staging[uid] = append([]byte(nil), chunk...)
 					} else {
 						cur, ok := staging[uid]
 						if !ok || len(cur) != off {
-							res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("invalid_range"), "error_message": []byte("offset mismatch")}
+							res = map[string]any{"ok": []byte("0"), "error_code": []byte("invalid_range"), "error_message": []byte("offset mismatch")}
 							break
 						}
-						staging[uid] = append(cur, args["chunk"]...)
+						staging[uid] = append(cur, chunk...)
 					}
-					if string(args["is_last"]) == "1" {
+					if ntlv.ScalarString(args["is_last"]) == "1" {
 						data := append([]byte(nil), staging[uid]...)
 						delete(staging, uid)
 						files[target] = data
 						sum := sha256.Sum256(data)
 						got := hex.EncodeToString(sum[:])
-						res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("sha256"), "sha256": []byte(got), "checksum": []byte(got)}
+						res = map[string]any{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("sha256"), "sha256": []byte(got), "checksum": []byte(got)}
 					} else {
-						res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target), "received_bytes": []byte(strconv.Itoa(len(staging[uid])))}
+						res = map[string]any{"ok": []byte("1"), "resolved_path": []byte(target), "received_bytes": []byte(strconv.Itoa(len(staging[uid])))}
 					}
 				}
 			}
 		default:
-			res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("invalid_action")}
+			res = map[string]any{"ok": []byte("0"), "error_code": []byte("invalid_action")}
 		}
-		resBytes, _ := ntlv.EncodeLegacyMap(res)
+		resBytes, _ := ntlv.EncodeMap(res)
 		return map[string][]byte{
 			"status":      []byte("ok"),
 			"runtime":     []byte("node"),

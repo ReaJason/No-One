@@ -138,10 +138,8 @@ func PrepareConnectorBundleForChallenge(challenge Challenge) (ConnectorBundle, e
 		}
 		metadata = []byte(className)
 	case RuntimePHP:
-		raw = stripLegacyMuxSections(raw)
 		raw = bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(raw), []byte("<?php")))
 	case RuntimeASP:
-		raw = stripLegacyMuxSections(raw)
 		raw = extractASPCore(raw)
 	}
 	if err != nil {
@@ -176,31 +174,6 @@ func PrepareConnectorBundleForChallenge(challenge Challenge) (ConnectorBundle, e
 		return ConnectorBundle{}, fmt.Errorf("bootstrap: transfer payload exceeds %d bytes", MaxRawBytes)
 	}
 	return bundle, nil
-}
-
-// stripLegacyMuxSections removes any remaining @mux:begin ... @mux:end lines if present
-// while keeping bootstrap independent of internal/assets/prune.go.
-func stripLegacyMuxSections(source []byte) []byte {
-	if !bytes.Contains(source, []byte("@mux:begin")) {
-		return source
-	}
-	lines := strings.Split(string(source), "\n")
-	out := make([]string, 0, len(lines))
-	skipping := false
-	for _, line := range lines {
-		if strings.Contains(line, "@mux:begin") {
-			skipping = true
-			continue
-		}
-		if strings.Contains(line, "@mux:end") {
-			skipping = false
-			continue
-		}
-		if !skipping {
-			out = append(out, line)
-		}
-	}
-	return []byte(strings.Join(out, "\n"))
 }
 
 func extractASPCore(source []byte) []byte {
