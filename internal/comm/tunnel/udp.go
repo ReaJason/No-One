@@ -17,6 +17,7 @@ import (
 )
 
 type UDPConn struct {
+	mgr       *Manager
 	stream    *mux.Stream
 	hopSiteID string
 	policy    *CompiledPolicy
@@ -129,18 +130,26 @@ func (m *Manager) DialUDP(ctx context.Context, hopSiteID string, family uint8, i
 	}
 
 	released = true
-	return &UDPConn{
+	uc := &UDPConn{
+		mgr:       m,
 		stream:    st,
 		hopSiteID: hop.SiteID,
 		policy:    policy,
 		br:        bufio.NewReaderSize(st, 64*1024),
 		bytesIn:   &hs.bytesIn,
 		bytesOut:  &hs.bytesOut,
-		onClose: func() {
-			hs.activeStreams.Add(-1)
-			m.globalActive.Add(-1)
-		},
-	}, nil
+	}
+	uc.onClose = func() {
+		hs.mu.Lock()
+		delete(hs.udpConns, uc)
+		hs.mu.Unlock()
+		hs.activeStreams.Add(-1)
+		m.globalActive.Add(-1)
+	}
+	hs.mu.Lock()
+	hs.udpConns[uc] = struct{}{}
+	hs.mu.Unlock()
+	return uc, nil
 }
 
 func (c *UDPConn) SendDatagram(atyp uint8, addr []byte, port uint16, payload []byte) error {
@@ -153,8 +162,14 @@ func (c *UDPConn) SendDatagram(atyp uint8, addr []byte, port uint16, payload []b
 	default:
 		return &Error{Code: CodeInvalidArgument, Message: fmt.Sprintf("unsupported UDP atyp 0x%02x", atyp)}
 	}
-	if c.policy != nil {
-		if err := c.policy.CheckHostPort(host, port); err != nil {
+	policy := c.policy
+	if c.mgr != nil && c.mgr.provider != nil && c.hopSiteID != "" {
+		if hop, ok := c.mgr.provider.ResolveHop(c.hopSiteID); ok && hop != nil && hop.CompiledPolicy != nil {
+			policy = hop.CompiledPolicy
+		}
+	}
+	if policy != nil {
+		if err := policy.CheckHostPort(host, port); err != nil {
 			return err
 		}
 	}

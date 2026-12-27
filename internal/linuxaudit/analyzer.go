@@ -13,6 +13,8 @@ import (
 	"noone/internal/comm/ntlv"
 )
 
+const maxDecompressedAuditBytes = 32 * 1024 * 1024
+
 func severityRank(sev string) int {
 	switch sev {
 	case RiskCritical:
@@ -201,10 +203,13 @@ func DecodeResponseData(data map[string]any, fallbackDurationMS int64) (*AuditRe
 		if err != nil {
 			return nil, &Error{Code: "decode_failed", Message: "invalid gzip stream: " + err.Error()}
 		}
-		unpacked, err := io.ReadAll(io.LimitReader(gr, 32*1024*1024))
+		unpacked, err := io.ReadAll(io.LimitReader(gr, maxDecompressedAuditBytes+1))
 		_ = gr.Close()
 		if err != nil {
 			return nil, &Error{Code: "decode_failed", Message: "gzip read failed: " + err.Error()}
+		}
+		if len(unpacked) > maxDecompressedAuditBytes {
+			return nil, &Error{Code: "payload_too_large", Message: "decompressed linux.priv_audit payload exceeds 32 MiB limit"}
 		}
 		rawBytes = unpacked
 	default:

@@ -177,7 +177,9 @@ readLoop:
 				}
 			}
 		case "resize":
-			_ = s.app.ResizeTerminalPTY(ctx, app.AdminActor(), siteID, ptySess.ID, msg.Cols, msg.Rows)
+			if msg.Cols > 0 && msg.Rows > 0 {
+				_ = ptySess.Resize(msg.Cols, msg.Rows)
+			}
 		case "signal":
 			_ = ptySess.SendSignal(msg.Signal, msg.SignalName)
 		case "close":

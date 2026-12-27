@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -18,6 +20,7 @@ import (
 	"noone/internal/fsmanager"
 	"noone/internal/httpdownload"
 	"noone/internal/httprepeater"
+	"noone/internal/opsec"
 	"noone/internal/portscan"
 	"noone/internal/procnet"
 	"noone/internal/recon"
@@ -39,6 +42,13 @@ type reverseTunnelManageArgs struct {
 	LocalTargetHost string `json:"local_target_host,omitempty" jsonschema:"Operator-side destination host forwarded through the site session (required for create)"`
 	LocalTargetPort int    `json:"local_target_port,omitempty" jsonschema:"Operator-side destination TCP port (1-65535, required for create)"`
 	Enabled         *bool  `json:"enabled,omitempty" jsonschema:"Whether the reverse tunnel starts automatically (default true on create)"`
+}
+
+func (a reverseTunnelManageArgs) opsecOperationID() string {
+	if strings.EqualFold(strings.TrimSpace(a.Action), "list") {
+		return ""
+	}
+	return opsec.OperationReverseTunnel
 }
 
 type listSnapshotsArgs struct {
@@ -951,7 +961,35 @@ func (s *Server) targetToolkitTools() []ToolSpec {
 	}
 }
 
+func mcpProxyChainErrorCode(err error) string {
+	code := "mcp_proxy_site_unauthorized"
+	var coded interface{ ErrorCode() string }
+	if errors.As(err, &coded) {
+		if errCode := strings.TrimSpace(coded.ErrorCode()); errCode != "" {
+			code = errCode
+		}
+	}
+	return code
+}
+
 func (s *Server) reverseTunnelTools() []ToolSpec {
+	if s != nil && s.app != nil {
+		s.app.SetProtectedControlPlanePortProvider("mcp", func() []int {
+			st := s.Status()
+			if !st.Running {
+				return nil
+			}
+			_, portStr, err := net.SplitHostPort(strings.TrimSpace(st.Address))
+			if err != nil {
+				return nil
+			}
+			port, err := strconv.Atoi(portStr)
+			if err != nil || port < 1 || port > 65535 {
+				return nil
+			}
+			return []int{port}
+		})
+	}
 	return []ToolSpec{
 		newToolSpec(
 			"reverse_tunnel_manage",
@@ -970,15 +1008,26 @@ func (s *Server) reverseTunnelTools() []ToolSpec {
 					if err != nil {
 						return errToolResult(err), nil, nil
 					}
-					anyItems, err := toAnySliceChecked(items)
+					filtered := items[:0]
+					for _, item := range items {
+						if s.app.VerifyMCPProxyChainPermission(ctx, item.SiteID) == nil {
+							filtered = append(filtered, item)
+						}
+					}
+					anyItems, err := toAnySliceChecked(filtered)
 					if err != nil {
 						return errToolResult(fmt.Errorf("marshal tool output: %w", err)), nil, nil
 					}
 					return nil, map[string]any{"reverse_tunnels": anyItems}, nil
 				case "create":
+					siteID := strings.TrimSpace(args.SiteID)
+					if permErr := s.app.VerifyMCPProxyChainPermission(ctx, siteID); permErr != nil {
+						s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.reverse_tunnel_manage", siteID, "", mcpProxyChainErrorCode(permErr))
+						return errToolResult(permErr), nil, nil
+					}
 					created, err := s.app.CreateReverseTunnel(ctx, actor, app.ReverseTunnelInput{
 						Name:            args.Name,
-						SiteID:          args.SiteID,
+						SiteID:          siteID,
 						RemoteBindHost:  args.RemoteBindHost,
 						RemoteBindPort:  args.RemoteBindPort,
 						LocalTargetHost: args.LocalTargetHost,
@@ -993,34 +1042,48 @@ func (s *Server) reverseTunnelTools() []ToolSpec {
 						return errToolResult(fmt.Errorf("marshal tool output: %w", err)), nil, nil
 					}
 					return nil, map[string]any{"reverse_tunnel": m}, nil
-				case "start":
-					started, err := s.app.StartReverseTunnel(ctx, actor, args.ID)
-					if err != nil {
-						return errToolResult(err), nil, nil
+				case "start", "stop", "delete":
+					rtID := strings.TrimSpace(args.ID)
+					rt, err := s.app.GetReverseTunnel(ctx, rtID)
+					if err != nil || rt == nil {
+						s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.reverse_tunnel_manage", "", rtID, "access_denied")
+						return errToolResult(app.ErrAccessDenied), nil, nil
 					}
-					m, err := toMapChecked(started)
-					if err != nil {
-						return errToolResult(fmt.Errorf("marshal tool output: %w", err)), nil, nil
+					if permErr := s.app.VerifyMCPProxyChainPermission(ctx, rt.SiteID); permErr != nil {
+						s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.reverse_tunnel_manage", rt.SiteID, rtID, mcpProxyChainErrorCode(permErr))
+						return errToolResult(permErr), nil, nil
 					}
-					return nil, map[string]any{"reverse_tunnel": m}, nil
-				case "stop":
-					stopped, err := s.app.StopReverseTunnel(ctx, actor, args.ID)
-					if err != nil {
-						return errToolResult(err), nil, nil
+					switch action {
+					case "start":
+						started, err := s.app.StartReverseTunnel(ctx, actor, rtID)
+						if err != nil {
+							return errToolResult(err), nil, nil
+						}
+						m, err := toMapChecked(started)
+						if err != nil {
+							return errToolResult(fmt.Errorf("marshal tool output: %w", err)), nil, nil
+						}
+						return nil, map[string]any{"reverse_tunnel": m}, nil
+					case "stop":
+						stopped, err := s.app.StopReverseTunnel(ctx, actor, rtID)
+						if err != nil {
+							return errToolResult(err), nil, nil
+						}
+						m, err := toMapChecked(stopped)
+						if err != nil {
+							return errToolResult(fmt.Errorf("marshal tool output: %w", err)), nil, nil
+						}
+						return nil, map[string]any{"reverse_tunnel": m}, nil
+					case "delete":
+						if err := s.app.DeleteReverseTunnel(ctx, actor, rtID); err != nil {
+							return errToolResult(err), nil, nil
+						}
+						return nil, map[string]any{"ok": true, "deleted": true}, nil
 					}
-					m, err := toMapChecked(stopped)
-					if err != nil {
-						return errToolResult(fmt.Errorf("marshal tool output: %w", err)), nil, nil
-					}
-					return nil, map[string]any{"reverse_tunnel": m}, nil
-				case "delete":
-					if err := s.app.DeleteReverseTunnel(ctx, actor, args.ID); err != nil {
-						return errToolResult(err), nil, nil
-					}
-					return nil, map[string]any{"ok": true, "deleted": true}, nil
 				default:
 					return errToolResult(fmt.Errorf("%w: action must be list, create, start, stop, or delete", app.ErrInvalidInput)), nil, nil
 				}
+				return errToolResult(fmt.Errorf("%w: action must be list, create, start, stop, or delete", app.ErrInvalidInput)), nil, nil
 			},
 		),
 	}

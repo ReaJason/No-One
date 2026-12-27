@@ -94,8 +94,7 @@ func TestPhase3Security_OpenTerminalPTYOpsecGateBoundaries(t *testing.T) {
 					}
 					ptyStreamOpens.Add(1)
 					go func(stream *mux.Stream) {
-						_, _ = stream.Write([]byte{cmdexec.PtySubReady})
-						_, _ = stream.Write([]byte(`{"pty_mode":"pty","pid":4242,"shell":"/bin/sh","cols":80,"rows":24}`))
+						_, _ = stream.Write(append([]byte{cmdexec.PtySubReady}, []byte(`{"pty_mode":"pty","pid":4242,"shell":"/bin/sh","cols":80,"rows":24}`)...))
 						buf := make([]byte, 512)
 						for {
 							n, rErr := stream.Read(buf)

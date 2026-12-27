@@ -256,3 +256,107 @@ func TestAuditClientNNEPIntegrationAndGzip(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeResponseDataOversizedGzipReturnsPayloadTooLarge(t *testing.T) {
+	var buf bytes.Buffer
+	gw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		t.Fatalf("gzip.NewWriterLevel: %v", err)
+	}
+	chunk := bytes.Repeat([]byte{'a'}, 64*1024)
+	remaining := maxDecompressedAuditBytes + 1
+	for remaining > 0 {
+		n := min(remaining, len(chunk))
+		if _, err := gw.Write(chunk[:n]); err != nil {
+			t.Fatalf("gzip write: %v", err)
+		}
+		remaining -= n
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+
+	_, err = DecodeResponseData(map[string]any{
+		"ok": "1",
+		"z":  "g",
+		"d":  buf.Bytes(),
+	}, 10)
+	if err == nil {
+		t.Fatal("expected payload_too_large error for >32 MiB gzip payload")
+	}
+	var ae *Error
+	if !errors.As(err, &ae) || ae.Code != "payload_too_large" {
+		t.Fatalf("got error %v, want *Error with Code=payload_too_large", err)
+	}
+}
+
+func TestIsGTFOBinVersionedInterpreterMatching(t *testing.T) {
+	trueCases := []string{
+		"/usr/bin/python3",
+		"/usr/bin/python3.11",
+		"/usr/bin/python3.12",
+		"/usr/bin/php8.2",
+		"/usr/bin/lua5.4",
+		"/usr/bin/perl5.36",
+		"/usr/bin/node20",
+		"/usr/bin/node-20",
+		"/usr/bin/lua.5",
+	}
+	for _, p := range trueCases {
+		if !IsGTFOBin(p) {
+			t.Errorf("IsGTFOBin(%q) = false, want true", p)
+		}
+	}
+
+	falseCases := []string{
+		"/usr/bin/node_exporter",
+		"/usr/bin/nodetool",
+		"/usr/bin/luac",
+		"/usr/bin/phpize",
+		"/usr/bin/rubyfmt",
+		"/usr/bin/node-exporter",
+		"/usr/bin/php.ini",
+	}
+	for _, p := range falseCases {
+		if IsGTFOBin(p) {
+			t.Errorf("IsGTFOBin(%q) = true, want false", p)
+		}
+	}
+}
+
+func TestAnalyzeSuidSudoCommentsAliasesAndNoAuthenticate(t *testing.T) {
+	sudoers := strings.Join([]string{
+		"# Full comment with NOPASSWD: ALL",
+		"root ALL=(ALL:ALL) ALL # NOPASSWD: ALL",
+		"alice ALL=(root) /usr/bin/id # NOPASSWD: ALL",
+		"Defaults authenticate # !authenticate",
+		"Cmnd_Alias NOPASSWD_CMDS = /usr/bin/systemctl restart app",
+		"cmnd_alias\tALL_OPS = (ALL) ALL",
+		"User_Alias NOPASSWD_USERS = alice",
+		"Runas_Alias NOPASSWD_RUNAS = root",
+		"Host_Alias NOPASSWD_HOSTS = ALL",
+		"Defaults !authenticate # allow passwordless sudo",
+		`Defaults env_keep += "LD_PRELOAD#keep" # trailing comment`,
+	}, "\n")
+
+	res, findings := AnalyzeSuidSudo(&RawSuidSudoPayload{
+		SudoersRaw: sudoers,
+	})
+	if res == nil {
+		t.Fatal("AnalyzeSuidSudo returned nil")
+	}
+	if len(res.RiskySudoRules) != 2 {
+		t.Fatalf("expected 2 risky sudo rules, got %d: %+v", len(res.RiskySudoRules), res.RiskySudoRules)
+	}
+	first := res.RiskySudoRules[0]
+	if !first.NoPasswd || first.RawLine != "Defaults !authenticate" {
+		t.Fatalf("unexpected first rule: %+v", first)
+	}
+	second := res.RiskySudoRules[1]
+	if !slices.Equal(second.EnvKeep, []string{"LD_PRELOAD"}) || second.RawLine != `Defaults env_keep += "LD_PRELOAD#keep"` {
+		t.Fatalf("unexpected second rule: %+v", second)
+	}
+	if len(findings) != 2 || findings[0].Severity != RiskHigh || findings[1].Severity != RiskHigh {
+		t.Fatalf("unexpected findings: %+v", findings)
+	}
+}

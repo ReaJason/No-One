@@ -20,6 +20,7 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
+import { pushToast } from '@/components/ui/toast';
 import { useI18n } from '@/lib/i18n';
 import { bytesToBase64, type JavaTargetEnv } from '@/lib/javaExecHelpers';
 import type { JavaExecEnvelope, JavaFFMCallArg } from '@/types';
@@ -37,6 +38,7 @@ interface Props {
 
 const FFM_TYPES = ['cstr', 'i32', 'u32', 'i64', 'u64', 'i16', 'i8', 'f32', 'f64', 'ptr', 'bool'];
 const FFM_RET_TYPES = ['i32', 'void', 'i64', 'u32', 'u64', 'cstr', 'ptr', 'f32', 'f64', 'bool'];
+const MAX_INLINE_SO_BYTES = 4 * 1024 * 1024;
 
 function flagValue(raw: unknown): boolean {
   return raw === true || raw === '1' || raw === 'true';
@@ -85,8 +87,13 @@ export const JavaExecFfmPanel: React.FC<Props> = ({
   useEffect(() => {
     mountedRef.current = true;
     siteGenRef.current += 1;
+    activeOpsRef.current = 0;
+    setBusy(false);
     setFfmProbe(null);
     setOutput(null);
+    setLibId('');
+    setMemfdSoB64('');
+    setMemfdFileLabel('');
     return () => {
       mountedRef.current = false;
       siteGenRef.current += 1;
@@ -186,6 +193,17 @@ export const JavaExecFfmPanel: React.FC<Props> = ({
 
   const handleLoadSoFile = async (file: File) => {
     if (controlsDisabled) return;
+    if (file.size > MAX_INLINE_SO_BYTES) {
+      pushToast(
+        t('je.inline_file_too_large', {
+          max: formatBytes(MAX_INLINE_SO_BYTES),
+          size: formatBytes(file.size),
+        }),
+        'error',
+        4500
+      );
+      return;
+    }
     const buf = new Uint8Array(await file.arrayBuffer());
     if (!mountedRef.current) return;
     setMemfdSoB64(bytesToBase64(buf));
@@ -385,15 +403,18 @@ export const JavaExecFfmPanel: React.FC<Props> = ({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="flex items-center gap-2 text-xs text-foreground">
+          <Field orientation="horizontal" className="w-auto">
             <Switch
+              id="ffm-capture-errno-switch"
               checked={captureErrno}
               onCheckedChange={setCaptureErrno}
               disabled={controlsDisabled}
               data-testid="ffm-capture-errno-switch"
             />
-            <span>{t('je.ffm_capture_errno')}</span>
-          </label>
+            <FieldLabel htmlFor="ffm-capture-errno-switch" className="font-normal">
+              {t('je.ffm_capture_errno')}
+            </FieldLabel>
+          </Field>
           <Button
             type="button"
             size="sm"

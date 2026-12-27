@@ -28,6 +28,7 @@ type ptySessionRuntime struct {
 	pid       atomic.Int64
 	shell     atomic.Value
 	closed    atomic.Bool
+	closedCh  chan struct{}
 	writeMu   sync.Mutex
 }
 
@@ -46,6 +47,9 @@ func (r *ptySessionRuntime) writeFrame(frame []byte) error {
 
 func (r *ptySessionRuntime) close() {
 	if r.closed.CompareAndSwap(false, true) {
+		if r.closedCh != nil {
+			close(r.closedCh)
+		}
 		_ = r.stream.Close()
 	}
 }
@@ -56,6 +60,7 @@ type TerminalPTYSession struct {
 	service *Service
 	runtime *ptySessionRuntime
 	events  chan cmdexec.PTYMessage
+	closeCh chan struct{}
 	done    chan struct{}
 	once    sync.Once
 }
@@ -98,6 +103,9 @@ func (p *TerminalPTYSession) SendSignal(sig int, name string) error {
 
 func (p *TerminalPTYSession) Close() error {
 	p.once.Do(func() {
+		if p.closeCh != nil {
+			close(p.closeCh)
+		}
 		p.service.unregisterPTYSession(p.ID)
 		p.runtime.close()
 	})
@@ -309,6 +317,7 @@ func (s *Service) OpenTerminalPTY(ctx context.Context, actor Actor, siteID strin
 		siteID:    resolved.Site.ID,
 		stream:    st,
 		createdAt: nowRFC3339(),
+		closedCh:  make(chan struct{}),
 	}
 	rt.cols.Store(uint32(norm.Cols))
 	rt.rows.Store(uint32(norm.Rows))
@@ -322,6 +331,7 @@ func (s *Service) OpenTerminalPTY(ctx context.Context, actor Actor, siteID strin
 		service: s,
 		runtime: rt,
 		events:  make(chan cmdexec.PTYMessage, 128),
+		closeCh: make(chan struct{}),
 		done:    make(chan struct{}),
 	}
 
@@ -383,6 +393,10 @@ func (s *Service) OpenTerminalPTY(ctx context.Context, actor Actor, siteID strin
 				}
 				select {
 				case ptySess.events <- msg:
+				case <-ptySess.closeCh:
+					return io.EOF
+				case <-rt.closedCh:
+					return io.EOF
 				case <-ptySess.done:
 					return io.EOF
 				}

@@ -39,14 +39,74 @@ var gtfoBins = map[string]bool{
 
 var reEnvKeepPreload = regexp.MustCompile(`(?i)env_keep\s*\+?=.*(LD_PRELOAD|LD_LIBRARY_PATH)`)
 
+func isASCIIDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+func hasVersionedSuffix(rest string) bool {
+	if rest == "" {
+		return true
+	}
+	if isASCIIDigit(rest[0]) {
+		return true
+	}
+	return len(rest) >= 2 && (rest[0] == '.' || rest[0] == '-') && isASCIIDigit(rest[1])
+}
+
 func IsGTFOBin(binaryPath string) bool {
 	base := strings.ToLower(path.Base(strings.TrimSpace(binaryPath)))
 	if gtfoBins[base] {
 		return true
 	}
-	// Match versioned interpreters like python3.11, perl5.36, php8.2
 	for _, prefix := range []string{"python", "perl", "ruby", "php", "lua", "node"} {
-		if strings.HasPrefix(base, prefix) {
+		rest, ok := strings.CutPrefix(base, prefix)
+		if !ok {
+			continue
+		}
+		if hasVersionedSuffix(rest) {
+			return true
+		}
+	}
+	return false
+}
+
+func stripUnquotedSudoersComment(line string) string {
+	var quote byte
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' {
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '#' {
+			return strings.TrimSpace(line[:i])
+		}
+	}
+	return strings.TrimSpace(line)
+}
+
+func isSudoersAliasLine(upper string) bool {
+	for _, prefix := range []string{"USER_ALIAS", "RUNAS_ALIAS", "HOST_ALIAS", "CMND_ALIAS"} {
+		rest, ok := strings.CutPrefix(upper, prefix)
+		if !ok || rest == "" {
+			continue
+		}
+		if rest[0] == ' ' || rest[0] == '\t' {
 			return true
 		}
 	}
@@ -139,12 +199,15 @@ func AnalyzeSuidSudo(raw *RawSuidSudoPayload) (*SuidSudoAnalysis, []Finding) {
 
 	inspectSudoers := func(srcPath, content string) {
 		for line := range strings.SplitSeq(content, "\n") {
-			trimmed := strings.TrimSpace(line)
-			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			trimmed := stripUnquotedSudoersComment(line)
+			if trimmed == "" {
 				continue
 			}
 			upper := strings.ToUpper(trimmed)
-			noPasswd := strings.Contains(upper, "NOPASSWD")
+			if isSudoersAliasLine(upper) {
+				continue
+			}
+			noPasswd := strings.Contains(upper, "NOPASSWD") || strings.Contains(upper, "!AUTHENTICATE")
 			allCmd := strings.Contains(upper, "(ALL") && strings.Contains(upper, "ALL")
 			var envKeep []string
 			if reEnvKeepPreload.MatchString(trimmed) {

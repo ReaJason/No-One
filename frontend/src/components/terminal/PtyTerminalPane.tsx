@@ -11,6 +11,7 @@ import {
 import { api, formatErrorHint } from '@/api';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
@@ -44,20 +45,25 @@ function encodeUtf8Base64(text: string): string {
   return btoa(binary);
 }
 
-function decodeBase64Utf8(b64: string): string {
+function decodeBase64Utf8(b64: string, decoder: TextDecoder): string {
   const binary = atob(b64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
-  return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  return decoder.decode(bytes, { stream: true });
 }
 
-function stripAnsiSequences(raw: string): string {
+function stripAnsiSequences(raw: string): { cleaned: string; pending: string } {
   let out = '';
+  let pending = '';
   for (let i = 0; i < raw.length; i++) {
     const ch = raw.charCodeAt(i);
-    if (ch === 0x1b && i + 1 < raw.length) {
+    if (ch === 0x1b) {
+      if (i + 1 >= raw.length) {
+        pending = raw.slice(i);
+        break;
+      }
       const next = raw.charCodeAt(i + 1);
       if (next === 0x5b) {
         // CSI sequence: ESC [ ... final byte 0x40..0x7e
@@ -65,23 +71,68 @@ function stripAnsiSequences(raw: string): string {
         while (j < raw.length && (raw.charCodeAt(j) < 0x40 || raw.charCodeAt(j) > 0x7e)) {
           j++;
         }
+        if (j >= raw.length) {
+          if (raw.length - i <= 256) {
+            pending = raw.slice(i);
+            break;
+          }
+          i = j;
+          continue;
+        }
         i = j;
         continue;
       }
       if (next === 0x5d) {
         // OSC sequence: ESC ] ... BEL or ST (ESC \)
         let j = i + 2;
+        let terminated = false;
         while (j < raw.length) {
           const c = raw.charCodeAt(j);
-          if (c === 0x07) break;
-          if (c === 0x1b && j + 1 < raw.length && raw.charCodeAt(j + 1) === 0x5c) {
-            j++;
+          if (c === 0x07) {
+            terminated = true;
             break;
+          }
+          if (c === 0x1b) {
+            if (j + 1 >= raw.length) {
+              break;
+            }
+            if (raw.charCodeAt(j + 1) === 0x5c) {
+              j++;
+              terminated = true;
+              break;
+            }
           }
           j++;
         }
+        if (!terminated) {
+          if (raw.length - i <= 512) {
+            pending = raw.slice(i);
+            break;
+          }
+          i = j;
+          continue;
+        }
         i = j;
         continue;
+      }
+      if (next >= 0x20 && next <= 0x2f) {
+        // nF sequence: ESC + intermediate bytes (0x20..0x2f) + final byte (0x30..0x7e)
+        let j = i + 2;
+        while (j < raw.length && raw.charCodeAt(j) >= 0x20 && raw.charCodeAt(j) <= 0x2f) {
+          j++;
+        }
+        if (j >= raw.length) {
+          if (raw.length - i <= 32) {
+            pending = raw.slice(i);
+            break;
+          }
+          i = j;
+          continue;
+        }
+        if (raw.charCodeAt(j) >= 0x30 && raw.charCodeAt(j) <= 0x7e) {
+          i = j;
+          continue;
+        }
       }
       if (next >= 0x40 && next <= 0x5f) {
         i += 1;
@@ -93,11 +144,10 @@ function stripAnsiSequences(raw: string): string {
     }
     out += raw[i];
   }
-  return out;
+  return { cleaned: out, pending };
 }
 
-function appendTerminalChunk(prev: string, chunk: string): string {
-  const cleaned = stripAnsiSequences(chunk);
+function appendBufferText(prev: string, cleaned: string): string {
   if (!cleaned) return prev;
   const combined = prev + cleaned;
   if (combined.length <= MAX_PTY_BUFFER_CHARS) return combined;
@@ -176,6 +226,18 @@ export const PtyTerminalPane: React.FC<Props> = ({
   const readyReceivedRef = useRef(false);
   const siteIdRef = useRef(siteId);
   siteIdRef.current = siteId;
+  const mountedRef = useRef(true);
+  const connGenRef = useRef(0);
+  const decoderRef = useRef<TextDecoder>(new TextDecoder('utf-8', { fatal: false }));
+  const pendingAnsiRef = useRef('');
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      connGenRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     if (!opsecEnabled) {
@@ -183,7 +245,7 @@ export const PtyTerminalPane: React.FC<Props> = ({
     }
   }, [opsecEnabled]);
 
-  const closeCurrentSocket = useCallback(async (sendRestClose: boolean) => {
+  const closeCurrentSocket = useCallback(async (sendRestClose: boolean, targetSiteId?: string) => {
     const ws = wsRef.current;
     wsRef.current = null;
     if (ws) {
@@ -198,9 +260,10 @@ export const PtyTerminalPane: React.FC<Props> = ({
     }
     const activePtyId = ptyIdRef.current;
     ptyIdRef.current = '';
-    if (sendRestClose && activePtyId) {
+    const resolvedSiteId = targetSiteId ?? siteIdRef.current;
+    if (sendRestClose && activePtyId && resolvedSiteId) {
       try {
-        await api.closeTerminalPty(siteIdRef.current, activePtyId);
+        await api.closeTerminalPty(resolvedSiteId, activePtyId);
       } catch {
         // ignore best-effort REST close
       }
@@ -208,8 +271,22 @@ export const PtyTerminalPane: React.FC<Props> = ({
   }, []);
 
   useEffect(() => {
+    const activeSiteId = siteId;
+    connGenRef.current += 1;
+    readyReceivedRef.current = false;
+    decoderRef.current = new TextDecoder('utf-8', { fatal: false });
+    pendingAnsiRef.current = '';
+    setBuffer('');
+    setExitCode(null);
+    setErrorMsg('');
+    setPtyId('');
+    setPtyMode('');
+    setPtyPid(null);
+    setPtyShell('');
+    setConnState('disconnected');
     return () => {
-      void closeCurrentSocket(true);
+      connGenRef.current += 1;
+      void closeCurrentSocket(true, activeSiteId);
     };
   }, [siteId, closeCurrentSocket]);
 
@@ -240,6 +317,7 @@ export const PtyTerminalPane: React.FC<Props> = ({
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'resize', cols: dims.cols, rows: dims.rows }));
+      return;
     }
     if (ptyId) {
       const timer = window.setTimeout(() => {
@@ -277,8 +355,14 @@ export const PtyTerminalPane: React.FC<Props> = ({
         setErrorMsg('');
         return;
       }
-      await closeCurrentSocket(true);
+      const gen = ++connGenRef.current;
+      const connectSiteId = siteId;
+      await closeCurrentSocket(true, connectSiteId);
+      if (!mountedRef.current || connGenRef.current !== gen) return;
+
       readyReceivedRef.current = false;
+      decoderRef.current = new TextDecoder('utf-8', { fatal: false });
+      pendingAnsiRef.current = '';
       setOpsecBlocked(false);
       setConnState('connecting');
       setErrorMsg('');
@@ -286,8 +370,9 @@ export const PtyTerminalPane: React.FC<Props> = ({
       setPtyId('');
       setPtyMode('');
       setPtyPid(null);
+      setPtyShell('');
 
-      const url = api.terminalPtyWebSocketURL(siteId, {
+      const url = api.terminalPtyWebSocketURL(connectSiteId, {
         cols: dims.cols,
         rows: dims.rows,
         shell,
@@ -298,12 +383,30 @@ export const PtyTerminalPane: React.FC<Props> = ({
       const ws = new WebSocket(url);
       wsRef.current = ws;
 
+      const isStale = () =>
+        !mountedRef.current || connGenRef.current !== gen || wsRef.current !== ws;
+
       ws.onopen = () => {
+        if (isStale()) {
+          try {
+            ws.close();
+          } catch {
+            // ignore stale socket close errors
+          }
+          return;
+        }
         terminalBoxRef.current?.focus();
       };
 
       ws.onmessage = (ev) => {
-        if (wsRef.current !== ws) return;
+        if (isStale()) {
+          try {
+            ws.close();
+          } catch {
+            // ignore stale socket close errors
+          }
+          return;
+        }
         try {
           const msg = JSON.parse(String(ev.data)) as PTYMessage;
           switch (msg.type) {
@@ -320,17 +423,32 @@ export const PtyTerminalPane: React.FC<Props> = ({
               terminalBoxRef.current?.focus();
               break;
             case 'output': {
-              const text = msg.data_b64 ? decodeBase64Utf8(msg.data_b64) : msg.data || '';
+              const text = msg.data_b64
+                ? decodeBase64Utf8(msg.data_b64, decoderRef.current)
+                : msg.data || '';
               if (text) {
-                setBuffer((prev) => appendTerminalChunk(prev, text));
+                const { cleaned, pending } = stripAnsiSequences(pendingAnsiRef.current + text);
+                pendingAnsiRef.current = pending;
+                if (cleaned) {
+                  setBuffer((prev) => appendBufferText(prev, cleaned));
+                }
               }
               break;
             }
-            case 'exit':
+            case 'exit': {
+              const tail = decoderRef.current.decode();
+              if (tail) {
+                const { cleaned } = stripAnsiSequences(pendingAnsiRef.current + tail);
+                if (cleaned) {
+                  setBuffer((prev) => appendBufferText(prev, cleaned));
+                }
+              }
+              pendingAnsiRef.current = '';
               setExitCode(msg.exit_code ?? 0);
               setConnState('exited');
               ptyIdRef.current = '';
               break;
+            }
             case 'error':
               if (msg.error_code === 'opsec_blocked') {
                 notifyOpsecStatusChanged(true);
@@ -354,13 +472,14 @@ export const PtyTerminalPane: React.FC<Props> = ({
       };
 
       ws.onerror = () => {
-        if (wsRef.current !== ws) return;
+        if (isStale()) return;
         setConnState('error');
         setErrorMsg((prev) => prev || t('term.pty_ws_error'));
         if (!readyReceivedRef.current) {
           void api
             .getOpsecStatus()
             .then((status) => {
+              if (!mountedRef.current || connGenRef.current !== gen) return;
               if (status.enabled) {
                 notifyOpsecStatusChanged(true);
                 setOpsecBlocked(true);
@@ -375,9 +494,17 @@ export const PtyTerminalPane: React.FC<Props> = ({
       };
 
       ws.onclose = () => {
-        if (wsRef.current !== ws) return;
+        if (isStale()) return;
         wsRef.current = null;
         ptyIdRef.current = '';
+        const tail = decoderRef.current.decode();
+        if (tail) {
+          const { cleaned } = stripAnsiSequences(pendingAnsiRef.current + tail);
+          if (cleaned) {
+            setBuffer((prev) => appendBufferText(prev, cleaned));
+          }
+        }
+        pendingAnsiRef.current = '';
         setConnState((prev) =>
           prev === 'connecting' || prev === 'connected' ? 'disconnected' : prev
         );
@@ -401,6 +528,7 @@ export const PtyTerminalPane: React.FC<Props> = ({
   const handleDisableOpsecAndConnect = useCallback(async () => {
     if (!onDisableOpsec) return;
     const disabledOk = await onDisableOpsec();
+    if (!mountedRef.current) return;
     if (disabledOk) {
       setOpsecBlocked(false);
       await connect({ skipOpsecCheck: true });
@@ -408,9 +536,12 @@ export const PtyTerminalPane: React.FC<Props> = ({
   }, [connect, onDisableOpsec]);
 
   const disconnect = useCallback(async () => {
-    await closeCurrentSocket(true);
+    connGenRef.current += 1;
+    await closeCurrentSocket(true, siteId);
+    if (!mountedRef.current) return;
+    pendingAnsiRef.current = '';
     setConnState('disconnected');
-  }, [closeCurrentSocket]);
+  }, [closeCurrentSocket, siteId]);
 
   const connected = connState === 'connected';
   const connecting = connState === 'connecting';
@@ -456,15 +587,21 @@ export const PtyTerminalPane: React.FC<Props> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <label className="flex items-center gap-2 text-2xs text-muted-foreground">
+          <Field orientation="horizontal" className="w-auto">
             <Switch
+              id="pty-pipe-fallback-switch"
               checked={allowPipeFallback}
               disabled={disabled || connected || connecting}
               onCheckedChange={setAllowPipeFallback}
               data-testid="pty-pipe-fallback-switch"
             />
-            <span>{t('term.pty_allow_pipe_fallback')}</span>
-          </label>
+            <FieldLabel
+              htmlFor="pty-pipe-fallback-switch"
+              className="text-2xs font-normal text-muted-foreground"
+            >
+              {t('term.pty_allow_pipe_fallback')}
+            </FieldLabel>
+          </Field>
 
           {connected || connecting ? (
             <Button
@@ -514,7 +651,10 @@ export const PtyTerminalPane: React.FC<Props> = ({
             variant="outline"
             data-testid="pty-clear-btn"
             disabled={!buffer}
-            onClick={() => setBuffer('')}
+            onClick={() => {
+              pendingAnsiRef.current = '';
+              setBuffer('');
+            }}
           >
             <HugeiconsIcon icon={EraserIcon} strokeWidth={2} data-icon="inline-start" />
             <span>{t('term.clear')}</span>
@@ -572,6 +712,11 @@ export const PtyTerminalPane: React.FC<Props> = ({
         data-testid="pty-terminal-surface"
         className="flex min-h-0 flex-1 flex-col rounded-xl border border-border bg-card outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
         onKeyDown={(e) => {
+          if ((e.key === 'Escape' && e.shiftKey) || e.key === 'F6') {
+            e.preventDefault();
+            terminalBoxRef.current?.blur();
+            return;
+          }
           if (!connected) return;
           const bytes = keyEventToTerminalBytes(e);
           if (bytes !== null) {

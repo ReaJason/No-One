@@ -148,6 +148,7 @@ type hopState struct {
 
 	mu         sync.Mutex
 	conns      map[*Conn]struct{}
+	udpConns   map[*UDPConn]struct{}
 	evictIDSeq uint64
 	evictCbs   map[uint64]func()
 }
@@ -155,6 +156,7 @@ type hopState struct {
 func newHopState() *hopState {
 	hs := &hopState{
 		conns:    make(map[*Conn]struct{}),
+		udpConns: make(map[*UDPConn]struct{}),
 		evictCbs: make(map[uint64]func()),
 	}
 	hs.carrierMode.Store(handshake.TransportUnaryHTTP)
@@ -319,9 +321,16 @@ func (m *Manager) InvalidateHop(hopSiteID string) {
 	for c := range hs.conns {
 		conns = append(conns, c)
 	}
+	udpConns := make([]*UDPConn, 0, len(hs.udpConns))
+	for uc := range hs.udpConns {
+		udpConns = append(udpConns, uc)
+	}
 	hs.mu.Unlock()
 	for _, c := range conns {
 		_ = c.Abort(mux.ResetCodeRouteInvalidated, "hop route invalidated")
+	}
+	for _, uc := range udpConns {
+		_ = uc.Close()
 	}
 }
 
@@ -331,7 +340,7 @@ func (m *Manager) RemoveHop(hopSiteID string) {
 	m.hopMu.Lock()
 	if hs, ok := m.hops[hopSiteID]; ok && hs.activeStreams.Load() == 0 {
 		hs.mu.Lock()
-		noCbs := len(hs.evictCbs) == 0 && len(hs.conns) == 0
+		noCbs := len(hs.evictCbs) == 0 && len(hs.conns) == 0 && len(hs.udpConns) == 0
 		hs.mu.Unlock()
 		if noCbs {
 			delete(m.hops, hopSiteID)

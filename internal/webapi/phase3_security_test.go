@@ -7,8 +7,10 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +27,7 @@ import (
 	"noone/internal/comm/sessiontest"
 	"noone/internal/linuxaudit"
 	"noone/internal/mcpserver"
+	"noone/internal/store"
 )
 
 type mcpBearerRT struct {
@@ -544,4 +547,267 @@ func TestPhase3Security_JavaPrivOSGateAndLinuxAuditFullVisibilityAndReverseBindC
 		t.Fatalf("expected error starting conflicting reverse tunnel, got status=%d body=%s", startConflict.Code, startConflict.Body.String())
 	}
 	t.Logf("Duplicate reverse bind start conflict response: status=%d body=%s", startConflict.Code, startConflict.Body.String())
+}
+
+func TestPhase3Security_ReverseTunnelControlPlanePortProtectionAndLocalHostValidation(t *testing.T) {
+	ctx := context.Background()
+	srv, svc, token := newTestServer(t)
+	srv.SetAPIURL("http://127.0.0.1:19876")
+	h := srv.Handler()
+
+	sendJSON := func(method, path string, body any) *httptest.ResponseRecorder {
+		var raw []byte
+		if body != nil {
+			raw, _ = json.Marshal(body)
+		}
+		req := httptest.NewRequest(method, "http://127.0.0.1:19876"+path, bytes.NewReader(raw))
+		req.Header.Set("X-NoOne-Token", token)
+		req.Header.Set("Origin", "mygo://localhost")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:     "RTun-SelfPort-Site",
+		Runtime:  "java",
+		Endpoint: "http://127.0.0.1:1/rtun",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Reject malformed local_target_host.
+	badHostRec := sendJSON(http.MethodPost, "/api/reverse-tunnels", map[string]any{
+		"name":              "BadLocalHost",
+		"site_id":           site.ID,
+		"remote_bind_host":  "127.0.0.1",
+		"remote_bind_port":  29201,
+		"local_target_host": "127.0.0.1/bad",
+		"local_target_port": 8080,
+		"enabled":           false,
+	})
+	if badHostRec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid local_target_host status = %d, want 400: %s", badHostRec.Code, badHostRec.Body.String())
+	}
+
+	// Reject loopback targets matching the active WebAPI control-plane port.
+	for _, host := range []string{"127.0.0.1", "localhost", "::1", "127.0.0.2"} {
+		rec := sendJSON(http.MethodPost, "/api/reverse-tunnels", map[string]any{
+			"name":              "SelfPort-" + host,
+			"site_id":           site.ID,
+			"remote_bind_host":  "127.0.0.1",
+			"remote_bind_port":  29202,
+			"local_target_host": host,
+			"local_target_port": 19876,
+			"enabled":           false,
+		})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("loopback %s:19876 status = %d, want 400: %s", host, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Non-control-plane loopback port and non-loopback host on port 19876 must still be allowed.
+	okLoopback := sendJSON(http.MethodPost, "/api/reverse-tunnels", map[string]any{
+		"name":              "AllowedLoopbackPort",
+		"site_id":           site.ID,
+		"remote_bind_host":  "127.0.0.1",
+		"remote_bind_port":  29203,
+		"local_target_host": "127.0.0.1",
+		"local_target_port": 19999,
+		"enabled":           false,
+	})
+	if okLoopback.Code != http.StatusCreated {
+		t.Fatalf("allowed loopback port status = %d, want 201: %s", okLoopback.Code, okLoopback.Body.String())
+	}
+	var createdWrap struct {
+		ReverseTunnel struct {
+			ID string `json:"id"`
+		} `json:"reverse_tunnel"`
+	}
+	_ = json.Unmarshal(okLoopback.Body.Bytes(), &createdWrap)
+
+	// If port 19999 later becomes a protected control-plane port, StartReverseTunnel must also reject it.
+	svc.RegisterProtectedControlPlanePort(19999)
+	defer svc.UnregisterProtectedControlPlanePort(19999)
+	startProtected := sendJSON(http.MethodPost, "/api/reverse-tunnels/"+createdWrap.ReverseTunnel.ID+"/start", map[string]any{})
+	if startProtected.Code != http.StatusBadRequest {
+		t.Fatalf("start targeting newly protected port status = %d, want 400: %s", startProtected.Code, startProtected.Body.String())
+	}
+
+	okNonLoopback := sendJSON(http.MethodPost, "/api/reverse-tunnels", map[string]any{
+		"name":              "AllowedNonLoopback",
+		"site_id":           site.ID,
+		"remote_bind_host":  "127.0.0.1",
+		"remote_bind_port":  29204,
+		"local_target_host": "10.0.0.5",
+		"local_target_port": 19876,
+		"enabled":           false,
+	})
+	if okNonLoopback.Code != http.StatusCreated {
+		t.Fatalf("non-loopback 10.0.0.5:19876 status = %d, want 201: %s", okNonLoopback.Code, okNonLoopback.Body.String())
+	}
+}
+
+func TestPhase3Security_PTYInlineResizeNoAuditSpamAndCloseNoDeadlockAndDeleteSiteOrder(t *testing.T) {
+	ctx := context.Background()
+	srv, svc, token := newTestServer(t)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	psk := bytes.Repeat([]byte{0x66}, 32)
+	var floodStream atomic.Bool
+	var bindClosed atomic.Bool
+	var ptyClosed atomic.Bool
+	remote := sessiontest.NewFullServer(t, sessiontest.ServerOptions{
+		PSK:             psk,
+		EnableWebSocket: true,
+		EnableTunnel:    true,
+		StreamStaged:    true,
+		RuntimeLanguage: "java",
+		RuntimeOS:       "Linux",
+		RuntimeArch:     "x86_64",
+		Handler: func(_ context.Context, req map[string]any) map[string]any {
+			switch ntlv.ScalarString(req["op"]) {
+			case "bind_open":
+				return map[string]any{"status": "ok", "op": "bind_ack", "bind_id": req["bind_id"], "ok": true, "bound_host": "127.0.0.1", "bound_port": 29333}
+			case "bind_close":
+				bindClosed.Store(true)
+				return map[string]any{"status": "ok", "op": "bind_ack", "ok": true, "closed": true}
+			}
+			return map[string]any{"status": "ok", "runtime": "java"}
+		},
+		StreamHandler: func(sCtx context.Context, st *mux.Stream) {
+			defer func() {
+				ptyClosed.Store(true)
+				_ = st.Close()
+			}()
+			readyInfo, _ := json.Marshal(cmdexec.PTYReadyInfo{PTYMode: "pty", PID: 2002, Shell: "/bin/sh", Cols: 80, Rows: 24})
+			_, _ = st.Write(append([]byte{cmdexec.PtySubReady}, readyInfo...))
+			if floodStream.Load() {
+				// Flood more than 128 events to fill TerminalPTYSession.events buffer completely.
+				for i := range 200 {
+					if _, wErr := st.Write(append([]byte{cmdexec.PtySubOutput}, []byte("line-"+strconv.Itoa(i)+"\n")...)); wErr != nil {
+						return
+					}
+				}
+				<-sCtx.Done()
+				return
+			}
+			buf := make([]byte, 1024)
+			for {
+				if _, rErr := st.Read(buf); rErr != nil {
+					return
+				}
+			}
+		},
+	})
+	defer remote.HTTPServer.Close()
+
+	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:             "PTY-Resize-And-DeleteOrder",
+		Runtime:          "java",
+		Endpoint:         remote.HTTPServer.URL,
+		PSKHex:           hex.EncodeToString(psk),
+		TrafficProfileID: "nnep-http-raw-v1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ConnectSite(ctx, app.AdminActor(), site.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UpgradeSiteTransport(ctx, app.AdminActor(), site.ID, "websocket"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetOpsecEnabled(ctx, app.AdminActor(), false); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Inline WebSocket resize messages must NOT spam cmd.pty activity log entries.
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/sites/" + site.ID + "/terminal/pty?cols=80&rows=24&token=" + token
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"mygo://localhost"}},
+	})
+	if err != nil {
+		t.Fatalf("websocket.Dial: %v", err)
+	}
+	_, _, err = conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read initial ready: %v", err)
+	}
+	beforeCount, err := svc.CountActivityFiltered(ctx, store.ActivityFilter{SiteID: site.ID, Action: "cmd.pty"})
+	if err != nil {
+		t.Fatalf("CountActivityFiltered before: %v", err)
+	}
+	for i := range 15 {
+		rsz, _ := json.Marshal(cmdexec.PTYMessage{Type: "resize", Cols: uint16(80 + i), Rows: uint16(24 + i)})
+		if err := conn.Write(ctx, websocket.MessageText, rsz); err != nil {
+			t.Fatalf("write inline resize %d: %v", i, err)
+		}
+	}
+	time.Sleep(80 * time.Millisecond)
+	afterCount, err := svc.CountActivityFiltered(ctx, store.ActivityFilter{SiteID: site.ID, Action: "cmd.pty"})
+	if err != nil {
+		t.Fatalf("CountActivityFiltered after: %v", err)
+	}
+	if afterCount != beforeCount {
+		t.Fatalf("inline WS resize created %d extra cmd.pty activity entries, want 0", afterCount-beforeCount)
+	}
+	_ = conn.CloseNow()
+
+	// 2. TerminalPTYSession.Close() must not deadlock when events channel buffer is full.
+	floodStream.Store(true)
+	ptySess, err := svc.OpenTerminalPTY(ctx, app.AdminActor(), site.ID, cmdexec.PTYOpenRequest{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("OpenTerminalPTY flood: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond) // allow stream reader to fill the 128-slot events channel
+	_ = ptySess.Close()
+	select {
+	case <-ptySess.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatalf("TerminalPTYSession.Close deadlocked with full events channel")
+	}
+
+	// 3. DeleteSite must invalidate reverse tunnels & close active PTY sessions before DB deletion.
+	floodStream.Store(false)
+	ptyClosed.Store(false)
+	activePTY, err := svc.OpenTerminalPTY(ctx, app.AdminActor(), site.ID, cmdexec.PTYOpenRequest{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("OpenTerminalPTY before delete: %v", err)
+	}
+	enabled := true
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("unexpected listener addr type %T", ln.Addr())
+	}
+	if _, err := svc.CreateReverseTunnel(ctx, app.AdminActor(), app.ReverseTunnelInput{
+		Name:            "PreDeleteRTun",
+		SiteID:          site.ID,
+		RemoteBindHost:  "127.0.0.1",
+		RemoteBindPort:  29333,
+		LocalTargetHost: "127.0.0.1",
+		LocalTargetPort: tcpAddr.Port,
+		Enabled:         &enabled,
+	}); err != nil {
+		t.Fatalf("CreateReverseTunnel before delete: %v", err)
+	}
+	if err := svc.DeleteSite(ctx, site.ID); err != nil {
+		t.Fatalf("DeleteSite: %v", err)
+	}
+	select {
+	case <-activePTY.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatalf("active PTY session not closed during DeleteSite")
+	}
+	if !bindClosed.Load() {
+		t.Fatalf("expected reverse tunnel bind_close before DeleteSite tore down session")
+	}
 }

@@ -185,6 +185,22 @@ class TestCIClassifyChanges(unittest.TestCase):
             self.assertEqual(out["run_java_matrix"], "true", path)
             self.assertEqual(out["need_javagen_stage"], "true", path)
 
+    def test_interop_lab_java_container_and_linux_priv_audit_trigger_java_matrix(self):
+        for path in (
+            "plugins/java_container/java/JavaRpcContainerPlugin.java",
+            "plugins/linux_priv_audit/java/LinuxPrivAuditPlugin.java",
+            "plugins/java_code_exec/java/JavaCodeExecFfmAdapterPlugin.java",
+            "plugins/priv_core/java/PrivCorePlugin.java",
+            "internal/linuxaudit/linuxaudit.go",
+        ):
+            out = run_classifier(
+                ["--workflow", "interop-lab", "--event-name", "pull_request"],
+                [path],
+            )
+            self.assertEqual(out["run_interop"], "true", path)
+            self.assertEqual(out["run_java_matrix"], "true", path)
+            self.assertEqual(out["need_javagen_stage"], "true", path)
+
     def test_interop_lab_php_connector_triggers_php_matrix_only(self):
         out = run_classifier(
             ["--workflow", "interop-lab", "--event-name", "pull_request"],

@@ -14,7 +14,8 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Textarea } from '@/components/ui/textarea';
-import { useI18n } from '@/lib/i18n';
+import { pushToast } from '@/components/ui/toast';
+import { type I18nKey, useI18n } from '@/lib/i18n';
 import { bytesToBase64, type JavaTargetEnv } from '@/lib/javaExecHelpers';
 import { checkPEArchMismatch, parsePEHeader, type PEHeaderInfo } from '@/lib/peParser';
 import type { BOFArg, BOFArgType, JavaExecEnvelope, MemoryLoadMode } from '@/types';
@@ -47,6 +48,15 @@ interface Props {
 }
 
 const BOF_ARG_TYPES: BOFArgType[] = ['z', 'Z', 'i', 's', 'b'];
+const BOF_ARG_TYPE_LABEL_KEYS: Readonly<Record<BOFArgType, I18nKey>> = {
+  z: 'je.bof_arg_type_z',
+  Z: 'je.bof_arg_type_wide',
+  i: 'je.bof_arg_type_i',
+  s: 'je.bof_arg_type_s',
+  b: 'je.bof_arg_type_b',
+};
+const MAX_INLINE_BOF_BYTES = 256 * 1024;
+const MAX_INLINE_PAYLOAD_BYTES = 4 * 1024 * 1024;
 
 function asText(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -136,6 +146,24 @@ export const JavaExecNativePanel: React.FC<Props> = ({
   useEffect(() => {
     mountedRef.current = true;
     siteGenRef.current += 1;
+    reqSeqRef.current += 1;
+    activeOpsRef.current = 0;
+    setBusy(false);
+    setHelperVerifyResult(null);
+    setHelperOut(null);
+    setScPayloadPath('');
+    setScPayloadRaw('');
+    setPePayloadPath('');
+    setPePayloadRaw('');
+    setPeFileLabel('');
+    setPeInfo(null);
+    setPeParseFailed(false);
+    setBofPayloadPath('');
+    setBofPayloadRaw('');
+    setBofFileLabel('');
+    osEditedRef.current = false;
+    archEditedRef.current = false;
+    bitsEditedRef.current = false;
     return () => {
       mountedRef.current = false;
       siteGenRef.current += 1;
@@ -228,6 +256,17 @@ export const JavaExecNativePanel: React.FC<Props> = ({
 
   const handleLoadPEFile = async (file: File) => {
     if (controlsDisabled) return;
+    if (file.size > MAX_INLINE_PAYLOAD_BYTES) {
+      pushToast(
+        t('je.inline_file_too_large', {
+          max: formatBytes(MAX_INLINE_PAYLOAD_BYTES),
+          size: formatBytes(file.size),
+        }),
+        'error',
+        4500
+      );
+      return;
+    }
     const buf = new Uint8Array(await file.arrayBuffer());
     if (!mountedRef.current) return;
     setPePayloadRaw(bytesToBase64(buf));
@@ -243,6 +282,17 @@ export const JavaExecNativePanel: React.FC<Props> = ({
 
   const handleLoadShellcodeFile = async (file: File) => {
     if (controlsDisabled) return;
+    if (file.size > MAX_INLINE_PAYLOAD_BYTES) {
+      pushToast(
+        t('je.inline_file_too_large', {
+          max: formatBytes(MAX_INLINE_PAYLOAD_BYTES),
+          size: formatBytes(file.size),
+        }),
+        'error',
+        4500
+      );
+      return;
+    }
     const buf = new Uint8Array(await file.arrayBuffer());
     if (!mountedRef.current) return;
     setScPayloadRaw(bytesToBase64(buf));
@@ -251,6 +301,17 @@ export const JavaExecNativePanel: React.FC<Props> = ({
 
   const handleLoadBOFFile = async (file: File) => {
     if (controlsDisabled) return;
+    if (file.size > MAX_INLINE_BOF_BYTES) {
+      pushToast(
+        t('je.inline_file_too_large', {
+          max: formatBytes(MAX_INLINE_BOF_BYTES),
+          size: formatBytes(file.size),
+        }),
+        'error',
+        4500
+      );
+      return;
+    }
     const buf = new Uint8Array(await file.arrayBuffer());
     if (!mountedRef.current) return;
     setBofPayloadRaw(bytesToBase64(buf));
@@ -893,7 +954,7 @@ export const JavaExecNativePanel: React.FC<Props> = ({
                 className="font-mono"
                 value={bofPayloadPath}
                 onChange={(e) => setBofPayloadPath(e.target.value)}
-                placeholder="/tmp/beacon.x64.o"
+                placeholder={t('je.native_bof_path_ph')}
                 disabled={controlsDisabled}
               />
             </Field>
@@ -935,7 +996,7 @@ export const JavaExecNativePanel: React.FC<Props> = ({
                 className="font-mono"
                 value={stagingPath}
                 onChange={(e) => setStagingPath(e.target.value)}
-                placeholder="/tmp"
+                placeholder={t('je.native_bof_staging_ph')}
                 disabled={controlsDisabled}
               />
             </Field>
@@ -999,7 +1060,7 @@ export const JavaExecNativePanel: React.FC<Props> = ({
                     >
                       {BOF_ARG_TYPES.map((bt) => (
                         <NativeSelectOption key={bt} value={bt}>
-                          {t(`je.bof_arg_type_${bt}`)}
+                          {t(BOF_ARG_TYPE_LABEL_KEYS[bt])}
                         </NativeSelectOption>
                       ))}
                     </NativeSelect>

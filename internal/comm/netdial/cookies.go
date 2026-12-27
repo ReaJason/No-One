@@ -10,6 +10,11 @@ import (
 	"time"
 )
 
+const (
+	maxStickyCookieBytes   = 4096
+	maxStickyCookieEntries = 128
+)
+
 type cookieEntry struct {
 	name      string
 	value     string
@@ -20,6 +25,7 @@ type cookieEntry struct {
 	expiresAt time.Time
 	hasExpiry bool
 	createdAt time.Time
+	seq       uint64
 }
 
 // StickyCookieStore maintains RFC 6265 in-memory sticky session cookies scoped to an EndpointStack.
@@ -27,6 +33,7 @@ type StickyCookieStore struct {
 	mu      sync.RWMutex
 	nowFunc func() time.Time
 	entries map[string]cookieEntry // key: domain + "\x00" + path + "\x00" + name
+	seq     uint64
 }
 
 func NewStickyCookieStore() *StickyCookieStore {
@@ -69,7 +76,7 @@ func (s *StickyCookieStore) SetCookies(reqURL *url.URL, cookies []*http.Cookie) 
 	defer s.mu.Unlock()
 
 	for _, c := range cookies {
-		if c == nil || c.Name == "" {
+		if c == nil || c.Name == "" || len(c.Name)+len(c.Value) > maxStickyCookieBytes {
 			continue
 		}
 		domain := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(c.Domain), "."))
@@ -110,6 +117,14 @@ func (s *StickyCookieStore) SetCookies(reqURL *url.URL, cookies []*http.Cookie) 
 			continue
 		}
 
+		if _, exists := s.entries[key]; !exists && len(s.entries) >= maxStickyCookieEntries {
+			s.pruneExpiredLocked(now)
+			for len(s.entries) >= maxStickyCookieEntries {
+				s.evictOldestLocked()
+			}
+		}
+
+		s.seq++
 		s.entries[key] = cookieEntry{
 			name:      c.Name,
 			value:     c.Value,
@@ -120,7 +135,32 @@ func (s *StickyCookieStore) SetCookies(reqURL *url.URL, cookies []*http.Cookie) 
 			expiresAt: expiresAt,
 			hasExpiry: hasExpiry,
 			createdAt: now,
+			seq:       s.seq,
 		}
+	}
+}
+
+func (s *StickyCookieStore) pruneExpiredLocked(now time.Time) {
+	for k, e := range s.entries {
+		if e.hasExpiry && !e.expiresAt.After(now) {
+			delete(s.entries, k)
+		}
+	}
+}
+
+func (s *StickyCookieStore) evictOldestLocked() {
+	var oldestKey string
+	var oldestEntry cookieEntry
+	found := false
+	for k, e := range s.entries {
+		if !found || e.createdAt.Before(oldestEntry.createdAt) || (e.createdAt.Equal(oldestEntry.createdAt) && e.seq < oldestEntry.seq) {
+			oldestKey = k
+			oldestEntry = e
+			found = true
+		}
+	}
+	if found {
+		delete(s.entries, oldestKey)
 	}
 }
 

@@ -843,18 +843,14 @@ func (s *Server) javaJARAndJNATools() []ToolSpec {
 					return denied, nil, nil
 				}
 				for _, p := range []struct{ key, val string }{{"bof_path", bofPath}, {"staging_path", stagingPath}} {
-					if p.val != "" && len(allowedRoots) > 0 {
-						if err := checkJavaExecMCPAllowedRoots(p.val, allowedRoots); err != nil {
-							s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.java_exec_native_bof", args.SiteID, p.val, "path_not_allowed", &store.ActivityDetails{
-								Summary:    "MCP BOF " + p.key + " denied outside allowed_roots",
-								TargetPath: p.val,
-								Params:     map[string]any{p.key: p.val},
-								AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeNativeExecute, AllowedRoots: allowedRoots},
-								Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
-								HighRisk:   true,
-							})
-							return errToolResult(err), nil, nil
-						}
+					if denied := s.enforceJavaExecAllowedRoot(
+						ctx, actor, "java_exec_native_bof", args.SiteID,
+						p.key, p.val, allowedRoots,
+						app.ScopeNativeExecute,
+						"MCP BOF "+p.key+" denied outside allowed_roots",
+						nil, true,
+					); denied != nil {
+						return denied, nil, nil
 					}
 				}
 				resp, err := s.app.ExecuteNativeBOF(ctx, actor, args.SiteID, app.JavaNativeBOFInput{
@@ -868,13 +864,7 @@ func (s *Server) javaJARAndJNATools() []ToolSpec {
 					MemoryLoadMode: args.MemoryLoadMode,
 					TimeoutMS:      args.TimeoutMS,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 	}

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
@@ -93,13 +93,24 @@ export const LinuxAuditPanel: React.FC<Props> = ({
   const [report, setReport] = useState<LinuxAuditReport | null>(null);
   const [history, setHistory] = useState<LinuxAuditHistoryEntry[]>([]);
   const [selectedHistoryId, setSelectedHistoryId] = useState('');
+  const mountedRef = useRef(true);
+  const siteGenRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      siteGenRef.current += 1;
+    };
+  }, []);
 
   const loadHistory = useCallback(
     async (signal?: AbortSignal) => {
+      const gen = siteGenRef.current;
       setLoadingHistory(true);
       try {
         const res = await api.listLinuxAuditHistory(siteId, 20, signal);
-        if (signal?.aborted) return;
+        if (signal?.aborted || !mountedRef.current || siteGenRef.current !== gen) return;
         const entries = res.entries ?? [];
         setHistory(entries);
         if (entries.length > 0) {
@@ -111,24 +122,33 @@ export const LinuxAuditPanel: React.FC<Props> = ({
       } catch {
         // ignore absent history in offline or pre-audit state
       } finally {
-        if (!signal?.aborted) setLoadingHistory(false);
+        if (!signal?.aborted && mountedRef.current && siteGenRef.current === gen) {
+          setLoadingHistory(false);
+        }
       }
     },
     [siteId]
   );
 
   useEffect(() => {
+    siteGenRef.current += 1;
+    setRunning(false);
+    setLoadingHistory(false);
     setReport(null);
     setHistory([]);
     setSelectedHistoryId('');
     setErrorMsg(null);
     const ctrl = new AbortController();
     void loadHistory(ctrl.signal);
-    return () => ctrl.abort();
+    return () => {
+      siteGenRef.current += 1;
+      ctrl.abort();
+    };
   }, [siteId, loadHistory]);
 
   const handleRunAudit = async () => {
     if (offlineCachedMode || running) return;
+    const gen = siteGenRef.current;
     setRunning(true);
     setErrorMsg(null);
     try {
@@ -137,13 +157,18 @@ export const LinuxAuditPanel: React.FC<Props> = ({
         probe_k8s_api: probeK8sApi,
         probe_imds: probeImds,
       });
+      if (!mountedRef.current || siteGenRef.current !== gen) return;
       setReport(res);
       await loadHistory();
+      if (!mountedRef.current || siteGenRef.current !== gen) return;
       pushToast(t('diag.linux_audit_toast_done'), 'success');
     } catch (err) {
+      if (!mountedRef.current || siteGenRef.current !== gen) return;
       setErrorMsg(formatErrorHint(err, locale));
     } finally {
-      setRunning(false);
+      if (mountedRef.current && siteGenRef.current === gen) {
+        setRunning(false);
+      }
     }
   };
 
@@ -266,24 +291,30 @@ export const LinuxAuditPanel: React.FC<Props> = ({
           </Field>
 
           <div className="flex flex-col justify-end gap-2">
-            <label className="flex items-center gap-2 text-xs text-foreground">
+            <Field orientation="horizontal">
               <Switch
+                id="linux-audit-probe-k8s"
                 checked={probeK8sApi}
                 onCheckedChange={setProbeK8sApi}
                 disabled={offlineCachedMode || running}
                 data-testid="linux-audit-probe-k8s"
               />
-              <span>{t('diag.linux_audit_probe_k8s')}</span>
-            </label>
-            <label className="flex items-center gap-2 text-xs text-foreground">
+              <FieldLabel htmlFor="linux-audit-probe-k8s" className="font-normal">
+                {t('diag.linux_audit_probe_k8s')}
+              </FieldLabel>
+            </Field>
+            <Field orientation="horizontal">
               <Switch
+                id="linux-audit-probe-imds"
                 checked={probeImds}
                 onCheckedChange={setProbeImds}
                 disabled={offlineCachedMode || running}
                 data-testid="linux-audit-probe-imds"
               />
-              <span>{t('diag.linux_audit_probe_imds')}</span>
-            </label>
+              <FieldLabel htmlFor="linux-audit-probe-imds" className="font-normal">
+                {t('diag.linux_audit_probe_imds')}
+              </FieldLabel>
+            </Field>
           </div>
         </div>
       </section>

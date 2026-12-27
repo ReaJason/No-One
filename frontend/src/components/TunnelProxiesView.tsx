@@ -213,6 +213,9 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
   const [reverseFormError, setReverseFormError] = useState('');
   const [reverseSubmitting, setReverseSubmitting] = useState(false);
   const [busyReverseIds, setBusyReverseIds] = useState<Set<string>>(() => new Set());
+  const busyReverseIdsRef = useRef<Set<string>>(new Set());
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
   const [deleteReverseTarget, setDeleteReverseTarget] = useState<ReverseTunnelStatus | null>(null);
   const [deletingReverse, setDeletingReverse] = useState(false);
 
@@ -233,16 +236,24 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
     if (showSpinner) setLoading(true);
     setLoadErrorRaw(null);
     try {
+      let reverseError: unknown = null;
       const [proxyList, loadedMetrics, loadedSettings, reverseList] = await Promise.all([
         api.listTunnelProxies(),
         api.getTunnelMetrics(),
         includeSettings ? api.getTunnelSettings() : Promise.resolve(null),
-        api.listReverseTunnels().catch(() => [] as ReverseTunnelStatus[]),
+        api.listReverseTunnels().catch((err: unknown) => {
+          reverseError = err;
+          return null;
+        }),
       ]);
       if (seq !== refreshSeqRef.current) return;
       setProxies(proxyList);
       setMetrics(loadedMetrics);
-      setReverseTunnels(reverseList);
+      if (reverseList !== null) {
+        setReverseTunnels(reverseList);
+      } else if (reverseError !== null) {
+        pushToast(formatErrorHint(reverseError, localeRef.current), 'error', 4500);
+      }
       if (loadedSettings) {
         setSavedSettings(loadedSettings);
         setSettingsDraft(settingsToDraft(loadedSettings));
@@ -283,8 +294,8 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
   const handleSubmitReverseTunnel = async (e: React.FormEvent) => {
     e.preventDefault();
     setReverseFormError('');
-    const remotePort = Number.parseInt(reverseForm.remote_bind_port, 10);
-    const localPort = Number.parseInt(reverseForm.local_target_port, 10);
+    const remotePortRaw = reverseForm.remote_bind_port.trim();
+    const localPortRaw = reverseForm.local_target_port.trim();
     if (!reverseForm.name.trim()) {
       setReverseFormError(t('tunnel_proxies.reverse_name_required'));
       return;
@@ -293,6 +304,11 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
       setReverseFormError(t('tunnel_proxies.reverse_site_required'));
       return;
     }
+    if (!/^\d+$/.test(remotePortRaw)) {
+      setReverseFormError(t('tunnel_proxies.reverse_remote_port_error'));
+      return;
+    }
+    const remotePort = Number.parseInt(remotePortRaw, 10);
     if (!Number.isFinite(remotePort) || remotePort < 0 || remotePort > 65535) {
       setReverseFormError(t('tunnel_proxies.reverse_remote_port_error'));
       return;
@@ -301,6 +317,11 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
       setReverseFormError(t('tunnel_proxies.reverse_local_host_required'));
       return;
     }
+    if (!/^\d+$/.test(localPortRaw)) {
+      setReverseFormError(t('tunnel_proxies.reverse_local_port_error'));
+      return;
+    }
+    const localPort = Number.parseInt(localPortRaw, 10);
     if (!Number.isFinite(localPort) || localPort < 1 || localPort > 65535) {
       setReverseFormError(t('tunnel_proxies.reverse_local_port_error'));
       return;
@@ -328,8 +349,9 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
   };
 
   const handleToggleReverseRunning = async (rule: ReverseTunnelStatus) => {
-    if (busyReverseIds.has(rule.id)) return;
-    setBusyReverseIds((prev) => new Set(prev).add(rule.id));
+    if (busyReverseIdsRef.current.has(rule.id)) return;
+    busyReverseIdsRef.current.add(rule.id);
+    setBusyReverseIds(new Set(busyReverseIdsRef.current));
     try {
       if (rule.running) {
         await api.stopReverseTunnel(rule.id);
@@ -342,11 +364,8 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
     } catch (err) {
       pushToast(formatErrorHint(err, locale), 'error', 4500);
     } finally {
-      setBusyReverseIds((prev) => {
-        const next = new Set(prev);
-        next.delete(rule.id);
-        return next;
-      });
+      busyReverseIdsRef.current.delete(rule.id);
+      setBusyReverseIds(new Set(busyReverseIdsRef.current));
     }
   };
 

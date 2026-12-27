@@ -957,3 +957,287 @@ func TestSOCKS5UDPAssociateStreamSlotNoLeak(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateReverseTunnelConfigLocalTargetHost(t *testing.T) {
+	base := tunnelproxy.ReverseTunnelConfig{
+		ID:              "rev-1",
+		SiteID:          "site-1",
+		Name:            "test",
+		RemoteBindHost:  "127.0.0.1",
+		RemoteBindPort:  18080,
+		LocalTargetHost: "127.0.0.1",
+		LocalTargetPort: 8080,
+	}
+	for _, valid := range []string{"127.0.0.1", "localhost", "::1", "internal.service.local"} {
+		cfg := base
+		cfg.LocalTargetHost = valid
+		if err := tunnelproxy.ValidateReverseTunnelConfig(cfg); err != nil {
+			t.Errorf("ValidateReverseTunnelConfig(%q) unexpected error: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"", "   ", "127.0.0.1/path", "user@127.0.0.1", "[::1]", "127.0.0.1%eth0", "host\r\nname", "bad host"} {
+		cfg := base
+		cfg.LocalTargetHost = invalid
+		if err := tunnelproxy.ValidateReverseTunnelConfig(cfg); err == nil {
+			t.Errorf("ValidateReverseTunnelConfig(%q) succeeded, want error", invalid)
+		}
+	}
+}
+
+func TestSOCKS5UDPAssociateDstPortAndFirstClientLock(t *testing.T) {
+	_, _, pm := setupLocalMuxTunnelProxy(t, "site-udp-lock")
+	ctx := context.Background()
+
+	st, err := pm.Start(ctx, defaultProxyConfig("socks-udp-lock", "site-udp-lock", "127.0.0.1", 0))
+	if err != nil {
+		t.Fatalf("pm.Start: %v", err)
+	}
+
+	echoPC, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("ListenPacket echo: %v", err)
+	}
+	defer func() { _ = echoPC.Close() }()
+	echoAddr, ok := echoPC.LocalAddr().(*net.UDPAddr)
+	if !ok {
+		t.Fatalf("unexpected echo local addr type %T", echoPC.LocalAddr())
+	}
+	var echoCount atomic.Int32
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, ra, err := echoPC.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			echoCount.Add(1)
+			_, _ = echoPC.WriteTo(append([]byte("ok:"), buf[:n]...), ra)
+		}
+	}()
+
+	buildPkt := func(payload string) []byte {
+		p := []byte(payload)
+		pkt := make([]byte, 10+len(p))
+		pkt[3] = 0x01
+		copy(pkt[4:8], echoAddr.IP.To4())
+		binary.BigEndian.PutUint16(pkt[8:10], uint16(echoAddr.Port))
+		copy(pkt[10:], p)
+		return pkt
+	}
+
+	t.Run("enforces_dstPort_when_dstIP_unspecified", func(t *testing.T) {
+		echoCount.Store(0)
+		allowedClient, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+		if err != nil {
+			t.Fatalf("ListenUDP allowedClient: %v", err)
+		}
+		defer allowedClient.Close()
+		allowedAddr, ok := allowedClient.LocalAddr().(*net.UDPAddr)
+		if !ok {
+			t.Fatalf("unexpected allowedClient local addr type %T", allowedClient.LocalAddr())
+		}
+		allowedPort := uint16(allowedAddr.Port)
+
+		ctrlConn, err := net.DialTimeout("tcp", st.ListenAddr, 3*time.Second)
+		if err != nil {
+			t.Fatalf("dial socks5: %v", err)
+		}
+		defer ctrlConn.Close()
+		_ = ctrlConn.SetDeadline(time.Now().Add(5 * time.Second))
+		_, _ = ctrlConn.Write([]byte{0x05, 0x01, 0x00})
+		var auth [2]byte
+		if _, err := io.ReadFull(ctrlConn, auth[:]); err != nil || auth[1] != 0x00 {
+			t.Fatalf("auth failed: %v %x", err, auth)
+		}
+		req := []byte{0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, byte(allowedPort >> 8), byte(allowedPort)}
+		_, _ = ctrlConn.Write(req)
+		rep, bndIP, bndPort := socks5ReadReply(t, ctrlConn)
+		if rep != 0x00 || bndPort == 0 {
+			t.Fatalf("UDP ASSOCIATE failed: rep=%d port=%d", rep, bndPort)
+		}
+		relayAddr := &net.UDPAddr{IP: bndIP, Port: int(bndPort)}
+
+		// Different source port must be dropped even though DST.ADDR was 0.0.0.0.
+		otherClient, err := net.DialUDP("udp4", nil, relayAddr)
+		if err != nil {
+			t.Fatalf("DialUDP otherClient: %v", err)
+		}
+		defer otherClient.Close()
+		_, _ = otherClient.Write(buildPkt("wrong-port"))
+		time.Sleep(50 * time.Millisecond)
+		if echoCount.Load() != 0 {
+			t.Fatalf("expected datagram from wrong port to be dropped, echoCount=%d", echoCount.Load())
+		}
+
+		// Declared port must succeed.
+		_ = allowedClient.SetDeadline(time.Now().Add(3 * time.Second))
+		if _, err := allowedClient.WriteToUDP(buildPkt("right-port"), relayAddr); err != nil {
+			t.Fatalf("allowedClient write: %v", err)
+		}
+		buf := make([]byte, 2048)
+		n, _, err := allowedClient.ReadFromUDP(buf)
+		if err != nil || n <= 10 || string(buf[10:n]) != "ok:right-port" {
+			t.Fatalf("allowedClient read mismatch: n=%d err=%v", n, err)
+		}
+	})
+
+	t.Run("locks_to_first_loopback_client", func(t *testing.T) {
+		echoCount.Store(0)
+		ctrlConn, err := net.DialTimeout("tcp", st.ListenAddr, 3*time.Second)
+		if err != nil {
+			t.Fatalf("dial socks5: %v", err)
+		}
+		defer ctrlConn.Close()
+		_ = ctrlConn.SetDeadline(time.Now().Add(5 * time.Second))
+		_, _ = ctrlConn.Write([]byte{0x05, 0x01, 0x00})
+		var auth [2]byte
+		if _, err := io.ReadFull(ctrlConn, auth[:]); err != nil || auth[1] != 0x00 {
+			t.Fatalf("auth failed: %v %x", err, auth)
+		}
+		_, _ = ctrlConn.Write([]byte{0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		rep, bndIP, bndPort := socks5ReadReply(t, ctrlConn)
+		if rep != 0x00 || bndPort == 0 {
+			t.Fatalf("UDP ASSOCIATE failed: rep=%d port=%d", rep, bndPort)
+		}
+		relayAddr := &net.UDPAddr{IP: bndIP, Port: int(bndPort)}
+
+		firstClient, err := net.DialUDP("udp4", nil, relayAddr)
+		if err != nil {
+			t.Fatalf("DialUDP firstClient: %v", err)
+		}
+		defer firstClient.Close()
+		_ = firstClient.SetDeadline(time.Now().Add(3 * time.Second))
+		if _, err := firstClient.Write(buildPkt("first")); err != nil {
+			t.Fatalf("firstClient write: %v", err)
+		}
+		buf := make([]byte, 2048)
+		n, err := firstClient.Read(buf)
+		if err != nil || n <= 10 || string(buf[10:n]) != "ok:first" {
+			t.Fatalf("firstClient read mismatch: n=%d err=%v", n, err)
+		}
+
+		// Second loopback client from a different port must be dropped.
+		secondClient, err := net.DialUDP("udp4", nil, relayAddr)
+		if err != nil {
+			t.Fatalf("DialUDP secondClient: %v", err)
+		}
+		defer secondClient.Close()
+		_, _ = secondClient.Write(buildPkt("hijack"))
+		time.Sleep(50 * time.Millisecond)
+		if echoCount.Load() != 1 {
+			t.Fatalf("expected second client datagram to be dropped, echoCount=%d", echoCount.Load())
+		}
+	})
+}
+
+func TestSOCKS5BindAcceptTimeout(t *testing.T) {
+	_, _, pm := setupLocalMuxTunnelProxy(t, "site-bind-timeout")
+	ctx := context.Background()
+
+	cfg := defaultProxyConfig("socks-bind-timeout", "site-bind-timeout", "127.0.0.1", 0)
+	cfg.IdleTimeoutMS = 200
+	st, err := pm.Start(ctx, cfg)
+	if err != nil {
+		t.Fatalf("pm.Start: %v", err)
+	}
+
+	ctrlConn, err := net.DialTimeout("tcp", st.ListenAddr, 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial socks5: %v", err)
+	}
+	defer ctrlConn.Close()
+	_ = ctrlConn.SetDeadline(time.Now().Add(3 * time.Second))
+
+	_, _ = ctrlConn.Write([]byte{0x05, 0x01, 0x00})
+	var auth [2]byte
+	if _, err := io.ReadFull(ctrlConn, auth[:]); err != nil || auth[1] != 0x00 {
+		t.Fatalf("socks5 auth failed: %v %x", err, auth)
+	}
+
+	_, _ = ctrlConn.Write([]byte{0x05, 0x02, 0x00, 0x01, 127, 0, 0, 1, 0, 0})
+	rep1, _, bndPort1 := socks5ReadReply(t, ctrlConn)
+	if rep1 != 0x00 || bndPort1 == 0 {
+		t.Fatalf("first BIND reply failed: rep=%d port=%d", rep1, bndPort1)
+	}
+
+	rep2, _, _ := socks5ReadReply(t, ctrlConn)
+	if rep2 == 0x00 {
+		t.Fatalf("expected second BIND reply to fail on timeout, got rep=0x00")
+	}
+
+	remoteAddr := fmt.Sprintf("127.0.0.1:%d", bndPort1)
+	waitUntil(t, 2*time.Second, "remote bind closed after timeout", func() bool {
+		c, dErr := net.DialTimeout("tcp", remoteAddr, 100*time.Millisecond)
+		if dErr != nil {
+			return true
+		}
+		_ = c.Close()
+		return false
+	})
+}
+
+func TestUDPConnDynamicPolicyAndHopInvalidation(t *testing.T) {
+	ep := newLocalMuxEndpointSession(t)
+	topo := newStaticTopology()
+	allowAll := tunnel.DefaultAllowAllPolicy(1)
+	topo.Set(&tunnel.HopDescriptor{
+		SiteID:         "site-udp-life",
+		Runtime:        "java",
+		Available:      true,
+		RouteKey:       "rk-udp-life",
+		RouteChain:     []string{"site-udp-life"},
+		CompiledPolicy: allowAll,
+		MaxStreams:     16,
+	}, ep)
+
+	tm, err := tunnel.NewManager(topo, tunnel.DefaultTunnelSettings())
+	if err != nil {
+		t.Fatalf("tunnel.NewManager: %v", err)
+	}
+	defer tm.Close()
+
+	ctx := context.Background()
+	uc, err := tm.DialUDP(ctx, "site-udp-life", mux.FamilyIPv4, 10*time.Second)
+	if err != nil {
+		t.Fatalf("DialUDP: %v", err)
+	}
+	defer uc.Close()
+
+	if err := uc.SendDatagram(mux.UDPAddrIPv4, net.IPv4(127, 0, 0, 1).To4(), 5353, []byte("ping")); err != nil {
+		t.Fatalf("SendDatagram under allow-all failed: %v", err)
+	}
+
+	// Dynamically tighten hop policy to deny all targets; existing UDPConn must enforce immediately.
+	denyAll, err := tunnel.CompilePolicy(tunnel.SitePolicy{
+		SiteID:      "site-udp-life",
+		PolicyEpoch: 2,
+		Mode:        tunnel.PolicyModeAllowlist,
+	})
+	if err != nil {
+		t.Fatalf("CompilePolicy: %v", err)
+	}
+	topo.Set(&tunnel.HopDescriptor{
+		SiteID:         "site-udp-life",
+		Runtime:        "java",
+		Available:      true,
+		RouteKey:       "rk-udp-life",
+		RouteChain:     []string{"site-udp-life"},
+		CompiledPolicy: denyAll,
+		MaxStreams:     16,
+	}, ep)
+
+	sendErr := uc.SendDatagram(mux.UDPAddrIPv4, net.IPv4(127, 0, 0, 1).To4(), 5353, []byte("blocked"))
+	var tErr *tunnel.Error
+	if !errors.As(sendErr, &tErr) || tErr.Code != tunnel.CodeDenied {
+		t.Fatalf("SendDatagram after policy tighten err=%v, want tunnel.Error(%q)", sendErr, tunnel.CodeDenied)
+	}
+
+	// Invalidating hop must close all active UDPConns and release stream slots.
+	tm.InvalidateHop("site-udp-life")
+	if _, rErr := uc.ReceiveDatagram(); rErr == nil {
+		t.Fatalf("expected ReceiveDatagram error after InvalidateHop")
+	}
+	if snap := tm.MetricsSnapshot(); snap.GlobalActiveStreams != 0 {
+		t.Fatalf("GlobalActiveStreams after InvalidateHop = %d, want 0", snap.GlobalActiveStreams)
+	}
+}

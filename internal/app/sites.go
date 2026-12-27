@@ -582,6 +582,19 @@ func (s *Service) DeleteSite(ctx context.Context, siteID string) error {
 		s.topologyWriteMu.Unlock()
 		return refErr
 	}
+	s.topologyWriteMu.Unlock()
+
+	s.closeSitePTYSessions(site.ID)
+	if s.reverseTunnels != nil {
+		s.reverseTunnels.InvalidateSite(site.ID)
+	}
+	s.cleanupSitePrivilege(ctx, site.ID, "site_deleted")
+
+	s.topologyWriteMu.Lock()
+	if refErr := s.checkSiteInUseAsProxyLocked(ctx, site.ID); refErr != nil {
+		s.topologyWriteMu.Unlock()
+		return refErr
+	}
 	if err := s.store.DeleteSite(ctx, site.ID); err != nil {
 		s.topologyWriteMu.Unlock()
 		return err
@@ -589,7 +602,6 @@ func (s *Service) DeleteSite(ctx context.Context, siteID string) error {
 	affected := s.rebuildTopologySnapshotLocked(ctx, nil)
 	s.topologyWriteMu.Unlock()
 
-	s.cleanupSitePrivilege(ctx, site.ID, "site_deleted")
 	s.cleanupSiteDatabase(ctx, site.ID)
 	s.cleanupSiteJavaExecArtifacts(site.ID)
 

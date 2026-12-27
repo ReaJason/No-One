@@ -63,8 +63,12 @@ func ValidateReverseTunnelConfig(cfg ReverseTunnelConfig) error {
 	if cfg.RemoteBindPort < 0 || cfg.RemoteBindPort > 65535 {
 		return fmt.Errorf("%w: remote_bind_port %d must be 0..65535", ErrInvalidConfig, cfg.RemoteBindPort)
 	}
-	if strings.TrimSpace(cfg.LocalTargetHost) == "" {
+	localHost := strings.TrimSpace(cfg.LocalTargetHost)
+	if localHost == "" {
 		return fmt.Errorf("%w: local_target_host is required", ErrInvalidConfig)
+	}
+	if err := mux.ValidateTunnelHost(localHost); err != nil {
+		return fmt.Errorf("%w: invalid local_target_host %q: %w", ErrInvalidConfig, localHost, err)
 	}
 	if cfg.LocalTargetPort < 1 || cfg.LocalTargetPort > 65535 {
 		return fmt.Errorf("%w: local_target_port %d must be 1..65535", ErrInvalidConfig, cfg.LocalTargetPort)

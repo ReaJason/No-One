@@ -773,7 +773,7 @@ func (t *httpDuplexTransport) rebindOnce(ctx context.Context, sticky *netdial.St
 		resp *http.Response
 		err  error
 	}
-	resultCh := make(chan dialResult, 1)
+	resultCh := make(chan dialResult)
 	go func() {
 		resp, doErr := t.downClient.Do(req)
 		select {

@@ -213,6 +213,75 @@ type Service struct {
 
 	ptyMu       sync.Mutex
 	ptySessions map[string]*ptySessionRuntime
+
+	protectedPortsMu       sync.RWMutex
+	protectedPorts         map[int]int
+	protectedPortProviders map[string]func() []int
+}
+
+func (s *Service) RegisterProtectedControlPlanePort(port int) {
+	if s == nil || port < 1 || port > 65535 {
+		return
+	}
+	s.protectedPortsMu.Lock()
+	if s.protectedPorts == nil {
+		s.protectedPorts = make(map[int]int)
+	}
+	s.protectedPorts[port]++
+	s.protectedPortsMu.Unlock()
+}
+
+func (s *Service) UnregisterProtectedControlPlanePort(port int) {
+	if s == nil || port < 1 || port > 65535 {
+		return
+	}
+	s.protectedPortsMu.Lock()
+	if s.protectedPorts != nil {
+		if n := s.protectedPorts[port]; n <= 1 {
+			delete(s.protectedPorts, port)
+		} else {
+			s.protectedPorts[port] = n - 1
+		}
+	}
+	s.protectedPortsMu.Unlock()
+}
+
+func (s *Service) SetProtectedControlPlanePortProvider(name string, provider func() []int) {
+	if s == nil || strings.TrimSpace(name) == "" {
+		return
+	}
+	s.protectedPortsMu.Lock()
+	if provider == nil {
+		delete(s.protectedPortProviders, name)
+	} else {
+		if s.protectedPortProviders == nil {
+			s.protectedPortProviders = make(map[string]func() []int)
+		}
+		s.protectedPortProviders[name] = provider
+	}
+	s.protectedPortsMu.Unlock()
+}
+
+func (s *Service) isProtectedControlPlanePort(port int) bool {
+	if s == nil || port < 1 || port > 65535 {
+		return false
+	}
+	s.protectedPortsMu.RLock()
+	if s.protectedPorts[port] > 0 {
+		s.protectedPortsMu.RUnlock()
+		return true
+	}
+	providers := make([]func() []int, 0, len(s.protectedPortProviders))
+	for _, fn := range s.protectedPortProviders {
+		providers = append(providers, fn)
+	}
+	s.protectedPortsMu.RUnlock()
+	for _, fn := range providers {
+		if slices.Contains(fn(), port) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) SetSiteChangeListener(fn func(siteID string)) {

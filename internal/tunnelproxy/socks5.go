@@ -252,8 +252,15 @@ func (p *proxyInstance) handleSOCKS5UDPAssociate(conn net.Conn, br *bufio.Reader
 			if expectedClientIP != nil && !srcUDP.IP.Equal(expectedClientIP) {
 				continue
 			}
+			if dstPort > 0 && srcUDP.Port != int(dstPort) {
+				continue
+			}
 			clientAddrMu.Lock()
-			clientUDPAddr = srcUDP
+			locked := clientUDPAddr
+			if locked != nil && (!locked.IP.Equal(srcUDP.IP) || locked.Port != srcUDP.Port) {
+				clientAddrMu.Unlock()
+				continue
+			}
 			clientAddrMu.Unlock()
 
 			atyp, targetAddr, targetPort, payload, pErr := parseSOCKS5UDPPacket(buf[:n])
@@ -261,6 +268,19 @@ func (p *proxyInstance) handleSOCKS5UDPAssociate(conn net.Conn, br *bufio.Reader
 				p.recordError(pErr.Error())
 				continue
 			}
+
+			clientAddrMu.Lock()
+			if clientUDPAddr == nil {
+				clientUDPAddr = &net.UDPAddr{
+					IP:   append(net.IP(nil), srcUDP.IP...),
+					Port: srcUDP.Port,
+					Zone: srcUDP.Zone,
+				}
+			} else if !clientUDPAddr.IP.Equal(srcUDP.IP) || clientUDPAddr.Port != srcUDP.Port {
+				clientAddrMu.Unlock()
+				continue
+			}
+			clientAddrMu.Unlock()
 			if sErr := udpUpstream.SendDatagram(atyp, targetAddr, targetPort, payload); sErr != nil {
 				p.recordError(fmt.Sprintf("socks5 udp send failed: %v", sErr))
 				stopAll()
@@ -353,6 +373,23 @@ func (p *proxyInstance) handleSOCKS5Bind(conn net.Conn, br *bufio.Reader, rt *pr
 		<-stopCh
 	}()
 
+	waitDur := rt.idleTimeout
+	if waitDur <= 0 {
+		waitDur = 90 * time.Second
+	}
+	waitTimer := time.NewTimer(waitDur)
+	defer waitTimer.Stop()
+
+	drainPendingAccept := func() {
+		select {
+		case stale := <-acceptCh:
+			if stale != nil {
+				_ = stale.Close()
+			}
+		default:
+		}
+	}
+
 	var accepted *mux.Stream
 	select {
 	case accepted = <-acceptCh:
@@ -361,11 +398,23 @@ func (p *proxyInstance) handleSOCKS5Bind(conn net.Conn, br *bufio.Reader, rt *pr
 		_ = conn.SetReadDeadline(time.Now())
 		<-peekDone
 		_ = conn.SetReadDeadline(time.Time{})
+	case <-waitTimer.C:
+		stopPeek.Store(true)
+		close(stopCh)
+		_ = conn.SetReadDeadline(time.Now())
+		<-peekDone
+		_ = conn.SetReadDeadline(time.Time{})
+		rt.closeReverseBind(muxSess, bindID)
+		drainPendingAccept()
+		_ = writeSOCKS5Reply(conn, socks5RepGeneralFailure)
+		p.recordError(fmt.Sprintf("socks5 bind accept timed out after %s", waitDur))
+		return
 	case <-tcpClosed:
 		stopPeek.Store(true)
 		close(stopCh)
 		<-peekDone
 		rt.closeReverseBind(muxSess, bindID)
+		drainPendingAccept()
 		return
 	case <-rt.ctx.Done():
 		stopPeek.Store(true)
@@ -373,6 +422,7 @@ func (p *proxyInstance) handleSOCKS5Bind(conn net.Conn, br *bufio.Reader, rt *pr
 		_ = conn.SetReadDeadline(time.Now())
 		<-peekDone
 		rt.closeReverseBind(muxSess, bindID)
+		drainPendingAccept()
 		return
 	}
 	if accepted == nil {

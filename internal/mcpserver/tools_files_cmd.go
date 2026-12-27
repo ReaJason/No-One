@@ -122,10 +122,14 @@ type execCommandArgs struct {
 }
 
 type linuxPrivAuditArgs struct {
-	SiteID    string   `json:"site_id" jsonschema:"Target Linux Java site ID (requires per-site priv:read authorization)"`
-	Action    string   `json:"action,omitempty" jsonschema:"Audit action: all (default), capabilities, mounts, suid_sudo, k8s_rbac, or cloud_imds"`
-	Checks    []string `json:"checks,omitempty" jsonschema:"Optional explicit check IDs to execute when action=all"`
-	TimeoutMS int      `json:"timeout_ms,omitempty" jsonschema:"Execution timeout in milliseconds (1000-25000, default 8000)"`
+	SiteID      string   `json:"site_id" jsonschema:"Target Linux Java site ID (requires per-site priv:read authorization)"`
+	Action      string   `json:"action,omitempty" jsonschema:"Audit action: all (default), capabilities, mounts, suid_sudo, k8s_rbac, or cloud_imds"`
+	Checks      []string `json:"checks,omitempty" jsonschema:"Optional explicit check IDs to execute when action=all"`
+	TimeoutMS   int      `json:"timeout_ms,omitempty" jsonschema:"Execution timeout in milliseconds (1000-25000, default 8000)"`
+	ProbeK8sAPI *bool    `json:"probe_k8s_api,omitempty" jsonschema:"Whether to actively probe the Kubernetes API server during k8s_rbac check (default true)"`
+	ProbeIMDS   *bool    `json:"probe_imds,omitempty" jsonschema:"Whether to actively probe cloud instance metadata endpoints during cloud_imds check (default true)"`
+	IMDSURL     string   `json:"imds_url,omitempty" jsonschema:"Optional custom cloud IMDS base URL override for cloud_imds probing"`
+	K8sAPIURL   string   `json:"k8s_api_url,omitempty" jsonschema:"Optional custom Kubernetes API base URL override for k8s_rbac probing"`
 }
 
 func (s *Server) fileReadTools() []ToolSpec {
@@ -550,14 +554,15 @@ func (s *Server) linuxPrivAuditTools() []ToolSpec {
 					return denied, nil, nil
 				}
 				report, err := s.app.RunLinuxPrivAudit(ctx, actor, args.SiteID, linuxaudit.AuditRequest{
-					Action:    args.Action,
-					Checks:    args.Checks,
-					TimeoutMS: args.TimeoutMS,
+					Action:      args.Action,
+					Checks:      args.Checks,
+					TimeoutMS:   args.TimeoutMS,
+					ProbeK8sAPI: args.ProbeK8sAPI,
+					ProbeIMDS:   args.ProbeIMDS,
+					IMDSURL:     args.IMDSURL,
+					K8sAPIURL:   args.K8sAPIURL,
 				})
-				if err != nil {
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(report)
+				return toolResultOrErr(report, err)
 			},
 		),
 	}

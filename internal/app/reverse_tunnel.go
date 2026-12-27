@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"strings"
 
 	"noone/internal/store"
@@ -52,6 +53,29 @@ func (s *Service) mergeReverseTunnelStatus(rt store.ReverseTunnel, lastErr strin
 	return status
 }
 
+func isLoopbackTargetHost(host string) bool {
+	h := strings.TrimSpace(host)
+	h = strings.TrimSuffix(strings.Trim(h, "[]"), ".")
+	if strings.EqualFold(h, "localhost") || strings.HasSuffix(strings.ToLower(h), ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+func (s *Service) validateReverseTunnelLocalTarget(localHost string, localPort int) error {
+	if isLoopbackTargetHost(localHost) && s.isProtectedControlPlanePort(localPort) {
+		return fmt.Errorf("%w: local target %s:%d targets an active NoOne control-plane port", tunnelproxy.ErrInvalidConfig, strings.TrimSpace(localHost), localPort)
+	}
+	return nil
+}
+
+func (s *Service) GetReverseTunnel(ctx context.Context, id string) (*store.ReverseTunnel, error) {
+	return s.store.GetReverseTunnel(ctx, strings.TrimSpace(id))
+}
+
 func (s *Service) ListReverseTunnels(ctx context.Context) ([]tunnelproxy.ReverseTunnelStatus, error) {
 	items, err := s.store.ListReverseTunnels(ctx)
 	if err != nil {
@@ -88,6 +112,10 @@ func (s *Service) CreateReverseTunnel(ctx context.Context, actor Actor, in Rever
 		Enabled:         enabled,
 	}
 	if err := tunnelproxy.ValidateReverseTunnelConfig(reverseTunnelConfigFromStore(cfg)); err != nil {
+		s.logActivity(ctx, actor, actName, cfg.SiteID, "", "deny", errorCodeOf(err))
+		return nil, err
+	}
+	if err := s.validateReverseTunnelLocalTarget(cfg.LocalTargetHost, cfg.LocalTargetPort); err != nil {
 		s.logActivity(ctx, actor, actName, cfg.SiteID, "", "deny", errorCodeOf(err))
 		return nil, err
 	}
@@ -179,6 +207,10 @@ func (s *Service) StartReverseTunnel(ctx context.Context, actor Actor, id string
 		s.logActivity(ctx, actor, actName, "", trimmedID, "deny", errorCodeOf(err))
 		return nil, err
 	}
+	if err := s.validateReverseTunnelLocalTarget(cfg.LocalTargetHost, cfg.LocalTargetPort); err != nil {
+		s.logActivity(ctx, actor, actName, cfg.SiteID, trimmedID, "deny", errorCodeOf(err))
+		return nil, err
+	}
 	if err := s.validateProxySiteTarget(s.topology.Load(), "", cfg.SiteID); err != nil {
 		s.logActivity(ctx, actor, actName, cfg.SiteID, trimmedID, "deny", errorCodeOf(err))
 		return nil, err
@@ -251,6 +283,10 @@ func (s *Service) autoStartReverseTunnels(ctx context.Context) {
 	}
 	for _, cfg := range items {
 		if !cfg.Enabled {
+			continue
+		}
+		if err := s.validateReverseTunnelLocalTarget(cfg.LocalTargetHost, cfg.LocalTargetPort); err != nil {
+			log.Printf("reverse tunnel auto-start skipped for %s (%s): %v", cfg.ID, cfg.Name, err)
 			continue
 		}
 		if err := s.validateProxySiteTarget(s.topology.Load(), "", cfg.SiteID); err != nil {

@@ -32,7 +32,9 @@ import (
 	"noone/internal/dbmanager"
 	"noone/internal/diag"
 	"noone/internal/httprepeater"
+	"noone/internal/linuxaudit"
 	"noone/internal/mcpserver"
+	"noone/internal/opsec"
 	"noone/internal/procnet"
 	"noone/internal/store"
 )
@@ -1628,4 +1630,265 @@ func TestMCPDatabaseToolsCountReadOnlyAndAllowedRoots(t *testing.T) {
 			t.Fatalf("db_inspect(discover) omitted plaintext password: %s", out2)
 		}
 	})
+}
+
+func TestReverseTunnelManageAuthorizationAndOpsecGuardrail(t *testing.T) {
+	ctx := context.Background()
+	svc := openTestApp(t)
+	issued, err := svc.RotateMCPKey(ctx)
+	if err != nil {
+		t.Fatalf("RotateMCPKey: %v", err)
+	}
+
+	siteAllowed, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:     "RTun-Allowed",
+		Runtime:  "java",
+		Endpoint: "http://127.0.0.1:1/allowed",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite allowed: %v", err)
+	}
+	siteDenied, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:     "RTun-Denied",
+		Runtime:  "java",
+		Endpoint: "http://127.0.0.1:1/denied",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite denied: %v", err)
+	}
+
+	if _, err := svc.SetMCPSitePermission(ctx, siteAllowed.ID, app.MCPSitePermissionInput{
+		Scopes: []string{app.ScopeDiagRead},
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission: %v", err)
+	}
+
+	disabled := false
+	deniedRT, err := svc.CreateReverseTunnel(ctx, app.AdminActor(), app.ReverseTunnelInput{
+		Name:            "Admin-Denied-Site-Rule",
+		SiteID:          siteDenied.ID,
+		RemoteBindHost:  "127.0.0.1",
+		RemoteBindPort:  19111,
+		LocalTargetHost: "127.0.0.1",
+		LocalTargetPort: 8080,
+		Enabled:         &disabled,
+	})
+	if err != nil {
+		t.Fatalf("CreateReverseTunnel admin: %v", err)
+	}
+
+	if _, err := svc.SetOpsecEnabled(ctx, app.AdminActor(), true); err != nil {
+		t.Fatalf("SetOpsecEnabled(true): %v", err)
+	}
+
+	mcpSrv := mcpserver.New(svc)
+	st, err := mcpSrv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("start mcp server: %v", err)
+	}
+	defer func() { _ = mcpSrv.Stop(ctx) }()
+	sess := connectMCP(t, st.URL, issued.Token)
+
+	// 1. Read-only list filters out unauthorized site rules and emits NO opsec_warning/opsec_operation.
+	listText := callToolOK(t, ctx, sess, "reverse_tunnel_manage", map[string]any{"action": "list"})
+	if strings.Contains(listText, deniedRT.ID) {
+		t.Fatalf("reverse_tunnel_manage(list) leaked unauthorized site tunnel %s: %s", deniedRT.ID, listText)
+	}
+	if strings.Contains(listText, "opsec_warning") || strings.Contains(listText, "opsec_operation") {
+		t.Fatalf("reverse_tunnel_manage(list) unexpectedly emitted OPSEC warning: %s", listText)
+	}
+
+	// 2. Unauthorized create / start / stop / delete fail closed and log mcp.reverse_tunnel_manage deny.
+	for _, tc := range []struct {
+		name     string
+		args     map[string]any
+		wantText string
+	}{
+		{
+			name: "create_unauthorized_site",
+			args: map[string]any{
+				"action":            "create",
+				"name":              "Unauth",
+				"site_id":           siteDenied.ID,
+				"remote_bind_host":  "127.0.0.1",
+				"remote_bind_port":  19112,
+				"local_target_host": "127.0.0.1",
+				"local_target_port": 8080,
+				"enabled":           false,
+			},
+			wantText: "mcp_proxy_site_unauthorized",
+		},
+		{
+			name:     "start_unauthorized_rule",
+			args:     map[string]any{"action": "start", "id": deniedRT.ID},
+			wantText: "mcp_proxy_site_unauthorized",
+		},
+		{
+			name:     "stop_unauthorized_rule",
+			args:     map[string]any{"action": "stop", "id": deniedRT.ID},
+			wantText: "mcp_proxy_site_unauthorized",
+		},
+		{
+			name:     "delete_unauthorized_rule",
+			args:     map[string]any{"action": "delete", "id": deniedRT.ID},
+			wantText: "mcp_proxy_site_unauthorized",
+		},
+		{
+			name:     "delete_missing_rule",
+			args:     map[string]any{"action": "delete", "id": "rtun_nonexistent"},
+			wantText: "access denied",
+		},
+	} {
+		before, err := svc.CountActivityFiltered(ctx, store.ActivityFilter{Action: "mcp.reverse_tunnel_manage", Decision: "deny"})
+		if err != nil {
+			t.Fatalf("CountActivityFiltered before %s: %v", tc.name, err)
+		}
+		assertToolErrorContains(t, ctx, sess, "reverse_tunnel_manage", tc.args, tc.wantText)
+		after, err := svc.CountActivityFiltered(ctx, store.ActivityFilter{Action: "mcp.reverse_tunnel_manage", Decision: "deny"})
+		if err != nil {
+			t.Fatalf("CountActivityFiltered after %s: %v", tc.name, err)
+		}
+		if after != before+1 {
+			t.Fatalf("%s deny audit count = %d, want %d", tc.name, after, before+1)
+		}
+	}
+
+	// 3. Targeting active MCP control-plane loopback port must be rejected even on an authorized site.
+	_, mcpPortStr, _ := strings.Cut(st.Address, ":")
+	mcpPort, _ := strconv.Atoi(mcpPortStr)
+	assertToolErrorContains(t, ctx, sess, "reverse_tunnel_manage", map[string]any{
+		"action":            "create",
+		"name":              "SelfPortMCP",
+		"site_id":           siteAllowed.ID,
+		"remote_bind_host":  "127.0.0.1",
+		"remote_bind_port":  19113,
+		"local_target_host": "127.0.0.1",
+		"local_target_port": mcpPort,
+		"enabled":           false,
+	}, "control-plane")
+
+	// 4. Authorized create / stop / delete succeed and emit OPSEC warning for mutating actions.
+	createText := callToolOK(t, ctx, sess, "reverse_tunnel_manage", map[string]any{
+		"action":            "create",
+		"name":              "Allowed-Rule",
+		"site_id":           siteAllowed.ID,
+		"remote_bind_host":  "127.0.0.1",
+		"remote_bind_port":  19114,
+		"local_target_host": "127.0.0.1",
+		"local_target_port": 8080,
+		"enabled":           false,
+	})
+	var createdPayload struct {
+		ReverseTunnel struct {
+			ID string `json:"id"`
+		} `json:"reverse_tunnel"`
+		OpsecOperation string `json:"opsec_operation"`
+		OpsecWarning   string `json:"opsec_warning"`
+	}
+	if err := json.Unmarshal([]byte(createText), &createdPayload); err != nil || createdPayload.ReverseTunnel.ID == "" {
+		t.Fatalf("decode create response: %v (%s)", err, createText)
+	}
+	if createdPayload.OpsecOperation != opsec.OperationReverseTunnel || !strings.Contains(createdPayload.OpsecWarning, "NO OPSEC:") {
+		t.Fatalf("create response missing OPSEC warning: %s", createText)
+	}
+
+	listAfter := callToolOK(t, ctx, sess, "reverse_tunnel_manage", map[string]any{"action": "list"})
+	if !strings.Contains(listAfter, createdPayload.ReverseTunnel.ID) || strings.Contains(listAfter, deniedRT.ID) {
+		t.Fatalf("filtered list unexpected: %s", listAfter)
+	}
+	if strings.Contains(listAfter, "opsec_warning") || strings.Contains(listAfter, "opsec_operation") {
+		t.Fatalf("list after create unexpectedly emitted OPSEC warning: %s", listAfter)
+	}
+
+	stopText := callToolOK(t, ctx, sess, "reverse_tunnel_manage", map[string]any{"action": "stop", "id": createdPayload.ReverseTunnel.ID})
+	if !strings.Contains(stopText, opsec.OperationReverseTunnel) {
+		t.Fatalf("stop response missing opsec_operation: %s", stopText)
+	}
+	delText := callToolOK(t, ctx, sess, "reverse_tunnel_manage", map[string]any{"action": "delete", "id": createdPayload.ReverseTunnel.ID})
+	if !strings.Contains(delText, opsec.OperationReverseTunnel) {
+		t.Fatalf("delete response missing opsec_operation: %s", delText)
+	}
+}
+
+func TestMCPLinuxPrivAuditProbeArgsForwarded(t *testing.T) {
+	ctx := context.Background()
+	svc := openTestApp(t)
+	issued, err := svc.RotateMCPKey(ctx)
+	if err != nil {
+		t.Fatalf("RotateMCPKey: %v", err)
+	}
+
+	var capturedArgs map[string]any
+	var mu sync.Mutex
+	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:    "Linux-Audit-MCP",
+		Runtime: "java",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	psk := mustDecodePSK(t, site.PSKHex)
+	srv := sessiontest.NewFullServer(t, sessiontest.ServerOptions{
+		PSK:             psk,
+		RuntimeLanguage: "java",
+		RuntimeOS:       "Linux",
+		RuntimeArch:     "x86_64",
+		Handler: func(_ context.Context, req map[string]any) map[string]any {
+			if ntlv.ScalarString(req["op"]) == "plugin_exec" && ntlv.ScalarString(req["plugin_id"]) == linuxaudit.PluginID {
+				if rawArgs, ok := req["args"].(map[string]any); ok {
+					mu.Lock()
+					capturedArgs = rawArgs
+					mu.Unlock()
+				}
+				raw, _ := json.Marshal(linuxaudit.RawPluginPayload{Action: linuxaudit.ActionAll, ElapsedMS: 3})
+				return map[string]any{"status": "ok", "runtime": "java", "data": map[string]any{"ok": "1", "data": string(raw)}}
+			}
+			return map[string]any{"status": "ok", "runtime": "java"}
+		},
+	})
+	defer srv.HTTPServer.Close()
+
+	if _, err := svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &srv.HTTPServer.URL}); err != nil {
+		t.Fatalf("UpdateSite: %v", err)
+	}
+	if _, err := svc.ConnectSite(ctx, app.AdminActor(), site.ID); err != nil {
+		t.Fatalf("ConnectSite: %v", err)
+	}
+	if _, err := svc.SetMCPSitePermission(ctx, site.ID, app.MCPSitePermissionInput{
+		Scopes: []string{app.ScopePrivRead},
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission: %v", err)
+	}
+
+	mcpSrv := mcpserver.New(svc)
+	st, err := mcpSrv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("start mcp server: %v", err)
+	}
+	defer func() { _ = mcpSrv.Stop(ctx) }()
+	sess := connectMCP(t, st.URL, issued.Token)
+
+	_ = callToolOK(t, ctx, sess, "linux_priv_audit", map[string]any{
+		"site_id":       site.ID,
+		"action":        "all",
+		"probe_k8s_api": false,
+		"probe_imds":    false,
+		"imds_url":      "http://169.254.169.254/latest",
+		"k8s_api_url":   "https://10.96.0.1:443",
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if ntlv.ScalarString(capturedArgs["probe_k8s_api"]) != "0" {
+		t.Fatalf("probe_k8s_api = %q, want 0", ntlv.ScalarString(capturedArgs["probe_k8s_api"]))
+	}
+	if ntlv.ScalarString(capturedArgs["probe_imds"]) != "0" {
+		t.Fatalf("probe_imds = %q, want 0", ntlv.ScalarString(capturedArgs["probe_imds"]))
+	}
+	if ntlv.ScalarString(capturedArgs["imds_url"]) != "http://169.254.169.254/latest" {
+		t.Fatalf("imds_url = %q, want http://169.254.169.254/latest", ntlv.ScalarString(capturedArgs["imds_url"]))
+	}
+	if ntlv.ScalarString(capturedArgs["k8s_api_url"]) != "https://10.96.0.1:443" {
+		t.Fatalf("k8s_api_url = %q, want https://10.96.0.1:443", ntlv.ScalarString(capturedArgs["k8s_api_url"]))
+	}
 }

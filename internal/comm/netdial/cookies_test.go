@@ -97,3 +97,90 @@ func TestEndpointStackSharesStickyCookies(t *testing.T) {
 		t.Fatalf("expected shared non-nil StickyCookieStore on EndpointStack")
 	}
 }
+
+func TestStickyCookieStoreBoundsAndEviction(t *testing.T) {
+	store := NewStickyCookieStore()
+	now := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	store.nowFunc = func() time.Time { return now }
+	originURL, _ := url.Parse("https://app.example.com/")
+
+	// Single cookie cap: len(Name)+len(Value) <= 4096 accepted, 4097 rejected.
+	exactName := "EXACT"
+	exactVal := make([]byte, maxStickyCookieBytes-len(exactName))
+	for i := range exactVal {
+		exactVal[i] = 'a'
+	}
+	overName := "OVER"
+	overVal := make([]byte, maxStickyCookieBytes-len(overName)+1)
+	for i := range overVal {
+		overVal[i] = 'b'
+	}
+	store.SetCookies(originURL, []*http.Cookie{
+		{Name: exactName, Value: string(exactVal), Path: "/"},
+		{Name: overName, Value: string(overVal), Path: "/"},
+	})
+	got := store.CookiesForRequest(originURL)
+	if got[exactName] != string(exactVal) {
+		t.Fatalf("expected 4096-byte cookie to be stored")
+	}
+	if _, ok := got[overName]; ok {
+		t.Fatalf("expected 4097-byte cookie to be rejected")
+	}
+
+	store.Reset()
+
+	// Fill to 128 entries: 2 short-lived (MaxAge=10s) and 126 long-lived.
+	for i := range 2 {
+		now = now.Add(time.Millisecond)
+		store.SetCookies(originURL, []*http.Cookie{{
+			Name:   "exp_" + string(rune('0'+i)),
+			Value:  "v",
+			Path:   "/",
+			MaxAge: 10,
+		}})
+	}
+	for i := range maxStickyCookieEntries - 2 {
+		now = now.Add(time.Millisecond)
+		store.SetCookies(originURL, []*http.Cookie{{
+			Name:  "live_" + string(rune('A'+i/26)) + string(rune('a'+i%26)),
+			Value: "v",
+			Path:  "/",
+		}})
+	}
+	if store.Count() != maxStickyCookieEntries {
+		t.Fatalf("Count() = %d, want %d", store.Count(), maxStickyCookieEntries)
+	}
+
+	// Expire the 2 short-lived cookies; adding 2 new ones must prune expired first and keep live_Aa.
+	now = now.Add(30 * time.Second)
+	store.SetCookies(originURL, []*http.Cookie{
+		{Name: "new_1", Value: "1", Path: "/"},
+		{Name: "new_2", Value: "2", Path: "/"},
+	})
+	if store.Count() != maxStickyCookieEntries {
+		t.Fatalf("Count() after expired prune = %d, want %d", store.Count(), maxStickyCookieEntries)
+	}
+	got = store.CookiesForRequest(originURL)
+	if _, ok := got["live_Aa"]; !ok {
+		t.Fatalf("oldest live cookie was evicted even though expired entries could be pruned")
+	}
+	if got["new_1"] != "1" || got["new_2"] != "2" {
+		t.Fatalf("new cookies missing after expired prune")
+	}
+
+	// Now all 128 entries are non-expired; inserting one more must evict oldest (live_Aa).
+	now = now.Add(time.Second)
+	store.SetCookies(originURL, []*http.Cookie{
+		{Name: "new_3", Value: "3", Path: "/"},
+	})
+	if store.Count() != maxStickyCookieEntries {
+		t.Fatalf("Count() after oldest eviction = %d, want %d", store.Count(), maxStickyCookieEntries)
+	}
+	got = store.CookiesForRequest(originURL)
+	if _, ok := got["live_Aa"]; ok {
+		t.Fatalf("expected oldest live cookie live_Aa to be evicted")
+	}
+	if got["new_3"] != "3" {
+		t.Fatalf("expected new_3 to be stored")
+	}
+}

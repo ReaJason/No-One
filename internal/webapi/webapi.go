@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"noone/internal/app"
@@ -92,17 +93,45 @@ type FilePathSaver interface {
 }
 
 type Server struct {
-	app          *app.Service
-	mcp          *mcpserver.Server
-	staticFS     fs.FS
-	staticDir    string
-	sessionToken string
-	apiURL       string
-	devOrigin    string
-	windowMgr    WindowManager
-	themeCtrl    ThemeController
-	zoomCtrl     ZoomController
-	fileSaver    FileSaver
+	app               *app.Service
+	mcp               *mcpserver.Server
+	staticFS          fs.FS
+	staticDir         string
+	sessionToken      string
+	apiURL            string
+	devOrigin         string
+	windowMgr         WindowManager
+	themeCtrl         ThemeController
+	zoomCtrl          ZoomController
+	fileSaver         FileSaver
+	portMu            sync.Mutex
+	registeredAPIPort int
+}
+
+func parseLoopbackAddrPort(addr string) int {
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return 0
+	}
+	if !strings.EqualFold(host, "localhost") {
+		ip := net.ParseIP(strings.Trim(host, "[]"))
+		if ip == nil || !ip.IsLoopback() {
+			return 0
+		}
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return 0
+	}
+	return port
+}
+
+func parseLoopbackURLPort(raw string) int {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return 0
+	}
+	return parseLoopbackAddrPort(u.Host)
 }
 
 func New(appSvc *app.Service, mcpSrv *mcpserver.Server, staticFS fs.FS, staticDir string) *Server {
@@ -112,13 +141,26 @@ func New(appSvc *app.Service, mcpSrv *mcpserver.Server, staticFS fs.FS, staticDi
 }
 
 func NewWithToken(appSvc *app.Service, mcpSrv *mcpserver.Server, staticFS fs.FS, staticDir, sessionToken string) *Server {
-	return &Server{
+	srv := &Server{
 		app:          appSvc,
 		mcp:          mcpSrv,
 		staticFS:     staticFS,
 		staticDir:    staticDir,
 		sessionToken: sessionToken,
 	}
+	if appSvc != nil && mcpSrv != nil {
+		appSvc.SetProtectedControlPlanePortProvider("mcp", func() []int {
+			st := mcpSrv.Status()
+			if !st.Running {
+				return nil
+			}
+			if port := parseLoopbackAddrPort(st.Address); port > 0 {
+				return []int{port}
+			}
+			return nil
+		})
+	}
+	return srv
 }
 
 func (s *Server) SessionToken() string { return s.sessionToken }
@@ -148,7 +190,24 @@ func (s *Server) NotifySiteWindowClosed(siteID string) {
 	s.app.CloseSiteDatabaseSessions(context.Background(), siteID)
 }
 
-func (s *Server) SetAPIURL(raw string) { s.apiURL = strings.TrimRight(strings.TrimSpace(raw), "/") }
+func (s *Server) SetAPIURL(raw string) {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	s.apiURL = trimmed
+	if s.app == nil {
+		return
+	}
+	nextPort := parseLoopbackURLPort(trimmed)
+	s.portMu.Lock()
+	prevPort := s.registeredAPIPort
+	s.registeredAPIPort = nextPort
+	s.portMu.Unlock()
+	if prevPort > 0 && prevPort != nextPort {
+		s.app.UnregisterProtectedControlPlanePort(prevPort)
+	}
+	if nextPort > 0 && nextPort != prevPort {
+		s.app.RegisterProtectedControlPlanePort(nextPort)
+	}
+}
 
 func (s *Server) SetDevOrigin(origin string) {
 	s.devOrigin = strings.TrimRight(strings.TrimSpace(origin), "/")
