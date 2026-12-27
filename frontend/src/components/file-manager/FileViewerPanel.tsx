@@ -764,6 +764,7 @@ export const FileViewerPanel: React.FC<Props> = ({
           <div className="flex min-h-0 flex-1 flex-col">
             <Textarea
               className="noone-log-text min-h-0 flex-1 resize-none font-mono leading-relaxed"
+              aria-label={t('fm.editor_content_label')}
               data-testid="fs-editor-textarea"
               value={editorText}
               onChange={(e) => onEditorTextChange(e.target.value)}
@@ -782,6 +783,7 @@ export const FileViewerPanel: React.FC<Props> = ({
                 <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
               </InputGroupAddon>
               <InputGroupInput
+                aria-label={t('fm.filter_lines')}
                 placeholder={t('fm.filter_lines')}
                 data-testid="fs-viewer-search-input"
                 value={previewSearch}

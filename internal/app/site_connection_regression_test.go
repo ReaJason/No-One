@@ -38,7 +38,7 @@ func TestRotateJavaFailurePreservesCredential(t *testing.T) {
 	if err := svc.store.SetSiteCredentialBound(ctx, site.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	_, err = svc.RotateSiteKeyWithOptions(ctx, site.ID, "", &javagen.JavaOptions{Container: "invalid"})
+	_, err = svc.RotateSiteKeyWithAllOptions(ctx, site.ID, "", "", &javagen.JavaOptions{Container: "invalid"}, nil, nil)
 	if !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected invalid input, got %v", err)
 	}

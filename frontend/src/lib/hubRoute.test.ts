@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { buildHubRouteUrl, parseHubRoute, resolveSiteRouteFromLocation } from './hubRoute.ts';
+import {
+  buildHubRouteUrl,
+  formatHubDocumentTitle,
+  parseHubRoute,
+  resolveSiteRouteFromLocation,
+} from './hubRoute.ts';
 
 test('parseHubRoute parses all sidebar tabs and falls back to home on invalid input', () => {
   assert.deepEqual(parseHubRoute(''), {
@@ -167,4 +172,44 @@ test('resolveSiteRouteFromLocation supports canonical /sites/:id and direct /?si
   });
   assert.equal(resolveSiteRouteFromLocation('/', '?tab=settings', ''), null);
   assert.equal(resolveSiteRouteFromLocation('/', '?site=   ', ''), null);
+});
+
+test('formatHubDocumentTitle formats route, group path, and settings tab titles', () => {
+  assert.equal(formatHubDocumentTitle({ tab: 'home', pageTitle: 'Home' }), 'Home - NoOne');
+  assert.equal(
+    formatHubDocumentTitle({
+      tab: 'sites',
+      pageTitle: 'Home',
+      selectedGroupPath: 'Prod / Web',
+    }),
+    'Prod / Web - NoOne'
+  );
+  assert.equal(
+    formatHubDocumentTitle({
+      tab: 'sites',
+      pageTitle: 'Home',
+      selectedGroupPath: null,
+    }),
+    'Home - NoOne'
+  );
+  assert.equal(
+    formatHubDocumentTitle({ tab: 'generator', pageTitle: 'Generator' }),
+    'Generator - NoOne'
+  );
+  assert.equal(
+    formatHubDocumentTitle({
+      tab: 'settings',
+      pageTitle: 'Settings',
+      settingsTabLabel: 'Appearance',
+    }),
+    'Settings: Appearance - NoOne'
+  );
+  assert.equal(
+    formatHubDocumentTitle({
+      tab: 'settings',
+      pageTitle: 'Settings',
+      settingsTabLabel: '',
+    }),
+    'Settings - NoOne'
+  );
 });

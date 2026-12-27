@@ -326,9 +326,13 @@ func runDotNetAspNetCoreScenario(
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
 	}
-	gen, err := env.svc.GenerateScriptWithAllOptions(ctx, actor, site.ID, "", "aspnet-core", nil, &scriptgen.DotNetOptions{TargetVersion: target.targetVersion}, customTP)
+	gen, err := env.svc.GenerateScriptWithRequest(ctx, actor, site.ID, app.GenerateScriptRequest{
+		Profile:        "aspnet-core",
+		DotNetOptions:  &scriptgen.DotNetOptions{TargetVersion: target.targetVersion},
+		TrafficProfile: customTP,
+	})
 	if err != nil {
-		t.Fatalf("GenerateScript(aspnet-core): %v", err)
+		t.Fatalf("GenerateScriptWithRequest(aspnet-core): %v", err)
 	}
 	if gen.Runtime != "dotnet" || gen.Profile != "aspnet-core" || gen.Filename != "NoOneMiddleware.cs" {
 		t.Fatalf("unexpected generated script metadata: runtime=%q profile=%q filename=%q", gen.Runtime, gen.Profile, gen.Filename)
@@ -375,9 +379,12 @@ func runDotNetAspNetCoreStreamScenario(
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
 	}
-	gen, err := env.svc.GenerateScriptWithAllOptions(ctx, actor, site.ID, "", "aspnet-core", nil, &scriptgen.DotNetOptions{TargetVersion: target.targetVersion}, nil)
+	gen, err := env.svc.GenerateScriptWithRequest(ctx, actor, site.ID, app.GenerateScriptRequest{
+		Profile:       "aspnet-core",
+		DotNetOptions: &scriptgen.DotNetOptions{TargetVersion: target.targetVersion},
+	})
 	if err != nil {
-		t.Fatalf("GenerateScript(aspnet-core): %v", err)
+		t.Fatalf("GenerateScriptWithRequest(aspnet-core): %v", err)
 	}
 	ctr.deployMiddleware(t, ctx, gen.Content)
 

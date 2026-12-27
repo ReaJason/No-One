@@ -73,9 +73,9 @@ func TestNextJSRSCDeserializationCVE202555182FullPlugins(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
 	}
-	gen, err := env.svc.GenerateScriptWithProfile(ctx, actor, site.ID, "cjs")
+	gen, err := env.svc.GenerateScriptWithRequest(ctx, actor, site.ID, app.GenerateScriptRequest{Profile: "cjs"})
 	if err != nil {
-		t.Fatalf("GenerateScriptWithProfile: %v", err)
+		t.Fatalf("GenerateScriptWithRequest: %v", err)
 	}
 	assertGeneratedNodeScript(t, gen, "cjs")
 

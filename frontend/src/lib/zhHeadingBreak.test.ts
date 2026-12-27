@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { containsHan, segmentChineseHeading } from './zhHeadingBreak.ts';
+import {
+  containsHan,
+  isZhHeadingSegmenterReady,
+  preloadZhHeadingSegmenter,
+  resetZhHeadingSegmenterForTest,
+  segmentChineseHeading,
+  subscribeZhHeadingSegmenterReady,
+} from './zhHeadingBreak.ts';
 
 test('containsHan detects Han characters and ignores pure Latin text', () => {
   assert.equal(containsHan('接入你的第一个研究站点'), true);
@@ -10,7 +17,33 @@ test('containsHan detects Han characters and ignores pure Latin text', () => {
   assert.equal(containsHan(''), false);
 });
 
-test('segmentChineseHeading returns BudouX phrase chunks for Chinese headings and leaves English untouched', () => {
+test('segmentChineseHeading returns unsegmented text until budoux loads, then segments Han headings and leaves English untouched', async () => {
+  resetZhHeadingSegmenterForTest();
+  assert.equal(isZhHeadingSegmenterReady(), false);
+
+  // Before budoux is loaded, Han and non-Han headings return immediately without throwing.
+  assert.deepEqual(segmentChineseHeading('接入你的第一个研究站点'), ['接入你的第一个研究站点']);
+  assert.deepEqual(segmentChineseHeading('Connect your first target site'), [
+    'Connect your first target site',
+  ]);
+  assert.deepEqual(segmentChineseHeading(''), ['']);
+
+  let notified = 0;
+  const unsubscribe = subscribeZhHeadingSegmenterReady(() => {
+    notified += 1;
+  });
+
+  const [firstLoad, secondLoad] = await Promise.all([
+    preloadZhHeadingSegmenter(),
+    preloadZhHeadingSegmenter(),
+  ]);
+  unsubscribe();
+
+  assert.equal(firstLoad, true);
+  assert.equal(secondLoad, true);
+  assert.equal(isZhHeadingSegmenterReady(), true);
+  assert.equal(notified, 1);
+
   const zh = segmentChineseHeading('接入你的第一个研究站点');
   assert.ok(zh.length > 1);
   assert.equal(zh.join(''), '接入你的第一个研究站点');

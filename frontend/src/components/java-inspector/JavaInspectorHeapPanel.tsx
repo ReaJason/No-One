@@ -184,6 +184,7 @@ export const JavaInspectorHeapPanel: React.FC<Props> = ({
               size="sm"
               className="w-20"
               disabled={liveDisabled}
+              aria-label={t('ji.heap_top')}
               data-testid="ji-heap-hist-top-input"
               value={histTop}
               onChange={(e) => setHistTop(e.target.value)}
@@ -402,6 +403,7 @@ export const JavaInspectorHeapPanel: React.FC<Props> = ({
                   data-testid="ji-heap-hist-filter-input"
                   value={histFilterQuery}
                   onChange={(e) => setHistFilterQuery(e.target.value)}
+                  aria-label={t('ji.heap_class_filter_placeholder')}
                   placeholder={t('ji.heap_class_filter_placeholder')}
                 />
               </div>
