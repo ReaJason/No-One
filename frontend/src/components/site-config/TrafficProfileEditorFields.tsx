@@ -407,7 +407,9 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 bg-muted/10 px-3 py-2">
-            <p className="min-w-0 flex-1 text-2xs text-muted-foreground">{t('tp.burp_hint')}</p>
+            <p className="min-w-[min(100%,24rem)] flex-1 text-2xs text-muted-foreground">
+              {t('tp.burp_hint')}
+            </p>
             {onChangePreviewSample && (
               <div className="flex shrink-0 items-center gap-2">
                 <label
@@ -1448,6 +1450,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
         <div className="flex flex-col gap-1">
           <Textarea
             className="min-h-48 font-mono text-2xs"
+            aria-label={t('tp.raw_json_label')}
             data-testid="traffic-profile-editor"
             aria-invalid={Boolean(jsonError) || undefined}
             aria-describedby={jsonError ? 'traffic-profile-json-error' : undefined}

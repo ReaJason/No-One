@@ -1662,6 +1662,27 @@ export function classifyError(input: ErrorInput, locale: LocaleMode): AppError {
   };
 }
 
+export function buildBoundaryAppError(error: Error, title: string, description: string): AppError {
+  const message = error.message || '';
+  const stack = error.stack || '';
+  const technicalDetail =
+    stack && message && !stack.includes(message)
+      ? `${message}\n${stack}`
+      : stack || message || error.name || String(error);
+
+  return {
+    category: 'unknown',
+    code: 'RENDER_ERROR',
+    title,
+    summary: description,
+    nextStep: '',
+    nextSteps: [],
+    recommendedActions: ['retry'],
+    technicalDetail,
+    retryable: true,
+  };
+}
+
 export function formatErrorMessage(error: AppError, locale: LocaleMode): string {
   if (!error.nextStep) {
     return error.summary;

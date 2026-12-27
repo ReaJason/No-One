@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import subprocess
 import sys
@@ -6,6 +7,15 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "ci_classify_changes.py"
+REPO_ROOT = SCRIPT.parent.parent
+
+
+def load_classifier_module():
+    spec = importlib.util.spec_from_file_location("ci_classify_changes", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def run_classifier(args: list[str], paths: list[str] | None = None) -> dict[str, str]:
@@ -52,7 +62,7 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(out["xorg_screenshot"], "false")
         self.assertEqual(out["fuzz"], "false")
         self.assertEqual(len(json.loads(out["go_matrix"])), 2)
-        self.assertEqual(json.loads(out["e2e_projects"]), ["chromium"])
+        self.assertEqual(json.loads(out["e2e_projects"]), ["chromium", "webkit"])
 
     def test_test_workflow_desktop_shell_and_screenshot_triggers_cross_os_and_xorg(self):
         out = run_classifier(
@@ -208,6 +218,80 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(out["code"], "true")
         self.assertEqual(out["desktop_cross_os"], "true")
         self.assertEqual(out["javagen"], "true")
+
+    def test_test_workflow_non_javagen_script_runs_linux_go_tier(self):
+        out = run_classifier(
+            ["--workflow", "test", "--event-name", "pull_request"],
+            ["scripts/with_lab_lock.py"],
+        )
+        self.assertEqual(out["docs_only"], "false")
+        self.assertEqual(out["code"], "true")
+        self.assertEqual(out["desktop_cross_os"], "false")
+        self.assertEqual(out["javagen"], "false")
+        self.assertEqual(out["xorg_screenshot"], "false")
+        self.assertEqual(out["fuzz"], "false")
+        self.assertEqual(len(json.loads(out["go_matrix"])), 2)
+        self.assertEqual(json.loads(out["e2e_projects"]), ["chromium"])
+
+    def test_e2e_helpers_triggers_webkit_and_interop_core(self):
+        test_out = run_classifier(
+            ["--workflow", "test", "--event-name", "pull_request"],
+            ["e2e/tests/helpers/server.ts"],
+        )
+        self.assertEqual(test_out["docs_only"], "false")
+        self.assertEqual(test_out["code"], "true")
+        self.assertEqual(test_out["desktop_cross_os"], "false")
+        self.assertEqual(json.loads(test_out["e2e_projects"]), ["chromium", "webkit"])
+
+        interop_out = run_classifier(
+            ["--workflow", "interop-lab", "--event-name", "pull_request"],
+            ["e2e/tests/helpers/server.ts"],
+        )
+        self.assertEqual(interop_out["run_interop"], "true")
+        self.assertEqual(interop_out["need_javagen_stage"], "true")
+        self.assertEqual(interop_out["run_lab_integration"], "true")
+        self.assertEqual(interop_out["run_lab_e2e"], "true")
+
+    def test_configured_path_constants_exist_in_repo(self):
+        classifier = load_classifier_module()
+
+        dir_prefix_constants = (
+            "DESKTOP_CROSS_OS_PREFIXES",
+            "WEBKIT_E2E_PREFIXES",
+            "JAVAGEN_PREFIXES",
+            "XORG_SCREENSHOT_PREFIXES",
+            "INTEROP_CORE_PREFIXES",
+        )
+        for const_name in dir_prefix_constants:
+            prefixes = getattr(classifier, const_name)
+            for prefix in prefixes:
+                self.assertTrue(
+                    prefix.endswith("/"),
+                    f"{const_name} entry {prefix!r} must end with '/'",
+                )
+                target = REPO_ROOT / prefix.rstrip("/")
+                self.assertTrue(
+                    target.is_dir(),
+                    f"{const_name} entry {prefix!r} does not resolve to an existing directory ({target})",
+                )
+
+        exact_path_constants = (
+            "DOC_EXACT_PATHS",
+            "SHARED_MATRIX_HELPERS",
+            "DESKTOP_CROSS_OS_EXACT",
+            "WEBKIT_E2E_EXACT",
+            "JAVAGEN_EXACT",
+            "XORG_SCREENSHOT_EXACT",
+            "INTEROP_CORE_EXACT",
+        )
+        for const_name in exact_path_constants:
+            paths = getattr(classifier, const_name)
+            for rel_path in paths:
+                target = REPO_ROOT / rel_path
+                self.assertTrue(
+                    target.is_file(),
+                    f"{const_name} entry {rel_path!r} does not resolve to an existing file ({target})",
+                )
 
 
 if __name__ == "__main__":

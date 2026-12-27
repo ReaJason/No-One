@@ -245,18 +245,17 @@ func TestDotNetAspNetCoreGeneratedRequestDelegateWrapperIntegration(t *testing.T
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
 	}
-	generated, err := env.svc.GenerateScriptWithAllOptions(
+	generated, err := env.svc.GenerateScriptWithRequest(
 		ctx,
 		actor,
 		site.ID,
-		"",
-		"aspnet-core",
-		nil,
-		&scriptgen.DotNetOptions{TargetVersion: "net8"},
-		nil,
+		app.GenerateScriptRequest{
+			Profile:       "aspnet-core",
+			DotNetOptions: &scriptgen.DotNetOptions{TargetVersion: "net8"},
+		},
 	)
 	if err != nil {
-		t.Fatalf("GenerateScriptWithAllOptions: %v", err)
+		t.Fatalf("GenerateScriptWithRequest: %v", err)
 	}
 	hostDLL := buildDotNetRequestDelegateHost(t, ctx, dotnetBin, map[string]string{
 		"RequestDelegateHost.csproj": dotNetRequestDelegateHostProject,

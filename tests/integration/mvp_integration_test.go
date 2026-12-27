@@ -260,19 +260,19 @@ func TestFullMVPLifecycle(t *testing.T) {
 		assertBusinessOK(t, u)
 	}
 
-	genP1, err := svc.GenerateScript(ctx, siteP.ID)
+	genP1, err := svc.GenerateScriptWithRequest(ctx, app.AdminActor(), siteP.ID, app.GenerateScriptRequest{})
 	if err != nil {
 		t.Fatalf("A02 gen P: %v", err)
 	}
-	genJ1, err := svc.GenerateScript(ctx, siteJ.ID)
+	genJ1, err := svc.GenerateScriptWithRequest(ctx, app.AdminActor(), siteJ.ID, app.GenerateScriptRequest{})
 	if err != nil {
 		t.Fatalf("A02 gen J: %v", err)
 	}
-	genD1, err := svc.GenerateScriptWithProfile(ctx, app.AdminActor(), siteD.ID, "aspnet-core")
+	genD1, err := svc.GenerateScriptWithRequest(ctx, app.AdminActor(), siteD.ID, app.GenerateScriptRequest{Profile: "aspnet-core"})
 	if err != nil {
 		t.Fatalf("A02 gen D: %v", err)
 	}
-	genN1, err := svc.GenerateScript(ctx, siteN.ID)
+	genN1, err := svc.GenerateScriptWithRequest(ctx, app.AdminActor(), siteN.ID, app.GenerateScriptRequest{})
 	if err != nil {
 		t.Fatalf("A02 gen N: %v", err)
 	}
@@ -401,7 +401,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 			_ = svc.DeleteSite(ctx, jspxSite.ID)
 			_ = os.Remove(filepath.Join(root, "lab", "runtime", "java", "web", "noone.jspx"))
 		})
-		genJSPX, err := svc.GenerateScriptWithProfile(ctx, app.AdminActor(), jspxSite.ID, "jspx")
+		genJSPX, err := svc.GenerateScriptWithRequest(ctx, app.AdminActor(), jspxSite.ID, app.GenerateScriptRequest{Profile: "jspx"})
 		if err != nil {
 			t.Fatalf("generate Java JSPX script: %v", err)
 		}
@@ -568,7 +568,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 
 	// A05: Re-export reuses PSK; explicit rotation invalidates old key and works after redeploy
 	t.Run("A05_ReexportAndKeyRotation", func(t *testing.T) {
-		genP2, err := svc.GenerateScript(ctx, siteP.ID)
+		genP2, err := svc.GenerateScriptWithRequest(ctx, app.AdminActor(), siteP.ID, app.GenerateScriptRequest{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -579,7 +579,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 			t.Fatalf("existing deployment should still connect after re-export: %v", err)
 		}
 		// Rotate key on P
-		genPRot, err := svc.RotateSiteKey(ctx, siteP.ID)
+		genPRot, err := svc.RotateSiteKeyWithAllOptions(ctx, siteP.ID, "", "", nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

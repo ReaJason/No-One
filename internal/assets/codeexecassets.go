@@ -16,12 +16,6 @@ const (
 	PluginIDJavaCodeExecInstrument    = "java.code_exec.instrument"
 	PluginIDJavaCodeExecSecrets       = "java.code_exec.secrets"
 	PluginIDNativeLoaderHelper        = "native.loader.helper"
-	PluginIDJavaSnippet               = "java.snippet"
-	PluginIDJavaJAR                   = "java.jar"
-	PluginIDJavaJNA                   = "java.jna"
-	PluginIDJavaInstrument            = "java.instrument"
-	PluginIDJavaSecrets               = "java.secrets"
-	PluginIDNativeLoader              = "native.loader"
 
 	JavaCodeExecHostDistPath         = "dist/codeexec/JavaCodeExecHostPlugin.class"
 	JavaCodeExecRunnerDistPath       = "dist/codeexec/JavaCodeExecRunnerPlugin.class"

@@ -405,9 +405,9 @@ func startTomcatDBContainer(t *testing.T, ctx context.Context, image string, net
 
 func deployJavaScriptToTomcat(t *testing.T, ctx context.Context, env *testEnv, siteID string, ctr *testcontainers.DockerContainer, baseURL, filename string) string {
 	t.Helper()
-	gen, err := env.svc.GenerateScript(ctx, siteID)
+	gen, err := env.svc.GenerateScriptWithRequest(ctx, app.AdminActor(), siteID, app.GenerateScriptRequest{})
 	if err != nil {
-		t.Fatalf("GenerateScript(java): %v", err)
+		t.Fatalf("GenerateScriptWithRequest(java): %v", err)
 	}
 	if err := ctr.CopyToContainer(ctx, []byte(gen.Content), tomcatWebappsRoot+"/"+filename, 0o644); err != nil {
 		t.Fatalf("copy %s to tomcat: %v", filename, err)
@@ -1433,9 +1433,9 @@ func runDatabaseLabNodeSuite(t *testing.T, ctx context.Context, stack *dbLabStac
 	if err != nil {
 		t.Fatalf("CreateSite(nodejs): %v", err)
 	}
-	gen, err := env.svc.GenerateScriptWithProfile(ctx, actor, site.ID, "cjs")
+	gen, err := env.svc.GenerateScriptWithRequest(ctx, actor, site.ID, app.GenerateScriptRequest{Profile: "cjs"})
 	if err != nil {
-		t.Fatalf("GenerateScriptWithProfile(nodejs, cjs): %v", err)
+		t.Fatalf("GenerateScriptWithRequest(nodejs, cjs): %v", err)
 	}
 
 	const hostServerJS = `'use strict';
@@ -1610,9 +1610,9 @@ func runDatabaseLabPHPSuite(t *testing.T, ctx context.Context, stack *dbLabStack
 	if err != nil {
 		t.Fatalf("CreateSite(php): %v", err)
 	}
-	gen, err := env.svc.GenerateScriptWithProfile(ctx, actor, site.ID, "standalone")
+	gen, err := env.svc.GenerateScriptWithRequest(ctx, actor, site.ID, app.GenerateScriptRequest{Profile: "standalone"})
 	if err != nil {
-		t.Fatalf("GenerateScriptWithProfile(php): %v", err)
+		t.Fatalf("GenerateScriptWithRequest(php): %v", err)
 	}
 
 	phpCtr, err := testcontainers.Run(ctx, dbLabPHPImage,
@@ -1853,9 +1853,9 @@ func runDatabaseLabDotNetSuite(t *testing.T, ctx context.Context, stack *dbLabSt
 	if err != nil {
 		t.Fatalf("CreateSite(dotnet): %v", err)
 	}
-	gen, err := env.svc.GenerateScriptWithProfile(ctx, actor, site.ID, "aspnet-core")
+	gen, err := env.svc.GenerateScriptWithRequest(ctx, actor, site.ID, app.GenerateScriptRequest{Profile: "aspnet-core"})
 	if err != nil {
-		t.Fatalf("GenerateScriptWithProfile(dotnet): %v", err)
+		t.Fatalf("GenerateScriptWithRequest(dotnet): %v", err)
 	}
 	dnCtr.deployMiddleware(t, ctx, gen.Content)
 
@@ -2083,9 +2083,9 @@ func runDatabaseLabInspectorSuite(t *testing.T, ctx context.Context, stack *dbLa
 	if err != nil {
 		t.Fatalf("CreateSite(inspector-nodejs): %v", err)
 	}
-	gen, err := env.svc.GenerateScriptWithProfile(ctx, actor, site.ID, "cjs")
+	gen, err := env.svc.GenerateScriptWithRequest(ctx, actor, site.ID, app.GenerateScriptRequest{Profile: "cjs"})
 	if err != nil {
-		t.Fatalf("GenerateScriptWithProfile(inspector-nodejs, cjs): %v", err)
+		t.Fatalf("GenerateScriptWithRequest(inspector-nodejs, cjs): %v", err)
 	}
 
 	const hostServerJS = `'use strict';
