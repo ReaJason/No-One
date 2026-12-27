@@ -10,18 +10,27 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
-const maxArchiveSize = 512 << 20 // 512 MiB safety cap
+const (
+	maxArchiveSize        = 512 << 20 // 512 MiB safety cap
+	maxExtractedBytes     = 1 << 30   // 1 GiB extracted payload safety cap
+	maxExtractedEntries   = 20000     // maximum archive entries
+	maxSymlinkTargetBytes = 4096      // maximum symlink target length
+	maxSymlinkHops        = 40        // maximum symlink dereference depth
+)
 
 type Progress struct {
 	Phase           string `json:"phase"` // "idle" | "checking" | "available" | "downloading" | "verifying" | "installing" | "ready" | "latest" | "error"
@@ -299,20 +308,173 @@ func downloadAndVerifySHA256(ctx context.Context, assetURL, wantSHA, destPath st
 	return nil
 }
 
-func safeJoin(base, rel string) (string, error) {
-	cleaned := filepath.Clean(rel)
-	if cleaned == "." || cleaned == "" {
-		return base, nil
+func hasWindowsDrivePrefix(s string) bool {
+	if len(s) < 2 || s[1] != ':' {
+		return false
 	}
-	if filepath.IsAbs(cleaned) || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(os.PathSeparator)) {
-		return "", fmt.Errorf("archive entry escapes destination: %q", rel)
+	c := s[0]
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func sanitizeArchivePath(name string) (string, error) {
+	if strings.ContainsRune(name, '\x00') {
+		return "", fmt.Errorf("archive entry contains NUL byte: %q", name)
 	}
-	full := filepath.Join(base, cleaned)
-	relCheck, err := filepath.Rel(base, full)
-	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(os.PathSeparator)) {
-		return "", fmt.Errorf("archive entry escapes destination: %q", rel)
+	normalized := strings.ReplaceAll(name, "\\", "/")
+	if strings.HasPrefix(normalized, "/") || filepath.IsAbs(name) || filepath.VolumeName(name) != "" || hasWindowsDrivePrefix(normalized) {
+		return "", fmt.Errorf("archive entry escapes destination: %q", name)
 	}
-	return full, nil
+	cleaned := path.Clean(normalized)
+	if cleaned == "." {
+		return ".", nil
+	}
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return "", fmt.Errorf("archive entry escapes destination: %q", name)
+	}
+	nativeRel := filepath.FromSlash(cleaned)
+	if !filepath.IsLocal(nativeRel) {
+		return "", fmt.Errorf("archive entry escapes destination: %q", name)
+	}
+	return nativeRel, nil
+}
+
+func validateSymlinkTarget(realDest, destDir, entryRelPath, linkTarget string) (string, error) {
+	if len(linkTarget) > maxSymlinkTargetBytes {
+		return "", fmt.Errorf("symlink target too long for %q", entryRelPath)
+	}
+	if linkTarget == "" || strings.ContainsRune(linkTarget, '\x00') {
+		return "", fmt.Errorf("invalid symlink target for %q", entryRelPath)
+	}
+	normalized := strings.ReplaceAll(linkTarget, "\\", "/")
+	if strings.HasPrefix(normalized, "/") || filepath.IsAbs(linkTarget) || filepath.VolumeName(linkTarget) != "" || hasWindowsDrivePrefix(normalized) {
+		return "", fmt.Errorf("symlink %q has absolute target %q", entryRelPath, linkTarget)
+	}
+
+	parentDir := filepath.Dir(entryRelPath)
+	realParent, err := filepath.EvalSymlinks(filepath.Join(destDir, parentDir))
+	if err != nil {
+		return "", fmt.Errorf("resolve symlink parent for %q: %w", entryRelPath, err)
+	}
+	realParentRel, err := filepath.Rel(realDest, realParent)
+	if err != nil || realParentRel == ".." || strings.HasPrefix(realParentRel, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("symlink parent escapes destination: %q", entryRelPath)
+	}
+
+	parentSlash := filepath.ToSlash(realParentRel)
+	resolved := path.Clean(path.Join(parentSlash, normalized))
+	if resolved == ".." || strings.HasPrefix(resolved, "../") || strings.HasPrefix(resolved, "/") {
+		return "", fmt.Errorf("symlink %q target %q escapes destination", entryRelPath, linkTarget)
+	}
+	return filepath.FromSlash(normalized), nil
+}
+
+func verifyExtractedSymlinks(root *os.Root) error {
+	return fs.WalkDir(root.FS(), ".", func(walkPath string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&fs.ModeSymlink == 0 {
+			return nil
+		}
+		return verifySymlinkWithinRoot(root, walkPath)
+	})
+}
+
+func verifySymlinkWithinRoot(root *os.Root, entryRelPath string) error {
+	remaining := splitSlashComponents(filepath.ToSlash(entryRelPath))
+	resolved := make([]string, 0, len(remaining))
+	linksFollowed := 0
+
+	for len(remaining) > 0 {
+		part := remaining[0]
+		remaining = remaining[1:]
+
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			if len(resolved) == 0 {
+				return fmt.Errorf("symlink %q resolves outside destination", entryRelPath)
+			}
+			resolved = resolved[:len(resolved)-1]
+			continue
+		}
+
+		resolved = append(resolved, part)
+		candidate := filepath.Join(resolved...)
+		info, err := root.Lstat(candidate)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+				continue
+			}
+			return fmt.Errorf("inspect symlink path %q via %q: %w", entryRelPath, candidate, err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		// Pop the symlink component itself so its target resolves relative to its parent directory.
+		resolved = resolved[:len(resolved)-1]
+
+		linksFollowed++
+		if linksFollowed > maxSymlinkHops {
+			return fmt.Errorf("symlink %q exceeds maximum dereference depth (%d)", entryRelPath, maxSymlinkHops)
+		}
+		target, err := root.Readlink(candidate)
+		if err != nil {
+			return fmt.Errorf("read symlink %q: %w", candidate, err)
+		}
+		if len(target) > maxSymlinkTargetBytes {
+			return fmt.Errorf("symlink target too long for %q", entryRelPath)
+		}
+		if target == "" || strings.ContainsRune(target, '\x00') {
+			return fmt.Errorf("invalid symlink target for %q", entryRelPath)
+		}
+		normalized := strings.ReplaceAll(target, "\\", "/")
+		if strings.HasPrefix(normalized, "/") || filepath.IsAbs(target) || filepath.VolumeName(target) != "" || hasWindowsDrivePrefix(normalized) {
+			return fmt.Errorf("symlink %q resolves to absolute target %q", entryRelPath, target)
+		}
+
+		remaining = slices.Concat(splitSlashComponents(normalized), remaining)
+	}
+
+	return nil
+}
+
+func splitSlashComponents(p string) []string {
+	var parts []string
+	for part := range strings.SplitSeq(p, "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		parts = append(parts, part)
+	}
+	return parts
+}
+
+func copyLimitedFile(root *os.Root, relPath string, perm os.FileMode, src io.Reader, totalBytes *int64, maxBytes int64) error {
+	if perm == 0 {
+		perm = 0o644
+	}
+	remaining := maxBytes - *totalBytes
+	if remaining < 0 {
+		return fmt.Errorf("archive exceeds maximum extracted size (%d bytes)", maxBytes)
+	}
+	_ = root.Remove(relPath)
+	out, err := root.OpenFile(relPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	written, copyErr := io.Copy(out, io.LimitReader(src, remaining+1))
+	closeErr := out.Close()
+	*totalBytes += written
+	if *totalBytes > maxBytes {
+		_ = root.Remove(relPath)
+		return fmt.Errorf("archive exceeds maximum extracted size (%d bytes)", maxBytes)
+	}
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
 }
 
 func isTransientHdiutilError(msg string) bool {
@@ -406,69 +568,110 @@ func extractDMG(ctx context.Context, dmgPath, destDir string) error {
 }
 
 func extractZip(zipPath, destDir string) error {
+	return extractZipWithLimits(zipPath, destDir, maxExtractedBytes, maxExtractedEntries)
+}
+
+func extractZipWithLimits(zipPath, destDir string, maxBytes int64, maxEntries int) error {
+	root, err := os.OpenRoot(destDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	realDest, err := filepath.EvalSymlinks(destDir)
+	if err != nil {
+		return err
+	}
+
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return err
 	}
 	defer zr.Close()
+
+	var (
+		entries    int
+		totalBytes int64
+	)
 	for _, f := range zr.File {
-		target, err := safeJoin(destDir, f.Name)
+		entries++
+		if entries > maxEntries {
+			return fmt.Errorf("archive exceeds maximum entry count (%d)", maxEntries)
+		}
+		relPath, err := sanitizeArchivePath(f.Name)
 		if err != nil {
 			return err
 		}
 		mode := f.Mode()
 		if f.FileInfo().IsDir() {
-			if err := os.MkdirAll(target, 0o755); err != nil {
+			if relPath == "." {
+				continue
+			}
+			if err := root.MkdirAll(relPath, 0o755); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
+		if relPath == "." {
+			return fmt.Errorf("archive entry cannot overwrite destination root: %q", f.Name)
+		}
+		if parent := filepath.Dir(relPath); parent != "." {
+			if err := root.MkdirAll(parent, 0o755); err != nil {
+				return err
+			}
 		}
 		if mode&os.ModeSymlink != 0 {
 			rc, err := f.Open()
 			if err != nil {
 				return err
 			}
-			linkBytes, err := io.ReadAll(io.LimitReader(rc, 4096))
+			linkBytes, err := io.ReadAll(io.LimitReader(rc, maxSymlinkTargetBytes+1))
 			_ = rc.Close()
 			if err != nil {
 				return err
 			}
-			_ = os.Remove(target)
-			if err := os.Symlink(string(linkBytes), target); err != nil {
+			validatedTarget, err := validateSymlinkTarget(realDest, destDir, relPath, string(linkBytes))
+			if err != nil {
+				return err
+			}
+			_ = root.Remove(relPath)
+			if err := root.Symlink(validatedTarget, relPath); err != nil {
 				return err
 			}
 			continue
+		}
+		if mode&os.ModeType != 0 {
+			return fmt.Errorf("unsupported zip entry type for %q: %s", f.Name, mode.Type())
 		}
 		rc, err := f.Open()
 		if err != nil {
 			return err
 		}
-		perm := mode.Perm()
-		if perm == 0 {
-			perm = 0o644
-		}
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
-		if err != nil {
-			_ = rc.Close()
-			return err
-		}
-		_, copyErr := io.Copy(out, rc)
-		closeErr := out.Close()
+		copyErr := copyLimitedFile(root, relPath, mode.Perm(), rc, &totalBytes, maxBytes)
 		_ = rc.Close()
 		if copyErr != nil {
 			return copyErr
 		}
-		if closeErr != nil {
-			return closeErr
-		}
 	}
-	return nil
+	return verifyExtractedSymlinks(root)
 }
 
 func extractTarGz(tarGzPath, destDir string) error {
+	return extractTarGzWithLimits(tarGzPath, destDir, maxExtractedBytes, maxExtractedEntries)
+}
+
+func extractTarGzWithLimits(tarGzPath, destDir string, maxBytes int64, maxEntries int) error {
+	root, err := os.OpenRoot(destDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	realDest, err := filepath.EvalSymlinks(destDir)
+	if err != nil {
+		return err
+	}
+
 	f, err := os.Open(tarGzPath)
 	if err != nil {
 		return err
@@ -480,53 +683,75 @@ func extractTarGz(tarGzPath, destDir string) error {
 	}
 	defer gzr.Close()
 	tr := tar.NewReader(gzr)
+
+	var (
+		entries    int
+		totalBytes int64
+	)
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			break
 		}
 		if err != nil {
 			return err
 		}
-		target, err := safeJoin(destDir, hdr.Name)
+		if hdr.Typeflag == tar.TypeXGlobalHeader {
+			continue
+		}
+		entries++
+		if entries > maxEntries {
+			return fmt.Errorf("archive exceeds maximum entry count (%d)", maxEntries)
+		}
+		relPath, err := sanitizeArchivePath(hdr.Name)
 		if err != nil {
 			return err
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o755); err != nil {
+			if relPath == "." {
+				continue
+			}
+			if err := root.MkdirAll(relPath, 0o755); err != nil {
 				return err
 			}
 		case tar.TypeSymlink:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
+			if relPath == "." {
+				return fmt.Errorf("archive entry cannot overwrite destination root: %q", hdr.Name)
 			}
-			_ = os.Remove(target)
-			if err := os.Symlink(hdr.Linkname, target); err != nil {
-				return err
+			if parent := filepath.Dir(relPath); parent != "." {
+				if err := root.MkdirAll(parent, 0o755); err != nil {
+					return err
+				}
 			}
-		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
-			}
-			perm := os.FileMode(hdr.Mode).Perm()
-			if perm == 0 {
-				perm = 0o644
-			}
-			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+			validatedTarget, err := validateSymlinkTarget(realDest, destDir, relPath, hdr.Linkname)
 			if err != nil {
 				return err
 			}
-			_, copyErr := io.Copy(out, tr)
-			closeErr := out.Close()
-			if copyErr != nil {
-				return copyErr
+			_ = root.Remove(relPath)
+			if err := root.Symlink(validatedTarget, relPath); err != nil {
+				return err
 			}
-			if closeErr != nil {
-				return closeErr
+		case tar.TypeReg:
+			if relPath == "." {
+				return fmt.Errorf("archive entry cannot overwrite destination root: %q", hdr.Name)
 			}
+			if hdr.Size < 0 || hdr.Size > maxBytes-totalBytes {
+				return fmt.Errorf("archive exceeds maximum extracted size (%d bytes)", maxBytes)
+			}
+			if parent := filepath.Dir(relPath); parent != "." {
+				if err := root.MkdirAll(parent, 0o755); err != nil {
+					return err
+				}
+			}
+			if err := copyLimitedFile(root, relPath, os.FileMode(hdr.Mode).Perm(), tr, &totalBytes, maxBytes); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unsupported tar entry type %q for %q", hdr.Typeflag, hdr.Name)
 		}
 	}
+	return verifyExtractedSymlinks(root)
 }
 
 func unwrapSingleTopDir(unpackDir string) (string, error) {

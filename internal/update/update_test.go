@@ -552,3 +552,560 @@ func TestManagerChannelSwitchInvalidationAndConcurrentCheckCoalescing(t *testing
 		t.Fatalf("expected OnSettingsChanged(stable) to clear stale preview state, got %+v", previewSnapAfterReset)
 	}
 }
+
+type tarTestEntry struct {
+	name     string
+	typeflag byte
+	linkname string
+	data     []byte
+}
+
+func buildCustomTarGzBytes(t *testing.T, entries []tarTestEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gzw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gzw)
+	for _, entry := range entries {
+		typeflag := entry.typeflag
+		if typeflag == 0 {
+			typeflag = tar.TypeReg
+		}
+		mode := int64(0o644)
+		switch typeflag {
+		case tar.TypeDir:
+			mode = 0o755
+		case tar.TypeSymlink:
+			mode = 0o777
+		}
+		hdr := &tar.Header{
+			Name:     entry.name,
+			Typeflag: typeflag,
+			Linkname: entry.linkname,
+			Mode:     mode,
+			Size:     int64(len(entry.data)),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if typeflag == tar.TypeReg && len(entry.data) > 0 {
+			if _, err := tw.Write(entry.data); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+type zipTestEntry struct {
+	name string
+	mode os.FileMode
+	data []byte
+}
+
+func buildCustomZipBytes(t *testing.T, entries []zipTestEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, entry := range entries {
+		hdr := &zip.FileHeader{
+			Name:   entry.name,
+			Method: zip.Deflate,
+		}
+		mode := entry.mode
+		if mode == 0 {
+			mode = 0o644
+		}
+		hdr.SetMode(mode)
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entry.data) > 0 {
+			if _, err := w.Write(entry.data); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestInstallRejectsSymlinkEscapeArchives(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink extraction test requires unix symlink privileges")
+	}
+
+	outsideDir := t.TempDir()
+	cases := []struct {
+		name      string
+		assetName string
+		build     func(t *testing.T) []byte
+		canary    string
+	}{
+		{
+			name:      "tar.gz absolute symlink escape",
+			assetName: "update.tar.gz",
+			canary:    "canary-targz-abs.txt",
+			build: func(t *testing.T) []byte {
+				return buildCustomTarGzBytes(t, []tarTestEntry{
+					{name: "escape", typeflag: tar.TypeSymlink, linkname: outsideDir},
+					{name: "escape/canary-targz-abs.txt", typeflag: tar.TypeReg, data: []byte("inert-marker")},
+				})
+			},
+		},
+		{
+			name:      "zip absolute symlink escape",
+			assetName: "update.zip",
+			canary:    "canary-zip-abs.txt",
+			build: func(t *testing.T) []byte {
+				return buildCustomZipBytes(t, []zipTestEntry{
+					{name: "escape", mode: os.ModeSymlink | 0o777, data: []byte(outsideDir)},
+					{name: "escape/canary-zip-abs.txt", mode: 0o644, data: []byte("inert-marker")},
+				})
+			},
+		},
+		{
+			name:      "tar.gz relative symlink escape",
+			assetName: "update-rel.tar.gz",
+			canary:    "canary-targz-rel.txt",
+			build: func(t *testing.T) []byte {
+				return buildCustomTarGzBytes(t, []tarTestEntry{
+					{name: "sub/escape", typeflag: tar.TypeSymlink, linkname: "../../outside"},
+					{name: "sub/escape/canary-targz-rel.txt", typeflag: tar.TypeReg, data: []byte("inert-marker")},
+				})
+			},
+		},
+		{
+			name:      "zip relative symlink escape",
+			assetName: "update-rel.zip",
+			canary:    "canary-zip-rel.txt",
+			build: func(t *testing.T) []byte {
+				return buildCustomZipBytes(t, []zipTestEntry{
+					{name: "sub/escape", mode: os.ModeSymlink | 0o777, data: []byte("../../outside")},
+					{name: "sub/escape/canary-zip-rel.txt", mode: 0o644, data: []byte("inert-marker")},
+				})
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			installDir := t.TempDir()
+			archiveBytes := tc.build(t)
+			sum := sha256.Sum256(archiveBytes)
+			archiveSHA := hex.EncodeToString(sum[:])
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, tc.assetName) {
+					_, _ = w.Write(archiveBytes)
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			defer srv.Close()
+
+			_, err := Install(context.Background(), InstallOptions{
+				CheckResult: &CheckResult{
+					LatestVersion: "0.2.0",
+					AssetName:     tc.assetName,
+					AssetURL:      srv.URL + "/" + tc.assetName,
+					AssetSHA256:   archiveSHA,
+				},
+				Target: InstallTarget{
+					OS:         "linux",
+					Arch:       "amd64",
+					Surface:    SurfaceStandalone,
+					TargetPath: installDir,
+				},
+			})
+			if err == nil {
+				t.Fatalf("expected Install to reject symlink escape archive %s", tc.assetName)
+			}
+			if _, readErr := os.ReadFile(filepath.Join(outsideDir, tc.canary)); !errors.Is(readErr, os.ErrNotExist) {
+				t.Fatalf("expected outside canary %s to be absent, got err=%v", tc.canary, readErr)
+			}
+		})
+	}
+}
+
+func TestArchiveExtractionChainedSymlinkEscapeRejected(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink extraction test requires unix symlink privileges")
+	}
+
+	tarPath := filepath.Join(t.TempDir(), "chained.tar.gz")
+	tarBytes := buildCustomTarGzBytes(t, []tarTestEntry{
+		{name: "a", typeflag: tar.TypeDir},
+		{name: "a/b", typeflag: tar.TypeSymlink, linkname: ".."},
+		{name: "a/b/c", typeflag: tar.TypeSymlink, linkname: "../../outside"},
+	})
+	if err := os.WriteFile(tarPath, tarBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractTarGz(tarPath, t.TempDir()); err == nil {
+		t.Fatalf("expected chained symlink escape in tar.gz to be rejected")
+	}
+
+	zipPath := filepath.Join(t.TempDir(), "chained.zip")
+	zipBytes := buildCustomZipBytes(t, []zipTestEntry{
+		{name: "a/", mode: os.ModeDir | 0o755},
+		{name: "a/b", mode: os.ModeSymlink | 0o777, data: []byte("..")},
+		{name: "a/b/c", mode: os.ModeSymlink | 0o777, data: []byte("../../outside")},
+	})
+	if err := os.WriteFile(zipPath, zipBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractZip(zipPath, t.TempDir()); err == nil {
+		t.Fatalf("expected chained symlink escape in zip to be rejected")
+	}
+}
+
+func TestArchiveExtractionAllowsValidRelativeSymlinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink extraction test requires unix symlink privileges")
+	}
+
+	tarPath := filepath.Join(t.TempDir(), "valid-jre.tar.gz")
+	tarBytes := buildCustomTarGzBytes(t, []tarTestEntry{
+		{name: "jre/lib/libfoo.so.1.2", typeflag: tar.TypeReg, data: []byte("elf-payload")},
+		{name: "jre/lib/libfoo.so.1", typeflag: tar.TypeSymlink, linkname: "libfoo.so.1.2"},
+		{name: "jre/lib/libfoo.so", typeflag: tar.TypeSymlink, linkname: "libfoo.so.1"},
+		{name: "jre/bin/java-alias", typeflag: tar.TypeSymlink, linkname: "../lib/libfoo.so"},
+	})
+	if err := os.WriteFile(tarPath, tarBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tarDest := t.TempDir()
+	if err := extractTarGz(tarPath, tarDest); err != nil {
+		t.Fatalf("extractTarGz valid relative symlinks failed: %v", err)
+	}
+	for _, rel := range []string{"jre/lib/libfoo.so.1", "jre/lib/libfoo.so", "jre/bin/java-alias"} {
+		got, err := os.ReadFile(filepath.Join(tarDest, rel))
+		if err != nil || string(got) != "elf-payload" {
+			t.Fatalf("tar symlink %s content = %q err=%v, want elf-payload", rel, string(got), err)
+		}
+	}
+
+	zipPath := filepath.Join(t.TempDir(), "valid-jre.zip")
+	zipBytes := buildCustomZipBytes(t, []zipTestEntry{
+		{name: "jre/lib/libfoo.so.1.2", mode: 0o644, data: []byte("zip-elf-payload")},
+		{name: "jre/lib/libfoo.so.1", mode: os.ModeSymlink | 0o777, data: []byte("libfoo.so.1.2")},
+		{name: "jre/lib/libfoo.so", mode: os.ModeSymlink | 0o777, data: []byte("libfoo.so.1")},
+		{name: "jre/bin/java-alias", mode: os.ModeSymlink | 0o777, data: []byte("../lib/libfoo.so")},
+	})
+	if err := os.WriteFile(zipPath, zipBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	zipDest := t.TempDir()
+	if err := extractZip(zipPath, zipDest); err != nil {
+		t.Fatalf("extractZip valid relative symlinks failed: %v", err)
+	}
+	for _, rel := range []string{"jre/lib/libfoo.so.1", "jre/lib/libfoo.so", "jre/bin/java-alias"} {
+		got, err := os.ReadFile(filepath.Join(zipDest, rel))
+		if err != nil || string(got) != "zip-elf-payload" {
+			t.Fatalf("zip symlink %s content = %q err=%v, want zip-elf-payload", rel, string(got), err)
+		}
+	}
+}
+
+func TestExtractZipNormalizesBackslashes(t *testing.T) {
+	validZipPath := filepath.Join(t.TempDir(), "win-paths.zip")
+	validZipBytes := buildCustomZipBytes(t, []zipTestEntry{
+		{name: `sub\dir\hello.txt`, mode: 0o644, data: []byte("hello-win")},
+	})
+	if err := os.WriteFile(validZipPath, validZipBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dest := t.TempDir()
+	if err := extractZip(validZipPath, dest); err != nil {
+		t.Fatalf("extractZip with backslash path failed: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "sub", "dir", "hello.txt"))
+	if err != nil || string(got) != "hello-win" {
+		t.Fatalf("extracted backslash file = %q err=%v, want hello-win", string(got), err)
+	}
+
+	escapeZipPath := filepath.Join(t.TempDir(), "win-escape.zip")
+	escapeZipBytes := buildCustomZipBytes(t, []zipTestEntry{
+		{name: `..\escape.txt`, mode: 0o644, data: []byte("nope")},
+	})
+	if err := os.WriteFile(escapeZipPath, escapeZipBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractZip(escapeZipPath, t.TempDir()); err == nil {
+		t.Fatalf("expected backslash parent traversal in zip to be rejected")
+	}
+}
+
+func TestExtractTarGzRejectsHardLinksAndSpecialNodes(t *testing.T) {
+	cases := []struct {
+		name  string
+		entry tarTestEntry
+	}{
+		{name: "hard link", entry: tarTestEntry{name: "hardlink", typeflag: tar.TypeLink, linkname: "target.txt"}},
+		{name: "char device", entry: tarTestEntry{name: "chardev", typeflag: tar.TypeChar}},
+		{name: "block device", entry: tarTestEntry{name: "blockdev", typeflag: tar.TypeBlock}},
+		{name: "fifo", entry: tarTestEntry{name: "pipe", typeflag: tar.TypeFifo}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tarPath := filepath.Join(t.TempDir(), "unsafe.tar.gz")
+			if err := os.WriteFile(tarPath, buildCustomTarGzBytes(t, []tarTestEntry{tc.entry}), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := extractTarGz(tarPath, t.TempDir()); err == nil {
+				t.Fatalf("expected tar.gz with %s to be rejected", tc.name)
+			}
+		})
+	}
+}
+
+func TestArchiveExtractionTargetSideChainedSymlinkEscapeRejected(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink extraction test requires unix symlink privileges")
+	}
+
+	tarCases := []struct {
+		name    string
+		entries []tarTestEntry
+	}{
+		{
+			name: "tar.gz forward order a/b -> .. then a/escape -> b/..",
+			entries: []tarTestEntry{
+				{name: "a", typeflag: tar.TypeDir},
+				{name: "a/b", typeflag: tar.TypeSymlink, linkname: ".."},
+				{name: "a/escape", typeflag: tar.TypeSymlink, linkname: "b/.."},
+			},
+		},
+		{
+			name: "tar.gz reverse order a/escape -> b/.. then a/b -> ..",
+			entries: []tarTestEntry{
+				{name: "a", typeflag: tar.TypeDir},
+				{name: "a/escape", typeflag: tar.TypeSymlink, linkname: "b/.."},
+				{name: "a/b", typeflag: tar.TypeSymlink, linkname: ".."},
+			},
+		},
+		{
+			name: "tar.gz dangling chained escape a/b -> .. then a/escape -> b/../outside",
+			entries: []tarTestEntry{
+				{name: "a", typeflag: tar.TypeDir},
+				{name: "a/b", typeflag: tar.TypeSymlink, linkname: ".."},
+				{name: "a/escape", typeflag: tar.TypeSymlink, linkname: "b/../outside"},
+			},
+		},
+		{
+			name: "tar.gz self symlink cycle",
+			entries: []tarTestEntry{
+				{name: "a/loop", typeflag: tar.TypeSymlink, linkname: "loop"},
+			},
+		},
+		{
+			name: "tar.gz mutual symlink cycle",
+			entries: []tarTestEntry{
+				{name: "a/x", typeflag: tar.TypeSymlink, linkname: "y"},
+				{name: "a/y", typeflag: tar.TypeSymlink, linkname: "x"},
+			},
+		},
+	}
+	for _, tc := range tarCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tarPath := filepath.Join(t.TempDir(), "escape.tar.gz")
+			if err := os.WriteFile(tarPath, buildCustomTarGzBytes(t, tc.entries), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := extractTarGz(tarPath, t.TempDir()); err == nil {
+				t.Fatalf("expected %s to be rejected", tc.name)
+			}
+		})
+	}
+
+	zipCases := []struct {
+		name    string
+		entries []zipTestEntry
+	}{
+		{
+			name: "zip forward order a/b -> .. then a/escape -> b/..",
+			entries: []zipTestEntry{
+				{name: "a/", mode: os.ModeDir | 0o755},
+				{name: "a/b", mode: os.ModeSymlink | 0o777, data: []byte("..")},
+				{name: "a/escape", mode: os.ModeSymlink | 0o777, data: []byte("b/..")},
+			},
+		},
+		{
+			name: "zip reverse order a/escape -> b/.. then a/b -> ..",
+			entries: []zipTestEntry{
+				{name: "a/", mode: os.ModeDir | 0o755},
+				{name: "a/escape", mode: os.ModeSymlink | 0o777, data: []byte("b/..")},
+				{name: "a/b", mode: os.ModeSymlink | 0o777, data: []byte("..")},
+			},
+		},
+		{
+			name: "zip mutual symlink cycle",
+			entries: []zipTestEntry{
+				{name: "a/x", mode: os.ModeSymlink | 0o777, data: []byte("y")},
+				{name: "a/y", mode: os.ModeSymlink | 0o777, data: []byte("x")},
+			},
+		},
+	}
+	for _, tc := range zipCases {
+		t.Run(tc.name, func(t *testing.T) {
+			zipPath := filepath.Join(t.TempDir(), "escape.zip")
+			if err := os.WriteFile(zipPath, buildCustomZipBytes(t, tc.entries), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := extractZip(zipPath, t.TempDir()); err == nil {
+				t.Fatalf("expected %s to be rejected", tc.name)
+			}
+		})
+	}
+}
+
+func TestArchiveExtractionSymlinkAliasOverwriteEscapeRejected(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink extraction test requires unix symlink privileges")
+	}
+
+	tarCases := []struct {
+		name    string
+		entries []tarTestEntry
+	}{
+		{
+			name: "tar.gz alias overwritten with symlink",
+			entries: []tarTestEntry{
+				{name: "a", typeflag: tar.TypeDir},
+				{name: "a/p", typeflag: tar.TypeSymlink, linkname: ".."},
+				{name: "a/p/evil", typeflag: tar.TypeSymlink, linkname: "a/q/.."},
+				{name: "a/p", typeflag: tar.TypeSymlink, linkname: "."},
+				{name: "a/q", typeflag: tar.TypeSymlink, linkname: ".."},
+			},
+		},
+		{
+			name: "tar.gz alias overwritten with regular file",
+			entries: []tarTestEntry{
+				{name: "a", typeflag: tar.TypeDir},
+				{name: "a/p", typeflag: tar.TypeSymlink, linkname: ".."},
+				{name: "a/p/evil", typeflag: tar.TypeSymlink, linkname: "a/q/.."},
+				{name: "a/p", typeflag: tar.TypeReg, data: []byte("shadow")},
+				{name: "a/q", typeflag: tar.TypeSymlink, linkname: ".."},
+			},
+		},
+	}
+	for _, tc := range tarCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tarPath := filepath.Join(t.TempDir(), "alias-escape.tar.gz")
+			if err := os.WriteFile(tarPath, buildCustomTarGzBytes(t, tc.entries), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := extractTarGz(tarPath, t.TempDir()); err == nil {
+				t.Fatalf("expected %s to be rejected", tc.name)
+			}
+		})
+	}
+
+	zipCases := []struct {
+		name    string
+		entries []zipTestEntry
+	}{
+		{
+			name: "zip alias overwritten with symlink",
+			entries: []zipTestEntry{
+				{name: "a/", mode: os.ModeDir | 0o755},
+				{name: "a/p", mode: os.ModeSymlink | 0o777, data: []byte("..")},
+				{name: "a/p/evil", mode: os.ModeSymlink | 0o777, data: []byte("a/q/..")},
+				{name: "a/p", mode: os.ModeSymlink | 0o777, data: []byte(".")},
+				{name: "a/q", mode: os.ModeSymlink | 0o777, data: []byte("..")},
+			},
+		},
+		{
+			name: "zip alias overwritten with regular file",
+			entries: []zipTestEntry{
+				{name: "a/", mode: os.ModeDir | 0o755},
+				{name: "a/p", mode: os.ModeSymlink | 0o777, data: []byte("..")},
+				{name: "a/p/evil", mode: os.ModeSymlink | 0o777, data: []byte("a/q/..")},
+				{name: "a/p", mode: 0o644, data: []byte("shadow")},
+				{name: "a/q", mode: os.ModeSymlink | 0o777, data: []byte("..")},
+			},
+		},
+	}
+	for _, tc := range zipCases {
+		t.Run(tc.name, func(t *testing.T) {
+			zipPath := filepath.Join(t.TempDir(), "alias-escape.zip")
+			if err := os.WriteFile(zipPath, buildCustomZipBytes(t, tc.entries), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := extractZip(zipPath, t.TempDir()); err == nil {
+				t.Fatalf("expected %s to be rejected", tc.name)
+			}
+		})
+	}
+}
+
+func TestArchiveExtractionRejectsOversizedSymlinkTarget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink extraction test requires unix symlink privileges")
+	}
+
+	oversizedTarget := strings.Repeat("a", maxSymlinkTargetBytes+1)
+
+	tarPath := filepath.Join(t.TempDir(), "long-link.tar.gz")
+	tarBytes := buildCustomTarGzBytes(t, []tarTestEntry{
+		{name: "longlink", typeflag: tar.TypeSymlink, linkname: oversizedTarget},
+	})
+	if err := os.WriteFile(tarPath, tarBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractTarGz(tarPath, t.TempDir()); err == nil {
+		t.Fatalf("expected oversized symlink target in tar.gz to be rejected")
+	}
+
+	zipPath := filepath.Join(t.TempDir(), "long-link.zip")
+	zipBytes := buildCustomZipBytes(t, []zipTestEntry{
+		{name: "longlink", mode: os.ModeSymlink | 0o777, data: []byte(oversizedTarget)},
+	})
+	if err := os.WriteFile(zipPath, zipBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractZip(zipPath, t.TempDir()); err == nil {
+		t.Fatalf("expected oversized symlink target in zip to be rejected")
+	}
+}
+
+func TestArchiveExtractionEnforcesSizeAndEntryCaps(t *testing.T) {
+	payload := bytes.Repeat([]byte("A"), 600)
+
+	tarMultiPath := filepath.Join(t.TempDir(), "multi.tar.gz")
+	if err := os.WriteFile(tarMultiPath, buildTarGzBytes(t, map[string][]byte{
+		"a.bin": payload,
+		"b.bin": payload,
+	}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractTarGzWithLimits(tarMultiPath, t.TempDir(), 1000, 100); err == nil {
+		t.Fatalf("expected extractTarGzWithLimits to reject archive exceeding byte cap")
+	}
+	if err := extractTarGzWithLimits(tarMultiPath, t.TempDir(), 10000, 1); err == nil {
+		t.Fatalf("expected extractTarGzWithLimits to reject archive exceeding entry cap")
+	}
+
+	zipMultiPath := filepath.Join(t.TempDir(), "multi.zip")
+	if err := os.WriteFile(zipMultiPath, buildZipBytes(t, map[string][]byte{
+		"a.bin": payload,
+		"b.bin": payload,
+	}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractZipWithLimits(zipMultiPath, t.TempDir(), 1000, 100); err == nil {
+		t.Fatalf("expected extractZipWithLimits to reject archive exceeding byte cap")
+	}
+	if err := extractZipWithLimits(zipMultiPath, t.TempDir(), 10000, 1); err == nil {
+		t.Fatalf("expected extractZipWithLimits to reject archive exceeding entry cap")
+	}
+}
