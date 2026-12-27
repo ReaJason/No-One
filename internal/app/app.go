@@ -18,6 +18,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	appdb "noone/internal/app/db"
+	appdotnet "noone/internal/app/dotnet"
+	appfiles "noone/internal/app/files"
+	"noone/internal/app/hostdeps"
+	appjava "noone/internal/app/java"
+	apptransfers "noone/internal/app/transfers"
 	"noone/internal/assets"
 	"noone/internal/comm/carrier"
 	"noone/internal/comm/envelope"
@@ -36,27 +42,27 @@ import (
 )
 
 const (
-	PlatformMCPClientID = "platform"
+	PlatformMCPClientID = hostdeps.PlatformMCPClientID
 
-	ScopeDiagRead            = "diag:read"
-	ScopePortScan            = "port:scan"
-	ScopeProcNet             = "proc:read"
-	ScopeHTTPRepeater        = "http:send"
-	ScopeContainerRead       = "container:read"
-	ScopeContainerManage     = "container:manage"
-	ScopeCodeExecRead        = "codeexec:read"
-	ScopeCodeExecManage      = "codeexec:manage"
-	ScopeNativeExecute       = "native:execute"
-	ScopeJavaInspectorRead   = "inspector:read"
-	ScopeJavaInspectorManage = "inspector:manage"
-	ScopeFileRead            = "file:read"
-	ScopeFileWrite           = "file:write"
-	ScopeCmdExec             = "cmd:exec"
-	ScopePluginManage        = "plugin:manage"
-	ScopePrivRead            = "priv:read"
-	ScopePrivManage          = "priv:manage"
-	ScopeDBRead              = "db:read"
-	ScopeDBWrite             = "db:write"
+	ScopeDiagRead            = hostdeps.ScopeDiagRead
+	ScopePortScan            = hostdeps.ScopePortScan
+	ScopeProcNet             = hostdeps.ScopeProcNet
+	ScopeHTTPRepeater        = hostdeps.ScopeHTTPRepeater
+	ScopeContainerRead       = hostdeps.ScopeContainerRead
+	ScopeContainerManage     = hostdeps.ScopeContainerManage
+	ScopeCodeExecRead        = hostdeps.ScopeCodeExecRead
+	ScopeCodeExecManage      = hostdeps.ScopeCodeExecManage
+	ScopeNativeExecute       = hostdeps.ScopeNativeExecute
+	ScopeJavaInspectorRead   = hostdeps.ScopeJavaInspectorRead
+	ScopeJavaInspectorManage = hostdeps.ScopeJavaInspectorManage
+	ScopeFileRead            = hostdeps.ScopeFileRead
+	ScopeFileWrite           = hostdeps.ScopeFileWrite
+	ScopeCmdExec             = hostdeps.ScopeCmdExec
+	ScopePluginManage        = hostdeps.ScopePluginManage
+	ScopePrivRead            = hostdeps.ScopePrivRead
+	ScopePrivManage          = hostdeps.ScopePrivManage
+	ScopeDBRead              = hostdeps.ScopeDBRead
+	ScopeDBWrite             = hostdeps.ScopeDBWrite
 )
 
 func AllMCPPluginScopes() []string {
@@ -93,25 +99,21 @@ func IsHighRiskMCPScope(scope string) bool {
 }
 
 var (
-	ErrSiteArchived        = errors.New("site is archived")
-	ErrCredentialMissing   = errors.New("site credential missing")
-	ErrCredentialUnbound   = errors.New("site credential must be reconfirmed after endpoint change")
-	ErrAccessDenied        = errors.New("site not found or access denied")
-	ErrPluginNotAuthorized = errors.New("plugin operation requires explicit site authorization")
-	ErrPluginAuthExpired   = errors.New("site plugin authorization has expired")
-	ErrMCPKeyNotConfigured = errors.New("platform mcp key is not configured")
-	ErrInvalidInput        = errors.New("invalid input")
-	ErrWorkspaceLocked     = errors.New("workspace already locked by another instance")
+	ErrSiteArchived        = hostdeps.ErrSiteArchived
+	ErrCredentialMissing   = hostdeps.ErrCredentialMissing
+	ErrCredentialUnbound   = hostdeps.ErrCredentialUnbound
+	ErrAccessDenied        = hostdeps.ErrAccessDenied
+	ErrPluginNotAuthorized = hostdeps.ErrPluginNotAuthorized
+	ErrPluginAuthExpired   = hostdeps.ErrPluginAuthExpired
+	ErrMCPKeyNotConfigured = hostdeps.ErrMCPKeyNotConfigured
+	ErrInvalidInput        = hostdeps.ErrInvalidInput
+	ErrWorkspaceLocked     = hostdeps.ErrWorkspaceLocked
 )
 
-type Actor struct {
-	Type      string
-	ClientID  string
-	RequestID string
-}
+type Actor = hostdeps.Actor
 
 func AdminActor() Actor {
-	return Actor{Type: "admin", RequestID: newID("req")}
+	return hostdeps.AdminActor()
 }
 
 type Options struct {
@@ -187,45 +189,6 @@ type cidrScanState struct {
 	cidrFlushBatch      int
 }
 
-type javaExecState struct {
-	javaExecMu        sync.Mutex
-	javaExecArtifacts map[string]map[string]*javaExecCachedArtifact
-}
-
-type dotNetExecSiteRuntime struct {
-	hostID             string
-	bootInstanceID     string
-	runtimeTier        string
-	hostTrack          string
-	hostCtxKnown       bool
-	hostCtx            bool
-	blobStage          bool
-	pluginPin          bool
-	roslynInstalled    bool
-	pinnedPlugins      map[string]bool
-	loadedBundles      map[string]bool
-	activeAssemblies   int
-	activeInteropHndls int
-	activeInteropLease int
-}
-
-type dotNetExecCachedArtifact struct {
-	ID           string
-	SiteID       string
-	CreatedAt    time.Time
-	ExpiresAt    time.Time
-	AssemblyName string
-	PrimaryType  string
-	SHA256       string
-	Bytes        []byte
-}
-
-type dotNetExecState struct {
-	dotNetExecMu        sync.Mutex
-	dotNetExecRuntimes  map[string]*dotNetExecSiteRuntime
-	dotNetExecArtifacts map[string]map[string]*dotNetExecCachedArtifact
-}
-
 type Service struct {
 	serviceConfig
 
@@ -234,7 +197,11 @@ type Service struct {
 	pluginClients map[string]*cachedPluginClient
 	sessions      *session.Manager
 	draftPSKState
-	transfers     *transferManager
+	transfers     *apptransfers.Manager
+	filesSvc      *appfiles.Service
+	dotNetExec    *appdotnet.Service
+	javaExec      *appjava.Service
+	dbSvc         *appdb.Service
 	httpDownloads *httpDownloadManager
 	onSiteChange  func(siteID string)
 	privileges    *privilege.Manager
@@ -243,8 +210,6 @@ type Service struct {
 
 	tunnelTopologyState
 	cidrScanState
-	javaExecState
-	dotNetExecState
 
 	ptyMu       sync.Mutex
 	ptySessions map[string]*ptySessionRuntime
@@ -431,21 +396,6 @@ func (s *Service) deleteDraftPSK(draftID string) {
 	s.mu.Unlock()
 }
 
-const (
-	maxPendingJarUploadsPerSite = 4
-	pendingJarUploadTTL         = 10 * time.Minute
-)
-
-type pendingJarUploadSession struct {
-	mu          sync.Mutex
-	buf         []byte
-	totalBytes  int
-	expectedSHA string
-	createdAt   time.Time
-	expiresAt   time.Time
-	closed      bool
-}
-
 type cachedPluginPayload struct {
 	variantID string
 	payload   []byte
@@ -473,7 +423,6 @@ type cachedPluginClient struct {
 	loadedJarSHA          map[string]string
 	loadedJarDiskPath     map[string]string
 	loadedJarMeta         map[string]*loadedJarMeta
-	pendingJarUploads     map[string]*pendingJarUploadSession
 }
 
 func effectiveSiteTrafficProfile(site *store.Site) traffic.TrafficProfile {
@@ -814,7 +763,6 @@ func Open(opts Options) (*Service, error) {
 	svc.evictUnsubs = make(map[string]siteEvictSub)
 	svc.ptySessions = make(map[string]*ptySessionRuntime)
 	svc.cidrTasks = make(map[string]*portScanCIDRTaskRuntime)
-	svc.javaExecArtifacts = make(map[string]map[string]*javaExecCachedArtifact)
 	tunnelSettings, err := st.GetTunnelSettings(context.Background())
 	if err != nil || tunnelSettings == nil {
 		def := store.DefaultTunnelSettings()
@@ -842,10 +790,15 @@ func Open(opts Options) (*Service, error) {
 	svc.tunnels = tunnelMgr
 	svc.tunnelProxies = tunnelproxy.NewManager(tunnelMgr)
 	svc.reverseTunnels = tunnelproxy.NewReverseManager(tunnelMgr)
+	hostAdapter := &serviceHostAdapter{svc: svc}
 	svc.privileges = privilege.NewManager(&privilegeBackend{svc: svc}, st)
-	svc.transfers = newTransferManager(svc, opts.WorkspaceDir)
+	svc.transfers = apptransfers.NewManager(hostAdapter, opts.WorkspaceDir)
+	svc.filesSvc = appfiles.NewService(hostAdapter)
+	svc.dotNetExec = appdotnet.New(hostAdapter)
+	svc.javaExec = appjava.New(hostAdapter)
 	svc.httpDownloads = newHTTPDownloadManager(svc)
 	svc.dbMgr = dbmanager.NewManager(st, opts.WorkspaceDir)
+	svc.dbSvc = appdb.New(hostAdapter, svc.javaExec)
 	if err := svc.syncBuiltinTrafficProfiles(context.Background()); err != nil {
 		_ = svc.Close()
 		return nil, fmt.Errorf("sync builtin traffic profiles: %w", err)
@@ -936,7 +889,7 @@ func (s *Service) Close() error {
 		s.bestEffortCloseRemoteDBSessionsMultiSite(context.Background(), dropped)
 	}
 	if s.transfers != nil {
-		s.transfers.close()
+		s.transfers.Close()
 	}
 	if s.httpDownloads != nil {
 		s.httpDownloads.close()
@@ -958,13 +911,15 @@ func (s *Service) Close() error {
 	s.mu.Lock()
 	clear(s.pluginClients)
 	s.mu.Unlock()
-	s.javaExecMu.Lock()
-	clear(s.javaExecArtifacts)
-	s.javaExecMu.Unlock()
-	s.dotNetExecMu.Lock()
-	clear(s.dotNetExecRuntimes)
-	clear(s.dotNetExecArtifacts)
-	s.dotNetExecMu.Unlock()
+	if s.javaExec != nil {
+		s.javaExec.Close()
+	}
+	if s.dbSvc != nil {
+		s.dbSvc.Close()
+	}
+	if s.dotNetExec != nil {
+		s.dotNetExec.Close()
+	}
 
 	var err error
 	if s.store != nil {
@@ -1069,15 +1024,7 @@ func (s *Service) Store() *store.Store  { return s.store }
 
 func (s *Service) UserVersion() (int, error) { return s.store.UserVersion() }
 
-type resolvedSiteContext struct {
-	Site              *store.Site
-	Keys              envelope.DerivedKeys
-	PSK               []byte
-	FullProxy         string
-	CustomHeaders     map[string]string
-	CustomQueryParams map[string]string
-	TrafficProfile    *traffic.TrafficProfile
-}
+type resolvedSiteContext = hostdeps.ResolvedSiteContext
 
 func (s *Service) resolveActiveSiteAndKeys(ctx context.Context, siteID string) (*resolvedSiteContext, error) {
 	site, err := s.store.GetSite(ctx, siteID)
@@ -1192,6 +1139,9 @@ func sha256Hex(s string) string {
 func nowRFC3339() string {
 	return time.Now().UTC().Format(time.RFC3339Nano)
 }
+
+// resolveCodeExecLayerOverride is an optional test hook for overriding code-exec layer payloads.
+var resolveCodeExecLayerOverride func(layerID string) ([]byte, error)
 
 // SetCodeExecLayerOverrideForTest overrides code-exec layer payload resolution during tests
 // and returns a restore callback.

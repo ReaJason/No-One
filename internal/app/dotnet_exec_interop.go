@@ -142,33 +142,9 @@ func (s *Service) updateDotNetInteropRuntimeStats(
 		handles = v
 	}
 
-	s.dotNetExecMu.Lock()
-	rt := s.getOrCreateDotNetRuntimeLocked(siteID)
-	switch action {
-	case "cleanup":
-		if ntlvAnyBool(data["ok"]) {
-			rt.activeInteropHndls = 0
-			rt.activeInteropLease = 0
-		}
-	case "load_library", "alloc", "alloc_string":
-		if rt.activeInteropHndls == 0 && ntlvAnyBool(data["ok"]) {
-			rt.activeInteropHndls = 1
-		}
-	}
-	if hasExplicitCounts {
-		rt.activeInteropHndls = handles
-		rt.activeInteropLease = leases
-	}
-	pinWanted := rt.activeInteropHndls > 0 || rt.activeInteropLease > 0
-	prev := rt.pinnedPlugins[dotnetexec.InteropPluginID]
-	if pinWanted {
-		rt.pinnedPlugins[dotnetexec.InteropPluginID] = true
-	} else {
-		delete(rt.pinnedPlugins, dotnetexec.InteropPluginID)
-	}
-	s.dotNetExecMu.Unlock()
+	pinWanted, changed := s.dotNetExec.UpdateInteropRuntime(siteID, action, ntlvAnyBool(data["ok"]), hasExplicitCounts, handles, leases)
 
-	if pc != nil && capsAvailable && prev != pinWanted {
+	if pc != nil && capsAvailable && changed {
 		_, _ = pc.PluginPin(ctx, dotnetexec.InteropPluginID, pinWanted)
 	}
 }

@@ -219,10 +219,7 @@ func (s *Service) LoadDotNetBundle(ctx context.Context, actor Actor, siteID stri
 	bundleID := ntlvString(data, "bundle_id")
 	if status == "ok" {
 		if bundleID != "" {
-			s.dotNetExecMu.Lock()
-			rt := s.getOrCreateDotNetRuntimeLocked(site.ID)
-			rt.loadedBundles[bundleID] = true
-			s.dotNetExecMu.Unlock()
+			s.dotNetExec.RecordLoadedBundle(site.ID, bundleID)
 			s.setDotNetPluginPinned(reqCtx, site.ID, pc, caps, dotnetexec.BundlePluginID, true)
 		}
 		trace.add("complete", "success", ".NET bundle loaded", map[string]any{
@@ -371,16 +368,13 @@ func (s *Service) InspectDotNetBundle(ctx context.Context, actor Actor, siteID s
 
 	if action == "list_bundles" && status == "ok" {
 		items := ntlvMapSlice(data["bundles"])
-		s.dotNetExecMu.Lock()
-		rt := s.getOrCreateDotNetRuntimeLocked(site.ID)
-		rt.loadedBundles = make(map[string]bool, len(items))
+		bundleIDs := make([]string, 0, len(items))
 		for _, item := range items {
 			if bid := ntlvString(item, "bundle_id"); bid != "" {
-				rt.loadedBundles[bid] = true
+				bundleIDs = append(bundleIDs, bid)
 			}
 		}
-		hasBundles := len(rt.loadedBundles) > 0
-		s.dotNetExecMu.Unlock()
+		hasBundles := s.dotNetExec.SyncLoadedBundles(site.ID, bundleIDs)
 		s.setDotNetPluginPinned(reqCtx, site.ID, pc, caps, dotnetexec.BundlePluginID, hasBundles)
 	}
 
@@ -629,15 +623,7 @@ func (s *Service) UnloadDotNetBundle(ctx context.Context, actor Actor, siteID st
 	})
 
 	if status == "ok" {
-		s.dotNetExecMu.Lock()
-		rt := s.getOrCreateDotNetRuntimeLocked(site.ID)
-		if bundleID == "*" {
-			rt.loadedBundles = make(map[string]bool)
-		} else {
-			delete(rt.loadedBundles, bundleID)
-		}
-		rem := len(rt.loadedBundles)
-		s.dotNetExecMu.Unlock()
+		rem := s.dotNetExec.RemoveLoadedBundle(site.ID, bundleID)
 		if rem == 0 {
 			s.setDotNetPluginPinned(reqCtx, site.ID, pc, caps, dotnetexec.BundlePluginID, false)
 		}

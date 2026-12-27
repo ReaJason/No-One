@@ -7,13 +7,14 @@ import (
 	"strings"
 	"time"
 
+	"noone/internal/app/hostdeps"
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
 	"noone/internal/store"
 )
 
-var ErrSiteRevoked = errors.New("site is revoked")
+var ErrSiteRevoked = hostdeps.ErrSiteRevoked
 
 type LogTailChunk struct {
 	Content   string `json:"content"`

@@ -784,7 +784,7 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 				clear(cached.loadedJarSHA)
 				clear(cached.loadedJarDiskPath)
 				clear(cached.loadedJarMeta)
-				closeAndClearPendingJarUploadsLocked(cached)
+				s.javaExec.ClearPendingJarUploads(site.ID)
 			case javaexec.SnippetPluginID:
 				delete(cached.javaPayloads, pid)
 				delete(cached.javaPayloads, assets.PluginIDJavaCodeExecSnippetRunner)
@@ -797,7 +797,7 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 				clear(cached.loadedJarSHA)
 				clear(cached.loadedJarDiskPath)
 				clear(cached.loadedJarMeta)
-				closeAndClearPendingJarUploadsLocked(cached)
+				s.javaExec.ClearPendingJarUploads(site.ID)
 			case javaexec.JNAPluginID:
 				delete(cached.javaPayloads, pid)
 				delete(cached.javaPayloads, javaexec.JNAAdapterLayerID)
@@ -888,11 +888,10 @@ func (s *Service) unloadJavaExecHostLayersAndReclaimIfEmpty(
 			delete(cached.stagedHostLayers, lid)
 		}
 		if hostEmptyReported {
-			prunePendingJarUploadsLocked(cached, time.Now())
 			unloadEmptyHost = len(cached.stagedHostLayers) == 0 &&
 				len(cached.loadedJarBytes) == 0 &&
 				len(cached.loadedJarSHA) == 0 &&
-				len(cached.pendingJarUploads) == 0
+				!s.javaExec.HasPendingJarUploads(site.ID)
 		}
 	} else if hostEmptyReported {
 		unloadEmptyHost = true
@@ -910,7 +909,7 @@ func (s *Service) unloadJavaExecHostLayersAndReclaimIfEmpty(
 			clear(cached.loadedJarSHA)
 			clear(cached.loadedJarDiskPath)
 			clear(cached.loadedJarMeta)
-			closeAndClearPendingJarUploadsLocked(cached)
+			s.javaExec.ClearPendingJarUploads(site.ID)
 		}
 		s.mu.Unlock()
 	}

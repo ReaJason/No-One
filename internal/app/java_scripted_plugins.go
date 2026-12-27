@@ -1437,10 +1437,10 @@ func (s *Service) RunJavaScriptedPlugin(ctx context.Context, actor Actor, siteID
 		TargetRelease:     targetRelease,
 		ObjectHandle:      strings.TrimSpace(in.ObjectHandle),
 		TimeoutMS:         in.TimeoutMS,
-		skipActivityAudit: true,
-		historySource:     historySource,
-		scriptPluginID:    plugin.ID,
-		scriptPluginName:  plugin.Name,
+		SkipActivityAudit: true,
+		HistorySource:     historySource,
+		ScriptPluginID:    plugin.ID,
+		ScriptPluginName:  plugin.Name,
 	})
 	durationMS := time.Since(started).Milliseconds()
 	if env != nil && env.DurationMS > 0 {
