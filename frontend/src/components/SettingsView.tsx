@@ -347,7 +347,7 @@ function CustomAccentPicker({
           variant="compact"
           viewportClassName="flex flex-col gap-2 p-3"
         >
-          <div className="grid grid-cols-[repeat(13,16px)] gap-1">
+          <div className="grid grid-cols-[repeat(13,20px)] gap-1">
             {CUSTOM_COLOR_PALETTE.map((hex, idx) => {
               const selected = currentHex === hex;
               return (
@@ -365,7 +365,7 @@ function CustomAccentPicker({
                   onClick={() => commitColor(hex)}
                   onKeyDown={(e) => handleDotKeyDown(idx, e)}
                   className={cn(
-                    'size-4 cursor-pointer rounded-full border-0 transition-transform outline-none hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-popover',
+                    'size-5 cursor-pointer rounded-full border-0 transition-transform outline-none hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-popover',
                     selected
                       ? 'shadow-[0_0_0_2px_var(--popover),0_0_0_3.5px_var(--foreground)]'
                       : 'shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--foreground)_14%,transparent)]'

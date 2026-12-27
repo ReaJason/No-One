@@ -21,6 +21,7 @@ import {
   MAX_GROUP_DEPTH,
   type SiteGroupTreeNode,
 } from '@/lib/siteGroups';
+import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -348,7 +349,7 @@ export const SiteGroupTree: React.FC<Props> = ({
                 if (hasSubgroups) onToggleExpand(group.id);
               }}
               className={cn(
-                'inline-flex size-4 shrink-0 cursor-pointer items-center justify-center text-muted-foreground/80 transition-colors hover:text-foreground',
+                'inline-flex size-6 min-h-6 min-w-6 shrink-0 cursor-pointer items-center justify-center text-muted-foreground/80 transition-colors hover:text-foreground',
                 !hasSubgroups && 'pointer-events-none opacity-0'
               )}
             >
@@ -531,16 +532,18 @@ export const SiteGroupTree: React.FC<Props> = ({
               {t('nav.groups')}
             </span>
             <TooltipLabel content={t('groups.modal_new')} side="right">
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="xs"
                 aria-label={t('groups.modal_new')}
                 onClick={() => onCreateGroup(null)}
-                className="inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm px-2 py-0 text-2xs font-medium text-sidebar-foreground/60 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                className="rounded-sm text-2xs text-sidebar-foreground/60 hover:bg-sidebar-accent hover:text-sidebar-foreground"
                 data-testid="create-group-btn"
               >
                 <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} className="size-3" />
                 <span>{t('nav.new')}</span>
-              </button>
+              </Button>
             </TooltipLabel>
           </div>
           {loading && groups.length === 0 ? (

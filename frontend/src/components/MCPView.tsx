@@ -1946,7 +1946,7 @@ export const MCPView: React.FC<Props> = ({
                         type="button"
                         size="xs"
                         variant="ghost"
-                        className="h-5 font-mono text-3xs text-muted-foreground hover:text-foreground"
+                        className="font-mono text-3xs text-muted-foreground hover:text-foreground"
                         onClick={() => appendSuggestedRoot(r)}
                       >
                         + {r}
@@ -1982,7 +1982,7 @@ export const MCPView: React.FC<Props> = ({
                       type="button"
                       size="xs"
                       variant="ghost"
-                      className="h-5 font-mono text-3xs text-muted-foreground hover:text-foreground"
+                      className="font-mono text-3xs text-muted-foreground hover:text-foreground"
                       onClick={() => setExpiryPresetHours(preset.hours)}
                     >
                       {preset.label}

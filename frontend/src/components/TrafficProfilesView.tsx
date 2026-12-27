@@ -971,18 +971,20 @@ export const TrafficProfilesView: React.FC<Props> = ({
                     placeholder={t('tp.search_placeholder')}
                     aria-label={t('tp.search_aria')}
                     data-testid="tp-library-search-input"
-                    className={cn('pl-8 text-xs', searchQuery && 'pr-6')}
+                    className={cn('pl-8 text-xs', searchQuery && 'pr-8')}
                   />
                   {searchQuery && (
-                    <button
+                    <Button
                       type="button"
+                      variant="ghost"
+                      size="icon-xs"
                       aria-label={t('common.clear')}
                       data-testid="tp-library-search-clear"
                       onClick={() => setSearchQuery('')}
-                      className="absolute top-1/2 right-1 flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-foreground"
+                      className="absolute inset-y-0 right-1 my-auto rounded-sm text-muted-foreground hover:bg-transparent hover:text-foreground"
                     >
                       <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3" />
-                    </button>
+                    </Button>
                   )}
                 </div>
 
@@ -1107,8 +1109,10 @@ export const TrafficProfilesView: React.FC<Props> = ({
                         content={`${selectedProfile.hash} · ${t('common.click_to_copy')}`}
                         touchBehavior="tap"
                       >
-                        <button
+                        <Button
                           type="button"
+                          variant="ghost"
+                          size="xs"
                           onClick={() => {
                             if (!selectedProfile.hash) return;
                             void copyText(selectedProfile.hash).then((ok) => {
@@ -1120,10 +1124,10 @@ export const TrafficProfilesView: React.FC<Props> = ({
                               }
                             });
                           }}
-                          className="shrink-0 cursor-pointer rounded-sm font-mono text-2xs text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50"
+                          className="shrink-0 rounded-sm px-1 font-mono text-2xs font-normal text-muted-foreground hover:text-foreground"
                         >
                           #{shortContractHash(selectedProfile.hash)}
-                        </button>
+                        </Button>
                       </TooltipLabel>
                     )}
                   </div>
