@@ -186,102 +186,111 @@ cp "$work_dir/java-bridges/ServletStreamBridge.class" "$work_dir/java-bridges/Se
   "$work_dir/java-bridges/JakartaServletStreamBridge.class" \
   "$work_dir/java-bridges/WebFluxStreamBridge.class" "$work_dir/java-bridges/NettyStreamBridge.class" "$dist_dir/mux/"
 
-build_all_dotnet() {
-  local work_dir="$1"
-  local dist_dir="$2"
-  dotnet build connectors/dotnet/NoOneConnector.csproj -c Release -o "$work_dir/dotnet-conn" -nologo -v quiet
-  dotnet build connectors/dotnet/NoOneConnectorModern.csproj -c Release -o "$work_dir/dotnet-conn-net8" -nologo -v quiet
-  if [[ ! -f "$work_dir/dotnet-conn/NoOneConnector.dll" || ! -f "$work_dir/dotnet-conn-net8/NoOneConnector_net8.dll" ]]; then
-    echo 'Failed to build net35/net8 NoOneConnector DLLs.' >&2
+read -r -d '' build_all_dotnet_script <<'DOTNET_BUILD_EOF' || true
+work_dir="$1"
+dist_dir="$2"
+dotnet build connectors/dotnet/NoOneConnector.csproj -c Release -o "$work_dir/dotnet-conn" -nologo -v quiet
+dotnet build connectors/dotnet/NoOneConnectorModern.csproj -c Release -o "$work_dir/dotnet-conn-net8" -nologo -v quiet
+if [ ! -f "$work_dir/dotnet-conn/NoOneConnector.dll" ] || [ ! -f "$work_dir/dotnet-conn-net8/NoOneConnector_net8.dll" ]; then
+  echo 'Failed to build net35/net8 NoOneConnector DLLs.' >&2
+  exit 1
+fi
+dotnet build connectors/dotnet/mux/NoOneMuxEngine.csproj -c Release -o "$work_dir/dotnet-mux" -nologo -v quiet
+dotnet build connectors/dotnet/mux/NoOneMuxEngineModern.csproj -c Release -o "$work_dir/dotnet-mux-net8" -nologo -v quiet
+dotnet build connectors/dotnet/bridge/DotNetCoreStreamBridge.csproj -c Release -o "$work_dir/dotnet-bridge" -nologo -v quiet
+if [ ! -f "$work_dir/dotnet-mux/NoOneMuxEngine.dll" ] || [ ! -f "$work_dir/dotnet-mux-net8/NoOneMuxEngine_net8.dll" ] || [ ! -f "$work_dir/dotnet-bridge/DotNetCoreStreamBridge.dll" ]; then
+  echo 'Failed to build .NET stream extensions.' >&2
+  exit 1
+fi
+mv "$work_dir/dotnet-conn/NoOneConnector.dll" "$dist_dir/NoOneConnector.dll"
+mv "$work_dir/dotnet-conn-net8/NoOneConnector_net8.dll" "$dist_dir/NoOneConnector_net8.dll"
+mv "$work_dir/dotnet-mux/NoOneMuxEngine.dll" "$dist_dir/mux/NoOneMuxEngine.dll"
+mv "$work_dir/dotnet-mux-net8/NoOneMuxEngine_net8.dll" "$dist_dir/mux/NoOneMuxEngine_net8.dll"
+mv "$work_dir/dotnet-bridge/DotNetCoreStreamBridge.dll" "$dist_dir/mux/DotNetCoreStreamBridge.dll"
+
+build_dotnet_plugin() {
+  csproj="$1"
+  asm_name="$2"
+  variant_os="$3"
+  out_file="$4"
+  stage_out="$work_dir/dotnet-out/$asm_name"
+  stage_obj="$work_dir/dotnet-obj/$asm_name/"
+  if [ -n "$variant_os" ]; then
+    dotnet build "$csproj" -c Release -o "$stage_out" -p:AssemblyName="$asm_name" -p:BaseIntermediateOutputPath="$stage_obj" -p:VariantOS="$variant_os" -nologo -v quiet
+  else
+    dotnet build "$csproj" -c Release -o "$stage_out" -p:AssemblyName="$asm_name" -p:BaseIntermediateOutputPath="$stage_obj" -nologo -v quiet
+  fi
+  if [ ! -f "$stage_out/$asm_name.dll" ]; then
+    echo "Failed to build $asm_name.dll from $csproj." >&2
     exit 1
   fi
-  dotnet build connectors/dotnet/mux/NoOneMuxEngine.csproj -c Release -o "$work_dir/dotnet-mux" -nologo -v quiet
-  dotnet build connectors/dotnet/mux/NoOneMuxEngineModern.csproj -c Release -o "$work_dir/dotnet-mux-net8" -nologo -v quiet
-  dotnet build connectors/dotnet/bridge/DotNetCoreStreamBridge.csproj -c Release -o "$work_dir/dotnet-bridge" -nologo -v quiet
-  if [[ ! -f "$work_dir/dotnet-mux/NoOneMuxEngine.dll" || ! -f "$work_dir/dotnet-mux-net8/NoOneMuxEngine_net8.dll" || ! -f "$work_dir/dotnet-bridge/DotNetCoreStreamBridge.dll" ]]; then
-    echo 'Failed to build .NET stream extensions.' >&2
-    exit 1
-  fi
-  mv "$work_dir/dotnet-conn/NoOneConnector.dll" "$dist_dir/NoOneConnector.dll"
-  mv "$work_dir/dotnet-conn-net8/NoOneConnector_net8.dll" "$dist_dir/NoOneConnector_net8.dll"
-  mv "$work_dir/dotnet-mux/NoOneMuxEngine.dll" "$dist_dir/mux/NoOneMuxEngine.dll"
-  mv "$work_dir/dotnet-mux-net8/NoOneMuxEngine_net8.dll" "$dist_dir/mux/NoOneMuxEngine_net8.dll"
-  mv "$work_dir/dotnet-bridge/DotNetCoreStreamBridge.dll" "$dist_dir/mux/DotNetCoreStreamBridge.dll"
-
-  build_dotnet_plugin() {
-    local csproj="$1"
-    local asm_name="$2"
-    local variant_os="$3"
-    local out_file="$4"
-    local stage_out="$work_dir/dotnet-out/$asm_name"
-    local stage_obj="$work_dir/dotnet-obj/$asm_name/"
-    local args=(-c Release -o "$stage_out" -p:AssemblyName="$asm_name" -p:BaseIntermediateOutputPath="$stage_obj" -nologo -v quiet)
-    if [[ -n "$variant_os" ]]; then
-      args+=(-p:VariantOS="$variant_os")
-    fi
-    dotnet build "$csproj" "${args[@]}"
-    if [[ ! -f "$stage_out/$asm_name.dll" ]]; then
-      echo "Failed to build $asm_name.dll from $csproj." >&2
-      exit 1
-    fi
-    mv "$stage_out/$asm_name.dll" "$out_file"
-  }
-
-  # 2a. .NET Framework 3.5 universal baseline plugins
-  build_dotnet_plugin "plugins/diag_sys_info/dotnet/DiagSysInfoPlugin.csproj" "DiagSysInfoPlugin" "" "$dist_dir/plugins/DiagSysInfoPlugin.dll"
-  build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPlugin.csproj"     "FsManagerPlugin"   "" "$dist_dir/plugins/FsManagerPlugin.dll"
-  build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPlugin.csproj"         "CmdExecPlugin"     "" "$dist_dir/plugins/CmdExecPlugin.dll"
-  build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPlugin.csproj"       "PortScanPlugin"    "" "$dist_dir/plugins/PortScanPlugin.dll"
-  build_dotnet_plugin "plugins/recon/dotnet/ReconPlugin.csproj"              "ReconPlugin"       "" "$dist_dir/plugins/ReconPlugin.dll"
-  build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPlugin.csproj"         "ProcNetPlugin"     "" "$dist_dir/plugins/ProcNetPlugin.dll"
-  build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPlugin.csproj" "HttpRepeaterPlugin" "" "$dist_dir/plugins/HttpRepeaterPlugin.dll"
-  build_dotnet_plugin "plugins/db_manager/dotnet/DbManagerPlugin.csproj"       "DbManagerPlugin"    "" "$dist_dir/plugins/DbManagerPlugin.dll"
-  build_dotnet_plugin "plugins/db_inspector/dotnet/DbInspectorPlugin.csproj"   "DbInspectorPlugin"  "" "$dist_dir/plugins/DbInspectorPlugin.dll"
-  build_dotnet_plugin "plugins/archive_pack/dotnet/ArchivePackPlugin.csproj"   "ArchivePackPlugin"  "" "$dist_dir/plugins/ArchivePackPlugin.dll"
-  build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerProbePlugin.csproj" "DotNetContainerProbePlugin" "" "$dist_dir/plugins/DotNetContainerProbePlugin.dll"
-  build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetFrameworkPlugin.csproj" "DotNetContainerAspNetFrameworkPlugin" "" "$dist_dir/plugins/DotNetContainerAspNetFrameworkPlugin.dll"
-  build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerMvcPlugin.csproj" "DotNetContainerMvcPlugin" "" "$dist_dir/plugins/DotNetContainerMvcPlugin.dll"
-  build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePlugin.csproj" "DotNetContainerAspNetCorePlugin" "" "$dist_dir/plugins/DotNetContainerAspNetCorePlugin.dll"
-  build_dotnet_plugin "plugins/http_download/dotnet/HttpDownloadPlugin.csproj" "HttpDownloadPlugin" "" "$dist_dir/plugins/HttpDownloadPlugin.dll"
-  build_dotnet_plugin "plugins/desktop_screenshot/dotnet/DesktopScreenshotPlugin.csproj" "DesktopScreenshotPlugin" "" "$dist_dir/plugins/DesktopScreenshotPlugin.dll"
-  build_dotnet_plugin "plugins/dotnet_config_audit/dotnet/DotNetConfigAuditPlugin.csproj" "DotNetConfigAuditPlugin" "" "$dist_dir/plugins/DotNetConfigAuditPlugin.dll"
-  build_dotnet_plugin "plugins/dotnet_native_helper/dotnet/DotNetNativeHelperPlugin.csproj" "DotNetNativeHelperPlugin" "" "$dist_dir/codeexec/DotNetNativeHelperPlugin.dll"
-
-  # 2b. .NET 8 OS-targeted modern business plugins
-  build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_unix" "unix"    "$dist_dir/plugins/FsManagerPlugin_net8_unix.dll"
-  build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_win"  "windows" "$dist_dir/plugins/FsManagerPlugin_net8_win.dll"
-
-  build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPluginModern.csproj" "CmdExecPlugin_net8_unix" "unix"    "$dist_dir/plugins/CmdExecPlugin_net8_unix.dll"
-  build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPluginModern.csproj" "CmdExecPlugin_net8_win"  "windows" "$dist_dir/plugins/CmdExecPlugin_net8_win.dll"
-
-  build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPluginModern.csproj" "PortScanPlugin_net8" "universal" "$dist_dir/plugins/PortScanPlugin_net8.dll"
-  build_dotnet_plugin "plugins/recon/dotnet/ReconPluginModern.csproj"       "ReconPlugin_net8"   "universal" "$dist_dir/plugins/ReconPlugin_net8.dll"
-  build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPluginModern.csproj" "HttpRepeaterPlugin_net8" "universal" "$dist_dir/plugins/HttpRepeaterPlugin_net8.dll"
-  build_dotnet_plugin "plugins/db_manager/dotnet/DbManagerPluginModern.csproj" "DbManagerPlugin_net8" "universal" "$dist_dir/plugins/DbManagerPlugin_net8.dll"
-  build_dotnet_plugin "plugins/db_inspector/dotnet/DbInspectorPluginModern.csproj" "DbInspectorPlugin_net8" "universal" "$dist_dir/plugins/DbInspectorPlugin_net8.dll"
-  build_dotnet_plugin "plugins/archive_pack/dotnet/ArchivePackPluginModern.csproj" "ArchivePackPlugin_net8" "universal" "$dist_dir/plugins/ArchivePackPlugin_net8.dll"
-  build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerProbePluginModern.csproj" "DotNetContainerProbePlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerProbePlugin_net8.dll"
-  build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetFrameworkPluginModern.csproj" "DotNetContainerAspNetFrameworkPlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerAspNetFrameworkPlugin_net8.dll"
-  build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerMvcPluginModern.csproj" "DotNetContainerMvcPlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerMvcPlugin_net8.dll"
-  build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePluginModern.csproj" "DotNetContainerAspNetCorePlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerAspNetCorePlugin_net8.dll"
-  build_dotnet_plugin "plugins/http_download/dotnet/HttpDownloadPluginModern.csproj" "HttpDownloadPlugin_net8" "universal" "$dist_dir/plugins/HttpDownloadPlugin_net8.dll"
-  build_dotnet_plugin "plugins/desktop_screenshot/dotnet/DesktopScreenshotPluginModern.csproj" "DesktopScreenshotPlugin_net8_win" "windows" "$dist_dir/plugins/DesktopScreenshotPlugin_net8_win.dll"
-  build_dotnet_plugin "plugins/dotnet_config_audit/dotnet/DotNetConfigAuditPluginModern.csproj" "DotNetConfigAuditPlugin_net8" "universal" "$dist_dir/plugins/DotNetConfigAuditPlugin_net8.dll"
-  build_dotnet_plugin "plugins/dotnet_native_helper/dotnet/DotNetNativeHelperPluginModern.csproj" "DotNetNativeHelperPlugin_net8" "universal" "$dist_dir/codeexec/DotNetNativeHelperPlugin_net8.dll"
-
-  build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_linux" "linux"   "$dist_dir/plugins/ProcNetPlugin_net8_linux.dll"
-  build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_unix"  "unix"    "$dist_dir/plugins/ProcNetPlugin_net8_unix.dll"
-  build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_win"   "windows" "$dist_dir/plugins/ProcNetPlugin_net8_win.dll"
-  # 2c. Internal privilege runtime and Windows token-returning chain DLLs
-  build_dotnet_plugin "plugins/priv_core/dotnet/PrivCorePlugin.csproj" "PrivCorePlugin" "" "$dist_dir/priv/PrivCorePlugin.dll"
-  build_dotnet_plugin "plugins/priv_core/dotnet/PrivCorePluginModern.csproj" "PrivCorePlugin_net8_win" "windows" "$dist_dir/priv/PrivCorePlugin_net8_win.dll"
-  build_dotnet_plugin "plugins/priv_chains/windows/EfsChain.csproj" "PrivChainEfs" "" "$dist_dir/priv/PrivChainEfs.dll"
-  build_dotnet_plugin "plugins/priv_chains/windows/PrintChain.csproj" "PrivChainPrint" "" "$dist_dir/priv/PrivChainPrint.dll"
-  build_dotnet_plugin "plugins/priv_chains/windows/AppxChain.csproj" "PrivChainAppx" "" "$dist_dir/priv/PrivChainAppx.dll"
+  mv "$stage_out/$asm_name.dll" "$out_file"
 }
 
+# 2a. .NET Framework 3.5 universal baseline plugins
+build_dotnet_plugin "plugins/diag_sys_info/dotnet/DiagSysInfoPlugin.csproj" "DiagSysInfoPlugin" "" "$dist_dir/plugins/DiagSysInfoPlugin.dll"
+build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPlugin.csproj"     "FsManagerPlugin"   "" "$dist_dir/plugins/FsManagerPlugin.dll"
+build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPlugin.csproj"         "CmdExecPlugin"     "" "$dist_dir/plugins/CmdExecPlugin.dll"
+build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPlugin.csproj"       "PortScanPlugin"    "" "$dist_dir/plugins/PortScanPlugin.dll"
+build_dotnet_plugin "plugins/recon/dotnet/ReconPlugin.csproj"              "ReconPlugin"       "" "$dist_dir/plugins/ReconPlugin.dll"
+build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPlugin.csproj"         "ProcNetPlugin"     "" "$dist_dir/plugins/ProcNetPlugin.dll"
+build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPlugin.csproj" "HttpRepeaterPlugin" "" "$dist_dir/plugins/HttpRepeaterPlugin.dll"
+build_dotnet_plugin "plugins/db_manager/dotnet/DbManagerPlugin.csproj"       "DbManagerPlugin"    "" "$dist_dir/plugins/DbManagerPlugin.dll"
+build_dotnet_plugin "plugins/db_inspector/dotnet/DbInspectorPlugin.csproj"   "DbInspectorPlugin"  "" "$dist_dir/plugins/DbInspectorPlugin.dll"
+build_dotnet_plugin "plugins/archive_pack/dotnet/ArchivePackPlugin.csproj"   "ArchivePackPlugin"  "" "$dist_dir/plugins/ArchivePackPlugin.dll"
+build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerProbePlugin.csproj" "DotNetContainerProbePlugin" "" "$dist_dir/plugins/DotNetContainerProbePlugin.dll"
+build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetFrameworkPlugin.csproj" "DotNetContainerAspNetFrameworkPlugin" "" "$dist_dir/plugins/DotNetContainerAspNetFrameworkPlugin.dll"
+build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerMvcPlugin.csproj" "DotNetContainerMvcPlugin" "" "$dist_dir/plugins/DotNetContainerMvcPlugin.dll"
+build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePlugin.csproj" "DotNetContainerAspNetCorePlugin" "" "$dist_dir/plugins/DotNetContainerAspNetCorePlugin.dll"
+build_dotnet_plugin "plugins/http_download/dotnet/HttpDownloadPlugin.csproj" "HttpDownloadPlugin" "" "$dist_dir/plugins/HttpDownloadPlugin.dll"
+build_dotnet_plugin "plugins/desktop_screenshot/dotnet/DesktopScreenshotPlugin.csproj" "DesktopScreenshotPlugin" "" "$dist_dir/plugins/DesktopScreenshotPlugin.dll"
+build_dotnet_plugin "plugins/dotnet_config_audit/dotnet/DotNetConfigAuditPlugin.csproj" "DotNetConfigAuditPlugin" "" "$dist_dir/plugins/DotNetConfigAuditPlugin.dll"
+build_dotnet_plugin "plugins/dotnet_assembly/dotnet/DotNetAssemblyPlugin.csproj" "DotNetAssemblyPlugin" "" "$dist_dir/plugins/DotNetAssemblyPlugin.dll"
+build_dotnet_plugin "plugins/dotnet_snippet/dotnet/DotNetSnippetPlugin.csproj" "DotNetSnippetPlugin" "" "$dist_dir/plugins/DotNetSnippetPlugin.dll"
+build_dotnet_plugin "plugins/dotnet_interop/dotnet/DotNetInteropPlugin.csproj" "DotNetInteropPlugin" "" "$dist_dir/plugins/DotNetInteropPlugin.dll"
+build_dotnet_plugin "plugins/dotnet_bundle/dotnet/DotNetBundlePlugin.csproj" "DotNetBundlePlugin" "" "$dist_dir/plugins/DotNetBundlePlugin.dll"
+build_dotnet_plugin "plugins/dotnet_native_helper/dotnet/DotNetNativeHelperPlugin.csproj" "DotNetNativeHelperPlugin" "" "$dist_dir/codeexec/DotNetNativeHelperPlugin.dll"
+
+# 2b. .NET 8 OS-targeted modern business plugins
+build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_unix" "unix"    "$dist_dir/plugins/FsManagerPlugin_net8_unix.dll"
+build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_win"  "windows" "$dist_dir/plugins/FsManagerPlugin_net8_win.dll"
+
+build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPluginModern.csproj" "CmdExecPlugin_net8_unix" "unix"    "$dist_dir/plugins/CmdExecPlugin_net8_unix.dll"
+build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPluginModern.csproj" "CmdExecPlugin_net8_win"  "windows" "$dist_dir/plugins/CmdExecPlugin_net8_win.dll"
+
+build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPluginModern.csproj" "PortScanPlugin_net8" "universal" "$dist_dir/plugins/PortScanPlugin_net8.dll"
+build_dotnet_plugin "plugins/recon/dotnet/ReconPluginModern.csproj"       "ReconPlugin_net8"   "universal" "$dist_dir/plugins/ReconPlugin_net8.dll"
+build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPluginModern.csproj" "HttpRepeaterPlugin_net8" "universal" "$dist_dir/plugins/HttpRepeaterPlugin_net8.dll"
+build_dotnet_plugin "plugins/db_manager/dotnet/DbManagerPluginModern.csproj" "DbManagerPlugin_net8" "universal" "$dist_dir/plugins/DbManagerPlugin_net8.dll"
+build_dotnet_plugin "plugins/db_inspector/dotnet/DbInspectorPluginModern.csproj" "DbInspectorPlugin_net8" "universal" "$dist_dir/plugins/DbInspectorPlugin_net8.dll"
+build_dotnet_plugin "plugins/archive_pack/dotnet/ArchivePackPluginModern.csproj" "ArchivePackPlugin_net8" "universal" "$dist_dir/plugins/ArchivePackPlugin_net8.dll"
+build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerProbePluginModern.csproj" "DotNetContainerProbePlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerProbePlugin_net8.dll"
+build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetFrameworkPluginModern.csproj" "DotNetContainerAspNetFrameworkPlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerAspNetFrameworkPlugin_net8.dll"
+build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerMvcPluginModern.csproj" "DotNetContainerMvcPlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerMvcPlugin_net8.dll"
+build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePluginModern.csproj" "DotNetContainerAspNetCorePlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerAspNetCorePlugin_net8.dll"
+build_dotnet_plugin "plugins/http_download/dotnet/HttpDownloadPluginModern.csproj" "HttpDownloadPlugin_net8" "universal" "$dist_dir/plugins/HttpDownloadPlugin_net8.dll"
+build_dotnet_plugin "plugins/desktop_screenshot/dotnet/DesktopScreenshotPluginModern.csproj" "DesktopScreenshotPlugin_net8_win" "windows" "$dist_dir/plugins/DesktopScreenshotPlugin_net8_win.dll"
+build_dotnet_plugin "plugins/dotnet_config_audit/dotnet/DotNetConfigAuditPluginModern.csproj" "DotNetConfigAuditPlugin_net8" "universal" "$dist_dir/plugins/DotNetConfigAuditPlugin_net8.dll"
+build_dotnet_plugin "plugins/dotnet_assembly/dotnet/DotNetAssemblyPluginModern.csproj" "DotNetAssemblyPlugin_net8" "universal" "$dist_dir/plugins/DotNetAssemblyPlugin_net8.dll"
+build_dotnet_plugin "plugins/dotnet_snippet/dotnet/DotNetSnippetPluginModern.csproj" "DotNetSnippetPlugin_net8" "universal" "$dist_dir/plugins/DotNetSnippetPlugin_net8.dll"
+build_dotnet_plugin "plugins/dotnet_interop/dotnet/DotNetInteropPluginModern.csproj" "DotNetInteropPlugin_net8" "universal" "$dist_dir/plugins/DotNetInteropPlugin_net8.dll"
+build_dotnet_plugin "plugins/dotnet_bundle/dotnet/DotNetBundlePluginModern.csproj" "DotNetBundlePlugin_net8" "universal" "$dist_dir/plugins/DotNetBundlePlugin_net8.dll"
+build_dotnet_plugin "plugins/dotnet_native_helper/dotnet/DotNetNativeHelperPluginModern.csproj" "DotNetNativeHelperPlugin_net8" "universal" "$dist_dir/codeexec/DotNetNativeHelperPlugin_net8.dll"
+
+build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_linux" "linux"   "$dist_dir/plugins/ProcNetPlugin_net8_linux.dll"
+build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_unix"  "unix"    "$dist_dir/plugins/ProcNetPlugin_net8_unix.dll"
+build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_win"   "windows" "$dist_dir/plugins/ProcNetPlugin_net8_win.dll"
+
+# 2c. Internal privilege runtime and Windows token-returning chain DLLs
+build_dotnet_plugin "plugins/priv_core/dotnet/PrivCorePlugin.csproj" "PrivCorePlugin" "" "$dist_dir/priv/PrivCorePlugin.dll"
+build_dotnet_plugin "plugins/priv_core/dotnet/PrivCorePluginModern.csproj" "PrivCorePlugin_net8_win" "windows" "$dist_dir/priv/PrivCorePlugin_net8_win.dll"
+build_dotnet_plugin "plugins/priv_chains/windows/EfsChain.csproj" "PrivChainEfs" "" "$dist_dir/priv/PrivChainEfs.dll"
+build_dotnet_plugin "plugins/priv_chains/windows/PrintChain.csproj" "PrivChainPrint" "" "$dist_dir/priv/PrivChainPrint.dll"
+build_dotnet_plugin "plugins/priv_chains/windows/AppxChain.csproj" "PrivChainAppx" "" "$dist_dir/priv/PrivChainAppx.dll"
+DOTNET_BUILD_EOF
+
 if command -v dotnet >/dev/null 2>&1; then
-  build_all_dotnet "$work_dir" "$dist_dir"
+  sh -ceu "$build_all_dotnet_script" _ "$work_dir" "$dist_dir"
 elif command -v docker >/dev/null 2>&1; then
   docker run --rm \
     -v noone-dotnet-nuget-cache:/root/.nuget/packages \
@@ -289,91 +298,7 @@ elif command -v docker >/dev/null 2>&1; then
     -v "$work_dir:$work_dir" \
     -w /repo \
     mcr.microsoft.com/dotnet/sdk:8.0-alpine \
-    sh -ceu '
-      work_dir="$1"
-      dist_dir="$2"
-      dotnet build connectors/dotnet/NoOneConnector.csproj -c Release -o "$work_dir/dotnet-conn" -nologo -v quiet
-      dotnet build connectors/dotnet/NoOneConnectorModern.csproj -c Release -o "$work_dir/dotnet-conn-net8" -nologo -v quiet
-      test -f "$work_dir/dotnet-conn/NoOneConnector.dll"
-      test -f "$work_dir/dotnet-conn-net8/NoOneConnector_net8.dll"
-      dotnet build connectors/dotnet/mux/NoOneMuxEngine.csproj -c Release -o "$work_dir/dotnet-mux" -nologo -v quiet
-      dotnet build connectors/dotnet/mux/NoOneMuxEngineModern.csproj -c Release -o "$work_dir/dotnet-mux-net8" -nologo -v quiet
-      dotnet build connectors/dotnet/bridge/DotNetCoreStreamBridge.csproj -c Release -o "$work_dir/dotnet-bridge" -nologo -v quiet
-      test -f "$work_dir/dotnet-mux/NoOneMuxEngine.dll"
-      test -f "$work_dir/dotnet-mux-net8/NoOneMuxEngine_net8.dll"
-      test -f "$work_dir/dotnet-bridge/DotNetCoreStreamBridge.dll"
-      mv "$work_dir/dotnet-conn/NoOneConnector.dll" "$dist_dir/NoOneConnector.dll"
-      mv "$work_dir/dotnet-conn-net8/NoOneConnector_net8.dll" "$dist_dir/NoOneConnector_net8.dll"
-      mv "$work_dir/dotnet-mux/NoOneMuxEngine.dll" "$dist_dir/mux/NoOneMuxEngine.dll"
-      mv "$work_dir/dotnet-mux-net8/NoOneMuxEngine_net8.dll" "$dist_dir/mux/NoOneMuxEngine_net8.dll"
-      mv "$work_dir/dotnet-bridge/DotNetCoreStreamBridge.dll" "$dist_dir/mux/DotNetCoreStreamBridge.dll"
-
-      build_dotnet_plugin() {
-        csproj="$1"
-        asm_name="$2"
-        variant_os="$3"
-        out_file="$4"
-        stage_out="$work_dir/dotnet-out/$asm_name"
-        stage_obj="$work_dir/dotnet-obj/$asm_name/"
-        if [ -n "$variant_os" ]; then
-          dotnet build "$csproj" -c Release -o "$stage_out" -p:AssemblyName="$asm_name" -p:BaseIntermediateOutputPath="$stage_obj" -p:VariantOS="$variant_os" -nologo -v quiet
-        else
-          dotnet build "$csproj" -c Release -o "$stage_out" -p:AssemblyName="$asm_name" -p:BaseIntermediateOutputPath="$stage_obj" -nologo -v quiet
-        fi
-        test -f "$stage_out/$asm_name.dll"
-        mv "$stage_out/$asm_name.dll" "$out_file"
-      }
-
-      build_dotnet_plugin "plugins/diag_sys_info/dotnet/DiagSysInfoPlugin.csproj" "DiagSysInfoPlugin" "" "$dist_dir/plugins/DiagSysInfoPlugin.dll"
-      build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPlugin.csproj" "FsManagerPlugin" "" "$dist_dir/plugins/FsManagerPlugin.dll"
-      build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPlugin.csproj" "CmdExecPlugin" "" "$dist_dir/plugins/CmdExecPlugin.dll"
-      build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPlugin.csproj" "PortScanPlugin" "" "$dist_dir/plugins/PortScanPlugin.dll"
-      build_dotnet_plugin "plugins/recon/dotnet/ReconPlugin.csproj" "ReconPlugin" "" "$dist_dir/plugins/ReconPlugin.dll"
-      build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPlugin.csproj" "ProcNetPlugin" "" "$dist_dir/plugins/ProcNetPlugin.dll"
-      build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPlugin.csproj" "HttpRepeaterPlugin" "" "$dist_dir/plugins/HttpRepeaterPlugin.dll"
-      build_dotnet_plugin "plugins/db_manager/dotnet/DbManagerPlugin.csproj" "DbManagerPlugin" "" "$dist_dir/plugins/DbManagerPlugin.dll"
-      build_dotnet_plugin "plugins/db_inspector/dotnet/DbInspectorPlugin.csproj" "DbInspectorPlugin" "" "$dist_dir/plugins/DbInspectorPlugin.dll"
-      build_dotnet_plugin "plugins/archive_pack/dotnet/ArchivePackPlugin.csproj" "ArchivePackPlugin" "" "$dist_dir/plugins/ArchivePackPlugin.dll"
-      build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerProbePlugin.csproj" "DotNetContainerProbePlugin" "" "$dist_dir/plugins/DotNetContainerProbePlugin.dll"
-      build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetFrameworkPlugin.csproj" "DotNetContainerAspNetFrameworkPlugin" "" "$dist_dir/plugins/DotNetContainerAspNetFrameworkPlugin.dll"
-      build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerMvcPlugin.csproj" "DotNetContainerMvcPlugin" "" "$dist_dir/plugins/DotNetContainerMvcPlugin.dll"
-      build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePlugin.csproj" "DotNetContainerAspNetCorePlugin" "" "$dist_dir/plugins/DotNetContainerAspNetCorePlugin.dll"
-      build_dotnet_plugin "plugins/http_download/dotnet/HttpDownloadPlugin.csproj" "HttpDownloadPlugin" "" "$dist_dir/plugins/HttpDownloadPlugin.dll"
-      build_dotnet_plugin "plugins/desktop_screenshot/dotnet/DesktopScreenshotPlugin.csproj" "DesktopScreenshotPlugin" "" "$dist_dir/plugins/DesktopScreenshotPlugin.dll"
-      build_dotnet_plugin "plugins/dotnet_config_audit/dotnet/DotNetConfigAuditPlugin.csproj" "DotNetConfigAuditPlugin" "" "$dist_dir/plugins/DotNetConfigAuditPlugin.dll"
-      build_dotnet_plugin "plugins/dotnet_native_helper/dotnet/DotNetNativeHelperPlugin.csproj" "DotNetNativeHelperPlugin" "" "$dist_dir/codeexec/DotNetNativeHelperPlugin.dll"
-
-      build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_unix" "unix" "$dist_dir/plugins/FsManagerPlugin_net8_unix.dll"
-      build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_win" "windows" "$dist_dir/plugins/FsManagerPlugin_net8_win.dll"
-
-      build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPluginModern.csproj" "CmdExecPlugin_net8_unix" "unix" "$dist_dir/plugins/CmdExecPlugin_net8_unix.dll"
-      build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPluginModern.csproj" "CmdExecPlugin_net8_win" "windows" "$dist_dir/plugins/CmdExecPlugin_net8_win.dll"
-
-      build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPluginModern.csproj" "PortScanPlugin_net8" "universal" "$dist_dir/plugins/PortScanPlugin_net8.dll"
-      build_dotnet_plugin "plugins/recon/dotnet/ReconPluginModern.csproj" "ReconPlugin_net8" "universal" "$dist_dir/plugins/ReconPlugin_net8.dll"
-      build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPluginModern.csproj" "HttpRepeaterPlugin_net8" "universal" "$dist_dir/plugins/HttpRepeaterPlugin_net8.dll"
-      build_dotnet_plugin "plugins/db_manager/dotnet/DbManagerPluginModern.csproj" "DbManagerPlugin_net8" "universal" "$dist_dir/plugins/DbManagerPlugin_net8.dll"
-      build_dotnet_plugin "plugins/db_inspector/dotnet/DbInspectorPluginModern.csproj" "DbInspectorPlugin_net8" "universal" "$dist_dir/plugins/DbInspectorPlugin_net8.dll"
-      build_dotnet_plugin "plugins/archive_pack/dotnet/ArchivePackPluginModern.csproj" "ArchivePackPlugin_net8" "universal" "$dist_dir/plugins/ArchivePackPlugin_net8.dll"
-      build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerProbePluginModern.csproj" "DotNetContainerProbePlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerProbePlugin_net8.dll"
-      build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetFrameworkPluginModern.csproj" "DotNetContainerAspNetFrameworkPlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerAspNetFrameworkPlugin_net8.dll"
-      build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerMvcPluginModern.csproj" "DotNetContainerMvcPlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerMvcPlugin_net8.dll"
-      build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePluginModern.csproj" "DotNetContainerAspNetCorePlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerAspNetCorePlugin_net8.dll"
-      build_dotnet_plugin "plugins/http_download/dotnet/HttpDownloadPluginModern.csproj" "HttpDownloadPlugin_net8" "universal" "$dist_dir/plugins/HttpDownloadPlugin_net8.dll"
-      build_dotnet_plugin "plugins/desktop_screenshot/dotnet/DesktopScreenshotPluginModern.csproj" "DesktopScreenshotPlugin_net8_win" "windows" "$dist_dir/plugins/DesktopScreenshotPlugin_net8_win.dll"
-      build_dotnet_plugin "plugins/dotnet_config_audit/dotnet/DotNetConfigAuditPluginModern.csproj" "DotNetConfigAuditPlugin_net8" "universal" "$dist_dir/plugins/DotNetConfigAuditPlugin_net8.dll"
-      build_dotnet_plugin "plugins/dotnet_native_helper/dotnet/DotNetNativeHelperPluginModern.csproj" "DotNetNativeHelperPlugin_net8" "universal" "$dist_dir/codeexec/DotNetNativeHelperPlugin_net8.dll"
-
-      build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_linux" "linux" "$dist_dir/plugins/ProcNetPlugin_net8_linux.dll"
-      build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_unix" "unix" "$dist_dir/plugins/ProcNetPlugin_net8_unix.dll"
-      build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_win" "windows" "$dist_dir/plugins/ProcNetPlugin_net8_win.dll"
-
-      build_dotnet_plugin "plugins/priv_core/dotnet/PrivCorePlugin.csproj" "PrivCorePlugin" "" "$dist_dir/priv/PrivCorePlugin.dll"
-      build_dotnet_plugin "plugins/priv_core/dotnet/PrivCorePluginModern.csproj" "PrivCorePlugin_net8_win" "windows" "$dist_dir/priv/PrivCorePlugin_net8_win.dll"
-      build_dotnet_plugin "plugins/priv_chains/windows/EfsChain.csproj" "PrivChainEfs" "" "$dist_dir/priv/PrivChainEfs.dll"
-      build_dotnet_plugin "plugins/priv_chains/windows/PrintChain.csproj" "PrivChainPrint" "" "$dist_dir/priv/PrivChainPrint.dll"
-      build_dotnet_plugin "plugins/priv_chains/windows/AppxChain.csproj" "PrivChainAppx" "" "$dist_dir/priv/PrivChainAppx.dll"
-    ' _ "$work_dir" "$dist_dir"
+    sh -ceu "$build_all_dotnet_script" _ "$work_dir" "$dist_dir"
 else
   echo 'Neither dotnet nor docker is available to build .NET connector/plugin assets.' >&2
   exit 1
@@ -391,8 +316,8 @@ check_asset_size() {
 }
 check_asset_size "$dist_dir/NoOneConnector.class" 28672
 check_asset_size "$dist_dir/NoOneConnector_j8.class" 28672
-check_asset_size "$dist_dir/NoOneConnector.dll" 36864
-check_asset_size "$dist_dir/NoOneConnector_net8.dll" 36864
+check_asset_size "$dist_dir/NoOneConnector.dll" 44032
+check_asset_size "$dist_dir/NoOneConnector_net8.dll" 44032
 check_asset_size "$dist_dir/priv/PrivCorePlugin.dll" 131072
 check_asset_size "$dist_dir/priv/PrivCorePlugin_net8_win.dll" 131072
 check_asset_size "$dist_dir/priv/PrivChainEfs.dll" 49152

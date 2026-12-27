@@ -68,6 +68,10 @@ type Capabilities struct {
 	TunnelSupported  bool    `json:"tunnel_supported,omitempty"`
 	GzipSupported    bool    `json:"gzip_supported,omitempty"`
 	CipherSuites     []uint8 `json:"cipher_suites,omitempty"`
+	HostCtx          bool    `json:"host_ctx,omitempty"`
+	BlobStage        bool    `json:"blob_stage,omitempty"`
+	PluginPin        bool    `json:"plugin_pin,omitempty"`
+	HostID           string  `json:"host_id,omitempty"`
 }
 
 type Limits struct {
@@ -154,6 +158,18 @@ func EncodeResponseMap(ec *EndpointCapabilities) (map[string]any, error) {
 	if len(ec.Capabilities.CipherSuites) > 0 {
 		capsMap["cipher_suites"] = ec.Capabilities.CipherSuites
 	}
+	if ec.Capabilities.HostCtx {
+		capsMap["host_ctx"] = true
+	}
+	if ec.Capabilities.BlobStage {
+		capsMap["blob_stage"] = true
+	}
+	if ec.Capabilities.PluginPin {
+		capsMap["plugin_pin"] = true
+	}
+	if ec.Capabilities.HostID != "" {
+		capsMap["host_id"] = ec.Capabilities.HostID
+	}
 	return map[string]any{
 		"status":           status,
 		"boot_instance_id": ec.BootInstanceID,
@@ -229,6 +245,10 @@ func DecodeResponse(raw []byte) (*EndpointCapabilities, error) {
 		ec.Capabilities.TunnelSupported, _ = ntlv.GetBool(caps, "tunnel_supported")
 		ec.Capabilities.GzipSupported, _ = ntlv.GetBool(caps, "gzip_supported")
 		ec.Capabilities.CipherSuites = decodeCipherSuites(caps)
+		ec.Capabilities.HostCtx, _ = ntlv.GetBool(caps, "host_ctx")
+		ec.Capabilities.BlobStage, _ = ntlv.GetBool(caps, "blob_stage")
+		ec.Capabilities.PluginPin, _ = ntlv.GetBool(caps, "plugin_pin")
+		ec.Capabilities.HostID, _ = ntlv.GetString(caps, "host_id")
 	}
 	if ec.Capabilities.LocalCacheStore == "" {
 		ec.Capabilities.LocalCacheStore = CacheNone
@@ -511,6 +531,12 @@ func (ec *EndpointCapabilities) HasCapability(req string) bool {
 		return ec.Capabilities.LocalCacheStore != "" && ec.Capabilities.LocalCacheStore != CacheNone
 	case "tunnel_proxy":
 		return ec.Capabilities.TunnelSupported
+	case "host_ctx":
+		return ec.Capabilities.HostCtx
+	case "blob_stage":
+		return ec.Capabilities.BlobStage
+	case "plugin_pin":
+		return ec.Capabilities.PluginPin
 	default:
 		return false
 	}

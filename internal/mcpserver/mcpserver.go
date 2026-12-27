@@ -592,7 +592,7 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 		if (spec.Category == "target_toolkit" || spec.Category == "java_container" || spec.Category == "java_code_exec" || spec.Category == "java_inspector") && !allowJava {
 			continue
 		}
-		if (spec.Category == "dotnet_container" || spec.Category == "dotnet_config_audit" || spec.Category == "dotnet_native") && !allowDotNet {
+		if (spec.Category == "dotnet_container" || spec.Category == "dotnet_config_audit" || spec.Category == "dotnet_native" || spec.Category == "dotnet_code_exec") && !allowDotNet {
 			continue
 		}
 		if spec.Name == "capture_desktop" && !allowDesktopScreenshot {
@@ -833,6 +833,10 @@ func projectedToolsForSite(st store.Site, activeTransport string) []string {
 			"list_dotnet_components", "remove_dotnet_component",
 			"audit_dotnet_config",
 			"inspect_dotnet_native", "execute_dotnet_native_shellcode", "execute_dotnet_native_pe",
+			"inspect_dotnet_code_exec", "inspect_dotnet_assembly", "run_dotnet_assembly",
+			"run_dotnet_snippet", "manage_dotnet_compiler", "manage_dotnet_interop_tool",
+			"invoke_dotnet_native", "load_dotnet_bundle", "inspect_dotnet_bundle",
+			"invoke_dotnet_bundle", "unload_dotnet_bundle",
 		)
 	}
 	if siteSupportsWindowsPrivilegeProjection(st) {

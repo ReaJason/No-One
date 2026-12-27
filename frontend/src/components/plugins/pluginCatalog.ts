@@ -27,6 +27,10 @@ export const WORKBENCH_PLUGIN_OWNERS = {
   'java.bytecode': 'java_exec',
   'java.memory_dump': 'java_inspector',
   'archive.pack': 'files',
+  'dotnet.assembly': 'dotnet_exec',
+  'dotnet.snippet': 'dotnet_exec',
+  'dotnet.interop': 'dotnet_exec',
+  'dotnet.bundle': 'dotnet_exec',
 } as const;
 
 export type WorkbenchOwnedPluginId = keyof typeof WORKBENCH_PLUGIN_OWNERS;

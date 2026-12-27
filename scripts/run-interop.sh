@@ -501,7 +501,8 @@ if command -v dotnet >/dev/null; then
     internal/assets/dist/NoOneConnector.dll "$work_dir/testdata/plugin_fixture_dotnet.json" "$work_dir/testdata/plugin_out_dotnet.json"
   go_interop_test -run '^TestVerifyPluginDotNetInterop$'
   dotnet_harness tests/interop/dotnet/test/PluginLifecycleHarness.csproj \
-    internal/assets/dist/NoOneConnector.dll "$work_dir/test-plugins/KvEchoV1.dll" "$work_dir/test-plugins/KvEchoV2.dll"
+    internal/assets/dist/NoOneConnector.dll "$work_dir/test-plugins/KvEchoV1.dll" "$work_dir/test-plugins/KvEchoV2.dll" \
+    internal/assets/dist/NoOneConnector_net8.dll
   dotnet_harness tests/interop/dotnet/test/BuiltinApiHarness.csproj internal/assets/dist/NoOneConnector.dll
   dotnet_harness tests/interop/dotnet/test/AshxHarness.csproj \
     internal/assets/dist/NoOneConnector.dll internal/assets/dist/mux/NoOneMuxEngine.dll
@@ -523,6 +524,12 @@ if command -v dotnet >/dev/null; then
     internal/assets/dist/plugins/ReconPlugin.dll internal/assets/dist/plugins/ReconPlugin_net8.dll \
     internal/assets/dist/plugins/DesktopScreenshotPlugin.dll internal/assets/dist/plugins/DesktopScreenshotPlugin_net8_win.dll \
     internal/assets/dist/plugins/DotNetConfigAuditPlugin.dll internal/assets/dist/plugins/DotNetConfigAuditPlugin_net8.dll
+  dotnet_harness tests/interop/dotnet/test/DotNetCodeExecHarness.csproj \
+    internal/assets/dist/NoOneConnector.dll internal/assets/dist/NoOneConnector_net8.dll \
+    internal/assets/dist/plugins/DotNetAssemblyPlugin.dll internal/assets/dist/plugins/DotNetAssemblyPlugin_net8.dll \
+    internal/assets/dist/plugins/DotNetSnippetPlugin.dll internal/assets/dist/plugins/DotNetSnippetPlugin_net8.dll \
+    internal/assets/dist/plugins/DotNetInteropPlugin.dll internal/assets/dist/plugins/DotNetInteropPlugin_net8.dll \
+    internal/assets/dist/plugins/DotNetBundlePlugin.dll internal/assets/dist/plugins/DotNetBundlePlugin_net8.dll
   native_helper_bin=""
   case "$(uname -s)/$(uname -m)" in
     Darwin/arm64) native_helper_bin="internal/assets/dist/native_helper/noone-native-helper-darwin-arm64" ;;
@@ -549,6 +556,13 @@ if command -v dotnet >/dev/null; then
     mcs -langversion:3 -out:"$work_dir/MonoHarness.exe" tests/interop/dotnet/test/MonoHarness.cs
     mono "$work_dir/MonoHarness.exe" internal/assets/dist/NoOneConnector.dll "$work_dir/testdata/vectors.json" "$work_dir/testdata/out_mono.json"
     go_interop_test -run '^TestVerifyMonoInterop$'
+    mcs -define:MONO_HARNESS -out:"$work_dir/MonoCodeExecHarness.exe" tests/interop/dotnet/test/DotNetCodeExecHarness.cs
+    mono "$work_dir/MonoCodeExecHarness.exe" \
+      internal/assets/dist/NoOneConnector.dll \
+      internal/assets/dist/plugins/DotNetAssemblyPlugin.dll \
+      internal/assets/dist/plugins/DotNetSnippetPlugin.dll \
+      internal/assets/dist/plugins/DotNetInteropPlugin.dll \
+      internal/assets/dist/plugins/DotNetBundlePlugin.dll
   else
     echo 'Mono compiler/runtime unavailable; skipped Mono harness.' >&2
   fi

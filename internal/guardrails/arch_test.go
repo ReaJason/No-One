@@ -453,8 +453,8 @@ func TestLightweightDefaultConnectorsAndAdapters(t *testing.T) {
 	}{
 		{"internal/assets/dist/NoOneConnector.class", 28672},
 		{"internal/assets/dist/NoOneConnector_j8.class", 28672},
-		{"internal/assets/dist/NoOneConnector.dll", 36864},
-		{"internal/assets/dist/NoOneConnector_net8.dll", 36864},
+		{"internal/assets/dist/NoOneConnector.dll", 44032},
+		{"internal/assets/dist/NoOneConnector_net8.dll", 44032},
 		{"internal/assets/dist/NoOneConnector.js", 32768},
 	} {
 		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(tc.rel)))

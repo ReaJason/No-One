@@ -308,17 +308,19 @@ type inspectDotNetNativeArgs struct {
 }
 
 type executeDotNetNativeShellcodeArgs struct {
-	SiteID       string `json:"site_id" jsonschema:"Target .NET site ID (requires native:execute authorization)"`
-	PayloadB64   string `json:"payload_b64,omitempty" jsonschema:"Base64 shellcode bytes (max 256 KiB inline)"`
-	PayloadHex   string `json:"payload_hex,omitempty" jsonschema:"Hex shellcode bytes (max 256 KiB inline)"`
-	PayloadPath  string `json:"payload_path,omitempty" jsonschema:"Target filesystem shellcode path (max 16 MiB, checked against allowed_roots)"`
-	DeclaredOS   string `json:"declared_os" jsonschema:"Declared payload OS: linux, darwin, or windows"`
-	DeclaredArch string `json:"declared_arch" jsonschema:"Declared payload arch: x86_64, aarch64, or x86"`
-	DeclaredBits string `json:"declared_bits" jsonschema:"Declared payload bitness: 64 or 32"`
-	EntryOffset  int    `json:"entry_offset,omitempty" jsonschema:"Entry offset within payload"`
-	ArgText      string `json:"arg_text,omitempty" jsonschema:"Optional argument text passed to shellcode"`
-	StagingPath  string `json:"staging_path,omitempty" jsonschema:"Optional writable non-noexec staging directory (checked against allowed_roots)"`
-	TimeoutMS    uint32 `json:"timeout_ms,omitempty" jsonschema:"Timeout in milliseconds (default 10000, max 60000)"`
+	SiteID           string `json:"site_id" jsonschema:"Target .NET site ID (requires native:execute authorization)"`
+	PayloadB64       string `json:"payload_b64,omitempty" jsonschema:"Base64 shellcode bytes (max 256 KiB inline)"`
+	PayloadHex       string `json:"payload_hex,omitempty" jsonschema:"Hex shellcode bytes (max 256 KiB inline)"`
+	PayloadPath      string `json:"payload_path,omitempty" jsonschema:"Target filesystem shellcode path (max 16 MiB, checked against allowed_roots)"`
+	DeclaredOS       string `json:"declared_os" jsonschema:"Declared payload OS: linux, darwin, or windows"`
+	DeclaredArch     string `json:"declared_arch" jsonschema:"Declared payload arch: x86_64, aarch64, or x86"`
+	DeclaredBits     string `json:"declared_bits" jsonschema:"Declared payload bitness: 64 or 32"`
+	EntryOffset      int    `json:"entry_offset,omitempty" jsonschema:"Entry offset within payload"`
+	ArgText          string `json:"arg_text,omitempty" jsonschema:"Optional argument text passed to shellcode"`
+	ExecutionMode    string `json:"execution_mode,omitempty" jsonschema:"Execution mode: helper (default isolated child process) or in_process (requires confirm_in_process=true)"`
+	ConfirmInProcess bool   `json:"confirm_in_process,omitempty" jsonschema:"Explicit confirmation required when execution_mode is in_process"`
+	StagingPath      string `json:"staging_path,omitempty" jsonschema:"Optional writable non-noexec staging directory (checked against allowed_roots)"`
+	TimeoutMS        uint32 `json:"timeout_ms,omitempty" jsonschema:"Timeout in milliseconds (default 10000, max 60000)"`
 }
 
 type executeDotNetNativePEArgs struct {
@@ -379,16 +381,18 @@ func (s *Server) dotNetNativeTools() []ToolSpec {
 					return denied, nil, nil
 				}
 				resp, err := s.app.ExecuteDotNetNativeShellcode(ctx, actor, args.SiteID, app.DotNetNativeShellcodeInput{
-					PayloadB64:   args.PayloadB64,
-					PayloadHex:   args.PayloadHex,
-					PayloadPath:  payloadPath,
-					DeclaredOS:   args.DeclaredOS,
-					DeclaredArch: args.DeclaredArch,
-					DeclaredBits: args.DeclaredBits,
-					EntryOffset:  args.EntryOffset,
-					ArgText:      args.ArgText,
-					StagingPath:  stagingPath,
-					TimeoutMS:    args.TimeoutMS,
+					PayloadB64:       args.PayloadB64,
+					PayloadHex:       args.PayloadHex,
+					PayloadPath:      payloadPath,
+					DeclaredOS:       args.DeclaredOS,
+					DeclaredArch:     args.DeclaredArch,
+					DeclaredBits:     args.DeclaredBits,
+					EntryOffset:      args.EntryOffset,
+					ArgText:          args.ArgText,
+					ExecutionMode:    args.ExecutionMode,
+					ConfirmInProcess: args.ConfirmInProcess,
+					StagingPath:      stagingPath,
+					TimeoutMS:        args.TimeoutMS,
 				})
 				return toolResultOrErr(resp, err)
 			},

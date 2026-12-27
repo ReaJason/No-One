@@ -138,7 +138,28 @@ public sealed class NoOnePlugin
               .Append(",\"threadpool_io_avail\":").Append(ioa)
               .Append(",\"threadpool_io_max\":").Append(iom);
             Kv(sb, "gc_latency_mode", GCSettings.LatencyMode.ToString(), true);
-            sb.Append(",\"assembly_load_context_collectible\":").Append(B(alc)).Append("}}");
+            sb.Append(",\"assembly_load_context_collectible\":").Append(B(alc));
+            bool hasDynSup, dynSup;
+            ProbeRuntimeFeature("IsDynamicCodeSupported", out hasDynSup, out dynSup);
+            if (!hasDynSup && !isCore && Type.GetType("System.Reflection.Emit.DynamicMethod") != null)
+            {
+                hasDynSup = true;
+                dynSup = true;
+            }
+            if (hasDynSup) sb.Append(",\"dynamic_code_supported\":").Append(B(dynSup));
+            bool hasDynCmp, dynCmp;
+            ProbeRuntimeFeature("IsDynamicCodeCompiled", out hasDynCmp, out dynCmp);
+            if (!hasDynCmp && !isCore && hasDynSup)
+            {
+                hasDynCmp = true;
+                dynCmp = dynSup;
+            }
+            if (hasDynCmp) sb.Append(",\"dynamic_code_compiled\":").Append(B(dynCmp));
+            sb.Append(",\"codedom_available\":").Append(B(ProbeCodeDomAvailable()));
+            bool hasShadowCopy, shadowCopy;
+            ProbeShadowCopy(out hasShadowCopy, out shadowCopy);
+            if (hasShadowCopy) sb.Append(",\"shadow_copy_enabled\":").Append(B(shadowCopy));
+            sb.Append("}}");
         }
         sb.Append('}');
 
@@ -149,6 +170,11 @@ public sealed class NoOnePlugin
         Kv(sb, "os_version", osVersion, true);
         if (!string.IsNullOrEmpty(kernelVersion)) Kv(sb, "kernel_version", kernelVersion, true);
         Kv(sb, "arch", osArch, true);
+        if (isLinux)
+        {
+            string libcFamily = DetectLinuxLibcFamily();
+            if (!string.IsNullOrEmpty(libcFamily)) Kv(sb, "libc_family", libcFamily, true);
+        }
         if (!isHs) sb.Append(",\"cpu_cores\":").Append(Environment.ProcessorCount);
         sb.Append('}');
 
@@ -245,7 +271,11 @@ public sealed class NoOnePlugin
             List<string> tokenPrivileges = isWindows ? CollectTokenPrivileges(out tokenPrivilegesKnown) : new List<string>();
             sb.Append(",\"security_context\":{\"sandbox_restrictions\":[],\"token_privileges\":");
             JArr(sb, tokenPrivileges);
-            sb.Append(",\"token_privileges_known\":").Append(B(tokenPrivilegesKnown)).Append('}');
+            sb.Append(",\"token_privileges_known\":").Append(B(tokenPrivilegesKnown));
+            bool hasFullyTrusted, fullyTrusted;
+            ProbeFullyTrusted(out hasFullyTrusted, out fullyTrusted);
+            if (hasFullyTrusted) sb.Append(",\"fully_trusted\":").Append(B(fullyTrusted));
+            sb.Append('}');
         }
 
         if (isLinux && !isHs)
@@ -327,6 +357,128 @@ public sealed class NoOnePlugin
     {
         Type t = Type.GetType("System.Runtime.Loader.AssemblyLoadContext") ?? Type.GetType("System.Runtime.Loader.AssemblyLoadContext, System.Runtime.Loader");
         return t != null && t.GetConstructor(new Type[] { typeof(string), typeof(bool) }) != null;
+    }
+
+    private static void ProbeRuntimeFeature(string propName, out bool hasValue, out bool value)
+    {
+        hasValue = false;
+        value = false;
+        try
+        {
+            Type t = Type.GetType("System.Runtime.CompilerServices.RuntimeFeature")
+                ?? Type.GetType("System.Runtime.CompilerServices.RuntimeFeature, System.Runtime");
+            if (t == null) return;
+            PropertyInfo p = t.GetProperty(propName, BindingFlags.Public | BindingFlags.Static);
+            if (p == null) return;
+            object v = p.GetValue(null, null);
+            if (v is bool)
+            {
+                hasValue = true;
+                value = (bool)v;
+            }
+        }
+        catch { }
+    }
+
+    private static bool ProbeCodeDomAvailable()
+    {
+        try
+        {
+            Type t = Type.GetType("System.CodeDom.Compiler.CodeDomProvider, System.CodeDom")
+                ?? typeof(Uri).Assembly.GetType("System.CodeDom.Compiler.CodeDomProvider")
+                ?? Type.GetType("System.CodeDom.Compiler.CodeDomProvider");
+            if (t == null)
+            {
+                Assembly[] asms = AppDomain.CurrentDomain.GetAssemblies();
+                for (int i = 0; i < asms.Length; i++)
+                {
+                    string name = asms[i].GetName().Name ?? "";
+                    if (string.Equals(name, "System", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(name, "System.CodeDom", StringComparison.OrdinalIgnoreCase))
+                    {
+                        t = asms[i].GetType("System.CodeDom.Compiler.CodeDomProvider");
+                        if (t != null) break;
+                    }
+                }
+            }
+            if (t == null) return false;
+            MethodInfo m = t.GetMethod("IsDefinedLanguage", BindingFlags.Public | BindingFlags.Static, null, new Type[] { typeof(string) }, null);
+            if (m == null) return false;
+            object res = m.Invoke(null, new object[] { "CSharp" });
+            return res is bool && (bool)res;
+        }
+        catch { return false; }
+    }
+
+    private static void ProbeShadowCopy(out bool hasValue, out bool value)
+    {
+        hasValue = false;
+        value = false;
+        try
+        {
+            value = AppDomain.CurrentDomain.ShadowCopyFiles;
+            hasValue = true;
+        }
+        catch { }
+    }
+
+    private static void ProbeFullyTrusted(out bool hasValue, out bool value)
+    {
+        hasValue = false;
+        value = false;
+        try
+        {
+            PropertyInfo p = typeof(AppDomain).GetProperty("IsFullyTrusted", BindingFlags.Public | BindingFlags.Instance);
+            if (p == null) return;
+            object v = p.GetValue(AppDomain.CurrentDomain, null);
+            if (v is bool)
+            {
+                hasValue = true;
+                value = (bool)v;
+            }
+        }
+        catch { }
+    }
+
+    private static string DetectLinuxLibcFamily()
+    {
+        try
+        {
+            if (Directory.Exists("/lib"))
+            {
+                string[] muslFiles = Directory.GetFiles("/lib", "ld-musl-*");
+                if (muslFiles != null && muslFiles.Length > 0) return "musl";
+            }
+        }
+        catch { }
+        bool sawGlibc = false;
+        try
+        {
+            if (File.Exists("/proc/self/maps"))
+            {
+                using (StreamReader sr = new StreamReader("/proc/self/maps", Encoding.UTF8))
+                {
+                    string line;
+                    int lines = 0;
+                    while ((line = sr.ReadLine()) != null && lines++ < 4096)
+                    {
+                        if (line.IndexOf("ld-musl-", StringComparison.OrdinalIgnoreCase) >= 0
+                            || line.IndexOf("libc.musl-", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            return "musl";
+                        }
+                        if (line.IndexOf("libc.so", StringComparison.OrdinalIgnoreCase) >= 0
+                            || line.IndexOf("libc-2.", StringComparison.OrdinalIgnoreCase) >= 0
+                            || line.IndexOf("ld-linux-", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            sawGlibc = true;
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
+        return sawGlibc ? "glibc" : null;
     }
 
     private static bool ProbeTempWritable(string directory)
@@ -539,11 +691,11 @@ public sealed class NoOnePlugin
 
     private static bool IsLinuxPseudoMount(string dn)
     {
-        return dn == "/proc" || dn.StartsWith("/proc/")
-            || dn == "/sys" || dn.StartsWith("/sys/")
-            || dn == "/dev" || dn.StartsWith("/dev/")
-            || dn == "/run" || dn.StartsWith("/run/")
-            || dn.StartsWith("/etc/");
+        if (dn == "/dev/shm" || dn.StartsWith("/dev/shm/", StringComparison.Ordinal)) return false;
+        return dn == "/proc" || dn.StartsWith("/proc/", StringComparison.Ordinal)
+            || dn == "/sys" || dn.StartsWith("/sys/", StringComparison.Ordinal)
+            || dn == "/dev" || dn.StartsWith("/dev/", StringComparison.Ordinal)
+            || dn.StartsWith("/etc/", StringComparison.Ordinal);
     }
 
     private static void AddUniqueRoot(List<string> roots, string path)
@@ -556,10 +708,128 @@ public sealed class NoOnePlugin
         roots.Add(path);
     }
 
+    private struct MountNoExecEntry
+    {
+        public string MountPoint;
+        public bool NoExec;
+    }
+
+    private static List<MountNoExecEntry> ReadLinuxMountNoExecEntries(List<string> warnings)
+    {
+        List<MountNoExecEntry> entries = new List<MountNoExecEntry>();
+        string mountFile = "/proc/self/mountinfo";
+        bool mi = true;
+        if (!File.Exists(mountFile))
+        {
+            mountFile = "/proc/mounts";
+            mi = false;
+        }
+        if (!File.Exists(mountFile)) return entries;
+        try
+        {
+            using (StreamReader sr = new StreamReader(mountFile, Encoding.UTF8))
+            {
+                string line;
+                while ((line = sr.ReadLine()) != null)
+                {
+                    string mp = null;
+                    string opts = null;
+                    if (mi)
+                    {
+                        string[] parts = line.Split(' ');
+                        if (parts.Length >= 6)
+                        {
+                            mp = UnescapeMountPath(parts[4]);
+                            opts = parts[5];
+                            int sep = line.IndexOf(" - ", StringComparison.Ordinal);
+                            if (sep > 0)
+                            {
+                                string[] after = line.Substring(sep + 3).Split(' ');
+                                if (after.Length >= 3) opts = opts + "," + after[2];
+                            }
+                        }
+                    }
+                    else
+                    {
+                        string[] parts = line.Split(' ');
+                        if (parts.Length >= 4)
+                        {
+                            mp = UnescapeMountPath(parts[1]);
+                            opts = parts[3];
+                        }
+                    }
+                    if (string.IsNullOrEmpty(mp) || opts == null) continue;
+                    MountNoExecEntry entry = new MountNoExecEntry();
+                    entry.MountPoint = mp;
+                    entry.NoExec = HasNoExecOption(opts);
+                    entries.Add(entry);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (warnings != null) warnings.Add("filesystem.mountinfo:" + ex.GetType().Name);
+        }
+        return entries;
+    }
+
+    private static bool TryMatchLinuxMountNoExec(List<MountNoExecEntry> entries, string target, out bool noExec)
+    {
+        noExec = false;
+        if (entries == null || entries.Count == 0 || string.IsNullOrEmpty(target)) return false;
+        int bestLen = -1;
+        for (int i = 0; i < entries.Count; i++)
+        {
+            string mp = entries[i].MountPoint;
+            bool match = mp == "/" ? target.StartsWith("/", StringComparison.Ordinal) : (target == mp || target.StartsWith(mp + "/", StringComparison.Ordinal));
+            if (match && mp.Length >= bestLen)
+            {
+                bestLen = mp.Length;
+                noExec = entries[i].NoExec;
+            }
+        }
+        return bestLen >= 0;
+    }
+
+    private static bool HasNoExecOption(string opts)
+    {
+        if (string.IsNullOrEmpty(opts)) return false;
+        string[] tokens = opts.Split(',');
+        for (int i = 0; i < tokens.Length; i++)
+        {
+            if (tokens[i].Trim() == "noexec") return true;
+        }
+        return false;
+    }
+
+    private static string UnescapeMountPath(string raw)
+    {
+        if (string.IsNullOrEmpty(raw) || raw.IndexOf('\\') < 0) return raw ?? "";
+        StringBuilder sb = new StringBuilder(raw.Length);
+        for (int i = 0; i < raw.Length; i++)
+        {
+            char c = raw[i];
+            if (c == '\\' && i + 3 < raw.Length)
+            {
+                try
+                {
+                    int val = Convert.ToInt32(raw.Substring(i + 1, 3), 8);
+                    sb.Append((char)val);
+                    i += 3;
+                    continue;
+                }
+                catch { }
+            }
+            sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
     private static void AppendRootsAndMounts(StringBuilder sb, bool isLinux, bool incMounts, List<string> warnings)
     {
         List<string> fileRoots = new List<string>();
         StringBuilder msb = incMounts ? new StringBuilder() : null;
+        List<MountNoExecEntry> mountNoExecEntries = (isLinux && incMounts) ? ReadLinuxMountNoExecEntries(warnings) : null;
         int mountCount = 0;
         bool drivesEnumerated = false;
 
@@ -598,6 +868,11 @@ public sealed class NoOnePlugin
                                .Append(",\"free_bytes\":").Append(avail);
                         }
                         catch { }
+                    }
+                    bool mountNoExec;
+                    if (isLinux && TryMatchLinuxMountNoExec(mountNoExecEntries, dn, out mountNoExec))
+                    {
+                        msb.Append(",\"noexec\":").Append(B(mountNoExec));
                     }
                     msb.Append('}');
                 }

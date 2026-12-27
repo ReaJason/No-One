@@ -54,6 +54,11 @@ type EndpointSession interface {
 	PluginLoad(ctx context.Context, req PluginLoadRequest) (*PluginLoadResponse, error)
 	PluginList(ctx context.Context) (*PluginListResponse, error)
 	PluginUnload(ctx context.Context, pluginID string) (*PluginUnloadResponse, error)
+	PluginPin(ctx context.Context, pluginID string, pinned bool) (*PluginPinResponse, error)
+	BlobBegin(ctx context.Context, req BlobBeginRequest) (*BlobBeginResponse, error)
+	BlobAppend(ctx context.Context, req BlobAppendRequest) (*BlobAppendResponse, error)
+	BlobAbort(ctx context.Context, blobID string) (*BlobAbortResponse, error)
+	UploadBlob(ctx context.Context, data []byte, sha256Sum []byte, ttlMS int) (string, error)
 	OpenStream(ctx context.Context, target string, args map[string]any) (*mux.Stream, error)
 	EnsureStreamSession(ctx context.Context, opts EnsureStreamOptions) (*mux.Session, handshake.TransportMode, error)
 	UpgradeTransport(ctx context.Context, preferred handshake.TransportMode) (handshake.TransportMode, error)
@@ -521,6 +526,12 @@ func (s *endpointSession) close() {
 	}
 }
 
+func (s *endpointSession) CachedCapabilities() *handshake.EndpointCapabilities {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.caps.Clone()
+}
+
 func (s *endpointSession) Capabilities(ctx context.Context) (*handshake.EndpointCapabilities, error) {
 	if s.isRevoked() {
 		return nil, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
@@ -551,6 +562,7 @@ func (s *endpointSession) observeEndpoint(epID [envelope.EndpointIDSize]byte, bo
 				if bootID != "" {
 					s.caps.BootInstanceID = bootID
 				}
+				s.caps.Capabilities.HostID = ""
 				s.caps.Capabilities.StreamStaged = false
 			}
 			closeActiveMux = true
@@ -564,6 +576,7 @@ func (s *endpointSession) observeEndpoint(epID [envelope.EndpointIDSize]byte, bo
 				if bootID != "" {
 					s.caps.BootInstanceID = bootID
 				}
+				s.caps.Capabilities.HostID = ""
 				s.caps.Capabilities.StreamStaged = false
 			}
 		} else if s.caps != nil {

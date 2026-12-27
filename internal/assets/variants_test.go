@@ -473,3 +473,48 @@ func TestDotNetConfigAuditVariantSelection(t *testing.T) {
 		t.Fatalf("expected ErrUnsupportedRuntime for java, got %v", err)
 	}
 }
+
+func TestDotNetCodeExecPluginVariantsSelection(t *testing.T) {
+	pluginIDs := []string{
+		PluginIDDotNetAssembly,
+		PluginIDDotNetSnippet,
+		PluginIDDotNetInterop,
+		PluginIDDotNetBundle,
+	}
+	net35Targets := []TargetProfile{
+		BuildTargetProfile("dotnet", "Microsoft Windows NT 10.0", `\`, "4.0.30319.42000", "appdomain_mem"),
+		BuildTargetProfile("dotnet", "Linux", "/", "Mono 6.12.0", "appdomain_mem"),
+	}
+	net8Targets := []TargetProfile{
+		BuildTargetProfile("dotnet", "Linux 6.6.12", "/", ".NET 8.0.10", "collectible_alc"),
+		BuildTargetProfile("dotnet", "Microsoft Windows NT 10.0", `\`, "8.0.10", "collectible_alc"),
+	}
+
+	for _, pluginID := range pluginIDs {
+		variants := ListPluginVariants(pluginID, "dotnet")
+		if len(variants) != 2 {
+			t.Fatalf("expected 2 dotnet variants for %s, got %d", pluginID, len(variants))
+		}
+		for _, target := range net35Targets {
+			res, err := ResolvePluginArtifact(pluginID, target)
+			if err != nil {
+				t.Fatalf("ResolvePluginArtifact(%s, net35): %v", pluginID, err)
+			}
+			if res.Spec.VariantID != "net35-universal" || len(res.Payload) == 0 || len(res.Payload) > 262144 {
+				t.Fatalf("ResolvePluginArtifact(%s, net35) = %+v (len=%d)", pluginID, res.Spec, len(res.Payload))
+			}
+		}
+		for _, target := range net8Targets {
+			res, err := ResolvePluginArtifact(pluginID, target)
+			if err != nil {
+				t.Fatalf("ResolvePluginArtifact(%s, net8): %v", pluginID, err)
+			}
+			if res.Spec.VariantID != "net8-universal" || len(res.Payload) == 0 || len(res.Payload) > 262144 {
+				t.Fatalf("ResolvePluginArtifact(%s, net8) = %+v (len=%d)", pluginID, res.Spec, len(res.Payload))
+			}
+		}
+		if _, err := ResolvePluginArtifact(pluginID, BuildTargetProfile("java", "Linux", "/", "17.0.17", "")); !errors.Is(err, ErrUnsupportedRuntime) {
+			t.Fatalf("expected ErrUnsupportedRuntime for java on %s, got %v", pluginID, err)
+		}
+	}
+}

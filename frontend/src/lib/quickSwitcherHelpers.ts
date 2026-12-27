@@ -11,6 +11,7 @@ export const SITE_WORKSPACE_TAB_ORDER: readonly SiteTab[] = [
   'http_repeater',
   'recon',
   'container',
+  'dotnet_exec',
   'java_exec',
   'java_inspector',
   'plugins',
@@ -26,6 +27,18 @@ export const SITE_TAB_SEARCH_ALIASES: Readonly<Record<SiteTab, readonly string[]
   http_repeater: ['http_repeater', 'http repeater', 'repeater', 'http'],
   recon: ['recon', 'network recon', 'discovery'],
   container: ['container', 'servlet', 'memshell', 'filter'],
+  dotnet_exec: [
+    'dotnet_exec',
+    'dotnet exec',
+    '.net exec',
+    '.net code exec',
+    'code exec',
+    'csharp',
+    'c#',
+    'assembly',
+    'roslyn',
+    'exec',
+  ],
   java_exec: ['java_exec', 'java exec', 'code exec', 'exec'],
   java_inspector: ['java_inspector', 'java inspector', 'inspector', 'jvm'],
   plugins: ['plugins', 'plugin', 'extensions'],
@@ -49,6 +62,9 @@ export function canSiteUseTab(
   }
   if (tab === 'container') {
     return site.runtime === 'java' || site.runtime === 'dotnet';
+  }
+  if (tab === 'dotnet_exec') {
+    return site.runtime === 'dotnet';
   }
   if (tab === 'java_exec' || tab === 'java_inspector') {
     return site.runtime === 'java';

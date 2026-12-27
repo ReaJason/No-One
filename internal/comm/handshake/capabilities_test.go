@@ -43,10 +43,14 @@ func TestHandshakeEncodeDecodeAndIntersection(t *testing.T) {
 			RuntimeFlags:     envelope.RuntimeFlagJDK8Plus,
 			TunnelSupported:  true,
 			CipherSuites:     []uint8{uint8(envelope.SuiteAES128GCM), uint8(envelope.SuiteAES128CTRHMACSHA256)},
+			HostCtx:          true,
+			BlobStage:        true,
+			PluginPin:        true,
+			HostID:           "host_a4f91c028b77e310",
 		},
 		Limits: Limits{
 			MaxPayloadBytes:  262144,
-			MaxCacheBytes:    2097152,
+			MaxCacheBytes:    4194304,
 			MaxCachedPlugins: 16,
 		},
 		CachedPlugins: []string{"fs.manager@2.0.0"},
@@ -63,6 +67,20 @@ func TestHandshakeEncodeDecodeAndIntersection(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, orig) {
 		t.Fatalf("capabilities mismatch:\ngot:  %#v\nwant: %#v", got, orig)
+	}
+	for _, capName := range []string{"host_ctx", "blob_stage", "plugin_pin"} {
+		if !got.HasCapability(capName) {
+			t.Fatalf("HasCapability(%q) = false, want true", capName)
+		}
+	}
+	legacy := got.Clone()
+	legacy.Capabilities.HostCtx = false
+	legacy.Capabilities.BlobStage = false
+	legacy.Capabilities.PluginPin = false
+	for _, capName := range []string{"host_ctx", "blob_stage", "plugin_pin"} {
+		if legacy.HasCapability(capName) {
+			t.Fatalf("legacy HasCapability(%q) = true, want false", capName)
+		}
 	}
 
 	now := time.Unix(1800000000, 0)

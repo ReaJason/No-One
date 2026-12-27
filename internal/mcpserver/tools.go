@@ -93,6 +93,7 @@ func (s *Server) toolsForOpsec(opsecEnabled bool) []ToolSpec {
 	specs = append(specs, s.dotnetContainerTools()...)
 	specs = append(specs, s.dotNetConfigAuditTools()...)
 	specs = append(specs, s.dotNetNativeTools()...)
+	specs = append(specs, s.dotNetCodeExecTools()...)
 	specs = append(specs, s.javaCodeExecTools()...)
 	specs = append(specs, s.javaInspectorTools()...)
 	specs = append(specs, s.targetToolkitTools()...)

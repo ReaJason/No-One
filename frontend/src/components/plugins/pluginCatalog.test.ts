@@ -54,14 +54,27 @@ test('extension plugin catalog deduplicates workbench-owned plugins and preserve
     'java.bytecode': 'java_exec',
     'java.memory_dump': 'java_inspector',
     'archive.pack': 'files',
+    'dotnet.assembly': 'dotnet_exec',
+    'dotnet.snippet': 'dotnet_exec',
+    'dotnet.interop': 'dotnet_exec',
+    'dotnet.bundle': 'dotnet_exec',
   });
   assert.equal(isWorkbenchOwnedPlugin('java.bytecode'), true);
   assert.equal(isWorkbenchOwnedPlugin('java.memory_dump'), true);
   assert.equal(isWorkbenchOwnedPlugin('archive.pack'), true);
+  assert.equal(isWorkbenchOwnedPlugin('dotnet.assembly'), true);
+  assert.equal(isWorkbenchOwnedPlugin('dotnet.snippet'), true);
+  assert.equal(isWorkbenchOwnedPlugin('dotnet.interop'), true);
+  assert.equal(isWorkbenchOwnedPlugin('dotnet.bundle'), true);
+  assert.equal(isWorkbenchOwnedPlugin('dotnet.native_loader'), false);
   assert.equal(isWorkbenchOwnedPlugin('java.shiro_key'), false);
   assert.equal(getWorkbenchPluginOwner('java.bytecode'), 'java_exec');
   assert.equal(getWorkbenchPluginOwner('java.memory_dump'), 'java_inspector');
   assert.equal(getWorkbenchPluginOwner('archive.pack'), 'files');
+  assert.equal(getWorkbenchPluginOwner('dotnet.assembly'), 'dotnet_exec');
+  assert.equal(getWorkbenchPluginOwner('dotnet.snippet'), 'dotnet_exec');
+  assert.equal(getWorkbenchPluginOwner('dotnet.interop'), 'dotnet_exec');
+  assert.equal(getWorkbenchPluginOwner('dotnet.bundle'), 'dotnet_exec');
   assert.equal(getWorkbenchPluginOwner('java.shiro_key'), undefined);
 
   const builtins = [
@@ -73,6 +86,10 @@ test('extension plugin catalog deduplicates workbench-owned plugins and preserve
     descriptor('java.shiro_key'),
     descriptor('java.bytecode'),
     descriptor('archive.pack'),
+    descriptor('dotnet.assembly'),
+    descriptor('dotnet.snippet'),
+    descriptor('dotnet.interop'),
+    descriptor('dotnet.bundle'),
     descriptor('desktop.screenshot'),
     descriptor('dotnet.config_audit'),
     descriptor('java.unknown_extension'),
@@ -95,6 +112,10 @@ test('extension plugin catalog deduplicates workbench-owned plugins and preserve
   assert.equal(before.includes('java.bytecode'), false);
   assert.equal(before.includes('java.memory_dump'), false);
   assert.equal(before.includes('archive.pack'), false);
+  assert.equal(before.includes('dotnet.assembly'), false);
+  assert.equal(before.includes('dotnet.snippet'), false);
+  assert.equal(before.includes('dotnet.interop'), false);
+  assert.equal(before.includes('dotnet.bundle'), false);
 
   // Loading a plugin flips only `loaded`; the left catalog must not lose it.
   const loaded = {

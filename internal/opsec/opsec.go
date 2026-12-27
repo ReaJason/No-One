@@ -9,68 +9,77 @@ import (
 )
 
 const (
-	HeaderOpsec                           = "X-NoOne-OPSEC"
-	HeaderOpsecOperation                  = "X-NoOne-OPSEC-Operation"
-	HeaderValueNoOpsec                    = "no-opsec"
-	PolicyVersion                         = 1
-	OperationCommandExec                  = "cmd.exec"
-	OperationCmdPTY                       = "cmd.pty"
-	OperationLinuxPrivAudit               = "linux.priv_audit"
-	OperationFileWrite                    = "file.write"
-	OperationFileUpload                   = "file.upload"
-	OperationFileDelete                   = "file.delete"
-	OperationFileMkdir                    = "file.mkdir"
-	OperationFileRename                   = "file.rename"
-	OperationFileSetAttr                  = "file.setattr"
-	OperationFileTransfer                 = "file.transfer"
-	OperationPortScan                     = "net.port_scan"
-	OperationDNSBulk                      = "net.dns_bulk"
-	OperationDNSQuery                     = "net.dns_query"
-	OperationTCPProbe                     = "net.tcp_probe"
-	OperationICMPProbe                    = "net.icmp_probe"
-	OperationUDPProbe                     = "net.udp_probe"
-	OperationSMBProbe                     = "net.smb_probe"
-	OperationNetBIOSProbe                 = "net.netbios_probe"
-	OperationOXIDProbe                    = "net.oxid_probe"
-	OperationMS17Probe                    = "net.ms17_probe"
-	OperationProcNet                      = "net.procnet"
-	OperationHTTPRepeater                 = "net.http_repeater"
-	OperationHTTPDownload                 = "net.http_download"
-	OperationTransportUpgrade             = "transport.upgrade"
-	OperationContainerList                = "java.container.list"
-	OperationContainerRemove              = "java.container.remove"
-	OperationDotNetContainerList          = "dotnet.container.list"
-	OperationDotNetContainerRemove        = "dotnet.container.remove"
-	OperationDotNetNativeRead             = "dotnet.native.read"
-	OperationDotNetNativePay              = "dotnet.native.payload"
-	OperationJavaCodeExecRead             = "java.code_exec.read"
-	OperationJavaCodeExecBytecode         = "java.code_exec.bytecode"
-	OperationJavaCodeExecSnippet          = "java.code_exec.snippet"
-	OperationJavaCodeExecJNA              = "java.code_exec.jna_runtime"
-	OperationJavaCodeExecNativeLib        = "java.code_exec.native_library"
-	OperationJavaCodeExecJARLoad          = "java.code_exec.jar_load"
-	OperationJavaCodeExecJARInvoke        = "java.code_exec.jar_invoke"
-	OperationJavaCodeExecJARUnload        = "java.code_exec.jar_unload"
-	OperationJavaCodeExecNativePay        = "java.code_exec.native_payload"
-	OperationJavaExecNativeBOF            = "java.code_exec.native_bof"
-	OperationJavaCodeExecInstrument       = "java.code_exec.instrument"
-	OperationJavaCodeExecSecretsRead      = "java.code_exec.secrets_read"
-	OperationJavaCodeExecRedisRead        = "java.code_exec.redis_read"
-	OperationJavaCodeExecRedisExec        = "java.code_exec.redis_exec"
-	OperationJavaInspectorRead            = "java.inspector.read"
-	OperationJavaInspectorThreadInterrupt = "java.inspector.thread_interrupt"
-	OperationJavaInspectorHeapHistogram   = "java.inspector.heap_histogram"
-	OperationJavaInspectorHeapDump        = "java.inspector.heap_dump"
-	OperationPrivilegeElev                = "privilege.elevate"
-	OperationPrivilegeUnelev              = "privilege.unelevate"
-	OperationPluginLoad                   = "plugin.load"
-	OperationPluginUnload                 = "plugin.unload"
-	OperationPluginExec                   = "plugin.exec"
-	OperationDatabaseQuery                = "db.query"
-	OperationDatabaseExec                 = "db.exec"
-	OperationTunnelPolicyManage           = "tunnel.policy"
-	OperationTunnelProxyManage            = "tunnel.proxy"
-	OperationReverseTunnel                = "tunnel.reverse"
+	HeaderOpsec                            = "X-NoOne-OPSEC"
+	HeaderOpsecOperation                   = "X-NoOne-OPSEC-Operation"
+	HeaderValueNoOpsec                     = "no-opsec"
+	PolicyVersion                          = 1
+	OperationCommandExec                   = "cmd.exec"
+	OperationCmdPTY                        = "cmd.pty"
+	OperationLinuxPrivAudit                = "linux.priv_audit"
+	OperationFileWrite                     = "file.write"
+	OperationFileUpload                    = "file.upload"
+	OperationFileDelete                    = "file.delete"
+	OperationFileMkdir                     = "file.mkdir"
+	OperationFileRename                    = "file.rename"
+	OperationFileSetAttr                   = "file.setattr"
+	OperationFileTransfer                  = "file.transfer"
+	OperationPortScan                      = "net.port_scan"
+	OperationDNSBulk                       = "net.dns_bulk"
+	OperationDNSQuery                      = "net.dns_query"
+	OperationTCPProbe                      = "net.tcp_probe"
+	OperationICMPProbe                     = "net.icmp_probe"
+	OperationUDPProbe                      = "net.udp_probe"
+	OperationSMBProbe                      = "net.smb_probe"
+	OperationNetBIOSProbe                  = "net.netbios_probe"
+	OperationOXIDProbe                     = "net.oxid_probe"
+	OperationMS17Probe                     = "net.ms17_probe"
+	OperationProcNet                       = "net.procnet"
+	OperationHTTPRepeater                  = "net.http_repeater"
+	OperationHTTPDownload                  = "net.http_download"
+	OperationTransportUpgrade              = "transport.upgrade"
+	OperationContainerList                 = "java.container.list"
+	OperationContainerRemove               = "java.container.remove"
+	OperationDotNetContainerList           = "dotnet.container.list"
+	OperationDotNetContainerRemove         = "dotnet.container.remove"
+	OperationDotNetNativeRead              = "dotnet.native.read"
+	OperationDotNetNativePay               = "dotnet.native.payload"
+	OperationDotNetCodeExecInspect         = "dotnet.code_exec.inspect"
+	OperationDotNetCodeExecAssembly        = "dotnet.code_exec.assembly"
+	OperationDotNetCodeExecSnippet         = "dotnet.code_exec.snippet"
+	OperationDotNetCodeExecCompilerInstall = "dotnet.code_exec.compiler_install"
+	OperationDotNetCodeExecInteropRuntime  = "dotnet.code_exec.interop_runtime"
+	OperationDotNetCodeExecNativeLibrary   = "dotnet.code_exec.native_library"
+	OperationDotNetCodeExecBundleLoad      = "dotnet.code_exec.bundle_load"
+	OperationDotNetCodeExecBundleInvoke    = "dotnet.code_exec.bundle_invoke"
+	OperationDotNetCodeExecBundleUnload    = "dotnet.code_exec.bundle_unload"
+	OperationJavaCodeExecRead              = "java.code_exec.read"
+	OperationJavaCodeExecBytecode          = "java.code_exec.bytecode"
+	OperationJavaCodeExecSnippet           = "java.code_exec.snippet"
+	OperationJavaCodeExecJNA               = "java.code_exec.jna_runtime"
+	OperationJavaCodeExecNativeLib         = "java.code_exec.native_library"
+	OperationJavaCodeExecJARLoad           = "java.code_exec.jar_load"
+	OperationJavaCodeExecJARInvoke         = "java.code_exec.jar_invoke"
+	OperationJavaCodeExecJARUnload         = "java.code_exec.jar_unload"
+	OperationJavaCodeExecNativePay         = "java.code_exec.native_payload"
+	OperationJavaExecNativeBOF             = "java.code_exec.native_bof"
+	OperationJavaCodeExecInstrument        = "java.code_exec.instrument"
+	OperationJavaCodeExecSecretsRead       = "java.code_exec.secrets_read"
+	OperationJavaCodeExecRedisRead         = "java.code_exec.redis_read"
+	OperationJavaCodeExecRedisExec         = "java.code_exec.redis_exec"
+	OperationJavaInspectorRead             = "java.inspector.read"
+	OperationJavaInspectorThreadInterrupt  = "java.inspector.thread_interrupt"
+	OperationJavaInspectorHeapHistogram    = "java.inspector.heap_histogram"
+	OperationJavaInspectorHeapDump         = "java.inspector.heap_dump"
+	OperationPrivilegeElev                 = "privilege.elevate"
+	OperationPrivilegeUnelev               = "privilege.unelevate"
+	OperationPluginLoad                    = "plugin.load"
+	OperationPluginUnload                  = "plugin.unload"
+	OperationPluginExec                    = "plugin.exec"
+	OperationDatabaseQuery                 = "db.query"
+	OperationDatabaseExec                  = "db.exec"
+	OperationTunnelPolicyManage            = "tunnel.policy"
+	OperationTunnelProxyManage             = "tunnel.proxy"
+	OperationReverseTunnel                 = "tunnel.reverse"
 )
 
 type Operation struct {
@@ -111,6 +120,15 @@ var catalog = []Operation{
 	{ID: OperationDotNetContainerRemove, Title: ".NET container component removal", Warning: "Mutates a live .NET host pipeline, route, endpoint, filter, module, handler, or provider registration at runtime; alters application routing behavior.", NoOpsec: true},
 	{ID: OperationDotNetNativeRead, Title: ".NET native helper probe", Warning: "Stages the .NET native helper plugin and probes target OS/architecture, staging directory writability, and Linux noexec mount status.", NoOpsec: true},
 	{ID: OperationDotNetNativePay, Title: ".NET native payload execution", Warning: "Stages an isolated native helper binary and executes raw shellcode or Windows PE payloads in a child process on the .NET target host.", NoOpsec: true},
+	{ID: OperationDotNetCodeExecInspect, Title: ".NET code execution inspection", Warning: "Inspects loaded .NET assemblies, Roslyn compiler pack state, interop handles, or mounted bundle metadata without executing user code.", NoOpsec: true},
+	{ID: OperationDotNetCodeExecAssembly, Title: ".NET managed assembly execution", Warning: "Loads caller-supplied IL-only .NET assemblies in memory (with blob_stage chunking above 512 KiB) and invokes target methods or entry points with full host privileges.", NoOpsec: true},
+	{ID: OperationDotNetCodeExecSnippet, Title: ".NET C# snippet compilation & execution", Warning: "Compiles C# source via CodeDom on net35/net45 or Roslyn on net8 and executes the emitted assembly in memory inside the target .NET host.", NoOpsec: true},
+	{ID: OperationDotNetCodeExecCompilerInstall, Title: ".NET Roslyn compiler pack management", Warning: "Stages and loads the Roslyn compiler pack ZIP into a collectible AssemblyLoadContext on net8 (or unloads it from memory).", NoOpsec: true},
+	{ID: OperationDotNetCodeExecInteropRuntime, Title: ".NET interop handle & lease management", Warning: "Loads or releases native shared libraries and manages cross-plugin tools:interop leases inside the target .NET process.", NoOpsec: true},
+	{ID: OperationDotNetCodeExecNativeLibrary, Title: ".NET native library EmitCalli & memory access", Warning: "Resolves native exports, invokes C-ABI functions via DynamicMethod EmitCalli, and allocates or mutates unmanaged memory inside the target .NET process; invalid pointers can terminate the process.", NoOpsec: true},
+	{ID: OperationDotNetCodeExecBundleLoad, Title: ".NET bundle load", Warning: "Mounts a disk or in-memory .dll, .zip, or .nupkg bundle handle into a collectible AssemblyLoadContext (net8) or AppDomain resolver (net35/net45).", NoOpsec: true},
+	{ID: OperationDotNetCodeExecBundleInvoke, Title: ".NET bundle invocation", Warning: "Invokes a method or entry point inside a mounted .NET bundle handle with Console capture and full target host privileges.", NoOpsec: true},
+	{ID: OperationDotNetCodeExecBundleUnload, Title: ".NET bundle unload", Warning: "Unloads a mounted .NET bundle handle, releasing its collectible AssemblyLoadContext or detaching its AppDomain assembly resolver.", NoOpsec: true},
 	{ID: OperationJavaCodeExecRead, Title: "Java code execution probe", Warning: "Stages the internal Java code execution host and probes JVM runtime metadata, staging directory writability, and noexec mount status.", NoOpsec: true},
 	{ID: OperationJavaCodeExecBytecode, Title: "Java bytecode execution", Warning: "Loads caller-supplied JVM class bytecode in memory and invokes target methods with full target JVM permissions.", NoOpsec: true},
 	{ID: OperationJavaCodeExecSnippet, Title: "Java snippet execution", Warning: "Compiles Java source locally via ECJ and executes the resulting classes in memory inside a target JVM worker thread.", NoOpsec: true},
@@ -192,6 +210,19 @@ var routeOperations = map[string]string{
 	"POST /api/sites/{id}/dotnet-native/probe":                       OperationDotNetNativeRead,
 	"POST /api/sites/{id}/dotnet-native/shellcode":                   OperationDotNetNativePay,
 	"POST /api/sites/{id}/dotnet-native/pe":                          OperationDotNetNativePay,
+	"POST /api/sites/{id}/dotnet-exec/assembly/inspect":              OperationDotNetCodeExecInspect,
+	"POST /api/sites/{id}/dotnet-exec/assembly/invoke":               OperationDotNetCodeExecAssembly,
+	"POST /api/sites/{id}/dotnet-exec/snippet/compile":               OperationDotNetCodeExecSnippet,
+	"POST /api/sites/{id}/dotnet-exec/snippet/run":                   OperationDotNetCodeExecSnippet,
+	"POST /api/sites/{id}/dotnet-exec/compiler/status":               OperationDotNetCodeExecInspect,
+	"POST /api/sites/{id}/dotnet-exec/compiler/install":              OperationDotNetCodeExecCompilerInstall,
+	"POST /api/sites/{id}/dotnet-exec/interop/inspect":               OperationDotNetCodeExecInspect,
+	"POST /api/sites/{id}/dotnet-exec/interop/runtime":               OperationDotNetCodeExecInteropRuntime,
+	"POST /api/sites/{id}/dotnet-exec/interop/native":                OperationDotNetCodeExecNativeLibrary,
+	"POST /api/sites/{id}/dotnet-exec/bundle/load":                   OperationDotNetCodeExecBundleLoad,
+	"POST /api/sites/{id}/dotnet-exec/bundle/inspect":                OperationDotNetCodeExecInspect,
+	"POST /api/sites/{id}/dotnet-exec/bundle/invoke":                 OperationDotNetCodeExecBundleInvoke,
+	"POST /api/sites/{id}/dotnet-exec/bundle/unload":                 OperationDotNetCodeExecBundleUnload,
 	"POST /api/sites/{id}/java-exec/probe":                           OperationJavaCodeExecRead,
 	"POST /api/sites/{id}/java-exec/bytecode":                        OperationJavaCodeExecBytecode,
 	"POST /api/sites/{id}/java-exec/snippet/compile":                 OperationJavaCodeExecSnippet,
@@ -282,6 +313,17 @@ var toolOperations = map[string]string{
 	"inspect_dotnet_native":           OperationDotNetNativeRead,
 	"execute_dotnet_native_shellcode": OperationDotNetNativePay,
 	"execute_dotnet_native_pe":        OperationDotNetNativePay,
+	"inspect_dotnet_code_exec":        OperationDotNetCodeExecInspect,
+	"inspect_dotnet_assembly":         OperationDotNetCodeExecInspect,
+	"run_dotnet_assembly":             OperationDotNetCodeExecAssembly,
+	"run_dotnet_snippet":              OperationDotNetCodeExecSnippet,
+	"manage_dotnet_compiler":          OperationDotNetCodeExecCompilerInstall,
+	"manage_dotnet_interop_tool":      OperationDotNetCodeExecInteropRuntime,
+	"invoke_dotnet_native":            OperationDotNetCodeExecNativeLibrary,
+	"load_dotnet_bundle":              OperationDotNetCodeExecBundleLoad,
+	"inspect_dotnet_bundle":           OperationDotNetCodeExecInspect,
+	"invoke_dotnet_bundle":            OperationDotNetCodeExecBundleInvoke,
+	"unload_dotnet_bundle":            OperationDotNetCodeExecBundleUnload,
 	"run_target_toolkit":              OperationPluginExec,
 	"load_plugin":                     OperationPluginLoad,
 	"unload_plugin":                   OperationPluginUnload,

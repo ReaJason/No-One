@@ -34,6 +34,7 @@ import (
 	"noone/internal/dbmanager"
 	"noone/internal/desktopscreenshot"
 	"noone/internal/dotnetcontainer"
+	"noone/internal/dotnetexec"
 	"noone/internal/dotnetgen"
 	"noone/internal/fsmanager"
 	"noone/internal/httpdownload"
@@ -560,9 +561,9 @@ func (s *Server) handleOpenSiteWindow(w http.ResponseWriter, r *http.Request) {
 	_ = decodeOptionalJSON(r, &body)
 	tab := strings.TrimSpace(body.Tab)
 	switch tab {
-	case "", "diagnostics", "files", "transfers", "terminal", "portscan", "recon", "procnet", "http_repeater", "container", "java_exec", "java_inspector", "plugins", "database":
+	case "", "diagnostics", "files", "transfers", "terminal", "portscan", "recon", "procnet", "http_repeater", "container", "java_exec", "java_inspector", "dotnet_exec", "plugins", "database":
 	default:
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "tab must be diagnostics, files, transfers, terminal, portscan, recon, procnet, http_repeater, container, java_exec, java_inspector, plugins, or database")
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "tab must be diagnostics, files, transfers, terminal, portscan, recon, procnet, http_repeater, container, java_exec, java_inspector, dotnet_exec, plugins, or database")
 		return
 	}
 	mode := strings.TrimSpace(body.Mode)
@@ -2887,6 +2888,10 @@ func writeErr(w http.ResponseWriter, err error) {
 			status = http.StatusBadGateway
 		}
 		writeErrCode(w, status, lae.Code, lae.Message)
+		return
+	}
+	if dne, ok := errors.AsType[*dotnetexec.Error](err); ok {
+		writeDotNetExecErr(w, dne)
 		return
 	}
 	if jie, ok := errors.AsType[*javainspector.Error](err); ok {

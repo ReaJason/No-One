@@ -271,8 +271,8 @@ func TestDotNetNativeEndToEndIntegration(t *testing.T) {
 		StagingPath:  stagingDir,
 		TimeoutMS:    250,
 	})
-	if err != nil || loopEnv.ErrorCode != "execution_timeout" {
-		t.Fatalf("Mux timeout shellcode expected execution_timeout, got env=%+v err=%v", loopEnv, err)
+	if err != nil || loopEnv.ErrorCode != "timeout" {
+		t.Fatalf("Mux timeout shellcode expected timeout, got env=%+v err=%v", loopEnv, err)
 	}
 	if flood := integrationStdoutFloodShellcode(hostOS, hostArch); flood != nil {
 		floodEnv, ferr := env.svc.ExecuteDotNetNativeShellcode(ctx, actor, site.ID, app.DotNetNativeShellcodeInput{

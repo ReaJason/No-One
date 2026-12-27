@@ -1012,6 +1012,7 @@ export type SiteTab =
   | 'procnet'
   | 'http_repeater'
   | 'container'
+  | 'dotnet_exec'
   | 'java_exec'
   | 'java_inspector'
   | 'plugins'
@@ -3152,6 +3153,482 @@ export interface JavaFFMDlopenMemfdRequest {
   symbol?: string;
 }
 
+export type DotNetExecPanelId = 'assembly' | 'snippet' | 'interop' | 'bundle' | 'native';
+
+export type DotNetExecParentKind = 'target_default' | 'bcl_only' | 'bundle';
+
+export interface DotNetExecParentSpec {
+  kind: DotNetExecParentKind;
+  bundle_id?: string;
+  bundle_ids?: string[];
+}
+
+export interface DotNetExecEnvelope<T = unknown> {
+  entry_id?: string;
+  panel: string;
+  action: string;
+  source?: string;
+  plugin_id: string;
+  layer_id?: string;
+  plugin_ver: string;
+  run_id?: string;
+  host_id?: string;
+  status: 'ok' | 'error';
+  target_summary?: string;
+  cache_hit: boolean;
+  duration_ms: number;
+  truncated: boolean;
+  error_code?: string;
+  error_message?: string;
+  data?: T;
+  logs?: PluginRunLogEntry[];
+}
+
+export interface DotNetExecCompilerStatus {
+  available: boolean;
+  engine: string;
+  installed: boolean;
+  compiler_version?: string;
+  assembly_count?: number;
+  loaded_bytes?: number;
+  pack_available?: boolean;
+  pack_path?: string;
+  pack_sha256?: string;
+  reason?: string;
+}
+
+export interface DotNetExecStatusData {
+  site_id: string;
+  runtime: string;
+  runtime_tier?: string;
+  runtime_version?: string;
+  host_track?: string;
+  host_id?: string;
+  os_name?: string;
+  os_family?: string;
+  os_arch?: string;
+  bits?: string;
+  libc_family?: string;
+  fully_trusted?: boolean;
+  dynamic_code_supported?: boolean;
+  dynamic_code_compiled?: boolean;
+  codedom_available?: boolean;
+  shadow_copy_enabled?: boolean;
+  staging_dir?: string;
+  staging_noexec?: string;
+  connector_primitives: {
+    host_ctx: boolean;
+    blob_stage: boolean;
+    plugin_pin: boolean;
+  };
+  compiler: DotNetExecCompilerStatus;
+  helper_available: boolean;
+  helper_platform_id?: string;
+  active_assemblies?: number;
+  active_bundles?: number;
+  active_interop_handles?: number;
+  active_interop_leases?: number;
+  pinned_plugins?: string[];
+  snapshot_observed_at?: string;
+  snapshot_omitted?: boolean;
+  warnings?: string[];
+}
+
+export interface DotNetAssemblyInspectRequest {
+  action: 'inspect' | 'list_handles';
+  asm_id?: string;
+  payload_base64?: string;
+  payload_hex?: string;
+  artifact_id?: string;
+  parent?: DotNetExecParentSpec;
+  offset?: number;
+  limit?: number;
+  query?: string;
+  include_methods?: boolean;
+}
+
+export interface DotNetAssemblyInvokeRequest {
+  action: 'invoke' | 'run_main' | 'unload';
+  asm_id?: string;
+  payload_base64?: string;
+  payload_hex?: string;
+  artifact_id?: string;
+  type_name?: string;
+  method?: string;
+  args?: string[];
+  parent?: DotNetExecParentSpec;
+  capture_console?: boolean;
+  timeout_ms?: number;
+  force?: boolean;
+}
+
+export interface DotNetAssemblyMethodParamInfo {
+  name?: string;
+  type?: string;
+  has_default?: boolean;
+}
+
+export interface DotNetAssemblyMethodInfo {
+  name: string;
+  signature?: string;
+  is_static?: boolean;
+  is_public?: boolean;
+  return_type?: string;
+  parameters?: DotNetAssemblyMethodParamInfo[];
+}
+
+export interface DotNetAssemblyTypeInfo {
+  full_name: string;
+  namespace?: string;
+  name: string;
+  is_public?: boolean;
+  is_static?: boolean;
+  is_abstract?: boolean;
+  has_default_ctor?: boolean;
+  methods?: Array<string | DotNetAssemblyMethodInfo>;
+}
+
+export interface DotNetAssemblyHandle {
+  asm_id: string;
+  assembly_name?: string;
+  full_name?: string;
+  parent_kind?: string;
+  parent_bundle_id?: string;
+  unload_supported?: boolean;
+  resident_until_recycle?: boolean;
+  size_bytes?: number;
+  sha256?: string;
+  loaded_at_ms?: number;
+}
+
+export interface DotNetAssemblyData {
+  asm_id?: string;
+  assembly_name?: string;
+  full_name?: string;
+  entry_point?: string;
+  parent_kind?: string;
+  unload_supported?: boolean;
+  resident_until_recycle?: boolean;
+  types?: DotNetAssemblyTypeInfo[];
+  total_types?: number;
+  handles?: DotNetAssemblyHandle[];
+  type_name?: string;
+  method?: string;
+  result?: string;
+  result_type?: string;
+  stdout?: string;
+  stderr?: string;
+  stdout_truncated?: boolean;
+  stderr_truncated?: boolean;
+  truncated?: boolean;
+  timed_out?: boolean;
+  exception_type?: string;
+  exception_message?: string;
+  stack_trace?: string;
+  unloaded?: boolean;
+  [key: string]: unknown;
+}
+
+export interface DotNetSnippetDiagnostic {
+  severity: string;
+  id?: string;
+  line: number;
+  user_line?: number;
+  column: number;
+  message: string;
+}
+
+export interface DotNetSnippetCompileRequest {
+  mode: 'body' | 'class';
+  source?: string;
+  body?: string;
+  imports?: string[];
+  references?: string[];
+  include_app_references?: boolean;
+  class_name?: string;
+  timeout_ms?: number;
+}
+
+export interface DotNetSnippetRunRequest extends DotNetSnippetCompileRequest {
+  method?: string;
+  args?: string[];
+  params?: Record<string, string>;
+  allow_default_to_string?: boolean;
+  capture_console?: boolean;
+  exec_timeout_ms?: number;
+}
+
+export interface DotNetSnippetCompileData {
+  mode: 'body' | 'class';
+  compiler_engine: string;
+  artifact_id?: string;
+  assembly_name?: string;
+  primary_type?: string;
+  size_bytes?: number;
+  sha256?: string;
+  assembly_bytes_b64?: string;
+  body_start_line?: number;
+  body_line_count?: number;
+  generated_source?: string;
+  diagnostics: DotNetSnippetDiagnostic[];
+  compile_ms: number;
+}
+
+export interface DotNetSnippetRunData {
+  compile: DotNetSnippetCompileData;
+  type_name?: string;
+  method?: string;
+  timed_out: boolean;
+  result?: string;
+  buffered_output?: string;
+  stdout?: string;
+  stderr?: string;
+  truncated?: boolean;
+  exception_type?: string;
+  exception_message?: string;
+  stack_trace?: string;
+  exec_ms: number;
+}
+
+export interface DotNetCompilerManageRequest {
+  action: 'status' | 'install' | 'uninstall';
+  pack_base64?: string;
+  pack_path?: string;
+  force?: boolean;
+}
+
+export interface DotNetCompilerStatusData {
+  installed: boolean;
+  compiler_engine?: string;
+  compiler_version?: string;
+  assembly_count?: number;
+  loaded_bytes?: number;
+  pack_available?: boolean;
+  pack_path?: string;
+  pack_sha256?: string;
+  unloaded?: boolean;
+  [key: string]: unknown;
+}
+
+export interface DotNetInteropInspectRequest {
+  action: 'status' | 'list_handles' | 'bridge_status' | 'get_export' | 'get_last_error';
+  lib_id?: string;
+  symbol?: string;
+}
+
+export interface DotNetInteropRuntimeRequest {
+  action:
+    | 'status'
+    | 'load_library'
+    | 'release_library'
+    | 'bridge_status'
+    | 'bridge_release'
+    | 'cleanup';
+  library?: string;
+  lib_id?: string;
+  lease_id?: string;
+  force?: boolean;
+}
+
+export interface DotNetInteropArgSpec {
+  type: string;
+  value?: unknown;
+}
+
+export interface DotNetInteropNativeRequest {
+  action:
+    | 'call'
+    | 'load_library'
+    | 'get_export'
+    | 'release_library'
+    | 'alloc'
+    | 'free'
+    | 'alloc_string'
+    | 'read_memory'
+    | 'write_memory'
+    | 'read_string'
+    | 'write_string'
+    | 'read_cstring'
+    | 'write_cstring'
+    | 'get_last_error'
+    | 'list_handles';
+  library?: string;
+  lib_id?: string;
+  symbol?: string;
+  fn_ptr?: string;
+  calling_conv?: 'cdecl' | 'stdcall';
+  return_type?: string;
+  args?: DotNetInteropArgSpec[];
+  capture_last_error?: boolean;
+  size?: number;
+  wide?: boolean;
+  value?: string;
+  handle_id?: string;
+  mem_id?: string;
+  address?: string;
+  offset?: number;
+  length?: number;
+  data_b64?: string;
+  hex?: string;
+  force?: boolean;
+}
+
+export interface DotNetInteropHandleItem {
+  handle_id: string;
+  kind: 'library' | 'memory' | 'lease' | (string & {});
+  label?: string;
+  address?: string;
+  size?: number;
+  lease_count?: number;
+  consumer_id?: string;
+  [key: string]: unknown;
+}
+
+export interface DotNetBundleHandle {
+  bundle_id: string;
+  mode: 'disk' | 'memory' | (string & {});
+  label: string;
+  path?: string;
+  sha256?: string;
+  size_bytes?: number;
+  assembly_count?: number;
+  resource_count?: number;
+  selected_tfm?: string;
+  entry_assembly?: string;
+  parent_kind?: string;
+  parent_bundle_id?: string;
+  lease_count?: number;
+  unload_supported?: boolean;
+  resident_until_recycle?: boolean;
+  resolver_scope?: string;
+  loaded_at_ms?: number;
+}
+
+export interface DotNetBundleAssemblyItem {
+  name: string;
+  entry_path?: string;
+  size_bytes?: number;
+  sha256?: string;
+  full_name?: string;
+  has_entry_point?: boolean;
+  entry_point?: string;
+}
+
+export interface DotNetBundleTypeItem {
+  assembly_name?: string;
+  full_name: string;
+  namespace?: string;
+  name: string;
+  is_public?: boolean;
+  is_abstract?: boolean;
+  is_static?: boolean;
+  has_default_ctor?: boolean;
+  methods?: Array<string | DotNetAssemblyMethodInfo>;
+}
+
+export interface DotNetBundleResourceItem {
+  name: string;
+  size?: number;
+  source?: string;
+  kind?: string;
+}
+
+export interface DotNetBundleLoadRequest {
+  mode: 'disk' | 'memory';
+  path?: string;
+  bundle_bytes_b64?: string;
+  artifact_id?: string;
+  label?: string;
+  tfm?: string;
+  parent?: DotNetExecParentSpec;
+}
+
+export interface DotNetBundleInspectRequest {
+  action:
+    | 'list_bundles'
+    | 'inspect'
+    | 'list_assemblies'
+    | 'list_types'
+    | 'list_resources'
+    | 'describe';
+  bundle_id?: string;
+  assembly_name?: string;
+  type_name?: string;
+  resource_name?: string;
+  query?: string;
+  offset?: number;
+  limit?: number;
+}
+
+export interface DotNetBundleInvokeRequest {
+  action: 'invoke' | 'run_main';
+  bundle_id: string;
+  assembly_name?: string;
+  type_name?: string;
+  method?: string;
+  args?: string[];
+  capture_console?: boolean;
+  timeout_ms?: number;
+}
+
+export interface DotNetBundleUnloadRequest {
+  bundle_id: string;
+  force?: boolean;
+}
+
+export interface DotNetNativeProbeRequest {
+  staging_path?: string;
+  verify_helper?: boolean;
+}
+
+export interface DotNetNativeShellcodeRequest {
+  payload_b64?: string;
+  payload_hex?: string;
+  payload_path?: string;
+  declared_os: string;
+  declared_arch: string;
+  declared_bits: string;
+  entry_offset?: number;
+  arg_text?: string;
+  execution_mode?: 'helper' | 'in_process';
+  confirm_in_process?: boolean;
+  staging_path?: string;
+  timeout_ms?: number;
+}
+
+export interface DotNetNativePERequest {
+  payload_b64?: string;
+  payload_hex?: string;
+  payload_path?: string;
+  export_name?: string;
+  arg_text?: string;
+  staging_path?: string;
+  timeout_ms?: number;
+}
+
+export interface DotNetExecHistoryEntry {
+  id: string;
+  site_id: string;
+  created_at: string;
+  panel: string;
+  action: string;
+  source?: string;
+  plugin_id?: string;
+  layer_id?: string;
+  plugin_ver?: string;
+  run_id?: string;
+  host_id?: string;
+  status: string;
+  target_summary?: string;
+  cache_hit: boolean;
+  duration_ms: number;
+  truncated: boolean;
+  error_code?: string;
+  error_message?: string;
+  request?: Record<string, unknown>;
+  response?: DotNetExecEnvelope;
+}
+
 export interface ActivityAuthScope {
   required_scope?: string;
   scopes?: string[];
@@ -3604,6 +4081,7 @@ export interface SiteCacheSummary {
   http_repeater: number;
   java_container: number;
   dotnet_container: number;
+  dotnet_exec?: number;
   java_exec?: number;
   java_inspector?: number;
   plugins_snapshot: boolean;

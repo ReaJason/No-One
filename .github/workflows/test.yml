@@ -703,6 +703,22 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
+      - name: Stage optional net8 Roslyn compiler pack for .NET E2E
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          for attempt in 1 2; do
+            if ./scripts/build-roslyn-pack.sh; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 2 ]; then
+              echo "::warning::build-roslyn-pack failed after 2 attempts; continuing without staged Roslyn pack"
+              exit 1
+            fi
+            echo "build-roslyn-pack failed (attempt $attempt); retrying in 15s..."
+            sleep 15
+          done
+
       - name: Install PHP CLI and sqlite3 (Linux)
         run: |
           sudo apt-get update
@@ -736,6 +752,7 @@ jobs:
             tests/database.spec.ts \
             tests/desktop-screenshot.spec.ts \
             tests/dev-browser-entry.spec.ts \
+            tests/dotnet-code-exec.spec.ts \
             tests/dotnet-profiles.spec.ts \
             tests/dotnetgen-container.spec.ts \
             tests/feedback.spec.ts \

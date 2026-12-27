@@ -243,3 +243,74 @@ func TestDotNetNativeAndConfigAuditOpsecCatalogRoutesAndTools(t *testing.T) {
 		}
 	}
 }
+
+func TestDotNetCodeExecOpsecCatalogRoutesAndTools(t *testing.T) {
+	ops := []string{
+		OperationDotNetCodeExecInspect,
+		OperationDotNetCodeExecAssembly,
+		OperationDotNetCodeExecSnippet,
+		OperationDotNetCodeExecCompilerInstall,
+		OperationDotNetCodeExecInteropRuntime,
+		OperationDotNetCodeExecNativeLibrary,
+		OperationDotNetCodeExecBundleLoad,
+		OperationDotNetCodeExecBundleInvoke,
+		OperationDotNetCodeExecBundleUnload,
+	}
+	for _, id := range ops {
+		op, ok := Lookup(id)
+		if !ok || !op.NoOpsec || op.Title == "" || op.Warning == "" {
+			t.Fatalf("Lookup(%q) = %+v, %v; want registered NO OPSEC operation with non-empty title/warning", id, op, ok)
+		}
+	}
+
+	routes := map[string]string{
+		"POST /api/sites/{id}/dotnet-exec/assembly/inspect": OperationDotNetCodeExecInspect,
+		"POST /api/sites/{id}/dotnet-exec/assembly/invoke":  OperationDotNetCodeExecAssembly,
+		"POST /api/sites/{id}/dotnet-exec/snippet/compile":  OperationDotNetCodeExecSnippet,
+		"POST /api/sites/{id}/dotnet-exec/snippet/run":      OperationDotNetCodeExecSnippet,
+		"POST /api/sites/{id}/dotnet-exec/compiler/status":  OperationDotNetCodeExecInspect,
+		"POST /api/sites/{id}/dotnet-exec/compiler/install": OperationDotNetCodeExecCompilerInstall,
+		"POST /api/sites/{id}/dotnet-exec/interop/inspect":  OperationDotNetCodeExecInspect,
+		"POST /api/sites/{id}/dotnet-exec/interop/runtime":  OperationDotNetCodeExecInteropRuntime,
+		"POST /api/sites/{id}/dotnet-exec/interop/native":   OperationDotNetCodeExecNativeLibrary,
+		"POST /api/sites/{id}/dotnet-exec/bundle/load":      OperationDotNetCodeExecBundleLoad,
+		"POST /api/sites/{id}/dotnet-exec/bundle/inspect":   OperationDotNetCodeExecInspect,
+		"POST /api/sites/{id}/dotnet-exec/bundle/invoke":    OperationDotNetCodeExecBundleInvoke,
+		"POST /api/sites/{id}/dotnet-exec/bundle/unload":    OperationDotNetCodeExecBundleUnload,
+	}
+	for pat, wantID := range routes {
+		op, ok := RoutePatternOperation(pat)
+		if !ok || op.ID != wantID || !op.NoOpsec {
+			t.Fatalf("RoutePatternOperation(%q) = %+v, %v; want %q (no_opsec=true)", pat, op, ok, wantID)
+		}
+	}
+	for _, roPat := range []string{
+		"GET /api/sites/{id}/dotnet-exec/status",
+		"GET /api/sites/{id}/dotnet-exec/history",
+		"GET /api/sites/{id}/dotnet-exec/artifacts/{artifactId}",
+	} {
+		if op, ok := RoutePatternOperation(roPat); ok {
+			t.Fatalf("read-only route %q must not be classified NO OPSEC, got %+v", roPat, op)
+		}
+	}
+
+	tools := map[string]string{
+		"inspect_dotnet_code_exec":   OperationDotNetCodeExecInspect,
+		"inspect_dotnet_assembly":    OperationDotNetCodeExecInspect,
+		"run_dotnet_assembly":        OperationDotNetCodeExecAssembly,
+		"run_dotnet_snippet":         OperationDotNetCodeExecSnippet,
+		"manage_dotnet_compiler":     OperationDotNetCodeExecCompilerInstall,
+		"manage_dotnet_interop_tool": OperationDotNetCodeExecInteropRuntime,
+		"invoke_dotnet_native":       OperationDotNetCodeExecNativeLibrary,
+		"load_dotnet_bundle":         OperationDotNetCodeExecBundleLoad,
+		"inspect_dotnet_bundle":      OperationDotNetCodeExecInspect,
+		"invoke_dotnet_bundle":       OperationDotNetCodeExecBundleInvoke,
+		"unload_dotnet_bundle":       OperationDotNetCodeExecBundleUnload,
+	}
+	for tool, wantID := range tools {
+		op, ok := ToolOperation(tool)
+		if !ok || op.ID != wantID || !op.NoOpsec {
+			t.Fatalf("ToolOperation(%q) = %+v, %v; want %q (no_opsec=true)", tool, op, ok, wantID)
+		}
+	}
+}

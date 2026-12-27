@@ -21,6 +21,10 @@ const (
 	PluginIDJavaContainer     = "java.container"
 	PluginIDDotNetContainer   = "dotnet.container"
 	PluginIDDotNetConfigAudit = "dotnet.config_audit"
+	PluginIDDotNetAssembly    = "dotnet.assembly"
+	PluginIDDotNetSnippet     = "dotnet.snippet"
+	PluginIDDotNetInterop     = "dotnet.interop"
+	PluginIDDotNetBundle      = "dotnet.bundle"
 	PluginIDJavaInspector     = "java.inspector"
 	PluginIDArchivePack       = "archive.pack"
 	PluginIDMemoryDump        = "java.memory_dump"
@@ -330,6 +334,22 @@ var builtinPluginVariants = []PluginVariantSpec{
 	// ==================== dotnet.config_audit ====================
 	{VariantID: "net35-universal", PluginID: PluginIDDotNetConfigAudit, Runtime: "dotnet", DistPath: "dist/plugins/DotNetConfigAuditPlugin.dll", SourcePath: "plugins/dotnet_config_audit/dotnet/DotNetConfigAuditPlugin.cs", Entry: "NoOnePlugin", Baseline: true},
 	{VariantID: "net8-universal", PluginID: PluginIDDotNetConfigAudit, Runtime: "dotnet", MinMajor: 8, RequireCore: true, DistPath: "dist/plugins/DotNetConfigAuditPlugin_net8.dll", SourcePath: "plugins/dotnet_config_audit/dotnet/DotNetConfigAuditPlugin.cs", Entry: "NoOnePlugin"},
+
+	// ==================== dotnet.assembly ====================
+	{VariantID: "net35-universal", PluginID: PluginIDDotNetAssembly, Runtime: "dotnet", DistPath: "dist/plugins/DotNetAssemblyPlugin.dll", SourcePath: "plugins/dotnet_assembly/dotnet/DotNetAssemblyPlugin.cs", Entry: "NoOnePlugin", Baseline: true},
+	{VariantID: "net8-universal", PluginID: PluginIDDotNetAssembly, Runtime: "dotnet", MinMajor: 8, RequireCore: true, DistPath: "dist/plugins/DotNetAssemblyPlugin_net8.dll", SourcePath: "plugins/dotnet_assembly/dotnet/DotNetAssemblyPlugin.cs", Entry: "NoOnePlugin"},
+
+	// ==================== dotnet.snippet ====================
+	{VariantID: "net35-universal", PluginID: PluginIDDotNetSnippet, Runtime: "dotnet", DistPath: "dist/plugins/DotNetSnippetPlugin.dll", SourcePath: "plugins/dotnet_snippet/dotnet/DotNetSnippetPlugin.cs", Entry: "NoOnePlugin", Baseline: true},
+	{VariantID: "net8-universal", PluginID: PluginIDDotNetSnippet, Runtime: "dotnet", MinMajor: 8, RequireCore: true, DistPath: "dist/plugins/DotNetSnippetPlugin_net8.dll", SourcePath: "plugins/dotnet_snippet/dotnet/DotNetSnippetPlugin.cs", Entry: "NoOnePlugin"},
+
+	// ==================== dotnet.interop ====================
+	{VariantID: "net35-universal", PluginID: PluginIDDotNetInterop, Runtime: "dotnet", DistPath: "dist/plugins/DotNetInteropPlugin.dll", SourcePath: "plugins/dotnet_interop/dotnet/DotNetInteropPlugin.cs", Entry: "NoOnePlugin", Baseline: true},
+	{VariantID: "net8-universal", PluginID: PluginIDDotNetInterop, Runtime: "dotnet", MinMajor: 8, RequireCore: true, DistPath: "dist/plugins/DotNetInteropPlugin_net8.dll", SourcePath: "plugins/dotnet_interop/dotnet/DotNetInteropPlugin.cs", Entry: "NoOnePlugin"},
+
+	// ==================== dotnet.bundle ====================
+	{VariantID: "net35-universal", PluginID: PluginIDDotNetBundle, Runtime: "dotnet", DistPath: "dist/plugins/DotNetBundlePlugin.dll", SourcePath: "plugins/dotnet_bundle/dotnet/DotNetBundlePlugin.cs", Entry: "NoOnePlugin", Baseline: true},
+	{VariantID: "net8-universal", PluginID: PluginIDDotNetBundle, Runtime: "dotnet", MinMajor: 8, RequireCore: true, DistPath: "dist/plugins/DotNetBundlePlugin_net8.dll", SourcePath: "plugins/dotnet_bundle/dotnet/DotNetBundlePlugin.cs", Entry: "NoOnePlugin"},
 
 	// ==================== archive.pack ====================
 	{VariantID: "java5-universal", PluginID: PluginIDArchivePack, Runtime: "java", DistPath: "dist/plugins/ArchivePackPlugin.class", SourcePath: "plugins/archive_pack/java/ArchivePackPlugin.java", BytecodeMajor: 49, Baseline: true},

@@ -224,18 +224,22 @@ type CacheStats struct {
 }
 
 type DotNetDetails struct {
-	CLRVersion     string  `json:"clr_version"`
-	FrameworkDesc  *string `json:"framework_description,omitempty"`
-	IsCore         bool    `json:"is_core"`
-	AppDomainName  *string `json:"app_domain_name,omitempty"`
-	IsIISHosted    bool    `json:"is_iis_hosted"`
-	IsAspNetCore   bool    `json:"is_aspnet_core"`
-	WorkerAvail    *int    `json:"threadpool_worker_avail,omitempty"`
-	WorkerMax      *int    `json:"threadpool_worker_max,omitempty"`
-	IOAvail        *int    `json:"threadpool_io_avail,omitempty"`
-	IOMax          *int    `json:"threadpool_io_max,omitempty"`
-	GCLatencyMode  *string `json:"gc_latency_mode,omitempty"`
-	CollectibleALC bool    `json:"assembly_load_context_collectible"`
+	CLRVersion           string  `json:"clr_version"`
+	FrameworkDesc        *string `json:"framework_description,omitempty"`
+	IsCore               bool    `json:"is_core"`
+	AppDomainName        *string `json:"app_domain_name,omitempty"`
+	IsIISHosted          bool    `json:"is_iis_hosted"`
+	IsAspNetCore         bool    `json:"is_aspnet_core"`
+	WorkerAvail          *int    `json:"threadpool_worker_avail,omitempty"`
+	WorkerMax            *int    `json:"threadpool_worker_max,omitempty"`
+	IOAvail              *int    `json:"threadpool_io_avail,omitempty"`
+	IOMax                *int    `json:"threadpool_io_max,omitempty"`
+	GCLatencyMode        *string `json:"gc_latency_mode,omitempty"`
+	CollectibleALC       bool    `json:"assembly_load_context_collectible"`
+	DynamicCodeSupported *bool   `json:"dynamic_code_supported,omitempty"`
+	DynamicCodeCompiled  *bool   `json:"dynamic_code_compiled,omitempty"`
+	CodeDomAvailable     *bool   `json:"codedom_available,omitempty"`
+	ShadowCopyEnabled    *bool   `json:"shadow_copy_enabled,omitempty"`
 }
 
 type NodeDetails struct {
@@ -274,6 +278,7 @@ type HostInfo struct {
 	Arch             string    `json:"arch"`
 	OSArch           *string   `json:"os_arch,omitempty"`
 	PEArch           *string   `json:"pe_arch,omitempty"`
+	LibcFamily       *string   `json:"libc_family,omitempty"`
 	CPUCores         *int      `json:"cpu_cores,omitempty"`
 	LoadAvg          []float64 `json:"load_avg,omitempty"`
 	TotalMemoryBytes *int64    `json:"total_memory_bytes,omitempty"`
@@ -377,6 +382,7 @@ type MountInfo struct {
 	TotalBytes *int64 `json:"total_bytes,omitempty"`
 	FreeBytes  *int64 `json:"free_bytes,omitempty"`
 	Writable   *bool  `json:"writable,omitempty"`
+	NoExec     *bool  `json:"noexec,omitempty"`
 }
 
 type NetworkInfo struct {
@@ -412,6 +418,7 @@ type SecurityContext struct {
 	TokenPrivileges      []string          `json:"token_privileges,omitempty"`
 	TokenPrivilegesKnown bool              `json:"token_privileges_known,omitempty"`
 	IntegrityLevel       *string           `json:"integrity_level,omitempty"`
+	FullyTrusted         *bool             `json:"fully_trusted,omitempty"`
 	SuggestedEnvHints    map[string]string `json:"suggested_env_hints,omitempty"`
 }
 
@@ -1452,6 +1459,7 @@ func SanitizeSnapshot(snap *SysInfoSnapshot) {
 	sanitizePtr(snap.Host.KernelVersion)
 	sanitizePtr(snap.Host.OSArch)
 	sanitizePtr(snap.Host.PEArch)
+	sanitizePtr(snap.Host.LibcFamily)
 
 	if snap.Process != nil {
 		sanitizePtr(snap.Process.User)

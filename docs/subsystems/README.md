@@ -12,6 +12,7 @@
 | NNEP/4.0 通信链、五语言分级连接器、多跳拓扑与本机回环隧道代理 | [NNEP/4.0 通信链与原生隧道代理](tunnel-proxy.md) |
 | .NET Advanced Connector 模板、目标档位、单产物打包器契约与生成历史 | [.NET Advanced Generator](dotnet-generator.md) |
 | .NET 容器四层插件、组件盘点/移除、OPSEC、MCP 与离线缓存 | [.NET 容器组件管理](dotnet-container.md) |
+| .NET 代码执行工作台、微内核原语、Roslyn 包、五面板插件、OPSEC/MCP 与只追加历史 | [.NET 代码执行（`dotnet_exec`）](dotnet-code-exec.md) |
 | 插件参数 schema、运行日志与文件归档 | [插件参数、运行日志与文件归档约定](plugin-system.md) |
 | Java 代码执行工作台、ECJ 编译、内存字节码装载与只追加历史 | [Java 代码执行（`java_exec`）](java-code-exec.md) |
 | Java 运行时检视拆分插件族、安全遍历、堆直方图/转储与 MCP 工具 | [Java 运行时检视（`java_inspector`）](java-inspector.md) |
