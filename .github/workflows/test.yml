@@ -878,3 +878,64 @@ jobs:
             exit 1
           fi
           echo "Completed $count Go fuzz targets."
+
+  test-gate:
+    name: test-gate
+    if: always()
+    needs:
+      - changes
+      - docs-guardrails
+      - go
+      - frontend-and-cross-build
+      - javagen
+      - e2e-headless
+      - e2e-desktop-screenshot-graphical
+      - fuzz
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Verify upstream job results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          DOCS_GUARDRAILS_RESULT: ${{ needs.docs-guardrails.result }}
+          GO_RESULT: ${{ needs.go.result }}
+          FRONTEND_AND_CROSS_BUILD_RESULT: ${{ needs.frontend-and-cross-build.result }}
+          JAVAGEN_RESULT: ${{ needs.javagen.result }}
+          E2E_HEADLESS_RESULT: ${{ needs.e2e-headless.result }}
+          E2E_DESKTOP_SCREENSHOT_GRAPHICAL_RESULT: ${{ needs.e2e-desktop-screenshot-graphical.result }}
+          FUZZ_RESULT: ${{ needs.fuzz.result }}
+        run: |
+          set -euo pipefail
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::Upstream job 'changes' did not succeed (result: ${CHANGES_RESULT:-<empty>})."
+            exit 1
+          fi
+
+          failed=0
+          check_job() {
+            local job_name="$1"
+            local result="$2"
+            echo "${job_name}: ${result:-<empty>}"
+            case "$result" in
+              success|skipped) ;;
+              *)
+                echo "::error::Upstream job '${job_name}' did not succeed or skip (result: ${result:-<empty>})."
+                failed=1
+                ;;
+            esac
+          }
+
+          check_job "docs-guardrails" "$DOCS_GUARDRAILS_RESULT"
+          check_job "go" "$GO_RESULT"
+          check_job "frontend-and-cross-build" "$FRONTEND_AND_CROSS_BUILD_RESULT"
+          check_job "javagen" "$JAVAGEN_RESULT"
+          check_job "e2e-headless" "$E2E_HEADLESS_RESULT"
+          check_job "e2e-desktop-screenshot-graphical" "$E2E_DESKTOP_SCREENSHOT_GRAPHICAL_RESULT"
+          check_job "fuzz" "$FUZZ_RESULT"
+
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+          echo "All required test workflow jobs succeeded or were skipped."
