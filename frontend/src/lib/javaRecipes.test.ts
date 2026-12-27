@@ -7,6 +7,7 @@ import {
   SCRIPTED_PLUGINS_STORAGE_KEY,
   buildReflectionCallTemplate,
   clearLegacyScriptedPluginsStorage,
+  createEmptyScriptPluginParamDraft,
   deleteScriptedPlugin,
   exportScriptedPluginsJson,
   formatRecipeDefaultParams,
@@ -15,7 +16,9 @@ import {
   loadScriptedPlugins,
   normalizeScriptedPluginArgsSchema,
   parseScriptedPluginsImportJson,
+  pluginArgsSchemaToDrafts,
   saveScriptedPlugins,
+  serializeScriptPluginParamDrafts,
   upsertScriptedPlugin,
   type StorageLike,
 } from './javaRecipes.ts';
@@ -344,4 +347,141 @@ test('clears both primary and legacy typo scripted plugin storage keys', () => {
   clearLegacyScriptedPluginsStorage(storage);
   assert.equal(storage.getItem(SCRIPTED_PLUGINS_STORAGE_KEY), null);
   assert.equal(storage.getItem(LEGACY_TYPO_SCRIPTED_PLUGINS_STORAGE_KEY), null);
+});
+
+test('creates empty param draft and serializes drafts with exact filtering, trimming, and option rules', () => {
+  assert.deepEqual(createEmptyScriptPluginParamDraft(), {
+    key: '',
+    label: '',
+    type: 'string',
+    defaultValue: '',
+    options: '',
+    required: false,
+  });
+
+  const serialized = serializeScriptPluginParamDrafts([
+    {
+      key: '   ',
+      label: 'Ignored',
+      type: 'string',
+      defaultValue: 'x',
+      options: 'a, b',
+      required: true,
+    },
+    {
+      key: '  host  ',
+      label: '   ',
+      type: 'string',
+      defaultValue: '  localhost  ',
+      options: 'ignored, because, string',
+      placeholder: '  enter host  ',
+      description: '  target hostname  ',
+      required: false,
+    },
+    {
+      key: 'mode',
+      label: '  Execution Mode  ',
+      type: 'select',
+      defaultValue: '  ',
+      options: ' fast , , full,  deep  , ',
+      placeholder: '   ',
+      description: '',
+      required: true,
+    },
+    {
+      key: 'emptySelect',
+      label: 'Empty Select',
+      type: 'select',
+      defaultValue: '',
+      options: ' , , ',
+      required: false,
+    },
+  ]);
+
+  assert.deepEqual(serialized, [
+    {
+      key: 'host',
+      label: 'host',
+      type: 'string',
+      default: 'localhost',
+      placeholder: 'enter host',
+      description: 'target hostname',
+    },
+    {
+      key: 'mode',
+      label: 'Execution Mode',
+      type: 'select',
+      required: true,
+      options: ['fast', 'full', 'deep'],
+    },
+    {
+      key: 'emptySelect',
+      label: 'Empty Select',
+      type: 'select',
+    },
+  ]);
+});
+
+test('round-trips PluginArgDefinition schema through drafts preserving placeholder, description, and select options', () => {
+  assert.deepEqual(pluginArgsSchemaToDrafts(undefined), []);
+  assert.deepEqual(pluginArgsSchemaToDrafts(null), []);
+
+  const drafts = pluginArgsSchemaToDrafts([
+    {
+      key: 'mode',
+      type: 'select',
+      label: 'Mode',
+      default: 'fast',
+      required: true,
+      placeholder: 'Choose mode',
+      description: 'Controls execution depth',
+      options: [{ value: ' fast ' }, { value: '' }, { value: 'full', label: 'Full' }],
+    },
+    {
+      key: 'limit',
+      type: 'number',
+      label: 'Limit',
+    },
+  ]);
+
+  assert.deepEqual(drafts, [
+    {
+      key: 'mode',
+      label: 'Mode',
+      type: 'select',
+      defaultValue: 'fast',
+      options: 'fast, full',
+      placeholder: 'Choose mode',
+      description: 'Controls execution depth',
+      required: true,
+    },
+    {
+      key: 'limit',
+      label: 'Limit',
+      type: 'number',
+      defaultValue: '',
+      options: '',
+      placeholder: undefined,
+      description: undefined,
+      required: false,
+    },
+  ]);
+
+  assert.deepEqual(serializeScriptPluginParamDrafts(drafts), [
+    {
+      key: 'mode',
+      label: 'Mode',
+      type: 'select',
+      default: 'fast',
+      required: true,
+      placeholder: 'Choose mode',
+      description: 'Controls execution depth',
+      options: ['fast', 'full'],
+    },
+    {
+      key: 'limit',
+      label: 'Limit',
+      type: 'number',
+    },
+  ]);
 });
