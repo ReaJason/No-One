@@ -551,6 +551,16 @@ jobs:
             test: TestSpringWebFluxMatrix
           - suite: tomcat-raw-ws
             test: TestTomcatRawWebSocketRealContainerWSAndWSS
+          - suite: dubbo
+            test: TestDubboMatrix
+          - suite: grpc
+            test: TestGrpcMatrix
+          - suite: spring-cloud-gateway
+            test: TestSpringCloudGatewayMatrix
+          - suite: xxl-job
+            test: TestXXLJobMatrix
+          - suite: quartz
+            test: TestQuartzMatrix
     steps:
       - uses: actions/checkout@v7
 
@@ -572,6 +582,7 @@ jobs:
         env:
           NOONE_CONTAINER_MATRIX: '1'
           NOONE_SPRING_MATRIX_CONCURRENCY: '3'
+          NOONE_EXTENDED_MATRIX_CONCURRENCY: '3'
           NOONE_SPRING_MATRIX_MAVEN_REPO: 'https://maven-central.storage-download.googleapis.com/maven2'
         run: go test -v -count=1 -timeout 45m ./tests/integration -run '^${{ matrix.test }}$'
 

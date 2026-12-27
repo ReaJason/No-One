@@ -2,6 +2,7 @@ package com.noone.javagen.injector;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
@@ -9,6 +10,8 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
+import java.lang.invoke.MethodHandles;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
@@ -190,12 +193,152 @@ public class DubboFilterInjector implements InvocationHandler {
             clazz = cl.loadClass(getClassName());
         } catch (Throwable ignored) {
             byte[] raw = gzipDecompress(Base64.getDecoder().decode(getBase64String()));
-            Method defineClass = ClassLoader.class.getDeclaredMethod(
-                    "defineClass", new Class[]{byte[].class, Integer.TYPE, Integer.TYPE});
-            defineClass.setAccessible(true);
-            clazz = (Class<?>) defineClass.invoke(cl, new Object[]{raw, Integer.valueOf(0), Integer.valueOf(raw.length)});
+            clazz = defineInChildLoader(cl, getClassName(), raw);
         }
         return clazz.newInstance();
+    }
+
+    private static int loaderSequence;
+
+    private static synchronized Class<?> defineInChildLoader(ClassLoader target, String name, byte[] bytes) throws Exception {
+        String ownerName = DubboFilterInjector.class.getName();
+        String helperName = ownerName + "$__Loader" + (++loaderSequence);
+        byte[] helperBytes = buildDefineClassHelper(helperName.replace('.', '/'));
+        Class<?> helperClass = defineHelperClass(helperName, helperBytes);
+        Object loader = helperClass.getConstructor(new Class[]{ClassLoader.class}).newInstance(new Object[]{target});
+        return (Class<?>) helperClass.getMethod("d", new Class[]{String.class, byte[].class})
+                .invoke(loader, new Object[]{name, bytes});
+    }
+
+    private static Class<?> defineHelperClass(String name, byte[] bytes) throws Exception {
+        ClassLoader ownerLoader = DubboFilterInjector.class.getClassLoader();
+        try {
+            Class<?> lookupType = Class.forName("java.lang.invoke.MethodHandles$Lookup");
+            Method define = lookupType.getMethod("defineClass", new Class[]{byte[].class});
+            return (Class<?>) define.invoke(MethodHandles.lookup(), new Object[]{bytes});
+        } catch (ClassNotFoundException ignored) {
+            return defineOnJava8(ownerLoader, name, bytes);
+        } catch (NoSuchMethodException ignored) {
+            return defineOnJava8(ownerLoader, name, bytes);
+        } catch (InvocationTargetException error) {
+            Throwable cause = error.getTargetException();
+            if (cause instanceof LinkageError) {
+                return Class.forName(name, false, ownerLoader);
+            }
+            throw asException(cause);
+        }
+    }
+
+    private static Class<?> defineOnJava8(ClassLoader ownerLoader, String name, byte[] bytes) throws Exception {
+        String spec = System.getProperty("java.specification.version", "");
+        if (!"1.8".equals(spec)) {
+            throw new IllegalStateException("MethodHandles.Lookup#defineClass is unavailable on Java " + spec);
+        }
+        Method defineClass = ClassLoader.class.getDeclaredMethod(
+                "defineClass", new Class[]{String.class, byte[].class, Integer.TYPE, Integer.TYPE});
+        defineClass.setAccessible(true);
+        return (Class<?>) defineClass.invoke(ownerLoader, new Object[]{name, bytes, Integer.valueOf(0), Integer.valueOf(bytes.length)});
+    }
+
+    private static Exception asException(Throwable error) {
+        return error instanceof Exception ? (Exception) error : new RuntimeException(error);
+    }
+
+    private static byte[] buildDefineClassHelper(String internalName) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        DataOutputStream dos = new DataOutputStream(baos);
+        dos.writeInt(0xCAFEBABE);
+        dos.writeShort(0);
+        dos.writeShort(52);
+
+        List<byte[]> cp = new ArrayList<byte[]>();
+        cp.add(null);
+        int cThis = addClass(cp, internalName);
+        int cSuper = addClass(cp, "java/lang/ClassLoader");
+        int uInit = addUtf8(cp, "<init>");
+        int uInitDesc = addUtf8(cp, "(Ljava/lang/ClassLoader;)V");
+        int nSuperInit = addNameAndType(cp, uInit, uInitDesc);
+        int mSuperInit = addMethodref(cp, cSuper, nSuperInit);
+        int uDefine = addUtf8(cp, "d");
+        int uDefineDesc = addUtf8(cp, "(Ljava/lang/String;[B)Ljava/lang/Class;");
+        int uParentDefine = addUtf8(cp, "defineClass");
+        int uParentDefineDesc = addUtf8(cp, "(Ljava/lang/String;[BII)Ljava/lang/Class;");
+        int nParentDefine = addNameAndType(cp, uParentDefine, uParentDefineDesc);
+        int mParentDefine = addMethodref(cp, cSuper, nParentDefine);
+        int uCode = addUtf8(cp, "Code");
+
+        dos.writeShort(cp.size());
+        for (int i = 1; i < cp.size(); i++) {
+            dos.write(cp.get(i));
+        }
+        dos.writeShort(0x0021);
+        dos.writeShort(cThis);
+        dos.writeShort(cSuper);
+        dos.writeShort(0);
+        dos.writeShort(0);
+        dos.writeShort(2);
+        writeSimpleMethod(dos, uInit, uInitDesc, uCode, 2, 2, new byte[]{
+                0x2a,
+                0x2b,
+                (byte) 0xb7, (byte) (mSuperInit >> 8), (byte) mSuperInit,
+                (byte) 0xb1
+        });
+        writeSimpleMethod(dos, uDefine, uDefineDesc, uCode, 5, 3, new byte[]{
+                0x2a,
+                0x2b,
+                0x2c,
+                0x03,
+                0x2c,
+                (byte) 0xbe,
+                (byte) 0xb7, (byte) (mParentDefine >> 8), (byte) mParentDefine,
+                (byte) 0xb0
+        });
+        dos.writeShort(0);
+        dos.flush();
+        return baos.toByteArray();
+    }
+
+    private static void writeSimpleMethod(DataOutputStream dos, int nameIdx, int descIdx, int codeIdx,
+                                          int maxStack, int maxLocals, byte[] code) throws IOException {
+        dos.writeShort(0x0001);
+        dos.writeShort(nameIdx);
+        dos.writeShort(descIdx);
+        dos.writeShort(1);
+        dos.writeShort(codeIdx);
+        dos.writeInt(12 + code.length);
+        dos.writeShort(maxStack);
+        dos.writeShort(maxLocals);
+        dos.writeInt(code.length);
+        dos.write(code);
+        dos.writeShort(0);
+        dos.writeShort(0);
+    }
+
+    private static int addUtf8(List<byte[]> cp, String s) throws IOException {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        DataOutputStream d = new DataOutputStream(b);
+        d.writeByte(1);
+        byte[] utf = s.getBytes(StandardCharsets.UTF_8);
+        d.writeShort(utf.length);
+        d.write(utf);
+        cp.add(b.toByteArray());
+        return cp.size() - 1;
+    }
+
+    private static int addClass(List<byte[]> cp, String name) throws IOException {
+        int u = addUtf8(cp, name);
+        cp.add(new byte[]{7, (byte) (u >> 8), (byte) u});
+        return cp.size() - 1;
+    }
+
+    private static int addNameAndType(List<byte[]> cp, int nameIdx, int descIdx) {
+        cp.add(new byte[]{12, (byte) (nameIdx >> 8), (byte) nameIdx, (byte) (descIdx >> 8), (byte) descIdx});
+        return cp.size() - 1;
+    }
+
+    private static int addMethodref(List<byte[]> cp, int clsIdx, int ntIdx) {
+        cp.add(new byte[]{10, (byte) (clsIdx >> 8), (byte) clsIdx, (byte) (ntIdx >> 8), (byte) ntIdx});
+        return cp.size() - 1;
     }
 
     private List<Object> collectProtocols(ClassLoader cl) {
@@ -254,36 +397,64 @@ public class DubboFilterInjector implements InvocationHandler {
 
     private void collectFromAllScopeModels(ClassLoader cl, Class<?> loaderCls, Class<?> protoIface, List<Object> protocols) {
         try {
-            Class<?> fwCls = Class.forName("org.apache.dubbo.rpc.model.FrameworkModel", false, cl);
-            Method getAll = fwCls.getMethod("getAllInstances", new Class[0]);
-            Object fwList = getAll.invoke(null, new Object[0]);
-            if (fwList instanceof Collection) {
-                Iterator<?> it = ((Collection<?>) fwList).iterator();
-                while (it.hasNext()) {
-                    Object fw = it.next();
-                    try {
-                        Method getExt = fw.getClass().getMethod("getExtensionLoader", new Class[]{Class.class});
-                        Object loader = getExt.invoke(fw, new Object[]{protoIface});
-                        extractProtocolsFromExtensionLoader(loader, protocols);
-                    } catch (Throwable ignored) {
-                    }
-                    try {
-                        Method getApps = fw.getClass().getMethod("getApplicationModels", new Class[0]);
-                        Object apps = getApps.invoke(fw, new Object[0]);
-                        if (apps instanceof Collection) {
-                            Iterator<?> ait = ((Collection<?>) apps).iterator();
-                            while (ait.hasNext()) {
-                                Object app = ait.next();
-                                Method getExt = app.getClass().getMethod("getExtensionLoader", new Class[]{Class.class});
-                                Object loader = getExt.invoke(app, new Object[]{protoIface});
-                                extractProtocolsFromExtensionLoader(loader, protocols);
-                            }
-                        }
-                    } catch (Throwable ignored) {
-                    }
+            List<Object> models = collectFrameworkModels(cl);
+            for (int i = 0; i < models.size(); i++) {
+                try {
+                    Method getExt = models.get(i).getClass().getMethod("getExtensionLoader", new Class[]{Class.class});
+                    Object loader = getExt.invoke(models.get(i), new Object[]{protoIface});
+                    extractProtocolsFromExtensionLoader(loader, protocols);
+                } catch (Throwable ignored) {
                 }
             }
         } catch (Throwable ignored) {
+        }
+    }
+
+    private static List<Object> collectFrameworkModels(ClassLoader cl) {
+        List<Object> models = new ArrayList<Object>();
+        Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>());
+        try {
+            Class<?> fwCls = Class.forName("org.apache.dubbo.rpc.model.FrameworkModel", false, cl);
+            Object fwList = fwCls.getMethod("getAllInstances", new Class[0]).invoke(null, new Object[0]);
+            if (fwList instanceof Collection) {
+                Iterator<?> it = ((Collection<?>) fwList).iterator();
+                while (it.hasNext()) {
+                    collectScopeTree(it.next(), models, seen);
+                }
+            }
+            Class<?> appCls = Class.forName("org.apache.dubbo.rpc.model.ApplicationModel", false, cl);
+            Object app = appCls.getMethod("defaultModel", new Class[0]).invoke(null, new Object[0]);
+            collectScopeTree(app, models, seen);
+        } catch (Throwable ignored) {
+        }
+        return models;
+    }
+
+    private static void collectScopeTree(Object scope, List<Object> models, Set<Object> seen) {
+        if (scope == null || !seen.add(scope)) return;
+        models.add(scope);
+        collectNestedScopes(invokeOptional(scope, "getAllApplicationModels"), models, seen);
+        collectNestedScopes(invokeOptional(scope, "getApplicationModels"), models, seen);
+        collectNestedScopes(invokeOptional(scope, "getModuleModels"), models, seen);
+        collectScopeTree(invokeOptional(scope, "getDefaultModule"), models, seen);
+        collectScopeTree(invokeOptional(scope, "getInternalModule"), models, seen);
+        collectScopeTree(invokeOptional(scope, "getInternalApplicationModel"), models, seen);
+    }
+
+    private static void collectNestedScopes(Object scopes, List<Object> models, Set<Object> seen) {
+        if (!(scopes instanceof Collection)) return;
+        Iterator<?> it = ((Collection<?>) scopes).iterator();
+        while (it.hasNext()) {
+            collectScopeTree(it.next(), models, seen);
+        }
+    }
+
+    private static Object invokeOptional(Object target, String name) {
+        if (target == null) return null;
+        try {
+            return target.getClass().getMethod(name, new Class[0]).invoke(target, new Object[0]);
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -386,17 +557,15 @@ public class DubboFilterInjector implements InvocationHandler {
                 if (loader != null && injectIntoExtensionLoader(loader, filterIface, cl, shellInstance, extName)) {
                     registered = true;
                 }
-                Class<?> fwCls = Class.forName("org.apache.dubbo.rpc.model.FrameworkModel", false, cl);
-                Object fwList = fwCls.getMethod("getAllInstances", new Class[0]).invoke(null, new Object[0]);
-                if (fwList instanceof Collection) {
-                    Iterator<?> it = ((Collection<?>) fwList).iterator();
-                    while (it.hasNext()) {
-                        Object fw = it.next();
-                        Object fwLoader = fw.getClass().getMethod("getExtensionLoader", new Class[]{Class.class})
-                                .invoke(fw, new Object[]{filterIface});
+                List<Object> models = collectFrameworkModels(cl);
+                for (int m = 0; m < models.size(); m++) {
+                    try {
+                        Object fwLoader = models.get(m).getClass().getMethod("getExtensionLoader", new Class[]{Class.class})
+                                .invoke(models.get(m), new Object[]{filterIface});
                         if (fwLoader != null && injectIntoExtensionLoader(fwLoader, filterIface, cl, shellInstance, extName)) {
                             registered = true;
                         }
+                    } catch (Throwable ignored) {
                     }
                 }
             } catch (Throwable ignored) {
@@ -421,8 +590,12 @@ public class DubboFilterInjector implements InvocationHandler {
             }
             Object filterProxy = Proxy.newProxyInstance(cl, new Class[]{filterIface},
                     new DubboFilterInjector(shellInstance, null, null, null));
-            Method setMethod = holder.getClass().getMethod("set", new Class[]{Object.class});
-            setMethod.invoke(holder, new Object[]{filterProxy});
+            if (findField(holder.getClass(), "value") != null) {
+                Method setMethod = holder.getClass().getMethod("set", new Class[]{Object.class});
+                setMethod.invoke(holder, new Object[]{filterProxy});
+            } else {
+                map.put(extName, filterProxy);
+            }
             return true;
         } catch (Throwable ignored) {
             return false;
@@ -484,16 +657,28 @@ public class DubboFilterInjector implements InvocationHandler {
     }
 
     private static void setFieldValue(Object target, Field f, Object val) throws Exception {
-        f.setAccessible(true);
-        if (Modifier.isFinal(f.getModifiers())) {
-            try {
-                Field mod = Field.class.getDeclaredField("modifiers");
-                mod.setAccessible(true);
-                mod.setInt(f, f.getModifiers() & ~Modifier.FINAL);
-            } catch (Throwable ignored) {
-            }
+        try {
+            f.setAccessible(true);
+            f.set(target, val);
+            return;
+        } catch (Throwable ignored) {
         }
-        f.set(target, val);
+        Class<?> unsafeType = Class.forName("sun.misc.Unsafe");
+        Field theUnsafe = unsafeType.getDeclaredField("theUnsafe");
+        theUnsafe.setAccessible(true);
+        Object unsafe = theUnsafe.get(null);
+        Object base = target;
+        long offset;
+        if (Modifier.isStatic(f.getModifiers())) {
+            base = unsafeType.getMethod("staticFieldBase", new Class[]{Field.class}).invoke(unsafe, new Object[]{f});
+            offset = ((Long) unsafeType.getMethod("staticFieldOffset", new Class[]{Field.class})
+                    .invoke(unsafe, new Object[]{f})).longValue();
+        } else {
+            offset = ((Long) unsafeType.getMethod("objectFieldOffset", new Class[]{Field.class})
+                    .invoke(unsafe, new Object[]{f})).longValue();
+        }
+        unsafeType.getMethod("putObject", new Class[]{Object.class, Long.TYPE, Object.class})
+                .invoke(unsafe, new Object[]{base, Long.valueOf(offset), val});
     }
 
     private static byte[] gzipDecompress(byte[] data) throws IOException {

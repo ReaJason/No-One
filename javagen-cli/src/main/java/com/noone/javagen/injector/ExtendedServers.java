@@ -32,6 +32,7 @@ public final class ExtendedServers {
     public static final String SHELL_GRPC_SERVICE = "GrpcService";
     public static final String SHELL_SCG_GLOBAL_FILTER = "ScgGlobalFilter";
     public static final String SHELL_XXLJOB_HANDLER = "XxlJobHandler";
+    public static final String SHELL_NETTY_HANDLER = "NettyHandler";
     public static final String SHELL_QUARTZ_JOB = "QuartzJob";
 
     public static final String SERVER_DUBBO = "Dubbo";
@@ -57,8 +58,10 @@ public final class ExtendedServers {
         registerIfAbsent(registry, SERVER_SCG, SpringCloudGatewayServer::new);
         registerIfAbsent(registry, SERVER_QUARTZ, QuartzServer::new);
 
-        augmentServer(registry, "XXLJOB", SHELL_XXLJOB_HANDLER, XxlJobHandlerInjector.class.getName());
-        augmentServer(registry, "SpringWebFlux", SHELL_SCG_GLOBAL_FILTER, ScgGlobalFilterInjector.class.getName());
+        augmentServer(registry, "XXLJOB", SHELL_XXLJOB_HANDLER, XxlJobHandlerInjector.class.getName(),
+                SHELL_NETTY_HANDLER, XxlJobNettyHandlerInjector.class.getName());
+        augmentServer(registry, "SpringWebFlux", SHELL_SCG_GLOBAL_FILTER, ScgGlobalFilterInjector.class.getName(),
+                null, null);
     }
 
     private static void registerIfAbsent(MemShellRegistry registry, String name, Supplier<AbstractServer> supplier) {
@@ -68,15 +71,21 @@ public final class ExtendedServers {
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private static void augmentServer(MemShellRegistry registry, String serverName, String extraShellType, String extraInjectorClass) {
+    private static void augmentServer(MemShellRegistry registry, String serverName,
+                                      String extraShellType, String extraInjectorClass,
+                                      String overrideShellType, String overrideInjectorClass) {
         AbstractServer existing = registry.getServer(serverName);
         if (existing == null) {
             return;
         }
-        if (existing.getShellInjectorMapping().getInjector(extraShellType) != null) {
+        InjectorMapping existingMapping = existing.getShellInjectorMapping();
+        if (existingMapping.getInjector(extraShellType) != null
+                && (overrideShellType == null
+                || overrideInjectorClass.equals(existingMapping.getInjector(overrideShellType)))) {
             return;
         }
-        AugmentedServer augmented = new AugmentedServer(existing, extraShellType, extraInjectorClass);
+        AugmentedServer augmented = new AugmentedServer(existing, extraShellType, extraInjectorClass,
+                overrideShellType, overrideInjectorClass);
         for (String tool : registry.getSupportedTools()) {
             ShellToolProvider provider = registry.getToolProvider(tool);
             if (provider != null && provider.getToolMapping() != null) {
@@ -248,13 +257,18 @@ public final class ExtendedServers {
                         MethodSignature.of("execute", "(Ljava/lang/String;)Ljava/lang/Object;")
                 )));
 
-        private AugmentedServer(AbstractServer delegate, String extraShellType, String extraInjectorClass) {
+        private AugmentedServer(AbstractServer delegate, String extraShellType, String extraInjectorClass,
+                                String overrideShellType, String overrideInjectorClass) {
             this.delegate = delegate;
             this.extraShellType = extraShellType;
             InjectorMapping.InjectorMappingBuilder b = InjectorMapping.builder();
             InjectorMapping orig = delegate.getShellInjectorMapping();
             for (String t : orig.getSupportedShellTypes()) {
-                b.addInjector(t, orig.getInjector(t));
+                if (overrideShellType != null && overrideShellType.equals(t)) {
+                    b.addInjector(t, overrideInjectorClass);
+                } else {
+                    b.addInjector(t, orig.getInjector(t));
+                }
             }
             b.addInjector(extraShellType, extraInjectorClass);
             this.mapping = b.build();

@@ -91,6 +91,7 @@ public final class JavaContainerProbePlugin {
         if (hasClass("org.apache.dubbo.rpc.Protocol")
                 || hasClass("com.alibaba.dubbo.rpc.Protocol")
                 || hasClass("io.grpc.InternalChannelz")
+                || hasClass("io.grpc.internal.Channelz")
                 || hasClass("io.grpc.Server")) return "rpc";
         if (hasClass("com.xxl.job.core.executor.XxlJobExecutor")
                 || hasClass("org.quartz.impl.SchedulerRepository")
@@ -118,6 +119,7 @@ public final class JavaContainerProbePlugin {
                 || hasClass("com.alibaba.dubbo.rpc.Protocol")
                 || hasClass("org.apache.dubbo.rpc.protocol.tri.TripleProtocol")
                 || hasClass("io.grpc.InternalChannelz")
+                || hasClass("io.grpc.internal.Channelz")
                 || hasClass("io.grpc.Server"))) {
             out.add("rpc");
         }

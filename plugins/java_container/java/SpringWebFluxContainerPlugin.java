@@ -259,9 +259,18 @@ public final class SpringWebFluxContainerPlugin {
                     if (del != null) {
                         wc = del.getClass();
                         cn = wc.getName();
+                        if (java.lang.reflect.Proxy.isProxyClass(wc)) {
+                            Object ih = java.lang.reflect.Proxy.getInvocationHandler(del);
+                            Object sh = fld(ih, "shell");
+                            if (sh != null) {
+                                wc = sh.getClass();
+                                cn = wc.getName();
+                                ic = ih.getClass().getName();
+                            }
+                        }
                     }
                 }
-                appendComp(sb, cnt, "scg_global_filter", "/", "gateway", simpleName(cn) + "#" + i,
+                appendComp(sb, cnt, "scg_global_filter", "/", "pipeline", simpleName(cn) + "#" + i,
                         cn, ic, i, null, null, true, wc, active);
             }
             return;
@@ -466,7 +475,18 @@ public final class SpringWebFluxContainerPlugin {
                     }
                 } else {
                     Object del = fld(gf, "delegate");
-                    if (del != null) cn = del.getClass().getName();
+                    if (del != null) {
+                        Class dc = del.getClass();
+                        cn = dc.getName();
+                        if (java.lang.reflect.Proxy.isProxyClass(dc)) {
+                            Object ih = java.lang.reflect.Proxy.getInvocationHandler(del);
+                            Object sh = fld(ih, "shell");
+                            if (sh != null) {
+                                cn = sh.getClass().getName();
+                                ic = ih.getClass().getName();
+                            }
+                        }
+                    }
                 }
                 if (!hit && matches(name, clsName, simpleName(cn) + "#" + i, cn, ic)) {
                     if (!force && isActive(cn, ic, active)) {
@@ -868,7 +888,9 @@ public final class SpringWebFluxContainerPlugin {
         if (target == null) return null;
         Class cur = target.getClass();
         while (cur != null) {
-            try { Field f = cur.getDeclaredField(name); f.setAccessible(true); return f.get(target); } catch (Throwable ignored) {}
+            try {
+                return readField(cur.getDeclaredField(name), target);
+            } catch (Throwable ignored) {}
             cur = cur.getSuperclass();
         }
         return null;
@@ -915,8 +937,40 @@ public final class SpringWebFluxContainerPlugin {
         if (target == null) return;
         Class cur = target.getClass();
         while (cur != null) {
-            try { Field f = cur.getDeclaredField(name); f.setAccessible(true); f.set(target, val); return; } catch (Throwable ignored) {}
+            try {
+                Field f = cur.getDeclaredField(name);
+                f.setAccessible(true);
+                f.set(target, val);
+                return;
+            } catch (Throwable ignored) {
+                try {
+                    Field f = cur.getDeclaredField(name);
+                    if (unsafeWriteField(f, target, val)) return;
+                } catch (Throwable ignored2) {}
+            }
             cur = cur.getSuperclass();
+        }
+    }
+
+    private static boolean unsafeWriteField(Field field, Object target, Object val) {
+        try {
+            Class uc = Class.forName("sun.misc.Unsafe");
+            Field uf = uc.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            Object base = target;
+            long offset;
+            if ((field.getModifiers() & 8) != 0) {
+                base = uc.getMethod("staticFieldBase", new Class[]{Field.class}).invoke(unsafe, new Object[]{field});
+                offset = ((Long) uc.getMethod("staticFieldOffset", new Class[]{Field.class}).invoke(unsafe, new Object[]{field})).longValue();
+            } else {
+                offset = ((Long) uc.getMethod("objectFieldOffset", new Class[]{Field.class}).invoke(unsafe, new Object[]{field})).longValue();
+            }
+            uc.getMethod("putObject", new Class[]{Object.class, Long.TYPE, Object.class})
+                    .invoke(unsafe, new Object[]{base, Long.valueOf(offset), val});
+            return true;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 

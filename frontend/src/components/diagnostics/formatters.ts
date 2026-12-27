@@ -42,6 +42,14 @@ export interface SysInfoSnapshotData {
         servlet_api?: string;
         dubbo_detected?: boolean;
         webflux_detected?: boolean;
+        grpc_detected?: boolean;
+        grpc_version?: string;
+        scg_detected?: boolean;
+        scg_version?: string;
+        xxljob_detected?: boolean;
+        xxljob_version?: string;
+        quartz_detected?: boolean;
+        quartz_version?: string;
         module_access_restricted?: boolean;
         classloader_classes_readable?: boolean;
         thread_locals_readable?: boolean;
@@ -413,6 +421,14 @@ export function flattenRuntimeProperties(data: SysInfoSnapshotData): Record<stri
       put('jvm.servlet_api', j.servlet_api);
       put('jvm.dubbo_detected', j.dubbo_detected);
       put('jvm.webflux_detected', j.webflux_detected);
+      put('jvm.grpc_detected', j.grpc_detected);
+      put('jvm.grpc_version', j.grpc_version);
+      put('jvm.scg_detected', j.scg_detected);
+      put('jvm.scg_version', j.scg_version);
+      put('jvm.xxljob_detected', j.xxljob_detected);
+      put('jvm.xxljob_version', j.xxljob_version);
+      put('jvm.quartz_detected', j.quartz_detected);
+      put('jvm.quartz_version', j.quartz_version);
     }
     if (det?.php) {
       const p = det.php;

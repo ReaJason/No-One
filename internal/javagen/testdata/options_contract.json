@@ -374,6 +374,160 @@
         "method": "ResponseBody"
       },
       "expect_valid": false
+    },
+    {
+      "container": "dubbo",
+      "component": "dubbo_filter",
+      "target_jdk": 6,
+      "packer": "class",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "dubbo_filter_jdk6_rejected",
+      "expect_valid": false
+    },
+    {
+      "container": "dubbo",
+      "component": "triple_service",
+      "target_jdk": 6,
+      "packer": "class",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "dubbo_triple_jdk6_rejected",
+      "expect_valid": false
+    },
+    {
+      "container": "grpc",
+      "component": "grpc_interceptor",
+      "target_jdk": 6,
+      "packer": "class",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "grpc_interceptor_jdk6_rejected",
+      "expect_valid": false
+    },
+    {
+      "container": "grpc",
+      "component": "grpc_service",
+      "target_jdk": 6,
+      "packer": "class",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "grpc_service_jdk6_rejected",
+      "expect_valid": false
+    },
+    {
+      "container": "spring_cloud_gateway",
+      "component": "scg_global_filter",
+      "target_jdk": 6,
+      "packer": "class",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "scg_global_filter_jdk6_rejected",
+      "expect_valid": false
+    },
+    {
+      "container": "spring_webflux",
+      "component": "scg_global_filter",
+      "target_jdk": 6,
+      "packer": "class",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "webflux_scg_global_filter_jdk6_rejected",
+      "expect_valid": false
+    },
+    {
+      "container": "xxljob",
+      "component": "xxljob_job_handler",
+      "target_jdk": 6,
+      "packer": "class",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "xxljob_job_handler_jdk6_rejected",
+      "expect_valid": false
+    },
+    {
+      "container": "xxljob",
+      "component": "xxljob_netty_handler",
+      "target_jdk": 6,
+      "packer": "class",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "xxljob_netty_handler_jdk6_rejected",
+      "expect_valid": false
+    },
+    {
+      "container": "quartz",
+      "component": "quartz_job",
+      "target_jdk": 6,
+      "packer": "class",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "quartz_job_jdk6_rejected",
+      "expect_valid": false
+    },
+    {
+      "container": "dubbo",
+      "component": "dubbo_filter",
+      "target_jdk": 0,
+      "packer": "base64",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "dubbo_filter_target_jdk0_default_valid",
+      "expect_valid": true
+    },
+    {
+      "container": "spring_webflux",
+      "component": "scg_global_filter",
+      "target_jdk": 0,
+      "packer": "base64",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "webflux_scg_target_jdk0_default_valid",
+      "expect_valid": true
     }
   ]
 }

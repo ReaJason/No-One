@@ -113,8 +113,10 @@ JAVA_MATRIX_TEST_PREFIXES = (
     "tests/integration/geronimo_",
     "tests/integration/liberty_",
     "tests/integration/spring_",
+    "tests/integration/java_extended_matrix",
     "tests/integration/ws_endpoint_",
     "tests/integration/testdata/spring_matrix/",
+    "tests/integration/testdata/java_extended_matrix/",
 )
 
 DOTNET_MATRIX_TEST_PREFIXES = (

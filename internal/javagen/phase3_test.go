@@ -39,6 +39,14 @@ func TestPhase3C1C2C3CatalogAndValidation(t *testing.T) {
 		{"c2_webflux_scg_compat", "spring_webflux", "scg_global_filter", 17},
 		{"c2_xxljob_handler", "xxljob", "xxljob_job_handler", 17},
 		{"c2_quartz_job", "quartz", "quartz_job", 17},
+		{"c2_dubbo_filter_default_jdk", "dubbo", "dubbo_filter", 0},
+		{"c2_dubbo_triple_default_jdk", "dubbo", "triple_service", 0},
+		{"c2_grpc_interceptor_default_jdk", "grpc", "grpc_interceptor", 0},
+		{"c2_grpc_service_default_jdk", "grpc", "grpc_service", 0},
+		{"c2_scg_global_filter_default_jdk", "spring_cloud_gateway", "scg_global_filter", 0},
+		{"c2_webflux_scg_default_jdk", "spring_webflux", "scg_global_filter", 0},
+		{"c2_xxljob_handler_default_jdk", "xxljob", "xxljob_job_handler", 0},
+		{"c2_quartz_job_default_jdk", "quartz", "quartz_job", 0},
 	}
 
 	for _, tc := range validCases {
@@ -67,6 +75,15 @@ func TestPhase3C1C2C3CatalogAndValidation(t *testing.T) {
 		{"dubbo_filter_on_grpc_invalid", "grpc", "dubbo_filter", 17},
 		{"quartz_job_on_xxljob_invalid", "xxljob", "quartz_job", 17},
 		{"unsupported_jdk_24", "tomcat", "filter", 24},
+		{"dubbo_filter_jdk6_invalid", "dubbo", "dubbo_filter", 6},
+		{"dubbo_triple_jdk6_invalid", "dubbo", "triple_service", 6},
+		{"grpc_interceptor_jdk6_invalid", "grpc", "grpc_interceptor", 6},
+		{"grpc_service_jdk6_invalid", "grpc", "grpc_service", 6},
+		{"scg_global_filter_jdk6_invalid", "spring_cloud_gateway", "scg_global_filter", 6},
+		{"webflux_scg_global_filter_jdk6_invalid", "spring_webflux", "scg_global_filter", 6},
+		{"xxljob_handler_jdk6_invalid", "xxljob", "xxljob_job_handler", 6},
+		{"xxljob_netty_handler_jdk6_invalid", "xxljob", "xxljob_netty_handler", 6},
+		{"quartz_job_jdk6_invalid", "quartz", "quartz_job", 6},
 	}
 	for _, tc := range invalidCases {
 		t.Run(tc.name, func(t *testing.T) {

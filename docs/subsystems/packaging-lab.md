@@ -99,7 +99,7 @@ CI 测试与发布流水线分为四层，由 [`scripts/ci_classify_changes.py`]
    - `interop-lab.yml` 排除纯前端改动，按变更域精确触发 `5-runtime interop`、`4-runtime lab`（排除已在 `interop` 执行过的 `TestShiroKeyRealDependencyIntegration`）、`database-integration` 与 `nginx-proxy-integration`；修改 `connectors/<lang>`、`plugins/<lang>` 或跨语言矩阵公共 helper 时自动触发对应语言的容器矩阵。
 2. **每日夜间自动全量回归与 Fuzz（`schedule`）**：
    - `test.yml`（每日 03:00 UTC+8）自动开启全平台构建、双浏览器 E2E、Xorg 图形截图、`javagen` 以及 `fuzz`（全仓 9 个协议/路径边界 `Fuzz*` 目标各 15s）。
-   - `interop-lab.yml`（每日 03:30 UTC+8）自动开启 5 语言互通、四语言靶场、双浏览器 Lab E2E、DB/Nginx 集成及全部 19 项四语言容器矩阵（Java 10 项含 `TestTomcatRawWebSocketRealContainerWSAndWSS`、Node 2 项、.NET 2 项、PHP 5 项），并受 `TestAllContainerMatrixSuitesRegisteredInWorkflow` 静态护栏校验与 `justfile` 同步。
+   - `interop-lab.yml`（每日 03:30 UTC+8）自动开启 5 语言互通、四语言靶场、双浏览器 Lab E2E、DB/Nginx 集成及全部 24 项四语言容器矩阵（Java 15 项含 `TestTomcatRawWebSocketRealContainerWSAndWSS`、Dubbo、gRPC、Spring Cloud Gateway、XXL-JOB 与 Quartz 版本矩阵，Node 2 项、.NET 2 项、PHP 5 项），并受 `TestAllContainerMatrixSuitesRegisteredInWorkflow` 静态护栏校验与 `justfile` 同步。
 3. **跨平台打包与内置 JRE/JavaGen 实弹冒烟（`.github/workflows/package.yml`）**：
    - 输入：`version`、`include_javagen`、`retention_days`、`sign_artifacts`、`macos_runner`（默认 `macos-15-intel`，规避 `macOS arm64` 托管池容量限流）。
    - 可选 Secrets：macOS 签名/公证 Secrets 与 `WINDOWS_CERTIFICATE_PFX`、`WINDOWS_CERTIFICATE_PASSWORD`。
