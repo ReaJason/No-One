@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   ArrowDown01Icon,
@@ -20,6 +20,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { pushToast } from '@/components/ui/toast';
+import { useExecPanelOp } from '@/hooks/useExecPanelOp';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
 import type {
@@ -130,7 +131,7 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
   onInitialActionHandled,
 }) => {
   const { t, locale } = useI18n();
-  const [busy, setBusy] = useState(false);
+  const { busy, beginOp } = useExecPanelOp(siteId, onBusyChange);
 
   // Default One-Shot Call (call_once) state
   const [onceLibrary, setOnceLibrary] = useState('c');
@@ -163,46 +164,6 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
   const [wide, setWide] = useState(false);
   const [memHandle, setMemHandle] = useState('');
   const [writeVal, setWriteVal] = useState('');
-
-  const mountedRef = useRef(true);
-  const siteGenRef = useRef(0);
-  const reqSeqRef = useRef(0);
-  const activeOpsRef = useRef(0);
-  const onBusyChangeRef = useRef(onBusyChange);
-  onBusyChangeRef.current = onBusyChange;
-
-  useEffect(() => {
-    mountedRef.current = true;
-    siteGenRef.current += 1;
-    return () => {
-      mountedRef.current = false;
-      siteGenRef.current += 1;
-      reqSeqRef.current += 1;
-      activeOpsRef.current = 0;
-      onBusyChangeRef.current?.(false);
-    };
-  }, [siteId]);
-
-  const beginOp = useCallback(() => {
-    const gen = siteGenRef.current;
-    const seq = ++reqSeqRef.current;
-    activeOpsRef.current += 1;
-    if (activeOpsRef.current === 1) {
-      if (mountedRef.current) setBusy(true);
-      onBusyChangeRef.current?.(true);
-    }
-    return {
-      isCurrent: () =>
-        mountedRef.current && siteGenRef.current === gen && reqSeqRef.current === seq,
-      end: () => {
-        activeOpsRef.current = Math.max(0, activeOpsRef.current - 1);
-        if (activeOpsRef.current === 0 && mountedRef.current) {
-          setBusy(false);
-          onBusyChangeRef.current?.(false);
-        }
-      },
-    };
-  }, []);
 
   const controlsDisabled = offlineCachedMode || busy;
 

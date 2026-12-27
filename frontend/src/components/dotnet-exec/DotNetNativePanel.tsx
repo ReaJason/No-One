@@ -18,8 +18,8 @@ import { asString, bytesToBase64, type DotNetTargetEnv } from '@/lib/dotnet/dotn
 import { useI18n } from '@/lib/i18n';
 import { checkPEArchMismatch, parsePEHeader, type PEHeaderInfo } from '@/lib/peParser';
 import type { DotNetExecEnvelope } from '@/types';
+import { useExecPanelOp } from '@/hooks/useExecPanelOp';
 import type { DotNetExecConfirmState } from './DotNetExecConfirmDialog';
-import { useDotNetPanelOp } from './useDotNetPanelOp';
 
 export interface DotNetNativePrefill {
   nonce: number;
@@ -68,7 +68,7 @@ export const DotNetNativePanel: React.FC<Props> = ({
   prefill,
 }) => {
   const { t, locale } = useI18n();
-  const { busy, mountedRef, beginOp } = useDotNetPanelOp(siteId, onBusyChange);
+  const { busy, mountedRef, beginOp } = useExecPanelOp(siteId, onBusyChange);
   const [subMode, setSubMode] = useState<'shellcode' | 'pe'>('shellcode');
   const [execMode, setExecMode] = useState<'helper' | 'in_process'>('helper');
   const [declOS, setDeclOS] = useState<string>(targetEnv.osFamily || 'linux');

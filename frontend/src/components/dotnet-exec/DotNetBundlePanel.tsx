@@ -27,8 +27,8 @@ import type {
   DotNetExecEnvelope,
   DotNetExecParentKind,
 } from '@/types';
+import { useExecPanelOp } from '@/hooks/useExecPanelOp';
 import type { DotNetExecConfirmState } from './DotNetExecConfirmDialog';
-import { useDotNetPanelOp } from './useDotNetPanelOp';
 
 export interface BundlePrefill {
   nonce: number;
@@ -72,7 +72,7 @@ export const DotNetBundlePanel: React.FC<Props> = ({
   prefill,
 }) => {
   const { t, locale } = useI18n();
-  const { busy, mountedRef, beginOp } = useDotNetPanelOp(siteId, onBusyChange);
+  const { busy, mountedRef, beginOp } = useExecPanelOp(siteId, onBusyChange);
   const [mode, setMode] = useState<'memory' | 'disk'>('memory');
   const [diskPath, setDiskPath] = useState('');
   const [bundleB64, setBundleB64] = useState('');

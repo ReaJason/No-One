@@ -39,8 +39,8 @@ import type {
   DotNetExecEnvelope,
   DotNetExecParentKind,
 } from '@/types';
+import { useExecPanelOp } from '@/hooks/useExecPanelOp';
 import type { DotNetExecConfirmState } from './DotNetExecConfirmDialog';
-import { useDotNetPanelOp } from './useDotNetPanelOp';
 
 export interface AssemblyPrefill {
   nonce: number;
@@ -84,7 +84,7 @@ export const DotNetAssemblyPanel: React.FC<Props> = ({
   prefill,
 }) => {
   const { t, locale } = useI18n();
-  const { busy, mountedRef, beginOp } = useDotNetPanelOp(siteId, onBusyChange);
+  const { busy, mountedRef, beginOp } = useExecPanelOp(siteId, onBusyChange);
   const [dragActive, setDragActive] = useState(false);
   const [encoding, setEncoding] = useState<'b64' | 'hex'>('b64');
   const [payload, setPayload] = useState('');

@@ -15,6 +15,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
+import { useExecPanelOp } from '@/hooks/useExecPanelOp';
 import { type I18nKey, useI18n } from '@/lib/i18n';
 import { bytesToBase64, type JavaTargetEnv } from '@/lib/java/javaExecHelpers';
 import { checkPEArchMismatch, parsePEHeader, type PEHeaderInfo } from '@/lib/peParser';
@@ -82,7 +83,7 @@ export const JavaExecNativePanel: React.FC<Props> = ({
   prefill,
 }) => {
   const { t, locale } = useI18n();
-  const [busy, setBusy] = useState(false);
+  const { busy, mountedRef, beginOp } = useExecPanelOp(siteId, onBusyChange);
   const [helperVerifyResult, setHelperVerifyResult] = useState<Record<string, unknown> | null>(
     null
   );
@@ -128,27 +129,10 @@ export const JavaExecNativePanel: React.FC<Props> = ({
   const peFileInputRef = useRef<HTMLInputElement | null>(null);
   const scFileInputRef = useRef<HTMLInputElement | null>(null);
   const bofFileInputRef = useRef<HTMLInputElement | null>(null);
-  const mountedRef = useRef(true);
-  const siteGenRef = useRef(0);
-  const reqSeqRef = useRef(0);
-  const activeOpsRef = useRef(0);
-  const onBusyChangeRef = useRef(onBusyChange);
-  onBusyChangeRef.current = onBusyChange;
 
   const controlsDisabled = offlineCachedMode || busy;
 
   useEffect(() => {
-    if (mountedRef.current) {
-      onBusyChangeRef.current?.(busy);
-    }
-  }, [busy]);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    siteGenRef.current += 1;
-    reqSeqRef.current += 1;
-    activeOpsRef.current = 0;
-    setBusy(false);
     setHelperVerifyResult(null);
     setHelperOut(null);
     setScPayloadPath('');
@@ -164,13 +148,6 @@ export const JavaExecNativePanel: React.FC<Props> = ({
     osEditedRef.current = false;
     archEditedRef.current = false;
     bitsEditedRef.current = false;
-    return () => {
-      mountedRef.current = false;
-      siteGenRef.current += 1;
-      reqSeqRef.current += 1;
-      activeOpsRef.current = 0;
-      onBusyChangeRef.current?.(false);
-    };
   }, [siteId]);
 
   useEffect(() => {
@@ -200,25 +177,6 @@ export const JavaExecNativePanel: React.FC<Props> = ({
       if (prefill.argText !== undefined) setPeArgText(prefill.argText);
     }
   }, [prefill]);
-
-  const beginOp = useCallback(() => {
-    const gen = siteGenRef.current;
-    const seq = ++reqSeqRef.current;
-    activeOpsRef.current += 1;
-    if (activeOpsRef.current === 1 && mountedRef.current) {
-      setBusy(true);
-    }
-    return {
-      isCurrent: () =>
-        mountedRef.current && siteGenRef.current === gen && reqSeqRef.current === seq,
-      end: () => {
-        activeOpsRef.current = Math.max(0, activeOpsRef.current - 1);
-        if (activeOpsRef.current === 0 && mountedRef.current) {
-          setBusy(false);
-        }
-      },
-    };
-  }, []);
 
   useEffect(() => {
     if (targetEnv.osFamily && !osEditedRef.current) setDeclOS(targetEnv.osFamily);

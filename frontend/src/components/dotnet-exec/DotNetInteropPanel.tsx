@@ -15,8 +15,8 @@ import { copyText } from '@/lib/clipboard';
 import { asString } from '@/lib/dotnet/dotnetExecHelpers';
 import { useI18n } from '@/lib/i18n';
 import type { DotNetExecEnvelope, DotNetInteropArgSpec } from '@/types';
+import { useExecPanelOp } from '@/hooks/useExecPanelOp';
 import type { DotNetExecConfirmState } from './DotNetExecConfirmDialog';
-import { useDotNetPanelOp } from './useDotNetPanelOp';
 
 interface Props {
   siteId: string;
@@ -68,7 +68,7 @@ export const DotNetInteropPanel: React.FC<Props> = ({
   onInitialActionHandled,
 }) => {
   const { t, locale } = useI18n();
-  const { busy, beginOp } = useDotNetPanelOp(siteId, onBusyChange);
+  const { busy, beginOp } = useExecPanelOp(siteId, onBusyChange);
 
   const [library, setLibrary] = useState('libc.so.6');
   const [libId, setLibId] = useState('');

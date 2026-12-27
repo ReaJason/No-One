@@ -1,4 +1,19 @@
 import type { SysInfoSnapshotData } from '../../components/diagnostics/formatters';
+import {
+  asString,
+  asStringArray,
+  bytesToBase64,
+  formatParamsForEditor,
+  normalizeArch,
+  normalizeBitness,
+  normalizeOsFamily,
+  parseExecIdList,
+  parseExecParams,
+  parseExecQueryParams,
+  type NormalizedArch,
+  type NormalizedBitness,
+  type NormalizedOsFamily,
+} from '../execHelpers.ts';
 import type {
   JavaExecHistoryEntry,
   JavaExecPanelId,
@@ -8,6 +23,8 @@ import type {
   JavaSnippetCompiledClass,
   Site,
 } from '../../types';
+
+export { bytesToBase64 };
 
 export const JAVA_EXEC_PANELS: readonly JavaExecPanelId[] = ['code', 'jar', 'native'];
 
@@ -22,10 +39,10 @@ export interface JavaTargetEnv {
   javaVersion: string;
   recommendedTargetRelease: number;
   osName: string;
-  osFamily: '' | 'darwin' | 'windows' | 'linux';
+  osFamily: NormalizedOsFamily;
   osArch: string;
-  normalizedArch: '' | 'aarch64' | 'x86_64' | 'x86';
-  bits: '' | '64' | '32';
+  normalizedArch: NormalizedArch;
+  bits: NormalizedBitness;
   tempDir: string;
   workDir: string;
 }
@@ -58,37 +75,15 @@ export function deriveJavaTargetEnvFromDiagnostics(
   const recommendedTargetRelease = parseJavaMajorRelease(javaVersion, snap?.runtime?.major);
 
   const osName = snap?.host?.os_name?.trim() || capRt?.os?.trim() || '';
-  const osLower = (snap?.host?.os_family || osName).toLowerCase();
-  let osFamily: JavaTargetEnv['osFamily'] = '';
-  if (osLower.includes('mac') || osLower.includes('darwin') || osLower.includes('os x')) {
-    osFamily = 'darwin';
-  } else if (osLower.includes('win')) {
-    osFamily = 'windows';
-  } else if (osLower.includes('linux')) {
-    osFamily = 'linux';
-  }
+  const osFamily = normalizeOsFamily(snap?.host?.os_family || osName);
 
   const osArch = snap?.host?.arch?.trim() || capRt?.arch?.trim() || '';
-  const archLower = osArch.toLowerCase();
-  let normalizedArch: JavaTargetEnv['normalizedArch'] = '';
-  if (archLower.includes('arm64') || archLower.includes('aarch64')) {
-    normalizedArch = 'aarch64';
-  } else if (archLower.includes('64') || archLower.includes('amd64')) {
-    normalizedArch = 'x86_64';
-  } else if (archLower.includes('86')) {
-    normalizedArch = 'x86';
-  }
+  const normalizedArch = normalizeArch(osArch);
 
-  let bits: JavaTargetEnv['bits'] = '';
-  if (snap?.runtime?.bitness === 64) {
-    bits = '64';
-  } else if (snap?.runtime?.bitness === 32) {
-    bits = '32';
-  } else if (normalizedArch === 'aarch64' || normalizedArch === 'x86_64') {
-    bits = '64';
-  } else if (normalizedArch === 'x86') {
-    bits = '32';
-  }
+  const bits = normalizeBitness({
+    runtimeBitness: snap?.runtime?.bitness,
+    normalizedArch,
+  });
 
   return {
     javaVersion,
@@ -135,11 +130,7 @@ export function parseJavaExecQueryParams(search: string): {
   panel: JavaExecPanelId;
   action?: string;
 } {
-  const params = new URLSearchParams(search);
-  const { panel, subAction } = normalizeJavaExecPanel(params.get('panel'));
-  const rawAction = params.get('action')?.trim();
-  const action = rawAction || subAction;
-  return action ? { panel, action } : { panel };
+  return parseExecQueryParams(search, normalizeJavaExecPanel);
 }
 
 export interface ResolvedJavaExecInitialAction {
@@ -256,15 +247,6 @@ export function detectDroppedCodeFileKind(
   return 'source';
 }
 
-export function bytesToBase64(bytes: Uint8Array): string {
-  let bin = '';
-  const chunk = 8192;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin);
-}
-
 export function decodeBase64Header(b64: string): ClassHeaderInfo | null {
   const clean = b64.replace(/\s+/g, '');
   if (clean.length < 12) return null;
@@ -303,27 +285,7 @@ export interface JavaExecUiParentState {
 }
 
 export function parseJarIdList(raw: string, existing?: readonly string[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  const pushToken = (tok: string) => {
-    const trimmed = tok.trim();
-    if (!trimmed || seen.has(trimmed)) return;
-    seen.add(trimmed);
-    out.push(trimmed);
-  };
-  if (existing) {
-    for (const item of existing) {
-      for (const tok of item.split(/[,\r\n]+/)) {
-        pushToken(tok);
-      }
-    }
-  }
-  if (raw.trim()) {
-    for (const tok of raw.split(/[,\r\n]+/)) {
-      pushToken(tok);
-    }
-  }
-  return out;
+  return parseExecIdList(raw, existing);
 }
 
 export function buildJavaExecParentSpec(input: {
@@ -433,39 +395,7 @@ export function parseJavaExecParams(raw: string): {
   params: Record<string, string>;
   error?: string;
 } {
-  const trimmed = raw.trim();
-  if (!trimmed) return { params: {} };
-  if (trimmed.startsWith('{')) {
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { params: {}, error: 'invalid_json_object' };
-      }
-      const out: Record<string, string> = {};
-      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-        if (!k.trim()) continue;
-        if (v === null || v === undefined) {
-          out[k] = '';
-        } else if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
-          out[k] = String(v);
-        } else {
-          out[k] = JSON.stringify(v);
-        }
-      }
-      return { params: out };
-    } catch {
-      return { params: {}, error: 'invalid_json' };
-    }
-  }
-  const out: Record<string, string> = {};
-  for (const line of raw.split(/\r?\n/)) {
-    const clean = line.trim();
-    if (!clean) continue;
-    const eq = clean.indexOf('=');
-    if (eq <= 0) continue;
-    out[clean.slice(0, eq).trim()] = clean.slice(eq + 1).trim();
-  }
-  return { params: out };
+  return parseExecParams(raw);
 }
 
 export function buildJarCallTemplate(className: string, methodName?: string): string {
@@ -607,24 +537,6 @@ export type JavaExecHistoryRefill =
       exportName: string;
       argText: string;
     };
-
-function asString(value: unknown): string {
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  return '';
-}
-
-function asStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.map((v) => asString(v)).filter((v) => v.length > 0);
-}
-
-function formatParamsForEditor(raw: unknown): string {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return '';
-  const entries = Object.entries(raw as Record<string, unknown>);
-  if (entries.length === 0) return '';
-  return entries.map(([k, v]) => `${k}=${asString(v)}`).join('\n');
-}
 
 export function mapHistoryEntryToRefill(
   entry: Pick<JavaExecHistoryEntry, 'panel' | 'action' | 'request'> | null | undefined

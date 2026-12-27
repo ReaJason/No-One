@@ -1,12 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-export interface DotNetPanelOpGuard {
+export interface ExecPanelOpGuard {
   isCurrent: () => boolean;
   isAlive: () => boolean;
   end: () => void;
 }
 
-export function useDotNetPanelOp(siteId: string, onBusyChange?: (busy: boolean) => void) {
+export interface UseExecPanelOpOptions {
+  onIdle?: () => void;
+}
+
+export function useExecPanelOp(
+  siteId: string,
+  onBusyChange?: (busy: boolean) => void,
+  options?: UseExecPanelOpOptions
+) {
   const [busy, setBusy] = useState(false);
   const mountedRef = useRef(true);
   const siteGenRef = useRef(0);
@@ -14,10 +22,15 @@ export function useDotNetPanelOp(siteId: string, onBusyChange?: (busy: boolean) 
   const activeOpsRef = useRef(0);
   const onBusyChangeRef = useRef(onBusyChange);
   onBusyChangeRef.current = onBusyChange;
+  const onIdleRef = useRef(options?.onIdle);
+  onIdleRef.current = options?.onIdle;
 
   useEffect(() => {
     mountedRef.current = true;
     siteGenRef.current += 1;
+    reqSeqRef.current += 1;
+    activeOpsRef.current = 0;
+    setBusy(false);
     return () => {
       mountedRef.current = false;
       siteGenRef.current += 1;
@@ -27,7 +40,7 @@ export function useDotNetPanelOp(siteId: string, onBusyChange?: (busy: boolean) 
     };
   }, [siteId]);
 
-  const beginOp = useCallback((): DotNetPanelOpGuard => {
+  const beginOp = useCallback((): ExecPanelOpGuard => {
     const gen = siteGenRef.current;
     const seq = ++reqSeqRef.current;
     activeOpsRef.current += 1;
@@ -43,6 +56,7 @@ export function useDotNetPanelOp(siteId: string, onBusyChange?: (busy: boolean) 
         activeOpsRef.current = Math.max(0, activeOpsRef.current - 1);
         if (activeOpsRef.current === 0 && mountedRef.current) {
           setBusy(false);
+          onIdleRef.current?.();
           onBusyChangeRef.current?.(false);
         }
       },
