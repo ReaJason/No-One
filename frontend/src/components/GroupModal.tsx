@@ -51,6 +51,7 @@ export const GroupModal: React.FC<Props> = ({
   const [error, setError] = useState('');
   const savingRef = useRef(false);
   const sessionSeqRef = useRef(0);
+  const nameInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     sessionSeqRef.current++;
@@ -164,7 +165,7 @@ export const GroupModal: React.FC<Props> = ({
         onOpenChange(next);
       }}
     >
-      <DialogContent className="sm:max-w-md" data-testid="group-modal">
+      <DialogContent initialFocus={nameInputRef} className="sm:max-w-md" data-testid="group-modal">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <HugeiconsIcon
@@ -190,10 +191,10 @@ export const GroupModal: React.FC<Props> = ({
             <Field>
               <FieldLabel htmlFor="group-name-input">{t('groups.name_label')}</FieldLabel>
               <Input
+                ref={nameInputRef}
                 id="group-name-input"
                 size="sm"
                 data-testid="group-name-input"
-                autoFocus
                 maxLength={80}
                 value={name}
                 onChange={(e) => setName(e.target.value)}

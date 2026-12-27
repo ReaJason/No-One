@@ -191,11 +191,11 @@
   --measure-narrow: 52ch;
   --measure-settings: 42rem;
   --prose-weight: 450;
-  --control-h-xs: 24px;
-  --control-h-sm: 28px;
-  --control-h-md: 32px;
-  --control-h-lg: 36px;
-  --header-h: 48px;
+  --control-h-xs: 1.5rem;
+  --control-h-sm: 1.75rem;
+  --control-h-md: 2rem;
+  --control-h-lg: 2.25rem;
+  --header-h: 3rem;
   --table-header-h: var(--sp-10);
   --table-header-h-compact: var(--sp-8);
   --z-sticky: 10;

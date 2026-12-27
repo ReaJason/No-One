@@ -28,14 +28,19 @@ function makeSite(overrides: Partial<Site> = {}): Site {
 
 test('getEligibleSiteTabs indexes all 12 tabs for Java and filters by runtime', () => {
   const javaTabs = getEligibleSiteTabs(makeSite({ runtime: 'java' }));
-  assert.deepEqual(javaTabs, [...SITE_WORKSPACE_TAB_ORDER]);
+  assert.equal(javaTabs.includes('dotnet_exec'), false);
   assert.equal(javaTabs.length, 12);
+  assert.deepEqual(
+    javaTabs,
+    SITE_WORKSPACE_TAB_ORDER.filter((tab) => tab !== 'dotnet_exec')
+  );
 
   const dotnetTabs = getEligibleSiteTabs(makeSite({ runtime: 'dotnet' }));
   assert.equal(dotnetTabs.includes('container'), true);
+  assert.equal(dotnetTabs.includes('dotnet_exec'), true);
   assert.equal(dotnetTabs.includes('java_exec'), false);
   assert.equal(dotnetTabs.includes('java_inspector'), false);
-  assert.equal(dotnetTabs.length, 10);
+  assert.equal(dotnetTabs.length, 11);
 
   const phpTabs = getEligibleSiteTabs(makeSite({ runtime: 'php' }));
   assert.equal(phpTabs.includes('portscan'), true);
@@ -68,6 +73,14 @@ test('matchesSiteToolQuery matches localized labels and canonical tool names', (
     true
   );
   assert.equal(matchesSiteToolQuery('java_exec', 'Code Exec', 'Open Java Exec', 'Java Exec'), true);
+  assert.equal(
+    matchesSiteToolQuery('dotnet_exec', '.NET Code Exec', 'Open .NET Code Exec', 'roslyn'),
+    true
+  );
+  assert.equal(
+    matchesSiteToolQuery('dotnet_exec', '.NET Code Exec', 'Open .NET Code Exec', 'dotnet exec'),
+    true
+  );
   assert.equal(
     matchesSiteToolQuery('portscan', 'Risk Port Scan', 'Open Risk Port Scan', 'Port Scan'),
     true

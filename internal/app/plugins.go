@@ -21,6 +21,7 @@ import (
 	"noone/internal/desktopscreenshot"
 	"noone/internal/diag"
 	"noone/internal/dotnetcontainer"
+	"noone/internal/dotnetexec"
 	"noone/internal/fsmanager"
 	"noone/internal/httpdownload"
 	"noone/internal/httprepeater"
@@ -74,6 +75,11 @@ func builtinPluginVersion(pluginID string) (string, error) {
 		return dotnetcontainer.PluginVer, nil
 	case assets.PluginIDDotNetConfigAudit:
 		return "1.0.0", nil
+	case dotnetexec.AssemblyPluginID,
+		dotnetexec.SnippetPluginID,
+		dotnetexec.InteropPluginID,
+		dotnetexec.BundlePluginID:
+		return dotnetexec.PluginVersion, nil
 	case javainspector.PluginID:
 		return javainspector.PluginVer, nil
 	case assets.PluginIDArchivePack:
@@ -346,6 +352,10 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		{dotnetcontainer.PluginID, dotnetcontainer.PluginVer, "Layered .NET IIS, ASP.NET Core, and MVC container component inspector and runtime remover"},
 		{assets.PluginIDDotNetConfigAudit, "1.0.0", "Pure-managed .NET configuration, ProtectedConfiguration, machineKey, IDataProtection KeyRing, IIS app pool, and cloud/K8s posture audit"},
 		{assets.PluginIDLinuxPrivAudit, linuxaudit.PluginVer, "Inspect Linux process capabilities, sensitive mounts, container sockets, SUID/sudoers, Kubernetes RBAC, and cloud IMDS endpoints"},
+		{dotnetexec.AssemblyPluginID, dotnetexec.PluginVersion, "In-memory .NET assembly inspector, reflection invoker, and Main entry executor with collectible net8 ALC isolation"},
+		{dotnetexec.SnippetPluginID, dotnetexec.PluginVersion, "Dynamic C# snippet compiler and executor using CodeDom on net35/net45 or staged Roslyn compiler pack on net8"},
+		{dotnetexec.InteropPluginID, dotnetexec.PluginVersion, "DynamicMethod EmitCalli native library interop, unmanaged memory manager, and shared tools:interop lease bridge"},
+		{dotnetexec.BundlePluginID, dotnetexec.PluginVersion, "Disk and in-memory .dll/.zip/.nupkg bundle loader, inspector, and cross-plugin resolver"},
 		{javainspector.PluginID, javainspector.PluginVer, "Java runtime inspector for threads, bounded object graph search, classes & bytecode, heap diagnostics, and classloader hierarchy"},
 		{assets.PluginIDArchivePack, ArchivePackPluginVer, "Compress, list, and safely extract ZIP archives across Java, PHP, .NET, and Node.js"},
 		{assets.PluginIDDesktopScreenshot, desktopscreenshot.PluginVer, "Probe target graphical sessions and capture desktop PNG screenshots on Java and Windows .NET"},
@@ -672,10 +682,13 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 	}
 	s.mu.Unlock()
 
+	s.unpinDotNetExecPluginBeforeUnload(reqCtx, pc, pid)
+
 	unloadStarted := time.Now()
 	resp, err := pc.PluginUnload(reqCtx, pid)
 	unloadDurMS := time.Since(unloadStarted).Milliseconds()
 	if err == nil {
+		s.resetDotNetExecStateOnUnload(site.ID, pid)
 		if pid == dbmanager.PluginID || pid == "*" {
 			s.cleanupSiteDatabaseLocal(site.ID)
 		}
@@ -796,6 +809,8 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 			case assets.PluginIDDotNetNativeLoader:
 				delete(cached.dotnetPayloads, assets.PluginIDDotNetNativeLoader)
 				delete(cached.dotnetPayloads, assets.PluginIDDotNetNativeHelper)
+			case dotnetexec.AssemblyPluginID, dotnetexec.SnippetPluginID, dotnetexec.InteropPluginID, dotnetexec.BundlePluginID:
+				delete(cached.dotnetPayloads, pid)
 			case assets.PluginIDBytecodeLoader, javainspector.PluginID, assets.PluginIDMemoryDump:
 				// Handled above with conditional empty-host reclamation.
 			default:

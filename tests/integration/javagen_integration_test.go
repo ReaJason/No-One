@@ -24,8 +24,6 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	_ "noone/internal/sqlitedb"
-
 	"noone/internal/app"
 	"noone/internal/assets"
 	"noone/internal/comm/carrier"
@@ -34,6 +32,7 @@ import (
 	"noone/internal/javagen"
 	"noone/internal/mcpserver"
 	"noone/internal/scriptgen"
+	_ "noone/internal/sqlitedb"
 	"noone/internal/webapi"
 )
 

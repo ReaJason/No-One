@@ -334,6 +334,22 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/dotnet-native/probe":                        {http.MethodPost, "/api/sites/missing-site/dotnet-native/probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/dotnet-native/shellcode":                    {http.MethodPost, "/api/sites/missing-site/dotnet-native/shellcode", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/dotnet-native/pe":                           {http.MethodPost, "/api/sites/missing-site/dotnet-native/pe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/dotnet-exec/status":                          {http.MethodGet, "/api/sites/missing-site/dotnet-exec/status", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/dotnet-exec/assembly/inspect":               {http.MethodPost, "/api/sites/missing-site/dotnet-exec/assembly/inspect", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/dotnet-exec/assembly/invoke":                {http.MethodPost, "/api/sites/missing-site/dotnet-exec/assembly/invoke", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/dotnet-exec/snippet/compile":                {http.MethodPost, "/api/sites/missing-site/dotnet-exec/snippet/compile", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/dotnet-exec/snippet/run":                    {http.MethodPost, "/api/sites/missing-site/dotnet-exec/snippet/run", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/dotnet-exec/compiler/status":                {http.MethodPost, "/api/sites/missing-site/dotnet-exec/compiler/status", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/dotnet-exec/compiler/install":               {http.MethodPost, "/api/sites/missing-site/dotnet-exec/compiler/install", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/dotnet-exec/interop/inspect":                {http.MethodPost, "/api/sites/missing-site/dotnet-exec/interop/inspect", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/dotnet-exec/interop/runtime":                {http.MethodPost, "/api/sites/missing-site/dotnet-exec/interop/runtime", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/dotnet-exec/interop/native":                 {http.MethodPost, "/api/sites/missing-site/dotnet-exec/interop/native", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/dotnet-exec/bundle/load":                    {http.MethodPost, "/api/sites/missing-site/dotnet-exec/bundle/load", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/dotnet-exec/bundle/inspect":                 {http.MethodPost, "/api/sites/missing-site/dotnet-exec/bundle/inspect", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/dotnet-exec/bundle/invoke":                  {http.MethodPost, "/api/sites/missing-site/dotnet-exec/bundle/invoke", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/dotnet-exec/bundle/unload":                  {http.MethodPost, "/api/sites/missing-site/dotnet-exec/bundle/unload", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/dotnet-exec/history":                         {http.MethodGet, "/api/sites/missing-site/dotnet-exec/history", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/dotnet-exec/artifacts/{artifactId}":          {http.MethodGet, "/api/sites/missing-site/dotnet-exec/artifacts/missing-art", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/java-inspector/probe":                       {http.MethodPost, "/api/sites/missing-site/java-inspector/probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-inspector/threads":                     {http.MethodPost, "/api/sites/missing-site/java-inspector/threads", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-inspector/threads/interrupt":           {http.MethodPost, "/api/sites/missing-site/java-inspector/threads/interrupt", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
@@ -1020,6 +1036,45 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/dotnet-native/pe": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-native/pe", []byte(`{"payload_path":"/tmp/missing.exe"}`), "application/json")
 		},
+		"POST /api/sites/{id}/dotnet-exec/assembly/inspect": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-exec/assembly/inspect", []byte(`{"action":"list_handles"}`), "application/json")
+		},
+		"POST /api/sites/{id}/dotnet-exec/assembly/invoke": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-exec/assembly/invoke", []byte(`{"action":"invoke","asm_id":"missing"}`), "application/json")
+		},
+		"POST /api/sites/{id}/dotnet-exec/snippet/compile": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-exec/snippet/compile", []byte(`{"mode":"body","body":"return 1;"}`), "application/json")
+		},
+		"POST /api/sites/{id}/dotnet-exec/snippet/run": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-exec/snippet/run", []byte(`{"mode":"body","body":"return 1;"}`), "application/json")
+		},
+		"POST /api/sites/{id}/dotnet-exec/compiler/status": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-exec/compiler/status", []byte(`{"action":"status"}`), "application/json")
+		},
+		"POST /api/sites/{id}/dotnet-exec/compiler/install": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-exec/compiler/install", []byte(`{"action":"install"}`), "application/json")
+		},
+		"POST /api/sites/{id}/dotnet-exec/interop/inspect": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-exec/interop/inspect", []byte(`{"action":"status"}`), "application/json")
+		},
+		"POST /api/sites/{id}/dotnet-exec/interop/runtime": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-exec/interop/runtime", []byte(`{"action":"status"}`), "application/json")
+		},
+		"POST /api/sites/{id}/dotnet-exec/interop/native": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-exec/interop/native", []byte(`{"action":"list_handles"}`), "application/json")
+		},
+		"POST /api/sites/{id}/dotnet-exec/bundle/load": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-exec/bundle/load", []byte(`{"mode":"disk","path":"/tmp/missing.zip"}`), "application/json")
+		},
+		"POST /api/sites/{id}/dotnet-exec/bundle/inspect": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-exec/bundle/inspect", []byte(`{"action":"list_bundles"}`), "application/json")
+		},
+		"POST /api/sites/{id}/dotnet-exec/bundle/invoke": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-exec/bundle/invoke", []byte(`{"action":"invoke","bundle_id":"bnd_missing"}`), "application/json")
+		},
+		"POST /api/sites/{id}/dotnet-exec/bundle/unload": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-exec/bundle/unload", []byte(`{"bundle_id":"bnd_missing"}`), "application/json")
+		},
 		"POST /api/sites/{id}/java-inspector/probe": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-inspector/probe", []byte(`{}`), "application/json")
 		},
@@ -1541,6 +1596,19 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/dotnet-native/probe",
 		"POST /api/sites/{id}/dotnet-native/shellcode",
 		"POST /api/sites/{id}/dotnet-native/pe",
+		"POST /api/sites/{id}/dotnet-exec/assembly/inspect",
+		"POST /api/sites/{id}/dotnet-exec/assembly/invoke",
+		"POST /api/sites/{id}/dotnet-exec/snippet/compile",
+		"POST /api/sites/{id}/dotnet-exec/snippet/run",
+		"POST /api/sites/{id}/dotnet-exec/compiler/status",
+		"POST /api/sites/{id}/dotnet-exec/compiler/install",
+		"POST /api/sites/{id}/dotnet-exec/interop/inspect",
+		"POST /api/sites/{id}/dotnet-exec/interop/runtime",
+		"POST /api/sites/{id}/dotnet-exec/interop/native",
+		"POST /api/sites/{id}/dotnet-exec/bundle/load",
+		"POST /api/sites/{id}/dotnet-exec/bundle/inspect",
+		"POST /api/sites/{id}/dotnet-exec/bundle/invoke",
+		"POST /api/sites/{id}/dotnet-exec/bundle/unload",
 		"POST /api/sites/{id}/java-inspector/probe",
 		"POST /api/sites/{id}/java-inspector/threads",
 		"POST /api/sites/{id}/java-inspector/threads/interrupt",

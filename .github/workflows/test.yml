@@ -307,17 +307,6 @@ jobs:
           print(out.strip())
           PY
 
-      - name: Gofmt
-        if: runner.os == 'Linux' && matrix.part == ''
-        shell: bash
-        run: |
-          out="$(gofmt -l $(git ls-files '*.go'))"
-          if [ -n "$out" ]; then
-            echo "Unformatted Go files (run: gofmt -w \$(git ls-files '*.go')):"
-            echo "$out"
-            exit 1
-          fi
-
       - name: Shell script syntax check
         if: runner.os == 'Linux' && matrix.part == ''
         shell: bash
@@ -346,6 +335,25 @@ jobs:
         with:
           version: v2.16.0
           args: ./...
+
+      - name: Golangci-lint (fmt)
+        if: runner.os == 'Linux' && matrix.part == ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          fmt_diff=""
+          if ! fmt_diff="$(CGO_ENABLED=0 golangci-lint fmt --diff ./...)"; then
+            if [ -n "$fmt_diff" ]; then
+              echo "$fmt_diff"
+            fi
+            echo "Unformatted Go files detected (run: just fmt)." >&2
+            exit 1
+          fi
+          if [ -n "$fmt_diff" ]; then
+            echo "$fmt_diff"
+            echo "Unformatted Go files detected (run: just fmt)." >&2
+            exit 1
+          fi
 
       - name: Golangci-lint (interop)
         if: runner.os == 'Linux' && matrix.part == ''
@@ -717,6 +725,22 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
+      - name: Stage optional net8 Roslyn compiler pack for .NET E2E
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          for attempt in 1 2; do
+            if ./scripts/build-roslyn-pack.sh; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 2 ]; then
+              echo "::warning::build-roslyn-pack failed after 2 attempts; continuing without staged Roslyn pack"
+              exit 1
+            fi
+            echo "build-roslyn-pack failed (attempt $attempt); retrying in 15s..."
+            sleep 15
+          done
+
       - name: Install PHP CLI and sqlite3 (Linux)
         run: |
           sudo apt-get update
@@ -750,6 +774,7 @@ jobs:
             tests/database.spec.ts \
             tests/desktop-screenshot.spec.ts \
             tests/dev-browser-entry.spec.ts \
+            tests/dotnet-code-exec.spec.ts \
             tests/dotnet-profiles.spec.ts \
             tests/dotnetgen-container.spec.ts \
             tests/feedback.spec.ts \

@@ -88,10 +88,32 @@ import type {
   DevBrowserSessionResult,
   DNSBulkResult,
   DNSQueryResult,
+  DotNetAssemblyData,
+  DotNetAssemblyInspectRequest,
+  DotNetAssemblyInvokeRequest,
+  DotNetBundleInspectRequest,
+  DotNetBundleInvokeRequest,
+  DotNetBundleLoadRequest,
+  DotNetBundleUnloadRequest,
+  DotNetCompilerManageRequest,
+  DotNetCompilerStatusData,
   DotNetContainerHistoryEntry,
   DotNetContainerSnapshotResponse,
+  DotNetExecEnvelope,
+  DotNetExecHistoryEntry,
+  DotNetExecStatusData,
   DotNetGenCatalog,
   DotNetGenOptions,
+  DotNetInteropInspectRequest,
+  DotNetInteropNativeRequest,
+  DotNetInteropRuntimeRequest,
+  DotNetNativePERequest,
+  DotNetNativeProbeRequest,
+  DotNetNativeShellcodeRequest,
+  DotNetSnippetCompileData,
+  DotNetSnippetCompileRequest,
+  DotNetSnippetRunData,
+  DotNetSnippetRunRequest,
   InspectDotNetContainerInput,
   RemoveDotNetComponentInput,
   DraftConnectionResult,
@@ -2222,6 +2244,186 @@ export const api = {
     const filename = match?.[1] || fallbackFilename;
     return saveBlobWithPicker(filename, blob, headers.get('content-type') || undefined);
   },
+
+  getDotNetExecStatus: (siteId: string, signal?: AbortSignal) =>
+    req<DotNetExecStatusData>(sitePath(siteId, '/dotnet-exec/status'), { signal }),
+  inspectDotNetAssembly: (
+    siteId: string,
+    body: DotNetAssemblyInspectRequest,
+    signal?: AbortSignal
+  ) =>
+    req<DotNetExecEnvelope<DotNetAssemblyData>>(sitePath(siteId, '/dotnet-exec/assembly/inspect'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  invokeDotNetAssembly: (siteId: string, body: DotNetAssemblyInvokeRequest, signal?: AbortSignal) =>
+    req<DotNetExecEnvelope<DotNetAssemblyData>>(sitePath(siteId, '/dotnet-exec/assembly/invoke'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  compileDotNetSnippet: (siteId: string, body: DotNetSnippetCompileRequest, signal?: AbortSignal) =>
+    req<DotNetExecEnvelope<DotNetSnippetCompileData>>(
+      sitePath(siteId, '/dotnet-exec/snippet/compile'),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal,
+      }
+    ),
+  runDotNetSnippet: (siteId: string, body: DotNetSnippetRunRequest, signal?: AbortSignal) =>
+    req<DotNetExecEnvelope<DotNetSnippetRunData>>(sitePath(siteId, '/dotnet-exec/snippet/run'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  getDotNetCompilerStatus: (siteId: string, signal?: AbortSignal) =>
+    req<DotNetExecEnvelope<DotNetCompilerStatusData>>(
+      sitePath(siteId, '/dotnet-exec/compiler/status'),
+      {
+        method: 'POST',
+        body: JSON.stringify({ action: 'status' }),
+        signal,
+      }
+    ),
+  manageDotNetCompiler: (siteId: string, body: DotNetCompilerManageRequest, signal?: AbortSignal) =>
+    req<DotNetExecEnvelope<DotNetCompilerStatusData>>(
+      sitePath(siteId, '/dotnet-exec/compiler/install'),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal,
+      }
+    ),
+  inspectDotNetInterop: (siteId: string, body: DotNetInteropInspectRequest, signal?: AbortSignal) =>
+    req<DotNetExecEnvelope<Record<string, unknown>>>(
+      sitePath(siteId, '/dotnet-exec/interop/inspect'),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal,
+      }
+    ),
+  manageDotNetInteropRuntime: (
+    siteId: string,
+    body: DotNetInteropRuntimeRequest,
+    signal?: AbortSignal
+  ) =>
+    req<DotNetExecEnvelope<Record<string, unknown>>>(
+      sitePath(siteId, '/dotnet-exec/interop/runtime'),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal,
+      }
+    ),
+  invokeDotNetInteropNative: (
+    siteId: string,
+    body: DotNetInteropNativeRequest,
+    signal?: AbortSignal
+  ) =>
+    req<DotNetExecEnvelope<Record<string, unknown>>>(
+      sitePath(siteId, '/dotnet-exec/interop/native'),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal,
+      }
+    ),
+  loadDotNetBundle: (siteId: string, body: DotNetBundleLoadRequest, signal?: AbortSignal) =>
+    req<DotNetExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/dotnet-exec/bundle/load'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  inspectDotNetBundle: (siteId: string, body: DotNetBundleInspectRequest, signal?: AbortSignal) =>
+    req<DotNetExecEnvelope<Record<string, unknown>>>(
+      sitePath(siteId, '/dotnet-exec/bundle/inspect'),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal,
+      }
+    ),
+  invokeDotNetBundle: (siteId: string, body: DotNetBundleInvokeRequest, signal?: AbortSignal) =>
+    req<DotNetExecEnvelope<Record<string, unknown>>>(
+      sitePath(siteId, '/dotnet-exec/bundle/invoke'),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal,
+      }
+    ),
+  unloadDotNetBundle: (siteId: string, body: DotNetBundleUnloadRequest, signal?: AbortSignal) =>
+    req<DotNetExecEnvelope<Record<string, unknown>>>(
+      sitePath(siteId, '/dotnet-exec/bundle/unload'),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal,
+      }
+    ),
+  listDotNetExecHistory: (
+    siteId: string,
+    options?: {
+      limit?: number;
+      panel?: string;
+      status?: string;
+      entryId?: string;
+      entry_id?: string;
+      includeResponse?: 'all' | 'latest' | 'none';
+    },
+    signal?: AbortSignal
+  ) => {
+    const params = new URLSearchParams();
+    if (options?.limit && options.limit > 0) params.set('limit', String(options.limit));
+    if (options?.panel && options.panel !== 'all') params.set('panel', options.panel);
+    if (options?.status && options.status !== 'all') params.set('status', options.status);
+    const entryId = options?.entryId ?? options?.entry_id;
+    if (entryId) params.set('entry_id', entryId);
+    if (options?.includeResponse) params.set('include_response', options.includeResponse);
+    const qs = params.toString();
+    return req<{ entries: DotNetExecHistoryEntry[] }>(
+      sitePath(siteId, `/dotnet-exec/history${qs ? `?${qs}` : ''}`),
+      signal ? { signal } : undefined
+    );
+  },
+  downloadDotNetExecArtifact: async (
+    siteId: string,
+    artifactId: string,
+    fallbackFilename: string
+  ): Promise<SaveFileResult> => {
+    const { blob, headers } = await reqBlobResponse(
+      sitePath(siteId, `/dotnet-exec/artifacts/${encodeURIComponent(artifactId)}`)
+    );
+    const disposition = headers.get('content-disposition') || '';
+    const match = disposition.match(/filename="?([^";]+)"?/i);
+    const filename = match?.[1] || fallbackFilename;
+    return saveBlobWithPicker(filename, blob, headers.get('content-type') || undefined);
+  },
+  probeDotNetNative: (siteId: string, body?: DotNetNativeProbeRequest, signal?: AbortSignal) =>
+    req<DotNetExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/dotnet-native/probe'), {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+      signal,
+    }),
+  executeDotNetNativeShellcode: (
+    siteId: string,
+    body: DotNetNativeShellcodeRequest,
+    signal?: AbortSignal
+  ) =>
+    req<DotNetExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/dotnet-native/shellcode'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  executeDotNetNativePE: (siteId: string, body: DotNetNativePERequest, signal?: AbortSignal) =>
+    req<DotNetExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/dotnet-native/pe'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
 
   probeJavaInspector: (siteId: string, signal?: AbortSignal) =>
     req<JavaInspectorEnvelope<JavaInspectorProbeData>>(sitePath(siteId, '/java-inspector/probe'), {

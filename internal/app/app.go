@@ -192,6 +192,40 @@ type javaExecState struct {
 	javaExecArtifacts map[string]map[string]*javaExecCachedArtifact
 }
 
+type dotNetExecSiteRuntime struct {
+	hostID             string
+	bootInstanceID     string
+	runtimeTier        string
+	hostTrack          string
+	hostCtxKnown       bool
+	hostCtx            bool
+	blobStage          bool
+	pluginPin          bool
+	roslynInstalled    bool
+	pinnedPlugins      map[string]bool
+	loadedBundles      map[string]bool
+	activeAssemblies   int
+	activeInteropHndls int
+	activeInteropLease int
+}
+
+type dotNetExecCachedArtifact struct {
+	ID           string
+	SiteID       string
+	CreatedAt    time.Time
+	ExpiresAt    time.Time
+	AssemblyName string
+	PrimaryType  string
+	SHA256       string
+	Bytes        []byte
+}
+
+type dotNetExecState struct {
+	dotNetExecMu        sync.Mutex
+	dotNetExecRuntimes  map[string]*dotNetExecSiteRuntime
+	dotNetExecArtifacts map[string]map[string]*dotNetExecCachedArtifact
+}
+
 type Service struct {
 	serviceConfig
 
@@ -210,6 +244,7 @@ type Service struct {
 	tunnelTopologyState
 	cidrScanState
 	javaExecState
+	dotNetExecState
 
 	ptyMu       sync.Mutex
 	ptySessions map[string]*ptySessionRuntime
@@ -926,6 +961,10 @@ func (s *Service) Close() error {
 	s.javaExecMu.Lock()
 	clear(s.javaExecArtifacts)
 	s.javaExecMu.Unlock()
+	s.dotNetExecMu.Lock()
+	clear(s.dotNetExecRuntimes)
+	clear(s.dotNetExecArtifacts)
+	s.dotNetExecMu.Unlock()
 
 	var err error
 	if s.store != nil {

@@ -111,6 +111,47 @@ public static class DotNetNativeHelperHarness
         return (Dictionary<string, object>)decodeMap.Invoke(null, new object[] { respPlain });
     }
 
+    private static string UploadBlob(
+        object connector,
+        MethodInfo handleFrame,
+        MethodInfo encodeMap,
+        MethodInfo decodeMap,
+        byte[] data,
+        string label)
+    {
+        byte[] sha = SHA256.HashData(data);
+        var beginResp = RoundTrip(connector, handleFrame, encodeMap, decodeMap, new Dictionary<string, object>
+        {
+            { "op", "blob_begin" },
+            { "total_size", data.Length },
+            { "sha256", sha }
+        });
+        Require(Equals(beginResp["status"], "ok"), label + " blob_begin failed: " + beginResp.GetValueOrDefault("error"));
+        string blobId = Convert.ToString(beginResp["blob_id"]);
+        int maxChunk = Convert.ToInt32(beginResp["max_chunk_bytes"]);
+        int chunkSize = Math.Min(maxChunk, 32768);
+        int offset = 0;
+        bool ready = false;
+        while (offset < data.Length)
+        {
+            int len = Math.Min(chunkSize, data.Length - offset);
+            byte[] chunk = new byte[len];
+            Buffer.BlockCopy(data, offset, chunk, 0, len);
+            var appResp = RoundTrip(connector, handleFrame, encodeMap, decodeMap, new Dictionary<string, object>
+            {
+                { "op", "blob_append" },
+                { "blob_id", blobId },
+                { "offset", offset },
+                { "chunk", chunk }
+            });
+            Require(Equals(appResp["status"], "ok"), label + " blob_append failed: " + appResp.GetValueOrDefault("error"));
+            offset += len;
+            ready = Convert.ToBoolean(appResp["ready"]);
+        }
+        Require(ready, label + " blob_append did not mark blob ready");
+        return blobId;
+    }
+
     private static void VerifyConnectorRuntimeAndPluginLifecycle(
         string connectorPath,
         string pluginPath,
@@ -184,6 +225,78 @@ public static class DotNetNativeHelperHarness
 
             string stagedHelperPath = Convert.ToString(data["helper_path"]);
             Require(File.Exists(stagedHelperPath), label + " staged helper missing: " + stagedHelperPath);
+
+            // Verify blob_stage (helper_blob_id + payload_blob_id) and in_process shellcode execution via connector hostCtx.
+            string helperBlobId = UploadBlob(connector, handleFrame, encodeMap, decodeMap, helperBin, label + " helper_blob");
+            byte[] ret42 = BuildExit42Shellcode(expectedHelperArch);
+            string payloadBlobId = UploadBlob(connector, handleFrame, encodeMap, decodeMap, ret42, label + " payload_blob");
+
+            var blobHelperExec = RoundTrip(connector, handleFrame, encodeMap, decodeMap, new Dictionary<string, object>
+            {
+                { "op", "plugin_exec" },
+                { "plugin_id", "dotnet.native_loader.helper" },
+                { "plugin_ver", "1.0.0" },
+                { "args", new Dictionary<string, object>
+                {
+                    { "action", Encoding.UTF8.GetBytes("exec_shellcode") },
+                    { "execution_mode", Encoding.UTF8.GetBytes("helper") },
+                    { "declared_os", Encoding.UTF8.GetBytes(expectedOs) },
+                    { "declared_arch", Encoding.UTF8.GetBytes(expectedHelperArch) },
+                    { "declared_bits", Encoding.UTF8.GetBytes(expectedBits) },
+                    { "allowed_roots", Encoding.UTF8.GetBytes(workRoot) },
+                    { "helper_blob_id", Encoding.UTF8.GetBytes(helperBlobId) },
+                    { "helper_sha256", Encoding.UTF8.GetBytes(helperSha) },
+                    { "payload_blob_id", Encoding.UTF8.GetBytes(payloadBlobId) }
+                } }
+            });
+            Require(Equals(blobHelperExec["status"], "ok"), label + " connector blob_stage helper shellcode failed");
+            var blobHelperData = (Dictionary<string, object>)blobHelperExec["data"];
+            Require(Equals(blobHelperData["ok"], "1") && Equals(blobHelperData["exit_code"], "42") && Equals(blobHelperData["execution_mode"], "helper"),
+                label + " blob_stage helper shellcode mismatch: " + blobHelperData.GetValueOrDefault("error_message"));
+
+            var unconfirmedInProc = RoundTrip(connector, handleFrame, encodeMap, decodeMap, new Dictionary<string, object>
+            {
+                { "op", "plugin_exec" },
+                { "plugin_id", "dotnet.native_loader.helper" },
+                { "plugin_ver", "1.0.0" },
+                { "args", new Dictionary<string, object>
+                {
+                    { "action", Encoding.UTF8.GetBytes("exec_shellcode") },
+                    { "execution_mode", Encoding.UTF8.GetBytes("in_process") },
+                    { "declared_os", Encoding.UTF8.GetBytes(expectedOs) },
+                    { "declared_arch", Encoding.UTF8.GetBytes(expectedHelperArch) },
+                    { "declared_bits", Encoding.UTF8.GetBytes(expectedBits) },
+                    { "payload", ret42 }
+                } }
+            });
+            Require(Equals(unconfirmedInProc["status"], "ok"), label + " unconfirmed in_process RPC failed");
+            var unconfData = (Dictionary<string, object>)unconfirmedInProc["data"];
+            Require(Equals(unconfData["ok"], "0") && Equals(unconfData["error_code"], "invalid_argument"),
+                label + " unconfirmed in_process expected invalid_argument");
+
+            string inProcBlobId = UploadBlob(connector, handleFrame, encodeMap, decodeMap, ret42, label + " inproc_blob");
+            var inProcExec = RoundTrip(connector, handleFrame, encodeMap, decodeMap, new Dictionary<string, object>
+            {
+                { "op", "plugin_exec" },
+                { "plugin_id", "dotnet.native_loader.helper" },
+                { "plugin_ver", "1.0.0" },
+                { "args", new Dictionary<string, object>
+                {
+                    { "action", Encoding.UTF8.GetBytes("exec_shellcode") },
+                    { "execution_mode", Encoding.UTF8.GetBytes("in_process") },
+                    { "confirm_in_process", Encoding.UTF8.GetBytes("1") },
+                    { "declared_os", Encoding.UTF8.GetBytes(expectedOs) },
+                    { "declared_arch", Encoding.UTF8.GetBytes(expectedHelperArch) },
+                    { "declared_bits", Encoding.UTF8.GetBytes(expectedBits) },
+                    { "payload_blob_id", Encoding.UTF8.GetBytes(inProcBlobId) }
+                } }
+            });
+            Require(Equals(inProcExec["status"], "ok"), label + " connector in_process shellcode failed");
+            var inProcData = (Dictionary<string, object>)inProcExec["data"];
+            bool darwinArm64MemProtect = expectedOs == "darwin" && expectedHelperArch == "aarch64"
+                && Equals(inProcData["ok"], "0") && Equals(inProcData["error_code"], "mem_protect");
+            Require(darwinArm64MemProtect || (Equals(inProcData["ok"], "1") && Equals(inProcData["execution_mode"], "in_process") && Equals(inProcData["exit_code"], "42")),
+                label + " in_process shellcode mismatch: " + inProcData.GetValueOrDefault("error_code") + " " + inProcData.GetValueOrDefault("error_message"));
 
             var unloadResp = RoundTrip(connector, handleFrame, encodeMap, decodeMap, new Dictionary<string, object>
             {
@@ -290,6 +403,34 @@ public static class DotNetNativeHelperHarness
             Require(Equals(okOut["ok"], "1") && Equals(okOut["exit_code"], "42") && Equals(okOut["crashed"], "0") && Equals(okOut["timed_out"], "0"),
                 label + " exit42 shellcode failed: ok=" + okOut.GetValueOrDefault("ok") + " exit=" + okOut.GetValueOrDefault("exit_code") + " err=" + okOut.GetValueOrDefault("error_message"));
 
+            // 6b. in_process shellcode requires confirm_in_process and returns exit_code=42 when confirmed
+            var noConfirmInProc = Exec(plugin, new Dictionary<string, object>
+            {
+                { "action", "exec_shellcode" },
+                { "execution_mode", "in_process" },
+                { "declared_os", expectedOs },
+                { "declared_arch", expectedArch },
+                { "declared_bits", expectedBits },
+                { "payload", ret42 }
+            });
+            Require(Equals(noConfirmInProc["ok"], "0") && Equals(noConfirmInProc["error_code"], "invalid_argument"),
+                label + " direct unconfirmed in_process expected invalid_argument");
+
+            var directInProc = Exec(plugin, new Dictionary<string, object>
+            {
+                { "action", "exec_shellcode" },
+                { "execution_mode", "in_process" },
+                { "confirm_in_process", "true" },
+                { "declared_os", expectedOs },
+                { "declared_arch", expectedArch },
+                { "declared_bits", expectedBits },
+                { "payload", ret42 }
+            });
+            bool directDarwinArm64MemProtect = expectedOs == "darwin" && expectedArch == "aarch64"
+                && Equals(directInProc["ok"], "0") && Equals(directInProc["error_code"], "mem_protect");
+            Require(directDarwinArm64MemProtect || (Equals(directInProc["ok"], "1") && Equals(directInProc["execution_mode"], "in_process") && Equals(directInProc["exit_code"], "42")),
+                label + " direct in_process shellcode failed: " + directInProc.GetValueOrDefault("error_code") + " " + directInProc.GetValueOrDefault("error_message"));
+
             // 7. Crashing shellcode sets crashed="1" without crashing host process
             byte[] crashCode = BuildCrashShellcode(expectedArch);
             var crashOut = Exec(plugin, new Dictionary<string, object>
@@ -320,7 +461,7 @@ public static class DotNetNativeHelperHarness
                 { "helper_bytes", helperBin },
                 { "helper_sha256", helperSha }
             });
-            Require(Equals(loopOut["ok"], "0") && Equals(loopOut["error_code"], "execution_timeout") && Equals(loopOut["timed_out"], "1"),
+            Require(Equals(loopOut["ok"], "0") && Equals(loopOut["error_code"], "timeout") && Equals(loopOut["timed_out"], "1"),
                 label + " infinite-loop timeout failed: code=" + loopOut.GetValueOrDefault("error_code"));
 
             // 9. 160 KiB combined output truncation (when shellcode write-loop exists for host OS/arch)

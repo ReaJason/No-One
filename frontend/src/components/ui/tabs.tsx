@@ -29,8 +29,8 @@ const tabsListVariants = cva(
         line: 'bg-transparent',
       },
       size: {
-        sm: 'group-data-horizontal/tabs:h-8',
-        default: 'group-data-horizontal/tabs:h-9',
+        sm: 'group-data-horizontal/tabs:min-h-(--control-h-md)',
+        default: 'group-data-horizontal/tabs:min-h-(--control-h-lg)',
       },
     },
     defaultVariants: {
@@ -41,12 +41,12 @@ const tabsListVariants = cva(
 );
 
 const tabsTriggerVariants = cva(
-  "relative inline-flex flex-1 items-center justify-center gap-1 rounded-sm border border-transparent py-0 font-medium whitespace-nowrap text-foreground/75 transition-colors focus-ring focus-visible:border-ring group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start group-data-vertical/tabs:py-1 hover:text-foreground disabled:pointer-events-none disabled:opacity-95 has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 aria-disabled:pointer-events-none aria-disabled:opacity-95 dark:text-foreground/75 dark:hover:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "relative inline-flex flex-1 items-center justify-center gap-1 rounded-sm border border-transparent font-medium whitespace-nowrap text-foreground/75 transition-colors focus-ring focus-visible:border-ring group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start group-data-vertical/tabs:py-1 hover:text-foreground disabled:pointer-events-none disabled:opacity-95 has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 aria-disabled:pointer-events-none aria-disabled:opacity-95 dark:text-foreground/75 dark:hover:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       size: {
-        sm: 'h-6 px-2 text-2xs',
-        default: 'h-7 px-3 text-xs',
+        sm: 'min-h-(--control-h-xs) px-2 text-2xs',
+        default: 'min-h-(--control-h-sm) px-3 py-1 text-xs',
       },
     },
     defaultVariants: {

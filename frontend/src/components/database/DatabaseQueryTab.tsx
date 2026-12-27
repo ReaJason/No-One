@@ -167,6 +167,7 @@ export const DatabaseQueryTab: React.FC<Props> = ({
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [saveName, setSaveName] = useState('');
   const [savingQuery, setSavingQuery] = useState(false);
+  const saveNameInputRef = useRef<HTMLInputElement>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -954,7 +955,11 @@ export const DatabaseQueryTab: React.FC<Props> = ({
 
       {/* Save Query Dialog */}
       <Dialog open={saveDialogOpen} onOpenChange={setSaveDialogOpen}>
-        <DialogContent className="sm:max-w-md" data-testid="db-save-query-dialog">
+        <DialogContent
+          initialFocus={saveNameInputRef}
+          className="sm:max-w-md"
+          data-testid="db-save-query-dialog"
+        >
           <DialogHeader>
             <DialogTitle>{t('db.save_query_title')}</DialogTitle>
           </DialogHeader>
@@ -962,9 +967,9 @@ export const DatabaseQueryTab: React.FC<Props> = ({
             <Field>
               <FieldLabel htmlFor="db-saved-query-name">{t('db.save_query_name')}</FieldLabel>
               <Input
+                ref={saveNameInputRef}
                 id="db-saved-query-name"
                 size="sm"
-                autoFocus
                 value={saveName}
                 onChange={(e) => setSaveName(e.target.value)}
                 placeholder={t('db.save_query_placeholder')}

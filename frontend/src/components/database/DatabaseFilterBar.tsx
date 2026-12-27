@@ -201,6 +201,7 @@ export const DatabaseFilterBar: React.FC<Props> = ({
                   placeholder={t('db.filter_value_placeholder')}
                   className="h-7 w-36 font-mono text-xs"
                   data-testid="db-filter-value-input"
+                  // oxlint-disable-next-line jsx-a11y/no-autofocus -- non-modal inline filter editor
                   autoFocus
                 />
               )}

@@ -191,3 +191,61 @@ func TestDiagPreservesAndSanitizesJavaSystemProperties(t *testing.T) {
 		t.Fatalf("BuildLLMCompactView len=%d err=%v", len(compact), err)
 	}
 }
+
+func TestDiagPreservesDotNetExtendedFields(t *testing.T) {
+	if DiagPluginVersion != "1.0.0" {
+		t.Fatalf("DiagPluginVersion = %q, want 1.0.0", DiagPluginVersion)
+	}
+	raw := []byte(`{
+		"runtime":{
+			"language":"dotnet",
+			"language_version":".NET 8.0.10",
+			"framework":"aspnet-core",
+			"sapi_or_host":"aspnet-core",
+			"details":{
+				"dotnet":{
+					"clr_version":"8.0.10",
+					"is_core":true,
+					"is_iis_hosted":false,
+					"is_aspnet_core":true,
+					"assembly_load_context_collectible":true,
+					"dynamic_code_supported":true,
+					"dynamic_code_compiled":true,
+					"codedom_available":false,
+					"shadow_copy_enabled":false
+				}
+			}
+		},
+		"host":{"hostname":"lnx-01","os_name":"Linux 6.1","arch":"amd64","libc_family":"musl\u0000"},
+		"capabilities":{"memory_resident":true,"collectible_plugin_loader":true},
+		"filesystem":{"path_separator":"/","mounts":[{"path":"/","total_bytes":1000,"free_bytes":500,"noexec":false},{"path":"/tmp","total_bytes":200,"free_bytes":100,"noexec":true}]},
+		"security_context":{"token_privileges":[],"token_privileges_known":false,"fully_trusted":true}
+	}`)
+	res, err := ParseAndValidateSysInfo(map[string][]byte{"data": raw}, ParseDiagOptions{Scope: ProbeScopeFull})
+	if err != nil {
+		t.Fatalf("ParseAndValidateSysInfo: %v", err)
+	}
+	snap := res.Snapshot
+	if snap.Host.LibcFamily == nil || *snap.Host.LibcFamily != "musl" {
+		t.Fatalf("host.libc_family = %v, want musl", snap.Host.LibcFamily)
+	}
+	dn := snap.Runtime.Details.DotNet
+	if dn.DynamicCodeSupported == nil || !*dn.DynamicCodeSupported {
+		t.Fatalf("dynamic_code_supported = %v, want true", dn.DynamicCodeSupported)
+	}
+	if dn.DynamicCodeCompiled == nil || !*dn.DynamicCodeCompiled {
+		t.Fatalf("dynamic_code_compiled = %v, want true", dn.DynamicCodeCompiled)
+	}
+	if dn.CodeDomAvailable == nil || *dn.CodeDomAvailable {
+		t.Fatalf("codedom_available = %v, want false", dn.CodeDomAvailable)
+	}
+	if dn.ShadowCopyEnabled == nil || *dn.ShadowCopyEnabled {
+		t.Fatalf("shadow_copy_enabled = %v, want false", dn.ShadowCopyEnabled)
+	}
+	if snap.SecurityContext == nil || snap.SecurityContext.FullyTrusted == nil || !*snap.SecurityContext.FullyTrusted {
+		t.Fatalf("security_context.fully_trusted = %v, want true", snap.SecurityContext)
+	}
+	if len(snap.Filesystem.Mounts) != 2 || snap.Filesystem.Mounts[0].NoExec == nil || *snap.Filesystem.Mounts[0].NoExec || snap.Filesystem.Mounts[1].NoExec == nil || !*snap.Filesystem.Mounts[1].NoExec {
+		t.Fatalf("mounts noexec mismatch: %+v", snap.Filesystem.Mounts)
+	}
+}

@@ -403,6 +403,21 @@ func (e *localMuxEndpointSession) PluginList(context.Context) (*session.PluginLi
 func (e *localMuxEndpointSession) PluginUnload(context.Context, string) (*session.PluginUnloadResponse, error) {
 	return nil, errors.New("unused")
 }
+func (e *localMuxEndpointSession) PluginPin(context.Context, string, bool) (*session.PluginPinResponse, error) {
+	return nil, errors.New("unused")
+}
+func (e *localMuxEndpointSession) BlobBegin(context.Context, session.BlobBeginRequest) (*session.BlobBeginResponse, error) {
+	return nil, errors.New("unused")
+}
+func (e *localMuxEndpointSession) BlobAppend(context.Context, session.BlobAppendRequest) (*session.BlobAppendResponse, error) {
+	return nil, errors.New("unused")
+}
+func (e *localMuxEndpointSession) BlobAbort(context.Context, string) (*session.BlobAbortResponse, error) {
+	return nil, errors.New("unused")
+}
+func (e *localMuxEndpointSession) UploadBlob(context.Context, []byte, []byte, int) (string, error) {
+	return "", errors.New("unused")
+}
 func (e *localMuxEndpointSession) OpenStream(ctx context.Context, target string, args map[string]any) (*mux.Stream, error) {
 	return e.client.OpenStream(ctx, target, args)
 }

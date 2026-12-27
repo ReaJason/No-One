@@ -25,6 +25,8 @@ func isPreExecutionRejectionStatus(code int) bool {
 		http.StatusNotFound,
 		http.StatusMethodNotAllowed,
 		http.StatusConflict,
+		http.StatusPreconditionFailed,
+		http.StatusRequestEntityTooLarge,
 		http.StatusUnprocessableEntity:
 		return true
 	default:

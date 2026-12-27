@@ -441,6 +441,9 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 	if sitePrivilegeConfigChanged(originalSite, *site) {
 		s.cleanupSitePrivilege(ctx, site.ID, "site_config_changed")
 	}
+	if site.Endpoint != originalSite.Endpoint || site.Runtime != originalSite.Runtime || nextSitePSKHex != "" {
+		s.cleanupSiteDotNetExecState(site.ID)
+	}
 	s.invalidateSiteCache(site.ID, true)
 	s.invalidateAffectedTopologyBranches(ctx, affected)
 	s.logActivity(ctx, actor, "site.update", site.ID, "", "allow", "ok")
@@ -519,6 +522,7 @@ func (s *Service) SetSitePSKHex(ctx context.Context, siteID, pskHex string) erro
 	s.mu.Lock()
 	delete(s.pluginClients, siteID)
 	s.mu.Unlock()
+	s.cleanupSiteDotNetExecState(siteID)
 	s.invalidateSiteCache(siteID, true)
 	s.invalidateAffectedTopologyBranches(ctx, affected)
 	return nil
@@ -604,6 +608,7 @@ func (s *Service) DeleteSite(ctx context.Context, siteID string) error {
 
 	s.cleanupSiteDatabase(ctx, site.ID)
 	s.cleanupSiteJavaExecArtifacts(site.ID)
+	s.cleanupSiteDotNetExecState(site.ID)
 
 	if site.ID != "" {
 		_ = os.RemoveAll(filepath.Join(s.workspaceDir, "exports", "database", site.ID))
@@ -1016,6 +1021,9 @@ func (s *Service) CheckConnectionWithOptions(ctx context.Context, actor Actor, s
 	_ = s.store.RecordSiteConnectionResult(context.Background(), resolved.Site.ID, resolved.Site.Endpoint, &now, "")
 	if capabilities != nil {
 		_ = s.store.UpdateSiteCapabilities(context.Background(), resolved.Site.ID, capabilities)
+		if strings.EqualFold(resolved.Site.Runtime, "dotnet") {
+			s.observeDotNetSiteCaps(resolved.Site.ID, capabilities)
+		}
 	}
 	s.notifySiteChanged(resolved.Site.ID)
 	s.logActivity(ctx, actor, "site.check_connection", resolved.Site.ID, "", "allow", "ok")

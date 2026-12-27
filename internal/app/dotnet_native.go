@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"strconv"
@@ -12,11 +13,14 @@ import (
 	"noone/internal/assets"
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/session"
+	"noone/internal/diag"
+	"noone/internal/dotnetexec"
 	"noone/internal/javaexec"
 	"noone/internal/store"
 )
 
 type DotNetNativeEnvelope struct {
+	EntryID       string              `json:"entry_id,omitempty"`
 	Panel         string              `json:"panel"`
 	Action        string              `json:"action"`
 	Source        string              `json:"source,omitempty"`
@@ -42,17 +46,18 @@ type DotNetNativeProbeInput struct {
 }
 
 type DotNetNativeShellcodeInput struct {
-	PayloadB64    string `json:"payload_b64,omitempty"`
-	PayloadHex    string `json:"payload_hex,omitempty"`
-	PayloadPath   string `json:"payload_path,omitempty"`
-	DeclaredOS    string `json:"declared_os"`
-	DeclaredArch  string `json:"declared_arch"`
-	DeclaredBits  string `json:"declared_bits"`
-	EntryOffset   int    `json:"entry_offset,omitempty"`
-	ArgText       string `json:"arg_text,omitempty"`
-	ExecutionMode string `json:"execution_mode,omitempty"` // only "helper" supported
-	StagingPath   string `json:"staging_path,omitempty"`
-	TimeoutMS     uint32 `json:"timeout_ms,omitempty"`
+	PayloadB64       string `json:"payload_b64,omitempty"`
+	PayloadHex       string `json:"payload_hex,omitempty"`
+	PayloadPath      string `json:"payload_path,omitempty"`
+	DeclaredOS       string `json:"declared_os"`
+	DeclaredArch     string `json:"declared_arch"`
+	DeclaredBits     string `json:"declared_bits"`
+	EntryOffset      int    `json:"entry_offset,omitempty"`
+	ArgText          string `json:"arg_text,omitempty"`
+	ExecutionMode    string `json:"execution_mode,omitempty"` // "helper" (default) or "in_process"
+	ConfirmInProcess bool   `json:"confirm_in_process,omitempty"`
+	StagingPath      string `json:"staging_path,omitempty"`
+	TimeoutMS        uint32 `json:"timeout_ms,omitempty"`
 }
 
 type DotNetNativePEInput struct {
@@ -166,7 +171,7 @@ func (s *Service) invokeDotNetNativeHelper(
 	if timeoutMS == 0 {
 		timeoutMS = javaexec.DefaultHelperTimeoutMS
 	}
-	return pc.InvokePlugin(ctx, session.PluginExecRequest{
+	resp, err := pc.InvokePlugin(ctx, session.PluginExecRequest{
 		PluginID:  assets.PluginIDDotNetNativeHelper,
 		PluginVer: dotNetNativeHelperVer,
 		Payload:   payload,
@@ -174,6 +179,56 @@ func (s *Service) invokeDotNetNativeHelper(
 		Args:      args,
 		TimeoutMS: timeoutMS,
 	})
+	if err != nil {
+		return nil, err
+	}
+	if hostID := ntlvString(resp.Data, "host_id"); hostID != "" || resp.BootInstanceID != "" {
+		s.resetDotNetSiteRuntimeOnHostOrBootChange(site.ID, hostID, resp.BootInstanceID)
+	}
+	return resp, nil
+}
+
+func (s *Service) resolveCachedDotNetNativePlatform(ctx context.Context, siteID string) (map[string]string, bool) {
+	snapRecord, err := s.store.GetLatestSnapshot(ctx, siteID)
+	if err != nil || snapRecord == nil || strings.TrimSpace(snapRecord.BodyJSON) == "" {
+		return nil, false
+	}
+	var snap diag.SysInfoSnapshot
+	if err := json.Unmarshal([]byte(snapRecord.BodyJSON), &snap); err != nil {
+		return nil, false
+	}
+	osName := snap.Host.OSFamily
+	if snap.Host.OSName != nil && strings.TrimSpace(*snap.Host.OSName) != "" {
+		osName = strings.TrimSpace(*snap.Host.OSName)
+	}
+	osArch := strings.TrimSpace(snap.Host.Arch)
+	bits := ""
+	if snap.Runtime.Bitness != nil && *snap.Runtime.Bitness > 0 {
+		bits = strconv.Itoa(*snap.Runtime.Bitness)
+	} else {
+		switch strings.ToLower(osArch) {
+		case "amd64", "x86_64", "x64", "arm64", "aarch64":
+			bits = "64"
+		case "386", "x86", "i386", "i686":
+			bits = "32"
+		}
+	}
+	tgtOS, tgtArch, tgtBits := javaexec.NormalizePlatformTriple(osName, osArch, bits)
+	if tgtOS == "" || tgtArch == "" || tgtBits == "" {
+		return nil, false
+	}
+	out := map[string]string{
+		"os_name":     osName,
+		"os_arch":     osArch,
+		"target_os":   tgtOS,
+		"target_arch": tgtArch,
+		"target_bits": tgtBits,
+		"bits":        tgtBits,
+	}
+	if snap.Filesystem != nil && snap.Filesystem.TempDir != nil && strings.TrimSpace(*snap.Filesystem.TempDir) != "" {
+		out["staging_dir"] = strings.TrimSpace(*snap.Filesystem.TempDir)
+	}
+	return out, true
 }
 
 func (s *Service) probeDotNetNativePlatform(
@@ -227,6 +282,7 @@ func (s *Service) ProbeDotNetNative(ctx context.Context, actor Actor, siteID str
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeCodeExecRead, nil)
 	staging := strings.TrimSpace(in.StagingPath)
 	params := map[string]any{"staging_path": staging, "verify_helper": in.VerifyHelper}
+	trace.add("prepare", "info", "Preparing .NET native probe", params)
 	if err := s.requireDotNetSite(ctx, siteID); err != nil {
 		s.logActivityWithDetails(ctx, actor, actName, siteID, staging, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary:   ".NET native probe rejected",
@@ -262,11 +318,15 @@ func (s *Service) ProbeDotNetNative(ctx context.Context, actor Actor, siteID str
 	defer call.cancel()
 	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
 
+	trace.add("dispatch", "info", "Dispatching dotnet.native.helper native_probe", map[string]any{
+		"plugin_id":     assets.PluginIDDotNetNativeHelper,
+		"verify_helper": in.VerifyHelper,
+	})
 	started := time.Now()
 	resp, probe, err := s.probeDotNetNativePlatform(reqCtx, site, keys, pc, staging, allowedRoots)
 	if err != nil {
 		code := errorCodeOf(err)
-		s.logActivityWithDetails(ctx, actor, actName, site.ID, staging, decisionForJavaExecCode(code), code, &store.ActivityDetails{
+		s.logActivityWithDetails(ctx, actor, actName, site.ID, staging, activityDecisionForExecCode(code), code, &store.ActivityDetails{
 			Summary:   ".NET native probe platform check failed",
 			Params:    params,
 			AuthScope: authScope,
@@ -331,6 +391,30 @@ func (s *Service) ProbeDotNetNative(ctx context.Context, actor Actor, siteID str
 		errCode = firstNonEmpty(resp.ErrorCode, probe["error_code"], "native_probe_failed")
 		errMsg = firstNonEmpty(resp.ErrorMessage, probe["error_message"])
 	}
+	durationMS := time.Since(started).Milliseconds()
+	respLevel := "success"
+	if status != "ok" {
+		respLevel = "error"
+	}
+	trace.add("response", respLevel, "Received .NET native probe response", map[string]any{
+		"status":           status,
+		"platform_id":      platID,
+		"helper_available": herr == nil,
+		"cache_hit":        resp.CacheHit,
+		"duration_ms":      durationMS,
+		"error_code":       errCode,
+	})
+	if status == "ok" {
+		trace.add("complete", "success", ".NET native probe completed", map[string]any{
+			"platform_id": platID,
+			"duration_ms": durationMS,
+		})
+	} else {
+		trace.add("error", "error", ".NET native probe failed", map[string]any{
+			"error_code":    errCode,
+			"error_message": errMsg,
+		})
+	}
 	env := &DotNetNativeEnvelope{
 		Panel:         javaexec.PanelNative,
 		Action:        "probe",
@@ -343,13 +427,14 @@ func (s *Service) ProbeDotNetNative(ctx context.Context, actor Actor, siteID str
 		Status:        status,
 		TargetSummary: platID,
 		CacheHit:      resp.CacheHit,
-		DurationMS:    time.Since(started).Milliseconds(),
+		DurationMS:    durationMS,
 		ErrorCode:     errCode,
 		ErrorMessage:  errMsg,
 		Data:          outData,
 		Logs:          trace.logs(),
 	}
-	s.logActivityWithDetails(ctx, actor, actName, site.ID, firstNonEmpty(staging, platID), decisionForJavaExecCode(errCode), firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
+	s.persistDotNetNativeHistory(ctx, site.ID, env, params)
+	s.logActivityWithDetails(ctx, actor, actName, site.ID, firstNonEmpty(staging, platID), activityDecisionForExecCode(errCode), firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
 		Summary:   "Probed .NET isolated native loader (" + firstNonEmpty(platID, "unknown") + ")",
 		Params:    params,
 		AuthScope: authScope,
@@ -381,8 +466,11 @@ func (s *Service) ExecuteDotNetNativeShellcode(ctx context.Context, actor Actor,
 	if mode == "" {
 		mode = "helper"
 	}
-	if mode != "helper" {
-		return nil, &javaexec.Error{Code: "invalid_argument", Message: "execution_mode must be 'helper' for .NET native execution"}
+	if mode != "helper" && mode != "in_process" {
+		return nil, &javaexec.Error{Code: "invalid_argument", Message: "execution_mode must be 'helper' or 'in_process' for .NET native execution"}
+	}
+	if mode == "in_process" && !in.ConfirmInProcess {
+		return nil, &javaexec.Error{Code: "invalid_argument", Message: "confirm_in_process=true is required when execution_mode is 'in_process'"}
 	}
 
 	declOS, declArch, declBits := javaexec.NormalizePlatformTriple(in.DeclaredOS, in.DeclaredArch, in.DeclaredBits)
@@ -417,13 +505,22 @@ func (s *Service) ExecuteDotNetNativeShellcode(ctx context.Context, actor Actor,
 	var payload []byte
 	var err error
 	if payloadPath == "" {
-		payload, _, err = javaexec.DecodeClassBytes(in.PayloadB64, in.PayloadHex, javaexec.MaxNativeInlineBytes)
+		payload, _, err = javaexec.DecodeClassBytes(in.PayloadB64, in.PayloadHex, dotnetexec.MaxAssemblyBytes)
 		if err != nil {
 			return nil, err
 		}
 	}
 
 	trace := newPluginRunTrace()
+	trace.add("prepare", "info", "Preparing .NET native payload execution", map[string]any{
+		"execution_mode": mode,
+		"declared_os":    declOS,
+		"declared_arch":  declArch,
+		"declared_bits":  declBits,
+		"payload_len":    len(payload),
+		"payload_path":   payloadPath,
+		"timeout_ms":     timeoutMS,
+	})
 	call, err := s.newRemotePluginClient(ctx, siteID, max(s.fileTimeout, time.Duration(timeoutMS)*time.Millisecond+10*time.Second))
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, actName, siteID, payloadPath, "deny", errorCodeOf(err), &store.ActivityDetails{
@@ -438,17 +535,20 @@ func (s *Service) ExecuteDotNetNativeShellcode(ctx context.Context, actor Actor,
 	defer call.cancel()
 	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
 
-	_, probe, err := s.probeDotNetNativePlatform(reqCtx, site, keys, pc, stagingPath, allowedRoots)
-	if err != nil {
-		code := errorCodeOf(err)
-		s.logActivityWithDetails(ctx, actor, actName, site.ID, firstNonEmpty(stagingPath, payloadPath), decisionForJavaExecCode(code), code, &store.ActivityDetails{
-			Summary:   ".NET native payload target probe failed",
-			Params:    map[string]any{"execution_mode": mode, "staging_path": stagingPath},
-			AuthScope: authScope,
-			Result:    errorResultDetails(err),
-			HighRisk:  true,
-		})
-		return nil, err
+	probe, usedCachedPlatform := s.resolveCachedDotNetNativePlatform(reqCtx, site.ID)
+	if !usedCachedPlatform {
+		_, probe, err = s.probeDotNetNativePlatform(reqCtx, site, keys, pc, stagingPath, allowedRoots)
+		if err != nil {
+			code := errorCodeOf(err)
+			s.logActivityWithDetails(ctx, actor, actName, site.ID, firstNonEmpty(stagingPath, payloadPath), activityDecisionForExecCode(code), code, &store.ActivityDetails{
+				Summary:   ".NET native payload target probe failed",
+				Params:    map[string]any{"execution_mode": mode, "staging_path": stagingPath},
+				AuthScope: authScope,
+				Result:    errorResultDetails(err),
+				HighRisk:  true,
+			})
+			return nil, err
+		}
 	}
 
 	tgtOS, tgtArch, tgtBits := javaexec.NormalizePlatformTriple(probe["os_name"], probe["os_arch"], firstNonEmpty(probe["target_bits"], probe["bits"]))
@@ -467,44 +567,58 @@ func (s *Service) ExecuteDotNetNativeShellcode(ctx context.Context, actor Actor,
 		return nil, merr
 	}
 
-	helperBin, _, helperSHA, herr := assets.ResolveNativeHelperBinary(probe["os_name"], probe["os_arch"], "")
-	if herr != nil {
-		nerr := &javaexec.Error{Code: "helper_not_available", Message: herr.Error()}
-		s.logActivityWithDetails(ctx, actor, actName, site.ID, payloadPath, "allow", nerr.Code, &store.ActivityDetails{
-			Summary:   ".NET native helper binary unavailable",
-			Params:    map[string]any{"execution_mode": mode},
-			AuthScope: authScope,
-			Result:    errorResultDetails(nerr),
-			HighRisk:  true,
-		})
-		return nil, nerr
-	}
-
 	layerArgs := map[string]any{
-		"action":        []byte("exec_shellcode"),
-		"declared_os":   []byte(declOS),
-		"declared_arch": []byte(declArch),
-		"declared_bits": []byte(declBits),
-		"entry_offset":  []byte(strconv.Itoa(in.EntryOffset)),
-		"timeout_ms":    []byte(strconv.FormatUint(uint64(timeoutMS), 10)),
-		"helper_bytes":  helperBin,
-		"helper_sha256": []byte(helperSHA),
+		"action":         []byte("exec_shellcode"),
+		"execution_mode": []byte(mode),
+		"declared_os":    []byte(declOS),
+		"declared_arch":  []byte(declArch),
+		"declared_bits":  []byte(declBits),
+		"entry_offset":   []byte(strconv.Itoa(in.EntryOffset)),
+		"timeout_ms":     []byte(strconv.FormatUint(uint64(timeoutMS), 10)),
+	}
+	if mode == "in_process" {
+		layerArgs["confirm_in_process"] = []byte("1")
+	} else {
+		helperBin, _, helperSHA, herr := assets.ResolveNativeHelperBinary(probe["os_name"], probe["os_arch"], "")
+		if herr != nil {
+			nerr := &javaexec.Error{Code: "helper_not_available", Message: herr.Error()}
+			s.logActivityWithDetails(ctx, actor, actName, site.ID, payloadPath, "allow", nerr.Code, &store.ActivityDetails{
+				Summary:   ".NET native helper binary unavailable",
+				Params:    map[string]any{"execution_mode": mode},
+				AuthScope: authScope,
+				Result:    errorResultDetails(nerr),
+				HighRisk:  true,
+			})
+			return nil, nerr
+		}
+		if err := s.stageOptionalDotNetNativeBlob(reqCtx, pc, trace, layerArgs, "helper_bytes", "helper_blob_id", helperBin); err != nil {
+			return nil, err
+		}
+		layerArgs["helper_sha256"] = []byte(helperSHA)
 	}
 	applyAllowedRootsArg(layerArgs, allowedRoots)
 	if stagingPath != "" {
 		layerArgs["staging_dir"] = []byte(stagingPath)
-	} else if probe["staging_dir"] != "" {
+	} else if probe["staging_dir"] != "" && (!usedCachedPlatform || len(allowedRoots) == 0) {
 		layerArgs["staging_dir"] = []byte(probe["staging_dir"])
 	}
 	if payloadPath != "" {
 		layerArgs["payload_path"] = []byte(payloadPath)
 	} else {
-		layerArgs["payload"] = payload
+		if err := s.stageOptionalDotNetNativeBlob(reqCtx, pc, trace, layerArgs, "payload", "payload_blob_id", payload); err != nil {
+			return nil, err
+		}
 	}
 	if in.ArgText != "" {
 		layerArgs["arg_text"] = []byte(in.ArgText)
 	}
 
+	trace.add("dispatch", "info", "Dispatching dotnet.native.helper native execution", map[string]any{
+		"plugin_id":      assets.PluginIDDotNetNativeHelper,
+		"execution_mode": mode,
+		"cached_probe":   usedCachedPlatform,
+		"timeout_ms":     timeoutMS,
+	})
 	started := time.Now()
 	resp, err := s.invokeDotNetNativeHelper(reqCtx, site, keys, pc, layerArgs, timeoutMS+6000)
 	if err != nil {
@@ -526,13 +640,39 @@ func (s *Service) ExecuteDotNetNativeShellcode(ctx context.Context, actor Actor,
 		errCode = firstNonEmpty(resp.ErrorCode, m["error_code"], "native_exec_failed")
 		errMsg = firstNonEmpty(resp.ErrorMessage, m["error_message"])
 	}
+	durationMS := time.Since(started).Milliseconds()
+	respLevel := "success"
+	if status != "ok" {
+		respLevel = "error"
+	}
+	trace.add("response", respLevel, "Received .NET native payload response", map[string]any{
+		"status":      status,
+		"exit_code":   m["exit_code"],
+		"crashed":     m["crashed"],
+		"timed_out":   m["timed_out"],
+		"cache_hit":   resp.CacheHit,
+		"duration_ms": durationMS,
+		"error_code":  errCode,
+	})
+	if status == "ok" {
+		trace.add("complete", "success", ".NET native payload execution completed", map[string]any{
+			"exit_code":   m["exit_code"],
+			"duration_ms": durationMS,
+		})
+	} else {
+		trace.add("error", "error", ".NET native payload execution failed", map[string]any{
+			"error_code":    errCode,
+			"error_message": errMsg,
+		})
+	}
 	reqSummary := map[string]any{
-		"execution_mode": mode,
-		"declared_os":    declOS,
-		"declared_arch":  declArch,
-		"declared_bits":  declBits,
-		"payload_path":   payloadPath,
-		"payload_len":    len(payload),
+		"execution_mode":     mode,
+		"confirm_in_process": in.ConfirmInProcess,
+		"declared_os":        declOS,
+		"declared_arch":      declArch,
+		"declared_bits":      declBits,
+		"payload_path":       payloadPath,
+		"payload_len":        len(payload),
 	}
 	env := &DotNetNativeEnvelope{
 		Panel:         javaexec.PanelNative,
@@ -546,14 +686,15 @@ func (s *Service) ExecuteDotNetNativeShellcode(ctx context.Context, actor Actor,
 		Status:        status,
 		TargetSummary: fmt.Sprintf("%s (%s/%s-%s)", mode, declOS, declArch, declBits),
 		CacheHit:      resp.CacheHit,
-		DurationMS:    time.Since(started).Milliseconds(),
+		DurationMS:    durationMS,
 		Truncated:     m["truncated"] == "1",
 		ErrorCode:     errCode,
 		ErrorMessage:  errMsg,
 		Data:          resp.Data,
 		Logs:          trace.logs(),
 	}
-	s.logActivityWithDetails(ctx, actor, actName, site.ID, env.TargetSummary, decisionForJavaExecCode(errCode), firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
+	s.persistDotNetNativeHistory(ctx, site.ID, env, reqSummary)
+	s.logActivityWithDetails(ctx, actor, actName, site.ID, env.TargetSummary, activityDecisionForExecCode(errCode), firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
 		Summary:   "Executed .NET native shellcode (" + mode + ")",
 		Params:    reqSummary,
 		AuthScope: authScope,
@@ -611,7 +752,7 @@ func (s *Service) ExecuteDotNetNativePE(ctx context.Context, actor Actor, siteID
 	var peArch string
 	var err error
 	if payloadPath == "" {
-		payload, _, err = javaexec.DecodeClassBytes(in.PayloadB64, in.PayloadHex, javaexec.MaxNativeInlineBytes)
+		payload, _, err = javaexec.DecodeClassBytes(in.PayloadB64, in.PayloadHex, dotnetexec.MaxAssemblyBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -622,6 +763,13 @@ func (s *Service) ExecuteDotNetNativePE(ctx context.Context, actor Actor, siteID
 	}
 
 	trace := newPluginRunTrace()
+	trace.add("prepare", "info", "Preparing .NET native PE execution", map[string]any{
+		"payload_path": payloadPath,
+		"payload_len":  len(payload),
+		"pe_arch":      peArch,
+		"export_name":  strings.TrimSpace(in.ExportName),
+		"timeout_ms":   timeoutMS,
+	})
 	call, err := s.newRemotePluginClient(ctx, siteID, max(s.fileTimeout, time.Duration(timeoutMS)*time.Millisecond+10*time.Second))
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, actName, siteID, payloadPath, "deny", errorCodeOf(err), &store.ActivityDetails{
@@ -636,17 +784,20 @@ func (s *Service) ExecuteDotNetNativePE(ctx context.Context, actor Actor, siteID
 	defer call.cancel()
 	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
 
-	_, probe, err := s.probeDotNetNativePlatform(reqCtx, site, keys, pc, stagingPath, allowedRoots)
-	if err != nil {
-		code := errorCodeOf(err)
-		s.logActivityWithDetails(ctx, actor, actName, site.ID, firstNonEmpty(stagingPath, payloadPath), decisionForJavaExecCode(code), code, &store.ActivityDetails{
-			Summary:   ".NET native PE target probe failed",
-			Params:    map[string]any{"payload_path": payloadPath, "staging_path": stagingPath},
-			AuthScope: authScope,
-			Result:    errorResultDetails(err),
-			HighRisk:  true,
-		})
-		return nil, err
+	probe, usedCachedPlatform := s.resolveCachedDotNetNativePlatform(reqCtx, site.ID)
+	if !usedCachedPlatform {
+		_, probe, err = s.probeDotNetNativePlatform(reqCtx, site, keys, pc, stagingPath, allowedRoots)
+		if err != nil {
+			code := errorCodeOf(err)
+			s.logActivityWithDetails(ctx, actor, actName, site.ID, firstNonEmpty(stagingPath, payloadPath), activityDecisionForExecCode(code), code, &store.ActivityDetails{
+				Summary:   ".NET native PE target probe failed",
+				Params:    map[string]any{"payload_path": payloadPath, "staging_path": stagingPath},
+				AuthScope: authScope,
+				Result:    errorResultDetails(err),
+				HighRisk:  true,
+			})
+			return nil, err
+		}
 	}
 
 	tgtOS, _, _ := javaexec.NormalizePlatformTriple(probe["os_name"], probe["os_arch"], firstNonEmpty(probe["target_bits"], probe["bits"]))
@@ -685,7 +836,7 @@ func (s *Service) ExecuteDotNetNativePE(ctx context.Context, actor Actor, siteID
 				Code:    firstNonEmpty(inspResp.ErrorCode, im["error_code"], "invalid_payload"),
 				Message: firstNonEmpty(inspResp.ErrorMessage, im["error_message"], "failed to inspect remote PE header"),
 			}
-			s.logActivityWithDetails(ctx, actor, actName, site.ID, payloadPath, decisionForJavaExecCode(perr.Code), perr.Code, &store.ActivityDetails{
+			s.logActivityWithDetails(ctx, actor, actName, site.ID, payloadPath, activityDecisionForExecCode(perr.Code), perr.Code, &store.ActivityDetails{
 				Summary:   "Remote .NET PE inspection rejected",
 				Params:    map[string]any{"payload_path": payloadPath},
 				AuthScope: authScope,
@@ -713,19 +864,23 @@ func (s *Service) ExecuteDotNetNativePE(ctx context.Context, actor Actor, siteID
 	layerArgs := map[string]any{
 		"action":        []byte("exec_pe"),
 		"timeout_ms":    []byte(strconv.FormatUint(uint64(timeoutMS), 10)),
-		"helper_bytes":  helperBin,
 		"helper_sha256": []byte(helperSHA),
+	}
+	if err := s.stageOptionalDotNetNativeBlob(reqCtx, pc, trace, layerArgs, "helper_bytes", "helper_blob_id", helperBin); err != nil {
+		return nil, err
 	}
 	applyAllowedRootsArg(layerArgs, allowedRoots)
 	if stagingPath != "" {
 		layerArgs["staging_dir"] = []byte(stagingPath)
-	} else if probe["staging_dir"] != "" {
+	} else if probe["staging_dir"] != "" && (!usedCachedPlatform || len(allowedRoots) == 0) {
 		layerArgs["staging_dir"] = []byte(probe["staging_dir"])
 	}
 	if payloadPath != "" {
 		layerArgs["payload_path"] = []byte(payloadPath)
 	} else {
-		layerArgs["payload"] = payload
+		if err := s.stageOptionalDotNetNativeBlob(reqCtx, pc, trace, layerArgs, "payload", "payload_blob_id", payload); err != nil {
+			return nil, err
+		}
 	}
 	if strings.TrimSpace(in.ExportName) != "" {
 		layerArgs["export_name"] = []byte(strings.TrimSpace(in.ExportName))
@@ -734,6 +889,12 @@ func (s *Service) ExecuteDotNetNativePE(ctx context.Context, actor Actor, siteID
 		layerArgs["arg_text"] = []byte(in.ArgText)
 	}
 
+	trace.add("dispatch", "info", "Dispatching dotnet.native.helper exec_pe", map[string]any{
+		"plugin_id":    assets.PluginIDDotNetNativeHelper,
+		"platform_id":  platID,
+		"cached_probe": usedCachedPlatform,
+		"timeout_ms":   timeoutMS,
+	})
 	started := time.Now()
 	resp, err := s.invokeDotNetNativeHelper(reqCtx, site, keys, pc, layerArgs, timeoutMS+6000)
 	if err != nil {
@@ -766,6 +927,31 @@ func (s *Service) ExecuteDotNetNativePE(ctx context.Context, actor Actor, siteID
 		errCode = firstNonEmpty(resp.ErrorCode, m["error_code"], "pe_exec_failed")
 		errMsg = firstNonEmpty(resp.ErrorMessage, m["error_message"])
 	}
+	durationMS := time.Since(started).Milliseconds()
+	respLevel := "success"
+	if status != "ok" {
+		respLevel = "error"
+	}
+	trace.add("response", respLevel, "Received .NET native PE response", map[string]any{
+		"status":      status,
+		"exit_code":   m["exit_code"],
+		"crashed":     m["crashed"],
+		"timed_out":   m["timed_out"],
+		"cache_hit":   resp.CacheHit,
+		"duration_ms": durationMS,
+		"error_code":  errCode,
+	})
+	if status == "ok" {
+		trace.add("complete", "success", ".NET native PE execution completed", map[string]any{
+			"platform_id": platID,
+			"duration_ms": durationMS,
+		})
+	} else {
+		trace.add("error", "error", ".NET native PE execution failed", map[string]any{
+			"error_code":    errCode,
+			"error_message": errMsg,
+		})
+	}
 	reqSummary := map[string]any{
 		"platform_id":  platID,
 		"payload_path": payloadPath,
@@ -787,14 +973,15 @@ func (s *Service) ExecuteDotNetNativePE(ctx context.Context, actor Actor, siteID
 		Status:        status,
 		TargetSummary: firstNonEmpty(in.ExportName, payloadPath, platID),
 		CacheHit:      resp.CacheHit,
-		DurationMS:    time.Since(started).Milliseconds(),
+		DurationMS:    durationMS,
 		Truncated:     m["truncated"] == "1",
 		ErrorCode:     errCode,
 		ErrorMessage:  errMsg,
 		Data:          resp.Data,
 		Logs:          trace.logs(),
 	}
-	s.logActivityWithDetails(ctx, actor, actName, site.ID, env.TargetSummary, decisionForJavaExecCode(errCode), firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
+	s.persistDotNetNativeHistory(ctx, site.ID, env, reqSummary)
+	s.logActivityWithDetails(ctx, actor, actName, site.ID, env.TargetSummary, activityDecisionForExecCode(errCode), firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
 		Summary:   "Executed Windows PE via .NET isolated helper",
 		Params:    reqSummary,
 		AuthScope: authScope,
