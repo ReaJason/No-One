@@ -2,6 +2,13 @@
   "channel": "preview",
   "releases": [
     {
+      "version": "2026.12.1-rc.1",
+      "tag": "v2026.12.1-rc.1",
+      "published_at": "2026-12-27T17:54:05Z",
+      "url": "https://github.com/ReaJason/No-One/releases/tag/v2026.12.1-rc.1",
+      "notes": "## Improvements\n\n- Extract typed internal helpers for transactions, pruning, and scanning ([#104](https://github.com/ReaJason/No-One/pull/104))\n- Extract generic handler factories and unified helpers ([#106](https://github.com/ReaJason/No-One/pull/106))\n- Decompose hubs and organize lib domain clusters behind barrels ([#105](https://github.com/ReaJason/No-One/pull/105))\n- Replace state-sync effects with inline resets and key-scoped state ([#100](https://github.com/ReaJason/No-One/pull/100))\n- Extract five domain subpackages behind thin Service facades ([#109](https://github.com/ReaJason/No-One/pull/109))\n- Extract shared exec helpers, confirm dialog, and panel op hook ([#101](https://github.com/ReaJason/No-One/pull/101))\n- Split 9 monolithic Go backend files by domain and decompose long functions ([#107](https://github.com/ReaJason/No-One/pull/107))\n- Modularize Python scripts and harden subprocess and I/O safety ([#102](https://github.com/ReaJason/No-One/pull/102))\n- Decompose Wave 1 monolithic views into hooks, reducers, and subcomponents ([#108](https://github.com/ReaJason/No-One/pull/108))\n- Extract shared internal/pluginclient package with tagged errors and codecs ([#103](https://github.com/ReaJason/No-One/pull/103))\n\n## Bug Fixes\n\n- Align JavaGen probe mode layout with checkbox rows ([#110](https://github.com/ReaJason/No-One/pull/110))\n- Align traffic profiles split-pane headers ([#111](https://github.com/ReaJason/No-One/pull/111))"
+    },
+    {
       "version": "2026.12.0-rc.1",
       "tag": "v2026.12.0-rc.1",
       "published_at": "2026-12-27T15:55:01Z",
