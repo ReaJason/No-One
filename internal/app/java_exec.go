@@ -2280,6 +2280,13 @@ func (s *Service) CompileJavaSnippet(ctx context.Context, actor Actor, siteID st
 	return env, nil
 }
 
+func javaExecErrorMessage(err error) string {
+	if je, ok := errors.AsType[*javaexec.Error](err); ok {
+		return je.Message
+	}
+	return err.Error()
+}
+
 func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string, in JavaSnippetRunInput) (*JavaExecEnvelope, error) {
 	source := "java_exec"
 	actName := "java.code_exec.snippet.run"
@@ -2367,6 +2374,36 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 	}
 	defer call.cancel()
 	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
+	recordSnippetError := func(targetSummary string, durationMS int64, errCode, errMsg string, data JavaSnippetRunData, summary string, result map[string]any) (*JavaExecEnvelope, error) {
+		if result == nil {
+			result = map[string]any{"error_code": errCode, "error_message": errMsg}
+		}
+		env := &JavaExecEnvelope{
+			Panel:         javaexec.PanelSnippet,
+			Action:        "run",
+			Source:        source,
+			PluginID:      javaexec.SnippetPluginID,
+			LayerID:       assets.PluginIDJavaCodeExecSnippetRunner,
+			PluginVer:     javaexec.SnippetPluginVer,
+			RunID:         trace.runID,
+			Status:        "error",
+			TargetSummary: targetSummary,
+			DurationMS:    durationMS,
+			ErrorCode:     errCode,
+			ErrorMessage:  errMsg,
+			Data:          data,
+			Logs:          trace.logs(),
+		}
+		s.persistJavaExecHistory(site.ID, env, reqSummary)
+		logSnippetActivity(site.ID, targetSummary, "allow", errCode, &store.ActivityDetails{
+			Summary:   summary,
+			Params:    reqSummary,
+			AuthScope: authScope,
+			Result:    result,
+			HighRisk:  true,
+		})
+		return env, nil
+	}
 
 	allowedRoots := allowedRootsFromScope(authScope)
 	targetRelease := in.TargetRelease
@@ -2434,34 +2471,15 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 				return nil, jerr
 			}
 			if errCode == "jar_digest_mismatch" || errCode == "handle_not_found" {
-				errMsg := jerr.Error()
-				if je, ok := errors.AsType[*javaexec.Error](jerr); ok {
-					errMsg = je.Message
-				}
-				env := &JavaExecEnvelope{
-					Panel:         javaexec.PanelSnippet,
-					Action:        "run",
-					Source:        source,
-					PluginID:      javaexec.SnippetPluginID,
-					LayerID:       assets.PluginIDJavaCodeExecSnippetRunner,
-					PluginVer:     javaexec.SnippetPluginVer,
-					RunID:         trace.runID,
-					Status:        "error",
-					TargetSummary: targetJarID,
-					ErrorCode:     errCode,
-					ErrorMessage:  errMsg,
-					Data:          JavaSnippetRunData{ParentKind: parent.Kind},
-					Logs:          trace.logs(),
-				}
-				s.persistJavaExecHistory(site.ID, env, reqSummary)
-				logSnippetActivity(site.ID, targetJarID, "allow", errCode, &store.ActivityDetails{
-					Summary:   "Java snippet parent JAR check failed",
-					Params:    reqSummary,
-					AuthScope: authScope,
-					Result:    map[string]any{"error_code": errCode, "error_message": errMsg},
-					HighRisk:  true,
-				})
-				return env, nil
+				return recordSnippetError(
+					targetJarID,
+					0,
+					errCode,
+					javaExecErrorMessage(jerr),
+					JavaSnippetRunData{ParentKind: parent.Kind},
+					"Java snippet parent JAR check failed",
+					nil,
+				)
 			}
 			return nil, jerr
 		}
@@ -2541,36 +2559,15 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 		return nil, compileErr
 	}
 	if compileErr != nil {
-		errCode := errorCodeOf(compileErr)
-		errMsg := compileErr.Error()
-		if je, ok := errors.AsType[*javaexec.Error](compileErr); ok {
-			errMsg = je.Message
-		}
-		env := &JavaExecEnvelope{
-			Panel:         javaexec.PanelSnippet,
-			Action:        "run",
-			Source:        source,
-			PluginID:      javaexec.SnippetPluginID,
-			LayerID:       assets.PluginIDJavaCodeExecSnippetRunner,
-			PluginVer:     javaexec.SnippetPluginVer,
-			RunID:         trace.runID,
-			Status:        "error",
-			TargetSummary: compileData.PrimaryClass,
-			DurationMS:    compileData.CompileMS,
-			ErrorCode:     errCode,
-			ErrorMessage:  errMsg,
-			Data:          JavaSnippetRunData{Compile: *compileData, ClassName: compileData.PrimaryClass, ParentKind: parent.Kind},
-			Logs:          trace.logs(),
-		}
-		s.persistJavaExecHistory(site.ID, env, reqSummary)
-		logSnippetActivity(site.ID, compileData.PrimaryClass, "allow", errCode, &store.ActivityDetails{
-			Summary:   "Java snippet compilation failed",
-			Params:    reqSummary,
-			AuthScope: authScope,
-			Result:    map[string]any{"error_code": errCode, "error_message": errMsg},
-			HighRisk:  true,
-		})
-		return env, nil
+		return recordSnippetError(
+			compileData.PrimaryClass,
+			compileData.CompileMS,
+			errorCodeOf(compileErr),
+			javaExecErrorMessage(compileErr),
+			JavaSnippetRunData{Compile: *compileData, ClassName: compileData.PrimaryClass, ParentKind: parent.Kind},
+			"Java snippet compilation failed",
+			nil,
+		)
 	}
 
 	reqMethod := strings.TrimSpace(in.Method)
@@ -2636,31 +2633,15 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 				"pack_bytes":  len(packBytes),
 				"class_count": len(packedEntries),
 			})
-			env := &JavaExecEnvelope{
-				Panel:         javaexec.PanelSnippet,
-				Action:        "run",
-				Source:        source,
-				PluginID:      javaexec.SnippetPluginID,
-				LayerID:       assets.PluginIDJavaCodeExecSnippetRunner,
-				PluginVer:     javaexec.SnippetPluginVer,
-				RunID:         trace.runID,
-				Status:        "error",
-				TargetSummary: compileData.PrimaryClass,
-				DurationMS:    compileData.CompileMS,
-				ErrorCode:     errCode,
-				ErrorMessage:  errMsg,
-				Data:          JavaSnippetRunData{Compile: *compileData, ClassName: compileData.PrimaryClass, ParentKind: parent.Kind},
-				Logs:          trace.logs(),
-			}
-			s.persistJavaExecHistory(site.ID, env, reqSummary)
-			logSnippetActivity(site.ID, compileData.PrimaryClass, "allow", errCode, &store.ActivityDetails{
-				Summary:   "Compiled snippet pack exceeds 2 MiB direct-run limit",
-				Params:    reqSummary,
-				AuthScope: authScope,
-				Result:    map[string]any{"error_code": errCode, "error_message": errMsg, "pack_bytes": len(packBytes)},
-				HighRisk:  true,
-			})
-			return env, nil
+			return recordSnippetError(
+				compileData.PrimaryClass,
+				compileData.CompileMS,
+				errCode,
+				errMsg,
+				JavaSnippetRunData{Compile: *compileData, ClassName: compileData.PrimaryClass, ParentKind: parent.Kind},
+				"Compiled snippet pack exceeds 2 MiB direct-run limit",
+				map[string]any{"error_code": errCode, "error_message": errMsg, "pack_bytes": len(packBytes)},
+			)
 		}
 		if len(packBytes) <= javaexec.MaxSnippetInlinePackBytes {
 			execArgs["extra_classes_pack"] = packBytes
@@ -2668,40 +2649,21 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 			uid, uerr := s.uploadChunkedToHost(reqCtx, site, keys, pc, "classes_pack", packBytes, timeoutMS)
 			if uerr != nil {
 				errCode := errorCodeOf(uerr)
-				errMsg := uerr.Error()
-				if je, ok := errors.AsType[*javaexec.Error](uerr); ok {
-					errMsg = je.Message
-				}
+				errMsg := javaExecErrorMessage(uerr)
 				trace.add("artifact", "error", "Chunked classes_pack upload failed", map[string]any{
 					"error_code":    errCode,
 					"error_message": errMsg,
 					"pack_bytes":    len(packBytes),
 				})
-				env := &JavaExecEnvelope{
-					Panel:         javaexec.PanelSnippet,
-					Action:        "run",
-					Source:        source,
-					PluginID:      javaexec.SnippetPluginID,
-					LayerID:       assets.PluginIDJavaCodeExecSnippetRunner,
-					PluginVer:     javaexec.SnippetPluginVer,
-					RunID:         trace.runID,
-					Status:        "error",
-					TargetSummary: compileData.PrimaryClass,
-					DurationMS:    compileData.CompileMS,
-					ErrorCode:     errCode,
-					ErrorMessage:  errMsg,
-					Data:          JavaSnippetRunData{Compile: *compileData, ClassName: compileData.PrimaryClass, ParentKind: parent.Kind},
-					Logs:          trace.logs(),
-				}
-				s.persistJavaExecHistory(site.ID, env, reqSummary)
-				logSnippetActivity(site.ID, compileData.PrimaryClass, "allow", errCode, &store.ActivityDetails{
-					Summary:   "Java snippet chunked classes_pack upload failed",
-					Params:    reqSummary,
-					AuthScope: authScope,
-					Result:    errorResultDetails(uerr),
-					HighRisk:  true,
-				})
-				return env, nil
+				return recordSnippetError(
+					compileData.PrimaryClass,
+					compileData.CompileMS,
+					errCode,
+					errMsg,
+					JavaSnippetRunData{Compile: *compileData, ClassName: compileData.PrimaryClass, ParentKind: parent.Kind},
+					"Java snippet chunked classes_pack upload failed",
+					errorResultDetails(uerr),
+				)
 			}
 			extraUploadID = uid
 			execArgs["extra_classes_upload_id"] = []byte(uid)
