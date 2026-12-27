@@ -536,7 +536,6 @@ export function parseConnectionString(rawInput: string): Partial<DatabaseConnect
             port: m[2] ? Number(m[2]) : 1521,
             database: m[3] || '',
             oracle: { address_mode: 'service' },
-            java: { oracle_address_mode: 'service' },
             properties: props,
           };
         }
@@ -552,7 +551,6 @@ export function parseConnectionString(rawInput: string): Partial<DatabaseConnect
           port: portMatch ? Number(portMatch[1]) : 1521,
           database: svcMatch?.[1] || sidMatch?.[1] || '',
           oracle: { address_mode: addrMode },
-          java: { oracle_address_mode: addrMode },
           url_override: trimmed,
           properties: props,
         };
@@ -565,7 +563,6 @@ export function parseConnectionString(rawInput: string): Partial<DatabaseConnect
             port: Number(m[2]),
             database: m[3],
             oracle: { address_mode: 'sid' },
-            java: { oracle_address_mode: 'sid' },
             properties: props,
           };
         }
@@ -920,10 +917,6 @@ export function parseConnectionString(rawInput: string): Partial<DatabaseConnect
       oracle:
         oracleAddressMode || oracleLoginMode
           ? { address_mode: oracleAddressMode, login_mode: oracleLoginMode }
-          : undefined,
-      java:
-        oracleAddressMode || oracleLoginMode
-          ? { oracle_address_mode: oracleAddressMode, oracle_login_mode: oracleLoginMode }
           : undefined,
       properties: Object.keys(extraProps).length > 0 ? extraProps : undefined,
     };

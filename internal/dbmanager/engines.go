@@ -1,8 +1,12 @@
 package dbmanager
 
 import (
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 )
 
@@ -753,6 +757,346 @@ func WrapPagination(family, flavor, rawSQL string, limit, offset int) string {
 	default:
 		return fmt.Sprintf("SELECT * FROM (%s) AS _p LIMIT %d OFFSET %d", trimmed, limit, offset)
 	}
+}
+
+// BuildKeysetQuery constructs a dialect-aware keyset seek pagination query for a table export.
+// When lastVals is empty, it returns the first page ordered by keyCols.
+// When lastVals is non-empty, it expands a lexicographical seek predicate:
+//
+//	(k1 > v1) OR (k1 = v1 AND k2 > v2) OR ...
+//
+// combined with ref.Where (if present), ordered by keyCols, and limited to limit rows without OFFSET.
+func BuildKeysetQuery(family, flavor string, ref *ExportTableRef, keyCols []ColumnMeta, lastVals []any, limit int) (string, error) {
+	if ref == nil || strings.TrimSpace(ref.Table) == "" {
+		return "", fmt.Errorf("keyset query requires table reference")
+	}
+	if len(keyCols) == 0 {
+		return "", fmt.Errorf("keyset query requires at least one key column")
+	}
+	if len(lastVals) != 0 && len(lastVals) != len(keyCols) {
+		return "", fmt.Errorf("keyset seek values count (%d) does not match key columns count (%d)", len(lastVals), len(keyCols))
+	}
+	if limit <= 0 {
+		limit = MaxRowsLimit
+	} else if limit > MaxRowsLimit {
+		limit = MaxRowsLimit
+	}
+
+	quotedKeys := make([]string, len(keyCols))
+	for i, kc := range keyCols {
+		name := strings.TrimSpace(kc.Name)
+		if name == "" {
+			return "", fmt.Errorf("keyset column at index %d has empty name", i)
+		}
+		quotedKeys[i] = QuoteIdent(family, name)
+	}
+
+	var seekPredicate string
+	if len(lastVals) > 0 {
+		literals := make([]string, len(keyCols))
+		for i, kc := range keyCols {
+			lit, err := formatKeysetLiteral(family, kc, lastVals[i])
+			if err != nil {
+				return "", fmt.Errorf("format keyset value for column %q: %w", kc.Name, err)
+			}
+			literals[i] = lit
+		}
+		if len(keyCols) == 1 {
+			seekPredicate = quotedKeys[0] + " > " + literals[0]
+		} else {
+			orTerms := make([]string, len(keyCols))
+			for i := range keyCols {
+				andTerms := make([]string, 0, i+1)
+				for j := range i {
+					andTerms = append(andTerms, quotedKeys[j]+" = "+literals[j])
+				}
+				andTerms = append(andTerms, quotedKeys[i]+" > "+literals[i])
+				orTerms[i] = "(" + strings.Join(andTerms, " AND ") + ")"
+			}
+			seekPredicate = strings.Join(orTerms, " OR ")
+		}
+	}
+
+	tbl := QualifyTable(family, ref.Schema, ref.Table)
+	orderClause := " ORDER BY " + strings.Join(quotedKeys, ", ")
+
+	whereClause := ""
+	baseWhere := strings.TrimSpace(ref.Where)
+	switch {
+	case baseWhere != "" && seekPredicate != "":
+		whereClause = " WHERE (" + baseWhere + ") AND (" + seekPredicate + ")"
+	case baseWhere != "":
+		whereClause = " WHERE " + baseWhere
+	case seekPredicate != "":
+		whereClause = " WHERE " + seekPredicate
+	}
+
+	lowerFlavor := strings.ToLower(strings.TrimSpace(flavor))
+	if strings.Contains(lowerFlavor, "derby") {
+		return fmt.Sprintf("SELECT * FROM %s%s%s FETCH FIRST %d ROWS ONLY", tbl, whereClause, orderClause, limit), nil
+	}
+
+	switch family {
+	case FamilySQLServer:
+		return fmt.Sprintf("SELECT TOP %d * FROM %s%s%s", limit, tbl, whereClause, orderClause), nil
+	case FamilyOracle:
+		if strings.Contains(lowerFlavor, "oracle12") || strings.Contains(lowerFlavor, "oracle19") || strings.Contains(lowerFlavor, "oracle21") || strings.Contains(lowerFlavor, "oracle23") {
+			return fmt.Sprintf("SELECT * FROM %s%s%s FETCH FIRST %d ROWS ONLY", tbl, whereClause, orderClause, limit), nil
+		}
+		return fmt.Sprintf("SELECT * FROM (SELECT * FROM %s%s%s) WHERE ROWNUM <= %d", tbl, whereClause, orderClause, limit), nil
+	default:
+		return fmt.Sprintf("SELECT * FROM %s%s%s LIMIT %d", tbl, whereClause, orderClause, limit), nil
+	}
+}
+
+func formatKeysetLiteral(family string, col ColumnMeta, val any) (string, error) {
+	if val == nil {
+		return "", fmt.Errorf("key value is null")
+	}
+
+	switch v := val.(type) {
+	case BinaryCell:
+		if v.Truncated {
+			return "", fmt.Errorf("key binary value is truncated")
+		}
+		raw, err := base64.StdEncoding.DecodeString(v.Base64)
+		if err != nil {
+			return "", fmt.Errorf("decode key binary value: %w", err)
+		}
+		return FormatBinaryLiteral(family, raw), nil
+	case *BinaryCell:
+		if v == nil {
+			return "", fmt.Errorf("key value is null")
+		}
+		if v.Truncated {
+			return "", fmt.Errorf("key binary value is truncated")
+		}
+		raw, err := base64.StdEncoding.DecodeString(v.Base64)
+		if err != nil {
+			return "", fmt.Errorf("decode key binary value: %w", err)
+		}
+		return FormatBinaryLiteral(family, raw), nil
+	case map[string]any:
+		if tr, _ := v["truncated"].(bool); tr {
+			return "", fmt.Errorf("key value is truncated")
+		}
+		if b64, hasBin := v["$bin"].(string); hasBin {
+			raw, err := base64.StdEncoding.DecodeString(b64)
+			if err != nil {
+				return "", fmt.Errorf("decode key binary value: %w", err)
+			}
+			return FormatBinaryLiteral(family, raw), nil
+		}
+		return "", fmt.Errorf("unsupported structured key value")
+	case []byte:
+		return FormatBinaryLiteral(family, v), nil
+	case bool:
+		return formatKeysetBool(family, v), nil
+	case int:
+		return strconv.FormatInt(int64(v), 10), nil
+	case int8:
+		return strconv.FormatInt(int64(v), 10), nil
+	case int16:
+		return strconv.FormatInt(int64(v), 10), nil
+	case int32:
+		return strconv.FormatInt(int64(v), 10), nil
+	case int64:
+		return strconv.FormatInt(v, 10), nil
+	case uint:
+		return strconv.FormatUint(uint64(v), 10), nil
+	case uint8:
+		return strconv.FormatUint(uint64(v), 10), nil
+	case uint16:
+		return strconv.FormatUint(uint64(v), 10), nil
+	case uint32:
+		return strconv.FormatUint(uint64(v), 10), nil
+	case uint64:
+		return strconv.FormatUint(v, 10), nil
+	case float32:
+		return formatKeysetFloat(float64(v))
+	case float64:
+		return formatKeysetFloat(v)
+	case json.Number:
+		s := strings.TrimSpace(v.String())
+		if !isKeysetNumericLiteral(s) {
+			return "", fmt.Errorf("invalid numeric key value %q", s)
+		}
+		return s, nil
+	case string:
+		return formatKeysetStringValue(family, col, v)
+	default:
+		return "", fmt.Errorf("unsupported key value type %T", val)
+	}
+}
+
+func formatKeysetBool(family string, b bool) string {
+	switch family {
+	case FamilyPostgreSQL, FamilyMySQL:
+		if b {
+			return "TRUE"
+		}
+		return "FALSE"
+	default:
+		if b {
+			return "1"
+		}
+		return "0"
+	}
+}
+
+func formatKeysetFloat(f float64) (string, error) {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return "", fmt.Errorf("non-finite float key value")
+	}
+	if f == math.Trunc(f) && f >= -9007199254740992 && f <= 9007199254740992 {
+		return strconv.FormatInt(int64(f), 10), nil
+	}
+	return strconv.FormatFloat(f, 'g', -1, 64), nil
+}
+
+func formatKeysetStringValue(family string, col ColumnMeta, s string) (string, error) {
+	trimmed := strings.TrimSpace(s)
+	switch col.Kind {
+	case "int", "float", "decimal":
+		if !isKeysetNumericLiteral(trimmed) {
+			return "", fmt.Errorf("non-numeric value %q for %s key column", s, col.Kind)
+		}
+		return trimmed, nil
+	case "bool":
+		switch strings.ToLower(trimmed) {
+		case "true", "t", "1":
+			return formatKeysetBool(family, true), nil
+		case "false", "f", "0":
+			return formatKeysetBool(family, false), nil
+		default:
+			return "", fmt.Errorf("invalid boolean value %q for bool key column", s)
+		}
+	case "date":
+		if family == FamilyOracle {
+			if isISODateLiteral(trimmed) {
+				return "DATE " + QuoteStringLiteral(family, trimmed), nil
+			}
+			if isISOTimestampLiteral(trimmed) {
+				normalized := strings.Replace(trimmed, "T", " ", 1)
+				if len(normalized) == 19 {
+					return "TO_DATE(" + QuoteStringLiteral(family, normalized) + ", 'YYYY-MM-DD HH24:MI:SS')", nil
+				}
+				return "TIMESTAMP " + QuoteStringLiteral(family, normalized), nil
+			}
+			return "", fmt.Errorf("unsupported Oracle date key value %q", s)
+		}
+		return QuoteStringLiteral(family, s), nil
+	case "timestamp":
+		if family == FamilyOracle {
+			if isISOTimestampLiteral(trimmed) {
+				return "TIMESTAMP " + QuoteStringLiteral(family, strings.Replace(trimmed, "T", " ", 1)), nil
+			}
+			if isISODateLiteral(trimmed) {
+				return "TIMESTAMP " + QuoteStringLiteral(family, trimmed+" 00:00:00"), nil
+			}
+			return "", fmt.Errorf("unsupported Oracle timestamp key value %q", s)
+		}
+		return QuoteStringLiteral(family, s), nil
+	case "timestamp_tz":
+		if family == FamilyOracle {
+			return "", fmt.Errorf("unsupported Oracle timestamp_tz key value %q", s)
+		}
+		return QuoteStringLiteral(family, s), nil
+	default:
+		return QuoteStringLiteral(family, s), nil
+	}
+}
+
+func isKeysetNumericLiteral(s string) bool {
+	if s == "" {
+		return false
+	}
+	i := 0
+	if s[i] == '-' || s[i] == '+' {
+		i++
+		if i >= len(s) {
+			return false
+		}
+	}
+	digits := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+		digits++
+	}
+	if i < len(s) && s[i] == '.' {
+		i++
+		fracDigits := 0
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+			fracDigits++
+		}
+		if digits == 0 && fracDigits == 0 {
+			return false
+		}
+		digits += fracDigits
+	}
+	if digits == 0 {
+		return false
+	}
+	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+		i++
+		if i < len(s) && (s[i] == '+' || s[i] == '-') {
+			i++
+		}
+		expDigits := 0
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+			expDigits++
+		}
+		if expDigits == 0 {
+			return false
+		}
+	}
+	return i == len(s)
+}
+
+func isISODateLiteral(s string) bool {
+	if len(s) != 10 || s[4] != '-' || s[7] != '-' {
+		return false
+	}
+	for i, ch := range s {
+		if i == 4 || i == 7 {
+			continue
+		}
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isISOTimestampLiteral(s string) bool {
+	if len(s) < 19 || !isISODateLiteral(s[:10]) {
+		return false
+	}
+	if s[10] != ' ' && s[10] != 'T' {
+		return false
+	}
+	if s[13] != ':' || s[16] != ':' {
+		return false
+	}
+	for _, idx := range []int{11, 12, 14, 15, 17, 18} {
+		if s[idx] < '0' || s[idx] > '9' {
+			return false
+		}
+	}
+	if len(s) == 19 {
+		return true
+	}
+	if s[19] != '.' || len(s) == 20 {
+		return false
+	}
+	for i := 20; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // BuildConnectionSpec constructs the runtime-specific plugin connection spec `c`.

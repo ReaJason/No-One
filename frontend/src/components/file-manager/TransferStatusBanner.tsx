@@ -11,32 +11,64 @@ import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
 import { Spinner } from '@/components/ui/spinner';
+import { useSiteTransferSelector, type SiteTransfersController } from '@/hooks/useSiteTransfers';
 import { useI18n } from '@/lib/i18n';
 import { formatRelativeTime } from '@/lib/time';
 import { formatTransferSpeed } from '@/lib/transferSettings';
-import type { FileTransferSummary, FileTransferTask } from '@/types';
+import type { FileTransferTask } from '@/types';
 
 interface Props {
   offlineCachedMode: boolean;
   cachedAt: string | null;
   onReconnect?: () => void;
-  activeTransfers: FileTransferTask[];
-  summary: FileTransferSummary;
+  transfers?: SiteTransfersController;
   onOpenTransfers?: () => void;
-  onCancelTransfer?: (taskId: string) => void;
+}
+
+interface BannerTransferSlice {
+  activeCount: number;
+  lead: FileTransferTask | null;
+}
+
+function selectBannerTransferSlice(state: {
+  transfers: FileTransferTask[];
+  summary: { active: number };
+}): BannerTransferSlice {
+  const activeCount = state.summary.active;
+  if (activeCount <= 0) {
+    return { activeCount: 0, lead: null };
+  }
+  let lead: FileTransferTask | null = null;
+  for (let i = 0; i < state.transfers.length; i++) {
+    const item = state.transfers[i];
+    if (item.status === 'running') {
+      lead = item;
+      break;
+    }
+    if (!lead && item.status === 'queued') {
+      lead = item;
+    }
+  }
+  return { activeCount, lead };
+}
+
+function areBannerSlicesEqual(a: BannerTransferSlice, b: BannerTransferSlice): boolean {
+  return a.activeCount === b.activeCount && a.lead === b.lead;
 }
 
 export const TransferStatusBanner: React.FC<Props> = ({
   offlineCachedMode,
   cachedAt,
   onReconnect,
-  activeTransfers,
-  summary,
+  transfers,
   onOpenTransfers,
-  onCancelTransfer,
 }) => {
   const { t, locale } = useI18n();
-  const lead = activeTransfers.find((x) => x.status === 'running') || activeTransfers[0] || null;
+  const { activeCount, lead } = useSiteTransferSelector(
+    transfers,
+    selectBannerTransferSlice,
+    areBannerSlicesEqual
+  );
   const pct =
     lead && lead.total_bytes > 0
       ? Math.min(100, Math.round((lead.transferred_bytes / lead.total_bytes) * 100))
@@ -64,7 +96,7 @@ export const TransferStatusBanner: React.FC<Props> = ({
         </Alert>
       )}
 
-      {lead && summary.active > 0 && (
+      {lead && activeCount > 0 && (
         <Alert
           data-testid="fs-transfer-active-banner"
           className="border-primary/30 bg-primary/5 py-2"
@@ -72,7 +104,7 @@ export const TransferStatusBanner: React.FC<Props> = ({
           <Spinner className="size-4 text-primary" />
           <AlertDescription className="flex w-full flex-col gap-2">
             <span className="truncate font-mono text-xs">
-              {summary.active === 1
+              {activeCount === 1
                 ? t('fm.banner_active_single', {
                     action:
                       lead.direction === 'upload'
@@ -89,7 +121,7 @@ export const TransferStatusBanner: React.FC<Props> = ({
                     speed: formatTransferSpeed(lead.speed_bytes_per_sec),
                   })
                 : t('fm.banner_active_many', {
-                    active: summary.active,
+                    active: activeCount,
                     name: lead.file_name,
                     pct,
                     speed: formatTransferSpeed(lead.speed_bytes_per_sec),
@@ -115,13 +147,13 @@ export const TransferStatusBanner: React.FC<Props> = ({
                   {t('fm.banner_manage_btn')}
                 </Button>
               )}
-              {summary.active === 1 && onCancelTransfer && (
+              {activeCount === 1 && transfers && (
                 <Button
                   type="button"
                   size="xs"
                   variant="outline"
                   data-testid="fs-cancel-upload-btn"
-                  onClick={() => onCancelTransfer(lead.id)}
+                  onClick={() => void transfers.cancelTask(lead.id)}
                 >
                   {t('fm.banner_cancel_btn')}
                 </Button>
