@@ -33,7 +33,9 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { pushToast } from '@/components/ui/toast';
+import { ToolPageHeader } from '@/components/ui/tool-page-header';
 import { TooltipGroup, TooltipLabel } from '@/components/ui/tooltip';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -1336,7 +1338,17 @@ export const MCPView: React.FC<Props> = ({
   }
 
   return (
-    <div className="flex flex-col gap-8" data-testid="mcp-view">
+    <div className="flex flex-col gap-6" data-testid="mcp-view">
+      <ToolPageHeader
+        icon={McpServerIcon}
+        title={t('nav.mcp')}
+        subtitle={t('mcp.subtitle')}
+        badges={
+          <Badge variant={status.running ? 'success' : 'secondary'}>
+            {status.running ? t('nav.mcp_running') : t('nav.mcp_stopped')}
+          </Badge>
+        }
+      />
       {initialError && loadedOnce && (
         <div className="flex flex-col gap-2" data-testid="mcp-refresh-error">
           <ErrorFeedbackPanel error={initialError} compact />
@@ -1398,15 +1410,14 @@ export const MCPView: React.FC<Props> = ({
               />
               <ZhHeadingText>{t('mcp.platform_key')}</ZhHeadingText>
             </h2>
-            <span
-              className={cn(
-                'inline-flex items-center gap-2 text-xs font-medium',
+            <Badge
+              variant={
                 !keyConfig.configured
-                  ? 'text-muted-foreground'
+                  ? 'secondary'
                   : keyConfig.status === 'active'
-                    ? 'text-status-ok'
-                    : 'text-destructive'
-              )}
+                    ? 'success'
+                    : 'destructive'
+              }
               data-testid="mcp-key-status"
             >
               {!keyConfig.configured
@@ -1414,7 +1425,7 @@ export const MCPView: React.FC<Props> = ({
                 : keyConfig.status === 'active'
                   ? t('mcp.key_active')
                   : t('mcp.key_disabled')}
-            </span>
+            </Badge>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1555,7 +1566,7 @@ export const MCPView: React.FC<Props> = ({
       {/* Newly generated/rotated token panel */}
       {issuedKey && (
         <section
-          className="flex flex-col gap-3 rounded-3xl bg-muted/30 p-4"
+          className="flex flex-col gap-3 rounded-xl bg-muted/30 p-4"
           data-testid="mcp-token-card"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1592,7 +1603,7 @@ export const MCPView: React.FC<Props> = ({
           </div>
 
           <div
-            className="flex flex-col gap-1 rounded-md border border-border/70 bg-background p-3 select-text"
+            className="flex flex-col gap-1 rounded-lg border border-border/70 bg-background p-3 select-text"
             data-testid="mcp-token-value"
           >
             <span className="font-mono text-xs break-all text-foreground">{issuedKey.token}</span>
@@ -1842,18 +1853,14 @@ export const MCPView: React.FC<Props> = ({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-foreground">{cat.group}</span>
-                  <span
-                    className={cn(
-                      'shrink-0 rounded-sm px-2 py-1 font-mono text-3xs',
-                      cat.tone === 'danger'
-                        ? 'bg-status-danger-subtle text-status-danger-fg'
-                        : cat.tone === 'ok'
-                          ? 'bg-status-ok-subtle text-status-ok-fg'
-                          : 'bg-status-info-subtle text-status-info-fg'
-                    )}
+                  <Badge
+                    variant={
+                      cat.tone === 'danger' ? 'destructive' : cat.tone === 'ok' ? 'success' : 'info'
+                    }
+                    className="font-mono text-3xs"
                   >
                     {cat.badge}
-                  </span>
+                  </Badge>
                 </div>
                 <div className="flex flex-col gap-2">
                   {cat.tools.map((tool) => (

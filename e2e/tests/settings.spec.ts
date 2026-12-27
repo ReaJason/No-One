@@ -877,7 +877,7 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       // Update proxy controls are removed; auto-check defaults to On and persists Off/On toggles.
       await expect(page.getByTestId('settings-updates-proxy-input')).toHaveCount(0);
       await expect(page.getByTestId('settings-updates-proxy-toggle')).toHaveCount(0);
-      await expect(page.getByTestId('settings-updates-autocheck-on')).toHaveAttribute(
+      await expect(page.getByTestId('settings-updates-autocheck')).toHaveAttribute(
         'aria-checked',
         'true'
       );
@@ -886,20 +886,20 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
           (res) =>
             res.url().includes('/api/updates/settings') && res.request().method() === 'PUT' && res.ok()
         ),
-        page.getByTestId('settings-updates-autocheck-off').click(),
+        page.getByTestId('settings-updates-autocheck').click(),
       ]);
-      await expect(page.getByTestId('settings-updates-autocheck-off')).toHaveAttribute(
+      await expect(page.getByTestId('settings-updates-autocheck')).toHaveAttribute(
         'aria-checked',
-        'true'
+        'false'
       );
       await Promise.all([
         page.waitForResponse(
           (res) =>
             res.url().includes('/api/updates/settings') && res.request().method() === 'PUT' && res.ok()
         ),
-        page.getByTestId('settings-updates-autocheck-on').click(),
+        page.getByTestId('settings-updates-autocheck').click(),
       ]);
-      await expect(page.getByTestId('settings-updates-autocheck-on')).toHaveAttribute(
+      await expect(page.getByTestId('settings-updates-autocheck')).toHaveAttribute(
         'aria-checked',
         'true'
       );
