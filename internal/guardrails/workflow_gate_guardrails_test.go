@@ -1,0 +1,426 @@
+package guardrails
+
+import (
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+	"testing"
+)
+
+var reNeedsResultExpr = regexp.MustCompile(`\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.result\s*\}\}`)
+
+func TestWorkflowAggregateGateJobs(t *testing.T) {
+	root := repoRoot(t)
+
+	workflows := []struct {
+		relPath string
+		gateJob string
+	}{
+		{
+			relPath: filepath.Join(".github", "workflows", "test.yml"),
+			gateJob: "test-gate",
+		},
+		{
+			relPath: filepath.Join(".github", "workflows", "interop-lab.yml"),
+			gateJob: "interop-lab-gate",
+		},
+	}
+
+	for _, wf := range workflows {
+		t.Run(wf.gateJob, func(t *testing.T) {
+			fullPath := filepath.Join(root, wf.relPath)
+			raw, err := os.ReadFile(fullPath)
+			if err != nil {
+				t.Fatalf("read %s: %v", wf.relPath, err)
+			}
+			content := string(raw)
+
+			allJobs := extractYAMLTopLevelJobNames(content)
+			if len(allJobs) == 0 {
+				t.Fatalf("%s: no jobs found", wf.relPath)
+			}
+
+			expectedNeeds := make([]string, 0, len(allJobs)-1)
+			foundGate := false
+			for _, job := range allJobs {
+				if job == wf.gateJob {
+					foundGate = true
+					continue
+				}
+				expectedNeeds = append(expectedNeeds, job)
+			}
+			if !foundGate {
+				t.Fatalf("%s: aggregate gate job %q not found", wf.relPath, wf.gateJob)
+			}
+
+			gateLines := extractYAMLJobLines(content, wf.gateJob)
+			if len(gateLines) == 0 {
+				t.Fatalf("%s: failed to extract lines for gate job %q", wf.relPath, wf.gateJob)
+			}
+			gateBlock := strings.Join(gateLines, "\n")
+
+			if !hasJobScalarField(gateLines, "if", "always()") {
+				t.Errorf("%s: gate job %q must set `if: always()`", wf.relPath, wf.gateJob)
+			}
+			if !hasJobScalarField(gateLines, "timeout-minutes", "5") {
+				t.Errorf("%s: gate job %q must set `timeout-minutes: 5`", wf.relPath, wf.gateJob)
+			}
+			if !hasReadOnlyContentsPermission(gateLines) {
+				t.Errorf("%s: gate job %q must set read-only `permissions: contents: read`", wf.relPath, wf.gateJob)
+			}
+
+			actualNeeds := extractYAMLJobNeeds(gateLines)
+			if len(actualNeeds) == 0 {
+				t.Fatalf("%s: gate job %q has empty `needs`", wf.relPath, wf.gateJob)
+			}
+
+			actualSet := make(map[string]bool, len(actualNeeds))
+			for _, dep := range actualNeeds {
+				if actualSet[dep] {
+					t.Errorf("%s: gate job %q lists duplicate dependency %q in `needs`", wf.relPath, wf.gateJob, dep)
+				}
+				actualSet[dep] = true
+			}
+
+			expectedSet := make(map[string]bool, len(expectedNeeds))
+			for _, job := range expectedNeeds {
+				expectedSet[job] = true
+				if !actualSet[job] {
+					t.Errorf("%s: job %q is missing from %q `needs` list", wf.relPath, job, wf.gateJob)
+				}
+			}
+			for _, dep := range actualNeeds {
+				if !expectedSet[dep] {
+					t.Errorf("%s: gate job %q lists unknown job %q in `needs`", wf.relPath, wf.gateJob, dep)
+				}
+			}
+
+			referencedResults := make(map[string]bool)
+			for _, m := range reNeedsResultExpr.FindAllStringSubmatch(gateBlock, -1) {
+				referencedResults[m[1]] = true
+			}
+			for _, job := range expectedNeeds {
+				if !referencedResults[job] {
+					t.Errorf("%s: gate job %q does not check `needs.%s.result`", wf.relPath, wf.gateJob, job)
+				}
+			}
+		})
+	}
+}
+
+func TestInteropLabPullRequestHasNoPathsFilter(t *testing.T) {
+	root := repoRoot(t)
+	interopPath := filepath.Join(root, ".github", "workflows", "interop-lab.yml")
+	raw, err := os.ReadFile(interopPath)
+	if err != nil {
+		t.Fatalf("read interop-lab.yml: %v", err)
+	}
+
+	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	inOn := false
+	inPullRequest := false
+	foundPullRequest := false
+	for _, rawLine := range lines {
+		line := stripYAMLComment(rawLine)
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if !inOn {
+			if line == "on:" {
+				inOn = true
+			}
+			continue
+		}
+		if !strings.HasPrefix(line, " ") {
+			break
+		}
+		if strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "   ") {
+			if strings.HasPrefix(trimmed, "pull_request:") {
+				inPullRequest = true
+				foundPullRequest = true
+				continue
+			}
+			if inPullRequest {
+				break
+			}
+			continue
+		}
+		if inPullRequest && strings.HasPrefix(trimmed, "paths:") {
+			t.Errorf(".github/workflows/interop-lab.yml must not define `pull_request.paths` so interop-lab-gate runs on every PR")
+		}
+	}
+	if !foundPullRequest {
+		t.Fatalf(".github/workflows/interop-lab.yml: `on.pull_request` trigger not found")
+	}
+}
+
+func TestWorkflowGateScriptsBehavior(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("gate jobs execute on ubuntu-latest bash")
+	}
+
+	root := repoRoot(t)
+
+	workflows := []struct {
+		relPath  string
+		gateJob  string
+		docsJobs map[string]string
+	}{
+		{
+			relPath: filepath.Join(".github", "workflows", "test.yml"),
+			gateJob: "test-gate",
+			docsJobs: map[string]string{
+				"CHANGES_RESULT":         "success",
+				"DOCS_GUARDRAILS_RESULT": "success",
+			},
+		},
+		{
+			relPath: filepath.Join(".github", "workflows", "interop-lab.yml"),
+			gateJob: "interop-lab-gate",
+			docsJobs: map[string]string{
+				"CHANGES_RESULT": "success",
+			},
+		},
+	}
+
+	for _, wf := range workflows {
+		t.Run(wf.gateJob, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(root, wf.relPath))
+			if err != nil {
+				t.Fatalf("read %s: %v", wf.relPath, err)
+			}
+			gateLines := extractYAMLJobLines(string(raw), wf.gateJob)
+			envVars := extractStepEnvVarNames(gateLines)
+			script := extractStepRunScript(gateLines)
+			if len(envVars) == 0 || strings.TrimSpace(script) == "" {
+				t.Fatalf("%s: failed to extract env vars or run script from %q", wf.relPath, wf.gateJob)
+			}
+
+			makeEnv := func(defaultVal string, overrides map[string]string) []string {
+				vals := make(map[string]string, len(envVars))
+				for _, k := range envVars {
+					vals[k] = defaultVal
+				}
+				maps.Copy(vals, overrides)
+				keys := make([]string, 0, len(vals))
+				for k := range vals {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				env := append([]string(nil), os.Environ()...)
+				for _, k := range keys {
+					env = append(env, fmt.Sprintf("%s=%s", k, vals[k]))
+				}
+				return env
+			}
+
+			runScript := func(env []string) (string, error) {
+				cmd := exec.Command("bash", "-c", script)
+				cmd.Env = env
+				out, err := cmd.CombinedOutput()
+				return string(out), err
+			}
+
+			if out, err := runScript(makeEnv("skipped", wf.docsJobs)); err != nil {
+				t.Errorf("%s docs/frontend skip scenario failed unexpectedly: %v\n%s", wf.gateJob, err, out)
+			}
+			if out, err := runScript(makeEnv("success", nil)); err != nil {
+				t.Errorf("%s all-success scenario failed unexpectedly: %v\n%s", wf.gateJob, err, out)
+			}
+			for _, badChanges := range []string{"failure", "cancelled", "skipped"} {
+				if out, err := runScript(makeEnv("skipped", map[string]string{"CHANGES_RESULT": badChanges})); err == nil {
+					t.Errorf("%s should fail when CHANGES_RESULT=%s, but exited 0:\n%s", wf.gateJob, badChanges, out)
+				}
+			}
+			for _, k := range envVars {
+				if k == "CHANGES_RESULT" {
+					continue
+				}
+				for _, badResult := range []string{"failure", "cancelled"} {
+					overrides := map[string]string{
+						"CHANGES_RESULT": "success",
+						k:                badResult,
+					}
+					if out, err := runScript(makeEnv("skipped", overrides)); err == nil {
+						t.Errorf("%s should fail when %s=%s, but exited 0:\n%s", wf.gateJob, k, badResult, out)
+					}
+				}
+			}
+		})
+	}
+}
+
+func extractYAMLTopLevelJobNames(content string) []string {
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	inJobs := false
+	var jobs []string
+	for _, rawLine := range lines {
+		line := stripYAMLComment(rawLine)
+		if !inJobs {
+			if strings.TrimSpace(line) == "jobs:" && !strings.HasPrefix(line, " ") {
+				inJobs = true
+			}
+			continue
+		}
+		if line != "" && !strings.HasPrefix(line, " ") {
+			break
+		}
+		if strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "   ") {
+			trimmed := strings.TrimSpace(line)
+			if name, ok := strings.CutSuffix(trimmed, ":"); ok && name != "" {
+				jobs = append(jobs, name)
+			}
+		}
+	}
+	return jobs
+}
+
+func extractYAMLJobNeeds(jobLines []string) []string {
+	var needs []string
+	inNeedsList := false
+	for _, rawLine := range jobLines {
+		line := stripYAMLComment(rawLine)
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "    ") && !strings.HasPrefix(line, "     ") {
+			if after, ok := strings.CutPrefix(trimmed, "needs:"); ok {
+				rest := strings.TrimSpace(after)
+				if rest == "" {
+					inNeedsList = true
+					continue
+				}
+				inNeedsList = false
+				if strings.HasPrefix(rest, "[") && strings.HasSuffix(rest, "]") {
+					inner := strings.TrimSpace(rest[1 : len(rest)-1])
+					for item := range strings.SplitSeq(inner, ",") {
+						if tok := strings.TrimSpace(item); tok != "" {
+							needs = append(needs, tok)
+						}
+					}
+				} else {
+					needs = append(needs, rest)
+				}
+				continue
+			}
+			inNeedsList = false
+			continue
+		}
+		if inNeedsList && strings.HasPrefix(trimmed, "- ") {
+			if tok := strings.TrimSpace(strings.TrimPrefix(trimmed, "- ")); tok != "" {
+				needs = append(needs, tok)
+			}
+		}
+	}
+	return needs
+}
+
+func hasJobScalarField(jobLines []string, key, expectedVal string) bool {
+	prefix := "    " + key + ":"
+	for _, rawLine := range jobLines {
+		line := stripYAMLComment(rawLine)
+		if after, ok := strings.CutPrefix(line, prefix); ok {
+			val := strings.TrimSpace(after)
+			val = strings.Trim(val, `"'`)
+			return val == expectedVal
+		}
+	}
+	return false
+}
+
+func hasReadOnlyContentsPermission(jobLines []string) bool {
+	inPerms := false
+	hasContentsRead := false
+	for _, rawLine := range jobLines {
+		line := stripYAMLComment(rawLine)
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "    ") && !strings.HasPrefix(line, "     ") {
+			if trimmed == "permissions:" {
+				inPerms = true
+				continue
+			}
+			inPerms = false
+			continue
+		}
+		if inPerms {
+			if trimmed != "contents: read" {
+				return false
+			}
+			hasContentsRead = true
+		}
+	}
+	return hasContentsRead
+}
+
+func extractStepEnvVarNames(jobLines []string) []string {
+	var vars []string
+	inEnv := false
+	envIndent := 0
+	for _, rawLine := range jobLines {
+		line := stripYAMLComment(rawLine)
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		if !inEnv {
+			if trimmed == "env:" {
+				inEnv = true
+				envIndent = indent
+			}
+			continue
+		}
+		if indent <= envIndent {
+			break
+		}
+		if idx := strings.IndexByte(trimmed, ':'); idx > 0 {
+			vars = append(vars, strings.TrimSpace(trimmed[:idx]))
+		}
+	}
+	return vars
+}
+
+func extractStepRunScript(jobLines []string) string {
+	var scriptLines []string
+	inRun := false
+	runIndent := 0
+	blockIndent := -1
+	for _, rawLine := range jobLines {
+		trimmed := strings.TrimSpace(rawLine)
+		indent := len(rawLine) - len(strings.TrimLeft(rawLine, " "))
+		if !inRun {
+			if trimmed == "run: |" {
+				inRun = true
+				runIndent = indent
+			}
+			continue
+		}
+		if trimmed == "" {
+			scriptLines = append(scriptLines, "")
+			continue
+		}
+		if indent <= runIndent {
+			break
+		}
+		if blockIndent < 0 {
+			blockIndent = indent
+		}
+		if len(rawLine) >= blockIndent {
+			scriptLines = append(scriptLines, rawLine[blockIndent:])
+		} else {
+			scriptLines = append(scriptLines, trimmed)
+		}
+	}
+	return strings.Join(scriptLines, "\n")
+}

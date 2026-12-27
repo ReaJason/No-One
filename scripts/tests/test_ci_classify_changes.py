@@ -50,6 +50,19 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(json.loads(out["go_matrix"]), [])
         self.assertEqual(json.loads(out["e2e_projects"]), [])
 
+    def test_test_workflow_docs_only_pull_request(self):
+        out = run_classifier(
+            ["--workflow", "test", "--event-name", "pull_request"],
+            ["README.md"],
+        )
+        self.assertEqual(out["docs_only"], "true")
+        self.assertEqual(out["code"], "false")
+        self.assertEqual(out["javagen"], "false")
+        self.assertEqual(out["xorg_screenshot"], "false")
+        self.assertEqual(out["fuzz"], "false")
+        self.assertEqual(json.loads(out["go_matrix"]), [])
+        self.assertEqual(json.loads(out["e2e_projects"]), [])
+
     def test_test_workflow_frontend_only_runs_fast_linux_tier(self):
         out = run_classifier(
             ["--workflow", "test", "--event-name", "pull_request"],
@@ -119,6 +132,27 @@ class TestCIClassifyChanges(unittest.TestCase):
             "run_php_matrix",
         ):
             self.assertEqual(out[key], "false", key)
+
+    def test_interop_lab_pull_request_skips_docs_and_frontend_individually(self):
+        for path in ("README.md", "frontend/src/App.tsx"):
+            out = run_classifier(
+                ["--workflow", "interop-lab", "--event-name", "pull_request"],
+                [path],
+            )
+            for key in (
+                "run_interop",
+                "need_javagen_stage",
+                "run_lab_integration",
+                "run_lab_e2e",
+                "run_db_matrix",
+                "run_nginx_matrix",
+                "run_java_matrix",
+                "run_node_matrix",
+                "run_dotnet_matrix",
+                "run_php_matrix",
+            ):
+                self.assertEqual(out[key], "false", f"{path}: {key}")
+            self.assertEqual(json.loads(out["lab_e2e_projects"]), [], path)
 
     def test_interop_lab_normal_backend_go_skips_heavy_optional_matrices(self):
         out = run_classifier(
