@@ -255,4 +255,211 @@ test.describe('Accessibility (WCAG 2.2 ARIA Primitives & Axe Regression)', () =>
 
     await expectNoAriaViolations(page, 'mcp:disclosures-expanded');
   });
+
+  test('document scroll-padding-top keeps Shift+Tab focus clear of sticky shell header on hub routes', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 520 });
+    await page.goto(`${server.baseURL}/tunnel-proxies`);
+    await expect(page.getByTestId('tunnel-proxies-view')).toBeVisible();
+
+    const htmlScrollPaddingTop = await page.evaluate(
+      () => window.getComputedStyle(document.documentElement).scrollPaddingTop
+    );
+    expect(htmlScrollPaddingTop).toBe('56px');
+
+    const routes: Array<{ path: string; viewTestId: string }> = [
+      { path: '/tunnel-proxies', viewTestId: 'tunnel-proxies-view' },
+      { path: '/?tab=mcp', viewTestId: 'mcp-view' },
+      { path: '/?tab=local', viewTestId: 'local-data-view' },
+    ];
+
+    for (const route of routes) {
+      await page.goto(`${server.baseURL}${route.path}`);
+      await expect(page.getByTestId(route.viewTestId)).toBeVisible();
+
+      // Scroll to the bottom and focus the last visible focusable control inside <main>
+      const focusedLast = await page.evaluate(() => {
+        window.scrollTo(0, document.documentElement.scrollHeight);
+        const main = document.querySelector('main');
+        if (!main) return false;
+        const focusables = Array.from(
+          main.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => {
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        });
+        const last = focusables.at(-1);
+        if (!last) return false;
+        last.focus();
+        return true;
+      });
+      expect(focusedLast, `Expected focusable controls in ${route.path}`).toBe(true);
+
+      // Step backward through <main> with Shift+Tab and assert no focused control is obscured by the sticky header
+      let checkedCount = 0;
+      for (let step = 0; step < 30; step++) {
+        await page.keyboard.press('Shift+Tab');
+        const check = await page.evaluate(() => {
+          const active = document.activeElement as HTMLElement | null;
+          const main = document.querySelector('main');
+          const header = document.querySelector('header');
+          if (!active || !main || !header) {
+            return { insideMain: false, top: 0, headerBottom: 0, label: '' };
+          }
+          const insideMain = main.contains(active) && !header.contains(active);
+          const rect = active.getBoundingClientRect();
+          const headerRect = header.getBoundingClientRect();
+          return {
+            insideMain,
+            top: rect.top,
+            bottom: rect.bottom,
+            headerBottom: headerRect.bottom,
+            label: (active.innerText || active.getAttribute('aria-label') || active.tagName).trim(),
+          };
+        });
+        if (!check.insideMain) {
+          break;
+        }
+        checkedCount++;
+        expect(
+          check.top,
+          `Focused element "${check.label}" on ${route.path} was obscured by sticky header (top=${check.top}, headerBottom=${check.headerBottom})`
+        ).toBeGreaterThanOrEqual(check.headerBottom - 0.5);
+      }
+      expect(checkedCount, `Expected to traverse controls inside <main> on ${route.path}`).toBeGreaterThan(0);
+    }
+  });
+
+  test('sticky TableHeader scroll viewports apply token-driven scroll-padding-top and prevent Shift+Tab occlusion', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(server.baseURL);
+    await expect(page.getByTestId('home-view')).toBeVisible();
+
+    // Verify CSS token rules on default, compact, h-8, and overridden sticky-table ScrollArea viewports,
+    // and confirm reverse Shift+Tab inside a scrolled sticky table keeps focused controls below TableHeader.
+    const result = await page.evaluate(() => {
+      const host = document.createElement('div');
+      host.id = 'a11y-sticky-table-probe';
+      host.style.cssText = 'position:fixed;inset:80px;z-index:9999;background:var(--background);display:flex;gap:16px;';
+
+      const makeTableScroll = (
+        id: string,
+        opts: { density: 'default' | 'compact'; headClass?: string; overrideVar?: string }
+      ) => {
+        const scrollArea = document.createElement('div');
+        scrollArea.setAttribute('data-slot', 'scroll-area');
+        scrollArea.style.cssText = 'display:flex;flex-direction:column;height:220px;width:280px;overflow:hidden;';
+
+        const viewport = document.createElement('div');
+        viewport.id = id;
+        viewport.setAttribute('data-slot', 'scroll-area-viewport');
+        viewport.className = 'noone-scroll-viewport overflow-auto flex-1 min-h-0';
+        if (opts.overrideVar) {
+          viewport.style.setProperty('--table-scroll-padding-top', opts.overrideVar);
+        }
+
+        const container = document.createElement('div');
+        container.setAttribute('data-slot', 'table-container');
+        container.className = 'relative w-full overflow-visible';
+
+        const table = document.createElement('table');
+        table.setAttribute('data-slot', 'table');
+        table.setAttribute('data-density', opts.density);
+        table.className = 'w-full';
+
+        const thead = document.createElement('thead');
+        thead.setAttribute('data-slot', 'table-header');
+        thead.setAttribute('data-sticky', 'true');
+        thead.className = 'sticky top-0 z-10 bg-card';
+        const headerRow = document.createElement('tr');
+        const th = document.createElement('th');
+        th.setAttribute('data-slot', 'table-head');
+        th.className = opts.headClass ?? (opts.density === 'compact' ? 'h-8' : 'h-10');
+        th.textContent = 'Column';
+        headerRow.appendChild(th);
+        thead.appendChild(headerRow);
+
+        const tbody = document.createElement('tbody');
+        for (let i = 0; i < 20; i++) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.id = `${id}-row-${i}`;
+          btn.textContent = `Row ${i}`;
+          btn.style.height = '28px';
+          td.appendChild(btn);
+          tr.appendChild(td);
+          tbody.appendChild(tr);
+        }
+
+        table.appendChild(thead);
+        table.appendChild(tbody);
+        container.appendChild(table);
+        viewport.appendChild(container);
+        scrollArea.appendChild(viewport);
+        return scrollArea;
+      };
+
+      host.appendChild(makeTableScroll('probe-default', { density: 'default' }));
+      host.appendChild(makeTableScroll('probe-compact', { density: 'compact' }));
+      host.appendChild(makeTableScroll('probe-h8', { density: 'default', headClass: 'h-8' }));
+      host.appendChild(
+        makeTableScroll('probe-override', {
+          density: 'compact',
+          headClass: 'h-auto',
+          overrideVar: 'calc(var(--sp-12) + var(--sp-2))',
+        })
+      );
+      document.body.appendChild(host);
+
+      const getSpt = (id: string) =>
+        window.getComputedStyle(document.getElementById(id)!).scrollPaddingTop;
+
+      const defaultViewport = document.getElementById('probe-default')!;
+      defaultViewport.scrollTop = defaultViewport.scrollHeight;
+      document.getElementById('probe-default-row-19')!.focus();
+
+      return {
+        defaultSpt: getSpt('probe-default'),
+        compactSpt: getSpt('probe-compact'),
+        h8Spt: getSpt('probe-h8'),
+        overrideSpt: getSpt('probe-override'),
+      };
+    });
+
+    expect(result.defaultSpt).toBe('48px');
+    expect(result.compactSpt).toBe('40px');
+    expect(result.h8Spt).toBe('40px');
+    expect(result.overrideSpt).toBe('56px');
+
+    // Reverse-tab from the bottom row to the top row and ensure every focused row button stays below the sticky TableHeader
+    for (let step = 0; step < 19; step++) {
+      await page.keyboard.press('Shift+Tab');
+      const geometry = await page.evaluate(() => {
+        const active = document.activeElement as HTMLElement;
+        const thead = document.querySelector('#probe-default [data-slot="table-header"]')!;
+        const activeRect = active.getBoundingClientRect();
+        const theadRect = thead.getBoundingClientRect();
+        return {
+          id: active.id,
+          top: activeRect.top,
+          theadBottom: theadRect.bottom,
+        };
+      });
+      expect(
+        geometry.top,
+        `Focused table row control ${geometry.id} was obscured by sticky TableHeader (top=${geometry.top}, theadBottom=${geometry.theadBottom})`
+      ).toBeGreaterThanOrEqual(geometry.theadBottom - 0.5);
+    }
+
+    await page.evaluate(() => {
+      document.getElementById('a11y-sticky-table-probe')?.remove();
+    });
+  });
 });

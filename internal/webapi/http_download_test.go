@@ -37,12 +37,12 @@ func decodeHTTPDownloadPluginArgs(raw any) (map[string]string, error) {
 		}
 		return out, nil
 	case []byte:
-		decoded, err := ntlv.DecodeLegacyMap(typed)
+		decoded, err := ntlv.DecodeMap(typed)
 		if err != nil {
 			return nil, err
 		}
 		for key, value := range decoded {
-			out[key] = string(value)
+			out[key] = ntlv.ScalarString(value)
 		}
 		return out, nil
 	default:

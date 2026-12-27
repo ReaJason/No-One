@@ -196,6 +196,8 @@
   --control-h-md: 2rem;
   --control-h-lg: 2.25rem;
   --header-h: 3rem;
+  --table-header-h: var(--sp-10);
+  --table-header-h-compact: var(--sp-8);
   --z-sticky: 10;
   --z-rail: 20;
   --z-scrollbar: 30;
@@ -537,6 +539,7 @@
   }
   html {
     @apply font-sans;
+    scroll-padding-top: calc(var(--header-h) + var(--sp-2));
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
@@ -1605,6 +1608,44 @@ html.noone-page-scroll-custom::-webkit-scrollbar {
 
   .noone-scroll-pad-x {
     padding-bottom: 16px;
+  }
+
+  /* Keep keyboard-focused table controls clear of sticky TableHeader bars (WCAG 2.2 SC 2.4.11 / C43). */
+  [data-slot='scroll-area-viewport']:has([data-slot='table-header'][data-sticky='true']),
+  [data-slot='scroll-area-viewport']:has([data-slot='table-header'].sticky),
+  [data-slot='table-container']:has([data-slot='table-header'][data-sticky='true']),
+  [data-slot='table-container']:has([data-slot='table-header'].sticky) {
+    scroll-padding-top: var(--table-scroll-padding-top, calc(var(--table-header-h) + var(--sp-2)));
+  }
+
+  [data-slot='scroll-area-viewport']:has(
+    [data-slot='table'][data-density='compact'] [data-slot='table-header'][data-sticky='true']
+  ),
+  [data-slot='scroll-area-viewport']:has(
+    [data-slot='table'][data-density='compact'] [data-slot='table-header'].sticky
+  ),
+  [data-slot='scroll-area-viewport']:has(
+    [data-slot='table-header'][data-sticky='true'] [data-slot='table-head'].h-8
+  ),
+  [data-slot='scroll-area-viewport']:has(
+    [data-slot='table-header'].sticky [data-slot='table-head'].h-8
+  ),
+  [data-slot='table-container']:has(
+    [data-slot='table'][data-density='compact'] [data-slot='table-header'][data-sticky='true']
+  ),
+  [data-slot='table-container']:has(
+    [data-slot='table'][data-density='compact'] [data-slot='table-header'].sticky
+  ),
+  [data-slot='table-container']:has(
+    [data-slot='table-header'][data-sticky='true'] [data-slot='table-head'].h-8
+  ),
+  [data-slot='table-container']:has(
+    [data-slot='table-header'].sticky [data-slot='table-head'].h-8
+  ) {
+    scroll-padding-top: var(
+      --table-scroll-padding-top,
+      calc(var(--table-header-h-compact) + var(--sp-2))
+    );
   }
 }
 

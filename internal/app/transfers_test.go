@@ -99,7 +99,7 @@ func TestAsyncFileTransfersLifecycleCancelRetryAndChecksums(t *testing.T) {
 		}
 
 		mu.Lock()
-		var res map[string][]byte
+		var res map[string]any
 		switch action {
 		case "upload":
 			uid := string(args["upload_id"])
@@ -107,11 +107,11 @@ func TestAsyncFileTransfersLifecycleCancelRetryAndChecksums(t *testing.T) {
 			case string(args["abort"]) == "1":
 				delete(uploads, uid)
 				abortedUploads[uid] = true
-				res = map[string][]byte{"ok": []byte("1"), "aborted": []byte("1")}
+				res = map[string]any{"ok": []byte("1"), "aborted": []byte("1")}
 			case failUploadOnce && string(args["is_last"]) == "1":
 				failUploadOnce = false
 				delete(uploads, uid)
-				res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("io_error"), "error_message": []byte("transient disk error")}
+				res = map[string]any{"ok": []byte("0"), "error_code": []byte("io_error"), "error_message": []byte("transient disk error")}
 			default:
 				buf, ok := uploads[uid]
 				if !ok {
@@ -120,7 +120,7 @@ func TestAsyncFileTransfersLifecycleCancelRetryAndChecksums(t *testing.T) {
 				}
 				buf.Write(args["chunk"])
 				if string(args["is_last"]) != "1" {
-					res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target)}
+					res = map[string]any{"ok": []byte("1"), "resolved_path": []byte(target)}
 				} else {
 					data := append([]byte(nil), buf.Bytes()...)
 					delete(uploads, uid)
@@ -128,30 +128,30 @@ func TestAsyncFileTransfersLifecycleCancelRetryAndChecksums(t *testing.T) {
 					switch algo {
 					case "none":
 						files[target] = data
-						res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("none")}
+						res = map[string]any{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("none")}
 					case "md5":
 						sum := md5.Sum(data)
 						got := hex.EncodeToString(sum[:])
 						files[target] = data
-						res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("md5"), "md5": []byte(got), "checksum": []byte(got)}
+						res = map[string]any{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("md5"), "md5": []byte(got), "checksum": []byte(got)}
 					default:
 						sum := sha256.Sum256(data)
 						got := hex.EncodeToString(sum[:])
 						files[target] = data
-						res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("sha256"), "sha256": []byte(got), "checksum": []byte(got)}
+						res = map[string]any{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("sha256"), "sha256": []byte(got), "checksum": []byte(got)}
 					}
 				}
 			}
 		case "download":
 			data, ok := files[target]
 			if !ok {
-				res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("path_not_found")}
+				res = map[string]any{"ok": []byte("0"), "error_code": []byte("path_not_found")}
 			} else {
 				off, _ := strconv.Atoi(string(args["offset"]))
 				cs, _ := strconv.Atoi(string(args["chunk_size"]))
 				end := min(off+cs, len(data))
 				eof := "0"
-				res = map[string][]byte{
+				res = map[string]any{
 					"ok":            []byte("1"),
 					"resolved_path": []byte(target),
 					"file_size":     []byte(strconv.Itoa(len(data))),
@@ -172,14 +172,14 @@ func TestAsyncFileTransfersLifecycleCancelRetryAndChecksums(t *testing.T) {
 				res["eof"] = []byte(eof)
 			}
 		default:
-			res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("invalid_action")}
+			res = map[string]any{"ok": []byte("0"), "error_code": []byte("invalid_action")}
 		}
 		mu.Unlock()
 
 		return map[string]any{
 			"status": "ok", "runtime": "node", "plugin_id": fsmanager.PluginID,
 			"plugin_ver": fsmanager.PluginVer, "cache_mode": "vm_context",
-			"duration_ms": int64(2), "data": ntlv.LegacyArgs(res),
+			"duration_ms": int64(2), "data": res,
 		}
 	})
 
@@ -539,14 +539,14 @@ func TestAsyncFileTransfersCancelRetryRaceArchiveAndCarrierLimits(t *testing.T) 
 		}
 
 		mu.Lock()
-		var res map[string][]byte
+		var res map[string]any
 		switch action {
 		case "read":
 			data, ok := files[target]
 			if !ok {
-				res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("path_not_found")}
+				res = map[string]any{"ok": []byte("0"), "error_code": []byte("path_not_found")}
 			} else {
-				res = map[string][]byte{
+				res = map[string]any{
 					"ok":            []byte("1"),
 					"resolved_path": []byte(target),
 					"file_size":     []byte(strconv.Itoa(len(data))),
@@ -563,7 +563,7 @@ func TestAsyncFileTransfersCancelRetryRaceArchiveAndCarrierLimits(t *testing.T) 
 			if string(args["abort"]) == "1" {
 				delete(uploads, uid)
 				abortedIDs[uid] = true
-				res = map[string][]byte{"ok": []byte("1"), "aborted": []byte("1")}
+				res = map[string]any{"ok": []byte("1"), "aborted": []byte("1")}
 			} else {
 				buf, ok := uploads[uid]
 				if !ok {
@@ -572,23 +572,23 @@ func TestAsyncFileTransfersCancelRetryRaceArchiveAndCarrierLimits(t *testing.T) 
 				}
 				buf.Write(args["chunk"])
 				if string(args["is_last"]) != "1" {
-					res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target)}
+					res = map[string]any{"ok": []byte("1"), "resolved_path": []byte(target)}
 				} else {
 					data := append([]byte(nil), buf.Bytes()...)
 					delete(uploads, uid)
 					files[target] = data
 					sum := sha256.Sum256(data)
 					got := hex.EncodeToString(sum[:])
-					res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target), "sha256": []byte(got), "checksum": []byte(got), "checksum_algo": []byte("sha256")}
+					res = map[string]any{"ok": []byte("1"), "resolved_path": []byte(target), "sha256": []byte(got), "checksum": []byte(got), "checksum_algo": []byte("sha256")}
 				}
 			}
 		case "download":
 			data, ok := files[target]
 			if !ok {
-				res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("path_not_found")}
+				res = map[string]any{"ok": []byte("0"), "error_code": []byte("path_not_found")}
 			} else {
 				sum := sha256.Sum256(data)
-				res = map[string][]byte{
+				res = map[string]any{
 					"ok":            []byte("1"),
 					"resolved_path": []byte(target),
 					"file_size":     []byte(strconv.Itoa(len(data))),
@@ -599,14 +599,14 @@ func TestAsyncFileTransfersCancelRetryRaceArchiveAndCarrierLimits(t *testing.T) 
 				}
 			}
 		default:
-			res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("invalid_action")}
+			res = map[string]any{"ok": []byte("0"), "error_code": []byte("invalid_action")}
 		}
 		mu.Unlock()
 
 		return map[string]any{
 			"status": "ok", "runtime": "node", "plugin_id": fsmanager.PluginID,
 			"plugin_ver": fsmanager.PluginVer, "cache_mode": "vm_context",
-			"duration_ms": int64(2), "data": ntlv.LegacyArgs(res),
+			"duration_ms": int64(2), "data": res,
 		}
 	})
 

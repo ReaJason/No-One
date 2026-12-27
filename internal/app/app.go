@@ -38,16 +38,12 @@ import (
 const (
 	PlatformMCPClientID = "platform"
 
-	ScopeDiagRead        = "diag:read"
-	ScopePortScan        = "port:scan"
-	ScopeProcNet         = "proc:read"
-	ScopeHTTPRepeater    = "http:send"
-	ScopeContainerRead   = "container:read"
-	ScopeContainerManage = "container:manage"
-	// Deprecated: use ScopeContainerRead.
-	ScopeJavaContainerRead = ScopeContainerRead
-	// Deprecated: use ScopeContainerManage.
-	ScopeJavaContainerWrite  = ScopeContainerManage
+	ScopeDiagRead            = "diag:read"
+	ScopePortScan            = "port:scan"
+	ScopeProcNet             = "proc:read"
+	ScopeHTTPRepeater        = "http:send"
+	ScopeContainerRead       = "container:read"
+	ScopeContainerManage     = "container:manage"
 	ScopeCodeExecRead        = "codeexec:read"
 	ScopeCodeExecManage      = "codeexec:manage"
 	ScopeNativeExecute       = "native:execute"

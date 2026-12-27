@@ -60,7 +60,7 @@ func TestAsyncTransferResumeFromFailedChunkRestartAndAutoRetry(t *testing.T) {
 		target := string(args["path"])
 
 		mu.Lock()
-		var res map[string][]byte
+		var res map[string]any
 		switch action {
 		case "upload":
 			uid := string(args["upload_id"])
@@ -68,19 +68,19 @@ func TestAsyncTransferResumeFromFailedChunkRestartAndAutoRetry(t *testing.T) {
 			case string(args["abort"]) == "1":
 				delete(staging, uid)
 				abortedIDs[uid] = true
-				res = map[string][]byte{"ok": []byte("1"), "aborted": []byte("1")}
+				res = map[string]any{"ok": []byte("1"), "aborted": []byte("1")}
 			case string(args["probe"]) == "1":
 				if buf, exists := staging[uid]; exists {
-					res = map[string][]byte{"ok": []byte("1"), "exists": []byte("1"), "received_bytes": []byte(strconv.Itoa(len(buf)))}
+					res = map[string]any{"ok": []byte("1"), "exists": []byte("1"), "received_bytes": []byte(strconv.Itoa(len(buf)))}
 				} else {
-					res = map[string][]byte{"ok": []byte("1"), "exists": []byte("0"), "received_bytes": []byte("0")}
+					res = map[string]any{"ok": []byte("1"), "exists": []byte("0"), "received_bytes": []byte("0")}
 				}
 			default:
 				off, _ := strconv.Atoi(string(args["offset"]))
 				uploadOffsets = append(uploadOffsets, off)
 				if failUploadHardAt >= 0 && off == failUploadHardAt {
 					failUploadHardAt = -1
-					res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("io_error"), "error_message": []byte("disk write interrupted")}
+					res = map[string]any{"ok": []byte("0"), "error_code": []byte("io_error"), "error_message": []byte("disk write interrupted")}
 				} else {
 					chunk := args["chunk"]
 					if off == 0 {
@@ -88,27 +88,27 @@ func TestAsyncTransferResumeFromFailedChunkRestartAndAutoRetry(t *testing.T) {
 					} else {
 						cur, exists := staging[uid]
 						if !exists || len(cur) != off {
-							res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("invalid_range"), "error_message": []byte("offset mismatch")}
+							res = map[string]any{"ok": []byte("0"), "error_code": []byte("invalid_range"), "error_message": []byte("offset mismatch")}
 							break
 						}
 						staging[uid] = append(cur, chunk...)
 					}
 					if string(args["is_last"]) != "1" {
-						res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target), "received_bytes": []byte(strconv.Itoa(len(staging[uid])))}
+						res = map[string]any{"ok": []byte("1"), "resolved_path": []byte(target), "received_bytes": []byte(strconv.Itoa(len(staging[uid])))}
 					} else {
 						data := append([]byte(nil), staging[uid]...)
 						delete(staging, uid)
 						sum := sha256.Sum256(data)
 						got := hex.EncodeToString(sum[:])
 						files[target] = data
-						res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("sha256"), "sha256": []byte(got), "checksum": []byte(got)}
+						res = map[string]any{"ok": []byte("1"), "resolved_path": []byte(target), "checksum_algo": []byte("sha256"), "sha256": []byte(got), "checksum": []byte(got)}
 					}
 				}
 			}
 		case "download":
 			data, exists := files[target]
 			if !exists {
-				res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("path_not_found")}
+				res = map[string]any{"ok": []byte("0"), "error_code": []byte("path_not_found")}
 			} else {
 				off, _ := strconv.Atoi(string(args["offset"]))
 				cs, _ := strconv.Atoi(string(args["chunk_size"]))
@@ -116,14 +116,14 @@ func TestAsyncTransferResumeFromFailedChunkRestartAndAutoRetry(t *testing.T) {
 				switch {
 				case failDownloadTimeoutOnceAt >= 0 && off == failDownloadTimeoutOnceAt:
 					failDownloadTimeoutOnceAt = -1
-					res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("timeout"), "error_message": []byte("transient chunk timeout")}
+					res = map[string]any{"ok": []byte("0"), "error_code": []byte("timeout"), "error_message": []byte("transient chunk timeout")}
 				case failDownloadHardAt >= 0 && off == failDownloadHardAt:
 					failDownloadHardAt = -1
-					res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("io_error"), "error_message": []byte("disk read interrupted")}
+					res = map[string]any{"ok": []byte("0"), "error_code": []byte("io_error"), "error_message": []byte("disk read interrupted")}
 				default:
 					end := min(off+cs, len(data))
 					eof := "0"
-					res = map[string][]byte{
+					res = map[string]any{
 						"ok":            []byte("1"),
 						"resolved_path": []byte(target),
 						"file_size":     []byte(strconv.Itoa(len(data))),
@@ -141,14 +141,14 @@ func TestAsyncTransferResumeFromFailedChunkRestartAndAutoRetry(t *testing.T) {
 				}
 			}
 		default:
-			res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("invalid_action")}
+			res = map[string]any{"ok": []byte("0"), "error_code": []byte("invalid_action")}
 		}
 		mu.Unlock()
 
 		return map[string]any{
 			"status": "ok", "runtime": "node", "plugin_id": fsmanager.PluginID,
 			"plugin_ver": fsmanager.PluginVer, "cache_mode": "vm_context",
-			"duration_ms": int64(2), "data": ntlv.LegacyArgs(res),
+			"duration_ms": int64(2), "data": res,
 		}
 	})
 

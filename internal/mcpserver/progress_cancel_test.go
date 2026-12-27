@@ -42,20 +42,19 @@ func startFakeNNEPServer(t *testing.T, psk []byte, handler func(ctx context.Cont
 			kv[key] = []byte(ntlv.ScalarString(value))
 		}
 		if args, ok := request["args"].(map[string]any); ok {
-			legacyArgs := make(map[string][]byte, len(args))
-			for key, value := range args {
-				legacyArgs[key] = []byte(ntlv.ScalarString(value))
-			}
-			kv["args"], _ = ntlv.EncodeLegacyMap(legacyArgs)
+			kv["args"], _ = ntlv.EncodeMap(args)
 		}
 		respKV, ok := handler(ctx, kv)
 		if !ok {
 			return nil
 		}
-		resp := ntlv.LegacyArgs(respKV)
+		resp := make(map[string]any, len(respKV))
+		for key, value := range respKV {
+			resp[key] = value
+		}
 		if result, ok := respKV["result"]; ok {
-			if decoded, err := ntlv.DecodeLegacyMap(result); err == nil {
-				resp["data"] = ntlv.LegacyArgs(decoded)
+			if decoded, err := ntlv.DecodeMap(result); err == nil {
+				resp["data"] = decoded
 			}
 		}
 		return resp
@@ -143,11 +142,11 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 						RequestAllocatedBytes: &reqAlloc,
 					},
 				})
-				resKV := map[string][]byte{
+				resKV := map[string]any{
 					"schema": []byte("1.0"),
 					"data":   snapBody,
 				}
-				encRes, _ := ntlv.EncodeLegacyMap(resKV)
+				encRes, _ := ntlv.EncodeMap(resKV)
 				return map[string][]byte{
 					"status":      []byte("ok"),
 					"runtime":     []byte("php"),
@@ -157,24 +156,25 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 					"result":      encRes,
 				}, true
 			case fsmanager.PluginID:
-				args, _ := ntlv.DecodeLegacyMap(kv["args"])
-				action := string(args["action"])
+				args, _ := ntlv.DecodeMap(kv["args"])
+				action := ntlv.ScalarString(args["action"])
 				switch action {
 				case "upload":
 					uploadMu.Lock()
-					if string(args["offset"]) == "0" {
+					if ntlv.ScalarString(args["offset"]) == "0" {
 						uploadedBuf.Reset()
 					}
-					uploadedBuf.Write(args["chunk"])
+					chunk, _ := ntlv.GetBytes(args, "chunk")
+					uploadedBuf.Write(chunk)
 					sum := sha256.Sum256(uploadedBuf.Bytes())
 					shaHex := hex.EncodeToString(sum[:])
 					uploadMu.Unlock()
-					resKV := map[string][]byte{
+					resKV := map[string]any{
 						"ok":            []byte("1"),
-						"resolved_path": args["path"],
+						"resolved_path": []byte(ntlv.ScalarString(args["path"])),
 						"sha256":        []byte(shaHex),
 					}
-					encRes, _ := ntlv.EncodeLegacyMap(resKV)
+					encRes, _ := ntlv.EncodeMap(resKV)
 					return map[string][]byte{
 						"status":     []byte("ok"),
 						"runtime":    []byte("php"),
@@ -183,8 +183,8 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 						"result":     encRes,
 					}, true
 				case "download":
-					off, _ := strconv.ParseInt(string(args["offset"]), 10, 64)
-					csz, _ := strconv.Atoi(string(args["chunk_size"]))
+					off, _ := strconv.ParseInt(ntlv.ScalarString(args["offset"]), 10, 64)
+					csz, _ := strconv.Atoi(ntlv.ScalarString(args["chunk_size"]))
 					if csz <= 0 {
 						csz = fsmanager.DefaultChunkSize
 					}
@@ -195,9 +195,9 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 						eof = "1"
 					}
 					chunk := downloadData[off:end]
-					resKV := map[string][]byte{
+					resKV := map[string]any{
 						"ok":            []byte("1"),
-						"resolved_path": args["path"],
+						"resolved_path": []byte(ntlv.ScalarString(args["path"])),
 						"file_size":     []byte(strconv.Itoa(len(downloadData))),
 						"mtime":         []byte("1700000000"),
 						"chunk":         chunk,
@@ -206,7 +206,7 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 					if eof == "1" {
 						resKV["sha256"] = []byte(downloadSHA)
 					}
-					encRes, _ := ntlv.EncodeLegacyMap(resKV)
+					encRes, _ := ntlv.EncodeMap(resKV)
 					return map[string][]byte{
 						"status":     []byte("ok"),
 						"runtime":    []byte("php"),

@@ -9,10 +9,7 @@ on:
       - prereleased
       - released
   workflow_dispatch:
-
-concurrency:
-  group: update-channels
-  cancel-in-progress: false
+  workflow_call:
 
 permissions:
   contents: write
@@ -22,6 +19,9 @@ jobs:
     name: sync channels branch
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: update-channels
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
 
