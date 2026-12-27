@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { Cancel01Icon, Search01Icon } from '@hugeicons/core-free-icons';
 
+import { formatAuditActionLabel, formatAuditActorLabel } from '@/components/audit/auditLabels';
 import { ACTION_CATEGORY_OPTIONS, type TimeRangePreset } from '@/components/audit/auditMeta';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -105,8 +106,9 @@ export const ActivityFiltersBar: React.FC<Props> = ({
     }
     for (const act of specificActions) {
       if (!labels.has(act)) {
+        const localized = formatAuditActionLabel(act, t);
         items.push(act);
-        labels.set(act, act);
+        labels.set(act, localized !== act ? `${localized} (${act})` : act);
         kinds.set(act, 'specific');
       }
     }
@@ -280,10 +282,10 @@ export const ActivityFiltersBar: React.FC<Props> = ({
             {t('local.all_actors')}
           </SegmentedControlItem>
           <SegmentedControlItem value="admin" data-testid="activity-actor-admin">
-            admin
+            {formatAuditActorLabel('admin', t)}
           </SegmentedControlItem>
           <SegmentedControlItem value="mcp" data-testid="activity-actor-mcp">
-            mcp
+            {formatAuditActorLabel('mcp', t)}
           </SegmentedControlItem>
         </SegmentedControl>
 
