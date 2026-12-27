@@ -2,11 +2,17 @@ package buildinfo
 
 import (
 	"cmp"
+	"fmt"
 	"regexp"
 	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
+)
+
+const (
+	MinCalVerYear     = 2026
+	MaxVersionSegment = 65535
 )
 
 var (
@@ -22,10 +28,18 @@ var (
 
 var reGitDescribePre = regexp.MustCompile(`^\d+-g[0-9a-f]+`)
 
-type Semver struct {
+type ReleaseVersion struct {
 	Major int
 	Minor int
 	Patch int
+	Pre   string
+	Build string
+}
+
+type CalVer struct {
+	Year  int
+	Month int
+	Micro int
 	Pre   string
 	Build string
 }
@@ -91,44 +105,73 @@ func EffectiveCommit() string {
 	return rev
 }
 
-func ParseSemver(v string) (Semver, bool) {
+func validIdentifiers(s string, rejectNumericLeadingZero bool) bool {
+	if s == "" {
+		return false
+	}
+	for id := range strings.SplitSeq(s, ".") {
+		if id == "" {
+			return false
+		}
+		allDigits := true
+		for _, r := range id {
+			if (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && r != '-' {
+				return false
+			}
+			if r < '0' || r > '9' {
+				allDigits = false
+			}
+		}
+		if rejectNumericLeadingZero && allDigits && len(id) > 1 && id[0] == '0' {
+			return false
+		}
+	}
+	return true
+}
+
+func isNonReleaseSuffix(pre, build string) bool {
+	if strings.Contains(strings.ToLower(pre), "dirty") || strings.Contains(strings.ToLower(build), "dirty") {
+		return true
+	}
+	return reGitDescribePre.MatchString(pre)
+}
+
+// ParseReleaseVersion parses CalVer (YYYY.MM.MICRO) and legacy SemVer (0.x.y) release versions.
+// Four-digit major components are validated against calendar bounds so malformed CalVer tags fail early.
+func ParseReleaseVersion(v string) (ReleaseVersion, bool) {
 	trimmed := strings.TrimPrefix(strings.TrimSpace(v), "v")
 	if trimmed == "" {
-		return Semver{}, false
+		return ReleaseVersion{}, false
 	}
-	coreAndPre, buildMeta, _ := strings.Cut(trimmed, "+")
+	coreAndPre, buildMeta, hasBuild := strings.Cut(trimmed, "+")
+	if hasBuild && !validIdentifiers(buildMeta, false) {
+		return ReleaseVersion{}, false
+	}
 	core, pre, hasPre := strings.Cut(coreAndPre, "-")
-	if hasPre && pre == "" {
-		return Semver{}, false
+	if hasPre && !validIdentifiers(pre, false) {
+		return ReleaseVersion{}, false
 	}
 	parts := strings.Split(core, ".")
 	if len(parts) != 3 {
-		return Semver{}, false
+		return ReleaseVersion{}, false
 	}
 	var nums [3]int
 	for i, part := range parts {
 		if part == "" || (len(part) > 1 && part[0] == '0') {
-			return Semver{}, false
+			return ReleaseVersion{}, false
 		}
 		n, err := strconv.Atoi(part)
 		if err != nil || n < 0 {
-			return Semver{}, false
+			return ReleaseVersion{}, false
 		}
 		nums[i] = n
 	}
-	if hasPre {
-		for _, id := range strings.Split(pre, ".") {
-			if id == "" {
-				return Semver{}, false
-			}
-			for _, r := range id {
-				if (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && r != '-' {
-					return Semver{}, false
-				}
-			}
+	if nums[0] >= 1000 {
+		if nums[0] < MinCalVerYear || nums[0] > 9999 || nums[1] < 1 || nums[1] > 12 || nums[2] > MaxVersionSegment {
+			return ReleaseVersion{}, false
 		}
 	}
-	return Semver{
+	return ReleaseVersion{
 		Major: nums[0],
 		Minor: nums[1],
 		Patch: nums[2],
@@ -137,9 +180,52 @@ func ParseSemver(v string) (Semver, bool) {
 	}, true
 }
 
-func CompareSemver(a, b string) int {
-	sa, okA := ParseSemver(a)
-	sb, okB := ParseSemver(b)
+func ParseCalVer(v string) (CalVer, bool) {
+	rv, ok := ParseReleaseVersion(v)
+	if !ok {
+		return CalVer{}, false
+	}
+	if rv.Major < MinCalVerYear || rv.Major > 9999 || rv.Minor < 1 || rv.Minor > 12 || rv.Patch < 0 || rv.Patch > MaxVersionSegment {
+		return CalVer{}, false
+	}
+	if rv.Pre != "" && !validIdentifiers(rv.Pre, true) {
+		return CalVer{}, false
+	}
+	return CalVer{
+		Year:  rv.Major,
+		Month: rv.Minor,
+		Micro: rv.Patch,
+		Pre:   rv.Pre,
+		Build: rv.Build,
+	}, true
+}
+
+func ValidateCalVerRelease(v string) error {
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" || trimmed != v {
+		return fmt.Errorf("invalid CalVer release version %q: expected YYYY.MM.MICRO (e.g. 2026.12.0 or 2026.12.0-rc.1)", v)
+	}
+	if strings.HasPrefix(trimmed, "v") || strings.HasPrefix(trimmed, "V") {
+		return fmt.Errorf("invalid CalVer release version %q: must not include leading 'v' (expected YYYY.MM.MICRO, e.g. 2026.12.0)", v)
+	}
+	cv, ok := ParseCalVer(trimmed)
+	if !ok {
+		return fmt.Errorf(
+			"invalid CalVer release version %q: expected YYYY.MM.MICRO[-PRERELEASE][+BUILD] with year in %d..9999, unpadded month in 1..12, and micro in 0..%d",
+			v,
+			MinCalVerYear,
+			MaxVersionSegment,
+		)
+	}
+	if isNonReleaseSuffix(cv.Pre, cv.Build) {
+		return fmt.Errorf("invalid CalVer release version %q: dirty or git-describe suffix is not allowed", v)
+	}
+	return nil
+}
+
+func CompareVersions(a, b string) int {
+	sa, okA := ParseReleaseVersion(a)
+	sb, okB := ParseReleaseVersion(b)
 	switch {
 	case !okA && !okB:
 		return strings.Compare(a, b)
@@ -193,23 +279,25 @@ func comparePre(a, b string) int {
 }
 
 func IsReleased(v string) bool {
-	s, ok := ParseSemver(v)
+	s, ok := ParseReleaseVersion(v)
 	if !ok {
 		return false
 	}
-	if strings.Contains(strings.ToLower(s.Pre), "dirty") || strings.Contains(strings.ToLower(s.Build), "dirty") {
+	return !isNonReleaseSuffix(s.Pre, s.Build)
+}
+
+func IsCalVerReleased(v string) bool {
+	cv, ok := ParseCalVer(v)
+	if !ok {
 		return false
 	}
-	if reGitDescribePre.MatchString(s.Pre) {
-		return false
-	}
-	return true
+	return !isNonReleaseSuffix(cv.Pre, cv.Build)
 }
 
 func IsPrerelease(v string) bool {
-	s, ok := ParseSemver(v)
+	s, ok := ParseReleaseVersion(v)
 	if !ok || s.Pre == "" {
 		return false
 	}
-	return IsReleased(v)
+	return !isNonReleaseSuffix(s.Pre, s.Build)
 }

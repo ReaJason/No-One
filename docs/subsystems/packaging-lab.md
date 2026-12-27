@@ -7,6 +7,7 @@
 `mygo.json` 集中维护应用元数据与平台配置：
 
 - 公共字段：`name`、`slug`、`identifier`、`version`、`copyright`、`publisher`、`license`、`icon`。当前 `icon` 指向仓库根目录的 `app_icon.png`（2048×2048 正方形 RGBA PNG）。
+- 发布版本规范：整体发版采用 [CalVer](https://calver.org/) 的 `YYYY.MM.MICRO` 格式（4 位年份 `2026..9999`、无前导零月份 `1..12`、无前导零当月序号 `0..65535`，可选 `-alpha.N` / `-beta.N` / `-rc.N` 预发布后缀与 `+build` 元数据）。Git 发布标签保留 `v` 前缀（如 `v2026.12.0`、`v2026.12.0-rc.1`），`mygo.json`、构建参数、应用内版本号与产物文件名不带 `v` 前缀；含预发布后缀的版本进入 `preview` 通道，正式版本同时覆盖 `stable` 与 `preview` 通道。运行时版本比较与通道清单生成兼容仓库历史 `v0.1.x` 标签，保障已发布旧客户端无缝升级至 CalVer 版本。
 - Windows：`windows.displayName`、`windows.installDirName`、`windows.certificate`、`windows.signCommand`、`windows.timestampUrl`、`windows.installerInclude`。
 - Linux：`linux.comment`、`linux.categories`（默认启用 `mygo` 原生 WebKitGTK 桌面视图）、`linux.formats`（当前为空数组，不生成 deb/rpm/PKGBUILD）、`linux.maintainer`、`linux.depends`。
 - macOS：`macos.minimumSystemVersion`、`macos.infoPlist`、`macos.icon`、`macos.entitlements`、`macos.helperEntitlements`、`macos.formats`、`macos.notarize`。
@@ -29,13 +30,14 @@
 | `update-keygen` | 输出参数 | 生成离线 Ed25519 更新签名密钥对（Base64 私钥与公钥） |
 | `update-sign` | `SHA256SUMS.txt`、`NOONE_UPDATE_SIGNING_KEY` | 生成分离签名 `SHA256SUMS.txt.sig` |
 | `update-verify` | `SHA256SUMS.txt`、`.sig`、公钥 | 校验 Ed25519 分离签名 |
-| `semver-pick` | 标准输入标签列表、`-channel`、`-allow-empty` | 按 SemVer 2.0 规则选出指定通道最高版本标签 |
+| `version-pick` | 标准输入标签列表、`-channel`、`-allow-empty` | 按 CalVer `YYYY.MM.MICRO`（兼容历史 `0.x.y`）与预发布规则选出指定通道最高版本标签（保留 `semver-pick` 兼容别名） |
+| `calver-validate` | `-version` 或位置参数版本列表 | 校验裸发布版本号是否符合 `YYYY.MM.MICRO[-PRERELEASE][+BUILD]` 规范 |
 | `release-notes` | 版本、仓库、GitHub 生成说明与 git 提交列表 | 渲染变更置顶、精简 `Install` 清单置底的 GitHub Release 说明 |
 | `channel-manifests` | GitHub Releases JSON、输出目录 | 生成 `stable`/`preview` 通道清单与剥离安装样板后的 `notes-*.json` |
 
 ## 构建脚本与产物
 
-`scripts/lib/packaging.sh` 提供平台归一化、版本校验、ZIP 创建与条目校验、macOS bundle 校验、JRE/JavaGen 载荷校验、PE 校验调用等共享函数。三个构建脚本都调用 `validate_release_version`，版本须以数字开头并仅包含字母、数字、`.`、`+`、`-`。
+`scripts/lib/packaging.sh` 提供平台归一化、版本校验、ZIP 创建与条目校验、macOS bundle 校验、JRE/JavaGen 载荷校验、PE 校验调用等共享函数。三个构建脚本与发布工作流均调用 `validate_release_version`（与 `packaging calver-validate` 一致），严格校验不带 `v` 前缀的 CalVer `YYYY.MM.MICRO[-PRERELEASE][+BUILD]`（拒绝前导零月份/序号、`dirty` 与 `git describe` 伪版本）。
 
 ### Linux 桌面应用
 
@@ -104,7 +106,7 @@ CI 测试与发布流水线分为四层，由 [`scripts/ci_classify_changes.py`]
    - 三端打包冒烟在启用 `include_javagen` 时均以无头模式在隔离目录启动交付二进制，通过 `/api/javagen/status` 校验标准包 `bundled_jre == true`（`-no-jre` 包 `bundled_jre == false`），并通过 `POST /api/scripts/preview` 调用内嵌 `jlink` JRE 与 `javagen-cli.jar` 真实生成一份 Tomcat Filter Base64 载荷，阻断 JRE 模块裁剪遗漏或签名/权限异常。
    - 产物命名：每个交付文件独立上传为单个 artifact，artifact 名称与最终交付文件名完全一致（`noone-<version>-<arch>[-no-jre].dmg`、`noone-<version>-windows-amd64[-no-jre].zip`、`noone-<version>-linux-<arch>[-no-jre].tar.gz`，不附加嵌套子目录且设置 `compression-level: 0`）；`release.yml` 的 `publish` 阶段通过 `pattern: 'noone-*'` + `merge-multiple: true` 平铺汇聚到 `dist/`。签名步骤受 `sign_artifacts` 控制，`false` 时始终 ad-hoc/未签名。
 4. **发布门禁与分发调用方**：
-   - `.github/workflows/release.yml`：`prepare` 预检 shell 语法与核心 Go 护栏测试，解析 tag/手动输入版本、目标提交 SHA、预发布标记与 javagen 模式；`verify-ci` 核查目标提交在 GitHub Actions 上的 `Test` 与 `Interop & Lab Verification` 状态（运行中则等待完成，存在失败则阻断发布，若该提交尚未触发过 `Test` 则内联补跑 Go、前端与 5 语言互通核心回归）；`package` 同步构建标准版与 `-no-jre` 轻量版，输出 `macos_signed`/`macos_notarized`/`windows_signed` 状态；`publish` 依赖 `prepare`、`verify-ci` 与 `package` 全部通过，汇聚全部单文件桌面产物，校验产物总数（10 个双变体包或 5 个无 javagen 包）、校验全部 `.tar.gz`/`.zip` 归档完整性与 `sha256sum -c SHA256SUMS.txt`，在配置 `NOONE_UPDATE_SIGNING_KEY` 时生成并校验 `SHA256SUMS.txt.sig`，执行 `actions/attest-build-provenance`，使用 `semver-pick -channel stable -allow-empty` 计算 `latest`，通过 `packaging release-notes` 生成精简 Release 说明并通过草稿上传重试与资产数量断言完成发布，最后调用 `./scripts/update-channels.sh`（底层复用 `packaging channel-manifests`）更新 `channels` 孤儿分支的 `stable.json`、`preview.json` 以及 `notes-stable.json` 与 `notes-preview.json`。
+   - `.github/workflows/release.yml`：`prepare` 预检 shell 语法与核心 Go 护栏测试，解析 tag/手动输入版本、目标提交 SHA、预发布标记与 javagen 模式；`verify-ci` 核查目标提交在 GitHub Actions 上的 `Test` 与 `Interop & Lab Verification` 状态（运行中则等待完成，存在失败则阻断发布，若该提交尚未触发过 `Test` 则内联补跑 Go、前端与 5 语言互通核心回归）；`package` 同步构建标准版与 `-no-jre` 轻量版，输出 `macos_signed`/`macos_notarized`/`windows_signed` 状态；`publish` 依赖 `prepare`、`verify-ci` 与 `package` 全部通过，汇聚全部单文件桌面产物，校验产物总数（10 个双变体包或 5 个无 javagen 包）、校验全部 `.tar.gz`/`.zip` 归档完整性与 `sha256sum -c SHA256SUMS.txt`，在配置 `NOONE_UPDATE_SIGNING_KEY` 时生成并校验 `SHA256SUMS.txt.sig`，执行 `actions/attest-build-provenance`，使用 `version-pick -channel stable -allow-empty` 计算 `latest`，通过 `packaging release-notes` 生成精简 Release 说明并通过草稿上传重试与资产数量断言完成发布，最后调用 `./scripts/update-channels.sh`（底层复用 `packaging channel-manifests`）更新 `channels` 孤儿分支的 `stable.json`、`preview.json` 以及 `notes-stable.json` 与 `notes-preview.json`。
    - `.github/workflows/channels.yml`：监听 Release `published/edited/deleted/prereleased/released` 事件及手动触发，保持 `channels` 分支清单与 GitHub Releases 同步。
    - `.github/workflows/build-artifacts.yml`：手动触发构建产物，版本默认读取 `mygo.json`，`sign_artifacts: false`，不传递 Secrets，产物保留 3 天，不发布 Release。
 

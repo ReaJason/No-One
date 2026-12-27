@@ -77,40 +77,40 @@ func TestExtractChangelogStripsReleaseBoilerplate(t *testing.T) {
 func TestBuildChangelogBetweenAggregatesMultipleReleases(t *testing.T) {
 	entries := []ReleaseNoteEntry{
 		{
-			Version: "0.1.0",
-			Notes:   "### Features\n- Initial release",
+			Version: "0.1.1-alpha.1",
+			Notes:   "### Features\n- Legacy prerelease",
 		},
 		{
-			Version: "0.1.1",
+			Version: "2026.12.0",
 			Notes:   "### Fixes\n- Fixed SOCKS5 proxy port validation.\n\n### Install\nDownload zip.",
 		},
 		{
-			Version: "0.2.0-rc.1",
+			Version: "2027.1.0-rc.1",
 			Notes:   "### Features\n- Preview-only feature.",
 		},
 		{
-			Version: "0.2.0",
+			Version: "2027.1.0",
 			Notes:   "### Features\n- Added titlebar update popover.\n\n### Bug Fixes\n- Fixed macOS bundle swap.",
 		},
 	}
 
-	combined, included, total := BuildChangelogBetween(entries, "0.1.0", "0.2.0", ChannelStable)
+	combined, included, total := BuildChangelogBetween(entries, "0.1.1-alpha.1", "2027.1.0", ChannelStable)
 	if total != 2 || len(included) != 2 {
-		t.Fatalf("expected 2 stable releases between 0.1.0 and 0.2.0, got total=%d included=%d", total, len(included))
+		t.Fatalf("expected 2 stable releases between 0.1.1-alpha.1 and 2027.1.0, got total=%d included=%d", total, len(included))
 	}
-	if included[0].Version != "0.2.0" || included[1].Version != "0.1.1" {
+	if included[0].Version != "2027.1.0" || included[1].Version != "2026.12.0" {
 		t.Fatalf("unexpected release order: %+v", included)
 	}
-	if !strings.Contains(combined, "2 releases · v0.1.1 – v0.2.0") {
+	if !strings.Contains(combined, "2 releases · v2026.12.0 – v2027.1.0") {
 		t.Fatalf("missing release range summary:\n%s", combined)
 	}
-	if strings.Contains(combined, "Preview-only") || strings.Contains(combined, "Initial release") || strings.Contains(combined, "Download zip") {
+	if strings.Contains(combined, "Preview-only") || strings.Contains(combined, "Legacy prerelease") || strings.Contains(combined, "Download zip") {
 		t.Fatalf("unexpected leaked notes:\n%s", combined)
 	}
-	if !strings.Contains(combined, "### Features\n- Added titlebar update popover. v0.2.0") {
+	if !strings.Contains(combined, "### Features\n- Added titlebar update popover. v2027.1.0") {
 		t.Fatalf("expected Features grouping with version tag:\n%s", combined)
 	}
-	if !strings.Contains(combined, "### Fixes\n- Fixed macOS bundle swap. v0.2.0\n- Fixed SOCKS5 proxy port validation. v0.1.1") {
+	if !strings.Contains(combined, "### Fixes\n- Fixed macOS bundle swap. v2027.1.0\n- Fixed SOCKS5 proxy port validation. v2026.12.0") {
 		t.Fatalf("expected Fixes grouping across versions:\n%s", combined)
 	}
 }
@@ -122,8 +122,8 @@ func TestCheckAggregatesChannelNotesFeedAndStripsBoilerplate(t *testing.T) {
 	}
 	pubB64 := base64.StdEncoding.EncodeToString(pub)
 
-	ver := "0.2.0"
-	asset := "noone-0.2.0-arm64.dmg"
+	ver := "2027.1.0"
+	asset := "noone-2027.1.0-arm64.dmg"
 	payload := []byte("dmg-bytes")
 	sumBytes := sha256.Sum256(payload)
 	sums := hex.EncodeToString(sumBytes[:]) + "  " + asset + "\n"
@@ -143,13 +143,13 @@ func TestCheckAggregatesChannelNotesFeedAndStripsBoilerplate(t *testing.T) {
 				Channel: ChannelStable,
 				Releases: []ReleaseNoteEntry{
 					{
-						Version: "0.2.0",
-						Tag:     "v0.2.0",
-						Notes:   "## NoOne v0.2.0\n\n### Download & Installation Guide\n| OS | File |\n\n### Features\n- Added update popover.",
+						Version: "2027.1.0",
+						Tag:     "v2027.1.0",
+						Notes:   "## NoOne v2027.1.0\n\n### Download & Installation Guide\n| OS | File |\n\n### Features\n- Added update popover.",
 					},
 					{
-						Version: "0.1.1",
-						Tag:     "v0.1.1",
+						Version: "2026.12.0",
+						Tag:     "v2026.12.0",
 						Notes:   "### Fixes\n- Fixed proxy parser.",
 					},
 				},
@@ -165,7 +165,7 @@ func TestCheckAggregatesChannelNotesFeedAndStripsBoilerplate(t *testing.T) {
 	defer srv.Close()
 
 	res, err := Check(context.Background(), CheckOptions{
-		CurrentVersion: "0.1.0",
+		CurrentVersion: "0.1.1-alpha.1",
 		Channel:        ChannelStable,
 		FeedOverride:   srv.URL,
 		PublicKey:      pubB64,
@@ -185,7 +185,7 @@ func TestCheckAggregatesChannelNotesFeedAndStripsBoilerplate(t *testing.T) {
 	if strings.Contains(res.Notes, "Download & Installation Guide") {
 		t.Fatalf("boilerplate leaked into CheckResult.Notes:\n%s", res.Notes)
 	}
-	if !strings.Contains(res.Notes, "2 releases · v0.1.1 – v0.2.0") || !strings.Contains(res.Notes, "Added update popover. v0.2.0") {
+	if !strings.Contains(res.Notes, "2 releases · v2026.12.0 – v2027.1.0") || !strings.Contains(res.Notes, "Added update popover. v2027.1.0") {
 		t.Fatalf("unexpected aggregated CheckResult.Notes:\n%s", res.Notes)
 	}
 }
@@ -202,8 +202,8 @@ func TestManagerDeferredRelaunchWritesMarkerAndInvokesQuit(t *testing.T) {
 		quitCalled <- struct{}{}
 	})
 	mgr.mu.Lock()
-	mgr.progress = Progress{Phase: "ready", Version: "0.2.0", Percent: 100}
-	mgr.stagedVersion = "0.2.0"
+	mgr.progress = Progress{Phase: "ready", Version: "2026.12.0", Percent: 100}
+	mgr.stagedVersion = "2026.12.0"
 	mgr.stagedWorkDir = workDir
 	mgr.stagedTarget = InstallTarget{Surface: SurfaceMacOSApp, TargetPath: "/Applications/NoOne.app"}
 	mgr.mu.Unlock()
@@ -272,34 +272,34 @@ The same release, and the feed updates from: https://example.com/releases/tag/v0
 func TestBuildChangelogBetweenHandlesNestedSubheadingsAndBilingualAggregation(t *testing.T) {
 	entries := []ReleaseNoteEntry{
 		{
-			Version: "0.2.0",
-			Notes:   "## Improvements\n### Library\n- Redraw sidebar icons.\n\n### Install\n- `noone-0.2.0-arm64.dmg`\n\n<!-- lang:zh -->\n\n## 改进\n### 资源库\n- 重画侧边栏图标。\n\n### 安装\n自动更新。",
+			Version: "2027.1.0",
+			Notes:   "## Improvements\n### Library\n- Redraw sidebar icons.\n\n### Install\n- `noone-2027.1.0-arm64.dmg`\n\n<!-- lang:zh -->\n\n## 改进\n### 资源库\n- 重画侧边栏图标。\n\n### 安装\n自动更新。",
 		},
 		{
-			Version: "0.1.1",
+			Version: "2026.12.0",
 			Notes:   "## Bug Fixes\n- Fixed proxy parser.\n\n<!-- lang:zh -->\n\n## 错误修复\n- 修复代理解析。",
 		},
 	}
 
-	combined, included, total := BuildChangelogBetween(entries, "0.1.0", "0.2.0", ChannelStable)
+	combined, included, total := BuildChangelogBetween(entries, "0.1.1-alpha.1", "2027.1.0", ChannelStable)
 	if total != 2 || len(included) != 2 {
 		t.Fatalf("expected 2 releases, got total=%d included=%d", total, len(included))
 	}
 	en := SelectNotesLang(combined, "en")
-	if !strings.Contains(en, "### Improvements\n- **Library:** Redraw sidebar icons. v0.2.0") {
+	if !strings.Contains(en, "### Improvements\n- **Library:** Redraw sidebar icons. v2027.1.0") {
 		t.Fatalf("expected nested subheading grouped under Improvements in en:\n%s", en)
 	}
-	if !strings.Contains(en, "### Fixes\n- Fixed proxy parser. v0.1.1") {
+	if !strings.Contains(en, "### Fixes\n- Fixed proxy parser. v2026.12.0") {
 		t.Fatalf("expected Fixes entry in en:\n%s", en)
 	}
 	zh := SelectNotesLang(combined, "zh")
-	if !strings.Contains(zh, "2 个版本 · v0.1.1 – v0.2.0") {
+	if !strings.Contains(zh, "2 个版本 · v2026.12.0 – v2027.1.0") {
 		t.Fatalf("expected zh header:\n%s", zh)
 	}
-	if !strings.Contains(zh, "### 改进\n- **资源库:** 重画侧边栏图标。 v0.2.0") {
+	if !strings.Contains(zh, "### 改进\n- **资源库:** 重画侧边栏图标。 v2027.1.0") {
 		t.Fatalf("expected nested subheading grouped under 改进 in zh:\n%s", zh)
 	}
-	if !strings.Contains(zh, "### 问题修复\n- 修复代理解析。 v0.1.1") {
+	if !strings.Contains(zh, "### 问题修复\n- 修复代理解析。 v2026.12.0") {
 		t.Fatalf("expected 问题修复 entry in zh:\n%s", zh)
 	}
 }

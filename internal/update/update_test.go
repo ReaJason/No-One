@@ -79,9 +79,9 @@ func TestSignedFeedCheckAndVariantSelection(t *testing.T) {
 	}
 	pubB64 := base64.StdEncoding.EncodeToString(pub)
 
-	previewVersion := "0.1.0-beta.2"
-	assetStandard := "noone-0.1.0-beta.2-arm64.dmg"
-	assetNoJRE := "noone-0.1.0-beta.2-arm64-no-jre.dmg"
+	previewVersion := "2026.12.0-beta.2"
+	assetStandard := "noone-2026.12.0-beta.2-arm64.dmg"
+	assetNoJRE := "noone-2026.12.0-beta.2-arm64-no-jre.dmg"
 	stdBytes := buildZipBytes(t, map[string][]byte{"NoOne.app/Contents/MacOS/NoOne": []byte("new-std")})
 	noJREBytes := buildZipBytes(t, map[string][]byte{"NoOne.app/Contents/MacOS/NoOne": []byte("new-no-jre")})
 
@@ -123,7 +123,7 @@ func TestSignedFeedCheckAndVariantSelection(t *testing.T) {
 
 	// Preview channel with bundled JRE picks standard asset and verifies Ed25519 signature.
 	res, err := Check(context.Background(), CheckOptions{
-		CurrentVersion: "0.1.0-beta.1",
+		CurrentVersion: "0.1.1-alpha.1",
 		Channel:        ChannelPreview,
 		FeedOverride:   srv.URL,
 		PublicKey:      pubB64,
@@ -143,7 +143,7 @@ func TestSignedFeedCheckAndVariantSelection(t *testing.T) {
 
 	// Without bundled JRE picks -no-jre asset.
 	resNoJRE, err := Check(context.Background(), CheckOptions{
-		CurrentVersion: "0.1.0-beta.1",
+		CurrentVersion: "2026.12.0-beta.1",
 		Channel:        ChannelPreview,
 		FeedOverride:   srv.URL,
 		PublicKey:      pubB64,
@@ -164,7 +164,7 @@ func TestSignedFeedCheckAndVariantSelection(t *testing.T) {
 	// Wrong public key must be rejected with ErrSignatureVerification.
 	otherPub, _, _ := ed25519.GenerateKey(rand.Reader)
 	_, err = Check(context.Background(), CheckOptions{
-		CurrentVersion: "0.1.0-beta.1",
+		CurrentVersion: "2026.12.0-beta.1",
 		Channel:        ChannelPreview,
 		FeedOverride:   srv.URL,
 		PublicKey:      base64.StdEncoding.EncodeToString(otherPub),
@@ -180,7 +180,7 @@ func TestSignedFeedCheckAndVariantSelection(t *testing.T) {
 
 	// Stable channel with no formal releases returns NoRelease=true.
 	resStable, err := Check(context.Background(), CheckOptions{
-		CurrentVersion: "0.1.0-beta.1",
+		CurrentVersion: "2026.12.0-beta.1",
 		Channel:        ChannelStable,
 		FeedOverride:   srv.URL,
 		PublicKey:      pubB64,
@@ -198,15 +198,15 @@ func TestSignedFeedCheckAndVariantSelection(t *testing.T) {
 		target InstallTarget
 		want   string
 	}{
-		{InstallTarget{OS: "darwin", Arch: "arm64", Surface: SurfaceMacOSApp, BundledJRE: true}, "noone-0.1.0-beta.2-arm64.dmg"},
-		{InstallTarget{OS: "darwin", Arch: "arm64", Surface: SurfaceMacOSApp, BundledJRE: false}, "noone-0.1.0-beta.2-arm64-no-jre.dmg"},
-		{InstallTarget{OS: "darwin", Arch: "amd64", Surface: SurfaceMacOSApp, BundledJRE: true}, "noone-0.1.0-beta.2-amd64.dmg"},
-		{InstallTarget{OS: "darwin", Arch: "amd64", Surface: SurfaceStandalone, BundledJRE: false}, "noone-0.1.0-beta.2-amd64-no-jre.dmg"},
-		{InstallTarget{OS: "windows", Arch: "amd64", Surface: SurfaceWindowsDesktop, BundledJRE: true}, "noone-0.1.0-beta.2-windows-amd64.zip"},
-		{InstallTarget{OS: "windows", Arch: "amd64", Surface: SurfaceWindowsDesktop, BundledJRE: false}, "noone-0.1.0-beta.2-windows-amd64-no-jre.zip"},
-		{InstallTarget{OS: "windows", Arch: "amd64", Surface: SurfaceStandalone, BundledJRE: true}, "noone-0.1.0-beta.2-windows-amd64.zip"},
-		{InstallTarget{OS: "linux", Arch: "amd64", Surface: SurfaceStandalone, BundledJRE: true}, "noone-0.1.0-beta.2-linux-amd64.tar.gz"},
-		{InstallTarget{OS: "linux", Arch: "arm64", Surface: SurfaceStandalone, BundledJRE: false}, "noone-0.1.0-beta.2-linux-arm64-no-jre.tar.gz"},
+		{InstallTarget{OS: "darwin", Arch: "arm64", Surface: SurfaceMacOSApp, BundledJRE: true}, "noone-2026.12.0-beta.2-arm64.dmg"},
+		{InstallTarget{OS: "darwin", Arch: "arm64", Surface: SurfaceMacOSApp, BundledJRE: false}, "noone-2026.12.0-beta.2-arm64-no-jre.dmg"},
+		{InstallTarget{OS: "darwin", Arch: "amd64", Surface: SurfaceMacOSApp, BundledJRE: true}, "noone-2026.12.0-beta.2-amd64.dmg"},
+		{InstallTarget{OS: "darwin", Arch: "amd64", Surface: SurfaceStandalone, BundledJRE: false}, "noone-2026.12.0-beta.2-amd64-no-jre.dmg"},
+		{InstallTarget{OS: "windows", Arch: "amd64", Surface: SurfaceWindowsDesktop, BundledJRE: true}, "noone-2026.12.0-beta.2-windows-amd64.zip"},
+		{InstallTarget{OS: "windows", Arch: "amd64", Surface: SurfaceWindowsDesktop, BundledJRE: false}, "noone-2026.12.0-beta.2-windows-amd64-no-jre.zip"},
+		{InstallTarget{OS: "windows", Arch: "amd64", Surface: SurfaceStandalone, BundledJRE: true}, "noone-2026.12.0-beta.2-windows-amd64.zip"},
+		{InstallTarget{OS: "linux", Arch: "amd64", Surface: SurfaceStandalone, BundledJRE: true}, "noone-2026.12.0-beta.2-linux-amd64.tar.gz"},
+		{InstallTarget{OS: "linux", Arch: "arm64", Surface: SurfaceStandalone, BundledJRE: false}, "noone-2026.12.0-beta.2-linux-arm64-no-jre.tar.gz"},
 	}
 	for _, tc := range assetCases {
 		if got := tc.target.ExpectedAssetName(previewVersion); got != tc.want {
@@ -231,7 +231,7 @@ func TestStandaloneArchiveInstallAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ver := "0.1.0-beta.3"
+	ver := "2026.12.0-beta.3"
 	assetName := "noone-" + ver + "-linux-amd64-no-jre.tar.gz"
 	archiveBytes := buildTarGzBytes(t, map[string][]byte{
 		"noone-" + ver + "-linux-amd64-no-jre/noone":                   []byte("new-binary-v3"),
@@ -249,7 +249,7 @@ func TestStandaloneArchiveInstallAndCleanup(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	target := detectInstallTargetFor("linux", "amd64", oldExe, false, "0.1.0-beta.2")
+	target := detectInstallTargetFor("linux", "amd64", oldExe, false, "2026.12.0-beta.2")
 	if !target.CanSelfUpdate || target.BundledJRE {
 		t.Fatalf("unexpected detected target: %+v", target)
 	}
@@ -298,19 +298,19 @@ func TestVerifyMacOSTeamUpgrade(t *testing.T) {
 }
 
 func TestDetectPackageManagers(t *testing.T) {
-	hb := detectInstallTargetFor("darwin", "arm64", "/opt/homebrew/Cellar/noone/0.1.0/bin/noone", false, "0.1.0")
+	hb := detectInstallTargetFor("darwin", "arm64", "/opt/homebrew/Cellar/noone/2026.12.0/bin/noone", false, "2026.12.0")
 	if hb.CanSelfUpdate || hb.ManagedBy != "homebrew" {
 		t.Fatalf("expected homebrew detection, got %+v", hb)
 	}
-	sc := detectInstallTargetFor("windows", "amd64", `C:\Users\dev\scoop\apps\noone\current\NoOne.exe`, true, "0.1.0")
+	sc := detectInstallTargetFor("windows", "amd64", `C:\Users\dev\scoop\apps\noone\current\NoOne.exe`, true, "2026.12.0")
 	if sc.CanSelfUpdate || sc.ManagedBy != "scoop" {
 		t.Fatalf("expected scoop detection, got %+v", sc)
 	}
-	nx := detectInstallTargetFor("linux", "amd64", "/nix/store/abc-noone/bin/noone", false, "0.1.0")
+	nx := detectInstallTargetFor("linux", "amd64", "/nix/store/abc-noone/bin/noone", false, "2026.12.0")
 	if nx.CanSelfUpdate || nx.ManagedBy != "nix" {
 		t.Fatalf("expected nix detection, got %+v", nx)
 	}
-	macStandalone := detectInstallTargetFor("darwin", "arm64", filepath.Join(t.TempDir(), "noone"), false, "0.1.0")
+	macStandalone := detectInstallTargetFor("darwin", "arm64", filepath.Join(t.TempDir(), "noone"), false, "2026.12.0")
 	if macStandalone.CanSelfUpdate || macStandalone.SelfUpdateDisabledReason != "dev_build" {
 		t.Fatalf("expected standalone macOS binary self-update disabled, got %+v", macStandalone)
 	}
@@ -361,7 +361,7 @@ func TestMacOSDMGInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ver := "0.1.0-beta.4"
+	ver := "2026.12.0-beta.4"
 	assetName := "noone-" + ver + "-" + runtime.GOARCH + "-no-jre.dmg"
 	dmgPath := filepath.Join(t.TempDir(), assetName)
 	createTestDMG(t, srcDir, dmgPath)
@@ -391,7 +391,7 @@ func TestMacOSDMGInstall(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	target := detectInstallTargetFor("darwin", runtime.GOARCH, oldExe, true, "0.1.0-beta.3")
+	target := detectInstallTargetFor("darwin", runtime.GOARCH, oldExe, true, "2026.12.0-beta.3")
 	if target.Surface != SurfaceMacOSApp || !target.CanSelfUpdate || target.BundledJRE {
 		t.Fatalf("unexpected macOS app target: %+v", target)
 	}
@@ -445,7 +445,7 @@ func TestManagerChannelSwitchInvalidationAndConcurrentCheckCoalescing(t *testing
 	}
 	pubB64 := base64.StdEncoding.EncodeToString(pub)
 
-	previewVersion := "9.8.0-rc.1"
+	previewVersion := "2099.11.0-rc.1"
 	sums := strings.Repeat("a", 64) + "  noone-" + previewVersion + "-arm64.dmg\n" +
 		strings.Repeat("b", 64) + "  noone-" + previewVersion + "-arm64-no-jre.dmg\n" +
 		strings.Repeat("c", 64) + "  noone-" + previewVersion + "-amd64.dmg\n" +

@@ -131,7 +131,7 @@ func TestRunReleaseNotesAndChannelManifestsCLI(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	err := runWithIO([]string{
 		"release-notes",
-		"-version", "0.1.0-alpha.4",
+		"-version", "2026.12.0-rc.1",
 		"-repo", "ReaJason/No-One",
 		"-commits-file", commitsFile,
 		"-include-javagen=true",
@@ -151,18 +151,18 @@ func TestRunReleaseNotesAndChannelManifestsCLI(t *testing.T) {
 	slurpPages := [][]rawGitHubRelease{
 		{
 			{
-				TagName:     "v0.1.0-alpha.4",
+				TagName:     "v2026.12.0-rc.1",
 				Prerelease:  true,
-				PublishedAt: "2026-12-24T10:00:00Z",
-				HTMLURL:     "https://github.com/ReaJason/No-One/releases/tag/v0.1.0-alpha.4",
+				PublishedAt: "2026-12-27T10:00:00Z",
+				HTMLURL:     "https://github.com/ReaJason/No-One/releases/tag/v2026.12.0-rc.1",
 				Body:        rendered,
 			},
 			{
-				TagName:     "v0.1.0-alpha.3",
+				TagName:     "v0.1.1-alpha.1",
 				Prerelease:  true,
-				PublishedAt: "2026-12-23T13:55:45Z",
-				HTMLURL:     "https://github.com/ReaJason/No-One/releases/tag/v0.1.0-alpha.3",
-				Body:        "## Improvements\n### Library\n- Redraw icons.\n\n### Install\n- `noone-0.1.0-alpha.3-arm64.dmg`\n\n<!-- lang:zh -->\n\n## 改进\n### 资源库\n- 重画图标。\n\n### 安装\n自动更新。",
+				PublishedAt: "2026-12-25T08:43:06Z",
+				HTMLURL:     "https://github.com/ReaJason/No-One/releases/tag/v0.1.1-alpha.1",
+				Body:        "## Improvements\n### Library\n- Redraw icons.\n\n### Install\n- `noone-0.1.1-alpha.1-arm64.dmg`\n\n<!-- lang:zh -->\n\n## 改进\n### 资源库\n- 重画图标。\n\n### 安装\n自动更新。",
 			},
 		},
 		{
@@ -174,7 +174,7 @@ func TestRunReleaseNotesAndChannelManifestsCLI(t *testing.T) {
 				Body:        "## NoOne v0.1.0-alpha.2\n\n### Download & Installation Guide\n| OS | File |\n\n## What's Changed\n* feat: old format by @ReaJason in https://github.com/ReaJason/No-One/pull/14",
 			},
 			{
-				TagName: "v0.1.0",
+				TagName: "v2026.12.0",
 				Draft:   true,
 				Body:    "## Features\n- Unreleased draft",
 			},
@@ -213,7 +213,7 @@ func TestRunReleaseNotesAndChannelManifestsCLI(t *testing.T) {
 	if err := json.Unmarshal(previewRaw, &preview); err != nil {
 		t.Fatalf("decode preview.json: %v", err)
 	}
-	if preview.Version != "0.1.0-alpha.4" || strings.Contains(preview.Notes, "### Install") || !strings.Contains(preview.Notes, "Execute stream upgrades on event loop") {
+	if preview.Version != "2026.12.0-rc.1" || strings.Contains(preview.Notes, "### Install") || !strings.Contains(preview.Notes, "Execute stream upgrades on event loop") {
 		t.Fatalf("unexpected preview manifest: %+v", preview)
 	}
 
