@@ -123,6 +123,7 @@ type MetricsSnapshot struct {
 }
 
 type warmHopSession struct {
+	gen      uint64
 	routeKey string
 	epSess   session.EndpointSession
 	muxSess  *mux.Session
@@ -567,7 +568,8 @@ func tryAcquireAtomicSlot(counter *atomic.Int64, limit int64) bool {
 
 func (m *Manager) ensureHopMuxSession(ctx context.Context, hs *hopState, hop *HopDescriptor, policy *CompiledPolicy, allowAutoStage, recordCooldown bool, connectTimeout time.Duration) (*mux.Session, handshake.TransportMode, error) {
 	if cached := hs.warm.Load(); cached != nil {
-		if cached.routeKey == hop.RouteKey &&
+		if cached.gen == hs.invalidateGen.Load() &&
+			cached.routeKey == hop.RouteKey &&
 			cached.epSess != nil &&
 			cached.muxSess != nil &&
 			!cached.muxSess.IsClosed() &&
@@ -612,12 +614,17 @@ func (m *Manager) ensureHopMuxSession(ctx context.Context, hs *hopState, hop *Ho
 			return nil, err
 		}
 		if hs.invalidateGen.Load() == gen {
-			hs.warm.Store(&warmHopSession{
+			entry := &warmHopSession{
+				gen:      gen,
 				routeKey: hop.RouteKey,
 				epSess:   epSess,
 				muxSess:  ms,
 				mode:     mode,
-			})
+			}
+			hs.warm.Store(entry)
+			if hs.invalidateGen.Load() != gen {
+				hs.warm.CompareAndSwap(entry, nil)
+			}
 		}
 		if !wasUpgraded && m.OnHopAutoStaged != nil {
 			cb := m.OnHopAutoStaged

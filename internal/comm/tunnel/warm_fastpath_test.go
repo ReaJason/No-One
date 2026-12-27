@@ -383,3 +383,206 @@ func TestTunnelWarmFastPathInvalidationRevocationAndClose(t *testing.T) {
 		}
 	})
 }
+
+func TestTunnelWarmFastPathConcurrentInvalidateHop(t *testing.T) {
+	echoHost, echoPort, stopEcho := startTCPEchoServer(t)
+	defer stopEcho()
+
+	t.Run("InvalidateDuringEnsureStreamSession", func(t *testing.T) {
+		fs := sessiontest.NewFullServer(t, sessiontest.ServerOptions{
+			EnableWebSocket: true,
+			EnableTunnel:    true,
+			StreamStaged:    true,
+		})
+
+		var tm *tunnel.Manager
+		var invalidatedOnce atomic.Bool
+		countingSess := &countingEndpointSession{
+			EndpointSession: fs.Session,
+			onEnsure: func() {
+				if invalidatedOnce.CompareAndSwap(false, true) {
+					tm.InvalidateHop("hop-inflight-inv")
+				}
+			},
+		}
+
+		topo := &countingTopology{staticTopology: newStaticTopology()}
+		topo.Set(&tunnel.HopDescriptor{
+			SiteID:         "hop-inflight-inv",
+			Runtime:        "java",
+			Available:      true,
+			RouteKey:       "rk-unchanged",
+			RouteChain:     []string{"hop-inflight-inv"},
+			CompiledPolicy: tunnel.DefaultAllowAllPolicy(1),
+			MaxStreams:     32,
+		}, countingSess)
+
+		var err error
+		tm, err = tunnel.NewManager(topo, tunnel.DefaultTunnelSettings())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tm.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		c1, err := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-inflight-inv", Host: echoHost, Port: echoPort})
+		if err != nil {
+			t.Fatalf("first dial with in-flight InvalidateHop: %v", err)
+		}
+		_ = c1.Close()
+
+		if tunnel.HasWarmEntryForTest(tm, "hop-inflight-inv") {
+			t.Fatal("warm cache must remain empty after in-flight InvalidateHop")
+		}
+
+		// With RouteKey unchanged and epSess.MuxSession() still open, the next Dial
+		// must NOT hit a stale warm entry and must re-run AcquireHopSession.
+		c2, err := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-inflight-inv", Host: echoHost, Port: echoPort})
+		if err != nil {
+			t.Fatalf("second dial after in-flight InvalidateHop: %v", err)
+		}
+		_ = c2.Close()
+		if got := topo.acquireCalls.Load(); got != 2 {
+			t.Fatalf("acquireCalls after in-flight InvalidateHop = %d, want 2", got)
+		}
+		if !tunnel.HasWarmEntryForTest(tm, "hop-inflight-inv") {
+			t.Fatal("expected warm cache to be populated by fresh dial")
+		}
+
+		// Third dial hits the freshly populated warm cache.
+		c3, err := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-inflight-inv", Host: echoHost, Port: echoPort})
+		if err != nil {
+			t.Fatalf("third dial: %v", err)
+		}
+		_ = c3.Close()
+		if got := topo.acquireCalls.Load(); got != 2 {
+			t.Fatalf("acquireCalls on warm third dial = %d, want 2", got)
+		}
+	})
+
+	t.Run("StaleGenerationWarmEntryRejectedOnFastPath", func(t *testing.T) {
+		fs := sessiontest.NewFullServer(t, sessiontest.ServerOptions{
+			EnableWebSocket: true,
+			EnableTunnel:    true,
+			StreamStaged:    true,
+		})
+		topo := &countingTopology{staticTopology: newStaticTopology()}
+		topo.Set(&tunnel.HopDescriptor{
+			SiteID:         "hop-stale-gen",
+			Runtime:        "java",
+			Available:      true,
+			RouteKey:       "rk-unchanged",
+			RouteChain:     []string{"hop-stale-gen"},
+			CompiledPolicy: tunnel.DefaultAllowAllPolicy(1),
+			MaxStreams:     32,
+		}, fs.Session)
+
+		tm, err := tunnel.NewManager(topo, tunnel.DefaultTunnelSettings())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tm.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		c1, err := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-stale-gen", Host: echoHost, Port: echoPort})
+		if err != nil {
+			t.Fatalf("initial dial: %v", err)
+		}
+		_ = c1.Close()
+		if got := topo.acquireCalls.Load(); got != 1 {
+			t.Fatalf("initial acquireCalls = %d, want 1", got)
+		}
+
+		// Simulate an invalidated generation while a pre-invalidation entry remains in hs.warm.
+		tunnel.BumpInvalidateGenWithoutClearingWarmForTest(tm, "hop-stale-gen")
+
+		c2, err := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-stale-gen", Host: echoHost, Port: echoPort})
+		if err != nil {
+			t.Fatalf("dial with stale-gen warm entry: %v", err)
+		}
+		_ = c2.Close()
+		if got := topo.acquireCalls.Load(); got != 2 {
+			t.Fatalf("acquireCalls after stale-gen warm entry = %d, want 2", got)
+		}
+
+		// Subsequent dial hits the refreshed warm entry with the updated generation.
+		c3, err := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-stale-gen", Host: echoHost, Port: echoPort})
+		if err != nil {
+			t.Fatalf("warm dial after refresh: %v", err)
+		}
+		_ = c3.Close()
+		if got := topo.acquireCalls.Load(); got != 2 {
+			t.Fatalf("acquireCalls on refreshed warm dial = %d, want 2", got)
+		}
+	})
+
+	t.Run("ConcurrentDialAndInvalidateHopStress", func(t *testing.T) {
+		fs := sessiontest.NewFullServer(t, sessiontest.ServerOptions{
+			EnableWebSocket: true,
+			EnableTunnel:    true,
+			StreamStaged:    true,
+		})
+		topo := &countingTopology{staticTopology: newStaticTopology()}
+		topo.Set(&tunnel.HopDescriptor{
+			SiteID:         "hop-stress-inv",
+			Runtime:        "java",
+			Available:      true,
+			RouteKey:       "rk-unchanged",
+			RouteChain:     []string{"hop-stress-inv"},
+			CompiledPolicy: tunnel.DefaultAllowAllPolicy(1),
+			MaxStreams:     64,
+		}, fs.Session)
+
+		tm, err := tunnel.NewManager(topo, tunnel.DefaultTunnelSettings())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tm.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		var stop atomic.Bool
+		var wg sync.WaitGroup
+		const workers = 6
+		for range workers {
+			wg.Go(func() {
+				for !stop.Load() {
+					c, dErr := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-stress-inv", Host: echoHost, Port: echoPort})
+					if dErr == nil {
+						_ = c.Close()
+					}
+				}
+			})
+		}
+
+		wg.Go(func() {
+			for range 60 {
+				tm.InvalidateHop("hop-stress-inv")
+				time.Sleep(time.Millisecond)
+			}
+			stop.Store(true)
+		})
+
+		wg.Wait()
+
+		tm.InvalidateHop("hop-stress-inv")
+		if tunnel.HasWarmEntryForTest(tm, "hop-stress-inv") {
+			t.Fatal("warm cache must be empty immediately after final InvalidateHop")
+		}
+
+		before := topo.acquireCalls.Load()
+		c, err := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-stress-inv", Host: echoHost, Port: echoPort})
+		if err != nil {
+			t.Fatalf("post-stress dial: %v", err)
+		}
+		_ = c.Close()
+		if got := topo.acquireCalls.Load(); got != before+1 {
+			t.Fatalf("post-stress acquireCalls = %d, want %d", got, before+1)
+		}
+	})
+}
