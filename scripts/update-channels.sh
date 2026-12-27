@@ -49,12 +49,16 @@ fi
 mkdir -p "$OUT_DIR"
 
 RAW_RELEASES_JSON="$WORK_DIR/releases-raw.json"
-echo "==> Fetching published GitHub Releases for $REPO"
-gh api --paginate --slurp "repos/${REPO}/releases?per_page=100" > "$RAW_RELEASES_JSON"
 
-(cd "$ROOT" && go run ./scripts/tools/packaging channel-manifests -releases-json "$RAW_RELEASES_JSON" -out-dir "$OUT_DIR")
+generate_manifests() {
+  rm -f "$OUT_DIR/stable.json" "$OUT_DIR/preview.json" "$OUT_DIR/notes-stable.json" "$OUT_DIR/notes-preview.json"
+  echo "==> Fetching published GitHub Releases for $REPO"
+  gh api --paginate --slurp "repos/${REPO}/releases?per_page=100" > "$RAW_RELEASES_JSON"
+  (cd "$ROOT" && go run ./scripts/tools/packaging channel-manifests -releases-json "$RAW_RELEASES_JSON" -out-dir "$OUT_DIR")
+}
 
 if [[ "$DRY_RUN" == "1" ]]; then
+  generate_manifests
   echo "==> Dry run complete; skipping push to 'channels' branch."
   exit 0
 fi
@@ -68,6 +72,8 @@ else
 fi
 
 for attempt in 1 2 3 4 5; do
+  generate_manifests
+
   rm -rf "$GIT_DIR_TMP"
   mkdir -p "$GIT_DIR_TMP"
   git -C "$GIT_DIR_TMP" init -q
