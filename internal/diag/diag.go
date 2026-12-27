@@ -451,16 +451,6 @@ type EndpointContext struct {
 	CapabilitiesHash    string            `json:"capabilities_hash"`
 }
 
-// LegacySnapshot bridges diag.sys_info to the existing poc/snapshot collector schema.
-type LegacySnapshot struct {
-	Sample                string     `json:"sample"`
-	ObservedAt            *time.Time `json:"observed_at"`
-	Runtime               string     `json:"runtime"`
-	Major                 int        `json:"major"`
-	HeapUsedBytes         *int64     `json:"heap_used_bytes,omitempty"`
-	RequestAllocatedBytes *int64     `json:"request_allocated_bytes,omitempty"`
-}
-
 var (
 	reANSIEscape = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 	reCapHashHex = regexp.MustCompile(`^[0-9a-f]{16}$`)
@@ -1585,25 +1575,6 @@ func BuildLLMCompactView(s *SysInfoSnapshot, maxBytes int) ([]byte, error) {
 		"capabilities_hash":   s.Capabilities.CapabilitiesHash,
 	}
 	return json.Marshal(minimal)
-}
-
-// ToLegacySnapshot bridges SysInfoSnapshot to the existing poc/snapshot collector record.
-func ToLegacySnapshot(s *SysInfoSnapshot) LegacySnapshot {
-	out := LegacySnapshot{
-		Sample:     s.Meta.SampleID,
-		ObservedAt: s.Meta.ObservedAt,
-		Runtime:    s.Runtime.Language,
-		Major:      s.Runtime.Major,
-	}
-	if s.Memory != nil {
-		switch s.Memory.Model {
-		case MemoryModelProcessHeap:
-			out.HeapUsedBytes = s.Memory.HeapUsedBytes
-		case MemoryModelRequestScoped:
-			out.RequestAllocatedBytes = s.Memory.RequestAllocatedBytes
-		}
-	}
-	return out
 }
 
 // ShouldTripMemoryBreaker evaluates the fail-safe memory watermark circuit breaker (default 88%).

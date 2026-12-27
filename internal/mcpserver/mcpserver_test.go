@@ -766,19 +766,19 @@ func TestMCPFileUploadAndDownloadBoundaries(t *testing.T) {
 	uploads := map[string]*bytes.Buffer{}
 
 	ts := startFakeNNEPServer(t, psk, func(_ context.Context, reqKV map[string][]byte) (map[string][]byte, bool) {
-		args, _ := ntlv.DecodeLegacyMap(reqKV["args"])
-		action := string(args["action"])
-		target := string(args["path"])
+		args, _ := ntlv.DecodeMap(reqKV["args"])
+		action := ntlv.ScalarString(args["action"])
+		target := ntlv.ScalarString(args["path"])
 
 		mu.Lock()
-		var res map[string][]byte
+		var res map[string]any
 		switch action {
 		case "read":
 			data, ok := files[target]
 			if !ok {
-				res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("path_not_found")}
+				res = map[string]any{"ok": []byte("0"), "error_code": []byte("path_not_found")}
 			} else {
-				res = map[string][]byte{
+				res = map[string]any{
 					"ok":            []byte("1"),
 					"resolved_path": []byte(target),
 					"file_size":     []byte(strconv.Itoa(len(data))),
@@ -791,10 +791,10 @@ func TestMCPFileUploadAndDownloadBoundaries(t *testing.T) {
 				}
 			}
 		case "upload":
-			uid := string(args["upload_id"])
-			if string(args["overwrite"]) == "0" {
+			uid := ntlv.ScalarString(args["upload_id"])
+			if ntlv.ScalarString(args["overwrite"]) == "0" {
 				if _, exists := files[target]; exists {
-					res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("already_exists"), "error_message": []byte("exists")}
+					res = map[string]any{"ok": []byte("0"), "error_code": []byte("already_exists"), "error_message": []byte("exists")}
 					break
 				}
 			}
@@ -803,24 +803,25 @@ func TestMCPFileUploadAndDownloadBoundaries(t *testing.T) {
 				buf = &bytes.Buffer{}
 				uploads[uid] = buf
 			}
-			buf.Write(args["chunk"])
-			if string(args["is_last"]) != "1" {
-				res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target)}
+			chunk, _ := ntlv.GetBytes(args, "chunk")
+			buf.Write(chunk)
+			if ntlv.ScalarString(args["is_last"]) != "1" {
+				res = map[string]any{"ok": []byte("1"), "resolved_path": []byte(target)}
 			} else {
 				data := append([]byte(nil), buf.Bytes()...)
 				delete(uploads, uid)
 				files[target] = data
 				sum := sha256.Sum256(data)
 				got := hex.EncodeToString(sum[:])
-				res = map[string][]byte{"ok": []byte("1"), "resolved_path": []byte(target), "sha256": []byte(got), "checksum": []byte(got), "checksum_algo": []byte("sha256")}
+				res = map[string]any{"ok": []byte("1"), "resolved_path": []byte(target), "sha256": []byte(got), "checksum": []byte(got), "checksum_algo": []byte("sha256")}
 			}
 		case "download":
 			data, ok := files[target]
 			if !ok {
-				res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("path_not_found")}
+				res = map[string]any{"ok": []byte("0"), "error_code": []byte("path_not_found")}
 			} else {
 				sum := sha256.Sum256(data)
-				res = map[string][]byte{
+				res = map[string]any{
 					"ok":            []byte("1"),
 					"resolved_path": []byte(target),
 					"file_size":     []byte(strconv.Itoa(len(data))),
@@ -831,11 +832,11 @@ func TestMCPFileUploadAndDownloadBoundaries(t *testing.T) {
 				}
 			}
 		default:
-			res = map[string][]byte{"ok": []byte("0"), "error_code": []byte("invalid_action")}
+			res = map[string]any{"ok": []byte("0"), "error_code": []byte("invalid_action")}
 		}
 		mu.Unlock()
 
-		resBytes, _ := ntlv.EncodeLegacyMap(res)
+		resBytes, _ := ntlv.EncodeMap(res)
 		return map[string][]byte{
 			"status": []byte("ok"), "runtime": []byte("node"),
 			"cache_mode":  []byte(session.CacheModeVMContext),
@@ -1422,11 +1423,11 @@ func TestMCPConnectSiteDiagReadGate(t *testing.T) {
 					RequestAllocatedBytes: &reqAlloc,
 				},
 			})
-			resKV := map[string][]byte{
+			resKV := map[string]any{
 				"schema": []byte("1.0"),
 				"data":   snapBody,
 			}
-			encRes, _ := ntlv.EncodeLegacyMap(resKV)
+			encRes, _ := ntlv.EncodeMap(resKV)
 			return map[string][]byte{
 				"status":     []byte("ok"),
 				"runtime":    []byte("php"),
@@ -1588,7 +1589,7 @@ func TestMCPConnectSiteDiagReadGate(t *testing.T) {
 				Runtime:       diag.RuntimeInfo{Language: "php", LanguageVersion: "8.3.0"},
 				Host:          diag.HostInfo{OSFamily: "linux", Arch: "amd64", Hostname: "admin-host"},
 			})
-			encRes, _ := ntlv.EncodeLegacyMap(map[string][]byte{"schema": []byte("1.0"), "data": snapBody})
+			encRes, _ := ntlv.EncodeMap(map[string]any{"schema": []byte("1.0"), "data": snapBody})
 			return map[string][]byte{
 				"status":     []byte("ok"),
 				"runtime":    []byte("php"),

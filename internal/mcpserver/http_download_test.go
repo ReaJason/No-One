@@ -19,7 +19,7 @@ import (
 )
 
 func mcpHTTPDownloadPluginResponse(state httpdownload.TaskState, code, message string) map[string][]byte {
-	result := map[string][]byte{"ok": []byte("1")}
+	result := map[string]any{"ok": []byte("1")}
 	if code != "" {
 		result["ok"] = []byte("0")
 		result["error_code"] = []byte(code)
@@ -38,7 +38,7 @@ func mcpHTTPDownloadPluginResponse(state httpdownload.TaskState, code, message s
 		result["error_message"] = []byte(state.ErrorMessage)
 		result["state_json"] = raw
 	}
-	encoded, _ := ntlv.EncodeLegacyMap(result)
+	encoded, _ := ntlv.EncodeMap(result)
 	return map[string][]byte{
 		"status":  []byte("ok"),
 		"runtime": []byte("nodejs"),
@@ -95,19 +95,21 @@ func TestMCPHTTPDownloadAllowedRootsAndDynamicOPSEC(t *testing.T) {
 				"error":      []byte("unexpected plugin"),
 			}, true
 		}
-		args, _ := ntlv.DecodeLegacyMap(kv["args"])
-		if strings.Contains(string(args["url"]), "denied.bin") ||
-			strings.Contains(string(args["dest_path"]), "/tmp/denied.bin") {
+		args, _ := ntlv.DecodeMap(kv["args"])
+		argURL := ntlv.ScalarString(args["url"])
+		argDestPath := ntlv.ScalarString(args["dest_path"])
+		if strings.Contains(argURL, "denied.bin") ||
+			strings.Contains(argDestPath, "/tmp/denied.bin") {
 			mu.Lock()
 			deniedOutboundHits++
 			mu.Unlock()
 		}
-		action := string(args["action"])
-		taskID := string(args["task_id"])
+		action := ntlv.ScalarString(args["action"])
+		taskID := ntlv.ScalarString(args["task_id"])
 		state := httpdownload.TaskState{
 			ID: taskID, Mode: httpdownload.ModeBackground,
 			Request: httpdownload.RequestSnapshot{
-				URL: string(args["url"]), DestPath: string(args["dest_path"]),
+				URL: argURL, DestPath: argDestPath,
 			},
 		}
 		mu.Lock()
@@ -115,7 +117,7 @@ func TestMCPHTTPDownloadAllowedRootsAndDynamicOPSEC(t *testing.T) {
 		mu.Unlock()
 		switch action {
 		case httpdownload.ActionStart:
-			if strings.Contains(string(args["url"]), "slow.bin") {
+			if strings.Contains(argURL, "slow.bin") {
 				state.Status = httpdownload.StatusRunning
 			} else {
 				state.Status = httpdownload.StatusCompleted
@@ -146,11 +148,11 @@ func TestMCPHTTPDownloadAllowedRootsAndDynamicOPSEC(t *testing.T) {
 			}
 			mu.Unlock()
 			tasksJSON, _ := json.Marshal(all)
-			rawMap := map[string][]byte{
+			rawMap := map[string]any{
 				"ok":         []byte("1"),
 				"tasks_json": tasksJSON,
 			}
-			encoded, _ := ntlv.EncodeLegacyMap(rawMap)
+			encoded, _ := ntlv.EncodeMap(rawMap)
 			return map[string][]byte{
 				"status":  []byte("ok"),
 				"runtime": []byte("nodejs"),

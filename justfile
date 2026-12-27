@@ -30,6 +30,12 @@ headless workspace="/tmp/noone-dev" *args: frontend-build build-bin
 doctor:
     go tool mygo doctor
 
+# 启用仓库原生 Git Hooks（配置本地 core.hooksPath 为 .githooks）
+[group('dev')]
+install-hooks:
+    git config core.hooksPath .githooks
+    @echo "已启用本地 Git Hooks（core.hooksPath=.githooks）"
+
 # 使用 mygo 构建桌面应用
 [group('build')]
 build *args:
@@ -85,9 +91,9 @@ build-linux *args:
 update-keygen:
     go run ./scripts/tools/packaging update-keygen
 
-# 运行全套快速护栏检查（Go/前端格式检查 + Go 单测 + 矩阵分组隔离单测 + 前端单测 + go vet + golangci-lint + oxlint + i18n 检查 + 前端类型检查与构建）
+# 运行全套快速护栏检查（Go/前端格式检查 + Shell 语法检查 + 脚本单测 + Go 单测 + 矩阵分组隔离单测 + 前端单测 + 全模块 go vet + golangci-lint + oxlint + i18n 检查 + 前端类型检查与构建）
 [group('check')]
-check: fmt-check frontend-fmt-check test check-integration-matrix frontend-test vet lint frontend-lint check-i18n frontend-build
+check: fmt-check frontend-fmt-check shell-check script-test test check-integration-matrix frontend-test vet lint frontend-lint check-i18n frontend-build
 
 # 运行完整本地检查（快速护栏检查 + Go 竞态检测）
 [group('check')]
@@ -145,6 +151,11 @@ fmt *args:
         CGO_ENABLED=0 "$bin" fmt "$@"
     fi
 
+# 检查 Shell 脚本语法（bash -n）
+[group('check')]
+shell-check:
+    for f in scripts/*.sh scripts/lib/*.sh .githooks/pre-commit; do bash -n "$f"; done
+
 # 检查前端代码格式（oxfmt）
 [group('check')]
 frontend-fmt-check:
@@ -160,10 +171,10 @@ frontend-fmt:
 frontend-lint:
     pnpm --dir frontend run lint
 
-# 运行 Go 静态检查（默认 ./cmd/... ./internal/... ./scripts/tools/...，可传入自定义包路径）
+# 运行 Go 静态检查（默认全模块 CGO_ENABLED=0 go vet ./...，可传入自定义包路径）
 [group('check')]
 vet *args:
-    if [ $# -eq 0 ]; then go vet ./cmd/... ./internal/... ./scripts/tools/...; else go vet "$@"; fi
+    if [ $# -eq 0 ]; then CGO_ENABLED=0 go vet ./...; else go vet "$@"; fi
 
 # 编译集成测试并运行无 Docker 依赖的矩阵分组、门禁与超时预算测试
 [group('check')]
@@ -279,6 +290,11 @@ desloppify-next *args:
 [group('test')]
 frontend-test:
     pnpm --dir frontend test
+
+# 运行分发与 CI 辅助 Python 脚本单元测试
+[group('test')]
+script-test:
+    python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
 
 # 运行 Go 单元与架构护栏测试
 [group('test')]

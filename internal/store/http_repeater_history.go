@@ -47,7 +47,7 @@ func (s *Store) ListHTTPRepeaterHistory(ctx context.Context, siteID string, limi
 	if limit <= 0 || limit > 200 {
 		limit = DefaultHTTPRepeaterHistoryLimit
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, site_id, created_at, method, url, status_code, status_text, duration_ms, body_size, error_code, error_message, draft_json, response_json
 		 FROM http_repeater_history
 		 WHERE site_id = ?
@@ -145,7 +145,7 @@ func (s *Store) getHTTPRepeaterHistoryByID(ctx context.Context, siteID, entryID 
 		draftJSON    string
 		responseJSON string
 	)
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader().QueryRowContext(ctx,
 		`SELECT id, site_id, created_at, method, url, status_code, status_text, duration_ms, body_size, error_code, error_message, draft_json, response_json
 		 FROM http_repeater_history
 		 WHERE site_id = ? AND id = ?
@@ -191,7 +191,7 @@ func (s *Store) listHTTPRepeaterHistoryMetas(ctx context.Context, siteID string,
 	if limit <= 0 || limit > 200 {
 		limit = DefaultHTTPRepeaterHistoryLimit
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, site_id, created_at, method, url, status_code, status_text, duration_ms, body_size, error_code, error_message, draft_json, CASE WHEN response_json != '' THEN 1 ELSE 0 END
 		 FROM http_repeater_history
 		 WHERE site_id = ?
@@ -244,7 +244,7 @@ func (s *Store) listHTTPRepeaterHistoryMetas(ctx context.Context, siteID string,
 
 func (s *Store) getHTTPRepeaterHistoryResponseJSON(ctx context.Context, siteID, entryID string) (json.RawMessage, error) {
 	var responseJSON string
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader().QueryRowContext(ctx,
 		`SELECT response_json
 		 FROM http_repeater_history
 		 WHERE site_id = ? AND id = ?

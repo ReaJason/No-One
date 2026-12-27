@@ -3,7 +3,7 @@ import { cn } from 'cn';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { UnfoldMoreIcon } from '@hugeicons/core-free-icons';
 
-import { useFieldDescribedBy } from '@/components/ui/field';
+import { useFieldControl } from '@/components/ui/field';
 
 type NativeSelectProps = Omit<React.ComponentProps<'select'>, 'size'> & {
   size?: 'sm' | 'default';
@@ -12,10 +12,15 @@ type NativeSelectProps = Omit<React.ComponentProps<'select'>, 'size'> & {
 function NativeSelect({
   className,
   size = 'sm',
+  id,
   'aria-describedby': ariaDescribedBy,
   ...props
 }: NativeSelectProps) {
-  const describedBy = useFieldDescribedBy(ariaDescribedBy);
+  const { id: resolvedId, describedBy } = useFieldControl({
+    id,
+    describedBy: ariaDescribedBy,
+    mode: 'htmlFor',
+  });
   return (
     <div
       className={cn(
@@ -26,6 +31,7 @@ function NativeSelect({
       data-size={size}
     >
       <select
+        id={resolvedId}
         data-slot="native-select"
         data-size={size}
         aria-describedby={describedBy}

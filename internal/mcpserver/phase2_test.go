@@ -446,7 +446,7 @@ func TestPhase2MCPLiveExecutionFullVisibilityAndOPSEC(t *testing.T) {
 		Scopes: []string{
 			app.ScopeCodeExecRead, app.ScopeCodeExecManage,
 			app.ScopeJavaInspectorRead,
-			app.ScopeJavaContainerRead, app.ScopeJavaContainerWrite,
+			app.ScopeContainerRead, app.ScopeContainerManage,
 			app.ScopeDBRead, app.ScopeDBWrite,
 		},
 		AllowedRoots: []string{"/sandbox"},
