@@ -777,6 +777,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
         className="min-h-0 flex-1"
         viewportRef={gridViewportRef}
         viewportClassName="pb-4 pr-4"
+        scrollPaddingTop="calc(var(--sp-12) + var(--sp-2))"
       >
         <Table
           containerClassName="overflow-visible"
