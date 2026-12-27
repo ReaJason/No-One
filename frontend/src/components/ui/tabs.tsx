@@ -64,7 +64,7 @@ function TabsList({
 }: TabsPrimitive.List.Props & VariantProps<typeof tabsListVariants>) {
   const resolvedSize: TabsSize = size ?? 'sm';
   return (
-    <TabsSizeContext.Provider value={resolvedSize}>
+    <TabsSizeContext value={resolvedSize}>
       <TabsPrimitive.List
         data-slot="tabs-list"
         data-variant={variant}
@@ -74,7 +74,7 @@ function TabsList({
       >
         {children}
       </TabsPrimitive.List>
-    </TabsSizeContext.Provider>
+    </TabsSizeContext>
   );
 }
 

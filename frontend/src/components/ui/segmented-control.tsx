@@ -52,7 +52,7 @@ function SegmentedControl<Value extends string = string>({
   const resolvedSize = size ?? 'sm';
   const describedBy = useFieldDescribedBy(ariaDescribedBy);
   return (
-    <SegmentedSizeContext.Provider value={resolvedSize}>
+    <SegmentedSizeContext value={resolvedSize}>
       <RadioGroupPrimitive
         data-slot="segmented-control"
         data-size={resolvedSize}
@@ -62,7 +62,7 @@ function SegmentedControl<Value extends string = string>({
       >
         {children}
       </RadioGroupPrimitive>
-    </SegmentedSizeContext.Provider>
+    </SegmentedSizeContext>
   );
 }
 
@@ -99,7 +99,7 @@ function SegmentedToggleGroup<Value extends string = string>({
 }: ToggleGroupPrimitive.Props<Value> & VariantProps<typeof segmentedControlVariants>) {
   const resolvedSize = size ?? 'sm';
   return (
-    <SegmentedSizeContext.Provider value={resolvedSize}>
+    <SegmentedSizeContext value={resolvedSize}>
       <ToggleGroupPrimitive
         data-slot="segmented-control"
         data-size={resolvedSize}
@@ -108,7 +108,7 @@ function SegmentedToggleGroup<Value extends string = string>({
       >
         {children}
       </ToggleGroupPrimitive>
-    </SegmentedSizeContext.Provider>
+    </SegmentedSizeContext>
   );
 }
 

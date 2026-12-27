@@ -144,7 +144,7 @@ function Field({
   );
 
   return (
-    <FieldContext.Provider value={contextValue}>
+    <FieldContext value={contextValue}>
       <div
         role="group"
         data-slot="field"
@@ -154,7 +154,7 @@ function Field({
       >
         {children}
       </div>
-    </FieldContext.Provider>
+    </FieldContext>
   );
 }
 
