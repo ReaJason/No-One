@@ -4,6 +4,9 @@ const crypto = require('crypto');
 const net = require('net');
 const dns = require('dns');
 const zlib = require('zlib');
+const childProcess = require('child_process');
+const os = require('os');
+const fs = require('fs');
 
 const STATELESS_MIN = 64;
 const SESS_HDR = 9;
@@ -58,7 +61,14 @@ const ERR_POLICY_EPOCH = 0x0016;
 const ERR_WINDOW = 0x0017;
 
 const RUNTIME_TIER_NODE16 = 7;
-const MUX_HELLO_FLAGS = 0x001F;
+const MUX_HELLO_FLAGS = 0x003F;
+const PTY_SUB_READY = 0x00;
+const PTY_SUB_INPUT = 0x01;
+const PTY_SUB_OUTPUT = 0x01;
+const PTY_SUB_RESIZE = 0x02;
+const PTY_SUB_EXIT = 0x02;
+const PTY_SUB_SIGNAL = 0x03;
+const PTY_FLAG_ALLOW_PIPE = 0x01;
 const DEF_MAX_TOTAL = 128;
 const DEF_RESERVED_ADMIN = 8;
 const DEF_MAX_TUNNEL = 64;
@@ -1323,6 +1333,88 @@ class MuxSession {
       stream.start();
       return true;
     }
+    if (targetType === 0x02) {
+      if ((streamID & 1) === 0) {
+        this._sendStreamReset(streamID, ERR_PROTOCOL, 'client stream id must be odd');
+        return true;
+      }
+      if (this.streams.size >= this.maxTotalStreams) {
+        this._sendStreamReset(streamID, ERR_STREAM_LIMIT, 'stream limit exceeded');
+        return true;
+      }
+      if (plain.length < 14) {
+        this._sendStreamReset(streamID, ERR_PROTOCOL, 'truncated PTY open');
+        return true;
+      }
+      let off = 1;
+      let cols = plain.readUInt16BE(off);
+      let rows = plain.readUInt16BE(off + 2);
+      off += 4;
+      if (cols <= 0) cols = 80;
+      if (rows <= 0) rows = 24;
+      if (plain.length - off < 2) {
+        this._sendStreamReset(streamID, ERR_PROTOCOL, 'truncated PTY shell length');
+        return true;
+      }
+      const shellLen = plain.readUInt16BE(off); off += 2;
+      if (plain.length - off < shellLen + 2) {
+        this._sendStreamReset(streamID, ERR_PROTOCOL, 'truncated PTY shell');
+        return true;
+      }
+      const shell = shellLen > 0 ? plain.toString('utf8', off, off + shellLen) : '';
+      off += shellLen;
+      const cwdLen = plain.readUInt16BE(off); off += 2;
+      if (plain.length - off < cwdLen + 2) {
+        this._sendStreamReset(streamID, ERR_PROTOCOL, 'truncated PTY cwd');
+        return true;
+      }
+      const cwd = cwdLen > 0 ? plain.toString('utf8', off, off + cwdLen) : '';
+      off += cwdLen;
+      const envCnt = plain.readUInt16BE(off); off += 2;
+      const env = Object.create(null);
+      for (let i = 0; i < envCnt; i++) {
+        if (plain.length - off < 2) {
+          this._sendStreamReset(streamID, ERR_PROTOCOL, 'truncated PTY env key length');
+          return true;
+        }
+        const kLen = plain.readUInt16BE(off); off += 2;
+        if (plain.length - off < kLen + 2) {
+          this._sendStreamReset(streamID, ERR_PROTOCOL, 'truncated PTY env key');
+          return true;
+        }
+        const k = plain.toString('utf8', off, off + kLen); off += kLen;
+        const vLen = plain.readUInt16BE(off); off += 2;
+        if (plain.length - off < vLen) {
+          this._sendStreamReset(streamID, ERR_PROTOCOL, 'truncated PTY env val');
+          return true;
+        }
+        const v = plain.toString('utf8', off, off + vLen); off += vLen;
+        env[k] = v;
+      }
+      if (plain.length - off < 2) {
+        this._sendStreamReset(streamID, ERR_PROTOCOL, 'truncated PTY term length');
+        return true;
+      }
+      const termLen = plain.readUInt16BE(off); off += 2;
+      if (plain.length - off !== termLen + 1) {
+        this._sendStreamReset(streamID, ERR_PROTOCOL, 'PTY term/flags length mismatch');
+        return true;
+      }
+      const term = termLen > 0 ? plain.toString('utf8', off, off + termLen) : 'xterm-256color';
+      off += termLen;
+      const ptyFlags = plain[off];
+      const allowPipeFallback = (ptyFlags & PTY_FLAG_ALLOW_PIPE) !== 0;
+      if (!allowPipeFallback) {
+        this._sendStreamReset(streamID, ERR_UNSUPPORTED, 'native PTY helper unavailable and pipe fallback disabled');
+        return true;
+      }
+      const stream = new PtyStream(this, streamID, { cols, rows, shell, cwd, env, term });
+      this.streams.set(streamID, stream);
+      this.adminCount++;
+      clearTimeout(this.idleTimer);
+      stream.start();
+      return true;
+    }
     this._sendStreamReset(streamID, ERR_PROTOCOL, 'unknown stream target type');
     return true;
   }
@@ -1926,6 +2018,287 @@ class TunnelStream {
       this.socket = null;
       try { s.destroy(); } catch (_) {}
     }
+  }
+
+  close() {
+    this.abort();
+  }
+}
+
+// ---- Interactive PTY Pipe Stream (TargetType = 0x02) ----
+
+class PtyStream {
+  constructor(session, id, opts) {
+    this.isTunnel = false;
+    this.reservedBudget = 0;
+    this.session = session;
+    this.id = id;
+    this.opts = opts;
+    this.isWin = os.platform() === 'win32';
+    this.lastCr = false;
+    this.child = null;
+    this.closed = false;
+    this.remoteEnded = false;
+    this.localEnded = false;
+    this.ended = false;
+    this.childPaused = false;
+    this.receiveWindow = session.initialWindow;
+    this.windowThreshold = Math.max(65536, session.initialWindow >>> 2);
+    this.consumed = 0;
+    this.sendWindow = session.initialWindow;
+    this.outbound = [];
+    this.outboundBytes = 0;
+    this.incompStreak = 0;
+    this.skipCompressLeft = 0;
+  }
+
+  remainingReceiveWindow() {
+    return this.receiveWindow - this.consumed;
+  }
+
+  _resolveShell() {
+    let sh = this.opts.shell || '';
+    if (!sh) {
+      return this.isWin ? (process.env.COMSPEC || 'cmd.exe') : '/bin/sh';
+    }
+    if (!this.isWin) {
+      if (sh === 'sh' && fs.existsSync('/bin/sh')) return '/bin/sh';
+      if (sh === 'bash' && fs.existsSync('/bin/bash')) return '/bin/bash';
+    }
+    return sh;
+  }
+
+  _enqueueSubframe(subType, payload) {
+    if (this.closed || this.localEnded) return;
+    const data = Buffer.isBuffer(payload) ? payload : Buffer.from(payload || '');
+    const maxPart = Math.max(256, Math.min(32768, this.session.maxChunkBytes - 1));
+    if (subType !== PTY_SUB_OUTPUT || data.length <= maxPart) {
+      const framed = Buffer.allocUnsafe(1 + data.length);
+      framed[0] = subType;
+      if (data.length) data.copy(framed, 1);
+      this.outbound.push(framed);
+      this.outboundBytes += framed.length;
+    } else {
+      for (let off = 0; off < data.length; off += maxPart) {
+        const n = Math.min(maxPart, data.length - off);
+        const framed = Buffer.allocUnsafe(1 + n);
+        framed[0] = subType;
+        data.copy(framed, 1, off, off + n);
+        this.outbound.push(framed);
+        this.outboundBytes += framed.length;
+      }
+    }
+    if (!this.childPaused && this.outboundBytes >= SOCKET_PAUSE_HI && this.child) {
+      this.childPaused = true;
+      if (this.child.stdout) this.child.stdout.pause();
+      if (this.child.stderr) this.child.stderr.pause();
+    }
+    this.session.enqueueStream(this);
+  }
+
+  start() {
+    const resolvedShell = this._resolveShell();
+    let cwd;
+    if (this.opts.cwd) {
+      try {
+        if (fs.statSync(this.opts.cwd).isDirectory()) cwd = this.opts.cwd;
+      } catch (_) {}
+    }
+    const env = Object.assign({}, process.env, this.opts.env || {}, {
+      TERM: this.opts.term || 'xterm-256color',
+      COLUMNS: String(this.opts.cols),
+      LINES: String(this.opts.rows),
+    });
+    let child;
+    try {
+      child = childProcess.spawn(resolvedShell, [], {
+        cwd,
+        env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    } catch (err) {
+      this.reset(ERR_IO_FAILED, err && err.message ? err.message : 'failed to spawn shell');
+      return;
+    }
+    this.child = child;
+    if (child.stdin) child.stdin.on('error', noop);
+    let spawned = false;
+    child.on('error', (err) => {
+      if (this.closed) return;
+      this.reset(ERR_IO_FAILED, err && err.message ? err.message : 'shell process error');
+    });
+    child.on('spawn', () => {
+      if (this.closed) return;
+      spawned = true;
+      const ready = JSON.stringify({
+        pty_mode: 'pipe',
+        pid: child.pid || 0,
+        shell: resolvedShell,
+        cols: this.opts.cols,
+        rows: this.opts.rows,
+      });
+      this._enqueueSubframe(PTY_SUB_READY, Buffer.from(ready, 'utf8'));
+    });
+    const onOutput = (chunk) => {
+      if (this.closed || !chunk || !chunk.length) return;
+      this._enqueueSubframe(PTY_SUB_OUTPUT, chunk);
+    };
+    if (child.stdout) child.stdout.on('data', onOutput);
+    if (child.stderr) child.stderr.on('data', onOutput);
+    child.on('close', (code, signal) => {
+      if (this.closed || !spawned) return;
+      const ec = typeof code === 'number' ? code : (signal ? 128 : 0);
+      const exitBuf = Buffer.allocUnsafe(4);
+      exitBuf.writeInt32BE(ec | 0, 0);
+      this._enqueueSubframe(PTY_SUB_EXIT, exitBuf);
+      this.ended = true;
+      if (this.outboundBytes === 0) this.maybeFinishOutbound();
+      else this.session.enqueueStream(this);
+    });
+  }
+
+  _normalizePipeInput(src) {
+    const out = [];
+    let lastCr = this.lastCr;
+    for (let i = 0; i < src.length; i++) {
+      const b = src[i];
+      if (b === 0x0d) {
+        if (this.isWin) out.push(0x0d, 0x0a);
+        else out.push(0x0a);
+        lastCr = true;
+      } else if (b === 0x0a) {
+        if (lastCr) {
+          lastCr = false;
+        } else {
+          if (this.isWin) out.push(0x0d);
+          out.push(0x0a);
+        }
+      } else {
+        lastCr = false;
+        out.push(b);
+      }
+    }
+    this.lastCr = lastCr;
+    return Buffer.from(out);
+  }
+
+  receive(data, fin) {
+    if (this.remoteEnded || this.closed || data.length > MAX_FRAME_PAYLOAD || data.length > this.receiveWindow - this.consumed) {
+      return false;
+    }
+    this.consumed += data.length;
+    if (this.consumed >= this.windowThreshold && !this.closed && !this.remoteEnded) {
+      const creditBuf = allocPooled(4);
+      creditBuf.writeUInt32BE(this.consumed, 0);
+      this.session.sendControl(MODE_WINDOW, 0, this.id, creditBuf);
+      this.consumed = 0;
+    }
+    if (data.length >= 1 && this.child) {
+      const sub = data[0];
+      if (sub === PTY_SUB_INPUT && data.length > 1) {
+        const norm = this._normalizePipeInput(data.subarray(1));
+        if (norm.length && this.child.stdin && !this.child.stdin.destroyed && !this.child.stdin.writableEnded) {
+          try { this.child.stdin.write(norm); } catch (_) {}
+        }
+      } else if (sub === PTY_SUB_RESIZE && data.length >= 5) {
+        this.opts.cols = data.readUInt16BE(1) || this.opts.cols;
+        this.opts.rows = data.readUInt16BE(3) || this.opts.rows;
+      } else if (sub === PTY_SUB_SIGNAL && data.length >= 2) {
+        const sig = data[1];
+        try {
+          if (sig === 2) {
+            if (this.isWin && this.child.stdin && !this.child.stdin.destroyed) this.child.stdin.write(Buffer.from([0x03]));
+            else this.child.kill('SIGINT');
+          } else if (sig === 9) {
+            this.child.kill('SIGKILL');
+          } else if (sig === 15) {
+            this.child.kill('SIGTERM');
+          }
+        } catch (_) {}
+      }
+    }
+    if (fin) this.remoteClose();
+    return true;
+  }
+
+  remoteClose() {
+    if (this.remoteEnded) return;
+    this.remoteEnded = true;
+    this._killChild();
+    if (!this.localEnded && !this.closed) {
+      this.localEnded = true;
+      this.session.sendControl(MODE_CLOSE, SESS_FLAG_FIN, this.id, Buffer.alloc(0));
+    }
+    this.closed = true;
+    this.outbound = [];
+    this.outboundBytes = 0;
+    this.session.release(this);
+  }
+
+  popOutboundChunk() {
+    if (!this.outbound.length) return null;
+    const head = this.outbound[0];
+    if (this.sendWindow < head.length) return null;
+    this.outbound.shift();
+    this.outboundBytes -= head.length;
+    return head;
+  }
+
+  onChunkSent(n) {
+    this.sendWindow -= n;
+    if (this.childPaused && this.outboundBytes <= SOCKET_RESUME_LO && this.child) {
+      this.childPaused = false;
+      if (this.child.stdout) this.child.stdout.resume();
+      if (this.child.stderr) this.child.stderr.resume();
+    }
+  }
+
+  hasOutboundWork() {
+    return !this.closed && this.outbound.length > 0 && this.sendWindow >= this.outbound[0].length;
+  }
+
+  maybeFinishOutbound() {
+    if (this.localEnded || this.closed || !this.ended || this.outboundBytes > 0) return;
+    this.localEnded = true;
+    this.session.sendControl(MODE_CLOSE, SESS_FLAG_FIN, this.id, Buffer.alloc(0));
+    this.closed = true;
+    this.session.release(this);
+  }
+
+  credit(increment) {
+    if (!increment || increment > 0xffffffff - this.sendWindow) {
+      this.reset(ERR_WINDOW, 'send window overflow');
+      return;
+    }
+    this.sendWindow += increment;
+    if (this.outbound.length > 0) this.session.enqueueStream(this);
+  }
+
+  reset(code, message) {
+    if (this.closed) return;
+    this.session._sendStreamReset(this.id, code, message);
+    this.abort();
+    this.session.release(this);
+  }
+
+  _killChild() {
+    const child = this.child;
+    if (!child) return;
+    this.child = null;
+    if (child.stdin && !child.stdin.destroyed) {
+      try { child.stdin.end(); } catch (_) {}
+    }
+    if (child.exitCode === null && child.signalCode === null) {
+      try { child.kill('SIGKILL'); } catch (_) {}
+    }
+  }
+
+  abort() {
+    this.closed = true;
+    this.outbound = [];
+    this.outboundBytes = 0;
+    this._killChild();
   }
 
   close() {

@@ -13,7 +13,9 @@ import (
 
 	"noone/internal/app"
 	"noone/internal/assets"
+	"noone/internal/desktopscreenshot"
 	"noone/internal/diag"
+	"noone/internal/dotnetcontainer"
 	"noone/internal/dotnetexec"
 	"noone/internal/httprepeater"
 )
@@ -126,6 +128,15 @@ func runDotNetMatrixFullPluginsSuite(
 	t.Run("dotnet_bundle", func(t *testing.T) {
 		assertDotNetMatrixDotNetBundle(t, ctx, env, actor, siteID, expect)
 	})
+	t.Run("dotnet_container", func(t *testing.T) {
+		assertDotNetMatrixContainer(t, ctx, env, actor, siteID, expect)
+	})
+	t.Run("dotnet_native_helper", func(t *testing.T) {
+		assertDotNetMatrixNativeHelper(t, ctx, env, actor, siteID)
+	})
+	t.Run("desktop_screenshot", func(t *testing.T) {
+		assertDotNetMatrixDesktopScreenshotUnsupported(t, ctx, env, actor, siteID)
+	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertDotNetMatrixPluginLifecycle(t, ctx, env, actor, siteID, expect.expectedPluginVariants)
 	})
@@ -178,11 +189,11 @@ func assertDotNetMatrixPluginLifecycle(
 	expectedVariants map[string]string,
 ) {
 	t.Helper()
+	// The suite loads 16 public plugins plus internal dotnet.container.* (1-2 layers) and
+	// dotnet.native_loader.helper (18-19 total) into a 16-slot LRU cache, so the earliest
+	// public plugins may be evicted and must reload cleanly on demand.
 	assertMatrixRemotePluginCache(t, ctx, env, actor, siteID, matrixRemotePluginCacheOptions{
 		ExpectedLoadedIDs: []string{
-			assets.PluginIDDiagSysInfo,
-			assets.PluginIDFsManager,
-			assets.PluginIDCmdExec,
 			assets.PluginIDPortScan,
 			assets.PluginIDProcNet,
 			assets.PluginIDHttpRepeater,
@@ -197,9 +208,92 @@ func assertDotNetMatrixPluginLifecycle(
 			assets.PluginIDDotNetInterop,
 			assets.PluginIDDotNetBundle,
 		},
+		AllowedEvictedIDs: []string{
+			assets.PluginIDDiagSysInfo,
+			assets.PluginIDFsManager,
+			assets.PluginIDCmdExec,
+		},
 		ExpectedVariants: expectedVariants,
 		OpenPort:         8080,
 	})
+}
+
+func assertDotNetMatrixContainer(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+	expect dotnetMatrixExpectation,
+) {
+	t.Helper()
+	wantContainer := dotnetcontainer.ContainerIIS
+	if expect.isCore {
+		wantContainer = dotnetcontainer.ContainerAspNetCore
+	}
+	resp, err := env.svc.InspectDotNetContainer(ctx, actor, siteID, dotnetcontainer.InspectRequest{})
+	if err != nil {
+		t.Fatalf("InspectDotNetContainer: %v", err)
+	}
+	if resp == nil {
+		t.Fatal("InspectDotNetContainer returned nil response")
+	}
+	if resp.ContainerType != wantContainer {
+		t.Fatalf("InspectDotNetContainer container_type = %q, want %q", resp.ContainerType, wantContainer)
+	}
+	if len(resp.Contexts) == 0 {
+		t.Fatalf("InspectDotNetContainer returned no contexts: %+v", resp)
+	}
+}
+
+func assertDotNetMatrixNativeHelper(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+) {
+	t.Helper()
+	probeEnv, err := env.svc.ProbeDotNetNative(ctx, actor, siteID, app.DotNetNativeProbeInput{
+		VerifyHelper: true,
+	})
+	if err != nil {
+		t.Fatalf("ProbeDotNetNative(VerifyHelper=true): %v", err)
+	}
+	if probeEnv == nil || probeEnv.Status != "ok" {
+		t.Fatalf("ProbeDotNetNative(VerifyHelper=true) failed: env=%+v", probeEnv)
+	}
+	data, _ := probeEnv.Data.(map[string]any)
+	if data["helper_available"] != true {
+		t.Fatalf("ProbeDotNetNative expected helper_available=true on Linux container, got data=%+v", data)
+	}
+}
+
+func assertDotNetMatrixDesktopScreenshotUnsupported(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+) {
+	t.Helper()
+	listResp, err := env.svc.ListSitePlugins(ctx, actor, siteID)
+	if err != nil {
+		t.Fatalf("ListSitePlugins: %v", err)
+	}
+	for _, b := range listResp.Builtins {
+		if b.PluginID != assets.PluginIDDesktopScreenshot {
+			continue
+		}
+		if b.Supported {
+			t.Fatalf("expected %s Supported=false on Linux .NET container, got %+v", assets.PluginIDDesktopScreenshot, b)
+		}
+		if b.UnsupportedReason != desktopscreenshot.CodeUnsupportedPlatform {
+			t.Fatalf("expected %s UnsupportedReason=%q, got %q", assets.PluginIDDesktopScreenshot, desktopscreenshot.CodeUnsupportedPlatform, b.UnsupportedReason)
+		}
+		return
+	}
+	t.Fatalf("ListSitePlugins missing builtin descriptor for %s", assets.PluginIDDesktopScreenshot)
 }
 
 func assertDotNetMatrixConfigAudit(

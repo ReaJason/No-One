@@ -107,7 +107,7 @@ public static class MuxHarness
             byte[] hello = new byte[29];
             TestWire.W16(hello, 0, 4);
             hello[2] = 0;
-            TestWire.W16(hello, 3, 0x001F);
+            TestWire.W16(hello, 3, 0x003F);
             TestWire.W16(hello, 5, 128);
             TestWire.W16(hello, 7, 8);
             TestWire.W16(hello, 9, 64);
@@ -119,6 +119,7 @@ public static class MuxHarness
             Require(Feed(connector, channel, codec.Seal(1, 0, hello)), "MUX_HELLO feed");
             byte[] helloResp = codec.Open(sink.WaitFrame(0), out int m, out int f, out uint sid);
             Require(m == 1 && (f & 1) != 0 && sid == 0 && helloResp.Length == 29 && TestWire.R16(helloResp, 0) == 4, "MUX_HELLO response");
+            Require((TestWire.R16(helloResp, 3) & 0x0020) != 0, "MUX_HELLO must advertise PTY flag 0x0020");
 
             // 2. StreamID=0 UnaryRPC with 4B ReqID
             byte[] pingNtlv = (byte[])encode.Invoke(null, new object[] { new Dictionary<string, object> { { "op", "ping" } } });
@@ -184,6 +185,102 @@ public static class MuxHarness
         }
     }
 
+    private static byte[] BuildPtyOpen(ushort cols, ushort rows, string shell, string cwd, string term, byte flags)
+    {
+        byte[] sh = Encoding.UTF8.GetBytes(shell ?? "");
+        byte[] cw = Encoding.UTF8.GetBytes(cwd ?? "");
+        byte[] tm = Encoding.UTF8.GetBytes(term ?? "xterm-256color");
+        using var ms = new MemoryStream();
+        void W16s(ushort v) { ms.WriteByte((byte)(v >> 8)); ms.WriteByte((byte)v); }
+        ms.WriteByte(0x02);
+        W16s(cols);
+        W16s(rows);
+        W16s((ushort)sh.Length); ms.Write(sh, 0, sh.Length);
+        W16s((ushort)cw.Length); ms.Write(cw, 0, cw.Length);
+        W16s(0); // env_cnt = 0
+        W16s((ushort)tm.Length); ms.Write(tm, 0, tm.Length);
+        ms.WriteByte(flags);
+        return ms.ToArray();
+    }
+
+    private static byte[] PtySub(byte sub, string text)
+    {
+        byte[] body = Encoding.UTF8.GetBytes(text);
+        byte[] outBuf = new byte[1 + body.Length];
+        outBuf[0] = sub;
+        Buffer.BlockCopy(body, 0, outBuf, 1, body.Length);
+        return outBuf;
+    }
+
+    private static void VerifyPtyStream(object connector, MethodInfo encode, MethodInfo decode)
+    {
+        var codec = OpenSession(connector, encode, decode, out string channel, out MuxSink sink);
+        try
+        {
+            int nextIdx = 0;
+
+            // 1. Pipe fallback disabled without native helper -> RESET(ErrUnsupported = 0x0003)
+            Require(Feed(connector, channel, codec.Seal(2, 1, BuildPtyOpen(80, 24, "", "", "xterm-256color", 0))), "PTY no-pipe open");
+            byte[] denyReset = codec.Open(sink.WaitFrame(nextIdx++), out int m, out int f, out uint sid);
+            Require(m == 6 && (f & 0x04) != 0 && sid == 1 && TestWire.R16(denyReset, 0) == 0x0003, "PTY without pipe fallback expected RESET(0x0003)");
+
+            // 2. Pipe fallback enabled -> PtySubReady + echo pty-interop-ok\r + exit\r -> PtySubOutput + PtySubExit + FIN
+            Require(Feed(connector, channel, codec.Seal(2, 3, BuildPtyOpen(80, 24, "", "", "xterm-256color", 1))), "PTY pipe open");
+            string readyJson = null;
+            using var outputBuf = new MemoryStream();
+            bool sentCommands = false;
+            bool sawExit = false;
+            int exitCode = -1;
+            bool sawFin = false;
+
+            DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+            while (!sawFin && DateTime.UtcNow < deadline)
+            {
+                int rem = Math.Max(100, (int)(deadline - DateTime.UtcNow).TotalMilliseconds);
+                byte[] frame = codec.Open(sink.WaitFrame(nextIdx++, rem), out m, out f, out sid);
+                Require(sid == 3, "unexpected PTY frame stream id: " + sid);
+                if (m == 4) continue; // window credit
+                if (m == 6) throw new InvalidOperationException("unexpected PTY RESET: " + Encoding.UTF8.GetString(frame, 2, frame.Length - 2));
+                if (m == 5)
+                {
+                    Require((f & 0x02) != 0, "PTY FIN flag");
+                    sawFin = true;
+                    break;
+                }
+                Require(m == 3 && frame.Length >= 1, "expected PTY DATA subframe");
+                byte sub = frame[0];
+                if (sub == 0x00)
+                {
+                    readyJson = Encoding.UTF8.GetString(frame, 1, frame.Length - 1);
+                    if (!sentCommands)
+                    {
+                        sentCommands = true;
+                        Require(Feed(connector, channel, codec.Seal(3, 3, PtySub(1, "echo pty-interop-ok\r"))), "PTY echo input");
+                        Require(Feed(connector, channel, codec.Seal(3, 3, PtySub(1, "exit\r"))), "PTY exit input");
+                    }
+                }
+                else if (sub == 0x01 && frame.Length > 1)
+                {
+                    outputBuf.Write(frame, 1, frame.Length - 1);
+                }
+                else if (sub == 0x02 && frame.Length == 5)
+                {
+                    sawExit = true;
+                    exitCode = (int)TestWire.R32(frame, 1);
+                }
+            }
+            Require(readyJson != null && readyJson.Contains("\"pty_mode\""), "PTY ready JSON missing: " + readyJson);
+            string outputText = Encoding.UTF8.GetString(outputBuf.ToArray());
+            Require(outputText.Contains("pty-interop-ok"), "PTY output missing marker: " + outputText);
+            Require(sawExit && exitCode == 0, "PTY exit subframe mismatch: sawExit=" + sawExit + " exitCode=" + exitCode);
+            Require(sawFin, "PTY stream FIN missing");
+        }
+        finally
+        {
+            connector.Equals(new object[] { "mux_close", channel });
+        }
+    }
+
     public static int Main(string[] args)
     {
         Assembly loaded = Assembly.Load(File.ReadAllBytes(args[0]));
@@ -204,6 +301,7 @@ public static class MuxHarness
         Require((string)stageResult["status"] == "ok", "transport_stage failed");
 
         VerifyMuxHelloPolicyAndTunnel(connector, encode, decode);
+        VerifyPtyStream(connector, encode, decode);
 
         // Verify download, upload, echo over 25B frames
         var codec = OpenSession(connector, encode, decode, out string ch, out MuxSink sink);
@@ -224,7 +322,7 @@ public static class MuxHarness
             byte[] bad = codec.Seal(7, 0, new byte[0]);
             bad[bad.Length - 1] ^= 0xFF;
             Require(!Feed(connector, ch, bad) && sink.EOF, "tampered 25B frame closes session");
-            Console.WriteLine("Verified NNEP/4.0 mux session_open, 25B frames, MUX_HELLO, POLICY_SYNC, Stream0 RPC, loopback tunnel and fs.download");
+            Console.WriteLine("Verified NNEP/4.0 mux session_open, 25B frames, MUX_HELLO, POLICY_SYNC, Stream0 RPC, loopback tunnel, PTY and fs.download");
             return 0;
         }
         finally

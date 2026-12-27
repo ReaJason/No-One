@@ -17,7 +17,10 @@ export default defineConfig(({ mode }) => {
       port: 5173,
       strictPort: true,
       proxy: {
-        '/api': env.NOONE_API_URL || 'http://127.0.0.1:18760',
+        '/api': {
+          target: env.NOONE_API_URL || 'http://127.0.0.1:18760',
+          ws: true,
+        },
       },
     },
     build: {

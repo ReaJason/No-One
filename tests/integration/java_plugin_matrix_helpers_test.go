@@ -15,6 +15,7 @@ import (
 
 	"noone/internal/app"
 	"noone/internal/assets"
+	"noone/internal/comm/ntlv"
 	"noone/internal/desktopscreenshot"
 	"noone/internal/diag"
 	"noone/internal/fsmanager"
@@ -166,6 +167,9 @@ func runJavaMatrixFullPluginsSuite(
 	})
 	t.Run("linux_priv_audit", func(t *testing.T) {
 		assertJavaMatrixLinuxPrivAudit(t, ctx, env, actor, site.ID)
+	})
+	t.Run("java_code_exec", func(t *testing.T) {
+		assertJavaMatrixJavaCodeExec(t, ctx, env, actor, site.ID)
 	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertJavaMatrixPluginLifecycle(t, ctx, env, actor, site.ID, httpPort, target.expectedPluginVariants)
@@ -568,12 +572,10 @@ func assertJavaMatrixPluginLifecycle(
 	expectedVariants map[string]string,
 ) {
 	t.Helper()
-	// The suite loads 17 public plugins plus internal java.container.probe (18 total) into a 16-slot LRU cache,
-	// so the earliest plugins (diag.sys_info / fs.manager) may be evicted and must reload cleanly on demand.
+	// The suite loads 17 public plugins plus internal java.container.probe and java.code_exec.host
+	// into a 16-slot LRU cache, so the earliest plugins may be evicted and must reload cleanly on demand.
 	assertMatrixRemotePluginCache(t, ctx, env, actor, siteID, matrixRemotePluginCacheOptions{
 		ExpectedLoadedIDs: []string{
-			assets.PluginIDCmdExec,
-			assets.PluginIDPortScan,
 			assets.PluginIDProcNet,
 			assets.PluginIDHttpRepeater,
 			assets.PluginIDHTTPDownload,
@@ -591,6 +593,8 @@ func assertJavaMatrixPluginLifecycle(
 		AllowedEvictedIDs: []string{
 			assets.PluginIDDiagSysInfo,
 			assets.PluginIDFsManager,
+			assets.PluginIDCmdExec,
+			assets.PluginIDPortScan,
 		},
 		ExpectedUnloadedIDs: []string{
 			assets.PluginIDJavaInspector,
@@ -598,6 +602,54 @@ func assertJavaMatrixPluginLifecycle(
 		ExpectedVariants: expectedVariants,
 		OpenPort:         httpPort,
 	})
+}
+
+func assertJavaMatrixJavaCodeExec(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+) {
+	t.Helper()
+	probeEnv, err := env.svc.ProbeJavaCodeExec(ctx, actor, siteID, "")
+	if err != nil || probeEnv == nil || probeEnv.Status != "ok" {
+		t.Fatalf("ProbeJavaCodeExec failed: env=%+v err=%v", probeEnv, err)
+	}
+	probeData, ok := probeEnv.Data.(app.JavaExecProbeData)
+	if !ok || probeData.HostID == "" || probeData.JavaVersion == "" {
+		t.Fatalf("ProbeJavaCodeExec unexpected data: %#v", probeEnv.Data)
+	}
+
+	snipEnv, err := env.svc.RunJavaSnippet(ctx, actor, siteID, app.JavaSnippetRunInput{
+		Template: "body",
+		Body:     `return "matrix-java-exec-ok";`,
+	})
+	if err != nil || snipEnv == nil || snipEnv.Status != "ok" {
+		t.Fatalf("RunJavaSnippet failed: env=%+v err=%v", snipEnv, err)
+	}
+	snipData, ok := snipEnv.Data.(app.JavaSnippetRunData)
+	if !ok || snipData.Result != "matrix-java-exec-ok" {
+		t.Fatalf("RunJavaSnippet unexpected result: %#v", snipEnv.Data)
+	}
+
+	secretsEnv, err := env.svc.HarvestJavaSecrets(ctx, actor, siteID, app.JavaSecretsScanInput{
+		Categories: []string{"env"},
+	})
+	if err != nil || secretsEnv == nil || secretsEnv.Status != "ok" {
+		t.Fatalf("HarvestJavaSecrets(env) failed: env=%+v err=%v", secretsEnv, err)
+	}
+
+	nativeEnv, err := env.svc.ProbeNativeLoader(ctx, actor, siteID, app.JavaNativeProbeInput{
+		VerifyHelper: true,
+	})
+	if err != nil || nativeEnv == nil || nativeEnv.Status != "ok" {
+		t.Fatalf("ProbeNativeLoader(VerifyHelper=true) failed: env=%+v err=%v", nativeEnv, err)
+	}
+	nativeData, ok := nativeEnv.Data.(map[string]any)
+	if !ok || !strings.Contains(ntlv.ScalarString(nativeData["stdout"]), "HELPER_OK") {
+		t.Fatalf("ProbeNativeLoader missing HELPER_OK: env=%+v", nativeEnv)
+	}
 }
 
 func assertJavaMatrixJavaInspector(

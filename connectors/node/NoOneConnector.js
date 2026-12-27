@@ -18,7 +18,7 @@ const MAX_PAYLOAD = 262144, MAX_PLUGINS = 16, MAX_CACHE = 2097152, MAX_DETAIL = 
 const DEF_TIMEOUT = 5000, MAX_TIMEOUT = 30000;
 const RUNTIME = 'nodejs ' + process.version;
 const ALLOWED_MODS = new Set(['os', 'v8', 'path', 'util', 'crypto', 'zlib', 'perf_hooks', 'url', 'querystring', 'fs', 'net', 'tls', 'http', 'https', 'child_process', 'dgram', 'dns']);
-const MUX_MODS = new Set(['crypto', 'net', 'dns', 'zlib']);
+const MUX_MODS = new Set(['crypto', 'net', 'dns', 'zlib', 'child_process', 'os', 'fs']);
 const ENV_KEYS = ['APP_ENV', 'HOSTNAME', 'OS', 'PATH', 'HOME', 'USER', 'LANG', 'TEMP', 'TMP', 'COMPUTERNAME', 'PROCESSOR_ARCHITECTURE'];
 const RE_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const RE_VER = /^[A-Za-z0-9._+-]{1,32}$/;

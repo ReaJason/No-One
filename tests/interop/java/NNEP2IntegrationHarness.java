@@ -115,7 +115,8 @@ public final class NNEP2IntegrationHarness {
         verifyHandshakeVersion(psk, baseId, now);
         verifyHostTracks(psk, baseId, now);
         verifyPluginStreams(temp, psk, baseId, now);
-        System.out.println("Verified NNEP/4.0 handshake, nested RPC, window-resumed download, upload, echo and sequence guard");
+        verifyPtyStream(psk, baseId, now);
+        System.out.println("Verified NNEP/4.0 handshake, nested RPC, window-resumed download, upload, echo, PTY and sequence guard");
     }
 
     private static Sink openSession(NoOneConnector connector, byte[] psk, byte[] baseId, int now, Object[] idOut) throws Exception {
@@ -143,6 +144,123 @@ public final class NNEP2IntegrationHarness {
         System.arraycopy(t, 0, out, 2, t.length);
         System.arraycopy(a, 0, out, 2 + t.length, a.length);
         return out;
+    }
+
+    private static byte[] encodeMuxHello(int flags) {
+        byte[] b = new byte[29];
+        b[0] = 0; b[1] = 4;
+        b[2] = 0;
+        b[3] = (byte) (flags >>> 8); b[4] = (byte) flags;
+        b[5] = 0; b[6] = (byte) 128;
+        b[7] = 0; b[8] = 8;
+        b[9] = 0; b[10] = 64;
+        b[11] = 0; b[12] = 8; b[13] = 0; b[14] = 0;
+        b[15] = 0; b[16] = 64; b[17] = 0; b[18] = 0;
+        b[19] = 4; b[20] = 0; b[21] = 0; b[22] = 0;
+        b[23] = 0; b[24] = 16;
+        b[25] = 0; b[26] = 1; b[27] = 0; b[28] = 0;
+        return b;
+    }
+
+    private static byte[] encodePtyOpen(int cols, int rows, String shell, String cwd, String term, int flags) throws Exception {
+        byte[] sh = shell.getBytes("UTF-8");
+        byte[] cw = cwd.getBytes("UTF-8");
+        byte[] tm = term.getBytes("UTF-8");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(0x02);
+        out.write((cols >>> 8) & 255); out.write(cols & 255);
+        out.write((rows >>> 8) & 255); out.write(rows & 255);
+        out.write((sh.length >>> 8) & 255); out.write(sh.length & 255);
+        out.write(sh);
+        out.write((cw.length >>> 8) & 255); out.write(cw.length & 255);
+        out.write(cw);
+        out.write(0); out.write(0); // env_cnt = 0
+        out.write((tm.length >>> 8) & 255); out.write(tm.length & 255);
+        out.write(tm);
+        out.write(flags & 255);
+        return out.toByteArray();
+    }
+
+    private static byte[] ptySubframe(int sub, byte[] payload) {
+        byte[] out = new byte[1 + payload.length];
+        out[0] = (byte) sub;
+        if (payload.length > 0) System.arraycopy(payload, 0, out, 1, payload.length);
+        return out;
+    }
+
+    private static void verifyPtyStream(byte[] psk, byte[] baseId, int now) throws Exception {
+        NoOneConnector connector = stageConnector(psk, baseId, now);
+        Object[] id = new Object[1];
+        Sink sink = openSession(connector, psk, baseId, now, id);
+        SessionCodec sc = sink.codec();
+
+        int beforeHello = sink.frameCount();
+        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], sc.pack(NoOneConnector.MODE_HANDSHAKE, 0, 0, encodeMuxHello(0x00FF)), new Integer(now)})) {
+            throw new RuntimeException("PTY MUX_HELLO rejected");
+        }
+        waitFrames(sink, beforeHello + 1, "PTY MUX_HELLO");
+        byte[] helloResp = sink.lastPlain;
+        if (sink.lastMode != NoOneConnector.MODE_HANDSHAKE || helloResp.length != 29) {
+            throw new RuntimeException("PTY MUX_HELLO response mismatch");
+        }
+        int respFlags = ((helloResp[3] & 255) << 8) | (helloResp[4] & 255);
+        if ((respFlags & 0x0020) == 0) {
+            throw new RuntimeException("Java MUX_HELLO missing 0x0020 PTY flag: 0x" + Integer.toHexString(respFlags));
+        }
+
+        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], sc.pack(NoOneConnector.MODE_OPEN, 0, 1, encodePtyOpen(80, 24, "", "", "xterm-256color", 1)), new Integer(now)})) {
+            throw new RuntimeException("PTY open rejected");
+        }
+        long deadline = System.currentTimeMillis() + 10000L;
+        String readyJson = null;
+        while (readyJson == null && sink.resets == 0 && System.currentTimeMillis() < deadline) {
+            java.util.List frames = sink.dataFramesSnapshot();
+            for (int i = 0; i < frames.size(); i++) {
+                byte[] f = (byte[]) frames.get(i);
+                if (f.length > 0 && (f[0] & 255) == 0x00) {
+                    readyJson = new String(f, 1, f.length - 1, "UTF-8");
+                    break;
+                }
+            }
+            if (readyJson == null) Thread.sleep(10L);
+        }
+        if (readyJson == null || readyJson.indexOf("\"pty_mode\"") < 0) {
+            throw new RuntimeException("PTY ready frame missing or invalid: " + readyJson + " resets=" + sink.resets);
+        }
+
+        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], sc.pack(NoOneConnector.MODE_DATA, 0, 1, ptySubframe(1, "echo pty-interop-ok\r".getBytes("UTF-8"))), new Integer(now)})) {
+            throw new RuntimeException("PTY echo input rejected");
+        }
+        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], sc.pack(NoOneConnector.MODE_DATA, 0, 1, ptySubframe(1, "exit\r".getBytes("UTF-8"))), new Integer(now)})) {
+            throw new RuntimeException("PTY exit input rejected");
+        }
+        waitTerminal(sink, "PTY stream");
+        if (sink.resets != 0 || sink.fins != 1) {
+            throw new RuntimeException("PTY stream did not close cleanly: fins=" + sink.fins + " resets=" + sink.resets);
+        }
+        ByteArrayOutputStream ptyOut = new ByteArrayOutputStream();
+        boolean sawExit = false;
+        int exitCode = -1;
+        java.util.List frames = sink.dataFramesSnapshot();
+        for (int i = 0; i < frames.size(); i++) {
+            byte[] f = (byte[]) frames.get(i);
+            if (f.length == 0) continue;
+            int sub = f[0] & 255;
+            if (sub == 0x01 && f.length > 1) {
+                ptyOut.write(f, 1, f.length - 1);
+            } else if (sub == 0x02 && f.length == 5) {
+                sawExit = true;
+                exitCode = ((f[1] & 255) << 24) | ((f[2] & 255) << 16) | ((f[3] & 255) << 8) | (f[4] & 255);
+            }
+        }
+        String outText = new String(ptyOut.toByteArray(), "UTF-8");
+        if (outText.indexOf("pty-interop-ok") < 0) {
+            throw new RuntimeException("PTY output missing expected marker: " + outText);
+        }
+        if (!sawExit || exitCode != 0) {
+            throw new RuntimeException("PTY exit subframe missing or non-zero: sawExit=" + sawExit + " exitCode=" + exitCode);
+        }
+        if (!connector.equals((Object) new Object[]{"mux_close", id[0]})) throw new RuntimeException("PTY mux_close rejected");
     }
 
     private static void verifyControlFrames(byte[] psk, byte[] baseId, int now) throws Exception {
@@ -604,6 +722,7 @@ public final class NNEP2IntegrationHarness {
         private final byte[] clientSalt;
         private SessionCodec codec;
         private final ByteArrayOutputStream data = new ByteArrayOutputStream();
+        private final java.util.List dataFrames = new java.util.ArrayList();
         public volatile int fins;
         public volatile int frames;
         public volatile int resets;
@@ -620,6 +739,7 @@ public final class NNEP2IntegrationHarness {
         public synchronized SessionCodec codec() { return codec; }
         public synchronized int dataSize() { return data.size(); }
         public synchronized byte[] dataBytes() { return data.toByteArray(); }
+        public synchronized java.util.List dataFramesSnapshot() { return new java.util.ArrayList(dataFrames); }
         public synchronized int frameCount() { return frames; }
         public synchronized int windowCredit() { return credit; }
 
@@ -642,7 +762,10 @@ public final class NNEP2IntegrationHarness {
                 byte[] plain = codec.unpack(wire);
                 lastMode = mode;
                 lastPlain = plain;
-                if (mode == NoOneConnector.MODE_DATA) data.write(plain);
+                if (mode == NoOneConnector.MODE_DATA) {
+                    data.write(plain);
+                    dataFrames.add(plain);
+                }
                 if (mode == MODE_WINDOW) {
                     credit += ((plain[0] & 255) << 24) | ((plain[1] & 255) << 16) | ((plain[2] & 255) << 8) | (plain[3] & 255);
                 }

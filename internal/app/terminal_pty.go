@@ -9,12 +9,20 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"noone/internal/assets"
 	"noone/internal/cmdexec"
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/mux"
 	"noone/internal/comm/session"
+	"noone/internal/javaexec"
 	"noone/internal/store"
+)
+
+var (
+	ptyHelperStageMu sync.Mutex
+	ptyHelperStaged  = make(map[*Service]map[string]string)
 )
 
 type ptySessionRuntime struct {
@@ -254,6 +262,9 @@ func (s *Service) OpenTerminalPTY(ctx context.Context, actor Actor, siteID strin
 			})
 			return nil, err
 		}
+		if latest, cErr := sess.Capabilities(ctx); cErr == nil && latest != nil {
+			caps = latest
+		}
 	}
 
 	muxSess := sess.MuxSession()
@@ -279,6 +290,8 @@ func (s *Service) OpenTerminalPTY(ctx context.Context, actor Actor, siteID strin
 		})
 		return nil, uerr
 	}
+
+	s.tryAutoStagePTYHelper(ctx, resolved, sess, caps)
 
 	st, err := muxSess.OpenPTYStream(ctx, mux.PtyOpenRequest{
 		Cols:              norm.Cols,
@@ -516,10 +529,144 @@ func (s *Service) lookupPTYSession(siteID, ptyID string) *ptySessionRuntime {
 	return rt
 }
 
+func (s *Service) isPTYHelperStaged(siteID, bootInstanceID string) bool {
+	if s == nil || siteID == "" {
+		return false
+	}
+	ptyHelperStageMu.Lock()
+	defer ptyHelperStageMu.Unlock()
+	siteMap := ptyHelperStaged[s]
+	if siteMap == nil {
+		return false
+	}
+	stagedBoot, ok := siteMap[siteID]
+	if !ok {
+		return false
+	}
+	if stagedBoot != bootInstanceID {
+		delete(siteMap, siteID)
+		return false
+	}
+	return true
+}
+
+func (s *Service) markPTYHelperStaged(siteID, bootInstanceID string) {
+	if s == nil || siteID == "" {
+		return
+	}
+	ptyHelperStageMu.Lock()
+	defer ptyHelperStageMu.Unlock()
+	siteMap := ptyHelperStaged[s]
+	if siteMap == nil {
+		siteMap = make(map[string]string)
+		ptyHelperStaged[s] = siteMap
+	}
+	siteMap[siteID] = bootInstanceID
+}
+
+func (s *Service) clearSitePTYHelperStaged(siteID string) {
+	if s == nil || siteID == "" {
+		return
+	}
+	ptyHelperStageMu.Lock()
+	defer ptyHelperStageMu.Unlock()
+	if siteMap := ptyHelperStaged[s]; siteMap != nil {
+		delete(siteMap, siteID)
+		if len(siteMap) == 0 {
+			delete(ptyHelperStaged, s)
+		}
+	}
+}
+
+func (s *Service) clearAllPTYHelperStaged() {
+	if s == nil {
+		return
+	}
+	ptyHelperStageMu.Lock()
+	defer ptyHelperStageMu.Unlock()
+	delete(ptyHelperStaged, s)
+}
+
+func (s *Service) tryAutoStagePTYHelper(
+	ctx context.Context,
+	resolved *resolvedSiteContext,
+	sess session.EndpointSession,
+	caps *handshake.EndpointCapabilities,
+) {
+	if s == nil || resolved == nil || sess == nil || caps == nil {
+		return
+	}
+	rtLower := strings.ToLower(strings.TrimSpace(resolved.Site.Runtime))
+	if rtLower != "java" && rtLower != "dotnet" {
+		return
+	}
+	osName := strings.TrimSpace(caps.Runtime.OS)
+	osArch := strings.TrimSpace(caps.Runtime.Arch)
+	if osName == "" || osArch == "" {
+		return
+	}
+	helperBin, _, helperSHA, herr := assets.ResolveNativeHelperBinary(osName, osArch, "")
+	if herr != nil || len(helperBin) == 0 {
+		return
+	}
+
+	siteID := strings.TrimSpace(resolved.Site.ID)
+	bootID := strings.TrimSpace(caps.BootInstanceID)
+	if s.isPTYHelperStaged(siteID, bootID) {
+		return
+	}
+
+	stageCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+
+	args := map[string]any{
+		"action":        []byte("native_probe"),
+		"verify_helper": []byte("1"),
+		"helper_bytes":  helperBin,
+		"helper_sha256": []byte(helperSHA),
+	}
+
+	var (
+		resp *session.PluginExecResponse
+		err  error
+	)
+	switch rtLower {
+	case "java":
+		resp, err = s.invokeJavaExecHostLayer(
+			stageCtx,
+			resolved.Site,
+			resolved.Keys,
+			sess,
+			javaexec.NativeHelperID,
+			javaexec.NativeLoaderVer,
+			args,
+			8000,
+		)
+	case "dotnet":
+		resp, err = s.invokeDotNetNativeHelper(
+			stageCtx,
+			resolved.Site,
+			resolved.Keys,
+			sess,
+			args,
+			8000,
+		)
+	}
+	if err != nil || resp == nil || !resp.OK || ntlvString(resp.Data, "helper_staged") != "1" {
+		return
+	}
+	finalBootID := bootID
+	if strings.TrimSpace(resp.BootInstanceID) != "" {
+		finalBootID = strings.TrimSpace(resp.BootInstanceID)
+	}
+	s.markPTYHelperStaged(siteID, finalBootID)
+}
+
 func (s *Service) closeSitePTYSessions(siteID string) {
 	if s == nil || strings.TrimSpace(siteID) == "" {
 		return
 	}
+	s.clearSitePTYHelperStaged(strings.TrimSpace(siteID))
 	s.ptyMu.Lock()
 	var toClose []*ptySessionRuntime
 	for id, rt := range s.ptySessions {
@@ -538,6 +685,7 @@ func (s *Service) closeAllPTYSessions() {
 	if s == nil {
 		return
 	}
+	s.clearAllPTYHelperStaged()
 	s.ptyMu.Lock()
 	toClose := make([]*ptySessionRuntime, 0, len(s.ptySessions))
 	for id, rt := range s.ptySessions {

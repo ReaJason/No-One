@@ -298,6 +298,12 @@ public sealed class NoOneConnector
             else ((object[])ctx[2])[0] = DecodeMap(ctx[1] as byte[]);
             return ((object[])ctx[2])[0] != null;
         }
+        if (action == "_get_cached_plugin" && ctx.Length == 3 && HasLength(ctx[2], 1))
+        {
+            PluginEntry found = LookupPlugin(ctx[1] as string, "");
+            ((object[])ctx[2])[0] = found != null ? found.Instance : null;
+            return found != null && found.Instance != null;
+        }
         if (action == "_get_stream_plugin") return HandleCoreQuery(ctx);
         if (action == "_is_allowed_file" && ctx.Length >= 3) return IsAllowedPath(ctx[1] as string, ctx[2] as string);
         if (action == "_random" && ctx.Length == 2 && ctx[1] is byte[]) { _rng.GetBytes((byte[])ctx[1]); return true; }

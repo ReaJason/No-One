@@ -84,6 +84,16 @@ public sealed class NoOneMuxEngine
     private const ushort ErrPolicyEpochMismatch = 0x0016;
     private const ushort ErrWindowViolation = 0x0017;
 
+    private const byte StreamTargetPty = 0x02;
+    private const byte PtySubReady = 0x00;
+    private const byte PtySubInput = 0x01;
+    private const byte PtySubOutput = 0x01;
+    private const byte PtySubResize = 0x02;
+    private const byte PtySubExit = 0x02;
+    private const byte PtySubSignal = 0x03;
+    private const byte PtyFlagAllowPipeFallback = 0x01;
+    private const byte HlpModePty = 5;
+
     private sealed class CidrRule
     {
         public byte[] Network;
@@ -372,6 +382,24 @@ public sealed class NoOneMuxEngine
         public SocketAsyncEventArgs SendArgs;
         public byte[] RecvBuf;
 #endif
+
+        // PTY-specific state
+        public bool IsPty;
+        public byte[] PtyMetaPayload;
+        public int PtyCols;
+        public int PtyRows;
+        public string PtyShell;
+        public string PtyCwd;
+        public Dictionary<string, string> PtyEnv;
+        public string PtyTerm;
+        public bool PtyAllowPipe;
+        public Process PtyProc;
+        public Stream PtyStdin;
+        public bool PtyHelperMode;
+        public bool PtyPipeWindows;
+        public bool PtyLastCr;
+        public bool PtyStarted;
+        public readonly object PtyInputLock = new object();
     }
 
     private sealed class MuxSession
@@ -990,6 +1018,7 @@ public sealed class NoOneMuxEngine
         {
             bool fin = (sFlags & SessFlagFIN) != 0;
             if (current.IsTunnel) return HandleTunnelData(entry, current, sPlain, fin);
+            if (current.IsPty) return HandlePtyInput(entry, current, sPlain, fin);
             if (current.Target == "fs.upload") return ReceiveUpload(entry, current, sPlain, fin);
             if (current.Target == "echo")
             {
@@ -1032,6 +1061,12 @@ public sealed class NoOneMuxEngine
                 KickTunnelDownlinkWrite(entry, current);
                 return true;
             }
+            if (current.IsPty)
+            {
+                ClosePtyProcess(current);
+                lock (entry.StateLock) { current.RemoteClosed = true; }
+                return CloseStream(entry, current);
+            }
             if (current.Target == "fs.upload") return ReceiveUpload(entry, current, null, true);
             lock (entry.StateLock) { current.RemoteClosed = true; }
             return CloseStream(entry, current);
@@ -1050,7 +1085,7 @@ public sealed class NoOneMuxEngine
         int ver = ReadBE16(plain, 0);
         if (ver != ProtocolVer) return null;
         ushort peerFlags = ReadBE16(plain, 3);
-        ushort localFlags = (ushort)(0x0001 | 0x0002 | 0x0008 | 0x0010 | (entry.IsWebSocket ? 0x0004 : 0));
+        ushort localFlags = (ushort)(0x0001 | 0x0002 | 0x0008 | 0x0010 | 0x0020 | (entry.IsWebSocket ? 0x0004 : 0));
         ushort effFlags = (ushort)(localFlags & peerFlags);
         int reqMaxTotal = ReadBE16(plain, 5);
         int reqReserved = ReadBE16(plain, 7);
@@ -1289,8 +1324,586 @@ public sealed class NoOneMuxEngine
         if (plain == null || plain.Length < 1) return SendReset(entry, streamId, ErrProtocolError, "empty stream open");
         byte targetType = plain[0];
         if (targetType == 0x01) return HandleTunnelStreamOpen(entry, streamId, plain);
+        if (targetType == StreamTargetPty) return HandlePtyStreamOpen(entry, streamId, plain);
         if (targetType == 0x00) return HandleGenericStreamOpen(entry, streamId, plain);
         return SendReset(entry, streamId, ErrProtocolError, "unknown stream target type");
+    }
+
+    private bool HandlePtyStreamOpen(MuxSession entry, uint streamId, byte[] plain)
+    {
+        if ((streamId & 1U) == 0)
+            return SendReset(entry, streamId, ErrProtocolError, "client stream id must be odd");
+        if (plain == null || plain.Length < 14)
+            return SendReset(entry, streamId, ErrProtocolError, "PTY open payload truncated");
+
+        int off = 1;
+        int cols = ReadBE16(plain, off);
+        int rows = ReadBE16(plain, off + 2);
+        off += 4;
+        if (cols <= 0) cols = 80;
+        if (rows <= 0) rows = 24;
+
+        if (plain.Length - off < 2) return SendReset(entry, streamId, ErrProtocolError, "PTY shell len truncated");
+        int shellLen = ReadBE16(plain, off); off += 2;
+        if (plain.Length - off < shellLen + 2) return SendReset(entry, streamId, ErrProtocolError, "PTY shell truncated");
+        string shell = shellLen > 0 ? Encoding.UTF8.GetString(plain, off, shellLen) : "";
+        off += shellLen;
+
+        int cwdLen = ReadBE16(plain, off); off += 2;
+        if (plain.Length - off < cwdLen + 2) return SendReset(entry, streamId, ErrProtocolError, "PTY cwd truncated");
+        string cwd = cwdLen > 0 ? Encoding.UTF8.GetString(plain, off, cwdLen) : "";
+        off += cwdLen;
+
+        int envCnt = ReadBE16(plain, off); off += 2;
+        Dictionary<string, string> envMap = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (int i = 0; i < envCnt; i++)
+        {
+            if (plain.Length - off < 2) return SendReset(entry, streamId, ErrProtocolError, "PTY env key len truncated");
+            int kLen = ReadBE16(plain, off); off += 2;
+            if (plain.Length - off < kLen + 2) return SendReset(entry, streamId, ErrProtocolError, "PTY env key truncated");
+            string k = Encoding.UTF8.GetString(plain, off, kLen); off += kLen;
+            int vLen = ReadBE16(plain, off); off += 2;
+            if (plain.Length - off < vLen) return SendReset(entry, streamId, ErrProtocolError, "PTY env val truncated");
+            string v = Encoding.UTF8.GetString(plain, off, vLen); off += vLen;
+            envMap[k] = v;
+        }
+
+        if (plain.Length - off < 2) return SendReset(entry, streamId, ErrProtocolError, "PTY term len truncated");
+        int termLen = ReadBE16(plain, off); off += 2;
+        if (plain.Length - off != termLen + 1) return SendReset(entry, streamId, ErrProtocolError, "PTY term/flags length mismatch");
+        string term = termLen > 0 ? Encoding.UTF8.GetString(plain, off, termLen) : "xterm-256color";
+        off += termLen;
+        byte ptyFlags = plain[off];
+        bool allowPipe = (ptyFlags & PtyFlagAllowPipeFallback) != 0;
+
+        LogicalStream logical;
+        lock (entry.StateLock)
+        {
+            if (entry.Closed) return false;
+            if (entry.Streams.ContainsKey(streamId))
+                return SendReset(entry, streamId, ErrProtocolError, "duplicate stream id");
+            if (entry.Streams.Count >= entry.MaxTotalStreams)
+                return SendReset(entry, streamId, ErrStreamLimit, "max total streams exceeded");
+            logical = new LogicalStream
+            {
+                Id = streamId,
+                IsTunnel = false,
+                IsPty = true,
+                Target = "cmd.pty",
+                SendWindow = entry.InitialWindowBytes,
+                ReceiveWindow = entry.InitialWindowBytes,
+                PtyMetaPayload = Slice(plain, 1, plain.Length - 1),
+                PtyCols = cols,
+                PtyRows = rows,
+                PtyShell = shell,
+                PtyCwd = cwd,
+                PtyEnv = envMap,
+                PtyTerm = term,
+                PtyAllowPipe = allowPipe
+            };
+            entry.Streams[streamId] = logical;
+        }
+
+        try
+        {
+            Thread worker = new Thread(delegate() { RunPtyStream(entry, logical); });
+            worker.IsBackground = true;
+            worker.Start();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            return SendReset(entry, streamId, ErrResourceExhausted, ex.Message);
+        }
+    }
+
+    private string ResolveStagedHelperPath()
+    {
+        object[] holder = new object[1];
+        if (!Call(new object[] { "_get_cached_plugin", "dotnet.native_loader.helper", holder }) || holder[0] == null)
+            return null;
+        try
+        {
+            Dictionary<string, object> args = new Dictionary<string, object>();
+            args["action"] = "native_status";
+            Dictionary<string, object> outMap = new Dictionary<string, object>();
+            if (holder[0].Equals(new object[] { "exec", args, outMap }) && GetString(outMap, "helper_staged") == "1")
+            {
+                string hp = GetString(outMap, "helper_path");
+                if (hp.Length > 0 && File.Exists(hp)) return hp;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private void RunPtyStream(MuxSession entry, LogicalStream stream)
+    {
+        if (entry == null || stream == null) return;
+        string helperPath = ResolveStagedHelperPath();
+        bool startedNative = false;
+        if (!string.IsNullOrEmpty(helperPath))
+        {
+            Process proc = null;
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(helperPath);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardInput = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                proc = Process.Start(psi);
+                if (proc != null)
+                {
+                    Stream errStream = proc.StandardError.BaseStream;
+                    Thread errDrain = new Thread(delegate() { DrainStreamQuiet(errStream); });
+                    errDrain.IsBackground = true;
+                    errDrain.Start();
+
+                    Stream stdin = proc.StandardInput.BaseStream;
+                    byte[] hdr = new byte[20];
+                    hdr[0] = (byte)'R'; hdr[1] = (byte)'T'; hdr[2] = (byte)'H'; hdr[3] = (byte)'P';
+                    hdr[4] = 1;
+                    hdr[5] = HlpModePty;
+                    WriteBE32(hdr, 12, (uint)stream.PtyMetaPayload.Length);
+                    stdin.Write(hdr, 0, hdr.Length);
+                    stdin.Write(stream.PtyMetaPayload, 0, stream.PtyMetaPayload.Length);
+                    stdin.Flush();
+
+                    Stream stdout = proc.StandardOutput.BaseStream;
+                    byte[] firstHdr = new byte[5];
+                    if (ReadFullyStream(stdout, firstHdr, 0, 5) && firstHdr[0] == PtySubReady)
+                    {
+                        uint rLenU = ReadBE32(firstHdr, 1);
+                        if (rLenU <= MaxFramePayload)
+                        {
+                            int rLen = (int)rLenU;
+                            byte[] readyPay = new byte[rLen];
+                            if (rLen == 0 || ReadFullyStream(stdout, readyPay, 0, rLen))
+                            {
+                                startedNative = true;
+                                bool abortedEarly = false;
+                                lock (stream.PtyInputLock)
+                                {
+                                    if (stream.Closed || entry.Closed)
+                                    {
+                                        abortedEarly = true;
+                                    }
+                                    else
+                                    {
+                                        stream.PtyProc = proc;
+                                        stream.PtyStdin = stdin;
+                                        stream.PtyHelperMode = true;
+                                        stream.PtyStarted = true;
+                                    }
+                                    Monitor.PulseAll(stream.PtyInputLock);
+                                }
+                                if (abortedEarly)
+                                {
+                                    TryKillProcess(proc);
+                                    return;
+                                }
+                                SendPtySubframe(entry, stream, PtySubReady, readyPay, 0, readyPay.Length);
+
+                                bool sentExit = false;
+                                byte[] fHdr = new byte[5];
+                                while (!stream.Closed && !entry.Closed && ReadFullyStream(stdout, fHdr, 0, 5))
+                                {
+                                    byte sub = fHdr[0];
+                                    uint lenU = ReadBE32(fHdr, 1);
+                                    if (lenU > MaxFramePayload) break;
+                                    int len = (int)lenU;
+                                    byte[] pay = new byte[len];
+                                    if (len > 0 && !ReadFullyStream(stdout, pay, 0, len)) break;
+                                    SendPtySubframe(entry, stream, sub, pay, 0, pay.Length);
+                                    if (sub == PtySubExit)
+                                    {
+                                        sentExit = true;
+                                        break;
+                                    }
+                                }
+                                if (!sentExit && !stream.Closed && !entry.Closed)
+                                {
+                                    int ec = 0;
+                                    try { proc.WaitForExit(5000); if (proc.HasExited) ec = proc.ExitCode; } catch { }
+                                    byte[] exitPay = new byte[4];
+                                    WriteBE32(exitPay, 0, (uint)ec);
+                                    SendPtySubframe(entry, stream, PtySubExit, exitPay, 0, 4);
+                                }
+                                if (!stream.Closed && !entry.Closed)
+                                {
+                                    CloseStream(entry, stream);
+                                }
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (!startedNative && proc != null) TryKillProcess(proc);
+            }
+        }
+
+        if (!stream.PtyAllowPipe)
+        {
+            lock (stream.PtyInputLock)
+            {
+                stream.PtyStarted = true;
+                Monitor.PulseAll(stream.PtyInputLock);
+            }
+            SendReset(entry, stream.Id, ErrUnsupported, "native PTY helper unavailable and pipe fallback disabled");
+            return;
+        }
+
+        Process pipeProc = null;
+        try
+        {
+            bool isWin = Path.DirectorySeparatorChar == '\\';
+            string shell = stream.PtyShell;
+            if (string.IsNullOrEmpty(shell))
+            {
+                shell = isWin ? "cmd.exe" : "/bin/sh";
+            }
+            else if (!isWin)
+            {
+                if (shell == "sh" && File.Exists("/bin/sh")) shell = "/bin/sh";
+                else if (shell == "bash" && File.Exists("/bin/bash")) shell = "/bin/bash";
+            }
+            ProcessStartInfo psi = new ProcessStartInfo(shell);
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardInput = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            if (!string.IsNullOrEmpty(stream.PtyCwd) && Directory.Exists(stream.PtyCwd))
+                psi.WorkingDirectory = stream.PtyCwd;
+            if (stream.PtyEnv != null)
+            {
+                foreach (KeyValuePair<string, string> kv in stream.PtyEnv)
+                    psi.EnvironmentVariables[kv.Key] = kv.Value;
+            }
+            if (!string.IsNullOrEmpty(stream.PtyTerm))
+                psi.EnvironmentVariables["TERM"] = stream.PtyTerm;
+            psi.EnvironmentVariables["COLUMNS"] = stream.PtyCols.ToString(CultureInfo.InvariantCulture);
+            psi.EnvironmentVariables["LINES"] = stream.PtyRows.ToString(CultureInfo.InvariantCulture);
+
+            pipeProc = Process.Start(psi);
+            if (pipeProc == null) throw new InvalidOperationException("failed to start shell process");
+            Stream stdin = pipeProc.StandardInput.BaseStream;
+            bool abortedEarly = false;
+            lock (stream.PtyInputLock)
+            {
+                if (stream.Closed || entry.Closed)
+                {
+                    abortedEarly = true;
+                }
+                else
+                {
+                    stream.PtyProc = pipeProc;
+                    stream.PtyStdin = stdin;
+                    stream.PtyHelperMode = false;
+                    stream.PtyPipeWindows = isWin;
+                    stream.PtyLastCr = false;
+                    stream.PtyStarted = true;
+                }
+                Monitor.PulseAll(stream.PtyInputLock);
+            }
+            if (abortedEarly)
+            {
+                TryKillProcess(pipeProc);
+                return;
+            }
+
+            int pid = 0;
+            try { pid = pipeProc.Id; } catch { }
+            string readyJson = "{\"pty_mode\":\"pipe\",\"pid\":" + pid.ToString(CultureInfo.InvariantCulture)
+                + ",\"shell\":\"" + JsonEscape(shell)
+                + "\",\"cols\":" + stream.PtyCols.ToString(CultureInfo.InvariantCulture)
+                + ",\"rows\":" + stream.PtyRows.ToString(CultureInfo.InvariantCulture) + "}";
+            byte[] readyBytes = Encoding.UTF8.GetBytes(readyJson);
+            SendPtySubframe(entry, stream, PtySubReady, readyBytes, 0, readyBytes.Length);
+
+            Stream stderrStream = pipeProc.StandardError.BaseStream;
+            Thread stderrThread = new Thread(delegate() { PumpPtyPipeStream(entry, stream, stderrStream); });
+            stderrThread.IsBackground = true;
+            stderrThread.Start();
+
+            PumpPtyPipeStream(entry, stream, pipeProc.StandardOutput.BaseStream);
+            try { stderrThread.Join(2000); } catch { }
+
+            int ec = 0;
+            try { pipeProc.WaitForExit(); ec = pipeProc.ExitCode; } catch { }
+            if (!stream.Closed && !entry.Closed)
+            {
+                byte[] exitPay = new byte[4];
+                WriteBE32(exitPay, 0, (uint)ec);
+                SendPtySubframe(entry, stream, PtySubExit, exitPay, 0, 4);
+                CloseStream(entry, stream);
+            }
+        }
+        catch (Exception ex)
+        {
+            lock (stream.PtyInputLock)
+            {
+                stream.PtyStarted = true;
+                Monitor.PulseAll(stream.PtyInputLock);
+            }
+            if (pipeProc != null) TryKillProcess(pipeProc);
+            if (!stream.Closed && !entry.Closed)
+                SendReset(entry, stream.Id, ErrIoFailed, ex.Message);
+        }
+    }
+
+    private void PumpPtyPipeStream(MuxSession entry, LogicalStream stream, Stream src)
+    {
+        try
+        {
+            int chunkMax = Math.Max(256, Math.Min(32768, entry.MaxChunkBytes - 1));
+            byte[] buf = new byte[chunkMax];
+            int n;
+            while (!stream.Closed && !entry.Closed && (n = src.Read(buf, 0, buf.Length)) > 0)
+            {
+                if (!SendPtySubframe(entry, stream, PtySubOutput, buf, 0, n)) break;
+            }
+        }
+        catch { }
+    }
+
+    private static void DrainStreamQuiet(Stream src)
+    {
+        try
+        {
+            byte[] buf = new byte[1024];
+            while (src.Read(buf, 0, buf.Length) > 0) { }
+        }
+        catch { }
+    }
+
+    private bool HandlePtyInput(MuxSession entry, LogicalStream stream, byte[] data, bool fin)
+    {
+        int len = data != null ? data.Length : 0;
+        uint creditToSend = 0;
+        lock (entry.StateLock)
+        {
+            if (stream.Closed) return true;
+            if (stream.ReceiveBytes + len > stream.ReceiveWindow)
+                return SendReset(entry, stream.Id, ErrWindowViolation, "stream receive window exceeded");
+            stream.ReceiveBytes += len;
+            stream.ConsumedUnacked += len;
+            if (stream.ConsumedUnacked >= 65536)
+            {
+                creditToSend = (uint)stream.ConsumedUnacked;
+                stream.ReceiveBytes = Math.Max(0, stream.ReceiveBytes - creditToSend);
+                stream.ConsumedUnacked = 0;
+            }
+        }
+        if (creditToSend > 0) SendWindow(entry, stream, creditToSend);
+
+        lock (stream.PtyInputLock)
+        {
+            if (!stream.PtyStarted && !stream.Closed && !entry.Closed)
+                Monitor.Wait(stream.PtyInputLock, 5000);
+            if (stream.Closed || entry.Closed) return true;
+            Stream stdin = stream.PtyStdin;
+            if (stdin != null && len >= 1)
+            {
+                byte sub = data[0];
+                try
+                {
+                    if (stream.PtyHelperMode)
+                    {
+                        int plen = len - 1;
+                        byte[] hdr = new byte[5];
+                        hdr[0] = sub;
+                        WriteBE32(hdr, 1, (uint)plen);
+                        stdin.Write(hdr, 0, 5);
+                        if (plen > 0) stdin.Write(data, 1, plen);
+                        stdin.Flush();
+                    }
+                    else
+                    {
+                        if (sub == PtySubInput && len > 1)
+                        {
+                            byte[] norm = NormalizePtyPipeInput(stream, data, 1, len - 1);
+                            if (norm.Length > 0)
+                            {
+                                stdin.Write(norm, 0, norm.Length);
+                                stdin.Flush();
+                            }
+                        }
+                        else if (sub == PtySubSignal && len >= 2)
+                        {
+                            byte sig = data[1];
+                            if (sig == 9 || sig == 15)
+                            {
+                                TryKillProcess(stream.PtyProc);
+                            }
+                            else if (sig == 2)
+                            {
+                                try { stdin.WriteByte(0x03); stdin.Flush(); }
+                                catch { TryKillProcess(stream.PtyProc); }
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+            if (fin && stdin != null)
+            {
+                try { stdin.Close(); } catch { }
+                stream.PtyStdin = null;
+            }
+        }
+        if (fin)
+        {
+            lock (entry.StateLock) { stream.RemoteClosed = true; }
+        }
+        return true;
+    }
+
+    private static byte[] NormalizePtyPipeInput(LogicalStream stream, byte[] frame, int off, int len)
+    {
+        using (MemoryStream ms = new MemoryStream(len + (stream.PtyPipeWindows ? 8 : 0)))
+        {
+            bool lastCr = stream.PtyLastCr;
+            int end = off + len;
+            for (int i = off; i < end; i++)
+            {
+                byte b = frame[i];
+                if (b == (byte)'\r')
+                {
+                    if (stream.PtyPipeWindows)
+                    {
+                        ms.WriteByte((byte)'\r');
+                        ms.WriteByte((byte)'\n');
+                    }
+                    else
+                    {
+                        ms.WriteByte((byte)'\n');
+                    }
+                    lastCr = true;
+                }
+                else if (b == (byte)'\n')
+                {
+                    if (lastCr)
+                    {
+                        lastCr = false;
+                    }
+                    else
+                    {
+                        if (stream.PtyPipeWindows) ms.WriteByte((byte)'\r');
+                        ms.WriteByte((byte)'\n');
+                    }
+                }
+                else
+                {
+                    lastCr = false;
+                    ms.WriteByte(b);
+                }
+            }
+            stream.PtyLastCr = lastCr;
+            return ms.ToArray();
+        }
+    }
+
+    private bool SendPtySubframe(MuxSession entry, LogicalStream stream, byte subType, byte[] data, int off, int len)
+    {
+        int maxPart = Math.Max(256, Math.Min(32768, entry.MaxChunkBytes - 1));
+        if (subType != PtySubOutput || len <= maxPart)
+        {
+            byte[] framed = new byte[1 + len];
+            framed[0] = subType;
+            if (len > 0) Buffer.BlockCopy(data, off, framed, 1, len);
+            return WaitAndQueuePtyData(entry, stream, framed);
+        }
+        int pos = 0;
+        while (pos < len && !stream.Closed && !stream.LocalClosed && !entry.Closed)
+        {
+            int n = Math.Min(maxPart, len - pos);
+            byte[] framed = new byte[1 + n];
+            framed[0] = subType;
+            Buffer.BlockCopy(data, off + pos, framed, 1, n);
+            if (!WaitAndQueuePtyData(entry, stream, framed)) return false;
+            pos += n;
+        }
+        return true;
+    }
+
+    private bool WaitAndQueuePtyData(MuxSession entry, LogicalStream stream, byte[] framed)
+    {
+        while (true)
+        {
+            lock (entry.StateLock)
+            {
+                if (stream.Closed || stream.LocalClosed || entry.Closed || !entry.Streams.ContainsKey(stream.Id))
+                    return false;
+                if (stream.PendingBytes + framed.Length <= MaxBufferedNonTunnelBytes)
+                {
+                    stream.PendingChunks.Enqueue(new PendingChunk { Data = framed, Offset = 0, Length = framed.Length, ReceiveCredit = 0 });
+                    stream.PendingBytes += framed.Length;
+                    if (!stream.InReadyQueue)
+                    {
+                        stream.InReadyQueue = true;
+                        entry.ReadyStreams.Enqueue(stream);
+                    }
+                    break;
+                }
+            }
+            Thread.Sleep(5);
+        }
+        return DrainOutbound(entry);
+    }
+
+    private static void ClosePtyProcess(LogicalStream stream)
+    {
+        Stream stdin = null;
+        Process proc = null;
+        lock (stream.PtyInputLock)
+        {
+            stdin = stream.PtyStdin;
+            stream.PtyStdin = null;
+            proc = stream.PtyProc;
+            stream.PtyProc = null;
+            Monitor.PulseAll(stream.PtyInputLock);
+        }
+        if (stdin != null) { try { stdin.Close(); } catch { } }
+        if (proc != null) TryKillProcess(proc);
+    }
+
+    private static void TryKillProcess(Process proc)
+    {
+        if (proc == null) return;
+        try { if (!proc.HasExited) proc.Kill(); } catch { }
+        try { proc.Dispose(); } catch { }
+    }
+
+    private static bool ReadFullyStream(Stream src, byte[] dst, int off, int len)
+    {
+        int pos = off;
+        while (pos < off + len)
+        {
+            int n = src.Read(dst, pos, off + len - pos);
+            if (n <= 0) return false;
+            pos += n;
+        }
+        return true;
+    }
+
+    private static string JsonEscape(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        StringBuilder sb = new StringBuilder(s.Length);
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (c == '\\' || c == '"') { sb.Append('\\').Append(c); }
+            else if (c >= 0x20) sb.Append(c);
+        }
+        return sb.ToString();
     }
 
     private bool HandleTunnelStreamOpen(MuxSession entry, uint streamId, byte[] plain)
@@ -2318,7 +2931,7 @@ public sealed class NoOneMuxEngine
         lock (entry.StateLock)
         {
             if (stream.LocalClosed || stream.Closed) return true;
-            if (!stream.IsTunnel && stream.RemoteClosed)
+            if (!stream.IsTunnel && !stream.IsPty && stream.RemoteClosed)
             {
                 ClearPendingChunks(stream);
                 stream.CloseAfterPending = false;
@@ -2336,7 +2949,7 @@ public sealed class NoOneMuxEngine
             {
                 stream.LocalClosed = true;
                 sendFinNow = true;
-                removeNow = (stream.RemoteClosed && (!stream.IsTunnel || stream.DownlinkShutdownSent)) || stream.Target == "fs.upload";
+                removeNow = (stream.RemoteClosed && (!stream.IsTunnel || stream.DownlinkShutdownSent)) || stream.Target == "fs.upload" || stream.IsPty;
             }
         }
         if (sendFinNow)
@@ -2396,7 +3009,11 @@ public sealed class NoOneMuxEngine
             if (cand.Closed || !entry.Streams.ContainsKey(cand.Id)) continue;
             if (cand.PendingChunks.Count > 0)
             {
-                if (cand.SendWindow > 0) return true;
+                if (cand.IsPty)
+                {
+                    if (cand.SendWindow >= cand.PendingChunks.Peek().Length) return true;
+                }
+                else if (cand.SendWindow > 0) return true;
             }
             else if (cand.CloseAfterPending && !cand.LocalClosed)
             {
@@ -2473,7 +3090,7 @@ public sealed class NoOneMuxEngine
                                         cand.LocalClosed = true;
                                         dataStream = cand;
                                         emitFin = true;
-                                        removeAfterFin = (cand.RemoteClosed && (!cand.IsTunnel || cand.DownlinkShutdownSent)) || cand.Target == "fs.upload";
+                                        removeAfterFin = (cand.RemoteClosed && (!cand.IsTunnel || cand.DownlinkShutdownSent)) || cand.Target == "fs.upload" || cand.IsPty;
                                         break;
                                     }
                                     continue;
@@ -2485,7 +3102,12 @@ public sealed class NoOneMuxEngine
                                 }
                                 PendingChunk pc = cand.PendingChunks.Peek();
                                 int avail = pc.Length - pc.Offset;
-                                int sendLen = (int)Math.Min(entry.MaxChunkBytes, Math.Min(cand.SendWindow, avail));
+                                if (cand.IsPty && cand.SendWindow < avail)
+                                {
+                                    cand.InReadyQueue = false;
+                                    continue;
+                                }
+                                int sendLen = cand.IsPty ? avail : (int)Math.Min(entry.MaxChunkBytes, Math.Min(cand.SendWindow, avail));
                                 chunkData = pc.Data;
                                 chunkOff = pc.Offset;
                                 chunkLen = sendLen;
@@ -2798,6 +3420,7 @@ public sealed class NoOneMuxEngine
         if (sendArgs != null) { try { sendArgs.Dispose(); } catch { } }
         if (recvBuf != null) ReturnLegacyBuf(recvBuf);
 #endif
+        if (stream.IsPty) ClosePtyProcess(stream);
         if (stream.DownloadFile != null) { try { stream.DownloadFile.Dispose(); } catch { } stream.DownloadFile = null; }
         if (stream.Upload != null) { try { stream.Upload.Dispose(); } catch { } stream.Upload = null; }
         if (deleteUpload && stream.TemporaryPath != null && File.Exists(stream.TemporaryPath))

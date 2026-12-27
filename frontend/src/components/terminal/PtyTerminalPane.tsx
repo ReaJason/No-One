@@ -28,6 +28,9 @@ interface Props {
   opsecEnabled?: boolean;
   opsecDisabling?: boolean;
   onDisableOpsec?: () => Promise<boolean>;
+  siteRuntime?: string;
+  hostTrack?: string;
+  streamCapable?: boolean;
 }
 
 type PtyConnState = 'disconnected' | 'connecting' | 'connected' | 'exited' | 'error';
@@ -204,6 +207,9 @@ export const PtyTerminalPane: React.FC<Props> = ({
   opsecEnabled = false,
   opsecDisabling = false,
   onDisableOpsec,
+  siteRuntime,
+  hostTrack,
+  streamCapable,
 }) => {
   const { t, locale } = useI18n();
   const [connState, setConnState] = useState<PtyConnState>('disconnected');
@@ -478,17 +484,34 @@ export const PtyTerminalPane: React.FC<Props> = ({
         if (!readyReceivedRef.current) {
           void api
             .getOpsecStatus()
-            .then((status) => {
+            .then(async (status) => {
               if (!mountedRef.current || connGenRef.current !== gen) return;
               if (status.enabled) {
                 notifyOpsecStatusChanged(true);
                 setOpsecBlocked(true);
                 setErrorMsg('');
                 setConnState('disconnected');
+                return;
+              }
+              const activity = await api.listActivity({
+                site_id: connectSiteId,
+                action: 'cmd.pty',
+                limit: 1,
+              });
+              if (!mountedRef.current || connGenRef.current !== gen) return;
+              const latest = activity.items?.[0];
+              if (!latest || latest.result_code === 'ok') return;
+              const createdMs = Date.parse(latest.created_at);
+              if (!Number.isFinite(createdMs) || Math.abs(Date.now() - createdMs) > 15_000) return;
+              const rawDetailErr = latest.details?.result?.error_message;
+              const detailErr = typeof rawDetailErr === 'string' ? rawDetailErr : '';
+              const diagnostic = [latest.result_code, detailErr].filter(Boolean).join(': ');
+              if (diagnostic) {
+                setErrorMsg(diagnostic);
               }
             })
             .catch(() => {
-              // preserve generic WS error if OPSEC status check fails
+              // preserve generic WS error if diagnostic lookup fails
             });
         }
       };
@@ -545,6 +568,8 @@ export const PtyTerminalPane: React.FC<Props> = ({
 
   const connected = connState === 'connected';
   const connecting = connState === 'connecting';
+  const isPipeFallback = ptyMode === 'pipe' || ptyMode === 'pipe_fallback';
+  const normalizedRuntime = (siteRuntime || '').toLowerCase();
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2" data-testid="terminal-pty-pane">
@@ -559,14 +584,12 @@ export const PtyTerminalPane: React.FC<Props> = ({
           </Badge>
           {ptyMode && (
             <Badge
-              variant={ptyMode === 'pipe_fallback' ? 'secondary' : 'info'}
+              variant={isPipeFallback ? 'secondary' : 'info'}
               className="font-mono text-2xs"
               data-testid="pty-mode-badge"
             >
               <span>
-                {ptyMode === 'pipe_fallback'
-                  ? t('term.pty_mode_pipe_fallback')
-                  : t('term.pty_mode_native')}
+                {isPipeFallback ? t('term.pty_mode_pipe_fallback') : t('term.pty_mode_native')}
               </span>
             </Badge>
           )}
@@ -661,6 +684,33 @@ export const PtyTerminalPane: React.FC<Props> = ({
           </Button>
         </div>
       </div>
+
+      {streamCapable === false && (
+        <div
+          role="alert"
+          data-testid="pty-stream-unsupported-hint"
+          className="flex flex-wrap items-start gap-2 rounded-md border border-status-warn/60 bg-card px-3 py-2 text-xs text-foreground shadow-sm"
+        >
+          <HugeiconsIcon
+            icon={Alert02Icon}
+            strokeWidth={2}
+            className="mt-0 size-4 shrink-0 text-status-warn"
+          />
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className="font-semibold">{t('term.pty_stream_unsupported_title')}</span>
+            <span className="text-muted-foreground">
+              {normalizedRuntime === 'php' || normalizedRuntime === 'asp'
+                ? t('term.pty_stream_unsupported_stateless', {
+                    runtime: normalizedRuntime.toUpperCase(),
+                  })
+                : normalizedRuntime === 'dotnet'
+                  ? t('term.pty_stream_unsupported_dotnet')
+                  : t('term.pty_stream_unsupported_generic')}
+              {hostTrack ? ` (${hostTrack})` : ''}
+            </span>
+          </div>
+        </div>
+      )}
 
       {opsecBlocked && (
         <div

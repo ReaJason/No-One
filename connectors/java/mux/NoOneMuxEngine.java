@@ -253,6 +253,8 @@ public final class NoOneMuxEngine implements Runnable {
     private volatile Process ptyProc;
     private volatile OutputStream ptyStdin;
     private volatile boolean ptyHelperMode;
+    private boolean ptyPipeWin;
+    private boolean ptyLastWasCr;
 
     // Generic/plugin stream fields
     private String genericTarget;
@@ -3751,6 +3753,9 @@ public final class NoOneMuxEngine implements Runnable {
             String shell = st.ptyShell;
             if (shell == null || shell.length() == 0) {
                 shell = isWin ? "cmd.exe" : "/bin/sh";
+            } else if (!isWin) {
+                if ("sh".equals(shell) && new File("/bin/sh").isFile()) shell = "/bin/sh";
+                else if ("bash".equals(shell) && new File("/bin/bash").isFile()) shell = "/bin/bash";
             }
             ProcessBuilder pb = new ProcessBuilder(new String[]{shell});
             if (st.ptyCwd != null && st.ptyCwd.length() > 0) {
@@ -3772,6 +3777,8 @@ public final class NoOneMuxEngine implements Runnable {
             st.ptyProc = proc;
             st.ptyStdin = proc.getOutputStream();
             st.ptyHelperMode = false;
+            st.ptyPipeWin = isWin;
+            st.ptyLastWasCr = false;
 
             String readyJson = "{\"pty_mode\":\"pipe\",\"pid\":0,\"shell\":\"" + jsonEscape(shell)
                     + "\",\"cols\":" + st.ptyCols + ",\"rows\":" + st.ptyRows + "}";
@@ -3845,11 +3852,16 @@ public final class NoOneMuxEngine implements Runnable {
                     os.flush();
                 } else {
                     if (sub == 1 && frame.length > 1) {
-                        os.write(frame, 1, frame.length - 1);
-                        os.flush();
+                        byte[] norm = normalizePipeInput(st, frame, 1, frame.length - 1);
+                        if (norm.length > 0) {
+                            os.write(norm);
+                            os.flush();
+                        }
                     } else if (sub == 3 && frame.length >= 2) {
                         int sig = frame[1] & 255;
-                        if (sig == 9 || sig == 15) {
+                        if (sig == 2) {
+                            try { os.write(3); os.flush(); } catch (Throwable ignored) {}
+                        } else if (sig == 9 || sig == 15) {
                             Process p = st.ptyProc;
                             if (p != null) { try { p.destroy(); } catch (Throwable ignored) {} }
                         }
@@ -3861,6 +3873,36 @@ public final class NoOneMuxEngine implements Runnable {
             OutputStream os = st.ptyStdin;
             if (os != null) { try { os.close(); } catch (Throwable ignored) {} }
         }
+    }
+
+    private static byte[] normalizePipeInput(NoOneMuxEngine st, byte[] frame, int off, int len) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(len + (st.ptyPipeWin ? 8 : 0));
+        boolean lastCr = st.ptyLastWasCr;
+        int end = off + len;
+        for (int i = off; i < end; i++) {
+            byte b = frame[i];
+            if (b == '\r') {
+                if (st.ptyPipeWin) {
+                    out.write('\r');
+                    out.write('\n');
+                } else {
+                    out.write('\n');
+                }
+                lastCr = true;
+            } else if (b == '\n') {
+                if (lastCr) {
+                    lastCr = false;
+                } else {
+                    if (st.ptyPipeWin) out.write('\r');
+                    out.write('\n');
+                }
+            } else {
+                lastCr = false;
+                out.write(b & 255);
+            }
+        }
+        st.ptyLastWasCr = lastCr;
+        return out.toByteArray();
     }
 
     private void sendPtySubframe(NoOneMuxEngine s, NoOneMuxEngine st, int subType, byte[] payload) {

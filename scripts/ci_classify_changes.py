@@ -102,7 +102,8 @@ XORG_SCREENSHOT_EXACT = {
 }
 
 JAVA_MATRIX_TEST_PREFIXES = (
-    "tests/integration/java_",
+    "tests/integration/java_container_matrix",
+    "tests/integration/java_plugin_matrix",
     "tests/integration/tomcat_",
     "tests/integration/jetty_",
     "tests/integration/glassfish_",

@@ -371,6 +371,15 @@ export const TerminalView: React.FC<Props> = ({
     !site.archived_at &&
     (site.runtime === 'dotnet' || (site.runtime === 'java' && isWindowsTarget));
   const privilegeController = useSitePrivilege(site.id, privilegeEnabled);
+  const ptyHostTrack = site.capabilities?.capabilities?.host_track || '';
+  const ptyStreamCapable = useMemo(() => {
+    if (site.runtime === 'php' || site.runtime === 'asp') return false;
+    const caps = site.capabilities?.capabilities;
+    if (!caps) return true;
+    if (!caps.memory_resident) return false;
+    if (!caps.websocket_upgrade && !caps.http2_trailers && !caps.chunked_streaming) return false;
+    return true;
+  }, [site.runtime, site.capabilities]);
   const [terminalMode, setTerminalMode] = useState<'command' | 'pty'>('command');
   const [cwd, setCwd] = useState(
     () => initialCwdTarget?.cwd || session?.cwd || preferences?.cwd || defaultCwd
@@ -2552,6 +2561,9 @@ export const TerminalView: React.FC<Props> = ({
             opsecEnabled={opsecEnabled}
             opsecDisabling={opsecDisabling}
             onDisableOpsec={() => disableOpsec(false)}
+            siteRuntime={site.runtime}
+            hostTrack={ptyHostTrack}
+            streamCapable={ptyStreamCapable}
           />
         </div>
       ) : (

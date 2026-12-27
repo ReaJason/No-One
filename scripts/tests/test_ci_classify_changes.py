@@ -242,6 +242,32 @@ class TestCIClassifyChanges(unittest.TestCase):
             self.assertEqual(out["run_java_matrix"], "true", path)
             self.assertEqual(out["need_javagen_stage"], "true", path)
 
+    def test_interop_lab_java_matrix_helpers_vs_lab_integration_tests(self):
+        for path in (
+            "tests/integration/java_container_matrix_helpers_test.go",
+            "tests/integration/java_plugin_matrix_helpers_test.go",
+        ):
+            out = run_classifier(
+                ["--workflow", "interop-lab", "--event-name", "pull_request"],
+                [path],
+            )
+            self.assertEqual(out["run_java_matrix"], "true", path)
+            self.assertEqual(out["run_lab_integration"], "false", path)
+            self.assertEqual(out["run_interop"], "false", path)
+            self.assertEqual(out["need_javagen_stage"], "true", path)
+
+        for path in (
+            "tests/integration/java_code_exec_integration_test.go",
+            "tests/integration/pty_mux_integration_test.go",
+        ):
+            out = run_classifier(
+                ["--workflow", "interop-lab", "--event-name", "pull_request"],
+                [path],
+            )
+            self.assertEqual(out["run_lab_integration"], "true", path)
+            self.assertEqual(out["run_interop"], "true", path)
+            self.assertEqual(out["run_java_matrix"], "false", path)
+
     def test_interop_lab_php_connector_triggers_php_matrix_only(self):
         out = run_classifier(
             ["--workflow", "interop-lab", "--event-name", "pull_request"],

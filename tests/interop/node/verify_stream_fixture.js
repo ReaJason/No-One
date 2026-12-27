@@ -67,7 +67,7 @@ function encodeMuxHello(opts) {
   const b = Buffer.alloc(29);
   b.writeUInt16BE(4, 0);
   b[2] = 0; // controller
-  b.writeUInt16BE(0x001f, 3);
+  b.writeUInt16BE(0x003f, 3);
   b.writeUInt16BE(o.maxTotal || 128, 5);
   b.writeUInt16BE(o.reservedAdmin || 8, 7);
   b.writeUInt16BE(o.maxTunnel || 64, 9);
@@ -77,6 +77,30 @@ function encodeMuxHello(opts) {
   b.writeUInt16BE(o.maxConn || 16, 23);
   b.writeUInt32BE(o.maxChunk || 65536, 25);
   return b;
+}
+
+function encodePtyOpen(opts) {
+  const o = opts || {};
+  const sh = Buffer.from(o.shell || '', 'utf8');
+  const cw = Buffer.from(o.cwd || '', 'utf8');
+  const tm = Buffer.from(o.term || 'xterm-256color', 'utf8');
+  const envEntries = Object.entries(o.env || {});
+  const parts = [];
+  const u16 = (v) => { const b = Buffer.alloc(2); b.writeUInt16BE(v, 0); return b; };
+  parts.push(Buffer.from([0x02]));
+  parts.push(u16(o.cols || 80));
+  parts.push(u16(o.rows || 24));
+  parts.push(u16(sh.length), sh);
+  parts.push(u16(cw.length), cw);
+  parts.push(u16(envEntries.length));
+  for (const [k, v] of envEntries) {
+    const kb = Buffer.from(k, 'utf8');
+    const vb = Buffer.from(String(v), 'utf8');
+    parts.push(u16(kb.length), kb, u16(vb.length), vb);
+  }
+  parts.push(u16(tm.length), tm);
+  parts.push(Buffer.from([o.allowPipeFallback ? 1 : 0]));
+  return Buffer.concat(parts);
 }
 
 function encodePolicySync(epoch, cfg) {
@@ -267,7 +291,8 @@ async function main() {
   assert.strictEqual(helloResp.plain.length, 29);
   assert.strictEqual(helloResp.plain.readUInt16BE(0), 4);
   assert.strictEqual(helloResp.plain[2], 7); // node16
-  assert.strictEqual(helloResp.plain.readUInt16BE(3), 0x001f);
+  assert.strictEqual(helloResp.plain.readUInt16BE(3), 0x003f);
+  assert.notStrictEqual(helloResp.plain.readUInt16BE(3) & 0x0020, 0, 'MUX_HELLO advertises PTY support');
 
   // 2. Generic plugin streams (download, upload, cmd.exec, echo, log.tail)
   peer.open(1, 'fs.download', { path: file, allowed_roots: temp });
@@ -363,6 +388,37 @@ async function main() {
     await new Promise((resolve) => tcpEchoServer.close(resolve));
   }
 
+  // 3b. Interactive PTY pipe stream (TargetType = 0x02)
+  peer.streams.set(29, { data: [], done: false });
+  peer.send(2, 29, encodePtyOpen({ cols: 80, rows: 24, shell: '', cwd: temp, term: 'xterm-256color', allowPipeFallback: false }));
+  await assert.rejects(() => peer.read(29), (e) => e.resetCode === 0x0003);
+
+  peer.send(2, 31, encodePtyOpen({ cols: 80, rows: 24, shell: '', cwd: temp, term: 'xterm-256color', allowPipeFallback: true }));
+  const ptyReadyFrame = await peer.nextFrame((f) => f.id === 31 && f.mode === 3 && f.plain.length > 0 && f.plain[0] === 0x00, 5000);
+  const ptyReady = JSON.parse(ptyReadyFrame.plain.subarray(1).toString('utf8'));
+  assert.strictEqual(ptyReady.pty_mode, 'pipe');
+  assert(ptyReady.pid > 0, 'PTY ready reports child pid');
+  assert.strictEqual(ptyReady.cols, 80);
+  assert.strictEqual(ptyReady.rows, 24);
+
+  peer.send(3, 31, Buffer.concat([Buffer.from([0x01]), Buffer.from('echo pty-interop-ok\r', 'utf8')]));
+  peer.send(3, 31, Buffer.concat([Buffer.from([0x01]), Buffer.from('exit\r', 'utf8')]));
+  const ptyOutParts = [];
+  let ptyExitCode = null;
+  for (;;) {
+    const f = await peer.nextFrame((frame) => frame.id === 31, 5000);
+    if (f.mode === 4) continue;
+    if (f.mode === 6) throw new Error('unexpected PTY reset: ' + f.plain.toString('utf8', 2));
+    if (f.mode === 5) break;
+    assert.strictEqual(f.mode, 3);
+    const sub = f.plain[0];
+    if (sub === 0x01 && f.plain.length > 1) ptyOutParts.push(f.plain.subarray(1));
+    else if (sub === 0x02 && f.plain.length === 5) ptyExitCode = f.plain.readInt32BE(1);
+  }
+  const ptyOutText = Buffer.concat(ptyOutParts).toString('utf8');
+  assert(ptyOutText.includes('pty-interop-ok'), 'PTY output contains pty-interop-ok, got: ' + ptyOutText);
+  assert.strictEqual(ptyExitCode, 0, 'PTY exited cleanly with code 0');
+
   // 4. Stateful +/- 1h clock skew immunity + StreamID=0 UnaryRPC with 4B ReqID + Keepalive
   const nowSkewed = Math.floor(Date.now() / 1000) + 3600;
   peer.send(7, 0, Buffer.alloc(0), 0, nowSkewed);
@@ -398,7 +454,7 @@ async function main() {
   const unstage = await request({ op: 'transport_unstage' });
   assert.strictEqual(unstage.stream_staged, false);
   assert.strictEqual(connector.streamEngine, null);
-  fs.writeSync(1, JSON.stringify({ file_download: content.length, file_upload: uploadData.length, command_stream: true, log_tail: true, tunnel_tcp: true, policy_sync: true, async_plugin: true }) + '\n');
+  fs.writeSync(1, JSON.stringify({ file_download: content.length, file_upload: uploadData.length, command_stream: true, log_tail: true, tunnel_tcp: true, policy_sync: true, pty_pipe: true, async_plugin: true }) + '\n');
 }
 
 main().then(() => {
