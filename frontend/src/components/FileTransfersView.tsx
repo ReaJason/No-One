@@ -992,6 +992,7 @@ export const FileTransfersView: React.FC<Props> = ({
             </InputGroupAddon>
             <InputGroupInput
               ref={searchInputRef}
+              aria-label={t('xfer.search_placeholder')}
               placeholder={t('xfer.search_placeholder')}
               data-testid="xfer-search-input"
               value={query}
@@ -1629,7 +1630,9 @@ export const FileTransfersView: React.FC<Props> = ({
                 />
               </Field>
               <Field>
-                <FieldLabel>{t('xfer.upload_pick_files')}</FieldLabel>
+                <FieldLabel htmlFor="xfer-upload-file-input">
+                  {t('xfer.upload_pick_files')}
+                </FieldLabel>
                 <div className="flex items-center gap-2">
                   <Button
                     type="button"
@@ -1649,6 +1652,7 @@ export const FileTransfersView: React.FC<Props> = ({
                       : t('common.none')}
                   </span>
                   <input
+                    id="xfer-upload-file-input"
                     ref={dialogUploadInputRef}
                     type="file"
                     multiple

@@ -309,6 +309,7 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
               <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
             </InputGroupAddon>
             <InputGroupInput
+              aria-label={t('fm.archive_filter_placeholder')}
               placeholder={t('fm.archive_filter_placeholder')}
               data-testid="fs-archive-filter-input"
               value={filterInput}

@@ -15,6 +15,7 @@ commands:
   icons              render Windows icon set (16..256) from the configured master icon
   linux-assets       render Linux desktop entry and 512px icon from the configured metadata
   update-keygen      generate Ed25519 keypair for SHA256SUMS.txt.sig offline signing
+  update-validate-key validate NOONE_UPDATE_SIGNING_KEY against embedded update.DefaultPublicKey
   update-sign        sign SHA256SUMS.txt using NOONE_UPDATE_SIGNING_KEY
   update-verify      verify SHA256SUMS.txt.sig against a base64 Ed25519 public key
   version-pick       pick the highest release tag (CalVer YYYY.MM.MICRO) for stable or preview channel
@@ -50,6 +51,8 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return runLinuxAssets(args[1:], stderr)
 	case "update-keygen":
 		return runUpdateKeygen(args[1:], stdout, stderr)
+	case "update-validate-key":
+		return runUpdateValidateKey(args[1:], stderr)
 	case "update-sign":
 		return runUpdateSign(args[1:], stderr)
 	case "update-verify":

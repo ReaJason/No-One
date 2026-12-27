@@ -101,6 +101,7 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarInset,
+  SidebarMain,
   SidebarMenu,
   SidebarMenuBadge,
   SidebarMenuButton,
@@ -108,6 +109,7 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from '@/components/ui/sidebar';
+import { SkipLink } from '@/components/ui/skip-link';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { Toaster, pushToast } from '@/components/ui/toast';
@@ -2023,7 +2025,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const diagnosticsPanelNode = useMemo(() => {
     if (!site || !diagMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:diagnostics`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:diagnostics`}
+        onGoHome={handleBackToHub}
+        homeLabel={t('empty.back_to_hub')}
+      >
         <DiagnosticsView
           key={site.id}
           site={site}
@@ -2042,7 +2048,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     cachedMode,
     canUseFm,
     diagMounted,
-    handleGoHomeDiagnostics,
+    handleBackToHub,
     handleOpenPathInFiles,
     handleReconnect,
     handleSiteMutated,
@@ -2050,6 +2056,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     showReconnectSpinner,
     site,
     sitePreferences.diagnostics,
+    t,
   ]);
 
   const filesPanelNode = useMemo(() => {
@@ -2058,6 +2065,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       <RouteErrorBoundary
         resetKey={`${site.id}:files:${filesSubView}:${filesResetNonce}`}
         onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
       >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <FileManagerView
@@ -2112,6 +2120,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     site,
     sitePreferences.files,
     stableConfirmCredentialInline,
+    t,
     terminalEnabled,
     transfers,
   ]);
@@ -2119,7 +2128,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const terminalPanelNode = useMemo(() => {
     if (!site || !terminalMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:terminal`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:terminal`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <TerminalView
           key={site.id}
           site={site}
@@ -2155,6 +2168,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconnecting,
     site,
     sitePreferences.terminal,
+    t,
     terminalCwdTarget,
     terminalMounted,
     terminalSession,
@@ -2163,7 +2177,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const portScanPanelNode = useMemo(() => {
     if (!site || !portScanMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:portscan`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:portscan`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <PortScanView
             key={site.id}
@@ -2198,12 +2216,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconnecting,
     site,
     sitePreferences.portscan,
+    t,
   ]);
 
   const procNetPanelNode = useMemo(() => {
     if (!site || !procNetMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:procnet`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:procnet`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <ProcNetView
             key={site.id}
@@ -2234,12 +2257,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconnecting,
     site,
     sitePreferences.procnet,
+    t,
   ]);
 
   const httpRepeaterPanelNode = useMemo(() => {
     if (!site || !httpRepeaterMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:http_repeater`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:http_repeater`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <HttpRepeaterView
             key={site.id}
@@ -2268,6 +2296,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconnecting,
     site,
     sitePreferences.http_repeater,
+    t,
   ]);
 
   const cacheSummaryTimerRef = useRef<number | null>(null);
@@ -2298,7 +2327,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       return null;
     }
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:container`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:container`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           {site.runtime === 'java' ? (
             <JavaContainerView
@@ -2337,12 +2370,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     handleRefreshCacheSummary,
     reconnecting,
     site,
+    t,
   ]);
 
   const javaExecPanelNode = useMemo(() => {
     if (!site || site.runtime !== 'java' || !javaExecMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:java_exec`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:java_exec`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <JavaExecView
             key={site.id}
@@ -2371,12 +2409,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     javaExecTarget,
     latestSnapData,
     site,
+    t,
   ]);
 
   const javaInspectorPanelNode = useMemo(() => {
     if (!site || !javaInspectorMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:java_inspector`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:java_inspector`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <JavaInspectorView
             key={site.id}
@@ -2410,12 +2453,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     javaInspectorTarget,
     latestSnapData,
     site,
+    t,
   ]);
 
   const pluginsPanelNode = useMemo(() => {
     if (!site || !pluginsMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:plugins`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:plugins`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <PluginsView
             key={site.id}
@@ -2443,12 +2491,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     pluginsMounted,
     reconnecting,
     site,
+    t,
   ]);
 
   const databasePanelNode = useMemo(() => {
     if (!site || !databaseMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:database`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:database`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <DatabaseView
             key={site.id}
@@ -2482,13 +2535,18 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconnecting,
     site,
     sitePreferences.database,
+    t,
     transfers,
   ]);
 
   const reconPanelNode = useMemo(() => {
     if (!site || !reconMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:recon`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:recon`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <ReconView
             key={site.id}
@@ -2511,10 +2569,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconMounted,
     reconnecting,
     site,
+    t,
   ]);
 
   return (
     <SidebarProvider>
+      <SkipLink />
       <MobileSidebarAutoClose watchKey={`${tab}:${filesSubView}`} />
       <Sidebar collapsible="offcanvas">
         <SidebarHeader className="window-drag h-10 justify-center py-0">
@@ -3249,10 +3309,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
               : ''}
           </div>
 
-          <div
+          <SidebarMain
             className={cn(
-              'mx-auto flex w-full min-w-0 max-w-[1440px] flex-1 flex-col gap-6 px-6 py-6',
-              isViewportLocked && 'min-h-0 gap-4 overflow-hidden py-4'
+              'mx-auto w-full max-w-[1440px] gap-6 px-6 py-6',
+              isViewportLocked && 'gap-4 overflow-hidden py-4'
             )}
           >
             {loading ? (
@@ -3712,7 +3772,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 </TabActiveProvider>
               </>
             )}
-          </div>
+          </SidebarMain>
         </SidebarInset>
       </PageScrollProvider>
 

@@ -1342,6 +1342,7 @@ export const GeneratorView: React.FC<Props> = ({
               <section className="flex flex-col gap-1">
                 <h3 className="text-xs font-semibold text-foreground">{t('gen.runtime_label')}</h3>
                 <RadioGroup
+                  aria-label={t('gen.runtime_label')}
                   value={runtime}
                   onValueChange={(val) => handleSelectRuntime(val)}
                   className="grid grid-cols-3 gap-1 sm:grid-cols-5 xl:gap-2"
@@ -1443,6 +1444,7 @@ export const GeneratorView: React.FC<Props> = ({
                 {!isAdvancedJava && !isAdvancedDotNet && (
                   <div className="flex flex-col gap-3">
                     <RadioGroup
+                      aria-label={t('gen.script_profile_label')}
                       value={scriptProfile}
                       onValueChange={(val) => {
                         setScriptProfile(val);
@@ -1547,6 +1549,7 @@ export const GeneratorView: React.FC<Props> = ({
               <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
                 <SegmentedControl
                   size="sm"
+                  aria-label={t('gen.output_tab_label')}
                   value={outputTab}
                   onValueChange={(next) => setOutputTab(next === 'history' ? 'history' : 'result')}
                 >
@@ -1989,6 +1992,7 @@ export const GeneratorView: React.FC<Props> = ({
                               <>
                                 <SegmentedControl
                                   size="sm"
+                                  aria-label={t('gen.binary_view_mode_label')}
                                   value={binaryViewMode}
                                   onValueChange={(next) =>
                                     setBinaryViewMode(next === 'base64' ? 'base64' : 'hex')

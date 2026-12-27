@@ -608,6 +608,7 @@ export const JavaExecSecretsPanel: React.FC<Props> = ({
             className="max-w-sm"
             value={searchFilter}
             onChange={(e) => setSearchFilter(e.target.value)}
+            aria-label={t('je.secrets_filter_ph')}
             placeholder={t('je.secrets_filter_ph')}
             data-testid="java-exec-secrets-filter-input"
           />

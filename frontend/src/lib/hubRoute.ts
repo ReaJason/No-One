@@ -151,3 +151,34 @@ export function resolveSiteRouteFromLocation(
   }
   return null;
 }
+
+export interface HubDocumentTitleInput {
+  tab: HubTab;
+  pageTitle: string;
+  selectedGroupPath?: string | null;
+  settingsTabLabel?: string | null;
+  appName?: string;
+}
+
+export function formatHubDocumentTitle({
+  tab,
+  pageTitle,
+  selectedGroupPath,
+  settingsTabLabel,
+  appName = 'NoOne',
+}: HubDocumentTitleInput): string {
+  const trimmedPage = pageTitle.trim();
+  if (tab === 'settings') {
+    const trimmedSub = settingsTabLabel?.trim();
+    if (trimmedPage && trimmedSub) {
+      return `${trimmedPage}: ${trimmedSub} - ${appName}`;
+    }
+  }
+  if (tab === 'sites') {
+    const trimmedGroup = selectedGroupPath?.trim();
+    if (trimmedGroup) {
+      return `${trimmedGroup} - ${appName}`;
+    }
+  }
+  return trimmedPage ? `${trimmedPage} - ${appName}` : appName;
+}

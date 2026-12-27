@@ -181,8 +181,9 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
   await page.getByTestId('nav-settings').click();
   await page.getByTestId('locale-option-system').click();
 
-  // Clicking footer MCP status navigates back to MCP Access cleanly
-  await page.getByTestId('footer-mcp-status').click();
+  // Clicking sidebar MCP Access item navigates back to MCP Access cleanly and footer-mcp-status is removed
+  await expect(page.getByTestId('footer-mcp-status')).toHaveCount(0);
+  await page.getByTestId('nav-mcp').click();
   await expect(page.getByTestId('mcp-view')).toBeVisible();
 
   await page.getByTestId('group-select-default').click();
