@@ -40,7 +40,11 @@ import {
   type ReadCursor,
 } from '@/components/file-manager/viewerPagination';
 import { pushToast } from '@/components/ui/toast';
-import type { SiteTransfersController, UploadQueueItem } from '@/hooks/useSiteTransfers';
+import {
+  useSiteTransferSelector,
+  type SiteTransfersController,
+  type UploadQueueItem,
+} from '@/hooks/useSiteTransfers';
 import { useTabActiveRef } from '@/hooks/useTabActive';
 import { getDirCache, listCachedDirs, saveDirCache, type CachedDirListing } from '@/lib/fsCache';
 import { useI18n } from '@/lib/i18n';
@@ -604,6 +608,10 @@ export function useFileManagerController(
     void loadDir(listing?.resolved_path || pathInput, 1, pageSize, field, nextOrder);
   }
 
+  const lastUploadCompletion = useSiteTransferSelector(
+    options?.transfers,
+    (state) => state.lastUploadCompletion
+  );
   const latestRef = useRef({
     loadDir,
     handleSaveEdit,
@@ -617,7 +625,7 @@ export function useFileManagerController(
     optionsInitialPath: options?.initialPath,
     readyForFiles,
     offlineCachedMode,
-    lastUploadCompletion: options?.transfers?.lastUploadCompletion,
+    lastUploadCompletion,
   });
   latestRef.current = {
     loadDir,
@@ -632,7 +640,7 @@ export function useFileManagerController(
     optionsInitialPath: options?.initialPath,
     readyForFiles,
     offlineCachedMode,
-    lastUploadCompletion: options?.transfers?.lastUploadCompletion,
+    lastUploadCompletion,
   };
 
   useEffect(() => {
@@ -754,7 +762,6 @@ export function useFileManagerController(
     void cur.loadDir(cur.initialPathTarget.path, 1, cur.pageSize, cur.sortBy, cur.order, false);
   }, [initialPathTarget?.nonce]);
 
-  const lastUploadCompletion = options?.transfers?.lastUploadCompletion;
   useEffect(() => {
     const cur = latestRef.current;
     if (!cur.lastUploadCompletion || cur.offlineCachedMode || !cur.listingResolvedPath) return;

@@ -253,11 +253,16 @@ func sortedKeys[V any](m map[uint16]V) []uint16 {
 
 func parseVersion(v string) [4]uint16 {
 	var out [4]uint16
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	v, _, _ = strings.Cut(v, "+")
 	v, _, _ = strings.Cut(v, "-")
 	for i, part := range strings.SplitN(v, ".", 4) {
 		n, _ := strconv.Atoi(part)
 		if n < 0 {
 			n = 0
+		}
+		if n > 0xffff {
+			n = 0xffff
 		}
 		out[i] = uint16(n)
 	}

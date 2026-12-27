@@ -757,16 +757,16 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     const goArch = process.arch === 'arm64' ? 'arm64' : 'amd64';
     const sumsContent =
       [
-        `${'a'.repeat(64)}  noone-9.9.0-rc.1-${goArch}.dmg`,
-        `${'b'.repeat(64)}  noone-9.9.0-rc.1-${goArch}-no-jre.dmg`,
-        `${'c'.repeat(64)}  noone-9.9.0-rc.1-windows-${goArch}.zip`,
-        `${'d'.repeat(64)}  noone-9.9.0-rc.1-windows-${goArch}-no-jre.zip`,
-        `${'e'.repeat(64)}  noone-9.9.0-rc.1-linux-${goArch}.tar.gz`,
-        `${'f'.repeat(64)}  noone-9.9.0-rc.1-linux-${goArch}-no-jre.tar.gz`,
+        `${'a'.repeat(64)}  noone-2099.12.0-rc.1-${goArch}.dmg`,
+        `${'b'.repeat(64)}  noone-2099.12.0-rc.1-${goArch}-no-jre.dmg`,
+        `${'c'.repeat(64)}  noone-2099.12.0-rc.1-windows-${goArch}.zip`,
+        `${'d'.repeat(64)}  noone-2099.12.0-rc.1-windows-${goArch}-no-jre.zip`,
+        `${'e'.repeat(64)}  noone-2099.12.0-rc.1-linux-${goArch}.tar.gz`,
+        `${'f'.repeat(64)}  noone-2099.12.0-rc.1-linux-${goArch}-no-jre.tar.gz`,
       ].join('\n') + '\n';
     const sumsSig =
       crypto
-        .sign(null, Buffer.from(`noone release 9.9.0-rc.1\n${sumsContent}`, 'utf8'), privateKey)
+        .sign(null, Buffer.from(`noone release 2099.12.0-rc.1\n${sumsContent}`, 'utf8'), privateKey)
         .toString('base64') + '\n';
 
     const feedServer = http.createServer((req, res) => {
@@ -775,11 +775,11 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
         res.end(
           JSON.stringify({
             channel: 'preview',
-            version: '9.9.0-rc.1',
-            tag: 'v9.9.0-rc.1',
+            version: '2099.12.0-rc.1',
+            tag: 'v2099.12.0-rc.1',
             prerelease: true,
             published_at: '2026-12-23T00:00:00Z',
-            url: 'https://github.com/ReaJason/No-One/releases/tag/v9.9.0-rc.1',
+            url: 'https://github.com/ReaJason/No-One/releases/tag/v2099.12.0-rc.1',
           })
         );
         return;
@@ -789,13 +789,13 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
         res.end('not found');
         return;
       }
-      if (req.url === '/releases/v9.9.0-rc.1.json') {
+      if (req.url === '/releases/v2099.12.0-rc.1.json') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
-            tag_name: 'v9.9.0-rc.1',
+            tag_name: 'v2099.12.0-rc.1',
             prerelease: true,
-            html_url: 'https://github.com/ReaJason/No-One/releases/tag/v9.9.0-rc.1',
+            html_url: 'https://github.com/ReaJason/No-One/releases/tag/v2099.12.0-rc.1',
             body: [
               '## Features',
               '',
@@ -805,7 +805,7 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
               '',
               'Standard packages bundle a minimal JRE; `-no-jre` variants use a local JDK 8+. An installed NoOne updates itself.',
               '',
-              '- **macOS (Apple Silicon):** `noone-9.9.0-rc.1-arm64.dmg` (no JRE: `noone-9.9.0-rc.1-arm64-no-jre.dmg`)',
+              '- **macOS (Apple Silicon):** `noone-2099.12.0-rc.1-arm64.dmg` (no JRE: `noone-2099.12.0-rc.1-arm64-no-jre.dmg`)',
               '',
               'If macOS blocks first launch, run `xattr -cr /Applications/NoOne.app` after dragging `NoOne.app` to `/Applications`.',
               '',
@@ -823,12 +823,12 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
         );
         return;
       }
-      if (req.url === '/download/v9.9.0-rc.1/SHA256SUMS.txt') {
+      if (req.url === '/download/v2099.12.0-rc.1/SHA256SUMS.txt') {
         res.writeHead(200, { 'Content-Type': 'text/plain' });
         res.end(sumsContent);
         return;
       }
-      if (req.url === '/download/v9.9.0-rc.1/SHA256SUMS.txt.sig') {
+      if (req.url === '/download/v2099.12.0-rc.1/SHA256SUMS.txt.sig') {
         res.writeHead(200, { 'Content-Type': 'text/plain' });
         res.end(sumsSig);
         return;
@@ -904,7 +904,7 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
         'true'
       );
 
-      // Ensure stable channel reports no release, then switch to preview channel and verify v9.9.0-rc.1.
+      // Ensure stable channel reports no release, then switch to preview channel and verify v2099.12.0-rc.1.
       const stableItem = page.getByTestId('settings-updates-channel-stable');
       if (
         (await stableItem.getAttribute('aria-checked')) !== 'true' &&
@@ -930,7 +930,7 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       ]);
       await page.getByTestId('settings-updates-check-btn').click();
       await expect(page.getByTestId('settings-updates-result')).toBeVisible();
-      await expect(page.getByTestId('settings-updates-result')).toContainText('v9.9.0-rc.1');
+      await expect(page.getByTestId('settings-updates-result')).toContainText('v2099.12.0-rc.1');
       await expect(page.getByTestId('settings-updates-result')).not.toContainText('Install');
       await expect(page.getByTestId('settings-updates-result')).not.toContainText('xattr -cr');
       await expect(page.getByTestId('settings-updates-release-link')).toHaveCount(0);
@@ -938,14 +938,14 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       // Header update button appears with target version + current version and rendered Markdown changelog.
       const headerUpdateBtn = page.getByTestId('header-update-btn');
       await expect(headerUpdateBtn).toBeVisible();
-      await expect(headerUpdateBtn).toContainText('v9.9.0-rc.1');
+      await expect(headerUpdateBtn).toContainText('v2099.12.0-rc.1');
       await headerUpdateBtn.click();
       await expect(page.getByTestId('header-update-popover')).toBeVisible();
-      await expect(page.getByTestId('header-update-title')).toContainText('v9.9.0-rc.1');
+      await expect(page.getByTestId('header-update-title')).toContainText('v2099.12.0-rc.1');
       await expect(page.getByTestId('header-update-current-version')).not.toBeEmpty();
       await expect(page.getByTestId('header-update-release-link')).toHaveAttribute(
         'href',
-        'https://github.com/ReaJason/No-One/releases/tag/v9.9.0-rc.1'
+        'https://github.com/ReaJason/No-One/releases/tag/v2099.12.0-rc.1'
       );
       const headerNotes = page.getByTestId('header-update-notes');
       await expect(headerNotes).toContainText('rendered update popover');

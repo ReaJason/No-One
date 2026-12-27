@@ -3,12 +3,17 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"unicode/utf16"
+
+	"noone/internal/buildinfo"
 )
 
 func repoRoot(t *testing.T) string {
@@ -50,8 +55,8 @@ func TestConfigTokenExpansion(t *testing.T) {
 		Windows:    windowsConfig{DisplayName: "Test App"},
 	}
 	got := cfg.expandTokens("@DISPLAY_NAME@|@NAME@|@VERSION@|@PUBLISHER@|@COPYRIGHT@|@LICENSE@|@EXE_NAME@|@IDENTIFIER@",
-		"1.2.3", "example.exe")
-	want := "Test App|测试应用|1.2.3|Example|Copyright (c) 2026 Example|MIT|example.exe|io.example.desktop"
+		"2026.12.0", "example.exe")
+	want := "Test App|测试应用|2026.12.0|Example|Copyright (c) 2026 Example|MIT|example.exe|io.example.desktop"
 	if got != want {
 		t.Fatalf("expanded tokens = %q, want %q", got, want)
 	}
@@ -135,8 +140,14 @@ func TestWindowsResourcesAndSyso(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	version := "1.2.3"
+	version := "2026.12.0"
 	exeName := "example.exe"
+	if got := parseVersion("2026.12.1+sha.1234"); got != ([4]uint16{2026, 12, 1, 0}) {
+		t.Fatalf("parseVersion with build metadata = %v, want [2026 12 1 0]", got)
+	}
+	if got := parseVersion("v2026.12.2-rc.1"); got != ([4]uint16{2026, 12, 2, 0}) {
+		t.Fatalf("parseVersion with v prefix and prerelease = %v, want [2026 12 2 0]", got)
+	}
 	table, err := buildWindowsResources(cfg, wr, iconsDir, version, exeName)
 	if err != nil {
 		t.Fatal(err)
@@ -218,6 +229,99 @@ func TestVerifyPERejectsInvalidFiles(t *testing.T) {
 		}
 		if err := verifyPE(path); err == nil {
 			t.Errorf("verifyPE(%s) succeeded on invalid input", name)
+		}
+	}
+}
+
+func TestRepoPackageVersionsFollowCalVer(t *testing.T) {
+	root := repoRoot(t)
+	files := []string{
+		filepath.Join(root, "mygo.json"),
+		filepath.Join(root, "frontend", "package.json"),
+		filepath.Join(root, "e2e", "package.json"),
+	}
+	versions := make(map[string]string, len(files))
+	for _, path := range files {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		var doc struct {
+			Version string `json:"version"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		if err := buildinfo.ValidateCalVerRelease(doc.Version); err != nil {
+			t.Fatalf("%s has invalid CalVer version %q: %v", path, doc.Version, err)
+		}
+		versions[path] = doc.Version
+	}
+	expected := versions[files[0]]
+	for _, path := range files[1:] {
+		if versions[path] != expected {
+			t.Fatalf("%s version = %q, want %q (matching mygo.json)", path, versions[path], expected)
+		}
+	}
+}
+
+func TestCalVerValidateParityWithPackagingShell(t *testing.T) {
+	root := repoRoot(t)
+	cases := []struct {
+		version string
+		valid   bool
+	}{
+		{"2026.12.0", true},
+		{"2026.12.1", true},
+		{"2027.1.0", true},
+		{"2027.9.15", true},
+		{"2026.12.0-alpha.1", true},
+		{"2026.12.0-rc.10", true},
+		{"2026.12.0+sha.4e5d14a", true},
+		{"2026.12.0-rc.1+sha-4e5d14a", true},
+		{"2099.12.65535", true},
+		{"", false},
+		{" 2026.12.0", false},
+		{"dev", false},
+		{"v2026.12.0", false},
+		{"V2026.12.0", false},
+		{"0.1.0", false},
+		{"26.12.0", false},
+		{"2025.12.0", false},
+		{"10000.1.0", false},
+		{"2026.0.0", false},
+		{"2026.13.0", false},
+		{"2027.01.0", false},
+		{"2026.12.01", false},
+		{"2026.12", false},
+		{"2026.12.0.1", false},
+		{"2026.12.65536", false},
+		{"2026.12.99999999999999999999", false},
+		{"2026.12.0-", false},
+		{"2026.12.0+", false},
+		{"2026.12.0-rc.01", false},
+		{"2026.12.0-dirty", false},
+		{"2026.12.0+DIRTY", false},
+		{"2026.12.0-3-g0bcb2cc", false},
+		{"2026.12.0+a+b", false},
+	}
+
+	bashPath, bashErr := exec.LookPath("bash")
+	checkBash := runtime.GOOS != "windows" && bashErr == nil
+	scriptPath := filepath.Join(root, "scripts", "lib", "packaging.sh")
+
+	for _, tc := range cases {
+		var stdout, stderr bytes.Buffer
+		goErr := runWithIO([]string{"calver-validate", tc.version}, strings.NewReader(""), &stdout, &stderr)
+		if (goErr == nil) != tc.valid {
+			t.Errorf("calver-validate(%q) err=%v, want valid=%v", tc.version, goErr, tc.valid)
+		}
+		if checkBash {
+			cmd := exec.Command(bashPath, "-c", `source "$1" && validate_release_version "$2"`, "_", scriptPath, tc.version)
+			out, shErr := cmd.CombinedOutput()
+			if (shErr == nil) != tc.valid {
+				t.Errorf("validate_release_version(%q) err=%v (out=%q), want valid=%v", tc.version, shErr, strings.TrimSpace(string(out)), tc.valid)
+			}
 		}
 	}
 }

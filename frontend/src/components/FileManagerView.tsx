@@ -22,9 +22,28 @@ import { RemoteFileTree } from '@/components/file-manager/RemoteFileTree';
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { TooltipLabel } from '@/components/ui/tooltip';
-import type { SiteTransfersController } from '@/hooks/useSiteTransfers';
+import { useSiteTransferSelector, type SiteTransfersController } from '@/hooks/useSiteTransfers';
 import { useI18n } from '@/lib/i18n';
-import type { FileManagerSubView, Site, SiteFilesPreferences } from '@/types';
+import type { FileManagerSubView, Site, SiteFilesPreferences, TrafficCarrierType } from '@/types';
+
+const FileManagerTransferSettingsDialog: React.FC<{
+  transfers: SiteTransfersController;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  activeCarrier?: TrafficCarrierType;
+}> = ({ transfers, open, onOpenChange, activeCarrier }) => {
+  const settings = useSiteTransferSelector(transfers, (state) => state.settings);
+  return (
+    <TransferSettingsDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      settings={settings}
+      onChange={transfers.updateSettings}
+      onReset={transfers.resetSettings}
+      activeCarrier={activeCarrier}
+    />
+  );
+};
 
 interface Props {
   site: Site;
@@ -106,32 +125,11 @@ export const FileManagerView: React.FC<Props> = ({
       },
     ];
   }, [quickPaths, c.autoInitResolvedPath, t]);
-  const activeTransfers = React.useMemo(
-    () =>
-      (transfers?.transfers || []).filter(
-        (item) => item.status === 'queued' || item.status === 'running'
-      ),
-    [transfers?.transfers]
-  );
-  const pendingExportCount = React.useMemo(
-    () =>
-      (transfers?.transfers || []).filter(
-        (item) =>
-          item.direction === 'download' &&
-          item.destination === 'browser' &&
-          item.status === 'completed' &&
-          item.artifact_available
-      ).length,
-    [transfers?.transfers]
-  );
+  const hasTransferHistory = useSiteTransferSelector(transfers, (state) => state.summary.total > 0);
   const showingTransfers = Boolean(transfers && subView === 'transfers');
   const supportsArchivePack = site.runtime !== 'asp';
   const openTransfers =
     transfers && onSubViewChange ? () => onSubViewChange('transfers') : undefined;
-  const transfersDisabledReason =
-    offlineCachedMode && (transfers?.summary.total ?? 0) === 0
-      ? t('ws.transfers_disabled_cached')
-      : undefined;
 
   if (c.archived && !offlineCachedMode) {
     return (
@@ -221,7 +219,7 @@ export const FileManagerView: React.FC<Props> = ({
     c.cachedDirs.length === 0 &&
     c.cachedFiles.length === 0 &&
     !c.listing &&
-    (transfers?.summary.total ?? 0) === 0
+    !hasTransferHistory
   ) {
     return (
       <EmptyState
@@ -299,22 +297,8 @@ export const FileManagerView: React.FC<Props> = ({
           offlineCachedMode={offlineCachedMode}
           cachedAt={c.cachedAt}
           onReconnect={onReconnect}
-          activeTransfers={activeTransfers}
-          summary={
-            transfers?.summary || {
-              total: 0,
-              active: 0,
-              queued: 0,
-              running: 0,
-              completed: 0,
-              failed: 0,
-              canceled: 0,
-            }
-          }
+          transfers={transfers}
           onOpenTransfers={openTransfers}
-          onCancelTransfer={(taskId) => {
-            void transfers?.cancelTask(taskId);
-          }}
         />
 
         {c.dirError && c.listing && (
@@ -448,13 +432,8 @@ export const FileManagerView: React.FC<Props> = ({
               clipboard={c.clipboard}
               onPasteClipboard={() => void c.pasteClipboardHere()}
               onClearClipboard={c.clearClipboard}
-              transferSettings={transfers?.settings}
+              transfers={transfers}
               onOpenTransferSettings={transfers ? () => c.setTransferSettingsOpen(true) : undefined}
-              activeTransferCount={transfers?.summary.active ?? 0}
-              failedTransferCount={transfers?.summary.failed ?? 0}
-              pendingExportCount={pendingExportCount}
-              totalTransferCount={transfers?.summary.total ?? 0}
-              transfersDisabledReason={transfersDisabledReason}
               onOpenTransfers={openTransfers}
               onOpenTerminalAtPath={onOpenTerminalAtPath}
             />
@@ -687,12 +666,10 @@ export const FileManagerView: React.FC<Props> = ({
         />
 
         {transfers && (
-          <TransferSettingsDialog
+          <FileManagerTransferSettingsDialog
+            transfers={transfers}
             open={c.transferSettingsOpen}
             onOpenChange={c.setTransferSettingsOpen}
-            settings={transfers.settings}
-            onChange={transfers.updateSettings}
-            onReset={transfers.resetSettings}
             activeCarrier={site.traffic_profile?.request.carrier.type}
           />
         )}

@@ -14,6 +14,7 @@ import {
   ComboboxList,
   useComboboxAnchor,
 } from '@/components/ui/combobox';
+import { Field, FieldError } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
@@ -168,8 +169,9 @@ export const ActivityFiltersBar: React.FC<Props> = ({
         </NativeSelect>
 
         {filters.timeRange === 'custom' && (
-          <div
-            className="flex flex-wrap items-center gap-2"
+          <Field
+            orientation="horizontal"
+            className="w-auto flex-wrap items-center gap-2"
             data-testid="activity-custom-time-range"
           >
             <label className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -178,6 +180,7 @@ export const ActivityFiltersBar: React.FC<Props> = ({
                 size="sm"
                 type="datetime-local"
                 value={filters.customFrom}
+                aria-invalid={timeRangeInvalid || undefined}
                 data-testid="activity-from-input"
                 className="w-48 font-mono text-xs"
                 onChange={(e) => onCustomFromChange(e.target.value)}
@@ -189,6 +192,7 @@ export const ActivityFiltersBar: React.FC<Props> = ({
                 size="sm"
                 type="datetime-local"
                 value={filters.customTo}
+                aria-invalid={timeRangeInvalid || undefined}
                 data-testid="activity-to-input"
                 className="w-48 font-mono text-xs"
                 onChange={(e) => onCustomToChange(e.target.value)}
@@ -213,10 +217,8 @@ export const ActivityFiltersBar: React.FC<Props> = ({
               )}
               {t('common.apply')}
             </Button>
-            {timeRangeInvalid && (
-              <span className="text-xs text-destructive">{t('local.time_range_invalid')}</span>
-            )}
-          </div>
+            {timeRangeInvalid && <FieldError>{t('local.time_range_invalid')}</FieldError>}
+          </Field>
         )}
       </div>
 

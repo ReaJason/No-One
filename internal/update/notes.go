@@ -25,7 +25,7 @@ var (
 	reTopReleaseTitle  = regexp.MustCompile(`(?i)^noone\s+v?\d+\.\d+\.\d+`)
 	reFullChangelog    = regexp.MustCompile(`(?i)^\*{0,2}full changelog\*{0,2}\s*:`)
 	reGitHubPRItem     = regexp.MustCompile(`^(\s*)[*-]\s+(.+?)\s+by\s+@[A-Za-z0-9_-]+\s+in\s+(https://github\.com/[^/\s]+/[^/\s]+/pull/(\d+))\s*$`)
-	reTrailingVersion  = regexp.MustCompile(`\s+v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$`)
+	reTrailingVersion  = regexp.MustCompile(`\s+v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
 	reUnorderedBullet  = regexp.MustCompile(`^\s*[-*+]\s+(.*)$`)
 	rePreReleaseNotice = regexp.MustCompile(`(?i)^>\s*pre-release build\b`)
 )
@@ -195,14 +195,14 @@ func BuildChangelogBetween(entries []ReleaseNoteEntry, afterVersion, uptoVersion
 		if channel == ChannelStable && buildinfo.IsPrerelease(ver) {
 			continue
 		}
-		if buildinfo.CompareSemver(ver, upto) > 0 {
+		if buildinfo.CompareVersions(ver, upto) > 0 {
 			continue
 		}
 		if hasAfter {
-			if buildinfo.CompareSemver(ver, after) <= 0 {
+			if buildinfo.CompareVersions(ver, after) <= 0 {
 				continue
 			}
-		} else if buildinfo.CompareSemver(ver, upto) != 0 {
+		} else if buildinfo.CompareVersions(ver, upto) != 0 {
 			continue
 		}
 		cleaned := ExtractChangelog(entry.Notes)
@@ -224,7 +224,7 @@ func BuildChangelogBetween(entries []ReleaseNoteEntry, afterVersion, uptoVersion
 	}
 
 	sort.SliceStable(matched, func(i, j int) bool {
-		return buildinfo.CompareSemver(matched[i].Version, matched[j].Version) > 0
+		return buildinfo.CompareVersions(matched[i].Version, matched[j].Version) > 0
 	})
 
 	total := len(matched)

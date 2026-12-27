@@ -20,10 +20,10 @@ function Slider({
       <SliderPrimitive.Control className="flex min-h-6 w-full items-center py-2">
         <SliderPrimitive.Track className="relative h-1 w-full grow rounded-full bg-border">
           <SliderPrimitive.Indicator className="h-full rounded-full bg-primary" />
-          <SliderPrimitive.Thumb className="group/thumb flex size-6 min-h-6 min-w-6 cursor-pointer items-center justify-center rounded-full bg-transparent outline-none disabled:pointer-events-none disabled:opacity-50">
+          <SliderPrimitive.Thumb className="flex size-6 min-h-6 min-w-6 cursor-pointer items-center justify-center rounded-full bg-transparent focus-ring disabled:pointer-events-none disabled:opacity-50">
             <span
               aria-hidden="true"
-              className="block size-4 rounded-full border-2 border-primary bg-background shadow-sm transition-transform group-focus-visible/thumb:ring-2 group-focus-visible/thumb:ring-ring/50"
+              className="block size-4 rounded-full border-2 border-primary bg-background shadow-sm transition-transform"
             />
           </SliderPrimitive.Thumb>
         </SliderPrimitive.Track>
