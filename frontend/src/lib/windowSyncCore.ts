@@ -1,3 +1,4 @@
+import type { HubAction, HubTab } from '@/lib/hubRoute';
 import { LOCALE_STORAGE_KEY, normalizeLocalePreference, type LocalePreference } from '@/lib/locale';
 
 const CHANNEL_NAME = 'noone-control-sync';
@@ -6,6 +7,13 @@ const SYNC_EVENT_STORAGE_KEY = 'noone-control-sync-event';
 const MAX_SEEN_SYNC_IDS = 64;
 
 export type ThemeMode = 'system' | 'light' | 'dark';
+
+export interface ControlHubTarget {
+  tab: HubTab;
+  groupId?: string | null;
+  settingsTab?: string;
+  action?: HubAction;
+}
 
 export type SyncMessage =
   | { type: 'sites-changed'; siteId?: string }
@@ -21,7 +29,13 @@ export type SyncMessage =
   | { type: 'privilege-changed'; siteId: string }
   | { type: 'site-preferences-changed'; siteId: string }
   | { type: 'app-update-changed' }
-  | { type: 'navigate-control-hub'; tab: 'settings'; settingsTab?: string }
+  | {
+      type: 'navigate-control-hub';
+      tab: HubTab;
+      groupId?: string | null;
+      settingsTab?: string;
+      action?: HubAction;
+    }
   | { type: 'site-window-hello'; siteId: string }
   | { type: 'site-window-bye'; siteId: string }
   | { type: 'site-window-query' }
@@ -53,7 +67,8 @@ function shouldMirrorToStorage(msg: SyncMessage): boolean {
     msg.type === 'transfer-exported' ||
     msg.type === 'privilege-changed' ||
     msg.type === 'site-preferences-changed' ||
-    msg.type === 'app-update-changed'
+    msg.type === 'app-update-changed' ||
+    msg.type === 'navigate-control-hub'
   );
 }
 

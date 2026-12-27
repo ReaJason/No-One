@@ -93,6 +93,21 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
   await expect(page.getByTestId('quick-switcher-modal')).toBeVisible();
   const quickInput = page.getByTestId('quick-switcher-input');
   await expect(quickInput).toBeVisible();
+  await expect(page.locator('#quick-switcher-option-action\\:new-site')).toHaveAttribute(
+    'data-quick-active',
+    'true'
+  );
+  await quickInput.press('ArrowDown');
+  await expect(page.locator('#quick-switcher-option-action\\:generate-artifact')).toHaveAttribute(
+    'data-quick-active',
+    'true'
+  );
+  await quickInput.press('ArrowDown');
+  await expect(page.locator('#quick-switcher-option-group\\:default')).toHaveAttribute(
+    'data-quick-active',
+    'true'
+  );
+  await quickInput.press('ArrowDown');
   await expect(page.locator('#quick-switcher-option-nav\\:home')).toHaveAttribute(
     'data-quick-active',
     'true'
