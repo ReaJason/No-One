@@ -173,7 +173,10 @@ test('Hub /tunnel-proxies navigation, loopback validation, local proxy CRUD, and
 
   await page.getByTestId('tunnel-proxy-listen-host-input').fill('127.0.0.1');
   await expect(page.getByTestId('tunnel-proxy-listen-host-error')).toHaveCount(0);
-  await page.getByTestId('tunnel-proxy-listen-port-input').fill('0');
+  await expect(page.getByTestId('tunnel-proxy-auto-assign-port-switch')).toHaveAttribute(
+    'aria-checked',
+    'true'
+  );
   await expect(page.getByTestId('tunnel-proxy-submit-btn')).toBeEnabled();
 
   const createProxyPromise = page.waitForResponse(
@@ -186,8 +189,11 @@ test('Hub /tunnel-proxies navigation, loopback validation, local proxy CRUD, and
   await expect(page.getByTestId('tunnel-proxy-modal')).toHaveCount(0);
   await expect(page.getByTestId('tunnel-proxies-list')).toContainText('E2E Loopback SOCKS5');
 
-  // Update workspace tunnel_settings and verify persistence.
+  // Update workspace tunnel_settings via the slide-over drawer and verify persistence.
+  await page.getByTestId('tunnel-proxies-settings-btn').click();
+  await expect(page.getByTestId('tunnel-settings-drawer')).toBeVisible();
   await page.getByTestId('tunnel-setting-max-hop-depth').fill('3');
+  await expect(page.getByTestId('tunnel-settings-unsaved-badge')).toBeVisible();
   const saveSettingsPromise = page.waitForResponse(
     (resp) => resp.url().endsWith('/api/tunnel/settings') && resp.request().method() === 'PUT'
   );
@@ -196,7 +202,11 @@ test('Hub /tunnel-proxies navigation, loopback validation, local proxy CRUD, and
   expect(saveSettingsResp.ok()).toBeTruthy();
 
   await page.reload();
+  await page.getByTestId('tunnel-proxies-settings-btn').click();
+  await expect(page.getByTestId('tunnel-settings-drawer')).toBeVisible();
   await expect(page.getByTestId('tunnel-setting-max-hop-depth')).toHaveValue('3');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('tunnel-settings-drawer')).toHaveCount(0);
 
   // Delete the created local proxy.
   const deleteBtn = page.locator('[data-testid^="tunnel-proxy-delete-"]').first();

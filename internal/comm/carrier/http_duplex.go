@@ -46,6 +46,7 @@ const (
 	duplexChannelTokenSize                 = 16
 	duplexUplinkHeaderSize                 = duplexChannelTokenSize + 8 // 16B ChannelToken + 8B BatchSeq BE
 	duplexCloseBatchSeq             uint64 = math.MaxUint64
+	duplexDefaultGraceTimeout              = 30 * time.Second
 	maxLBDuplexDialAttempts                = 6
 	maxLBDuplexUplinkAttempts              = 12
 	minLBDuplexUplinkBurst                 = 6
@@ -148,8 +149,21 @@ func (c *HTTPDuplexCarrier) Dial(ctx context.Context) (*DialedStream, error) {
 		if !retryable || ctx.Err() != nil || attempt+1 >= maxLBDuplexDialAttempts {
 			return nil, err
 		}
+		if c.stack != nil && c.stack.StickyCookies() != nil {
+			c.stack.StickyCookies().Reset()
+		}
 	}
 	return nil, lastErr
+}
+
+func (c *HTTPDuplexCarrier) effectiveGraceTimeout() time.Duration {
+	if c.cfg.DuplexGraceTimeout < 0 {
+		return 0
+	}
+	if c.cfg.DuplexGraceTimeout > 0 {
+		return c.cfg.DuplexGraceTimeout
+	}
+	return duplexDefaultGraceTimeout
 }
 
 func (c *HTTPDuplexCarrier) dialOnce(ctx context.Context) (*DialedStream, bool, error) {
@@ -173,6 +187,7 @@ func (c *HTTPDuplexCarrier) dialOnce(ctx context.Context) (*DialedStream, bool, 
 		suiteBytes[i] = byte(s)
 	}
 	rawBinary := c.profile.Response.Carrier.Type == traffic.CarrierRawBody && c.profile.Response.Encoding == traffic.EncodingRaw
+	graceTimeout := c.effectiveGraceTimeout()
 
 	openMap := map[string]any{
 		"op":          "duplex_open",
@@ -180,6 +195,11 @@ func (c *HTTPDuplexCarrier) dialOnce(ctx context.Context) (*DialedStream, bool, 
 		"suites":      suiteBytes,
 		"client_salt": clientSalt[:],
 		"raw_binary":  rawBinary,
+	}
+	if graceTimeout > 0 {
+		openMap["grace_ms"] = graceTimeout.Milliseconds()
+	} else if c.cfg.DuplexGraceTimeout < 0 {
+		openMap["grace_ms"] = int64(0)
 	}
 	if len(c.cfg.LocalMuxHello) > 0 {
 		openMap["mux_hello"] = append([]byte(nil), c.cfg.LocalMuxHello...)
@@ -207,8 +227,12 @@ func (c *HTTPDuplexCarrier) dialOnce(ctx context.Context) (*DialedStream, bool, 
 		return nil, false, err
 	}
 
+	var sticky *netdial.StickyCookieStore
+	if c.stack != nil {
+		sticky = c.stack.StickyCookies()
+	}
 	downCtx, downCancel := context.WithCancel(context.Background())
-	req, err := newProfileHTTPRequest(downCtx, c.routes.Pick(downCtx), c.profile, c.customHeaders, c.customQuery, openWire, time.Now())
+	req, err := newProfileHTTPRequestWithCookies(downCtx, c.routes.Pick(downCtx), c.profile, c.customHeaders, c.customQuery, sticky, openWire, time.Now())
 	if err != nil {
 		downCancel()
 		return nil, false, err
@@ -255,6 +279,9 @@ func (c *HTTPDuplexCarrier) dialOnce(ctx context.Context) (*DialedStream, bool, 
 		return nil, false, classifyNetError(ctx.Err())
 	}
 
+	if sticky != nil {
+		sticky.ObserveResponse(req.URL, resp)
+	}
 	if resp.StatusCode != c.profile.Response.StatusCode && resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()
 		downCancel()
@@ -286,6 +313,7 @@ func (c *HTTPDuplexCarrier) dialOnce(ctx context.Context) (*DialedStream, bool, 
 	transport := &httpDuplexTransport{
 		cfg:            c.cfg,
 		routes:         c.routes,
+		stack:          c.stack,
 		profile:        c.profile,
 		customHeaders:  c.customHeaders,
 		customQuery:    c.customQuery,
@@ -294,8 +322,10 @@ func (c *HTTPDuplexCarrier) dialOnce(ctx context.Context) (*DialedStream, bool, 
 		binaryDownlink: isBinaryStream,
 		resp:           resp,
 		reader:         reader,
+		downClient:     downClient,
 		upClient:       upClient,
 		upTimeout:      upTimeout,
+		graceTimeout:   graceTimeout,
 		concurrency:    c.concurrency,
 		downCancel:     downCancel,
 		upCtx:          upCtx,
@@ -426,18 +456,23 @@ func (u *uplinkItem) notify(err error) {
 type httpDuplexTransport struct {
 	cfg            EndpointConfig
 	routes         *EndpointRouteSelector
+	stack          *netdial.EndpointStack
 	profile        traffic.TrafficProfile
 	customHeaders  map[string]string
 	customQuery    map[string]string
 	channelToken   [duplexChannelTokenSize]byte
 	channelID      string
 	binaryDownlink bool
+	respMu         sync.Mutex
 	resp           *http.Response
 	reader         *bufio.Reader
 	lineBuf        bytes.Buffer
 	eventBuf       bytes.Buffer
+	downClient     *http.Client
 	upClient       *http.Client
 	upTimeout      time.Duration
+	graceTimeout   time.Duration
+	downFramesRead atomic.Uint64
 	concurrency    int
 	downCancel     context.CancelFunc
 	upCtx          context.Context
@@ -455,6 +490,13 @@ type httpDuplexTransport struct {
 	doneCh         chan struct{}
 	closeOnce      sync.Once
 	wg             sync.WaitGroup
+}
+
+func (t *httpDuplexTransport) stickyCookies() *netdial.StickyCookieStore {
+	if t == nil || t.stack == nil {
+		return nil
+	}
+	return t.stack.StickyCookies()
 }
 
 func (t *httpDuplexTransport) ChannelID() string { return t.channelID }
@@ -539,31 +581,301 @@ func (t *httpDuplexTransport) readSSEFrame() ([]byte, error) {
 }
 
 func (t *httpDuplexTransport) ReadFrame(ctx context.Context) ([]byte, error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
+	for {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		select {
+		case <-t.doneCh:
+			return nil, io.ErrClosedPipe
+		default:
+		}
+		var (
+			wire []byte
+			err  error
+		)
+		if t.binaryDownlink {
+			wire, err = readRawSessionFrame(t.reader)
+		} else {
+			wire, err = t.readSSEFrame()
+		}
+		if err == nil {
+			t.downFramesRead.Add(1)
+			return wire, nil
+		}
+		if !t.shouldRebind(ctx, err) {
+			return nil, err
+		}
+		if rErr := t.rebindDownlink(ctx); rErr != nil {
 			return nil, err
 		}
 	}
-	if t.binaryDownlink {
-		return readRawSessionFrame(t.reader)
-	}
-	return t.readSSEFrame()
 }
 
 func (t *httpDuplexTransport) ReadFrameSlab(ctx context.Context) (*envelope.Slab, []byte, error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
+	for {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
+		}
+		select {
+		case <-t.doneCh:
+			return nil, nil, io.ErrClosedPipe
+		default:
+		}
+		var (
+			slab *envelope.Slab
+			wire []byte
+			err  error
+		)
+		if t.binaryDownlink {
+			slab, wire, err = readRawSessionFrameSlab(t.reader)
+		} else {
+			wire, err = t.readSSEFrame()
+		}
+		if err == nil {
+			t.downFramesRead.Add(1)
+			return slab, wire, nil
+		}
+		if !t.shouldRebind(ctx, err) {
+			return nil, nil, err
+		}
+		if rErr := t.rebindDownlink(ctx); rErr != nil {
 			return nil, nil, err
 		}
 	}
-	if t.binaryDownlink {
-		return readRawSessionFrameSlab(t.reader)
+}
+
+func (t *httpDuplexTransport) shouldRebind(ctx context.Context, err error) bool {
+	if err == nil || t.graceTimeout <= 0 || t.downClient == nil {
+		return false
 	}
-	wire, err := t.readSSEFrame()
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	select {
+	case <-t.doneCh:
+		return false
+	default:
+	}
+	var te *TransportError
+	if errors.As(err, &te) && te.Code == ErrCodeProtocolError {
+		return false
+	}
+	return true
+}
+
+func (t *httpDuplexTransport) rebindDownlink(ctx context.Context) error {
+	deadline := time.Now().Add(t.graceTimeout)
+	backoffs := []time.Duration{
+		100 * time.Millisecond,
+		300 * time.Millisecond,
+		1000 * time.Millisecond,
+		2000 * time.Millisecond,
+		3000 * time.Millisecond,
+	}
+	sticky := t.stickyCookies()
+	rejectedAttempts := 0
+	var lastErr error
+
+	for attempt := 0; ; attempt++ {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		select {
+		case <-t.doneCh:
+			return io.ErrClosedPipe
+		default:
+		}
+
+		err := t.rebindOnce(ctx, sticky)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if te, ok := errors.AsType[*TransportError](err); ok {
+			if te.HTTPStatus == http.StatusBadRequest || te.HTTPStatus == http.StatusGone || te.HTTPStatus == http.StatusNotImplemented {
+				return err
+			}
+			if te.HTTPStatus == http.StatusNotFound || te.HTTPStatus == http.StatusForbidden {
+				rejectedAttempts++
+				if rejectedAttempts >= 3 {
+					return err
+				}
+				if sticky != nil {
+					sticky.Reset()
+				}
+			}
+		}
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return lastErr
+		}
+		idx := min(attempt, len(backoffs)-1)
+		waitDur := min(backoffs[idx], rem)
+		timer := time.NewTimer(waitDur)
+		select {
+		case <-timer.C:
+		case <-t.doneCh:
+			timer.Stop()
+			return io.ErrClosedPipe
+		case <-t.upCtx.Done():
+			timer.Stop()
+			return io.ErrClosedPipe
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+}
+
+func (t *httpDuplexTransport) rebindOnce(ctx context.Context, sticky *netdial.StickyCookieStore) error {
+	traceID, err := envelope.NewTraceID()
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
-	return nil, wire, nil
+	nonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+	if err != nil {
+		return err
+	}
+	rebindMap := map[string]any{
+		"op":      "duplex_rebind",
+		"channel": t.channelID,
+		"ack_seq": int64(t.downFramesRead.Load()),
+	}
+	plain, err := ntlv.EncodeMap(rebindMap)
+	if err != nil {
+		return err
+	}
+	rebindWire, err := envelope.PackFrame(t.cfg.Keys, envelope.Header{
+		Mode:        envelope.ModeUnaryRPC,
+		Flags:       envelope.FlagDuplex,
+		CipherSuite: primaryCipherSuite(t.cfg.PreferredSuites),
+		EndpointID:  t.cfg.EndpointID,
+		Nonce:       nonce,
+		TraceID:     traceID,
+	}, plain)
+	if err != nil {
+		return err
+	}
+
+	downCtx, downCancel := context.WithCancel(context.Background())
+	req, err := newProfileHTTPRequestWithCookies(downCtx, t.pickEndpoint(downCtx), t.profile, t.customHeaders, t.customQuery, sticky, rebindWire, time.Now())
+	if err != nil {
+		downCancel()
+		return err
+	}
+
+	type dialResult struct {
+		resp *http.Response
+		err  error
+	}
+	resultCh := make(chan dialResult)
+	go func() {
+		resp, doErr := t.downClient.Do(req)
+		select {
+		case resultCh <- dialResult{resp: resp, err: doErr}:
+		case <-downCtx.Done():
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+		}
+	}()
+
+	dialTimeout := min(t.upTimeout, DefaultTimeout)
+	if dialTimeout <= 0 {
+		dialTimeout = DefaultTimeout
+	}
+	timer := time.NewTimer(dialTimeout)
+	defer timer.Stop()
+
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
+	}
+
+	var resp *http.Response
+	select {
+	case res := <-resultCh:
+		if res.err != nil {
+			downCancel()
+			return classifyNetError(res.err)
+		}
+		resp = res.resp
+	case <-timer.C:
+		downCancel()
+		return &TransportError{Code: ErrCodeTimeout, Message: "http duplex rebind timed out waiting for streaming response headers"}
+	case <-t.doneCh:
+		downCancel()
+		return io.ErrClosedPipe
+	case <-ctxDone:
+		downCancel()
+		return classifyNetError(ctx.Err())
+	}
+
+	if sticky != nil {
+		sticky.ObserveResponse(req.URL, resp)
+	}
+	if resp.StatusCode != t.profile.Response.StatusCode && resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		downCancel()
+		return &TransportError{
+			Code:       ErrCodeUpgradeRejected,
+			HTTPStatus: resp.StatusCode,
+			Message:    fmt.Sprintf("http duplex rebind rejected with HTTP %d", resp.StatusCode),
+		}
+	}
+	if resp.ContentLength >= 0 {
+		_ = resp.Body.Close()
+		downCancel()
+		return &TransportError{
+			Code:       ErrCodeUpgradeRejected,
+			HTTPStatus: resp.StatusCode,
+			Message:    fmt.Sprintf("http duplex rebind buffered to completion (Content-Length: %d)", resp.ContentLength),
+		}
+	}
+	mediaType, _, mediaErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	isBinaryStream := mediaErr == nil && strings.EqualFold(mediaType, "application/octet-stream")
+	isSSEStream := mediaErr == nil && strings.EqualFold(mediaType, "text/event-stream")
+	if !isBinaryStream && !isSSEStream {
+		_ = resp.Body.Close()
+		downCancel()
+		return &TransportError{
+			Code:       ErrCodeUpgradeRejected,
+			HTTPStatus: resp.StatusCode,
+			Message:    fmt.Sprintf("http duplex rebind returned unsupported Content-Type %q", resp.Header.Get("Content-Type")),
+		}
+	}
+
+	t.respMu.Lock()
+	select {
+	case <-t.doneCh:
+		t.respMu.Unlock()
+		_ = resp.Body.Close()
+		downCancel()
+		return io.ErrClosedPipe
+	default:
+	}
+	oldResp := t.resp
+	oldCancel := t.downCancel
+	t.resp = resp
+	t.downCancel = downCancel
+	t.binaryDownlink = isBinaryStream
+	t.reader = bufio.NewReaderSize(resp.Body, duplexReadBufferBytes)
+	t.lineBuf.Reset()
+	t.eventBuf.Reset()
+	t.respMu.Unlock()
+
+	if oldCancel != nil {
+		oldCancel()
+	}
+	if oldResp != nil && oldResp.Body != nil {
+		_ = oldResp.Body.Close()
+	}
+	return nil
 }
 
 func (t *httpDuplexTransport) decodeSSEFrame(data []byte) ([]byte, error) {
@@ -927,6 +1239,9 @@ func (t *httpDuplexTransport) postEncodedBatch(payload []byte) error {
 	if !first.retryable || t.upCtx.Err() != nil {
 		return first.err
 	}
+	if sticky := t.stickyCookies(); sticky != nil {
+		sticky.Reset()
+	}
 	t.lbMode.Store(true)
 	lastErr := first.err
 	for attempt := 1; attempt < maxLBDuplexUplinkAttempts; attempt++ {
@@ -976,6 +1291,9 @@ func (t *httpDuplexTransport) executePreparedAttempt(req *http.Request) duplexUp
 		retryable := t.upCtx.Err() == nil && req.Context().Err() == nil && isTransientUplinkConnError(err)
 		return duplexUplinkAttempt{err: classifyNetError(err), retryable: retryable}
 	}
+	if sticky := t.stickyCookies(); sticky != nil {
+		sticky.ObserveResponse(req.URL, resp)
+	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
 
@@ -1002,7 +1320,7 @@ func (t *httpDuplexTransport) executePreparedAttempt(req *http.Request) duplexUp
 func (t *httpDuplexTransport) postEncodedBatchAttempt(ctx context.Context, payload []byte) duplexUplinkAttempt {
 	reqCtx, cancelReq := context.WithTimeout(ctx, t.upTimeout)
 	defer cancelReq()
-	req, err := newProfileHTTPRequest(reqCtx, t.pickEndpoint(reqCtx), t.profile, t.customHeaders, t.customQuery, payload, time.Now())
+	req, err := newProfileHTTPRequestWithCookies(reqCtx, t.pickEndpoint(reqCtx), t.profile, t.customHeaders, t.customQuery, t.stickyCookies(), payload, time.Now())
 	if err != nil {
 		return duplexUplinkAttempt{err: err}
 	}
@@ -1021,7 +1339,7 @@ func (t *httpDuplexTransport) postEncodedBatchBurst(payload []byte, burstN int) 
 		wg.Go(func() {
 			reqCtx, cancelReq := context.WithTimeout(burstCtx, t.upTimeout)
 			defer cancelReq()
-			req, err := newProfileHTTPRequest(reqCtx, t.pickEndpoint(reqCtx), t.profile, t.customHeaders, t.customQuery, payload, time.Now())
+			req, err := newProfileHTTPRequestWithCookies(reqCtx, t.pickEndpoint(reqCtx), t.profile, t.customHeaders, t.customQuery, t.stickyCookies(), payload, time.Now())
 			readyWG.Done()
 			if err != nil {
 				results <- duplexUplinkAttempt{err: err}
@@ -1088,7 +1406,7 @@ func (t *httpDuplexTransport) sendCloseMarker() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	req, err := newProfileHTTPRequest(ctx, t.pickEndpoint(ctx), t.profile, t.customHeaders, t.customQuery, marker[:], time.Now())
+	req, err := newProfileHTTPRequestWithCookies(ctx, t.pickEndpoint(ctx), t.profile, t.customHeaders, t.customQuery, t.stickyCookies(), marker[:], time.Now())
 	if err != nil {
 		return
 	}
@@ -1106,11 +1424,17 @@ func (t *httpDuplexTransport) Close() error {
 			t.upCancel()
 		}
 		go t.sendCloseMarker()
-		if t.downCancel != nil {
-			t.downCancel()
+		t.respMu.Lock()
+		downCancel := t.downCancel
+		resp := t.resp
+		t.downCancel = nil
+		t.resp = nil
+		t.respMu.Unlock()
+		if downCancel != nil {
+			downCancel()
 		}
-		if t.resp != nil && t.resp.Body != nil {
-			_ = t.resp.Body.Close()
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
 		}
 	})
 	t.wg.Wait()

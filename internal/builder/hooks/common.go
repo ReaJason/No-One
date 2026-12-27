@@ -3,7 +3,7 @@ package hooks
 import (
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"noone/internal/comm/traffic"
@@ -90,7 +90,7 @@ func sortedHeaderPairs(headers map[string]string) [][2]string {
 	for k := range headers {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	out := make([][2]string, 0, len(keys))
 	for _, k := range keys {
 		out = append(out, [2]string{k, headers[k]})

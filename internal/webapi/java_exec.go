@@ -252,6 +252,20 @@ func (s *Server) handleJavaExecNativePE(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (s *Server) handleJavaExecNativeBOF(w http.ResponseWriter, r *http.Request) {
+	var in app.JavaNativeBOFInput
+	if err := decodeActionEnvelope(w, r, maxJavaNativeHTTPBodyBytes, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.ExecuteNativeBOF(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (s *Server) handleJavaExecInstrumentStatus(w http.ResponseWriter, r *http.Request) {
 	var in app.JavaInstrumentStatusInput
 	if err := decodeActionEnvelopeOpt(w, r, 1<<20, true, &in); err != nil {

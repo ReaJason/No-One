@@ -1,9 +1,10 @@
 package procnet
 
 import (
+	"cmp"
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -153,28 +154,18 @@ func CorrelateAndSummarize(osTag, mode, backend string, durationMS int64, trunca
 		}
 	}
 
-	sort.Slice(processes, func(i, j int) bool {
-		if processes[i].PID != processes[j].PID {
-			return processes[i].PID < processes[j].PID
-		}
-		return processes[i].Name < processes[j].Name
+	slices.SortFunc(processes, func(a, b ProcessEntry) int {
+		return cmp.Or(cmp.Compare(a.PID, b.PID), cmp.Compare(a.Name, b.Name))
 	})
 
-	sort.Slice(ports, func(i, j int) bool {
-		si, sj := stateRank(ports[i].State), stateRank(ports[j].State)
-		if si != sj {
-			return si < sj
-		}
-		if ports[i].LocalPort != ports[j].LocalPort {
-			return ports[i].LocalPort < ports[j].LocalPort
-		}
-		if ports[i].Protocol != ports[j].Protocol {
-			return ports[i].Protocol < ports[j].Protocol
-		}
-		if ports[i].PID != ports[j].PID {
-			return ports[i].PID < ports[j].PID
-		}
-		return ports[i].RemotePort < ports[j].RemotePort
+	slices.SortFunc(ports, func(a, b PortEntry) int {
+		return cmp.Or(
+			cmp.Compare(stateRank(a.State), stateRank(b.State)),
+			cmp.Compare(a.LocalPort, b.LocalPort),
+			cmp.Compare(a.Protocol, b.Protocol),
+			cmp.Compare(a.PID, b.PID),
+			cmp.Compare(a.RemotePort, b.RemotePort),
+		)
 	})
 
 	for i := range ports {

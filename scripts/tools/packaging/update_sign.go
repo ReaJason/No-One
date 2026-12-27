@@ -74,7 +74,10 @@ func loadAndValidateSigningKey(expectedPubOverride string) (ed25519.PrivateKey, 
 	if err != nil {
 		return nil, nil, err
 	}
-	pub := priv.Public().(ed25519.PublicKey)
+	pub, ok := priv.Public().(ed25519.PublicKey)
+	if !ok {
+		return nil, nil, fmt.Errorf("unexpected public key type %T", priv.Public())
+	}
 	if !pub.Equal(expectedPub) {
 		return nil, nil, fmt.Errorf("NOONE_UPDATE_SIGNING_KEY public key %s does not match expected %s", base64.StdEncoding.EncodeToString(pub), expectedPubB64)
 	}

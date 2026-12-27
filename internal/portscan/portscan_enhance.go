@@ -1,10 +1,11 @@
 package portscan
 
 import (
+	"cmp"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	"noone/internal/comm/ntlv"
@@ -144,7 +145,7 @@ func normalizeEnhancement(req ScanRequest) (normalizedEnhancement, error) {
 				return normalizedEnhancement{}, &Error{Code: "too_many_udp_ports", Message: fmt.Sprintf("udp probe port count exceeds maximum (%d)", MaxUDPProbePorts)}
 			}
 		}
-		sort.Ints(ports)
+		slices.Sort(ports)
 		out.UDPProbePorts = ports
 	}
 	cleanedHex := stripHexWhitespace(req.UDPPayloadHex)
@@ -208,7 +209,7 @@ func applyEnhancedResponseData(result *ScanResponse, data map[string]any, norm N
 				filtered = append(filtered, banner)
 			}
 		}
-		sort.SliceStable(filtered, func(i, j int) bool { return filtered[i].Port < filtered[j].Port })
+		slices.SortStableFunc(filtered, func(a, b BannerCapture) int { return cmp.Compare(a.Port, b.Port) })
 		result.Banners = filtered
 		result.Summary.BannerCount = len(filtered)
 	}
@@ -223,7 +224,7 @@ func applyEnhancedResponseData(result *ScanResponse, data map[string]any, norm N
 				filtered = append(filtered, fp)
 			}
 		}
-		sort.SliceStable(filtered, func(i, j int) bool { return filtered[i].Port < filtered[j].Port })
+		slices.SortStableFunc(filtered, func(a, b ServiceFingerprint) int { return cmp.Compare(a.Port, b.Port) })
 		result.Fingerprints = filtered
 		result.Summary.FingerprintCount = len(filtered)
 	}
@@ -246,7 +247,7 @@ func applyEnhancedResponseData(result *ScanResponse, data map[string]any, norm N
 			}
 			filtered = append(filtered, item)
 		}
-		sort.SliceStable(filtered, func(i, j int) bool { return filtered[i].Port < filtered[j].Port })
+		slices.SortStableFunc(filtered, func(a, b UDPProbeResult) int { return cmp.Compare(a.Port, b.Port) })
 		result.UDPProbes = filtered
 		result.Summary.UDPProbeCount = len(filtered)
 		responded := make([]int, 0, len(norm.UDPProbePorts))

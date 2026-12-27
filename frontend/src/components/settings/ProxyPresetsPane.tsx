@@ -453,7 +453,7 @@ export const ProxyPresetsPane: React.FC = () => {
           ref={editorFormRef}
           onSubmit={handleSaveDraft}
           data-testid="proxy-presets-editor-form"
-          className="flex flex-col gap-3 rounded-3xl border border-primary/35 bg-card p-4 shadow-xs"
+          className="flex flex-col gap-3 rounded-xl border border-primary/35 bg-card p-4 shadow-xs"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-foreground">

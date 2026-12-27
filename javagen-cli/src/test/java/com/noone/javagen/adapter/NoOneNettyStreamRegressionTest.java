@@ -196,7 +196,7 @@ class NoOneNettyStreamRegressionTest {
                 NoOneJsonTrafficStreamFixture.readHttpHeaders(down.getInputStream(), downHeaders);
                 assertEquals("text/event-stream", downHeaders.get("content-type"));
                 assertEquals(null, downHeaders.get("x-nnep-channel"));
-                byte[] handshake = decodeSseChunk(readChunk(down.getInputStream()));
+                byte[] handshake = decodeSseChunk(readSseChunk(down.getInputStream()));
                 assertEquals(1, handshake[2] & 15);
                 Nnep2TestVectors.SessionState sess = Nnep2TestVectors.SessionState.fromHandshakeResponse(
                         PSK, SITE_BASE_ID, clientSalt, handshake);
@@ -211,7 +211,7 @@ class NoOneNettyStreamRegressionTest {
                 assertEquals(200, dataAck.statusCode());
                 assertEquals(0, dataAck.body().length);
 
-                byte[] response = decodeSseChunk(readChunk(down.getInputStream()));
+                byte[] response = decodeSseChunk(readSseChunk(down.getInputStream()));
                 Nnep2TestVectors.StatefulFrame sf = sess.unpackE2C(response);
                 assertEquals(3, sf.mode);
                 assertArrayEquals("netty-duplex".getBytes(StandardCharsets.UTF_8), sf.payload);
@@ -251,7 +251,7 @@ class NoOneNettyStreamRegressionTest {
             assertEquals("kept", responseHeaders.get("x-profile"));
             assertEquals("no-store, no-transform", responseHeaders.get("cache-control"));
             assertEquals(null, responseHeaders.get("x-nnep-channel"));
-            byte[] hsWire = NoOneJsonTrafficStreamFixture.jsonSse(NoOneJsonTrafficStreamFixture.readChunk(down.getInputStream()),
+            byte[] hsWire = NoOneJsonTrafficStreamFixture.jsonSse(NoOneJsonTrafficStreamFixture.readSseEventChunk(down.getInputStream()),
                     PSK, SITE_BASE_ID, 1, null);
             Nnep2TestVectors.SessionState sess = Nnep2TestVectors.SessionState.fromHandshakeResponse(
                     PSK, SITE_BASE_ID, clientSalt, hsWire);
@@ -275,7 +275,7 @@ class NoOneNettyStreamRegressionTest {
             assertTrue(uploadStatus.startsWith("HTTP/1.1 200"), uploadStatus);
             assertEquals(0, uploadResponseBody.length);
             byte[] echoedWire = NoOneJsonTrafficStreamFixture.jsonSseWire(
-                    NoOneJsonTrafficStreamFixture.readChunk(down.getInputStream()));
+                    NoOneJsonTrafficStreamFixture.readSseEventChunk(down.getInputStream()));
             Nnep2TestVectors.StatefulFrame sf = sess.unpackE2C(echoedWire);
             assertEquals(3, sf.mode);
             assertArrayEquals("json-netty-duplex".getBytes(StandardCharsets.UTF_8), sf.payload);
@@ -500,8 +500,25 @@ class NoOneNettyStreamRegressionTest {
         out.write("\r\n".getBytes(StandardCharsets.ISO_8859_1));
     }
 
+    private static byte[] readSseChunk(InputStream input) throws IOException {
+        while (true) {
+            byte[] chunk = readChunk(input);
+            String text = new String(chunk, StandardCharsets.UTF_8);
+            if (text.startsWith(":")) {
+                assertTrue(text.endsWith("\n\n"), text);
+                continue;
+            }
+            return chunk;
+        }
+    }
+
     private static byte[] decodeSseChunk(byte[] chunk) {
         String text = new String(chunk, StandardCharsets.UTF_8);
+        while (text.startsWith(":")) {
+            int split = text.indexOf("\n\n");
+            assertTrue(split >= 0, text);
+            text = text.substring(split + 2);
+        }
         assertTrue(text.startsWith("data: ") && text.endsWith("\n\n"), text);
         return Base64.getUrlDecoder().decode(text.substring(6, text.length() - 2));
     }

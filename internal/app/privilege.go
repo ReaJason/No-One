@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log"
@@ -12,11 +13,29 @@ import (
 	"time"
 
 	"noone/internal/assets"
+	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
 	"noone/internal/diag"
 	"noone/internal/privilege"
 	"noone/internal/store"
 )
+
+type privAllowedRootsCtxKey struct{}
+
+func withPrivAllowedRoots(ctx context.Context, roots []string) context.Context {
+	if len(roots) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, privAllowedRootsCtxKey{}, append([]string(nil), roots...))
+}
+
+func privAllowedRootsFromContext(ctx context.Context) []string {
+	if ctx == nil {
+		return nil
+	}
+	roots, _ := ctx.Value(privAllowedRootsCtxKey{}).([]string)
+	return roots
+}
 
 type privilegeBackend struct {
 	svc *Service
@@ -40,13 +59,59 @@ func (b *privilegeBackend) InvokePrivCore(ctx context.Context, siteID string, ar
 	if err != nil {
 		return nil, err
 	}
+	effectiveArgs := make(map[string]any, len(args)+4)
+	maps.Copy(effectiveArgs, args)
+	if strings.EqualFold(strings.TrimSpace(call.site.Runtime), "java") &&
+		strings.EqualFold(strings.TrimSpace(ntlv.ScalarString(effectiveArgs["action"])), "elevate") {
+		var osArch, peArch, stagingDir string
+		if snapshot, snapErr := loadLatestSysInfoSnapshot(call.ctx, b.svc.store, call.site.ID); snapErr == nil && snapshot != nil {
+			if snapshot.Host.OSArch != nil {
+				osArch = strings.TrimSpace(*snapshot.Host.OSArch)
+			}
+			if osArch == "" {
+				osArch = strings.TrimSpace(snapshot.Host.Arch)
+			}
+			if snapshot.Host.PEArch != nil {
+				peArch = strings.TrimSpace(*snapshot.Host.PEArch)
+			}
+			if snapshot.Filesystem != nil && snapshot.Filesystem.TempDir != nil {
+				stagingDir = strings.TrimSpace(*snapshot.Filesystem.TempDir)
+			}
+		}
+		if osArch == "" && call.site.Capabilities != nil {
+			osArch = strings.TrimSpace(call.site.Capabilities.Runtime.Arch)
+		}
+		if osArch == "" {
+			osArch = "amd64"
+		}
+		helperBin, _, helperSHA, herr := assets.ResolveNativeHelperBinary("windows", osArch, peArch)
+		if herr != nil {
+			return nil, privilege.NewError("helper_not_available", herr.Error(), false, nil)
+		}
+		if _, exists := effectiveArgs["helper_payload_b64"]; !exists {
+			effectiveArgs["helper_payload_b64"] = []byte(base64.StdEncoding.EncodeToString(helperBin))
+		}
+		if _, exists := effectiveArgs["helper_sha256"]; !exists {
+			effectiveArgs["helper_sha256"] = []byte(helperSHA)
+		}
+		if stagingDir != "" {
+			if _, exists := effectiveArgs["staging_dir"]; !exists {
+				effectiveArgs["staging_dir"] = []byte(stagingDir)
+			}
+		}
+		if roots := privAllowedRootsFromContext(ctx); len(roots) > 0 {
+			if _, exists := effectiveArgs["allowed_roots"]; !exists {
+				effectiveArgs["allowed_roots"] = []byte(strings.Join(roots, "\n"))
+			}
+		}
+	}
 	started := time.Now()
 	resp, err := call.sess.InvokePlugin(call.ctx, session.PluginExecRequest{
 		PluginID:  privilege.PluginID,
 		PluginVer: pluginVer,
 		Payload:   payload,
 		Entry:     entry,
-		Args:      args,
+		Args:      effectiveArgs,
 		TimeoutMS: timeoutMS,
 		Internal:  true,
 	})
@@ -96,6 +161,18 @@ func (b *privilegeBackend) PrivTargetContext(ctx context.Context, siteID string)
 		return target, nil
 	}
 	target.WindowsBuild = windowsBuildFromSnapshot(snapshot)
+	if snapshot.Host.OSBuild != nil && *snapshot.Host.OSBuild > 0 {
+		target.WindowsBuild = *snapshot.Host.OSBuild
+	}
+	if snapshot.Host.OSArch != nil {
+		target.OSArch = strings.TrimSpace(*snapshot.Host.OSArch)
+	}
+	if target.OSArch == "" {
+		target.OSArch = strings.TrimSpace(snapshot.Host.Arch)
+	}
+	if snapshot.Host.PEArch != nil {
+		target.PEArch = strings.TrimSpace(*snapshot.Host.PEArch)
+	}
 	if snapshot.Host.OSVersion != nil {
 		target.OSVersion = strings.TrimSpace(*snapshot.Host.OSVersion)
 	}
@@ -178,7 +255,13 @@ func (s *Service) ElevateSite(ctx context.Context, actor Actor, siteID string, r
 		"allow_file_drop": req.AllowFileDrop,
 		"chains":          append([]string(nil), req.Chains...),
 	}
-	resp, err := s.privileges.Elevate(ctx, site.ID, req)
+	elevCtx := ctx
+	if actor.Type == "mcp" {
+		if authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopePrivManage, nil); authScope != nil && len(authScope.AllowedRoots) > 0 {
+			elevCtx = withPrivAllowedRoots(ctx, authScope.AllowedRoots)
+		}
+	}
+	resp, err := s.privileges.Elevate(elevCtx, site.ID, req)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "privilege.elevate", site.ID, "", "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary:  "Privilege elevation failed",

@@ -630,6 +630,18 @@ public final class JavaCodeExecHostPlugin extends ClassLoader implements ClassFi
         out.put("staging_writable", writable ? "1" : "0");
         out.put("staging_noexec", noExec);
         out.put("jna_status", jnaStatus);
+        boolean ffmSupported = major >= 66 && isClassAvailable("java.lang.foreign.Linker");
+        boolean ffmPermitted = ffmSupported && probeFfmNativeAccess();
+        String ffmStatus = ffmPermitted ? "available" : (ffmSupported ? "restricted" : "unsupported");
+        synchronized (toolProviders) {
+            Object[] ffm = (Object[]) toolProviders.get("ffm");
+            if (ffm != null) {
+                ffmStatus = ffmPermitted ? "installed" : "restricted";
+            }
+        }
+        out.put("ffm_supported", ffmSupported ? "1" : "0");
+        out.put("ffm_available", ffmPermitted ? "1" : "0");
+        out.put("ffm_status", ffmStatus);
         out.put("active_jars", String.valueOf(activeJars));
         out.put("active_object_handles", String.valueOf(activeObjectHandles));
         out.put("active_uploads", String.valueOf(activeUploads));
@@ -637,6 +649,16 @@ public final class JavaCodeExecHostPlugin extends ClassLoader implements ClassFi
         out.put("active_tool_leases", String.valueOf(activeLeases));
         out.put("helper_staged", helperStaged ? "1" : "0");
         out.put("hung_exec_threads", String.valueOf(hungExecThreads));
+    }
+
+    private static boolean probeFfmNativeAccess() {
+        try {
+            Class linkerCls = Class.forName("java.lang.foreign.Linker");
+            linkerCls.getMethod("nativeLinker", new Class[0]).invoke(null, new Object[0]);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static boolean isClassAvailable(String className) {
@@ -737,6 +759,13 @@ public final class JavaCodeExecHostPlugin extends ClassLoader implements ClassFi
                 try { jnaProvider.equals(new Object[]{"tool_close"}); } catch (Throwable ignored) {}
             }
             removeUploadsByPurpose("jna");
+        } else if ("java.code_exec.ffm.adapter".equals(layerId)) {
+            Object ffmProvider = getProvider("ffm");
+            unregisterTool("ffm", true, new LinkedHashMap());
+            if (ffmProvider != null) {
+                try { ffmProvider.equals(new Object[]{"tool_close"}); } catch (Throwable ignored) {}
+            }
+            removeUploadsByPurpose("ffm");
         }
 
         Object removedLayer;

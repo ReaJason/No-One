@@ -16,7 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -242,6 +242,7 @@ func TestJavaSingleClassAndBytecodeVersions(t *testing.T) {
 		{"internal/assets/dist/codeexec/JavaCodeExecInstrumentPlugin.class", 49, 0},
 		{"internal/assets/dist/codeexec/JavaCodeExecSecretsPlugin.class", 49, 0},
 		{"internal/assets/dist/codeexec/JavaCodeExecNativeHelperPlugin.class", 49, 0},
+		{"internal/assets/dist/codeexec/JavaCodeExecFfmAdapterPlugin.class", 49, 0},
 	}
 	expectedCoreMap := make(map[string]bool, len(expectedCoreVersions))
 	for _, tc := range expectedCoreVersions {
@@ -988,7 +989,7 @@ func TestCompiledAndScriptAssetsMatchSourceManifest(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("walk dist/native_helper: %v", err)
 	}
-	sort.Strings(current)
+	slices.Sort(current)
 
 	if len(current) != len(recorded) {
 		t.Fatalf("connector/plugin source count = %d, manifest has %d entries; run ./scripts/build-assets.sh", len(current), len(recorded))
@@ -1410,7 +1411,7 @@ func TestNothingKeepsEveryMethod(t *testing.T) {
 				for n := range seen {
 					names = append(names, n)
 				}
-				sort.Strings(names)
+				slices.Sort(names)
 				t.Errorf("reachable <ReflectMethod> symbols keep every exported method in %s:\n%s", tc.name, strings.Join(names, "\n"))
 			}
 		})

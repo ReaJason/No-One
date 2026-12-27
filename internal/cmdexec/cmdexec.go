@@ -14,6 +14,13 @@ const (
 	PluginVer        = "1.0.0"
 	DefaultTimeoutMS = 10000
 	MaxTimeoutMS     = 25000
+
+	BackendAuto           = "auto"
+	BackendProcessBuilder = "process_builder"
+	BackendForkAndExec    = "fork_and_exec"
+	BackendJNA            = "jna"
+	BackendFFM            = "ffm"
+	BackendNativeHelper   = "native_helper"
 )
 
 // Error represents a standardized cmd.exec plugin error.
@@ -42,6 +49,7 @@ type ExecRequest struct {
 	Shell           string `json:"shell,omitempty"`            // auto | sh | bash | cmd | powershell (or an absolute POSIX shell path)
 	ShellPath       string `json:"shell_path,omitempty"`       // Optional absolute POSIX shell executable, e.g. /bin/sh or /bin/bash
 	CommandTemplate string `json:"command_template,omitempty"` // Optional wrapper using {{command}} / {{cmd}} as the command placeholder
+	Backend         string `json:"backend,omitempty"`          // auto | process_builder | fork_and_exec | jna | ffm | native_helper
 	Encoding        string `json:"encoding,omitempty"`         // auto | utf-8 | gbk | gb18030 | big5 | shift_jis | euc-kr | utf-16le | utf-16be | windows-1252 | ...
 	Identity        string `json:"identity,omitempty"`         // original | elevated
 	TimeoutMS       int    `json:"timeout_ms,omitempty"`
@@ -50,6 +58,30 @@ type ExecRequest struct {
 	// accepted from request JSON; direct Service callers (tests, internal
 	// jobs) can leave it false.
 	EnforceOpsec bool `json:"-"`
+}
+
+func NormalizeBackend(raw string) (string, error) {
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	norm = strings.ReplaceAll(norm, "-", "_")
+	switch norm {
+	case "", BackendAuto:
+		return BackendAuto, nil
+	case BackendProcessBuilder, "processbuilder":
+		return BackendProcessBuilder, nil
+	case BackendForkAndExec, "forkandexec":
+		return BackendForkAndExec, nil
+	case BackendJNA:
+		return BackendJNA, nil
+	case BackendFFM:
+		return BackendFFM, nil
+	case BackendNativeHelper, "nativehelper":
+		return BackendNativeHelper, nil
+	default:
+		return "", &Error{
+			Code:    "invalid_backend",
+			Message: "unsupported backend " + raw + " (expected auto, process_builder, fork_and_exec, jna, ffm, or native_helper)",
+		}
+	}
 }
 
 type PrivilegeInfo struct {
@@ -62,17 +94,18 @@ type PrivilegeInfo struct {
 }
 
 type ExecResponse struct {
-	ExitCode   int            `json:"exit_code"`
-	Stdout     string         `json:"stdout"`
-	Stderr     string         `json:"stderr"`
-	Cwd        string         `json:"cwd"`
-	Shell      string         `json:"shell,omitempty"`
-	Backend    string         `json:"backend"`
-	Encoding   string         `json:"encoding,omitempty"`
-	DurationMS int64          `json:"duration_ms"`
-	Truncated  bool           `json:"truncated"`
-	TimedOut   bool           `json:"timed_out,omitempty"`
-	Privilege  *PrivilegeInfo `json:"privilege,omitempty"`
+	ExitCode       int            `json:"exit_code"`
+	Stdout         string         `json:"stdout"`
+	Stderr         string         `json:"stderr"`
+	Cwd            string         `json:"cwd"`
+	Shell          string         `json:"shell,omitempty"`
+	Backend        string         `json:"backend"`
+	FallbackReason string         `json:"fallback_reason,omitempty"`
+	Encoding       string         `json:"encoding,omitempty"`
+	DurationMS     int64          `json:"duration_ms"`
+	Truncated      bool           `json:"truncated"`
+	TimedOut       bool           `json:"timed_out,omitempty"`
+	Privilege      *PrivilegeInfo `json:"privilege,omitempty"`
 }
 
 // Client invokes cmd.exec v1.0.0 over an NNEP/3.0 endpoint session.
@@ -117,6 +150,10 @@ func (c *Client) ExecContext(ctx context.Context, req ExecRequest) (*ExecRespons
 	if err != nil {
 		return nil, err
 	}
+	backend, err := NormalizeBackend(req.Backend)
+	if err != nil {
+		return nil, err
+	}
 	timeoutMS := req.TimeoutMS
 	if timeoutMS <= 0 {
 		timeoutMS = DefaultTimeoutMS
@@ -136,6 +173,9 @@ func (c *Client) ExecContext(ctx context.Context, req ExecRequest) (*ExecRespons
 	}
 	if preparedShell != "" {
 		args["shell"] = []byte(preparedShell)
+	}
+	if strings.TrimSpace(req.Backend) != "" {
+		args["backend"] = []byte(backend)
 	}
 
 	pluginTimeout := min(uint32(timeoutMS+4000), session.MaxTimeoutMS)
@@ -180,16 +220,17 @@ func (c *Client) ExecContext(ctx context.Context, req ExecRequest) (*ExecRespons
 		msg := ntlv.ScalarString(resp.Data["error_message"])
 		if code == "exec_timeout" {
 			return &ExecResponse{
-				ExitCode:   124,
-				Stdout:     stdoutText,
-				Stderr:     stderrText,
-				Cwd:        ntlv.ScalarString(resp.Data["cwd"]),
-				Shell:      ntlv.ScalarString(resp.Data["shell"]),
-				Backend:    ntlv.ScalarString(resp.Data["backend"]),
-				Encoding:   resolvedEncoding,
-				DurationMS: dur,
-				Truncated:  truncated,
-				TimedOut:   true,
+				ExitCode:       124,
+				Stdout:         stdoutText,
+				Stderr:         stderrText,
+				Cwd:            ntlv.ScalarString(resp.Data["cwd"]),
+				Shell:          ntlv.ScalarString(resp.Data["shell"]),
+				Backend:        ntlv.ScalarString(resp.Data["backend"]),
+				FallbackReason: ntlv.ScalarString(resp.Data["fallback_reason"]),
+				Encoding:       resolvedEncoding,
+				DurationMS:     dur,
+				Truncated:      truncated,
+				TimedOut:       true,
 			}, nil
 		}
 		if code == "" {
@@ -200,14 +241,15 @@ func (c *Client) ExecContext(ctx context.Context, req ExecRequest) (*ExecRespons
 
 	exitCode, _ := strconv.Atoi(ntlv.ScalarString(resp.Data["exit_code"]))
 	return &ExecResponse{
-		ExitCode:   exitCode,
-		Stdout:     stdoutText,
-		Stderr:     stderrText,
-		Cwd:        ntlv.ScalarString(resp.Data["cwd"]),
-		Shell:      ntlv.ScalarString(resp.Data["shell"]),
-		Backend:    ntlv.ScalarString(resp.Data["backend"]),
-		Encoding:   resolvedEncoding,
-		DurationMS: dur,
-		Truncated:  truncated,
+		ExitCode:       exitCode,
+		Stdout:         stdoutText,
+		Stderr:         stderrText,
+		Cwd:            ntlv.ScalarString(resp.Data["cwd"]),
+		Shell:          ntlv.ScalarString(resp.Data["shell"]),
+		Backend:        ntlv.ScalarString(resp.Data["backend"]),
+		FallbackReason: ntlv.ScalarString(resp.Data["fallback_reason"]),
+		Encoding:       resolvedEncoding,
+		DurationMS:     dur,
+		Truncated:      truncated,
 	}, nil
 }

@@ -1,6 +1,7 @@
 package fsmanager
 
 import (
+	"cmp"
 	"context"
 	"crypto/md5"
 	"crypto/rand"
@@ -15,7 +16,6 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -2477,13 +2477,16 @@ func (c *Client) listViaDeclarativeAPI(ctx context.Context, req ListRequest, pag
 		return nil, false, nil
 	}
 	if !hasMore && page == 1 && len(entries) > 1 {
-		sort.SliceStable(entries, func(i, j int) bool {
-			iDir := entries[i].Type == "dir"
-			jDir := entries[j].Type == "dir"
-			if iDir != jDir {
-				return iDir
+		slices.SortStableFunc(entries, func(a, b Entry) int {
+			aDir := a.Type == "dir"
+			bDir := b.Type == "dir"
+			if aDir != bDir {
+				if aDir {
+					return -1
+				}
+				return 1
 			}
-			return entries[i].Name < entries[j].Name
+			return cmp.Compare(a.Name, b.Name)
 		})
 	}
 	parentPath := stringValue(res, "parent_path")

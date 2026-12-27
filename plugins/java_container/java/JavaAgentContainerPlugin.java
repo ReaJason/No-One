@@ -130,15 +130,34 @@ public final class JavaAgentContainerPlugin {
             String cn = tCls.getName();
             String hash = Integer.toHexString(System.identityHashCode(t));
             if (!seen.add("transformer|" + cn + "|" + hash)) continue;
+            String shellClsName = str(fld(t, "shellClassName"));
+            String primaryCls = shellClsName.length() > 0 && shellClsName.indexOf("{{") < 0 ? shellClsName : cn;
+            List targets = new ArrayList();
+            Object cfg = staticFld(tCls, "CONFIG");
+            if (cfg == null) cfg = fld(t, "config");
+            if (cfg != null) {
+                Object dotted = fld(cfg, "dottedTargetClasses");
+                Object methods = fld(cfg, "targetMethods");
+                if (dotted != null && dotted.getClass().isArray()) {
+                    int dn = Array.getLength(dotted);
+                    for (int d = 0; d < dn; d++) {
+                        String tc = str(Array.get(dotted, d));
+                        String tm = (methods != null && methods.getClass().isArray() && d < Array.getLength(methods))
+                                ? str(Array.get(methods, d)) : "";
+                        if (tc.length() > 0) targets.add(tm.length() > 0 ? (tc + "#" + tm) : tc);
+                    }
+                }
+            }
             Map params = new LinkedHashMap();
             params.put("retransformable", retransformable ? "true" : "false");
             params.put("transformer_hash", hash);
             params.put("can_remove", "true");
+            if (!targets.isEmpty()) params.put("hook_target", joinCsv(targets));
             Object prefix = fldUnsafe(info, "mPrefix");
             if (prefix != null && String.valueOf(prefix).length() > 0) {
                 params.put("native_prefix", String.valueOf(prefix));
             }
-            out.add(new Object[]{simpleName(cn), cn, cn, new ArrayList(), params, tCls, null, t, "transformer", inst});
+            out.add(new Object[]{simpleName(primaryCls), primaryCls, cn, targets, params, tCls, null, t, "transformer", inst});
         }
     }
 

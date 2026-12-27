@@ -41,7 +41,9 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { pushToast } from '@/components/ui/toast';
+import { ToolPageHeader } from '@/components/ui/tool-page-header';
 import { TooltipGroup, TooltipLabel } from '@/components/ui/tooltip';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -511,6 +513,12 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     required_scope: 'native:execute',
   },
   {
+    name: 'java_exec_native_bof',
+    description: '',
+    category: 'java_code_exec',
+    required_scope: 'native:execute',
+  },
+  {
     name: 'inspect_java_instrumentation',
     description: '',
     category: 'java_code_exec',
@@ -668,6 +676,17 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
   { name: 'db_inspect', description: '', category: 'database', required_scope: 'db:read' },
   { name: 'db_query', description: '', category: 'database', required_scope: 'db:read' },
   { name: 'db_execute', description: '', category: 'database', required_scope: 'db:write' },
+  {
+    name: 'linux_priv_audit',
+    description: '',
+    category: 'diagnostics',
+    required_scope: 'priv:read',
+  },
+  {
+    name: 'reverse_tunnel_manage',
+    description: '',
+    category: 'tunnel',
+  },
 ];
 
 const FALLBACK_SCOPE_BY_TOOL = new Map<string, string>(
@@ -1223,7 +1242,17 @@ export const MCPView: React.FC<Props> = ({
   }
 
   return (
-    <div className="flex flex-col gap-8" data-testid="mcp-view">
+    <div className="flex flex-col gap-6" data-testid="mcp-view">
+      <ToolPageHeader
+        icon={McpServerIcon}
+        title={t('nav.mcp')}
+        subtitle={t('mcp.subtitle')}
+        badges={
+          <Badge variant={status.running ? 'success' : 'secondary'}>
+            {status.running ? t('nav.mcp_running') : t('nav.mcp_stopped')}
+          </Badge>
+        }
+      />
       {initialError && loadedOnce && (
         <div className="flex flex-col gap-2" data-testid="mcp-refresh-error">
           <ErrorFeedbackPanel error={initialError} compact />
@@ -1288,15 +1317,14 @@ export const MCPView: React.FC<Props> = ({
               />
               <ZhHeadingText>{t('mcp.platform_key')}</ZhHeadingText>
             </h2>
-            <span
-              className={cn(
-                'inline-flex items-center gap-2 rounded-full border px-2 py-1 text-xs font-medium',
+            <Badge
+              variant={
                 !keyConfig.configured
-                  ? 'border-border bg-muted/40 text-muted-foreground'
+                  ? 'secondary'
                   : keyConfig.status === 'active'
-                    ? 'border-status-ok-border bg-status-ok-subtle text-status-ok-fg'
-                    : 'border-status-danger-border bg-status-danger-subtle text-status-danger-fg'
-              )}
+                    ? 'success'
+                    : 'destructive'
+              }
               data-testid="mcp-key-status"
             >
               {keyConfig.configured && (
@@ -1313,7 +1341,7 @@ export const MCPView: React.FC<Props> = ({
                 : keyConfig.status === 'active'
                   ? t('mcp.key_active')
                   : t('mcp.key_disabled')}
-            </span>
+            </Badge>
           </div>
 
           {keyConfig.configured && keyConfig.token && (
@@ -1718,18 +1746,14 @@ export const MCPView: React.FC<Props> = ({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-foreground">{cat.group}</span>
-                  <span
-                    className={cn(
-                      'shrink-0 rounded-sm px-2 py-1 font-mono text-3xs',
-                      cat.tone === 'danger'
-                        ? 'bg-status-danger-subtle text-status-danger-fg'
-                        : cat.tone === 'ok'
-                          ? 'bg-status-ok-subtle text-status-ok-fg'
-                          : 'bg-status-info-subtle text-status-info-fg'
-                    )}
+                  <Badge
+                    variant={
+                      cat.tone === 'danger' ? 'destructive' : cat.tone === 'ok' ? 'success' : 'info'
+                    }
+                    className="font-mono text-3xs"
                   >
                     {cat.badge}
-                  </span>
+                  </Badge>
                 </div>
                 <div className="flex flex-col gap-2">
                   {cat.tools.map((tool) => (
@@ -1939,7 +1963,7 @@ export const MCPView: React.FC<Props> = ({
                         type="button"
                         size="xs"
                         variant="ghost"
-                        className="h-5 font-mono text-3xs text-muted-foreground hover:text-foreground"
+                        className="font-mono text-3xs text-muted-foreground hover:text-foreground"
                         onClick={() => appendSuggestedRoot(r)}
                       >
                         + {r}
@@ -1975,7 +1999,7 @@ export const MCPView: React.FC<Props> = ({
                       type="button"
                       size="xs"
                       variant="ghost"
-                      className="h-5 font-mono text-3xs text-muted-foreground hover:text-foreground"
+                      className="font-mono text-3xs text-muted-foreground hover:text-foreground"
                       onClick={() => setExpiryPresetHours(preset.hours)}
                     >
                       {preset.label}

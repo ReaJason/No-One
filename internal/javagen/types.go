@@ -18,7 +18,11 @@ var (
 	ErrIntegrity    = errors.New("javagen integrity verification failed")
 )
 
-// Manifest describes the hashed contents of a local or packaged javagen runtime.
+// SupportedTargetJDKs returns the supported bytecode target JDK versions in javagen.
+func SupportedTargetJDKs() []int {
+	return []int{6, 8, 11, 17, 21, 25}
+}
+
 type Manifest struct {
 	Version         string            `json:"version"`
 	SchemaVersion   string            `json:"schema_version"`
@@ -53,7 +57,7 @@ type JavaOptions struct {
 	Container               string                  `json:"container"` // SDK server identifier normalized to lower case
 	Component               string                  `json:"component"` // adapter identifier within the selected container (e.g. "filter", "jakarta_filter", "JakartaFilter")
 	ServerVersion           string                  `json:"server_version,omitempty"`
-	TargetJDK               int                     `json:"target_jdk"` // 6 | 8 | 11 | 17 | 21
+	TargetJDK               int                     `json:"target_jdk"` // 6 | 8 | 11 | 17 | 21 | 25
 	Debug                   bool                    `json:"debug,omitempty"`
 	BypassJavaModule        bool                    `json:"by_pass_java_module,omitempty"`
 	Shrink                  *bool                   `json:"shrink,omitempty"`

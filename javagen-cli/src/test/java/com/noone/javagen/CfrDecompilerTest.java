@@ -145,6 +145,86 @@ class CfrDecompilerTest {
         assertEquals("invalid_bytecode", badResp.errorCode);
     }
 
+    @Test
+    void decompilesJdk25Major69BytecodeAndSupportsFallback() throws Exception {
+        SnippetCompiler.CompileRequest compileReq = new SnippetCompiler.CompileRequest();
+        compileReq.source = "package demo.jdk25;\n"
+                + "public class Jdk25Feature {\n"
+                + "  public sealed interface Node permits Leaf {}\n"
+                + "  public record Leaf(int value) implements Node {}\n"
+                + "  public int eval(Node n) {\n"
+                + "    return switch (n) { case Leaf(int v) -> v; };\n"
+                + "  }\n"
+                + "}\n";
+        compileReq.sourceName = "Jdk25Feature.java";
+        compileReq.targetRelease = 25;
+
+        SnippetCompiler.CompileResponse compiled = SnippetCompiler.compile(compileReq);
+        assertTrue(compiled.ok, compiled.errorMessage);
+        assertTrue(compiled.classCount >= 3);
+        for (SnippetCompiler.CompiledClassEntry entry : compiled.classes) {
+            assertEquals(69, entry.majorVersion, entry.className + " must emit Major 69");
+        }
+
+        CfrDecompiler.DecompileRequest req = new CfrDecompiler.DecompileRequest();
+        req.primaryClassName = "demo.jdk25.Jdk25Feature";
+        req.classes = toDecompileInputs(compiled.classes);
+
+        CfrDecompiler.DecompileResponse resp = CfrDecompiler.decompile(req);
+        assertTrue(resp.ok, resp.errorMessage);
+        assertEquals("demo.jdk25.Jdk25Feature", resp.className);
+        assertTrue(resp.sourceCode.contains("Jdk25Feature"), resp.sourceCode);
+
+        java.nio.file.Path jdk26Javac = java.nio.file.Paths.get("/Users/reajason/.local/share/mise/installs/java/temurin-26.0.0+35/bin/javac");
+        if (java.nio.file.Files.isExecutable(jdk26Javac)) {
+            java.nio.file.Path tmpDir = java.nio.file.Files.createTempDirectory("noone-jdk25-cfr-");
+            try {
+                java.nio.file.Path srcFile = tmpDir.resolve("RealJdk25Sample.java");
+                java.nio.file.Files.writeString(srcFile,
+                        "package demo.real25;\n"
+                        + "public class RealJdk25Sample {\n"
+                        + "  record Box(String tag) {}\n"
+                        + "  public int count(int[] items) {\n"
+                        + "    int n = 0;\n"
+                        + "    for (int _ : items) { n++; }\n"
+                        + "    return n + new Box(\"ok\").tag().length();\n"
+                        + "  }\n"
+                        + "}\n",
+                        StandardCharsets.UTF_8);
+                Process proc = new ProcessBuilder(
+                        jdk26Javac.toString(), "--release", "25", "-d", tmpDir.toString(), srcFile.toString()
+                ).redirectErrorStream(true).start();
+                String javacOut = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                assertEquals(0, proc.waitFor(), "javac --release 25 failed: " + javacOut);
+
+                byte[] mainBytes = java.nio.file.Files.readAllBytes(tmpDir.resolve("demo/real25/RealJdk25Sample.class"));
+                byte[] boxBytes = java.nio.file.Files.readAllBytes(tmpDir.resolve("demo/real25/RealJdk25Sample$Box.class"));
+                assertEquals(69, ((mainBytes[6] & 0xFF) << 8) | (mainBytes[7] & 0xFF));
+
+                CfrDecompiler.ClassInput mainIn = new CfrDecompiler.ClassInput();
+                mainIn.className = "demo.real25.RealJdk25Sample";
+                mainIn.classBytesB64 = Base64.getEncoder().encodeToString(mainBytes);
+                CfrDecompiler.ClassInput boxIn = new CfrDecompiler.ClassInput();
+                boxIn.className = "demo.real25.RealJdk25Sample$Box";
+                boxIn.classBytesB64 = Base64.getEncoder().encodeToString(boxBytes);
+
+                CfrDecompiler.DecompileRequest realReq = new CfrDecompiler.DecompileRequest();
+                realReq.primaryClassName = "demo.real25.RealJdk25Sample";
+                realReq.classes = java.util.Arrays.asList(mainIn, boxIn);
+                CfrDecompiler.DecompileResponse realResp = CfrDecompiler.decompile(realReq);
+                assertTrue(realResp.ok, realResp.errorMessage);
+                assertTrue(realResp.sourceCode.contains("RealJdk25Sample"), realResp.sourceCode);
+                assertTrue(realResp.sourceCode.contains("count("), realResp.sourceCode);
+            } finally {
+                try (var walk = java.nio.file.Files.walk(tmpDir)) {
+                    walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                        try { java.nio.file.Files.deleteIfExists(p); } catch (Exception ignored) {}
+                    });
+                }
+            }
+        }
+    }
+
     private static List<CfrDecompiler.ClassInput> toDecompileInputs(List<SnippetCompiler.CompiledClassEntry> compiled) {
         List<CfrDecompiler.ClassInput> out = new ArrayList<>();
         for (SnippetCompiler.CompiledClassEntry entry : compiled) {

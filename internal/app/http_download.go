@@ -500,33 +500,36 @@ func (m *httpDownloadManager) finishTask(rt *httpDownloadRuntime, status, code, 
 		return
 	}
 	rt.finalized = true
-	rt.state.Status = status
-	rt.state.ErrorCode = code
-	rt.state.ErrorMessage = message
-	rt.state.CanRetry = canRetry
-	rt.state.SpeedBytesPerSec = 0
-	rt.state.FinishedAt = now
-	rt.state.UpdatedAt = now
+	finalState := rt.state
+	finalState.Status = status
+	finalState.ErrorCode = code
+	finalState.ErrorMessage = message
+	finalState.CanRetry = canRetry
+	finalState.SpeedBytesPerSec = 0
+	finalState.FinishedAt = now
+	finalState.UpdatedAt = now
+	finalState.Events = append([]httpdownload.Event(nil), rt.state.Events...)
 	if code != "" && code != httpdownload.CodeCanceled {
-		rt.state.Events = append(rt.state.Events, httpdownload.Event{
+		finalState.Events = append(finalState.Events, httpdownload.Event{
 			Timestamp: now, Level: "error", Kind: "error", Message: message,
 			Data: map[string]string{"error_code": code},
 		})
 	}
-	state := rt.state
 	m.mu.Unlock()
-	m.persistRuntime(rt)
-	m.evictIfCurrent(rt)
-	m.logTerminalActivity(rt, code, state)
-}
 
-func (m *httpDownloadManager) evictIfCurrent(rt *httpDownloadRuntime) {
+	rt.persistMu.Lock()
+	m.persist(finalState)
+	rt.persistMu.Unlock()
+
 	m.mu.Lock()
-	key := httpDownloadTaskKey(rt.state.SiteID, rt.state.ID)
+	rt.state = finalState
+	key := httpDownloadTaskKey(finalState.SiteID, finalState.ID)
 	if m.tasks[key] == rt {
 		delete(m.tasks, key)
 	}
 	m.mu.Unlock()
+
+	m.logTerminalActivity(rt, code, finalState)
 }
 
 func (m *httpDownloadManager) logTerminalActivity(rt *httpDownloadRuntime, code string, state httpdownload.TaskState) {
@@ -548,11 +551,16 @@ func (m *httpDownloadManager) mergePluginState(rt *httpDownloadRuntime, from htt
 	if rt.cancelRequested {
 		from.Status = httpdownload.StatusCanceling
 	}
+	prevStatus := rt.state.Status
 	mergeHTTPDownloadState(&rt.state, from, rt.baseEvents)
 	if rt.state.Mode == httpdownload.ModeChunked {
 		rt.baseEvents = append([]httpdownload.Event(nil), rt.state.Events...)
 	}
-	return rt.state
+	snap := rt.state
+	if httpdownload.IsTerminalStatus(snap.Status) && httpdownload.IsActiveStatus(prevStatus) {
+		rt.state.Status = prevStatus
+	}
+	return snap
 }
 
 func mergeHTTPDownloadEvents(base, current, incoming []httpdownload.Event) []httpdownload.Event {
@@ -629,7 +637,13 @@ func (m *httpDownloadManager) persistProgress(rt *httpDownloadRuntime, force boo
 func (m *httpDownloadManager) persistRuntime(rt *httpDownloadRuntime) {
 	rt.persistMu.Lock()
 	defer rt.persistMu.Unlock()
-	state := m.taskSnapshot(rt)
+	m.mu.Lock()
+	if rt.finalized {
+		m.mu.Unlock()
+		return
+	}
+	state := rt.state
+	m.mu.Unlock()
 	m.persist(state)
 }
 
@@ -778,11 +792,11 @@ func (m *httpDownloadManager) runBackground(rt *httpDownloadRuntime) {
 	}
 	if task, taskErr := resp.Task(); taskErr == nil {
 		state := m.mergePluginState(rt, task)
-		m.persistProgress(rt, true)
 		if httpdownload.IsTerminalStatus(state.Status) {
 			m.finishFromPluginTerminal(rt, state)
 			return
 		}
+		m.persistProgress(rt, true)
 	}
 	m.pollBackground(rt)
 }
@@ -837,11 +851,11 @@ func (m *httpDownloadManager) pollBackground(rt *httpDownloadRuntime) {
 			return
 		}
 		state := m.mergePluginState(rt, task)
-		m.persistProgress(rt, false)
 		if httpdownload.IsTerminalStatus(state.Status) {
 			m.finishFromPluginTerminal(rt, state)
 			return
 		}
+		m.persistProgress(rt, false)
 		polls++
 		if state.BytesDownloaded != lastBytes {
 			lastBytes = state.BytesDownloaded
@@ -920,11 +934,11 @@ func (m *httpDownloadManager) runChunked(rt *httpDownloadRuntime) {
 			return
 		}
 		state := m.mergePluginState(rt, task)
-		m.persistProgress(rt, false)
 		if httpdownload.IsTerminalStatus(state.Status) {
 			m.finishFromPluginTerminal(rt, state)
 			return
 		}
+		m.persistProgress(rt, false)
 		nextOffset := max(state.NextOffset, state.BytesDownloaded)
 		if nextOffset <= lastOffset {
 			stagnant++
@@ -964,18 +978,30 @@ func (m *httpDownloadManager) finishTaskSuccess(rt *httpDownloadRuntime) {
 		return
 	}
 	rt.finalized = true
-	rt.state.Status = httpdownload.StatusCompleted
-	rt.state.ErrorCode = ""
-	rt.state.ErrorMessage = ""
-	rt.state.CanRetry = false
-	rt.state.SpeedBytesPerSec = 0
-	rt.state.FinishedAt = now
-	rt.state.UpdatedAt = now
-	state := rt.state
+	finalState := rt.state
+	finalState.Status = httpdownload.StatusCompleted
+	finalState.ErrorCode = ""
+	finalState.ErrorMessage = ""
+	finalState.CanRetry = false
+	finalState.SpeedBytesPerSec = 0
+	finalState.FinishedAt = now
+	finalState.UpdatedAt = now
+	finalState.Events = append([]httpdownload.Event(nil), rt.state.Events...)
 	m.mu.Unlock()
-	m.persistRuntime(rt)
-	m.evictIfCurrent(rt)
-	m.logTerminalActivity(rt, "completed", state)
+
+	rt.persistMu.Lock()
+	m.persist(finalState)
+	rt.persistMu.Unlock()
+
+	m.mu.Lock()
+	rt.state = finalState
+	key := httpDownloadTaskKey(finalState.SiteID, finalState.ID)
+	if m.tasks[key] == rt {
+		delete(m.tasks, key)
+	}
+	m.mu.Unlock()
+
+	m.logTerminalActivity(rt, "completed", finalState)
 }
 
 func (m *httpDownloadManager) handlePluginFailure(rt *httpDownloadRuntime, resp httpdownload.PluginResponse) {

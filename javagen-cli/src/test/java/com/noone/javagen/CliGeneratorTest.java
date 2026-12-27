@@ -1031,7 +1031,13 @@ class CliGeneratorTest {
                 .orElseThrow();
         assertTrue(tomcat.minimumTargetJreVersion > 0);
         assertTrue(tomcat.shellTypes.contains("Filter"));
-        assertFalse(tomcat.shellTypes.contains("Upgrade"));
+        assertTrue(tomcat.shellTypes.contains("Upgrade"));
+        assertTrue(tomcat.shellTypes.contains("ProxyValve"));
+        assertTrue(tomcat.shellTypes.contains("WebSocket"));
+        assertTrue(catalog.servers.stream().anyMatch(server -> "Dubbo".equals(server.name)));
+        assertTrue(catalog.servers.stream().anyMatch(server -> "Grpc".equals(server.name)));
+        assertTrue(catalog.servers.stream().anyMatch(server -> "SpringCloudGateway".equals(server.name)));
+        assertTrue(catalog.servers.stream().anyMatch(server -> "Quartz".equals(server.name)));
     }
 
     @Test

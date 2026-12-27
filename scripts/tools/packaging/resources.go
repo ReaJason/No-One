@@ -148,10 +148,7 @@ func addVersionResources(table resourceTable, cfg appConfig, versions map[string
 	if err != nil {
 		return err
 	}
-	info, err := renderVersionInfo(cfg, stringsTable, infoLang, version, exeName)
-	if err != nil {
-		return err
-	}
+	info := renderVersionInfo(cfg, stringsTable, infoLang, version, exeName)
 	table[rtVersion] = resourceType{lang: lang, items: map[uint16][]byte{versionID: info}}
 	return nil
 }
@@ -418,7 +415,7 @@ func validateManifestXML(data []byte) error {
 	return nil
 }
 
-func renderVersionInfo(cfg appConfig, specInfo map[string]string, lang uint16, version, exeName string) ([]byte, error) {
+func renderVersionInfo(cfg appConfig, specInfo map[string]string, lang uint16, version, exeName string) []byte {
 	v := parseVersion(version)
 	fixed := make([]byte, 52)
 	le := binary.LittleEndian
@@ -501,7 +498,7 @@ func renderVersionInfo(cfg appConfig, specInfo map[string]string, lang uint16, v
 			{key: "VarFileInfo", text: true, children: []verNode{{key: "Translation", value: translation, valueLen: len(translation)}}},
 		},
 	}
-	return root.encode(), nil
+	return root.encode()
 }
 
 type verNode struct {

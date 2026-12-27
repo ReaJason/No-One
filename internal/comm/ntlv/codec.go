@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 )
 
 const (
@@ -223,7 +223,7 @@ func (e *encoder) writeMap(m map[string]any, depth int) error {
 	for k := range m {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 
 	var kLenBuf [2]byte
 	for _, k := range keys {

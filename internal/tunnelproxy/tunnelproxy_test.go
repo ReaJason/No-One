@@ -419,8 +419,8 @@ func TestSOCKS5StrictRFC1928IPv4IPv6DomainHalfCloseAndErrors(t *testing.T) {
 		_ = c.Close()
 	}
 
-	// 3. Unsupported CMD (BIND=0x02, UDP=0x03) -> REP = 0x07.
-	for _, cmd := range []byte{0x02, 0x03} {
+	// 3. Unsupported CMD (e.g. 0x04, 0xFF) -> REP = 0x07.
+	for _, cmd := range []byte{0x04, 0xFF} {
 		c, err := net.DialTimeout("tcp", st.ListenAddr, 3*time.Second)
 		if err != nil {
 			t.Fatal(err)

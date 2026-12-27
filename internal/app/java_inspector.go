@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -928,7 +928,7 @@ func (s *Service) collectInnerClassesForDecompile(
 						seenInner[cn] = struct{}{}
 						candidates = append(candidates, cn)
 					}
-					sort.Strings(candidates)
+					slices.Sort(candidates)
 					if len(candidates) > decompileMaxInnerClasses {
 						*warnings = append(*warnings, fmt.Sprintf("inner classes truncated to %d of %d", decompileMaxInnerClasses, len(candidates)))
 						candidates = candidates[:decompileMaxInnerClasses]

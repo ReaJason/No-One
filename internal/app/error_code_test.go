@@ -10,6 +10,7 @@ import (
 	"noone/internal/dotnetgen"
 	"noone/internal/httpdownload"
 	"noone/internal/javagen"
+	"noone/internal/linuxaudit"
 	"noone/internal/store"
 )
 
@@ -58,6 +59,11 @@ func TestErrorCodeOf(t *testing.T) {
 			name: "wrapped dotnetgen error",
 			err:  fmt.Errorf("generate: %w", &dotnetgen.Error{Code: "invalid_dotnet_options", Message: "bad options"}),
 			want: "invalid_dotnet_options",
+		},
+		{
+			name: "linuxaudit error",
+			err:  &linuxaudit.Error{Code: "unsupported_os", Message: "requires linux"},
+			want: "unsupported_os",
 		},
 		{
 			name: "javagen integrity sentinel",

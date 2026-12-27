@@ -2,13 +2,13 @@ package javacontainer
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
-	"sort"
 	"strings"
 
 	"noone/internal/comm/ntlv"
@@ -18,20 +18,28 @@ import (
 const (
 	PluginID              = "java.container"
 	InternalProbePluginID = "java.container.probe"
+	InternalTomcatExtID   = "java.container.tomcat_ext"
+	InternalJettyExtID    = "java.container.jetty_ext"
 	InternalSpringMVCID   = "java.container.spring_mvc"
 	InternalWebFluxID     = "java.container.spring_webflux"
 	InternalNettyID       = "java.container.netty"
 	InternalAgentID       = "java.container.agent"
+	InternalRpcID         = "java.container.rpc" //nolint:revive // preserve sibling container constant naming
+	InternalSchedulerID   = "java.container.scheduler"
 	PluginVer             = "1.1.0"
 	DefaultTimeoutMS      = 12000
 )
 
 var AllInternalPluginIDs = []string{
 	InternalProbePluginID,
+	InternalTomcatExtID,
+	InternalJettyExtID,
 	InternalSpringMVCID,
 	InternalWebFluxID,
 	InternalNettyID,
 	InternalAgentID,
+	InternalRpcID,
+	InternalSchedulerID,
 }
 
 var SupportedComponentTypes = []string{
@@ -41,12 +49,21 @@ var SupportedComponentTypes = []string{
 	"valve",
 	"customizer",
 	"websocket",
+	"upgrade",
+	"handler",
 	"interceptor",
 	"controller",
 	"webflux_filter",
 	"webflux_handler_method",
 	"webflux_handler_function",
+	"scg_global_filter",
 	"netty_handler",
+	"dubbo_filter",
+	"triple_service",
+	"grpc_interceptor",
+	"grpc_service",
+	"xxljob_job_handler",
+	"quartz_job",
 	"agent",
 	"transformer",
 }
@@ -118,22 +135,31 @@ type ComponentEntry struct {
 }
 
 type Summary struct {
-	ContextCount        int `json:"context_count"`
-	TotalCount          int `json:"total_count"`
-	ServletCount        int `json:"servlet_count"`
-	FilterCount         int `json:"filter_count"`
-	ListenerCount       int `json:"listener_count"`
-	ValveCount          int `json:"valve_count"`
-	CustomizerCount     int `json:"customizer_count,omitempty"`
-	WebSocketCount      int `json:"websocket_count,omitempty"`
-	InterceptorCount    int `json:"interceptor_count,omitempty"`
-	ControllerCount     int `json:"controller_count,omitempty"`
-	WebFluxFilterCount  int `json:"webflux_filter_count,omitempty"`
-	WebFluxHandlerCount int `json:"webflux_handler_count,omitempty"`
-	NettyHandlerCount   int `json:"netty_handler_count,omitempty"`
-	AgentCount          int `json:"agent_count,omitempty"`
-	TransformerCount    int `json:"transformer_count,omitempty"`
-	SuspiciousCount     int `json:"suspicious_count"`
+	ContextCount         int `json:"context_count"`
+	TotalCount           int `json:"total_count"`
+	ServletCount         int `json:"servlet_count"`
+	FilterCount          int `json:"filter_count"`
+	ListenerCount        int `json:"listener_count"`
+	ValveCount           int `json:"valve_count"`
+	CustomizerCount      int `json:"customizer_count,omitempty"`
+	WebSocketCount       int `json:"websocket_count,omitempty"`
+	UpgradeCount         int `json:"upgrade_count,omitempty"`
+	HandlerCount         int `json:"handler_count,omitempty"`
+	InterceptorCount     int `json:"interceptor_count,omitempty"`
+	ControllerCount      int `json:"controller_count,omitempty"`
+	WebFluxFilterCount   int `json:"webflux_filter_count,omitempty"`
+	WebFluxHandlerCount  int `json:"webflux_handler_count,omitempty"`
+	ScgGlobalFilterCount int `json:"scg_global_filter_count,omitempty"`
+	NettyHandlerCount    int `json:"netty_handler_count,omitempty"`
+	DubboFilterCount     int `json:"dubbo_filter_count,omitempty"`
+	TripleServiceCount   int `json:"triple_service_count,omitempty"`
+	GrpcInterceptorCount int `json:"grpc_interceptor_count,omitempty"`
+	GrpcServiceCount     int `json:"grpc_service_count,omitempty"`
+	XxlJobHandlerCount   int `json:"xxljob_job_handler_count,omitempty"`
+	QuartzJobCount       int `json:"quartz_job_count,omitempty"`
+	AgentCount           int `json:"agent_count,omitempty"`
+	TransformerCount     int `json:"transformer_count,omitempty"`
+	SuspiciousCount      int `json:"suspicious_count"`
 }
 
 type SnapshotResponse struct {
@@ -207,12 +233,20 @@ func ValidateRemoveRequest(req RemoveRequest) (RemoveRequest, error) {
 
 func OwningVariantForComponentType(compType string) (variantID, internalPluginID string) {
 	switch strings.ToLower(strings.TrimSpace(compType)) {
+	case "upgrade":
+		return "java5-tomcat-ext", InternalTomcatExtID
+	case "handler":
+		return "java5-jetty-ext", InternalJettyExtID
 	case "interceptor", "controller":
 		return "java5-spring-mvc", InternalSpringMVCID
-	case "webflux_filter", "webflux_handler_method", "webflux_handler_function":
+	case "webflux_filter", "webflux_handler_method", "webflux_handler_function", "scg_global_filter":
 		return "java5-spring-webflux", InternalWebFluxID
 	case "netty_handler":
 		return "java5-netty", InternalNettyID
+	case "dubbo_filter", "triple_service", "grpc_interceptor", "grpc_service":
+		return "java5-rpc", InternalRpcID
+	case "xxljob_job_handler", "quartz_job":
+		return "java5-scheduler", InternalSchedulerID
 	case "agent", "transformer":
 		return "java5-agent", InternalAgentID
 	default:
@@ -271,11 +305,16 @@ func isStandardContainerClass(fqcn string) bool {
 		"com.apusic.web.",
 		"org.springframework.web.",
 		"org.springframework.boot.",
+		"org.springframework.cloud.gateway.",
 		"reactor.netty.",
 		"io.netty.handler.",
 		"io.netty.channel.",
 		"io.netty.bootstrap.",
-		"com.xxl.job.core.server.",
+		"org.apache.dubbo.",
+		"com.alibaba.dubbo.",
+		"io.grpc.",
+		"com.xxl.job.core.",
+		"org.quartz.",
 		"jakarta.servlet.",
 		"javax.servlet.",
 		"jakarta.websocket.",
@@ -357,26 +396,44 @@ func typeSortRank(t string) int {
 		return 3
 	case "valve":
 		return 4
-	case "filter":
+	case "handler":
 		return 5
-	case "webflux_filter":
+	case "upgrade":
 		return 6
-	case "listener":
+	case "filter":
 		return 7
-	case "websocket":
+	case "webflux_filter":
 		return 8
-	case "interceptor":
+	case "scg_global_filter":
 		return 9
-	case "servlet":
+	case "listener":
 		return 10
-	case "controller":
+	case "websocket":
 		return 11
-	case "webflux_handler_method":
+	case "interceptor":
 		return 12
-	case "webflux_handler_function":
+	case "servlet":
 		return 13
-	default:
+	case "controller":
 		return 14
+	case "webflux_handler_method":
+		return 15
+	case "webflux_handler_function":
+		return 16
+	case "dubbo_filter":
+		return 17
+	case "triple_service":
+		return 18
+	case "grpc_interceptor":
+		return 19
+	case "grpc_service":
+		return 20
+	case "xxljob_job_handler":
+		return 21
+	case "quartz_job":
+		return 22
+	default:
+		return 23
 	}
 }
 
@@ -441,7 +498,7 @@ func AnalyzeAndSummarize(raw *SnapshotResponse) *SnapshotResponse {
 			if c.Type == "listener" && !c.Declared {
 				reasons = append(reasons, "undeclared_runtime_listener")
 			}
-			if (c.Type == "filter" || c.Type == "websocket") && !c.Declared {
+			if (c.Type == "filter" || c.Type == "websocket" || c.Type == "upgrade" || c.Type == "handler" || c.Type == "scg_global_filter") && !c.Declared {
 				reasons = append(reasons, "undeclared_runtime_filter")
 			}
 			if c.Type == "agent" && c.InitParams["hook_target"] != "" {
@@ -471,6 +528,10 @@ func AnalyzeAndSummarize(raw *SnapshotResponse) *SnapshotResponse {
 			sum.CustomizerCount++
 		case "websocket":
 			sum.WebSocketCount++
+		case "upgrade":
+			sum.UpgradeCount++
+		case "handler":
+			sum.HandlerCount++
 		case "interceptor":
 			sum.InterceptorCount++
 		case "controller":
@@ -479,8 +540,22 @@ func AnalyzeAndSummarize(raw *SnapshotResponse) *SnapshotResponse {
 			sum.WebFluxFilterCount++
 		case "webflux_handler_method", "webflux_handler_function":
 			sum.WebFluxHandlerCount++
+		case "scg_global_filter":
+			sum.ScgGlobalFilterCount++
 		case "netty_handler":
 			sum.NettyHandlerCount++
+		case "dubbo_filter":
+			sum.DubboFilterCount++
+		case "triple_service":
+			sum.TripleServiceCount++
+		case "grpc_interceptor":
+			sum.GrpcInterceptorCount++
+		case "grpc_service":
+			sum.GrpcServiceCount++
+		case "xxljob_job_handler":
+			sum.XxlJobHandlerCount++
+		case "quartz_job":
+			sum.QuartzJobCount++
 		case "agent":
 			sum.AgentCount++
 		case "transformer":
@@ -491,29 +566,18 @@ func AnalyzeAndSummarize(raw *SnapshotResponse) *SnapshotResponse {
 		}
 	}
 
-	sort.Slice(raw.Contexts, func(i, j int) bool {
-		return raw.Contexts[i].Path < raw.Contexts[j].Path
+	slices.SortFunc(raw.Contexts, func(a, b ContextInfo) int {
+		return cmp.Compare(a.Path, b.Path)
 	})
-	sort.Slice(raw.Components, func(i, j int) bool {
-		a, b := raw.Components[i], raw.Components[j]
-		sa, sb := scopeSortRank(a.Scope), scopeSortRank(b.Scope)
-		if sa != sb {
-			return sa < sb
-		}
-		if a.ContextPath != b.ContextPath {
-			return a.ContextPath < b.ContextPath
-		}
-		ra, rb := typeSortRank(a.Type), typeSortRank(b.Type)
-		if ra != rb {
-			return ra < rb
-		}
-		if a.Order != b.Order {
-			return a.Order < b.Order
-		}
-		if a.Name != b.Name {
-			return a.Name < b.Name
-		}
-		return a.ClassName < b.ClassName
+	slices.SortFunc(raw.Components, func(a, b ComponentEntry) int {
+		return cmp.Or(
+			cmp.Compare(scopeSortRank(a.Scope), scopeSortRank(b.Scope)),
+			cmp.Compare(a.ContextPath, b.ContextPath),
+			cmp.Compare(typeSortRank(a.Type), typeSortRank(b.Type)),
+			cmp.Compare(a.Order, b.Order),
+			cmp.Compare(a.Name, b.Name),
+			cmp.Compare(a.ClassName, b.ClassName),
+		)
 	})
 
 	// Deduplicate any identical IDs after multi-layer sort.
