@@ -39,6 +39,10 @@ on:
           - macos-latest
           - self-hosted
 
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -256,7 +260,7 @@ jobs:
     secrets: inherit
 
   publish:
-    name: publish GitHub Release & update channels
+    name: publish GitHub Release
     needs: [prepare, verify-ci, package]
     if: >-
       ${{ !cancelled()
@@ -264,6 +268,9 @@ jobs:
       && needs.verify-ci.result == 'success'
       && needs.package.result == 'success'
       && (github.event_name != 'workflow_dispatch' || inputs.publish) }}
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -446,8 +453,13 @@ jobs:
             --latest="$latest" \
             "${prerelease_args[@]}"
 
-      - name: Update release channel manifests (channels branch)
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-        run: ./scripts/update-channels.sh
+  update-channels:
+    name: update channels branch
+    needs: publish
+    if: >-
+      ${{ !cancelled()
+      && needs.publish.result == 'success'
+      && (github.event_name != 'workflow_dispatch' || inputs.publish) }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/channels.yml

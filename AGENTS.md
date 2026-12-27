@@ -10,7 +10,7 @@ Polyglot local desktop management platform for isolated blue-team security resea
 
 ## Engineering Boundaries & Commands
 
-- Release signing, notarization, shared lab locking, and Windows IIS privilege lab runbook: [docs/subsystems/packaging-lab.md](docs/subsystems/packaging-lab.md).
+- Release signing, notarization, staged release concurrency (`release-<version>`, `release-publish`, shared `update-channels` via reusable `.github/workflows/channels.yml` with `cancel-in-progress: false`, and `scripts/update-channels.sh` refresh-on-retry), shared lab locking, and Windows IIS privilege lab runbook: [docs/subsystems/packaging-lab.md](docs/subsystems/packaging-lab.md).
 - `just check` — full fast guardrails, tests, linters, i18n check, typecheck, and frontend build.
 - `just build-assets` — rebuild embedded connector/plugin binaries after editing `connectors/` or `plugins/`.
 - `just test-javagen && ./scripts/build-javagen.sh build/javagen` — verify and rebuild JavaGen CLI after editing `javagen-cli/`.
