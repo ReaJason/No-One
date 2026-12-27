@@ -73,6 +73,7 @@ def atomic_bytes(path, data):
 
 
 def atomic_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", newline="\n", dir=path.parent,
         prefix=path.name + ".", delete=False,

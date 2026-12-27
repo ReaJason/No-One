@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import importlib.util
 import json
 import shutil
@@ -15,6 +17,7 @@ def load_classifier_module():
     spec = importlib.util.spec_from_file_location("ci_classify_changes", SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -468,6 +471,11 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(out["run_java_matrix"], "true")
         self.assertEqual(out["need_javagen_stage"], "true")
         self.assertEqual(json.loads(out["lab_e2e_projects"]), [])
+
+    def test_future_annotations_enabled_for_python_39_compatibility(self):
+        classifier = load_classifier_module()
+        self.assertTrue(hasattr(classifier, "annotations"))
+        self.assertIsInstance(classifier.classify_interop_lab.__annotations__["options"], str)
 
 
 if __name__ == "__main__":

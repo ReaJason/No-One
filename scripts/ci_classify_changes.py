@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Classify changed repository paths into GitHub Actions routing outputs."""
 
+from __future__ import annotations
+
 import argparse
 from dataclasses import dataclass
 import json

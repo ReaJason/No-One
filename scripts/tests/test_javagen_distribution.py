@@ -353,6 +353,12 @@ class DistributionTest(unittest.TestCase):
         self.assertTrue(all(name == "README.md" or name.endswith(".txt") for name in license_files))
         javagen.verify(staging)
 
+    def test_atomic_json_creates_missing_parent_directories(self):
+        target = self.base / "nested" / "sub" / "output.json"
+        javagen.atomic_json(target, {"b": 2, "a": 1})
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"a": 1, "b": 2})
+        self.assertEqual([p.name for p in target.parent.iterdir()], ["output.json"])
+
 
 if __name__ == "__main__":
     unittest.main()
