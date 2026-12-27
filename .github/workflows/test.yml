@@ -303,6 +303,11 @@ jobs:
         shell: bash
         run: bash -n scripts/*.sh scripts/lib/*.sh
 
+      - name: Python script unit tests
+        if: runner.os == 'Linux' && matrix.part == ''
+        shell: bash
+        run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+
       - name: Packaging tool tests
         if: runner.os == 'Linux' && matrix.part == ''
         shell: bash
