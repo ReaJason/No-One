@@ -415,7 +415,7 @@ function applyComponentSelection(
   return {
     ...previous,
     component,
-    ...(jakartaChanged ? { target_jdk: isJakartaComponent(component) ? 17 : 6 } : {}),
+    ...(jakartaChanged ? { target_jdk: isJakartaComponent(component) ? 17 : 8 } : {}),
     url_pattern: componentUrlPattern(component),
     traffic_match: resetTrafficForComponent(previous, component),
   };
@@ -441,7 +441,7 @@ export function defaultJavaOptions(): JavaGenOptions {
     container: 'tomcat',
     component: 'filter',
     server_version: '',
-    target_jdk: 6,
+    target_jdk: 8,
     shrink: true,
     static_initialize: true,
     debug: false,

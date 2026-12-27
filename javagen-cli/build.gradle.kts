@@ -1,6 +1,5 @@
 import org.cyclonedx.gradle.CyclonedxDirectTask
 import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -34,21 +33,11 @@ java {
 
 repositories {
     mavenCentral()
-    maven {
-        url = uri("https://central.sonatype.com/repository/maven-snapshots/")
-        mavenContent {
-            snapshotsOnly()
-        }
-    }
     maven { url = uri("https://maven.aliyun.com/repository/central") }
 }
 
 dependencyLocking {
     lockAllConfigurations()
-}
-
-configurations.configureEach {
-    resolutionStrategy.cacheChangingModulesFor(0, TimeUnit.SECONDS)
 }
 
 configurations.testRuntimeClasspath {
@@ -71,7 +60,7 @@ configurations {
     }
 }
 
-val memshellPartyVersion = "3.4.0-SNAPSHOT"
+val memshellPartyVersion = "3.4.0"
 
 dependencies {
     implementation(platform("io.github.reajason:memshell-party-bom:$memshellPartyVersion"))

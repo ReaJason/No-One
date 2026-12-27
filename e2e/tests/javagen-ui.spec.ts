@@ -289,7 +289,7 @@ test.describe('Real build/javagen E2E', () => {
     await expect(page.getByTestId('javagen-container')).toHaveValue('tomcat');
     await expect(page.getByTestId('javagen-server-version')).toBeVisible();
     await expect(page.getByTestId('javagen-component')).toHaveValue('filter');
-    await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('6');
+    await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('8');
     expect(await getSelectOptionValues(page, 'javagen-target-jdk')).toEqual([
       '6',
       '8',
@@ -342,7 +342,7 @@ test.describe('Real build/javagen E2E', () => {
     await page.getByTestId('javagen-component').selectOption('jakarta_filter');
     await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('17');
     await page.getByTestId('javagen-component').selectOption('valve');
-    await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('6');
+    await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('8');
     await page.getByTestId('javagen-component').selectOption('filter');
     const supportedContainers = [
       'tomcat',
@@ -984,7 +984,7 @@ test.describe('Real build/javagen E2E', () => {
       'upgrade',
     ]);
     await expect(page.getByTestId('javagen-component')).toHaveValue('filter');
-    await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('6');
+    await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('8');
     await expect(page.getByTestId('javagen-url-pattern')).toBeVisible();
     await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/*');
     await expect(page.getByTestId('javagen-traffic-gate-toggle')).toHaveAttribute(
@@ -1011,7 +1011,7 @@ test.describe('Real build/javagen E2E', () => {
 
     // Tomcat -> Valve (full-traffic, no URL Pattern)
     await page.getByTestId('javagen-component').selectOption('valve');
-    await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('6');
+    await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('8');
     await expect(page.getByTestId('javagen-url-pattern')).toHaveCount(0);
     await expect(page.getByTestId('javagen-traffic-mode-header')).toHaveAttribute(
       'aria-checked',
