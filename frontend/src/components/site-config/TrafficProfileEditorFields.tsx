@@ -411,7 +411,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
               {t('tp.burp_hint')}
             </p>
             {onChangePreviewSample && (
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
                 <label
                   htmlFor="tp-preview-sample"
                   className="text-2xs whitespace-nowrap text-muted-foreground"
@@ -422,7 +422,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                   id="tp-preview-sample"
                   size="sm"
                   data-testid="tp-preview-sample"
-                  className="w-44 bg-background text-xs"
+                  className="w-44 max-w-full bg-background text-xs"
                   value={previewSample ?? ''}
                   onChange={(event) => onChangePreviewSample(event.target.value)}
                   placeholder={t('tp.preview_sample_placeholder')}
