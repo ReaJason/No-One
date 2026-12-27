@@ -185,6 +185,105 @@ func TestValidateJavaPathRealAndInvalid(t *testing.T) {
 	}
 }
 
+func TestResolveAndValidateRejectNonJavaExecutableWithoutExecution(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX script test runs on unix")
+	}
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "release"), []byte("JAVA_VERSION=\"17.0.12\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	markerFile := filepath.Join(dir, "invoked.marker")
+	inertTool := filepath.Join(binDir, "not-java")
+	script := "#!/bin/sh\nprintf 'invoked_with:%s\\n' \"$*\" > '" + markerFile + "'\nexit 1\n"
+	if err := os.WriteFile(inertTool, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ResolveJavaExecutable(inertTool); err == nil {
+		t.Fatalf("expected ResolveJavaExecutable to reject non-java filename %q", inertTool)
+	}
+	if _, _, _, err := ValidateJavaPath(context.Background(), inertTool); err == nil {
+		t.Fatalf("expected ValidateJavaPath to reject non-java filename %q", inertTool)
+	}
+	if _, err := os.Stat(markerFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("non-java executable must not be invoked, marker stat err=%v", err)
+	}
+}
+
+func TestValidateJavaPathRejectsFailingShebangScriptEvenWithReleaseFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX script test runs on unix")
+	}
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "release"), []byte("JAVA_VERSION=\"17.0.12\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fakeJava := filepath.Join(binDir, "java")
+	if err := os.WriteFile(fakeJava, []byte("#!/bin/sh\necho 'not a jvm' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, _, err := ValidateJavaPath(context.Background(), fakeJava); err == nil {
+		t.Fatalf("expected ValidateJavaPath to reject failing java shebang script even when sibling release file exists")
+	}
+}
+
+func TestValidateJavaPathAcceptsJavaSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink test runs on unix")
+	}
+	dir := t.TempDir()
+	targetBin := filepath.Join(dir, "real-jvm-bin")
+	if err := os.WriteFile(targetBin, []byte("#!/bin/sh\necho 'openjdk version \"17.0.12\"' >&2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkBin := filepath.Join(dir, "java")
+	if err := os.Symlink(targetBin, linkBin); err != nil {
+		t.Fatal(err)
+	}
+
+	resolved, ver, major, err := ValidateJavaPath(context.Background(), linkBin)
+	if err != nil {
+		t.Fatalf("ValidateJavaPath symlink named java failed: %v", err)
+	}
+	if resolved != linkBin || ver != "17.0.12" || major != 17 {
+		t.Fatalf("unexpected symlink validation result: bin=%q ver=%q major=%d", resolved, ver, major)
+	}
+}
+
+func TestIsJavaExecutableNameForOS(t *testing.T) {
+	cases := []struct {
+		name string
+		goos string
+		want bool
+	}{
+		{name: "java", goos: "linux", want: true},
+		{name: "java", goos: "darwin", want: true},
+		{name: "JAVA", goos: "linux", want: false},
+		{name: "java.exe", goos: "linux", want: false},
+		{name: "sh", goos: "linux", want: false},
+		{name: "java.exe", goos: "windows", want: true},
+		{name: "JAVA.EXE", goos: "windows", want: true},
+		{name: "Java.exe", goos: "windows", want: true},
+		{name: "java", goos: "windows", want: false},
+		{name: "cmd.exe", goos: "windows", want: false},
+	}
+	for _, tc := range cases {
+		if got := isJavaExecutableNameForOS(tc.name, tc.goos); got != tc.want {
+			t.Errorf("isJavaExecutableNameForOS(%q, %q) = %v, want %v", tc.name, tc.goos, got, tc.want)
+		}
+	}
+}
+
 func TestRealHostJDK8RunsJavagenCLIIfAvailable(t *testing.T) {
 	const hostJDK8 = "/Library/Java/JavaVirtualMachines/jdk-1.8.jdk/Contents/Home"
 	if !isRegularFile(filepath.Join(hostJDK8, "bin", "java")) {

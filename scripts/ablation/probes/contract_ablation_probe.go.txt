@@ -192,8 +192,8 @@ func TestAblationTask2ContractInspection(t *testing.T) {
 			t.Fatalf("state2 want drifted=false pending=false, got drifted=%v pending=%v", s2["contract_drifted"], s2["has_pending_script"])
 		}
 
-		if _, err := svc.GenerateScriptWithTrafficProfile(ctx, app.AdminActor(), site.ID, "", nil, &jsonProf); err != nil {
-			t.Fatalf("GenerateScriptWithTrafficProfile: %v", err)
+		if _, err := svc.GenerateScriptWithRequest(ctx, app.AdminActor(), site.ID, app.GenerateScriptRequest{TrafficProfile: &jsonProf}); err != nil {
+			t.Fatalf("GenerateScriptWithRequest: %v", err)
 		}
 		s3 := inspect("state3_pending_other_profile")
 		if boolField(t, s3, "contract_drifted") || !boolField(t, s3, "has_pending_script") {

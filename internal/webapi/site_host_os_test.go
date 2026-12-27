@@ -208,3 +208,124 @@ func TestSitesAPIProjectsHostOSFromLatestSnapshotOrCapabilities(t *testing.T) {
 		t.Fatalf("unexpected single site runtime_info: %+v", singleBody.Site.RuntimeInfo)
 	}
 }
+
+func TestSitesAPIGroupAndArchiveSQLFiltering(t *testing.T) {
+	srv, svc, token := newTestServer(t)
+	h := srv.Handler()
+	ctx := context.Background()
+
+	// Create a custom group.
+	grpRec := doAuthedJSON(t, h, token, http.MethodPost, "/api/groups", map[string]any{"name": "Prod"})
+	if grpRec.Code != http.StatusCreated {
+		t.Fatalf("create group = %d: %s", grpRec.Code, grpRec.Body.String())
+	}
+	var grpResp struct {
+		Group struct {
+			ID string `json:"id"`
+		} `json:"group"`
+	}
+	if err := json.Unmarshal(grpRec.Body.Bytes(), &grpResp); err != nil {
+		t.Fatalf("decode group: %v", err)
+	}
+	prodGroupID := grpResp.Group.ID
+
+	prodActive, err := svc.CreateSite(ctx, app.CreateSiteInput{Name: "Prod Active", Runtime: "php", GroupID: prodGroupID})
+	if err != nil {
+		t.Fatalf("create prodActive: %v", err)
+	}
+	prodArchived, err := svc.CreateSite(ctx, app.CreateSiteInput{Name: "Prod Archived", Runtime: "php", GroupID: prodGroupID})
+	if err != nil {
+		t.Fatalf("create prodArchived: %v", err)
+	}
+	defaultActive, err := svc.CreateSite(ctx, app.CreateSiteInput{Name: "Default Active", Runtime: "php"})
+	if err != nil {
+		t.Fatalf("create defaultActive: %v", err)
+	}
+	if _, err := svc.ArchiveSite(ctx, prodArchived.ID); err != nil {
+		t.Fatalf("archive prodArchived: %v", err)
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, item := range []struct {
+		siteID, runID, osName string
+	}{
+		{prodActive.ID, "run-pa", "Debian Prod"},
+		{prodArchived.ID, "run-par", "Debian Archived"},
+		{defaultActive.ID, "run-da", "Ubuntu Default"},
+	} {
+		if _, _, err := svc.Store().StartCollectionRun(ctx, store.CollectionRun{
+			ID:        item.runID,
+			SiteID:    item.siteID,
+			ClientID:  "test",
+			Status:    "running",
+			StartedAt: now,
+		}); err != nil {
+			t.Fatalf("start run %s: %v", item.runID, err)
+		}
+		if err := svc.Store().CompleteCollectionRun(ctx, store.Snapshot{
+			RunID:            item.runID,
+			SiteID:           item.siteID,
+			ObservedAt:       now,
+			ReceivedAt:       now,
+			SchemaVersion:    "1.0",
+			CollectorVersion: "1.0.0",
+			Runtime:          "php",
+			SummaryText:      "ok",
+			BodyJSON:         `{"host":{"os_family":"linux","os_name":"` + item.osName + `"},"runtime":{"language_version":"8.3.6"}}`,
+		}, store.ActivityEntry{
+			ID:           "act-" + item.runID,
+			CreatedAt:    now,
+			ActorType:    "admin",
+			ClientID:     "test",
+			RequestID:    "req-" + item.runID,
+			Action:       "diag.collect",
+			TargetSiteID: item.siteID,
+			Decision:     "allow",
+			ResultCode:   "ok",
+		}); err != nil {
+			t.Fatalf("complete run %s: %v", item.runID, err)
+		}
+	}
+
+	type siteListResp struct {
+		Sites []struct {
+			ID              string                 `json:"id"`
+			GroupID         string                 `json:"group_id"`
+			SnapshotCount   int                    `json:"snapshot_count"`
+			LatestRunStatus string                 `json:"latest_run_status"`
+			HostOS          *store.SiteHostOS      `json:"host_os"`
+			RuntimeInfo     *store.SiteRuntimeInfo `json:"runtime_info"`
+		} `json:"sites"`
+	}
+
+	// Filter by group_id (default includes archived).
+	recAllProd := doAuthedJSON(t, h, token, http.MethodGet, "/api/sites?group_id="+prodGroupID, nil)
+	if recAllProd.Code != http.StatusOK {
+		t.Fatalf("GET /api/sites?group_id=%s = %d: %s", prodGroupID, recAllProd.Code, recAllProd.Body.String())
+	}
+	var allProd siteListResp
+	if err := json.Unmarshal(recAllProd.Body.Bytes(), &allProd); err != nil {
+		t.Fatalf("decode allProd: %v", err)
+	}
+	if len(allProd.Sites) != 2 {
+		t.Fatalf("len(allProd.Sites) = %d, want 2", len(allProd.Sites))
+	}
+	for _, st := range allProd.Sites {
+		if st.GroupID != prodGroupID || st.SnapshotCount != 1 || st.LatestRunStatus != "succeeded" || st.HostOS == nil {
+			t.Fatalf("unexpected filtered site payload: %+v", st)
+		}
+	}
+
+	// Filter by group_id and include_archived=0.
+	recActiveProd := doAuthedJSON(t, h, token, http.MethodGet, "/api/sites?group_id="+prodGroupID+"&include_archived=0", nil)
+	if recActiveProd.Code != http.StatusOK {
+		t.Fatalf("GET /api/sites?group_id=%s&include_archived=0 = %d: %s", prodGroupID, recActiveProd.Code, recActiveProd.Body.String())
+	}
+	var activeProd siteListResp
+	if err := json.Unmarshal(recActiveProd.Body.Bytes(), &activeProd); err != nil {
+		t.Fatalf("decode activeProd: %v", err)
+	}
+	if len(activeProd.Sites) != 1 || activeProd.Sites[0].ID != prodActive.ID || activeProd.Sites[0].HostOS == nil || activeProd.Sites[0].HostOS.OSName != "Debian Prod" {
+		t.Fatalf("unexpected activeProd response: %+v", activeProd.Sites)
+	}
+}

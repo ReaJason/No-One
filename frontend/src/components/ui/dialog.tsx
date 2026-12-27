@@ -5,7 +5,7 @@ import { cn } from 'cn';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { useI18n } from '@/lib/i18n';
-import { applyZhHeadingBreaks } from '@/components/ui/zh-heading-text';
+import { useZhHeadingBreaks } from '@/components/ui/zh-heading-text';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { Cancel01Icon } from '@hugeicons/core-free-icons';
 
@@ -129,7 +129,7 @@ function DialogFooter({
 
 function DialogTitle({ className, children, ...props }: DialogPrimitive.Title.Props) {
   const isFlex = typeof className === 'string' && /\bflex\b/.test(className);
-  const { content, segmented } = applyZhHeadingBreaks(children, isFlex);
+  const { content, segmented } = useZhHeadingBreaks(children, isFlex);
   return (
     <DialogPrimitive.Title
       data-slot="dialog-title"

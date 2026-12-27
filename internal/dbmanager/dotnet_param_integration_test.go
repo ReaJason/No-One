@@ -254,6 +254,28 @@ func TestDotNetPluginEndToEndParameterBinding(t *testing.T) {
 				t.Fatalf("OpenSession(SQLServer) failed: %v", err)
 			}
 			recordedParamSets = nil
+			for _, op := range []MutateOperation{
+				{Op: "insert", Values: map[string]any{"id": 1, "name": "alice"}},
+				{Op: "update", Values: map[string]any{"name": "alice_updated"}, Keys: map[string]any{"id": 1}},
+				{Op: "delete", Keys: map[string]any{"id": 1}},
+			} {
+				singleRes, err := mgr.MutateRows(ctx, siteCtx, sqlSrvConn, MutateRequest{
+					SessionID:  sqlSrvSess.SessionID,
+					Table:      "users",
+					Operations: []MutateOperation{op},
+				})
+				if err != nil {
+					t.Fatalf("MutateRows(SQLServer, %s) failed: %v", op.Op, err)
+				}
+				if !singleRes.OK || singleRes.AffectedRows != 1 || singleRes.Applied != 1 {
+					t.Fatalf("MutateRows(SQLServer, %s) = %+v, want OK=true AffectedRows=1 Applied=1", op.Op, singleRes)
+				}
+			}
+			wantSQLServerParams := []string{"@p1,@p2", "@p1,@p2", "@p1"}
+			if got := joinParamSets(recordedParamSets); got != strings.Join(wantSQLServerParams, "|") {
+				t.Fatalf("SQLServer bound params = %q, want %q", got, strings.Join(wantSQLServerParams, "|"))
+			}
+			// Multi-row stateful mutation uses atomic batch exec end-to-end on real .NET plugins.
 			mutRes, err := mgr.MutateRows(ctx, siteCtx, sqlSrvConn, MutateRequest{
 				SessionID: sqlSrvSess.SessionID,
 				Table:     "users",
@@ -264,14 +286,10 @@ func TestDotNetPluginEndToEndParameterBinding(t *testing.T) {
 				},
 			})
 			if err != nil {
-				t.Fatalf("MutateRows(SQLServer) failed: %v", err)
+				t.Fatalf("MutateRows(SQLServer batch) failed: %v", err)
 			}
 			if !mutRes.OK || mutRes.AffectedRows != 3 || mutRes.Applied != 3 {
-				t.Fatalf("MutateRows(SQLServer) = %+v, want OK=true AffectedRows=3 Applied=3", mutRes)
-			}
-			wantSQLServerParams := []string{"@p1,@p2", "@p1,@p2", "@p1"}
-			if got := joinParamSets(recordedParamSets); got != strings.Join(wantSQLServerParams, "|") {
-				t.Fatalf("SQLServer bound params = %q, want %q", got, strings.Join(wantSQLServerParams, "|"))
+				t.Fatalf("MutateRows(SQLServer batch) = %+v, want OK=true AffectedRows=3 Applied=3", mutRes)
 			}
 			_ = mgr.CloseSession(ctx, siteCtx, sqlSrvSess.SessionID)
 
@@ -286,6 +304,26 @@ func TestDotNetPluginEndToEndParameterBinding(t *testing.T) {
 				t.Fatalf("OpenSession(Oracle) failed: %v", err)
 			}
 			recordedParamSets = nil
+			for _, op := range []MutateOperation{
+				{Op: "insert", Values: map[string]any{"ID": 7, "NAME": "bob"}},
+				{Op: "update", Values: map[string]any{"NAME": "bob_v2"}, Keys: map[string]any{"ID": 7}},
+			} {
+				singleRes, err := mgr.MutateRows(ctx, siteCtx, oracleConn, MutateRequest{
+					SessionID:  oracleSess.SessionID,
+					Schema:     "APP",
+					Table:      "USERS",
+					Operations: []MutateOperation{op},
+				})
+				if err != nil {
+					t.Fatalf("MutateRows(Oracle, %s) failed: %v", op.Op, err)
+				}
+				if !singleRes.OK || singleRes.AffectedRows != 1 || singleRes.Applied != 1 {
+					t.Fatalf("MutateRows(Oracle, %s) = %+v, want OK=true AffectedRows=1 Applied=1", op.Op, singleRes)
+				}
+			}
+			if got := joinParamSets(recordedParamSets); got != "p1,p2|p1,p2" {
+				t.Fatalf("Oracle bound params = %q, want %q", got, "p1,p2|p1,p2")
+			}
 			oraRes, err := mgr.MutateRows(ctx, siteCtx, oracleConn, MutateRequest{
 				SessionID: oracleSess.SessionID,
 				Schema:    "APP",
@@ -296,13 +334,10 @@ func TestDotNetPluginEndToEndParameterBinding(t *testing.T) {
 				},
 			})
 			if err != nil {
-				t.Fatalf("MutateRows(Oracle) failed: %v", err)
+				t.Fatalf("MutateRows(Oracle batch) failed: %v", err)
 			}
 			if !oraRes.OK || oraRes.AffectedRows != 2 || oraRes.Applied != 2 {
-				t.Fatalf("MutateRows(Oracle) = %+v, want OK=true AffectedRows=2 Applied=2", oraRes)
-			}
-			if got := joinParamSets(recordedParamSets); got != "p1,p2|p1,p2" {
-				t.Fatalf("Oracle bound params = %q, want %q", got, "p1,p2|p1,p2")
+				t.Fatalf("MutateRows(Oracle batch) = %+v, want OK=true AffectedRows=2 Applied=2", oraRes)
 			}
 			_ = mgr.CloseSession(ctx, siteCtx, oracleSess.SessionID)
 

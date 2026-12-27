@@ -1,12 +1,28 @@
 import * as React from 'react';
 
-import { containsHan, segmentChineseHeading } from '@/lib/zhHeadingBreak';
+import {
+  containsHan,
+  isZhHeadingSegmenterReady,
+  preloadZhHeadingSegmenter,
+  segmentChineseHeading,
+  subscribeZhHeadingSegmenterReady,
+} from '@/lib/zhHeadingBreak';
+
+function containsHanInNode(children: React.ReactNode): boolean {
+  if (typeof children === 'string') {
+    return containsHan(children);
+  }
+  if (Array.isArray(children)) {
+    return children.some((child) => typeof child === 'string' && containsHan(child));
+  }
+  return false;
+}
 
 function renderSegmentedString(text: string): {
   node: React.ReactNode;
   segmented: boolean;
 } {
-  if (!containsHan(text)) {
+  if (!containsHan(text) || !isZhHeadingSegmenterReady()) {
     return { node: text, segmented: false };
   }
   const chunks = segmentChineseHeading(text);
@@ -26,6 +42,7 @@ function renderSegmentedString(text: string): {
 
 /**
  * Inserts BudouX `<wbr>` break points into Chinese heading text.
+ * Returns unsegmented text immediately if BudouX is not yet loaded.
  * When mixed with sibling elements (e.g. an icon inside a flex heading), each segmented
  * string is wrapped in its own `<span data-zh-breaks="true">` so flex gaps never split words.
  */
@@ -77,6 +94,36 @@ export function applyZhHeadingBreaks(
   return { content: children, segmented: false };
 }
 
+/**
+ * Subscribes to lazy BudouX segmenter readiness and triggers on-demand loading
+ * when Han characters appear in a heading before BudouX has loaded.
+ */
+export function useZhHeadingBreaks(
+  children: React.ReactNode,
+  wrapInline = false
+): {
+  content: React.ReactNode;
+  segmented: boolean;
+} {
+  const ready = React.useSyncExternalStore(
+    subscribeZhHeadingSegmenterReady,
+    isZhHeadingSegmenterReady,
+    isZhHeadingSegmenterReady
+  );
+  const hasHan = containsHanInNode(children);
+
+  React.useEffect(() => {
+    if (hasHan && !ready) {
+      void preloadZhHeadingSegmenter();
+    }
+  }, [hasHan, ready]);
+
+  if (!hasHan || !ready) {
+    return { content: children, segmented: false };
+  }
+  return applyZhHeadingBreaks(children, wrapInline);
+}
+
 export function ZhHeadingText({
   children,
   className,
@@ -84,7 +131,7 @@ export function ZhHeadingText({
   children: React.ReactNode;
   className?: string;
 }) {
-  const { content, segmented } = applyZhHeadingBreaks(children);
+  const { content, segmented } = useZhHeadingBreaks(children);
   if (!segmented && !className) {
     return <>{content}</>;
   }

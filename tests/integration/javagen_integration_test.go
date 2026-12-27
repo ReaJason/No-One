@@ -606,9 +606,9 @@ func TestRotateSiteKeyWithOptionsFailurePreservesPSK(t *testing.T) {
 	}
 
 	origPSKHex := site.PSKHex
-	origScript, err := env.svc.GenerateScript(ctx, site.ID)
+	origScript, err := env.svc.GenerateScriptWithRequest(ctx, app.AdminActor(), site.ID, app.GenerateScriptRequest{})
 	if err != nil {
-		t.Fatalf("GenerateScript before: %v", err)
+		t.Fatalf("GenerateScriptWithRequest before: %v", err)
 	}
 	if rt, err := env.svc.CheckConnection(ctx, app.AdminActor(), site.ID); err != nil || rt != "java" {
 		t.Fatalf("initial CheckConnection failed: rt=%q err=%v", rt, err)
@@ -623,9 +623,9 @@ func TestRotateSiteKeyWithOptionsFailurePreservesPSK(t *testing.T) {
 		if curSite.PSKHex != origPSKHex {
 			t.Fatalf("%s: PSK was mutated on failed rotation: got %s want %s", stage, curSite.PSKHex, origPSKHex)
 		}
-		curScript, serr := env.svc.GenerateScript(ctx, site.ID)
+		curScript, serr := env.svc.GenerateScriptWithRequest(ctx, app.AdminActor(), site.ID, app.GenerateScriptRequest{})
 		if serr != nil {
-			t.Fatalf("%s: GenerateScript failed: %v", stage, serr)
+			t.Fatalf("%s: GenerateScriptWithRequest failed: %v", stage, serr)
 		}
 		if curScript.ConnectorSHA256 != origScript.ConnectorSHA256 {
 			t.Fatalf("%s: connector sha changed after failed rotation: got %s want %s", stage, curScript.ConnectorSHA256, origScript.ConnectorSHA256)
@@ -646,7 +646,7 @@ func TestRotateSiteKeyWithOptionsFailurePreservesPSK(t *testing.T) {
 		Packer:       "jsp",
 		TrafficMatch: &javagen.TrafficMatch{Mode: "header", Name: "X-Gate", Value: "v"},
 	}
-	if _, err := env.svc.RotateSiteKeyWithOptions(ctx, site.ID, "", badOpts); !errors.Is(err, app.ErrInvalidInput) {
+	if _, err := env.svc.RotateSiteKeyWithAllOptions(ctx, site.ID, "", "", badOpts, nil, nil); !errors.Is(err, app.ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for bad options, got %v", err)
 	}
 	assertOldPSKIntact("invalid_options_service")
@@ -669,7 +669,7 @@ func TestRotateSiteKeyWithOptionsFailurePreservesPSK(t *testing.T) {
 		Packer:       "jsp",
 		TrafficMatch: &javagen.TrafficMatch{Mode: "header", Name: "X-Gate", Value: "v"},
 	}
-	if _, err := env.svc.RotateSiteKeyWithOptions(ctx, site.ID, "", validOpts); !errors.Is(err, javagen.ErrUnavailable) {
+	if _, err := env.svc.RotateSiteKeyWithAllOptions(ctx, site.ID, "", "", validOpts, nil, nil); !errors.Is(err, javagen.ErrUnavailable) {
 		t.Fatalf("expected javagen.ErrUnavailable, got %v", err)
 	}
 	assertOldPSKIntact("unavailable_runtime")
@@ -700,7 +700,7 @@ func TestRotateSiteKeyWithOptionsFailurePreservesPSK(t *testing.T) {
 	}
 	t.Setenv("NOONE_JAVAGEN_DIR", brokenDir)
 
-	if _, err := env.svc.RotateSiteKeyWithOptions(ctx, site.ID, "", validOpts); !errors.Is(err, javagen.ErrIntegrity) {
+	if _, err := env.svc.RotateSiteKeyWithAllOptions(ctx, site.ID, "", "", validOpts, nil, nil); !errors.Is(err, javagen.ErrIntegrity) {
 		t.Fatalf("expected javagen.ErrIntegrity, got %v", err)
 	}
 	assertOldPSKIntact("integrity_failure")

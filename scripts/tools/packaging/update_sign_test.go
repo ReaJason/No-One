@@ -2,10 +2,15 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"noone/internal/update"
 )
 
 func TestUpdateKeygenSignAndVerify(t *testing.T) {
@@ -45,6 +50,105 @@ func TestUpdateKeygenSignAndVerify(t *testing.T) {
 	if err := runWithIO([]string{"update-verify", "-version", "2026.12.0-alpha.2", "-sums", sumsPath, "-sig", sigPath, "-pub", pub}, strings.NewReader(""), &stdout, &stderr); err == nil {
 		t.Fatalf("expected update-verify to fail when version differs")
 	}
+}
+
+func TestUpdateValidateKeyAndDefaultPublicKey(t *testing.T) {
+	origDefaultPub := update.DefaultPublicKey
+	t.Cleanup(func() {
+		update.DefaultPublicKey = origDefaultPub
+	})
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate test keypair: %v", err)
+	}
+	_, otherPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate second keypair: %v", err)
+	}
+
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+	seedB64 := base64.StdEncoding.EncodeToString(priv.Seed())
+	fullPrivB64 := base64.StdEncoding.EncodeToString(priv)
+	otherSeedB64 := base64.StdEncoding.EncodeToString(otherPriv.Seed())
+	update.DefaultPublicKey = pubB64
+
+	t.Run("valid seed matches DefaultPublicKey", func(t *testing.T) {
+		t.Setenv("NOONE_UPDATE_SIGNING_KEY", seedB64)
+		if err := runWithIO([]string{"update-validate-key"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+			t.Fatalf("update-validate-key failed for valid seed: %v", err)
+		}
+	})
+
+	t.Run("valid full 64-byte private key matches DefaultPublicKey", func(t *testing.T) {
+		t.Setenv("NOONE_UPDATE_SIGNING_KEY", fullPrivB64)
+		if err := runWithIO([]string{"update-validate-key"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+			t.Fatalf("update-validate-key failed for valid 64-byte key: %v", err)
+		}
+	})
+
+	t.Run("missing NOONE_UPDATE_SIGNING_KEY fails", func(t *testing.T) {
+		t.Setenv("NOONE_UPDATE_SIGNING_KEY", "")
+		err := runWithIO([]string{"update-validate-key"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "NOONE_UPDATE_SIGNING_KEY") {
+			t.Fatalf("expected missing key error, got: %v", err)
+		}
+	})
+
+	t.Run("malformed base64 NOONE_UPDATE_SIGNING_KEY fails", func(t *testing.T) {
+		t.Setenv("NOONE_UPDATE_SIGNING_KEY", "not-valid-base64!!!")
+		err := runWithIO([]string{"update-validate-key"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "decode NOONE_UPDATE_SIGNING_KEY base64") {
+			t.Fatalf("expected base64 decode error, got: %v", err)
+		}
+	})
+
+	t.Run("wrong length NOONE_UPDATE_SIGNING_KEY fails", func(t *testing.T) {
+		t.Setenv("NOONE_UPDATE_SIGNING_KEY", base64.StdEncoding.EncodeToString([]byte("short-key")))
+		err := runWithIO([]string{"update-validate-key"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "decoded to") {
+			t.Fatalf("expected key length error, got: %v", err)
+		}
+	})
+
+	t.Run("mismatched NOONE_UPDATE_SIGNING_KEY fails", func(t *testing.T) {
+		t.Setenv("NOONE_UPDATE_SIGNING_KEY", otherSeedB64)
+		err := runWithIO([]string{"update-validate-key"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "does not match expected") {
+			t.Fatalf("expected key mismatch error, got: %v", err)
+		}
+	})
+
+	t.Run("update-sign and update-verify default to update.DefaultPublicKey", func(t *testing.T) {
+		dir := t.TempDir()
+		sumsPath := filepath.Join(dir, "SHA256SUMS.txt")
+		sigPath := filepath.Join(dir, "SHA256SUMS.txt.sig")
+		if err := os.WriteFile(sumsPath, []byte("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  noone-2026.12.0-arm64.dmg\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Setenv("NOONE_UPDATE_SIGNING_KEY", seedB64)
+		if err := runWithIO([]string{"update-sign", "-version", "2026.12.0", "-sums", sumsPath, "-out", sigPath}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+			t.Fatalf("update-sign with default pub failed: %v", err)
+		}
+		if err := runWithIO([]string{"update-verify", "-version", "2026.12.0", "-sums", sumsPath, "-sig", sigPath}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+			t.Fatalf("update-verify with default pub failed: %v", err)
+		}
+
+		t.Setenv("NOONE_UPDATE_SIGNING_KEY", otherSeedB64)
+		if err := runWithIO([]string{"update-sign", "-version", "2026.12.0", "-sums", sumsPath, "-out", sigPath}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
+			t.Fatalf("expected update-sign to fail when key mismatches update.DefaultPublicKey")
+		}
+	})
+
+	t.Run("empty DefaultPublicKey fails closed", func(t *testing.T) {
+		update.DefaultPublicKey = ""
+		t.Setenv("NOONE_UPDATE_SIGNING_KEY", seedB64)
+		err := runWithIO([]string{"update-validate-key"}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "DefaultPublicKey is empty") {
+			t.Fatalf("expected empty DefaultPublicKey error, got: %v", err)
+		}
+	})
 }
 
 func TestVersionPickStableAndPreview(t *testing.T) {

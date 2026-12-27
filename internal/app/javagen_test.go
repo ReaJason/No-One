@@ -58,12 +58,18 @@ func TestScriptGenErrorClassificationPreserved(t *testing.T) {
 	t.Run("invalid options wrap ErrInvalidInput and javagen.ErrInvalidInput", func(t *testing.T) {
 		badOpts := &javagen.JavaOptions{Container: "invalid"}
 		for _, fn := range []func() error{
-			func() error { _, err := svc.PreviewScriptWithOptions(ctx, "java", "", "", badOpts); return err },
 			func() error {
-				_, err := svc.GenerateScriptWithOptions(ctx, AdminActor(), site.ID, "", badOpts)
+				_, err := svc.PreviewScriptWithAllOptions(ctx, "java", "", "", badOpts, nil, badOpts.TrafficProfile)
 				return err
 			},
-			func() error { _, err := svc.RotateSiteKeyWithOptions(ctx, site.ID, "", badOpts); return err },
+			func() error {
+				_, err := svc.GenerateScriptWithRequest(ctx, AdminActor(), site.ID, GenerateScriptRequest{JavaOptions: badOpts})
+				return err
+			},
+			func() error {
+				_, err := svc.RotateSiteKeyWithAllOptions(ctx, site.ID, "", "", badOpts, nil, nil)
+				return err
+			},
 		} {
 			err := fn()
 			if !errors.Is(err, ErrInvalidInput) || !errors.Is(err, javagen.ErrInvalidInput) {
@@ -75,12 +81,18 @@ func TestScriptGenErrorClassificationPreserved(t *testing.T) {
 	t.Run("unavailable runtime preserves javagen.ErrUnavailable and is not ErrInvalidInput", func(t *testing.T) {
 		t.Setenv("NOONE_JAVAGEN_DIR", filepath.Join(t.TempDir(), "missing"))
 		for _, fn := range []func() error{
-			func() error { _, err := svc.PreviewScriptWithOptions(ctx, "java", "", "", validOpts); return err },
 			func() error {
-				_, err := svc.GenerateScriptWithOptions(ctx, AdminActor(), site.ID, "", validOpts)
+				_, err := svc.PreviewScriptWithAllOptions(ctx, "java", "", "", validOpts, nil, validOpts.TrafficProfile)
 				return err
 			},
-			func() error { _, err := svc.RotateSiteKeyWithOptions(ctx, site.ID, "", validOpts); return err },
+			func() error {
+				_, err := svc.GenerateScriptWithRequest(ctx, AdminActor(), site.ID, GenerateScriptRequest{JavaOptions: validOpts})
+				return err
+			},
+			func() error {
+				_, err := svc.RotateSiteKeyWithAllOptions(ctx, site.ID, "", "", validOpts, nil, nil)
+				return err
+			},
 		} {
 			err := fn()
 			if !errors.Is(err, javagen.ErrUnavailable) {
@@ -110,7 +122,7 @@ func TestScriptGenErrorClassificationPreserved(t *testing.T) {
 		// Missing manifest.json triggers ErrIntegrity
 		t.Setenv("NOONE_JAVAGEN_DIR", dir)
 
-		_, err := svc.PreviewScriptWithOptions(ctx, "java", "", "", validOpts)
+		_, err := svc.PreviewScriptWithAllOptions(ctx, "java", "", "", validOpts, nil, validOpts.TrafficProfile)
 		if !errors.Is(err, javagen.ErrIntegrity) {
 			t.Fatalf("expected javagen.ErrIntegrity, got %v", err)
 		}
@@ -413,9 +425,9 @@ func TestJavaGenPreservesExistingMatchingUserAgentOnExistingSite(t *testing.T) {
 		TrafficMatch: &javagen.TrafficMatch{Mode: "header", Name: "User-Agent", Value: "lLAqLK"},
 	}
 	for range 8 {
-		gen, gerr := svc.GenerateScriptWithOptions(ctx, AdminActor(), site.ID, "", sameTokenOpts)
+		gen, gerr := svc.GenerateScriptWithRequest(ctx, AdminActor(), site.ID, GenerateScriptRequest{JavaOptions: sameTokenOpts})
 		if gerr != nil {
-			t.Fatalf("GenerateScriptWithOptions: %v", gerr)
+			t.Fatalf("GenerateScriptWithRequest: %v", gerr)
 		}
 		got := gen.ConnectionPatch.SuggestedHeaders["User-Agent"]
 		if got != existingUA {
@@ -423,9 +435,9 @@ func TestJavaGenPreservesExistingMatchingUserAgentOnExistingSite(t *testing.T) {
 		}
 	}
 
-	rotGen, err := svc.RotateSiteKeyWithOptions(ctx, site.ID, "", sameTokenOpts)
+	rotGen, err := svc.RotateSiteKeyWithAllOptions(ctx, site.ID, "", "", sameTokenOpts, nil, nil)
 	if err != nil {
-		t.Fatalf("RotateSiteKeyWithOptions: %v", err)
+		t.Fatalf("RotateSiteKeyWithAllOptions: %v", err)
 	}
 	if got := rotGen.ConnectionPatch.SuggestedHeaders["User-Agent"]; got != existingUA {
 		t.Fatalf("expected rotate-key to preserve existing User-Agent %q, got %q", existingUA, got)
@@ -438,9 +450,9 @@ func TestJavaGenPreservesExistingMatchingUserAgentOnExistingSite(t *testing.T) {
 		Packer:       "jsp",
 		TrafficMatch: &javagen.TrafficMatch{Mode: "header", Name: "User-Agent", Value: "NewTok"},
 	}
-	changedGen, err := svc.GenerateScriptWithOptions(ctx, AdminActor(), site.ID, "", changedTokenOpts)
+	changedGen, err := svc.GenerateScriptWithRequest(ctx, AdminActor(), site.ID, GenerateScriptRequest{JavaOptions: changedTokenOpts})
 	if err != nil {
-		t.Fatalf("GenerateScriptWithOptions(changed token): %v", err)
+		t.Fatalf("GenerateScriptWithRequest(changed token): %v", err)
 	}
 	changedUA := changedGen.ConnectionPatch.SuggestedHeaders["User-Agent"]
 	if changedUA == existingUA || !strings.Contains(changedUA, "NewTok") {
@@ -455,9 +467,9 @@ func TestJavaGenPreservesExistingMatchingUserAgentOnExistingSite(t *testing.T) {
 		Value:    "ExactProfileUA/1.0",
 	}}
 	writeStubResp(explicitProfile)
-	profileGen, err := svc.GenerateScriptWithTrafficProfile(ctx, AdminActor(), site.ID, "", sameTokenOpts, &explicitProfile)
+	profileGen, err := svc.GenerateScriptWithRequest(ctx, AdminActor(), site.ID, GenerateScriptRequest{JavaOptions: sameTokenOpts, TrafficProfile: &explicitProfile})
 	if err != nil {
-		t.Fatalf("GenerateScriptWithTrafficProfile: %v", err)
+		t.Fatalf("GenerateScriptWithRequest: %v", err)
 	}
 	if got := profileGen.ConnectionPatch.SuggestedHeaders["User-Agent"]; got != "ExactProfileUA/1.0" {
 		t.Fatalf("expected explicit TrafficProfile exact match to win, got %q", got)
