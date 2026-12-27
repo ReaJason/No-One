@@ -703,6 +703,45 @@ func (s *Store) GetSiteWorkspacePreferences(ctx context.Context, siteID string) 
 	}, nil
 }
 
+// ListAllSiteConnectionPreferences loads the connection preferences block for
+// every site in a single query. Rows with missing, empty, or malformed
+// preferences_json are skipped so callers fall back to an empty
+// SiteConnectionPreferences without aborting the batch load.
+func (s *Store) ListAllSiteConnectionPreferences(ctx context.Context) (map[string]SiteConnectionPreferences, error) {
+	rows, err := s.db.QueryContext(
+		ctx,
+		`SELECT site_id, preferences_json FROM site_workspace_preferences`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	result := make(map[string]SiteConnectionPreferences)
+	for rows.Next() {
+		var siteID, rawJSON string
+		if err := rows.Scan(&siteID, &rawJSON); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(rawJSON) == "" {
+			continue
+		}
+		var payload struct {
+			Connection *SiteConnectionPreferences `json:"connection,omitempty"`
+		}
+		if err := json.Unmarshal([]byte(rawJSON), &payload); err != nil {
+			continue
+		}
+		if payload.Connection != nil {
+			result[siteID] = *payload.Connection
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 func (s *Store) PatchSiteWorkspacePreferences(
 	ctx context.Context,
 	siteID string,

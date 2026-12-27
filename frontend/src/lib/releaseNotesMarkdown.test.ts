@@ -9,9 +9,11 @@ import {
   splitTrailingVersion,
 } from './releaseNotesMarkdown.ts';
 
-test('formatDisplayVersion prefixes semver values with v and preserves dev labels', () => {
+test('formatDisplayVersion prefixes CalVer and legacy release versions with v and preserves dev labels', () => {
+  assert.equal(formatDisplayVersion('2026.12.0'), 'v2026.12.0');
+  assert.equal(formatDisplayVersion('v2026.12.0-rc.1'), 'v2026.12.0-rc.1');
+  assert.equal(formatDisplayVersion('2027.1.0'), 'v2027.1.0');
   assert.equal(formatDisplayVersion('0.1.0'), 'v0.1.0');
-  assert.equal(formatDisplayVersion('v0.2.0-rc.1'), 'v0.2.0-rc.1');
   assert.equal(formatDisplayVersion('dev'), 'dev');
   assert.equal(formatDisplayVersion(''), 'dev');
 });
@@ -67,9 +69,13 @@ test('parseInlineMarkdown handles formatting, safe links, and blocks unsafe link
 });
 
 test('splitTrailingVersion extracts trailing version tag from list items', () => {
-  assert.deepEqual(splitTrailingVersion('Improved NNEP/3.0 reconnect handling. v0.2.0'), {
+  assert.deepEqual(splitTrailingVersion('Improved NNEP/3.0 reconnect handling. v2026.12.0'), {
     body: 'Improved NNEP/3.0 reconnect handling.',
-    version: 'v0.2.0',
+    version: 'v2026.12.0',
+  });
+  assert.deepEqual(splitTrailingVersion('Added CalVer build tag support. v2027.1.0-rc.1+sha.abc'), {
+    body: 'Added CalVer build tag support.',
+    version: 'v2027.1.0-rc.1+sha.abc',
   });
   assert.deepEqual(splitTrailingVersion('Plain changelog line without trailing version.'), {
     body: 'Plain changelog line without trailing version.',

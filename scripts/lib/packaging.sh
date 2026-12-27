@@ -85,7 +85,7 @@ read_mygo_version() {
     ver="$(sed -nE 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$cfg" | head -n 1)"
   fi
   if [[ -z "$ver" ]]; then
-    ver="0.1.0"
+    ver="2026.12.0"
   fi
   printf '%s\n' "$ver"
 }
@@ -173,8 +173,86 @@ verify_windows_pe_icon() {
 
 validate_release_version() {
   local version="$1"
-  if [[ ! "$version" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
-    echo "Invalid version string: '$version' (expected leading digit followed by letters, digits, ., +, or -)" >&2
+  local re_ident='^[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*$'
+  local re_digits='^[0-9]+$'
+  local re_leading_zero='^0[0-9]+$'
+  local re_git_desc='^[0-9]+-g[0-9a-f]+'
+  local re_core='^([1-9][0-9]{3})\.([1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+
+  if [[ -z "$version" ]]; then
+    echo "Invalid CalVer release version: '' (expected YYYY.MM.MICRO, e.g. 2026.12.0 or 2026.12.0-rc.1)" >&2
+    return 1
+  fi
+  case "$version" in
+    v*|V*)
+      echo "Invalid CalVer release version: '$version' (must not include leading 'v'; expected YYYY.MM.MICRO, e.g. 2026.12.0)" >&2
+      return 1
+      ;;
+  esac
+
+  local core_and_pre="$version"
+  local build_meta=""
+  if [[ "$version" == *+* ]]; then
+    core_and_pre="${version%%+*}"
+    build_meta="${version#*+}"
+    if [[ -z "$build_meta" || ! "$build_meta" =~ $re_ident ]]; then
+      echo "Invalid CalVer release version: '$version' (invalid build metadata '+$build_meta')" >&2
+      return 1
+    fi
+    local build_lower
+    build_lower="$(printf '%s' "$build_meta" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$build_lower" == *dirty* ]]; then
+      echo "Invalid CalVer release version: '$version' (dirty build metadata is not allowed)" >&2
+      return 1
+    fi
+  fi
+
+  local core="$core_and_pre"
+  local pre=""
+  if [[ "$core_and_pre" == *-* ]]; then
+    core="${core_and_pre%%-*}"
+    pre="${core_and_pre#*-}"
+    if [[ -z "$pre" || ! "$pre" =~ $re_ident ]]; then
+      echo "Invalid CalVer release version: '$version' (invalid prerelease suffix '-$pre')" >&2
+      return 1
+    fi
+    local pre_lower
+    pre_lower="$(printf '%s' "$pre" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$pre_lower" == *dirty* || "$pre" =~ $re_git_desc ]]; then
+      echo "Invalid CalVer release version: '$version' (dirty or git-describe suffix is not allowed)" >&2
+      return 1
+    fi
+    local old_ifs="$IFS"
+    local id
+    IFS='.'
+    for id in $pre; do
+      if [[ "$id" =~ $re_digits && "$id" =~ $re_leading_zero ]]; then
+        IFS="$old_ifs"
+        echo "Invalid CalVer release version: '$version' (numeric prerelease identifier '$id' must not have leading zeros)" >&2
+        return 1
+      fi
+    done
+    IFS="$old_ifs"
+  fi
+
+  if [[ ! "$core" =~ $re_core ]]; then
+    echo "Invalid CalVer release version: '$version' (expected YYYY.MM.MICRO without leading zeros, e.g. 2026.12.0 or 2027.1.0)" >&2
+    return 1
+  fi
+
+  local year="${BASH_REMATCH[1]}"
+  local month="${BASH_REMATCH[2]}"
+  local micro="${BASH_REMATCH[3]}"
+  if (( 10#$year < 2026 || 10#$year > 9999 )); then
+    echo "Invalid CalVer release version: '$version' (year $year must be in 2026..9999)" >&2
+    return 1
+  fi
+  if (( ${#month} > 2 || 10#$month < 1 || 10#$month > 12 )); then
+    echo "Invalid CalVer release version: '$version' (month $month must be in 1..12 without leading zero)" >&2
+    return 1
+  fi
+  if (( ${#micro} > 5 || 10#$micro < 0 || 10#$micro > 65535 )); then
+    echo "Invalid CalVer release version: '$version' (micro $micro must be in 0..65535)" >&2
     return 1
   fi
 }

@@ -42,6 +42,17 @@ func javaExecutableName() string {
 	return "java"
 }
 
+func isJavaExecutableName(name string) bool {
+	return isJavaExecutableNameForOS(name, runtime.GOOS)
+}
+
+func isJavaExecutableNameForOS(name, goos string) bool {
+	if goos == "windows" {
+		return strings.EqualFold(name, "java.exe")
+	}
+	return name == "java"
+}
+
 func isRegularFile(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
@@ -57,10 +68,13 @@ func ResolveJavaExecutable(rawPath string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("java path %q is not accessible: %w", trimmed, err)
 	}
+	javaExe := javaExecutableName()
 	if !info.IsDir() {
+		if !isJavaExecutableName(filepath.Base(cleaned)) {
+			return "", fmt.Errorf("java path %q must point to a %s executable or JDK directory", trimmed, javaExe)
+		}
 		return cleaned, nil
 	}
-	javaExe := javaExecutableName()
 	candidates := []string{
 		filepath.Join(cleaned, "bin", javaExe),
 		filepath.Join(cleaned, "Contents", "Home", "bin", javaExe),
@@ -177,12 +191,14 @@ func ValidateJavaPath(ctx context.Context, rawPath string) (resolvedBin, version
 		if maj < minSupportedJavaMajor {
 			return "", "", 0, fmt.Errorf("java %s at %q is unsupported (JDK %d+ is required)", ver, resolvedBin, minSupportedJavaMajor)
 		}
-		if _, execMaj, execErr := probeJavaVersionExec(ctx, resolvedBin); execErr == nil && execMaj >= minSupportedJavaMajor {
-			return resolvedBin, ver, execMaj, nil
-		} else if execErr != nil && !isShebangScript(resolvedBin) {
+		execVer, execMaj, execErr := probeJavaVersionExec(ctx, resolvedBin)
+		if execErr != nil {
 			return "", "", 0, execErr
 		}
-		return resolvedBin, ver, maj, nil
+		if execMaj < minSupportedJavaMajor {
+			return "", "", 0, fmt.Errorf("java %s at %q is unsupported (JDK %d+ is required)", execVer, resolvedBin, minSupportedJavaMajor)
+		}
+		return resolvedBin, ver, execMaj, nil
 	}
 	ver, major, err := probeJavaVersionExec(ctx, resolvedBin)
 	if err != nil {

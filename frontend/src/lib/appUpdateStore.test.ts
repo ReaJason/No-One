@@ -12,7 +12,7 @@ import {
 test('applyServerUpdateStatus maps server progress, changelog notes, and target capabilities', () => {
   resetAppUpdateStoreForTest();
   applyServerUpdateStatus({
-    current_version: '0.1.0',
+    current_version: '2026.12.0',
     prerelease: false,
     released: true,
     channel: 'stable',
@@ -28,19 +28,19 @@ test('applyServerUpdateStatus maps server progress, changelog notes, and target 
     last_check: {
       checked_at: '2026-12-23T12:00:00Z',
       channel: 'stable',
-      current_version: '0.1.0',
-      latest_version: '0.2.0',
-      latest_tag: 'v0.2.0',
+      current_version: '2026.12.0',
+      latest_version: '2027.1.0',
+      latest_tag: 'v2027.1.0',
       prerelease: false,
       update_available: true,
-      release_url: 'https://github.com/ReaJason/No-One/releases/tag/v0.2.0',
+      release_url: 'https://github.com/ReaJason/No-One/releases/tag/v2027.1.0',
       notes: '### Features\n- Added update popover.',
       signature_checked: true,
       signed: true,
     },
     progress: {
       phase: 'available',
-      version: '0.2.0',
+      version: '2027.1.0',
       notes: '### Features\n- Added update popover.',
       manual: true,
     },
@@ -48,19 +48,19 @@ test('applyServerUpdateStatus maps server progress, changelog notes, and target 
 
   const st = getAppUpdateState();
   assert.equal(st.phase, 'available');
-  assert.equal(st.version, '0.2.0');
+  assert.equal(st.version, '2027.1.0');
   assert.equal(st.hasAvailableUpdate, true);
   assert.equal(st.signed, true);
   assert.equal(st.checkedAt, '2026-12-23T12:00:00Z');
   assert.equal(st.canSelfUpdate, true);
-  assert.equal(st.releaseUrl, 'https://github.com/ReaJason/No-One/releases/tag/v0.2.0');
+  assert.equal(st.releaseUrl, 'https://github.com/ReaJason/No-One/releases/tag/v2027.1.0');
   assert.equal(st.notes, '### Features\n- Added update popover.');
 });
 
 test('applyServerUpdateStatus derives download percent from byte counts and busy phases', () => {
   resetAppUpdateStoreForTest();
   applyServerUpdateStatus({
-    current_version: '0.1.0',
+    current_version: '2026.12.0',
     prerelease: false,
     released: true,
     channel: 'stable',
@@ -75,7 +75,7 @@ test('applyServerUpdateStatus derives download percent from byte counts and busy
     },
     progress: {
       phase: 'downloading',
-      version: '0.2.0',
+      version: '2027.1.0',
       downloaded_bytes: 50,
       total_bytes: 200,
       manual: true,
@@ -90,7 +90,7 @@ test('applyServerUpdateStatus derives download percent from byte counts and busy
   assert.equal(isUpdatePhaseBusy(st.phase), true);
 
   applyServerUpdateStatus({
-    current_version: '0.1.0',
+    current_version: '2026.12.0',
     prerelease: false,
     released: true,
     channel: 'stable',
@@ -106,19 +106,19 @@ test('applyServerUpdateStatus derives download percent from byte counts and busy
     last_check: {
       checked_at: '2026-12-23T12:00:00Z',
       channel: 'stable',
-      current_version: '0.1.0',
-      latest_version: '0.2.0',
-      latest_tag: 'v0.2.0',
+      current_version: '2026.12.0',
+      latest_version: '2027.1.0',
+      latest_tag: 'v2027.1.0',
       prerelease: false,
       update_available: true,
-      release_url: 'https://github.com/ReaJason/No-One/releases/tag/v0.2.0',
+      release_url: 'https://github.com/ReaJason/No-One/releases/tag/v2027.1.0',
       notes: '### Features\n- Retryable error.',
       signature_checked: true,
       signed: true,
     },
     progress: {
       phase: 'error',
-      version: '0.2.0',
+      version: '2027.1.0',
       error: 'network reset',
       manual: true,
     },
@@ -126,7 +126,7 @@ test('applyServerUpdateStatus derives download percent from byte counts and busy
   const errSt = getAppUpdateState();
   assert.equal(errSt.phase, 'error');
   assert.equal(errSt.hasAvailableUpdate, true);
-  assert.equal(errSt.version, '0.2.0');
+  assert.equal(errSt.version, '2027.1.0');
   assert.equal(errSt.error, 'network reset');
   resetAppUpdateStoreForTest();
 });
@@ -137,7 +137,7 @@ test('restartAppUpdate returns ok=false when not ready and aborts when beforeRes
   assert.equal(idleRes.ok, false);
 
   applyServerUpdateStatus({
-    current_version: '0.1.0',
+    current_version: '2026.12.0',
     prerelease: false,
     released: true,
     channel: 'stable',
@@ -152,7 +152,7 @@ test('restartAppUpdate returns ok=false when not ready and aborts when beforeRes
     },
     progress: {
       phase: 'ready',
-      version: '0.2.0',
+      version: '2027.1.0',
       percent: 100,
     },
   });

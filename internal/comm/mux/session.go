@@ -58,7 +58,7 @@ type QueuedFrameTransport interface {
 // QueuedSlabTransport is optionally implemented by pipelined transports that retain
 // outbound envelope.Slab buffers until network write completion without copying wire bytes.
 type QueuedSlabTransport interface {
-	EnqueueSlabFrame(ctx context.Context, slab *envelope.Slab, wire []byte) (<-chan error, error)
+	EnqueueSlabFrame(ctx context.Context, slab *envelope.Slab, wire []byte, needAck bool) (<-chan error, error)
 }
 
 // CoalescingFrameTransport is optionally implemented by transports (such as WebSocket)
@@ -1145,7 +1145,7 @@ func (s *Session) writeEncodedFrame(mode, flags uint8, streamID uint32, payload 
 
 	if activeSlab != nil {
 		if qst, ok := s.transport.(QueuedSlabTransport); ok {
-			doneCh, enqErr := qst.EnqueueSlabFrame(s.ctx, activeSlab, wire)
+			doneCh, enqErr := qst.EnqueueSlabFrame(s.ctx, activeSlab, wire, waitAck)
 			if enqErr != nil {
 				return enqErr
 			}
