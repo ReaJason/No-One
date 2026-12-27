@@ -93,6 +93,7 @@ export const KeyValueList: React.FC<KeyValueListProps> = ({
             </InputGroupAddon>
             <InputGroupInput
               ref={searchInputRef}
+              aria-label={t('diag.filter_placeholder')}
               placeholder={t('diag.filter_placeholder')}
               value={query}
               onChange={(e) => setQuery(e.target.value)}

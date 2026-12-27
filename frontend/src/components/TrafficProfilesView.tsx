@@ -1085,154 +1085,152 @@ export const TrafficProfilesView: React.FC<Props> = ({
                   className="flex shrink-0 flex-col gap-2 border-b border-border/70 pb-3"
                   data-testid="tp-detail-header"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <TruncatedTooltip
-                        as="h3"
-                        className="font-heading text-sm font-semibold text-foreground"
-                        content={selectedProfile.name}
-                      >
-                        {selectedProfile.name}
-                      </TruncatedTooltip>
-                      <Badge variant={selectedProfile.builtin ? 'secondary' : 'info'}>
-                        {selectedProfile.builtin ? t('tp.builtin_badge') : t('tp.custom_badge')}
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <TruncatedTooltip
+                      as="h3"
+                      className="font-heading text-sm font-semibold text-foreground"
+                      content={selectedProfile.name}
+                    >
+                      {selectedProfile.name}
+                    </TruncatedTooltip>
+                    <Badge variant={selectedProfile.builtin ? 'secondary' : 'info'}>
+                      {selectedProfile.builtin ? t('tp.builtin_badge') : t('tp.custom_badge')}
+                    </Badge>
+                    {isSelectedInUse && (
+                      <Badge variant="warning" data-testid="tp-in-use-badge">
+                        {t('tp.in_use_badge', { count: selectedRefCount })}
                       </Badge>
-                      {isSelectedInUse && (
-                        <Badge variant="warning" data-testid="tp-in-use-badge">
-                          {t('tp.in_use_badge', { count: selectedRefCount })}
-                        </Badge>
-                      )}
-                      {isCustomDirty && <Badge variant="warning">{t('tp.unsaved_badge')}</Badge>}
-                      {selectedProfile.hash && (
-                        <TooltipLabel
-                          content={`${selectedProfile.hash} · ${t('common.click_to_copy')}`}
-                          touchBehavior="tap"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!selectedProfile.hash) return;
-                              void copyText(selectedProfile.hash).then((ok) => {
-                                if (ok) {
-                                  pushToast(
-                                    t('common.copied_item', { label: t('tp.script_hash_label') }),
-                                    'success'
-                                  );
-                                }
-                              });
-                            }}
-                            className="shrink-0 cursor-pointer rounded-sm font-mono text-2xs text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50"
-                          >
-                            #{shortContractHash(selectedProfile.hash)}
-                          </button>
-                        </TooltipLabel>
-                      )}
-                    </div>
-
-                    <div className="flex shrink-0 flex-wrap items-center gap-2">
-                      {!selectedProfile.builtin && (
-                        <DisabledTooltipWrapper
-                          reason={
-                            isSelectedInUse
-                              ? t('tp.in_use_locked_tooltip', { count: selectedRefCount })
-                              : undefined
-                          }
-                        >
-                          <Button
-                            size="sm"
-                            data-testid="tp-library-save-btn"
-                            disabled={
-                              isSelectedInUse ||
-                              savingAction === 'save-custom' ||
-                              hasEditorValidationError ||
-                              !editName.trim()
-                            }
-                            onClick={handleSaveCustomChanges}
-                          >
-                            {showSavingSpinner === 'save-custom' && (
-                              <Spinner data-icon="inline-start" />
-                            )}
-                            {t('tp.save_changes')}
-                          </Button>
-                        </DisabledTooltipWrapper>
-                      )}
-                      <Button
-                        size="sm"
-                        variant={isSelectedReadOnly ? 'default' : 'outline'}
-                        data-testid="tp-library-preview-btn"
-                        disabled={previewLoading || hasEditorValidationError}
-                        onClick={handlePreview}
+                    )}
+                    {isCustomDirty && <Badge variant="warning">{t('tp.unsaved_badge')}</Badge>}
+                    {selectedProfile.hash && (
+                      <TooltipLabel
+                        content={`${selectedProfile.hash} · ${t('common.click_to_copy')}`}
+                        touchBehavior="tap"
                       >
-                        {showPreviewSpinner ? (
-                          <Spinner data-icon="inline-start" />
-                        ) : (
-                          <HugeiconsIcon
-                            icon={RefreshIcon}
-                            strokeWidth={2}
-                            data-icon="inline-start"
-                          />
-                        )}
-                        {t('tp.task_trial_run')}
-                      </Button>
-                      {onOpenGenerator && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!selectedProfile.hash) return;
+                            void copyText(selectedProfile.hash).then((ok) => {
+                              if (ok) {
+                                pushToast(
+                                  t('common.copied_item', { label: t('tp.script_hash_label') }),
+                                  'success'
+                                );
+                              }
+                            });
+                          }}
+                          className="shrink-0 cursor-pointer rounded-sm font-mono text-2xs text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50"
+                        >
+                          #{shortContractHash(selectedProfile.hash)}
+                        </button>
+                      </TooltipLabel>
+                    )}
+                  </div>
+
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    {!selectedProfile.builtin && (
+                      <DisabledTooltipWrapper
+                        reason={
+                          isSelectedInUse
+                            ? t('tp.in_use_locked_tooltip', { count: selectedRefCount })
+                            : undefined
+                        }
+                      >
                         <Button
                           size="sm"
-                          variant="outline"
-                          data-testid="tp-open-generator-btn"
-                          onClick={() => onOpenGenerator(selectedProfile.id)}
+                          data-testid="tp-library-save-btn"
+                          disabled={
+                            isSelectedInUse ||
+                            savingAction === 'save-custom' ||
+                            hasEditorValidationError ||
+                            !editName.trim()
+                          }
+                          onClick={handleSaveCustomChanges}
+                        >
+                          {showSavingSpinner === 'save-custom' && (
+                            <Spinner data-icon="inline-start" />
+                          )}
+                          {t('tp.save_changes')}
+                        </Button>
+                      </DisabledTooltipWrapper>
+                    )}
+                    <Button
+                      size="sm"
+                      variant={isSelectedReadOnly ? 'default' : 'outline'}
+                      data-testid="tp-library-preview-btn"
+                      disabled={previewLoading || hasEditorValidationError}
+                      onClick={handlePreview}
+                    >
+                      {showPreviewSpinner ? (
+                        <Spinner data-icon="inline-start" />
+                      ) : (
+                        <HugeiconsIcon
+                          icon={RefreshIcon}
+                          strokeWidth={2}
+                          data-icon="inline-start"
+                        />
+                      )}
+                      {t('tp.task_trial_run')}
+                    </Button>
+                    {onOpenGenerator && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        data-testid="tp-open-generator-btn"
+                        onClick={() => onOpenGenerator(selectedProfile.id)}
+                      >
+                        <HugeiconsIcon
+                          icon={TestTube01Icon}
+                          strokeWidth={2}
+                          data-icon="inline-start"
+                        />
+                        {t('tp.open_generator')}
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      data-testid="tp-library-clone-btn"
+                      onClick={() => openCloneDialog(parsedEditingProfile || selectedProfile)}
+                    >
+                      <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
+                      {t('common.clone')}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      data-testid="tp-library-export-btn"
+                      disabled={hasEditorValidationError}
+                      onClick={() => void handleCopyProfileJSON()}
+                    >
+                      <HugeiconsIcon icon={CodeIcon} strokeWidth={2} data-icon="inline-start" />
+                      {t('tp.export_json')}
+                    </Button>
+                    {!selectedProfile.builtin && (
+                      <DisabledTooltipWrapper
+                        reason={
+                          isSelectedInUse
+                            ? t('tp.in_use_locked_tooltip', { count: selectedRefCount })
+                            : undefined
+                        }
+                      >
+                        <Button
+                          size="sm"
+                          variant="destructive-ghost"
+                          data-testid="tp-library-delete-btn"
+                          disabled={isSelectedInUse || deleting}
+                          onClick={() => setDeleteTarget(selectedProfile)}
                         >
                           <HugeiconsIcon
-                            icon={TestTube01Icon}
+                            icon={Delete02Icon}
                             strokeWidth={2}
                             data-icon="inline-start"
                           />
-                          {t('tp.open_generator')}
+                          {t('common.delete')}
                         </Button>
-                      )}
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        data-testid="tp-library-clone-btn"
-                        onClick={() => openCloneDialog(parsedEditingProfile || selectedProfile)}
-                      >
-                        <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
-                        {t('common.clone')}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        data-testid="tp-library-export-btn"
-                        disabled={hasEditorValidationError}
-                        onClick={() => void handleCopyProfileJSON()}
-                      >
-                        <HugeiconsIcon icon={CodeIcon} strokeWidth={2} data-icon="inline-start" />
-                        {t('tp.export_json')}
-                      </Button>
-                      {!selectedProfile.builtin && (
-                        <DisabledTooltipWrapper
-                          reason={
-                            isSelectedInUse
-                              ? t('tp.in_use_locked_tooltip', { count: selectedRefCount })
-                              : undefined
-                          }
-                        >
-                          <Button
-                            size="sm"
-                            variant="destructive-ghost"
-                            data-testid="tp-library-delete-btn"
-                            disabled={isSelectedInUse || deleting}
-                            onClick={() => setDeleteTarget(selectedProfile)}
-                          >
-                            <HugeiconsIcon
-                              icon={Delete02Icon}
-                              strokeWidth={2}
-                              data-icon="inline-start"
-                            />
-                            {t('common.delete')}
-                          </Button>
-                        </DisabledTooltipWrapper>
-                      )}
-                    </div>
+                      </DisabledTooltipWrapper>
+                    )}
                   </div>
 
                   {error && (
@@ -1339,23 +1337,25 @@ export const TrafficProfilesView: React.FC<Props> = ({
                           onChange={(e) => setEditPassword(e.target.value)}
                         />
                       </Field>
-                      <Button
-                        type="button"
-                        size="sm"
-                        data-testid="tp-save-password-btn"
-                        disabled={
-                          isSelectedInUse ||
-                          savingAction !== 'none' ||
-                          !editPassword.trim() ||
-                          editPassword.trim() === (selectedProfile.password || '')
-                        }
-                        onClick={() => void handleSavePassword()}
-                      >
-                        {showSavingSpinner === 'save-password' && (
-                          <Spinner data-icon="inline-start" />
-                        )}
-                        {t('tp.password_save')}
-                      </Button>
+                      {selectedProfile.builtin && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          data-testid="tp-save-password-btn"
+                          disabled={
+                            isSelectedInUse ||
+                            savingAction !== 'none' ||
+                            !editPassword.trim() ||
+                            editPassword.trim() === (selectedProfile.password || '')
+                          }
+                          onClick={() => void handleSavePassword()}
+                        >
+                          {showSavingSpinner === 'save-password' && (
+                            <Spinner data-icon="inline-start" />
+                          )}
+                          {t('tp.password_save')}
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         size="sm"

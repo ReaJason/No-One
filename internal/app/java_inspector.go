@@ -963,6 +963,108 @@ func (s *Service) collectInnerClassesForDecompile(
 	return classInputs, innerClassNames
 }
 
+type javaInspectorClassSession struct {
+	authScope      *store.ActivityAuthScope
+	trace          *pluginRunTrace
+	execStart      time.Time
+	call           *remotePluginCall
+	failAndPersist func(siteObj *store.Site, started time.Time, err error) (*JavaInspectorEnvelope, error)
+}
+
+func (s *Service) prepareJavaInspectorClassAction(
+	ctx context.Context,
+	actor Actor,
+	actName string,
+	siteID string,
+	action string,
+	className string,
+	req any,
+	prepareData map[string]any,
+) (*javaInspectorClassSession, *JavaInspectorEnvelope, error) {
+	actionLabel := "Java Inspector classes." + action
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeJavaInspectorRead, nil)
+	trace := newPluginRunTrace()
+	trace.add("prepare", "info", "Preparing "+actionLabel, prepareData)
+
+	preSite, preErr := s.store.GetSite(ctx, siteID)
+	if preErr != nil {
+		s.logActivityWithDetails(ctx, actor, actName, siteID, className, "deny", errorCodeOf(preErr), &store.ActivityDetails{
+			Summary:    actionLabel + " site lookup failed",
+			Params:     map[string]any{"panel": javainspector.PanelClasses, "action": action, "request": req},
+			TargetPath: className,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(preErr),
+		})
+		return nil, nil, preErr
+	}
+	if !strings.EqualFold(preSite.Runtime, "java") {
+		uErr := &javainspector.Error{
+			Code:    "unsupported_runtime",
+			Message: fmt.Sprintf("java.inspector is only available for java sites (got %q)", preSite.Runtime),
+		}
+		s.logActivityWithDetails(ctx, actor, actName, preSite.ID, className, "deny", uErr.Code, &store.ActivityDetails{
+			Summary:   actionLabel + " rejected for non-Java site",
+			Params:    map[string]any{"panel": javainspector.PanelClasses, "action": action, "runtime": preSite.Runtime},
+			AuthScope: authScope,
+			Result:    errorResultDetails(uErr),
+		})
+		return nil, nil, uErr
+	}
+
+	failAndPersist := func(siteObj *store.Site, started time.Time, err error) (*JavaInspectorEnvelope, error) {
+		errCode := errorCodeOf(err)
+		errMsg := err.Error()
+		var errData any
+		if je, ok := errors.AsType[*javainspector.Error](err); ok {
+			errMsg = je.Message
+			if len(je.Details) > 0 {
+				errData = je.Details
+			}
+		}
+		trace.add("error", "error", actionLabel+" failed", map[string]any{"error_code": errCode, "error_message": errMsg})
+		env := &JavaInspectorEnvelope{
+			Panel:        javainspector.PanelClasses,
+			Action:       action,
+			PluginID:     javainspector.PluginID,
+			LayerID:      javainspector.InternalClassesID,
+			PluginVer:    javainspector.PluginVer,
+			RunID:        trace.runID,
+			Status:       "error",
+			StartedAt:    trace.startedAtText(),
+			FinishedAt:   trace.finishedAtText(),
+			DurationMS:   time.Since(started).Milliseconds(),
+			ErrorCode:    errCode,
+			ErrorMessage: errMsg,
+			Data:         errData,
+			Logs:         trace.logs(),
+		}
+		s.persistJavaInspectorHistory(siteObj.ID, env, className, req)
+		s.logActivityWithDetails(ctx, actor, actName, siteObj.ID, className, "allow", errCode, &store.ActivityDetails{
+			Summary:    actionLabel + " failed",
+			Params:     map[string]any{"panel": javainspector.PanelClasses, "action": action, "request": req},
+			TargetPath: className,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+		})
+		return env, err
+	}
+
+	execStart := time.Now()
+	callTimeout := max(s.fileTimeout, 60*time.Second)
+	call, err := s.newRemotePluginClient(ctx, siteID, callTimeout)
+	if err != nil {
+		env, ferr := failAndPersist(preSite, execStart, err)
+		return nil, env, ferr
+	}
+	return &javaInspectorClassSession{
+		authScope:      authScope,
+		trace:          trace,
+		execStart:      execStart,
+		call:           call,
+		failAndPersist: failAndPersist,
+	}, nil, nil
+}
+
 func (s *Service) DecompileJavaClass(ctx context.Context, actor Actor, siteID string, req javainspector.ClassesDecompileRequest) (*JavaInspectorEnvelope, error) {
 	actName := s.inspectorActivityName(actor, "java.inspector.classes", "mcp.search_java_classes")
 	className := strings.TrimSpace(req.ClassName)
@@ -989,86 +1091,18 @@ func (s *Service) DecompileJavaClass(ctx context.Context, actor Actor, siteID st
 		maxBytes = decompilePrimaryMaxBytesDefault
 	}
 
-	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeJavaInspectorRead, nil)
-	trace := newPluginRunTrace()
-	trace.add("prepare", "info", "Preparing Java Inspector classes.decompile", map[string]any{
+	prep, errEnv, err := s.prepareJavaInspectorClassAction(ctx, actor, actName, siteID, "decompile", className, req, map[string]any{
 		"class_name":      className,
 		"loader_id":       strings.TrimSpace(req.LoaderID),
 		"bytecode_source": bcSource,
 		"max_bytes":       maxBytes,
 	})
-
-	preSite, preErr := s.store.GetSite(ctx, siteID)
-	if preErr != nil {
-		s.logActivityWithDetails(ctx, actor, actName, siteID, className, "deny", errorCodeOf(preErr), &store.ActivityDetails{
-			Summary:    "Java Inspector classes.decompile site lookup failed",
-			Params:     map[string]any{"panel": javainspector.PanelClasses, "action": "decompile", "request": req},
-			TargetPath: className,
-			AuthScope:  authScope,
-			Result:     errorResultDetails(preErr),
-		})
-		return nil, preErr
-	}
-	if !strings.EqualFold(preSite.Runtime, "java") {
-		uErr := &javainspector.Error{
-			Code:    "unsupported_runtime",
-			Message: fmt.Sprintf("java.inspector is only available for java sites (got %q)", preSite.Runtime),
-		}
-		s.logActivityWithDetails(ctx, actor, actName, preSite.ID, className, "deny", uErr.Code, &store.ActivityDetails{
-			Summary:   "Java Inspector classes.decompile rejected for non-Java site",
-			Params:    map[string]any{"panel": javainspector.PanelClasses, "action": "decompile", "runtime": preSite.Runtime},
-			AuthScope: authScope,
-			Result:    errorResultDetails(uErr),
-		})
-		return nil, uErr
-	}
-
-	failAndPersist := func(siteObj *store.Site, started time.Time, err error) (*JavaInspectorEnvelope, error) {
-		errCode := errorCodeOf(err)
-		errMsg := err.Error()
-		var errData any
-		if je, ok := errors.AsType[*javainspector.Error](err); ok {
-			errMsg = je.Message
-			if len(je.Details) > 0 {
-				errData = je.Details
-			}
-		}
-		trace.add("error", "error", "Java Inspector classes.decompile failed", map[string]any{"error_code": errCode, "error_message": errMsg})
-		env := &JavaInspectorEnvelope{
-			Panel:        javainspector.PanelClasses,
-			Action:       "decompile",
-			PluginID:     javainspector.PluginID,
-			LayerID:      javainspector.InternalClassesID,
-			PluginVer:    javainspector.PluginVer,
-			RunID:        trace.runID,
-			Status:       "error",
-			StartedAt:    trace.startedAtText(),
-			FinishedAt:   trace.finishedAtText(),
-			DurationMS:   time.Since(started).Milliseconds(),
-			ErrorCode:    errCode,
-			ErrorMessage: errMsg,
-			Data:         errData,
-			Logs:         trace.logs(),
-		}
-		s.persistJavaInspectorHistory(siteObj.ID, env, className, req)
-		s.logActivityWithDetails(ctx, actor, actName, siteObj.ID, className, "allow", errCode, &store.ActivityDetails{
-			Summary:    "Java Inspector classes.decompile failed",
-			Params:     map[string]any{"panel": javainspector.PanelClasses, "action": "decompile", "request": req},
-			TargetPath: className,
-			AuthScope:  authScope,
-			Result:     errorResultDetails(err),
-		})
-		return env, err
-	}
-
-	execStart := time.Now()
-	callTimeout := max(s.fileTimeout, 60*time.Second)
-	call, err := s.newRemotePluginClient(ctx, siteID, callTimeout)
 	if err != nil {
-		return failAndPersist(preSite, execStart, err)
+		return errEnv, err
 	}
-	defer call.cancel()
-	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
+	defer prep.call.cancel()
+	authScope, trace, failAndPersist, execStart := prep.authScope, prep.trace, prep.failAndPersist, prep.execStart
+	reqCtx, site, keys, pc := prep.call.ctx, prep.call.site, prep.call.keys, prep.call.sess
 
 	trace.add("dispatch", "info", "Fetching primary class bytecode in chunks", map[string]any{
 		"class_name":      className,
@@ -1214,85 +1248,17 @@ func (s *Service) CompareJavaClassBytecode(ctx context.Context, actor Actor, sit
 		maxBytes = decompilePrimaryMaxBytesDefault
 	}
 
-	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeJavaInspectorRead, nil)
-	trace := newPluginRunTrace()
-	trace.add("prepare", "info", "Preparing Java Inspector classes.tamper_check", map[string]any{
+	prep, errEnv, err := s.prepareJavaInspectorClassAction(ctx, actor, actName, siteID, "tamper_check", className, req, map[string]any{
 		"class_name": className,
 		"loader_id":  strings.TrimSpace(req.LoaderID),
 		"max_bytes":  maxBytes,
 	})
-
-	preSite, preErr := s.store.GetSite(ctx, siteID)
-	if preErr != nil {
-		s.logActivityWithDetails(ctx, actor, actName, siteID, className, "deny", errorCodeOf(preErr), &store.ActivityDetails{
-			Summary:    "Java Inspector classes.tamper_check site lookup failed",
-			Params:     map[string]any{"panel": javainspector.PanelClasses, "action": "tamper_check", "request": req},
-			TargetPath: className,
-			AuthScope:  authScope,
-			Result:     errorResultDetails(preErr),
-		})
-		return nil, preErr
-	}
-	if !strings.EqualFold(preSite.Runtime, "java") {
-		uErr := &javainspector.Error{
-			Code:    "unsupported_runtime",
-			Message: fmt.Sprintf("java.inspector is only available for java sites (got %q)", preSite.Runtime),
-		}
-		s.logActivityWithDetails(ctx, actor, actName, preSite.ID, className, "deny", uErr.Code, &store.ActivityDetails{
-			Summary:   "Java Inspector classes.tamper_check rejected for non-Java site",
-			Params:    map[string]any{"panel": javainspector.PanelClasses, "action": "tamper_check", "runtime": preSite.Runtime},
-			AuthScope: authScope,
-			Result:    errorResultDetails(uErr),
-		})
-		return nil, uErr
-	}
-
-	failAndPersist := func(siteObj *store.Site, started time.Time, err error) (*JavaInspectorEnvelope, error) {
-		errCode := errorCodeOf(err)
-		errMsg := err.Error()
-		var errData any
-		if je, ok := errors.AsType[*javainspector.Error](err); ok {
-			errMsg = je.Message
-			if len(je.Details) > 0 {
-				errData = je.Details
-			}
-		}
-		trace.add("error", "error", "Java Inspector classes.tamper_check failed", map[string]any{"error_code": errCode, "error_message": errMsg})
-		env := &JavaInspectorEnvelope{
-			Panel:        javainspector.PanelClasses,
-			Action:       "tamper_check",
-			PluginID:     javainspector.PluginID,
-			LayerID:      javainspector.InternalClassesID,
-			PluginVer:    javainspector.PluginVer,
-			RunID:        trace.runID,
-			Status:       "error",
-			StartedAt:    trace.startedAtText(),
-			FinishedAt:   trace.finishedAtText(),
-			DurationMS:   time.Since(started).Milliseconds(),
-			ErrorCode:    errCode,
-			ErrorMessage: errMsg,
-			Data:         errData,
-			Logs:         trace.logs(),
-		}
-		s.persistJavaInspectorHistory(siteObj.ID, env, className, req)
-		s.logActivityWithDetails(ctx, actor, actName, siteObj.ID, className, "allow", errCode, &store.ActivityDetails{
-			Summary:    "Java Inspector classes.tamper_check failed",
-			Params:     map[string]any{"panel": javainspector.PanelClasses, "action": "tamper_check", "request": req},
-			TargetPath: className,
-			AuthScope:  authScope,
-			Result:     errorResultDetails(err),
-		})
-		return env, err
-	}
-
-	execStart := time.Now()
-	callTimeout := max(s.fileTimeout, 60*time.Second)
-	call, err := s.newRemotePluginClient(ctx, siteID, callTimeout)
 	if err != nil {
-		return failAndPersist(preSite, execStart, err)
+		return errEnv, err
 	}
-	defer call.cancel()
-	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
+	defer prep.call.cancel()
+	authScope, trace, failAndPersist, execStart := prep.authScope, prep.trace, prep.failAndPersist, prep.execStart
+	reqCtx, site, keys, pc := prep.call.ctx, prep.call.site, prep.call.keys, prep.call.sess
 
 	checkArgs, err := javainspector.EncodeClassesTamperCheckArgs(req)
 	if err != nil {

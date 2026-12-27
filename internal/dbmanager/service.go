@@ -1675,6 +1675,40 @@ func (m *Manager) evictAndBestEffortClose(ctx context.Context, siteCtx *SiteCont
 	}
 }
 
+func planRequiresParameterizedExec(family string, plan []PlannedMutation) bool {
+	for _, pm := range plan {
+		for _, bp := range pm.Params {
+			switch bp.Kind {
+			case "binary", "date", "time", "timestamp", "timestamp_tz":
+				return true
+			case "text":
+				if family != FamilyMySQL {
+					if s, ok := bp.Value.(string); ok && strings.IndexByte(s, 0) >= 0 {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func batchSQLBytes(stmts []string) int {
+	total := 0
+	for _, s := range stmts {
+		total += len(s)
+	}
+	return total
+}
+
+func buildStatementBounds(plan []PlannedMutation) []AffBounds {
+	bounds := make([]AffBounds, len(plan))
+	for i, pm := range plan {
+		bounds[i] = AffBounds{MinAff: pm.MinAff, MaxAff: pm.MaxAff}
+	}
+	return bounds
+}
+
 func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Connection, req MutateRequest) (*MutateResult, error) {
 	if strings.TrimSpace(req.Table) == "" && len(req.Operations) > 0 {
 		req.Table = strings.TrimSpace(req.Operations[0].Table)
@@ -1726,12 +1760,91 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 		return nil, NewError(CodeReadOnlyViolation, "read-only session does not permit row mutations")
 	}
 
-	// Stateful session: run parameterized statements inside a transaction (or savepoint when already in an active tx).
+	// Stateful session: batch multi-row mutations into one atomic exec RPC when eligible;
+	// otherwise fall back to parameterized statements inside a transaction (or savepoint).
 	if sess != nil && sess.Mode == "stateful" {
 		if sess.Transaction == "failed" {
 			return nil, NewError(CodeTransactionStateError, "current transaction is aborted; roll back the transaction before applying mutations")
 		}
 		family, _, _ = m.resolveConnectionFamily(conn, sess)
+
+		if len(plan) > 1 && !planRequiresParameterizedExec(family, plan) && batchSQLBytes(previewSQLs) <= MaxBatchSQLBytes {
+			batchParams := ActionParams{
+				Action:          "exec",
+				SID:             sess.RemoteSID,
+				Statements:      previewSQLs,
+				StatementBounds: buildStatementBounds(plan),
+				Atomic:          true,
+				TimeoutMS:       req.TimeoutMS,
+			}
+			if EnforceCarrierBudget(BuildPluginArgs(batchParams), siteCtx.TrafficProfile, siteCtx.StreamUpgraded) == nil {
+				decoded, _, execErr := m.invokePlugin(ctx, siteCtx, batchParams, true, sess)
+				if execErr == nil {
+					var totalAff int64
+					var results []StatementResult
+					if decoded != nil && decoded.Result != nil {
+						totalAff = decoded.Result.AffectedRows
+						results = decoded.Result.Results
+						if totalAff == 0 && len(results) > 0 {
+							for _, r := range results {
+								totalAff += r.AffectedRows
+							}
+						}
+						for i := range results {
+							if results[i].SQL == "" && results[i].Index >= 0 && results[i].Index < len(previewSQLs) {
+								results[i].SQL = previewSQLs[results[i].Index]
+							}
+						}
+						m.syncSessionFromResult(sess, conn, decoded.Result)
+					}
+					elapsed := time.Since(started).Milliseconds()
+					m.recordQueryHistory(siteCtx.SiteID, conn, strings.Join(previewSQLs, ";\n"), "update", &QueryResult{
+						Kind:         "update",
+						AffectedRows: totalAff,
+						ElapsedMS:    elapsed,
+					}, nil, elapsed)
+
+					return &MutateResult{
+						OK:           true,
+						AffectedRows: totalAff,
+						Applied:      len(plan),
+						ElapsedMS:    elapsed,
+						PreviewSQL:   previewSQLs,
+						Results:      results,
+					}, nil
+				}
+				dbErr, ok := errors.AsType[*Error](execErr)
+				if !ok || sess.Transaction != "active" || dbErr.Code != CodeCapabilityUnsupported {
+					if !ok {
+						dbErr = NewError(CodeExecFailed, execErr.Error())
+					}
+					if sess.Transaction == "active" && dbErr.Code == CodeTransactionStateError {
+						m.mu.Lock()
+						if live := m.sessions[sess.SessionID]; live != nil && live.Transaction == "active" {
+							live.Transaction = "failed"
+						}
+						m.mu.Unlock()
+					}
+					elapsed := time.Since(started).Milliseconds()
+					m.recordQueryHistory(siteCtx.SiteID, conn, strings.Join(previewSQLs, ";\n"), "update", nil, dbErr, elapsed)
+					return &MutateResult{
+						OK:           false,
+						AffectedRows: 0,
+						Applied:      0,
+						FailedIndex:  dbErr.FailedIndex,
+						ErrorCode:    dbErr.Code,
+						ErrorMessage: dbErr.Message,
+						SQLState:     dbErr.SQLState,
+						VendorCode:   dbErr.VendorCode,
+						ElapsedMS:    elapsed,
+						PreviewSQL:   previewSQLs,
+					}, dbErr
+				}
+				// Remote plugin cannot create a savepoint via driver API; fall through to
+				// explicit SQL savepoint + sequential parameterized execution.
+			}
+		}
+
 		startedTx := false
 		usedSavepoint := false
 		const spName = "sp_mut_batch"
@@ -1914,15 +2027,11 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 			TimeoutMS: req.TimeoutMS,
 		}, true, nil)
 	} else {
-		bounds := make([]AffBounds, len(plan))
-		for i, pm := range plan {
-			bounds[i] = AffBounds{MinAff: pm.MinAff, MaxAff: pm.MaxAff}
-		}
 		decoded, _, err = m.invokePlugin(ctx, siteCtx, ActionParams{
 			Action:          "exec",
 			ConnSpec:        spec,
 			Statements:      previewSQLs,
-			StatementBounds: bounds,
+			StatementBounds: buildStatementBounds(plan),
 			Atomic:          true,
 			TimeoutMS:       req.TimeoutMS,
 		}, true, nil)

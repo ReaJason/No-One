@@ -15,7 +15,7 @@ import {
   StopIcon,
 } from '@hugeicons/core-free-icons';
 
-import { api, classifyError, formatErrorHint } from '@/api';
+import { api, classifyError, formatErrorHint, formatErrorInline } from '@/api';
 import { formatBytes } from '@/components/diagnostics/formatters';
 import { EmptyState } from '@/components/empty/EmptyState';
 import { FailedState } from '@/components/empty/FailedState';
@@ -794,8 +794,13 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                 {proxy.last_error && (
                   <Alert variant="destructive">
                     <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-                    <AlertDescription className="font-mono text-xs">
-                      {proxy.last_error}
+                    <AlertDescription className="flex flex-col gap-1 text-xs">
+                      <span className="font-medium">
+                        {formatErrorInline(classifyError(proxy.last_error, locale), locale)}
+                      </span>
+                      <span className="font-mono text-2xs wrap-anywhere opacity-90 select-text">
+                        {proxy.last_error}
+                      </span>
                     </AlertDescription>
                   </Alert>
                 )}

@@ -22,6 +22,12 @@ import {
   type ActivityFilterState,
 } from '@/components/audit/ActivityFiltersBar';
 import {
+  formatAuditActionLabel,
+  formatAuditActorLabel,
+  formatAuditDecisionLabel,
+  formatAuditResultCodeLabel,
+} from '@/components/audit/auditLabels';
+import {
   isHighRiskActivity,
   mergeAuditActions,
   resolveTimeRangeBounds,
@@ -292,7 +298,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
           subtitle={t('local.audit_log_subtitle')}
           badges={
             <Badge variant="secondary" className="font-mono text-2xs tabular-nums">
-              {total} {t('common.total')}
+              {t('common.total_count', { count: total })}
             </Badge>
           }
           actions={
@@ -479,6 +485,10 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                 {activity.map((a) => {
                   const siteName = a.target_site_id ? siteNameById[a.target_site_id] : undefined;
                   const highRisk = isHighRiskActivity(a);
+                  const actorLabel = formatAuditActorLabel(a.actor_type, t);
+                  const actionLabel = formatAuditActionLabel(a.action, t);
+                  const decisionLabel = formatAuditDecisionLabel(a.decision, t);
+                  const resultLabel = formatAuditResultCodeLabel(a.result_code, t);
                   return (
                     <TableRow
                       key={a.id}
@@ -502,17 +512,24 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                         </TooltipLabel>
                       </TableCell>
                       <TableCell>
-                        <div className="flex flex-col gap-1 font-mono text-xs">
-                          <span className="text-foreground">{a.actor_type}</span>
+                        <div className="flex flex-col gap-1 text-xs">
+                          <span className="font-medium text-foreground">{actorLabel}</span>
+                          {actorLabel !== a.actor_type && (
+                            <span className="font-mono text-2xs text-muted-foreground">
+                              {a.actor_type}
+                            </span>
+                          )}
                           {a.client_id && (
-                            <span className="text-2xs text-muted-foreground">{a.client_id}</span>
+                            <span className="font-mono text-2xs text-muted-foreground">
+                              {a.client_id}
+                            </span>
                           )}
                         </div>
                       </TableCell>
                       <TableCell>
                         <div className="flex flex-col gap-1">
-                          <div className="flex items-center gap-2 font-mono text-xs">
-                            <span>{a.action}</span>
+                          <div className="flex items-center gap-2 text-xs">
+                            <span className="font-medium text-foreground">{actionLabel}</span>
                             {highRisk && (
                               <Badge variant="destructive" className="h-4 gap-1 px-1 py-0 text-3xs">
                                 <HugeiconsIcon
@@ -524,6 +541,11 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                               </Badge>
                             )}
                           </div>
+                          {actionLabel !== a.action && (
+                            <span className="font-mono text-2xs text-muted-foreground">
+                              {a.action}
+                            </span>
+                          )}
                           {a.details?.summary && (
                             <span className="max-w-72 truncate text-2xs text-muted-foreground">
                               {a.details.summary}
@@ -544,16 +566,23 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                         )}
                       </TableCell>
                       <TableCell>
-                        <div className="flex items-center gap-2 font-mono text-xs">
-                          <span
-                            className={cn(
-                              'font-medium',
-                              a.decision === 'allow' ? 'text-status-ok' : 'text-destructive'
-                            )}
-                          >
-                            {a.decision}
-                          </span>
-                          <span className="text-muted-foreground">{a.result_code}</span>
+                        <div className="flex flex-col gap-1 text-xs">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={cn(
+                                'font-medium',
+                                a.decision === 'allow' ? 'text-status-ok' : 'text-destructive'
+                              )}
+                            >
+                              {decisionLabel}
+                            </span>
+                            <span className="text-muted-foreground">{resultLabel}</span>
+                          </div>
+                          {(decisionLabel !== a.decision || resultLabel !== a.result_code) && (
+                            <span className="font-mono text-2xs text-muted-foreground">
+                              {a.decision} · {a.result_code}
+                            </span>
+                          )}
                         </div>
                       </TableCell>
                       <TableCell className="font-mono text-2xs text-muted-foreground">
@@ -602,10 +631,18 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                     void loadActivity({ page: 1, pageSize: nextSize });
                   }}
                 >
-                  <NativeSelectOption value={20}>20 {t('common.per_page')}</NativeSelectOption>
-                  <NativeSelectOption value={50}>50 {t('common.per_page')}</NativeSelectOption>
-                  <NativeSelectOption value={100}>100 {t('common.per_page')}</NativeSelectOption>
-                  <NativeSelectOption value={200}>200 {t('common.per_page')}</NativeSelectOption>
+                  <NativeSelectOption value={20}>
+                    {t('common.per_page_count', { count: 20 })}
+                  </NativeSelectOption>
+                  <NativeSelectOption value={50}>
+                    {t('common.per_page_count', { count: 50 })}
+                  </NativeSelectOption>
+                  <NativeSelectOption value={100}>
+                    {t('common.per_page_count', { count: 100 })}
+                  </NativeSelectOption>
+                  <NativeSelectOption value={200}>
+                    {t('common.per_page_count', { count: 200 })}
+                  </NativeSelectOption>
                 </NativeSelect>
                 <div className="flex items-center gap-1">
                   <Button

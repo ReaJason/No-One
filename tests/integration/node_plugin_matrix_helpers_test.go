@@ -49,9 +49,9 @@ func runNodeMatrixFullPluginsSuite(
 		t.Fatalf("CreateSite(plugins): %v", err)
 	}
 
-	gen, err := env.svc.GenerateScriptWithProfile(ctx, actor, site.ID, "cjs")
+	gen, err := env.svc.GenerateScriptWithRequest(ctx, actor, site.ID, app.GenerateScriptRequest{Profile: "cjs"})
 	if err != nil {
-		t.Fatalf("GenerateScriptWithProfile(plugins): %v", err)
+		t.Fatalf("GenerateScriptWithRequest(plugins): %v", err)
 	}
 	ctr.deployMiddleware(t, ctx, nodeMatrixScriptFilename("plugins", "cjs"), gen.Content, "install", "cjs", nil)
 

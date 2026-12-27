@@ -542,6 +542,7 @@ export const PortScanResultsPanel: React.FC<Props> = ({
                       size="sm"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
+                      aria-label={t('portscan.filter_placeholder')}
                       placeholder={t('portscan.filter_placeholder')}
                       className="ps-8 text-xs"
                       data-testid="portscan-filter-input"

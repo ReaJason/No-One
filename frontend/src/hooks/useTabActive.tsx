@@ -53,7 +53,7 @@ export function TabActiveProvider({
     }
   }, [activeKey]);
 
-  return <TabActiveContext.Provider value={registry}>{children}</TabActiveContext.Provider>;
+  return <TabActiveContext value={registry}>{children}</TabActiveContext>;
 }
 
 /**
