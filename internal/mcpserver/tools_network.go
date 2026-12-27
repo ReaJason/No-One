@@ -191,6 +191,29 @@ func resolveMCPHTTPRepeaterRequest(args sendHTTPRequestArgs) httprepeater.SendRe
 	}
 }
 
+func (s *Server) verifyMCPProxyChain(ctx context.Context, actor app.Actor, toolName, siteID string) *mcp.CallToolResult {
+	st, err := s.app.GetSite(ctx, siteID)
+	if err != nil || st == nil {
+		return nil
+	}
+	proxySiteID := strings.TrimSpace(st.ProxySiteID)
+	if proxySiteID == "" {
+		return nil
+	}
+	if chainErr := s.app.VerifyMCPProxyChainPermission(ctx, proxySiteID); chainErr != nil {
+		code := "mcp_proxy_site_unauthorized"
+		var coded interface{ ErrorCode() string }
+		if errors.As(chainErr, &coded) {
+			if errCode := strings.TrimSpace(coded.ErrorCode()); errCode != "" {
+				code = errCode
+			}
+		}
+		s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp."+toolName, siteID, proxySiteID, code)
+		return errToolResult(chainErr)
+	}
+	return nil
+}
+
 func (s *Server) diagTools() []ToolSpec {
 	return []ToolSpec{
 		newToolSpec(
@@ -202,7 +225,11 @@ func (s *Server) diagTools() []ToolSpec {
 			func(ctx context.Context, req *mcp.CallToolRequest, args upgradeTransportArgs) (*mcp.CallToolResult, map[string]any, error) {
 				ctx, cleanup := withToolContext(ctx, req)
 				defer cleanup()
-				result, err := s.app.UpgradeSiteTransport(ctx, actorFromCtx(ctx), args.SiteID, args.Preferred)
+				actor := actorFromCtx(ctx)
+				if denied := s.verifyMCPProxyChain(ctx, actor, "upgrade_site_transport", args.SiteID); denied != nil {
+					return denied, nil, nil
+				}
+				result, err := s.app.UpgradeSiteTransport(ctx, actor, args.SiteID, args.Preferred)
 				if err != nil {
 					return mapToolError(err), nil, nil
 				}
@@ -223,7 +250,11 @@ func (s *Server) diagTools() []ToolSpec {
 			func(ctx context.Context, req *mcp.CallToolRequest, args siteIDArgs) (*mcp.CallToolResult, map[string]any, error) {
 				ctx, cleanup := withToolContext(ctx, req)
 				defer cleanup()
-				result, err := s.app.DowngradeSiteTransport(ctx, actorFromCtx(ctx), args.SiteID)
+				actor := actorFromCtx(ctx)
+				if denied := s.verifyMCPProxyChain(ctx, actor, "downgrade_site_transport", args.SiteID); denied != nil {
+					return denied, nil, nil
+				}
+				result, err := s.app.DowngradeSiteTransport(ctx, actor, args.SiteID)
 				if err != nil {
 					return mapToolError(err), nil, nil
 				}
@@ -245,6 +276,9 @@ func (s *Server) diagTools() []ToolSpec {
 				ctx, cleanup := withToolContext(ctx, req)
 				defer cleanup()
 				actor := actorFromCtx(ctx)
+				if denied := s.verifyMCPProxyChain(ctx, actor, "connect_site", args.SiteID); denied != nil {
+					return denied, nil, nil
+				}
 				res, err := s.app.ConnectSite(ctx, actor, args.SiteID)
 				if err != nil {
 					return mapToolError(err), nil, nil
@@ -280,10 +314,8 @@ func (s *Server) diagTools() []ToolSpec {
 				ctx, cleanup := withToolContext(ctx, req)
 				defer cleanup()
 				actor := actorFromCtx(ctx)
-				if st, getErr := s.app.GetSite(ctx, args.SiteID); getErr == nil && st != nil && strings.TrimSpace(st.ProxySiteID) != "" {
-					if chainErr := s.app.VerifyMCPProxyChainPermission(ctx, st.ProxySiteID); chainErr != nil {
-						return errToolResult(chainErr), nil, nil
-					}
+				if denied := s.verifyMCPProxyChain(ctx, actor, "check_connection", args.SiteID); denied != nil {
+					return denied, nil, nil
 				}
 				rt, err := s.app.CheckConnection(ctx, actor, args.SiteID)
 				if err != nil {

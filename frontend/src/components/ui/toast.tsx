@@ -61,8 +61,10 @@ interface ToastStoreState {
     tone: ToastTone;
     actionLabel?: string;
   } | null;
-  announcement: string;
-  announceSeq: number;
+  politeAnnouncement: string;
+  politeAnnounceSeq: number;
+  assertiveAnnouncement: string;
+  assertiveAnnounceSeq: number;
 }
 
 type Listener = () => void;
@@ -76,8 +78,10 @@ let storeState: ToastStoreState = {
   current: null,
   leaving: null,
   previousContent: null,
-  announcement: '',
-  announceSeq: 0,
+  politeAnnouncement: '',
+  politeAnnounceSeq: 0,
+  assertiveAnnouncement: '',
+  assertiveAnnounceSeq: 0,
 };
 
 function emit() {
@@ -113,12 +117,17 @@ function setCurrentToast(record: ToastRecord, announce = true) {
     window.clearTimeout(morphClearTimer);
     morphClearTimer = null;
   }
+  const isError = record.tone === 'error';
   storeState = {
     current: record,
     leaving: null,
     previousContent: null,
-    announcement: announce ? record.message : storeState.announcement,
-    announceSeq: announce ? storeState.announceSeq + 1 : storeState.announceSeq,
+    politeAnnouncement: announce && !isError ? record.message : storeState.politeAnnouncement,
+    politeAnnounceSeq:
+      announce && !isError ? storeState.politeAnnounceSeq + 1 : storeState.politeAnnounceSeq,
+    assertiveAnnouncement: announce && isError ? record.message : storeState.assertiveAnnouncement,
+    assertiveAnnounceSeq:
+      announce && isError ? storeState.assertiveAnnounceSeq + 1 : storeState.assertiveAnnounceSeq,
   };
   emit();
 }
@@ -236,12 +245,17 @@ export function resolveToast(id: string, options: ResolveToastOptions): void {
     version: curr.version + 1,
     createdAt: Date.now(),
   };
+  const isError = tone === 'error';
   storeState = {
     ...storeState,
     current: nextRecord,
     previousContent: prevSnapshot,
-    announcement: options.message,
-    announceSeq: storeState.announceSeq + 1,
+    politeAnnouncement: isError ? storeState.politeAnnouncement : options.message,
+    politeAnnounceSeq: isError ? storeState.politeAnnounceSeq : storeState.politeAnnounceSeq + 1,
+    assertiveAnnouncement: isError ? options.message : storeState.assertiveAnnouncement,
+    assertiveAnnounceSeq: isError
+      ? storeState.assertiveAnnounceSeq + 1
+      : storeState.assertiveAnnounceSeq,
   };
   emit();
 
@@ -744,15 +758,26 @@ export const Toaster: React.FC = () => {
   ) : null;
 
   const liveRegion = (
-    <div
-      role="status"
-      aria-live="polite"
-      aria-atomic="true"
-      className="sr-only"
-      data-announce-seq={state.announceSeq}
-    >
-      {state.announcement}
-    </div>
+    <>
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="sr-only"
+        data-announce-seq={state.politeAnnounceSeq}
+      >
+        {state.politeAnnouncement}
+      </div>
+      <div
+        role="alert"
+        aria-live="assertive"
+        aria-atomic="true"
+        className="sr-only"
+        data-alert-announce-seq={state.assertiveAnnounceSeq}
+      >
+        {state.assertiveAnnouncement}
+      </div>
+    </>
   );
 
   if (modalPortal) {
