@@ -21,6 +21,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { pushToast } from '@/components/ui/toast';
+import { useExecPanelOp } from '@/hooks/useExecPanelOp';
 import { useI18n } from '@/lib/i18n';
 import { bytesToBase64, type JavaTargetEnv } from '@/lib/javaExecHelpers';
 import type { JavaExecEnvelope, JavaFFMCallArg } from '@/types';
@@ -61,7 +62,7 @@ export const JavaExecFfmPanel: React.FC<Props> = ({
   onBusyChange,
 }) => {
   const { t, locale } = useI18n();
-  const [busy, setBusy] = useState(false);
+  const { busy, mountedRef, beginOp } = useExecPanelOp(siteId, onBusyChange);
   const [ffmProbe, setFfmProbe] = useState<Record<string, unknown> | null>(null);
   const [output, setOutput] = useState<Record<string, unknown> | null>(null);
 
@@ -78,48 +79,14 @@ export const JavaExecFfmPanel: React.FC<Props> = ({
   const [memfdFileLabel, setMemfdFileLabel] = useState('');
 
   const soInputRef = useRef<HTMLInputElement | null>(null);
-  const mountedRef = useRef(true);
-  const siteGenRef = useRef(0);
-  const activeOpsRef = useRef(0);
-  const onBusyChangeRef = useRef(onBusyChange);
-  onBusyChangeRef.current = onBusyChange;
 
   useEffect(() => {
-    mountedRef.current = true;
-    siteGenRef.current += 1;
-    activeOpsRef.current = 0;
-    setBusy(false);
     setFfmProbe(null);
     setOutput(null);
     setLibId('');
     setMemfdSoB64('');
     setMemfdFileLabel('');
-    return () => {
-      mountedRef.current = false;
-      siteGenRef.current += 1;
-      activeOpsRef.current = 0;
-      onBusyChangeRef.current?.(false);
-    };
   }, [siteId]);
-
-  const beginOp = useCallback(() => {
-    const gen = siteGenRef.current;
-    activeOpsRef.current += 1;
-    if (activeOpsRef.current === 1) {
-      if (mountedRef.current) setBusy(true);
-      onBusyChangeRef.current?.(true);
-    }
-    return {
-      isCurrent: () => mountedRef.current && siteGenRef.current === gen,
-      end: () => {
-        activeOpsRef.current = Math.max(0, activeOpsRef.current - 1);
-        if (activeOpsRef.current === 0 && mountedRef.current) {
-          setBusy(false);
-          onBusyChangeRef.current?.(false);
-        }
-      },
-    };
-  }, []);
 
   const controlsDisabled = offlineCachedMode || busy;
 
@@ -133,7 +100,7 @@ export const JavaExecFfmPanel: React.FC<Props> = ({
     onError(null);
     try {
       const env = await api.javaExecFFMProbe(siteId);
-      if (!op.isCurrent()) return;
+      if (!op.isAlive()) return;
       onEnvelope(env);
       const data = env.data || null;
       setFfmProbe(data);
@@ -142,7 +109,7 @@ export const JavaExecFfmPanel: React.FC<Props> = ({
         onError(`${env.error_code}: ${env.error_message}`);
       }
     } catch (err) {
-      if (op.isCurrent()) {
+      if (op.isAlive()) {
         onError(formatErrorHint(err, locale));
       }
     } finally {
@@ -174,7 +141,7 @@ export const JavaExecFfmPanel: React.FC<Props> = ({
         native_args: parsedArgs,
         capture_errno: captureErrno,
       });
-      if (!op.isCurrent()) return;
+      if (!op.isAlive()) return;
       onEnvelope(env);
       setOutput(env.data || null);
       if (env.status === 'ok') {
@@ -183,7 +150,7 @@ export const JavaExecFfmPanel: React.FC<Props> = ({
         onError(`${env.error_code}: ${env.error_message}`);
       }
     } catch (err) {
-      if (op.isCurrent()) {
+      if (op.isAlive()) {
         onError(formatErrorHint(err, locale));
       }
     } finally {
@@ -221,7 +188,7 @@ export const JavaExecFfmPanel: React.FC<Props> = ({
         name: memfdName.trim() || 'memlib.so',
         symbol: memfdSymbol.trim() || undefined,
       });
-      if (!op.isCurrent()) return;
+      if (!op.isAlive()) return;
       onEnvelope(env);
       const data = env.data || null;
       setOutput(data);
@@ -234,7 +201,7 @@ export const JavaExecFfmPanel: React.FC<Props> = ({
         onError(`${env.error_code}: ${env.error_message}`);
       }
     } catch (err) {
-      if (op.isCurrent()) {
+      if (op.isAlive()) {
         onError(formatErrorHint(err, locale));
       }
     } finally {
@@ -248,14 +215,14 @@ export const JavaExecFfmPanel: React.FC<Props> = ({
     onError(null);
     try {
       const env = await api.javaExecFFMListHandles(siteId);
-      if (!op.isCurrent()) return;
+      if (!op.isAlive()) return;
       onEnvelope(env);
       setOutput(env.data || null);
       if (env.status !== 'ok') {
         onError(`${env.error_code}: ${env.error_message}`);
       }
     } catch (err) {
-      if (op.isCurrent()) {
+      if (op.isAlive()) {
         onError(formatErrorHint(err, locale));
       }
     } finally {

@@ -24,8 +24,8 @@ import type {
   DotNetSnippetCompileData,
   DotNetSnippetRunData,
 } from '@/types';
+import { useExecPanelOp } from '@/hooks/useExecPanelOp';
 import type { DotNetExecConfirmState } from './DotNetExecConfirmDialog';
-import { useDotNetPanelOp } from './useDotNetPanelOp';
 
 export interface SnippetPrefill {
   nonce: number;
@@ -87,7 +87,7 @@ export const DotNetSnippetPanel: React.FC<Props> = ({
   prefill,
 }) => {
   const { t, locale } = useI18n();
-  const { busy, beginOp } = useDotNetPanelOp(siteId, onBusyChange);
+  const { busy, beginOp } = useExecPanelOp(siteId, onBusyChange);
   const [mode, setMode] = useState<'body' | 'class'>('body');
   const [source, setSource] = useState(DEFAULT_BODY_SNIPPET);
   const [importsText, setImportsText] = useState('');

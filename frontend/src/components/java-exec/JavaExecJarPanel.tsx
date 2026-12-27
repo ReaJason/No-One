@@ -13,6 +13,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
+import { useExecPanelOp } from '@/hooks/useExecPanelOp';
 import { useI18n } from '@/lib/i18n';
 import {
   buildJavaJARParentSpec,
@@ -89,11 +90,13 @@ export const JavaExecJarPanel: React.FC<Props> = ({
   const [parentKind, setParentKind] = useState<JavaJARParentKind>('jdk_only');
   const [parentJarIds, setParentJarIds] = useState('');
   const [parentLoaderId, setParentLoaderId] = useState('');
-  const [busy, setBusy] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<{ uploaded: number; total: number } | null>(
     null
   );
+  const { busy, mountedRef, beginOp } = useExecPanelOp(siteId, onBusyChange, {
+    onIdle: () => setUploadProgress(null),
+  });
 
   const [selectedJarId, setSelectedJarId] = useState('');
   const [query, setQuery] = useState('');
@@ -109,24 +112,6 @@ export const JavaExecJarPanel: React.FC<Props> = ({
   const [invokeResult, setInvokeResult] = useState<Record<string, unknown> | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const mountedRef = useRef(true);
-  const siteGenRef = useRef(0);
-  const reqSeqRef = useRef(0);
-  const activeOpsRef = useRef(0);
-  const onBusyChangeRef = useRef(onBusyChange);
-  onBusyChangeRef.current = onBusyChange;
-
-  useEffect(() => {
-    mountedRef.current = true;
-    siteGenRef.current += 1;
-    return () => {
-      mountedRef.current = false;
-      siteGenRef.current += 1;
-      reqSeqRef.current += 1;
-      activeOpsRef.current = 0;
-      onBusyChangeRef.current?.(false);
-    };
-  }, [siteId]);
 
   useEffect(() => {
     if (handles.length === 0) {
@@ -142,29 +127,6 @@ export const JavaExecJarPanel: React.FC<Props> = ({
     if (invokePrefill.className) setInvokeClass(invokePrefill.className);
     if (invokePrefill.method) setInvokeMethod(invokePrefill.method);
   }, [invokePrefill]);
-
-  const beginOp = useCallback(() => {
-    const gen = siteGenRef.current;
-    const seq = ++reqSeqRef.current;
-    activeOpsRef.current += 1;
-    if (activeOpsRef.current === 1) {
-      if (mountedRef.current) setBusy(true);
-      onBusyChangeRef.current?.(true);
-    }
-    return {
-      isCurrent: () =>
-        mountedRef.current && siteGenRef.current === gen && reqSeqRef.current === seq,
-      isAlive: () => mountedRef.current && siteGenRef.current === gen,
-      end: () => {
-        activeOpsRef.current = Math.max(0, activeOpsRef.current - 1);
-        if (activeOpsRef.current === 0 && mountedRef.current) {
-          setBusy(false);
-          setUploadProgress(null);
-          onBusyChangeRef.current?.(false);
-        }
-      },
-    };
-  }, []);
 
   const controlsDisabled = offlineCachedMode || busy;
   const resolvedParent = buildJavaJARParentSpec({
@@ -332,7 +294,7 @@ export const JavaExecJarPanel: React.FC<Props> = ({
         setJarB64(bytesToBase64(buf));
       }
     },
-    [controlsDisabled, label, mountMemoryBytes, parentInvalid]
+    [controlsDisabled, label, mountMemoryBytes, mountedRef, parentInvalid]
   );
 
   const handleFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {

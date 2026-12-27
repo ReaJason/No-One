@@ -1,4 +1,19 @@
 import type { SysInfoSnapshotData } from '../components/diagnostics/formatters';
+import {
+  asString,
+  asStringArray,
+  bytesToBase64,
+  formatParamsForEditor,
+  normalizeArch,
+  normalizeBitness,
+  normalizeOsFamily,
+  parseExecIdList,
+  parseExecParams,
+  parseExecQueryParams,
+  type NormalizedArch,
+  type NormalizedBitness,
+  type NormalizedOsFamily,
+} from './execHelpers.ts';
 import type { TranslateFn } from './i18n/en.ts';
 import { parsePEHeader, type PEArch, type PEFormat } from './peParser.ts';
 import type {
@@ -9,6 +24,8 @@ import type {
   DotNetExecStatusData,
   Site,
 } from '../types';
+
+export { asString, bytesToBase64 };
 
 export const DOTNET_EXEC_PANELS: readonly DotNetExecPanelId[] = [
   'assembly',
@@ -31,10 +48,10 @@ export interface DotNetTargetEnv {
   runtimeVersion: string;
   hostTrack: string;
   osName: string;
-  osFamily: '' | 'darwin' | 'windows' | 'linux';
+  osFamily: NormalizedOsFamily;
   osArch: string;
-  normalizedArch: '' | 'aarch64' | 'x86_64' | 'x86';
-  bits: '' | '64' | '32';
+  normalizedArch: NormalizedArch;
+  bits: NormalizedBitness;
   libcFamily: string;
   stagingDir: string;
   workDir: string;
@@ -57,39 +74,16 @@ export function deriveDotNetTargetEnvFromStatusAndDiag(
     status?.host_track?.trim() || site?.capabilities?.capabilities?.host_track?.trim() || '';
 
   const osName = status?.os_name?.trim() || snap?.host?.os_name?.trim() || capRt?.os?.trim() || '';
-  const osLower = (status?.os_family || snap?.host?.os_family || osName).toLowerCase();
-  let osFamily: DotNetTargetEnv['osFamily'] = '';
-  if (osLower.includes('mac') || osLower.includes('darwin') || osLower.includes('os x')) {
-    osFamily = 'darwin';
-  } else if (osLower.includes('win')) {
-    osFamily = 'windows';
-  } else if (osLower.includes('linux')) {
-    osFamily = 'linux';
-  }
+  const osFamily = normalizeOsFamily(status?.os_family || snap?.host?.os_family || osName);
 
   const osArch = status?.os_arch?.trim() || snap?.host?.arch?.trim() || capRt?.arch?.trim() || '';
-  const archLower = osArch.toLowerCase();
-  let normalizedArch: DotNetTargetEnv['normalizedArch'] = '';
-  if (archLower.includes('arm64') || archLower.includes('aarch64')) {
-    normalizedArch = 'aarch64';
-  } else if (archLower.includes('64') || archLower.includes('amd64')) {
-    normalizedArch = 'x86_64';
-  } else if (archLower.includes('86')) {
-    normalizedArch = 'x86';
-  }
+  const normalizedArch = normalizeArch(osArch);
 
-  let bits: DotNetTargetEnv['bits'] = '';
-  if (status?.bits === '64' || status?.bits === '32') {
-    bits = status.bits;
-  } else if (snap?.runtime?.bitness === 64) {
-    bits = '64';
-  } else if (snap?.runtime?.bitness === 32) {
-    bits = '32';
-  } else if (normalizedArch === 'aarch64' || normalizedArch === 'x86_64') {
-    bits = '64';
-  } else if (normalizedArch === 'x86') {
-    bits = '32';
-  }
+  const bits = normalizeBitness({
+    explicitBits: status?.bits,
+    runtimeBitness: snap?.runtime?.bitness,
+    normalizedArch,
+  });
 
   return {
     runtimeTier,
@@ -138,11 +132,7 @@ export function parseDotNetExecQueryParams(search: string): {
   panel: DotNetExecPanelId;
   action?: string;
 } {
-  const params = new URLSearchParams(search);
-  const { panel, subAction } = normalizeDotNetExecPanel(params.get('panel'));
-  const rawAction = params.get('action')?.trim();
-  const action = rawAction || subAction;
-  return action ? { panel, action } : { panel };
+  return parseExecQueryParams(search, normalizeDotNetExecPanel);
 }
 
 export interface ResolvedDotNetExecInitialAction {
@@ -327,15 +317,6 @@ export function inspectDotNetPEHeader(bytes: Uint8Array): DotNetPEHeaderInfo {
   };
 }
 
-export function bytesToBase64(bytes: Uint8Array): string {
-  let bin = '';
-  const chunk = 8192;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin);
-}
-
 export function decodeBase64Bytes(b64: string): Uint8Array | null {
   const clean = b64.replace(/\s+/g, '');
   if (!clean) return null;
@@ -389,27 +370,7 @@ export function detectDroppedDotNetFileKind(
 }
 
 export function parseDotNetIdList(raw: string, existing?: readonly string[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  const pushToken = (tok: string) => {
-    const trimmed = tok.trim();
-    if (!trimmed || seen.has(trimmed)) return;
-    seen.add(trimmed);
-    out.push(trimmed);
-  };
-  if (existing) {
-    for (const item of existing) {
-      for (const tok of item.split(/[,\r\n]+/)) {
-        pushToken(tok);
-      }
-    }
-  }
-  if (raw.trim()) {
-    for (const tok of raw.split(/[,\r\n]+/)) {
-      pushToken(tok);
-    }
-  }
-  return out;
+  return parseExecIdList(raw, existing);
 }
 
 export function buildDotNetExecParentSpec(input: {
@@ -439,39 +400,7 @@ export function parseDotNetExecParams(raw: string): {
   params: Record<string, string>;
   error?: string;
 } {
-  const trimmed = raw.trim();
-  if (!trimmed) return { params: {} };
-  if (trimmed.startsWith('{')) {
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { params: {}, error: 'invalid_json_object' };
-      }
-      const out: Record<string, string> = {};
-      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-        if (!k.trim()) continue;
-        if (v === null || v === undefined) {
-          out[k] = '';
-        } else if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
-          out[k] = String(v);
-        } else {
-          out[k] = JSON.stringify(v);
-        }
-      }
-      return { params: out };
-    } catch {
-      return { params: {}, error: 'invalid_json' };
-    }
-  }
-  const out: Record<string, string> = {};
-  for (const line of raw.split(/\r?\n/)) {
-    const clean = line.trim();
-    if (!clean) continue;
-    const eq = clean.indexOf('=');
-    if (eq <= 0) continue;
-    out[clean.slice(0, eq).trim()] = clean.slice(eq + 1).trim();
-  }
-  return { params: out };
+  return parseExecParams(raw);
 }
 
 export const DOTNET_EXEC_MCP_TOOL_SOURCES: readonly string[] = [
@@ -576,24 +505,6 @@ export type DotNetExecHistoryRefill =
       exportName: string;
       argText: string;
     };
-
-export function asString(value: unknown, fallback = ''): string {
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  return fallback;
-}
-
-function asStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.map((v) => asString(v)).filter((v) => v.length > 0);
-}
-
-function formatParamsForEditor(raw: unknown): string {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return '';
-  const entries = Object.entries(raw as Record<string, unknown>);
-  if (entries.length === 0) return '';
-  return entries.map(([k, v]) => `${k}=${asString(v)}`).join('\n');
-}
 
 export function mapDotNetHistoryEntryToRefill(
   entry: Pick<DotNetExecHistoryEntry, 'panel' | 'action' | 'request'> | null | undefined
