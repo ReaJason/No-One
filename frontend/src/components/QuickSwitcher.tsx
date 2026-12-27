@@ -365,7 +365,6 @@ export const QuickSwitcher: React.FC<Props> = ({
     flatActions.length > 0 ? Math.min(activeIndex, flatActions.length - 1) : 0;
   const activeEntry = flatActions[safeActiveIndex];
   const activeKey = activeEntry?.key ?? '';
-  const activeOptionId = activeKey ? `quick-switcher-option-${activeKey}` : undefined;
   const activeSite = activeEntry?.site;
   const activeSiteTools = activeSite ? (allSiteToolsById.get(activeSite.id) ?? []) : [];
 
@@ -458,11 +457,7 @@ export const QuickSwitcher: React.FC<Props> = ({
           </InputGroupAddon>
           <InputGroupInput
             autoFocus
-            role="combobox"
-            aria-autocomplete="list"
-            aria-expanded={open}
-            aria-controls="quick-switcher-listbox"
-            aria-activedescendant={activeOptionId}
+            aria-label={t('quick.placeholder')}
             placeholder={t('quick.placeholder')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -475,16 +470,21 @@ export const QuickSwitcher: React.FC<Props> = ({
           className="max-h-96"
           viewportRef={listRef}
           viewportClassName="flex flex-col gap-4 pr-4"
-          viewportProps={{ id: 'quick-switcher-listbox', role: 'listbox' }}
+          viewportProps={{ id: 'quick-switcher-listbox' }}
           groupSelector="[data-scroll-group]"
         >
           {currentSite && currentSiteTools.length > 0 && (
             <div
+              role="group"
+              aria-labelledby="quick-switcher-group-current-site"
               data-scroll-group={currentSiteHeading}
               data-testid="quick-switcher-current-site-section"
               className="flex flex-col gap-1"
             >
-              <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
+              <div
+                id="quick-switcher-group-current-site"
+                className="px-2 pb-1 text-xs font-medium text-muted-foreground"
+              >
                 {currentSiteHeading}
               </div>
               {currentSiteTools.map((tool) => {
@@ -494,8 +494,6 @@ export const QuickSwitcher: React.FC<Props> = ({
                   <button
                     key={tool.tab}
                     id={`quick-switcher-option-${itemKey}`}
-                    role="option"
-                    aria-selected={isActive}
                     data-quick-active={isActive ? 'true' : undefined}
                     data-testid={`quick-current-tool-${tool.tab}`}
                     type="button"
@@ -522,11 +520,16 @@ export const QuickSwitcher: React.FC<Props> = ({
 
           {filteredActions.length > 0 && (
             <div
+              role="group"
+              aria-labelledby="quick-switcher-group-actions"
               data-scroll-group={t('quick.actions')}
               data-testid="quick-switcher-actions-section"
               className="flex flex-col gap-1"
             >
-              <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
+              <div
+                id="quick-switcher-group-actions"
+                className="px-2 pb-1 text-xs font-medium text-muted-foreground"
+              >
                 {t('quick.actions')}
               </div>
               {filteredActions.map((action) => {
@@ -536,8 +539,6 @@ export const QuickSwitcher: React.FC<Props> = ({
                   <button
                     key={action.id}
                     id={`quick-switcher-option-${itemKey}`}
-                    role="option"
-                    aria-selected={isActive}
                     data-quick-active={isActive ? 'true' : undefined}
                     data-testid={`quick-action-${action.id}`}
                     type="button"
@@ -563,9 +564,17 @@ export const QuickSwitcher: React.FC<Props> = ({
           )}
 
           {filteredSites.length > 0 && (
-            <div data-scroll-group={t('nav.sites')} className="flex flex-col gap-1">
+            <div
+              role="group"
+              aria-labelledby="quick-switcher-group-sites"
+              data-scroll-group={t('nav.sites')}
+              className="flex flex-col gap-1"
+            >
               <TooltipGroup side="top" sideOffset={4} className="flex flex-col gap-1">
-                <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
+                <div
+                  id="quick-switcher-group-sites"
+                  className="px-2 pb-1 text-xs font-medium text-muted-foreground"
+                >
                   {t('nav.sites')}
                 </div>
                 {filteredSites.map((st) => {
@@ -580,8 +589,8 @@ export const QuickSwitcher: React.FC<Props> = ({
                     <div
                       key={st.id}
                       id={`quick-switcher-option-${itemKey}`}
-                      role="option"
-                      aria-selected={isActive}
+                      role="group"
+                      aria-label={st.name}
                       data-quick-active={isActive ? 'true' : undefined}
                       className={cn(
                         'flex min-w-0 flex-col gap-2 rounded-md px-2 py-2 transition-colors hover:bg-muted/60',
@@ -656,11 +665,16 @@ export const QuickSwitcher: React.FC<Props> = ({
 
           {filteredGroups.length > 0 && (
             <div
+              role="group"
+              aria-labelledby="quick-switcher-group-groups"
               data-scroll-group={t('nav.groups')}
               data-testid="quick-switcher-groups-section"
               className="flex flex-col gap-1"
             >
-              <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
+              <div
+                id="quick-switcher-group-groups"
+                className="px-2 pb-1 text-xs font-medium text-muted-foreground"
+              >
                 {t('nav.groups')}
               </div>
               {filteredGroups.map((g) => {
@@ -670,8 +684,6 @@ export const QuickSwitcher: React.FC<Props> = ({
                   <button
                     key={g.id}
                     id={`quick-switcher-option-${itemKey}`}
-                    role="option"
-                    aria-selected={isActive}
                     data-quick-active={isActive ? 'true' : undefined}
                     type="button"
                     className={cn(
@@ -696,8 +708,16 @@ export const QuickSwitcher: React.FC<Props> = ({
           )}
 
           {filteredNav.length > 0 && (
-            <div data-scroll-group={t('nav.views')} className="flex flex-col gap-1">
-              <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
+            <div
+              role="group"
+              aria-labelledby="quick-switcher-group-views"
+              data-scroll-group={t('nav.views')}
+              className="flex flex-col gap-1"
+            >
+              <div
+                id="quick-switcher-group-views"
+                className="px-2 pb-1 text-xs font-medium text-muted-foreground"
+              >
                 {t('nav.views')}
               </div>
               {filteredNav.map((item) => {
@@ -707,8 +727,6 @@ export const QuickSwitcher: React.FC<Props> = ({
                   <button
                     key={item.id}
                     id={`quick-switcher-option-${itemKey}`}
-                    role="option"
-                    aria-selected={isActive}
                     data-quick-active={isActive ? 'true' : undefined}
                     type="button"
                     className={cn(

@@ -1055,9 +1055,8 @@ function MainControlWindow({
                 data-testid="footer-mcp-status"
                 data-sidebar-lamp-row="true"
                 data-sidebar-lamp-tone="muted"
-                onClick={(e) => {
+                onClick={() => {
                   switchHubTab('mcp');
-                  e.currentTarget.blur();
                 }}
                 className="flex h-7 w-full cursor-pointer select-none items-center gap-2 rounded-md px-2 text-left text-2xs whitespace-nowrap text-muted-foreground transition-colors hover:bg-(--sidebar-pill) hover:text-sidebar-foreground active:bg-foreground/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
               >
