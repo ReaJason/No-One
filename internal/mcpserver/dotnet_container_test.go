@@ -86,7 +86,7 @@ func TestMCPDotNetContainerAuthorizationRuntimeAndProjection(t *testing.T) {
 	}
 
 	if _, err := svc.SetMCPSitePermission(ctx, phpSite.ID, app.MCPSitePermissionInput{
-		Scopes: []string{app.ScopeJavaContainerRead, app.ScopeJavaContainerWrite},
+		Scopes: []string{app.ScopeContainerRead, app.ScopeContainerManage},
 	}); err != nil {
 		t.Fatalf("SetMCPSitePermission(php): %v", err)
 	}
