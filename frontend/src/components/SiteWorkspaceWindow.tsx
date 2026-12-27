@@ -99,6 +99,7 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarInset,
+  SidebarMain,
   SidebarMenu,
   SidebarMenuBadge,
   SidebarMenuButton,
@@ -106,6 +107,7 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from '@/components/ui/sidebar';
+import { SkipLink } from '@/components/ui/skip-link';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { Toaster, pushToast } from '@/components/ui/toast';
@@ -2396,6 +2398,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
 
   return (
     <SidebarProvider>
+      <SkipLink />
       <MobileSidebarAutoClose watchKey={`${tab}:${filesSubView}`} />
       <Sidebar collapsible="offcanvas">
         <SidebarHeader className="window-drag h-10 justify-center py-0">
@@ -3114,10 +3117,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
               : ''}
           </div>
 
-          <div
+          <SidebarMain
             className={cn(
-              'mx-auto flex w-full min-w-0 max-w-[1440px] flex-1 flex-col gap-6 px-6 py-6',
-              isViewportLocked && 'min-h-0 gap-4 overflow-hidden py-4'
+              'mx-auto w-full max-w-[1440px] gap-6 px-6 py-6',
+              isViewportLocked && 'gap-4 overflow-hidden py-4'
             )}
           >
             {loading ? (
@@ -3577,7 +3580,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 </TabActiveProvider>
               </>
             )}
-          </div>
+          </SidebarMain>
         </SidebarInset>
       </PageScrollProvider>
 
