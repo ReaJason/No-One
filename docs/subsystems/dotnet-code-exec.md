@@ -140,7 +140,7 @@
 
 [`site_cache.go`](../../internal/store/site_cache.go) 新增只追加历史表 `site_dotnet_exec_history`（`ON DELETE CASCADE` 外键至 `sites(id)`），全部只读查询均经只读连接池 `s.reader()` 执行：
 
-- 不提供任何面向用户的删除或清空接口（仅在 [`AppendDotNetExecHistory`](../../internal/store/site_cache.go) 事务内按站点保留最新 `50` 条，[`ListDotNetExecHistory`](../../internal/store/site_cache.go) 查询上限 `200` 条，支持 `panel`、`status`、`entry_id` 按站点作用域懒加载单条完整响应以及 `include_response=all|latest|none`）；
+- 不提供任何面向用户的删除或清空接口（仅在 [`AppendDotNetExecHistory`](../../internal/store/site_cache_exec.go) 事务内按站点保留最新 `50` 条，[`ListDotNetExecHistory`](../../internal/store/site_cache_exec.go) 查询上限 `200` 条，支持 `panel`、`status`、`entry_id` 按站点作用域懒加载单条完整响应以及 `include_response=all|latest|none`）；
 - [`SiteCacheSummary`](../../internal/store/site_cache.go) 新增 `DotNetExec`（JSON 键 `dotnet_exec`）字段并在 [`GetSiteCacheSummary`](../../internal/store/site_cache.go) 中聚合计数，与 `site_plugin_history` 彼此独立；
 - **全明文零脱敏（Full-Visibility / No-Redaction）**：遵循 `AGENTS.md` 策略，所有源码、程序集字节、原生调用参数/返回值、控制台输出、异常堆栈、运行日志与历史快照均以明文存储、回显与返回，不做掩码或占位符替换。
 

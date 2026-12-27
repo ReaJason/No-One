@@ -1,0 +1,528 @@
+package fsmanager
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"hash"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"noone/internal/comm/session"
+)
+
+func (c *Client) DownloadToFileContext(ctx context.Context, remotePath, localDest string, chunkSize int, allowedRoots []string, onProgress func(TransferProgress)) (*DownloadResponse, error) {
+	return c.DownloadToFileWithOptionsContext(ctx, remotePath, localDest, TransferOptions{
+		ChunkSize:         chunkSize,
+		ChecksumAlgorithm: ChecksumSHA256,
+		ChunkMaxRetries:   DefaultChunkMaxRetries,
+	}, allowedRoots, onProgress)
+}
+
+type downloadStreamFallback struct {
+	offset          int64
+	expectedSize    int64
+	expectedMtime   int64
+	resolvedPath    string
+	completedChunks int
+	resumedFrom     int64
+	forceUnary      bool
+}
+
+func (c *Client) fetchRemoteDownloadDigestWithRetry(
+	ctx context.Context,
+	remotePath string,
+	expectedSize, expectedMtime int64,
+	opts TransferOptions,
+	allowedRoots []string,
+	forceUnary bool,
+	onRetry func(),
+) (string, string, error) {
+	maxRetries := max(opts.ChunkMaxRetries, 0)
+	baseBackoff := chunkRetryBaseBackoff(opts)
+	var lastErr error
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		hashResp, hashErr := c.hashFileContextWithOptions(ctx, remotePath, opts.ChecksumAlgorithm, allowedRoots, forceUnary)
+		if hashErr == nil {
+			if hashResp.FileSize != expectedSize || hashResp.Mtime != expectedMtime {
+				return "", "", &Error{Code: "io_error", Message: "remote file changed during chunked download"}
+			}
+			return hashResp.SHA256, hashResp.MD5, nil
+		}
+		var fe *Error
+		if errors.As(hashErr, &fe) && (fe.Code == "invalid_argument" || fe.Code == "invalid_action") {
+			// Fallback for older plugins without dedicated hash action: request trailing 0-byte EOF chunk with digest.
+			fbArgs := map[string]any{
+				"action":     []byte("download"),
+				"path":       []byte(remotePath),
+				"offset":     []byte(strconv.FormatInt(expectedSize, 10)),
+				"chunk_size": []byte("1"),
+			}
+			if opts.ChecksumAlgorithm == ChecksumSHA256 {
+				fbArgs["with_sha256"] = []byte("1")
+			} else {
+				fbArgs["with_md5"] = []byte("1")
+			}
+			fbRes, fbErr := c.execContextWithOptions(ctx, fbArgs, allowedRoots, session.MaxTimeoutMS, forceUnary)
+			if fbErr == nil {
+				fbSize, sizeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "file_size")), 10, 64)
+				fbMtime, mtimeErr := strconv.ParseInt(strings.TrimSpace(stringValue(fbRes, "mtime")), 10, 64)
+				if sizeErr != nil || mtimeErr != nil || fbSize != expectedSize || fbMtime != expectedMtime {
+					return "", "", &Error{Code: "io_error", Message: "remote file changed during chunked download"}
+				}
+				return strings.ToLower(strings.TrimSpace(stringValue(fbRes, "sha256"))),
+					strings.ToLower(strings.TrimSpace(stringValue(fbRes, "md5"))),
+					nil
+			}
+			lastErr = fbErr
+		} else {
+			lastErr = hashErr
+		}
+		if !isRetryableChunkError(ctx, lastErr) || attempt >= maxRetries {
+			return "", "", lastErr
+		}
+		if onRetry != nil {
+			onRetry()
+		}
+		if waitErr := waitChunkRetryBackoff(ctx, baseBackoff, attempt); waitErr != nil {
+			return "", "", waitErr
+		}
+	}
+	return "", "", lastErr
+}
+
+type chunkedDownloadState struct {
+	c                   *Client
+	ctx                 context.Context
+	remotePath          string
+	localDest           string
+	partPath            string
+	opts                TransferOptions
+	allowedRoots        []string
+	onProgress          func(TransferProgress)
+	hasher              hash.Hash
+	pf                  *os.File
+	preservePartAllowed bool
+	forceUnary          bool
+	maxRetries          int
+	baseBackoff         time.Duration
+
+	offset             int64
+	expectedSize       int64
+	expectedMtime      int64
+	resolvedPath       string
+	resumedFrom        int64
+	effectiveChunkSize int
+	chunks             int
+	retryCount         int
+	deferSeparateHash  bool
+	resumedVerified    bool
+	remoteSha          string
+	remoteMd5          string
+}
+
+func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePath, localDest string, opts TransferOptions, allowedRoots []string, onProgress func(TransferProgress)) (*DownloadResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := CheckAllowedRoots(remotePath, allowedRoots); err != nil {
+		return nil, err
+	}
+	if err := ValidateTransferOptions(opts); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(localDest), 0o755); err != nil {
+		return nil, err
+	}
+	partPath := strings.TrimSpace(opts.PartFilePath)
+	if partPath == "" {
+		partPath = localDest + ".part." + randomHex(8)
+	} else if err := os.MkdirAll(filepath.Dir(partPath), 0o755); err != nil {
+		return nil, err
+	}
+
+	resp, handled, fb, err := c.downloadToFileStream(ctx, remotePath, localDest, partPath, opts, allowedRoots, onProgress)
+	if handled {
+		return resp, err
+	}
+
+	d, err := c.newChunkedDownloadState(ctx, remotePath, localDest, partPath, opts, allowedRoots, onProgress, fb)
+	if err != nil {
+		return nil, err
+	}
+	return d.run()
+}
+
+func (c *Client) newChunkedDownloadState(
+	ctx context.Context,
+	remotePath, localDest, partPath string,
+	opts TransferOptions,
+	allowedRoots []string,
+	onProgress func(TransferProgress),
+	fb *downloadStreamFallback,
+) (*chunkedDownloadState, error) {
+	hasher := newTransferHasher(opts.ChecksumAlgorithm)
+	resumeReq := opts.ResumeOffset
+	expectedSize := int64(-1)
+	expectedMtime := int64(-1)
+	resolvedPath := ""
+	resumedChunks := 0
+	resumedFrom := int64(0)
+	forceUnary := false
+	if fb != nil {
+		forceUnary = fb.forceUnary
+		if fb.offset > 0 {
+			resumeReq = fb.offset
+			expectedSize = fb.expectedSize
+			expectedMtime = fb.expectedMtime
+			resolvedPath = fb.resolvedPath
+			resumedChunks = fb.completedChunks
+			resumedFrom = fb.resumedFrom
+		}
+	} else if opts.ResumeOffset > 0 && opts.ExpectedFileSize > 0 {
+		expectedSize = opts.ExpectedFileSize
+		expectedMtime = opts.ExpectedMtime
+		resumedChunks = opts.ResumeCompletedChunks
+	}
+
+	pf, startOffset, err := openDownloadPartFile(partPath, resumeReq, expectedSize, hasher)
+	if err != nil {
+		return nil, err
+	}
+	offset := startOffset
+	if offset == 0 {
+		expectedSize = -1
+		expectedMtime = -1
+		resolvedPath = ""
+		resumedChunks = 0
+		resumedFrom = 0
+	} else if fb == nil || fb.offset == 0 {
+		resumedFrom = offset
+	}
+
+	effectiveChunkSize := effectiveDownloadChunkSize(opts.ChunkSize)
+	chunks := 0
+	if offset > 0 {
+		if resumedChunks > 0 {
+			chunks = resumedChunks
+		} else {
+			chunks = calcTotalChunks(offset, effectiveChunkSize)
+		}
+	}
+
+	d := &chunkedDownloadState{
+		c:                   c,
+		ctx:                 ctx,
+		remotePath:          remotePath,
+		localDest:           localDest,
+		partPath:            partPath,
+		opts:                opts,
+		allowedRoots:        allowedRoots,
+		onProgress:          onProgress,
+		hasher:              hasher,
+		pf:                  pf,
+		preservePartAllowed: opts.PreservePartOnError && strings.TrimSpace(opts.PartFilePath) != "",
+		forceUnary:          forceUnary,
+		maxRetries:          max(opts.ChunkMaxRetries, 0),
+		baseBackoff:         chunkRetryBaseBackoff(opts),
+		offset:              offset,
+		expectedSize:        expectedSize,
+		expectedMtime:       expectedMtime,
+		resolvedPath:        resolvedPath,
+		resumedFrom:         resumedFrom,
+		effectiveChunkSize:  effectiveChunkSize,
+		chunks:              chunks,
+		deferSeparateHash:   expectedSize > largeTransferSeparateHashThreshold && opts.ChecksumAlgorithm != ChecksumNone,
+		resumedVerified:     fb != nil && fb.offset > 0,
+	}
+	if d.offset > 0 && d.expectedSize > 0 {
+		curTotal := max(calcResumedTotalChunks(d.chunks, d.expectedSize-d.offset, d.effectiveChunkSize), d.chunks)
+		d.reportCheckpoint(curTotal)
+		d.reportProgress(curTotal)
+	}
+	return d, nil
+}
+
+func (d *chunkedDownloadState) finishOnErr(runErr error) {
+	if d.preservePartAllowed && d.ctx.Err() == nil && IsResumableTransferError(runErr) && d.offset > 0 {
+		_ = d.pf.Sync()
+		_ = d.pf.Close()
+		return
+	}
+	_ = d.pf.Close()
+	_ = os.Remove(d.partPath)
+}
+
+func (d *chunkedDownloadState) finishClosedOnErr(runErr error) {
+	if d.preservePartAllowed && d.ctx.Err() == nil && IsResumableTransferError(runErr) && d.offset > 0 {
+		return
+	}
+	_ = os.Remove(d.partPath)
+}
+
+func (d *chunkedDownloadState) reportProgress(curTotalChunks int) {
+	if d.onProgress == nil {
+		return
+	}
+	d.onProgress(TransferProgress{
+		TransferredBytes: d.offset,
+		TotalBytes:       d.expectedSize,
+		CompletedChunks:  d.chunks,
+		TotalChunks:      curTotalChunks,
+		RetryCount:       d.retryCount,
+		ResumedFromBytes: d.resumedFrom,
+	})
+}
+
+func (d *chunkedDownloadState) reportCheckpoint(curTotalChunks int) {
+	if d.opts.OnCheckpoint == nil {
+		return
+	}
+	d.opts.OnCheckpoint(TransferCheckpoint{
+		Offset:          d.offset,
+		TotalBytes:      d.expectedSize,
+		FileMtime:       d.expectedMtime,
+		ResolvedPath:    d.resolvedPath,
+		PartFilePath:    d.partPath,
+		CompletedChunks: d.chunks,
+		TotalChunks:     curTotalChunks,
+	})
+}
+
+func (d *chunkedDownloadState) fetchChunkWithRetry() (map[string]any, error) {
+	var lastErr error
+	for attempt := 0; attempt <= d.maxRetries; attempt++ {
+		args := map[string]any{
+			"action":     []byte("download"),
+			"path":       []byte(d.remotePath),
+			"offset":     []byte(strconv.FormatInt(d.offset, 10)),
+			"chunk_size": []byte(strconv.Itoa(d.effectiveChunkSize)),
+		}
+		if !d.deferSeparateHash {
+			switch d.opts.ChecksumAlgorithm {
+			case ChecksumSHA256:
+				args["with_sha256"] = []byte("1")
+			case ChecksumMD5:
+				args["with_md5"] = []byte("1")
+			}
+		}
+		res, chunkErr := d.c.execContextWithOptions(d.ctx, args, d.allowedRoots, 25000, d.forceUnary)
+		if chunkErr == nil {
+			return res, nil
+		}
+		lastErr = chunkErr
+		if d.ctx.Err() == nil && d.effectiveChunkSize > DefaultChunkSize && shouldDowngradeDownloadChunkSize(chunkErr) {
+			d.effectiveChunkSize = DefaultChunkSize
+			attempt--
+			continue
+		}
+		if !isRetryableChunkError(d.ctx, chunkErr) || attempt >= d.maxRetries {
+			return nil, chunkErr
+		}
+		d.retryCount++
+		curTotal := d.chunks
+		if d.expectedSize >= 0 {
+			curTotal = max(calcResumedTotalChunks(d.chunks, d.expectedSize-d.offset, d.effectiveChunkSize), d.chunks)
+		}
+		d.reportProgress(curTotal)
+		if waitErr := waitChunkRetryBackoff(d.ctx, d.baseBackoff, attempt); waitErr != nil {
+			return nil, waitErr
+		}
+	}
+	return nil, lastErr
+}
+
+func (d *chunkedDownloadState) validateChunkMetadata(res map[string]any) (restarted bool, err error) {
+	fSize, parseErr := strconv.ParseInt(strings.TrimSpace(stringValue(res, "file_size")), 10, 64)
+	if parseErr != nil || fSize < 0 {
+		return false, &Error{Code: "io_error", Message: "remote plugin returned invalid file_size"}
+	}
+	fMtime, parseErr := strconv.ParseInt(strings.TrimSpace(stringValue(res, "mtime")), 10, 64)
+	if parseErr != nil {
+		return false, &Error{Code: "io_error", Message: "remote plugin returned invalid mtime"}
+	}
+
+	switch {
+	case d.expectedSize < 0:
+		d.expectedSize = fSize
+		d.expectedMtime = fMtime
+		d.resolvedPath = stringValue(res, "resolved_path")
+		if err := checkResolvedAllowedRoots(d.resolvedPath, d.allowedRoots); err != nil {
+			return false, err
+		}
+		if d.expectedSize > largeTransferSeparateHashThreshold && d.opts.ChecksumAlgorithm != ChecksumNone {
+			d.deferSeparateHash = true
+		}
+		d.resumedVerified = true
+	case fSize != d.expectedSize || fMtime != d.expectedMtime:
+		if d.offset > 0 && !d.resumedVerified {
+			// Remote file changed between failed attempt and resume: reset part file and restart cleanly from 0.
+			if resetErr := resetDownloadPartFile(d.pf, d.hasher); resetErr != nil {
+				return false, resetErr
+			}
+			d.offset = 0
+			d.resumedFrom = 0
+			d.chunks = 0
+			d.expectedSize = -1
+			d.expectedMtime = -1
+			d.resolvedPath = ""
+			d.deferSeparateHash = false
+			d.resumedVerified = true
+			return true, nil
+		}
+		return false, &Error{Code: "io_error", Message: "remote file changed during chunked download"}
+	case !d.resumedVerified:
+		d.resolvedPath = stringValue(res, "resolved_path")
+		if err := checkResolvedAllowedRoots(d.resolvedPath, d.allowedRoots); err != nil {
+			return false, err
+		}
+		if d.expectedSize > largeTransferSeparateHashThreshold && d.opts.ChecksumAlgorithm != ChecksumNone {
+			d.deferSeparateHash = true
+		}
+		d.resumedVerified = true
+	}
+	return false, nil
+}
+
+func (d *chunkedDownloadState) run() (*DownloadResponse, error) {
+	for {
+		if err := d.ctx.Err(); err != nil {
+			d.finishOnErr(err)
+			return nil, err
+		}
+		if d.offset > 0 && d.expectedSize > 0 && d.offset == d.expectedSize {
+			d.deferSeparateHash = d.opts.ChecksumAlgorithm != ChecksumNone
+			break
+		}
+
+		res, err := d.fetchChunkWithRetry()
+		if err != nil {
+			d.finishOnErr(err)
+			return nil, err
+		}
+		restarted, err := d.validateChunkMetadata(res)
+		if err != nil {
+			d.finishOnErr(err)
+			return nil, err
+		}
+		if restarted {
+			continue
+		}
+
+		chunk := bytesValue(res, "chunk")
+		if len(chunk) > 0 {
+			if _, err := d.pf.Write(chunk); err != nil {
+				d.finishOnErr(err)
+				return nil, err
+			}
+			if d.hasher != nil {
+				d.hasher.Write(chunk)
+			}
+			d.offset += int64(len(chunk))
+		}
+		d.chunks++
+		curTotalChunks := max(calcResumedTotalChunks(d.chunks, d.expectedSize-d.offset, d.effectiveChunkSize), d.chunks)
+		d.reportCheckpoint(curTotalChunks)
+		d.reportProgress(curTotalChunks)
+		if boolValue(res, "eof") {
+			d.remoteSha = strings.ToLower(strings.TrimSpace(stringValue(res, "sha256")))
+			d.remoteMd5 = strings.ToLower(strings.TrimSpace(stringValue(res, "md5")))
+			break
+		}
+		if len(chunk) == 0 {
+			err := &Error{Code: "io_error", Message: "empty non-eof download chunk"}
+			d.finishOnErr(err)
+			return nil, err
+		}
+	}
+
+	if err := d.pf.Sync(); err != nil {
+		d.finishOnErr(err)
+		return nil, err
+	}
+	if err := d.pf.Close(); err != nil {
+		d.finishClosedOnErr(err)
+		return nil, err
+	}
+
+	if d.offset != d.expectedSize {
+		_ = os.Remove(d.partPath)
+		return nil, &Error{Code: "checksum_mismatch", Message: fmt.Sprintf("downloaded %d bytes, expected %d", d.offset, d.expectedSize)}
+	}
+
+	if (d.deferSeparateHash || (d.offset > 0 && d.resumedFrom > 0 && d.remoteSha == "" && d.remoteMd5 == "")) &&
+		d.opts.ChecksumAlgorithm != ChecksumNone && d.remoteSha == "" && d.remoteMd5 == "" {
+		var hashErr error
+		d.remoteSha, d.remoteMd5, hashErr = d.c.fetchRemoteDownloadDigestWithRetry(
+			d.ctx, d.remotePath, d.expectedSize, d.expectedMtime, d.opts, d.allowedRoots, d.forceUnary,
+			func() {
+				d.retryCount++
+				d.reportProgress(d.chunks)
+			},
+		)
+		if hashErr != nil {
+			d.finishClosedOnErr(hashErr)
+			return nil, hashErr
+		}
+	}
+
+	out := &DownloadResponse{
+		ResolvedPath:      d.resolvedPath,
+		LocalPath:         d.localDest,
+		FileSize:          d.expectedSize,
+		Mtime:             d.expectedMtime,
+		ChecksumAlgorithm: d.opts.ChecksumAlgorithm,
+		Chunks:            d.chunks,
+		ResumedFromBytes:  d.resumedFrom,
+		ChunkRetries:      d.retryCount,
+	}
+	if err := applyVerifiedDownloadChecksum(out, d.opts.ChecksumAlgorithm, d.hasher, d.remoteSha, d.remoteMd5, d.partPath); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(d.partPath, d.localDest); err != nil {
+		_ = os.Remove(d.partPath)
+		return nil, err
+	}
+	return out, nil
+}
+
+func applyVerifiedDownloadChecksum(out *DownloadResponse, algo ChecksumAlgorithm, hasher hash.Hash, remoteSha, remoteMd5, partPath string) error {
+	switch algo {
+	case ChecksumSHA256:
+		localSha := hex.EncodeToString(hasher.Sum(nil))
+		if remoteSha == "" {
+			_ = os.Remove(partPath)
+			return &Error{Code: "checksum_mismatch", Message: "remote plugin did not return sha256 digest"}
+		}
+		if remoteSha != localSha {
+			_ = os.Remove(partPath)
+			return &Error{Code: "checksum_mismatch", Message: fmt.Sprintf("sha256 mismatch: remote=%s local=%s", remoteSha, localSha)}
+		}
+		out.SHA256 = localSha
+		out.Checksum = localSha
+		out.ChecksumVerified = true
+	case ChecksumMD5:
+		localMd5 := hex.EncodeToString(hasher.Sum(nil))
+		if remoteMd5 == "" {
+			_ = os.Remove(partPath)
+			return &Error{Code: "checksum_mismatch", Message: "remote plugin did not return md5 digest"}
+		}
+		if remoteMd5 != localMd5 {
+			_ = os.Remove(partPath)
+			return &Error{Code: "checksum_mismatch", Message: fmt.Sprintf("md5 mismatch: remote=%s local=%s", remoteMd5, localMd5)}
+		}
+		out.MD5 = localMd5
+		out.Checksum = localMd5
+		out.ChecksumVerified = true
+	case ChecksumNone:
+		out.ChecksumVerified = false
+	}
+	return nil
+}

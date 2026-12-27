@@ -241,3 +241,45 @@ func runMuxStateMachineSeed(t *testing.T, seed uint64) {
 		t.Errorf("seed=%d active streams after close: client=%d server=%d", seed, client.ActiveStreams(), server.ActiveStreams())
 	}
 }
+
+func TestDispatchStreamOpenAfterCloseDoesNotLeakStreamOrBudget(t *testing.T) {
+	client, server := newTestPair(t, nil, nil)
+	_ = client.Close()
+	_ = server.Close()
+	client.Wait()
+	server.Wait()
+
+	payload, err := EncodeGenericOpen("sm.op", map[string]any{"mode": "echo"})
+	if err != nil {
+		t.Fatalf("EncodeGenericOpen: %v", err)
+	}
+	if err := server.dispatchStreamOpen(envelope.SessionHeader{
+		Mode:     envelope.ModeStreamOpen,
+		StreamID: 1,
+	}, payload); err != nil {
+		t.Fatalf("dispatchStreamOpen on closed session returned error: %v", err)
+	}
+
+	if got := server.ActiveStreams(); got != 0 {
+		t.Fatalf("server.ActiveStreams() = %d, want 0", got)
+	}
+	server.recvBudgetMu.Lock()
+	used := server.recvBudgetUsed
+	server.recvBudgetMu.Unlock()
+	if used != 0 {
+		t.Fatalf("server.recvBudgetUsed = %d, want 0", used)
+	}
+
+	if _, err := client.OpenStream(context.Background(), "sm.op", nil); err == nil {
+		t.Fatal("client.OpenStream on closed session succeeded, want error")
+	}
+	if got := client.ActiveStreams(); got != 0 {
+		t.Fatalf("client.ActiveStreams() = %d, want 0", got)
+	}
+	client.recvBudgetMu.Lock()
+	clientUsed := client.recvBudgetUsed
+	client.recvBudgetMu.Unlock()
+	if clientUsed != 0 {
+		t.Fatalf("client.recvBudgetUsed = %d, want 0", clientUsed)
+	}
+}
