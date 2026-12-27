@@ -16,6 +16,7 @@ import {
   PlusSignIcon,
   Radar01Icon,
   RefreshIcon,
+  Settings01Icon,
   Sun03Icon,
   Tag01Icon,
 } from '@hugeicons/core-free-icons';
@@ -51,6 +52,7 @@ import { RangeSlider } from '@/components/ui/slider';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { pushToast } from '@/components/ui/toast';
+import { ToolPageHeader } from '@/components/ui/tool-page-header';
 import { TooltipGroup, TooltipLabel } from '@/components/ui/tooltip';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
@@ -501,7 +503,7 @@ function NoOneBrandMark() {
   return (
     <div
       aria-hidden="true"
-      className="flex size-14 shrink-0 items-center justify-center rounded-2xl border border-border bg-card shadow-xs"
+      className="flex size-14 shrink-0 items-center justify-center rounded-xl border border-border bg-card shadow-xs"
     >
       <svg viewBox="0 0 48 48" className="size-9">
         <rect
@@ -889,1186 +891,1188 @@ export const SettingsView: React.FC<Props> = ({
   return (
     <div
       data-testid="settings-view"
-      className="grid h-full min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] gap-4 md:grid-cols-[180px_minmax(0,1fr)] md:grid-rows-1 md:gap-8"
+      className="flex h-full min-h-0 flex-1 flex-col gap-4 overflow-hidden"
     >
-      <ScrollArea
-        orientation="both"
-        variant="compact"
-        className="border-b border-border/70 pb-3 md:border-b-0 md:pb-0"
-        viewportClassName="py-1"
-      >
-        <nav
-          aria-label={t('settings.tabs_aria')}
-          data-testid="settings-tabs"
-          className="flex flex-row gap-1 md:flex-col"
+      <ToolPageHeader
+        icon={Settings01Icon}
+        title={t('nav.settings')}
+        subtitle={t('settings.subtitle')}
+      />
+      <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] gap-4 md:grid-cols-[180px_minmax(0,1fr)] md:grid-rows-1 md:gap-8">
+        <ScrollArea
+          orientation="both"
+          variant="compact"
+          className="border-b border-border/70 pb-3 md:border-b-0 md:pb-0"
+          viewportClassName="py-1"
         >
-          {tabs.map((item, idx) => {
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                ref={(el) => {
-                  settingsTabRefs.current[idx] = el;
-                }}
-                type="button"
-                data-settings-tab={item.id}
-                data-testid={`settings-tab-${item.id}`}
-                aria-current={active ? 'true' : undefined}
-                onClick={() => onChangeTab(item.id)}
-                onKeyDown={(e) => handleSettingsTabKeyDown(idx, e)}
-                className={cn(
-                  'flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-md px-3 text-left text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:w-full',
-                  active
-                    ? 'bg-card text-foreground shadow-[inset_0_0_0_1px_var(--border)] [&_svg]:text-foreground'
-                    : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground [&_svg]:text-muted-foreground'
-                )}
-              >
-                <HugeiconsIcon icon={item.icon} strokeWidth={2} className="size-4 shrink-0" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-      </ScrollArea>
-
-      <ScrollArea
-        className="min-w-0 h-full"
-        viewportRef={bodyRef}
-        viewportClassName="py-1 pr-4 pb-8"
-        viewportProps={{ 'data-testid': 'settings-body' }}
-      >
-        {activeTab === 'appearance' && (
-          <section
-            data-testid="settings-pane-appearance"
-            className="flex max-w-settings flex-col gap-6"
+          <nav
+            aria-label={t('settings.tabs_aria')}
+            data-testid="settings-tabs"
+            className="flex flex-row gap-1 md:flex-col"
           >
-            <h2 className="flex min-h-7 items-center font-heading text-base font-semibold tracking-tight text-foreground">
-              <ZhHeadingText>{t('settings.tab_appearance')}</ZhHeadingText>
-            </h2>
+            {tabs.map((item, idx) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  ref={(el) => {
+                    settingsTabRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  data-settings-tab={item.id}
+                  data-testid={`settings-tab-${item.id}`}
+                  aria-current={active ? 'true' : undefined}
+                  onClick={() => onChangeTab(item.id)}
+                  onKeyDown={(e) => handleSettingsTabKeyDown(idx, e)}
+                  className={cn(
+                    'flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-md px-3 text-left text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:w-full',
+                    active
+                      ? 'bg-card text-foreground shadow-[inset_0_0_0_1px_var(--border)] [&_svg]:text-foreground'
+                      : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground [&_svg]:text-muted-foreground'
+                  )}
+                >
+                  <HugeiconsIcon icon={item.icon} strokeWidth={2} className="size-4 shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </ScrollArea>
 
-            <div className="flex flex-col gap-6">
-              <SettingRow
-                id="settings-lang-label"
-                title={t('settings.language_title')}
-                description={t('settings.language_desc')}
-                control={
-                  <SegmentedControl
-                    size="sm"
-                    value={localePreference}
-                    onValueChange={(next) => {
-                      if (next === 'system' || next === 'en' || next === 'zh') setLocale(next);
-                    }}
-                    aria-labelledby="settings-lang-label"
-                    aria-label={t('nav.language_aria')}
-                    data-testid="locale-switcher"
-                    data-locale={locale}
-                    data-locale-mode={localePreference}
-                  >
-                    <SegmentedControlItem value="system" data-testid="locale-option-system">
-                      <HugeiconsIcon icon={ComputerIcon} strokeWidth={2} className="size-4" />
-                      <span>{t('settings.language_system')}</span>
-                    </SegmentedControlItem>
-                    <SegmentedControlItem value="en" lang="en" data-testid="locale-option-en">
-                      {t('settings.language_en')}
-                    </SegmentedControlItem>
-                    <SegmentedControlItem
-                      value="zh"
-                      lang="zh-CN"
-                      data-testid="locale-option-zh"
-                      className="font-sans"
-                    >
-                      {t('settings.language_zh')}
-                    </SegmentedControlItem>
-                  </SegmentedControl>
-                }
-              />
+        <ScrollArea
+          className="min-w-0 h-full"
+          viewportRef={bodyRef}
+          viewportClassName="py-1 pr-4 pb-8"
+          viewportProps={{ 'data-testid': 'settings-body' }}
+        >
+          {activeTab === 'appearance' && (
+            <section
+              data-testid="settings-pane-appearance"
+              className="flex max-w-settings flex-col gap-6"
+            >
+              <h2 className="flex min-h-7 items-center font-heading text-base font-semibold tracking-tight text-foreground">
+                <ZhHeadingText>{t('settings.tab_appearance')}</ZhHeadingText>
+              </h2>
 
-              <div className="flex flex-col gap-4">
+              <div className="flex flex-col gap-6">
                 <SettingRow
-                  id="settings-theme-label"
-                  title={t('settings.theme_title')}
-                  description={t('settings.theme_desc')}
-                  border={false}
+                  id="settings-lang-label"
+                  title={t('settings.language_title')}
+                  description={t('settings.language_desc')}
                   control={
                     <SegmentedControl
                       size="sm"
-                      value={themeMode}
+                      value={localePreference}
                       onValueChange={(next) => {
-                        if (next === 'system' || next === 'light' || next === 'dark') {
-                          onChangeTheme(next);
-                        }
+                        if (next === 'system' || next === 'en' || next === 'zh') setLocale(next);
                       }}
-                      aria-labelledby="settings-theme-label"
-                      aria-label={t('nav.theme_aria')}
-                      data-testid="theme-switcher"
-                      data-theme={resolvedDark ? 'dark' : 'light'}
-                      data-theme-mode={themeMode}
+                      aria-labelledby="settings-lang-label"
+                      aria-label={t('nav.language_aria')}
+                      data-testid="locale-switcher"
+                      data-locale={locale}
+                      data-locale-mode={localePreference}
                     >
-                      <SegmentedControlItem value="system" data-testid="theme-option-system">
+                      <SegmentedControlItem value="system" data-testid="locale-option-system">
                         <HugeiconsIcon icon={ComputerIcon} strokeWidth={2} className="size-4" />
-                        <span>{t('settings.theme_system_short')}</span>
+                        <span>{t('settings.language_system')}</span>
                       </SegmentedControlItem>
-                      <SegmentedControlItem value="light" data-testid="theme-option-light">
-                        <HugeiconsIcon icon={Sun03Icon} strokeWidth={2} className="size-4" />
-                        <span>{t('settings.theme_light_short')}</span>
+                      <SegmentedControlItem value="en" lang="en" data-testid="locale-option-en">
+                        {t('settings.language_en')}
                       </SegmentedControlItem>
-                      <SegmentedControlItem value="dark" data-testid="theme-option-dark">
-                        <HugeiconsIcon icon={Moon02Icon} strokeWidth={2} className="size-4" />
-                        <span>{t('settings.theme_dark_short')}</span>
+                      <SegmentedControlItem
+                        value="zh"
+                        lang="zh-CN"
+                        data-testid="locale-option-zh"
+                        className="font-sans"
+                      >
+                        {t('settings.language_zh')}
                       </SegmentedControlItem>
                     </SegmentedControl>
                   }
                 />
 
-                <div className="grid max-w-md grid-cols-2 gap-3" data-testid="theme-preview-cards">
-                  {(
-                    [
-                      { dark: false, mode: 'light', label: t('settings.theme_light_short') },
-                      { dark: true, mode: 'dark', label: t('settings.theme_dark_short') },
-                    ] as const
-                  ).map((card) => {
-                    const inUse = resolvedDark === card.dark;
-                    return (
-                      <button
-                        key={card.mode}
-                        type="button"
-                        data-testid={`theme-card-${card.mode}`}
-                        aria-pressed={inUse}
-                        onClick={() => onChangeTheme(card.mode)}
-                        className={cn(
-                          'flex cursor-pointer flex-col gap-2 rounded-xl border bg-card p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
-                          inUse
-                            ? 'border-primary shadow-[inset_0_0_0_1px_var(--primary)]'
-                            : 'border-border hover:border-foreground/25'
-                        )}
-                      >
-                        <MiniThemePreview dark={card.dark} accent={appearance.accent} />
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="font-medium text-foreground">{card.label}</span>
-                          {inUse && (
-                            <span
-                              data-testid={`theme-card-${card.mode}-in-use`}
-                              className="text-2xs font-medium text-status-ok"
-                            >
-                              {t('settings.theme_in_use')}
-                            </span>
-                          )}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <SettingRow
-                id="settings-accent-label"
-                title={t('settings.accent_title')}
-                description={t('settings.accent_desc')}
-                control={
-                  <TooltipGroup tight side="top" sideOffset={4}>
-                    <div className="flex items-center gap-3 py-1">
-                      <div
-                        role="radiogroup"
-                        aria-labelledby="settings-accent-label"
-                        data-testid="appearance-accent-group"
-                        className="flex items-center gap-3"
-                      >
-                        {ACCENT_OPTIONS.map((opt, idx) => {
-                          const checked = appearance.accent === opt.id;
-                          const label = t(ACCENT_LABEL_KEYS[opt.id]);
-                          const hasPresetSelection = ACCENT_OPTIONS.some(
-                            (o) => o.id === appearance.accent
-                          );
-                          return (
-                            <TooltipLabel key={opt.id} content={label} side="top">
-                              <button
-                                ref={(el) => {
-                                  accentRadioRefs.current[idx] = el;
-                                }}
-                                type="button"
-                                role="radio"
-                                tabIndex={checked || (!hasPresetSelection && idx === 0) ? 0 : -1}
-                                aria-checked={checked}
-                                aria-label={label}
-                                data-testid={`accent-option-${opt.id}`}
-                                style={{ backgroundColor: opt.swatch }}
-                                onClick={() => onUpdateAppearance({ accent: opt.id })}
-                                onKeyDown={(e) => handleAccentRadioKeyDown(idx, e)}
-                                className={cn(
-                                  'size-6 shrink-0 cursor-pointer rounded-full border-0 transition-transform outline-none hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-                                  checked &&
-                                    'shadow-[0_0_0_2px_var(--background),0_0_0_4px_var(--foreground)]'
-                                )}
-                              />
-                            </TooltipLabel>
-                          );
-                        })}
-                      </div>
-                      <CustomAccentPicker
-                        value={appearance.accent}
-                        onSelect={(hex) => onUpdateAppearance({ accent: hex })}
-                        triggerButtonRef={(el) => {
-                          accentRadioRefs.current[ACCENT_OPTIONS.length] = el;
+                <div className="flex flex-col gap-4">
+                  <SettingRow
+                    id="settings-theme-label"
+                    title={t('settings.theme_title')}
+                    description={t('settings.theme_desc')}
+                    border={false}
+                    control={
+                      <SegmentedControl
+                        size="sm"
+                        value={themeMode}
+                        onValueChange={(next) => {
+                          if (next === 'system' || next === 'light' || next === 'dark') {
+                            onChangeTheme(next);
+                          }
                         }}
-                        onRadioKeyDown={(e) => handleAccentRadioKeyDown(ACCENT_OPTIONS.length, e)}
-                      />
-                    </div>
-                  </TooltipGroup>
-                }
-              />
-
-              <SettingRow
-                id="settings-ui-font-label"
-                title={t('settings.ui_font_title')}
-                description={t('settings.ui_font_desc')}
-                control={
-                  <NativeSelect
-                    size="sm"
-                    className="w-60"
-                    aria-labelledby="settings-ui-font-label"
-                    aria-label={t('settings.ui_font_title')}
-                    data-testid="appearance-interface-font"
-                    value={appearance.interfaceFont}
-                    onChange={(e) => onUpdateAppearance({ interfaceFont: e.target.value })}
-                  >
-                    <NativeSelectOption value={INTERFACE_FONT_DEFAULT}>
-                      {t('settings.font_system')}
-                    </NativeSelectOption>
-                    {INTERFACE_FONT_PRESETS.map((font) => (
-                      <NativeSelectOption key={font} value={font}>
-                        {font}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                }
-              />
-
-              <SettingRow
-                id="settings-mono-font-label"
-                title={t('settings.mono_font_title')}
-                description={t('settings.mono_font_desc')}
-                control={
-                  <NativeSelect
-                    size="sm"
-                    className="w-60"
-                    aria-labelledby="settings-mono-font-label"
-                    aria-label={t('settings.mono_font_title')}
-                    data-testid="appearance-mono-font"
-                    value={appearance.monoFont}
-                    onChange={(e) => onUpdateAppearance({ monoFont: e.target.value })}
-                  >
-                    <NativeSelectOption value={MONO_FONT_DEFAULT}>
-                      {t('settings.font_mono_system')}
-                    </NativeSelectOption>
-                    {MONO_FONT_PRESETS.map((font) => (
-                      <NativeSelectOption key={font} value={font}>
-                        {font}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                }
-              />
-
-              <SettingRow
-                id="settings-text-size-label"
-                title={t('settings.text_size_title')}
-                description={
-                  workspace?.desktop_mode
-                    ? t('settings.text_size_desc_desktop')
-                    : t('settings.text_size_desc_web')
-                }
-                control={
-                  <SegmentedControl
-                    size="sm"
-                    value={String(appearance.textSize)}
-                    onValueChange={(next) => {
-                      onUpdateAppearance({ textSize: normalizeTextSize(Number(next)) });
-                    }}
-                    aria-labelledby="settings-text-size-label"
-                    aria-label={t('settings.text_size_title')}
-                    data-testid="appearance-text-size"
-                    data-text-size={String(appearance.textSize)}
-                  >
-                    {TEXT_SIZES.map((pct) => (
-                      <SegmentedControlItem
-                        key={pct}
-                        value={String(pct)}
-                        data-testid={`text-size-option-${pct}`}
-                        className="font-mono tabular-nums"
+                        aria-labelledby="settings-theme-label"
+                        aria-label={t('nav.theme_aria')}
+                        data-testid="theme-switcher"
+                        data-theme={resolvedDark ? 'dark' : 'light'}
+                        data-theme-mode={themeMode}
                       >
-                        {pct}%
-                      </SegmentedControlItem>
-                    ))}
-                  </SegmentedControl>
-                }
-              />
-
-              <SettingRow
-                id="settings-log-fontsize-label"
-                title={t('settings.log_font_size_title')}
-                description={t('settings.log_font_size_desc')}
-                control={
-                  <RangeSliderControl
-                    value={appearance.logFontSize}
-                    min={LOG_FONT_SIZE_MIN}
-                    max={LOG_FONT_SIZE_MAX}
-                    step={1}
-                    displayValue={`${appearance.logFontSize}px`}
-                    ariaLabel={t('settings.log_font_size_title')}
-                    ariaLabelledBy="settings-log-fontsize-label"
-                    testId="appearance-log-font-size"
-                    valueTestId="appearance-log-font-size-value"
-                    onChange={(next) => onUpdateAppearance({ logFontSize: next })}
+                        <SegmentedControlItem value="system" data-testid="theme-option-system">
+                          <HugeiconsIcon icon={ComputerIcon} strokeWidth={2} className="size-4" />
+                          <span>{t('settings.theme_system_short')}</span>
+                        </SegmentedControlItem>
+                        <SegmentedControlItem value="light" data-testid="theme-option-light">
+                          <HugeiconsIcon icon={Sun03Icon} strokeWidth={2} className="size-4" />
+                          <span>{t('settings.theme_light_short')}</span>
+                        </SegmentedControlItem>
+                        <SegmentedControlItem value="dark" data-testid="theme-option-dark">
+                          <HugeiconsIcon icon={Moon02Icon} strokeWidth={2} className="size-4" />
+                          <span>{t('settings.theme_dark_short')}</span>
+                        </SegmentedControlItem>
+                      </SegmentedControl>
+                    }
                   />
-                }
-              />
 
-              <div
-                data-testid="appearance-typography-preview"
-                className="flex flex-col gap-2 rounded-3xl border border-border/80 bg-card p-4"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-heading text-xs font-semibold text-foreground">
-                    {t('settings.preview_title')}
-                  </span>
-                  <span className="rounded-sm bg-primary/12 px-2 py-1 font-mono text-3xs font-medium text-primary">
-                    NNEP/4.0
-                  </span>
+                  <div
+                    className="grid max-w-md grid-cols-2 gap-3"
+                    data-testid="theme-preview-cards"
+                  >
+                    {(
+                      [
+                        { dark: false, mode: 'light', label: t('settings.theme_light_short') },
+                        { dark: true, mode: 'dark', label: t('settings.theme_dark_short') },
+                      ] as const
+                    ).map((card) => {
+                      const inUse = resolvedDark === card.dark;
+                      return (
+                        <button
+                          key={card.mode}
+                          type="button"
+                          data-testid={`theme-card-${card.mode}`}
+                          aria-pressed={inUse}
+                          onClick={() => onChangeTheme(card.mode)}
+                          className={cn(
+                            'flex cursor-pointer flex-col gap-2 rounded-xl border bg-card p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                            inUse
+                              ? 'border-primary shadow-[inset_0_0_0_1px_var(--primary)]'
+                              : 'border-border hover:border-foreground/25'
+                          )}
+                        >
+                          <MiniThemePreview dark={card.dark} accent={appearance.accent} />
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-medium text-foreground">{card.label}</span>
+                            {inUse && (
+                              <span
+                                data-testid={`theme-card-${card.mode}-in-use`}
+                                className="text-2xs font-medium text-status-ok"
+                              >
+                                {t('settings.theme_in_use')}
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <p className="text-xs text-muted-foreground">{t('settings.preview_body')}</p>
-                <ScrollArea
-                  as="pre"
-                  orientation="horizontal"
-                  className="rounded-md bg-muted/40"
-                  viewportClassName="noone-log-text px-3 py-2 pb-4 font-mono leading-relaxed text-foreground"
-                  padContent={false}
+
+                <SettingRow
+                  id="settings-accent-label"
+                  title={t('settings.accent_title')}
+                  description={t('settings.accent_desc')}
+                  control={
+                    <TooltipGroup tight side="top" sideOffset={4}>
+                      <div className="flex items-center gap-3 py-1">
+                        <div
+                          role="radiogroup"
+                          aria-labelledby="settings-accent-label"
+                          data-testid="appearance-accent-group"
+                          className="flex items-center gap-3"
+                        >
+                          {ACCENT_OPTIONS.map((opt, idx) => {
+                            const checked = appearance.accent === opt.id;
+                            const label = t(ACCENT_LABEL_KEYS[opt.id]);
+                            const hasPresetSelection = ACCENT_OPTIONS.some(
+                              (o) => o.id === appearance.accent
+                            );
+                            return (
+                              <TooltipLabel key={opt.id} content={label} side="top">
+                                <button
+                                  ref={(el) => {
+                                    accentRadioRefs.current[idx] = el;
+                                  }}
+                                  type="button"
+                                  role="radio"
+                                  tabIndex={checked || (!hasPresetSelection && idx === 0) ? 0 : -1}
+                                  aria-checked={checked}
+                                  aria-label={label}
+                                  data-testid={`accent-option-${opt.id}`}
+                                  style={{ backgroundColor: opt.swatch }}
+                                  onClick={() => onUpdateAppearance({ accent: opt.id })}
+                                  onKeyDown={(e) => handleAccentRadioKeyDown(idx, e)}
+                                  className={cn(
+                                    'size-6 shrink-0 cursor-pointer rounded-full border-0 transition-transform outline-none hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
+                                    checked &&
+                                      'shadow-[0_0_0_2px_var(--background),0_0_0_4px_var(--foreground)]'
+                                  )}
+                                />
+                              </TooltipLabel>
+                            );
+                          })}
+                        </div>
+                        <CustomAccentPicker
+                          value={appearance.accent}
+                          onSelect={(hex) => onUpdateAppearance({ accent: hex })}
+                          triggerButtonRef={(el) => {
+                            accentRadioRefs.current[ACCENT_OPTIONS.length] = el;
+                          }}
+                          onRadioKeyDown={(e) => handleAccentRadioKeyDown(ACCENT_OPTIONS.length, e)}
+                        />
+                      </div>
+                    </TooltipGroup>
+                  }
+                />
+
+                <SettingRow
+                  id="settings-ui-font-label"
+                  title={t('settings.ui_font_title')}
+                  description={t('settings.ui_font_desc')}
+                  control={
+                    <NativeSelect
+                      size="sm"
+                      className="w-60"
+                      aria-labelledby="settings-ui-font-label"
+                      aria-label={t('settings.ui_font_title')}
+                      data-testid="appearance-interface-font"
+                      value={appearance.interfaceFont}
+                      onChange={(e) => onUpdateAppearance({ interfaceFont: e.target.value })}
+                    >
+                      <NativeSelectOption value={INTERFACE_FONT_DEFAULT}>
+                        {t('settings.font_system')}
+                      </NativeSelectOption>
+                      {INTERFACE_FONT_PRESETS.map((font) => (
+                        <NativeSelectOption key={font} value={font}>
+                          {font}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  }
+                />
+
+                <SettingRow
+                  id="settings-mono-font-label"
+                  title={t('settings.mono_font_title')}
+                  description={t('settings.mono_font_desc')}
+                  control={
+                    <NativeSelect
+                      size="sm"
+                      className="w-60"
+                      aria-labelledby="settings-mono-font-label"
+                      aria-label={t('settings.mono_font_title')}
+                      data-testid="appearance-mono-font"
+                      value={appearance.monoFont}
+                      onChange={(e) => onUpdateAppearance({ monoFont: e.target.value })}
+                    >
+                      <NativeSelectOption value={MONO_FONT_DEFAULT}>
+                        {t('settings.font_mono_system')}
+                      </NativeSelectOption>
+                      {MONO_FONT_PRESETS.map((font) => (
+                        <NativeSelectOption key={font} value={font}>
+                          {font}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  }
+                />
+
+                <SettingRow
+                  id="settings-text-size-label"
+                  title={t('settings.text_size_title')}
+                  description={
+                    workspace?.desktop_mode
+                      ? t('settings.text_size_desc_desktop')
+                      : t('settings.text_size_desc_web')
+                  }
+                  control={
+                    <SegmentedControl
+                      size="sm"
+                      value={String(appearance.textSize)}
+                      onValueChange={(next) => {
+                        onUpdateAppearance({ textSize: normalizeTextSize(Number(next)) });
+                      }}
+                      aria-labelledby="settings-text-size-label"
+                      aria-label={t('settings.text_size_title')}
+                      data-testid="appearance-text-size"
+                      data-text-size={String(appearance.textSize)}
+                    >
+                      {TEXT_SIZES.map((pct) => (
+                        <SegmentedControlItem
+                          key={pct}
+                          value={String(pct)}
+                          data-testid={`text-size-option-${pct}`}
+                          className="font-mono tabular-nums"
+                        >
+                          {pct}%
+                        </SegmentedControlItem>
+                      ))}
+                    </SegmentedControl>
+                  }
+                />
+
+                <SettingRow
+                  id="settings-log-fontsize-label"
+                  title={t('settings.log_font_size_title')}
+                  description={t('settings.log_font_size_desc')}
+                  control={
+                    <RangeSliderControl
+                      value={appearance.logFontSize}
+                      min={LOG_FONT_SIZE_MIN}
+                      max={LOG_FONT_SIZE_MAX}
+                      step={1}
+                      displayValue={`${appearance.logFontSize}px`}
+                      ariaLabel={t('settings.log_font_size_title')}
+                      ariaLabelledBy="settings-log-fontsize-label"
+                      testId="appearance-log-font-size"
+                      valueTestId="appearance-log-font-size-value"
+                      onChange={(next) => onUpdateAppearance({ logFontSize: next })}
+                    />
+                  }
+                />
+
+                <div
+                  data-testid="appearance-typography-preview"
+                  className="flex flex-col gap-2 rounded-xl border border-border/80 bg-card p-4"
                 >
-                  {t('settings.preview_log_sample')}
-                </ScrollArea>
-              </div>
-
-              <SettingRow
-                title={t('settings.appearance_reset_title')}
-                description={t('settings.appearance_reset_desc')}
-                border={false}
-                control={
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    data-testid="appearance-reset-btn"
-                    disabled={isDefaultAppearance}
-                    onClick={() => {
-                      onResetAppearance();
-                      pushToast(t('settings.appearance_reset_toast'), 'info');
-                    }}
-                  >
-                    <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-                    {t('settings.appearance_reset_title')}
-                  </Button>
-                }
-              />
-            </div>
-          </section>
-        )}
-
-        {activeTab === 'transfers' && (
-          <section
-            data-testid="settings-pane-transfers"
-            className="flex max-w-settings flex-col gap-6"
-          >
-            <h2 className="font-heading text-base font-semibold tracking-tight text-foreground">
-              <ZhHeadingText>{t('settings.tab_transfers')}</ZhHeadingText>
-            </h2>
-
-            <div className="flex flex-col gap-6">
-              <div className="flex flex-col gap-3">
-                <div className="flex flex-col gap-1">
-                  <div
-                    id="settings-xfer-chunk-label"
-                    className="text-1xs font-medium text-foreground"
-                  >
-                    {t('fm.chunk_size_label')}
-                  </div>
-                  <p className="text-xs leading-relaxed font-prose text-muted-foreground">
-                    {t('fm.chunk_size_hint')}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <SegmentedToggleGroup
-                    size="sm"
-                    aria-labelledby="settings-xfer-chunk-label"
-                    value={matchedPreset !== undefined ? [String(matchedPreset)] : []}
-                    onValueChange={(next) => {
-                      const picked = next[0];
-                      if (picked) {
-                        updateTransferSettings({ chunkSizeKiB: Number(picked) });
-                      }
-                    }}
-                  >
-                    {CHUNK_SIZE_PRESETS_KIB.map((preset) => (
-                      <SegmentedToggleItem
-                        key={preset}
-                        value={String(preset)}
-                        data-testid={`settings-xfer-chunk-preset-${preset}`}
-                      >
-                        {formatChunkSize(preset * 1024)}
-                      </SegmentedToggleItem>
-                    ))}
-                  </SegmentedToggleGroup>
-                  <div className="flex items-center gap-2">
-                    <Input
-                      id="settings-xfer-chunk-kib"
-                      size="sm"
-                      type="number"
-                      min={MIN_CHUNK_SIZE_KIB}
-                      max={MAX_CHUNK_SIZE_KIB}
-                      step={1}
-                      data-testid="settings-xfer-chunk-input"
-                      aria-label={t('fm.chunk_size_custom_kib')}
-                      className="w-24 font-mono text-xs tabular-nums"
-                      value={transferSettings.chunkSizeKiB}
-                      onChange={(e) => {
-                        const n = Number(e.target.value);
-                        if (Number.isFinite(n) && n > 0) {
-                          updateTransferSettings({ chunkSizeKiB: clampChunkSizeKiB(n) });
-                        }
-                      }}
-                    />
-                    <span className="font-mono text-2xs text-muted-foreground">KiB</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex flex-col gap-3">
-                <div className="flex flex-col gap-1">
-                  <div
-                    id="settings-xfer-retries-label"
-                    className="text-1xs font-medium text-foreground"
-                  >
-                    {t('fm.chunk_max_retries_label')}
-                  </div>
-                  <p className="text-xs leading-relaxed font-prose text-muted-foreground">
-                    {t('fm.chunk_max_retries_hint')}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <SegmentedToggleGroup
-                    size="sm"
-                    aria-labelledby="settings-xfer-retries-label"
-                    value={matchedRetryPreset !== undefined ? [String(matchedRetryPreset)] : []}
-                    onValueChange={(next) => {
-                      const picked = next[0];
-                      if (picked !== undefined) {
-                        updateTransferSettings({
-                          chunkMaxRetries: clampChunkMaxRetries(Number(picked)),
-                        });
-                      }
-                    }}
-                  >
-                    {CHUNK_MAX_RETRIES_PRESETS.map((preset) => (
-                      <SegmentedToggleItem
-                        key={preset}
-                        value={String(preset)}
-                        data-testid={`settings-xfer-retries-preset-${preset}`}
-                      >
-                        {preset === 0 ? t('fm.chunk_max_retries_off') : String(preset)}
-                      </SegmentedToggleItem>
-                    ))}
-                  </SegmentedToggleGroup>
-                  <div className="flex items-center gap-2">
-                    <Input
-                      id="settings-xfer-retries-input"
-                      size="sm"
-                      type="number"
-                      min={MIN_CHUNK_MAX_RETRIES}
-                      max={MAX_CHUNK_MAX_RETRIES}
-                      step={1}
-                      data-testid="settings-xfer-retries-input"
-                      aria-label={t('fm.chunk_max_retries_custom')}
-                      className="w-20 font-mono text-xs tabular-nums"
-                      value={transferSettings.chunkMaxRetries}
-                      onChange={(e) => {
-                        const raw = e.target.value.trim();
-                        if (raw === '') return;
-                        const n = Number(raw);
-                        if (Number.isFinite(n) && n >= MIN_CHUNK_MAX_RETRIES) {
-                          updateTransferSettings({ chunkMaxRetries: clampChunkMaxRetries(n) });
-                        }
-                      }}
-                    />
-                    <span className="font-mono text-2xs text-muted-foreground">
-                      {t('fm.chunk_max_retries_unit')}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-heading text-xs font-semibold text-foreground">
+                      {t('settings.preview_title')}
+                    </span>
+                    <span className="rounded-sm bg-primary/12 px-2 py-1 font-mono text-3xs font-medium text-primary">
+                      NNEP/4.0
                     </span>
                   </div>
+                  <p className="text-xs text-muted-foreground">{t('settings.preview_body')}</p>
+                  <ScrollArea
+                    as="pre"
+                    orientation="horizontal"
+                    className="rounded-md bg-muted/40"
+                    viewportClassName="noone-log-text px-3 py-2 pb-4 font-mono leading-relaxed text-foreground"
+                    padContent={false}
+                  >
+                    {t('settings.preview_log_sample')}
+                  </ScrollArea>
                 </div>
+
+                <SettingRow
+                  title={t('settings.appearance_reset_title')}
+                  description={t('settings.appearance_reset_desc')}
+                  border={false}
+                  control={
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      data-testid="appearance-reset-btn"
+                      disabled={isDefaultAppearance}
+                      onClick={() => {
+                        onResetAppearance();
+                        pushToast(t('settings.appearance_reset_toast'), 'info');
+                      }}
+                    >
+                      <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                      {t('settings.appearance_reset_title')}
+                    </Button>
+                  }
+                />
               </div>
+            </section>
+          )}
 
-              <SettingRow
-                id="settings-xfer-checksum-label"
-                title={t('fm.verify_checksum_label')}
-                description={t('fm.verify_checksum_hint')}
-                control={
-                  <SegmentedControl
-                    size="sm"
-                    value={checksumMode}
-                    data-testid="settings-xfer-checksum"
-                    aria-labelledby="settings-xfer-checksum-label"
-                    onValueChange={(next) => {
-                      if (next === 'none') {
-                        updateTransferSettings({ verifyChecksum: false });
-                      } else if (next === 'md5') {
-                        updateTransferSettings({ verifyChecksum: true, checksumAlgorithm: 'md5' });
-                      } else if (next === 'sha256') {
-                        updateTransferSettings({
-                          verifyChecksum: true,
-                          checksumAlgorithm: 'sha256',
-                        });
-                      }
-                    }}
-                  >
-                    <SegmentedControlItem value="none" data-testid="settings-xfer-checksum-none">
-                      {t('fm.checksum_off')}
-                    </SegmentedControlItem>
-                    <SegmentedControlItem value="md5" data-testid="settings-xfer-checksum-md5">
-                      {t('fm.checksum_md5')}
-                    </SegmentedControlItem>
-                    <SegmentedControlItem
-                      value="sha256"
-                      data-testid="settings-xfer-checksum-sha256"
+          {activeTab === 'transfers' && (
+            <section
+              data-testid="settings-pane-transfers"
+              className="flex max-w-settings flex-col gap-6"
+            >
+              <h2 className="font-heading text-base font-semibold tracking-tight text-foreground">
+                <ZhHeadingText>{t('settings.tab_transfers')}</ZhHeadingText>
+              </h2>
+
+              <div className="flex flex-col gap-6">
+                <div className="flex flex-col gap-3">
+                  <div className="flex flex-col gap-1">
+                    <div
+                      id="settings-xfer-chunk-label"
+                      className="text-1xs font-medium text-foreground"
                     >
-                      {t('fm.checksum_sha256')}
-                    </SegmentedControlItem>
-                  </SegmentedControl>
-                }
-              />
-
-              <SettingRow
-                id="settings-xfer-parents-label"
-                title={t('fm.create_parents_upload_label')}
-                description={t('settings.transfers_create_parents_desc')}
-                control={
-                  <Switch
-                    id="settings-xfer-create-parents"
-                    data-testid="settings-xfer-create-parents"
-                    aria-labelledby="settings-xfer-parents-label"
-                    checked={transferSettings.createParents}
-                    onCheckedChange={(checked) =>
-                      updateTransferSettings({ createParents: checked })
-                    }
-                  />
-                }
-              />
-
-              <SettingRow
-                id="settings-xfer-autosave-label"
-                title={t('fm.auto_save_browser_dl_label')}
-                description={t('settings.transfers_autosave_desc')}
-                control={
-                  <Switch
-                    id="settings-xfer-auto-save"
-                    data-testid="settings-xfer-auto-save"
-                    aria-labelledby="settings-xfer-autosave-label"
-                    checked={transferSettings.autoSaveBrowserDownloads}
-                    onCheckedChange={(checked) =>
-                      updateTransferSettings({ autoSaveBrowserDownloads: checked })
-                    }
-                  />
-                }
-              />
-
-              <SettingRow
-                title={t('xfer.settings_reset')}
-                description={t('settings.transfers_reset_desc')}
-                border={false}
-                control={
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    data-testid="settings-xfer-reset-btn"
-                    disabled={isDefaultTransfers}
-                    onClick={resetTransferSettings}
-                  >
-                    <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-                    {t('xfer.settings_reset')}
-                  </Button>
-                }
-              />
-            </div>
-          </section>
-        )}
-
-        {activeTab === 'opsec' && <OpsecSettingsPane />}
-
-        {activeTab === 'proxy_presets' && <ProxyPresetsPane />}
-
-        {activeTab === 'process_tags' && <ProcessTagRulesPane />}
-
-        {activeTab === 'portscan' && (
-          <section
-            data-testid="settings-pane-portscan"
-            className="flex max-w-settings flex-col gap-6"
-          >
-            <RiskPortPresetsSettings />
-          </section>
-        )}
-
-        {activeTab === 'workspace' && (
-          <section
-            data-testid="settings-pane-workspace"
-            className="flex max-w-settings flex-col gap-6"
-          >
-            <h2 className="font-heading text-base font-semibold tracking-tight text-foreground">
-              <ZhHeadingText>{t('settings.tab_workspace')}</ZhHeadingText>
-            </h2>
-
-            <TooltipGroup side="top" sideOffset={4} className="flex flex-col gap-6">
-              {workspace && (
-                <>
-                  <WorkspacePathRow
-                    label={t('local.ws_dir')}
-                    value={workspace.workspace_dir}
-                    testId="settings-ws-dir"
-                    onCopy={() => void handleCopyPath(t('local.ws_dir'), workspace.workspace_dir)}
-                  />
-                  <WorkspacePathRow
-                    label={t('local.sqlite_db')}
-                    value={workspace.db_path}
-                    testId="settings-ws-db-path"
-                    onCopy={() => void handleCopyPath(t('local.sqlite_db'), workspace.db_path)}
-                  />
-                  <WorkspacePathRow
-                    label={t('local.downloads_dir')}
-                    value={workspace.downloads_dir}
-                    testId="settings-ws-downloads-dir"
-                    onCopy={() =>
-                      void handleCopyPath(t('local.downloads_dir'), workspace.downloads_dir)
-                    }
-                  />
-                </>
-              )}
-
-              <SettingRow
-                title={t('settings.workspace_export_title')}
-                description={t('local.restore_hint')}
-                control={
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-testid="settings-export-db-btn"
-                    disabled={exportingDb}
-                    onClick={() => void handleExportDb()}
-                  >
-                    {showExportSpinner ? (
-                      <Spinner data-icon="inline-start" />
-                    ) : (
-                      <HugeiconsIcon
-                        icon={Download01Icon}
-                        strokeWidth={2}
-                        data-icon="inline-start"
-                      />
-                    )}
-                    {showExportSpinner ? t('local.exporting') : t('local.export_db')}
-                  </Button>
-                }
-              />
-
-              <div
-                data-testid="settings-javagen-section"
-                className="flex flex-col gap-3 rounded-3xl border border-border/80 bg-card p-4"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs font-semibold text-foreground">
-                    {t('settings.javagen_title')}
+                      {t('fm.chunk_size_label')}
+                    </div>
+                    <p className="text-xs leading-relaxed font-prose text-muted-foreground">
+                      {t('fm.chunk_size_hint')}
+                    </p>
                   </div>
-                  {javagenStatus && (
-                    <Badge
-                      variant={javagenStatus.available ? 'secondary' : 'outline'}
-                      data-testid="settings-javagen-badge"
-                      className={cn(
-                        'font-mono text-2xs',
-                        javagenStatus.available
-                          ? 'text-status-ok'
-                          : 'border-destructive/40 text-destructive'
-                      )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <SegmentedToggleGroup
+                      size="sm"
+                      aria-labelledby="settings-xfer-chunk-label"
+                      value={matchedPreset !== undefined ? [String(matchedPreset)] : []}
+                      onValueChange={(next) => {
+                        const picked = next[0];
+                        if (picked) {
+                          updateTransferSettings({ chunkSizeKiB: Number(picked) });
+                        }
+                      }}
                     >
-                      {javagenStatus.available
-                        ? t('settings.javagen_ready')
-                        : t('settings.javagen_unavailable')}
-                    </Badge>
-                  )}
+                      {CHUNK_SIZE_PRESETS_KIB.map((preset) => (
+                        <SegmentedToggleItem
+                          key={preset}
+                          value={String(preset)}
+                          data-testid={`settings-xfer-chunk-preset-${preset}`}
+                        >
+                          {formatChunkSize(preset * 1024)}
+                        </SegmentedToggleItem>
+                      ))}
+                    </SegmentedToggleGroup>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        id="settings-xfer-chunk-kib"
+                        size="sm"
+                        type="number"
+                        min={MIN_CHUNK_SIZE_KIB}
+                        max={MAX_CHUNK_SIZE_KIB}
+                        step={1}
+                        data-testid="settings-xfer-chunk-input"
+                        aria-label={t('fm.chunk_size_custom_kib')}
+                        className="w-24 font-mono text-xs tabular-nums"
+                        value={transferSettings.chunkSizeKiB}
+                        onChange={(e) => {
+                          const n = Number(e.target.value);
+                          if (Number.isFinite(n) && n > 0) {
+                            updateTransferSettings({ chunkSizeKiB: clampChunkSizeKiB(n) });
+                          }
+                        }}
+                      />
+                      <span className="font-mono text-2xs text-muted-foreground">KiB</span>
+                    </div>
+                  </div>
                 </div>
 
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  {t('settings.javagen_desc')}
-                </p>
-
-                {javagenStatus && (
-                  <div className="flex flex-col gap-1 rounded-md bg-muted/40 px-3 py-2 text-xs">
-                    {javagenStatus.java_bin ? (
-                      <>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-muted-foreground">
-                            {t('settings.javagen_detected_java')}
-                          </span>
-                          {javagenStatus.java_version && (
-                            <span className="font-mono text-foreground">
-                              {javagenStatus.java_version}
-                            </span>
-                          )}
-                          {javagenStatus.java_source &&
-                            JAVAGEN_SOURCE_LABEL_KEYS[javagenStatus.java_source] && (
-                              <Badge variant="outline" className="font-mono text-3xs">
-                                {t(JAVAGEN_SOURCE_LABEL_KEYS[javagenStatus.java_source])}
-                              </Badge>
-                            )}
-                        </div>
-                        <span
-                          data-testid="settings-javagen-active-bin"
-                          className="font-mono text-2xs wrap-anywhere text-muted-foreground select-text"
-                        >
-                          {javagenStatus.java_bin}
-                        </span>
-                      </>
-                    ) : (
-                      javagenStatus.reason && (
-                        <div className="flex flex-col gap-1">
-                          <span className="text-xs font-medium text-foreground">
-                            {formatErrorInline(classifyError(javagenStatus.reason, locale), locale)}
-                          </span>
-                          <span className="font-mono text-2xs wrap-anywhere text-muted-foreground select-text">
-                            {javagenStatus.reason}
-                          </span>
-                        </div>
-                      )
-                    )}
+                <div className="flex flex-col gap-3">
+                  <div className="flex flex-col gap-1">
+                    <div
+                      id="settings-xfer-retries-label"
+                      className="text-1xs font-medium text-foreground"
+                    >
+                      {t('fm.chunk_max_retries_label')}
+                    </div>
+                    <p className="text-xs leading-relaxed font-prose text-muted-foreground">
+                      {t('fm.chunk_max_retries_hint')}
+                    </p>
                   </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <SegmentedToggleGroup
+                      size="sm"
+                      aria-labelledby="settings-xfer-retries-label"
+                      value={matchedRetryPreset !== undefined ? [String(matchedRetryPreset)] : []}
+                      onValueChange={(next) => {
+                        const picked = next[0];
+                        if (picked !== undefined) {
+                          updateTransferSettings({
+                            chunkMaxRetries: clampChunkMaxRetries(Number(picked)),
+                          });
+                        }
+                      }}
+                    >
+                      {CHUNK_MAX_RETRIES_PRESETS.map((preset) => (
+                        <SegmentedToggleItem
+                          key={preset}
+                          value={String(preset)}
+                          data-testid={`settings-xfer-retries-preset-${preset}`}
+                        >
+                          {preset === 0 ? t('fm.chunk_max_retries_off') : String(preset)}
+                        </SegmentedToggleItem>
+                      ))}
+                    </SegmentedToggleGroup>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        id="settings-xfer-retries-input"
+                        size="sm"
+                        type="number"
+                        min={MIN_CHUNK_MAX_RETRIES}
+                        max={MAX_CHUNK_MAX_RETRIES}
+                        step={1}
+                        data-testid="settings-xfer-retries-input"
+                        aria-label={t('fm.chunk_max_retries_custom')}
+                        className="w-20 font-mono text-xs tabular-nums"
+                        value={transferSettings.chunkMaxRetries}
+                        onChange={(e) => {
+                          const raw = e.target.value.trim();
+                          if (raw === '') return;
+                          const n = Number(raw);
+                          if (Number.isFinite(n) && n >= MIN_CHUNK_MAX_RETRIES) {
+                            updateTransferSettings({ chunkMaxRetries: clampChunkMaxRetries(n) });
+                          }
+                        }}
+                      />
+                      <span className="font-mono text-2xs text-muted-foreground">
+                        {t('fm.chunk_max_retries_unit')}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <SettingRow
+                  id="settings-xfer-checksum-label"
+                  title={t('fm.verify_checksum_label')}
+                  description={t('fm.verify_checksum_hint')}
+                  control={
+                    <SegmentedControl
+                      size="sm"
+                      value={checksumMode}
+                      data-testid="settings-xfer-checksum"
+                      aria-labelledby="settings-xfer-checksum-label"
+                      onValueChange={(next) => {
+                        if (next === 'none') {
+                          updateTransferSettings({ verifyChecksum: false });
+                        } else if (next === 'md5') {
+                          updateTransferSettings({
+                            verifyChecksum: true,
+                            checksumAlgorithm: 'md5',
+                          });
+                        } else if (next === 'sha256') {
+                          updateTransferSettings({
+                            verifyChecksum: true,
+                            checksumAlgorithm: 'sha256',
+                          });
+                        }
+                      }}
+                    >
+                      <SegmentedControlItem value="none" data-testid="settings-xfer-checksum-none">
+                        {t('fm.checksum_off')}
+                      </SegmentedControlItem>
+                      <SegmentedControlItem value="md5" data-testid="settings-xfer-checksum-md5">
+                        {t('fm.checksum_md5')}
+                      </SegmentedControlItem>
+                      <SegmentedControlItem
+                        value="sha256"
+                        data-testid="settings-xfer-checksum-sha256"
+                      >
+                        {t('fm.checksum_sha256')}
+                      </SegmentedControlItem>
+                    </SegmentedControl>
+                  }
+                />
+
+                <SettingRow
+                  id="settings-xfer-parents-label"
+                  title={t('fm.create_parents_upload_label')}
+                  description={t('settings.transfers_create_parents_desc')}
+                  control={
+                    <Switch
+                      id="settings-xfer-create-parents"
+                      data-testid="settings-xfer-create-parents"
+                      aria-labelledby="settings-xfer-parents-label"
+                      checked={transferSettings.createParents}
+                      onCheckedChange={(checked) =>
+                        updateTransferSettings({ createParents: checked })
+                      }
+                    />
+                  }
+                />
+
+                <SettingRow
+                  id="settings-xfer-autosave-label"
+                  title={t('fm.auto_save_browser_dl_label')}
+                  description={t('settings.transfers_autosave_desc')}
+                  control={
+                    <Switch
+                      id="settings-xfer-auto-save"
+                      data-testid="settings-xfer-auto-save"
+                      aria-labelledby="settings-xfer-autosave-label"
+                      checked={transferSettings.autoSaveBrowserDownloads}
+                      onCheckedChange={(checked) =>
+                        updateTransferSettings({ autoSaveBrowserDownloads: checked })
+                      }
+                    />
+                  }
+                />
+
+                <SettingRow
+                  title={t('xfer.settings_reset')}
+                  description={t('settings.transfers_reset_desc')}
+                  border={false}
+                  control={
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      data-testid="settings-xfer-reset-btn"
+                      disabled={isDefaultTransfers}
+                      onClick={resetTransferSettings}
+                    >
+                      <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                      {t('xfer.settings_reset')}
+                    </Button>
+                  }
+                />
+              </div>
+            </section>
+          )}
+
+          {activeTab === 'opsec' && <OpsecSettingsPane />}
+
+          {activeTab === 'proxy_presets' && <ProxyPresetsPane />}
+
+          {activeTab === 'process_tags' && <ProcessTagRulesPane />}
+
+          {activeTab === 'portscan' && (
+            <section
+              data-testid="settings-pane-portscan"
+              className="flex max-w-settings flex-col gap-6"
+            >
+              <RiskPortPresetsSettings />
+            </section>
+          )}
+
+          {activeTab === 'workspace' && (
+            <section
+              data-testid="settings-pane-workspace"
+              className="flex max-w-settings flex-col gap-6"
+            >
+              <h2 className="font-heading text-base font-semibold tracking-tight text-foreground">
+                <ZhHeadingText>{t('settings.tab_workspace')}</ZhHeadingText>
+              </h2>
+
+              <TooltipGroup side="top" sideOffset={4} className="flex flex-col gap-6">
+                {workspace && (
+                  <>
+                    <WorkspacePathRow
+                      label={t('local.ws_dir')}
+                      value={workspace.workspace_dir}
+                      testId="settings-ws-dir"
+                      onCopy={() => void handleCopyPath(t('local.ws_dir'), workspace.workspace_dir)}
+                    />
+                    <WorkspacePathRow
+                      label={t('local.sqlite_db')}
+                      value={workspace.db_path}
+                      testId="settings-ws-db-path"
+                      onCopy={() => void handleCopyPath(t('local.sqlite_db'), workspace.db_path)}
+                    />
+                    <WorkspacePathRow
+                      label={t('local.downloads_dir')}
+                      value={workspace.downloads_dir}
+                      testId="settings-ws-downloads-dir"
+                      onCopy={() =>
+                        void handleCopyPath(t('local.downloads_dir'), workspace.downloads_dir)
+                      }
+                    />
+                  </>
                 )}
 
-                <Field>
-                  <FieldLabel htmlFor="settings-javagen-path-input">
-                    {t('settings.javagen_path_label')}
-                  </FieldLabel>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Input
-                      id="settings-javagen-path-input"
-                      size="sm"
-                      type="text"
-                      spellCheck={false}
-                      value={javaPathDraft}
-                      aria-label={t('settings.javagen_path_aria')}
-                      aria-invalid={Boolean(javaPathError)}
-                      placeholder={t('settings.javagen_path_placeholder')}
-                      data-testid="settings-javagen-path-input"
-                      className="min-w-60 flex-1 font-mono text-xs"
-                      onChange={(e) => {
-                        setJavaPathDraft(e.target.value);
-                        if (javaPathError) setJavaPathError('');
-                      }}
-                    />
+                <SettingRow
+                  title={t('settings.workspace_export_title')}
+                  description={t('local.restore_hint')}
+                  control={
                     <Button
                       type="button"
                       size="sm"
                       variant="outline"
-                      data-testid="settings-javagen-save-btn"
-                      disabled={savingJavaPath}
-                      onClick={() => void handleSaveJavaPath(javaPathDraft)}
+                      data-testid="settings-export-db-btn"
+                      disabled={exportingDb}
+                      onClick={() => void handleExportDb()}
                     >
-                      {savingJavaPath ? t('settings.javagen_saving') : t('settings.javagen_save')}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      data-testid="settings-javagen-reset-btn"
-                      disabled={
-                        savingJavaPath ||
-                        (!javagenStatus?.configured_java_path && javaPathDraft.trim() === '')
-                      }
-                      onClick={() => void handleSaveJavaPath('')}
-                    >
-                      {t('settings.javagen_reset')}
-                    </Button>
-                  </div>
-                  {javaPathError && (
-                    <FieldError data-testid="settings-javagen-error" className="leading-relaxed">
-                      {javaPathError}
-                    </FieldError>
-                  )}
-                </Field>
-              </div>
-            </TooltipGroup>
-          </section>
-        )}
-
-        {activeTab === 'about' &&
-          (() => {
-            const activeUpdateChannel: UpdateChannel =
-              updateStatus?.channel ?? (isPrereleaseVersion ? 'preview' : 'stable');
-            const autoCheckEnabled = updateStatus?.auto_check ?? true;
-            const lastCheck = updateStatus?.last_check ?? null;
-            const hasCheckResult = Boolean(lastCheck) && !isUpdateLivePhase;
-            const isUpdateAvailable = Boolean(lastCheck?.update_available);
-
-            return (
-              <section
-                data-testid="settings-pane-about"
-                className="flex max-w-settings flex-col gap-6"
-              >
-                <div className="flex items-center gap-4">
-                  <NoOneBrandMark />
-                  <div className="flex min-w-0 flex-col gap-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="font-heading text-lg font-bold tracking-tight text-foreground">
-                        NoOne
-                      </h2>
-                      {isPrereleaseVersion && (
-                        <Badge
-                          variant="outline"
-                          data-testid="about-prerelease-badge"
-                          className="rounded-full font-mono text-3xs"
-                        >
-                          <span>{t('settings.about_prerelease_badge')}</span>
-                        </Badge>
+                      {showExportSpinner ? (
+                        <Spinner data-icon="inline-start" />
+                      ) : (
+                        <HugeiconsIcon
+                          icon={Download01Icon}
+                          strokeWidth={2}
+                          data-icon="inline-start"
+                        />
                       )}
-                      {workspace?.dev_mode && (
-                        <Badge variant="outline" className="rounded-full font-mono text-3xs">
-                          <span>DEV</span>
-                        </Badge>
-                      )}
+                      {showExportSpinner ? t('local.exporting') : t('local.export_db')}
+                    </Button>
+                  }
+                />
+
+                <div
+                  data-testid="settings-javagen-section"
+                  className="flex flex-col gap-3 rounded-xl border border-border/80 bg-card p-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-foreground">
+                      {t('settings.javagen_title')}
                     </div>
-                    <p className="text-xs leading-relaxed text-muted-foreground">
-                      {t('settings.about_tagline')}
-                    </p>
-                  </div>
-                </div>
-
-                <div data-testid="settings-updates-section" className="flex flex-col gap-3">
-                  <div
-                    data-testid={hasCheckResult ? 'settings-updates-result' : undefined}
-                    className="flex flex-col gap-3"
-                  >
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs">
-                      <span
-                        data-testid="about-version-value"
-                        className="font-medium text-foreground tabular-nums"
+                    {javagenStatus && (
+                      <Badge
+                        variant={javagenStatus.available ? 'success' : 'destructive'}
+                        data-testid="settings-javagen-badge"
+                        className="font-mono text-2xs"
                       >
-                        {t('settings.about_version_inline', { version: displayVersion })}
-                      </span>
+                        {javagenStatus.available
+                          ? t('settings.javagen_ready')
+                          : t('settings.javagen_unavailable')}
+                      </Badge>
+                    )}
+                  </div>
 
-                      {isUpdateLivePhase ? (
-                        <div
-                          role="status"
-                          data-testid="settings-updates-live-status"
-                          className="inline-flex flex-wrap items-center gap-2"
-                        >
-                          {appUpdate.phase === 'ready' ? (
-                            <Badge variant="success" className="rounded-full">
-                              <span>{appUpdateMessage}</span>
-                            </Badge>
-                          ) : (
-                            <span className="inline-flex items-center gap-2 text-muted-foreground">
-                              <Spinner />
-                              <span>{appUpdateMessage}</span>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {t('settings.javagen_desc')}
+                  </p>
+
+                  {javagenStatus && (
+                    <div className="flex flex-col gap-1 rounded-lg bg-muted/40 px-3 py-2 text-xs">
+                      {javagenStatus.java_bin ? (
+                        <>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-muted-foreground">
+                              {t('settings.javagen_detected_java')}
                             </span>
-                          )}
-                        </div>
-                      ) : lastCheck ? (
-                        lastCheck.no_release ? (
-                          <Badge variant="secondary" className="rounded-full text-muted-foreground">
-                            <span>{t('settings.updates_no_release')}</span>
-                          </Badge>
-                        ) : !lastCheck.update_available ? (
-                          <Badge variant="success" className="rounded-full">
-                            <span>{t('settings.updates_up_to_date_badge')}</span>
-                          </Badge>
-                        ) : (
-                          <div className="inline-flex flex-wrap items-center gap-2">
-                            <Badge variant="info" className="rounded-full">
-                              <span>
-                                {t('settings.updates_available_badge', {
-                                  version: lastCheck.latest_tag || lastCheck.latest_version || '',
-                                })}
+                            {javagenStatus.java_version && (
+                              <span className="font-mono text-foreground">
+                                {javagenStatus.java_version}
                               </span>
-                            </Badge>
-                            {lastCheck.signed && (
-                              <Badge
-                                variant="secondary"
-                                className="rounded-full font-mono text-3xs"
-                              >
-                                <span>{t('settings.updates_signed_badge')}</span>
-                              </Badge>
                             )}
+                            {javagenStatus.java_source &&
+                              JAVAGEN_SOURCE_LABEL_KEYS[javagenStatus.java_source] && (
+                                <Badge variant="outline" className="font-mono text-3xs">
+                                  {t(JAVAGEN_SOURCE_LABEL_KEYS[javagenStatus.java_source])}
+                                </Badge>
+                              )}
+                          </div>
+                          <span
+                            data-testid="settings-javagen-active-bin"
+                            className="font-mono text-2xs wrap-anywhere text-muted-foreground select-text"
+                          >
+                            {javagenStatus.java_bin}
+                          </span>
+                        </>
+                      ) : (
+                        javagenStatus.reason && (
+                          <div className="flex flex-col gap-1">
+                            <span className="text-xs font-medium text-foreground">
+                              {formatErrorInline(
+                                classifyError(javagenStatus.reason, locale),
+                                locale
+                              )}
+                            </span>
+                            <span className="font-mono text-2xs wrap-anywhere text-muted-foreground select-text">
+                              {javagenStatus.reason}
+                            </span>
                           </div>
                         )
-                      ) : (
-                        <Badge variant="secondary" className="rounded-full text-muted-foreground">
-                          <span>{t('settings.updates_not_checked_badge')}</span>
-                        </Badge>
-                      )}
-
-                      {!isUpdateLivePhase && lastCheck?.checked_at && (
-                        <span className="text-muted-foreground tabular-nums">
-                          {t('settings.updates_checked_at_inline', {
-                            time: formatRelativeTime(lastCheck.checked_at, locale),
-                          })}
-                        </span>
-                      )}
-
-                      {appUpdate.phase === 'ready' && (
-                        <Button
-                          type="button"
-                          size="xs"
-                          data-testid="settings-updates-restart-btn"
-                          onClick={() => void handleRestartReadyUpdate()}
-                        >
-                          <HugeiconsIcon
-                            icon={RefreshIcon}
-                            strokeWidth={2}
-                            data-icon="inline-start"
-                          />
-                          {t('updates.restart_btn')}
-                        </Button>
-                      )}
-
-                      {hasCheckResult &&
-                        isUpdateAvailable &&
-                        updateStatus?.target.can_self_update &&
-                        lastCheck?.latest_version && (
-                          <Button
-                            type="button"
-                            size="xs"
-                            data-testid="settings-updates-install-btn"
-                            disabled={installingUpdate || appUpdateBusy}
-                            onClick={() => void handleInstallUpdate(lastCheck.latest_version || '')}
-                          >
-                            <HugeiconsIcon
-                              icon={Download01Icon}
-                              strokeWidth={2}
-                              data-icon="inline-start"
-                            />
-                            {installingUpdate || appUpdateBusy
-                              ? t('settings.updates_installing')
-                              : t('updates.download_btn')}
-                          </Button>
-                        )}
-
-                      {hasCheckResult &&
-                        isUpdateAvailable &&
-                        !updateStatus?.target.can_self_update &&
-                        updateStatus?.target.managed_upgrade_command && (
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="outline"
-                            data-testid="settings-updates-copy-cmd-btn"
-                            onClick={() =>
-                              void handleCopyUpgradeCommand(
-                                updateStatus.target.managed_upgrade_command || ''
-                              )
-                            }
-                          >
-                            <HugeiconsIcon
-                              icon={Copy01Icon}
-                              strokeWidth={2}
-                              data-icon="inline-start"
-                            />
-                            {t('updates.copy_upgrade_cmd')}
-                          </Button>
-                        )}
-
-                      {!isUpdateLivePhase && (
-                        <button
-                          type="button"
-                          data-testid="settings-updates-check-btn"
-                          disabled={
-                            checkingUpdates ||
-                            installingUpdate ||
-                            appUpdateBusy ||
-                            savingUpdateSettings
-                          }
-                          onClick={() => void handleCheckForUpdates()}
-                          className="cursor-pointer text-xs font-medium text-primary underline-offset-4 transition-colors hover:underline focus-visible:rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50"
-                        >
-                          {t('settings.updates_check_btn')}
-                        </button>
                       )}
                     </div>
-
-                    {(appUpdate.phase === 'downloading' ||
-                      appUpdate.phase === 'verifying' ||
-                      appUpdate.phase === 'installing') && (
-                      <Progress
-                        value={appUpdate.percent}
-                        data-testid="settings-updates-progress"
-                        className="max-w-md"
-                      />
-                    )}
-
-                    {effectiveUpdateError && (
-                      <p
-                        role="alert"
-                        data-testid="settings-updates-error"
-                        className="text-xs leading-relaxed text-destructive"
-                      >
-                        {effectiveUpdateError}
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-4">
-                  <SettingRow
-                    border
-                    id="settings-updates-autocheck-label"
-                    title={t('settings.updates_autocheck_title')}
-                    description={t(
-                      autoCheckEnabled
-                        ? 'settings.updates_autocheck_on_desc'
-                        : 'settings.updates_autocheck_off_desc'
-                    )}
-                    control={
-                      <SegmentedControl
-                        size="sm"
-                        value={autoCheckEnabled ? 'on' : 'off'}
-                        aria-labelledby="settings-updates-autocheck-label"
-                        data-testid="settings-updates-autocheck"
-                        onValueChange={(next) => {
-                          if (next === 'on' || next === 'off') {
-                            void handleSaveUpdateSettings(activeUpdateChannel, next === 'on');
-                          }
-                        }}
-                      >
-                        <SegmentedControlItem
-                          value="off"
-                          data-testid="settings-updates-autocheck-off"
-                        >
-                          {t('settings.updates_autocheck_off')}
-                        </SegmentedControlItem>
-                        <SegmentedControlItem
-                          value="on"
-                          data-testid="settings-updates-autocheck-on"
-                        >
-                          {t('settings.updates_autocheck_on')}
-                        </SegmentedControlItem>
-                      </SegmentedControl>
-                    }
-                  />
-
-                  <SettingRow
-                    border
-                    id="settings-updates-channel-label"
-                    title={t('settings.updates_channel_title')}
-                    description={t(
-                      activeUpdateChannel === 'preview'
-                        ? 'settings.updates_channel_preview_desc'
-                        : 'settings.updates_channel_stable_desc'
-                    )}
-                    control={
-                      <SegmentedControl
-                        size="sm"
-                        value={activeUpdateChannel}
-                        aria-labelledby="settings-updates-channel-label"
-                        data-testid="settings-updates-channel"
-                        onValueChange={(next) => {
-                          if (next === 'stable' || next === 'preview') {
-                            void handleSaveUpdateSettings(next, autoCheckEnabled);
-                          }
-                        }}
-                      >
-                        <SegmentedControlItem
-                          value="stable"
-                          data-testid="settings-updates-channel-stable"
-                        >
-                          {t('settings.updates_channel_stable')}
-                        </SegmentedControlItem>
-                        <SegmentedControlItem
-                          value="preview"
-                          data-testid="settings-updates-channel-preview"
-                        >
-                          {t('settings.updates_channel_preview')}
-                        </SegmentedControlItem>
-                      </SegmentedControl>
-                    }
-                  />
-                </div>
-
-                <dl
-                  data-testid="settings-about-meta"
-                  className="grid grid-cols-1 gap-x-8 gap-y-3 text-xs sm:grid-cols-[120px_minmax(0,1fr)]"
-                >
-                  {displayCommit && (
-                    <>
-                      <dt className="text-muted-foreground">{t('settings.about_commit')}</dt>
-                      <dd
-                        data-testid="about-commit-value"
-                        className="font-mono tabular-nums text-foreground"
-                      >
-                        {displayCommit}
-                      </dd>
-                    </>
                   )}
 
-                  <dt className="text-muted-foreground">{t('settings.about_runtime_mode')}</dt>
-                  <dd className="text-foreground">{runtimeModeLabel}</dd>
+                  <Field>
+                    <FieldLabel htmlFor="settings-javagen-path-input">
+                      {t('settings.javagen_path_label')}
+                    </FieldLabel>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        id="settings-javagen-path-input"
+                        size="sm"
+                        type="text"
+                        spellCheck={false}
+                        value={javaPathDraft}
+                        aria-label={t('settings.javagen_path_aria')}
+                        aria-invalid={Boolean(javaPathError)}
+                        placeholder={t('settings.javagen_path_placeholder')}
+                        data-testid="settings-javagen-path-input"
+                        className="min-w-60 flex-1 font-mono text-xs"
+                        onChange={(e) => {
+                          setJavaPathDraft(e.target.value);
+                          if (javaPathError) setJavaPathError('');
+                        }}
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid="settings-javagen-save-btn"
+                        disabled={savingJavaPath}
+                        onClick={() => void handleSaveJavaPath(javaPathDraft)}
+                      >
+                        {savingJavaPath ? t('settings.javagen_saving') : t('settings.javagen_save')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        data-testid="settings-javagen-reset-btn"
+                        disabled={
+                          savingJavaPath ||
+                          (!javagenStatus?.configured_java_path && javaPathDraft.trim() === '')
+                        }
+                        onClick={() => void handleSaveJavaPath('')}
+                      >
+                        {t('settings.javagen_reset')}
+                      </Button>
+                    </div>
+                    {javaPathError && (
+                      <FieldError data-testid="settings-javagen-error" className="leading-relaxed">
+                        {javaPathError}
+                      </FieldError>
+                    )}
+                  </Field>
+                </div>
+              </TooltipGroup>
+            </section>
+          )}
 
-                  <dt className="text-muted-foreground">{t('settings.about_protocol')}</dt>
-                  <dd className="font-mono tabular-nums text-foreground">
-                    {workspace ? `NNEP/4.0 · SQLite v${workspace.user_version}` : 'NNEP/4.0'}
-                  </dd>
+          {activeTab === 'about' &&
+            (() => {
+              const activeUpdateChannel: UpdateChannel =
+                updateStatus?.channel ?? (isPrereleaseVersion ? 'preview' : 'stable');
+              const autoCheckEnabled = updateStatus?.auto_check ?? true;
+              const lastCheck = updateStatus?.last_check ?? null;
+              const hasCheckResult = Boolean(lastCheck) && !isUpdateLivePhase;
+              const isUpdateAvailable = Boolean(lastCheck?.update_available);
 
-                  <dt className="text-muted-foreground">{t('settings.about_runtimes')}</dt>
-                  <dd className="text-foreground">{t('settings.about_runtimes_value')}</dd>
+              return (
+                <section
+                  data-testid="settings-pane-about"
+                  className="flex max-w-settings flex-col gap-6"
+                >
+                  <div className="flex items-center gap-4">
+                    <NoOneBrandMark />
+                    <div className="flex min-w-0 flex-col gap-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="font-heading text-lg font-bold tracking-tight text-foreground">
+                          NoOne
+                        </h2>
+                        {isPrereleaseVersion && (
+                          <Badge
+                            variant="outline"
+                            data-testid="about-prerelease-badge"
+                            className="rounded-full font-mono text-3xs"
+                          >
+                            <span>{t('settings.about_prerelease_badge')}</span>
+                          </Badge>
+                        )}
+                        {workspace?.dev_mode && (
+                          <Badge variant="outline" className="rounded-full font-mono text-3xs">
+                            <span>DEV</span>
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {t('settings.about_tagline')}
+                      </p>
+                    </div>
+                  </div>
 
-                  <dt className="text-muted-foreground">{t('settings.about_repository')}</dt>
-                  <dd>
-                    <a
-                      href={GITHUB_REPO_URL}
-                      target="_blank"
-                      rel="noreferrer"
-                      data-testid="github-link"
-                      className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 transition-colors hover:underline focus-visible:rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  <div data-testid="settings-updates-section" className="flex flex-col gap-3">
+                    <div
+                      data-testid={hasCheckResult ? 'settings-updates-result' : undefined}
+                      className="flex flex-col gap-3"
                     >
-                      <HugeiconsIcon
-                        icon={GithubIcon}
-                        strokeWidth={2}
-                        aria-hidden="true"
-                        className="size-4 shrink-0"
-                      />
-                      <span>github.com/ReaJason/No-One</span>
-                      <HugeiconsIcon
-                        icon={ArrowUpRight01Icon}
-                        strokeWidth={2}
-                        aria-hidden="true"
-                        className="size-3 shrink-0"
-                      />
-                    </a>
-                  </dd>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs">
+                        <span
+                          data-testid="about-version-value"
+                          className="font-medium text-foreground tabular-nums"
+                        >
+                          {t('settings.about_version_inline', { version: displayVersion })}
+                        </span>
 
-                  <dt className="text-muted-foreground">{t('settings.about_feedback')}</dt>
-                  <dd>
-                    <a
-                      href={GITHUB_ISSUES_URL}
-                      target="_blank"
-                      rel="noreferrer"
-                      data-testid="about-issues-link"
-                      className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 transition-colors hover:underline focus-visible:rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                    >
-                      <span>{t('settings.about_issues')}</span>
-                      <HugeiconsIcon
-                        icon={ArrowUpRight01Icon}
-                        strokeWidth={2}
-                        className="size-3 shrink-0"
-                      />
-                    </a>
-                  </dd>
-                </dl>
-              </section>
-            );
-          })()}
-      </ScrollArea>
+                        {isUpdateLivePhase ? (
+                          <div
+                            role="status"
+                            data-testid="settings-updates-live-status"
+                            className="inline-flex flex-wrap items-center gap-2"
+                          >
+                            {appUpdate.phase === 'ready' ? (
+                              <Badge variant="success" className="rounded-full">
+                                <span>{appUpdateMessage}</span>
+                              </Badge>
+                            ) : (
+                              <span className="inline-flex items-center gap-2 text-muted-foreground">
+                                <Spinner />
+                                <span>{appUpdateMessage}</span>
+                              </span>
+                            )}
+                          </div>
+                        ) : lastCheck ? (
+                          lastCheck.no_release ? (
+                            <Badge
+                              variant="secondary"
+                              className="rounded-full text-muted-foreground"
+                            >
+                              <span>{t('settings.updates_no_release')}</span>
+                            </Badge>
+                          ) : !lastCheck.update_available ? (
+                            <Badge variant="success" className="rounded-full">
+                              <span>{t('settings.updates_up_to_date_badge')}</span>
+                            </Badge>
+                          ) : (
+                            <div className="inline-flex flex-wrap items-center gap-2">
+                              <Badge variant="info" className="rounded-full">
+                                <span>
+                                  {t('settings.updates_available_badge', {
+                                    version: lastCheck.latest_tag || lastCheck.latest_version || '',
+                                  })}
+                                </span>
+                              </Badge>
+                              {lastCheck.signed && (
+                                <Badge
+                                  variant="secondary"
+                                  className="rounded-full font-mono text-3xs"
+                                >
+                                  <span>{t('settings.updates_signed_badge')}</span>
+                                </Badge>
+                              )}
+                            </div>
+                          )
+                        ) : (
+                          <Badge variant="secondary" className="rounded-full text-muted-foreground">
+                            <span>{t('settings.updates_not_checked_badge')}</span>
+                          </Badge>
+                        )}
+
+                        {!isUpdateLivePhase && lastCheck?.checked_at && (
+                          <span className="text-muted-foreground tabular-nums">
+                            {t('settings.updates_checked_at_inline', {
+                              time: formatRelativeTime(lastCheck.checked_at, locale),
+                            })}
+                          </span>
+                        )}
+
+                        {appUpdate.phase === 'ready' && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            data-testid="settings-updates-restart-btn"
+                            onClick={() => void handleRestartReadyUpdate()}
+                          >
+                            <HugeiconsIcon
+                              icon={RefreshIcon}
+                              strokeWidth={2}
+                              data-icon="inline-start"
+                            />
+                            {t('updates.restart_btn')}
+                          </Button>
+                        )}
+
+                        {hasCheckResult &&
+                          isUpdateAvailable &&
+                          updateStatus?.target.can_self_update &&
+                          lastCheck?.latest_version && (
+                            <Button
+                              type="button"
+                              size="xs"
+                              data-testid="settings-updates-install-btn"
+                              disabled={installingUpdate || appUpdateBusy}
+                              onClick={() =>
+                                void handleInstallUpdate(lastCheck.latest_version || '')
+                              }
+                            >
+                              <HugeiconsIcon
+                                icon={Download01Icon}
+                                strokeWidth={2}
+                                data-icon="inline-start"
+                              />
+                              {installingUpdate || appUpdateBusy
+                                ? t('settings.updates_installing')
+                                : t('updates.download_btn')}
+                            </Button>
+                          )}
+
+                        {hasCheckResult &&
+                          isUpdateAvailable &&
+                          !updateStatus?.target.can_self_update &&
+                          updateStatus?.target.managed_upgrade_command && (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              data-testid="settings-updates-copy-cmd-btn"
+                              onClick={() =>
+                                void handleCopyUpgradeCommand(
+                                  updateStatus.target.managed_upgrade_command || ''
+                                )
+                              }
+                            >
+                              <HugeiconsIcon
+                                icon={Copy01Icon}
+                                strokeWidth={2}
+                                data-icon="inline-start"
+                              />
+                              {t('updates.copy_upgrade_cmd')}
+                            </Button>
+                          )}
+
+                        {!isUpdateLivePhase && (
+                          <button
+                            type="button"
+                            data-testid="settings-updates-check-btn"
+                            disabled={
+                              checkingUpdates ||
+                              installingUpdate ||
+                              appUpdateBusy ||
+                              savingUpdateSettings
+                            }
+                            onClick={() => void handleCheckForUpdates()}
+                            className="cursor-pointer text-xs font-medium text-primary underline-offset-4 transition-colors hover:underline focus-visible:rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50"
+                          >
+                            {t('settings.updates_check_btn')}
+                          </button>
+                        )}
+                      </div>
+
+                      {(appUpdate.phase === 'downloading' ||
+                        appUpdate.phase === 'verifying' ||
+                        appUpdate.phase === 'installing') && (
+                        <Progress
+                          value={appUpdate.percent}
+                          data-testid="settings-updates-progress"
+                          className="max-w-md"
+                        />
+                      )}
+
+                      {effectiveUpdateError && (
+                        <p
+                          role="alert"
+                          data-testid="settings-updates-error"
+                          className="text-xs leading-relaxed text-destructive"
+                        >
+                          {effectiveUpdateError}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-4">
+                    <SettingRow
+                      border
+                      id="settings-updates-autocheck-label"
+                      title={t('settings.updates_autocheck_title')}
+                      description={t(
+                        autoCheckEnabled
+                          ? 'settings.updates_autocheck_on_desc'
+                          : 'settings.updates_autocheck_off_desc'
+                      )}
+                      control={
+                        <Switch
+                          id="settings-updates-autocheck"
+                          data-testid="settings-updates-autocheck"
+                          aria-labelledby="settings-updates-autocheck-label"
+                          checked={autoCheckEnabled}
+                          disabled={savingUpdateSettings}
+                          onCheckedChange={(checked) => {
+                            void handleSaveUpdateSettings(activeUpdateChannel, checked);
+                          }}
+                        />
+                      }
+                    />
+
+                    <SettingRow
+                      border
+                      id="settings-updates-channel-label"
+                      title={t('settings.updates_channel_title')}
+                      description={t(
+                        activeUpdateChannel === 'preview'
+                          ? 'settings.updates_channel_preview_desc'
+                          : 'settings.updates_channel_stable_desc'
+                      )}
+                      control={
+                        <SegmentedControl
+                          size="sm"
+                          value={activeUpdateChannel}
+                          aria-labelledby="settings-updates-channel-label"
+                          data-testid="settings-updates-channel"
+                          onValueChange={(next) => {
+                            if (next === 'stable' || next === 'preview') {
+                              void handleSaveUpdateSettings(next, autoCheckEnabled);
+                            }
+                          }}
+                        >
+                          <SegmentedControlItem
+                            value="stable"
+                            data-testid="settings-updates-channel-stable"
+                          >
+                            {t('settings.updates_channel_stable')}
+                          </SegmentedControlItem>
+                          <SegmentedControlItem
+                            value="preview"
+                            data-testid="settings-updates-channel-preview"
+                          >
+                            {t('settings.updates_channel_preview')}
+                          </SegmentedControlItem>
+                        </SegmentedControl>
+                      }
+                    />
+                  </div>
+
+                  <dl
+                    data-testid="settings-about-meta"
+                    className="grid grid-cols-1 gap-x-8 gap-y-3 text-xs sm:grid-cols-[120px_minmax(0,1fr)]"
+                  >
+                    {displayCommit && (
+                      <>
+                        <dt className="text-muted-foreground">{t('settings.about_commit')}</dt>
+                        <dd
+                          data-testid="about-commit-value"
+                          className="font-mono tabular-nums text-foreground"
+                        >
+                          {displayCommit}
+                        </dd>
+                      </>
+                    )}
+
+                    <dt className="text-muted-foreground">{t('settings.about_runtime_mode')}</dt>
+                    <dd className="text-foreground">{runtimeModeLabel}</dd>
+
+                    <dt className="text-muted-foreground">{t('settings.about_protocol')}</dt>
+                    <dd className="font-mono tabular-nums text-foreground">
+                      {workspace ? `NNEP/4.0 · SQLite v${workspace.user_version}` : 'NNEP/4.0'}
+                    </dd>
+
+                    <dt className="text-muted-foreground">{t('settings.about_runtimes')}</dt>
+                    <dd className="text-foreground">{t('settings.about_runtimes_value')}</dd>
+
+                    <dt className="text-muted-foreground">{t('settings.about_repository')}</dt>
+                    <dd>
+                      <a
+                        href={GITHUB_REPO_URL}
+                        target="_blank"
+                        rel="noreferrer"
+                        data-testid="github-link"
+                        className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 transition-colors hover:underline focus-visible:rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                      >
+                        <HugeiconsIcon
+                          icon={GithubIcon}
+                          strokeWidth={2}
+                          aria-hidden="true"
+                          className="size-4 shrink-0"
+                        />
+                        <span>github.com/ReaJason/No-One</span>
+                        <HugeiconsIcon
+                          icon={ArrowUpRight01Icon}
+                          strokeWidth={2}
+                          aria-hidden="true"
+                          className="size-3 shrink-0"
+                        />
+                      </a>
+                    </dd>
+
+                    <dt className="text-muted-foreground">{t('settings.about_feedback')}</dt>
+                    <dd>
+                      <a
+                        href={GITHUB_ISSUES_URL}
+                        target="_blank"
+                        rel="noreferrer"
+                        data-testid="about-issues-link"
+                        className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 transition-colors hover:underline focus-visible:rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                      >
+                        <span>{t('settings.about_issues')}</span>
+                        <HugeiconsIcon
+                          icon={ArrowUpRight01Icon}
+                          strokeWidth={2}
+                          className="size-3 shrink-0"
+                        />
+                      </a>
+                    </dd>
+                  </dl>
+                </section>
+              );
+            })()}
+        </ScrollArea>
+      </div>
     </div>
   );
 };
