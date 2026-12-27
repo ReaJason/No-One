@@ -1423,11 +1423,11 @@ func TestMCPConnectSiteDiagReadGate(t *testing.T) {
 					RequestAllocatedBytes: &reqAlloc,
 				},
 			})
-			resKV := map[string][]byte{
+			resKV := map[string]any{
 				"schema": []byte("1.0"),
 				"data":   snapBody,
 			}
-			encRes, _ := ntlv.EncodeLegacyMap(resKV)
+			encRes, _ := ntlv.EncodeMap(resKV)
 			return map[string][]byte{
 				"status":     []byte("ok"),
 				"runtime":    []byte("php"),
@@ -1589,7 +1589,7 @@ func TestMCPConnectSiteDiagReadGate(t *testing.T) {
 				Runtime:       diag.RuntimeInfo{Language: "php", LanguageVersion: "8.3.0"},
 				Host:          diag.HostInfo{OSFamily: "linux", Arch: "amd64", Hostname: "admin-host"},
 			})
-			encRes, _ := ntlv.EncodeLegacyMap(map[string][]byte{"schema": []byte("1.0"), "data": snapBody})
+			encRes, _ := ntlv.EncodeMap(map[string]any{"schema": []byte("1.0"), "data": snapBody})
 			return map[string][]byte{
 				"status":     []byte("ok"),
 				"runtime":    []byte("php"),
