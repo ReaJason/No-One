@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"sort"
+	"slices"
 	"strings"
 
 	"noone/internal/desktopscreenshot"
@@ -111,7 +111,7 @@ func sortedMapKeys(m map[string]string) []string {
 			keys = append(keys, trimmed)
 		}
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }
 

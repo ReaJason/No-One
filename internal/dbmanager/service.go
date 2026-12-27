@@ -1,6 +1,7 @@
 package dbmanager
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -8,7 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -2617,7 +2618,7 @@ func (m *Manager) enrichSQLiteConstraints(
 			}
 		}
 		if len(pkCols) > 0 {
-			sort.Slice(pkCols, func(i, j int) bool { return pkCols[i].pos < pkCols[j].pos })
+			slices.SortFunc(pkCols, func(a, b pkCol) int { return cmp.Compare(a.pos, b.pos) })
 			names := make([]string, len(pkCols))
 			for i, p := range pkCols {
 				names[i] = p.name
@@ -2840,7 +2841,7 @@ func sortedAnyMapKeys(m map[string]any) []string {
 	for k := range m {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }
 

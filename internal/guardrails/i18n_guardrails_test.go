@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -102,7 +102,7 @@ func extractTemplateParams(s string) []string {
 	for p := range seen {
 		params = append(params, p)
 	}
-	sort.Strings(params)
+	slices.Sort(params)
 	return params
 }
 

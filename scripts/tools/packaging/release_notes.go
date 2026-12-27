@@ -286,7 +286,7 @@ func parseCommitLines(raw, repo string, excludeSHAs map[string]bool, appendItem 
 func classifyChangeTitle(rawTitle, headingFallback, prNum, prURL string) (section, summary string, maintenance bool) {
 	cleaned := strings.TrimSpace(rawTitle)
 	if prNum != "" && prURL != "" {
-		if m := reRNTrailingPR.FindStringSubmatch(cleaned); m != nil && m[1] == prNum {
+		if m := reRNTrailingPR.FindStringSubmatch(cleaned); len(m) > 1 && m[1] == prNum {
 			cleaned = strings.TrimSpace(cleaned[:len(cleaned)-len(m[0])])
 		}
 	}

@@ -10,7 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1899,7 +1899,7 @@ func (s *Service) compileSnippetWithAutoStub(
 		for cn := range collectedMap {
 			stubNames = append(stubNames, cn)
 		}
-		sort.Strings(stubNames)
+		slices.Sort(stubNames)
 		stubSlice := make([]javagen.StubClassSpec, 0, len(stubNames))
 		for _, cn := range stubNames {
 			stubSlice = append(stubSlice, collectedMap[cn])

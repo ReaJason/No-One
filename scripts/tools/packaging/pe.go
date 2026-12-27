@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"image/png"
 	"os"
-	"sort"
+	"slices"
 )
 
 type peImage struct {
@@ -408,6 +408,6 @@ func sortedUint32Keys[V any](m map[uint32]V) []uint32 {
 	for k := range m {
 		keys = append(keys, k)
 	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+	slices.Sort(keys)
 	return keys
 }

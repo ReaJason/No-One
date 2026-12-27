@@ -10,10 +10,7 @@ func wrapBase64String(raw []byte, indent, concatOp string) string {
 	const width = 96
 	var sb strings.Builder
 	for i := 0; i < len(b64); i += width {
-		end := i + width
-		if end > len(b64) {
-			end = len(b64)
-		}
+		end := min(i+width, len(b64))
 		sb.WriteString(indent)
 		sb.WriteByte('"')
 		sb.WriteString(b64[i:end])

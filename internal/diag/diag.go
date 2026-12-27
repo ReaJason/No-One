@@ -10,7 +10,7 @@ import (
 	"math"
 	"net"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -642,7 +642,7 @@ func normalizeFileRoots(fs *FilesystemInfo, osFamily string) {
 			out = append(out, "/")
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	if len(out) > 0 {
 		fs.FileRoots = out
 	} else {
@@ -666,7 +666,7 @@ func dedupSort(ss []string) []string {
 			out = append(out, s)
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 

@@ -14,7 +14,7 @@ func TestUpdateKeygenSignAndVerify(t *testing.T) {
 		t.Fatalf("update-keygen failed: %v (%s)", err, stderr.String())
 	}
 	var pub, priv string
-	for _, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(stdout.String()), "\n") {
 		if k, v, ok := strings.Cut(line, "="); ok {
 			switch k {
 			case "NOONE_UPDATE_PUBLIC_KEY":

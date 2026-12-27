@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -786,13 +787,7 @@ func TestPluginCategoriesAndBuiltinExecHistory(t *testing.T) {
 		phases = append(phases, entry.Phase)
 	}
 	for _, want := range []string{"prepare", "dispatch", "response", "complete"} {
-		found := false
-		for _, phase := range phases {
-			if phase == want {
-				found = true
-				break
-			}
-		}
+		found := slices.Contains(phases, want)
 		if !found {
 			t.Fatalf("run log missing phase %q: %v", want, phases)
 		}

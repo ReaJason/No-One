@@ -10,7 +10,6 @@ import (
 	"log"
 	"net/netip"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -619,7 +618,7 @@ func (s *Service) rebuildTopologySnapshotLocked(ctx context.Context, policyEpoch
 		}
 	}
 	for hopID := range newSnap.Reverse {
-		sort.Strings(newSnap.Reverse[hopID])
+		slices.Sort(newSnap.Reverse[hopID])
 	}
 
 	// Compute recursive RouteKey, ProxyChainIDs, RouteChain, and Depth for every node.
@@ -690,7 +689,7 @@ func (s *Service) rebuildTopologySnapshotLocked(ctx context.Context, policyEpoch
 			affected = append(affected, id)
 		}
 	}
-	sort.Strings(affected)
+	slices.Sort(affected)
 	return affected
 }
 
@@ -724,7 +723,7 @@ func computeSiteRouteKey(st store.Site, prefs store.SiteConnectionPreferences, u
 		for k := range st.CustomHeaders {
 			keys = append(keys, k)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		for _, k := range keys {
 			writePart("hdr:"+k, st.CustomHeaders[k])
 		}
@@ -734,7 +733,7 @@ func computeSiteRouteKey(st store.Site, prefs store.SiteConnectionPreferences, u
 		for k := range st.CustomQueryParams {
 			keys = append(keys, k)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		for _, k := range keys {
 			writePart("qry:"+k, st.CustomQueryParams[k])
 		}

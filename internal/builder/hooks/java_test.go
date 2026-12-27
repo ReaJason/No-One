@@ -84,14 +84,8 @@ func TestJavaJSPLightweightFirstPacketContract(t *testing.T) {
 			}
 			for _, unresolved := range []string{"%s", "%d", "%t", "%!("} {
 				if index := strings.Index(generated.Content, unresolved); index >= 0 {
-					start := index - 20
-					if start < 0 {
-						start = 0
-					}
-					end := index + 20
-					if end > len(generated.Content) {
-						end = len(generated.Content)
-					}
+					start := max(index-20, 0)
+					end := min(index+20, len(generated.Content))
 					t.Errorf("generated %s contains unresolved format directive %q near %q", tc.name, unresolved, generated.Content[start:end])
 				}
 			}

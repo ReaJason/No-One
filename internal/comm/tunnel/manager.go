@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -171,7 +171,7 @@ func (h *hopState) latencyPercentiles() (p50, p95 float64) {
 	samples := make([]float64, n)
 	copy(samples, h.latRing[:n])
 	h.latMu.Unlock()
-	sort.Float64s(samples)
+	slices.Sort(samples)
 	return Percentile(samples, 0.50), Percentile(samples, 0.95)
 }
 
@@ -633,7 +633,7 @@ func (m *Manager) MetricsSnapshot() MetricsSnapshot {
 	for id := range m.hops {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	states := make([]*hopState, len(ids))
 	for i, id := range ids {
 		states[i] = m.hops[id]

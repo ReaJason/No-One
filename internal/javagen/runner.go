@@ -15,7 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -149,7 +149,7 @@ func runtimeIntegrityFingerprint(dir string) (string, error) {
 				names = append(names, e.Name())
 			}
 		}
-		sort.Strings(names)
+		slices.Sort(names)
 		for _, name := range names {
 			if err := statFile("lib/"+name, filepath.Join(libDir, name)); err != nil {
 				return "", err
@@ -1029,7 +1029,7 @@ func verifyManifestLibs(libDir string, declared map[string]string) error {
 	for name := range declared {
 		declaredNames = append(declaredNames, name)
 	}
-	sort.Strings(declaredNames)
+	slices.Sort(declaredNames)
 	for _, name := range declaredNames {
 		if !isSafeJarFilename(name) {
 			return fmt.Errorf("%w: invalid lib jar entry in manifest: %q", ErrIntegrity, name)

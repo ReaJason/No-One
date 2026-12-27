@@ -2,6 +2,7 @@ package dbmanager
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -15,7 +16,6 @@ import (
 	"net/url"
 	"path"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -1797,17 +1797,13 @@ func NormalizeSiteInspection(siteID, runtime string, raw *SiteInspectionResult, 
 		deduped = append(deduped, cand)
 	}
 
-	sort.Slice(deduped, func(i, j int) bool {
-		if pi, pj := sourcePriority(deduped[i].SourceType), sourcePriority(deduped[j].SourceType); pi != pj {
-			return pi > pj
-		}
-		if ci, cj := confidencePriority(deduped[i].Confidence), confidencePriority(deduped[j].Confidence); ci != cj {
-			return ci > cj
-		}
-		if deduped[i].NameHint != deduped[j].NameHint {
-			return deduped[i].NameHint < deduped[j].NameHint
-		}
-		return deduped[i].ID < deduped[j].ID
+	slices.SortFunc(deduped, func(a, b DiscoveredDatabaseCandidate) int {
+		return cmp.Or(
+			cmp.Compare(sourcePriority(b.SourceType), sourcePriority(a.SourceType)),
+			cmp.Compare(confidencePriority(b.Confidence), confidencePriority(a.Confidence)),
+			cmp.Compare(a.NameHint, b.NameHint),
+			cmp.Compare(a.ID, b.ID),
+		)
 	})
 
 	out.Candidates = deduped

@@ -85,7 +85,10 @@ func runUpdateSign(args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	pub := priv.Public().(ed25519.PublicKey)
+	pub, ok := priv.Public().(ed25519.PublicKey)
+	if !ok {
+		return fmt.Errorf("unexpected public key type %T", priv.Public())
+	}
 	pubB64 := base64.StdEncoding.EncodeToString(pub)
 	if exp := strings.TrimSpace(*expectedPub); exp != "" && pubB64 != exp {
 		return fmt.Errorf("NOONE_UPDATE_SIGNING_KEY public key %s does not match expected %s", pubB64, exp)

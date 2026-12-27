@@ -90,7 +90,7 @@ func (s *Service) CollectSnapshot(ctx context.Context, actor Actor, siteID, idem
 		Args: map[string]any{
 			"scope": "full",
 		},
-		TimeoutMS: uint32(minInt64(s.collectTimeout.Milliseconds(), 30000)),
+		TimeoutMS: uint32(min(s.collectTimeout.Milliseconds(), 30000)),
 	})
 	if err != nil {
 		s.failRun(ctx, actor, startedRun.ID, site.ID, err)

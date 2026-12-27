@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"noone/internal/comm/traffic"
@@ -43,13 +44,7 @@ func resolveDotNetAllowedMethods(tp traffic.TrafficProfile, opts *DotNetOptions)
 			if method == "" {
 				continue
 			}
-			duplicate := false
-			for _, existing := range out {
-				if existing == method {
-					duplicate = true
-					break
-				}
-			}
+			duplicate := slices.Contains(out, method)
 			if !duplicate {
 				out = append(out, method)
 			}

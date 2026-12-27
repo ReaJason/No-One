@@ -6,7 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"noone/internal/buildinfo"
@@ -135,8 +135,8 @@ func writeChannelFiles(releases []rawGitHubRelease, channel string, allowPrerele
 		return nil
 	}
 
-	sort.SliceStable(candidates, func(i, j int) bool {
-		return buildinfo.CompareVersions(candidates[i].version, candidates[j].version) > 0
+	slices.SortStableFunc(candidates, func(a, b rankedRelease) int {
+		return buildinfo.CompareVersions(b.version, a.version)
 	})
 
 	best := candidates[0]

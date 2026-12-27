@@ -5,7 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -89,7 +89,7 @@ func normalizePresetInput(in PortScanPresetInput) (name, description, riskLevel 
 	for p := range seen {
 		ports = append(ports, p)
 	}
-	sort.Ints(ports)
+	slices.Sort(ports)
 	return name, description, riskLevel, ports, nil
 }
 
