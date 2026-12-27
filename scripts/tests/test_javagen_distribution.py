@@ -1,5 +1,7 @@
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -333,6 +335,23 @@ class DistributionTest(unittest.TestCase):
             javagen.check_fresh(self.root, destination)
         javagen.publish(self.root, destination, cache=self.cache)
         javagen.check_fresh(self.root, destination)
+
+    def test_corrupt_pom_emits_stderr_warning_and_legal_writes_leave_no_temp_files(self):
+        group, name, version = COORDINATES[0]
+        pom_path = (
+            self.cache / "caches" / "modules-2" / "files-2.1" / group / name / version / "pom-hash" / f"{name}-{version}.pom"
+        )
+        pom_path.write_text("<project><licenses><unclosed>", encoding="utf-8")
+
+        stderr_buf = io.StringIO()
+        with contextlib.redirect_stderr(stderr_buf):
+            staging = self.prepare("corrupt-pom")
+
+        self.assertIn("skipping unreadable POM", stderr_buf.getvalue())
+        self.assertIn(f"{name}-{version}.pom", stderr_buf.getvalue())
+        license_files = sorted(p.name for p in (staging / "licenses").iterdir())
+        self.assertTrue(all(name == "README.md" or name.endswith(".txt") for name in license_files))
+        javagen.verify(staging)
 
 
 if __name__ == "__main__":
