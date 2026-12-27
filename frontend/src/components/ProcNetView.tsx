@@ -1,108 +1,37 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { HugeiconsIcon } from '@hugeicons/react';
-import {
-  Alert02Icon,
-  ArrowDown01Icon,
-  ArrowUp01Icon,
-  Cancel01Icon,
-  CpuIcon,
-  Link01Icon,
-  NetworkIcon,
-  RefreshIcon,
-  Search01Icon,
-  Sorting05Icon,
-  Tag01Icon,
-} from '@hugeicons/core-free-icons';
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { cn } from 'cn';
 
-import { api, classifyError, type AppError } from '@/api';
-import { useDebouncedPreferences } from '@/hooks/useDebouncedPreferences';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
-import { EmptyState, type EmptyAction, type EmptyStateProps } from '@/components/empty/EmptyState';
-import { DiagnosticsWireframe } from '@/components/empty/EmptyWireframes';
-import { HostRecognitionPopover } from '@/components/proc-net/HostRecognitionPopover';
-import { ProcNetProcessRow, type ProcRowItem } from '@/components/proc-net/ProcNetProcessRow';
-import {
-  SelectedProcessInspector,
-  type InspectorHistoryBackEntry,
-} from '@/components/proc-net/SelectedProcessInspector';
+import { ProcNetArchivedEmpty, ProcNetCachedEmpty } from '@/components/proc-net/ProcNetEmptyStates';
+import type { PortRowItem } from '@/components/proc-net/procNetHelpers';
+import { ProcNetHeader } from '@/components/proc-net/ProcNetHeader';
+import { ProcNetPortPane } from '@/components/proc-net/ProcNetPortPane';
+import { ProcNetProcessPane } from '@/components/proc-net/ProcNetProcessPane';
+import type { ProcRowItem } from '@/components/proc-net/ProcNetProcessRow';
+import { ProcNetSplitHandle } from '@/components/proc-net/ProcNetSplitHandle';
 import {
   buildSoftwareDrilldownFilterReset,
-  clampSplitRatio,
-  computeSnapshotDiff,
-  countAnomalousProcesses,
-  describeCollectionWarning,
-  formatCompactSnapshotTime,
-  isAnomalousProcess,
   nextTableRowIndex,
-  portDiffKey,
-  resolveProcessLineage,
-  resolveSelectedPidForSnapshot,
   shouldUseCompactSinglePane,
-  sortPorts,
-  sortProcesses,
-  type PortSortKey,
   type ProcNetLayoutMode,
-  type ProcSortKey,
-  type SortDir,
 } from '@/components/proc-net/procNetState';
-import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Kbd } from '@/components/ui/kbd';
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
-import { ScrollArea } from '@/components/ui/scroll-area';
-import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
-import { Skeleton } from '@/components/ui/skeleton';
-import { Spinner } from '@/components/ui/spinner';
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
+  createInitialProcNetUiState,
+  procNetUiReducer,
+} from '@/components/proc-net/procNetUiReducer';
+import { ProcNetWarningsBanner } from '@/components/proc-net/ProcNetWarningsBanner';
+import { SelectedProcessInspector } from '@/components/proc-net/SelectedProcessInspector';
+import { useProcNetData } from '@/components/proc-net/useProcNetData';
+import { useProcNetFiltering } from '@/components/proc-net/useProcNetFiltering';
+import { useProcNetPreferences } from '@/components/proc-net/useProcNetPreferences';
+import { Skeleton } from '@/components/ui/skeleton';
 import { pushToast } from '@/components/ui/toast';
-import { ToolPageHeader } from '@/components/ui/tool-page-header';
-import { TooltipLabel } from '@/components/ui/tooltip';
-import { useDelayedLoading } from '@/hooks/useDelayedLoading';
-import { useHistoryHydration } from '@/hooks/useHistoryHydration';
 import { useTabActiveRef } from '@/hooks/useTabActive';
 import { useVirtualTableRows } from '@/hooks/useVirtualTableRows';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
-import {
-  KEY_SIGNATURE_CATEGORIES,
-  analyzeProcessList,
-  formatProcessHeuristic,
-  localizedCategoryLabel,
-  type ProcessIdentification,
-} from '@/lib/process/processSignatures';
-import {
-  compileProcessTagRules,
-  formatProcessTagRuleLabel,
-  matchProcessTagDetails,
-  processTagBadgeClass,
-  processTagDotClass,
-  type ProcessTagMatchDetail,
-  type ProcessTagRule,
-} from '@/lib/process/processTagRules';
-import { formatLocalDateTime } from '@/lib/time';
 import { useSyncedProcessTagRules } from '@/lib/windowSync';
-import type {
-  PortEntry,
-  ProcessEntry,
-  ProcNetHistoryEntry,
-  ProcNetMode,
-  ProcNetResponse,
-  ProcNetSummary,
-  Site,
-  SiteProcNetPreferences,
-} from '@/types';
-
-const EMPTY_PROC_TAGS: readonly ProcessTagRule[] = [];
+import type { ProcessEntry, Site, SiteProcNetPreferences } from '@/types';
 
 interface Props {
   site: Site;
@@ -115,94 +44,6 @@ interface Props {
   onBackToDiagnostics?: () => void;
   onReconnect?: () => void;
   reconnecting?: boolean;
-}
-
-type PortStateFilter = 'all' | 'LISTEN' | 'ESTABLISHED';
-
-type PortRowItem =
-  | { kind: 'active'; rowKey: string; port: PortEntry }
-  | { kind: 'exited'; rowKey: string; port: PortEntry };
-
-interface SnapshotMeta {
-  os: string;
-  backend: string;
-  durationMs: number;
-  truncated: boolean;
-  warnings: string[];
-}
-
-function buildEmptyActions(
-  first: EmptyAction | false | undefined,
-  second?: EmptyAction | false
-): EmptyStateProps['actions'] {
-  if (first && second) return [first, second];
-  if (first) return [first];
-  if (second) return [second];
-  return undefined;
-}
-
-function formatEndpoint(addr?: string, port?: number): string {
-  if (!addr && (!port || port <= 0)) return '-';
-  const host = addr || '*';
-  const bracketed = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
-  if (!port || port <= 0) return bracketed;
-  return `${bracketed}:${port}`;
-}
-
-function stateBadgeClass(state: string): string {
-  switch (state) {
-    case 'LISTEN':
-      return 'border-status-ok-border bg-status-ok-subtle text-status-ok-fg';
-    case 'ESTABLISHED':
-      return 'border-status-info-border bg-status-info-subtle text-status-info-fg';
-    case 'UNCONN':
-      return 'border-status-warn-border bg-status-warn-subtle text-status-warn-fg';
-    default:
-      return 'border-border bg-muted/60 text-muted-foreground';
-  }
-}
-
-function correlateLocal(
-  rawProcesses: ProcessEntry[],
-  rawPorts: PortEntry[]
-): { processes: ProcessEntry[]; ports: PortEntry[]; summary: ProcNetSummary } {
-  const pidToName = new Map<number, string>();
-  for (const p of rawProcesses) {
-    if (p.pid > 0 && p.name) pidToName.set(p.pid, p.name);
-  }
-  const portCountByPid = new Map<number, number>();
-  const correlatedPids = new Set<number>();
-  let listeningCount = 0;
-  let establishedCount = 0;
-
-  const ports = rawPorts.map((port) => {
-    if (port.state === 'LISTEN') listeningCount++;
-    else if (port.state === 'ESTABLISHED') establishedCount++;
-    if (port.pid > 0) {
-      portCountByPid.set(port.pid, (portCountByPid.get(port.pid) ?? 0) + 1);
-      const name = pidToName.get(port.pid) || port.process;
-      if (pidToName.has(port.pid)) correlatedPids.add(port.pid);
-      return name && name !== port.process ? { ...port, process: name } : port;
-    }
-    return port;
-  });
-
-  const processes = rawProcesses.map((proc) => {
-    const nextCount = portCountByPid.get(proc.pid) ?? 0;
-    return nextCount === proc.port_count ? proc : { ...proc, port_count: nextCount };
-  });
-
-  return {
-    processes,
-    ports,
-    summary: {
-      process_count: processes.length,
-      port_count: ports.length,
-      listening_count: listeningCount,
-      established_count: establishedCount,
-      correlated_pid_count: correlatedPids.size,
-    },
-  };
 }
 
 export const ProcNetView: React.FC<Props> = ({
@@ -219,65 +60,53 @@ export const ProcNetView: React.FC<Props> = ({
 }) => {
   const isActiveRef = useTabActiveRef('procnet');
   const { t, locale } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const { rules: tagRules } = useSyncedProcessTagRules();
-  const { queuePreferencesPatch } = useDebouncedPreferences<SiteProcNetPreferences>(
-    onUpdatePreferences,
-    200
-  );
+  const isArchived = Boolean(site.archived_at);
 
-  const [rawProcesses, setRawProcesses] = useState<ProcessEntry[]>([]);
-  const [rawPorts, setRawPorts] = useState<PortEntry[]>([]);
-  const [meta, setMeta] = useState<SnapshotMeta | null>(null);
-  const [history, setHistory] = useState<ProcNetHistoryEntry[]>([]);
-  const [historyLoading, setHistoryLoading] = useState(true);
-  const [selectedHistoryId, setSelectedHistoryId] = useState<string>('');
-  const [loadingMode, setLoadingMode] = useState<ProcNetMode | null>(null);
-  const showSpinner = useDelayedLoading(loadingMode !== null);
-  const [errorRaw, setErrorRaw] = useState<unknown>(null);
-
+  const [ui, dispatchUi] = useReducer(procNetUiReducer, undefined, createInitialProcNetUiState);
   const [procQuery, setProcQuery] = useState('');
-  const [onlyWithPorts, setOnlyWithPortsState] = useState(
-    () => preferences?.only_with_ports ?? false
-  );
-  const [onlyAnomalous, setOnlyAnomalousState] = useState(
-    () => preferences?.only_anomalous ?? false
-  );
-  const [profileExpanded, setProfileExpanded] = useState(false);
   const [selectedTagId, setSelectedTagId] = useState<string | null>(null);
   const [portQuery, setPortQuery] = useState(() => initialPortFilter?.port ?? '');
-  const [portStateFilter, setPortStateFilterState] = useState<PortStateFilter>(() =>
-    initialPortFilter?.port ? 'all' : (preferences?.port_state_filter ?? 'all')
-  );
+  const [copiedPid, setCopiedPid] = useState<number | null>(null);
+  const [containerWidth, setContainerWidth] = useState(0);
 
-  const setOnlyWithPorts = useCallback(
-    (next: boolean | ((prev: boolean) => boolean)) => {
-      setOnlyWithPortsState((prev) => {
-        const resolved = typeof next === 'function' ? next(prev) : next;
-        queuePreferencesPatch({ only_with_ports: resolved }, true);
-        return resolved;
-      });
-    },
-    [queuePreferencesPatch]
-  );
-
-  const setOnlyAnomalous = useCallback(
-    (next: boolean | ((prev: boolean) => boolean)) => {
-      setOnlyAnomalousState((prev) => {
-        const resolved = typeof next === 'function' ? next(prev) : next;
-        queuePreferencesPatch({ only_anomalous: resolved }, true);
-        return resolved;
-      });
-    },
-    [queuePreferencesPatch]
-  );
-
-  const setPortStateFilter = useCallback(
-    (next: PortStateFilter) => {
-      setPortStateFilterState(next);
-      queuePreferencesPatch({ port_state_filter: next }, true);
-    },
-    [queuePreferencesPatch]
-  );
+  const {
+    onlyWithPorts,
+    setOnlyWithPorts,
+    onlyAnomalous,
+    setOnlyAnomalous,
+    portStateFilter,
+    setPortStateFilter,
+    viewLayout,
+    setViewLayout,
+    splitRatio,
+    setSplitRatioState,
+    inspectorHeight,
+    setInspectorHeight,
+    procSortKey,
+    procSortDir,
+    portSortKey,
+    portSortDir,
+    compareWithPrevious,
+    setCompareWithPrevious,
+    diffOnlyChanges,
+    setDiffOnlyChanges,
+    onlyUnknownPidPorts,
+    setOnlyUnknownPidPorts,
+    splitContainerRef,
+    splitDragRef,
+    endSplitDrag,
+    stepSplitRatio,
+    setProcSortRisk,
+    toggleProcSort,
+    togglePortSort,
+  } = useProcNetPreferences({
+    preferences,
+    onUpdatePreferences,
+    initialPortFilter,
+  });
 
   useEffect(() => {
     if (!initialPortFilter?.port) return;
@@ -285,177 +114,13 @@ export const ProcNetView: React.FC<Props> = ({
     setPortStateFilter('all');
   }, [initialPortFilter, setPortStateFilter]);
 
-  const [selectedPid, setSelectedPid] = useState<number | null>(null);
-  const [selectedExitedProc, setSelectedExitedProc] = useState<ProcessEntry | null>(null);
-  const [pidHistoryStack, setPidHistoryStack] = useState<InspectorHistoryBackEntry[]>([]);
-  const [filterProcByLinked, setFilterProcByLinked] = useState(false);
-  const [filterPortByLinked, setFilterPortByLinked] = useState(false);
-  const [scrollTarget, setScrollTarget] = useState<{
-    pane: 'proc' | 'port' | 'both';
-    pid: number;
-    seq: number;
-  } | null>(null);
-  const [copiedPid, setCopiedPid] = useState<number | null>(null);
-  const [viewLayout, setViewLayoutState] = useState<ProcNetLayoutMode>(
-    () => preferences?.view_layout ?? 'split'
-  );
-  const [compactActivePane, setCompactActivePane] = useState<'proc' | 'port'>('proc');
-  const [containerWidth, setContainerWidth] = useState(0);
-  const [splitRatio, setSplitRatioState] = useState(() =>
-    clampSplitRatio(preferences?.split_ratio ?? 50)
-  );
-  const splitRatioRef = useRef(splitRatio);
-  splitRatioRef.current = splitRatio;
-  const [inspectorHeight, setInspectorHeightState] = useState(
-    () => preferences?.inspector_height ?? 220
-  );
-  const [procSortKey, setProcSortKeyState] = useState<ProcSortKey>(
-    () => preferences?.proc_sort_key ?? 'risk'
-  );
-  const [procSortDir, setProcSortDirState] = useState<SortDir>(
-    () => preferences?.proc_sort_dir ?? 'asc'
-  );
-  const [portSortKey, setPortSortKeyState] = useState<PortSortKey>(
-    () => preferences?.port_sort_key ?? 'default'
-  );
-  const [portSortDir, setPortSortDirState] = useState<SortDir>(
-    () => preferences?.port_sort_dir ?? 'asc'
-  );
-  const [compareWithPrevious, setCompareWithPreviousState] = useState(
-    () => preferences?.compare_with_previous ?? false
-  );
-  const [diffOnlyChanges, setDiffOnlyChangesState] = useState(
-    () => preferences?.diff_only_changes ?? false
-  );
-  const [warningsExpanded, setWarningsExpanded] = useState(false);
-  const [warningsDismissed, setWarningsDismissed] = useState(false);
-  const [onlyUnknownPidPorts, setOnlyUnknownPidPortsState] = useState(
-    () => preferences?.only_unknown_pid_ports ?? false
-  );
-
-  const setViewLayout = useCallback(
-    (next: ProcNetLayoutMode) => {
-      setViewLayoutState(next);
-      queuePreferencesPatch({ view_layout: next }, true);
-    },
-    [queuePreferencesPatch]
-  );
-
-  const setInspectorHeight = useCallback(
-    (next: number) => {
-      const clamped = Math.round(Math.min(600, Math.max(120, next)));
-      setInspectorHeightState(clamped);
-      queuePreferencesPatch({ inspector_height: clamped });
-    },
-    [queuePreferencesPatch]
-  );
-
-  const setCompareWithPrevious = useCallback(
-    (next: boolean | ((prev: boolean) => boolean)) => {
-      setCompareWithPreviousState((prev) => {
-        const resolved = typeof next === 'function' ? next(prev) : next;
-        queuePreferencesPatch({ compare_with_previous: resolved }, true);
-        return resolved;
-      });
-    },
-    [queuePreferencesPatch]
-  );
-
-  const setDiffOnlyChanges = useCallback(
-    (next: boolean | ((prev: boolean) => boolean)) => {
-      setDiffOnlyChangesState((prev) => {
-        const resolved = typeof next === 'function' ? next(prev) : next;
-        queuePreferencesPatch({ diff_only_changes: resolved }, true);
-        return resolved;
-      });
-    },
-    [queuePreferencesPatch]
-  );
-
-  const setOnlyUnknownPidPorts = useCallback(
-    (next: boolean | ((prev: boolean) => boolean)) => {
-      setOnlyUnknownPidPortsState((prev) => {
-        const resolved = typeof next === 'function' ? next(prev) : next;
-        queuePreferencesPatch({ only_unknown_pid_ports: resolved }, true);
-        return resolved;
-      });
-    },
-    [queuePreferencesPatch]
-  );
-
-  useEffect(() => {
-    if (preferences?.view_layout !== undefined) setViewLayoutState(preferences.view_layout);
-  }, [preferences?.view_layout]);
-  useEffect(() => {
-    if (preferences?.split_ratio !== undefined) {
-      setSplitRatioState(clampSplitRatio(preferences.split_ratio));
-    }
-  }, [preferences?.split_ratio]);
-  useEffect(() => {
-    if (preferences?.inspector_height !== undefined) {
-      setInspectorHeightState(preferences.inspector_height);
-    }
-  }, [preferences?.inspector_height]);
-  useEffect(() => {
-    if (preferences?.proc_sort_key !== undefined) setProcSortKeyState(preferences.proc_sort_key);
-  }, [preferences?.proc_sort_key]);
-  useEffect(() => {
-    if (preferences?.proc_sort_dir !== undefined) setProcSortDirState(preferences.proc_sort_dir);
-  }, [preferences?.proc_sort_dir]);
-  useEffect(() => {
-    if (preferences?.port_sort_key !== undefined) setPortSortKeyState(preferences.port_sort_key);
-  }, [preferences?.port_sort_key]);
-  useEffect(() => {
-    if (preferences?.port_sort_dir !== undefined) setPortSortDirState(preferences.port_sort_dir);
-  }, [preferences?.port_sort_dir]);
-  useEffect(() => {
-    if (preferences?.only_with_ports !== undefined) {
-      setOnlyWithPortsState(preferences.only_with_ports);
-    }
-  }, [preferences?.only_with_ports]);
-  useEffect(() => {
-    if (preferences?.only_anomalous !== undefined)
-      setOnlyAnomalousState(preferences.only_anomalous);
-  }, [preferences?.only_anomalous]);
-  useEffect(() => {
-    if (preferences?.port_state_filter !== undefined) {
-      setPortStateFilterState(preferences.port_state_filter);
-    }
-  }, [preferences?.port_state_filter]);
-  useEffect(() => {
-    if (preferences?.only_unknown_pid_ports !== undefined) {
-      setOnlyUnknownPidPortsState(preferences.only_unknown_pid_ports);
-    }
-  }, [preferences?.only_unknown_pid_ports]);
-  useEffect(() => {
-    if (preferences?.compare_with_previous !== undefined) {
-      setCompareWithPreviousState(preferences.compare_with_previous);
-    }
-  }, [preferences?.compare_with_previous]);
-  useEffect(() => {
-    if (preferences?.diff_only_changes !== undefined) {
-      setDiffOnlyChangesState(preferences.diff_only_changes);
-    }
-  }, [preferences?.diff_only_changes]);
-  const [helpPopoverOpen, setHelpPopoverOpen] = useState(false);
-  const [focusedProcRowKey, setFocusedProcRowKey] = useState<string | null>(null);
-  const [focusedPortId, setFocusedPortId] = useState<string | null>(null);
-
   const rootRef = useRef<HTMLDivElement | null>(null);
   const procSearchInputRef = useRef<HTMLInputElement | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const procRowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
   const portRowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
-  const splitContainerRef = useRef<HTMLDivElement | null>(null);
-  const splitDragRef = useRef<{
-    pointerId: number;
-    target: HTMLDivElement;
-  } | null>(null);
-  const rawProcessesRef = useRef<ProcessEntry[]>(rawProcesses);
-  rawProcessesRef.current = rawProcesses;
-  const selectedPidRef = useRef<number | null>(selectedPid);
-  selectedPidRef.current = selectedPid;
+  const selectedPidRef = useRef<number | null>(ui.selectedPid);
+  selectedPidRef.current = ui.selectedPid;
 
   useEffect(() => {
     const el = rootRef.current;
@@ -469,736 +134,106 @@ export const ProcNetView: React.FC<Props> = ({
 
   const isCompactContainer = shouldUseCompactSinglePane(containerWidth);
   const effectiveLayout: ProcNetLayoutMode =
-    isCompactContainer && viewLayout === 'split' ? compactActivePane : viewLayout;
+    isCompactContainer && viewLayout === 'split' ? ui.compactActivePane : viewLayout;
 
-  const endSplitDrag = useCallback(() => {
-    const active = splitDragRef.current;
-    if (!active) return;
-    if (active.target.hasPointerCapture(active.pointerId)) {
-      active.target.releasePointerCapture(active.pointerId);
-    }
-    splitDragRef.current = null;
-    queuePreferencesPatch({ split_ratio: Math.round(splitRatioRef.current) }, true);
-  }, [queuePreferencesPatch]);
-
-  useEffect(() => {
-    window.addEventListener('blur', endSplitDrag);
-    return () => {
-      window.removeEventListener('blur', endSplitDrag);
-      endSplitDrag();
-    };
-  }, [endSplitDrag]);
-
-  const toggleProcSort = useCallback(
-    (key: ProcSortKey) => {
-      if (procSortKey === key) {
-        const nextDir: SortDir = procSortDir === 'asc' ? 'desc' : 'asc';
-        setProcSortDirState(nextDir);
-        queuePreferencesPatch({ proc_sort_key: key, proc_sort_dir: nextDir }, true);
-      } else {
-        const nextDir: SortDir = key === 'ports' ? 'desc' : 'asc';
-        setProcSortKeyState(key);
-        setProcSortDirState(nextDir);
-        queuePreferencesPatch({ proc_sort_key: key, proc_sort_dir: nextDir }, true);
-      }
-    },
-    [procSortDir, procSortKey, queuePreferencesPatch]
-  );
-
-  const togglePortSort = useCallback(
-    (key: Exclude<PortSortKey, 'default'>) => {
-      if (portSortKey === key) {
-        if (portSortDir === 'asc') {
-          setPortSortDirState('desc');
-          queuePreferencesPatch({ port_sort_key: key, port_sort_dir: 'desc' }, true);
-        } else {
-          setPortSortKeyState('default');
-          setPortSortDirState('asc');
-          queuePreferencesPatch({ port_sort_key: 'default', port_sort_dir: 'asc' }, true);
-        }
-      } else {
-        setPortSortKeyState(key);
-        setPortSortDirState('asc');
-        queuePreferencesPatch({ port_sort_key: key, port_sort_dir: 'asc' }, true);
-      }
-    },
-    [portSortDir, portSortKey, queuePreferencesPatch]
-  );
-  // Keep latest translator outside runCollect deps so locale switches do not re-trigger collection.
-  const tRef = useRef(t);
-  tRef.current = t;
-  const isArchived = Boolean(site.archived_at);
-
-  const error: AppError | null = useMemo(
-    () => (errorRaw ? classifyError(errorRaw, locale) : null),
-    [errorRaw, locale]
-  );
-
-  const { processes, ports, summary } = useMemo(
-    () => correlateLocal(rawProcesses, rawPorts),
-    [rawProcesses, rawPorts]
-  );
-
-  const compiledTagRules = useMemo(() => compileProcessTagRules(tagRules), [tagRules]);
-
-  const { identByPid, hostAnalysis } = useMemo(() => {
-    const { identifications, analysis } = analyzeProcessList(processes, meta?.os);
-    const map = new Map<number, ProcessIdentification>();
-    for (let i = 0; i < processes.length; i++) {
-      map.set(processes[i].pid, identifications[i]);
-    }
-    return { identByPid: map, hostAnalysis: analysis };
-  }, [meta?.os, processes]);
-
-  const activeKeyFindingCategories = useMemo(
-    () =>
-      KEY_SIGNATURE_CATEGORIES.filter((cat) => {
-        const list = hostAnalysis.keyFindings[cat];
-        return Boolean(list && list.length > 0);
-      }),
-    [hostAnalysis.keyFindings]
-  );
-
-  const { tagsByPid, tagDetailsByPid } = useMemo(() => {
-    const byPid = new Map<number, ProcessTagRule[]>();
-    const detailsByPid = new Map<number, ProcessTagMatchDetail[]>();
-    for (const proc of processes) {
-      const details = matchProcessTagDetails(proc, compiledTagRules);
-      if (details.length > 0) {
-        detailsByPid.set(proc.pid, details);
-        byPid.set(
-          proc.pid,
-          details.map((d) => d.rule)
-        );
-      }
-    }
-    return { tagsByPid: byPid, tagDetailsByPid: detailsByPid };
-  }, [compiledTagRules, processes]);
-
-  const anomalousCount = useMemo(
-    () => countAnomalousProcesses(processes, identByPid, tagsByPid),
-    [identByPid, processes, tagsByPid]
-  );
-
-  const effectiveOnlyAnomalous = onlyAnomalous && anomalousCount > 0;
-
-  const historySeqRef = useRef(0);
-  const viewVersionRef = useRef(0);
-  const historyResponsesRef = useRef<Map<string, ProcNetResponse>>(new Map());
-  const {
-    hydrating: historyHydrating,
-    showSkeleton: showHistorySkeleton,
-    hydrate: hydrateHistory,
-    cancel: cancelHistoryHydration,
-  } = useHistoryHydration();
-  const [historyResponses, setHistoryResponses] = useState<ReadonlyMap<string, ProcNetResponse>>(
-    () => new Map()
-  );
-
-  const cacheHistoryResponse = useCallback((entryId: string, resp: ProcNetResponse) => {
-    historyResponsesRef.current.set(entryId, resp);
-    setHistoryResponses(new Map(historyResponsesRef.current));
-  }, []);
-
-  const applyResolvedHistorySnapshot = useCallback(
-    (
-      entry: ProcNetHistoryEntry,
-      resolvedResponse: ProcNetResponse | undefined,
-      resetUnknownFilter: boolean
-    ) => {
-      const nextProcesses = resolvedResponse?.processes ?? [];
-      const { selectedPid: nextSelectedPid, resetLinkedFilters } = resolveSelectedPidForSnapshot(
-        selectedPidRef.current,
-        rawProcessesRef.current,
-        nextProcesses
-      );
-      if (nextSelectedPid !== selectedPidRef.current) {
-        setSelectedPid(nextSelectedPid);
-      }
-      if (resetLinkedFilters) {
-        setFilterProcByLinked(false);
-        setFilterPortByLinked(false);
-      }
-      setSelectedExitedProc(null);
-      setPidHistoryStack([]);
-      setWarningsExpanded(false);
-      setWarningsDismissed(false);
+  const handleSnapshotApplied = useCallback(
+    (nextSelectedPid: number | null, resetLinkedFilters: boolean, resetUnknownFilter: boolean) => {
+      dispatchUi({
+        type: 'APPLY_SNAPSHOT_RESET',
+        nextSelectedPid,
+        resetLinkedFilters,
+      });
       if (resetUnknownFilter) {
         setOnlyUnknownPidPorts(false);
-      }
-      setScrollTarget(null);
-      if (resolvedResponse) {
-        setRawProcesses(nextProcesses);
-        setRawPorts(resolvedResponse.ports ?? []);
-        setMeta({
-          os: resolvedResponse.os || entry.os_name || '',
-          backend: resolvedResponse.backend || entry.backend || '',
-          durationMs: resolvedResponse.duration_ms ?? entry.duration_ms,
-          truncated: Boolean(resolvedResponse.truncated),
-          warnings: resolvedResponse.warnings ?? [],
-        });
-        setErrorRaw(null);
-      } else {
-        setRawProcesses([]);
-        setRawPorts([]);
-        setMeta(null);
-        setErrorRaw(entry.error_message || 'procnet_failed');
       }
     },
     [setOnlyUnknownPidPorts]
   );
 
-  const applyHistoryEntry = useCallback(
-    (entry: ProcNetHistoryEntry, resetUnknownFilter = true) => {
-      cancelHistoryHydration();
-      const applyVersion = ++viewVersionRef.current;
-      setSelectedHistoryId(entry.id);
-      const cached = historyResponsesRef.current.get(entry.id) ?? entry.response;
-      if (cached) {
-        if (!historyResponsesRef.current.has(entry.id)) {
-          cacheHistoryResponse(entry.id, cached);
-        }
-        applyResolvedHistorySnapshot(entry, cached, resetUnknownFilter);
-        return;
-      }
-      if (entry.has_response !== false && !entry.error_message) {
-        setErrorRaw(null);
-        hydrateHistory(
-          (signal) => api.listSiteProcNetHistory(site.id, { entryId: entry.id }, signal),
-          {
-            onSuccess: (res) => {
-              if (viewVersionRef.current !== applyVersion) {
-                return;
-              }
-              const fetched = res.entries?.[0];
-              if (fetched?.response) {
-                cacheHistoryResponse(entry.id, fetched.response);
-                applyResolvedHistorySnapshot(fetched, fetched.response, resetUnknownFilter);
-              } else {
-                applyResolvedHistorySnapshot(fetched ?? entry, undefined, resetUnknownFilter);
-              }
-            },
-            onError: (err) => {
-              if (viewVersionRef.current !== applyVersion) {
-                return;
-              }
-              setErrorRaw(err);
-            },
-          }
-        );
-        return;
-      }
-      applyResolvedHistorySnapshot(entry, undefined, resetUnknownFilter);
-    },
-    [
-      applyResolvedHistorySnapshot,
-      cacheHistoryResponse,
-      cancelHistoryHydration,
-      hydrateHistory,
-      site.id,
-    ]
-  );
-
-  const historyListAbortRef = useRef<AbortController | null>(null);
-
-  const loadHistory = useCallback(
-    async (
-      selectLatest = false,
-      includeResponse: 'latest_pair' | 'none' = 'latest_pair'
-    ): Promise<ProcNetHistoryEntry[] | null> => {
-      const seq = ++historySeqRef.current;
-      historyListAbortRef.current?.abort();
-      const ctrl = new AbortController();
-      historyListAbortRef.current = ctrl;
-      const viewVersionAtStart = viewVersionRef.current;
-      try {
-        const res = await api.listSiteProcNetHistory(site.id, { includeResponse }, ctrl.signal);
-        if (seq !== historySeqRef.current || ctrl.signal.aborted) return null;
-        const list = res.entries ?? [];
-        let cacheUpdated = false;
-        for (const item of list) {
-          if (item.response) {
-            historyResponsesRef.current.set(item.id, item.response);
-            cacheUpdated = true;
-          }
-        }
-        if (cacheUpdated) {
-          setHistoryResponses(new Map(historyResponsesRef.current));
-        }
-        setHistory(list);
-        if (selectLatest && list.length > 0 && viewVersionRef.current === viewVersionAtStart) {
-          applyHistoryEntry(list[0], false);
-        }
-        return list;
-      } catch {
-        // non-blocking history fetch
-        return seq === historySeqRef.current && !ctrl.signal.aborted ? [] : null;
-      } finally {
-        if (historyListAbortRef.current === ctrl) {
-          historyListAbortRef.current = null;
-        }
-        if (seq === historySeqRef.current && !ctrl.signal.aborted) {
-          setHistoryLoading(false);
-        }
-      }
-    },
-    [applyHistoryEntry, site.id]
-  );
-
-  const runCollect = useCallback(
-    async (mode: ProcNetMode, silentToast = false) => {
-      if (offlineCachedMode) return;
-      abortRef.current?.abort();
-      cancelHistoryHydration();
-      const ctrl = new AbortController();
-      abortRef.current = ctrl;
-      const collectViewVersion = ++viewVersionRef.current;
-      setLoadingMode(mode);
-      setErrorRaw(null);
-      try {
-        const resp = await api.collectSiteProcNet(site.id, { mode }, ctrl.signal);
-        if (abortRef.current !== ctrl || ctrl.signal.aborted) return;
-        if (mode === 'all' || mode === 'proc') {
-          setRawProcesses(resp.processes ?? []);
-        }
-        if (mode === 'all' || mode === 'net') {
-          setRawPorts(resp.ports ?? []);
-        }
-        setMeta((prev) => ({
-          os: resp.os || prev?.os || '',
-          backend: resp.backend || prev?.backend || '',
-          durationMs: resp.duration_ms,
-          truncated: Boolean(resp.truncated),
-          warnings: resp.warnings ?? [],
-        }));
-        void loadHistory(false, mode === 'all' ? 'none' : 'latest_pair').then((list) => {
-          if (list?.[0] && viewVersionRef.current === collectViewVersion) {
-            if (mode === 'all') {
-              cacheHistoryResponse(list[0].id, resp);
-            }
-            setSelectedHistoryId(list[0].id);
-          }
-        });
-        if (!silentToast) {
-          if (mode === 'proc') {
-            pushToast(
-              tRef.current('procnet.toast_proc_refreshed', {
-                procs: resp.processes?.length ?? 0,
-                ms: resp.duration_ms,
-              }),
-              'success'
-            );
-          } else if (mode === 'net') {
-            pushToast(
-              tRef.current('procnet.toast_net_refreshed', {
-                ports: resp.ports?.length ?? 0,
-                ms: resp.duration_ms,
-              }),
-              'success'
-            );
-          } else {
-            pushToast(
-              tRef.current('procnet.toast_refreshed', {
-                procs: resp.summary.process_count,
-                ports: resp.summary.port_count,
-                ms: resp.duration_ms,
-              }),
-              'success'
-            );
-          }
-        }
-      } catch (err) {
-        if (abortRef.current !== ctrl || ctrl.signal.aborted) return;
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        setErrorRaw(err);
-        void loadHistory(false, 'none');
-      } finally {
-        if (abortRef.current === ctrl) {
-          abortRef.current = null;
-          setLoadingMode(null);
-        }
-      }
-    },
-    [cacheHistoryResponse, cancelHistoryHydration, loadHistory, offlineCachedMode, site.id]
-  );
-
-  useEffect(() => {
-    let cancelled = false;
-    const seqRef = historySeqRef;
-    const versionRef = viewVersionRef;
-    seqRef.current++;
-    versionRef.current++;
-    const initialViewVersion = versionRef.current;
-    cancelHistoryHydration();
-    historyResponsesRef.current.clear();
-    setHistoryResponses(new Map());
-    setHistory([]);
-    setSelectedHistoryId('');
-    setHistoryLoading(true);
-    if (isArchived && !offlineCachedMode) {
-      setHistoryLoading(false);
-      return;
-    }
-    void loadHistory(true, 'latest_pair').then((list) => {
-      if (cancelled || list === null) return;
-      if (
-        !offlineCachedMode &&
-        !isArchived &&
-        list.length === 0 &&
-        versionRef.current === initialViewVersion
-      ) {
-        void runCollect('all', true);
-      }
-    });
-    return () => {
-      cancelled = true;
-      seqRef.current++;
-      versionRef.current++;
-      abortRef.current?.abort();
-      historyListAbortRef.current?.abort();
-      historyListAbortRef.current = null;
-      cancelHistoryHydration();
-    };
-  }, [cancelHistoryHydration, isArchived, loadHistory, offlineCachedMode, runCollect]);
-
-  const baseFilteredProcesses = useMemo(() => {
-    const q = procQuery.trim().toLowerCase();
-    return processes.filter((p) => {
-      if (filterProcByLinked && selectedPid !== null && p.pid !== selectedPid) return false;
-      if (onlyWithPorts && p.port_count <= 0) return false;
-      const ident = identByPid.get(p.pid);
-      const tags = tagsByPid.get(p.pid) ?? [];
-      if (effectiveOnlyAnomalous && !isAnomalousProcess(ident, tags)) return false;
-      if (!q) return true;
-      const sig = ident?.signature;
-      const sigMatchesQuery = sig
-        ? sig.name.toLowerCase().includes(q) ||
-          (sig.nameEn?.toLowerCase().includes(q) ?? false) ||
-          sig.vendor.toLowerCase().includes(q) ||
-          (sig.vendorEn?.toLowerCase().includes(q) ?? false) ||
-          localizedCategoryLabel(sig.cat, locale).toLowerCase().includes(q)
-        : false;
-      const cmdKwMatchesQuery =
-        ident?.cmdKeywords.some(
-          (kw) =>
-            kw.name.toLowerCase().includes(q) || (kw.nameEn?.toLowerCase().includes(q) ?? false)
-        ) ?? false;
-      const heuristicMatchesQuery =
-        ident?.heuristics.some((flag) =>
-          formatProcessHeuristic(flag, t).toLowerCase().includes(q)
-        ) ?? false;
-      return (
-        String(p.pid).includes(q) ||
-        p.name.toLowerCase().includes(q) ||
-        (p.user && p.user.toLowerCase().includes(q)) ||
-        (p.command && p.command.toLowerCase().includes(q)) ||
-        sigMatchesQuery ||
-        cmdKwMatchesQuery ||
-        heuristicMatchesQuery ||
-        tags.some(
-          (tag) =>
-            tag.label.toLowerCase().includes(q) ||
-            formatProcessTagRuleLabel(tag, t).toLowerCase().includes(q)
-        )
-      );
-    });
-  }, [
-    effectiveOnlyAnomalous,
-    filterProcByLinked,
-    identByPid,
-    locale,
-    onlyWithPorts,
-    procQuery,
+  const {
+    meta,
+    history,
+    historyLoading,
+    selectedHistoryId,
+    loadingMode,
+    showSpinner,
+    error,
+    clearError,
+    historyHydrating,
+    showHistorySkeleton,
     processes,
-    selectedPid,
-    t,
-    tagsByPid,
-  ]);
-
-  const previousHistoryEntry = useMemo(() => {
-    if (history.length < 2) return null;
-    const currentIdx = selectedHistoryId
-      ? history.findIndex((item) => item.id === selectedHistoryId)
-      : 0;
-    const startIdx = currentIdx >= 0 ? currentIdx + 1 : 1;
-    for (let i = startIdx; i < history.length; i++) {
-      if (history[i].has_response || history[i].response) return history[i];
-    }
-    return null;
-  }, [history, selectedHistoryId]);
-
-  const previousHistoryResponse = useMemo(() => {
-    if (!previousHistoryEntry) return undefined;
-    return historyResponses.get(previousHistoryEntry.id) ?? previousHistoryEntry.response;
-  }, [historyResponses, previousHistoryEntry]);
-
-  useEffect(() => {
-    if (!compareWithPrevious || !previousHistoryEntry || previousHistoryResponse) return;
-    const ctrl = new AbortController();
-    const targetId = previousHistoryEntry.id;
-    void api
-      .listSiteProcNetHistory(site.id, { entryId: targetId }, ctrl.signal)
-      .then((res) => {
-        if (ctrl.signal.aborted) return;
-        const fetched = res.entries?.[0];
-        if (fetched?.response) {
-          cacheHistoryResponse(targetId, fetched.response);
-        }
-      })
-      .catch(() => {
-        // non-blocking compare fetch
-      });
-    return () => ctrl.abort();
-  }, [
-    cacheHistoryResponse,
-    compareWithPrevious,
-    previousHistoryEntry,
-    previousHistoryResponse,
-    site.id,
-  ]);
-
-  const effectiveCompareWithPrevious = compareWithPrevious && Boolean(previousHistoryEntry);
-
-  const snapshotDiff = useMemo(() => {
-    if (!effectiveCompareWithPrevious || !previousHistoryResponse) return null;
-    return computeSnapshotDiff(
-      processes,
-      ports,
-      previousHistoryResponse.processes ?? [],
-      previousHistoryResponse.ports ?? []
-    );
-  }, [effectiveCompareWithPrevious, ports, previousHistoryResponse, processes]);
-
-  const diffScopedBaseProcesses = useMemo(() => {
-    if (snapshotDiff && diffOnlyChanges) {
-      return baseFilteredProcesses.filter((p) => snapshotDiff.addedProcessPids.has(p.pid));
-    }
-    return baseFilteredProcesses;
-  }, [baseFilteredProcesses, diffOnlyChanges, snapshotDiff]);
-
-  const tagHitCounts = useMemo(() => {
-    const counts = new Map<string, { rule: ProcessTagRule; count: number }>();
-    for (const proc of diffScopedBaseProcesses) {
-      const matched = tagsByPid.get(proc.pid);
-      if (!matched) continue;
-      for (const rule of matched) {
-        const prev = counts.get(rule.id);
-        if (prev) prev.count++;
-        else counts.set(rule.id, { rule, count: 1 });
-      }
-    }
-    return compiledTagRules
-      .map((entry) => counts.get(entry.rule.id))
-      .filter((item): item is { rule: ProcessTagRule; count: number } => Boolean(item));
-  }, [compiledTagRules, diffScopedBaseProcesses, tagsByPid]);
-
-  const activeSelectedTagId = useMemo(
-    () =>
-      selectedTagId && tagHitCounts.some((item) => item.rule.id === selectedTagId)
-        ? selectedTagId
-        : null,
-    [selectedTagId, tagHitCounts]
-  );
-
-  const filteredProcesses = useMemo(() => {
-    const subset = activeSelectedTagId
-      ? diffScopedBaseProcesses.filter((p) => {
-          const tags = tagsByPid.get(p.pid);
-          return Boolean(tags && tags.some((tag) => tag.id === activeSelectedTagId));
-        })
-      : diffScopedBaseProcesses;
-    return sortProcesses(subset, {
-      sortKey: procSortKey,
-      sortDir: procSortDir,
-      identByPid,
-      tagsByPid,
-    });
-  }, [
-    activeSelectedTagId,
-    diffScopedBaseProcesses,
-    identByPid,
-    procSortDir,
-    procSortKey,
-    tagsByPid,
-  ]);
-
-  const visibleExitedProcesses = useMemo(() => {
-    if (!snapshotDiff) return [];
-    const q = procQuery.trim().toLowerCase();
-    return snapshotDiff.exitedProcesses.filter((p) => {
-      if (filterProcByLinked && selectedPid !== null && p.pid !== selectedPid) return false;
-      if (!q) return true;
-      return (
-        String(p.pid).includes(q) ||
-        p.name.toLowerCase().includes(q) ||
-        (p.user && p.user.toLowerCase().includes(q)) ||
-        (p.command && p.command.toLowerCase().includes(q))
-      );
-    });
-  }, [filterProcByLinked, procQuery, selectedPid, snapshotDiff]);
-
-  const siteEndpointPort = useMemo(() => {
-    const raw = site.endpoint?.trim();
-    if (!raw) return null;
-    try {
-      const parsed = new URL(raw);
-      if (parsed.port) {
-        const n = Number(parsed.port);
-        return Number.isFinite(n) && n > 0 ? n : null;
-      }
-      if (parsed.protocol === 'https:' || parsed.protocol === 'wss:') return 443;
-      if (parsed.protocol === 'http:' || parsed.protocol === 'ws:') return 80;
-    } catch {
-      return null;
-    }
-    return null;
-  }, [site.endpoint]);
-
-  const unknownPidPortCount = useMemo(
-    () => ports.reduce((acc, pt) => (pt.pid <= 0 ? acc + 1 : acc), 0),
-    [ports]
-  );
-
-  const effectiveOnlyUnknownPidPorts = onlyUnknownPidPorts && unknownPidPortCount > 0;
-
-  const diffScopedPorts = useMemo(() => {
-    const q = portQuery.trim().toLowerCase();
-    const matched = ports.filter((pt) => {
-      if (effectiveOnlyUnknownPidPorts && pt.pid > 0) return false;
-      if (filterPortByLinked && selectedPid !== null && pt.pid !== selectedPid) return false;
-      if (!q) return true;
-      return (
-        String(pt.local_port).includes(q) ||
-        String(pt.remote_port || '').includes(q) ||
-        String(pt.pid || '').includes(q) ||
-        pt.protocol.toLowerCase().includes(q) ||
-        pt.local_addr.toLowerCase().includes(q) ||
-        (pt.remote_addr && pt.remote_addr.toLowerCase().includes(q)) ||
-        pt.state.toLowerCase().includes(q) ||
-        (pt.process && pt.process.toLowerCase().includes(q))
-      );
-    });
-    return snapshotDiff && diffOnlyChanges
-      ? matched.filter((pt) => snapshotDiff.addedPortKeys.has(portDiffKey(pt)))
-      : matched;
-  }, [
-    diffOnlyChanges,
-    effectiveOnlyUnknownPidPorts,
-    filterPortByLinked,
-    portQuery,
     ports,
-    selectedPid,
+    summary,
+    previousHistoryEntry,
+    effectiveCompareWithPrevious,
     snapshotDiff,
-  ]);
+    siteEndpointPort,
+    unknownPidPortCount,
+    applyHistoryEntry,
+    runCollect,
+  } = useProcNetData({
+    site,
+    isArchived,
+    offlineCachedMode,
+    selectedPidRef,
+    compareWithPrevious,
+    onSnapshotApplied: handleSnapshotApplied,
+  });
 
-  const diffScopedExitedPorts = useMemo(() => {
-    if (!snapshotDiff) return [];
-    const q = portQuery.trim().toLowerCase();
-    return snapshotDiff.exitedPorts.filter((pt) => {
-      if (effectiveOnlyUnknownPidPorts && pt.pid > 0) return false;
-      if (filterPortByLinked && selectedPid !== null && pt.pid !== selectedPid) return false;
-      if (!q) return true;
-      return (
-        String(pt.local_port).includes(q) ||
-        String(pt.remote_port || '').includes(q) ||
-        String(pt.pid || '').includes(q) ||
-        pt.protocol.toLowerCase().includes(q) ||
-        pt.local_addr.toLowerCase().includes(q) ||
-        (pt.remote_addr && pt.remote_addr.toLowerCase().includes(q)) ||
-        pt.state.toLowerCase().includes(q) ||
-        (pt.process && pt.process.toLowerCase().includes(q))
-      );
-    });
-  }, [effectiveOnlyUnknownPidPorts, filterPortByLinked, portQuery, selectedPid, snapshotDiff]);
-
-  const portStateCounts = useMemo(() => {
-    let listening = 0;
-    let established = 0;
-    for (const pt of diffScopedPorts) {
-      if (pt.state === 'LISTEN') listening++;
-      else if (pt.state === 'ESTABLISHED') established++;
-    }
-    for (const pt of diffScopedExitedPorts) {
-      if (pt.state === 'LISTEN') listening++;
-      else if (pt.state === 'ESTABLISHED') established++;
-    }
-    return {
-      all: diffScopedPorts.length + diffScopedExitedPorts.length,
-      LISTEN: listening,
-      ESTABLISHED: established,
-    };
-  }, [diffScopedExitedPorts, diffScopedPorts]);
-
-  const filteredPorts = useMemo(() => {
-    const matched =
-      portStateFilter === 'all'
-        ? diffScopedPorts
-        : diffScopedPorts.filter((pt) => pt.state === portStateFilter);
-    return sortPorts(matched, portSortKey, portSortDir, siteEndpointPort);
-  }, [diffScopedPorts, portSortDir, portSortKey, portStateFilter, siteEndpointPort]);
-
-  const visibleExitedPorts = useMemo(
-    () =>
-      portStateFilter === 'all'
-        ? diffScopedExitedPorts
-        : diffScopedExitedPorts.filter((pt) => pt.state === portStateFilter),
-    [diffScopedExitedPorts, portStateFilter]
-  );
-
-  const linkedPortsForSelected = useMemo(() => {
-    if (selectedPid === null) return [];
-    return ports.filter((pt) => pt.pid === selectedPid);
-  }, [ports, selectedPid]);
-
-  const linkedProcForSelected = useMemo(() => {
-    if (selectedPid === null) return null;
-    return processes.find((p) => p.pid === selectedPid) ?? null;
-  }, [processes, selectedPid]);
-
-  const exitedIdentAndTags = useMemo(() => {
-    if (!selectedExitedProc) {
-      return {
-        ident: undefined,
-        tags: [] as ProcessTagRule[],
-        details: [] as ProcessTagMatchDetail[],
-      };
-    }
-    const { identifications } = analyzeProcessList([selectedExitedProc], meta?.os);
-    const details = matchProcessTagDetails(selectedExitedProc, compiledTagRules);
-    return {
-      ident: identifications[0],
-      tags: details.map((d) => d.rule),
-      details,
-    };
-  }, [compiledTagRules, meta?.os, selectedExitedProc]);
-
-  const procTableItems = useMemo((): ProcRowItem[] => {
-    if (!snapshotDiff || visibleExitedProcesses.length === 0) {
-      return filteredProcesses.map((proc): ProcRowItem => ({
-        kind: 'active',
-        rowKey: `a:${proc.pid}`,
-        proc,
-      }));
-    }
-    const added: ProcRowItem[] = [];
-    const rest: ProcRowItem[] = [];
-    for (const proc of filteredProcesses) {
-      const item: ProcRowItem = { kind: 'active', rowKey: `a:${proc.pid}`, proc };
-      if (snapshotDiff.addedProcessPids.has(proc.pid)) added.push(item);
-      else rest.push(item);
-    }
-    const exited: ProcRowItem[] = visibleExitedProcesses.map((proc) => ({
-      kind: 'exited',
-      rowKey: `e:${proc.pid}:${proc.name}`,
-      proc,
-    }));
-    return [...added, ...exited, ...rest];
-  }, [filteredProcesses, snapshotDiff, visibleExitedProcesses]);
+  const {
+    identByPid,
+    hostAnalysis,
+    activeKeyFindingCategories,
+    tagsByPid,
+    tagDetailsByPid,
+    anomalousCount,
+    effectiveOnlyAnomalous,
+    tagHitCounts,
+    activeSelectedTagId,
+    filteredProcesses,
+    visibleExitedProcesses,
+    effectiveOnlyUnknownPidPorts,
+    portStateCounts,
+    filteredPorts,
+    visibleExitedPorts,
+    linkedPortsForSelected,
+    linkedProcForSelected,
+    exitedIdentAndTags,
+    procTableItems,
+    selectedLineage,
+    portTableItems,
+  } = useProcNetFiltering({
+    processes,
+    ports,
+    metaOs: meta?.os,
+    tagRules,
+    procQuery,
+    onlyWithPorts,
+    onlyAnomalous,
+    selectedTagId,
+    filterProcByLinked: ui.filterProcByLinked,
+    filterPortByLinked: ui.filterPortByLinked,
+    selectedPid: ui.selectedPid,
+    selectedExitedProc: ui.selectedExitedProc,
+    procSortKey,
+    procSortDir,
+    portQuery,
+    portStateFilter,
+    portSortKey,
+    portSortDir,
+    onlyUnknownPidPorts,
+    unknownPidPortCount,
+    siteEndpointPort,
+    snapshotDiff,
+    diffOnlyChanges,
+  });
 
   const procTableItemsRef = useRef<ProcRowItem[]>(procTableItems);
   procTableItemsRef.current = procTableItems;
+  const portTableItemsRef = useRef<PortRowItem[]>(portTableItems);
+  portTableItemsRef.current = portTableItems;
 
-  const procVirtualResetKey = `${site.id}:${selectedHistoryId}:${procQuery}:${onlyWithPorts}:${effectiveOnlyAnomalous}:${activeSelectedTagId ?? ''}:${filterProcByLinked}:${diffOnlyChanges}:${procSortKey}:${procSortDir}`;
+  const procVirtualResetKey = `${site.id}:${selectedHistoryId}:${procQuery}:${onlyWithPorts}:${effectiveOnlyAnomalous}:${activeSelectedTagId ?? ''}:${ui.filterProcByLinked}:${diffOnlyChanges}:${procSortKey}:${procSortDir}`;
   const {
     viewportCallbackRef: procViewportCallbackRef,
     tbodyRef: procTbodyRef,
@@ -1219,38 +254,7 @@ export const ProcNetView: React.FC<Props> = ({
     [procTableItems, procVirtualLayout.endIndex, procVirtualLayout.startIndex]
   );
 
-  const registerProcRowRef = useCallback((rowKey: string, el: HTMLTableRowElement | null) => {
-    if (el) procRowRefs.current.set(rowKey, el);
-    else procRowRefs.current.delete(rowKey);
-  }, []);
-
-  const selectedLineage = useMemo(
-    () =>
-      selectedPid !== null
-        ? resolveProcessLineage(selectedPid, processes)
-        : { parent: null, children: [] },
-    [processes, selectedPid]
-  );
-
-  const portTableItems = useMemo((): PortRowItem[] => {
-    const active: PortRowItem[] = filteredPorts.map((port) => ({
-      kind: 'active',
-      rowKey: `a:${port.id}`,
-      port,
-    }));
-    if (visibleExitedPorts.length === 0) return active;
-    const exited: PortRowItem[] = visibleExitedPorts.map((port) => ({
-      kind: 'exited',
-      rowKey: `e:${portDiffKey(port)}`,
-      port,
-    }));
-    return [...active, ...exited];
-  }, [filteredPorts, visibleExitedPorts]);
-
-  const portTableItemsRef = useRef<PortRowItem[]>(portTableItems);
-  portTableItemsRef.current = portTableItems;
-
-  const portVirtualResetKey = `${site.id}:${selectedHistoryId}:${portQuery}:${portStateFilter}:${filterPortByLinked}:${diffOnlyChanges}:${effectiveOnlyUnknownPidPorts}:${portSortKey}:${portSortDir}`;
+  const portVirtualResetKey = `${site.id}:${selectedHistoryId}:${portQuery}:${portStateFilter}:${ui.filterPortByLinked}:${diffOnlyChanges}:${effectiveOnlyUnknownPidPorts}:${portSortKey}:${portSortDir}`;
   const {
     viewportCallbackRef: portViewportCallbackRef,
     tbodyRef: portTbodyRef,
@@ -1271,12 +275,17 @@ export const ProcNetView: React.FC<Props> = ({
     [portTableItems, portVirtualLayout.endIndex, portVirtualLayout.startIndex]
   );
 
+  const registerProcRowRef = useCallback((rowKey: string, el: HTMLTableRowElement | null) => {
+    if (el) procRowRefs.current.set(rowKey, el);
+    else procRowRefs.current.delete(rowKey);
+  }, []);
+
   useEffect(() => {
-    if (selectedPid === null) return;
+    if (ui.selectedPid === null) return;
     let raf2 = 0;
     const raf1 = window.requestAnimationFrame(() => {
       raf2 = window.requestAnimationFrame(() => {
-        const key = `a:${selectedPid}`;
+        const key = `a:${ui.selectedPid}`;
         const existingEl = procRowRefs.current.get(key);
         if (existingEl) {
           existingEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -1292,18 +301,19 @@ export const ProcNetView: React.FC<Props> = ({
       window.cancelAnimationFrame(raf1);
       if (raf2) window.cancelAnimationFrame(raf2);
     };
-  }, [scrollToProcRow, selectedPid]);
+  }, [scrollToProcRow, ui.selectedPid]);
 
   useEffect(() => {
-    if (selectedPid === null) return;
+    if (ui.selectedPid === null) return;
     if (effectiveLayout === 'port') {
-      setScrollTarget((prev) => ({ pane: 'port', pid: selectedPid, seq: (prev?.seq ?? 0) + 1 }));
+      dispatchUi({ type: 'SET_SCROLL_TARGET', target: { pane: 'port', pid: ui.selectedPid } });
     } else if (effectiveLayout === 'proc') {
-      setScrollTarget((prev) => ({ pane: 'proc', pid: selectedPid, seq: (prev?.seq ?? 0) + 1 }));
+      dispatchUi({ type: 'SET_SCROLL_TARGET', target: { pane: 'proc', pid: ui.selectedPid } });
     }
-  }, [effectiveLayout, selectedPid]);
+  }, [effectiveLayout, ui.selectedPid]);
 
   useEffect(() => {
+    const scrollTarget = ui.scrollTarget;
     if (!scrollTarget) return;
     let raf2 = 0;
     const raf1 = window.requestAnimationFrame(() => {
@@ -1332,69 +342,51 @@ export const ProcNetView: React.FC<Props> = ({
       window.cancelAnimationFrame(raf1);
       if (raf2) window.cancelAnimationFrame(raf2);
     };
-  }, [filteredPorts, filteredProcesses, scrollTarget, scrollToPortRow, scrollToProcRow]);
+  }, [filteredPorts, filteredProcesses, scrollToPortRow, scrollToProcRow, ui.scrollTarget]);
 
   const handleSelectProcess = useCallback(
     (pid: number, forceJumpToPorts = false) => {
-      setSelectedExitedProc(null);
-      setPidHistoryStack([]);
-      if (!forceJumpToPorts && selectedPid === pid) {
-        setSelectedPid(null);
-        setFilterProcByLinked(false);
-        setFilterPortByLinked(false);
+      if (!forceJumpToPorts && ui.selectedPid === pid) {
+        dispatchUi({ type: 'CLEAR_LINK' });
         return;
       }
-      setSelectedPid(pid);
-      setFocusedProcRowKey(`a:${pid}`);
       if (forceJumpToPorts) {
         if (isCompactContainer) {
-          setCompactActivePane('port');
+          dispatchUi({ type: 'SET_COMPACT_ACTIVE_PANE', pane: 'port' });
         } else if (viewLayout === 'proc') {
           setViewLayout('split');
         }
         setPortQuery('');
         setPortStateFilter('all');
         setOnlyUnknownPidPorts(false);
-        setFilterPortByLinked(false);
+        dispatchUi({ type: 'SET_FILTER_PORT_BY_LINKED', enabled: false });
       }
-      setScrollTarget((prev) => ({ pane: 'port', pid, seq: (prev?.seq ?? 0) + 1 }));
+      dispatchUi({ type: 'SELECT_ACTIVE_PID', pid, pane: 'port', focusProcRow: true });
     },
     [
       isCompactContainer,
-      selectedPid,
       setOnlyUnknownPidPorts,
       setPortStateFilter,
       setViewLayout,
+      ui.selectedPid,
       viewLayout,
     ]
   );
 
   const handleSelectExitedProcess = useCallback((proc: ProcessEntry) => {
-    setSelectedPid(null);
-    setPidHistoryStack([]);
-    setFilterProcByLinked(false);
-    setFilterPortByLinked(false);
-    setFocusedProcRowKey(`e:${proc.pid}:${proc.name}`);
-    setSelectedExitedProc((prev) =>
-      prev && prev.pid === proc.pid && prev.name === proc.name ? null : proc
-    );
+    dispatchUi({ type: 'TOGGLE_EXITED_PROC', proc });
   }, []);
 
   const handleSelectPort = useCallback(
     (pid: number, forceJumpToProc = false) => {
       if (pid <= 0) return;
-      setSelectedExitedProc(null);
-      setPidHistoryStack([]);
-      if (!forceJumpToProc && selectedPid === pid) {
-        setSelectedPid(null);
-        setFilterProcByLinked(false);
-        setFilterPortByLinked(false);
+      if (!forceJumpToProc && ui.selectedPid === pid) {
+        dispatchUi({ type: 'CLEAR_LINK' });
         return;
       }
-      setSelectedPid(pid);
       if (forceJumpToProc) {
         if (isCompactContainer) {
-          setCompactActivePane('proc');
+          dispatchUi({ type: 'SET_COMPACT_ACTIVE_PANE', pane: 'proc' });
         } else if (viewLayout === 'port') {
           setViewLayout('split');
         }
@@ -1402,26 +394,32 @@ export const ProcNetView: React.FC<Props> = ({
         setOnlyWithPorts(false);
         setOnlyAnomalous(false);
         setSelectedTagId(null);
-        setFilterProcByLinked(false);
+        dispatchUi({ type: 'SET_FILTER_PROC_BY_LINKED', enabled: false });
       }
-      setScrollTarget((prev) => ({ pane: 'proc', pid, seq: (prev?.seq ?? 0) + 1 }));
+      dispatchUi({ type: 'SELECT_ACTIVE_PID', pid, pane: 'proc' });
     },
-    [isCompactContainer, selectedPid, setOnlyAnomalous, setOnlyWithPorts, setViewLayout, viewLayout]
+    [
+      isCompactContainer,
+      setOnlyAnomalous,
+      setOnlyWithPorts,
+      setViewLayout,
+      ui.selectedPid,
+      viewLayout,
+    ]
   );
 
   const handleJumpToProcessPid = useCallback(
     (pid: number) => {
       if (pid <= 0) return;
-      setSelectedExitedProc(null);
-      if (selectedPid !== null && selectedPid !== pid) {
-        const prevProc = processes.find((p) => p.pid === selectedPid);
-        setPidHistoryStack((prev) => [
-          ...prev.slice(-9),
-          { pid: selectedPid, name: prevProc?.name ?? '' },
-        ]);
-      }
+      const prevEntry =
+        ui.selectedPid !== null && ui.selectedPid !== pid
+          ? {
+              pid: ui.selectedPid,
+              name: processes.find((p) => p.pid === ui.selectedPid)?.name ?? '',
+            }
+          : null;
       if (isCompactContainer) {
-        setCompactActivePane('proc');
+        dispatchUi({ type: 'SET_COMPACT_ACTIVE_PANE', pane: 'proc' });
       } else if (viewLayout === 'port') {
         setViewLayout('split');
       }
@@ -1431,59 +429,46 @@ export const ProcNetView: React.FC<Props> = ({
           onlyWithPorts ||
           effectiveOnlyAnomalous ||
           activeSelectedTagId ||
-          filterProcByLinked ||
+          ui.filterProcByLinked ||
           diffOnlyChanges
         );
         setProcQuery('');
         setOnlyWithPorts(false);
         setOnlyAnomalous(false);
         setSelectedTagId(null);
-        setFilterProcByLinked(false);
+        dispatchUi({ type: 'SET_FILTER_PROC_BY_LINKED', enabled: false });
         setDiffOnlyChanges(false);
         if (hadActiveFilters) {
           pushToast(tRef.current('procnet.jump_cleared_filters_toast', { pid }), 'info');
         }
       }
-      setSelectedPid(pid);
-      setFocusedProcRowKey(`a:${pid}`);
-      setScrollTarget((prev) => ({ pane: 'both', pid, seq: (prev?.seq ?? 0) + 1 }));
+      dispatchUi({ type: 'JUMP_TO_PID', pid, prevEntry });
     },
     [
       activeSelectedTagId,
       diffOnlyChanges,
       effectiveOnlyAnomalous,
-      filterProcByLinked,
       filteredProcesses,
       isCompactContainer,
       onlyWithPorts,
       procQuery,
       processes,
-      selectedPid,
       setDiffOnlyChanges,
       setOnlyAnomalous,
       setOnlyWithPorts,
       setViewLayout,
+      ui.filterProcByLinked,
+      ui.selectedPid,
       viewLayout,
     ]
   );
 
   const handleJumpBack = useCallback(() => {
-    setPidHistoryStack((prev) => {
-      if (prev.length === 0) return prev;
-      const last = prev[prev.length - 1];
-      setSelectedPid(last.pid);
-      setFocusedProcRowKey(`a:${last.pid}`);
-      setScrollTarget((curr) => ({ pane: 'both', pid: last.pid, seq: (curr?.seq ?? 0) + 1 }));
-      return prev.slice(0, -1);
-    });
+    dispatchUi({ type: 'JUMP_BACK' });
   }, []);
 
   const clearLink = useCallback(() => {
-    setSelectedPid(null);
-    setSelectedExitedProc(null);
-    setPidHistoryStack([]);
-    setFilterProcByLinked(false);
-    setFilterPortByLinked(false);
+    dispatchUi({ type: 'CLEAR_LINK' });
   }, []);
 
   useEffect(() => {
@@ -1504,13 +489,13 @@ export const ProcNetView: React.FC<Props> = ({
         ) {
           return;
         }
-        if (helpPopoverOpen) {
+        if (ui.helpPopoverOpen) {
           ev.preventDefault();
-          setHelpPopoverOpen(false);
-        } else if (profileExpanded) {
+          dispatchUi({ type: 'SET_HELP_POPOVER_OPEN', open: false });
+        } else if (ui.profileExpanded) {
           ev.preventDefault();
-          setProfileExpanded(false);
-        } else if (selectedPid !== null || selectedExitedProc !== null) {
+          dispatchUi({ type: 'SET_PROFILE_EXPANDED', expanded: false });
+        } else if (ui.selectedPid !== null || ui.selectedExitedProc !== null) {
           ev.preventDefault();
           clearLink();
         }
@@ -1521,7 +506,7 @@ export const ProcNetView: React.FC<Props> = ({
 
       if (ev.key === '/') {
         ev.preventDefault();
-        if (isCompactContainer) setCompactActivePane('proc');
+        if (isCompactContainer) dispatchUi({ type: 'SET_COMPACT_ACTIVE_PANE', pane: 'proc' });
         else if (viewLayout === 'port') setViewLayout('split');
         procSearchInputRef.current?.focus();
       } else if (ev.key === 'a' && anomalousCount > 0) {
@@ -1537,16 +522,16 @@ export const ProcNetView: React.FC<Props> = ({
   }, [
     anomalousCount,
     clearLink,
-    helpPopoverOpen,
     isActiveRef,
     isCompactContainer,
     previousHistoryEntry,
-    profileExpanded,
-    selectedExitedProc,
-    selectedPid,
     setCompareWithPrevious,
     setOnlyAnomalous,
     setViewLayout,
+    ui.helpPopoverOpen,
+    ui.profileExpanded,
+    ui.selectedExitedProc,
+    ui.selectedPid,
     viewLayout,
   ]);
 
@@ -1594,7 +579,7 @@ export const ProcNetView: React.FC<Props> = ({
       if (nextIdx !== null && nextIdx !== rowIdx) {
         ev.preventDefault();
         const nextKey = items[nextIdx].rowKey;
-        setFocusedProcRowKey(nextKey);
+        dispatchUi({ type: 'SET_FOCUSED_PROC_ROW_KEY', key: nextKey });
         if (!procRowRefs.current.has(nextKey)) {
           scrollToProcRow(nextIdx, { align: 'center', flush: true });
         }
@@ -1611,68 +596,42 @@ export const ProcNetView: React.FC<Props> = ({
     [handleCopyCommand]
   );
 
+  const handleFocusProcRow = useCallback((rowKey: string) => {
+    dispatchUi({ type: 'SET_FOCUSED_PROC_ROW_KEY', key: rowKey });
+  }, []);
+
+  const handleFocusPortRow = useCallback((rowKey: string) => {
+    dispatchUi({ type: 'SET_FOCUSED_PORT_ID', id: rowKey });
+  }, []);
+
   if (isArchived && !offlineCachedMode) {
     return (
-      <EmptyState
-        size="page"
-        picture={<DiagnosticsWireframe accent={false} locked />}
-        title={t('empty.locked_archived', { tool: t('nav.procnet') })}
-        description={t('empty.locked_archived_desc')}
-        actions={buildEmptyActions(
-          onOpenSettings && {
-            label: t('empty.open_site_settings'),
-            onClick: onOpenSettings,
-            variant: 'primary',
-          },
-          onBackToDiagnostics && {
-            label: t('empty.back_to_diagnostics'),
-            onClick: onBackToDiagnostics,
-            variant: 'ghost',
-          }
-        )}
+      <ProcNetArchivedEmpty
+        onOpenSettings={onOpenSettings}
+        onBackToDiagnostics={onBackToDiagnostics}
       />
     );
   }
 
   if (offlineCachedMode && !historyLoading && history.length === 0) {
-    return (
-      <EmptyState
-        size="page"
-        data-testid="procnet-cached-empty"
-        icon={{ name: 'offline', tone: 'accent' }}
-        title={t('procnet.cached_empty_title')}
-        description={t('procnet.cached_empty_desc')}
-        actions={
-          onReconnect
-            ? [
-                {
-                  label: t('ws.reconnect'),
-                  onClick: onReconnect,
-                  variant: 'secondary',
-                  icon: RefreshIcon,
-                  busy: reconnecting,
-                },
-              ]
-            : undefined
-        }
-      />
-    );
+    return <ProcNetCachedEmpty onReconnect={onReconnect} reconnecting={reconnecting} />;
   }
 
   const initialLoading =
     (historyLoading && meta === null) || (loadingMode === 'all' && meta === null);
 
   const rovingProcRowKey =
-    focusedProcRowKey !== null && procTableItems.some((item) => item.rowKey === focusedProcRowKey)
-      ? focusedProcRowKey
+    ui.focusedProcRowKey !== null &&
+    procTableItems.some((item) => item.rowKey === ui.focusedProcRowKey)
+      ? ui.focusedProcRowKey
       : (procTableItems[0]?.rowKey ?? null);
   const rovingPortId =
-    focusedPortId !== null && portTableItems.some((item) => item.rowKey === focusedPortId)
-      ? focusedPortId
+    ui.focusedPortId !== null && portTableItems.some((item) => item.rowKey === ui.focusedPortId)
+      ? ui.focusedPortId
       : (portTableItems[0]?.rowKey ?? null);
   const totalShownProcesses = filteredProcesses.length + visibleExitedProcesses.length;
   const totalShownPorts = filteredPorts.length + visibleExitedPorts.length;
-  const activeInspectorPid = selectedPid ?? selectedExitedProc?.pid ?? null;
+  const activeInspectorPid = ui.selectedPid ?? ui.selectedExitedProc?.pid ?? null;
 
   const metaSummaryText = meta
     ? [
@@ -1686,172 +645,76 @@ export const ProcNetView: React.FC<Props> = ({
         .join(' · ')
     : '';
 
+  const hasActiveProcFilters = Boolean(
+    procQuery ||
+    onlyWithPorts ||
+    effectiveOnlyAnomalous ||
+    ui.filterProcByLinked ||
+    activeSelectedTagId ||
+    diffOnlyChanges
+  );
+  const hasActivePortFilters = Boolean(
+    portQuery ||
+    portStateFilter !== 'all' ||
+    ui.filterPortByLinked ||
+    diffOnlyChanges ||
+    effectiveOnlyUnknownPidPorts
+  );
+
   return (
     <div
       ref={rootRef}
       className="@container flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
       data-testid="procnet-view"
     >
-      <ToolPageHeader
-        icon={CpuIcon}
-        title={t('procnet.title')}
-        subtitle={t('procnet.subtitle')}
-        badges={
-          <>
-            {processes.length > 0 && (
-              <HostRecognitionPopover
-                hostAnalysis={hostAnalysis}
-                activeKeyFindingCategories={activeKeyFindingCategories}
-                metaSummary={metaSummaryText}
-                profileOpen={profileExpanded}
-                helpOpen={helpPopoverOpen}
-                locale={locale}
-                t={t}
-                onProfileOpenChange={setProfileExpanded}
-                onHelpOpenChange={setHelpPopoverOpen}
-                onSelectSoftware={(processName) => {
-                  const next = buildSoftwareDrilldownFilterReset(processName);
-                  setOnlyWithPorts(next.onlyWithPorts);
-                  setOnlyAnomalous(next.onlyAnomalous);
-                  setSelectedTagId(next.selectedTagId);
-                  setFilterProcByLinked(next.filterProcByLinked);
-                  setProcQuery(next.procQuery);
-                  if (isCompactContainer) {
-                    setCompactActivePane('proc');
-                  } else if (viewLayout === 'port') {
-                    setViewLayout('split');
-                  }
-                }}
-                onOpenTagSettings={onOpenTagSettings}
-              />
-            )}
-            {meta && meta.warnings.length > 0 && warningsDismissed && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                data-testid="procnet-warnings-reopen-btn"
-                onClick={() => setWarningsDismissed(false)}
-                className="shrink-0 border-status-warn-border bg-status-warn-subtle whitespace-nowrap text-status-warn-fg hover:bg-status-warn-subtle"
-              >
-                <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
-                <span>{t('procnet.warn_reopen_badge', { count: meta.warnings.length })}</span>
-              </Button>
-            )}
-          </>
-        }
-        actions={
-          <>
-            <SegmentedControl
-              aria-label={t('procnet.layout_aria')}
-              data-testid="procnet-layout-switcher"
-              value={effectiveLayout}
-              onValueChange={(mode) => {
-                if (isCompactContainer && (mode === 'proc' || mode === 'port')) {
-                  setCompactActivePane(mode);
-                } else {
-                  setViewLayout(mode);
-                }
-              }}
-              size="sm"
-            >
-              {(
-                (isCompactContainer
-                  ? ['proc', 'port']
-                  : ['split', 'proc', 'port']) as ProcNetLayoutMode[]
-              ).map((mode) => (
-                <SegmentedControlItem
-                  key={mode}
-                  value={mode}
-                  data-testid={`procnet-layout-${mode}-btn`}
-                >
-                  {mode === 'split'
-                    ? t('procnet.layout_split')
-                    : mode === 'proc'
-                      ? t('procnet.layout_procs')
-                      : t('procnet.layout_ports')}
-                </SegmentedControlItem>
-              ))}
-            </SegmentedControl>
-            {history.length > 0 && (
-              <div className="flex items-center gap-2" data-testid="procnet-history-bar">
-                <NativeSelect
-                  size="sm"
-                  aria-label={t('procnet.history_title')}
-                  data-testid="procnet-history-select"
-                  className="max-w-[210px]"
-                  value={selectedHistoryId}
-                  onChange={(e) => {
-                    const found = history.find((item) => item.id === e.target.value);
-                    if (found) applyHistoryEntry(found);
-                  }}
-                >
-                  {history.map((item) => (
-                    <NativeSelectOption key={item.id} value={item.id}>
-                      {item.error_message
-                        ? t('procnet.history_error_item', {
-                            time: formatCompactSnapshotTime(item.created_at),
-                          })
-                        : t('procnet.history_item_compact', {
-                            time: formatCompactSnapshotTime(item.created_at),
-                            procs: item.process_count,
-                            ports: item.port_count,
-                          })}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-                {previousHistoryEntry && (
-                  <TooltipLabel
-                    content={`${t('procnet.diff_compare_tooltip', {
-                      time: formatLocalDateTime(previousHistoryEntry.created_at),
-                    })} (C)`}
-                  >
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      aria-pressed={effectiveCompareWithPrevious}
-                      data-testid="procnet-diff-toggle-btn"
-                      className={cn(
-                        'shrink-0 whitespace-nowrap',
-                        effectiveCompareWithPrevious &&
-                          'border-status-info-border bg-status-info-subtle font-semibold text-status-info-fg hover:bg-status-info-subtle'
-                      )}
-                      onClick={() => setCompareWithPrevious((v) => !v)}
-                    >
-                      <span>{t('procnet.diff_compare')}</span>
-                    </Button>
-                  </TooltipLabel>
-                )}
-              </div>
-            )}
-            <TooltipLabel content={offlineCachedMode ? t('procnet.offline') : ''}>
-              <span className="inline-flex">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={offlineCachedMode ? 'ghost' : 'default'}
-                  disabled={offlineCachedMode || loadingMode !== null}
-                  onClick={() => void runCollect('all')}
-                  data-testid="procnet-refresh-all-btn"
-                  className={cn(
-                    'shrink-0 whitespace-nowrap',
-                    offlineCachedMode && 'border border-border/60 disabled:opacity-45'
-                  )}
-                >
-                  {showSpinner && loadingMode === 'all' ? (
-                    <Spinner className="size-4" />
-                  ) : (
-                    <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} />
-                  )}
-                  <span>
-                    {loadingMode === 'all' ? t('procnet.scanning') : t('procnet.refresh_all')}
-                  </span>
-                </Button>
-              </span>
-            </TooltipLabel>
-          </>
-        }
+      <ProcNetHeader
+        hasProcesses={processes.length > 0}
+        hostAnalysis={hostAnalysis}
+        activeKeyFindingCategories={activeKeyFindingCategories}
+        metaSummaryText={metaSummaryText}
+        profileExpanded={ui.profileExpanded}
+        helpPopoverOpen={ui.helpPopoverOpen}
+        onProfileOpenChange={(expanded) => dispatchUi({ type: 'SET_PROFILE_EXPANDED', expanded })}
+        onHelpOpenChange={(open) => dispatchUi({ type: 'SET_HELP_POPOVER_OPEN', open })}
+        onSelectSoftware={(processName) => {
+          const next = buildSoftwareDrilldownFilterReset(processName);
+          setOnlyWithPorts(next.onlyWithPorts);
+          setOnlyAnomalous(next.onlyAnomalous);
+          setSelectedTagId(next.selectedTagId);
+          dispatchUi({
+            type: 'SET_FILTER_PROC_BY_LINKED',
+            enabled: next.filterProcByLinked,
+          });
+          setProcQuery(next.procQuery);
+          if (isCompactContainer) {
+            dispatchUi({ type: 'SET_COMPACT_ACTIVE_PANE', pane: 'proc' });
+          } else if (viewLayout === 'port') {
+            setViewLayout('split');
+          }
+        }}
+        onOpenTagSettings={onOpenTagSettings}
+        meta={meta}
+        warningsDismissed={ui.warningsDismissed}
+        onReopenWarnings={() => dispatchUi({ type: 'SET_WARNINGS_DISMISSED', dismissed: false })}
+        effectiveLayout={effectiveLayout}
+        isCompactContainer={isCompactContainer}
+        onLayoutChange={(mode) => {
+          if (isCompactContainer && (mode === 'proc' || mode === 'port')) {
+            dispatchUi({ type: 'SET_COMPACT_ACTIVE_PANE', pane: mode });
+          } else {
+            setViewLayout(mode);
+          }
+        }}
+        history={history}
+        selectedHistoryId={selectedHistoryId}
+        onSelectHistoryEntry={applyHistoryEntry}
+        previousHistoryEntry={previousHistoryEntry}
+        effectiveCompareWithPrevious={effectiveCompareWithPrevious}
+        onToggleCompareWithPrevious={() => setCompareWithPrevious((v) => !v)}
+        offlineCachedMode={offlineCachedMode}
+        loadingMode={loadingMode}
+        showSpinner={showSpinner}
+        onRefreshAll={() => void runCollect('all')}
       />
 
       {error && (
@@ -1861,7 +724,7 @@ export const ProcNetView: React.FC<Props> = ({
             onRetry={!offlineCachedMode ? () => void runCollect('all') : undefined}
             retryDisabled={loadingMode !== null}
             retrying={loadingMode !== null}
-            onDismiss={() => setErrorRaw(null)}
+            onDismiss={clearError}
           />
         </div>
       )}
@@ -1882,140 +745,29 @@ export const ProcNetView: React.FC<Props> = ({
         )
       ) : (
         <>
-          {snapshotDiff && previousHistoryEntry && (
-            <div
-              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-1 text-xs"
-              data-testid="procnet-diff-banner"
-            >
-              <span className="font-mono text-foreground">
-                {t('procnet.diff_banner', {
-                  time: formatLocalDateTime(previousHistoryEntry.created_at),
-                  addedProcs: snapshotDiff.addedProcessPids.size,
-                  exitedProcs: snapshotDiff.exitedProcesses.length,
-                  addedPorts: snapshotDiff.addedPortKeys.size,
-                  exitedPorts: snapshotDiff.exitedPorts.length,
-                })}
-              </span>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                aria-pressed={diffOnlyChanges}
-                data-testid="procnet-diff-only-changes-btn"
-                className={cn(
-                  'shrink-0 whitespace-nowrap',
-                  diffOnlyChanges &&
-                    'border border-status-info-border bg-status-info-subtle font-semibold text-status-info-fg hover:bg-status-info-subtle'
-                )}
-                onClick={() => setDiffOnlyChanges((v) => !v)}
-              >
-                {t('procnet.diff_only_changes')}
-              </Button>
-            </div>
-          )}
-
-          {meta?.truncated && (
-            <Alert className="shrink-0 py-2">
-              <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-4" />
-              <AlertDescription>{t('procnet.truncated_banner')}</AlertDescription>
-            </Alert>
-          )}
-
-          {meta &&
-            meta.warnings.length > 0 &&
-            !warningsDismissed &&
-            (() => {
-              const firstDetail = describeCollectionWarning(
-                meta.warnings[0],
-                t,
-                unknownPidPortCount
-              );
-              return (
-                <div
-                  role="status"
-                  className="flex shrink-0 flex-col gap-1 rounded-lg border border-status-warn-border bg-status-warn-subtle px-3 py-1 text-xs text-foreground"
-                  data-testid="procnet-warnings-alert"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <HugeiconsIcon
-                        icon={Alert02Icon}
-                        strokeWidth={2}
-                        className="size-4 shrink-0 text-status-warn-fg"
-                      />
-                      <span className="shrink-0 font-medium text-foreground">
-                        {firstDetail.title}
-                      </span>
-                      {!warningsExpanded && (
-                        <span className="min-w-0 truncate text-foreground/80">
-                          {firstDetail.guidance}
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      {firstDetail.hasUnknownPidAction && unknownPidPortCount > 0 && (
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          aria-pressed={effectiveOnlyUnknownPidPorts}
-                          data-testid="procnet-warn-unknown-pid-btn"
-                          className={cn(
-                            'shrink-0 whitespace-nowrap',
-                            effectiveOnlyUnknownPidPorts &&
-                              'border-status-info-border bg-status-info-subtle font-semibold text-status-info-fg'
-                          )}
-                          onClick={() => {
-                            setOnlyUnknownPidPorts((v) => !v);
-                            if (isCompactContainer) setCompactActivePane('port');
-                            else if (viewLayout === 'proc') setViewLayout('split');
-                          }}
-                        >
-                          {t('procnet.warn_filter_unknown_pid', { count: unknownPidPortCount })}
-                        </Button>
-                      )}
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        aria-expanded={warningsExpanded}
-                        data-testid="procnet-warnings-toggle-btn"
-                        className="shrink-0 whitespace-nowrap"
-                        onClick={() => setWarningsExpanded((v) => !v)}
-                      >
-                        {warningsExpanded
-                          ? t('procnet.warn_toggle_hide')
-                          : t('procnet.warn_toggle_details')}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={t('procnet.warn_dismiss')}
-                        title={t('procnet.warn_dismiss')}
-                        data-testid="procnet-warnings-dismiss-btn"
-                        onClick={() => setWarningsDismissed(true)}
-                      >
-                        <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
-                      </Button>
-                    </div>
-                  </div>
-                  {warningsExpanded && (
-                    <div className="flex flex-col gap-1 border-t border-status-warn/25 pt-1">
-                      {meta.warnings.map((warning, idx) => {
-                        const detail = describeCollectionWarning(warning, t, unknownPidPortCount);
-                        return (
-                          <div key={`${warning}-${idx}`} className="flex flex-col gap-0">
-                            <div className="text-xs text-foreground/85">{detail.guidance}</div>
-                            <div className="font-mono text-xs text-foreground/80">{detail.raw}</div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
+          <ProcNetWarningsBanner
+            snapshotDiff={snapshotDiff}
+            previousHistoryEntry={previousHistoryEntry}
+            diffOnlyChanges={diffOnlyChanges}
+            onToggleDiffOnlyChanges={() => setDiffOnlyChanges((v) => !v)}
+            meta={meta}
+            warningsDismissed={ui.warningsDismissed}
+            warningsExpanded={ui.warningsExpanded}
+            unknownPidPortCount={unknownPidPortCount}
+            effectiveOnlyUnknownPidPorts={effectiveOnlyUnknownPidPorts}
+            onToggleUnknownPidPorts={() => {
+              setOnlyUnknownPidPorts((v) => !v);
+              if (isCompactContainer) {
+                dispatchUi({ type: 'SET_COMPACT_ACTIVE_PANE', pane: 'port' });
+              } else if (viewLayout === 'proc') {
+                setViewLayout('split');
+              }
+            }}
+            onToggleWarningsExpanded={() => dispatchUi({ type: 'TOGGLE_WARNINGS_EXPANDED' })}
+            onDismissWarnings={() =>
+              dispatchUi({ type: 'SET_WARNINGS_DISMISSED', dismissed: true })
+            }
+          />
 
           <div
             ref={splitContainerRef}
@@ -2026,1065 +778,152 @@ export const ProcNetView: React.FC<Props> = ({
                 : 'flex-col'
             )}
           >
-            {/* 独立面板 1：进程列表 */}
             {effectiveLayout !== 'port' && (
-              <section
-                style={
-                  effectiveLayout === 'split'
-                    ? ({ '--procnet-split': `${splitRatio}%` } as React.CSSProperties)
-                    : undefined
-                }
-                className={cn(
-                  'flex min-h-[160px] min-w-0 flex-col overflow-hidden rounded-lg border border-border bg-card',
-                  effectiveLayout === 'split'
-                    ? 'flex-1 @[960px]:shrink-0 @[960px]:grow-0 @[960px]:basis-[var(--procnet-split)]'
-                    : 'flex-1'
-                )}
-                data-testid="procnet-proc-panel"
-              >
-                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-2">
-                  <div className="flex items-center gap-2">
-                    <HugeiconsIcon
-                      icon={CpuIcon}
-                      strokeWidth={2}
-                      className="size-4 text-muted-foreground"
-                    />
-                    <h2 className="font-heading text-xs font-semibold text-foreground">
-                      {t('procnet.panel_processes')}
-                    </h2>
-                    <Badge
-                      variant="secondary"
-                      className="font-mono text-2xs tabular-nums"
-                      data-testid="procnet-proc-count"
-                    >
-                      {totalShownProcesses}
-                    </Badge>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1">
-                    {onOpenTagSettings && (
-                      <TooltipLabel content={t('procnet.configure_tags_tooltip')}>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          className="shrink-0 whitespace-nowrap"
-                          onClick={onOpenTagSettings}
-                          data-testid="procnet-tag-settings-btn"
-                        >
-                          <HugeiconsIcon icon={Tag01Icon} strokeWidth={2} />
-                          <span>{t('procnet.tag_rules')}</span>
-                        </Button>
-                      </TooltipLabel>
-                    )}
-                    {!offlineCachedMode && (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        className="shrink-0 whitespace-nowrap"
-                        disabled={loadingMode !== null}
-                        onClick={() => void runCollect('proc')}
-                        data-testid="procnet-refresh-proc-btn"
-                      >
-                        {showSpinner && loadingMode === 'proc' ? (
-                          <Spinner className="size-3" />
-                        ) : (
-                          <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} />
-                        )}
-                        <span>{t('procnet.refresh_proc')}</span>
-                      </Button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/50 bg-muted/20 px-3 py-1">
-                  <div className="relative min-w-[160px] flex-1">
-                    <HugeiconsIcon
-                      icon={Search01Icon}
-                      strokeWidth={2}
-                      className="size-4 pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
-                    />
-                    <Input
-                      ref={procSearchInputRef}
-                      size="sm"
-                      value={procQuery}
-                      onChange={(e) => setProcQuery(e.target.value)}
-                      placeholder={t('procnet.search_proc_placeholder')}
-                      aria-label={t('procnet.search_proc_placeholder')}
-                      className="pr-8 pl-8 text-xs"
-                      data-testid="procnet-proc-search"
-                    />
-                    {procQuery ? (
-                      <button
-                        type="button"
-                        aria-label={t('procnet.clear_search')}
-                        data-testid="procnet-proc-search-clear"
-                        onClick={() => setProcQuery('')}
-                        className="absolute top-1/2 right-1 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        <HugeiconsIcon icon={Cancel01Icon} size={12} strokeWidth={2} />
-                      </button>
-                    ) : (
-                      <Kbd
-                        aria-hidden="true"
-                        className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2"
-                      >
-                        /
-                      </Kbd>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      aria-pressed={procSortKey === 'risk'}
-                      className={cn(
-                        'shrink-0 whitespace-nowrap',
-                        procSortKey === 'risk' &&
-                          'border border-status-info-border bg-status-info-subtle text-status-info-fg hover:bg-status-info-subtle'
-                      )}
-                      onClick={() => {
-                        setProcSortKeyState('risk');
-                        setProcSortDirState('asc');
-                        queuePreferencesPatch(
-                          { proc_sort_key: 'risk', proc_sort_dir: 'asc' },
-                          true
-                        );
-                      }}
-                      data-testid="procnet-sort-risk-btn"
-                    >
-                      <HugeiconsIcon icon={Sorting05Icon} strokeWidth={2} />
-                      <span>{t('procnet.sort_risk')}</span>
-                    </Button>
-                    {anomalousCount > 0 && (
-                      <TooltipLabel content={t('procnet.only_anomalous_tooltip')}>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          aria-pressed={effectiveOnlyAnomalous}
-                          onClick={() => setOnlyAnomalous((v) => !v)}
-                          data-testid="procnet-only-anomalous-btn"
-                          className={cn(
-                            'shrink-0 whitespace-nowrap',
-                            effectiveOnlyAnomalous &&
-                              'border border-status-danger-border bg-status-danger-subtle text-status-danger-fg hover:bg-status-danger-subtle'
-                          )}
-                        >
-                          <HugeiconsIcon
-                            icon={Alert02Icon}
-                            strokeWidth={2}
-                            className="text-status-danger-fg"
-                          />
-                          <span>{t('procnet.only_anomalous')}</span>
-                          <span className="font-mono text-2xs tabular-nums">{anomalousCount}</span>
-                          <Kbd className="h-4 min-w-4 px-1">A</Kbd>
-                        </Button>
-                      </TooltipLabel>
-                    )}
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      aria-pressed={onlyWithPorts}
-                      className={cn(
-                        'shrink-0 whitespace-nowrap',
-                        onlyWithPorts &&
-                          'border border-status-info-border bg-status-info-subtle text-status-info-fg hover:bg-status-info-subtle'
-                      )}
-                      onClick={() => setOnlyWithPorts((v) => !v)}
-                      data-testid="procnet-only-with-ports-btn"
-                    >
-                      <HugeiconsIcon icon={Link01Icon} strokeWidth={2} />
-                      <span>{t('procnet.only_with_ports')}</span>
-                    </Button>
-                  </div>
-                </div>
-
-                {tagHitCounts.length > 0 && (
-                  <div
-                    className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/50 bg-muted/10 px-3 py-1"
-                    data-testid="procnet-tag-filter-bar"
-                  >
-                    <HugeiconsIcon
-                      icon={Tag01Icon}
-                      size={12}
-                      strokeWidth={2}
-                      className="shrink-0 text-muted-foreground"
-                    />
-                    {tagHitCounts.map(({ rule, count }) => {
-                      const active = activeSelectedTagId === rule.id;
-                      const ruleLabel = formatProcessTagRuleLabel(rule, t);
-                      return (
-                        <TooltipLabel
-                          key={rule.id}
-                          content={t('procnet.tag_filter_tooltip', {
-                            label: ruleLabel,
-                            count,
-                          })}
-                        >
-                          <button
-                            type="button"
-                            data-testid={`procnet-tag-filter-${rule.id}`}
-                            aria-pressed={active}
-                            onClick={() =>
-                              setSelectedTagId((prev) => (prev === rule.id ? null : rule.id))
-                            }
-                            className={cn(
-                              'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-2xs leading-none font-medium whitespace-nowrap transition-colors',
-                              processTagBadgeClass(rule.tone),
-                              active
-                                ? 'ring-2 ring-ring/50 ring-offset-1 ring-offset-card'
-                                : 'hover:brightness-95 dark:hover:brightness-110'
-                            )}
-                          >
-                            <span
-                              className={cn(
-                                'size-2 shrink-0 rounded-full',
-                                processTagDotClass(rule.tone)
-                              )}
-                            />
-                            <span>{ruleLabel}</span>
-                            <span className="font-mono text-2xs tabular-nums">{count}</span>
-                          </button>
-                        </TooltipLabel>
-                      );
-                    })}
-                    {activeSelectedTagId && (
-                      <button
-                        type="button"
-                        onClick={() => setSelectedTagId(null)}
-                        className="ml-auto shrink-0 cursor-pointer text-2xs whitespace-nowrap text-muted-foreground hover:text-foreground"
-                      >
-                        {t('procnet.clear_tag_filter')}
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                <ScrollArea
-                  orientation="both"
-                  className="min-h-0 flex-1"
-                  viewportRef={procViewportCallbackRef}
-                  viewportClassName="pr-4 pb-4"
-                  viewportProps={{ 'data-testid': 'procnet-proc-scroll' }}
-                >
-                  {filteredProcesses.length === 0 && visibleExitedProcesses.length === 0 ? (
-                    <EmptyState
-                      size="row"
-                      announce
-                      title={t('procnet.empty_procs')}
-                      actions={
-                        procQuery ||
-                        onlyWithPorts ||
-                        effectiveOnlyAnomalous ||
-                        filterProcByLinked ||
-                        activeSelectedTagId ||
-                        diffOnlyChanges
-                          ? [
-                              {
-                                label: t('procnet.clear_filters'),
-                                variant: 'ghost',
-                                onClick: () => {
-                                  setProcQuery('');
-                                  setOnlyWithPorts(false);
-                                  setOnlyAnomalous(false);
-                                  setSelectedTagId(null);
-                                  setFilterProcByLinked(false);
-                                  setDiffOnlyChanges(false);
-                                },
-                              },
-                            ]
-                          : undefined
-                      }
-                    />
-                  ) : (
-                    <Table
-                      role="grid"
-                      className="min-w-[480px] table-fixed"
-                      containerClassName="overflow-visible"
-                    >
-                      <colgroup>
-                        <col className="w-20" />
-                        <col />
-                        <col className="w-28" />
-                        <col className="w-24" />
-                      </colgroup>
-                      <TableHeader className="sticky top-0 z-10 bg-card shadow-[0_1px_0_var(--border)]">
-                        <TableRow>
-                          <TableHead
-                            className="w-20"
-                            aria-sort={
-                              procSortKey === 'pid'
-                                ? procSortDir === 'asc'
-                                  ? 'ascending'
-                                  : 'descending'
-                                : 'none'
-                            }
-                          >
-                            <button
-                              type="button"
-                              onClick={() => toggleProcSort('pid')}
-                              className="inline-flex cursor-pointer items-center gap-1 hover:text-foreground"
-                            >
-                              <span>{t('procnet.col_pid')}</span>
-                              {procSortKey === 'pid' && (
-                                <HugeiconsIcon
-                                  icon={procSortDir === 'asc' ? ArrowUp01Icon : ArrowDown01Icon}
-                                  strokeWidth={2}
-                                  className="size-3"
-                                />
-                              )}
-                            </button>
-                          </TableHead>
-                          <TableHead
-                            aria-sort={
-                              procSortKey === 'name'
-                                ? procSortDir === 'asc'
-                                  ? 'ascending'
-                                  : 'descending'
-                                : 'none'
-                            }
-                          >
-                            <button
-                              type="button"
-                              onClick={() => toggleProcSort('name')}
-                              className="inline-flex cursor-pointer items-center gap-1 hover:text-foreground"
-                            >
-                              <span>{t('procnet.col_process')}</span>
-                              {procSortKey === 'name' && (
-                                <HugeiconsIcon
-                                  icon={procSortDir === 'asc' ? ArrowUp01Icon : ArrowDown01Icon}
-                                  strokeWidth={2}
-                                  className="size-3"
-                                />
-                              )}
-                            </button>
-                          </TableHead>
-                          <TableHead
-                            className="w-28"
-                            aria-sort={
-                              procSortKey === 'user'
-                                ? procSortDir === 'asc'
-                                  ? 'ascending'
-                                  : 'descending'
-                                : 'none'
-                            }
-                          >
-                            <button
-                              type="button"
-                              onClick={() => toggleProcSort('user')}
-                              className="inline-flex cursor-pointer items-center gap-1 hover:text-foreground"
-                            >
-                              <span>{t('procnet.col_user')}</span>
-                              {procSortKey === 'user' && (
-                                <HugeiconsIcon
-                                  icon={procSortDir === 'asc' ? ArrowUp01Icon : ArrowDown01Icon}
-                                  strokeWidth={2}
-                                  className="size-3"
-                                />
-                              )}
-                            </button>
-                          </TableHead>
-                          <TableHead
-                            className="w-24 text-right"
-                            aria-sort={
-                              procSortKey === 'ports'
-                                ? procSortDir === 'asc'
-                                  ? 'ascending'
-                                  : 'descending'
-                                : 'none'
-                            }
-                          >
-                            <button
-                              type="button"
-                              onClick={() => toggleProcSort('ports')}
-                              className="ml-auto inline-flex cursor-pointer items-center gap-1 hover:text-foreground"
-                            >
-                              <span>{t('procnet.col_ports_link')}</span>
-                              {procSortKey === 'ports' && (
-                                <HugeiconsIcon
-                                  icon={procSortDir === 'asc' ? ArrowUp01Icon : ArrowDown01Icon}
-                                  strokeWidth={2}
-                                  className="size-3"
-                                />
-                              )}
-                            </button>
-                          </TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody ref={procTbodyRef}>
-                        {procVirtualLayout.topSpacerHeight > 0 && (
-                          <tr aria-hidden="true" className="border-0">
-                            <td
-                              colSpan={4}
-                              style={{ height: procVirtualLayout.topSpacerHeight, padding: 0 }}
-                            />
-                          </tr>
-                        )}
-                        {visibleProcTableItems.map((item, offset) => {
-                          const rowIdx = procVirtualLayout.startIndex + offset;
-                          const { proc, rowKey } = item;
-                          const isSelected =
-                            item.kind === 'active'
-                              ? selectedPid === proc.pid
-                              : selectedExitedProc?.pid === proc.pid &&
-                                selectedExitedProc?.name === proc.name;
-                          return (
-                            <ProcNetProcessRow
-                              key={rowKey}
-                              item={item}
-                              rowIndex={rowIdx}
-                              isSelected={isSelected}
-                              isFocused={rovingProcRowKey === rowKey}
-                              isCopied={copiedPid === proc.pid}
-                              isAdded={
-                                item.kind === 'active' &&
-                                Boolean(snapshotDiff?.addedProcessPids.has(proc.pid))
-                              }
-                              ident={item.kind === 'active' ? identByPid.get(proc.pid) : undefined}
-                              procTags={
-                                item.kind === 'active'
-                                  ? (tagsByPid.get(proc.pid) ?? EMPTY_PROC_TAGS)
-                                  : EMPTY_PROC_TAGS
-                              }
-                              locale={locale}
-                              t={t}
-                              registerRowRef={registerProcRowRef}
-                              onFocusRow={setFocusedProcRowKey}
-                              onSelectActive={handleSelectProcess}
-                              onSelectExited={handleSelectExitedProcess}
-                              onCopyCommand={handleCopyCommandSync}
-                              onRowKeyDown={handleProcRowKeyNav}
-                            />
-                          );
-                        })}
-                        {procVirtualLayout.bottomSpacerHeight > 0 && (
-                          <tr aria-hidden="true" className="border-0">
-                            <td
-                              colSpan={4}
-                              style={{ height: procVirtualLayout.bottomSpacerHeight, padding: 0 }}
-                            />
-                          </tr>
-                        )}
-                      </TableBody>
-                    </Table>
-                  )}
-                </ScrollArea>
-              </section>
+              <ProcNetProcessPane
+                effectiveLayout={effectiveLayout}
+                splitRatio={splitRatio}
+                totalShownProcesses={totalShownProcesses}
+                onOpenTagSettings={onOpenTagSettings}
+                offlineCachedMode={offlineCachedMode}
+                loadingMode={loadingMode}
+                showSpinner={showSpinner}
+                onRefreshProc={() => void runCollect('proc')}
+                procSearchInputRef={procSearchInputRef}
+                procQuery={procQuery}
+                onProcQueryChange={setProcQuery}
+                procSortKey={procSortKey}
+                procSortDir={procSortDir}
+                onSetProcSortRisk={setProcSortRisk}
+                onToggleProcSort={toggleProcSort}
+                anomalousCount={anomalousCount}
+                effectiveOnlyAnomalous={effectiveOnlyAnomalous}
+                onToggleOnlyAnomalous={() => setOnlyAnomalous((v) => !v)}
+                onlyWithPorts={onlyWithPorts}
+                onToggleOnlyWithPorts={() => setOnlyWithPorts((v) => !v)}
+                tagHitCounts={tagHitCounts}
+                activeSelectedTagId={activeSelectedTagId}
+                onSelectTagId={setSelectedTagId}
+                procViewportCallbackRef={procViewportCallbackRef}
+                procTbodyRef={procTbodyRef}
+                procVirtualLayout={procVirtualLayout}
+                visibleProcTableItems={visibleProcTableItems}
+                filteredProcessesCount={filteredProcesses.length}
+                visibleExitedProcessesCount={visibleExitedProcesses.length}
+                hasActiveProcFilters={hasActiveProcFilters}
+                onClearProcFilters={() => {
+                  setProcQuery('');
+                  setOnlyWithPorts(false);
+                  setOnlyAnomalous(false);
+                  setSelectedTagId(null);
+                  dispatchUi({ type: 'SET_FILTER_PROC_BY_LINKED', enabled: false });
+                  setDiffOnlyChanges(false);
+                }}
+                selectedPid={ui.selectedPid}
+                selectedExitedProc={ui.selectedExitedProc}
+                rovingProcRowKey={rovingProcRowKey}
+                copiedPid={copiedPid}
+                snapshotDiff={snapshotDiff}
+                identByPid={identByPid}
+                tagsByPid={tagsByPid}
+                registerProcRowRef={registerProcRowRef}
+                onFocusProcRow={handleFocusProcRow}
+                onSelectActiveProcess={handleSelectProcess}
+                onSelectExitedProcess={handleSelectExitedProcess}
+                onCopyCommand={handleCopyCommandSync}
+                onRowKeyDown={handleProcRowKeyNav}
+              />
             )}
 
             {effectiveLayout === 'split' && (
-              <div
-                role="separator"
-                aria-orientation="vertical"
-                aria-label={t('procnet.resize_split')}
-                aria-valuemin={30}
-                aria-valuemax={70}
-                aria-valuenow={splitRatio}
-                tabIndex={0}
-                data-testid="procnet-split-resize-handle"
-                onPointerDown={(ev) => {
-                  if (splitDragRef.current) return;
-                  ev.preventDefault();
-                  ev.currentTarget.setPointerCapture(ev.pointerId);
-                  splitDragRef.current = {
-                    pointerId: ev.pointerId,
-                    target: ev.currentTarget,
-                  };
-                }}
-                onPointerMove={(ev) => {
-                  const active = splitDragRef.current;
-                  const container = splitContainerRef.current;
-                  if (!active || ev.pointerId !== active.pointerId || !container) return;
-                  const rect = container.getBoundingClientRect();
-                  if (rect.width <= 0) return;
-                  const nextRatio = ((ev.clientX - rect.left) / rect.width) * 100;
-                  setSplitRatioState(clampSplitRatio(nextRatio));
-                }}
-                onPointerUp={endSplitDrag}
-                onPointerCancel={endSplitDrag}
-                onLostPointerCapture={endSplitDrag}
-                onKeyDown={(ev) => {
-                  if (ev.key === 'ArrowLeft') {
-                    ev.preventDefault();
-                    setSplitRatioState((prev) => {
-                      const next = clampSplitRatio(prev - 4);
-                      queuePreferencesPatch({ split_ratio: Math.round(next) }, true);
-                      return next;
-                    });
-                  } else if (ev.key === 'ArrowRight') {
-                    ev.preventDefault();
-                    setSplitRatioState((prev) => {
-                      const next = clampSplitRatio(prev + 4);
-                      queuePreferencesPatch({ split_ratio: Math.round(next) }, true);
-                      return next;
-                    });
-                  }
-                }}
-                className="group hidden w-3 shrink-0 cursor-col-resize touch-none items-center justify-center focus-visible:outline-none @[960px]:flex"
-              >
-                <span className="h-10 w-1 rounded-full bg-border transition-colors group-hover:bg-primary/60 group-focus-visible:bg-primary" />
-              </div>
+              <ProcNetSplitHandle
+                splitRatio={splitRatio}
+                splitContainerRef={splitContainerRef}
+                splitDragRef={splitDragRef}
+                setSplitRatioState={setSplitRatioState}
+                endSplitDrag={endSplitDrag}
+                stepSplitRatio={stepSplitRatio}
+              />
             )}
 
-            {/* 独立面板 2：端口状态 */}
             {effectiveLayout !== 'proc' && (
-              <section
-                className="@container flex min-h-[160px] min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card"
-                data-testid="procnet-port-panel"
-              >
-                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-2">
-                  <div className="flex items-center gap-2">
-                    <HugeiconsIcon
-                      icon={NetworkIcon}
-                      strokeWidth={2}
-                      className="size-4 text-muted-foreground"
-                    />
-                    <h2 className="font-heading text-xs font-semibold text-foreground">
-                      {t('procnet.panel_ports')}
-                    </h2>
-                    <Badge
-                      variant="secondary"
-                      className="font-mono text-2xs tabular-nums"
-                      data-testid="procnet-port-count"
-                    >
-                      {totalShownPorts}
-                    </Badge>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1">
-                    <div
-                      role="group"
-                      aria-label={t('procnet.port_state_filter_aria')}
-                      className="inline-flex items-center rounded-lg border border-border bg-muted/50 p-0"
-                    >
-                      {(['all', 'LISTEN', 'ESTABLISHED'] as PortStateFilter[]).map((st) => {
-                        const isActive = portStateFilter === st;
-                        const countValue = portStateCounts[st];
-                        return (
-                          <Button
-                            key={st}
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            aria-pressed={isActive}
-                            className={cn(
-                              'shrink-0 whitespace-nowrap',
-                              isActive &&
-                                'bg-background font-semibold text-foreground shadow-xs hover:bg-background'
-                            )}
-                            onClick={() => setPortStateFilter(st)}
-                          >
-                            <span>
-                              {st === 'all'
-                                ? t('procnet.state_all')
-                                : st === 'LISTEN'
-                                  ? t('procnet.state_listen')
-                                  : t('procnet.state_established')}
-                            </span>
-                            <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                              {countValue}
-                            </span>
-                          </Button>
-                        );
-                      })}
-                    </div>
-                    {!offlineCachedMode && (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        className="shrink-0 whitespace-nowrap"
-                        disabled={loadingMode !== null}
-                        onClick={() => void runCollect('net')}
-                        data-testid="procnet-refresh-net-btn"
-                      >
-                        {showSpinner && loadingMode === 'net' ? (
-                          <Spinner className="size-3" />
-                        ) : (
-                          <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} />
-                        )}
-                        <span>{t('procnet.refresh_net')}</span>
-                      </Button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-2 border-b border-border/50 bg-muted/20 px-3 py-1">
-                  <div className="relative min-w-0 flex-1">
-                    <HugeiconsIcon
-                      icon={Search01Icon}
-                      strokeWidth={2}
-                      className="size-4 pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
-                    />
-                    <Input
-                      size="sm"
-                      value={portQuery}
-                      onChange={(e) => setPortQuery(e.target.value)}
-                      placeholder={t('procnet.search_port_placeholder')}
-                      aria-label={t('procnet.search_port_placeholder')}
-                      className={cn('pl-8 text-xs', portQuery && 'pr-8')}
-                      data-testid="procnet-port-search"
-                    />
-                    {portQuery && (
-                      <button
-                        type="button"
-                        aria-label={t('procnet.clear_search')}
-                        data-testid="procnet-port-search-clear"
-                        onClick={() => setPortQuery('')}
-                        className="absolute top-1/2 right-1 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        <HugeiconsIcon icon={Cancel01Icon} size={12} strokeWidth={2} />
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <ScrollArea
-                  orientation="both"
-                  className="min-h-0 flex-1"
-                  viewportRef={portViewportCallbackRef}
-                  viewportClassName="pr-4 pb-4"
-                  viewportProps={{ 'data-testid': 'procnet-port-scroll' }}
-                >
-                  {portTableItems.length === 0 ? (
-                    <EmptyState
-                      size="row"
-                      announce
-                      title={t('procnet.empty_ports')}
-                      actions={
-                        portQuery ||
-                        portStateFilter !== 'all' ||
-                        filterPortByLinked ||
-                        diffOnlyChanges ||
-                        effectiveOnlyUnknownPidPorts
-                          ? [
-                              {
-                                label: t('procnet.clear_filters'),
-                                variant: 'ghost',
-                                onClick: () => {
-                                  setPortQuery('');
-                                  setPortStateFilter('all');
-                                  setFilterPortByLinked(false);
-                                  setDiffOnlyChanges(false);
-                                  setOnlyUnknownPidPorts(false);
-                                },
-                              },
-                            ]
-                          : undefined
-                      }
-                    />
-                  ) : (
-                    <Table role="grid" containerClassName="overflow-visible">
-                      <TableHeader className="sticky top-0 z-10 bg-card shadow-[0_1px_0_var(--border)]">
-                        <TableRow>
-                          <TableHead
-                            className="w-14 ps-3 pe-2"
-                            aria-sort={
-                              portSortKey === 'protocol'
-                                ? portSortDir === 'asc'
-                                  ? 'ascending'
-                                  : 'descending'
-                                : 'none'
-                            }
-                          >
-                            <button
-                              type="button"
-                              onClick={() => togglePortSort('protocol')}
-                              className="inline-flex cursor-pointer items-center gap-1 hover:text-foreground"
-                            >
-                              <span>{t('procnet.col_proto')}</span>
-                              {portSortKey === 'protocol' && (
-                                <HugeiconsIcon
-                                  icon={portSortDir === 'asc' ? ArrowUp01Icon : ArrowDown01Icon}
-                                  strokeWidth={2}
-                                  className="size-3"
-                                />
-                              )}
-                            </button>
-                          </TableHead>
-                          <TableHead
-                            className="px-2"
-                            aria-sort={
-                              portSortKey === 'local'
-                                ? portSortDir === 'asc'
-                                  ? 'ascending'
-                                  : 'descending'
-                                : 'none'
-                            }
-                          >
-                            <button
-                              type="button"
-                              onClick={() => togglePortSort('local')}
-                              className="inline-flex cursor-pointer items-center gap-1 hover:text-foreground"
-                            >
-                              <span>{t('procnet.col_local')}</span>
-                              {portSortKey === 'local' && (
-                                <HugeiconsIcon
-                                  icon={portSortDir === 'asc' ? ArrowUp01Icon : ArrowDown01Icon}
-                                  strokeWidth={2}
-                                  className="size-3"
-                                />
-                              )}
-                            </button>
-                          </TableHead>
-                          <TableHead
-                            className="px-2"
-                            aria-sort={
-                              portSortKey === 'remote'
-                                ? portSortDir === 'asc'
-                                  ? 'ascending'
-                                  : 'descending'
-                                : 'none'
-                            }
-                          >
-                            <button
-                              type="button"
-                              onClick={() => togglePortSort('remote')}
-                              className="inline-flex cursor-pointer items-center gap-1 hover:text-foreground"
-                            >
-                              <span>{t('procnet.col_remote')}</span>
-                              {portSortKey === 'remote' && (
-                                <HugeiconsIcon
-                                  icon={portSortDir === 'asc' ? ArrowUp01Icon : ArrowDown01Icon}
-                                  strokeWidth={2}
-                                  className="size-3"
-                                />
-                              )}
-                            </button>
-                          </TableHead>
-                          <TableHead
-                            className="px-2 whitespace-nowrap"
-                            aria-sort={
-                              portSortKey === 'state'
-                                ? portSortDir === 'asc'
-                                  ? 'ascending'
-                                  : 'descending'
-                                : 'none'
-                            }
-                          >
-                            <button
-                              type="button"
-                              onClick={() => togglePortSort('state')}
-                              className="inline-flex cursor-pointer items-center gap-1 hover:text-foreground"
-                            >
-                              <span>{t('procnet.col_state')}</span>
-                              {portSortKey === 'state' && (
-                                <HugeiconsIcon
-                                  icon={portSortDir === 'asc' ? ArrowUp01Icon : ArrowDown01Icon}
-                                  strokeWidth={2}
-                                  className="size-3"
-                                />
-                              )}
-                            </button>
-                          </TableHead>
-                          <TableHead
-                            className="ps-2 pe-3 text-right"
-                            aria-sort={
-                              portSortKey === 'pid'
-                                ? portSortDir === 'asc'
-                                  ? 'ascending'
-                                  : 'descending'
-                                : 'none'
-                            }
-                          >
-                            <button
-                              type="button"
-                              onClick={() => togglePortSort('pid')}
-                              className="ml-auto inline-flex cursor-pointer items-center gap-1 hover:text-foreground"
-                            >
-                              <span>{t('procnet.col_pid_link')}</span>
-                              {portSortKey === 'pid' && (
-                                <HugeiconsIcon
-                                  icon={portSortDir === 'asc' ? ArrowUp01Icon : ArrowDown01Icon}
-                                  strokeWidth={2}
-                                  className="size-3"
-                                />
-                              )}
-                            </button>
-                          </TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody ref={portTbodyRef}>
-                        {portVirtualLayout.topSpacerHeight > 0 && (
-                          <tr aria-hidden="true" className="border-0">
-                            <td
-                              colSpan={5}
-                              style={{ height: portVirtualLayout.topSpacerHeight, padding: 0 }}
-                            />
-                          </tr>
-                        )}
-                        {visiblePortTableItems.map((item, offset) => {
-                          const rowIdx = portVirtualLayout.startIndex + offset;
-                          const { port, rowKey } = item;
-                          const localEndpoint = formatEndpoint(port.local_addr, port.local_port);
-                          const remoteEndpoint = formatEndpoint(port.remote_addr, port.remote_port);
-                          if (item.kind === 'exited') {
-                            return (
-                              <TableRow
-                                key={rowKey}
-                                ref={(el) => {
-                                  if (el) portRowRefs.current.set(rowKey, el);
-                                  else portRowRefs.current.delete(rowKey);
-                                }}
-                                data-vrow-id={rowKey}
-                                data-testid={`procnet-port-diff-exited-${port.local_port}-${port.pid}`}
-                                className="bg-status-danger-subtle/40 text-muted-foreground opacity-80"
-                              >
-                                <TableCell className="ps-3 pe-2 py-2 font-mono text-2xs uppercase line-through">
-                                  {port.protocol}
-                                </TableCell>
-                                <TableCell
-                                  className="px-2 py-2 font-mono text-xs"
-                                  title={localEndpoint}
-                                >
-                                  <div className="flex min-w-0 flex-col gap-1">
-                                    <span className="min-w-0 truncate line-through">
-                                      {localEndpoint}
-                                    </span>
-                                    <div>
-                                      <Badge
-                                        variant="outline"
-                                        className="h-5 shrink-0 border-status-danger-border bg-status-danger-subtle px-2 py-0 font-mono text-2xs font-medium whitespace-nowrap text-status-danger-fg"
-                                      >
-                                        {t('procnet.diff_badge_exited')}
-                                      </Badge>
-                                    </div>
-                                  </div>
-                                </TableCell>
-                                <TableCell
-                                  className="px-2 py-2 font-mono text-2xs whitespace-nowrap line-through"
-                                  title={remoteEndpoint}
-                                >
-                                  {remoteEndpoint}
-                                </TableCell>
-                                <TableCell className="px-2 py-2 font-mono text-2xs line-through">
-                                  {port.state}
-                                </TableCell>
-                                <TableCell className="ps-2 pe-3 py-2 text-right font-mono text-2xs line-through">
-                                  {port.pid > 0
-                                    ? `${port.pid}${port.process ? ` · ${port.process}` : ''}`
-                                    : t('procnet.unknown_pid')}
-                                </TableCell>
-                              </TableRow>
-                            );
-                          }
-                          const isSelected = selectedPid !== null && port.pid === selectedPid;
-                          const portProcTags = port.pid > 0 ? (tagsByPid.get(port.pid) ?? []) : [];
-                          const topPortTag = portProcTags[0];
-                          return (
-                            <TableRow
-                              key={rowKey}
-                              ref={(el) => {
-                                if (el) portRowRefs.current.set(rowKey, el);
-                                else portRowRefs.current.delete(rowKey);
-                              }}
-                              data-vrow-id={rowKey}
-                              tabIndex={rovingPortId === rowKey ? 0 : -1}
-                              aria-selected={isSelected}
-                              onFocus={() => setFocusedPortId(rowKey)}
-                              onClick={() => handleSelectPort(port.pid)}
-                              onKeyDown={(ev) => {
-                                if (ev.target !== ev.currentTarget) return;
-                                if (ev.key === 'Enter' || ev.key === ' ') {
-                                  ev.preventDefault();
-                                  if (port.pid > 0) handleSelectPort(port.pid);
-                                  return;
-                                }
-                                const items = portTableItemsRef.current;
-                                const nextIdx = nextTableRowIndex(rowIdx, ev.key, items.length);
-                                if (nextIdx !== null && nextIdx !== rowIdx) {
-                                  ev.preventDefault();
-                                  const nextKey = items[nextIdx].rowKey;
-                                  setFocusedPortId(nextKey);
-                                  if (!portRowRefs.current.has(nextKey)) {
-                                    scrollToPortRow(nextIdx, { align: 'center', flush: true });
-                                  }
-                                  portRowRefs.current.get(nextKey)?.focus();
-                                }
-                              }}
-                              data-testid={`procnet-port-row-${port.local_port}-${port.pid}`}
-                              data-selected={isSelected ? 'true' : 'false'}
-                              className={cn(
-                                'transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
-                                port.pid > 0 && 'cursor-pointer',
-                                isSelected && 'bg-primary/12 hover:bg-primary/15'
-                              )}
-                            >
-                              <TableCell
-                                role="gridcell"
-                                className="ps-3 pe-2 py-2 font-mono text-2xs uppercase text-muted-foreground"
-                              >
-                                {port.protocol}
-                              </TableCell>
-                              <TableCell
-                                role="gridcell"
-                                className="px-2 py-2 font-mono text-xs font-medium text-foreground"
-                                title={localEndpoint}
-                              >
-                                <div className="flex flex-col gap-1">
-                                  <span className="whitespace-nowrap">{localEndpoint}</span>
-                                  {(snapshotDiff?.addedPortKeys.has(portDiffKey(port)) ||
-                                    (siteEndpointPort !== null &&
-                                      port.local_port === siteEndpointPort)) && (
-                                    <div className="flex flex-wrap items-center gap-1">
-                                      {snapshotDiff?.addedPortKeys.has(portDiffKey(port)) && (
-                                        <Badge
-                                          variant="outline"
-                                          data-testid={`procnet-port-diff-new-${port.local_port}-${port.pid}`}
-                                          className="h-5 shrink-0 border-status-ok-border bg-status-ok-subtle px-2 py-0 font-mono text-2xs font-medium whitespace-nowrap text-status-ok-fg"
-                                        >
-                                          {t('procnet.diff_badge_new')}
-                                        </Badge>
-                                      )}
-                                      {siteEndpointPort !== null &&
-                                        port.local_port === siteEndpointPort && (
-                                          <TooltipLabel
-                                            content={t('procnet.endpoint_port_tooltip', {
-                                              port: siteEndpointPort,
-                                            })}
-                                          >
-                                            <Badge
-                                              variant="outline"
-                                              data-testid="procnet-port-endpoint-badge"
-                                              className="h-5 shrink-0 border-status-info-border bg-status-info-subtle px-2 py-0 font-sans text-2xs font-medium whitespace-nowrap text-status-info-fg"
-                                            >
-                                              {t('procnet.endpoint_port_badge')}
-                                            </Badge>
-                                          </TooltipLabel>
-                                        )}
-                                    </div>
-                                  )}
-                                </div>
-                              </TableCell>
-                              <TableCell
-                                role="gridcell"
-                                className="px-2 py-2 font-mono text-2xs text-muted-foreground whitespace-nowrap"
-                                title={remoteEndpoint}
-                              >
-                                {remoteEndpoint}
-                              </TableCell>
-                              <TableCell role="gridcell" className="px-2 py-2 whitespace-nowrap">
-                                <Badge
-                                  variant="outline"
-                                  data-testid={`procnet-port-state-${port.local_port}-${port.pid}`}
-                                  className={cn(
-                                    'px-2 py-0 font-mono text-2xs',
-                                    stateBadgeClass(port.state)
-                                  )}
-                                >
-                                  {port.state}
-                                </Badge>
-                              </TableCell>
-                              <TableCell role="gridcell" className="ps-2 pe-3 py-2 text-right">
-                                {port.pid > 0 ? (
-                                  <button
-                                    type="button"
-                                    title={
-                                      portProcTags.length > 0
-                                        ? `${t('procnet.jump_to_proc', { pid: port.pid })} [${portProcTags.map((tag) => formatProcessTagRuleLabel(tag, t)).join(', ')}]`
-                                        : t('procnet.jump_to_proc', { pid: port.pid })
-                                    }
-                                    data-testid={`procnet-port-link-${port.pid}`}
-                                    onClick={(ev) => {
-                                      ev.stopPropagation();
-                                      handleSelectPort(port.pid, true);
-                                    }}
-                                    className={cn(
-                                      'inline-flex max-w-[136px] items-center gap-1 rounded-md border px-2 py-1 font-mono text-2xs leading-none transition-colors @[620px]:max-w-[220px]',
-                                      isSelected
-                                        ? 'border-primary bg-primary text-primary-foreground'
-                                        : topPortTag &&
-                                            (topPortTag.tone === 'danger' ||
-                                              topPortTag.tone === 'warn')
-                                          ? processTagBadgeClass(topPortTag.tone)
-                                          : 'border-status-info-border bg-status-info-subtle text-status-info-fg hover:bg-primary/20'
-                                    )}
-                                  >
-                                    {topPortTag ? (
-                                      <span
-                                        className={cn(
-                                          'size-2 shrink-0 rounded-full',
-                                          isSelected
-                                            ? 'bg-primary-foreground'
-                                            : processTagDotClass(topPortTag.tone)
-                                        )}
-                                      />
-                                    ) : (
-                                      <HugeiconsIcon
-                                        icon={Link01Icon}
-                                        strokeWidth={2}
-                                        className="size-3"
-                                      />
-                                    )}
-                                    <span className="truncate">
-                                      {port.pid}
-                                      {port.process ? ` · ${port.process}` : ''}
-                                    </span>
-                                  </button>
-                                ) : (
-                                  <span className="font-mono text-2xs text-muted-foreground/60">
-                                    {t('procnet.unknown_pid')}
-                                  </span>
-                                )}
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })}
-                        {portVirtualLayout.bottomSpacerHeight > 0 && (
-                          <tr aria-hidden="true" className="border-0">
-                            <td
-                              colSpan={5}
-                              style={{ height: portVirtualLayout.bottomSpacerHeight, padding: 0 }}
-                            />
-                          </tr>
-                        )}
-                      </TableBody>
-                    </Table>
-                  )}
-                </ScrollArea>
-              </section>
+              <ProcNetPortPane
+                totalShownPorts={totalShownPorts}
+                portStateFilter={portStateFilter}
+                portStateCounts={portStateCounts}
+                onPortStateFilterChange={setPortStateFilter}
+                offlineCachedMode={offlineCachedMode}
+                loadingMode={loadingMode}
+                showSpinner={showSpinner}
+                onRefreshNet={() => void runCollect('net')}
+                portQuery={portQuery}
+                onPortQueryChange={setPortQuery}
+                portViewportCallbackRef={portViewportCallbackRef}
+                portTbodyRef={portTbodyRef}
+                portVirtualLayout={portVirtualLayout}
+                portTableItemsCount={portTableItems.length}
+                visiblePortTableItems={visiblePortTableItems}
+                portTableItemsRef={portTableItemsRef}
+                portRowRefs={portRowRefs}
+                scrollToPortRow={scrollToPortRow}
+                hasActivePortFilters={hasActivePortFilters}
+                onClearPortFilters={() => {
+                  setPortQuery('');
+                  setPortStateFilter('all');
+                  dispatchUi({ type: 'SET_FILTER_PORT_BY_LINKED', enabled: false });
+                  setDiffOnlyChanges(false);
+                  setOnlyUnknownPidPorts(false);
+                }}
+                portSortKey={portSortKey}
+                portSortDir={portSortDir}
+                onTogglePortSort={togglePortSort}
+                selectedPid={ui.selectedPid}
+                rovingPortId={rovingPortId}
+                onFocusPortRow={handleFocusPortRow}
+                onSelectPort={handleSelectPort}
+                snapshotDiff={snapshotDiff}
+                siteEndpointPort={siteEndpointPort}
+                tagsByPid={tagsByPid}
+              />
             )}
           </div>
 
           {activeInspectorPid !== null && (
             <SelectedProcessInspector
               selectedPid={activeInspectorPid}
-              proc={selectedExitedProc ?? linkedProcForSelected}
-              isExitedSnapshotProc={Boolean(selectedExitedProc)}
-              parentProc={selectedExitedProc ? null : selectedLineage.parent}
-              childProcs={selectedExitedProc ? [] : selectedLineage.children}
-              linkedPorts={selectedExitedProc ? [] : linkedPortsForSelected}
+              proc={ui.selectedExitedProc ?? linkedProcForSelected}
+              isExitedSnapshotProc={Boolean(ui.selectedExitedProc)}
+              parentProc={ui.selectedExitedProc ? null : selectedLineage.parent}
+              childProcs={ui.selectedExitedProc ? [] : selectedLineage.children}
+              linkedPorts={ui.selectedExitedProc ? [] : linkedPortsForSelected}
               siteEndpointPort={siteEndpointPort}
               previousPidEntry={
-                pidHistoryStack.length > 0 ? pidHistoryStack[pidHistoryStack.length - 1] : null
+                ui.pidHistoryStack.length > 0
+                  ? ui.pidHistoryStack[ui.pidHistoryStack.length - 1]
+                  : null
               }
               ident={
-                selectedExitedProc
+                ui.selectedExitedProc
                   ? exitedIdentAndTags.ident
                   : linkedProcForSelected
                     ? identByPid.get(linkedProcForSelected.pid)
                     : undefined
               }
               tags={
-                selectedExitedProc
+                ui.selectedExitedProc
                   ? exitedIdentAndTags.tags
                   : linkedProcForSelected
                     ? (tagsByPid.get(linkedProcForSelected.pid) ?? [])
                     : []
               }
               matchedTagDetails={
-                selectedExitedProc
+                ui.selectedExitedProc
                   ? exitedIdentAndTags.details
                   : linkedProcForSelected
                     ? (tagDetailsByPid.get(linkedProcForSelected.pid) ?? [])
                     : []
               }
-              filterProcByLinked={filterProcByLinked}
-              filterPortByLinked={filterPortByLinked}
+              filterProcByLinked={ui.filterProcByLinked}
+              filterPortByLinked={ui.filterPortByLinked}
               copiedPid={copiedPid}
               height={inspectorHeight}
               locale={locale}
@@ -3093,24 +932,26 @@ export const ProcNetView: React.FC<Props> = ({
               onSelectPid={handleJumpToProcessPid}
               onJumpBack={handleJumpBack}
               onToggleFilterProcByLinked={() => {
-                setFilterProcByLinked((prev) => {
-                  const next = !prev;
-                  if (next) {
-                    if (isCompactContainer) setCompactActivePane('proc');
-                    else if (viewLayout === 'port') setViewLayout('split');
+                const next = !ui.filterProcByLinked;
+                dispatchUi({ type: 'SET_FILTER_PROC_BY_LINKED', enabled: next });
+                if (next) {
+                  if (isCompactContainer) {
+                    dispatchUi({ type: 'SET_COMPACT_ACTIVE_PANE', pane: 'proc' });
+                  } else if (viewLayout === 'port') {
+                    setViewLayout('split');
                   }
-                  return next;
-                });
+                }
               }}
               onToggleFilterPortByLinked={() => {
-                setFilterPortByLinked((prev) => {
-                  const next = !prev;
-                  if (next) {
-                    if (isCompactContainer) setCompactActivePane('port');
-                    else if (viewLayout === 'proc') setViewLayout('split');
+                const next = !ui.filterPortByLinked;
+                dispatchUi({ type: 'SET_FILTER_PORT_BY_LINKED', enabled: next });
+                if (next) {
+                  if (isCompactContainer) {
+                    dispatchUi({ type: 'SET_COMPACT_ACTIVE_PANE', pane: 'port' });
+                  } else if (viewLayout === 'proc') {
+                    setViewLayout('split');
                   }
-                  return next;
-                });
+                }
               }}
               onCopyCommand={(proc) => void handleCopyCommand(proc)}
               onClose={clearLink}
