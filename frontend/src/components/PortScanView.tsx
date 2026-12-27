@@ -476,7 +476,9 @@ export const PortScanView: React.FC<Props> = ({
     errorRaw: cidrTasksErrorRaw,
     startTask: startCidrTask,
     cancelTask: cancelCidrTask,
+    loadTaskDetail: loadCidrTaskDetail,
     reloadTasks: reloadCidrTasks,
+    clearError: clearCidrTasksError,
   } = usePortScanCIDRWorkspace(site.id, handleCidrTaskFinished, !offlineCachedMode);
 
   const activeCidrTask = useMemo(
@@ -499,6 +501,24 @@ export const PortScanView: React.FC<Props> = ({
   useEffect(() => {
     setCidrActionErrorRaw(null);
   }, [site.id]);
+
+  useEffect(() => {
+    if (offlineCachedMode || activeView !== 'cidr' || cidrHistoryReport) return;
+    const targetId = cidrTasks.some((item) => item.id === selectedCidrTaskId)
+      ? selectedCidrTaskId
+      : (cidrTasks[0]?.id ?? '');
+    if (!targetId) return;
+    const task = cidrTasks.find((item) => item.id === targetId);
+    if (!task || isPortScanCIDRStatusActive(task.status) || task.results !== undefined) return;
+    void loadCidrTaskDetail(task.id);
+  }, [
+    activeView,
+    cidrHistoryReport,
+    cidrTasks,
+    loadCidrTaskDetail,
+    offlineCachedMode,
+    selectedCidrTaskId,
+  ]);
 
   const loadCatalog = useCallback(async (showLoading = false) => {
     if (showLoading) setCatalogLoading(true);
@@ -1603,25 +1623,17 @@ export const PortScanView: React.FC<Props> = ({
       </form>
 
       {activeView === 'single' && error && (
-        <div className="flex shrink-0 flex-col gap-2">
-          <div className="relative">
-            <ErrorFeedbackPanel error={error} compact className="rounded-lg" />
-            {!offlineCachedMode && (
-              <div className="mt-2 flex justify-end">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={submitDisabled}
-                  onClick={() => void handleSubmitTarget()}
-                  data-testid="portscan-retry-btn"
-                >
-                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} />
-                  <span>{t('portscan.retry_scan')}</span>
-                </Button>
-              </div>
-            )}
-          </div>
+        <div className="shrink-0">
+          <ErrorFeedbackPanel
+            error={error}
+            compact
+            className="rounded-lg"
+            onRetry={!offlineCachedMode ? () => void handleSubmitTarget() : undefined}
+            retryLabel={t('portscan.retry_scan')}
+            retryDisabled={submitDisabled}
+            retrying={scanning}
+            onDismiss={() => setErrorRaw(null)}
+          />
         </div>
       )}
 
@@ -1680,26 +1692,25 @@ export const PortScanView: React.FC<Props> = ({
         <>
           {cidrActionError && (
             <div className="shrink-0">
-              <ErrorFeedbackPanel error={cidrActionError} compact className="rounded-lg" />
+              <ErrorFeedbackPanel
+                error={cidrActionError}
+                compact
+                className="rounded-lg"
+                onDismiss={() => setCidrActionErrorRaw(null)}
+              />
             </div>
           )}
           {cidrTasksError && (
-            <div className="flex shrink-0 flex-col gap-2">
-              <ErrorFeedbackPanel error={cidrTasksError} compact className="rounded-lg" />
-              {!offlineCachedMode && (
-                <div className="flex justify-end">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => void reloadCidrTasks()}
-                    data-testid="portscan-cidr-tasks-retry-btn"
-                  >
-                    <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} />
-                    <span>{t('common.retry')}</span>
-                  </Button>
-                </div>
-              )}
+            <div className="shrink-0">
+              <ErrorFeedbackPanel
+                error={cidrTasksError}
+                compact
+                className="rounded-lg"
+                onRetry={!offlineCachedMode ? () => void reloadCidrTasks() : undefined}
+                retryDisabled={cidrTasksLoading}
+                retrying={cidrTasksLoading}
+                onDismiss={clearCidrTasksError}
+              />
             </div>
           )}
           <PortScanCIDRPanel

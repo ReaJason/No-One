@@ -40,6 +40,8 @@ import {
   type ErrorCategory,
 } from '@/api';
 import { DiagnosticsView } from '@/components/DiagnosticsView';
+import { FilesNavTransferBadge } from '@/components/FilesNavTransferBadge';
+import { ProbeElapsedIndicator } from '@/components/ProbeElapsedIndicator';
 import { EmptyState } from '@/components/empty/EmptyState';
 import { FailedState } from '@/components/empty/FailedState';
 import { MobileSidebarAutoClose, RouteErrorBoundary } from '@/components/RouteErrorBoundary';
@@ -57,7 +59,7 @@ import type {
 } from '@/types';
 import { DeferredSiteConfigModal as SiteConfigModal } from '@/components/DeferredSiteConfigModal';
 import { ConnectionInspectorPopover } from '@/components/sites/ConnectionInspectorPopover';
-import { formatTransportLabel } from '@/components/sites/siteBadges';
+import { formatTransportLabel, renderStatusBadge } from '@/components/sites/siteBadges';
 import { UpdateHeaderButton } from '@/components/UpdateHeaderButton';
 import {
   TerminalView,
@@ -81,7 +83,6 @@ import { Kbd } from '@/components/ui/kbd';
 import { MiddleTruncate } from '@/components/ui/middle-truncate';
 import { PageScrollProvider, usePageScrollRegistry } from '@/components/ui/page-scroll-context';
 import { PageScrollBar } from '@/components/ui/scroll-area';
-import { Progress } from '@/components/ui/progress';
 import { Separator } from '@/components/ui/separator';
 import {
   TooltipGroup,
@@ -98,6 +99,7 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarInset,
+  SidebarMain,
   SidebarMenu,
   SidebarMenuBadge,
   SidebarMenuButton,
@@ -105,6 +107,7 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from '@/components/ui/sidebar';
+import { SkipLink } from '@/components/ui/skip-link';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { Toaster, pushToast } from '@/components/ui/toast';
@@ -363,21 +366,6 @@ function parseInitialRoute(): InitialSiteRoute | null {
   return null;
 }
 
-function statusDotClass(status: Site['status']): string {
-  switch (status) {
-    case 'connected':
-      return 'bg-status-ok';
-    case 'offline':
-      return 'bg-destructive';
-    case 'credential_unbound':
-      return 'bg-status-warn';
-    case 'archived':
-      return 'bg-muted-foreground/40';
-    default:
-      return 'bg-primary';
-  }
-}
-
 const WORKSPACE_TAB_ORDER: readonly SiteTab[] = [
   'diagnostics',
   'files',
@@ -548,7 +536,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
 
   // Connection intermediate state & offline cached mode
   const [gateState, setGateState] = useState<GateState>('none');
-  const [probeElapsedMs, setProbeElapsedMs] = useState(0);
   const [probeError, setProbeError] = useState<{
     code: string;
     message: string;
@@ -880,7 +867,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       } else {
         setGateState('probing');
         gateStateRef.current = 'probing';
-        setProbeElapsedMs(0);
         setProbeError(null);
       }
 
@@ -1065,16 +1051,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     },
     [refreshSitePreferences, runLiveProbe, siteId]
   );
-
-  // Elapsed timer while connection gate is probing
-  useEffect(() => {
-    if (gateState !== 'probing') return;
-    const started = Date.now();
-    const id = window.setInterval(() => {
-      setProbeElapsedMs(Date.now() - started);
-    }, 100);
-    return () => window.clearInterval(id);
-  }, [gateState]);
 
   const handleSiteMutated = useCallback(async () => {
     await fetchSite(true);
@@ -1311,23 +1287,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     openTransfersView,
     tab === 'files'
   );
-  const pendingBrowserExportCount = useMemo(
-    () =>
-      transfers.transfers.filter(
-        (item) =>
-          item.direction === 'download' &&
-          item.destination === 'browser' &&
-          item.status === 'completed' &&
-          item.artifact_available
-      ).length,
-    [transfers.transfers]
-  );
-  const filesNavTransferBadgeCount =
-    transfers.summary.active > 0
-      ? transfers.summary.active
-      : transfers.summary.failed > 0
-        ? transfers.summary.failed
-        : pendingBrowserExportCount;
   const defaultWorkingDir = useMemo(
     () =>
       resolveDefaultWorkingDir(latestSnapData?.filesystem, site?.capabilities?.runtime?.work_dir),
@@ -1847,24 +1806,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   };
 
   const showDiagCountBadge = Boolean(site && site.snapshot_count > 0 && !shortcutPeekVisible);
-  const showFilesBadge =
-    !shortcutPeekVisible &&
-    (cachedMode ? cachedFilesTotalCount > 0 : filesNavTransferBadgeCount > 0);
-  let filesTransferBadgeLabel = t('ws.badge_transfers_export', {
-    count: filesNavTransferBadgeCount,
-  });
-  let filesTransferBadgeClass = 'bg-status-warn/15 font-semibold text-status-warn';
-  if (transfers.summary.failed > 0) {
-    filesTransferBadgeLabel = t('ws.badge_transfers_failed', {
-      count: filesNavTransferBadgeCount,
-    });
-    filesTransferBadgeClass = 'bg-destructive/15 font-semibold text-destructive';
-  } else if (transfers.summary.active > 0) {
-    filesTransferBadgeLabel = t('ws.badge_transfers_active', {
-      count: filesNavTransferBadgeCount,
-    });
-    filesTransferBadgeClass = 'bg-primary/15 font-semibold text-primary';
-  }
   const showTerminalBadge =
     !shortcutPeekVisible && cachedMode && (cacheSummary?.cmd_history ?? 0) > 0;
   const showPortScanBadge =
@@ -1965,7 +1906,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const diagnosticsPanelNode = useMemo(() => {
     if (!site || !diagMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:diagnostics`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:diagnostics`}
+        onGoHome={handleBackToHub}
+        homeLabel={t('empty.back_to_hub')}
+      >
         <DiagnosticsView
           key={site.id}
           site={site}
@@ -1984,7 +1929,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     cachedMode,
     canUseFm,
     diagMounted,
-    handleGoHomeDiagnostics,
+    handleBackToHub,
     handleOpenPathInFiles,
     handleReconnect,
     handleSiteMutated,
@@ -1992,6 +1937,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     showReconnectSpinner,
     site,
     sitePreferences.diagnostics,
+    t,
   ]);
 
   const filesPanelNode = useMemo(() => {
@@ -2000,6 +1946,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       <RouteErrorBoundary
         resetKey={`${site.id}:files:${filesSubView}:${filesResetNonce}`}
         onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
       >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <FileManagerView
@@ -2054,6 +2001,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     site,
     sitePreferences.files,
     stableConfirmCredentialInline,
+    t,
     terminalEnabled,
     transfers,
   ]);
@@ -2061,7 +2009,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const terminalPanelNode = useMemo(() => {
     if (!site || !terminalMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:terminal`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:terminal`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <TerminalView
           key={site.id}
           site={site}
@@ -2097,6 +2049,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconnecting,
     site,
     sitePreferences.terminal,
+    t,
     terminalCwdTarget,
     terminalMounted,
     terminalSession,
@@ -2105,7 +2058,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const portScanPanelNode = useMemo(() => {
     if (!site || !portScanMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:portscan`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:portscan`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <PortScanView
             key={site.id}
@@ -2140,12 +2097,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconnecting,
     site,
     sitePreferences.portscan,
+    t,
   ]);
 
   const procNetPanelNode = useMemo(() => {
     if (!site || !procNetMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:procnet`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:procnet`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <ProcNetView
             key={site.id}
@@ -2176,12 +2138,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconnecting,
     site,
     sitePreferences.procnet,
+    t,
   ]);
 
   const httpRepeaterPanelNode = useMemo(() => {
     if (!site || !httpRepeaterMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:http_repeater`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:http_repeater`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <HttpRepeaterView
             key={site.id}
@@ -2210,6 +2177,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconnecting,
     site,
     sitePreferences.http_repeater,
+    t,
   ]);
 
   const cacheSummaryTimerRef = useRef<number | null>(null);
@@ -2240,7 +2208,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       return null;
     }
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:container`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:container`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           {site.runtime === 'java' ? (
             <JavaContainerView
@@ -2279,12 +2251,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     handleRefreshCacheSummary,
     reconnecting,
     site,
+    t,
   ]);
 
   const javaExecPanelNode = useMemo(() => {
     if (!site || site.runtime !== 'java' || !javaExecMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:java_exec`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:java_exec`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <JavaExecView
             key={site.id}
@@ -2313,12 +2290,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     javaExecTarget,
     latestSnapData,
     site,
+    t,
   ]);
 
   const javaInspectorPanelNode = useMemo(() => {
     if (!site || !javaInspectorMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:java_inspector`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:java_inspector`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <JavaInspectorView
             key={site.id}
@@ -2352,12 +2334,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     javaInspectorTarget,
     latestSnapData,
     site,
+    t,
   ]);
 
   const pluginsPanelNode = useMemo(() => {
     if (!site || !pluginsMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:plugins`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:plugins`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <PluginsView
             key={site.id}
@@ -2385,12 +2372,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     pluginsMounted,
     reconnecting,
     site,
+    t,
   ]);
 
   const databasePanelNode = useMemo(() => {
     if (!site || !databaseMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:database`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:database`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <DatabaseView
             key={site.id}
@@ -2424,13 +2416,18 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconnecting,
     site,
     sitePreferences.database,
+    t,
     transfers,
   ]);
 
   const reconPanelNode = useMemo(() => {
     if (!site || !reconMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:recon`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:recon`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <ReconView
             key={site.id}
@@ -2453,10 +2450,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconMounted,
     reconnecting,
     site,
+    t,
   ]);
 
   return (
     <SidebarProvider>
+      <SkipLink />
       <MobileSidebarAutoClose watchKey={`${tab}:${filesSubView}`} />
       <Sidebar collapsible="offcanvas">
         <SidebarHeader className="window-drag h-10 justify-center py-0">
@@ -2472,31 +2471,28 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         <SidebarContent>
           <div className="px-4 pb-2 pt-1">
             <div className="flex flex-col gap-1">
-              <div className="flex items-center gap-2">
-                {site && (
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      'size-2 shrink-0 rounded-full',
-                      cachedMode ? 'bg-status-warn' : statusDotClass(site.status)
-                    )}
-                  />
-                )}
-                <TruncatedTooltip
-                  className="font-heading text-sm font-semibold tracking-tight text-sidebar-foreground"
-                  content={site?.name || siteId}
-                  side="right"
-                  data-testid="site-window-name"
-                >
-                  {site ? site.name : loading ? t('common.loading') : t('nav.site')}
-                </TruncatedTooltip>
-              </div>
-              <span
-                className="truncate pl-4 font-mono text-2xs text-sidebar-muted"
-                data-testid="site-window-runtime"
+              <TruncatedTooltip
+                className="font-heading text-sm font-semibold tracking-tight text-sidebar-foreground"
+                content={site?.name || siteId}
+                side="right"
+                data-testid="site-window-name"
               >
-                {site ? getRuntimeMeta(site.runtime, t).label : siteId}
-              </span>
+                {site ? site.name : loading ? t('common.loading') : t('nav.site')}
+              </TruncatedTooltip>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span
+                  className="truncate font-mono text-2xs text-sidebar-muted"
+                  data-testid="site-window-runtime"
+                >
+                  {site ? getRuntimeMeta(site.runtime, t).label : siteId}
+                </span>
+                {site &&
+                  renderStatusBadge(site, t, {
+                    cachedMode,
+                    testId: 'site-window-status',
+                    className: 'gap-1 text-2xs',
+                  })}
+              </div>
             </div>
           </div>
 
@@ -2561,29 +2557,23 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   >
                     <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} />
                     <span>{t('nav.files')}</span>
-                    {renderSidebarKbd(`${modKeyLabel}2`, filesEnabled && !showFilesBadge)}
+                    {renderSidebarKbd(`${modKeyLabel}2`, filesEnabled)}
                   </SidebarMenuButton>
                   {!shortcutPeekVisible &&
-                    (cachedMode
-                      ? cachedFilesTotalCount > 0 && (
-                          <SidebarMenuBadge
-                            aria-label={t('ws.badge_cached_count', {
-                              count: cachedFilesTotalCount,
-                            })}
-                            data-testid="site-nav-files-cache-count"
-                          >
-                            {cachedFilesTotalCount}
-                          </SidebarMenuBadge>
-                        )
-                      : filesNavTransferBadgeCount > 0 && (
-                          <SidebarMenuBadge
-                            aria-label={filesTransferBadgeLabel}
-                            data-testid="site-nav-files-transfers-badge"
-                            className={filesTransferBadgeClass}
-                          >
-                            {filesNavTransferBadgeCount}
-                          </SidebarMenuBadge>
-                        ))}
+                    (cachedMode ? (
+                      cachedFilesTotalCount > 0 && (
+                        <SidebarMenuBadge
+                          aria-label={t('ws.badge_cached_count', {
+                            count: cachedFilesTotalCount,
+                          })}
+                          data-testid="site-nav-files-cache-count"
+                        >
+                          {cachedFilesTotalCount}
+                        </SidebarMenuBadge>
+                      )
+                    ) : (
+                      <FilesNavTransferBadge transfers={transfers} />
+                    ))}
                 </SidebarMenuItem>
                 <SidebarMenuItem>
                   <SidebarMenuButton
@@ -3184,10 +3174,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
               : ''}
           </div>
 
-          <div
+          <SidebarMain
             className={cn(
-              'mx-auto flex w-full min-w-0 max-w-[1440px] flex-1 flex-col gap-6 px-6 py-6',
-              isViewportLocked && 'min-h-0 gap-4 overflow-hidden py-4'
+              'mx-auto w-full max-w-[1440px] gap-6 px-6 py-6',
+              isViewportLocked && 'gap-4 overflow-hidden py-4'
             )}
           >
             {loading ? (
@@ -3243,37 +3233,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 data-testid="site-connect-gate"
               >
                 <div className="flex w-full max-w-lg flex-col gap-6">
-                  <div className="flex items-baseline justify-between gap-3">
-                    <div className="flex min-w-0 flex-col gap-1">
-                      <div className="flex items-center gap-2 font-heading text-base font-semibold text-foreground">
-                        <Spinner className="size-4 text-primary" />
-                        {t('ws.connecting_to', { name: site.name })}
-                      </div>
-                      <div className="font-mono text-xs wrap-anywhere text-muted-foreground">
-                        {site.endpoint}
-                      </div>
-                    </div>
-                    <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
-                      {(probeElapsedMs / 1000).toFixed(1)}s
-                    </span>
-                  </div>
-
-                  <Progress
-                    value={null}
-                    indicatorClassName="w-1/3 animate-pulse motion-reduce:animate-none"
-                    aria-label={t('ws.connecting')}
+                  <ProbeElapsedIndicator
+                    key={site.id}
+                    siteName={site.name}
+                    endpoint={site.endpoint}
+                    proxyDisplay={site.proxy_display}
                   />
-
-                  <div className="flex flex-col gap-1 text-xs">
-                    <div className="font-medium text-foreground">
-                      {site.proxy_display
-                        ? t('ws.probing_status_proxy', { proxy: site.proxy_display })
-                        : t('ws.probing_status')}
-                    </div>
-                    {probeElapsedMs >= 3000 && (
-                      <div className="text-muted-foreground">{t('ws.probing_slow_hint')}</div>
-                    )}
-                  </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                     <div className="flex items-center gap-2">
@@ -3672,7 +3637,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 </TabActiveProvider>
               </>
             )}
-          </div>
+          </SidebarMain>
         </SidebarInset>
       </PageScrollProvider>
 

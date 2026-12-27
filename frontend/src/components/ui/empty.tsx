@@ -1,7 +1,7 @@
 import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from 'cn';
 
-import { applyZhHeadingBreaks } from '@/components/ui/zh-heading-text';
+import { useZhHeadingBreaks } from '@/components/ui/zh-heading-text';
 
 function Empty({ className, ...props }: React.ComponentProps<'div'>) {
   return (
@@ -57,7 +57,7 @@ function EmptyMedia({
 }
 
 function EmptyTitle({ className, children, ...props }: React.ComponentProps<'div'>) {
-  const { content, segmented } = applyZhHeadingBreaks(children);
+  const { content, segmented } = useZhHeadingBreaks(children);
   return (
     <div
       data-slot="empty-title"

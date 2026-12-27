@@ -260,19 +260,19 @@ func TestFullMVPLifecycle(t *testing.T) {
 		assertBusinessOK(t, u)
 	}
 
-	genP1, err := svc.GenerateScript(ctx, siteP.ID)
+	genP1, err := svc.GenerateScriptWithRequest(ctx, app.AdminActor(), siteP.ID, app.GenerateScriptRequest{})
 	if err != nil {
 		t.Fatalf("A02 gen P: %v", err)
 	}
-	genJ1, err := svc.GenerateScript(ctx, siteJ.ID)
+	genJ1, err := svc.GenerateScriptWithRequest(ctx, app.AdminActor(), siteJ.ID, app.GenerateScriptRequest{})
 	if err != nil {
 		t.Fatalf("A02 gen J: %v", err)
 	}
-	genD1, err := svc.GenerateScriptWithProfile(ctx, app.AdminActor(), siteD.ID, "aspnet-core")
+	genD1, err := svc.GenerateScriptWithRequest(ctx, app.AdminActor(), siteD.ID, app.GenerateScriptRequest{Profile: "aspnet-core"})
 	if err != nil {
 		t.Fatalf("A02 gen D: %v", err)
 	}
-	genN1, err := svc.GenerateScript(ctx, siteN.ID)
+	genN1, err := svc.GenerateScriptWithRequest(ctx, app.AdminActor(), siteN.ID, app.GenerateScriptRequest{})
 	if err != nil {
 		t.Fatalf("A02 gen N: %v", err)
 	}
@@ -401,7 +401,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 			_ = svc.DeleteSite(ctx, jspxSite.ID)
 			_ = os.Remove(filepath.Join(root, "lab", "runtime", "java", "web", "noone.jspx"))
 		})
-		genJSPX, err := svc.GenerateScriptWithProfile(ctx, app.AdminActor(), jspxSite.ID, "jspx")
+		genJSPX, err := svc.GenerateScriptWithRequest(ctx, app.AdminActor(), jspxSite.ID, app.GenerateScriptRequest{Profile: "jspx"})
 		if err != nil {
 			t.Fatalf("generate Java JSPX script: %v", err)
 		}
@@ -568,7 +568,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 
 	// A05: Re-export reuses PSK; explicit rotation invalidates old key and works after redeploy
 	t.Run("A05_ReexportAndKeyRotation", func(t *testing.T) {
-		genP2, err := svc.GenerateScript(ctx, siteP.ID)
+		genP2, err := svc.GenerateScriptWithRequest(ctx, app.AdminActor(), siteP.ID, app.GenerateScriptRequest{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -579,7 +579,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 			t.Fatalf("existing deployment should still connect after re-export: %v", err)
 		}
 		// Rotate key on P
-		genPRot, err := svc.RotateSiteKey(ctx, siteP.ID)
+		genPRot, err := svc.RotateSiteKeyWithAllOptions(ctx, siteP.ID, "", "", nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1278,7 +1278,8 @@ func TestFullMVPLifecycle(t *testing.T) {
 			t.Fatalf("MCP update_site failed: %v %s", err, extractToolText(updRes))
 		}
 
-		// Connect & auto-collect initial diagnostic snapshot via MCP connect_site
+		// Connect via MCP connect_site on a newly created site without diag:read:
+		// connectivity succeeds, but automatic diagnostic collection MUST be denied by default!
 		connRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
 			Name:      "connect_site",
 			Arguments: map[string]any{"site_id": mcpSiteID},
@@ -1286,24 +1287,17 @@ func TestFullMVPLifecycle(t *testing.T) {
 		if err != nil || connRes.IsError {
 			t.Fatalf("MCP connect_site failed: %v %s", err, extractToolText(connRes))
 		}
-		if !strings.Contains(extractToolText(connRes), `"auto_collected":true`) {
-			t.Fatalf("expected connect_site to auto-collect initial snapshot: %s", extractToolText(connRes))
+		connText := extractToolText(connRes)
+		if !strings.Contains(connText, `"ok":true`) || !strings.Contains(connText, `"auto_collected":false`) || !strings.Contains(connText, `"auto_collect_error":"authorization_required"`) {
+			t.Fatalf("expected connect_site without diag:read to verify connectivity without auto-collecting diagnostics: %s", connText)
 		}
 
-		// Read collected diagnostic snapshot via MCP get_snapshot
-		snapRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
-			Name:      "get_snapshot",
-			Arguments: map[string]any{"site_id": mcpSiteID, "format": "summary"},
-		})
-		if err != nil || snapRes.IsError || !strings.Contains(extractToolText(snapRes), "run_id=") {
-			t.Fatalf("MCP get_snapshot failed: %v %s", err, extractToolText(snapRes))
-		}
-
-		// Newly created site MUST deny all file manager plugin operations by default!
+		// Newly created site MUST deny diag:read and all file manager plugin operations by default!
 		for _, tc := range []struct {
 			tool string
 			args map[string]any
 		}{
+			{"collect_snapshot", map[string]any{"site_id": mcpSiteID}},
 			{"file_list", map[string]any{"site_id": mcpSiteID, "path": "/sandbox"}},
 			{"file_read", map[string]any{"site_id": mcpSiteID, "path": "/sandbox/hello.txt"}},
 			{"file_write", map[string]any{"site_id": mcpSiteID, "path": "/sandbox/hello.txt", "content": "x"}},
@@ -1316,6 +1310,32 @@ func TestFullMVPLifecycle(t *testing.T) {
 			if err != nil || !denied.IsError || !strings.Contains(extractToolText(denied), "authorization_required") {
 				t.Fatalf("new site %s must deny %s with authorization_required, got err=%v text=%s", mcpSiteID, tc.tool, err, extractToolText(denied))
 			}
+		}
+
+		// Grant diag:read permission -> connect_site now auto-collects initial diagnostic snapshot, readable via get_snapshot
+		if _, err := svc.SetMCPSitePermission(ctx, mcpSiteID, app.MCPSitePermissionInput{
+			Scopes: []string{app.ScopeDiagRead},
+		}); err != nil {
+			t.Fatalf("grant diag:read on %s: %v", mcpSiteID, err)
+		}
+		connAuthRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "connect_site",
+			Arguments: map[string]any{"site_id": mcpSiteID},
+		})
+		if err != nil || connAuthRes.IsError {
+			t.Fatalf("MCP connect_site with diag:read failed: %v %s", err, extractToolText(connAuthRes))
+		}
+		if !strings.Contains(extractToolText(connAuthRes), `"auto_collected":true`) {
+			t.Fatalf("expected connect_site with diag:read to auto-collect initial snapshot: %s", extractToolText(connAuthRes))
+		}
+
+		// Read collected diagnostic snapshot via MCP get_snapshot
+		snapRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "get_snapshot",
+			Arguments: map[string]any{"site_id": mcpSiteID, "format": "summary"},
+		})
+		if err != nil || snapRes.IsError || !strings.Contains(extractToolText(snapRes), "run_id=") {
+			t.Fatalf("MCP get_snapshot failed: %v %s", err, extractToolText(snapRes))
 		}
 	})
 

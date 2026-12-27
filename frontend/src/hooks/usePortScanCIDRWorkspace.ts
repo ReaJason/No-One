@@ -36,7 +36,9 @@ export interface PortScanCIDRWorkspace {
   errorRaw: unknown;
   startTask: (body: PortScanCIDRRequest, signal?: AbortSignal) => Promise<PortScanCIDRTask>;
   cancelTask: (taskId: string) => Promise<PortScanCIDRTask>;
+  loadTaskDetail: (taskId: string) => Promise<void>;
   reloadTasks: () => Promise<void>;
+  clearError: () => void;
 }
 
 export function usePortScanCIDRWorkspace(
@@ -63,6 +65,7 @@ export function usePortScanCIDRWorkspace(
   const loadAbortRef = useRef<AbortController | null>(null);
   const pollAbortRef = useRef<AbortController | null>(null);
   const pollInFlightRef = useRef(false);
+  const detailInFlightRef = useRef<Set<string>>(new Set());
 
   const bumpVersion = useCallback((taskId: string) => {
     taskVersionsRef.current.set(taskId, (taskVersionsRef.current.get(taskId) ?? 0) + 1);
@@ -96,7 +99,20 @@ export function usePortScanCIDRWorkspace(
         for (const task of serverTasks) bumpVersion(task.id);
         const mergedMap = new Map<string, PortScanCIDRTask>();
         for (const task of tasksRef.current) mergedMap.set(task.id, task);
-        for (const task of serverTasks) mergedMap.set(task.id, task);
+        for (const task of serverTasks) {
+          const existing = mergedMap.get(task.id);
+          if (
+            existing &&
+            existing.results !== undefined &&
+            task.results === undefined &&
+            existing.updated_at === task.updated_at &&
+            existing.status === task.status
+          ) {
+            mergedMap.set(task.id, { ...task, results: existing.results });
+          } else {
+            mergedMap.set(task.id, task);
+          }
+        }
         const merged = sortCIDRTasks(Array.from(mergedMap.values()));
         commitTasks(merged);
         const nextActive = new Set<string>();
@@ -123,12 +139,17 @@ export function usePortScanCIDRWorkspace(
     await loadTasksInternal(true);
   }, [loadTasksInternal]);
 
+  const clearError = useCallback(() => {
+    setErrorRaw(null);
+  }, []);
+
   useEffect(() => {
     genRef.current += 1;
     loadAbortRef.current?.abort();
     loadAbortRef.current = null;
     pollAbortRef.current?.abort();
     pollAbortRef.current = null;
+    detailInFlightRef.current.clear();
     taskVersionsRef.current = new Map();
     tasksRef.current = [];
     setTasks([]);
@@ -282,12 +303,41 @@ export function usePortScanCIDRWorkspace(
     };
   }, [activeKey, bumpVersion, commitTasks, enabled, siteId, syncActiveState]);
 
+  const loadTaskDetail = useCallback(
+    async (taskId: string): Promise<void> => {
+      if (!enabledRef.current || !taskId) return;
+      if (detailInFlightRef.current.has(taskId)) return;
+      const existing = tasksRef.current.find((item) => item.id === taskId);
+      if (existing && existing.results !== undefined) return;
+      const site = siteRef.current;
+      const gen = genRef.current;
+      const capturedVersion = taskVersionsRef.current.get(taskId) ?? 0;
+      detailInFlightRef.current.add(taskId);
+      try {
+        const res = await api.getSitePortScanCIDRTask(site, taskId);
+        if (siteRef.current !== site || genRef.current !== gen) return;
+        const task = res.task;
+        if (!task || !task.id) return;
+        if ((taskVersionsRef.current.get(task.id) ?? 0) !== capturedVersion) return;
+        bumpVersion(task.id);
+        commitTasks(upsertCIDRTask(tasksRef.current, task));
+      } catch {
+        // Ignore transient detail fetch failures; summary remains visible.
+      } finally {
+        detailInFlightRef.current.delete(taskId);
+      }
+    },
+    [bumpVersion, commitTasks]
+  );
+
   return {
     tasks,
     loading,
     errorRaw,
     startTask,
     cancelTask,
+    loadTaskDetail,
     reloadTasks,
+    clearError,
   };
 }

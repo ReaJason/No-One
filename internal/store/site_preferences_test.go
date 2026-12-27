@@ -246,6 +246,85 @@ func TestSiteConnectionPreferencesValidationAndRoundTrip(t *testing.T) {
 	}
 }
 
+func TestListAllSiteConnectionPreferences(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "batch-prefs.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	// Empty table should return empty non-nil map without error.
+	empty, err := s.ListAllSiteConnectionPreferences(ctx)
+	if err != nil {
+		t.Fatalf("ListAllSiteConnectionPreferences(empty): %v", err)
+	}
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("empty prefs = %+v, want empty map", empty)
+	}
+
+	siteIDs := []string{"site-conn", "site-other-only", "site-no-row", "site-empty-json", "site-corrupt-json"}
+	for _, id := range siteIDs {
+		if err := s.CreateSite(ctx, Site{
+			ID: id, Name: id, Runtime: "php",
+			PSKHex: strings.Repeat("44", 32), CredentialRef: id + "-key", CreatedAt: "2026-01-01T00:00:00Z",
+		}); err != nil {
+			t.Fatalf("CreateSite(%s): %v", id, err)
+		}
+	}
+
+	wantConn := SiteConnectionPreferences{
+		OperationURLs:     []string{"https://op.example/a.php"},
+		UploadURLs:        []string{"https://up.example/a.php"},
+		Strategy:          SiteConnectionStrategyRoundRob,
+		PayloadSplitBytes: 32768,
+	}
+	if _, err := s.PatchSiteWorkspacePreferences(ctx, "site-conn", SiteWorkspacePreferences{
+		Connection: &wantConn,
+	}); err != nil {
+		t.Fatalf("PatchSiteWorkspacePreferences(site-conn): %v", err)
+	}
+	if _, err := s.PatchSiteWorkspacePreferences(ctx, "site-other-only", SiteWorkspacePreferences{
+		Files: &SiteFilesPreferences{PageSize: new(50)},
+	}); err != nil {
+		t.Fatalf("PatchSiteWorkspacePreferences(site-other-only): %v", err)
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO site_workspace_preferences (site_id, preferences_json, updated_at) VALUES (?, ?, ?)`,
+		"site-empty-json", "   ", "2026-01-01T00:00:00Z",
+	); err != nil {
+		t.Fatalf("insert empty json row: %v", err)
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO site_workspace_preferences (site_id, preferences_json, updated_at) VALUES (?, ?, ?)`,
+		"site-corrupt-json", "{bad-json", "2026-01-01T00:00:00Z",
+	); err != nil {
+		t.Fatalf("insert corrupt json row: %v", err)
+	}
+
+	got, err := s.ListAllSiteConnectionPreferences(ctx)
+	if err != nil {
+		t.Fatalf("ListAllSiteConnectionPreferences: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("len(got) = %d (%+v), want 1", len(got), got)
+	}
+	conn, ok := got["site-conn"]
+	if !ok {
+		t.Fatalf("missing site-conn in result: %+v", got)
+	}
+	if len(conn.OperationURLs) != 1 || conn.OperationURLs[0] != wantConn.OperationURLs[0] ||
+		len(conn.UploadURLs) != 1 || conn.UploadURLs[0] != wantConn.UploadURLs[0] ||
+		conn.Strategy != wantConn.Strategy || conn.PayloadSplitBytes != wantConn.PayloadSplitBytes {
+		t.Fatalf("site-conn = %+v, want %+v", conn, wantConn)
+	}
+	for _, omitted := range []string{"site-other-only", "site-no-row", "site-empty-json", "site-corrupt-json"} {
+		if _, exists := got[omitted]; exists {
+			t.Errorf("expected %s to be omitted (fallback to empty), got %+v", omitted, got[omitted])
+		}
+	}
+}
+
 func TestSiteDatabasePerConnectionContextPreferences(t *testing.T) {
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "dbprefs.db"))

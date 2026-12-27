@@ -58,7 +58,7 @@ type QueuedFrameTransport interface {
 // QueuedSlabTransport is optionally implemented by pipelined transports that retain
 // outbound envelope.Slab buffers until network write completion without copying wire bytes.
 type QueuedSlabTransport interface {
-	EnqueueSlabFrame(ctx context.Context, slab *envelope.Slab, wire []byte) (<-chan error, error)
+	EnqueueSlabFrame(ctx context.Context, slab *envelope.Slab, wire []byte, needAck bool) (<-chan error, error)
 }
 
 // CoalescingFrameTransport is optionally implemented by transports (such as WebSocket)
@@ -1054,11 +1054,9 @@ func (s *Session) pumpOnce() bool {
 			sentCompressed := false
 			if gzipEnabled && st.shouldTryCompress(chunk.n) {
 				raw := chunk.slab.PayloadSlice(chunk.n)
-				if comp, ok := envelope.TryCompressGzipAdaptive(raw); ok {
+				if compSlab, compLen, ok := envelope.TryCompressGzipAdaptiveSlab(raw); ok {
 					st.onCompressResult(true)
-					compSlab := envelope.AcquireSlab(len(comp))
-					copy(compSlab.PayloadSlice(len(comp)), comp)
-					compChunk := sendChunk{slab: compSlab, n: len(comp)}
+					compChunk := sendChunk{slab: compSlab, n: compLen}
 					err = s.writeEncodedFrame(envelope.ModeStreamData, envelope.SessFlagGzip, st.id, nil, &compChunk, false)
 					compSlab.Release()
 					sentCompressed = true
@@ -1147,7 +1145,7 @@ func (s *Session) writeEncodedFrame(mode, flags uint8, streamID uint32, payload 
 
 	if activeSlab != nil {
 		if qst, ok := s.transport.(QueuedSlabTransport); ok {
-			doneCh, enqErr := qst.EnqueueSlabFrame(s.ctx, activeSlab, wire)
+			doneCh, enqErr := qst.EnqueueSlabFrame(s.ctx, activeSlab, wire, waitAck)
 			if enqErr != nil {
 				return enqErr
 			}
@@ -1539,7 +1537,7 @@ func (s *Session) dispatchFrame(hdr envelope.SessionHeader, plain []byte, slab *
 				})
 				return nil
 			}
-			decomp, err := envelope.DecompressGzipLimited(plain, limit)
+			decompSlab, decomp, err := envelope.DecompressGzipSlabLimited(plain, limit)
 			if err != nil {
 				code := ResetCodeProtocolError
 				if errors.Is(err, envelope.ErrGzipDecompressLimit) {
@@ -1555,7 +1553,7 @@ func (s *Session) dispatchFrame(hdr envelope.SessionHeader, plain []byte, slab *
 				})
 				return nil
 			}
-			if err := st.pushData(decomp, fin); err != nil {
+			if err := st.pushDataSlab(decompSlab, decomp, fin); err != nil {
 				_ = s.enqueueControl(controlFrame{
 					mode:     envelope.ModeStreamReset,
 					flags:    envelope.SessFlagError,

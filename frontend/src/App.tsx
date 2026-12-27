@@ -73,12 +73,14 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarInset,
+  SidebarMain,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarProvider,
   SidebarTrigger,
 } from '@/components/ui/sidebar';
+import { SkipLink } from '@/components/ui/skip-link';
 import { Spinner } from '@/components/ui/spinner';
 import { Toaster, pushToast, pushUndoToast } from '@/components/ui/toast';
 import {
@@ -87,7 +89,7 @@ import {
   useDocumentTitleWithNotifications,
 } from '@/components/ui/notifications';
 import { syncUpdateStatusFromServer } from '@/lib/appUpdateStore';
-import { useI18n } from '@/lib/i18n';
+import { useI18n, type I18nKey } from '@/lib/i18n';
 import {
   getDescendantGroupIds,
   getGroupDisplayName,
@@ -97,6 +99,7 @@ import {
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
 import {
   buildHubRouteUrl,
+  formatHubDocumentTitle,
   parseHubRoute,
   resolveSiteRouteFromLocation,
   type HubTab,
@@ -605,8 +608,6 @@ function MainControlWindow({
     [refreshAll, onUnauthorized, probeBrowserSiteWindows]
   );
 
-  useDocumentTitleWithNotifications('NoOne');
-
   useEffect(() => {
     if (initialHubRoute.current.tab === 'home') {
       loadHomeView().catch(() => {});
@@ -888,6 +889,25 @@ function MainControlWindow({
     settings: t('nav.settings'),
   };
 
+  const settingsTabLabelKeys: Record<SettingsTab, I18nKey> = {
+    appearance: 'settings.tab_appearance',
+    opsec: 'settings.tab_opsec',
+    transfers: 'settings.tab_transfers',
+    proxy_presets: 'settings.tab_proxy_presets',
+    process_tags: 'settings.tab_process_tags',
+    portscan: 'settings.tab_portscan',
+    workspace: 'settings.tab_workspace',
+    about: 'settings.tab_about',
+  };
+
+  const documentBaseTitle = formatHubDocumentTitle({
+    tab,
+    pageTitle: pageTitle[tab],
+    selectedGroupPath,
+    settingsTabLabel: tab === 'settings' ? t(settingsTabLabelKeys[settingsTab]) : undefined,
+  });
+  useDocumentTitleWithNotifications(documentBaseTitle);
+
   const isSettingsView = tab === 'settings' && !initialLoading && !initialError;
   const isTrafficProfilesView = tab === 'traffic-profiles' && !initialLoading && !initialError;
   const isGeneratorView = tab === 'generator' && !initialLoading && !initialError;
@@ -897,6 +917,7 @@ function MainControlWindow({
 
   return (
     <SidebarProvider>
+      <SkipLink />
       <MobileSidebarAutoClose watchKey={`${tab}:${selectedGroupId ?? ''}`} />
       <Sidebar collapsible="offcanvas">
         <SidebarHeader className="window-drag h-10 justify-center py-0">
@@ -974,16 +995,40 @@ function MainControlWindow({
                   </SidebarMenuButton>
                 </SidebarMenuItem>
                 <SidebarMenuItem>
-                  <SidebarMenuButton
-                    isActive={tab === 'mcp'}
-                    aria-current={tab === 'mcp' ? 'page' : undefined}
-                    tooltip={t('nav.mcp')}
-                    data-testid="nav-mcp"
-                    onClick={() => switchHubTab('mcp')}
+                  <TooltipLabel
+                    content={
+                      mcpStatus?.running
+                        ? mcpStatus.url
+                          ? `MCP ${mcpStatus.url}`
+                          : t('nav.mcp_running')
+                        : mcpHost
+                          ? `${t('nav.mcp_stopped')} (${mcpHost})`
+                          : t('nav.mcp_stopped')
+                    }
+                    side="right"
                   >
-                    <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} />
-                    <span>{t('nav.mcp')}</span>
-                  </SidebarMenuButton>
+                    <SidebarMenuButton
+                      isActive={tab === 'mcp'}
+                      aria-current={tab === 'mcp' ? 'page' : undefined}
+                      data-testid="nav-mcp"
+                      data-mcp-status={mcpStatus?.running ? 'running' : 'stopped'}
+                      data-mcp-host={mcpHost || ''}
+                      onClick={() => switchHubTab('mcp')}
+                    >
+                      <HugeiconsIcon icon={McpServerIcon} strokeWidth={2} />
+                      <span className="truncate">{t('nav.mcp')}</span>
+                      <span
+                        aria-hidden="true"
+                        data-testid="nav-mcp-status-dot"
+                        className={cn(
+                          'ml-auto size-2 shrink-0 rounded-full transition-shadow duration-200 group-data-[collapsible=icon]:hidden',
+                          mcpStatus?.running
+                            ? 'bg-status-ok shadow-[0_0_0_3px_color-mix(in_oklab,var(--status-ok)_16%,transparent)]'
+                            : 'bg-muted-foreground/40 shadow-none'
+                        )}
+                      />
+                    </SidebarMenuButton>
+                  </TooltipLabel>
                 </SidebarMenuItem>
                 <SidebarMenuItem>
                   <SidebarMenuButton
@@ -1019,50 +1064,6 @@ function MainControlWindow({
                 </SidebarMenuButton>
               </SidebarMenuItem>
             </SidebarMenu>
-            <TooltipLabel
-              content={
-                mcpStatus?.running
-                  ? mcpStatus.url
-                    ? `MCP ${mcpStatus.url}`
-                    : t('nav.mcp_running')
-                  : mcpHost
-                    ? `${t('nav.mcp_stopped')} (${mcpHost})`
-                    : t('nav.mcp_stopped')
-              }
-              side="right"
-            >
-              <button
-                type="button"
-                data-testid="footer-mcp-status"
-                data-sidebar-lamp-row="true"
-                data-sidebar-lamp-tone="muted"
-                onClick={(e) => {
-                  switchHubTab('mcp');
-                  e.currentTarget.blur();
-                }}
-                className="flex h-7 w-full cursor-pointer select-none items-center gap-2 rounded-md px-2 text-left text-2xs whitespace-nowrap text-muted-foreground transition-colors hover:bg-(--sidebar-pill) hover:text-sidebar-foreground active:bg-foreground/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
-              >
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    'size-2 shrink-0 rounded-full transition-shadow duration-200',
-                    mcpStatus?.running
-                      ? 'bg-status-ok shadow-[0_0_0_3px_color-mix(in_oklab,var(--status-ok)_16%,transparent)]'
-                      : 'bg-muted-foreground/40 shadow-none'
-                  )}
-                />
-                <span
-                  data-sidebar-lamp-text="true"
-                  className="min-w-0 truncate tabular-nums group-data-[collapsible=icon]:hidden"
-                >
-                  {mcpStatus?.running
-                    ? mcpHost
-                      ? `MCP ${mcpHost}`
-                      : t('nav.mcp_running')
-                    : t('nav.mcp_stopped')}
-                </span>
-              </button>
-            </TooltipLabel>
             <DevSessionFooterControl
               workspace={workspace}
               sessionSource={sessionSource}
@@ -1164,24 +1165,19 @@ function MainControlWindow({
           </div>
         </header>
 
-        <div
+        <SidebarMain
           className={cn(
-            'mx-auto flex w-full min-w-0 max-w-[1440px] flex-1 flex-col gap-6 px-6',
+            'mx-auto w-full max-w-[1440px] gap-6 px-6',
             isTrafficProfilesView || isGeneratorView
-              ? 'min-h-0 overflow-hidden pt-4 pb-0'
+              ? 'overflow-hidden pt-4 pb-0'
               : isSettingsView
-                ? 'min-h-0 overflow-hidden pt-6 pb-0'
+                ? 'overflow-hidden pt-6 pb-0'
                 : 'py-6'
           )}
         >
           {initialLoading ? (
-            <div className="flex flex-1 flex-col gap-6" data-testid="hub-initial-loading">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                {Array.from({ length: 4 }, (_, i) => (
-                  <Skeleton key={i} className="h-24 w-full rounded-2xl" />
-                ))}
-              </div>
-              <div className="flex flex-col gap-3 border-t border-border/70 pt-4">
+            <div className="flex flex-1 flex-col gap-4" data-testid="hub-initial-loading">
+              <div className="flex flex-col gap-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <Skeleton className="h-8 w-56 rounded-md" />
@@ -1240,8 +1236,6 @@ function MainControlWindow({
                       sites={sites}
                       groups={groups}
                       openSiteIds={openSiteIds}
-                      mcpStatus={mcpStatus}
-                      mcpHost={mcpHost}
                       autoOpenCreateSite={pendingCreateSite}
                       initialCreateRuntime={pendingCreateRuntime}
                       initialCreateProfileId={pendingCreateProfileId}
@@ -1361,7 +1355,7 @@ function MainControlWindow({
               </RouteErrorBoundary>
             </div>
           )}
-        </div>
+        </SidebarMain>
       </SidebarInset>
 
       <DeferredSiteConfigModal

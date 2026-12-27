@@ -88,26 +88,29 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
   await expect(page.getByTestId('quick-switcher-modal')).toBeVisible();
   const quickInput = page.getByTestId('quick-switcher-input');
   await expect(quickInput).toBeVisible();
-  await expect(quickInput).toHaveAttribute('aria-activedescendant', 'quick-switcher-option-nav:home');
-  await quickInput.press('ArrowDown');
-  await expect(quickInput).toHaveAttribute(
-    'aria-activedescendant',
-    'quick-switcher-option-nav:generator'
+  await expect(page.locator('#quick-switcher-option-nav\\:home')).toHaveAttribute(
+    'data-quick-active',
+    'true'
   );
   await quickInput.press('ArrowDown');
-  await expect(quickInput).toHaveAttribute(
-    'aria-activedescendant',
-    'quick-switcher-option-nav:traffic-profiles'
+  await expect(page.locator('#quick-switcher-option-nav\\:generator')).toHaveAttribute(
+    'data-quick-active',
+    'true'
   );
   await quickInput.press('ArrowDown');
-  await expect(quickInput).toHaveAttribute(
-    'aria-activedescendant',
-    'quick-switcher-option-nav:tunnel-proxies'
+  await expect(page.locator('#quick-switcher-option-nav\\:traffic-profiles')).toHaveAttribute(
+    'data-quick-active',
+    'true'
+  );
+  await quickInput.press('ArrowDown');
+  await expect(page.locator('#quick-switcher-option-nav\\:tunnel-proxies')).toHaveAttribute(
+    'data-quick-active',
+    'true'
   );
   await quickInput.press('ArrowUp');
-  await expect(quickInput).toHaveAttribute(
-    'aria-activedescendant',
-    'quick-switcher-option-nav:traffic-profiles'
+  await expect(page.locator('#quick-switcher-option-nav\\:traffic-profiles')).toHaveAttribute(
+    'data-quick-active',
+    'true'
   );
   await quickInput.press('Enter');
   await expect(page.getByTestId('quick-switcher-modal')).toHaveCount(0);
@@ -163,8 +166,9 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
   await page.getByTestId('nav-settings').click();
   await page.getByTestId('locale-option-system').click();
 
-  // Clicking footer MCP status navigates back to MCP Access cleanly
-  await page.getByTestId('footer-mcp-status').click();
+  // Clicking sidebar MCP Access item navigates back to MCP Access cleanly and footer-mcp-status is removed
+  await expect(page.getByTestId('footer-mcp-status')).toHaveCount(0);
+  await page.getByTestId('nav-mcp').click();
   await expect(page.getByTestId('mcp-view')).toBeVisible();
 
   await page.getByTestId('group-select-default').click();

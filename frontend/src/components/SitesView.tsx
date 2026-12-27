@@ -73,7 +73,6 @@ interface Props {
   filterSyncNonce?: number;
   initialSearchQuery?: string;
   searchQuerySyncNonce?: number;
-  embeddedInHome?: boolean;
   openSiteIds: Set<string>;
   onSelectGroup: (groupId: string | null) => void;
   onSearchAllSites?: (query: string) => void;
@@ -111,7 +110,6 @@ export const SitesView: React.FC<Props> = ({
   filterSyncNonce = 0,
   initialSearchQuery,
   searchQuerySyncNonce = 0,
-  embeddedInHome = false,
   openSiteIds,
   onSelectGroup,
   onSearchAllSites,
@@ -243,11 +241,6 @@ export const SitesView: React.FC<Props> = ({
     }
     return counts;
   }, [scopedSites]);
-
-  const openSitesInScope = useMemo(
-    () => scopedSites.filter((s) => openSiteIds.has(s.id)),
-    [scopedSites, openSiteIds]
-  );
 
   const filteredSites = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -956,13 +949,12 @@ export const SitesView: React.FC<Props> = ({
     <div className="flex flex-col gap-4" data-testid="sites-view">
       <SitesToolbar
         hasScopedSites={scopedSites.length > 0}
-        breadcrumbGroups={embeddedInHome ? [] : breadcrumbGroups}
-        selectedGroup={embeddedInHome ? null : selectedGroup}
-        canCreateSubgroupHere={!embeddedInHome && canCreateSubgroupHere}
-        checkableCount={embeddedInHome ? 0 : checkableCount}
+        breadcrumbGroups={breadcrumbGroups}
+        selectedGroup={selectedGroup}
+        canCreateSubgroupHere={canCreateSubgroupHere}
+        checkableCount={checkableCount}
         checkingAll={checkingAll}
         showCheckingAllSpinner={showCheckingAllSpinner}
-        hideCreateButton={embeddedInHome}
         searchQuery={searchQuery}
         runtimeFilter={runtimeFilter}
         activityFilter={activityFilter}
@@ -991,8 +983,6 @@ export const SitesView: React.FC<Props> = ({
           counts={statusCounts}
           statusFilter={statusFilter}
           onChangeStatusFilter={setStatusFilter}
-          openSites={embeddedInHome ? [] : openSitesInScope}
-          onFocusSite={(site) => void onEnterSite(site)}
         />
       )}
 
