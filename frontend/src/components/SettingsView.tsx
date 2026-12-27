@@ -2019,19 +2019,20 @@ export const SettingsView: React.FC<Props> = ({
                       href={GITHUB_REPO_URL}
                       target="_blank"
                       rel="noreferrer"
-                      aria-label="GitHub"
                       data-testid="github-link"
                       className="inline-flex items-center gap-1 font-medium text-primary underline-offset-4 transition-colors hover:underline focus-visible:rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                     >
                       <HugeiconsIcon
                         icon={GithubIcon}
                         strokeWidth={2}
+                        aria-hidden="true"
                         className="size-4 shrink-0"
                       />
                       <span>github.com/ReaJason/No-One</span>
                       <HugeiconsIcon
                         icon={ArrowUpRight01Icon}
                         strokeWidth={2}
+                        aria-hidden="true"
                         className="size-3 shrink-0"
                       />
                     </a>
