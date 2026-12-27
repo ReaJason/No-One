@@ -39,25 +39,69 @@ func (r *Runner) ServerCatalog(ctx context.Context) ([]ServerCatalogEntry, error
 	}
 
 	r.serverMu.Lock()
-	defer r.serverMu.Unlock()
 	if r.serverKey == cacheKey && r.servers != nil {
-		return cloneServerCatalog(r.servers), nil
+		cached := cloneServerCatalog(r.servers)
+		r.serverMu.Unlock()
+		return cached, nil
 	}
+	gen := r.serverGen
+	r.serverMu.Unlock()
 
-	select {
-	case r.sem <- struct{}{}:
-		defer func() { <-r.sem }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-
-	catalog, err := r.readServerCatalog(ctx, rt.javaBin, rt.jarPath)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	r.serverKey = cacheKey
-	r.servers = catalog
-	return cloneServerCatalog(catalog), nil
+
+	flightKey := fmt.Sprintf("servers|%d|%s", gen, cacheKey)
+	ch := r.catalogFlight.DoChan(flightKey, func() (any, error) {
+		r.serverMu.Lock()
+		if r.serverGen == gen && r.serverKey == cacheKey && r.servers != nil {
+			cached := r.servers
+			r.serverMu.Unlock()
+			return cached, nil
+		}
+		r.serverMu.Unlock()
+
+		timeout := r.timeout
+		if timeout <= 0 {
+			timeout = defaultTimeout
+		}
+		loadCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+
+		select {
+		case r.sem <- struct{}{}:
+			defer func() { <-r.sem }()
+		case <-loadCtx.Done():
+			return nil, fmt.Errorf("%w: javagen-cli server catalog timed out after %s (%w)", ErrTimeout, timeout, loadCtx.Err())
+		}
+
+		catalog, loadErr := r.readServerCatalog(loadCtx, rt.javaBin, rt.jarPath)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+
+		r.serverMu.Lock()
+		if r.serverGen == gen {
+			r.serverKey = cacheKey
+			r.servers = catalog
+		}
+		r.serverMu.Unlock()
+		return catalog, nil
+	})
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		catalog, ok := res.Val.([]ServerCatalogEntry)
+		if !ok {
+			return nil, fmt.Errorf("unexpected server catalog result type %T", res.Val)
+		}
+		return cloneServerCatalog(catalog), nil
+	}
 }
 
 func (r *Runner) readServerCatalog(ctx context.Context, javaBin, jarPath string) ([]ServerCatalogEntry, error) {

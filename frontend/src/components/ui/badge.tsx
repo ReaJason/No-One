@@ -4,14 +4,14 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from 'cn';
 
 const badgeVariants = cva(
-  'group/badge inline-flex h-5 w-fit shrink-0 items-center justify-center gap-1 rounded-sm border border-transparent bg-clip-padding px-2 text-xs font-medium whitespace-nowrap transition-colors focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&>svg]:pointer-events-none [&>svg]:size-3!',
+  'group/badge inline-flex h-5 w-fit shrink-0 items-center justify-center gap-1 rounded-sm border border-transparent bg-clip-padding px-2 text-xs font-medium whitespace-nowrap transition-colors focus-ring focus-visible:border-ring has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&>svg]:pointer-events-none [&>svg]:size-3!',
   {
     variants: {
       variant: {
         default: 'bg-primary text-primary-foreground [a]:hover:bg-primary/80',
         secondary: 'bg-secondary text-secondary-foreground [a]:hover:bg-secondary/80',
         destructive:
-          'border-status-danger-border bg-status-danger-subtle text-status-danger-fg focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40 [a]:hover:bg-destructive/20',
+          'border-status-danger-border bg-status-danger-subtle text-status-danger-fg focus-ring-destructive focus-visible:border-destructive [a]:hover:bg-destructive/20',
         success: 'border-status-ok-border bg-status-ok-subtle text-status-ok-fg',
         warning: 'border-status-warn-border bg-status-warn-subtle text-status-warn-fg',
         info: 'border-status-info-border bg-status-info-subtle text-status-info-fg',
