@@ -105,10 +105,11 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       await hubPage.getByTestId('generator-pair-site-btn').click();
       await hubPage.getByTestId('create-site-name').fill('OPSEC Node Target');
       await hubPage.getByTestId('create-site-endpoint').fill(targetUrl);
-      await expect(hubPage.getByTestId('create-site-disable-opsec')).toBeVisible({
+      await expect(hubPage.getByTestId('create-site-disable-opsec')).toHaveCount(0);
+      await expect(hubPage.getByTestId('create-site-opsec-note')).toBeVisible({
         timeout: 15_000,
       });
-      await expect(hubPage.getByTestId('create-site-disable-opsec')).not.toBeChecked();
+      await expect(hubPage.getByTestId('create-site-open-opsec-settings-btn')).toBeVisible();
       const createPromise = hubPage.waitForResponse(
         (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
       );
@@ -317,7 +318,9 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
     }
   });
 
-  test('CreateSiteModal checkbox disables OPSEC before creating a shell site', async ({ page }) => {
+  test('CreateSiteModal shows OPSEC status note with Settings -> OPSEC link without mutating global OPSEC', async ({
+    page,
+  }) => {
     const consoleErrors: string[] = [];
     page.on('pageerror', (e) => consoleErrors.push(e.message));
     await page.goto(server.baseURL);
@@ -330,26 +333,20 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
     expect((await previewPromise).ok()).toBeTruthy();
     await page.getByTestId('generator-pair-site-btn').click();
     await expect(page.getByTestId('create-site-modal')).toBeVisible();
-    await page.getByTestId('create-site-name').fill('OPSEC checkbox site');
+    await page.getByTestId('create-site-name').fill('OPSEC note site');
     await page.getByTestId('create-site-endpoint').fill('http://127.0.0.1:1/nnep');
-    const checkbox = page.getByTestId('create-site-disable-opsec');
-    await expect(checkbox).toBeVisible({ timeout: 15_000 });
-    await expect(checkbox).not.toBeChecked();
-    await checkbox.click();
-    await expect(checkbox).toBeChecked();
-    const createPromise = page.waitForResponse(
-      (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
-    );
-    await page.getByTestId('create-site-submit').click();
-    expect((await createPromise).status()).toBe(201);
+    await expect(page.getByTestId('create-site-disable-opsec')).toHaveCount(0);
+    await expect(page.getByTestId('create-site-opsec-note')).toBeVisible({ timeout: 15_000 });
+    await page.getByTestId('create-site-open-opsec-settings-btn').click();
     await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+    await expect(page.getByTestId('settings-view')).toBeVisible();
     const enabled = await page.evaluate(async () => {
       const token =
         document.querySelector('meta[name="noone-token"]')?.getAttribute('content') || '';
       const res = await fetch('/api/opsec', { headers: token ? { 'X-NoOne-Token': token } : {} });
       return (await res.json()).enabled as boolean;
     });
-    expect(enabled).toBe(false);
+    expect(enabled).toBe(true);
     expect(consoleErrors).toEqual([]);
   });
 
