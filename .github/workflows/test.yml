@@ -307,17 +307,6 @@ jobs:
           print(out.strip())
           PY
 
-      - name: Gofmt
-        if: runner.os == 'Linux' && matrix.part == ''
-        shell: bash
-        run: |
-          out="$(gofmt -l $(git ls-files '*.go'))"
-          if [ -n "$out" ]; then
-            echo "Unformatted Go files (run: gofmt -w \$(git ls-files '*.go')):"
-            echo "$out"
-            exit 1
-          fi
-
       - name: Shell script syntax check
         if: runner.os == 'Linux' && matrix.part == ''
         shell: bash
@@ -346,6 +335,25 @@ jobs:
         with:
           version: v2.16.0
           args: ./...
+
+      - name: Golangci-lint (fmt)
+        if: runner.os == 'Linux' && matrix.part == ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          fmt_diff=""
+          if ! fmt_diff="$(CGO_ENABLED=0 golangci-lint fmt --diff ./...)"; then
+            if [ -n "$fmt_diff" ]; then
+              echo "$fmt_diff"
+            fi
+            echo "Unformatted Go files detected (run: just fmt)." >&2
+            exit 1
+          fi
+          if [ -n "$fmt_diff" ]; then
+            echo "$fmt_diff"
+            echo "Unformatted Go files detected (run: just fmt)." >&2
+            exit 1
+          fi
 
       - name: Golangci-lint (interop)
         if: runner.os == 'Linux' && matrix.part == ''
