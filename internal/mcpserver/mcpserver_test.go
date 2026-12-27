@@ -31,7 +31,9 @@ import (
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
 	"noone/internal/comm/traffic"
+	"noone/internal/diag"
 	"noone/internal/mcpserver"
+	"noone/internal/store"
 )
 
 type bearerRoundTripper struct {
@@ -1371,5 +1373,373 @@ func TestMCPMultiHopProxyAuthorizationAndDotNetDownloadScript(t *testing.T) {
 	})
 	if err != nil || !res.IsError {
 		t.Fatalf("expected error for iis-ashx + net8, err=%v isError=%v text=%s", err, res.IsError, extractText(res))
+	}
+}
+
+func TestMCPConnectSiteDiagReadGate(t *testing.T) {
+	ctx := context.Background()
+	svc := openTestApp(t)
+	issued, err := svc.RotateMCPKey(ctx)
+	if err != nil {
+		t.Fatalf("RotateMCPKey: %v", err)
+	}
+	mcpSrv := mcpserver.New(svc)
+	st, err := mcpSrv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("mcp Start: %v", err)
+	}
+	t.Cleanup(func() { _ = mcpSrv.Stop(ctx) })
+
+	sess := connectMCP(t, st.URL, issued.Token)
+
+	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:    "DiagReadGateSite",
+		Runtime: "php",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	psk := mustDecodePSK(t, site.PSKHex)
+
+	var diagCalls atomic.Int32
+	fakeTarget := startFakeNNEPServer(t, psk, func(_ context.Context, kv map[string][]byte) (map[string][]byte, bool) {
+		if string(kv["op"]) == session.OpPluginExec && string(kv["plugin_id"]) == "diag.sys_info" {
+			diagCalls.Add(1)
+			reqAlloc := int64(2048)
+			snapBody, _ := json.Marshal(&diag.SysInfoSnapshot{
+				SchemaVersion: "1.0",
+				Runtime: diag.RuntimeInfo{
+					Language:        "php",
+					LanguageVersion: "8.3.0",
+					SAPIOrHost:      "fpm-fcgi",
+				},
+				Host: diag.HostInfo{
+					OSFamily: "linux",
+					Arch:     "amd64",
+					Hostname: "diag-gate-host",
+				},
+				Memory: &diag.MemoryInfo{
+					Model:                 diag.MemoryModelRequestScoped,
+					RequestAllocatedBytes: &reqAlloc,
+				},
+			})
+			resKV := map[string][]byte{
+				"schema": []byte("1.0"),
+				"data":   snapBody,
+			}
+			encRes, _ := ntlv.EncodeLegacyMap(resKV)
+			return map[string][]byte{
+				"status":     []byte("ok"),
+				"runtime":    []byte("php"),
+				"plugin_id":  []byte("diag.sys_info"),
+				"plugin_ver": []byte("1.0.0"),
+				"result":     encRes,
+			}, true
+		}
+		return nil, false
+	})
+
+	ep := fakeTarget.URL
+	if _, err := svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &ep}); err != nil {
+		t.Fatalf("UpdateSite endpoint: %v", err)
+	}
+
+	// 1. Zero permissions: collect_snapshot denied, connect_site verifies connectivity without running diag.sys_info.
+	collectRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "collect_snapshot",
+		Arguments: map[string]any{"site_id": site.ID},
+	})
+	if err != nil {
+		t.Fatalf("collect_snapshot protocol error: %v", err)
+	}
+	if !collectRes.IsError || !strings.Contains(extractText(collectRes), "authorization_required") {
+		t.Fatalf("expected collect_snapshot authorization_required, got isError=%v text=%q", collectRes.IsError, extractText(collectRes))
+	}
+
+	connRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "connect_site",
+		Arguments: map[string]any{"site_id": site.ID},
+	})
+	if err != nil {
+		t.Fatalf("connect_site protocol error: %v", err)
+	}
+	if connRes.IsError {
+		t.Fatalf("connect_site should still verify connectivity without diag:read, got error: %s", extractText(connRes))
+	}
+	var connOut struct {
+		OK              bool   `json:"ok"`
+		AutoCollected   bool   `json:"auto_collected"`
+		AutoCollectErr  string `json:"auto_collect_error"`
+		InitialSnapshot any    `json:"initial_snapshot"`
+	}
+	if err := json.Unmarshal([]byte(extractText(connRes)), &connOut); err != nil {
+		t.Fatalf("decode connect_site response: %v (raw=%s)", err, extractText(connRes))
+	}
+	if !connOut.OK || connOut.AutoCollected || connOut.AutoCollectErr != "authorization_required" || connOut.InitialSnapshot != nil {
+		t.Fatalf("unexpected connect_site output without diag:read: %+v", connOut)
+	}
+	if got := diagCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 diag.sys_info executions without diag:read, got %d", got)
+	}
+	snaps, err := svc.ListSnapshotMetas(ctx, site.ID, 10)
+	if err != nil {
+		t.Fatalf("ListSnapshotMetas: %v", err)
+	}
+	if len(snaps) != 0 {
+		t.Fatalf("expected 0 snapshots created without diag:read, got %d", len(snaps))
+	}
+
+	// Verify denied diag.collect activity was logged.
+	logs, err := svc.ListActivityFiltered(ctx, store.ActivityFilter{SiteID: site.ID, Limit: 20})
+	if err != nil {
+		t.Fatalf("ListActivityFiltered: %v", err)
+	}
+	foundDiagDenied := false
+	for _, entry := range logs {
+		if entry.ActorType == "mcp" && entry.Action == "diag.collect" && entry.Decision == "deny" && entry.ResultCode == "authorization_required" {
+			foundDiagDenied = true
+			break
+		}
+	}
+	if !foundDiagDenied {
+		t.Fatalf("expected denied diag.collect MCP activity log, got %+v", logs)
+	}
+
+	// 2. Expired diag:read permission -> connect_site still skips auto-collection with authorization_expired.
+	past := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	if _, err := svc.SetMCPSitePermission(ctx, site.ID, app.MCPSitePermissionInput{
+		Scopes:    []string{app.ScopeDiagRead},
+		ExpiresAt: &past,
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission(expired): %v", err)
+	}
+	connRes, err = sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "connect_site",
+		Arguments: map[string]any{"site_id": site.ID},
+	})
+	if err != nil || connRes.IsError {
+		t.Fatalf("connect_site with expired diag:read failed: err=%v text=%s", err, extractText(connRes))
+	}
+	connOut = struct {
+		OK              bool   `json:"ok"`
+		AutoCollected   bool   `json:"auto_collected"`
+		AutoCollectErr  string `json:"auto_collect_error"`
+		InitialSnapshot any    `json:"initial_snapshot"`
+	}{}
+	if err := json.Unmarshal([]byte(extractText(connRes)), &connOut); err != nil {
+		t.Fatalf("decode connect_site expired response: %v (raw=%s)", err, extractText(connRes))
+	}
+	if !connOut.OK || connOut.AutoCollected || connOut.AutoCollectErr != "authorization_expired" {
+		t.Fatalf("unexpected connect_site output with expired diag:read: %+v", connOut)
+	}
+	if got := diagCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 diag.sys_info executions with expired diag:read, got %d", got)
+	}
+
+	// 3. Active diag:read permission -> connect_site auto-collects and saves snapshot.
+	if _, err := svc.SetMCPSitePermission(ctx, site.ID, app.MCPSitePermissionInput{
+		Scopes:         []string{app.ScopeDiagRead},
+		ClearExpiresAt: true,
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission(active): %v", err)
+	}
+	connRes, err = sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "connect_site",
+		Arguments: map[string]any{"site_id": site.ID},
+	})
+	if err != nil || connRes.IsError {
+		t.Fatalf("connect_site with diag:read failed: err=%v text=%s", err, extractText(connRes))
+	}
+	connOut = struct {
+		OK              bool   `json:"ok"`
+		AutoCollected   bool   `json:"auto_collected"`
+		AutoCollectErr  string `json:"auto_collect_error"`
+		InitialSnapshot any    `json:"initial_snapshot"`
+	}{}
+	if err := json.Unmarshal([]byte(extractText(connRes)), &connOut); err != nil {
+		t.Fatalf("decode connect_site authorized response: %v (raw=%s)", err, extractText(connRes))
+	}
+	if !connOut.OK || !connOut.AutoCollected || connOut.AutoCollectErr != "" || connOut.InitialSnapshot == nil {
+		t.Fatalf("expected auto_collected=true with diag:read, got %+v", connOut)
+	}
+	if got := diagCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 diag.sys_info execution with diag:read, got %d", got)
+	}
+	snaps, err = svc.ListSnapshotMetas(ctx, site.ID, 10)
+	if err != nil {
+		t.Fatalf("ListSnapshotMetas after authorized connect: %v", err)
+	}
+	if len(snaps) != 1 {
+		t.Fatalf("expected 1 snapshot after authorized connect, got %d", len(snaps))
+	}
+
+	// 4. Desktop/admin actor still auto-collects on a fresh site without any MCP permissions.
+	adminSite, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:    "AdminAutoCollectSite",
+		Runtime: "php",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite(adminSite): %v", err)
+	}
+	adminPSK := mustDecodePSK(t, adminSite.PSKHex)
+	adminTarget := startFakeNNEPServer(t, adminPSK, func(_ context.Context, kv map[string][]byte) (map[string][]byte, bool) {
+		if string(kv["op"]) == session.OpPluginExec && string(kv["plugin_id"]) == "diag.sys_info" {
+			snapBody, _ := json.Marshal(&diag.SysInfoSnapshot{
+				SchemaVersion: "1.0",
+				Runtime:       diag.RuntimeInfo{Language: "php", LanguageVersion: "8.3.0"},
+				Host:          diag.HostInfo{OSFamily: "linux", Arch: "amd64", Hostname: "admin-host"},
+			})
+			encRes, _ := ntlv.EncodeLegacyMap(map[string][]byte{"schema": []byte("1.0"), "data": snapBody})
+			return map[string][]byte{
+				"status":     []byte("ok"),
+				"runtime":    []byte("php"),
+				"plugin_id":  []byte("diag.sys_info"),
+				"plugin_ver": []byte("1.0.0"),
+				"result":     encRes,
+			}, true
+		}
+		return nil, false
+	})
+	adminEP := adminTarget.URL
+	if _, err := svc.UpdateSite(ctx, adminSite.ID, app.UpdateSiteInput{Endpoint: &adminEP}); err != nil {
+		t.Fatalf("UpdateSite(adminSite): %v", err)
+	}
+	adminRes, err := svc.ConnectSite(ctx, app.AdminActor(), adminSite.ID)
+	if err != nil {
+		t.Fatalf("ConnectSite(AdminActor): %v", err)
+	}
+	if !adminRes.AutoCollected || adminRes.AutoCollectErr != "" || adminRes.InitialSnapshot == nil {
+		t.Fatalf("expected AdminActor ConnectSite to auto-collect, got %+v", adminRes)
+	}
+}
+
+func TestMCPNetworkToolsProxyChainPermission(t *testing.T) {
+	ctx := context.Background()
+	svc := openTestApp(t)
+	issued, err := svc.RotateMCPKey(ctx)
+	if err != nil {
+		t.Fatalf("RotateMCPKey: %v", err)
+	}
+	mcpSrv := mcpserver.New(svc)
+	st, err := mcpSrv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("mcp Start: %v", err)
+	}
+	t.Cleanup(func() { _ = mcpSrv.Stop(ctx) })
+
+	sess := connectMCP(t, st.URL, issued.Token)
+
+	// Build 2-hop proxy chain: hop1 <- hop2 <- downstream.
+	hop1, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:     "NetProxyHop1",
+		Runtime:  "java",
+		Endpoint: "http://127.0.0.1:19941/hop1",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite hop1: %v", err)
+	}
+	hop2, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:        "NetProxyHop2",
+		Runtime:     "nodejs",
+		Endpoint:    "http://127.0.0.1:19942/hop2",
+		ProxyMode:   "site_proxy",
+		ProxySiteID: hop1.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateSite hop2: %v", err)
+	}
+	downstream, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:        "NetProxyDownstream",
+		Runtime:     "nodejs",
+		Endpoint:    "http://127.0.0.1:19943/downstream",
+		ProxyMode:   "site_proxy",
+		ProxySiteID: hop2.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateSite downstream: %v", err)
+	}
+
+	// Grant downstream & hop2, but leave hop1 unauthorized.
+	if _, err := svc.SetMCPSitePermission(ctx, downstream.ID, app.MCPSitePermissionInput{
+		Scopes: []string{app.ScopeDiagRead},
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission downstream: %v", err)
+	}
+	if _, err := svc.SetMCPSitePermission(ctx, hop2.ID, app.MCPSitePermissionInput{
+		Scopes: []string{app.ScopeDiagRead},
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission hop2: %v", err)
+	}
+
+	networkTools := []struct {
+		name string
+		args map[string]any
+	}{
+		{"check_connection", map[string]any{"site_id": downstream.ID}},
+		{"connect_site", map[string]any{"site_id": downstream.ID}},
+		{"upgrade_site_transport", map[string]any{"site_id": downstream.ID, "preferred": "auto"}},
+		{"downgrade_site_transport", map[string]any{"site_id": downstream.ID}},
+	}
+
+	assertDeniedAll := func(label string) {
+		t.Helper()
+		for _, tc := range networkTools {
+			res, callErr := sess.CallTool(ctx, &mcp.CallToolParams{
+				Name:      tc.name,
+				Arguments: tc.args,
+			})
+			if callErr != nil {
+				t.Fatalf("%s (%s) protocol error: %v", tc.name, label, callErr)
+			}
+			text := extractText(res)
+			if !res.IsError || !strings.Contains(text, "mcp_proxy_site_unauthorized") {
+				t.Fatalf("%s (%s): expected mcp_proxy_site_unauthorized, got isError=%v text=%q", tc.name, label, res.IsError, text)
+			}
+		}
+	}
+
+	// 1. Missing upstream hop1 permission -> all four tools must fail with mcp_proxy_site_unauthorized.
+	assertDeniedAll("hop1-missing")
+
+	// 2. Expired upstream hop1 permission -> all four tools must still fail with mcp_proxy_site_unauthorized.
+	past := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	if _, err := svc.SetMCPSitePermission(ctx, hop1.ID, app.MCPSitePermissionInput{
+		Scopes:    []string{app.ScopeDiagRead},
+		ExpiresAt: &past,
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission hop1 expired: %v", err)
+	}
+	assertDeniedAll("hop1-expired")
+
+	// Verify denials were recorded in activity log for all four tools.
+	logs, err := svc.ListActivityFiltered(ctx, store.ActivityFilter{SiteID: downstream.ID, Limit: 50})
+	if err != nil {
+		t.Fatalf("ListActivityFiltered: %v", err)
+	}
+	seenActions := map[string]bool{}
+	for _, entry := range logs {
+		if entry.ActorType == "mcp" && entry.Decision == "deny" && entry.ResultCode == "mcp_proxy_site_unauthorized" {
+			seenActions[entry.Action] = true
+		}
+	}
+	for _, tc := range networkTools {
+		wantAction := "mcp." + tc.name
+		if !seenActions[wantAction] {
+			t.Fatalf("expected denied activity log for %s, got seen=%v", wantAction, seenActions)
+		}
+	}
+
+	// 3. Unknown site_id still returns ErrAccessDenied uniformly without leaking site existence.
+	for _, tc := range networkTools {
+		res, callErr := sess.CallTool(ctx, &mcp.CallToolParams{
+			Name:      tc.name,
+			Arguments: map[string]any{"site_id": "site_does_not_exist"},
+		})
+		if callErr != nil {
+			t.Fatalf("%s (unknown) protocol error: %v", tc.name, callErr)
+		}
+		if !res.IsError || extractText(res) != app.ErrAccessDenied.Error() {
+			t.Fatalf("%s (unknown): expected %q, got isError=%v text=%q", tc.name, app.ErrAccessDenied.Error(), res.IsError, extractText(res))
+		}
 	}
 }

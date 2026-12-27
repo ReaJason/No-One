@@ -1555,12 +1555,9 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
       data-testid={`java-container-row-${comp.type}-${comp.name}`}
       data-scroll-group={groupLabel}
       data-scroll-match-context="true"
-      className={cn(
-        'cursor-pointer',
-        active && 'bg-accent/50',
-        comp.suspicious && 'bg-destructive/5'
-      )}
-      onClick={() => onSelect(comp.id)}
+      selected={active}
+      onActivate={() => onSelect(comp.id)}
+      className={cn(active && 'bg-accent/50', comp.suspicious && 'bg-destructive/5')}
     >
       <TableCell className="align-top">
         <div className="flex min-w-0 flex-col items-start gap-1">

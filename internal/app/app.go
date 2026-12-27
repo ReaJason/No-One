@@ -176,11 +176,14 @@ type tunnelTopologyState struct {
 }
 
 type cidrScanState struct {
-	cidrMu      sync.Mutex
-	cidrTasks   map[string]*portScanCIDRTaskRuntime
-	cidrClosed  bool
-	cidrWG      sync.WaitGroup
-	cidrFinalMu sync.Mutex
+	cidrMu              sync.Mutex
+	cidrTasks           map[string]*portScanCIDRTaskRuntime
+	cidrClosed          bool
+	cidrWG              sync.WaitGroup
+	cidrFinalMu         sync.Mutex
+	cidrHostConcurrency int
+	cidrFlushInterval   time.Duration
+	cidrFlushBatch      int
 }
 
 type javaExecState struct {
