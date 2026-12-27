@@ -365,7 +365,7 @@ func (s *Store) PruneSiteSnapshots(ctx context.Context, siteID string, keepLates
 	return deleted, nil
 }
 
-func scanSiteSnapshotSummaryStat(sc rowScanner) (SiteSnapshotStat, error) {
+func scanSiteSnapshotSummaryRow(sc rowScanner, siteIDDest *string) (SiteSnapshotStat, error) {
 	var (
 		stat              SiteSnapshotStat
 		hasHostOS         int
@@ -381,8 +381,13 @@ func scanSiteSnapshotSummaryStat(sc rowScanner) (SiteSnapshotStat, error) {
 		runtimeVersion    string
 		runtimeContainer  string
 		runtimeSAPIOrHost string
+		destBuf           [16]any
 	)
-	if err := sc.Scan(
+	dests := destBuf[:0]
+	if siteIDDest != nil {
+		dests = append(dests, siteIDDest)
+	}
+	dests = append(dests,
 		&stat.Count,
 		&stat.LatestAt,
 		&hasHostOS,
@@ -398,7 +403,8 @@ func scanSiteSnapshotSummaryStat(sc rowScanner) (SiteSnapshotStat, error) {
 		&runtimeVersion,
 		&runtimeContainer,
 		&runtimeSAPIOrHost,
-	); err != nil {
+	)
+	if err := sc.Scan(dests...); err != nil {
 		return SiteSnapshotStat{}, err
 	}
 	if hasHostOS != 0 {
@@ -423,62 +429,15 @@ func scanSiteSnapshotSummaryStat(sc rowScanner) (SiteSnapshotStat, error) {
 	return stat, nil
 }
 
+func scanSiteSnapshotSummaryStat(sc rowScanner) (SiteSnapshotStat, error) {
+	return scanSiteSnapshotSummaryRow(sc, nil)
+}
+
 func scanSiteSnapshotSummaryWithSiteID(sc rowScanner) (string, SiteSnapshotStat, error) {
-	var (
-		siteID            string
-		stat              SiteSnapshotStat
-		hasHostOS         int
-		osFamily          string
-		osName            string
-		osVersion         string
-		kernelVersion     string
-		arch              string
-		isContainer       int
-		containerRuntime  string
-		k8sDetected       int
-		hasRuntimeInfo    int
-		runtimeVersion    string
-		runtimeContainer  string
-		runtimeSAPIOrHost string
-	)
-	if err := sc.Scan(
-		&siteID,
-		&stat.Count,
-		&stat.LatestAt,
-		&hasHostOS,
-		&osFamily,
-		&osName,
-		&osVersion,
-		&kernelVersion,
-		&arch,
-		&isContainer,
-		&containerRuntime,
-		&k8sDetected,
-		&hasRuntimeInfo,
-		&runtimeVersion,
-		&runtimeContainer,
-		&runtimeSAPIOrHost,
-	); err != nil {
+	var siteID string
+	stat, err := scanSiteSnapshotSummaryRow(sc, &siteID)
+	if err != nil {
 		return "", SiteSnapshotStat{}, err
-	}
-	if hasHostOS != 0 {
-		stat.HostOS = &SiteHostOS{
-			OSFamily:         osFamily,
-			OSName:           osName,
-			OSVersion:        osVersion,
-			KernelVersion:    kernelVersion,
-			Arch:             arch,
-			IsContainer:      isContainer != 0,
-			ContainerRuntime: containerRuntime,
-			K8sDetected:      k8sDetected != 0,
-		}
-	}
-	if hasRuntimeInfo != 0 {
-		stat.RuntimeInfo = &SiteRuntimeInfo{
-			Version:    runtimeVersion,
-			Container:  runtimeContainer,
-			SAPIOrHost: runtimeSAPIOrHost,
-		}
 	}
 	return siteID, stat, nil
 }
