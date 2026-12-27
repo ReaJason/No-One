@@ -3,12 +3,14 @@ import ReactDOM from 'react-dom/client';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { installClickRecovery } from '@/lib/clickRecovery';
 import { installDragGuard } from '@/lib/dragGuard';
+import { installFocusScrollGuard } from '@/lib/focusScrollGuard';
 import { I18nProvider, preloadInitialLocale } from '@/lib/i18n';
 import App from './App';
 import './styles.css';
 
 installClickRecovery();
 installDragGuard();
+installFocusScrollGuard();
 
 async function bootstrap(): Promise<void> {
   await preloadInitialLocale();
