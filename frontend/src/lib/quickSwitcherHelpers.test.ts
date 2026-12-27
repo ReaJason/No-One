@@ -6,7 +6,9 @@ import {
   filterQuickGroups,
   getEligibleSiteTabs,
   matchesSiteToolQuery,
+  resolveQuickSwitcherShortcutAction,
 } from './quickSwitcherHelpers.ts';
+import { BLOCKING_MODAL_SELECTOR, hasBlockingModal } from './keyboard.ts';
 import type { Site, SiteGroup } from '../types.ts';
 
 function makeSite(overrides: Partial<Site> = {}): Site {
@@ -111,4 +113,190 @@ test('filterQuickGroups keeps Default group visible when query is empty and no c
 
   const filteredOut = filterQuickGroups(onlyDefault, 'Default', 'nonexistent');
   assert.equal(filteredOut.length, 0);
+});
+
+test('resolveQuickSwitcherShortcutAction enforces platform modifier and prevents macOS Ctrl+K hijack', () => {
+  const baseEvent = {
+    key: 'k',
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    isComposing: false,
+    defaultPrevented: false,
+  };
+  const baseOptions = {
+    isMac: true,
+    quickOpen: false,
+    isEditableTarget: false,
+    hasBlockingModal: false,
+  };
+
+  // macOS: Cmd+K opens, Ctrl+K is ignored (preserves native kill-to-end-of-line)
+  assert.equal(
+    resolveQuickSwitcherShortcutAction({ ...baseEvent, metaKey: true }, baseOptions),
+    'open'
+  );
+  assert.equal(
+    resolveQuickSwitcherShortcutAction({ ...baseEvent, ctrlKey: true }, baseOptions),
+    'ignore'
+  );
+  assert.equal(
+    resolveQuickSwitcherShortcutAction({ ...baseEvent, metaKey: true, ctrlKey: true }, baseOptions),
+    'ignore'
+  );
+
+  // Non-macOS: Ctrl+K opens, Meta+K is ignored
+  assert.equal(
+    resolveQuickSwitcherShortcutAction(
+      { ...baseEvent, ctrlKey: true },
+      { ...baseOptions, isMac: false }
+    ),
+    'open'
+  );
+  assert.equal(
+    resolveQuickSwitcherShortcutAction(
+      { ...baseEvent, metaKey: true },
+      { ...baseOptions, isMac: false }
+    ),
+    'ignore'
+  );
+
+  // Uppercase K (e.g. CapsLock) still matches; Alt/Shift/IME/defaultPrevented are ignored
+  assert.equal(
+    resolveQuickSwitcherShortcutAction({ ...baseEvent, key: 'K', metaKey: true }, baseOptions),
+    'open'
+  );
+  assert.equal(
+    resolveQuickSwitcherShortcutAction({ ...baseEvent, metaKey: true, altKey: true }, baseOptions),
+    'ignore'
+  );
+  assert.equal(
+    resolveQuickSwitcherShortcutAction(
+      { ...baseEvent, metaKey: true, shiftKey: true },
+      baseOptions
+    ),
+    'ignore'
+  );
+  assert.equal(
+    resolveQuickSwitcherShortcutAction(
+      { ...baseEvent, metaKey: true, isComposing: true },
+      baseOptions
+    ),
+    'ignore'
+  );
+  assert.equal(
+    resolveQuickSwitcherShortcutAction(
+      { ...baseEvent, key: 'Process', metaKey: true },
+      baseOptions
+    ),
+    'ignore'
+  );
+  assert.equal(
+    resolveQuickSwitcherShortcutAction(
+      { ...baseEvent, metaKey: true, defaultPrevented: true },
+      baseOptions
+    ),
+    'ignore'
+  );
+});
+
+test('resolveQuickSwitcherShortcutAction blocks editable targets and modals when closed, but allows closing when open', () => {
+  const macCmdK = {
+    key: 'k',
+    metaKey: true,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+  };
+  const nonMacCtrlK = {
+    key: 'k',
+    metaKey: false,
+    ctrlKey: true,
+    altKey: false,
+    shiftKey: false,
+  };
+
+  // Closed + editable input/textarea/editor -> ignore
+  assert.equal(
+    resolveQuickSwitcherShortcutAction(macCmdK, {
+      isMac: true,
+      quickOpen: false,
+      isEditableTarget: true,
+      hasBlockingModal: false,
+    }),
+    'ignore'
+  );
+  assert.equal(
+    resolveQuickSwitcherShortcutAction(nonMacCtrlK, {
+      isMac: false,
+      quickOpen: false,
+      isEditableTarget: true,
+      hasBlockingModal: false,
+    }),
+    'ignore'
+  );
+
+  // Closed + blocking modal open -> ignore
+  assert.equal(
+    resolveQuickSwitcherShortcutAction(macCmdK, {
+      isMac: true,
+      quickOpen: false,
+      isEditableTarget: false,
+      hasBlockingModal: true,
+    }),
+    'ignore'
+  );
+
+  // Open + focus inside QuickSwitcher search input & dialog -> close
+  assert.equal(
+    resolveQuickSwitcherShortcutAction(macCmdK, {
+      isMac: true,
+      quickOpen: true,
+      isEditableTarget: true,
+      hasBlockingModal: true,
+    }),
+    'close'
+  );
+  assert.equal(
+    resolveQuickSwitcherShortcutAction(nonMacCtrlK, {
+      isMac: false,
+      quickOpen: true,
+      isEditableTarget: true,
+      hasBlockingModal: true,
+    }),
+    'close'
+  );
+
+  // Open on macOS + Ctrl+K -> still ignored (allows editing search input)
+  assert.equal(
+    resolveQuickSwitcherShortcutAction(nonMacCtrlK, {
+      isMac: true,
+      quickOpen: true,
+      isEditableTarget: true,
+      hasBlockingModal: true,
+    }),
+    'ignore'
+  );
+});
+
+test('hasBlockingModal queries dialog, alert-dialog, and sheet slots', () => {
+  let queriedSelector = '';
+  const fakeDocWithModal = {
+    querySelector(selector: string) {
+      queriedSelector = selector;
+      return {} as Element;
+    },
+  };
+  const fakeDocEmpty = {
+    querySelector(selector: string) {
+      queriedSelector = selector;
+      return null;
+    },
+  };
+
+  assert.equal(hasBlockingModal(fakeDocWithModal), true);
+  assert.equal(queriedSelector, BLOCKING_MODAL_SELECTOR);
+  assert.equal(hasBlockingModal(fakeDocEmpty), false);
+  assert.equal(hasBlockingModal(null), false);
 });

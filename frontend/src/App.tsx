@@ -86,6 +86,8 @@ import {
 } from '@/components/ui/notifications';
 import { syncUpdateStatusFromServer } from '@/lib/appUpdateStore';
 import { useI18n } from '@/lib/i18n';
+import { hasBlockingModal, isEditableKeyboardTarget } from '@/lib/keyboard';
+import { resolveQuickSwitcherShortcutAction } from '@/lib/quickSwitcherHelpers';
 import {
   getDescendantGroupIds,
   getGroupDisplayName,
@@ -469,15 +471,25 @@ function MainControlWindow({
   }, []);
 
   useEffect(() => {
-    const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.key === 'Process') return;
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+      if (e.isComposing || e.key === 'Process' || e.defaultPrevented) return;
+      const quickAction = resolveQuickSwitcherShortcutAction(e, {
+        isMac: isMacPlatform,
+        quickOpen,
+        isEditableTarget: isEditableKeyboardTarget(e.target),
+        hasBlockingModal: hasBlockingModal(),
+      });
+      if (quickAction === 'close') {
         e.preventDefault();
-        setQuickOpen((v) => !v);
+        setQuickOpen(false);
         return;
       }
-      const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (quickAction === 'open') {
+        e.preventDefault();
+        setQuickOpen(true);
+        return;
+      }
+      const mod = isMacPlatform ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (mod && !e.altKey && !e.shiftKey && e.key === ',') {
         e.preventDefault();
         switchHubTab('settings');
@@ -485,7 +497,7 @@ function MainControlWindow({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [switchHubTab]);
+  }, [isMacPlatform, quickOpen, switchHubTab]);
 
   useEffect(() => {
     if (!workspace) return;

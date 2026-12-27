@@ -93,3 +93,42 @@ export function filterQuickGroups(
   if (!q) return allOpts;
   return allOpts.filter((g) => g.pathLabel.toLowerCase().includes(q));
 }
+
+export interface QuickSwitcherShortcutEvent {
+  key: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  isComposing?: boolean;
+  defaultPrevented?: boolean;
+}
+
+export interface QuickSwitcherShortcutGuardOptions {
+  isMac: boolean;
+  quickOpen: boolean;
+  isEditableTarget: boolean;
+  hasBlockingModal: boolean;
+}
+
+export type QuickSwitcherShortcutAction = 'open' | 'close' | 'ignore';
+
+export function resolveQuickSwitcherShortcutAction(
+  event: QuickSwitcherShortcutEvent,
+  options: QuickSwitcherShortcutGuardOptions
+): QuickSwitcherShortcutAction {
+  if (event.isComposing || event.key === 'Process' || event.defaultPrevented) {
+    return 'ignore';
+  }
+  const mod = options.isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  if (!mod || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') {
+    return 'ignore';
+  }
+  if (options.quickOpen) {
+    return 'close';
+  }
+  if (options.isEditableTarget || options.hasBlockingModal) {
+    return 'ignore';
+  }
+  return 'open';
+}

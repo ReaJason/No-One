@@ -121,7 +121,8 @@ import {
 import { syncUpdateStatusFromServer } from '@/lib/appUpdateStore';
 import { listCachedDirs } from '@/lib/fsCache';
 import type { HubTab } from '@/lib/hubRoute';
-import { isEditableKeyboardTarget } from '@/lib/keyboard';
+import { hasBlockingModal, isEditableKeyboardTarget } from '@/lib/keyboard';
+import { resolveQuickSwitcherShortcutAction } from '@/lib/quickSwitcherHelpers';
 import { useI18n, type TranslateFn } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
@@ -1774,13 +1775,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       }
     };
 
-    const hasBlockingModal = () =>
-      Boolean(
-        document.querySelector(
-          '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]'
-        )
-      );
-
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing) {
         hideShortcutPeek();
@@ -1845,24 +1839,22 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   }, [isMac]);
 
   useEffect(() => {
-    const hasBlockingModal = () =>
-      Boolean(
-        document.querySelector(
-          '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]'
-        )
-      );
-
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.key === 'Process' || e.defaultPrevented || pendingTabSwitch !== null) {
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
-        if (quickOpen) {
-          e.preventDefault();
-          setQuickOpen(false);
-          return;
-        }
-        if (settingsOpen || hasBlockingModal()) return;
+      const quickAction = resolveQuickSwitcherShortcutAction(e, {
+        isMac,
+        quickOpen,
+        isEditableTarget: isEditableKeyboardTarget(e.target),
+        hasBlockingModal: settingsOpen || hasBlockingModal(),
+      });
+      if (quickAction === 'close') {
+        e.preventDefault();
+        setQuickOpen(false);
+        return;
+      }
+      if (quickAction === 'open') {
         e.preventDefault();
         setInspectorOpen(false);
         setQuickOpen(true);
