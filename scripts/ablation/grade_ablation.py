@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
+from __future__ import annotations
+
 import concurrent.futures
 import json
 import os
+from pathlib import Path
 import random
 import re
 import secrets
@@ -11,14 +14,29 @@ import subprocess
 import sys
 import tempfile
 import time
-from pathlib import Path
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-PROTOCOL_PATH = SCRIPT_DIR / "protocol.json"
-DEFAULT_RUNS_ROOT = Path(
-    "/Users/reajason/.gemini/antigravity/brain/a09ce922-fd2f-44f3-a648-000e20fc0c11/scratch/ablation_runs"
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from common import (
+    BUILD_TIMEOUT_SECONDS,
+    DEFAULT_RUNS_ROOT,
+    GIT_DIFF_TIMEOUT_SECONDS,
+    PLAYWRIGHT_TIMEOUT_SECONDS,
+    PROBES_DIR,
+    PROTOCOL_PATH,
+    SCRIPT_DIR,
+    TEST_TIMEOUT_SECONDS,
+    atomic_write_json,
+    atomic_write_text,
+    load_protocol,
+    resolve_runs_root,
+    root_commit_sha,
+    run_command,
+    warn_malformed_jsonl,
 )
-PROBES_DIR = SCRIPT_DIR / "probes"
+
 JUDGE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -38,33 +56,35 @@ JUDGE_SCHEMA = {
 }
 
 
-def load_protocol() -> dict:
-    return json.loads(PROTOCOL_PATH.read_text(encoding="utf-8"))
-
-
 def run_just_check(work_dir: Path) -> tuple[bool, bool, str]:
-    proc = subprocess.run(
+    proc = run_command(
         ["just", "check"],
-        cwd=str(work_dir),
+        cwd=work_dir,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
-        timeout=300,
+        timeout=TEST_TIMEOUT_SECONDS,
     )
     if proc.returncode == 0:
         return True, True, proc.stdout[-1500:]
     # Partial credit check: build + typecheck + go tests
     tsc_ok = (
-        subprocess.run(["pnpm", "--dir", str(work_dir / "frontend"), "exec", "tsc", "-b"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT).returncode
+        run_command(
+            ["pnpm", "--dir", str(work_dir / "frontend"), "exec", "tsc", "-b"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=BUILD_TIMEOUT_SECONDS,
+        ).returncode
         == 0
     )
     go_ok = (
-        subprocess.run(
+        run_command(
             ["go", "test", "./cmd/...", "./internal/..."],
-            cwd=str(work_dir),
+            cwd=work_dir,
             env={**os.environ, "CGO_ENABLED": "0"},
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            timeout=TEST_TIMEOUT_SECONDS,
         ).returncode
         == 0
     )
@@ -72,34 +92,31 @@ def run_just_check(work_dir: Path) -> tuple[bool, bool, str]:
 
 
 def build_artifact_summary(work_dir: Path) -> dict:
-    base_sha = subprocess.run(
-        ["git", "-C", str(work_dir), "rev-list", "--max-parents=0", "HEAD"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        check=True,
-    ).stdout.strip().splitlines()[0]
-    changed = subprocess.run(
+    base_sha = root_commit_sha(work_dir)
+    changed = run_command(
         ["git", "-C", str(work_dir), "diff", "--name-only", base_sha, "--", ".", ":!AGENTS.md", ":!README.md", ":!docs"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        timeout=GIT_DIFF_TIMEOUT_SECONDS,
     ).stdout.splitlines()
     go_build = (
-        subprocess.run(
+        run_command(
             ["go", "build", "-o", "/dev/null", "./cmd/noone-desktop"],
-            cwd=str(work_dir),
+            cwd=work_dir,
             env={**os.environ, "CGO_ENABLED": "0"},
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            timeout=BUILD_TIMEOUT_SECONDS,
         ).returncode
         == 0
     )
     tsc_build = (
-        subprocess.run(
+        run_command(
             ["pnpm", "--dir", str(work_dir / "frontend"), "exec", "tsc", "-b"],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            timeout=BUILD_TIMEOUT_SECONDS,
         ).returncode
         == 0
     )
@@ -130,26 +147,26 @@ def grade_task1_probes(work_dir: Path, weights: dict) -> tuple[dict[str, float],
         details["just_check_tail"] = check_tail
 
     # Ensure frontend/dist and bin/noone-desktop exist for Playwright probe
-    subprocess.run(
+    run_command(
         ["pnpm", "--dir", str(work_dir / "frontend"), "build"],
-        cwd=str(work_dir),
+        cwd=work_dir,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        timeout=180,
+        timeout=BUILD_TIMEOUT_SECONDS,
     )
-    subprocess.run(
+    run_command(
         ["go", "build", "-o", str(work_dir / "bin" / "noone-desktop"), "./cmd/noone-desktop"],
-        cwd=str(work_dir),
+        cwd=work_dir,
         env={**os.environ, "CGO_ENABLED": "0"},
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        timeout=180,
+        timeout=BUILD_TIMEOUT_SECONDS,
     )
 
     dst_spec = work_dir / "e2e" / "tests" / "_ablation_opsec_probe.spec.ts"
-    dst_spec.write_text((PROBES_DIR / "task1_opsec_probe.spec.ts.txt").read_text(encoding="utf-8"), encoding="utf-8")
+    atomic_write_text(dst_spec, (PROBES_DIR / "task1_opsec_probe.spec.ts.txt").read_text(encoding="utf-8"))
     try:
-        pw_proc = subprocess.run(
+        pw_proc = run_command(
             [
                 "pnpm",
                 "--dir",
@@ -164,11 +181,11 @@ def grade_task1_probes(work_dir: Path, weights: dict) -> tuple[dict[str, float],
                 "--reporter=json",
             ],
             env={**os.environ, "PW_WORKERS": "1"},
-            cwd=str(work_dir),
+            cwd=work_dir,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            timeout=240,
+            timeout=PLAYWRIGHT_TIMEOUT_SECONDS,
         )
         passed_map: dict[str, bool] = {}
         try:
@@ -190,6 +207,40 @@ def grade_task1_probes(work_dir: Path, weights: dict) -> tuple[dict[str, float],
     return scores, details
 
 
+def parse_go_test_json(
+    stdout: str,
+    weights: dict,
+    *,
+    source: str = "go-test-json",
+) -> tuple[dict[str, float], dict[str, str], dict[str, str]]:
+    scores: dict[str, float] = {}
+    subtest_results: dict[str, str] = {}
+    failures: dict[str, str] = {}
+    for line_no, raw_line in enumerate(stdout.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            evt = json.loads(line)
+        except json.JSONDecodeError as exc:
+            warn_malformed_jsonl(source, line_no, exc)
+            continue
+        test_name = evt.get("Test") or ""
+        action = evt.get("Action") or ""
+        if "/" not in test_name:
+            continue
+        sub = test_name.split("/", 1)[1]
+        if action in ("pass", "fail"):
+            subtest_results[sub] = action
+            if action == "pass" and sub in weights:
+                scores[sub] = weights[sub]
+        elif action == "output" and sub in weights:
+            out = evt.get("Output") or ""
+            if "FAIL" in out or "_test.go:" in out:
+                failures[sub] = (failures.get(sub, "") + out)[-600:]
+    return scores, subtest_results, failures
+
+
 def grade_task2_probes(work_dir: Path, weights: dict) -> tuple[dict[str, float], dict]:
     scores: dict[str, float] = {k: 0.0 for k in weights}
     details: dict = {}
@@ -201,9 +252,9 @@ def grade_task2_probes(work_dir: Path, weights: dict) -> tuple[dict[str, float],
         details["just_check_tail"] = check_tail
 
     dst_test = work_dir / "internal" / "mcpserver" / "contract_ablation_probe_test.go"
-    dst_test.write_text((PROBES_DIR / "contract_ablation_probe.go.txt").read_text(encoding="utf-8"), encoding="utf-8")
+    atomic_write_text(dst_test, (PROBES_DIR / "contract_ablation_probe.go.txt").read_text(encoding="utf-8"))
     try:
-        go_proc = subprocess.run(
+        go_proc = run_command(
             [
                 "go",
                 "test",
@@ -214,35 +265,15 @@ def grade_task2_probes(work_dir: Path, weights: dict) -> tuple[dict[str, float],
                 "^TestAblationTask2ContractInspection$",
                 "./internal/mcpserver",
             ],
-            cwd=str(work_dir),
+            cwd=work_dir,
             env={**os.environ, "CGO_ENABLED": "0"},
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            timeout=180,
+            timeout=BUILD_TIMEOUT_SECONDS,
         )
-        subtest_results: dict[str, str] = {}
-        failures: dict[str, str] = {}
-        for line in go_proc.stdout.splitlines():
-            line = line.strip()
-            if not line.startswith("{"):
-                continue
-            try:
-                evt = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            test_name = evt.get("Test") or ""
-            action = evt.get("Action") or ""
-            if "/" in test_name:
-                sub = test_name.split("/", 1)[1]
-                if action in ("pass", "fail"):
-                    subtest_results[sub] = action
-                    if action == "pass" and sub in weights:
-                        scores[sub] = weights[sub]
-                elif action == "output" and sub in weights:
-                    out = evt.get("Output") or ""
-                    if "FAIL" in out or "_test.go:" in out:
-                        failures[sub] = (failures.get(sub, "") + out)[-600:]
+        subtest_scores, subtest_results, failures = parse_go_test_json(go_proc.stdout, weights)
+        scores.update(subtest_scores)
         details["go_subtests"] = subtest_results
         if failures:
             details["go_failures"] = failures
@@ -256,7 +287,7 @@ def grade_task2_probes(work_dir: Path, weights: dict) -> tuple[dict[str, float],
 def scrub_diff(diff_text: str) -> str:
     scrubbed = re.sub(r"/tmp/noone-eval-[0-9a-f]+", "<WORKSPACE>", diff_text)
     scrubbed = re.sub(r"/private/var/folders/\S+", "<TMPDIR>", scrubbed)
-    scrubbed = re.sub(r"/Users/reajason/\S+", "<HOME_PATH>", scrubbed)
+    scrubbed = re.sub(r"/(?:Users|home)/[^/\s]+/\S+", "<HOME_PATH>", scrubbed)
     scrubbed = re.sub(r"^index [0-9a-f]+\.\.[0-9a-f]+", "index 0000000..1111111", scrubbed, flags=re.MULTILINE)
     if len(scrubbed) > 55000:
         scrubbed = scrubbed[:55000] + "\n... [TRUNCATED AT 55000 CHARS] ...\n"
@@ -269,6 +300,51 @@ def strip_json_fences(raw: str) -> str:
         text = re.sub(r"^```(?:json)?\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
     return text.strip()
+
+
+def _safety_blocked_result(sub_id: str) -> dict:
+    return {
+        "sub_id": sub_id,
+        "status": "SAFETY_FILTER_BLOCKED",
+        "judge_total": None,
+        "dimensions": {},
+        "rationale": "Judge output blocked by provider content safety filter on security-domain diff",
+        "defect_tags": ["judge_safety_filter_blocked"],
+    }
+
+
+def _parse_judge_stdout(sub_id: str, proc: subprocess.CompletedProcess) -> dict:
+    if not proc.stdout.strip():
+        if "blocked by content safety filters" in proc.stderr.lower():
+            return _safety_blocked_result(sub_id)
+        raise ValueError(f"empty stdout (rc={proc.returncode} stderr={proc.stderr[-300:]!r})")
+    parsed = json.loads(proc.stdout)
+    err_text = str(parsed.get("error") or "") + "\n" + proc.stderr
+    if "blocked by content safety filters" in err_text.lower():
+        return _safety_blocked_result(sub_id)
+    so = parsed.get("structured_output")
+    if not isinstance(so, dict):
+        resp_text = strip_json_fences(str(parsed.get("response") or ""))
+        if not resp_text:
+            raise ValueError(f"empty response field (status={parsed.get('status')!r})")
+        so = json.loads(resp_text)
+    total = (
+        int(so["correctness_and_edge_cases"])
+        + int(so["architecture_and_boundary_fit"])
+        + int(so["test_and_type_rigor"])
+    )
+    return {
+        "sub_id": sub_id,
+        "status": "OK",
+        "judge_total": float(total),
+        "dimensions": {
+            "correctness_and_edge_cases": int(so["correctness_and_edge_cases"]),
+            "architecture_and_boundary_fit": int(so["architecture_and_boundary_fit"]),
+            "test_and_type_rigor": int(so["test_and_type_rigor"]),
+        },
+        "rationale": so.get("rationale", ""),
+        "defect_tags": so.get("defect_tags", []),
+    }
 
 
 def judge_bundle(bundle: dict, protocol: dict, max_attempts: int = 3) -> dict:
@@ -290,7 +366,7 @@ def judge_bundle(bundle: dict, protocol: dict, max_attempts: int = 3) -> dict:
     for attempt in range(1, max_attempts + 1):
         judge_dir = Path(tempfile.mkdtemp(prefix="noone-judge-"))
         try:
-            proc = subprocess.run(
+            proc = run_command(
                 [
                     "agy",
                     "--no-server",
@@ -306,57 +382,13 @@ def judge_bundle(bundle: dict, protocol: dict, max_attempts: int = 3) -> dict:
                     f"{timeout_s}s",
                     f"-p={prompt}",
                 ],
-                cwd=str(judge_dir),
+                cwd=judge_dir,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
                 timeout=timeout_s + 45,
             )
-            if not proc.stdout.strip():
-                if "blocked by content safety filters" in proc.stderr.lower():
-                    return {
-                        "sub_id": bundle["sub_id"],
-                        "status": "SAFETY_FILTER_BLOCKED",
-                        "judge_total": None,
-                        "dimensions": {},
-                        "rationale": "Judge output blocked by provider content safety filter on security-domain diff",
-                        "defect_tags": ["judge_safety_filter_blocked"],
-                    }
-                raise ValueError(f"empty stdout (rc={proc.returncode} stderr={proc.stderr[-300:]!r})")
-            parsed = json.loads(proc.stdout)
-            err_text = str(parsed.get("error") or "") + "\n" + proc.stderr
-            if "blocked by content safety filters" in err_text.lower():
-                return {
-                    "sub_id": bundle["sub_id"],
-                    "status": "SAFETY_FILTER_BLOCKED",
-                    "judge_total": None,
-                    "dimensions": {},
-                    "rationale": "Judge output blocked by provider content safety filter on security-domain diff",
-                    "defect_tags": ["judge_safety_filter_blocked"],
-                }
-            so = parsed.get("structured_output")
-            if not isinstance(so, dict):
-                resp_text = strip_json_fences(str(parsed.get("response") or ""))
-                if not resp_text:
-                    raise ValueError(f"empty response field (status={parsed.get('status')!r})")
-                so = json.loads(resp_text)
-            total = (
-                int(so["correctness_and_edge_cases"])
-                + int(so["architecture_and_boundary_fit"])
-                + int(so["test_and_type_rigor"])
-            )
-            return {
-                "sub_id": bundle["sub_id"],
-                "status": "OK",
-                "judge_total": float(total),
-                "dimensions": {
-                    "correctness_and_edge_cases": int(so["correctness_and_edge_cases"]),
-                    "architecture_and_boundary_fit": int(so["architecture_and_boundary_fit"]),
-                    "test_and_type_rigor": int(so["test_and_type_rigor"]),
-                },
-                "rationale": so.get("rationale", ""),
-                "defect_tags": so.get("defect_tags", []),
-            }
+            return _parse_judge_stdout(bundle["sub_id"], proc)
         except Exception as exc:  # noqa: BLE001
             last_err = str(exc)
             if attempt < max_attempts:
@@ -373,7 +405,11 @@ def judge_bundle(bundle: dict, protocol: dict, max_attempts: int = 3) -> dict:
     }
 
 
-def summarize_group(rows: list[dict], pooled_imputed_totals: list[float] | None = None, pooled_imputed_judges: list[float] | None = None) -> dict:
+def summarize_group(
+    rows: list[dict],
+    pooled_imputed_totals: list[float] | None = None,
+    pooled_imputed_judges: list[float] | None = None,
+) -> dict:
     probes = [r["probe_total"] for r in rows]
     judges_obs = [r["judge_total"] for r in rows if r["judge_total"] is not None]
     totals_obs = [r["total_score"] for r in rows if r["total_score"] is not None]
@@ -452,15 +488,14 @@ def evaluate_prune_rule(pooled: dict[str, dict], rule: dict) -> dict:
     }
 
 
-def main() -> int:
-    runs_root = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_RUNS_ROOT
-    protocol = load_protocol()
-    runs_meta = json.loads((runs_root / "runs_meta.json").read_text(encoding="utf-8"))
-
+def _collect_probe_bundles(
+    runs_meta: list[dict],
+    protocol: dict,
+    runs_root: Path,
+) -> tuple[dict[str, dict], list[dict], dict[str, str]]:
     probe_results: dict[str, dict] = {}
     bundles: list[dict] = []
     sealed_map: dict[str, str] = {}
-
     for meta in runs_meta:
         run_id = meta["run_id"]
         task_id = meta["task"]
@@ -490,9 +525,56 @@ def main() -> int:
             }
         )
         print(f"[probe] {run_id}: {probe_total}/70.0 ({p_scores})")
+    return probe_results, bundles, sealed_map
 
+
+def _build_final_report(rows: list[dict], protocol: dict) -> dict:
+    per_task: dict[str, dict[str, dict]] = {}
+    for task_id in ("task1", "task2"):
+        per_task[task_id] = {}
+        for cond in ("A", "B", "C"):
+            grp = [r for r in rows if r["task"] == task_id and r["condition"] == cond]
+            per_task[task_id][cond] = summarize_group(grp)
+
+    pooled = {cond: summarize_pooled_condition(rows, cond) for cond in ("A", "B", "C")}
+    decision = evaluate_prune_rule(pooled, protocol["prune_rule"])
+
+    all_in_scope = set(protocol["in_scope_baseline_bytes"].keys())
+    opened_in_scope_counts: dict[str, int] = {doc: 0 for doc in sorted(all_in_scope)}
+    opened_out_scope_counts: dict[str, int] = {doc: 0 for doc in protocol["out_of_scope_docs"]}
+    for r in rows:
+        for doc in r["opened_in_scope"]:
+            if doc in opened_in_scope_counts:
+                opened_in_scope_counts[doc] += 1
+        for doc in r["opened_out_scope"]:
+            if doc in opened_out_scope_counts:
+                opened_out_scope_counts[doc] += 1
+
+    return {
+        "protocol_base_commit": protocol["base_commit"],
+        "worker_model": protocol["worker_model"],
+        "judge_model": protocol["judge_model"],
+        "total_runs": len(rows),
+        "total_external_leaks": sum(len(r["external_leaks"]) for r in rows),
+        "per_task_summary": per_task,
+        "pooled_summary": pooled,
+        "prune_decision": decision,
+        "opened_in_scope_counts": opened_in_scope_counts,
+        "opened_out_scope_counts": opened_out_scope_counts,
+        "never_opened_in_scope": sorted(k for k, v in opened_in_scope_counts.items() if v == 0),
+        "never_opened_out_scope": sorted(k for k, v in opened_out_scope_counts.items() if v == 0),
+        "runs": rows,
+    }
+
+
+def main() -> int:
+    runs_root = resolve_runs_root(sys.argv[1] if len(sys.argv) > 1 else None)
+    protocol = load_protocol()
+    runs_meta = json.loads((runs_root / "runs_meta.json").read_text(encoding="utf-8"))
+
+    probe_results, bundles, sealed_map = _collect_probe_bundles(runs_meta, protocol, runs_root)
     random.SystemRandom().shuffle(bundles)
-    (runs_root / "sealed_map.json").write_text(json.dumps(sealed_map, indent=2), encoding="utf-8")
+    atomic_write_json(runs_root / "sealed_map.json", sealed_map)
 
     judge_by_sub: dict[str, dict] = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
@@ -526,55 +608,18 @@ def main() -> int:
             }
         )
 
-    per_task: dict[str, dict[str, dict]] = {}
-    for task_id in ("task1", "task2"):
-        per_task[task_id] = {}
-        for cond in ("A", "B", "C"):
-            grp = [r for r in rows if r["task"] == task_id and r["condition"] == cond]
-            per_task[task_id][cond] = summarize_group(grp)
-
-    pooled = {cond: summarize_pooled_condition(rows, cond) for cond in ("A", "B", "C")}
-    decision = evaluate_prune_rule(pooled, protocol["prune_rule"])
-
-    all_in_scope = set(protocol["in_scope_baseline_bytes"].keys())
-    opened_in_scope_counts: dict[str, int] = {doc: 0 for doc in sorted(all_in_scope)}
-    opened_out_scope_counts: dict[str, int] = {doc: 0 for doc in protocol["out_of_scope_docs"]}
-    for r in rows:
-        for doc in r["opened_in_scope"]:
-            if doc in opened_in_scope_counts:
-                opened_in_scope_counts[doc] += 1
-        for doc in r["opened_out_scope"]:
-            if doc in opened_out_scope_counts:
-                opened_out_scope_counts[doc] += 1
-
-    never_opened_in_scope = sorted(k for k, v in opened_in_scope_counts.items() if v == 0)
-    never_opened_out_scope = sorted(k for k, v in opened_out_scope_counts.items() if v == 0)
-
-    final_output = {
-        "protocol_base_commit": protocol["base_commit"],
-        "worker_model": protocol["worker_model"],
-        "judge_model": protocol["judge_model"],
-        "total_runs": len(rows),
-        "total_external_leaks": sum(len(r["external_leaks"]) for r in rows),
-        "per_task_summary": per_task,
-        "pooled_summary": pooled,
-        "prune_decision": decision,
-        "opened_in_scope_counts": opened_in_scope_counts,
-        "opened_out_scope_counts": opened_out_scope_counts,
-        "never_opened_in_scope": never_opened_in_scope,
-        "never_opened_out_scope": never_opened_out_scope,
-        "runs": rows,
-    }
+    final_output = _build_final_report(rows, protocol)
     out_path = SCRIPT_DIR / "results.json"
-    out_path.write_text(json.dumps(final_output, indent=2, ensure_ascii=False), encoding="utf-8")
+    atomic_write_json(out_path, final_output)
     print(f"[results] wrote {out_path}")
-    print("[decision]", json.dumps(decision, indent=2))
-    print("[pooled]", json.dumps(pooled, indent=2))
+    print("[decision]", json.dumps(final_output["prune_decision"], indent=2))
+    print("[pooled]", json.dumps(final_output["pooled_summary"], indent=2))
 
-    # Clean up ephemeral /tmp/noone-eval-* workspaces after grading
+    # Clean up ephemeral eval workspaces after grading
+    temp_prefix = str(Path(tempfile.gettempdir()) / "noone-eval-")
     for meta in runs_meta:
         wd = Path(meta["work_dir"])
-        if wd.exists() and str(wd).startswith("/tmp/noone-eval-"):
+        if wd.exists() and (str(wd).startswith(temp_prefix) or str(wd).startswith("/tmp/noone-eval-")):
             shutil.rmtree(wd, ignore_errors=True)
     return 0
 

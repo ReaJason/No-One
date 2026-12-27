@@ -1,5 +1,8 @@
+from __future__ import annotations
+
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +17,7 @@ def load_classifier_module():
     spec = importlib.util.spec_from_file_location("ci_classify_changes", SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -427,6 +431,51 @@ class TestCIClassifyChanges(unittest.TestCase):
                     target.is_file(),
                     f"{const_name} entry {rel_path!r} does not resolve to an existing file ({target})",
                 )
+
+    def test_isolated_single_file_checkout_runs_under_python_dash_i(self):
+        with tempfile.TemporaryDirectory(prefix="ci-classify-isolated-") as temp_dir:
+            isolated_script = Path(temp_dir) / "ci_classify_changes.py"
+            shutil.copyfile(SCRIPT, isolated_script)
+            out_file = Path(temp_dir) / "github_output.txt"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    str(isolated_script),
+                    "--workflow",
+                    "interop-lab",
+                    "--event-name",
+                    "pull_request",
+                    "--github-output",
+                    str(out_file),
+                ],
+                input="connectors/php/connector.php\n",
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0)
+            parsed = dict(line.split("=", 1) for line in out_file.read_text(encoding="utf-8").splitlines())
+            self.assertEqual(parsed["run_php_matrix"], "true")
+            self.assertEqual(parsed["run_java_matrix"], "false")
+
+    def test_classify_interop_lab_with_typed_options(self):
+        classifier = load_classifier_module()
+        out = classifier.classify_interop_lab(
+            "workflow_dispatch",
+            [],
+            classifier.InteropLabOptions(run_core_lab=False, run_java_matrix=True),
+        )
+        self.assertEqual(out["run_interop"], "false")
+        self.assertEqual(out["run_java_matrix"], "true")
+        self.assertEqual(out["need_javagen_stage"], "true")
+        self.assertEqual(json.loads(out["lab_e2e_projects"]), [])
+
+    def test_future_annotations_enabled_for_python_39_compatibility(self):
+        classifier = load_classifier_module()
+        self.assertTrue(hasattr(classifier, "annotations"))
+        self.assertIsInstance(classifier.classify_interop_lab.__annotations__["options"], str)
 
 
 if __name__ == "__main__":

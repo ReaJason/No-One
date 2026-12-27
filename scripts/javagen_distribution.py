@@ -56,7 +56,24 @@ def load_json(path):
         raise ValueError(f"cannot read {path}: {exc}") from exc
 
 
+def atomic_bytes(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="wb", dir=path.parent, prefix=path.name + ".", delete=False,
+    ) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    os.replace(tmp, path)
+
+
 def atomic_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", newline="\n", dir=path.parent,
         prefix=path.name + ".", delete=False,
@@ -230,7 +247,7 @@ def legal_materials(jar, destination):
             digest = hashlib.sha256(data).hexdigest()
             target = destination / f"{digest}.txt"
             if digest not in entries:
-                target.write_bytes(data)
+                atomic_bytes(target, data)
             entries[digest] = target.name
     return sorted(entries.values())
 
@@ -254,7 +271,11 @@ def pom_metadata(root, coord, cache=None):
     for pom in pom_files:
         try:
             tree = ET.parse(pom)
-        except (OSError, ET.ParseError):
+        except (OSError, ET.ParseError) as exc:
+            print(
+                f"javagen distribution: warning: skipping unreadable POM {pom}: {exc}",
+                file=sys.stderr,
+            )
             continue
         for node in tree.getroot().findall("./{*}licenses/{*}license"):
             license_name = node.findtext("{*}name", default="").strip()
@@ -306,9 +327,7 @@ def check_gradle_verification(root, sbom, locks):
     return artifacts
 
 
-def prepare(root, staging, cache=None, previous=None):
-    root = Path(root).resolve()
-    staging = Path(staging).resolve()
+def _validate_prepare_inputs(root, staging):
     if staging.exists():
         raise ValueError("staging path must be new")
     source = root / "javagen-cli" / "build" / "javagen-dist"
@@ -319,60 +338,85 @@ def prepare(root, staging, cache=None, previous=None):
         raise ValueError("missing javagen-cli.jar; run stageDist first")
     sbom = canonical_sbom(root / "javagen-cli" / "build" / "reports" / "sbom.json")
     locks = {jar.name: sha256(jar) for jar in actual_jars}
-    by_coordinate, by_ref = match_sbom_to_locks(sbom, locks)
+    by_coordinate, _ = match_sbom_to_locks(sbom, locks)
     check_lockfile(sbom, root)
     check_gradle_verification(root, sbom, locks)
     connector = root / "internal" / "assets" / "dist" / "NoOneConnector.class"
     if not connector.is_file():
         raise ValueError(f"missing connector: {connector}")
+    return source, actual_jars, sbom, locks, by_coordinate, connector
 
+
+def _stage_distribution_files(source, staging, actual_jars, sbom):
+    lib = staging / "lib"
+    lib.mkdir()
+    for jar in actual_jars:
+        shutil.copyfile(jar, lib / jar.name)
+    shutil.copyfile(source / "javagen-cli.jar", staging / "javagen-cli.jar")
+    atomic_json(staging / "sbom.json", sbom)
+    license_root = staging / "licenses"
+    license_root.mkdir()
+    return lib, license_root
+
+
+def _build_license_inventory(root, actual_jars, by_coordinate, locks, lib, license_root, cache):
+    by_filename = {
+        expected_filename(component_coordinates(item)): item
+        for item in by_coordinate.values()
+    }
+    inventory = []
+    for jar in actual_jars:
+        component = by_filename[jar.name]
+        coordinate = component_coordinates(component)
+        pom_declarations, _ = pom_metadata(root, coordinate, cache)
+        embedded = legal_materials(lib / jar.name, license_root)
+        evidence = list(pom_declarations)
+        for filename in embedded:
+            evidence.append({
+                "source": f"jar-entry:{filename}",
+                "sha256": sha256(license_root / filename),
+            })
+        inventory.append({
+            "file": jar.name,
+            "sha256": locks[jar.name],
+            "coordinates": coordinate,
+            "bom_ref": component["bom-ref"],
+            "license": "unverified",
+            "license_texts": embedded,
+            "evidence_sources": evidence,
+        })
+    return inventory
+
+
+def _build_manifest(staging, connector, locks, inventory):
+    return {
+        "version": "1.0.0",
+        "schema_version": SCHEMA,
+        "cli_jar_sha256": sha256(staging / "javagen-cli.jar"),
+        "connector_sha256": sha256(connector),
+        "dependency_lock": locks,
+        "sbom": "sbom.json",
+        "sbom_sha256": sha256(staging / "sbom.json"),
+        "license_inventory": inventory,
+    }
+
+
+def prepare(root, staging, cache=None, previous=None):
+    root = Path(root).resolve()
+    staging = Path(staging).resolve()
+    source, actual_jars, sbom, locks, by_coordinate, connector = _validate_prepare_inputs(
+        root, staging
+    )
     staging.mkdir(parents=True)
     try:
-        lib = staging / "lib"
-        lib.mkdir()
-        for jar in actual_jars:
-            shutil.copyfile(jar, lib / jar.name)
-        shutil.copyfile(source / "javagen-cli.jar", staging / "javagen-cli.jar")
-        atomic_json(staging / "sbom.json", sbom)
-        license_root = staging / "licenses"
-        license_root.mkdir()
-        inventory = []
-        for jar in actual_jars:
-            component = next(
-                item for item in by_coordinate.values()
-                if expected_filename(component_coordinates(item)) == jar.name
-            )
-            coordinate = component_coordinates(component)
-            pom_declarations, _ = pom_metadata(root, coordinate, cache)
-            embedded = legal_materials(lib / jar.name, license_root)
-            evidence = list(pom_declarations)
-            for filename in embedded:
-                evidence.append({
-                    "source": f"jar-entry:{filename}",
-                    "sha256": sha256(license_root / filename),
-                })
-            inventory.append({
-                "file": jar.name,
-                "sha256": locks[jar.name],
-                "coordinates": coordinate,
-                "bom_ref": component["bom-ref"],
-                "license": "unverified",
-                "license_texts": embedded,
-                "evidence_sources": evidence,
-            })
+        lib, license_root = _stage_distribution_files(source, staging, actual_jars, sbom)
+        inventory = _build_license_inventory(
+            root, actual_jars, by_coordinate, locks, lib, license_root, cache
+        )
         shutil.copyfile(
             root / "javagen-cli" / "legal" / "README.md", license_root / "README.md"
         )
-        manifest = {
-            "version": "1.0.0",
-            "schema_version": SCHEMA,
-            "cli_jar_sha256": sha256(staging / "javagen-cli.jar"),
-            "connector_sha256": sha256(connector),
-            "dependency_lock": locks,
-            "sbom": "sbom.json",
-            "sbom_sha256": sha256(staging / "sbom.json"),
-            "license_inventory": inventory,
-        }
+        manifest = _build_manifest(staging, connector, locks, inventory)
         atomic_json(staging / "manifest.json", manifest)
         if previous is not None:
             preserve_jre(previous, staging)
@@ -392,43 +436,52 @@ def preserve_jre(previous, staging):
     shutil.copytree(jre, staging / "jre", symlinks=True)
 
 
+def _verify_inventory_texts(directory, license_texts):
+    if not isinstance(license_texts, list) or not all(isinstance(name, str) for name in license_texts):
+        raise ValueError("license_texts is invalid")
+    for filename_text in license_texts:
+        path = directory / "licenses" / filename_text
+        if not path.is_file() or path.name != filename_text or not HEX64.fullmatch(path.stem):
+            raise ValueError("invalid license text path")
+        if path.stem != sha256(path):
+            raise ValueError("license text digest mismatch")
+
+
+def _verify_inventory_evidence(evidence):
+    if not isinstance(evidence, list):
+        raise ValueError("license evidence_sources is invalid")
+    for source in evidence:
+        if not isinstance(source, dict) or not isinstance(source.get("source"), str) or not source["source"]:
+            raise ValueError("license evidence source is invalid")
+
+
+def _verify_inventory_item(directory, item, locks, by_ref, seen):
+    if not isinstance(item, dict) or set(item) != INVENTORY_FIELDS:
+        raise ValueError("license inventory fields are invalid")
+    filename = item.get("file")
+    if filename not in locks or filename in seen:
+        raise ValueError("license inventory file set differs")
+    seen.add(filename)
+    if item.get("sha256") != locks[filename]:
+        raise ValueError(f"license inventory hash mismatch: {filename}")
+    if item.get("coordinates") != expected_coordinate(by_ref, filename):
+        raise ValueError(f"license inventory coordinates mismatch: {filename}")
+    component = by_ref.get(item.get("bom_ref"))
+    if component is None or component_coordinates(component) != item["coordinates"]:
+        raise ValueError(f"license inventory bom-ref mismatch: {filename}")
+    if not isinstance(item.get("license"), str) or not item["license"]:
+        raise ValueError("license inventory license is missing")
+    _verify_inventory_texts(directory, item.get("license_texts"))
+    _verify_inventory_evidence(item.get("evidence_sources"))
+
+
 def verify_inventory(directory, mf, locks, by_ref):
     inventory = mf.get("license_inventory")
     if not isinstance(inventory, list) or len(inventory) != len(locks):
         raise ValueError("license inventory and dependency lock differ")
     seen = set()
     for item in inventory:
-        if not isinstance(item, dict) or set(item) != INVENTORY_FIELDS:
-            raise ValueError("license inventory fields are invalid")
-        filename = item.get("file")
-        if filename not in locks or filename in seen:
-            raise ValueError("license inventory file set differs")
-        seen.add(filename)
-        if item.get("sha256") != locks[filename]:
-            raise ValueError(f"license inventory hash mismatch: {filename}")
-        if item.get("coordinates") != expected_coordinate(by_ref, filename):
-            raise ValueError(f"license inventory coordinates mismatch: {filename}")
-        component = by_ref.get(item.get("bom_ref"))
-        if component is None or component_coordinates(component) != item["coordinates"]:
-            raise ValueError(f"license inventory bom-ref mismatch: {filename}")
-        if not isinstance(item.get("license"), str) or not item["license"]:
-            raise ValueError("license inventory license is missing")
-        if not isinstance(item.get("license_texts"), list) or not all(
-            isinstance(name, str) for name in item["license_texts"]
-        ):
-            raise ValueError("license_texts is invalid")
-        for filename_text in item["license_texts"]:
-            path = directory / "licenses" / filename_text
-            if not path.is_file() or path.name != filename_text or not HEX64.fullmatch(path.stem):
-                raise ValueError("invalid license text path")
-            if path.stem != sha256(path):
-                raise ValueError("license text digest mismatch")
-        evidence = item.get("evidence_sources")
-        if not isinstance(evidence, list):
-            raise ValueError("license evidence_sources is invalid")
-        for source in evidence:
-            if not isinstance(source, dict) or not isinstance(source.get("source"), str) or not source["source"]:
-                raise ValueError("license evidence source is invalid")
+        _verify_inventory_item(directory, item, locks, by_ref, seen)
 
 
 def expected_coordinate(by_ref, filename):
@@ -441,9 +494,7 @@ def expected_coordinate(by_ref, filename):
     return matches[0]
 
 
-def verify(directory):
-    directory = Path(directory).resolve()
-    mf = load_json(directory / "manifest.json")
+def _verify_manifest_header(directory, mf):
     if not isinstance(mf, dict) or mf.get("schema_version") != SCHEMA:
         raise ValueError("unsupported manifest schema")
     if "jar_sha256" in mf or "libs_sha256" in mf:
@@ -459,7 +510,9 @@ def verify(directory):
         raise ValueError("cli_jar_sha256 mismatch")
     if not HEX64.fullmatch(mf.get("connector_sha256", "")):
         raise ValueError("connector_sha256 is invalid")
-    locks = mf.get("dependency_lock")
+
+
+def _verify_runtime_jars(directory, locks):
     if not isinstance(locks, dict) or not locks:
         raise ValueError("dependency_lock is empty")
     actual = jars(directory)
@@ -471,15 +524,28 @@ def verify(directory):
     missing = [name for name in REQUIRED if name not in locks]
     if missing:
         raise ValueError("required runtime dependencies missing: " + ", ".join(missing))
+
+
+def _verify_sbom(directory, mf, locks):
     if mf.get("sbom") != "sbom.json" or not HEX64.fullmatch(mf.get("sbom_sha256", "")):
         raise ValueError("SBOM path or sbom_sha256 is invalid")
     sbom_path = directory / "sbom.json"
     if mf["sbom_sha256"] != sha256(sbom_path):
         raise ValueError("sbom_sha256 mismatch")
     sbom = canonical_sbom(sbom_path)
-    if (directory / "sbom.json").read_bytes() != canonical_bytes(sbom):
+    if sbom_path.read_bytes() != canonical_bytes(sbom):
         raise ValueError("SBOM is not in canonical reproducible form")
     _, by_ref = match_sbom_to_locks(sbom, locks)
+    return by_ref
+
+
+def verify(directory):
+    directory = Path(directory).resolve()
+    mf = load_json(directory / "manifest.json")
+    _verify_manifest_header(directory, mf)
+    locks = mf.get("dependency_lock")
+    _verify_runtime_jars(directory, locks)
+    by_ref = _verify_sbom(directory, mf, locks)
     verify_inventory(directory, mf, locks, by_ref)
     return mf
 

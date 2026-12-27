@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import json
 import sys
 from pathlib import Path
@@ -176,6 +177,82 @@ INTEROP_CORE_EXACT = {
     ".github/workflows/interop-lab.yml",
 }
 
+INTEROP_WORKFLOW_EXACT = {
+    ".github/workflows/interop-lab.yml",
+    "scripts/ci_classify_changes.py",
+}
+
+JAVA_MATRIX_PREFIXES = (
+    "connectors/java/",
+    "plugins/java/",
+    "plugins/java_container/",
+    "plugins/java_code_exec/",
+    "plugins/java_inspector/",
+    "plugins/linux_priv_audit/",
+    "plugins/memory_dump/",
+    "plugins/priv_core/",
+    "javagen-cli/",
+    "internal/javagen/",
+    "internal/javacontainer/",
+    "internal/javainspector/",
+    "internal/javaclass/",
+    "internal/linuxaudit/",
+) + JAVA_MATRIX_TEST_PREFIXES
+
+NODE_MATRIX_PREFIXES = (
+    "connectors/nodejs/",
+    "plugins/nodejs/",
+) + NODE_MATRIX_TEST_PREFIXES
+
+DOTNET_MATRIX_PREFIXES = (
+    "connectors/dotnet/",
+    "plugins/dotnet/",
+    "plugins/dotnet_assembly/",
+    "plugins/dotnet_snippet/",
+    "plugins/dotnet_interop/",
+    "plugins/dotnet_bundle/",
+    "plugins/dotnet_shared/",
+    "plugins/dotnet_native_helper/",
+    "internal/dotnetgen/",
+    "internal/dotnetcontainer/",
+    "internal/dotnetexec/",
+) + DOTNET_MATRIX_TEST_PREFIXES
+
+DOTNET_MATRIX_EXACT = {"scripts/build-roslyn-pack.sh"}
+
+PHP_MATRIX_PREFIXES = (
+    "connectors/php/",
+    "plugins/php/",
+) + PHP_MATRIX_TEST_PREFIXES
+
+DB_MATRIX_PREFIXES = (
+    "internal/dbmanager/",
+    "connectors/",
+    "tests/integration/database_manager_",
+)
+
+NGINX_MATRIX_PREFIXES = (
+    "internal/comm/",
+    "internal/tunnelproxy/",
+    "internal/builder/",
+    "internal/scriptgen/",
+    "connectors/",
+    "tests/integration/nginx_proxy_",
+)
+
+
+@dataclass(frozen=True)
+class InteropLabOptions:
+    all_code: bool = False
+    run_all_matrices: bool = False
+    run_core_lab: bool = True
+    run_db_matrix: bool = False
+    run_nginx_matrix: bool = False
+    run_java_matrix: bool = False
+    run_node_matrix: bool = False
+    run_dotnet_matrix: bool = False
+    run_php_matrix: bool = False
+
 
 def normalize_paths(raw_paths: list[str]) -> list[str]:
     result: list[str] = []
@@ -294,173 +371,24 @@ def classify_test(
     }
 
 
-def classify_interop_lab(
-    event_name: str,
-    paths: list[str],
+def _interop_output(
     *,
-    all_code: bool = False,
-    run_all_matrices: bool = False,
-    run_core_lab: bool = True,
-    run_db_matrix: bool = False,
-    run_nginx_matrix: bool = False,
-    run_java_matrix: bool = False,
-    run_node_matrix: bool = False,
-    run_dotnet_matrix: bool = False,
-    run_php_matrix: bool = False,
+    core: bool,
+    db_matrix: bool,
+    nginx_matrix: bool,
+    java_matrix: bool,
+    node_matrix: bool,
+    dotnet_matrix: bool,
+    php_matrix: bool,
+    lab_e2e_projects: list[str] | None = None,
 ) -> dict[str, str]:
-    full_mode = event_name == "schedule" or (event_name == "workflow_dispatch" and run_all_matrices)
-    if full_mode:
-        return {
-            "run_interop": "true",
-            "need_javagen_stage": "true",
-            "run_lab_integration": "true",
-            "run_lab_e2e": "true",
-            "lab_e2e_projects": fmt_json(["chromium", "webkit"]),
-            "run_db_matrix": "true",
-            "run_nginx_matrix": "true",
-            "run_java_matrix": "true",
-            "run_node_matrix": "true",
-            "run_dotnet_matrix": "true",
-            "run_php_matrix": "true",
-        }
-
-    if event_name == "workflow_dispatch":
-        need_javagen_stage = run_core_lab or run_java_matrix
-        return {
-            "run_interop": fmt_bool(run_core_lab),
-            "need_javagen_stage": fmt_bool(need_javagen_stage),
-            "run_lab_integration": fmt_bool(run_core_lab),
-            "run_lab_e2e": fmt_bool(run_core_lab),
-            "lab_e2e_projects": fmt_json(["chromium"] if run_core_lab else []),
-            "run_db_matrix": fmt_bool(run_db_matrix),
-            "run_nginx_matrix": fmt_bool(run_nginx_matrix),
-            "run_java_matrix": fmt_bool(run_java_matrix),
-            "run_node_matrix": fmt_bool(run_node_matrix),
-            "run_dotnet_matrix": fmt_bool(run_dotnet_matrix),
-            "run_php_matrix": fmt_bool(run_php_matrix),
-        }
-
-    if not all_code and not paths:
-        all_code = True
-
-    relevant = [
-        p
-        for p in paths
-        if not is_doc_only_path(p)
-        and not p.startswith("frontend/")
-        and not is_headless_only_e2e_path(p)
-    ]
-
-    if not all_code and not relevant:
-        return {
-            "run_interop": "false",
-            "need_javagen_stage": "false",
-            "run_lab_integration": "false",
-            "run_lab_e2e": "false",
-            "lab_e2e_projects": fmt_json([]),
-            "run_db_matrix": "false",
-            "run_nginx_matrix": "false",
-            "run_java_matrix": "false",
-            "run_node_matrix": "false",
-            "run_dotnet_matrix": "false",
-            "run_php_matrix": "false",
-        }
-
-    java_matrix = any(
-        p in SHARED_MATRIX_HELPERS
-        or p.startswith(
-            (
-                "connectors/java/",
-                "plugins/java/",
-                "plugins/java_container/",
-                "plugins/java_code_exec/",
-                "plugins/java_inspector/",
-                "plugins/linux_priv_audit/",
-                "plugins/memory_dump/",
-                "plugins/priv_core/",
-                "javagen-cli/",
-                "internal/javagen/",
-                "internal/javacontainer/",
-                "internal/javainspector/",
-                "internal/javaclass/",
-                "internal/linuxaudit/",
-            )
-            + JAVA_MATRIX_TEST_PREFIXES
-        )
-        for p in relevant
-    )
-    node_matrix = any(
-        p in SHARED_MATRIX_HELPERS
-        or p.startswith(("connectors/nodejs/", "plugins/nodejs/") + NODE_MATRIX_TEST_PREFIXES)
-        for p in relevant
-    )
-    dotnet_matrix = any(
-        p in SHARED_MATRIX_HELPERS
-        or p == "scripts/build-roslyn-pack.sh"
-        or p.startswith(
-            (
-                "connectors/dotnet/",
-                "plugins/dotnet/",
-                "plugins/dotnet_assembly/",
-                "plugins/dotnet_snippet/",
-                "plugins/dotnet_interop/",
-                "plugins/dotnet_bundle/",
-                "plugins/dotnet_shared/",
-                "plugins/dotnet_native_helper/",
-                "internal/dotnetgen/",
-                "internal/dotnetcontainer/",
-                "internal/dotnetexec/",
-            )
-            + DOTNET_MATRIX_TEST_PREFIXES
-        )
-        for p in relevant
-    )
-    php_matrix = any(
-        p in SHARED_MATRIX_HELPERS
-        or p.startswith(("connectors/php/", "plugins/php/") + PHP_MATRIX_TEST_PREFIXES)
-        for p in relevant
-    )
-
-    db_matrix = all_code or any(
-        p.startswith(
-            (
-                "internal/dbmanager/",
-                "connectors/",
-                "tests/integration/database_manager_",
-            )
-        )
-        or p in {".github/workflows/interop-lab.yml", "scripts/ci_classify_changes.py"}
-        or (p.startswith("plugins/") and ("Db" in p or "db_" in p))
-        for p in relevant
-    )
-    nginx_matrix = all_code or any(
-        p.startswith(
-            (
-                "internal/comm/",
-                "internal/tunnelproxy/",
-                "internal/builder/",
-                "internal/scriptgen/",
-                "connectors/",
-                "tests/integration/nginx_proxy_",
-            )
-        )
-        or p in {".github/workflows/interop-lab.yml", "scripts/ci_classify_changes.py"}
-        for p in relevant
-    )
-
-    core = all_code or any(
-        matches_any(p, INTEROP_CORE_PREFIXES, INTEROP_CORE_EXACT)
-        or (p.startswith("tests/integration/") and not is_standalone_matrix_test_path(p))
-        for p in relevant
-    )
-
-    need_javagen_stage = core or java_matrix
+    projects = lab_e2e_projects if lab_e2e_projects is not None else (["chromium"] if core else [])
     return {
         "run_interop": fmt_bool(core),
-        "need_javagen_stage": fmt_bool(need_javagen_stage),
+        "need_javagen_stage": fmt_bool(core or java_matrix),
         "run_lab_integration": fmt_bool(core),
         "run_lab_e2e": fmt_bool(core),
-        "lab_e2e_projects": fmt_json(["chromium"] if core else []),
+        "lab_e2e_projects": fmt_json(projects),
         "run_db_matrix": fmt_bool(db_matrix),
         "run_nginx_matrix": fmt_bool(nginx_matrix),
         "run_java_matrix": fmt_bool(java_matrix),
@@ -468,6 +396,109 @@ def classify_interop_lab(
         "run_dotnet_matrix": fmt_bool(dotnet_matrix),
         "run_php_matrix": fmt_bool(php_matrix),
     }
+
+
+def _filter_interop_paths(paths: list[str]) -> list[str]:
+    return [
+        p
+        for p in paths
+        if not is_doc_only_path(p)
+        and not p.startswith("frontend/")
+        and not is_headless_only_e2e_path(p)
+    ]
+
+
+def _matches_language_matrix(
+    paths: list[str],
+    prefixes: tuple[str, ...],
+    exact: set[str] | None = None,
+) -> bool:
+    extra_exact = exact or set()
+    return any(
+        p in SHARED_MATRIX_HELPERS or p in extra_exact or p.startswith(prefixes)
+        for p in paths
+    )
+
+
+def _matches_db_matrix(paths: list[str], all_code: bool) -> bool:
+    return all_code or any(
+        matches_any(p, DB_MATRIX_PREFIXES, INTEROP_WORKFLOW_EXACT)
+        or (p.startswith("plugins/") and ("Db" in p or "db_" in p))
+        for p in paths
+    )
+
+
+def _matches_nginx_matrix(paths: list[str], all_code: bool) -> bool:
+    return all_code or any(
+        matches_any(p, NGINX_MATRIX_PREFIXES, INTEROP_WORKFLOW_EXACT)
+        for p in paths
+    )
+
+
+def _matches_interop_core(paths: list[str], all_code: bool) -> bool:
+    return all_code or any(
+        matches_any(p, INTEROP_CORE_PREFIXES, INTEROP_CORE_EXACT)
+        or (p.startswith("tests/integration/") and not is_standalone_matrix_test_path(p))
+        for p in paths
+    )
+
+
+def classify_interop_lab(
+    event_name: str,
+    paths: list[str],
+    options: InteropLabOptions | None = None,
+) -> dict[str, str]:
+    opts = options or InteropLabOptions()
+    full_mode = event_name == "schedule" or (
+        event_name == "workflow_dispatch" and opts.run_all_matrices
+    )
+    if full_mode:
+        return _interop_output(
+            core=True,
+            db_matrix=True,
+            nginx_matrix=True,
+            java_matrix=True,
+            node_matrix=True,
+            dotnet_matrix=True,
+            php_matrix=True,
+            lab_e2e_projects=["chromium", "webkit"],
+        )
+
+    if event_name == "workflow_dispatch":
+        return _interop_output(
+            core=opts.run_core_lab,
+            db_matrix=opts.run_db_matrix,
+            nginx_matrix=opts.run_nginx_matrix,
+            java_matrix=opts.run_java_matrix,
+            node_matrix=opts.run_node_matrix,
+            dotnet_matrix=opts.run_dotnet_matrix,
+            php_matrix=opts.run_php_matrix,
+        )
+
+    all_code = opts.all_code or not paths
+    relevant = _filter_interop_paths(paths)
+    if not all_code and not relevant:
+        return _interop_output(
+            core=False,
+            db_matrix=False,
+            nginx_matrix=False,
+            java_matrix=False,
+            node_matrix=False,
+            dotnet_matrix=False,
+            php_matrix=False,
+        )
+
+    return _interop_output(
+        core=_matches_interop_core(relevant, all_code),
+        db_matrix=_matches_db_matrix(relevant, all_code),
+        nginx_matrix=_matches_nginx_matrix(relevant, all_code),
+        java_matrix=_matches_language_matrix(relevant, JAVA_MATRIX_PREFIXES),
+        node_matrix=_matches_language_matrix(relevant, NODE_MATRIX_PREFIXES),
+        dotnet_matrix=_matches_language_matrix(
+            relevant, DOTNET_MATRIX_PREFIXES, DOTNET_MATRIX_EXACT
+        ),
+        php_matrix=_matches_language_matrix(relevant, PHP_MATRIX_PREFIXES),
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -503,15 +534,17 @@ def main(argv: list[str] | None = None) -> int:
         outputs = classify_interop_lab(
             args.event_name,
             paths,
-            all_code=args.all_code,
-            run_all_matrices=parse_bool(args.run_all_matrices),
-            run_core_lab=parse_bool(args.run_core_lab),
-            run_db_matrix=parse_bool(args.run_db_matrix),
-            run_nginx_matrix=parse_bool(args.run_nginx_matrix),
-            run_java_matrix=parse_bool(args.run_java_matrix),
-            run_node_matrix=parse_bool(args.run_node_matrix),
-            run_dotnet_matrix=parse_bool(args.run_dotnet_matrix),
-            run_php_matrix=parse_bool(args.run_php_matrix),
+            InteropLabOptions(
+                all_code=args.all_code,
+                run_all_matrices=parse_bool(args.run_all_matrices),
+                run_core_lab=parse_bool(args.run_core_lab),
+                run_db_matrix=parse_bool(args.run_db_matrix),
+                run_nginx_matrix=parse_bool(args.run_nginx_matrix),
+                run_java_matrix=parse_bool(args.run_java_matrix),
+                run_node_matrix=parse_bool(args.run_node_matrix),
+                run_dotnet_matrix=parse_bool(args.run_dotnet_matrix),
+                run_php_matrix=parse_bool(args.run_php_matrix),
+            ),
         )
 
     lines = [f"{k}={v}" for k, v in outputs.items()]
