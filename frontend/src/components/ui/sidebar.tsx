@@ -160,15 +160,17 @@ function Sidebar({
   className,
   children,
   dir,
+  'aria-label': ariaLabel,
   ...props
-}: React.ComponentProps<'div'> & {
+}: React.ComponentPropsWithoutRef<'div'> & {
   side?: 'left' | 'right';
   variant?: 'sidebar' | 'floating' | 'inset';
   collapsible?: 'offcanvas' | 'icon' | 'none';
 }) {
   const { isMobile, state, openMobile, setOpenMobile } = useSidebar();
   const { t } = useI18n();
-  const sidebarInnerRef = React.useRef<HTMLDivElement | null>(null);
+  const sidebarInnerRef = React.useRef<HTMLElement | null>(null);
+  const resolvedAriaLabel = ariaLabel ?? t('nav.sidebar_title');
 
   React.useEffect(() => {
     const el = sidebarInnerRef.current;
@@ -178,8 +180,9 @@ function Sidebar({
 
   if (collapsible === 'none') {
     return (
-      <div
+      <nav
         ref={sidebarInnerRef}
+        aria-label={resolvedAriaLabel}
         data-slot="sidebar"
         className={cn(
           'flex h-full w-(--sidebar-width) flex-col bg-sidebar text-sidebar-foreground',
@@ -188,7 +191,7 @@ function Sidebar({
         {...props}
       >
         {children}
-      </div>
+      </nav>
     );
   }
 
@@ -212,9 +215,13 @@ function Sidebar({
             <SheetTitle>{t('nav.sidebar_title')}</SheetTitle>
             <SheetDescription>{t('nav.sidebar_desc')}</SheetDescription>
           </SheetHeader>
-          <div ref={sidebarInnerRef} className="flex h-full w-full flex-col">
+          <nav
+            ref={sidebarInnerRef}
+            aria-label={resolvedAriaLabel}
+            className="flex h-full w-full flex-col"
+          >
             {children}
-          </div>
+          </nav>
         </SheetContent>
       </Sheet>
     );
@@ -254,14 +261,15 @@ function Sidebar({
         )}
         {...props}
       >
-        <div
+        <nav
           ref={sidebarInnerRef}
+          aria-label={resolvedAriaLabel}
           data-sidebar="sidebar"
           data-slot="sidebar-inner"
           className="flex size-full flex-col bg-sidebar group-data-[variant=floating]:rounded-xl group-data-[variant=floating]:shadow-sm group-data-[variant=floating]:ring-1 group-data-[variant=floating]:ring-sidebar-border"
         >
           {children}
-        </div>
+        </nav>
       </div>
     </div>
   );
@@ -322,14 +330,31 @@ function SidebarRail({ className, ...props }: React.ComponentProps<'button'>) {
   );
 }
 
-function SidebarInset({ className, ...props }: React.ComponentProps<'main'>) {
+function SidebarInset({ className, ...props }: React.ComponentProps<'div'>) {
   return (
-    <main
+    <div
       data-slot="sidebar-inset"
       className={cn(
         'relative flex w-full min-w-0 flex-1 flex-col bg-background md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-sm md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ml-2',
         className
       )}
+      {...props}
+    />
+  );
+}
+
+function SidebarMain({
+  id = 'main-content',
+  tabIndex = -1,
+  className,
+  ...props
+}: React.ComponentProps<'main'>) {
+  return (
+    <main
+      id={id}
+      tabIndex={tabIndex}
+      data-slot="sidebar-main"
+      className={cn('flex min-h-0 min-w-0 flex-1 flex-col focus:outline-none', className)}
       {...props}
     />
   );
@@ -557,6 +582,8 @@ function SidebarMenuButton({
   const showCollapsedTooltip =
     Boolean(tooltipContent) && !props.disabled && state === 'collapsed' && !isMobile;
   const showDisabledTooltip = Boolean(tooltipContent) && Boolean(props.disabled);
+  const resolvedAriaCurrent =
+    'aria-current' in props ? props['aria-current'] : isActive ? 'page' : undefined;
 
   const comp = useRender({
     defaultTagName: 'button',
@@ -564,6 +591,7 @@ function SidebarMenuButton({
       {
         type: 'button',
         draggable: false,
+        'aria-current': resolvedAriaCurrent,
         className: cn(sidebarMenuButtonVariants({ variant, size }), className),
         'data-sidebar-nav-item': navSelectable ? 'true' : undefined,
         'data-sidebar-nav-active': navSelectable && isActive ? 'true' : undefined,
@@ -761,6 +789,7 @@ export {
   SidebarHeader,
   SidebarInput,
   SidebarInset,
+  SidebarMain,
   SidebarMenu,
   SidebarMenuAction,
   SidebarMenuBadge,
