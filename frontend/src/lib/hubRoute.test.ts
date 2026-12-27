@@ -174,6 +174,35 @@ test('resolveSiteRouteFromLocation supports canonical /sites/:id and direct /?si
   assert.equal(resolveSiteRouteFromLocation('/', '?site=   ', ''), null);
 });
 
+test('parseHubRoute and buildHubRouteUrl support action=new-site and ignore unknown actions', () => {
+  assert.deepEqual(parseHubRoute('?action=new-site'), {
+    tab: 'home',
+    groupId: null,
+    settingsTab: 'appearance',
+    action: 'new-site',
+  });
+  assert.deepEqual(parseHubRoute('?action=invalid'), {
+    tab: 'home',
+    groupId: null,
+    settingsTab: 'appearance',
+  });
+  assert.equal(
+    buildHubRouteUrl({
+      tab: 'home',
+      groupId: null,
+      settingsTab: 'appearance',
+      action: 'new-site',
+    }),
+    '/?action=new-site'
+  );
+  assert.deepEqual(parseHubRoute('?action=new-site', '/'), {
+    tab: 'home',
+    groupId: null,
+    settingsTab: 'appearance',
+    action: 'new-site',
+  });
+});
+
 test('formatHubDocumentTitle formats route, group path, and settings tab titles', () => {
   assert.equal(formatHubDocumentTitle({ tab: 'home', pageTitle: 'Home' }), 'Home - NoOne');
   assert.equal(
