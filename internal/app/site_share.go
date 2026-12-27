@@ -846,6 +846,20 @@ func (s *Service) ImportSiteShareLinksAs(ctx context.Context, actor Actor, in Im
 		Items:   make([]ImportSiteShareItemResult, 0, len(payloads)),
 	}
 
+	mutatedTopology := false
+	changedSiteIDs := make([]string, 0, len(payloads))
+	defer func() {
+		if mutatedTopology {
+			s.topologyWriteMu.Lock()
+			affected := s.rebuildTopologySnapshotLocked(ctx, nil)
+			s.topologyWriteMu.Unlock()
+			s.invalidateAffectedTopologyBranches(ctx, affected)
+		}
+		for _, id := range changedSiteIDs {
+			s.notifySiteChanged(id)
+		}
+	}()
+
 	for idx, payload := range payloads {
 		siteName := payload.Name
 		if singleNameOverride != "" {
@@ -945,14 +959,13 @@ func (s *Service) ImportSiteShareLinksAs(ctx context.Context, actor Actor, in Im
 				s.topologyWriteMu.Unlock()
 				return nil, err
 			}
-			affected := s.rebuildTopologySnapshotLocked(ctx, nil)
+			mutatedTopology = true
 			s.topologyWriteMu.Unlock()
 
 			s.mu.Lock()
 			delete(s.pluginClients, existing.ID)
 			s.mu.Unlock()
 			s.invalidateSiteCache(existing.ID, true)
-			s.invalidateAffectedTopologyBranches(ctx, affected)
 
 			reloaded, getErr := s.store.GetSite(ctx, existing.ID)
 			if getErr != nil {
@@ -984,7 +997,7 @@ func (s *Service) ImportSiteShareLinksAs(ctx context.Context, actor Actor, in Im
 					"traffic_profile_hash": reloaded.TrafficProfileHash,
 				},
 			})
-			s.notifySiteChanged(reloaded.ID)
+			changedSiteIDs = append(changedSiteIDs, reloaded.ID)
 			continue
 		}
 
@@ -1028,7 +1041,7 @@ func (s *Service) ImportSiteShareLinksAs(ctx context.Context, actor Actor, in Im
 			s.topologyWriteMu.Unlock()
 			return nil, err
 		}
-		_ = s.rebuildTopologySnapshotLocked(ctx, nil)
+		mutatedTopology = true
 		s.topologyWriteMu.Unlock()
 		reloaded, getErr := s.store.GetSite(ctx, newSite.ID)
 		if getErr != nil {
@@ -1056,7 +1069,7 @@ func (s *Service) ImportSiteShareLinksAs(ctx context.Context, actor Actor, in Im
 				"traffic_profile_hash": reloaded.TrafficProfileHash,
 			},
 		})
-		s.notifySiteChanged(reloaded.ID)
+		changedSiteIDs = append(changedSiteIDs, reloaded.ID)
 	}
 
 	return result, nil

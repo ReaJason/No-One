@@ -105,14 +105,52 @@ function TableFooter({ className, ...props }: React.ComponentProps<'tfoot'>) {
   );
 }
 
-function TableRow({ className, ...props }: React.ComponentProps<'tr'>) {
+function TableRow({
+  className,
+  selected,
+  onActivate,
+  tabIndex,
+  onClick,
+  onKeyDown,
+  'data-state': dataState,
+  'aria-selected': ariaSelected,
+  ...props
+}: React.ComponentProps<'tr'> & {
+  selected?: boolean;
+  onActivate?: () => void;
+  'data-state'?: string;
+}) {
+  const interactive = typeof onActivate === 'function';
   return (
     <tr
       data-slot="table-row"
+      data-state={selected ? 'selected' : dataState}
+      aria-selected={selected !== undefined ? selected : ariaSelected}
+      tabIndex={tabIndex ?? (interactive ? 0 : undefined)}
       className={cn(
         'border-b transition-colors hover:bg-muted/50 has-aria-expanded:bg-muted/50 data-[state=selected]:bg-muted',
+        interactive &&
+          'cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
         className
       )}
+      onClick={(e) => {
+        onClick?.(e);
+        if (!e.defaultPrevented && interactive) {
+          onActivate();
+        }
+      }}
+      onKeyDown={(e) => {
+        onKeyDown?.(e);
+        if (
+          !e.defaultPrevented &&
+          interactive &&
+          e.target === e.currentTarget &&
+          (e.key === 'Enter' || e.key === ' ')
+        ) {
+          e.preventDefault();
+          onActivate();
+        }
+      }}
       {...props}
     />
   );

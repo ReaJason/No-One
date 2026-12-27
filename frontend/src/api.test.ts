@@ -8,6 +8,7 @@ import {
   ApiError,
   clearDevBrowserSessionToken,
   getSessionSource,
+  isJavaRecipesModuleLoadedForTest,
   requestJson,
   setDevBrowserSessionToken,
 } from './api.ts';
@@ -1063,4 +1064,121 @@ test('api port scan enhancement, CIDR, history export, recon actions, OPSEC head
 
   assert.ok(calls.every((call) => call.token === 'tok-net'));
   assert.ok(calls.every((call) => call.path.startsWith('/api/')));
+});
+
+test('syncLegacyJavaScriptedPlugins skips loading javaRecipes when storage is empty and lazily imports it when populated', async (t) => {
+  const importPayloads: unknown[] = [];
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const bodyStr = Buffer.concat(chunks).toString('utf8');
+      if (req.url === '/api/java-script-plugins/import' && req.method === 'POST') {
+        const parsed = JSON.parse(bodyStr) as {
+          plugins: Array<Record<string, unknown>>;
+          overwrite: boolean;
+        };
+        importPayloads.push(parsed);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            imported: parsed.plugins.length,
+            skipped: 0,
+            plugins: parsed.plugins.map((item) => ({
+              ...item,
+              args_schema: [{ key: 'target', type: 'string', label: 'Target' }],
+            })),
+          })
+        );
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error_code: 'not_found', error_message: 'not found' }));
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  const apiBaseURL = `http://127.0.0.1:${port}`;
+
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  const localStorage = createMemoryStorage();
+
+  Object.defineProperty(globalThis, 'window', {
+    value: {
+      location: { hostname: '127.0.0.1', hash: '', pathname: '/', search: '' },
+      history: { replaceState: () => {} },
+      __NOONE__: { apiBaseURL, token: 'tok-java-legacy' },
+    },
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: localStorage,
+    configurable: true,
+    writable: true,
+  });
+
+  t.after(async () => {
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else
+      Object.defineProperty(globalThis, 'window', {
+        value: prevWindow,
+        configurable: true,
+        writable: true,
+      });
+    if (prevLocalStorage === undefined)
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    else
+      Object.defineProperty(globalThis, 'localStorage', {
+        value: prevLocalStorage,
+        configurable: true,
+        writable: true,
+      });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  // 1. Empty storage returns null immediately without loading javaRecipes.ts or calling the API.
+  assert.equal(isJavaRecipesModuleLoadedForTest(), false);
+  const emptyResult = await api.syncLegacyJavaScriptedPlugins();
+  assert.equal(emptyResult, null);
+  assert.equal(isJavaRecipesModuleLoadedForTest(), false);
+  assert.equal(importPayloads.length, 0);
+
+  // 2. Populated legacy storage dynamically loads javaRecipes.ts, imports plugins, and clears storage.
+  localStorage.setItem(
+    'noone:java_scripted_plugins:v1',
+    JSON.stringify([
+      {
+        id: 'legacy-primary',
+        name: 'Primary Plugin',
+        description: 'From primary key',
+        source: 'return "ok";',
+        args_schema: [],
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ])
+  );
+  localStorage.setItem(
+    'noone:scripted_plugins:v1',
+    JSON.stringify([
+      {
+        id: 'legacy-typo',
+        name: 'Typo Plugin',
+        description: 'From typo key',
+        source: 'return "typo";',
+        args_schema: [],
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ])
+  );
+
+  const imported = await api.syncLegacyJavaScriptedPlugins();
+  assert.equal(isJavaRecipesModuleLoadedForTest(), true);
+  assert.ok(imported);
+  assert.equal(imported.imported, 2);
+  assert.equal(importPayloads.length, 1);
+  assert.equal(localStorage.getItem('noone:java_scripted_plugins:v1'), null);
+  assert.equal(localStorage.getItem('noone:scripted_plugins:v1'), null);
 });

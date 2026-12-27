@@ -40,25 +40,69 @@ func (r *Runner) PackerCatalog(ctx context.Context) ([]PackerCategory, error) {
 	}
 
 	r.packerMu.Lock()
-	defer r.packerMu.Unlock()
 	if r.packerKey == cacheKey && r.packers != nil {
-		return clonePackerCategories(r.packers), nil
+		cached := clonePackerCategories(r.packers)
+		r.packerMu.Unlock()
+		return cached, nil
 	}
+	gen := r.packerGen
+	r.packerMu.Unlock()
 
-	select {
-	case r.sem <- struct{}{}:
-		defer func() { <-r.sem }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-
-	catalog, err := r.readPackerCatalog(ctx, rt.javaBin, rt.jarPath)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	r.packerKey = cacheKey
-	r.packers = catalog
-	return clonePackerCategories(catalog), nil
+
+	flightKey := fmt.Sprintf("packers|%d|%s", gen, cacheKey)
+	ch := r.catalogFlight.DoChan(flightKey, func() (any, error) {
+		r.packerMu.Lock()
+		if r.packerGen == gen && r.packerKey == cacheKey && r.packers != nil {
+			cached := r.packers
+			r.packerMu.Unlock()
+			return cached, nil
+		}
+		r.packerMu.Unlock()
+
+		timeout := r.timeout
+		if timeout <= 0 {
+			timeout = defaultTimeout
+		}
+		loadCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+
+		select {
+		case r.sem <- struct{}{}:
+			defer func() { <-r.sem }()
+		case <-loadCtx.Done():
+			return nil, fmt.Errorf("%w: javagen-cli packer catalog timed out after %s (%w)", ErrTimeout, timeout, loadCtx.Err())
+		}
+
+		catalog, loadErr := r.readPackerCatalog(loadCtx, rt.javaBin, rt.jarPath)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+
+		r.packerMu.Lock()
+		if r.packerGen == gen {
+			r.packerKey = cacheKey
+			r.packers = catalog
+		}
+		r.packerMu.Unlock()
+		return catalog, nil
+	})
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		catalog, ok := res.Val.([]PackerCategory)
+		if !ok {
+			return nil, fmt.Errorf("unexpected packer catalog result type %T", res.Val)
+		}
+		return clonePackerCategories(catalog), nil
+	}
 }
 
 func (r *Runner) readPackerCatalog(ctx context.Context, javaBin, jarPath string) ([]PackerCategory, error) {
