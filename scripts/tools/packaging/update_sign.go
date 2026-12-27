@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"noone/internal/buildinfo"
+	"noone/internal/update"
 )
 
 func signedSumsMessage(version string, sums []byte) []byte {
@@ -45,6 +46,41 @@ func decodeEd25519PublicKey(raw string) (ed25519.PublicKey, error) {
 	return ed25519.PublicKey(decoded), nil
 }
 
+func resolveExpectedPublicKey(override string) (ed25519.PublicKey, string, error) {
+	rawPub := strings.TrimSpace(override)
+	if rawPub == "" {
+		rawPub = strings.TrimSpace(update.DefaultPublicKey)
+	}
+	if rawPub == "" {
+		return nil, "", fmt.Errorf("embedded internal/update.DefaultPublicKey is empty")
+	}
+	pub, err := decodeEd25519PublicKey(rawPub)
+	if err != nil {
+		return nil, "", err
+	}
+	return pub, base64.StdEncoding.EncodeToString(pub), nil
+}
+
+func loadAndValidateSigningKey(expectedPubOverride string) (ed25519.PrivateKey, ed25519.PublicKey, error) {
+	expectedPub, expectedPubB64, err := resolveExpectedPublicKey(expectedPubOverride)
+	if err != nil {
+		return nil, nil, err
+	}
+	rawKey := strings.TrimSpace(os.Getenv("NOONE_UPDATE_SIGNING_KEY"))
+	if rawKey == "" {
+		return nil, nil, fmt.Errorf("NOONE_UPDATE_SIGNING_KEY environment variable is empty")
+	}
+	priv, err := decodeEd25519PrivateKey(rawKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	pub := priv.Public().(ed25519.PublicKey)
+	if !pub.Equal(expectedPub) {
+		return nil, nil, fmt.Errorf("NOONE_UPDATE_SIGNING_KEY public key %s does not match expected %s", base64.StdEncoding.EncodeToString(pub), expectedPubB64)
+	}
+	return priv, pub, nil
+}
+
 func runUpdateKeygen(args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("update-keygen", stderr)
 	if err := fs.Parse(args); err != nil {
@@ -62,12 +98,25 @@ func runUpdateKeygen(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+func runUpdateValidateKey(args []string, stderr io.Writer) error {
+	fs := newFlagSet("update-validate-key", stderr)
+	expectedPub := fs.String("expected-pub", "", "optional base64 public key override (defaults to internal/update.DefaultPublicKey)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
+	_, _, err := loadAndValidateSigningKey(*expectedPub)
+	return err
+}
+
 func runUpdateSign(args []string, stderr io.Writer) error {
 	fs := newFlagSet("update-sign", stderr)
 	version := fs.String("version", "", "release version (without or with leading v)")
 	sumsPath := fs.String("sums", "", "path to SHA256SUMS.txt")
 	outPath := fs.String("out", "", "output signature file path")
-	expectedPub := fs.String("expected-pub", "", "optional base64 public key that signing key must match")
+	expectedPub := fs.String("expected-pub", "", "optional base64 public key override (defaults to internal/update.DefaultPublicKey)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -77,18 +126,9 @@ func runUpdateSign(args []string, stderr io.Writer) error {
 	if strings.TrimSpace(*version) == "" || *sumsPath == "" || *outPath == "" {
 		return fmt.Errorf("update-sign requires -version, -sums, and -out")
 	}
-	rawKey := strings.TrimSpace(os.Getenv("NOONE_UPDATE_SIGNING_KEY"))
-	if rawKey == "" {
-		return fmt.Errorf("NOONE_UPDATE_SIGNING_KEY environment variable is empty")
-	}
-	priv, err := decodeEd25519PrivateKey(rawKey)
+	priv, pub, err := loadAndValidateSigningKey(*expectedPub)
 	if err != nil {
 		return err
-	}
-	pub := priv.Public().(ed25519.PublicKey)
-	pubB64 := base64.StdEncoding.EncodeToString(pub)
-	if exp := strings.TrimSpace(*expectedPub); exp != "" && pubB64 != exp {
-		return fmt.Errorf("NOONE_UPDATE_SIGNING_KEY public key %s does not match expected %s", pubB64, exp)
 	}
 	sumsBytes, err := os.ReadFile(*sumsPath)
 	if err != nil {
@@ -111,17 +151,17 @@ func runUpdateVerify(args []string, stderr io.Writer) error {
 	version := fs.String("version", "", "release version (without or with leading v)")
 	sumsPath := fs.String("sums", "", "path to SHA256SUMS.txt")
 	sigPath := fs.String("sig", "", "path to SHA256SUMS.txt.sig")
-	pubKey := fs.String("pub", "", "base64 Ed25519 public key")
+	pubKey := fs.String("pub", "", "optional base64 Ed25519 public key override (defaults to internal/update.DefaultPublicKey)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
-	if strings.TrimSpace(*version) == "" || *sumsPath == "" || *sigPath == "" || strings.TrimSpace(*pubKey) == "" {
-		return fmt.Errorf("update-verify requires -version, -sums, -sig, and -pub")
+	if strings.TrimSpace(*version) == "" || *sumsPath == "" || *sigPath == "" {
+		return fmt.Errorf("update-verify requires -version, -sums, and -sig")
 	}
-	pub, err := decodeEd25519PublicKey(*pubKey)
+	pub, _, err := resolveExpectedPublicKey(*pubKey)
 	if err != nil {
 		return err
 	}

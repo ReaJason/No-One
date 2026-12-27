@@ -902,9 +902,12 @@ func runNodeMatrixComponentCase(
 		t.Fatalf("CreateSite: %v", err)
 	}
 
-	gen, err := env.svc.GenerateScriptWithTrafficProfile(ctx, actor, site.ID, comp.scriptProfile, nil, tp)
+	gen, err := env.svc.GenerateScriptWithRequest(ctx, actor, site.ID, app.GenerateScriptRequest{
+		Profile:        comp.scriptProfile,
+		TrafficProfile: tp,
+	})
 	if err != nil {
-		t.Fatalf("GenerateScriptWithTrafficProfile(%s/%s): %v", comp.scriptProfile, comp.name, err)
+		t.Fatalf("GenerateScriptWithRequest(%s/%s): %v", comp.scriptProfile, comp.name, err)
 	}
 	assertGeneratedNodeScript(t, gen, comp.scriptProfile)
 

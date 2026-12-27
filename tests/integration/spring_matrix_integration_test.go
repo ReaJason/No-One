@@ -334,9 +334,9 @@ func runSpringMatrixCase(t *testing.T, ctx context.Context, ctr *springContainer
 		URLPattern:   springMatrixURLPattern(component),
 		TrafficMatch: &javagen.TrafficMatch{Mode: "header", Name: javaMatrixGateHeader, Value: gateValue},
 	}
-	gen, err := env.svc.GenerateScriptWithTrafficProfile(ctx, app.AdminActor(), site.ID, "", &opts, nil)
+	gen, err := env.svc.GenerateScriptWithRequest(ctx, app.AdminActor(), site.ID, app.GenerateScriptRequest{JavaOptions: &opts})
 	if err != nil {
-		t.Fatalf("GenerateScriptWithTrafficProfile: %v", err)
+		t.Fatalf("GenerateScriptWithRequest: %v", err)
 	}
 	if len(gen.Artifacts) != 1 || gen.Artifacts[0].Encoding != "base64" {
 		t.Fatalf("class packer artifacts: %+v", gen.Artifacts)
@@ -501,16 +501,18 @@ func assertSpringJavaContainer(t *testing.T, ctx context.Context, env *testEnv, 
 	if err != nil {
 		t.Fatalf("CreateSite(disposable Spring): %v", err)
 	}
-	dispGen, err := env.svc.GenerateScriptWithTrafficProfile(ctx, actor, disposableSite.ID, "", &javagen.JavaOptions{
-		Container:    target.container,
-		Component:    disposableComp,
-		TargetJDK:    target.jdk,
-		ClassName:    disposableClass,
-		Packer:       "class",
-		TrafficMatch: &javagen.TrafficMatch{Mode: "header", Name: javaMatrixGateHeader, Value: disposableGate},
-	}, nil)
+	dispGen, err := env.svc.GenerateScriptWithRequest(ctx, actor, disposableSite.ID, app.GenerateScriptRequest{
+		JavaOptions: &javagen.JavaOptions{
+			Container:    target.container,
+			Component:    disposableComp,
+			TargetJDK:    target.jdk,
+			ClassName:    disposableClass,
+			Packer:       "class",
+			TrafficMatch: &javagen.TrafficMatch{Mode: "header", Name: javaMatrixGateHeader, Value: disposableGate},
+		},
+	})
 	if err != nil {
-		t.Fatalf("GenerateScript(disposable Spring %s): %v", disposableComp, err)
+		t.Fatalf("GenerateScriptWithRequest(disposable Spring %s): %v", disposableComp, err)
 	}
 	dispBytes, err := base64.StdEncoding.DecodeString(dispGen.Artifacts[0].Content)
 	if err != nil {

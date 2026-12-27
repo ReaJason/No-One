@@ -266,9 +266,12 @@ func runDotNetMonoScenario(
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
 	}
-	gen, err := env.svc.GenerateScriptWithTrafficProfile(ctx, actor, site.ID, "iis-ashx", nil, customTP)
+	gen, err := env.svc.GenerateScriptWithRequest(ctx, actor, site.ID, app.GenerateScriptRequest{
+		Profile:        "iis-ashx",
+		TrafficProfile: customTP,
+	})
 	if err != nil {
-		t.Fatalf("GenerateScript(iis-ashx): %v", err)
+		t.Fatalf("GenerateScriptWithRequest(iis-ashx): %v", err)
 	}
 	if gen.Runtime != "dotnet" || gen.Profile != "iis-ashx" || gen.Filename != "noone.ashx" {
 		t.Fatalf("unexpected generated script metadata: runtime=%q profile=%q filename=%q", gen.Runtime, gen.Profile, gen.Filename)
@@ -316,9 +319,9 @@ func runDotNetMonoStreamScenario(
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
 	}
-	gen, err := env.svc.GenerateScriptWithTrafficProfile(ctx, actor, site.ID, "iis-ashx", nil, nil)
+	gen, err := env.svc.GenerateScriptWithRequest(ctx, actor, site.ID, app.GenerateScriptRequest{Profile: "iis-ashx"})
 	if err != nil {
-		t.Fatalf("GenerateScript(iis-ashx): %v", err)
+		t.Fatalf("GenerateScriptWithRequest(iis-ashx): %v", err)
 	}
 	endpoint := ctr.deployAshx(t, ctx, "stream.ashx", gen.Content)
 	if _, err := env.svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &endpoint}); err != nil {

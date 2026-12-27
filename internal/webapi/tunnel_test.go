@@ -219,7 +219,7 @@ func TestTunnelSettingsPolicyProxiesAndMetricsWebAPI(t *testing.T) {
 		t.Fatalf("unexpected site_in_use_as_proxy payload: %s", rec.Body.String())
 	}
 
-	// Switching outlet site runtime to php via GenerateScript must also fail with 409 site_in_use_as_proxy.
+	// Switching outlet site runtime to php via GenerateScriptWithRequest must also fail with 409 site_in_use_as_proxy.
 	rec = doTunnelJSON(t, h, token, http.MethodPost, "/api/sites/"+outlet.ID+"/script", map[string]any{
 		"runtime": "php",
 	})
