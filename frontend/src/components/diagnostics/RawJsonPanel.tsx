@@ -116,6 +116,7 @@ export const RawJsonPanel = memo(function RawJsonPanel({
             </InputGroupAddon>
             <InputGroupInput
               ref={searchInputRef}
+              aria-label={t('diag.raw_filter_placeholder')}
               placeholder={t('diag.raw_filter_placeholder')}
               value={query}
               onChange={(e) => setQuery(e.target.value)}

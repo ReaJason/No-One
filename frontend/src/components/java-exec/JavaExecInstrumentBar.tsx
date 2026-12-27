@@ -333,6 +333,7 @@ export const JavaExecInstrumentBar: React.FC<Props> = ({
               className="w-44 font-mono text-xs"
               value={jpmsModule}
               onChange={(e) => setJpmsModule(e.target.value)}
+              aria-label={t('je.inst_jpms_module_ph')}
               placeholder={t('je.inst_jpms_module_ph')}
               disabled={offlineCachedMode || openingJpms}
               data-testid="java-exec-jpms-module-input"
@@ -342,6 +343,7 @@ export const JavaExecInstrumentBar: React.FC<Props> = ({
               className="w-48 font-mono text-xs"
               value={jpmsPackage}
               onChange={(e) => setJpmsPackage(e.target.value)}
+              aria-label={t('je.inst_jpms_package_ph')}
               placeholder={t('je.inst_jpms_package_ph')}
               disabled={offlineCachedMode || openingJpms}
               data-testid="java-exec-jpms-package-input"
