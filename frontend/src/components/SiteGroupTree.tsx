@@ -319,7 +319,6 @@ export const SiteGroupTree: React.FC<Props> = ({
               else treeItemRefs.current.delete(group.id);
             }}
             role="treeitem"
-            aria-label={displayName}
             aria-level={depth}
             aria-posinset={siblingIndex + 1}
             aria-setsize={siblingCount}
@@ -364,16 +363,13 @@ export const SiteGroupTree: React.FC<Props> = ({
             </span>
 
             <span
+              role="none"
               draggable={false}
               data-testid={`group-select-${group.id}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                focusTreeItem(group.id);
-                onSelectGroup(group.id);
-              }}
               className="flex min-w-0 flex-1 cursor-pointer select-none items-center gap-2 py-1 text-left"
             >
               <span
+                aria-hidden="true"
                 data-sidebar-lamp-icon="true"
                 className={cn(
                   'pointer-events-none inline-flex shrink-0 items-center justify-center transition-colors duration-150 ease-(--nav-ease)',
@@ -530,7 +526,7 @@ export const SiteGroupTree: React.FC<Props> = ({
           className="mt-3 pt-1 group-data-[collapsible=icon]:hidden"
         >
           <div className="mb-1 flex items-center justify-between px-2">
-            <span className="text-2xs font-medium tracking-[0.02em] text-sidebar-foreground/55">
+            <span className="text-2xs font-medium tracking-[0.02em] text-sidebar-muted">
               {t('nav.groups')}
             </span>
             <TooltipLabel content={t('groups.modal_new')} side="right">
