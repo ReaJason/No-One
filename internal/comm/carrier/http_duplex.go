@@ -417,6 +417,12 @@ func (u *uplinkItem) releaseSlab() {
 	}
 }
 
+func (u *uplinkItem) notify(err error) {
+	if u.errCh != nil {
+		u.errCh <- err
+	}
+}
+
 type httpDuplexTransport struct {
 	cfg            EndpointConfig
 	routes         *EndpointRouteSelector
@@ -576,7 +582,7 @@ func (t *httpDuplexTransport) decodeSSEFrame(data []byte) ([]byte, error) {
 	return dst[:n], nil
 }
 
-func (t *httpDuplexTransport) EnqueueSlabFrame(ctx context.Context, slab *envelope.Slab, wire []byte) (<-chan error, error) {
+func (t *httpDuplexTransport) EnqueueSlabFrame(ctx context.Context, slab *envelope.Slab, wire []byte, needAck bool) (<-chan error, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -593,7 +599,11 @@ func (t *httpDuplexTransport) EnqueueSlabFrame(ctx context.Context, slab *envelo
 	} else {
 		wire = append([]byte(nil), wire...)
 	}
-	item := uplinkItem{ctx: ctx, slab: slab, wire: wire, errCh: make(chan error, 1)}
+	var errCh chan error
+	if needAck {
+		errCh = make(chan error, 1)
+	}
+	item := uplinkItem{ctx: ctx, slab: slab, wire: wire, errCh: errCh}
 	select {
 	case <-t.doneCh:
 		item.releaseSlab()
@@ -607,7 +617,7 @@ func (t *httpDuplexTransport) EnqueueSlabFrame(ctx context.Context, slab *envelo
 }
 
 func (t *httpDuplexTransport) EnqueueFrame(ctx context.Context, wire []byte) (<-chan error, error) {
-	return t.EnqueueSlabFrame(ctx, nil, wire)
+	return t.EnqueueSlabFrame(ctx, nil, wire, true)
 }
 
 func (t *httpDuplexTransport) WriteFrame(ctx context.Context, wire []byte) error {
@@ -659,14 +669,14 @@ func classifyUplinkFrame(wire []byte) (isWindow, isBulkData bool) {
 func (t *httpDuplexTransport) drainQueuedFailure(err error) {
 	if t.pending != nil {
 		t.pending.releaseSlab()
-		t.pending.errCh <- err
+		t.pending.notify(err)
 		t.pending = nil
 	}
 	for {
 		select {
 		case item := <-t.upCh:
 			item.releaseSlab()
-			item.errCh <- err
+			item.notify(err)
 		default:
 			return
 		}
@@ -763,7 +773,7 @@ func (t *httpDuplexTransport) uplinkLoop() {
 		}
 		if first.ctx != nil && first.ctx.Err() != nil {
 			first.releaseSlab()
-			first.errCh <- first.ctx.Err()
+			first.notify(first.ctx.Err())
 			continue
 		}
 
@@ -774,14 +784,14 @@ func (t *httpDuplexTransport) uplinkLoop() {
 		case sem <- struct{}{}:
 		case <-t.doneCh:
 			first.releaseSlab()
-			first.errCh <- io.ErrClosedPipe
+			first.notify(io.ErrClosedPipe)
 			return
 		}
 		batchSeq, ok := t.acquireBatchSeq()
 		if !ok {
 			<-sem
 			first.releaseSlab()
-			first.errCh <- io.ErrClosedPipe
+			first.notify(io.ErrClosedPipe)
 			select {
 			case <-t.doneCh:
 			default:
@@ -802,7 +812,7 @@ func (t *httpDuplexTransport) uplinkLoop() {
 			case item := <-t.upCh:
 				if item.ctx != nil && item.ctx.Err() != nil {
 					item.releaseSlab()
-					item.errCh <- item.ctx.Err()
+					item.notify(item.ctx.Err())
 					continue
 				}
 				if totalBytes+len(item.wire) > limit {
@@ -844,7 +854,7 @@ func (t *httpDuplexTransport) uplinkLoop() {
 				case item := <-t.upCh:
 					if item.ctx != nil && item.ctx.Err() != nil {
 						item.releaseSlab()
-						item.errCh <- item.ctx.Err()
+						item.notify(item.ctx.Err())
 						continue
 					}
 					if totalBytes+len(item.wire) > limit {
@@ -866,7 +876,7 @@ func (t *httpDuplexTransport) uplinkLoop() {
 					<-sem
 					for i := range batch {
 						batch[i].releaseSlab()
-						batch[i].errCh <- io.ErrClosedPipe
+						batch[i].notify(io.ErrClosedPipe)
 					}
 					return
 				}
@@ -893,7 +903,7 @@ func (t *httpDuplexTransport) uplinkLoop() {
 			}()
 			err := t.postEncodedBatch(body)
 			for i := range batchCopy {
-				batchCopy[i].errCh <- err
+				batchCopy[i].notify(err)
 			}
 			if err != nil {
 				go func() { _ = t.Close() }()
