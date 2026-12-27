@@ -105,10 +105,62 @@ jobs:
           CGO_ENABLED=0 go test -count=1 ./internal/guardrails/...
           python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
 
+  javagen-stage:
+    name: stage javagen payload
+    needs: changes
+    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.javagen == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Cache shared Gradle wrapper and dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-modules-v1-${{ runner.os }}-${{ hashFiles('javagen-cli/build.gradle.kts', 'javagen-cli/gradle.lockfile', 'javagen-cli/gradle/verification-metadata.xml', 'javagen-cli/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-modules-v1-${{ runner.os }}-
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-disabled: true
+
+      - name: Build, test, and stage javagen payload
+        timeout-minutes: 20
+        run: |
+          for attempt in 1 2 3 4; do
+            if ./scripts/build-javagen.sh build/javagen; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              exit 1
+            fi
+            echo "build-javagen failed (attempt $attempt, e.g. Maven Central 429); retrying in $((attempt * 20))s..."
+            sleep $((attempt * 20))
+          done
+
+      - name: Upload staged javagen payload
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-javagen-stage
+          path: |
+            build/javagen
+            javagen-cli/build/classes/java/main/com/noone/javagen/adapter
+          if-no-files-found: error
+          retention-days: 1
+
   go:
     name: go (${{ matrix.os }}${{ matrix.part && format(', {0}', matrix.part) || '' }}${{ matrix.e2e_webkit && ', webkit e2e' || '' }})
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, javagen-stage]
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.javagen-stage.result == 'success' }}
     # actions: write 用于在主分支 push 结束时清理同前缀旧 Go 缓存，避免占满仓库 10GB 缓存配额。
     permissions:
       contents: read
@@ -134,7 +186,7 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      # 为每个 OS 与 part 维护独立 Go 缓存，并在主分支推送后滚动刷新，避免仅按 go.sum 命中的冷构建退化。
+      # 拆分 GOMODCACHE（按 go.sum 不可变缓存）与 GOCACHE（仅在 Linux/Windows 主分支推送后滚动刷新，规避 macOS 缓存传输耗时高于本地编译）。
       - name: Go cache paths
         id: gocache
         shell: bash
@@ -144,18 +196,25 @@ jobs:
           {
             echo "build=$(go env GOCACHE)"
             echo "mod=$(go env GOMODCACHE)"
-            echo "key=go-${RUNNER_OS}-${RUNNER_ARCH}-${PART:-whole}-"
+            echo "build_key=go-build-${RUNNER_OS}-${RUNNER_ARCH}-${PART:-whole}-"
           } >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache/restore@v6
+      - name: Cache Go modules
+        uses: actions/cache@v6
         with:
-          path: |
-            ${{ steps.gocache.outputs.build }}
-            ${{ steps.gocache.outputs.mod }}
-          key: ${{ steps.gocache.outputs.key }}${{ github.run_id }}
+          path: ${{ steps.gocache.outputs.mod }}
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
           restore-keys: |
-            ${{ steps.gocache.outputs.key }}
-            setup-go-${{ runner.os }}-
+            go-mod-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore Go build cache
+        if: runner.os != 'macOS'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.gocache.outputs.build }}
+          key: ${{ steps.gocache.outputs.build_key }}${{ github.run_id }}
+          restore-keys: |
+            ${{ steps.gocache.outputs.build_key }}
 
       - name: Download Go modules
         timeout-minutes: 10
@@ -180,51 +239,12 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Cache shared Gradle wrapper and dependencies (Linux & Windows go)
+      - name: Download staged javagen payload (Linux & Windows)
         if: (runner.os == 'Linux' || runner.os == 'Windows') && matrix.part == ''
-        uses: actions/cache@v6
+        uses: actions/download-artifact@v8
         with:
-          path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/wrapper
-          key: gradle-modules-v1-${{ runner.os }}-${{ hashFiles('javagen-cli/build.gradle.kts', 'javagen-cli/gradle.lockfile', 'javagen-cli/gradle/verification-metadata.xml', 'javagen-cli/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-modules-v1-${{ runner.os }}-
-            gradle-modules-v1-
-
-      - uses: gradle/actions/setup-gradle@v6
-        if: (runner.os == 'Linux' || runner.os == 'Windows') && matrix.part == ''
-        with:
-          cache-disabled: true
-
-      - name: Stage javagen payload for real-JVM Go tests (Linux & Windows)
-        if: (runner.os == 'Linux' || runner.os == 'Windows') && matrix.part == ''
-        timeout-minutes: 15
-        shell: bash
-        run: |
-          set -euo pipefail
-          if ! python3 -c "import sys; assert sys.version_info >= (3, 8)" >/dev/null 2>&1; then
-            py_bin="$(command -v python || true)"
-            if [ -z "$py_bin" ]; then
-              echo "::error::Neither working python3 nor python found"
-              exit 1
-            fi
-            shim_dir="$RUNNER_TEMP/pyshim"
-            mkdir -p "$shim_dir"
-            printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$py_bin" > "$shim_dir/python3"
-            chmod +x "$shim_dir/python3"
-            export PATH="$shim_dir:$PATH"
-          fi
-          for attempt in 1 2 3; do
-            if ./scripts/build-javagen.sh build/javagen; then
-              exit 0
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
-            echo "build-javagen failed (attempt $attempt); retrying in $((attempt * 15))s..."
-            sleep $((attempt * 15))
-          done
+          name: test-javagen-stage
+          path: .
 
       - uses: actions/setup-dotnet@v6
         if: runner.os == 'Linux' && matrix.part == ''
@@ -303,6 +323,11 @@ jobs:
         shell: bash
         run: bash -n scripts/*.sh scripts/lib/*.sh
 
+      - name: Python script unit tests
+        if: runner.os == 'Linux' && matrix.part == ''
+        shell: bash
+        run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+
       - name: Packaging tool tests
         if: runner.os == 'Linux' && matrix.part == ''
         shell: bash
@@ -315,11 +340,22 @@ jobs:
 
       - name: Golangci-lint
         if: runner.os == 'Linux' && matrix.part == ''
-        shell: bash
-        run: |
-          GOTOOLCHAIN=local go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
-          CGO_ENABLED=0 "$(go env GOPATH)/bin/golangci-lint" run ./...
-          CGO_ENABLED=0 "$(go env GOPATH)/bin/golangci-lint" run --build-tags=interop ./tests/interop/...
+        uses: golangci/golangci-lint-action@v9
+        env:
+          CGO_ENABLED: '0'
+        with:
+          version: v2.16.0
+          args: ./...
+
+      - name: Golangci-lint (interop)
+        if: runner.os == 'Linux' && matrix.part == ''
+        uses: golangci/golangci-lint-action@v9
+        env:
+          CGO_ENABLED: '0'
+        with:
+          install-mode: none
+          skip-cache: true
+          args: --build-tags=interop ./tests/interop/...
 
       - name: Compile integration tests and run matrix grouping/isolation tests
         if: matrix.part == ''
@@ -463,32 +499,30 @@ jobs:
         shell: bash
         run: CGO_ENABLED=1 go test -race -timeout 20m ./cmd/... ./internal/...
 
-      - name: Drop older Go cache
-        if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
+      - name: Drop older Go build cache
+        if: ${{ !cancelled() && runner.os != 'macOS' && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
         continue-on-error: true
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          KEY: ${{ steps.gocache.outputs.key }}
+          KEY: ${{ steps.gocache.outputs.build_key }}
         run: |
           gh cache list -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key "$KEY" --limit 100 --json id -q '.[].id' |
             while read -r id; do gh cache delete -R "$GITHUB_REPOSITORY" "$id"; done
 
-      - name: Save Go cache
-        if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
+      - name: Save Go build cache
+        if: ${{ !cancelled() && runner.os != 'macOS' && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
         uses: actions/cache/save@v6
         with:
-          path: |
-            ${{ steps.gocache.outputs.build }}
-            ${{ steps.gocache.outputs.mod }}
-          key: ${{ steps.gocache.outputs.key }}${{ github.run_id }}
+          path: ${{ steps.gocache.outputs.build }}
+          key: ${{ steps.gocache.outputs.build_key }}${{ github.run_id }}
 
-  frontend-and-cross-build:
-    name: frontend & 5-platform nogui build
+  frontend-and-e2e-build:
+    name: frontend & linux e2e build
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -523,6 +557,40 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
+      - name: Build reusable Linux headless binary for E2E jobs
+        run: |
+          mkdir -p bin
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/noone-desktop ./cmd/noone-desktop
+
+      - name: Upload reusable Linux E2E bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-e2e-bundle
+          path: |
+            frontend/dist
+            bin/noone-desktop
+          if-no-files-found: error
+          retention-days: 1
+
+  cross-compile-nogui:
+    name: 5-platform nogui build & smoke
+    needs: [changes, frontend-and-e2e-build]
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.frontend-and-e2e-build.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Download reusable Linux E2E bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: linux-e2e-bundle
+          path: .
 
       - name: Cross-compile 5-platform nogui/embedui binaries
         shell: bash
@@ -574,73 +642,31 @@ jobs:
           grep -qi '<!doctype html>' <<<"$INDEX_HTML"
           curl -fsS http://127.0.0.1:18791/api/workspace | jq -e '.workspace_dir' >/dev/null
 
-      - name: Build reusable Linux headless binary for E2E jobs
-        run: |
-          mkdir -p bin
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/noone-desktop ./cmd/noone-desktop
-
-      - name: Upload reusable Linux E2E bundle
-        uses: actions/upload-artifact@v7
-        with:
-          name: linux-e2e-bundle
-          path: |
-            frontend/dist
-            bin/noone-desktop
-          if-no-files-found: error
-          retention-days: 1
-
   javagen:
     name: javagen-cli & distribution
-    needs: changes
-    if: needs.changes.outputs.javagen == 'true'
+    needs: [changes, javagen-stage]
+    if: ${{ !cancelled() && needs.changes.outputs.javagen == 'true' && needs.javagen-stage.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v6
+      - name: Download staged javagen payload
+        uses: actions/download-artifact@v8
         with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Cache shared Gradle wrapper and dependencies
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/wrapper
-          key: gradle-modules-v1-${{ hashFiles('javagen-cli/build.gradle.kts', 'javagen-cli/gradle.lockfile', 'javagen-cli/gradle/verification-metadata.xml', 'javagen-cli/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-modules-v1-
-
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-disabled: true
-
-      - name: Run javagen-cli Gradle tests
-        working-directory: javagen-cli
-        run: |
-          for attempt in 1 2 3; do
-            if ./gradlew test --console=plain; then
-              exit 0
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
-            echo "Gradle test failed (attempt $attempt, e.g. Maven Central 429); retrying in $((attempt * 15))s..."
-            sleep $((attempt * 15))
-          done
+          name: test-javagen-stage
+          path: .
 
       - name: Run distribution script unit tests
         run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
 
-      - name: Stage and verify javagen payload
-        run: ./scripts/build-javagen.sh build/javagen
+      - name: Verify staged javagen payload
+        run: python3 -I scripts/javagen_distribution.py verify build/javagen
 
   e2e-headless:
     name: e2e (headless, ${{ matrix.project }})
-    needs: [changes, frontend-and-cross-build]
-    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.frontend-and-cross-build.result == 'success' }}
+    needs: [changes, frontend-and-e2e-build, javagen-stage]
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.frontend-and-e2e-build.result == 'success' && needs.javagen-stage.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -649,10 +675,6 @@ jobs:
         project: ${{ fromJSON(needs.changes.outputs.e2e_projects) }}
     steps:
       - uses: actions/checkout@v7
-
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
 
       - uses: pnpm/action-setup@v6
         with:
@@ -671,33 +693,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Cache shared Gradle wrapper and dependencies (e2e)
-        uses: actions/cache@v6
+      - name: Download staged javagen payload
+        uses: actions/download-artifact@v8
         with:
-          path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/wrapper
-          key: gradle-modules-v1-${{ hashFiles('javagen-cli/build.gradle.kts', 'javagen-cli/gradle.lockfile', 'javagen-cli/gradle/verification-metadata.xml', 'javagen-cli/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-modules-v1-
-
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-disabled: true
-
-      - name: Stage javagen payload for real-JVM E2E
-        timeout-minutes: 15
-        run: |
-          for attempt in 1 2 3; do
-            if ./scripts/build-javagen.sh build/javagen; then
-              exit 0
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
-            echo "build-javagen failed (attempt $attempt); retrying in $((attempt * 15))s..."
-            sleep $((attempt * 15))
-          done
+          name: test-javagen-stage
+          path: .
 
       - uses: actions/setup-dotnet@v6
         with:
@@ -723,13 +723,6 @@ jobs:
       - name: Install Playwright browser (${{ matrix.project }})
         timeout-minutes: 15
         run: pnpm --dir e2e exec playwright install --with-deps ${{ matrix.project }}
-
-      - name: Ensure sqlite3 CLI (Linux)
-        run: |
-          if ! command -v sqlite3 >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends sqlite3
-          fi
 
       - name: Run headless Playwright specs
         timeout-minutes: 20
@@ -778,8 +771,8 @@ jobs:
 
   e2e-desktop-screenshot-graphical:
     name: e2e (Linux Xorg desktop screenshot)
-    needs: [changes, frontend-and-cross-build]
-    if: ${{ !cancelled() && needs.changes.outputs.xorg_screenshot == 'true' && needs.frontend-and-cross-build.result == 'success' }}
+    needs: [changes, frontend-and-e2e-build]
+    if: ${{ !cancelled() && needs.changes.outputs.xorg_screenshot == 'true' && needs.frontend-and-e2e-build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -879,3 +872,70 @@ jobs:
             exit 1
           fi
           echo "Completed $count Go fuzz targets."
+
+  test-gate:
+    name: test-gate
+    if: always()
+    needs:
+      - changes
+      - docs-guardrails
+      - javagen-stage
+      - go
+      - frontend-and-e2e-build
+      - cross-compile-nogui
+      - javagen
+      - e2e-headless
+      - e2e-desktop-screenshot-graphical
+      - fuzz
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Verify upstream job results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          DOCS_GUARDRAILS_RESULT: ${{ needs.docs-guardrails.result }}
+          JAVAGEN_STAGE_RESULT: ${{ needs.javagen-stage.result }}
+          GO_RESULT: ${{ needs.go.result }}
+          FRONTEND_AND_E2E_BUILD_RESULT: ${{ needs.frontend-and-e2e-build.result }}
+          CROSS_COMPILE_NOGUI_RESULT: ${{ needs.cross-compile-nogui.result }}
+          JAVAGEN_RESULT: ${{ needs.javagen.result }}
+          E2E_HEADLESS_RESULT: ${{ needs.e2e-headless.result }}
+          E2E_DESKTOP_SCREENSHOT_GRAPHICAL_RESULT: ${{ needs.e2e-desktop-screenshot-graphical.result }}
+          FUZZ_RESULT: ${{ needs.fuzz.result }}
+        run: |
+          set -euo pipefail
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::Upstream job 'changes' did not succeed (result: ${CHANGES_RESULT:-<empty>})."
+            exit 1
+          fi
+
+          failed=0
+          check_job() {
+            local job_name="$1"
+            local result="$2"
+            echo "${job_name}: ${result:-<empty>}"
+            case "$result" in
+              success|skipped) ;;
+              *)
+                echo "::error::Upstream job '${job_name}' did not succeed or skip (result: ${result:-<empty>})."
+                failed=1
+                ;;
+            esac
+          }
+
+          check_job "docs-guardrails" "$DOCS_GUARDRAILS_RESULT"
+          check_job "javagen-stage" "$JAVAGEN_STAGE_RESULT"
+          check_job "go" "$GO_RESULT"
+          check_job "frontend-and-e2e-build" "$FRONTEND_AND_E2E_BUILD_RESULT"
+          check_job "cross-compile-nogui" "$CROSS_COMPILE_NOGUI_RESULT"
+          check_job "javagen" "$JAVAGEN_RESULT"
+          check_job "e2e-headless" "$E2E_HEADLESS_RESULT"
+          check_job "e2e-desktop-screenshot-graphical" "$E2E_DESKTOP_SCREENSHOT_GRAPHICAL_RESULT"
+          check_job "fuzz" "$FUZZ_RESULT"
+
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+          echo "All required test workflow jobs succeeded or were skipped."

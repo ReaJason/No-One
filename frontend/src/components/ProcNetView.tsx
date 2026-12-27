@@ -68,6 +68,7 @@ import { pushToast } from '@/components/ui/toast';
 import { ToolPageHeader } from '@/components/ui/tool-page-header';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { useHistoryHydration } from '@/hooks/useHistoryHydration';
 import { useTabActiveRef } from '@/hooks/useTabActive';
 import { useVirtualTableRows } from '@/hooks/useVirtualTableRows';
 import { copyText } from '@/lib/clipboard';
@@ -584,7 +585,12 @@ export const ProcNetView: React.FC<Props> = ({
   const historySeqRef = useRef(0);
   const viewVersionRef = useRef(0);
   const historyResponsesRef = useRef<Map<string, ProcNetResponse>>(new Map());
-  const historyFetchAbortRef = useRef<AbortController | null>(null);
+  const {
+    hydrating: historyHydrating,
+    showSkeleton: showHistorySkeleton,
+    hydrate: hydrateHistory,
+    cancel: cancelHistoryHydration,
+  } = useHistoryHydration();
   const [historyResponses, setHistoryResponses] = useState<ReadonlyMap<string, ProcNetResponse>>(
     () => new Map()
   );
@@ -644,8 +650,7 @@ export const ProcNetView: React.FC<Props> = ({
 
   const applyHistoryEntry = useCallback(
     (entry: ProcNetHistoryEntry, resetUnknownFilter = true) => {
-      historyFetchAbortRef.current?.abort();
-      historyFetchAbortRef.current = null;
+      cancelHistoryHydration();
       const applyVersion = ++viewVersionRef.current;
       setSelectedHistoryId(entry.id);
       const cached = historyResponsesRef.current.get(entry.id) ?? entry.response;
@@ -657,38 +662,41 @@ export const ProcNetView: React.FC<Props> = ({
         return;
       }
       if (entry.has_response !== false && !entry.error_message) {
-        const ctrl = new AbortController();
-        historyFetchAbortRef.current = ctrl;
-        void api
-          .listSiteProcNetHistory(site.id, { entryId: entry.id }, ctrl.signal)
-          .then((res) => {
-            if (
-              historyFetchAbortRef.current !== ctrl ||
-              ctrl.signal.aborted ||
-              viewVersionRef.current !== applyVersion
-            ) {
-              return;
-            }
-            historyFetchAbortRef.current = null;
-            const fetched = res.entries?.[0];
-            if (fetched?.response) {
-              cacheHistoryResponse(entry.id, fetched.response);
-              applyResolvedHistorySnapshot(fetched, fetched.response, resetUnknownFilter);
-            } else {
-              applyResolvedHistorySnapshot(fetched ?? entry, undefined, resetUnknownFilter);
-            }
-          })
-          .catch((err) => {
-            if (historyFetchAbortRef.current !== ctrl || ctrl.signal.aborted) return;
-            historyFetchAbortRef.current = null;
-            if (err instanceof DOMException && err.name === 'AbortError') return;
-            setErrorRaw(err);
-          });
+        setErrorRaw(null);
+        hydrateHistory(
+          (signal) => api.listSiteProcNetHistory(site.id, { entryId: entry.id }, signal),
+          {
+            onSuccess: (res) => {
+              if (viewVersionRef.current !== applyVersion) {
+                return;
+              }
+              const fetched = res.entries?.[0];
+              if (fetched?.response) {
+                cacheHistoryResponse(entry.id, fetched.response);
+                applyResolvedHistorySnapshot(fetched, fetched.response, resetUnknownFilter);
+              } else {
+                applyResolvedHistorySnapshot(fetched ?? entry, undefined, resetUnknownFilter);
+              }
+            },
+            onError: (err) => {
+              if (viewVersionRef.current !== applyVersion) {
+                return;
+              }
+              setErrorRaw(err);
+            },
+          }
+        );
         return;
       }
       applyResolvedHistorySnapshot(entry, undefined, resetUnknownFilter);
     },
-    [applyResolvedHistorySnapshot, cacheHistoryResponse, site.id]
+    [
+      applyResolvedHistorySnapshot,
+      cacheHistoryResponse,
+      cancelHistoryHydration,
+      hydrateHistory,
+      site.id,
+    ]
   );
 
   const historyListAbortRef = useRef<AbortController | null>(null);
@@ -741,6 +749,7 @@ export const ProcNetView: React.FC<Props> = ({
     async (mode: ProcNetMode, silentToast = false) => {
       if (offlineCachedMode) return;
       abortRef.current?.abort();
+      cancelHistoryHydration();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
       const collectViewVersion = ++viewVersionRef.current;
@@ -810,7 +819,7 @@ export const ProcNetView: React.FC<Props> = ({
         }
       }
     },
-    [cacheHistoryResponse, loadHistory, offlineCachedMode, site.id]
+    [cacheHistoryResponse, cancelHistoryHydration, loadHistory, offlineCachedMode, site.id]
   );
 
   useEffect(() => {
@@ -820,8 +829,7 @@ export const ProcNetView: React.FC<Props> = ({
     seqRef.current++;
     versionRef.current++;
     const initialViewVersion = versionRef.current;
-    historyFetchAbortRef.current?.abort();
-    historyFetchAbortRef.current = null;
+    cancelHistoryHydration();
     historyResponsesRef.current.clear();
     setHistoryResponses(new Map());
     setHistory([]);
@@ -849,10 +857,9 @@ export const ProcNetView: React.FC<Props> = ({
       abortRef.current?.abort();
       historyListAbortRef.current?.abort();
       historyListAbortRef.current = null;
-      historyFetchAbortRef.current?.abort();
-      historyFetchAbortRef.current = null;
+      cancelHistoryHydration();
     };
-  }, [isArchived, loadHistory, offlineCachedMode, runCollect]);
+  }, [cancelHistoryHydration, isArchived, loadHistory, offlineCachedMode, runCollect]);
 
   const baseFilteredProcesses = useMemo(() => {
     const q = procQuery.trim().toLowerCase();
@@ -1849,20 +1856,30 @@ export const ProcNetView: React.FC<Props> = ({
 
       {error && (
         <div className="shrink-0">
-          <ErrorFeedbackPanel error={error} />
+          <ErrorFeedbackPanel
+            error={error}
+            onRetry={!offlineCachedMode ? () => void runCollect('all') : undefined}
+            retryDisabled={loadingMode !== null}
+            retrying={loadingMode !== null}
+            onDismiss={() => setErrorRaw(null)}
+          />
         </div>
       )}
 
-      {initialLoading ? (
-        <div
-          className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
-          data-testid="procnet-skeleton"
-        >
-          <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-2 gap-3 @[960px]:grid-cols-2 @[960px]:grid-rows-1">
-            <Skeleton className="h-full min-h-0 w-full rounded-lg" />
-            <Skeleton className="h-full min-h-0 w-full rounded-lg" />
+      {initialLoading || historyHydrating ? (
+        initialLoading || showHistorySkeleton ? (
+          <div
+            className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
+            data-testid="procnet-skeleton"
+          >
+            <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-2 gap-3 @[960px]:grid-cols-2 @[960px]:grid-rows-1">
+              <Skeleton className="h-full min-h-0 w-full rounded-lg" />
+              <Skeleton className="h-full min-h-0 w-full rounded-lg" />
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden" />
+        )
       ) : (
         <>
           {snapshotDiff && previousHistoryEntry && (

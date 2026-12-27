@@ -1,12 +1,12 @@
 package privilege
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -777,11 +777,8 @@ func (m *Manager) buildCandidates(target TargetContext, req ElevateRequest) []Ch
 		}
 	}
 	descriptors := assets.ListWindowsPrivChains()
-	sort.SliceStable(descriptors, func(i, j int) bool {
-		if descriptors[i].Priority != descriptors[j].Priority {
-			return descriptors[i].Priority > descriptors[j].Priority
-		}
-		return descriptors[i].ID < descriptors[j].ID
+	slices.SortStableFunc(descriptors, func(a, b assets.PrivChainDescriptor) int {
+		return cmp.Or(cmp.Compare(b.Priority, a.Priority), cmp.Compare(a.ID, b.ID))
 	})
 	candidates := make([]ChainCandidate, 0, len(descriptors))
 	for _, descriptor := range descriptors {

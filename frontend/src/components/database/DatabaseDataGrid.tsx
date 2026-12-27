@@ -331,6 +331,7 @@ const DatabaseGridRow = React.memo(function DatabaseGridRow({
                 <Input
                   size="sm"
                   autoFocus
+                  aria-label={t('db.cell_edit_label')}
                   value={editingDraft}
                   onChange={(e) => onEditDraftChange(e.target.value)}
                   onKeyDown={(e) => {
@@ -777,6 +778,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
         className="min-h-0 flex-1"
         viewportRef={gridViewportRef}
         viewportClassName="pb-4 pr-4"
+        scrollPaddingTop="calc(var(--sp-12) + var(--sp-2))"
       >
         <Table
           containerClassName="overflow-visible"
@@ -977,6 +979,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                             <Input
                               size="sm"
                               autoFocus
+                              aria-label={t('db.cell_edit_label')}
                               value={editingCell.draft}
                               placeholder={
                                 col.auto_increment

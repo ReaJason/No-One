@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -333,6 +334,67 @@ func checkJavaExecMCPAllowedRoots(candidate string, allowedRoots []string) error
 	return nil
 }
 
+func (s *Server) enforceJavaExecAllowedRoot(
+	ctx context.Context,
+	actor app.Actor,
+	toolName string,
+	siteID string,
+	pathKey string,
+	pathVal string,
+	allowedRoots []string,
+	requiredScope string,
+	summary string,
+	extraParams map[string]any,
+	highRisk bool,
+) *mcp.CallToolResult {
+	if pathVal == "" || len(allowedRoots) == 0 {
+		return nil
+	}
+	err := checkJavaExecMCPAllowedRoots(pathVal, allowedRoots)
+	if err == nil {
+		return nil
+	}
+	params := make(map[string]any, 1+len(extraParams))
+	params[pathKey] = pathVal
+	maps.Copy(params, extraParams)
+	s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp."+toolName, siteID, pathVal, "path_not_allowed", &store.ActivityDetails{
+		Summary:    summary,
+		TargetPath: pathVal,
+		Params:     params,
+		AuthScope:  &store.ActivityAuthScope{RequiredScope: requiredScope, AllowedRoots: allowedRoots},
+		Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
+		HighRisk:   highRisk,
+	})
+	return errToolResult(err)
+}
+
+func (s *Server) enforceNativePayloadAllowedRoots(
+	ctx context.Context,
+	actor app.Actor,
+	toolName string,
+	siteID string,
+	payloadPath string,
+	stagingPath string,
+	allowedRoots []string,
+	summaryPrefix string,
+) *mcp.CallToolResult {
+	for _, p := range []struct{ key, val string }{
+		{"payload_path", payloadPath},
+		{"staging_path", stagingPath},
+	} {
+		if denied := s.enforceJavaExecAllowedRoot(
+			ctx, actor, toolName, siteID,
+			p.key, p.val, allowedRoots,
+			app.ScopeNativeExecute,
+			summaryPrefix+" "+p.key+" denied outside allowed_roots",
+			nil, true,
+		); denied != nil {
+			return denied
+		}
+	}
+	return nil
+}
+
 func (s *Server) authorizeJavaJNABridgeInvoke(ctx context.Context, actor app.Actor, siteID, toolAct string) *mcp.CallToolResult {
 	if _, denied := s.authorizePluginTool(ctx, actor, "manage_java_jna_tool", siteID, toolAct, app.ScopeNativeExecute); denied != nil {
 		return denied
@@ -365,17 +427,8 @@ func (s *Server) javaBytecodeAndSnippetTools() []ToolSpec {
 				if denied != nil {
 					return denied, nil, nil
 				}
-				if staging != "" && len(allowedRoots) > 0 {
-					if err := checkJavaExecMCPAllowedRoots(staging, allowedRoots); err != nil {
-						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.inspect_java_code_exec", args.SiteID, staging, "path_not_allowed", &store.ActivityDetails{
-							Summary:    "MCP staging_path denied outside allowed_roots",
-							TargetPath: staging,
-							Params:     map[string]any{"staging_path": staging},
-							AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeCodeExecRead, AllowedRoots: allowedRoots},
-							Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
-						})
-						return errToolResult(err), nil, nil
-					}
+				if denied := s.enforceJavaExecAllowedRoot(ctx, actor, "inspect_java_code_exec", args.SiteID, "staging_path", staging, allowedRoots, app.ScopeCodeExecRead, "MCP staging_path denied outside allowed_roots", nil, false); denied != nil {
+					return denied, nil, nil
 				}
 				act := strings.ToLower(strings.TrimSpace(args.Action))
 				var resp any
@@ -396,13 +449,7 @@ func (s *Server) javaBytecodeAndSnippetTools() []ToolSpec {
 				default:
 					resp, err = s.app.ProbeJavaCodeExec(ctx, actor, args.SiteID, staging)
 				}
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -434,13 +481,7 @@ func (s *Server) javaBytecodeAndSnippetTools() []ToolSpec {
 					Parent:            parent,
 					TimeoutMS:         args.TimeoutMS,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -471,13 +512,7 @@ func (s *Server) javaBytecodeAndSnippetTools() []ToolSpec {
 						Parent:          parent,
 						AutoStub:        args.AutoStub,
 					})
-					if err != nil {
-						if errors.Is(err, store.ErrNotFound) {
-							return errToolResult(app.ErrAccessDenied), nil, nil
-						}
-						return errToolResult(err), nil, nil
-					}
-					return okToolResult(resp)
+					return toolResultOrErr(resp, err)
 				}
 				runInput := app.JavaSnippetRunInput{
 					Template:        args.Template,
@@ -505,13 +540,7 @@ func (s *Server) javaBytecodeAndSnippetTools() []ToolSpec {
 					}
 				}
 				resp, err := s.app.RunJavaSnippet(ctx, actor, args.SiteID, runInput)
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -529,10 +558,7 @@ func (s *Server) javaBytecodeAndSnippetTools() []ToolSpec {
 				}
 				site, err := s.app.GetSite(ctx, args.SiteID)
 				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
+					return mapToolError(err), nil, nil
 				}
 				if site.Runtime != "java" {
 					return errToolResult(&javaexec.Error{
@@ -570,13 +596,7 @@ func (s *Server) javaBytecodeAndSnippetTools() []ToolSpec {
 					ObjectHandle:  args.ObjectHandle,
 					TimeoutMS:     args.TimeoutMS,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 	}
@@ -599,18 +619,8 @@ func (s *Server) javaJARAndJNATools() []ToolSpec {
 				if denied != nil {
 					return denied, nil, nil
 				}
-				if staging != "" && len(allowedRoots) > 0 {
-					if err := checkJavaExecMCPAllowedRoots(staging, allowedRoots); err != nil {
-						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.manage_java_jna_tool", args.SiteID, staging, "path_not_allowed", &store.ActivityDetails{
-							Summary:    "MCP JNA staging_path denied outside allowed_roots",
-							TargetPath: staging,
-							Params:     map[string]any{"staging_path": staging},
-							AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeCodeExecManage, AllowedRoots: allowedRoots},
-							Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
-							HighRisk:   true,
-						})
-						return errToolResult(err), nil, nil
-					}
+				if denied := s.enforceJavaExecAllowedRoot(ctx, actor, "manage_java_jna_tool", args.SiteID, "staging_path", staging, allowedRoots, app.ScopeCodeExecManage, "MCP JNA staging_path denied outside allowed_roots", nil, true); denied != nil {
+					return denied, nil, nil
 				}
 				if strings.EqualFold(strings.TrimSpace(args.Action), "bridge_invoke") {
 					toolAct := strings.ToLower(strings.TrimSpace(args.ToolAction))
@@ -646,20 +656,12 @@ func (s *Server) javaJARAndJNATools() []ToolSpec {
 							if !pathLike {
 								continue
 							}
-							if err := checkJavaExecMCPAllowedRoots(candidate, allowedRoots); err != nil {
-								reqScope := app.ScopeNativeExecute
-								if toolAct == "status" || toolAct == "list_handles" {
-									reqScope = app.ScopeCodeExecManage
-								}
-								s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.manage_java_jna_tool", args.SiteID, candidate, "path_not_allowed", &store.ActivityDetails{
-									Summary:    "MCP JNA bridge_invoke " + key + " denied outside allowed_roots",
-									TargetPath: candidate,
-									Params:     map[string]any{key: candidate, "tool_action": toolAct},
-									AuthScope:  &store.ActivityAuthScope{RequiredScope: reqScope, AllowedRoots: allowedRoots},
-									Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
-									HighRisk:   true,
-								})
-								return errToolResult(err), nil, nil
+							reqScope := app.ScopeNativeExecute
+							if toolAct == "status" || toolAct == "list_handles" {
+								reqScope = app.ScopeCodeExecManage
+							}
+							if denied := s.enforceJavaExecAllowedRoot(ctx, actor, "manage_java_jna_tool", args.SiteID, key, candidate, allowedRoots, reqScope, "MCP JNA bridge_invoke "+key+" denied outside allowed_roots", map[string]any{"tool_action": toolAct}, true); denied != nil {
+								return denied, nil, nil
 							}
 						}
 					}
@@ -668,13 +670,7 @@ func (s *Server) javaJARAndJNATools() []ToolSpec {
 					Action: args.Action, StagingPath: staging, Force: args.Force, ToolID: args.ToolID,
 					ConsumerID: args.ConsumerID, LeaseID: args.LeaseID, ToolAction: args.ToolAction, CallArgs: args.CallArgs,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -693,31 +689,13 @@ func (s *Server) javaJARAndJNATools() []ToolSpec {
 					return denied, nil, nil
 				}
 				if libPath != "" && len(allowedRoots) > 0 && javaexec.IsSharedLibraryOrPathLike(libPath) {
-					if err := checkJavaExecMCPAllowedRoots(libPath, allowedRoots); err != nil {
-						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.invoke_java_native", args.SiteID, libPath, "path_not_allowed", &store.ActivityDetails{
-							Summary:    "MCP native library path denied outside allowed_roots",
-							TargetPath: libPath,
-							Params:     map[string]any{"library": libPath},
-							AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeNativeExecute, AllowedRoots: allowedRoots},
-							Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
-							HighRisk:   true,
-						})
-						return errToolResult(err), nil, nil
+					if denied := s.enforceJavaExecAllowedRoot(ctx, actor, "invoke_java_native", args.SiteID, "library", libPath, allowedRoots, app.ScopeNativeExecute, "MCP native library path denied outside allowed_roots", nil, true); denied != nil {
+						return denied, nil, nil
 					}
 				}
 				stagingPath := strings.TrimSpace(args.StagingPath)
-				if stagingPath != "" && len(allowedRoots) > 0 {
-					if err := checkJavaExecMCPAllowedRoots(stagingPath, allowedRoots); err != nil {
-						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.invoke_java_native", args.SiteID, stagingPath, "path_not_allowed", &store.ActivityDetails{
-							Summary:    "MCP native staging_path denied outside allowed_roots",
-							TargetPath: stagingPath,
-							Params:     map[string]any{"staging_path": stagingPath},
-							AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeNativeExecute, AllowedRoots: allowedRoots},
-							Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
-							HighRisk:   true,
-						})
-						return errToolResult(err), nil, nil
-					}
+				if denied := s.enforceJavaExecAllowedRoot(ctx, actor, "invoke_java_native", args.SiteID, "staging_path", stagingPath, allowedRoots, app.ScopeNativeExecute, "MCP native staging_path denied outside allowed_roots", nil, true); denied != nil {
+					return denied, nil, nil
 				}
 				resp, err := s.app.InvokeJavaJNANative(ctx, actor, args.SiteID, app.JavaJNANativeInput{
 					Action: args.Action, Library: args.Library, LibID: args.LibID, Symbol: args.Symbol,
@@ -727,13 +705,7 @@ func (s *Server) javaJARAndJNATools() []ToolSpec {
 					Value: args.Value, HandleID: args.HandleID, MemID: args.MemID, StrID: args.StrID, Address: args.Address,
 					Offset: args.Offset, Length: args.Length, DataB64: args.DataB64, Hex: args.Hex,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -751,18 +723,8 @@ func (s *Server) javaJARAndJNATools() []ToolSpec {
 				if denied != nil {
 					return denied, nil, nil
 				}
-				if jarPath != "" && len(allowedRoots) > 0 {
-					if err := checkJavaExecMCPAllowedRoots(jarPath, allowedRoots); err != nil {
-						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.load_java_jar", args.SiteID, jarPath, "path_not_allowed", &store.ActivityDetails{
-							Summary:    "MCP JAR path denied outside allowed_roots",
-							TargetPath: jarPath,
-							Params:     map[string]any{"path": jarPath},
-							AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeCodeExecManage, AllowedRoots: allowedRoots},
-							Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
-							HighRisk:   true,
-						})
-						return errToolResult(err), nil, nil
-					}
+				if denied := s.enforceJavaExecAllowedRoot(ctx, actor, "load_java_jar", args.SiteID, "path", jarPath, allowedRoots, app.ScopeCodeExecManage, "MCP JAR path denied outside allowed_roots", nil, true); denied != nil {
+					return denied, nil, nil
 				}
 				parent := mergeMCPParentSpec(args.Parent, args.ParentKind, args.ParentJarID, args.ParentJarIDs, args.ParentLoaderID)
 				resp, err := s.app.LoadJavaJAR(ctx, actor, args.SiteID, app.JavaJARLoadInput{
@@ -770,13 +732,7 @@ func (s *Server) javaJARAndJNATools() []ToolSpec {
 					Label: args.Label, Parent: parent, UploadID: args.UploadID, TotalBytes: args.TotalBytes,
 					SHA256: args.SHA256, ChunkB64: args.ChunkB64, TimeoutMS: args.TimeoutMS,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -796,13 +752,7 @@ func (s *Server) javaJARAndJNATools() []ToolSpec {
 					Action: args.Action, JarID: args.JarID, ClassName: args.ClassName, Method: args.Method,
 					Args: args.Args, InvokeArgs: args.InvokeArgs, TimeoutMS: args.TimeoutMS,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -819,13 +769,7 @@ func (s *Server) javaJARAndJNATools() []ToolSpec {
 					return denied, nil, nil
 				}
 				resp, err := s.app.UnloadJavaJAR(ctx, actor, args.SiteID, app.JavaJARUnloadInput{JarID: args.JarID, Force: args.Force})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -844,20 +788,8 @@ func (s *Server) javaJARAndJNATools() []ToolSpec {
 				if denied != nil {
 					return denied, nil, nil
 				}
-				for _, p := range []struct{ key, val string }{{"payload_path", payloadPath}, {"staging_path", stagingPath}} {
-					if p.val != "" && len(allowedRoots) > 0 {
-						if err := checkJavaExecMCPAllowedRoots(p.val, allowedRoots); err != nil {
-							s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.execute_native_shellcode", args.SiteID, p.val, "path_not_allowed", &store.ActivityDetails{
-								Summary:    "MCP shellcode " + p.key + " denied outside allowed_roots",
-								TargetPath: p.val,
-								Params:     map[string]any{p.key: p.val},
-								AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeNativeExecute, AllowedRoots: allowedRoots},
-								Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
-								HighRisk:   true,
-							})
-							return errToolResult(err), nil, nil
-						}
-					}
+				if denied := s.enforceNativePayloadAllowedRoots(ctx, actor, "execute_native_shellcode", args.SiteID, payloadPath, stagingPath, allowedRoots, "MCP shellcode"); denied != nil {
+					return denied, nil, nil
 				}
 				resp, err := s.app.ExecuteNativeShellcode(ctx, actor, args.SiteID, app.JavaNativeShellcodeInput{
 					PayloadB64: args.PayloadB64, PayloadHex: args.PayloadHex, PayloadPath: payloadPath,
@@ -865,13 +797,7 @@ func (s *Server) javaJARAndJNATools() []ToolSpec {
 					EntryOffset: args.EntryOffset, ArgText: args.ArgText, ExecutionMode: args.ExecutionMode,
 					ConfirmInProcess: args.ConfirmInProcess, StagingPath: stagingPath, TimeoutMS: args.TimeoutMS,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -890,32 +816,14 @@ func (s *Server) javaJARAndJNATools() []ToolSpec {
 				if denied != nil {
 					return denied, nil, nil
 				}
-				for _, p := range []struct{ key, val string }{{"payload_path", payloadPath}, {"staging_path", stagingPath}} {
-					if p.val != "" && len(allowedRoots) > 0 {
-						if err := checkJavaExecMCPAllowedRoots(p.val, allowedRoots); err != nil {
-							s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.execute_native_pe", args.SiteID, p.val, "path_not_allowed", &store.ActivityDetails{
-								Summary:    "MCP PE " + p.key + " denied outside allowed_roots",
-								TargetPath: p.val,
-								Params:     map[string]any{p.key: p.val},
-								AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeNativeExecute, AllowedRoots: allowedRoots},
-								Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
-								HighRisk:   true,
-							})
-							return errToolResult(err), nil, nil
-						}
-					}
+				if denied := s.enforceNativePayloadAllowedRoots(ctx, actor, "execute_native_pe", args.SiteID, payloadPath, stagingPath, allowedRoots, "MCP PE"); denied != nil {
+					return denied, nil, nil
 				}
 				resp, err := s.app.ExecuteNativePE(ctx, actor, args.SiteID, app.JavaNativePEInput{
 					PayloadB64: args.PayloadB64, PayloadHex: args.PayloadHex, PayloadPath: payloadPath,
 					ExportName: args.ExportName, StagingPath: stagingPath, TimeoutMS: args.TimeoutMS,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -989,26 +897,11 @@ func (s *Server) javaInstrumentAndSecretsTools() []ToolSpec {
 				if denied != nil {
 					return denied, nil, nil
 				}
-				if staging != "" && len(allowedRoots) > 0 {
-					if err := checkJavaExecMCPAllowedRoots(staging, allowedRoots); err != nil {
-						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.inspect_java_instrumentation", args.SiteID, staging, "path_not_allowed", &store.ActivityDetails{
-							Summary:    "MCP instrumentation staging_path denied outside allowed_roots",
-							TargetPath: staging,
-							Params:     map[string]any{"staging_path": staging},
-							AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeCodeExecRead, AllowedRoots: allowedRoots},
-							Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
-						})
-						return errToolResult(err), nil, nil
-					}
+				if denied := s.enforceJavaExecAllowedRoot(ctx, actor, "inspect_java_instrumentation", args.SiteID, "staging_path", staging, allowedRoots, app.ScopeCodeExecRead, "MCP instrumentation staging_path denied outside allowed_roots", nil, false); denied != nil {
+					return denied, nil, nil
 				}
 				resp, err := s.app.InspectJavaInstrumentation(ctx, actor, args.SiteID, app.JavaInstrumentStatusInput{StagingPath: staging})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -1037,18 +930,8 @@ func (s *Server) javaInstrumentAndSecretsTools() []ToolSpec {
 				if denied != nil {
 					return denied, nil, nil
 				}
-				if staging != "" && len(allowedRoots) > 0 {
-					if err := checkJavaExecMCPAllowedRoots(staging, allowedRoots); err != nil {
-						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.manage_java_instrumentation", args.SiteID, staging, "path_not_allowed", &store.ActivityDetails{
-							Summary:    "MCP instrumentation staging_path denied outside allowed_roots",
-							TargetPath: staging,
-							Params:     map[string]any{"staging_path": staging, "action": args.Action},
-							AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeCodeExecManage, AllowedRoots: allowedRoots},
-							Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
-							HighRisk:   true,
-						})
-						return errToolResult(err), nil, nil
-					}
+				if denied := s.enforceJavaExecAllowedRoot(ctx, actor, "manage_java_instrumentation", args.SiteID, "staging_path", staging, allowedRoots, app.ScopeCodeExecManage, "MCP instrumentation staging_path denied outside allowed_roots", map[string]any{"action": args.Action}, true); denied != nil {
+					return denied, nil, nil
 				}
 				resp, err := s.app.ManageJavaInstrumentation(ctx, actor, args.SiteID, app.JavaInstrumentActionInput{
 					Action:             args.Action,
@@ -1069,13 +952,7 @@ func (s *Server) javaInstrumentAndSecretsTools() []ToolSpec {
 					Force:              args.Force,
 					TimeoutMS:          args.TimeoutMS,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -1097,13 +974,7 @@ func (s *Server) javaInstrumentAndSecretsTools() []ToolSpec {
 					Filter:     args.Filter,
 					TimeoutMS:  args.TimeoutMS,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -1131,13 +1002,7 @@ func (s *Server) javaInstrumentAndSecretsTools() []ToolSpec {
 					Args:          args.Args,
 					TimeoutMS:     args.TimeoutMS,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 		newToolSpec(
@@ -1165,13 +1030,7 @@ func (s *Server) javaInstrumentAndSecretsTools() []ToolSpec {
 					Args:          args.Args,
 					TimeoutMS:     args.TimeoutMS,
 				})
-				if err != nil {
-					if errors.Is(err, store.ErrNotFound) {
-						return errToolResult(app.ErrAccessDenied), nil, nil
-					}
-					return errToolResult(err), nil, nil
-				}
-				return okToolResult(resp)
+				return toolResultOrErr(resp, err)
 			},
 		),
 	}

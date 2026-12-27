@@ -30,6 +30,7 @@ import { PluginActionHistoryList } from '@/components/plugins/PluginActionHistor
 import { PluginExecutionResultCard } from '@/components/plugins/PluginExecutionResultCard';
 import { PluginLiveRunStatus, PluginRunLogPanel } from '@/components/plugins/PluginRunLogPanel';
 import { PluginSchemaForm } from '@/components/plugins/PluginSchemaForm';
+import { ScriptPluginParamEditor } from '@/components/plugins/ScriptPluginParamEditor';
 import {
   EXTENSION_PLUGIN_META,
   SHIRO_KEY_FALLBACK_SCHEMA,
@@ -57,7 +58,6 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog,
   DialogContent,
@@ -75,8 +75,11 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
+import { UnsavedChangesDialog } from '@/components/ui/unsaved-changes-dialog';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useDelayedAction, useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { useDirtyCloseGuard } from '@/hooks/useDirtyCloseGuard';
+import { usePendingAction } from '@/hooks/usePendingAction';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
 import {
@@ -90,7 +93,10 @@ import {
   exportScriptedPluginsJson,
   notifyScriptedPluginsChanged,
   parseScriptedPluginsImportJson,
+  pluginArgsSchemaToDrafts,
+  serializeScriptPluginParamDrafts,
   type JavaScriptedPlugin,
+  type ScriptPluginParamDraft,
 } from '@/lib/javaRecipes';
 import { saveFileWithPicker } from '@/lib/saveFile';
 import { formatLocalDateTime } from '@/lib/time';
@@ -99,24 +105,12 @@ import type {
   JavaExecEnvelope,
   JavaSnippetRunData,
   PluginActionHistoryEntry,
-  PluginArgType,
   PluginExecResponse,
   Site,
   SitePluginsResponse,
 } from '@/types';
 
 const SCRIPTED_PLUGIN_PREFIX = 'script:';
-
-interface EditScriptParamDraft {
-  key: string;
-  label: string;
-  type: PluginArgType;
-  defaultValue: string;
-  options: string;
-  placeholder?: string;
-  description?: string;
-  required: boolean;
-}
 
 interface Props {
   site: Site;
@@ -201,7 +195,7 @@ export const PluginsView: React.FC<Props> = ({
   const [editScriptParentLoaderId, setEditScriptParentLoaderId] = useState('');
   const [editScriptParentJarIds, setEditScriptParentJarIds] = useState('');
   const [editScriptTargetRelease, setEditScriptTargetRelease] = useState('auto');
-  const [editScriptParams, setEditScriptParams] = useState<EditScriptParamDraft[]>([]);
+  const [editScriptParams, setEditScriptParams] = useState<ScriptPluginParamDraft[]>([]);
   const [editScriptError, setEditScriptError] = useState('');
   const scriptImportInputRef = useRef<HTMLInputElement | null>(null);
   const [shiroAction, setShiroAction] = useState<'show' | 'set'>('show');
@@ -220,6 +214,45 @@ export const PluginsView: React.FC<Props> = ({
   const [customPayloadB64, setCustomPayloadB64] = useState('');
   const [customPayloadBytes, setCustomPayloadBytes] = useState(0);
   const [loadCustomError, setLoadCustomError] = useState('');
+  const [editScriptInitialSnapshot, setEditScriptInitialSnapshot] = useState('');
+  const loadedPluginsSiteIdRef = useRef<string>('');
+  const saveScriptedAction = usePendingAction();
+  const deleteScriptedAction = usePendingAction();
+
+  const currentEditScriptSnapshot = useMemo(
+    () =>
+      editScriptedTarget
+        ? JSON.stringify({
+            name: editScriptName,
+            description: editScriptDesc,
+            method: editScriptMethod,
+            source: editScriptSource,
+            parentKind: editScriptParentKind,
+            parentLoaderId: editScriptParentLoaderId,
+            parentJarIds: editScriptParentJarIds,
+            targetRelease: editScriptTargetRelease,
+            params: editScriptParams,
+          })
+        : '',
+    [
+      editScriptDesc,
+      editScriptMethod,
+      editScriptName,
+      editScriptParams,
+      editScriptParentJarIds,
+      editScriptParentKind,
+      editScriptParentLoaderId,
+      editScriptSource,
+      editScriptTargetRelease,
+      editScriptedTarget,
+    ]
+  );
+
+  const editScriptedCloseGuard = useDirtyCloseGuard({
+    isDirty: Boolean(editScriptedTarget) && currentEditScriptSnapshot !== editScriptInitialSnapshot,
+    busy: saveScriptedAction.pending,
+    onClose: () => setEditScriptedTarget(null),
+  });
 
   const loadPluginsCache = useCallback(
     async (signal?: AbortSignal) => {
@@ -236,7 +269,10 @@ export const PluginsView: React.FC<Props> = ({
           setData(null);
           setCachedSnapshotAt('');
         }
-      } catch {
+      } catch (err) {
+        if (offlineCachedMode && !signal?.aborted) {
+          throw err;
+        }
         // non-blocking cache fetch
       }
     },
@@ -254,11 +290,19 @@ export const PluginsView: React.FC<Props> = ({
       listAbortRef.current = ctrl;
       if (offlineCachedMode) {
         if (showSpinner) setLoading(true);
-        await loadPluginsCache(ctrl.signal);
-        if (listAbortRef.current !== ctrl || ctrl.signal.aborted) return;
-        listAbortRef.current = null;
-        setErrorRaw(null);
-        setLoading(false);
+        try {
+          await loadPluginsCache(ctrl.signal);
+          if (listAbortRef.current !== ctrl || ctrl.signal.aborted) return;
+          setErrorRaw(null);
+        } catch (err) {
+          if (listAbortRef.current !== ctrl || ctrl.signal.aborted) return;
+          setErrorRaw(err);
+        } finally {
+          if (listAbortRef.current === ctrl) {
+            listAbortRef.current = null;
+            setLoading(false);
+          }
+        }
         return;
       }
       if (showSpinner) setLoading(true);
@@ -306,14 +350,23 @@ export const PluginsView: React.FC<Props> = ({
     setShiroFormNonce(0);
     setPendingShiroSetPayload(null);
     setErrorRaw(null);
-    void loadPlugins(true);
     return () => {
       execAbortRef.current?.abort();
       execAbortRef.current = null;
       listAbortRef.current?.abort();
       listAbortRef.current = null;
     };
-  }, [loadPlugins]);
+  }, [site.id]);
+
+  useEffect(() => {
+    const switchedSite = loadedPluginsSiteIdRef.current !== site.id;
+    loadedPluginsSiteIdRef.current = site.id;
+    void loadPlugins(switchedSite);
+    return () => {
+      listAbortRef.current?.abort();
+      listAbortRef.current = null;
+    };
+  }, [loadPlugins, site.id]);
 
   const isJavaSite = site.runtime === 'java';
 
@@ -797,33 +850,33 @@ export const PluginsView: React.FC<Props> = ({
   }
 
   function openEditScriptedModal(item: JavaScriptedPlugin) {
+    const parentState = extractUiParentStateFromSpec(item.parent_spec);
+    const nextParentJarIds = parentState.jarIds.join(', ');
+    const nextTargetRelease =
+      item.target_release && item.target_release > 0 ? String(item.target_release) : 'auto';
+    const nextParams = pluginArgsSchemaToDrafts(item.args_schema);
     setEditScriptedTarget(item);
     setEditScriptName(item.name);
     setEditScriptDesc(item.description);
     setEditScriptMethod(item.method ?? '');
     setEditScriptSource(item.source);
-    const parentState = extractUiParentStateFromSpec(item.parent_spec);
     setEditScriptParentKind(parentState.mode);
     setEditScriptParentLoaderId(parentState.loaderId);
-    setEditScriptParentJarIds(parentState.jarIds.join(', '));
-    setEditScriptTargetRelease(
-      item.target_release && item.target_release > 0 ? String(item.target_release) : 'auto'
-    );
-    setEditScriptParams(
-      item.args_schema.map((arg) => ({
-        key: arg.key,
-        label: arg.label,
-        type: arg.type,
-        defaultValue: arg.default ?? '',
-        options: (arg.options ?? [])
-          .map((opt) => (typeof opt === 'string' ? opt : opt.value))
-          .map((val) => val.trim())
-          .filter((val) => val.length > 0)
-          .join(', '),
-        placeholder: arg.placeholder,
-        description: arg.description,
-        required: Boolean(arg.required),
-      }))
+    setEditScriptParentJarIds(nextParentJarIds);
+    setEditScriptTargetRelease(nextTargetRelease);
+    setEditScriptParams(nextParams);
+    setEditScriptInitialSnapshot(
+      JSON.stringify({
+        name: item.name,
+        description: item.description,
+        method: item.method ?? '',
+        source: item.source,
+        parentKind: parentState.mode,
+        parentLoaderId: parentState.loaderId,
+        parentJarIds: nextParentJarIds,
+        targetRelease: nextTargetRelease,
+        params: nextParams,
+      })
     );
     setEditScriptError('');
   }
@@ -851,65 +904,51 @@ export const PluginsView: React.FC<Props> = ({
     }
     const targetRel =
       editScriptTargetRelease === 'auto' ? 0 : Number.parseInt(editScriptTargetRelease, 10) || 0;
-    try {
-      const res = await api.updateJavaScriptedPlugin(editScriptedTarget.id, {
-        name: trimmedName,
-        description: editScriptDesc.trim(),
-        source: editScriptSource,
-        method: editScriptMethod.trim() || undefined,
-        parent_spec: parentBuild.spec,
-        target_release: targetRel > 0 ? targetRel : 0,
-        args_schema: editScriptParams
-          .filter((row) => row.key.trim().length > 0)
-          .map((row) => {
-            const parsedOptions =
-              row.type === 'select'
-                ? row.options
-                    .split(',')
-                    .map((opt) => opt.trim())
-                    .filter((opt) => opt.length > 0)
-                : undefined;
-            return {
-              key: row.key.trim(),
-              label: row.label.trim() || row.key.trim(),
-              type: row.type,
-              default: row.defaultValue.trim() || undefined,
-              required: row.required || undefined,
-              placeholder: row.placeholder?.trim() || undefined,
-              description: row.description?.trim() || undefined,
-              ...(parsedOptions && parsedOptions.length > 0 ? { options: parsedOptions } : {}),
-            };
-          }),
-      });
-      await refreshScriptedPlugins();
-      notifyScriptedPluginsChanged();
-      setEditScriptedTarget(null);
-      pushToast(t('je.script_plugin_saved_toast', { name: res.plugin.name }), 'success', 2400);
-    } catch (err) {
-      setEditScriptError(formatErrorHint(err));
-    }
+    const targetId = editScriptedTarget.id;
+    const parentSpec = parentBuild.spec;
+    await saveScriptedAction.run(async () => {
+      try {
+        const res = await api.updateJavaScriptedPlugin(targetId, {
+          name: trimmedName,
+          description: editScriptDesc.trim(),
+          source: editScriptSource,
+          method: editScriptMethod.trim() || undefined,
+          parent_spec: parentSpec,
+          target_release: targetRel > 0 ? targetRel : 0,
+          args_schema: serializeScriptPluginParamDrafts(editScriptParams),
+        });
+        await refreshScriptedPlugins();
+        notifyScriptedPluginsChanged();
+        setEditScriptedTarget(null);
+        pushToast(t('je.script_plugin_saved_toast', { name: res.plugin.name }), 'success', 2400);
+      } catch (err) {
+        setEditScriptError(formatErrorHint(err));
+      }
+    });
   }
 
   async function handleConfirmDeleteScripted() {
     if (!deleteScriptedTarget) return;
     const removed = deleteScriptedTarget;
-    try {
-      await api.deleteJavaScriptedPlugin(removed.id);
-      const next = await api.syncAndListJavaScriptedPlugins();
-      setScriptedPlugins(next);
-      notifyScriptedPluginsChanged();
-      if (selectedPluginId === `${SCRIPTED_PLUGIN_PREFIX}${removed.id}`) {
-        setSelectedPluginId(
-          next.length > 0
-            ? `${SCRIPTED_PLUGIN_PREFIX}${next[0].id}`
-            : (extensionPlugins[0]?.plugin_id ?? customPlugins[0]?.pluginId ?? null)
-        );
+    await deleteScriptedAction.run(async () => {
+      try {
+        await api.deleteJavaScriptedPlugin(removed.id);
+        const next = await api.syncAndListJavaScriptedPlugins();
+        setScriptedPlugins(next);
+        notifyScriptedPluginsChanged();
+        if (selectedPluginId === `${SCRIPTED_PLUGIN_PREFIX}${removed.id}`) {
+          setSelectedPluginId(
+            next.length > 0
+              ? `${SCRIPTED_PLUGIN_PREFIX}${next[0].id}`
+              : (extensionPlugins[0]?.plugin_id ?? customPlugins[0]?.pluginId ?? null)
+          );
+        }
+        setDeleteScriptedTarget(null);
+        pushToast(t('plugins.ext_scripted_deleted_toast', { name: removed.name }), 'info', 2200);
+      } catch (err) {
+        pushToast(formatErrorHint(err), 'error', 3200);
       }
-      setDeleteScriptedTarget(null);
-      pushToast(t('plugins.ext_scripted_deleted_toast', { name: removed.name }), 'info', 2200);
-    } catch (err) {
-      pushToast(formatErrorHint(err), 'error', 3200);
-    }
+    });
   }
 
   async function handleExportScriptedPlugins() {
@@ -1428,7 +1467,16 @@ export const PluginsView: React.FC<Props> = ({
             </Alert>
           )}
 
-          {error && data && <ErrorFeedbackPanel error={error} compact />}
+          {error && data && (
+            <ErrorFeedbackPanel
+              error={error}
+              compact
+              onRetry={!offlineCachedMode ? () => void loadPlugins(true) : undefined}
+              retryDisabled={loading || Boolean(busyKey)}
+              retrying={loading}
+              onDismiss={() => setErrorRaw(null)}
+            />
+          )}
 
           {offlineCachedMode && cachedSnapshotAt && (
             <Alert
@@ -2469,9 +2517,7 @@ export const PluginsView: React.FC<Props> = ({
       {/* Edit Scripted Plugin Dialog */}
       <Dialog
         open={Boolean(editScriptedTarget)}
-        onOpenChange={(open) => {
-          if (!open) setEditScriptedTarget(null);
-        }}
+        onOpenChange={editScriptedCloseGuard.handleOpenChange}
       >
         <DialogContent className="sm:max-w-2xl" data-testid="plugins-edit-scripted-dialog">
           <DialogHeader>
@@ -2628,158 +2674,32 @@ export const PluginsView: React.FC<Props> = ({
               </Field>
             </FieldGroup>
 
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-foreground">
-                  {t('je.script_plugin_params_title')}
-                </span>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  onClick={() =>
-                    setEditScriptParams((prev) => [
-                      ...prev,
-                      {
-                        key: '',
-                        label: '',
-                        type: 'string',
-                        defaultValue: '',
-                        options: '',
-                        required: false,
-                      },
-                    ])
-                  }
-                >
-                  <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />
-                  <span>{t('je.script_plugin_add_param')}</span>
-                </Button>
-              </div>
-              {editScriptParams.length > 0 && (
-                <ScrollArea
-                  variant="compact"
-                  className="max-h-44 rounded-md border border-border/70"
-                  viewportClassName="flex flex-col gap-2 p-2"
-                >
-                  {editScriptParams.map((row, idx) => (
-                    <div
-                      key={idx}
-                      className="grid grid-cols-1 gap-2 rounded-md border border-border/60 bg-background p-2 sm:grid-cols-[1fr_1fr_104px_1fr_auto_auto]"
-                    >
-                      <Input
-                        size="sm"
-                        className="font-mono"
-                        aria-label={t('je.script_plugin_param_key')}
-                        placeholder={t('je.script_plugin_param_key')}
-                        value={row.key}
-                        onChange={(e) => {
-                          const next = editScriptParams.slice();
-                          next[idx] = { ...row, key: e.target.value };
-                          setEditScriptParams(next);
-                        }}
-                      />
-                      <Input
-                        size="sm"
-                        aria-label={t('je.script_plugin_param_label')}
-                        placeholder={t('je.script_plugin_param_label')}
-                        value={row.label}
-                        onChange={(e) => {
-                          const next = editScriptParams.slice();
-                          next[idx] = { ...row, label: e.target.value };
-                          setEditScriptParams(next);
-                        }}
-                      />
-                      <NativeSelect
-                        size="sm"
-                        aria-label={t('je.script_plugin_param_type')}
-                        value={row.type}
-                        onChange={(e) => {
-                          const next = editScriptParams.slice();
-                          next[idx] = { ...row, type: e.target.value as PluginArgType };
-                          setEditScriptParams(next);
-                        }}
-                      >
-                        <NativeSelectOption value="string">
-                          {t('je.script_param_type_string')}
-                        </NativeSelectOption>
-                        <NativeSelectOption value="textarea">
-                          {t('je.script_param_type_textarea')}
-                        </NativeSelectOption>
-                        <NativeSelectOption value="number">
-                          {t('je.script_param_type_number')}
-                        </NativeSelectOption>
-                        <NativeSelectOption value="boolean">
-                          {t('je.script_param_type_boolean')}
-                        </NativeSelectOption>
-                        <NativeSelectOption value="select">
-                          {t('je.script_param_type_select')}
-                        </NativeSelectOption>
-                      </NativeSelect>
-                      <Input
-                        size="sm"
-                        className="font-mono"
-                        aria-label={t('je.script_plugin_param_default')}
-                        placeholder={t('je.script_plugin_param_default')}
-                        value={row.defaultValue}
-                        onChange={(e) => {
-                          const next = editScriptParams.slice();
-                          next[idx] = { ...row, defaultValue: e.target.value };
-                          setEditScriptParams(next);
-                        }}
-                      />
-                      <label className="flex items-center gap-1 px-1 text-2xs text-foreground">
-                        <Checkbox
-                          checked={row.required}
-                          onCheckedChange={(checked) => {
-                            const next = editScriptParams.slice();
-                            next[idx] = { ...row, required: checked };
-                            setEditScriptParams(next);
-                          }}
-                        />
-                        <span>{t('je.script_plugin_param_required')}</span>
-                      </label>
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={t('je.script_plugin_param_remove')}
-                        onClick={() =>
-                          setEditScriptParams(editScriptParams.filter((_, i) => i !== idx))
-                        }
-                      >
-                        <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
-                      </Button>
-                      {row.type === 'select' && (
-                        <Input
-                          size="sm"
-                          className="font-mono sm:col-span-full"
-                          aria-label={t('je.script_plugin_param_options')}
-                          placeholder={t('je.script_plugin_param_options')}
-                          data-testid={`plugins-edit-script-param-options-${idx}`}
-                          value={row.options}
-                          onChange={(e) => {
-                            const next = editScriptParams.slice();
-                            next[idx] = { ...row, options: e.target.value };
-                            setEditScriptParams(next);
-                          }}
-                        />
-                      )}
-                    </div>
-                  ))}
-                </ScrollArea>
-              )}
-            </div>
+            <ScriptPluginParamEditor
+              params={editScriptParams}
+              onChange={setEditScriptParams}
+              scrollAreaClassName="max-h-44"
+              testIds={{
+                optionsPrefix: 'plugins-edit-script-param-options',
+              }}
+            />
 
             <DialogFooter>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => setEditScriptedTarget(null)}
+                disabled={saveScriptedAction.pending}
+                onClick={editScriptedCloseGuard.requestClose}
               >
                 {t('common.cancel')}
               </Button>
-              <Button type="submit" size="sm" data-testid="plugins-edit-scripted-submit">
+              <Button
+                type="submit"
+                size="sm"
+                disabled={saveScriptedAction.pending}
+                data-testid="plugins-edit-scripted-submit"
+              >
+                {saveScriptedAction.showSpinner && <Spinner data-icon="inline-start" />}
                 {t('common.save')}
               </Button>
             </DialogFooter>
@@ -2787,11 +2707,20 @@ export const PluginsView: React.FC<Props> = ({
         </DialogContent>
       </Dialog>
 
+      <UnsavedChangesDialog
+        open={editScriptedCloseGuard.confirmOpen}
+        onOpenChange={editScriptedCloseGuard.setConfirmOpen}
+        onConfirmDiscard={editScriptedCloseGuard.confirmDiscard}
+        contentTestId="plugins-edit-scripted-unsaved-modal"
+        keepTestId="plugins-edit-scripted-unsaved-keep-btn"
+        discardTestId="plugins-edit-scripted-unsaved-discard-btn"
+      />
+
       {/* Delete Scripted Plugin Confirmation */}
       <AlertDialog
         open={Boolean(deleteScriptedTarget)}
         onOpenChange={(open) => {
-          if (!open) setDeleteScriptedTarget(null);
+          if (!open && !deleteScriptedAction.pending) setDeleteScriptedTarget(null);
         }}
       >
         <AlertDialogContent data-testid="plugins-delete-scripted-dialog">
@@ -2804,14 +2733,19 @@ export const PluginsView: React.FC<Props> = ({
             <AlertDialogDescription>{t('plugins.ext_scripted_delete_desc')}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel onClick={() => setDeleteScriptedTarget(null)}>
+            <AlertDialogCancel
+              disabled={deleteScriptedAction.pending}
+              onClick={() => setDeleteScriptedTarget(null)}
+            >
               {t('common.cancel')}
             </AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
+              disabled={deleteScriptedAction.pending}
               data-testid="plugins-confirm-delete-scripted-btn"
-              onClick={handleConfirmDeleteScripted}
+              onClick={() => void handleConfirmDeleteScripted()}
             >
+              {deleteScriptedAction.showSpinner && <Spinner data-icon="inline-start" />}
               {t('plugins.ext_scripted_delete')}
             </AlertDialogAction>
           </AlertDialogFooter>

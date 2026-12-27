@@ -1250,9 +1250,9 @@ func assertJavaMatrixContainerComponents(
 			URLPattern:    spec.urlPattern,
 			TrafficMatch:  &javagen.TrafficMatch{Mode: "header", Name: javaMatrixGateHeader, Value: disposableGate},
 		}
-		gen, gerr := env.svc.GenerateScriptWithTrafficProfile(ctx, app.AdminActor(), disposableSite.ID, "", &opts, nil)
+		gen, gerr := env.svc.GenerateScriptWithRequest(ctx, app.AdminActor(), disposableSite.ID, app.GenerateScriptRequest{JavaOptions: &opts})
 		if gerr != nil {
-			t.Fatalf("GenerateScript(disposable-%s): %v", spec.compName, gerr)
+			t.Fatalf("GenerateScriptWithRequest(disposable-%s): %v", spec.compName, gerr)
 		}
 		ctr.triggerInjectorFile(t, ctx, javaMatrixInjectFilename("disposable-"+spec.compName), gen.Content)
 

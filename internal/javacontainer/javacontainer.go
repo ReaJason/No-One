@@ -2,13 +2,13 @@ package javacontainer
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
-	"sort"
 	"strings"
 
 	"noone/internal/comm/ntlv"
@@ -566,29 +566,18 @@ func AnalyzeAndSummarize(raw *SnapshotResponse) *SnapshotResponse {
 		}
 	}
 
-	sort.Slice(raw.Contexts, func(i, j int) bool {
-		return raw.Contexts[i].Path < raw.Contexts[j].Path
+	slices.SortFunc(raw.Contexts, func(a, b ContextInfo) int {
+		return cmp.Compare(a.Path, b.Path)
 	})
-	sort.Slice(raw.Components, func(i, j int) bool {
-		a, b := raw.Components[i], raw.Components[j]
-		sa, sb := scopeSortRank(a.Scope), scopeSortRank(b.Scope)
-		if sa != sb {
-			return sa < sb
-		}
-		if a.ContextPath != b.ContextPath {
-			return a.ContextPath < b.ContextPath
-		}
-		ra, rb := typeSortRank(a.Type), typeSortRank(b.Type)
-		if ra != rb {
-			return ra < rb
-		}
-		if a.Order != b.Order {
-			return a.Order < b.Order
-		}
-		if a.Name != b.Name {
-			return a.Name < b.Name
-		}
-		return a.ClassName < b.ClassName
+	slices.SortFunc(raw.Components, func(a, b ComponentEntry) int {
+		return cmp.Or(
+			cmp.Compare(scopeSortRank(a.Scope), scopeSortRank(b.Scope)),
+			cmp.Compare(a.ContextPath, b.ContextPath),
+			cmp.Compare(typeSortRank(a.Type), typeSortRank(b.Type)),
+			cmp.Compare(a.Order, b.Order),
+			cmp.Compare(a.Name, b.Name),
+			cmp.Compare(a.ClassName, b.ClassName),
+		)
 	})
 
 	// Deduplicate any identical IDs after multi-layer sort.

@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -52,20 +53,19 @@ func newSiteWithLocalNNEPServer(
 			req["payload"] = payload
 		}
 		if args, ok := request["args"].(map[string]any); ok {
-			legacyArgs := make(map[string][]byte, len(args))
-			for key, value := range args {
-				legacyArgs[key] = []byte(ntlv.ScalarString(value))
-			}
-			req["args"], _ = ntlv.EncodeLegacyMap(legacyArgs)
+			req["args"], _ = ntlv.EncodeMap(args)
 		}
 		respKV, err := handler(envelope.DerivedKeys{}, envelope.Header{}, req)
 		if err != nil {
 			return map[string]any{"status": "error", "error": err.Error()}
 		}
-		resp := ntlv.LegacyArgs(respKV)
+		resp := make(map[string]any, len(respKV))
+		for key, value := range respKV {
+			resp[key] = value
+		}
 		if result, ok := respKV["result"]; ok {
-			if kv, decodeErr := ntlv.DecodeLegacyMap(result); decodeErr == nil {
-				resp["data"] = ntlv.LegacyArgs(kv)
+			if decoded, decodeErr := ntlv.DecodeMap(result); decodeErr == nil {
+				resp["data"] = decoded
 			}
 		}
 		return resp
@@ -157,10 +157,10 @@ func TestPluginAPILifecycleAndArchivedGuard(t *testing.T) {
 				}, nil
 			}
 			p.hits++
-			args, _ := ntlv.DecodeLegacyMap(req["args"])
-			resBytes, _ := ntlv.EncodeLegacyMap(map[string][]byte{
+			args, _ := ntlv.DecodeMap(req["args"])
+			resBytes, _ := ntlv.EncodeMap(map[string]any{
 				"ok":   []byte("1"),
-				"echo": args["msg"],
+				"echo": []byte(ntlv.ScalarString(args["msg"])),
 			})
 			return map[string][]byte{
 				"status":      []byte("ok"),
@@ -786,13 +786,7 @@ func TestPluginCategoriesAndBuiltinExecHistory(t *testing.T) {
 		phases = append(phases, entry.Phase)
 	}
 	for _, want := range []string{"prepare", "dispatch", "response", "complete"} {
-		found := false
-		for _, phase := range phases {
-			if phase == want {
-				found = true
-				break
-			}
-		}
+		found := slices.Contains(phases, want)
 		if !found {
 			t.Fatalf("run log missing phase %q: %v", want, phases)
 		}

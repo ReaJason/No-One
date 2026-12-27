@@ -154,28 +154,26 @@ func TestFrontendMonotonicNestingAndFieldDescribedBy(t *testing.T) {
 		t.Errorf("Field proximity ratio violation: gap_intra=%dpx, gap_inter=%dpx (need gap_inter >= 3 * gap_intra)", intraStep*4, interStep*4)
 	}
 
-	for _, sym := range []string{"FieldContext", "useFieldDescribedBy", "registerDescription", "registerError"} {
+	for _, sym := range []string{"FieldContext", "useFieldDescribedBy", "useFieldControl", "registerLabel", "registerControl", "registerDescription", "registerError"} {
 		if !strings.Contains(fieldSrc, sym) {
-			t.Errorf("frontend/src/components/ui/field.tsx missing semantic aria-describedby symbol %q", sym)
+			t.Errorf("frontend/src/components/ui/field.tsx missing semantic field association symbol %q", sym)
 		}
 	}
 
-	// 2. Verify all core form control primitives wire useFieldDescribedBy / aria-describedby.
+	// 2. Verify all core form control primitives wire useFieldControl / aria-describedby.
 	controlFiles := []struct {
 		file     string
-		required string
+		required []string
 	}{
-		{"input.tsx", "useFieldDescribedBy"},
-		{"textarea.tsx", "useFieldDescribedBy"},
-		{"native-select.tsx", "useFieldDescribedBy"},
-		{"select.tsx", "useFieldDescribedBy"},
-		{"slider.tsx", "useFieldDescribedBy"},
-		{"toggle-group.tsx", "useFieldDescribedBy"},
-		{"checkbox.tsx", "useFieldDescribedBy"},
-		{"switch.tsx", "useFieldDescribedBy"},
-		{"combobox.tsx", "useFieldDescribedBy"},
-		{"segmented-control.tsx", "useFieldDescribedBy"},
-		{"radio-group.tsx", "aria-describedby"},
+		{"input.tsx", []string{"useFieldControl", "aria-describedby"}},
+		{"textarea.tsx", []string{"useFieldControl", "aria-describedby"}},
+		{"native-select.tsx", []string{"useFieldControl", "aria-describedby"}},
+		{"slider.tsx", []string{"useFieldControl", "aria-describedby"}},
+		{"checkbox.tsx", []string{"useFieldControl", "aria-describedby"}},
+		{"switch.tsx", []string{"useFieldControl", "aria-describedby"}},
+		{"combobox.tsx", []string{"useFieldControl", "aria-describedby"}},
+		{"segmented-control.tsx", []string{"useFieldControl", "aria-describedby"}},
+		{"radio-group.tsx", []string{"useFieldControl", "aria-describedby"}},
 	}
 	for _, tc := range controlFiles {
 		p := filepath.Join(root, "frontend", "src", "components", "ui", tc.file)
@@ -183,8 +181,10 @@ func TestFrontendMonotonicNestingAndFieldDescribedBy(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", p, err)
 		}
-		if !strings.Contains(string(raw), tc.required) {
-			t.Errorf("frontend/src/components/ui/%s must wire %s", tc.file, tc.required)
+		for _, req := range tc.required {
+			if !strings.Contains(string(raw), req) {
+				t.Errorf("frontend/src/components/ui/%s must wire %s", tc.file, req)
+			}
 		}
 	}
 
@@ -463,8 +463,6 @@ func TestFrontendThinOverlayScrollbarGuardrail(t *testing.T) {
 		"frontend/src/components/ui/table.tsx":                   true,
 		"frontend/src/components/ui/combobox.tsx":                true,
 		"frontend/src/components/ui/dropdown-menu.tsx":           true,
-		"frontend/src/components/ui/select.tsx":                  true,
-		"frontend/src/components/ui/context-menu.tsx":            true,
 		"frontend/src/components/ui/sidebar.tsx":                 true,
 		"frontend/src/components/ui/textarea.tsx":                true,
 		"frontend/src/components/database/DatabaseSqlEditor.tsx": true,
@@ -635,11 +633,9 @@ func TestFrontendControlScaleConsistencyGuardrail(t *testing.T) {
 		{"tabs.tsx", []string{"size: 'sm'", "h-6 px-2 text-2xs"}},
 		{"button.tsx", []string{"size: 'sm'", "size = 'sm'"}},
 		{"toggle.tsx", []string{"size: 'sm'", "size = 'sm'"}},
-		{"toggle-group.tsx", []string{"size: 'sm'", "size = 'sm'"}},
 		{"input.tsx", []string{"size = 'sm'"}},
 		{"input-group.tsx", []string{"size = 'sm'"}},
 		{"native-select.tsx", []string{"size = 'sm'"}},
-		{"select.tsx", []string{"size = 'sm'"}},
 		{"combobox.tsx", []string{"size = 'sm'"}},
 	}
 	for _, tc := range primitiveChecks {

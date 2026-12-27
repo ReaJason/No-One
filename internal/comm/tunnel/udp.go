@@ -100,7 +100,7 @@ func (m *Manager) DialUDP(ctx context.Context, hopSiteID string, family uint8, i
 	dialCtx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 
-	muxSess, carrierMode, err := m.ensureHopMuxSession(dialCtx, hop, policy, settings.AutoUpgradeSiteProxy, false, connectTimeout)
+	muxSess, carrierMode, err := m.ensureHopMuxSession(dialCtx, hs, hop, policy, settings.AutoUpgradeSiteProxy, false, connectTimeout)
 	if err != nil {
 		releaseSlots()
 		return fail(ErrorFromMuxReset(err))

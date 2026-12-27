@@ -318,7 +318,7 @@ func (s *Store) seedBuiltinCapabilities() error {
 }
 
 func (s *Store) ListCapabilities(ctx context.Context) ([]CapabilityRegistryEntry, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT plugin_id, version, risk_level, execution_mode, required_capabilities, supported_runtimes, ai_tool_schema_json
 		 FROM capability_registry ORDER BY execution_mode ASC, plugin_id ASC, version ASC`,
 	)
@@ -506,7 +506,7 @@ func (s *Store) ListCausalAuditLogs(ctx context.Context, limit int) ([]CausalAud
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT seq_id, id, trace_id, created_at, stage, actor_type, client_id, action, target_site_id, target_path, decision, result_code, envelope_sha256, details_json, prev_hash, curr_hash
 		 FROM causal_audit_logs ORDER BY seq_id ASC LIMIT ?`, limit,
 	)
@@ -531,7 +531,7 @@ func (s *Store) ListCausalAuditLogs(ctx context.Context, limit int) ([]CausalAud
 
 // VerifyCausalAuditChain verifies every prev_hash link and curr_hash digest in seq_id order.
 func (s *Store) VerifyCausalAuditChain(ctx context.Context) (int, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT seq_id, id, trace_id, created_at, stage, actor_type, client_id, action, target_site_id, target_path, decision, result_code, envelope_sha256, details_json, prev_hash, curr_hash
 		 FROM causal_audit_logs ORDER BY seq_id ASC`,
 	)

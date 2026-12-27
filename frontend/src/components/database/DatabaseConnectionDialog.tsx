@@ -568,6 +568,12 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     };
     const hasPoolLocator = Object.values(nextPoolLocator).some((v) => v !== undefined);
 
+    const {
+      oracle_address_mode: _legacyOracleAddressMode,
+      oracle_login_mode: _legacyOracleLoginMode,
+      ...baseJava
+    } = base?.java ?? {};
+
     const nextJava =
       site.runtime === 'java' ||
       javaBorrowFromPool ||
@@ -577,13 +583,11 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
       Boolean(base?.java?.driver_class) ||
       Boolean(base?.java?.driver_libs?.length)
         ? {
-            ...base?.java,
+            ...baseJava,
             driver_class: javaDriverClass.trim() || undefined,
             driver_libs: libs.length > 0 ? libs : undefined,
             borrow_from_pool: javaBorrowFromPool || undefined,
             pool_locator: hasPoolLocator ? nextPoolLocator : undefined,
-            oracle_address_mode: engine === 'oracle' ? oracleAddressMode : undefined,
-            oracle_login_mode: engine === 'oracle' ? oracleLoginMode : undefined,
           }
         : undefined;
 
@@ -916,6 +920,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                     autoComplete="off"
                     value={pasteRaw}
                     onChange={(e) => setPasteRaw(e.target.value)}
+                    aria-label={t('db.conn_paste_title')}
                     placeholder={t('db.conn_paste_placeholder')}
                     className="min-w-0 flex-1 font-mono text-xs"
                     data-testid="db-conn-paste-input"

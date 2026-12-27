@@ -17,7 +17,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1112,7 +1112,7 @@ func encodeCarrier(spec RequestSpec, payload []byte, now time.Time) (FrameReques
 			keys = append(keys, key)
 		}
 		keys = append(keys, carrier.FieldName)
-		sort.Strings(keys)
+		slices.Sort(keys)
 		for _, key := range keys {
 			if key == carrier.FieldName {
 				values.Set(key, string(payload))
@@ -1597,7 +1597,7 @@ func PreviewHTTPExchange(profile TrafficProfile, sampleWire []byte, now time.Tim
 			for key, value := range request.Cookies {
 				parts = append(parts, key+"="+value)
 			}
-			sort.Strings(parts)
+			slices.Sort(parts)
 			wsHeaders["Cookie"] = strings.Join(parts, "; ")
 		}
 		for _, key := range sortedMapKeys(wsHeaders) {
@@ -1616,7 +1616,7 @@ func PreviewHTTPExchange(profile TrafficProfile, sampleWire []byte, now time.Tim
 		for key, value := range request.Cookies {
 			parts = append(parts, key+"="+value)
 		}
-		sort.Strings(parts)
+		slices.Sort(parts)
 		request.Headers["Cookie"] = strings.Join(parts, "; ")
 	}
 	for _, key := range sortedMapKeys(request.Headers) {
@@ -1645,7 +1645,7 @@ func sortedMapKeys(values map[string]string) []string {
 	for key := range values {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }
 
@@ -1654,7 +1654,7 @@ func responseHeadersKeys(values http.Header) []string {
 	for key := range values {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }
 

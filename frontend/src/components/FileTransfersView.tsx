@@ -81,6 +81,7 @@ import {
   TruncatedTooltip,
 } from '@/components/ui/tooltip';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { usePendingItemActions } from '@/hooks/usePendingAction';
 import {
   checksumLabel,
   formatTransferConfigSummary,
@@ -298,6 +299,7 @@ export const FileTransfersView: React.FC<Props> = ({
   const [clearingFinished, setClearingFinished] = useState(false);
   const [retryingTaskIds, setRetryingTaskIds] = useState<Set<string>>(() => new Set());
   const retryingTaskIdsRef = useRef<Set<string>>(new Set());
+  const cancelTaskActions = usePendingItemActions();
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
 
   const transferState = useSiteTransferState(transfers);
@@ -992,6 +994,7 @@ export const FileTransfersView: React.FC<Props> = ({
             </InputGroupAddon>
             <InputGroupInput
               ref={searchInputRef}
+              aria-label={t('xfer.search_placeholder')}
               placeholder={t('xfer.search_placeholder')}
               data-testid="xfer-search-input"
               value={query}
@@ -1372,13 +1375,22 @@ export const FileTransfersView: React.FC<Props> = ({
                                 size="xs"
                                 variant="destructive-ghost"
                                 data-testid={`xfer-cancel-${task.id}`}
-                                onClick={() => void transfers.cancelTask(task.id)}
+                                disabled={cancelTaskActions.isPending(task.id)}
+                                onClick={() =>
+                                  void cancelTaskActions.run(task.id, () =>
+                                    transfers.cancelTask(task.id)
+                                  )
+                                }
                               >
-                                <HugeiconsIcon
-                                  icon={Cancel01Icon}
-                                  strokeWidth={2}
-                                  data-icon="inline-start"
-                                />
+                                {cancelTaskActions.isShowingSpinner(task.id) ? (
+                                  <Spinner data-icon="inline-start" />
+                                ) : (
+                                  <HugeiconsIcon
+                                    icon={Cancel01Icon}
+                                    strokeWidth={2}
+                                    data-icon="inline-start"
+                                  />
+                                )}
                                 {t('xfer.action_cancel')}
                               </Button>
                             </TooltipLabel>
@@ -1629,7 +1641,9 @@ export const FileTransfersView: React.FC<Props> = ({
                 />
               </Field>
               <Field>
-                <FieldLabel>{t('xfer.upload_pick_files')}</FieldLabel>
+                <FieldLabel htmlFor="xfer-upload-file-input">
+                  {t('xfer.upload_pick_files')}
+                </FieldLabel>
                 <div className="flex items-center gap-2">
                   <Button
                     type="button"
@@ -1649,6 +1663,7 @@ export const FileTransfersView: React.FC<Props> = ({
                       : t('common.none')}
                   </span>
                   <input
+                    id="xfer-upload-file-input"
                     ref={dialogUploadInputRef}
                     type="file"
                     multiple

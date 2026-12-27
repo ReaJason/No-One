@@ -130,7 +130,7 @@ func (s *Store) ListGeneratorHistory(ctx context.Context, limit int) ([]Generato
 	if limit <= 0 || limit > MaxGeneratorHistoryLimit {
 		limit = DefaultGeneratorHistoryLimit
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, created_at, runtime, mode, profile_id, traffic_profile_id, traffic_profile_name, traffic_profile_hash, filename, sha256, byte_size, java_options_json, dotnet_options_json, script_json
 		 FROM generator_history
 		 ORDER BY created_at DESC, id DESC

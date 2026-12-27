@@ -25,6 +25,7 @@ import {
   Link01Icon,
   PuzzleIcon,
   Radar01Icon,
+  Search01Icon,
   Settings01Icon,
   Wifi01Icon,
 } from '@hugeicons/core-free-icons';
@@ -58,6 +59,7 @@ import type {
   JavaInspectorPanelId,
 } from '@/types';
 import { DeferredSiteConfigModal as SiteConfigModal } from '@/components/DeferredSiteConfigModal';
+import { QuickSwitcher } from '@/components/QuickSwitcher';
 import { ConnectionInspectorPopover } from '@/components/sites/ConnectionInspectorPopover';
 import { formatTransportLabel, renderStatusBadge } from '@/components/sites/siteBadges';
 import { UpdateHeaderButton } from '@/components/UpdateHeaderButton';
@@ -99,6 +101,7 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarInset,
+  SidebarMain,
   SidebarMenu,
   SidebarMenuBadge,
   SidebarMenuButton,
@@ -106,6 +109,7 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from '@/components/ui/sidebar';
+import { SkipLink } from '@/components/ui/skip-link';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { Toaster, pushToast } from '@/components/ui/toast';
@@ -118,7 +122,9 @@ import {
 } from '@/components/ui/notifications';
 import { syncUpdateStatusFromServer } from '@/lib/appUpdateStore';
 import { listCachedDirs } from '@/lib/fsCache';
-import { isEditableKeyboardTarget } from '@/lib/keyboard';
+import type { HubTab } from '@/lib/hubRoute';
+import { hasBlockingModal, isEditableKeyboardTarget } from '@/lib/keyboard';
+import { resolveQuickSwitcherShortcutAction } from '@/lib/quickSwitcherHelpers';
 import { useI18n, type TranslateFn } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
@@ -126,6 +132,8 @@ import { hasTrafficProfileDrift, shortContractHash } from '@/lib/trafficProfile'
 import {
   buildSiteWindowUrl,
   focusControlHubWindow,
+  openSiteInNewTab,
+  openSiteManagementWindow,
   postSyncMessage,
   subscribeSyncMessages,
   useSyncedAppearance,
@@ -438,6 +446,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const [cacheSummary, setCacheSummary] = useState<SiteCacheSummary | null>(null);
   const [groups, setGroups] = useState<SiteGroup[]>([]);
   const [allSites, setAllSites] = useState<Site[]>([]);
+  const [openSiteIds, setOpenSiteIds] = useState<Set<string>>(() => new Set([siteId]));
+  const [quickOpen, setQuickOpen] = useState(false);
+  const quickDataFetchSeqRef = useRef(0);
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -953,11 +964,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       const seq = ++fetchSeqRef.current;
       if (!silent) setRefreshing(true);
       try {
-        const [siteRes, wsRes, grpRes, sitesRes, cacheRes] = await Promise.all([
+        const [siteRes, wsRes, cacheRes] = await Promise.all([
           api.getSite(siteId),
           api.getWorkspace(),
-          api.listGroups().catch(() => ({ groups: [] as SiteGroup[] })),
-          api.listSites(true).catch(() => ({ sites: [] as Site[] })),
           api
             .getSiteCacheSummary(siteId)
             .catch(() => ({ summary: null as SiteCacheSummary | null })),
@@ -968,8 +977,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         const loaded = siteRes.site;
         setSite(loaded);
         setCacheSummary(cacheRes.summary);
-        setGroups(grpRes.groups || []);
-        setAllSites(sitesRes.sites || []);
         setWorkspace(wsRes);
         void syncUpdateStatusFromServer();
         setSiteDeleted(false);
@@ -1420,6 +1427,106 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     }
   }, [runLiveProbe, site]);
 
+  const refreshQuickSwitcherData = useCallback(async () => {
+    const seq = ++quickDataFetchSeqRef.current;
+    const [grpRes, sitesRes, winRes] = await Promise.all([
+      api.listGroups().catch(() => ({ groups: [] as SiteGroup[] })),
+      api.listSites(true).catch(() => ({ sites: [] as Site[] })),
+      workspace?.desktop_mode ? api.listWindows().catch(() => null) : Promise.resolve(null),
+    ]);
+    if (seq !== quickDataFetchSeqRef.current) return;
+    setGroups(grpRes.groups || []);
+    setAllSites(sitesRes.sites || []);
+    if (winRes?.desktop_mode) {
+      const nextOpen = new Set(winRes.open_site_ids || []);
+      nextOpen.add(siteId);
+      setOpenSiteIds(nextOpen);
+    } else {
+      setOpenSiteIds(new Set([siteId]));
+    }
+  }, [siteId, workspace?.desktop_mode]);
+
+  useEffect(() => {
+    if (!quickOpen && !settingsOpen) return;
+    void refreshQuickSwitcherData();
+  }, [quickOpen, settingsOpen, refreshQuickSwitcherData]);
+
+  const handleQuickSelectCurrentSiteTab = useCallback(
+    (targetTab: SiteTab) => {
+      if (!canUseSiteTab(siteRef.current, targetTab, gateStateRef.current === 'cached')) return;
+      setInspectorOpen(false);
+      if (targetTab === 'files' && tabRef.current === 'files') {
+        handleFilesSubViewChange('browser');
+      } else {
+        switchTab(targetTab, true, targetTab === 'files' ? 'browser' : undefined);
+      }
+    },
+    [handleFilesSubViewChange, switchTab]
+  );
+
+  const handleQuickEnterSite = useCallback(
+    async (targetSite: Site, targetTab?: SiteTab) => {
+      if (targetSite.id === siteId) {
+        if (targetTab) {
+          handleQuickSelectCurrentSiteTab(targetTab);
+        }
+        return;
+      }
+      try {
+        const res = await openSiteManagementWindow(targetSite, {
+          desktopMode: workspace?.desktop_mode,
+          tab: targetTab,
+        });
+        if (res.blocked) {
+          pushToast(
+            t('sites.toast_popup_blocked', { name: targetSite.name }),
+            'error',
+            Number.POSITIVE_INFINITY,
+            {
+              label: t('sites.open_in_new_tab'),
+              onClick: () => openSiteInNewTab(targetSite.id, targetTab),
+            }
+          );
+        }
+      } catch (err) {
+        pushToast(formatErrorHint(err), 'error');
+      }
+    },
+    [handleQuickSelectCurrentSiteTab, siteId, t, workspace?.desktop_mode]
+  );
+
+  const handleQuickSelectGroup = useCallback(
+    (groupId: string) => {
+      void focusControlHubWindow(workspace?.desktop_mode, { tab: 'sites', groupId });
+    },
+    [workspace?.desktop_mode]
+  );
+
+  const handleQuickSwitchHubTab = useCallback(
+    (hubTab: HubTab) => {
+      void focusControlHubWindow(workspace?.desktop_mode, { tab: hubTab });
+    },
+    [workspace?.desktop_mode]
+  );
+
+  const handleQuickNewSite = useCallback(() => {
+    void focusControlHubWindow(workspace?.desktop_mode, { tab: 'home', action: 'new-site' });
+  }, [workspace?.desktop_mode]);
+
+  const handleQuickGenerateArtifact = useCallback(() => {
+    void focusControlHubWindow(workspace?.desktop_mode, { tab: 'generator' });
+  }, [workspace?.desktop_mode]);
+
+  const handleQuickOpenSiteSettings = useCallback(() => {
+    setInspectorOpen(false);
+    setSettingsOpen(true);
+  }, []);
+
+  const handleQuickOpenConnectionInspector = useCallback(() => {
+    setSettingsOpen(false);
+    setInspectorOpen(true);
+  }, []);
+
   const commitEnterCachedMode = useCallback(
     (keepProbingInBackground = false) => {
       if (!keepProbingInBackground) {
@@ -1670,13 +1777,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       }
     };
 
-    const hasBlockingModal = () =>
-      Boolean(
-        document.querySelector(
-          '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]'
-        )
-      );
-
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing) {
         hideShortcutPeek();
@@ -1741,26 +1841,39 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   }, [isMac]);
 
   useEffect(() => {
-    const hasBlockingModal = () =>
-      Boolean(
-        document.querySelector(
-          '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]'
-        )
-      );
-
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.defaultPrevented || pendingTabSwitch !== null) return;
+      if (e.isComposing || e.key === 'Process' || e.defaultPrevented || pendingTabSwitch !== null) {
+        return;
+      }
+      const quickAction = resolveQuickSwitcherShortcutAction(e, {
+        isMac,
+        quickOpen,
+        isEditableTarget: isEditableKeyboardTarget(e.target),
+        hasBlockingModal: settingsOpen || hasBlockingModal(),
+      });
+      if (quickAction === 'close') {
+        e.preventDefault();
+        setQuickOpen(false);
+        return;
+      }
+      if (quickAction === 'open') {
+        e.preventDefault();
+        setInspectorOpen(false);
+        setQuickOpen(true);
+        return;
+      }
       const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (!mod || e.altKey || e.shiftKey) return;
 
       if (e.key === ',' && siteRef.current) {
         e.preventDefault();
+        setQuickOpen(false);
         setInspectorOpen(false);
         setSettingsOpen(true);
         return;
       }
 
-      if (settingsOpen || hasBlockingModal()) return;
+      if (quickOpen || settingsOpen || hasBlockingModal()) return;
 
       if (e.key.toLowerCase() === 'i' && siteRef.current) {
         if (isEditableKeyboardTarget(e.target)) return;
@@ -1789,7 +1902,15 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [gateActive, handleFilesSubViewChange, isMac, pendingTabSwitch, settingsOpen, switchTab]);
+  }, [
+    gateActive,
+    handleFilesSubViewChange,
+    isMac,
+    pendingTabSwitch,
+    quickOpen,
+    settingsOpen,
+    switchTab,
+  ]);
 
   const renderSidebarKbd = (shortcut: string, show: boolean) => {
     if (!show || !shortcutPeekVisible) return null;
@@ -1904,7 +2025,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const diagnosticsPanelNode = useMemo(() => {
     if (!site || !diagMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:diagnostics`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:diagnostics`}
+        onGoHome={handleBackToHub}
+        homeLabel={t('empty.back_to_hub')}
+      >
         <DiagnosticsView
           key={site.id}
           site={site}
@@ -1923,7 +2048,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     cachedMode,
     canUseFm,
     diagMounted,
-    handleGoHomeDiagnostics,
+    handleBackToHub,
     handleOpenPathInFiles,
     handleReconnect,
     handleSiteMutated,
@@ -1931,6 +2056,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     showReconnectSpinner,
     site,
     sitePreferences.diagnostics,
+    t,
   ]);
 
   const filesPanelNode = useMemo(() => {
@@ -1939,6 +2065,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       <RouteErrorBoundary
         resetKey={`${site.id}:files:${filesSubView}:${filesResetNonce}`}
         onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
       >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <FileManagerView
@@ -1993,6 +2120,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     site,
     sitePreferences.files,
     stableConfirmCredentialInline,
+    t,
     terminalEnabled,
     transfers,
   ]);
@@ -2000,7 +2128,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const terminalPanelNode = useMemo(() => {
     if (!site || !terminalMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:terminal`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:terminal`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <TerminalView
           key={site.id}
           site={site}
@@ -2036,6 +2168,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconnecting,
     site,
     sitePreferences.terminal,
+    t,
     terminalCwdTarget,
     terminalMounted,
     terminalSession,
@@ -2044,7 +2177,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const portScanPanelNode = useMemo(() => {
     if (!site || !portScanMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:portscan`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:portscan`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <PortScanView
             key={site.id}
@@ -2079,12 +2216,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconnecting,
     site,
     sitePreferences.portscan,
+    t,
   ]);
 
   const procNetPanelNode = useMemo(() => {
     if (!site || !procNetMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:procnet`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:procnet`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <ProcNetView
             key={site.id}
@@ -2115,12 +2257,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconnecting,
     site,
     sitePreferences.procnet,
+    t,
   ]);
 
   const httpRepeaterPanelNode = useMemo(() => {
     if (!site || !httpRepeaterMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:http_repeater`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:http_repeater`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <HttpRepeaterView
             key={site.id}
@@ -2149,6 +2296,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconnecting,
     site,
     sitePreferences.http_repeater,
+    t,
   ]);
 
   const cacheSummaryTimerRef = useRef<number | null>(null);
@@ -2179,7 +2327,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       return null;
     }
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:container`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:container`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           {site.runtime === 'java' ? (
             <JavaContainerView
@@ -2218,12 +2370,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     handleRefreshCacheSummary,
     reconnecting,
     site,
+    t,
   ]);
 
   const javaExecPanelNode = useMemo(() => {
     if (!site || site.runtime !== 'java' || !javaExecMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:java_exec`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:java_exec`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <JavaExecView
             key={site.id}
@@ -2252,12 +2409,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     javaExecTarget,
     latestSnapData,
     site,
+    t,
   ]);
 
   const javaInspectorPanelNode = useMemo(() => {
     if (!site || !javaInspectorMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:java_inspector`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:java_inspector`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <JavaInspectorView
             key={site.id}
@@ -2291,12 +2453,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     javaInspectorTarget,
     latestSnapData,
     site,
+    t,
   ]);
 
   const pluginsPanelNode = useMemo(() => {
     if (!site || !pluginsMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:plugins`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:plugins`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <PluginsView
             key={site.id}
@@ -2324,12 +2491,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     pluginsMounted,
     reconnecting,
     site,
+    t,
   ]);
 
   const databasePanelNode = useMemo(() => {
     if (!site || !databaseMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:database`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:database`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <DatabaseView
             key={site.id}
@@ -2363,13 +2535,18 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconnecting,
     site,
     sitePreferences.database,
+    t,
     transfers,
   ]);
 
   const reconPanelNode = useMemo(() => {
     if (!site || !reconMounted) return null;
     return (
-      <RouteErrorBoundary resetKey={`${site.id}:recon`} onGoHome={handleGoHomeDiagnostics}>
+      <RouteErrorBoundary
+        resetKey={`${site.id}:recon`}
+        onGoHome={handleGoHomeDiagnostics}
+        homeLabel={t('empty.back_to_diagnostics')}
+      >
         <Suspense fallback={<WorkspaceViewLoading />}>
           <ReconView
             key={site.id}
@@ -2392,10 +2569,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconMounted,
     reconnecting,
     site,
+    t,
   ]);
 
   return (
     <SidebarProvider>
+      <SkipLink />
       <MobileSidebarAutoClose watchKey={`${tab}:${filesSubView}`} />
       <Sidebar collapsible="offcanvas">
         <SidebarHeader className="window-drag h-10 justify-center py-0">
@@ -3048,6 +3227,22 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             </div>
 
             <TooltipGroup side="bottom" sideOffset={4} className="flex shrink-0 items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                className="gap-2 text-muted-foreground hover:text-foreground"
+                data-testid="quick-switcher-trigger"
+                onClick={() => {
+                  setInspectorOpen(false);
+                  setQuickOpen(true);
+                }}
+              >
+                <HugeiconsIcon icon={Search01Icon} strokeWidth={2} className="size-4" />
+                <span className="hidden sm:inline">{t('nav.search')}</span>
+                <span className="hidden font-mono text-3xs text-muted-foreground sm:inline">
+                  {isMac ? '⌘K' : 'Ctrl+K'}
+                </span>
+              </Button>
               <UpdateHeaderButton
                 currentVersion={workspace?.app_version}
                 beforeRestart={handleBeforeUpdateRestart}
@@ -3114,10 +3309,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
               : ''}
           </div>
 
-          <div
+          <SidebarMain
             className={cn(
-              'mx-auto flex w-full min-w-0 max-w-[1440px] flex-1 flex-col gap-6 px-6 py-6',
-              isViewportLocked && 'min-h-0 gap-4 overflow-hidden py-4'
+              'mx-auto w-full max-w-[1440px] gap-6 px-6 py-6',
+              isViewportLocked && 'gap-4 overflow-hidden py-4'
             )}
           >
             {loading ? (
@@ -3577,7 +3772,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 </TabActiveProvider>
               </>
             )}
-          </div>
+          </SidebarMain>
         </SidebarInset>
       </PageScrollProvider>
 
@@ -3662,6 +3857,26 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      <QuickSwitcher
+        open={quickOpen}
+        onOpenChange={setQuickOpen}
+        sites={allSites}
+        groups={groups}
+        openSiteIds={openSiteIds}
+        currentSite={site}
+        currentSiteTab={tab}
+        currentSiteCachedMode={cachedMode}
+        currentSiteGateActive={gateActive}
+        onSelectCurrentSiteTab={handleQuickSelectCurrentSiteTab}
+        onEnterSite={handleQuickEnterSite}
+        onSelectGroup={handleQuickSelectGroup}
+        onSwitchHubTab={handleQuickSwitchHubTab}
+        onNewSite={handleQuickNewSite}
+        onGenerateArtifact={handleQuickGenerateArtifact}
+        onOpenSiteSettings={site ? handleQuickOpenSiteSettings : undefined}
+        onOpenConnectionInspector={site ? handleQuickOpenConnectionInspector : undefined}
+        onRefreshSiteStatus={site ? () => void handleRefreshStatus() : undefined}
+      />
       <Toaster />
       <NotificationHost />
       <OpsecAlertHost />

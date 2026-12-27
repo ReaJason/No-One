@@ -1,10 +1,11 @@
 import React from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
-import { AlertCircleIcon } from '@hugeicons/core-free-icons';
+import { AlertCircleIcon, RefreshIcon } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
 import type { AppError } from '@/api';
 import { ErrorDetailsDisclosure } from '@/components/ErrorDetailsDisclosure';
+import { Button } from '@/components/ui/button';
 import { useI18n } from '@/lib/i18n';
 
 interface Props {
@@ -13,6 +14,12 @@ interface Props {
   tone?: 'destructive' | 'warning';
   className?: string;
   showTechnicalDetails?: boolean;
+  onRetry?: () => void;
+  retryLabel?: string;
+  retryDisabled?: boolean;
+  retrying?: boolean;
+  onDismiss?: () => void;
+  actions?: React.ReactNode;
 }
 
 export const ErrorFeedbackPanel: React.FC<Props> = ({
@@ -21,9 +28,16 @@ export const ErrorFeedbackPanel: React.FC<Props> = ({
   tone = 'destructive',
   className,
   showTechnicalDetails = false,
+  onRetry,
+  retryLabel,
+  retryDisabled = false,
+  retrying = false,
+  onDismiss,
+  actions,
 }) => {
   const { t } = useI18n();
   const isWarning = tone === 'warning';
+  const hasFooterActions = Boolean(onRetry || onDismiss || actions);
 
   return (
     <div
@@ -87,6 +101,49 @@ export const ErrorFeedbackPanel: React.FC<Props> = ({
       )}
 
       {!showTechnicalDetails && <ErrorDetailsDisclosure error={error} className="pl-6" />}
+
+      {hasFooterActions && (
+        <div
+          className={cn(
+            'ml-6 flex flex-wrap items-center justify-end gap-2 border-t pt-3',
+            isWarning ? 'border-status-warn/25' : 'border-destructive/15',
+            compact && 'pt-2'
+          )}
+          data-testid="error-feedback-actions"
+        >
+          {actions}
+          {onDismiss && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={onDismiss}
+              data-testid="error-feedback-dismiss"
+            >
+              {t('common.dismiss')}
+            </Button>
+          )}
+          {onRetry && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={retryDisabled || retrying}
+              aria-busy={retrying || undefined}
+              onClick={onRetry}
+              data-testid="error-feedback-retry"
+            >
+              <HugeiconsIcon
+                icon={RefreshIcon}
+                strokeWidth={2}
+                data-icon="inline-start"
+                className={retrying ? 'animate-spin' : undefined}
+              />
+              <span>{retryLabel ?? t('common.retry')}</span>
+            </Button>
+          )}
+        </div>
+      )}
     </div>
   );
 };

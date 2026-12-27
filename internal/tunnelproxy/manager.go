@@ -2,6 +2,7 @@ package tunnelproxy
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,7 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -324,7 +325,7 @@ func (m *Manager) ListStatus() []ProxyStatus {
 	for i, inst := range list {
 		out[i] = inst.status()
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	slices.SortFunc(out, func(a, b ProxyStatus) int { return cmp.Compare(a.ID, b.ID) })
 	return out
 }
 
@@ -1185,7 +1186,7 @@ func (p *proxyInstance) latencyPercentiles() (p50, p95 float64) {
 	copy(samples, p.latRing[:n])
 	p.latMu.Unlock()
 
-	sort.Float64s(samples)
+	slices.Sort(samples)
 	return tunnel.Percentile(samples, 0.50), tunnel.Percentile(samples, 0.95)
 }
 

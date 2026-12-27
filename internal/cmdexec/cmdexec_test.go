@@ -34,7 +34,11 @@ func newLocalNNEPExecServer(
 			args:      legacyArgs,
 			timeoutMS: ntlv.ScalarString(request["timeout_ms"]),
 		})
-		result := ntlv.LegacyArgs(handler(legacyArgs))
+		rawResult := handler(legacyArgs)
+		result := make(map[string]any, len(rawResult))
+		for key, value := range rawResult {
+			result[key] = value
+		}
 		return map[string]any{
 			"status": "ok", "runtime": "node", "cache_mode": "vm_context",
 			"duration_ms": int64(12), "data": result,

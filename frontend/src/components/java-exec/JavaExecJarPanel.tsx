@@ -879,6 +879,7 @@ export const JavaExecJarPanel: React.FC<Props> = ({
             className="max-w-xs"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            aria-label={t('je.jar_filter_ph')}
             placeholder={t('je.jar_filter_ph')}
             disabled={controlsDisabled}
             data-testid="jar-filter-input"

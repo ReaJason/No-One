@@ -38,16 +38,12 @@ import (
 const (
 	PlatformMCPClientID = "platform"
 
-	ScopeDiagRead        = "diag:read"
-	ScopePortScan        = "port:scan"
-	ScopeProcNet         = "proc:read"
-	ScopeHTTPRepeater    = "http:send"
-	ScopeContainerRead   = "container:read"
-	ScopeContainerManage = "container:manage"
-	// Deprecated: use ScopeContainerRead.
-	ScopeJavaContainerRead = ScopeContainerRead
-	// Deprecated: use ScopeContainerManage.
-	ScopeJavaContainerWrite  = ScopeContainerManage
+	ScopeDiagRead            = "diag:read"
+	ScopePortScan            = "port:scan"
+	ScopeProcNet             = "proc:read"
+	ScopeHTTPRepeater        = "http:send"
+	ScopeContainerRead       = "container:read"
+	ScopeContainerManage     = "container:manage"
 	ScopeCodeExecRead        = "codeexec:read"
 	ScopeCodeExecManage      = "codeexec:manage"
 	ScopeNativeExecute       = "native:execute"
@@ -1087,13 +1083,6 @@ func sha256Hex(s string) string {
 
 func nowRFC3339() string {
 	return time.Now().UTC().Format(time.RFC3339Nano)
-}
-
-func minInt64(a, b int64) int64 {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 // SetCodeExecLayerOverrideForTest overrides code-exec layer payload resolution during tests

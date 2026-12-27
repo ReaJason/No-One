@@ -4387,7 +4387,9 @@ export interface DatabasePoolLocator {
 export interface DatabaseJavaOptions {
   driver_class?: string;
   driver_libs?: string[];
+  /** @deprecated Use `DatabaseOracleOptions.login_mode` (`oracle.login_mode`) instead. */
   oracle_login_mode?: 'normal' | 'sysdba' | 'sysoper';
+  /** @deprecated Use `DatabaseOracleOptions.address_mode` (`oracle.address_mode`) instead. */
   oracle_address_mode?: 'service' | 'sid';
   borrow_from_pool?: boolean;
   pool_locator?: DatabasePoolLocator;

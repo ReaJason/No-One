@@ -1,8 +1,9 @@
 package dotnetgen
 
 import (
+	"cmp"
 	"html"
-	"sort"
+	"slices"
 	"strings"
 
 	"noone/internal/builder/hooks"
@@ -169,12 +170,8 @@ func sortUniqueNamespaces(lists ...[]string) []string {
 		}
 		return 3
 	}
-	sort.Slice(out, func(i, j int) bool {
-		ri, rj := rank(out[i]), rank(out[j])
-		if ri != rj {
-			return ri < rj
-		}
-		return out[i] < out[j]
+	slices.SortFunc(out, func(a, b string) int {
+		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a, b))
 	})
 	return out
 }

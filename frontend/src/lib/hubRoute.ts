@@ -10,10 +10,17 @@ export type HubTab =
   | 'local'
   | 'settings';
 
+export type HubAction = 'new-site';
+
 export interface HubRouteState {
   tab: HubTab;
   groupId: string | null;
   settingsTab: SettingsTab;
+  action?: HubAction;
+}
+
+function isHubAction(raw: string | null): raw is HubAction {
+  return raw === 'new-site';
 }
 
 export function parseHubRoute(search: string, pathname = '/'): HubRouteState {
@@ -29,12 +36,15 @@ export function parseHubRoute(search: string, pathname = '/'): HubRouteState {
   const rawTab = params.get('tab');
   const rawGroupId = params.get('group')?.trim() || null;
   const rawSettingsTab = params.get('settingsTab');
+  const rawAction = params.get('action');
+  const actionPatch = isHubAction(rawAction) ? { action: rawAction } : {};
 
   if (rawTab === 'sites' && rawGroupId) {
     return {
       tab: 'sites',
       groupId: rawGroupId,
       settingsTab: 'appearance',
+      ...actionPatch,
     };
   }
   if (
@@ -48,6 +58,7 @@ export function parseHubRoute(search: string, pathname = '/'): HubRouteState {
       tab: rawTab,
       groupId: null,
       settingsTab: 'appearance',
+      ...actionPatch,
     };
   }
   if (rawTab === 'settings') {
@@ -55,12 +66,14 @@ export function parseHubRoute(search: string, pathname = '/'): HubRouteState {
       tab: 'settings',
       groupId: null,
       settingsTab: isSettingsTab(rawSettingsTab) ? rawSettingsTab : 'appearance',
+      ...actionPatch,
     };
   }
   return {
     tab: 'home',
     groupId: null,
     settingsTab: 'appearance',
+    ...actionPatch,
   };
 }
 
@@ -72,7 +85,7 @@ export function buildHubRouteUrl(
   const hash = options.hash || '';
   const params = new URLSearchParams();
 
-  if (route.tab === 'tunnel-proxies') {
+  if (route.tab === 'tunnel-proxies' && !route.action) {
     return `/tunnel-proxies${hash}`;
   }
 
@@ -85,6 +98,7 @@ export function buildHubRouteUrl(
   } else if (
     route.tab === 'generator' ||
     route.tab === 'traffic-profiles' ||
+    route.tab === 'tunnel-proxies' ||
     route.tab === 'mcp' ||
     route.tab === 'local'
   ) {
@@ -94,6 +108,10 @@ export function buildHubRouteUrl(
     if (route.settingsTab !== 'appearance') {
       params.set('settingsTab', route.settingsTab);
     }
+  }
+
+  if (route.action) {
+    params.set('action', route.action);
   }
 
   const query = params.toString();
@@ -132,4 +150,35 @@ export function resolveSiteRouteFromLocation(
     }
   }
   return null;
+}
+
+export interface HubDocumentTitleInput {
+  tab: HubTab;
+  pageTitle: string;
+  selectedGroupPath?: string | null;
+  settingsTabLabel?: string | null;
+  appName?: string;
+}
+
+export function formatHubDocumentTitle({
+  tab,
+  pageTitle,
+  selectedGroupPath,
+  settingsTabLabel,
+  appName = 'NoOne',
+}: HubDocumentTitleInput): string {
+  const trimmedPage = pageTitle.trim();
+  if (tab === 'settings') {
+    const trimmedSub = settingsTabLabel?.trim();
+    if (trimmedPage && trimmedSub) {
+      return `${trimmedPage}: ${trimmedSub} - ${appName}`;
+    }
+  }
+  if (tab === 'sites') {
+    const trimmedGroup = selectedGroupPath?.trim();
+    if (trimmedGroup) {
+      return `${trimmedGroup} - ${appName}`;
+    }
+  }
+  return trimmedPage ? `${trimmedPage} - ${appName}` : appName;
 }

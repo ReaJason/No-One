@@ -327,6 +327,7 @@ export const ProcessTagRulesPane: React.FC = () => {
           size="sm"
           value={testInput}
           onChange={(e) => setTestInput(e.target.value)}
+          aria-label={t('settings.proc_tags_tester_placeholder')}
           placeholder={t('settings.proc_tags_tester_placeholder')}
           className="bg-background font-mono text-xs"
           data-testid="proc-tags-tester-input"
@@ -438,7 +439,7 @@ export const ProcessTagRulesPane: React.FC = () => {
           ref={editorFormRef}
           onSubmit={handleSaveDraft}
           data-testid="proc-tags-editor-form"
-          className="flex flex-col gap-3 rounded-3xl border border-primary/35 bg-card p-4 shadow-xs"
+          className="flex flex-col gap-3 rounded-xl border border-primary/35 bg-card p-4 shadow-xs"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
@@ -619,6 +620,7 @@ export const ProcessTagRulesPane: React.FC = () => {
               size="sm"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              aria-label={t('settings.proc_tags_search_placeholder')}
               placeholder={t('settings.proc_tags_search_placeholder')}
               className="pl-8 text-xs"
               data-testid="proc-tags-search-input"

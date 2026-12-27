@@ -530,9 +530,12 @@ func TestTomcatRawWebSocketRealContainerWSAndWSS(t *testing.T) {
 				Packer:     "jsp",
 				URLPattern: "/ws",
 			}
-			gen, err := env.svc.GenerateScriptWithTrafficProfile(ctx, app.AdminActor(), site.ID, "", &opts, wsProfile)
+			gen, err := env.svc.GenerateScriptWithRequest(ctx, app.AdminActor(), site.ID, app.GenerateScriptRequest{
+				JavaOptions:    &opts,
+				TrafficProfile: wsProfile,
+			})
 			if err != nil {
-				t.Fatalf("GenerateScript(%s): %v", tc.component, err)
+				t.Fatalf("GenerateScriptWithRequest(%s): %v", tc.component, err)
 			}
 			if gen.ConnectionPatch == nil || gen.ConnectionPatch.SuggestedHeaders["X-WS-Channel"] != "live" {
 				t.Fatalf("expected X-WS-Channel=live in connection_patch, got %+v", gen.ConnectionPatch)

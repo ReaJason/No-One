@@ -224,7 +224,7 @@ func (s *Store) CreateDatabaseConnection(ctx context.Context, rec DatabaseConnec
 
 func (s *Store) GetDatabaseConnection(ctx context.Context, siteID, connID string) (*DatabaseConnectionRecord, error) {
 	var rec DatabaseConnectionRecord
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader().QueryRowContext(ctx,
 		`SELECT id, site_id, name, engine, config_json, created_at, updated_at
 		 FROM database_connections
 		 WHERE site_id = ? AND id = ?`,
@@ -240,7 +240,7 @@ func (s *Store) GetDatabaseConnection(ctx context.Context, siteID, connID string
 }
 
 func (s *Store) ListDatabaseConnections(ctx context.Context, siteID string) ([]DatabaseConnectionRecord, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, site_id, name, engine, config_json, created_at, updated_at
 		 FROM database_connections
 		 WHERE site_id = ?
@@ -347,7 +347,7 @@ func (s *Store) GetDatabaseSavedQuery(ctx context.Context, siteID, queryID strin
 		q      DatabaseSavedQuery
 		connID sql.NullString
 	)
-	err := s.db.QueryRowContext(ctx,
+	err := s.reader().QueryRowContext(ctx,
 		`SELECT id, site_id, connection_id, name, sql_text, created_at, updated_at
 		 FROM database_saved_queries
 		 WHERE site_id = ? AND id = ?`,
@@ -364,7 +364,7 @@ func (s *Store) GetDatabaseSavedQuery(ctx context.Context, siteID, queryID strin
 }
 
 func (s *Store) ListDatabaseSavedQueries(ctx context.Context, siteID string) ([]DatabaseSavedQuery, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, site_id, connection_id, name, sql_text, created_at, updated_at
 		 FROM database_saved_queries
 		 WHERE site_id = ?
@@ -527,7 +527,7 @@ func (s *Store) ListDatabaseQueryHistory(ctx context.Context, siteID string, fil
 	          ORDER BY executed_at DESC, id DESC
 	          LIMIT ? OFFSET ?`
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -673,7 +673,7 @@ func scanDatabaseExportJob(scan func(dest ...any) error) (*DatabaseExportJobReco
 }
 
 func (s *Store) GetDatabaseExportJob(ctx context.Context, siteID, jobID string) (*DatabaseExportJobRecord, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader().QueryRowContext(ctx,
 		`SELECT id, site_id, connection_id, connection_name, engine, format, source_sql,
 		        table_ref_json, options_json, status, rows_written, bytes_written,
 		        truncated_cells, artifact_path, error_code, error_message, created_at, updated_at, finished_at
@@ -692,7 +692,7 @@ func (s *Store) ListDatabaseExportJobs(ctx context.Context, siteID string, limit
 	if limit <= 0 || limit > MaxDatabaseHistoryLimit {
 		limit = DefaultDatabaseHistoryLimit
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, site_id, connection_id, connection_name, engine, format, source_sql,
 		        table_ref_json, options_json, status, rows_written, bytes_written,
 		        truncated_cells, artifact_path, error_code, error_message, created_at, updated_at, finished_at

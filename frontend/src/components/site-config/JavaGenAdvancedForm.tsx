@@ -16,7 +16,7 @@ import {
 import { PackerSelector } from '@/components/site-config/PackerSelector';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field';
+import { Field, FieldDescription, FieldError, FieldLabel, FieldTitle } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { RadioGroup, RadioOption } from '@/components/ui/radio-group';
@@ -1488,9 +1488,9 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
           </Field>
         ) : (
           <Field className="sm:col-span-2">
-            <FieldLabel className="text-muted-foreground">
+            <FieldTitle className="text-muted-foreground">
               {t('modal.javagen_url_pattern')}
-            </FieldLabel>
+            </FieldTitle>
             <div className="flex h-7 items-center rounded-md border border-dashed border-border/70 bg-muted/20 px-3 text-2xs text-muted-foreground">
               <TruncatedTooltip content={urlPatternHint} className="min-w-0 flex-1">
                 {urlPatternHint}

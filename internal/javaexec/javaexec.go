@@ -17,7 +17,6 @@ import (
 )
 
 const (
-	BytecodePluginID     = "java.bytecode"
 	BytecodePluginVer    = "1.1.0"
 	SnippetPluginID      = "java.snippet"
 	SnippetPluginVer     = "1.0.0"
@@ -48,7 +47,6 @@ const (
 	PanelInstrument = "instrument"
 	PanelSecrets    = "secrets"
 	PanelNative     = "native"
-	PanelHistory    = "history"
 
 	MemoryLoadAuto  = "auto"
 	MemoryLoadMemfd = "memfd"
@@ -58,8 +56,6 @@ const (
 	MaxBytecodeTotalBytes     = 2 * 1024 * 1024
 	BytecodeChunkBytes        = 256 * 1024
 	MaxSnippetSourceBytes     = 64 * 1024
-	MaxSnippetClasses         = 16
-	MaxSnippetArtifactBytes   = 256 * 1024
 	MaxSnippetInlinePackBytes = 48 * 1024
 	MaxSnippetPackTotalBytes  = 2 * 1024 * 1024
 	MaxSnippetClasspathJARs   = 8
@@ -67,15 +63,11 @@ const (
 	MaxSnippetTimeoutMS       = 60000
 	MaxJARInlineBytes         = 256 * 1024
 	MaxJARMemoryBytes         = 16 * 1024 * 1024
-	MaxJARDiskBytes           = 128 * 1024 * 1024
 	JARChunkBytes             = 256 * 1024
 	MaxJNASingleAllocBytes    = 16 * 1024 * 1024
-	MaxJNATotalAllocBytes     = 64 * 1024 * 1024
 	MaxNativeInlineBytes      = 256 * 1024
-	MaxNativeFileBytes        = 16 * 1024 * 1024
 	DefaultHelperTimeoutMS    = 10000
 	MaxHelperTimeoutMS        = 60000
-	MaxResponseBudgetBytes    = 160 * 1024
 	DefaultBytecodeTimeoutMS  = 30000
 	MaxExecTimeoutMS          = 180000
 )
@@ -1152,156 +1144,6 @@ func inspectTopLevelJavaTypes(src string) (pkgName, publicType, firstType string
 	return pkgName, publicType, firstType
 }
 
-// RewriteSystemStreams lexically rewrites references to System.out / java.lang.System.out
-// and System.err / java.lang.System.err to outExpr and errExpr, skipping string literals,
-// text blocks, character literals, comments, import statements, and member accesses (.System).
-// Line counts are strictly preserved so compiler diagnostics keep exact user_line mappings.
-func RewriteSystemStreams(src, outExpr, errExpr string) (string, bool) {
-	n := len(src)
-	pos := 0
-	lastWrite := 0
-	prevTokenDot := false
-	inImport := false
-	changed := false
-	var b strings.Builder
-
-	tryMatchField := func(startAfterSystem int) (field string, afterField int, ok bool) {
-		p1 := javaSkipWSAndComments(src, startAfterSystem)
-		if p1 >= n || src[p1] != '.' {
-			return "", startAfterSystem, false
-		}
-		p2 := javaSkipWSAndComments(src, p1+1)
-		f, af := javaReadIdent(src, p2)
-		if f != "out" && f != "err" {
-			return "", startAfterSystem, false
-		}
-		return f, af, true
-	}
-
-	for pos < n {
-		ch := src[pos]
-		switch ch {
-		case ' ', '\t', '\r', '\n', '\f':
-			pos++
-			continue
-		case '/':
-			if pos+1 < n && src[pos+1] == '/' {
-				pos += 2
-				for pos < n && src[pos] != '\n' {
-					pos++
-				}
-				continue
-			}
-			if pos+1 < n && src[pos+1] == '*' {
-				pos += 2
-				for pos+1 < n && (src[pos] != '*' || src[pos+1] != '/') {
-					pos++
-				}
-				if pos+1 < n {
-					pos += 2
-				} else {
-					pos = n
-				}
-				continue
-			}
-			prevTokenDot = false
-			pos++
-			continue
-		case '"', '\'':
-			pos = javaSkipStringOrChar(src, pos)
-			prevTokenDot = false
-			continue
-		case '.':
-			prevTokenDot = true
-			pos++
-			continue
-		case ';':
-			prevTokenDot = false
-			inImport = false
-			pos++
-			continue
-		}
-
-		tok, afterTok := javaReadIdent(src, pos)
-		if tok != "" {
-			if tok == "import" && !prevTokenDot {
-				inImport = true
-				prevTokenDot = false
-				pos = afterTok
-				continue
-			}
-			if !inImport && !prevTokenDot {
-				if tok == "System" {
-					if field, afterField, ok := tryMatchField(afterTok); ok {
-						if !changed {
-							b.Grow(len(src) + 64)
-							changed = true
-						}
-						b.WriteString(src[lastWrite:pos])
-						if field == "out" {
-							b.WriteString(outExpr)
-						} else {
-							b.WriteString(errExpr)
-						}
-						if nl := strings.Count(src[pos:afterField], "\n"); nl > 0 {
-							b.WriteString(strings.Repeat("\n", nl))
-						}
-						lastWrite = afterField
-						pos = afterField
-						prevTokenDot = false
-						continue
-					}
-				} else if tok == "java" {
-					p1 := javaSkipWSAndComments(src, afterTok)
-					if p1 < n && src[p1] == '.' {
-						p2 := javaSkipWSAndComments(src, p1+1)
-						if seg2, afterSeg2 := javaReadIdent(src, p2); seg2 == "lang" {
-							p3 := javaSkipWSAndComments(src, afterSeg2)
-							if p3 < n && src[p3] == '.' {
-								p4 := javaSkipWSAndComments(src, p3+1)
-								if seg3, afterSeg3 := javaReadIdent(src, p4); seg3 == "System" {
-									if field, afterField, ok := tryMatchField(afterSeg3); ok {
-										if !changed {
-											b.Grow(len(src) + 64)
-											changed = true
-										}
-										b.WriteString(src[lastWrite:pos])
-										if field == "out" {
-											b.WriteString(outExpr)
-										} else {
-											b.WriteString(errExpr)
-										}
-										if nl := strings.Count(src[pos:afterField], "\n"); nl > 0 {
-											b.WriteString(strings.Repeat("\n", nl))
-										}
-										lastWrite = afterField
-										pos = afterField
-										prevTokenDot = false
-										continue
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-			prevTokenDot = false
-			pos = afterTok
-			continue
-		}
-
-		prevTokenDot = false
-		_, sz := utf8.DecodeRuneInString(src[pos:])
-		pos += sz
-	}
-
-	if !changed {
-		return src, false
-	}
-	b.WriteString(src[lastWrite:])
-	return b.String(), true
-}
-
 func BuildBodySnippetSource(imports []string, body string) (*BodyTemplateResult, error) {
 	if len(body) > MaxSnippetSourceBytes {
 		return nil, &Error{Code: "source_too_large", Message: fmt.Sprintf("body exceeds limit of %d bytes", MaxSnippetSourceBytes)}
@@ -1549,28 +1391,6 @@ func WrapSource(in WrapSourceInput) (*WrapSourceResult, error) {
 	}, nil
 }
 
-func InferPrimarySourceName(source, explicitClassName string) string {
-	if trimmed := strings.TrimSpace(explicitClassName); trimmed != "" {
-		if _, after, ok := strings.CutLast(trimmed, "."); ok {
-			return after + ".java"
-		}
-		return trimmed + ".java"
-	}
-	_, publicType, firstType := inspectTopLevelJavaTypes(source)
-	if isASCIIJavaIdent(publicType) {
-		return publicType + ".java"
-	}
-	if isASCIIJavaIdent(firstType) {
-		return firstType + ".java"
-	}
-	return "Snippet.java"
-}
-
-func InferDeclaredPackage(source string) string {
-	pkgName, _, _ := inspectTopLevelJavaTypes(source)
-	return pkgName
-}
-
 // PackCompiledClasses encodes multiple compiled JVM classes into the runner binary pack format:
 // [u32 count][u16 nameLen][utf8 className][u32 byteLen][bytes]... (big-endian).
 func PackCompiledClasses(entries []PackedClassEntry) ([]byte, error) {
@@ -1601,45 +1421,4 @@ func PackCompiledClasses(entries []PackedClassEntry) ([]byte, error) {
 		out = append(out, e.Bytes...)
 	}
 	return out, nil
-}
-
-// UnpackCompiledClasses decodes the runner binary pack format back into class entries.
-func UnpackCompiledClasses(pack []byte) ([]PackedClassEntry, error) {
-	if len(pack) < 4 {
-		return nil, &Error{Code: "invalid_argument", Message: "truncated extra_classes_pack header"}
-	}
-	count := int(binary.BigEndian.Uint32(pack[0:4]))
-	pos := 4
-	entries := make([]PackedClassEntry, 0, min(count, 64))
-	for i := range count {
-		if pos+2 > len(pack) {
-			return nil, &Error{Code: "invalid_argument", Message: fmt.Sprintf("truncated extra_classes_pack name length at entry %d", i)}
-		}
-		nameLen := int(binary.BigEndian.Uint16(pack[pos : pos+2]))
-		pos += 2
-		if nameLen == 0 || pos+nameLen > len(pack) {
-			return nil, &Error{Code: "invalid_argument", Message: fmt.Sprintf("invalid extra_classes_pack name length at entry %d", i)}
-		}
-		name := string(pack[pos : pos+nameLen])
-		pos += nameLen
-		if pos+4 > len(pack) {
-			return nil, &Error{Code: "invalid_argument", Message: fmt.Sprintf("truncated extra_classes_pack byte length at entry %d", i)}
-		}
-		byteLen := int(binary.BigEndian.Uint32(pack[pos : pos+4]))
-		pos += 4
-		if byteLen == 0 || pos+byteLen > len(pack) {
-			return nil, &Error{Code: "invalid_class_bytes", Message: fmt.Sprintf("invalid extra_classes_pack class byte length at entry %d", i)}
-		}
-		clsBytes := make([]byte, byteLen)
-		copy(clsBytes, pack[pos:pos+byteLen])
-		pos += byteLen
-		entries = append(entries, PackedClassEntry{
-			ClassName: strings.ReplaceAll(name, "/", "."),
-			Bytes:     clsBytes,
-		})
-	}
-	if pos != len(pack) {
-		return nil, &Error{Code: "invalid_argument", Message: "trailing bytes in extra_classes_pack"}
-	}
-	return entries, nil
 }

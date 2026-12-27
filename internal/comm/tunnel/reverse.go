@@ -48,7 +48,8 @@ func (m *Manager) OpenReverseBind(
 	dialCtx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 
-	muxSess, _, err := m.ensureHopMuxSession(dialCtx, hop, policy, settings.AutoUpgradeSiteProxy, false, connectTimeout)
+	hs := m.getOrCreateHop(hop.SiteID)
+	muxSess, _, err := m.ensureHopMuxSession(dialCtx, hs, hop, policy, settings.AutoUpgradeSiteProxy, false, connectTimeout)
 	if err != nil {
 		return mux.BindAckResponse{}, nil, 0, ErrorFromMuxReset(err)
 	}

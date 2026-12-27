@@ -337,7 +337,7 @@ func (s *Store) migrateTunnelTables() error {
 // ==================== Tunnel Settings ====================
 
 func (s *Store) GetTunnelSettings(ctx context.Context) (*TunnelSettings, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader().QueryRowContext(ctx,
 		`SELECT default_connect_timeout_ms, default_idle_timeout_ms, max_hop_depth, global_max_streams, auto_upgrade_site_proxy, drain_timeout_ms, updated_at
 		 FROM tunnel_settings WHERE id = 1`,
 	)
@@ -421,7 +421,7 @@ func scanSiteTunnelPolicy(sc rowScanner) (*SiteTunnelPolicy, error) {
 }
 
 func (s *Store) GetSiteTunnelPolicy(ctx context.Context, siteID string) (*SiteTunnelPolicy, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader().QueryRowContext(ctx,
 		`SELECT site_id, policy_mode, rules_json, max_concurrent_streams, max_streams_per_client, updated_at
 		 FROM site_tunnel_policies WHERE site_id = ?`,
 		strings.TrimSpace(siteID),
@@ -430,7 +430,7 @@ func (s *Store) GetSiteTunnelPolicy(ctx context.Context, siteID string) (*SiteTu
 }
 
 func (s *Store) ListSiteTunnelPolicies(ctx context.Context) ([]SiteTunnelPolicy, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT site_id, policy_mode, rules_json, max_concurrent_streams, max_streams_per_client, updated_at
 		 FROM site_tunnel_policies ORDER BY site_id ASC`,
 	)
@@ -522,7 +522,7 @@ func scanTunnelProxy(sc rowScanner) (*TunnelProxy, error) {
 }
 
 func (s *Store) ListTunnelProxies(ctx context.Context) ([]TunnelProxy, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, name, outlet_site_id, listen_host, listen_port, auto_start, connect_timeout_ms, idle_timeout_ms, max_concurrent_streams, created_at, updated_at
 		 FROM tunnel_proxies ORDER BY created_at ASC, id ASC`,
 	)
@@ -542,7 +542,7 @@ func (s *Store) ListTunnelProxies(ctx context.Context) ([]TunnelProxy, error) {
 }
 
 func (s *Store) GetTunnelProxy(ctx context.Context, id string) (*TunnelProxy, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader().QueryRowContext(ctx,
 		`SELECT id, name, outlet_site_id, listen_host, listen_port, auto_start, connect_timeout_ms, idle_timeout_ms, max_concurrent_streams, created_at, updated_at
 		 FROM tunnel_proxies WHERE id = ?`,
 		strings.TrimSpace(id),

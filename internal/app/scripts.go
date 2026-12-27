@@ -30,22 +30,6 @@ type PreviewScriptResult struct {
 	MatchedTrafficProfileHash string                     `json:"matched_traffic_profile_hash,omitempty"`
 }
 
-func (s *Service) PreviewScriptWithProfile(runtime, profile, draftID string) (*PreviewScriptResult, error) {
-	return s.PreviewScriptWithOptions(context.Background(), runtime, profile, draftID, nil)
-}
-
-func (s *Service) PreviewScriptWithOptions(ctx context.Context, runtime, profile, draftID string, javaOpts *javagen.JavaOptions) (*PreviewScriptResult, error) {
-	var tp *traffic.TrafficProfile
-	if javaOpts != nil {
-		tp = javaOpts.TrafficProfile
-	}
-	return s.PreviewScriptWithTrafficProfile(ctx, runtime, profile, draftID, javaOpts, tp)
-}
-
-func (s *Service) PreviewScriptWithTrafficProfile(ctx context.Context, runtime, profile, draftID string, javaOpts *javagen.JavaOptions, trafficProfile *traffic.TrafficProfile) (*PreviewScriptResult, error) {
-	return s.PreviewScriptWithAllOptions(ctx, runtime, profile, draftID, javaOpts, nil, trafficProfile)
-}
-
 func (s *Service) PreviewScriptWithAllOptions(ctx context.Context, runtime, profile, draftID string, javaOpts *javagen.JavaOptions, dotnetOpts *scriptgen.DotNetOptions, trafficProfile *traffic.TrafficProfile) (*PreviewScriptResult, error) {
 	rt := strings.TrimSpace(runtime)
 	switch rt {
@@ -129,34 +113,6 @@ type GenerateScriptRequest struct {
 	JavaOptions    *javagen.JavaOptions
 	DotNetOptions  *scriptgen.DotNetOptions
 	TrafficProfile *traffic.TrafficProfile
-}
-
-func (s *Service) GenerateScript(ctx context.Context, siteID string) (*scriptgen.GeneratedScript, error) {
-	return s.GenerateScriptWithRequest(ctx, AdminActor(), siteID, GenerateScriptRequest{})
-}
-
-func (s *Service) GenerateScriptAs(ctx context.Context, actor Actor, siteID string) (*scriptgen.GeneratedScript, error) {
-	return s.GenerateScriptWithRequest(ctx, actor, siteID, GenerateScriptRequest{})
-}
-
-func (s *Service) GenerateScriptWithProfile(ctx context.Context, actor Actor, siteID, profile string) (*scriptgen.GeneratedScript, error) {
-	return s.GenerateScriptWithRequest(ctx, actor, siteID, GenerateScriptRequest{Profile: profile})
-}
-
-func (s *Service) GenerateScriptWithOptions(ctx context.Context, actor Actor, siteID, profile string, javaOpts *javagen.JavaOptions) (*scriptgen.GeneratedScript, error) {
-	return s.GenerateScriptWithRequest(ctx, actor, siteID, GenerateScriptRequest{Profile: profile, JavaOptions: javaOpts})
-}
-
-func (s *Service) GenerateScriptWithTrafficProfile(ctx context.Context, actor Actor, siteID, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *traffic.TrafficProfile) (*scriptgen.GeneratedScript, error) {
-	return s.GenerateScriptWithRequest(ctx, actor, siteID, GenerateScriptRequest{Profile: profile, JavaOptions: javaOpts, TrafficProfile: targetTrafficProfile})
-}
-
-func (s *Service) GenerateScriptWithRuntime(ctx context.Context, actor Actor, siteID, runtime, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *traffic.TrafficProfile) (*scriptgen.GeneratedScript, error) {
-	return s.GenerateScriptWithRequest(ctx, actor, siteID, GenerateScriptRequest{Runtime: runtime, Profile: profile, JavaOptions: javaOpts, TrafficProfile: targetTrafficProfile})
-}
-
-func (s *Service) GenerateScriptWithAllOptions(ctx context.Context, actor Actor, siteID, runtime, profile string, javaOpts *javagen.JavaOptions, dotnetOpts *scriptgen.DotNetOptions, targetTrafficProfile *traffic.TrafficProfile) (*scriptgen.GeneratedScript, error) {
-	return s.GenerateScriptWithRequest(ctx, actor, siteID, GenerateScriptRequest{Runtime: runtime, Profile: profile, JavaOptions: javaOpts, DotNetOptions: dotnetOpts, TrafficProfile: targetTrafficProfile})
 }
 
 func (s *Service) GenerateScriptWithRequest(ctx context.Context, actor Actor, siteID string, req GenerateScriptRequest) (*scriptgen.GeneratedScript, error) {
@@ -327,18 +283,13 @@ type DownloadedScript struct {
 	Script    *scriptgen.GeneratedScript `json:"script"`
 }
 
-// DownloadScriptToWorkspaceWithOptions generates the site's script or Java CLI artifact(s) and writes them atomically (0600).
-func (s *Service) DownloadScriptToWorkspaceWithOptions(ctx context.Context, actor Actor, siteID, saveAs, profile string, javaOpts *javagen.JavaOptions) (*DownloadedScript, error) {
-	return s.DownloadScriptToWorkspaceWithTrafficProfile(ctx, actor, siteID, saveAs, profile, javaOpts, nil)
-}
-
-// DownloadScriptToWorkspaceWithTrafficProfile generates the site's script for an optional target traffic profile without mutating the site's active traffic profile.
-func (s *Service) DownloadScriptToWorkspaceWithTrafficProfile(ctx context.Context, actor Actor, siteID, saveAs, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *traffic.TrafficProfile) (*DownloadedScript, error) {
-	return s.DownloadScriptToWorkspaceWithAllOptions(ctx, actor, siteID, saveAs, profile, javaOpts, nil, targetTrafficProfile)
-}
-
 func (s *Service) DownloadScriptToWorkspaceWithAllOptions(ctx context.Context, actor Actor, siteID, saveAs, profile string, javaOpts *javagen.JavaOptions, dotnetOpts *scriptgen.DotNetOptions, targetTrafficProfile *traffic.TrafficProfile) (*DownloadedScript, error) {
-	gen, err := s.GenerateScriptWithAllOptions(ctx, actor, siteID, "", profile, javaOpts, dotnetOpts, targetTrafficProfile)
+	gen, err := s.GenerateScriptWithRequest(ctx, actor, siteID, GenerateScriptRequest{
+		Profile:        profile,
+		JavaOptions:    javaOpts,
+		DotNetOptions:  dotnetOpts,
+		TrafficProfile: targetTrafficProfile,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -593,27 +544,7 @@ func writeGeneratedArtifactsToWorkspace(scriptsDir, siteID, saveAs string, gen *
 	}, relPath, nil
 }
 
-// RotateSiteKey generates a new 32-byte PSK, persists it in the secret store, and returns the updated script.
-func (s *Service) RotateSiteKey(ctx context.Context, siteID string) (*scriptgen.GeneratedScript, error) {
-	return s.RotateSiteKeyWithProfile(ctx, siteID, "")
-}
-
-func (s *Service) RotateSiteKeyWithProfile(ctx context.Context, siteID, profile string) (*scriptgen.GeneratedScript, error) {
-	return s.RotateSiteKeyWithOptions(ctx, siteID, profile, nil)
-}
-
-func (s *Service) RotateSiteKeyWithOptions(ctx context.Context, siteID, profile string, javaOpts *javagen.JavaOptions) (*scriptgen.GeneratedScript, error) {
-	return s.RotateSiteKeyWithTrafficProfile(ctx, siteID, profile, javaOpts, nil)
-}
-
-func (s *Service) RotateSiteKeyWithTrafficProfile(ctx context.Context, siteID, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *traffic.TrafficProfile) (*scriptgen.GeneratedScript, error) {
-	return s.rotateSiteKeyWithRuntime(ctx, siteID, "", profile, javaOpts, nil, targetTrafficProfile)
-}
-
-func (s *Service) RotateSiteKeyWithRuntime(ctx context.Context, siteID, runtime, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *traffic.TrafficProfile) (*scriptgen.GeneratedScript, error) {
-	return s.rotateSiteKeyWithRuntime(ctx, siteID, runtime, profile, javaOpts, nil, targetTrafficProfile)
-}
-
+// RotateSiteKeyWithAllOptions generates a new 32-byte PSK, persists it in the secret store, and returns the updated script.
 func (s *Service) RotateSiteKeyWithAllOptions(ctx context.Context, siteID, runtime, profile string, javaOpts *javagen.JavaOptions, dotnetOpts *scriptgen.DotNetOptions, targetTrafficProfile *traffic.TrafficProfile) (*scriptgen.GeneratedScript, error) {
 	return s.rotateSiteKeyWithRuntime(ctx, siteID, runtime, profile, javaOpts, dotnetOpts, targetTrafficProfile)
 }

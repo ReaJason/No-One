@@ -115,4 +115,3 @@ linters:
       - lab
       - connectors
       - plugins
-      - scripts

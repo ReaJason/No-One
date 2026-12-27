@@ -36,6 +36,7 @@ import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import {
   Table,
@@ -50,6 +51,7 @@ import { pushToast } from '@/components/ui/toast';
 import { ToolPageHeader } from '@/components/ui/tool-page-header';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { useHistoryHydration } from '@/hooks/useHistoryHydration';
 import { copyText } from '@/lib/clipboard';
 import {
   COMMON_CONTENT_TYPES,
@@ -385,6 +387,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
   }, [queuePreferencesPatch]);
   const [historySearch, setHistorySearch] = useState('');
   const [historyLoadFailed, setHistoryLoadFailed] = useState(false);
+  const [historyReloadNonce, setHistoryReloadNonce] = useState(0);
   const [history, setHistory] = useState<RepeaterHistoryEntry[]>([]);
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [activeHistoryId, setActiveHistoryId] = useState<string>('');
@@ -400,12 +403,17 @@ export const HttpRepeaterView: React.FC<Props> = ({
 
   const [sending, setSending] = useState(false);
   const showSendSpinner = useDelayedLoading(sending);
+  const showHistoryListSkeleton = useDelayedLoading(!historyLoaded && history.length === 0);
+  const {
+    hydrating: historyHydrating,
+    showSkeleton: showHistoryResponseSkeleton,
+    hydrate: hydrateHistory,
+    cancel: cancelHistoryHydration,
+  } = useHistoryHydration();
   const [response, setResponse] = useState<HttpRepeaterSendResponse | null>(null);
   const [errorRaw, setErrorRaw] = useState<unknown>(null);
   const abortRef = useRef<AbortController | null>(null);
   const historyResponsesRef = useRef<Map<string, HttpRepeaterSendResponse>>(new Map());
-  const historyFetchAbortRef = useRef<AbortController | null>(null);
-  const historyApplySeqRef = useRef(0);
   const [requestSplitPct, setRequestSplitPct] = useState<number>(readStoredRepeaterSplitPct);
   const [resizingSplit, setResizingSplit] = useState(false);
   const rightWorkspaceRef = useRef<HTMLDivElement | null>(null);
@@ -490,9 +498,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
       const active = abortRef.current;
       abortRef.current = null;
       active?.abort();
-      historyFetchAbortRef.current?.abort();
-      historyFetchAbortRef.current = null;
-      const applySeq = ++historyApplySeqRef.current;
+      cancelHistoryHydration();
       setSending(false);
       setActiveHistoryId(entry.id);
       setTimeoutDraft(String(entry.draft.timeoutMs));
@@ -508,55 +514,54 @@ export const HttpRepeaterView: React.FC<Props> = ({
       if (cached) {
         historyResponsesRef.current.set(entry.id, cached);
         applyResolvedResponse(cached);
+        if (showToast) {
+          pushToast(t('repeater.history_restored'), 'info');
+        }
       } else if (entry.hasResponse) {
         setResponse(null);
         setErrorRaw(null);
-        const ctrl = new AbortController();
-        historyFetchAbortRef.current = ctrl;
-        void api
-          .listSiteHttpRepeaterHistory(site.id, { entryId: entry.id }, ctrl.signal)
-          .then((res) => {
-            if (
-              historyFetchAbortRef.current !== ctrl ||
-              ctrl.signal.aborted ||
-              historyApplySeqRef.current !== applySeq
-            ) {
-              return;
-            }
-            historyFetchAbortRef.current = null;
-            const fetchedResp = res.entries?.[0]?.response;
-            if (fetchedResp) {
-              historyResponsesRef.current.set(entry.id, fetchedResp);
-              applyResolvedResponse(fetchedResp);
-            } else if (entry.errorCode || entry.errorMessage) {
-              setResponse(null);
-              setErrorRaw({
-                code: entry.errorCode || 'http_repeater_failed',
-                message: entry.errorMessage || entry.errorCode || 'Request failed',
-              });
-            }
-          })
-          .catch((err) => {
-            if (historyFetchAbortRef.current !== ctrl || ctrl.signal.aborted) return;
-            historyFetchAbortRef.current = null;
-            if (err instanceof DOMException && err.name === 'AbortError') return;
-            setErrorRaw(err);
-          });
+        hydrateHistory(
+          (signal) => api.listSiteHttpRepeaterHistory(site.id, { entryId: entry.id }, signal),
+          {
+            onSuccess: (res) => {
+              const fetchedResp = res.entries?.[0]?.response;
+              if (fetchedResp) {
+                historyResponsesRef.current.set(entry.id, fetchedResp);
+                applyResolvedResponse(fetchedResp);
+              } else if (entry.errorCode || entry.errorMessage) {
+                setResponse(null);
+                setErrorRaw({
+                  code: entry.errorCode || 'http_repeater_failed',
+                  message: entry.errorMessage || entry.errorCode || 'Request failed',
+                });
+              }
+              if (showToast) {
+                pushToast(t('repeater.history_restored'), 'info');
+              }
+            },
+            onError: (err) => {
+              setErrorRaw(err);
+            },
+          }
+        );
       } else if (entry.errorCode || entry.errorMessage) {
         setResponse(null);
         setErrorRaw({
           code: entry.errorCode || 'http_repeater_failed',
           message: entry.errorMessage || entry.errorCode || 'Request failed',
         });
+        if (showToast) {
+          pushToast(t('repeater.history_restored'), 'info');
+        }
       } else {
         setResponse(null);
         setErrorRaw(null);
-      }
-      if (showToast) {
-        pushToast(t('repeater.history_restored'), 'info');
+        if (showToast) {
+          pushToast(t('repeater.history_restored'), 'info');
+        }
       }
     },
-    [applyResolvedResponse, site.id, t]
+    [applyResolvedResponse, cancelHistoryHydration, hydrateHistory, site.id, t]
   );
 
   useEffect(() => {
@@ -565,9 +570,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
     loadedHistorySiteIdRef.current = site.id;
     setHistoryLoaded(false);
     if (switchedSite) {
-      historyFetchAbortRef.current?.abort();
-      historyFetchAbortRef.current = null;
-      historyApplySeqRef.current++;
+      cancelHistoryHydration();
       historyResponsesRef.current.clear();
       historyRef.current = [];
       setHistory([]);
@@ -617,7 +620,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
     return () => {
       ctrl.abort();
     };
-  }, [applyHistoryEntry, offlineCachedMode, site.id]);
+  }, [applyHistoryEntry, cancelHistoryHydration, historyReloadNonce, offlineCachedMode, site.id]);
 
   useEffect(() => {
     if (reqTab !== 'raw') return;
@@ -649,7 +652,6 @@ export const HttpRepeaterView: React.FC<Props> = ({
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
-      historyFetchAbortRef.current?.abort();
     };
   }, []);
 
@@ -791,9 +793,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
     const active = abortRef.current;
     abortRef.current = null;
     active?.abort();
-    historyFetchAbortRef.current?.abort();
-    historyFetchAbortRef.current = null;
-    historyApplySeqRef.current++;
+    cancelHistoryHydration();
     setSending(false);
     setActiveHistoryId('');
     setResponse(null);
@@ -812,7 +812,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
         insecureTls: prev.insecureTls,
       };
     });
-  }, []);
+  }, [cancelHistoryHydration]);
 
   const handleRestoreHistory = (entry: RepeaterHistoryEntry) => {
     applyHistoryEntry(entry, true);
@@ -884,9 +884,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
     };
 
     abortRef.current?.abort();
-    historyFetchAbortRef.current?.abort();
-    historyFetchAbortRef.current = null;
-    historyApplySeqRef.current++;
+    cancelHistoryHydration();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setSending(true);
@@ -938,6 +936,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
       }
     }
   }, [
+    cancelHistoryHydration,
     commitTimeoutDraft,
     draft,
     locale,
@@ -1117,7 +1116,38 @@ export const HttpRepeaterView: React.FC<Props> = ({
               >
                 <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn-fg" />
                 <AlertDescription className="text-2xs leading-snug">
-                  {t('repeater.history_load_failed_storage')}
+                  <div>{t('repeater.history_load_failed_storage')}</div>
+                  <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        historyLoadFailedRef.current = false;
+                        setHistoryLoadFailed(false);
+                      }}
+                      data-testid="http-repeater-history-load-failed-dismiss"
+                    >
+                      {t('common.dismiss')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={!historyLoaded}
+                      aria-busy={!historyLoaded || undefined}
+                      onClick={() => setHistoryReloadNonce((n) => n + 1)}
+                      data-testid="http-repeater-history-load-failed-retry"
+                    >
+                      <HugeiconsIcon
+                        icon={RefreshIcon}
+                        strokeWidth={2}
+                        data-icon="inline-start"
+                        className={!historyLoaded ? 'animate-spin' : undefined}
+                      />
+                      <span>{t('common.retry')}</span>
+                    </Button>
+                  </div>
                 </AlertDescription>
               </Alert>
             )}
@@ -1150,6 +1180,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                 size="sm"
                 value={historySearch}
                 onChange={(e) => setHistorySearch(e.target.value)}
+                aria-label={t('repeater.history_search_placeholder')}
                 placeholder={t('repeater.history_search_placeholder')}
                 className={cn('ps-8 text-xs', historySearch && 'pe-8')}
                 data-testid="http-repeater-history-search"
@@ -1172,7 +1203,19 @@ export const HttpRepeaterView: React.FC<Props> = ({
               viewportClassName="pe-4"
               viewportProps={{ 'data-testid': 'http-repeater-history-scroll' }}
             >
-              {filteredHistory.length === 0 ? (
+              {!historyLoaded && history.length === 0 ? (
+                showHistoryListSkeleton ? (
+                  <div
+                    className="flex flex-col gap-2 py-2"
+                    data-testid="http-repeater-history-skeleton"
+                  >
+                    <Skeleton className="h-12 w-full rounded-md" />
+                    <Skeleton className="h-12 w-full rounded-md" />
+                    <Skeleton className="h-12 w-full rounded-md" />
+                    <Skeleton className="h-12 w-full rounded-md" />
+                  </div>
+                ) : null
+              ) : filteredHistory.length === 0 ? (
                 <div className="py-6 text-center text-xs text-muted-foreground">
                   {history.length === 0
                     ? t('repeater.history_empty')
@@ -1301,6 +1344,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                     void handleSend();
                   }
                 }}
+                aria-label={t('repeater.url_label')}
                 placeholder={t('repeater.url_placeholder')}
                 className="min-w-[200px] flex-1 font-mono text-xs"
                 data-testid="http-repeater-url-input"
@@ -1475,6 +1519,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                           <TableRow key={row.id || idx}>
                             <TableCell className="text-center [&:has([role=checkbox])]:pr-2">
                               <Checkbox
+                                aria-label={t('repeater.toggle_row')}
                                 checked={row.enabled}
                                 onCheckedChange={(checked) =>
                                   updateQueryParams((rows) =>
@@ -1495,6 +1540,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                     )
                                   )
                                 }
+                                aria-label={t('repeater.col_key')}
                                 placeholder={t('repeater.param_key_placeholder')}
                                 className="font-mono text-xs"
                                 data-testid={`http-repeater-param-key-${idx}`}
@@ -1511,6 +1557,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                     )
                                   )
                                 }
+                                aria-label={t('repeater.col_value')}
                                 placeholder={t('repeater.param_value_placeholder')}
                                 className="font-mono text-xs"
                                 data-testid={`http-repeater-param-val-${idx}`}
@@ -1605,6 +1652,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                           <TableRow key={row.id || idx}>
                             <TableCell className="text-center [&:has([role=checkbox])]:pr-2">
                               <Checkbox
+                                aria-label={t('repeater.toggle_row')}
                                 checked={row.enabled}
                                 onCheckedChange={(checked) =>
                                   updateHeaders((rows) =>
@@ -1625,6 +1673,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                     )
                                   )
                                 }
+                                aria-label={t('repeater.header_name_placeholder')}
                                 placeholder={t('repeater.header_name_placeholder')}
                                 className="font-mono text-xs"
                                 data-testid={`http-repeater-header-key-${idx}`}
@@ -1646,6 +1695,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                     )
                                   )
                                 }
+                                aria-label={t('repeater.header_value_placeholder')}
                                 placeholder={t('repeater.header_value_placeholder')}
                                 className="font-mono text-xs"
                                 data-testid={`http-repeater-header-val-${idx}`}
@@ -1764,6 +1814,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                   <Textarea
                     value={draft.bodyText}
                     onChange={(e) => setDraft((prev) => ({ ...prev, bodyText: e.target.value }))}
+                    aria-label={t('repeater.body_label')}
                     placeholder={
                       draft.bodyType === 'json'
                         ? t('repeater.body_json_placeholder')
@@ -1825,6 +1876,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                               <TableRow key={row.id || idx}>
                                 <TableCell className="text-center [&:has([role=checkbox])]:pr-2">
                                   <Checkbox
+                                    aria-label={t('repeater.toggle_row')}
                                     checked={row.enabled}
                                     onCheckedChange={(checked) =>
                                       updateUrlEncoded((rows) =>
@@ -1846,6 +1898,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                         )
                                       )
                                     }
+                                    aria-label={t('repeater.col_key')}
                                     placeholder={t('repeater.param_key_placeholder')}
                                     className="font-mono text-xs"
                                   />
@@ -1861,6 +1914,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                         )
                                       )
                                     }
+                                    aria-label={t('repeater.col_value')}
                                     placeholder={t('repeater.param_value_placeholder')}
                                     className="font-mono text-xs"
                                   />
@@ -1957,6 +2011,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                 <TableRow key={rowId}>
                                   <TableCell className="text-center [&:has([role=checkbox])]:pr-2">
                                     <Checkbox
+                                      aria-label={t('repeater.toggle_row')}
                                       checked={row.enabled}
                                       onCheckedChange={(checked) =>
                                         updateFormData((rows) =>
@@ -1978,6 +2033,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                           )
                                         )
                                       }
+                                      aria-label={t('repeater.col_key')}
                                       placeholder={t('repeater.param_key_placeholder')}
                                       className="font-mono text-xs"
                                     />
@@ -1985,6 +2041,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                   <TableCell>
                                     <NativeSelect
                                       size="sm"
+                                      aria-label={t('repeater.col_type')}
                                       value={row.type}
                                       onChange={(e) =>
                                         updateFormData((rows) =>
@@ -2064,6 +2121,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                             )
                                           )
                                         }
+                                        aria-label={t('repeater.col_value')}
                                         placeholder={t('repeater.param_value_placeholder')}
                                         className="font-mono text-xs"
                                       />
@@ -2368,7 +2426,14 @@ export const HttpRepeaterView: React.FC<Props> = ({
           >
             {error ? (
               <ScrollArea className="min-h-0 flex-1" viewportClassName="pr-4">
-                <ErrorFeedbackPanel error={error} showTechnicalDetails />
+                <ErrorFeedbackPanel
+                  error={error}
+                  showTechnicalDetails
+                  onRetry={!offlineCachedMode ? () => void handleSend() : undefined}
+                  retryDisabled={sending}
+                  retrying={sending}
+                  onDismiss={() => setErrorRaw(null)}
+                />
               </ScrollArea>
             ) : sending && showSendSpinner ? (
               <ScrollArea
@@ -2380,6 +2445,23 @@ export const HttpRepeaterView: React.FC<Props> = ({
                 <Spinner />
                 <span>{t('repeater.sending')}</span>
               </ScrollArea>
+            ) : historyHydrating ? (
+              showHistoryResponseSkeleton ? (
+                <div
+                  className="flex min-h-0 flex-1 flex-col gap-3 p-1"
+                  data-testid="http-repeater-response-skeleton"
+                >
+                  <div className="flex items-center gap-2 border-b border-border/70 pb-3">
+                    <Skeleton className="h-5 w-20 rounded-md" />
+                    <Skeleton className="h-5 w-16 rounded-md" />
+                    <Skeleton className="h-5 w-16 rounded-md" />
+                  </div>
+                  <Skeleton className="h-6 w-48 rounded-md" />
+                  <Skeleton className="min-h-0 flex-1 w-full rounded-lg" />
+                </div>
+              ) : (
+                <div className="min-h-0 flex-1" />
+              )
             ) : !response ? (
               <ScrollArea
                 orientation="both"
@@ -2527,6 +2609,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                           />
                           <Input
                             size="sm"
+                            aria-label={t('repeater.resp_search_placeholder')}
                             value={respSearch}
                             onChange={(e) => {
                               setRespSearch(e.target.value);

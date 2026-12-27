@@ -253,6 +253,36 @@ export function isValidLoopbackListenHost(raw: string): boolean {
   return trimmed === '127.0.0.1' || trimmed === '::1';
 }
 
+export function msToSecondsDraft(ms: number): string {
+  if (!Number.isFinite(ms)) return '';
+  return String(Math.round(ms / 1000));
+}
+
+export function secondsToMs(seconds: number): number {
+  return Math.round(seconds * 1000);
+}
+
+export interface IntegerRangeValidation {
+  valid: boolean;
+  value: number | null;
+}
+
+export function validateIntegerRange(
+  raw: string,
+  min: number,
+  max: number
+): IntegerRangeValidation {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return { valid: false, value: null };
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
+    return { valid: false, value: null };
+  }
+  return { valid: true, value: parsed };
+}
+
 export function formatListenAddress(host: string, port: number): string {
   const trimmed = host.trim();
   if (trimmed.includes(':')) {

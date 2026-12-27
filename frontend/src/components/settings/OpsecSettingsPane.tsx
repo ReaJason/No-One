@@ -87,10 +87,10 @@ export function OpsecSettingsPane(): React.JSX.Element {
 
       {loading && !status && (
         <div className="flex flex-col gap-6">
-          <Skeleton className="h-20 w-full rounded-lg" />
+          <Skeleton className="h-20 w-full rounded-xl" />
           <div className="flex flex-col gap-2">
             <Skeleton className="h-4 w-48" />
-            <Skeleton className="h-64 w-full rounded-lg" />
+            <Skeleton className="h-64 w-full rounded-xl" />
           </div>
         </div>
       )}
@@ -107,7 +107,7 @@ export function OpsecSettingsPane(): React.JSX.Element {
 
       {status && (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/20 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-muted/20 p-4">
             <div className="flex min-w-0 flex-col gap-1">
               <span className="text-xs font-semibold text-foreground">
                 {t('settings.opsec_toggle_label')}
@@ -144,7 +144,7 @@ export function OpsecSettingsPane(): React.JSX.Element {
                 {t('settings.opsec_list_desc')}
               </p>
             </div>
-            <HairlineList className="rounded-lg border border-border/70 bg-card">
+            <HairlineList className="rounded-xl border border-border/70 bg-card">
               {noOpsecOperations.map((op) => {
                 const labelKey = OPSEC_OPERATION_LABEL_KEYS[op.id];
                 const warningKey = OPSEC_OPERATION_WARNING_KEYS[op.id];

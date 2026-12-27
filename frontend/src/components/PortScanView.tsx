@@ -56,6 +56,7 @@ import { pushToast } from '@/components/ui/toast';
 import { ToolPageHeader } from '@/components/ui/tool-page-header';
 import { DisabledTooltipWrapper, TooltipLabel } from '@/components/ui/tooltip';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { useHistoryHydration } from '@/hooks/useHistoryHydration';
 import { usePortScanCIDRWorkspace } from '@/hooks/usePortScanCIDRWorkspace';
 import { useTabActiveRef } from '@/hooks/useTabActive';
 import { copyText } from '@/lib/clipboard';
@@ -239,8 +240,12 @@ export const PortScanView: React.FC<Props> = ({
   const abortRef = useRef<AbortController | null>(null);
   const cidrStartAbortRef = useRef<AbortController | null>(null);
   const historyResponsesRef = useRef<Map<string, PortScanReportResponse>>(new Map());
-  const historyFetchAbortRef = useRef<AbortController | null>(null);
-  const historyApplySeqRef = useRef(0);
+  const {
+    hydrating: historyHydrating,
+    showSkeleton: showHistorySkeleton,
+    hydrate: hydrateHistory,
+    cancel: cancelHistoryHydration,
+  } = useHistoryHydration();
   const siteIdRef = useRef(site.id);
   siteIdRef.current = site.id;
   const hasActiveCidrTaskRef = useRef(false);
@@ -287,9 +292,7 @@ export const PortScanView: React.FC<Props> = ({
       options: { applyFormParams?: boolean; persist?: boolean } = {}
     ) => {
       const { applyFormParams = true, persist = false } = options;
-      historyFetchAbortRef.current?.abort();
-      historyFetchAbortRef.current = null;
-      const applySeq = ++historyApplySeqRef.current;
+      cancelHistoryHydration();
       const isCidrEntry = isHistoryCIDREntry(entry);
       setSelectedHistoryId(entry.id);
       setActiveView(isCidrEntry ? 'cidr' : 'single');
@@ -333,36 +336,33 @@ export const PortScanView: React.FC<Props> = ({
         return;
       }
       if (entry.has_response !== false && !entry.error_message) {
-        const ctrl = new AbortController();
-        historyFetchAbortRef.current = ctrl;
-        void api
-          .getSitePortScanHistoryEntry(site.id, entry.id, ctrl.signal)
-          .then((res) => {
-            if (
-              historyFetchAbortRef.current !== ctrl ||
-              ctrl.signal.aborted ||
-              historyApplySeqRef.current !== applySeq
-            ) {
-              return;
-            }
-            historyFetchAbortRef.current = null;
+        setResult(null);
+        setCidrHistoryReport(null);
+        setErrorRaw(null);
+        setCidrActionErrorRaw(null);
+        hydrateHistory((signal) => api.getSitePortScanHistoryEntry(site.id, entry.id, signal), {
+          onSuccess: (res) => {
             const fetched = res.entry;
             if (fetched?.response) {
               historyResponsesRef.current.set(entry.id, fetched.response);
             }
             applyResolvedHistoryResponse(fetched ?? entry, fetched?.response);
-          })
-          .catch((err) => {
-            if (historyFetchAbortRef.current !== ctrl || ctrl.signal.aborted) return;
-            historyFetchAbortRef.current = null;
-            if (err instanceof DOMException && err.name === 'AbortError') return;
+          },
+          onError: (err) => {
             setErrorRaw(err);
-          });
+          },
+        });
         return;
       }
       applyResolvedHistoryResponse(entry, undefined);
     },
-    [applyResolvedHistoryResponse, queuePreferencesPatch, site.id]
+    [
+      applyResolvedHistoryResponse,
+      cancelHistoryHydration,
+      hydrateHistory,
+      queuePreferencesPatch,
+      site.id,
+    ]
   );
 
   const historyListAbortRef = useRef<AbortController | null>(null);
@@ -407,11 +407,9 @@ export const PortScanView: React.FC<Props> = ({
   useEffect(() => {
     cidrStartAbortRef.current?.abort();
     cidrStartAbortRef.current = null;
-    historyFetchAbortRef.current?.abort();
-    historyFetchAbortRef.current = null;
+    cancelHistoryHydration();
     historyListAbortRef.current?.abort();
     historyListAbortRef.current = null;
-    historyApplySeqRef.current++;
     historyResponsesRef.current.clear();
     initialCidrViewSyncedRef.current = false;
     setHistory([]);
@@ -431,10 +429,9 @@ export const PortScanView: React.FC<Props> = ({
     return () => {
       historyListAbortRef.current?.abort();
       historyListAbortRef.current = null;
-      historyFetchAbortRef.current?.abort();
-      historyFetchAbortRef.current = null;
+      cancelHistoryHydration();
     };
-  }, [loadHistory]);
+  }, [cancelHistoryHydration, loadHistory]);
 
   const handleCidrTaskFinished = useCallback(
     (task: PortScanCIDRTask) => {
@@ -478,6 +475,7 @@ export const PortScanView: React.FC<Props> = ({
     cancelTask: cancelCidrTask,
     loadTaskDetail: loadCidrTaskDetail,
     reloadTasks: reloadCidrTasks,
+    clearError: clearCidrTasksError,
   } = usePortScanCIDRWorkspace(site.id, handleCidrTaskFinished, !offlineCachedMode);
 
   const activeCidrTask = useMemo(
@@ -550,7 +548,6 @@ export const PortScanView: React.FC<Props> = ({
     return () => {
       abortRef.current?.abort();
       cidrStartAbortRef.current?.abort();
-      historyFetchAbortRef.current?.abort();
     };
   }, []);
 
@@ -800,9 +797,7 @@ export const PortScanView: React.FC<Props> = ({
     persistFormPreferences(trimmedIp);
 
     abortRef.current?.abort();
-    historyFetchAbortRef.current?.abort();
-    historyFetchAbortRef.current = null;
-    historyApplySeqRef.current++;
+    cancelHistoryHydration();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
 
@@ -865,6 +860,7 @@ export const PortScanView: React.FC<Props> = ({
     }
   }, [
     cidrStarting,
+    cancelHistoryHydration,
     effectiveSelection.count,
     enhanceBuild,
     includeCommon,
@@ -1622,117 +1618,122 @@ export const PortScanView: React.FC<Props> = ({
       </form>
 
       {activeView === 'single' && error && (
-        <div className="flex shrink-0 flex-col gap-2">
-          <div className="relative">
-            <ErrorFeedbackPanel error={error} compact className="rounded-lg" />
-            {!offlineCachedMode && (
-              <div className="mt-2 flex justify-end">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={submitDisabled}
-                  onClick={() => void handleSubmitTarget()}
-                  data-testid="portscan-retry-btn"
-                >
-                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} />
-                  <span>{t('portscan.retry_scan')}</span>
-                </Button>
-              </div>
-            )}
-          </div>
+        <div className="shrink-0">
+          <ErrorFeedbackPanel
+            error={error}
+            compact
+            className="rounded-lg"
+            onRetry={!offlineCachedMode ? () => void handleSubmitTarget() : undefined}
+            retryLabel={t('portscan.retry_scan')}
+            retryDisabled={submitDisabled}
+            retrying={scanning}
+            onDismiss={() => setErrorRaw(null)}
+          />
         </div>
       )}
 
-      {activeView === 'single' && (scanning || historyLoading) && !result && <PortScanSkeleton />}
+      {activeView === 'single' &&
+        (((scanning || historyLoading) && !result) || showHistorySkeleton) && <PortScanSkeleton />}
 
-      {activeView === 'single' && !scanning && !historyLoading && !result && !error && (
-        <ScrollArea
-          className="min-h-0 flex-1"
-          viewportClassName="flex min-h-full items-center justify-center p-6"
-          padContent={false}
-        >
-          <EmptyState
-            size="page"
-            picture={
-              <div className="flex size-14 items-center justify-center rounded-2xl border border-primary/25 bg-primary/8 text-primary">
-                <HugeiconsIcon icon={Radar01Icon} size={28} strokeWidth={1.75} />
-              </div>
-            }
-            title={t('portscan.empty_title')}
-            description={t('portscan.empty_desc')}
-            actions={
-              !offlineCachedMode
-                ? [
-                    {
-                      label: t('portscan.empty_quick_start', {
-                        ip: targetIp.trim() || '127.0.0.1',
-                      }),
-                      onClick: () => void handleSubmitTarget(),
-                      variant: 'primary',
-                      icon: PlayIcon,
-                      disabled: submitDisabled,
-                      testId: 'portscan-empty-start-btn',
-                    },
-                  ]
-                : undefined
-            }
+      {activeView === 'single' &&
+        !scanning &&
+        !historyLoading &&
+        !historyHydrating &&
+        !result &&
+        !error && (
+          <ScrollArea
+            className="min-h-0 flex-1"
+            viewportClassName="flex min-h-full items-center justify-center p-6"
+            padContent={false}
           >
-            {catalog.length > 0 && (
-              <div className="flex flex-wrap items-center justify-center gap-2 pt-1 text-xs text-muted-foreground">
-                <RiskLevelBadge level="critical" t={t} />
-                <span className="font-mono tabular-nums">{catalogBreakdown.critical}</span>
-                <RiskLevelBadge level="high" t={t} />
-                <span className="font-mono tabular-nums">{catalogBreakdown.high}</span>
-                <RiskLevelBadge level="medium" t={t} />
-                <span className="font-mono tabular-nums">{catalogBreakdown.medium}</span>
-                <span className="sr-only">
-                  {t('portscan.empty_catalog_breakdown', catalogBreakdown)}
-                </span>
-              </div>
-            )}
-          </EmptyState>
-        </ScrollArea>
-      )}
+            <EmptyState
+              size="page"
+              picture={
+                <div className="flex size-14 items-center justify-center rounded-2xl border border-primary/25 bg-primary/8 text-primary">
+                  <HugeiconsIcon icon={Radar01Icon} size={28} strokeWidth={1.75} />
+                </div>
+              }
+              title={t('portscan.empty_title')}
+              description={t('portscan.empty_desc')}
+              actions={
+                !offlineCachedMode
+                  ? [
+                      {
+                        label: t('portscan.empty_quick_start', {
+                          ip: targetIp.trim() || '127.0.0.1',
+                        }),
+                        onClick: () => void handleSubmitTarget(),
+                        variant: 'primary',
+                        icon: PlayIcon,
+                        disabled: submitDisabled,
+                        testId: 'portscan-empty-start-btn',
+                      },
+                    ]
+                  : undefined
+              }
+            >
+              {catalog.length > 0 && (
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1 text-xs text-muted-foreground">
+                  <RiskLevelBadge level="critical" t={t} />
+                  <span className="font-mono tabular-nums">{catalogBreakdown.critical}</span>
+                  <RiskLevelBadge level="high" t={t} />
+                  <span className="font-mono tabular-nums">{catalogBreakdown.high}</span>
+                  <RiskLevelBadge level="medium" t={t} />
+                  <span className="font-mono tabular-nums">{catalogBreakdown.medium}</span>
+                  <span className="sr-only">
+                    {t('portscan.empty_catalog_breakdown', catalogBreakdown)}
+                  </span>
+                </div>
+              )}
+            </EmptyState>
+          </ScrollArea>
+        )}
 
       {activeView === 'cidr' && (
         <>
           {cidrActionError && (
             <div className="shrink-0">
-              <ErrorFeedbackPanel error={cidrActionError} compact className="rounded-lg" />
+              <ErrorFeedbackPanel
+                error={cidrActionError}
+                compact
+                className="rounded-lg"
+                onDismiss={() => setCidrActionErrorRaw(null)}
+              />
             </div>
           )}
           {cidrTasksError && (
-            <div className="flex shrink-0 flex-col gap-2">
-              <ErrorFeedbackPanel error={cidrTasksError} compact className="rounded-lg" />
-              {!offlineCachedMode && (
-                <div className="flex justify-end">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => void reloadCidrTasks()}
-                    data-testid="portscan-cidr-tasks-retry-btn"
-                  >
-                    <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} />
-                    <span>{t('common.retry')}</span>
-                  </Button>
-                </div>
-              )}
+            <div className="shrink-0">
+              <ErrorFeedbackPanel
+                error={cidrTasksError}
+                compact
+                className="rounded-lg"
+                onRetry={!offlineCachedMode ? () => void reloadCidrTasks() : undefined}
+                retryDisabled={cidrTasksLoading}
+                retrying={cidrTasksLoading}
+                onDismiss={clearCidrTasksError}
+              />
             </div>
           )}
-          <PortScanCIDRPanel
-            tasks={cidrTasks}
-            selectedTaskId={effectiveCidrTaskId}
-            loading={cidrTasksLoading}
-            cancellingTaskId={cidrCancellingTaskId}
-            historyReport={cidrHistoryReport}
-            onSelectTask={handleSelectCidrTask}
-            onCancelTask={(taskId) => void handleCancelCidrTask(taskId)}
-            onClearHistoryReport={handleClearCidrHistoryReport}
-            offline={offlineCachedMode}
-            t={t}
-          />
+          {historyHydrating ? (
+            showHistorySkeleton ? (
+              <PortScanSkeleton />
+            ) : (
+              <div className="min-h-0 flex-1" />
+            )
+          ) : (
+            <PortScanCIDRPanel
+              tasks={cidrTasks}
+              selectedTaskId={effectiveCidrTaskId}
+              loading={cidrTasksLoading}
+              cancellingTaskId={cidrCancellingTaskId}
+              historyReport={cidrHistoryReport}
+              onSelectTask={handleSelectCidrTask}
+              onCancelTask={(taskId) => void handleCancelCidrTask(taskId)}
+              onClearHistoryReport={handleClearCidrHistoryReport}
+              offline={offlineCachedMode}
+              t={t}
+            />
+          )}
         </>
       )}
 

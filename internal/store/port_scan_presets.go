@@ -102,7 +102,7 @@ func scanPortScanPreset(sc rowScanner) (*PortScanPresetRecord, error) {
 }
 
 func (s *Store) ListPortScanPresets(ctx context.Context) ([]PortScanPresetRecord, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader().QueryContext(ctx,
 		`SELECT id, name, description, risk_level, ports_json, builtin, sort_order, created_at, updated_at
 		 FROM port_scan_presets
 		 ORDER BY sort_order ASC, created_at ASC, id ASC`)
@@ -122,7 +122,7 @@ func (s *Store) ListPortScanPresets(ctx context.Context) ([]PortScanPresetRecord
 }
 
 func (s *Store) GetPortScanPreset(ctx context.Context, id string) (*PortScanPresetRecord, error) {
-	row := s.db.QueryRowContext(ctx,
+	row := s.reader().QueryRowContext(ctx,
 		`SELECT id, name, description, risk_level, ports_json, builtin, sort_order, created_at, updated_at
 		 FROM port_scan_presets WHERE id = ?`, id)
 	return scanPortScanPreset(row)

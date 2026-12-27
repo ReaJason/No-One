@@ -6,11 +6,9 @@ import {
   CheckmarkCircle02Icon,
   CodeIcon,
   Copy01Icon,
-  Delete02Icon,
   Download01Icon,
   Layers01Icon,
   PlayIcon,
-  PlusSignIcon,
   PuzzleIcon,
   RefreshIcon,
   Settings01Icon,
@@ -35,6 +33,7 @@ import {
   type NativePanelPrefill,
 } from '@/components/java-exec/JavaExecNativePanel';
 import { JavaExecSecretsPanel } from '@/components/java-exec/JavaExecSecretsPanel';
+import { ScriptPluginParamEditor } from '@/components/plugins/ScriptPluginParamEditor';
 import {
   JavaWorkbenchShell,
   type JavaWorkbenchHistoryItem,
@@ -42,7 +41,6 @@ import {
 } from '@/components/workbench/JavaWorkbenchShell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import {
   Dialog,
@@ -64,9 +62,12 @@ import { pushToast } from '@/components/ui/toast';
 import { useI18n } from '@/lib/i18n';
 import {
   JAVA_EXEC_RECIPES,
+  createEmptyScriptPluginParamDraft,
   formatRecipeDefaultParams,
   getRecipeById,
   notifyScriptedPluginsChanged,
+  serializeScriptPluginParamDrafts,
+  type ScriptPluginParamDraft,
 } from '@/lib/javaRecipes';
 import {
   buildJarCallTemplate,
@@ -99,21 +100,11 @@ import type {
   JavaJARHandle,
   JavaSnippetCompileData,
   JavaSnippetRunData,
-  PluginArgType,
   Site,
 } from '@/types';
 
 type JavaExecWorkbenchParentMode = JavaExecUiParentMode | 'object';
 type JavaExecWorkbenchTab = JavaExecPanelId | 'secrets';
-
-interface ScriptPluginParamDraft {
-  key: string;
-  label: string;
-  type: PluginArgType;
-  defaultValue: string;
-  options: string;
-  required: boolean;
-}
 
 interface Props {
   site: Site;
@@ -893,12 +884,10 @@ export const JavaExecView: React.FC<Props> = ({
     setScriptMethod(methodName.trim());
     const initialDrafts: ScriptPluginParamDraft[] = Object.entries(parsedParams.params).map(
       ([k, v]) => ({
+        ...createEmptyScriptPluginParamDraft(),
         key: k,
         label: k,
-        type: 'string',
         defaultValue: v,
-        options: '',
-        required: false,
       })
     );
     setScriptParams(initialDrafts);
@@ -928,25 +917,7 @@ export const JavaExecView: React.FC<Props> = ({
         method: scriptMethod.trim() || undefined,
         parent_spec: savedParentSpec,
         target_release: targetRel > 0 ? targetRel : 0,
-        args_schema: scriptParams
-          .filter((row) => row.key.trim().length > 0)
-          .map((row) => {
-            const parsedOptions =
-              row.type === 'select'
-                ? row.options
-                    .split(',')
-                    .map((opt) => opt.trim())
-                    .filter((opt) => opt.length > 0)
-                : undefined;
-            return {
-              key: row.key.trim(),
-              label: row.label.trim() || row.key.trim(),
-              type: row.type,
-              default: row.defaultValue.trim() || undefined,
-              required: row.required || undefined,
-              ...(parsedOptions && parsedOptions.length > 0 ? { options: parsedOptions } : {}),
-            };
-          }),
+        args_schema: serializeScriptPluginParamDrafts(scriptParams),
       });
       notifyScriptedPluginsChanged();
       setSaveScriptOpen(false);
@@ -1810,6 +1781,7 @@ export const JavaExecView: React.FC<Props> = ({
                           </span>
                         </div>
                         <Switch
+                          aria-label={t('je.auto_stub_label')}
                           checked={autoStub}
                           onCheckedChange={setAutoStub}
                           disabled={controlsDisabled}
@@ -2421,152 +2393,17 @@ export const JavaExecView: React.FC<Props> = ({
               </Field>
             </FieldGroup>
 
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-foreground">
-                  {t('je.script_plugin_params_title')}
-                </span>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  data-testid="java-exec-script-add-param-btn"
-                  onClick={() =>
-                    setScriptParams((prev) => [
-                      ...prev,
-                      {
-                        key: '',
-                        label: '',
-                        type: 'string',
-                        defaultValue: '',
-                        options: '',
-                        required: false,
-                      },
-                    ])
-                  }
-                >
-                  <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />
-                  <span>{t('je.script_plugin_add_param')}</span>
-                </Button>
-              </div>
-
-              {scriptParams.length === 0 ? (
-                <p className="rounded-md border border-dashed border-border p-3 text-2xs text-muted-foreground">
-                  {t('je.script_plugin_params_empty')}
-                </p>
-              ) : (
-                <ScrollArea
-                  variant="compact"
-                  className="max-h-52 rounded-md border border-border/70"
-                  viewportClassName="flex flex-col gap-2 p-2"
-                >
-                  {scriptParams.map((row, idx) => (
-                    <div
-                      key={idx}
-                      data-testid={`java-exec-script-param-row-${idx}`}
-                      className="grid grid-cols-1 gap-2 rounded-md border border-border/60 bg-background p-2 sm:grid-cols-[1fr_1fr_104px_1fr_auto_auto]"
-                    >
-                      <Input
-                        size="sm"
-                        className="font-mono"
-                        aria-label={t('je.script_plugin_param_key')}
-                        placeholder={t('je.script_plugin_param_key')}
-                        value={row.key}
-                        onChange={(e) => {
-                          const next = scriptParams.slice();
-                          next[idx] = { ...row, key: e.target.value };
-                          setScriptParams(next);
-                        }}
-                      />
-                      <Input
-                        size="sm"
-                        aria-label={t('je.script_plugin_param_label')}
-                        placeholder={t('je.script_plugin_param_label')}
-                        value={row.label}
-                        onChange={(e) => {
-                          const next = scriptParams.slice();
-                          next[idx] = { ...row, label: e.target.value };
-                          setScriptParams(next);
-                        }}
-                      />
-                      <NativeSelect
-                        size="sm"
-                        aria-label={t('je.script_plugin_param_type')}
-                        value={row.type}
-                        onChange={(e) => {
-                          const next = scriptParams.slice();
-                          next[idx] = { ...row, type: e.target.value as PluginArgType };
-                          setScriptParams(next);
-                        }}
-                      >
-                        <NativeSelectOption value="string">
-                          {t('je.script_param_type_string')}
-                        </NativeSelectOption>
-                        <NativeSelectOption value="textarea">
-                          {t('je.script_param_type_textarea')}
-                        </NativeSelectOption>
-                        <NativeSelectOption value="number">
-                          {t('je.script_param_type_number')}
-                        </NativeSelectOption>
-                        <NativeSelectOption value="boolean">
-                          {t('je.script_param_type_boolean')}
-                        </NativeSelectOption>
-                        <NativeSelectOption value="select">
-                          {t('je.script_param_type_select')}
-                        </NativeSelectOption>
-                      </NativeSelect>
-                      <Input
-                        size="sm"
-                        className="font-mono"
-                        aria-label={t('je.script_plugin_param_default')}
-                        placeholder={t('je.script_plugin_param_default')}
-                        value={row.defaultValue}
-                        onChange={(e) => {
-                          const next = scriptParams.slice();
-                          next[idx] = { ...row, defaultValue: e.target.value };
-                          setScriptParams(next);
-                        }}
-                      />
-                      <label className="flex items-center gap-1 px-1 text-2xs text-foreground">
-                        <Checkbox
-                          checked={row.required}
-                          onCheckedChange={(checked) => {
-                            const next = scriptParams.slice();
-                            next[idx] = { ...row, required: checked };
-                            setScriptParams(next);
-                          }}
-                        />
-                        <span>{t('je.script_plugin_param_required')}</span>
-                      </label>
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={t('je.script_plugin_param_remove')}
-                        onClick={() => setScriptParams(scriptParams.filter((_, i) => i !== idx))}
-                      >
-                        <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
-                      </Button>
-                      {row.type === 'select' && (
-                        <Input
-                          size="sm"
-                          className="font-mono sm:col-span-full"
-                          aria-label={t('je.script_plugin_param_options')}
-                          placeholder={t('je.script_plugin_param_options')}
-                          data-testid={`java-exec-script-param-options-${idx}`}
-                          value={row.options}
-                          onChange={(e) => {
-                            const next = scriptParams.slice();
-                            next[idx] = { ...row, options: e.target.value };
-                            setScriptParams(next);
-                          }}
-                        />
-                      )}
-                    </div>
-                  ))}
-                </ScrollArea>
-              )}
-            </div>
+            <ScriptPluginParamEditor
+              params={scriptParams}
+              onChange={setScriptParams}
+              showEmptyState
+              scrollAreaClassName="max-h-52"
+              testIds={{
+                addButton: 'java-exec-script-add-param-btn',
+                rowPrefix: 'java-exec-script-param-row',
+                optionsPrefix: 'java-exec-script-param-options',
+              }}
+            />
 
             <DialogFooter>
               <Button

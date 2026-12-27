@@ -134,11 +134,7 @@ test('Standalone Generator, single-step CreateSiteModal pairing, onboarding hub 
 
   // 1. Standalone Generator: select Node.js + ESM profile, verify password badge, generate artifact & guides
   await openGenerator(page);
-  await expect(
-    page
-      .getByTestId('generator-view')
-      .getByRole('button', { name: /Manage Profiles|管理 Profile/ })
-  ).toHaveCount(0);
+  await expect(page.getByTestId('generator-manage-profiles-btn')).toBeVisible();
   await expect(page.getByTestId('generator-profile-select')).toBeVisible();
   await expect(page.getByTestId('generator-profile-password')).toBeVisible();
   await page.getByTestId('wizard-runtime-card-nodejs').click();
@@ -425,10 +421,10 @@ test('Standalone Generator, single-step CreateSiteModal pairing, onboarding hub 
   await page.getByTestId('generator-output-tab-result').click();
   await expect(page.getByTestId('generator-artifact-preview')).toBeVisible();
 
-  // 3. Home Dashboard: KPI cards, embedded fleet table & inspector
+  // 3. Home Dashboard: unified fleet toolbar, status filter bar & inspector
   await page.getByTestId('nav-home').click();
   await expect(page.getByTestId('home-view')).toBeVisible();
-  await expect(page.getByTestId('home-kpi-grid')).toBeVisible();
+  await expect(page.getByTestId('home-kpi-grid')).toHaveCount(0);
   await expect(page.getByTestId('home-fleet-section')).toBeVisible();
   await expect(page.getByTestId('sites-summary-bar')).toBeVisible();
   await expect(page.getByTestId('sites-filter-pending_deploy')).toContainText('1');
@@ -649,8 +645,9 @@ test('Home omits standalone attention card while preserving KPI attention filter
   await page.getByTestId('check-all-sites-btn').click();
   await expect(page.getByTestId('sites-filter-attention')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('home-attention-section')).toHaveCount(0);
+  await expect(page.getByTestId('home-kpi-attention')).toHaveCount(0);
 
-  await page.getByTestId('home-kpi-attention').click();
+  await page.getByTestId('sites-filter-attention').click();
   await expect(page.getByTestId('sites-filter-attention')).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByTestId(`site-row-${offlineSiteId}`)).toBeVisible();
 

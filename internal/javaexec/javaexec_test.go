@@ -471,22 +471,59 @@ public class RealEntry {
 	})
 }
 
-func TestPackAndUnpackCompiledClasses(t *testing.T) {
+func decodeCompiledClassPack(t *testing.T, pack []byte) []PackedClassEntry {
+	t.Helper()
+	if len(pack) < 4 {
+		t.Fatalf("packed buffer too short for header: %d bytes", len(pack))
+	}
+	count := int(binary.BigEndian.Uint32(pack[0:4]))
+	pos := 4
+	entries := make([]PackedClassEntry, 0, count)
+	for i := range count {
+		if pos+2 > len(pack) {
+			t.Fatalf("entry %d: truncated name length at offset %d", i, pos)
+		}
+		nameLen := int(binary.BigEndian.Uint16(pack[pos : pos+2]))
+		pos += 2
+		if nameLen == 0 || pos+nameLen > len(pack) {
+			t.Fatalf("entry %d: invalid name length %d at offset %d", i, nameLen, pos)
+		}
+		name := string(pack[pos : pos+nameLen])
+		pos += nameLen
+		if pos+4 > len(pack) {
+			t.Fatalf("entry %d: truncated byte length at offset %d", i, pos)
+		}
+		byteLen := int(binary.BigEndian.Uint32(pack[pos : pos+4]))
+		pos += 4
+		if byteLen == 0 || pos+byteLen > len(pack) {
+			t.Fatalf("entry %d: invalid byte length %d at offset %d", i, byteLen, pos)
+		}
+		clsBytes := append([]byte(nil), pack[pos:pos+byteLen]...)
+		pos += byteLen
+		entries = append(entries, PackedClassEntry{
+			ClassName: name,
+			Bytes:     clsBytes,
+		})
+	}
+	if pos != len(pack) {
+		t.Fatalf("unexpected trailing bytes: consumed %d of %d", pos, len(pack))
+	}
+	return entries
+}
+
+func TestPackCompiledClasses(t *testing.T) {
 	entries := []PackedClassEntry{
 		{ClassName: "demo.Outer", Bytes: []byte{0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34}},
 		{ClassName: "demo.Outer$Inner", Bytes: []byte{0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34, 0x01, 0x02}},
-		{ClassName: "demo/Outer$1", Bytes: []byte{0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34, 0x03}},
+		{ClassName: " demo/Outer$1 ", Bytes: []byte{0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34, 0x03}},
 	}
 	pack, err := PackCompiledClasses(entries)
 	if err != nil {
 		t.Fatalf("PackCompiledClasses: %v", err)
 	}
-	got, err := UnpackCompiledClasses(pack)
-	if err != nil {
-		t.Fatalf("UnpackCompiledClasses: %v", err)
-	}
+	got := decodeCompiledClassPack(t, pack)
 	if len(got) != len(entries) {
-		t.Fatalf("unpacked count = %d, want %d", len(got), len(entries))
+		t.Fatalf("decoded count = %d, want %d", len(got), len(entries))
 	}
 	if got[0].ClassName != "demo.Outer" || !bytes.Equal(got[0].Bytes, entries[0].Bytes) {
 		t.Fatalf("entry 0 mismatch: %+v", got[0])
@@ -494,74 +531,22 @@ func TestPackAndUnpackCompiledClasses(t *testing.T) {
 	if got[1].ClassName != "demo.Outer$Inner" || !bytes.Equal(got[1].Bytes, entries[1].Bytes) {
 		t.Fatalf("entry 1 mismatch: %+v", got[1])
 	}
-	if got[2].ClassName != "demo.Outer$1" || !bytes.Equal(got[2].Bytes, entries[2].Bytes) {
-		t.Fatalf("entry 2 slash normalization mismatch: %+v", got[2])
+	if got[2].ClassName != "demo/Outer$1" || !bytes.Equal(got[2].Bytes, entries[2].Bytes) {
+		t.Fatalf("entry 2 mismatch: %+v", got[2])
 	}
 
-	if _, err := UnpackCompiledClasses(pack[:3]); err == nil {
-		t.Fatal("expected error for truncated header")
+	if _, err := PackCompiledClasses(nil); err == nil {
+		t.Fatal("expected error for empty entries")
 	}
-	if _, err := UnpackCompiledClasses(pack[:len(pack)-2]); err == nil {
-		t.Fatal("expected error for truncated payload")
+	if _, err := PackCompiledClasses([]PackedClassEntry{{ClassName: "   ", Bytes: []byte{0x01}}}); err == nil {
+		t.Fatal("expected error for blank class name")
 	}
-	if _, err := UnpackCompiledClasses(append(append([]byte(nil), pack...), 0x00)); err == nil {
-		t.Fatal("expected error for trailing bytes")
+	if _, err := PackCompiledClasses([]PackedClassEntry{{ClassName: "demo.Empty", Bytes: nil}}); err == nil {
+		t.Fatal("expected error for empty class bytes")
 	}
 }
 
-func TestRewriteSystemStreamsAndCaptureWrapping(t *testing.T) {
-	t.Run("lexical_rewrite_skips_literals_comments_imports_and_members", func(t *testing.T) {
-		src := `import static java.lang.System.out;
-// System.out.println("line-comment");
-/* System.err.println("block-comment"); */
-String s = "System.out.println(\"in-string\")";
-String tb = """
-System.err.println("in-text-block")
-""";
-char c = 'S';
-int x = foo.System.out + System.outOfRange;
-System.out.println("real-out");
-System.err.printf("real-err=%d\n", 1);
-java.lang.System.out.print("fq-out");
-new Exception().printStackTrace(System.err);
-System
-  .out.println("multiline");`
-
-		got, changed := RewriteSystemStreams(src, "__capturedOut", "__capturedErr")
-		if !changed {
-			t.Fatal("expected RewriteSystemStreams to report changed=true")
-		}
-		if strings.Count(got, "\n") != strings.Count(src, "\n") {
-			t.Fatalf("line count drifted: got %d newlines, want %d\n%s", strings.Count(got, "\n"), strings.Count(src, "\n"), got)
-		}
-		mustKeep := []string{
-			`import static java.lang.System.out;`,
-			`// System.out.println("line-comment");`,
-			`/* System.err.println("block-comment"); */`,
-			`"System.out.println(\"in-string\")"`,
-			`System.err.println("in-text-block")`,
-			`foo.System.out`,
-			`System.outOfRange`,
-		}
-		for _, sub := range mustKeep {
-			if !strings.Contains(got, sub) {
-				t.Errorf("expected untouched fragment %q in:\n%s", sub, got)
-			}
-		}
-		mustHave := []string{
-			`__capturedOut.println("real-out");`,
-			`__capturedErr.printf("real-err=%d\n", 1);`,
-			`__capturedOut.print("fq-out");`,
-			`new Exception().printStackTrace(__capturedErr);`,
-			"__capturedOut\n.println(\"multiline\");",
-		}
-		for _, sub := range mustHave {
-			if !strings.Contains(got, sub) {
-				t.Errorf("expected rewritten fragment %q in:\n%s", sub, got)
-			}
-		}
-	})
-
+func TestWrapSourcePreservesLines(t *testing.T) {
 	t.Run("body_and_class_wrap_preserve_lines_without_source_rewriting", func(t *testing.T) {
 		body := "System.out.println(\"a\");\nSystem.err.println(\"b\");\nprintln(\"c\");\nreturn \"ok\";"
 		bodyRes, err := WrapSource(WrapSourceInput{

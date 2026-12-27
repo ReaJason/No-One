@@ -1,5 +1,6 @@
 import type {
   JavaExecParentSpec,
+  JavaScriptedPluginArgInput,
   PluginArgDefinition,
   PluginArgOption,
   PluginArgType,
@@ -532,6 +533,79 @@ function normalizePluginArgOptions(raw: unknown): PluginArgOption[] | undefined 
     }
   }
   return out.length > 0 ? out : undefined;
+}
+
+export interface ScriptPluginParamDraft {
+  key: string;
+  label: string;
+  type: PluginArgType;
+  defaultValue: string;
+  options: string;
+  placeholder?: string;
+  description?: string;
+  required: boolean;
+}
+
+export function createEmptyScriptPluginParamDraft(): ScriptPluginParamDraft {
+  return {
+    key: '',
+    label: '',
+    type: 'string',
+    defaultValue: '',
+    options: '',
+    required: false,
+  };
+}
+
+export function pluginArgsSchemaToDrafts(
+  argsSchema: readonly PluginArgDefinition[] | undefined | null
+): ScriptPluginParamDraft[] {
+  if (!argsSchema || argsSchema.length === 0) return [];
+  return argsSchema.map((arg) => ({
+    key: arg.key,
+    label: arg.label,
+    type: arg.type,
+    defaultValue: arg.default ?? '',
+    options: (arg.options ?? [])
+      .map((opt: string | PluginArgOption) => (typeof opt === 'string' ? opt : opt.value))
+      .map((val) => val.trim())
+      .filter((val) => val.length > 0)
+      .join(', '),
+    placeholder: arg.placeholder,
+    description: arg.description,
+    required: Boolean(arg.required),
+  }));
+}
+
+export function serializeScriptPluginParamDrafts(
+  drafts: readonly ScriptPluginParamDraft[]
+): JavaScriptedPluginArgInput[] {
+  return drafts
+    .filter((row) => row.key.trim().length > 0)
+    .map((row) => {
+      const key = row.key.trim();
+      const label = row.label.trim() || key;
+      const defaultValue = row.defaultValue.trim();
+      const placeholder = row.placeholder?.trim();
+      const description = row.description?.trim();
+      const parsedOptions =
+        row.type === 'select'
+          ? row.options
+              .split(',')
+              .map((opt) => opt.trim())
+              .filter((opt) => opt.length > 0)
+          : undefined;
+      return {
+        key,
+        label,
+        type: row.type,
+        ...(defaultValue ? { default: defaultValue } : {}),
+        ...(row.required ? { required: true } : {}),
+        ...(placeholder ? { placeholder } : {}),
+        ...(description ? { description } : {}),
+        ...(parsedOptions && parsedOptions.length > 0 ? { options: parsedOptions } : {}),
+      };
+    });
 }
 
 export function normalizeScriptedPluginArgsSchema(

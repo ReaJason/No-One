@@ -722,7 +722,7 @@ public sealed class MonoAshxHost
 
 func stripDotNetDirectives(content string) string {
 	var kept []string
-	for _, line := range strings.Split(content, "\n") {
+	for line := range strings.SplitSeq(content, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "<%@") && strings.HasSuffix(trimmed, "%>") {
 			continue
@@ -737,7 +737,7 @@ func aspxSourceToPageClass(content string) string {
 	seen := map[string]bool{"System": true, "System.Web": true, "System.Web.UI": true}
 	var scriptLines []string
 	inScript := false
-	for _, line := range strings.Split(content, "\n") {
+	for line := range strings.SplitSeq(content, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "<%@") && strings.HasSuffix(trimmed, "%>") {
 			if !strings.HasPrefix(trimmed, "<%@ Import Namespace=\"") {

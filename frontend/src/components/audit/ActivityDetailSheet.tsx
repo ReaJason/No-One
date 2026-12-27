@@ -10,6 +10,12 @@ import {
 import { cn } from 'cn';
 
 import {
+  formatAuditActionLabel,
+  formatAuditActorLabel,
+  formatAuditDecisionLabel,
+  formatAuditResultCodeLabel,
+} from '@/components/audit/auditLabels';
+import {
   formatDetailValue,
   hasNonEmptyRecord,
   isHighRiskActivity,
@@ -137,6 +143,10 @@ export const ActivityDetailSheet: React.FC<Props> = ({
   }
 
   const highRisk = entry ? isHighRiskActivity(entry) : false;
+  const actionLabel = entry ? formatAuditActionLabel(entry.action, t) : '';
+  const actorLabel = entry ? formatAuditActorLabel(entry.actor_type, t) : '';
+  const decisionLabel = entry ? formatAuditDecisionLabel(entry.decision, t) : '';
+  const resultCodeLabel = entry ? formatAuditResultCodeLabel(entry.result_code, t) : '';
   const details = entry?.details;
   const targetPath = details?.target_path || entry?.target_path || '';
   const requestedPath =
@@ -161,9 +171,12 @@ export const ActivityDetailSheet: React.FC<Props> = ({
           <div className="flex h-full flex-col">
             <SheetHeader className="border-b border-border/70 px-6 py-4 pe-8">
               <div className="flex flex-wrap items-center gap-2">
-                <SheetTitle className="font-mono text-sm" data-testid="activity-detail-action">
-                  {entry.action}
+                <SheetTitle className="text-sm" data-testid="activity-detail-action">
+                  {actionLabel}
                 </SheetTitle>
+                {actionLabel !== entry.action && (
+                  <span className="font-mono text-2xs text-muted-foreground">{entry.action}</span>
+                )}
                 {highRisk && (
                   <Badge
                     variant="destructive"
@@ -176,16 +189,16 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                 )}
                 <Badge
                   variant={entry.decision === 'allow' ? 'secondary' : 'destructive'}
-                  className={cn(
-                    'font-mono text-3xs',
-                    entry.decision === 'allow' && 'text-status-ok'
-                  )}
+                  className={cn('text-3xs', entry.decision === 'allow' && 'text-status-ok')}
                 >
-                  {entry.decision}
+                  {decisionLabel}
                 </Badge>
-                <span className="font-mono text-2xs text-muted-foreground">
-                  {entry.result_code}
-                </span>
+                <span className="text-2xs text-muted-foreground">{resultCodeLabel}</span>
+                {(decisionLabel !== entry.decision || resultCodeLabel !== entry.result_code) && (
+                  <span className="font-mono text-2xs text-muted-foreground">
+                    ({entry.decision} · {entry.result_code})
+                  </span>
+                )}
               </div>
               <SheetDescription>{details?.summary || t('local.detail_title')}</SheetDescription>
             </SheetHeader>
@@ -218,8 +231,17 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                     {entry.created_at}
                   </PropertyItem>
 
-                  <PropertyItem label={t('local.detail_actor')} stacked valueClassName="font-mono">
-                    {entry.actor_type}
+                  <PropertyItem
+                    label={t('local.detail_actor')}
+                    stacked
+                    valueClassName="flex flex-col gap-1"
+                  >
+                    <span className="font-medium">{actorLabel}</span>
+                    {actorLabel !== entry.actor_type && (
+                      <span className="font-mono text-2xs text-muted-foreground">
+                        {entry.actor_type}
+                      </span>
+                    )}
                   </PropertyItem>
 
                   <PropertyItem label={t('local.detail_site')} stacked>
