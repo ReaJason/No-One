@@ -1646,7 +1646,18 @@ export const ZH_MESSAGES: Record<I18nKey, string> = {
 
   // MCP & Local Data
   'mcp.server': 'MCP服务',
+  'mcp.listen_addr': '监听地址',
   'mcp.start': '启动服务',
+  'repeater.url_label': '请求 URL',
+  'repeater.body_label': '请求体',
+  'repeater.toggle_row': '启用此行',
+  'gen.script_profile_label': '脚本模板',
+  'gen.output_tab_label': '输出视图',
+  'gen.binary_view_mode_label': '二进制预览模式',
+  'tp.raw_json_label': '流量模板 JSON',
+  'db.cell_edit_label': '单元格值',
+  'db.driver_dir_label': '驱动目录',
+  'fm.editor_content_label': '文件内容',
   'mcp.stop': '停止服务',
   'mcp.platform_key': '平台密钥 (Platform Key)',
   'mcp.key_not_generated': '未生成',

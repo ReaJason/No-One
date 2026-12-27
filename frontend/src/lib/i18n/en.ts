@@ -1644,7 +1644,18 @@ export const EN_MESSAGES = {
 
   // MCP & Local Data
   'mcp.server': 'MCP Server',
+  'mcp.listen_addr': 'Listen Address',
   'mcp.start': 'Start Server',
+  'repeater.url_label': 'Request URL',
+  'repeater.body_label': 'Request Body',
+  'repeater.toggle_row': 'Enable row',
+  'gen.script_profile_label': 'Script Profile',
+  'gen.output_tab_label': 'Output View',
+  'gen.binary_view_mode_label': 'Binary Preview Mode',
+  'tp.raw_json_label': 'Traffic Profile JSON',
+  'db.cell_edit_label': 'Cell Value',
+  'db.driver_dir_label': 'Driver Directory',
+  'fm.editor_content_label': 'File Content',
   'mcp.stop': 'Stop Server',
   'mcp.platform_key': 'Platform Key',
   'mcp.key_not_generated': 'Not Generated',
