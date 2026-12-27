@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -662,10 +663,10 @@ func (m *Manager) executeExportPipeline(ctx context.Context, state *activeExport
 				} else {
 					useKeyset = false
 					lastKeyVals = nil
-					pagedSQL = WrapPagination(family, flavor, fallbackSourceSQL, pageSize, offset)
+					pagedSQL = buildFallbackPaginatedSQL(family, flavor, fallbackSourceSQL, state.job.TableRef, keysetCols, pageSize, offset)
 				}
 			} else {
-				pagedSQL = WrapPagination(family, flavor, fallbackSourceSQL, pageSize, offset)
+				pagedSQL = buildFallbackPaginatedSQL(family, flavor, fallbackSourceSQL, state.job.TableRef, keysetCols, pageSize, offset)
 			}
 			qr, err = m.Query(ctx, siteCtx, conn, QueryRequest{
 				SessionID:    sessionID,
@@ -865,6 +866,30 @@ func buildTableSelectSQLWithOrder(family string, ref *ExportTableRef, keyCols []
 		cp.OrderCols[i] = c.Name
 	}
 	return buildTableSelectSQL(family, &cp)
+}
+
+func buildFallbackPaginatedSQL(family, flavor, fallbackSourceSQL string, ref *ExportTableRef, keyCols []ColumnMeta, limit, offset int) string {
+	// SQL Server rejects ORDER BY inside a derived table without TOP/OFFSET (Msg 1033).
+	// For table-ref exports with an explicit or keyset-derived ordering, emit an outer
+	// ORDER BY ... OFFSET n ROWS FETCH NEXT m ROWS ONLY directly instead of wrapping.
+	if family == FamilySQLServer && ref != nil && strings.TrimSpace(ref.Table) != "" {
+		if len(keyCols) > 0 || len(ref.OrderCols) > 0 {
+			if limit <= 0 {
+				limit = DefaultMaxRows
+			}
+			if offset < 0 {
+				offset = 0
+			}
+			baseSQL := buildTableSelectSQL(family, ref)
+			if len(keyCols) > 0 {
+				baseSQL = buildTableSelectSQLWithOrder(family, ref, keyCols)
+			}
+			if strings.TrimSpace(fallbackSourceSQL) == baseSQL {
+				return fmt.Sprintf("%s OFFSET %d ROWS FETCH NEXT %d ROWS ONLY", baseSQL, offset, limit)
+			}
+		}
+	}
+	return WrapPagination(family, flavor, fallbackSourceSQL, limit, offset)
 }
 
 func (m *Manager) resolveExportKeysetColumns(
@@ -1069,7 +1094,28 @@ func isPartialIndexDDL(ddl string) bool {
 	if strings.TrimSpace(ddl) == "" {
 		return false
 	}
-	return strings.Contains(strings.ToUpper(ddl), " WHERE ")
+	tokens, err := tokenizeSQL(FamilySQLServer, ddl)
+	if err != nil {
+		return slices.Contains(strings.Fields(strings.ToUpper(ddl)), "WHERE")
+	}
+	depth := 0
+	for _, tok := range tokens {
+		if tok.kind == tokPunct {
+			switch tok.text {
+			case "(":
+				depth++
+			case ")":
+				if depth > 0 {
+					depth--
+				}
+			}
+			continue
+		}
+		if depth == 0 && tok.kind == tokWord && tok.upper == "WHERE" {
+			return true
+		}
+	}
+	return false
 }
 
 func orderEndsWithKey(orderCols, keyCols []ColumnMeta) bool {

@@ -972,13 +972,34 @@ func formatKeysetStringValue(family string, col ColumnMeta, s string) (string, e
 			return "", fmt.Errorf("invalid boolean value %q for bool key column", s)
 		}
 	case "date":
-		if family == FamilyOracle && isISODateLiteral(trimmed) {
-			return "DATE " + QuoteStringLiteral(family, trimmed), nil
+		if family == FamilyOracle {
+			if isISODateLiteral(trimmed) {
+				return "DATE " + QuoteStringLiteral(family, trimmed), nil
+			}
+			if isISOTimestampLiteral(trimmed) {
+				normalized := strings.Replace(trimmed, "T", " ", 1)
+				if len(normalized) == 19 {
+					return "TO_DATE(" + QuoteStringLiteral(family, normalized) + ", 'YYYY-MM-DD HH24:MI:SS')", nil
+				}
+				return "TIMESTAMP " + QuoteStringLiteral(family, normalized), nil
+			}
+			return "", fmt.Errorf("unsupported Oracle date key value %q", s)
 		}
 		return QuoteStringLiteral(family, s), nil
 	case "timestamp":
-		if family == FamilyOracle && isISOTimestampLiteral(trimmed) {
-			return "TIMESTAMP " + QuoteStringLiteral(family, strings.Replace(trimmed, "T", " ", 1)), nil
+		if family == FamilyOracle {
+			if isISOTimestampLiteral(trimmed) {
+				return "TIMESTAMP " + QuoteStringLiteral(family, strings.Replace(trimmed, "T", " ", 1)), nil
+			}
+			if isISODateLiteral(trimmed) {
+				return "TIMESTAMP " + QuoteStringLiteral(family, trimmed+" 00:00:00"), nil
+			}
+			return "", fmt.Errorf("unsupported Oracle timestamp key value %q", s)
+		}
+		return QuoteStringLiteral(family, s), nil
+	case "timestamp_tz":
+		if family == FamilyOracle {
+			return "", fmt.Errorf("unsupported Oracle timestamp_tz key value %q", s)
 		}
 		return QuoteStringLiteral(family, s), nil
 	default:

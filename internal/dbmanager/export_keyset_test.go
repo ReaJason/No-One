@@ -262,6 +262,70 @@ func TestBuildKeysetQueryAllDialectsSingleAndComposite(t *testing.T) {
 			t.Fatal("expected error for non-numeric value on int key column")
 		}
 	})
+
+	t.Run("oracle_date_and_timestamp_literals", func(t *testing.T) {
+		ref := &ExportTableRef{Schema: "HR", Table: "EVENTS"}
+
+		got, err := BuildKeysetQuery(FamilyOracle, "oracle19", ref, []ColumnMeta{{Name: "ev_date", Kind: "date"}}, []any{"2025-01-02"}, 100)
+		if err != nil {
+			t.Fatalf("BuildKeysetQuery(oracle date): %v", err)
+		}
+		want := `SELECT * FROM "HR"."EVENTS" WHERE "ev_date" > DATE '2025-01-02' ORDER BY "ev_date" FETCH FIRST 100 ROWS ONLY`
+		if got != want {
+			t.Fatalf("oracle date =\n  %s\nwant:\n  %s", got, want)
+		}
+
+		got, err = BuildKeysetQuery(FamilyOracle, "oracle19", ref, []ColumnMeta{{Name: "ev_date", Kind: "date"}}, []any{"2025-01-02 03:04:05"}, 100)
+		if err != nil {
+			t.Fatalf("BuildKeysetQuery(oracle date with time): %v", err)
+		}
+		want = `SELECT * FROM "HR"."EVENTS" WHERE "ev_date" > TO_DATE('2025-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS') ORDER BY "ev_date" FETCH FIRST 100 ROWS ONLY`
+		if got != want {
+			t.Fatalf("oracle date with time =\n  %s\nwant:\n  %s", got, want)
+		}
+
+		got, err = BuildKeysetQuery(FamilyOracle, "oracle19", ref, []ColumnMeta{{Name: "ev_date", Kind: "date"}}, []any{"2025-01-02T03:04:05"}, 100)
+		if err != nil {
+			t.Fatalf("BuildKeysetQuery(oracle date with T): %v", err)
+		}
+		if got != want {
+			t.Fatalf("oracle date with T =\n  %s\nwant:\n  %s", got, want)
+		}
+
+		got, err = BuildKeysetQuery(FamilyOracle, "oracle19", ref, []ColumnMeta{{Name: "ev_date", Kind: "date"}}, []any{"2025-01-02 03:04:05.123"}, 100)
+		if err != nil {
+			t.Fatalf("BuildKeysetQuery(oracle date with frac): %v", err)
+		}
+		want = `SELECT * FROM "HR"."EVENTS" WHERE "ev_date" > TIMESTAMP '2025-01-02 03:04:05.123' ORDER BY "ev_date" FETCH FIRST 100 ROWS ONLY`
+		if got != want {
+			t.Fatalf("oracle date with frac =\n  %s\nwant:\n  %s", got, want)
+		}
+
+		got, err = BuildKeysetQuery(FamilyOracle, "oracle19", ref, []ColumnMeta{{Name: "ev_ts", Kind: "timestamp"}}, []any{"2025-01-02T03:04:05.123456"}, 100)
+		if err != nil {
+			t.Fatalf("BuildKeysetQuery(oracle timestamp): %v", err)
+		}
+		want = `SELECT * FROM "HR"."EVENTS" WHERE "ev_ts" > TIMESTAMP '2025-01-02 03:04:05.123456' ORDER BY "ev_ts" FETCH FIRST 100 ROWS ONLY`
+		if got != want {
+			t.Fatalf("oracle timestamp =\n  %s\nwant:\n  %s", got, want)
+		}
+
+		// Non-ISO / timezone-suffixed Oracle temporal values must return an error so the caller falls back to WrapPagination.
+		for _, bad := range []struct {
+			kind string
+			val  string
+		}{
+			{kind: "date", val: "02-JAN-25"},
+			{kind: "date", val: "2025-01-02T03:04:05Z"},
+			{kind: "timestamp", val: "2025-01-02T03:04:05+08:00"},
+			{kind: "timestamp", val: "2025-01-02 03:04:05 UTC"},
+			{kind: "timestamp_tz", val: "2025-01-02 03:04:05 +08:00"},
+		} {
+			if _, err := BuildKeysetQuery(FamilyOracle, "oracle19", ref, []ColumnMeta{{Name: "ev_k", Kind: bad.kind}}, []any{bad.val}, 100); err == nil {
+				t.Fatalf("expected error for unsupported Oracle %s literal %q", bad.kind, bad.val)
+			}
+		}
+	})
 }
 
 func TestSelectKeysetColumns(t *testing.T) {
@@ -317,6 +381,30 @@ func TestSelectKeysetColumns(t *testing.T) {
 	// 6. Custom OrderCols NOT ending in a unique key -> rejected.
 	if got := selectKeysetColumns(cols, indexes, nil, []string{"created_at"}); len(got) != 0 {
 		t.Fatalf("expected nil for non-unique OrderCols, got %+v", got)
+	}
+
+	// 7. Multiline/tabbed WHERE partial unique indexes must be rejected, while quoted identifiers named "where" must be accepted.
+	multilinePartial := []IndexMeta{
+		{Name: "uq_newline", Columns: []string{"created_at"}, Unique: true, DDL: "CREATE UNIQUE INDEX uq_newline ON orders (created_at)\nWHERE deleted_at IS NULL"},
+		{Name: "uq_tab", Columns: []string{"email"}, Unique: true, DDL: "CREATE UNIQUE INDEX uq_tab ON orders (email)\tWHERE active = 1"},
+	}
+	if got := selectKeysetColumns(noPKCols, multilinePartial, nil, nil); len(got) != 0 {
+		t.Fatalf("expected nil for multiline/tabbed partial unique indexes, got %+v", got)
+	}
+	quotedWhereIdx := []IndexMeta{
+		{Name: "where", Columns: []string{"email"}, Unique: true, DDL: `CREATE UNIQUE INDEX "where" ON "orders" ("email")`},
+	}
+	if got := selectKeysetColumns(noPKCols, quotedWhereIdx, nil, nil); len(got) != 1 || got[0].Name != "email" {
+		t.Fatalf("expected quoted identifier index to be accepted, got %+v", got)
+	}
+	if isPartialIndexDDL(`CREATE UNIQUE INDEX [where] ON [orders] ([email])`) {
+		t.Fatal("bracket-quoted [where] identifier should not be treated as partial index")
+	}
+	if isPartialIndexDDL("CREATE UNIQUE INDEX uq_comment ON orders (email) -- WHERE active = 1") {
+		t.Fatal("commented WHERE should not be treated as partial index")
+	}
+	if !isPartialIndexDDL("CREATE UNIQUE INDEX uq_crlf ON orders (email)\r\n\tWHERE (active = 1)") {
+		t.Fatal("CRLF + tab WHERE should be detected as partial index")
 	}
 }
 
@@ -707,6 +795,126 @@ func TestExportFallbackKeylessCustomSQLAndTruncatedKey(t *testing.T) {
 		}
 		if !strings.Contains(dataQs[1], "LIMIT 2 OFFSET 2") {
 			t.Fatalf("page 2 should have fallen back to WrapPagination at OFFSET 2: %s", dataQs[1])
+		}
+	})
+
+	t.Run("sqlserver_mid_export_fallback_hoists_order_by_outside_derived_table", func(t *testing.T) {
+		mssqlConn, err := mgr.CreateConnection(ctx, siteID, ConnectionConfig{
+			Name:     "mssql-fb",
+			Engine:   EngineSQLServer,
+			Host:     "127.0.0.1",
+			Port:     1433,
+			Database: "appdb",
+		})
+		if err != nil {
+			t.Fatalf("CreateConnection(sqlserver): %v", err)
+		}
+
+		var (
+			mu         sync.Mutex
+			queries    []string
+			dataCallNo int
+		)
+		mockSiteCtx := &SiteContext{
+			SiteID:    siteID,
+			Runtime:   "php",
+			VariantID: "php-test",
+			PluginVer: PluginVer,
+			Invoke: func(_ context.Context, args map[string]any, _ InvokeOptions) (*InvokeResponse, error) {
+				sqlText := ntlv.ScalarString(args["q"])
+				mu.Lock()
+				queries = append(queries, sqlText)
+				mu.Unlock()
+
+				if strings.Contains(strings.ToUpper(sqlText), "INFORMATION_SCHEMA.COLUMNS") ||
+					strings.Contains(strings.ToUpper(sqlText), "SYS.COLUMNS") {
+					rj, _ := json.Marshal(map[string]any{
+						"kind": "rows",
+						"columns": []ColumnMeta{
+							{Name: "name", Label: "name", Kind: "text"},
+							{Name: "native_type", Label: "native_type", Kind: "text"},
+							{Name: "is_nullable", Label: "is_nullable", Kind: "int"},
+							{Name: "column_key", Label: "column_key", Kind: "text"},
+						},
+						"rows": [][]any{
+							{"k", "varbinary(max)", "0", "PRI"},
+							{"v", "nvarchar(255)", "1", ""},
+						},
+					})
+					return &InvokeResponse{Data: map[string]any{"ok": "1", "mode": "stateless", "rj": rj}}, nil
+				}
+
+				mu.Lock()
+				dataCallNo++
+				call := dataCallNo
+				mu.Unlock()
+				if call == 1 {
+					rj, _ := json.Marshal(map[string]any{
+						"kind": "rows",
+						"columns": []ColumnMeta{
+							{Name: "k", Label: "k", Kind: "binary"},
+							{Name: "v", Label: "v", Kind: "text"},
+						},
+						"rows": [][]any{
+							{map[string]any{"$bin": "AQ==", "size": 1, "truncated": false}, "r1"},
+							{map[string]any{"$bin": "Ag==", "size": 999999, "truncated": true}, "r2"},
+						},
+						"row_count": 2,
+					})
+					return &InvokeResponse{Data: map[string]any{"ok": "1", "mode": "stateless", "rj": rj}}, nil
+				}
+				rj, _ := json.Marshal(map[string]any{
+					"kind": "rows",
+					"columns": []ColumnMeta{
+						{Name: "k", Label: "k", Kind: "binary"},
+						{Name: "v", Label: "v", Kind: "text"},
+					},
+					"rows": [][]any{
+						{map[string]any{"$bin": "Aw==", "size": 1, "truncated": false}, "r3"},
+					},
+					"row_count": 1,
+				})
+				return &InvokeResponse{Data: map[string]any{"ok": "1", "mode": "stateless", "rj": rj}}, nil
+			},
+		}
+
+		job, err := mgr.StartExport(ctx, mockSiteCtx, mssqlConn, StartExportRequest{
+			ConnectionID: mssqlConn.ID,
+			Format:       "csv",
+			TableRef:     &ExportTableRef{Schema: "dbo", Table: "blob_keys", Where: "active = 1"},
+			Options:      &ExportOptions{PageSize: 2},
+		})
+		if err != nil {
+			t.Fatalf("StartExport(sqlserver): %v", err)
+		}
+		final := waitForExportTerminal(t, mgr, siteID, job.ID)
+		if final.Status != "succeeded" || final.RowsWritten != 3 || final.TruncatedCells != 1 {
+			t.Fatalf("sqlserver fallback export = %+v, want succeeded rows=3 truncated=1", final)
+		}
+
+		mu.Lock()
+		qs := append([]string(nil), queries...)
+		mu.Unlock()
+		var dataQs []string
+		for _, q := range qs {
+			upper := strings.ToUpper(strings.TrimSpace(q))
+			if strings.HasPrefix(upper, "SELECT") && !strings.Contains(upper, "INFORMATION_SCHEMA") && !strings.Contains(upper, "SYS.COLUMNS") {
+				dataQs = append(dataQs, q)
+			}
+		}
+		if len(dataQs) != 2 {
+			t.Fatalf("expected 2 SQL Server data queries, got %d: %v", len(dataQs), dataQs)
+		}
+		wantPage1 := "SELECT TOP 2 * FROM [dbo].[blob_keys] WHERE active = 1 ORDER BY [k]"
+		if dataQs[0] != wantPage1 {
+			t.Fatalf("sqlserver page 1 =\n  %s\nwant:\n  %s", dataQs[0], wantPage1)
+		}
+		wantPage2 := "SELECT * FROM [dbo].[blob_keys] WHERE active = 1 ORDER BY [k] OFFSET 2 ROWS FETCH NEXT 2 ROWS ONLY"
+		if dataQs[1] != wantPage2 {
+			t.Fatalf("sqlserver page 2 =\n  %s\nwant:\n  %s", dataQs[1], wantPage2)
+		}
+		if strings.Contains(strings.ToUpper(dataQs[1]), "AS _P") {
+			t.Fatalf("sqlserver fallback must not wrap ORDER BY in derived table: %s", dataQs[1])
 		}
 	})
 }
