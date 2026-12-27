@@ -8,6 +8,7 @@ import (
 	"noone/internal/comm/envelope"
 )
 
+// FrameTransport delivers complete encrypted NNEP/4.0 wire frames.
 type FrameTransport interface {
 	ReadFrame(ctx context.Context) ([]byte, error)
 	WriteFrame(ctx context.Context, wire []byte) error
@@ -41,6 +42,7 @@ type UnaryHandler func(ctx context.Context, req map[string]any) (map[string]any,
 type MuxHelloHandler func(ctx context.Context, peer MuxHello) (MuxHello, error)
 type PolicySyncHandler func(ctx context.Context, rawPolicy []byte) (uint16, error)
 
+// NewPipeTransports returns a connected pair of in-memory FrameTransports.
 func NewPipeTransports() (FrameTransport, FrameTransport) {
 	a2b := make(chan []byte, 64)
 	b2a := make(chan []byte, 64)

@@ -8,6 +8,8 @@ import (
 	"noone/internal/comm/ntlv"
 )
 
+// SendTunnelOpenAck emits an empty high-priority ModeStreamOpen|SessFlagResponse control frame
+// confirming target TCP connection establishment without consuming stream data window bytes.
 func (s *Session) SendTunnelOpenAck(streamID uint32) error {
 	return s.enqueueControl(controlFrame{
 		mode:     envelope.ModeStreamOpen,
@@ -191,6 +193,10 @@ func (s *Session) openStreamInternal(ctx context.Context, targetType uint8, targ
 	}
 
 	s.mu.Lock()
+	if s.IsClosed() {
+		s.mu.Unlock()
+		return nil, s.sessionErr()
+	}
 	if len(s.streams) >= s.maxTotalStreams {
 		s.mu.Unlock()
 		return nil, ErrMaxStreams

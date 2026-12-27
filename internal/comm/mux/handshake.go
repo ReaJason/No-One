@@ -7,6 +7,7 @@ import (
 	"noone/internal/comm/envelope"
 )
 
+// ExchangeMuxHello exchanges binary 29-byte MUX_HELLO on StreamID=0 and applies reconciled limits.
 func (s *Session) ExchangeMuxHello(ctx context.Context, local MuxHello) (MuxHello, error) {
 	if s.cfg.CheckRevoked != nil && s.cfg.CheckRevoked() {
 		_ = s.closeWithErr(ErrSessionRevoked)
@@ -144,9 +145,6 @@ func (s *Session) SendPolicySync(ctx context.Context, binaryPolicy []byte) (uint
 		return 0, ctx.Err()
 	}
 }
-
-// SendTunnelOpenAck emits an empty high-priority ModeStreamOpen|SessFlagResponse control frame
-// confirming target TCP connection establishment without consuming stream data window bytes.
 
 func (s *Session) SendKeepalive(ctx context.Context) error {
 	return s.enqueueControlWait(ctx, controlFrame{

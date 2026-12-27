@@ -33,8 +33,6 @@ const (
 	RoleServer             // Endpoint: opens even StreamIDs (2, 4, 6...)
 )
 
-// FrameTransport delivers complete encrypted NNEP/4.0 wire frames.
-
 type Config struct {
 	Role                 Role
 	Codec                *envelope.SessionCodec
@@ -419,8 +417,6 @@ func (s *Session) closeWithErr(err error) error {
 	return nil
 }
 
-// ExchangeMuxHello exchanges binary 29-byte MUX_HELLO on StreamID=0 and applies reconciled limits.
-
 func (s *Session) sessionErr() error {
 	if s.closeErr != nil {
 		return s.closeErr
@@ -465,5 +461,3 @@ func (s *Session) keepaliveLoop(interval time.Duration) {
 		}
 	}
 }
-
-// NewPipeTransports returns a connected pair of in-memory FrameTransports.

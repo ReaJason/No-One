@@ -342,6 +342,10 @@ func (s *Session) dispatchStreamOpen(hdr envelope.SessionHeader, plain []byte) e
 
 	isTunnelSlot := open.targetType == StreamTargetTunnel || open.targetType == StreamTargetUDPTunnel || open.targetType == StreamTargetReverseAccept
 	s.mu.Lock()
+	if s.IsClosed() {
+		s.mu.Unlock()
+		return nil
+	}
 	if _, exists := s.streams[hdr.StreamID]; exists {
 		s.mu.Unlock()
 		return errors.New("mux: duplicate stream id")
@@ -388,6 +392,11 @@ func (s *Session) dispatchStreamOpen(hdr envelope.SessionHeader, plain []byte) e
 	s.mu.Unlock()
 
 	if revHandler != nil {
+		if s.IsClosed() {
+			st.failSession(s.sessionErr())
+			st.cleanupAndRemove()
+			return nil
+		}
 		s.wg.Go(func() { revHandler(st) })
 		return nil
 	}
@@ -395,6 +404,8 @@ func (s *Session) dispatchStreamOpen(hdr envelope.SessionHeader, plain []byte) e
 	select {
 	case s.acceptCh <- st:
 	case <-s.closedCh:
+		st.failSession(s.sessionErr())
+		st.cleanupAndRemove()
 	}
 	return nil
 }
