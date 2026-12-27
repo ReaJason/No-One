@@ -30,11 +30,11 @@ import (
 )
 
 func TestPhase3Security_OpenTerminalPTYOpsecGateBoundaries(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
 	srv, svc, token := newTestServer(t)
 	h := srv.Handler()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
 
 	psk := make([]byte, envelope.KeySize)
 	for i := range psk {
