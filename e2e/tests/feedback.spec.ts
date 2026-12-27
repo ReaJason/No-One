@@ -267,7 +267,7 @@ test('Notification stack arrival, title count, bell inbox persistence and clear 
 
   // Bell count & page title both show waiting count (1)
   await expect(page.getByTestId('notification-bell-count')).toHaveText('1');
-  await expect.poll(() => page.title()).toMatch(/^\(1\) NoOne/);
+  await expect.poll(() => page.title()).toBe('(1) Home - NoOne');
 
   // Hover card to reveal macOS top-left close button and dismiss from screen
   const firstCard = cards.first();
@@ -285,7 +285,7 @@ test('Notification stack arrival, title count, bell inbox persistence and clear 
   // Clicking the action button inside inbox handles the notification and clears the waiting count
   await inbox.getByRole('button', { name: /View issues|查看异常/ }).click();
   await expect(page.getByTestId('notification-bell-count')).toHaveCount(0);
-  await expect.poll(() => page.title()).toBe('NoOne');
+  await expect.poll(() => page.title()).toBe('Home - NoOne');
 
   // Trigger two notifications while hidden, expand the stack, and verify "Clear all" dismisses all on-screen cards while keeping decision items in bell inbox
   await page.getByTestId('check-all-sites-btn').click();
@@ -296,7 +296,7 @@ test('Notification stack arrival, title count, bell inbox persistence and clear 
   await page.keyboard.press('Enter');
   await expect(cards).toHaveCount(2, { timeout: 8000 });
   await expect(page.getByTestId('notification-bell-count')).toHaveText('2');
-  await expect.poll(() => page.title()).toMatch(/^\(2\) NoOne/);
+  await expect.poll(() => page.title()).toBe('(2) Home - NoOne');
 
   // Move pointer away first so hovering the stacked card fires a fresh pointerenter event to expand the stack.
   await page.mouse.move(0, 0);
@@ -324,7 +324,7 @@ test('Notification stack arrival, title count, bell inbox persistence and clear 
     .getByRole('button', { name: /View issues|查看异常/ })
     .click();
   await expect(page.getByTestId('notification-bell-count')).toHaveCount(0);
-  await expect.poll(() => page.title()).toBe('NoOne');
+  await expect.poll(() => page.title()).toBe('Home - NoOne');
 
   await page.getByTestId('notification-bell-btn').click();
   await expect(inbox).toBeVisible();

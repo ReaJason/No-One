@@ -793,8 +793,11 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   await expect(page.getByTestId('mcp-listen-addr')).toHaveValue(`127.0.0.1:${E2E_MCP_PORT}`);
   await expect(page.getByTestId('mcp-listen-addr')).toBeDisabled();
   await expect(page.getByTestId('mcp-toggle-btn')).toHaveText('Stop Server');
-  await expect(page.getByTestId('footer-mcp-status')).toContainText(
-    `MCP 127.0.0.1:${E2E_MCP_PORT}`
+  await expect(page.getByTestId('footer-mcp-status')).toHaveCount(0);
+  await expect(page.getByTestId('nav-mcp')).toHaveAttribute('data-mcp-status', 'running');
+  await expect(page.getByTestId('nav-mcp')).toHaveAttribute(
+    'data-mcp-host',
+    `127.0.0.1:${E2E_MCP_PORT}`
   );
   await page.getByTestId('mcp-toggle-btn').click();
   await expect(page.getByTestId('mcp-toggle-btn')).toHaveText('Start Server');

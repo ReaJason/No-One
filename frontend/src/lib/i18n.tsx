@@ -163,11 +163,11 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }
 
   return (
-    <I18nContext.Provider
+    <I18nContext
       value={{ locale: activeBundle.locale, localePreference, setLocale, toggleLocale, t }}
     >
       {children}
-    </I18nContext.Provider>
+    </I18nContext>
   );
 };
 

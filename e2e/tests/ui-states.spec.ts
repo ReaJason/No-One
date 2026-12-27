@@ -84,10 +84,10 @@ test.describe('UI States & Regression Guards E2E (Isolated Workspace)', () => {
     await expect(page.getByTestId('create-site-copy-script')).toBeVisible({ timeout: 15_000 });
     await page.getByTestId('nav-home').click();
 
-    // 3. Home KPI reports 1 active site (excluding archived site) and displays archived count explicitly
-    const kpiCard = page.getByTestId('home-kpi-sites');
-    await expect(kpiCard).toContainText('1 archived');
-    await expect(kpiCard.locator('span.text-2xl')).toHaveText('1');
+    // 3. Home status bar reports archived count explicitly and no duplicate KPI grid renders
+    await expect(page.getByTestId('home-kpi-grid')).toHaveCount(0);
+    await expect(page.getByTestId('sites-filter-all')).toContainText('2');
+    await expect(page.getByTestId('sites-filter-archived')).toContainText('1');
   });
 
   test('DiagnosticsView shows inline history error with retry and FileManagerView adapts to compact viewport height', async ({

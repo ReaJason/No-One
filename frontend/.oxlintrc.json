@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["typescript", "react", "import", "unicorn", "oxc", "promise"],
+  "plugins": ["typescript", "react", "import", "unicorn", "oxc", "promise", "jsx-a11y"],
   "categories": {
     "correctness": "error",
     "suspicious": "error"
@@ -53,6 +53,16 @@
     "typescript/await-thenable": "error",
     "typescript/no-unnecessary-type-assertion": "error",
     "typescript/only-throw-error": "error",
+    "jsx-a11y/label-has-associated-control": "error",
+    "jsx-a11y/click-events-have-key-events": "off",
+    "jsx-a11y/control-has-associated-label": "off",
+    "jsx-a11y/interactive-supports-focus": "off",
+    "jsx-a11y/no-autofocus": "off",
+    "jsx-a11y/no-noninteractive-element-interactions": "off",
+    "jsx-a11y/no-noninteractive-element-to-interactive-role": "off",
+    "jsx-a11y/no-noninteractive-tabindex": "off",
+    "jsx-a11y/no-static-element-interactions": "off",
+    "jsx-a11y/prefer-tag-over-role": "off",
     "unicorn/no-array-sort": "off",
     "unicorn/prefer-add-event-listener": "off",
     "unicorn/consistent-function-scoping": "off"
@@ -62,6 +72,12 @@
       "files": ["src/components/ui/**/*.tsx"],
       "rules": {
         "typescript/no-unnecessary-type-assertion": "off"
+      }
+    },
+    {
+      "files": ["src/components/ui/label.tsx"],
+      "rules": {
+        "jsx-a11y/label-has-associated-control": "off"
       }
     },
     {

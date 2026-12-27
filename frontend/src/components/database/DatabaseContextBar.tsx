@@ -225,6 +225,7 @@ export const DatabaseContextBar: React.FC<Props> = ({
                 size="sm"
                 value={connSearch}
                 onChange={(e) => setConnSearch(e.target.value)}
+                aria-label={t('db.search_connections')}
                 placeholder={t('db.search_connections')}
                 data-testid="db-connection-search-input"
                 onKeyDown={(e) => e.stopPropagation()}

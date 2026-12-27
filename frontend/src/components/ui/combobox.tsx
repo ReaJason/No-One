@@ -9,7 +9,7 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from '@/components/ui/input-group';
-import { useFieldDescribedBy } from '@/components/ui/field';
+import { FieldControlScope, useFieldControl } from '@/components/ui/field';
 import { ScrollBarOverlay } from '@/components/ui/scroll-area';
 import { useI18n } from '@/lib/i18n';
 import { cn } from 'cn';
@@ -67,6 +67,7 @@ function ComboboxInput({
   showClear = false,
   size = 'sm',
   anchorRef,
+  id,
   'aria-describedby': ariaDescribedBy,
   ...props
 }: Omit<ComboboxPrimitive.Input.Props, 'size'> & {
@@ -75,13 +76,21 @@ function ComboboxInput({
   size?: 'sm' | 'default';
   anchorRef?: React.Ref<HTMLDivElement>;
 }) {
-  const describedBy = useFieldDescribedBy(ariaDescribedBy);
+  const { id: resolvedId, describedBy } = useFieldControl({
+    id,
+    describedBy: ariaDescribedBy,
+    mode: 'htmlFor',
+  });
   return (
     <InputGroup ref={anchorRef} size={size} className={cn('w-auto', className)}>
-      <ComboboxPrimitive.Input
-        render={<InputGroupInput disabled={disabled} aria-describedby={describedBy} />}
-        {...props}
-      />
+      <FieldControlScope>
+        <ComboboxPrimitive.Input
+          id={resolvedId}
+          aria-describedby={describedBy}
+          render={<InputGroupInput disabled={disabled} />}
+          {...props}
+        />
+      </FieldControlScope>
       <InputGroupAddon align="inline-end">
         {showTrigger && (
           <InputGroupButton

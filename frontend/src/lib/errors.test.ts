@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   ApiError,
+  buildBoundaryAppError,
   classifyError,
   formatErrorMessage,
   runtimesMatch,
@@ -329,4 +330,34 @@ test('classifies archive password and terminal option validation errors cleanly'
       assert.ok(!formatted.includes(`[${tc.code}]`));
     }
   }
+});
+
+test('buildBoundaryAppError preserves verbatim message and stack without overwriting localized summary', () => {
+  const errWithStack = new TypeError("Cannot read properties of undefined (reading 'interfaces')");
+  errWithStack.stack =
+    "TypeError: Cannot read properties of undefined (reading 'interfaces')\n    at DiagnosticsView (DiagnosticsView.tsx:142:29)";
+
+  const boundaryErr = buildBoundaryAppError(
+    errWithStack,
+    'Failed to load this view',
+    'An unexpected error occurred while rendering this section.'
+  );
+  assert.equal(boundaryErr.code, 'RENDER_ERROR');
+  assert.equal(boundaryErr.title, 'Failed to load this view');
+  assert.equal(boundaryErr.summary, 'An unexpected error occurred while rendering this section.');
+  assert.equal(boundaryErr.technicalDetail, errWithStack.stack);
+  assert.equal(boundaryErr.retryable, true);
+
+  const errSeparateStack = new Error('raw token=abc123 failure');
+  errSeparateStack.stack = '    at renderPanel (Panel.tsx:10:5)';
+  const combined = buildBoundaryAppError(errSeparateStack, 'Title', 'Localized desc');
+  assert.equal(
+    combined.technicalDetail,
+    'raw token=abc123 failure\n    at renderPanel (Panel.tsx:10:5)'
+  );
+
+  const errMessageOnly = new Error('plain message only');
+  errMessageOnly.stack = '';
+  const messageOnly = buildBoundaryAppError(errMessageOnly, 'Title', 'Localized desc');
+  assert.equal(messageOnly.technicalDetail, 'plain message only');
 });

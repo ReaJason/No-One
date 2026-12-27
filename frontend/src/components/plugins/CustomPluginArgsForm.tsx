@@ -69,6 +69,7 @@ export const CustomPluginArgsForm: React.FC<Props> = ({ disabled, executing, onE
                 size="sm"
                 className="w-40 font-mono text-xs"
                 data-testid={`plugin-custom-arg-key-${idx}`}
+                aria-label={t('plugins.arg_key_placeholder')}
                 placeholder={t('plugins.arg_key_placeholder')}
                 value={row.key}
                 onChange={(e) =>
@@ -83,6 +84,7 @@ export const CustomPluginArgsForm: React.FC<Props> = ({ disabled, executing, onE
                 size="sm"
                 className="min-w-0 flex-1 font-mono text-xs"
                 data-testid={`plugin-custom-arg-val-${idx}`}
+                aria-label={t('plugins.arg_value_placeholder')}
                 placeholder={t('plugins.arg_value_placeholder')}
                 value={row.value}
                 onChange={(e) =>
