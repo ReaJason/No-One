@@ -37,7 +37,7 @@ function ToggleGroup<Value extends string = string>({
   const ctxValue = React.useMemo(() => ({ variant, size }), [variant, size]);
 
   return (
-    <ToggleGroupContext.Provider value={ctxValue}>
+    <ToggleGroupContext value={ctxValue}>
       <ToggleGroupPrimitive
         id={resolvedId}
         data-slot="toggle-group"
@@ -54,7 +54,7 @@ function ToggleGroup<Value extends string = string>({
       >
         {children}
       </ToggleGroupPrimitive>
-    </ToggleGroupContext.Provider>
+    </ToggleGroupContext>
   );
 }
 

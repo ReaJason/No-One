@@ -275,7 +275,7 @@ function Tooltip({
   );
 
   return (
-    <TooltipItemContext.Provider value={ctx}>
+    <TooltipItemContext value={ctx}>
       <TooltipPrimitive.Root
         data-slot="tooltip"
         open={open}
@@ -283,7 +283,7 @@ function Tooltip({
         onOpenChange={handleOpenChange}
         {...props}
       />
-    </TooltipItemContext.Provider>
+    </TooltipItemContext>
   );
 }
 
@@ -390,7 +390,7 @@ interface TooltipGroupContextValue {
   popupId: string;
   open: boolean;
   activeTriggerId: string | null;
-  openGuardsRef: React.MutableRefObject<Map<string, () => boolean>>;
+  openGuardsRef: React.RefObject<Map<string, () => boolean>>;
   closeFromBridgeLeave: () => void;
   markPressedTrigger: (el: Element | null) => void;
 }
@@ -500,7 +500,7 @@ function TooltipGroup({
   );
 
   return (
-    <TooltipGroupContext.Provider value={ctx}>
+    <TooltipGroupContext value={ctx}>
       {tight || className ? (
         <div
           ref={containerRef}
@@ -542,7 +542,7 @@ function TooltipGroup({
           </TooltipPrimitive.Portal>
         )}
       </TooltipPrimitive.Root>
-    </TooltipGroupContext.Provider>
+    </TooltipGroupContext>
   );
 }
 

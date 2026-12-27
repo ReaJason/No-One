@@ -65,7 +65,7 @@ function SegmentedControl<Value extends string = string>({
     mode: 'aria-labelledby',
   });
   return (
-    <SegmentedSizeContext.Provider value={resolvedSize}>
+    <SegmentedSizeContext value={resolvedSize}>
       <RadioGroupPrimitive
         id={resolvedId}
         data-slot="segmented-control"
@@ -78,7 +78,7 @@ function SegmentedControl<Value extends string = string>({
       >
         {children}
       </RadioGroupPrimitive>
-    </SegmentedSizeContext.Provider>
+    </SegmentedSizeContext>
   );
 }
 
@@ -130,7 +130,7 @@ function SegmentedToggleGroup<Value extends string = string>({
     mode: 'aria-labelledby',
   });
   return (
-    <SegmentedSizeContext.Provider value={resolvedSize}>
+    <SegmentedSizeContext value={resolvedSize}>
       <ToggleGroupPrimitive
         id={resolvedId}
         data-slot="segmented-control"
@@ -143,7 +143,7 @@ function SegmentedToggleGroup<Value extends string = string>({
       >
         {children}
       </ToggleGroupPrimitive>
-    </SegmentedSizeContext.Provider>
+    </SegmentedSizeContext>
   );
 }
 
