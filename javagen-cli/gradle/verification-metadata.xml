@@ -544,10 +544,10 @@
       </component>
       <component group="io.github.reajason" name="memshell-party-bom" version="3.4.0-SNAPSHOT">
          <artifact name="memshell-party-bom-3.4.0-SNAPSHOT.module">
-            <sha256 value="1e1f9f03c1ea68754f28869f1dde2a886a81035cc77a26374c1a10393bb62e3d" origin="Pinned 3.4.0-20261224.114657-8"/>
+            <sha256 value="ef4d99649d366c43d3d86026019ff6efdd8a7d5d5beec3abc992a17794e3229d" origin="Pinned 3.4.0-20261227.022326-9"/>
          </artifact>
          <artifact name="memshell-party-bom-3.4.0-SNAPSHOT.pom">
-            <sha256 value="85f6e4d7e18af77963389cea15e70638af753ba8b4d91f75c456e3acd33588bc" origin="Pinned 3.4.0-20261224.114657-8"/>
+            <sha256 value="252f53dc565f4be242a760eef7b0fe6e92e1a5089b03c5080e1c47b1113e48f4" origin="Pinned 3.4.0-20261227.022326-9"/>
          </artifact>
       </component>
       <component group="io.github.reajason" name="memshell-party-common" version="3.0.0">
@@ -586,10 +586,10 @@
       </component>
       <component group="io.github.reajason" name="memshell-party-server-all" version="3.4.0-SNAPSHOT">
          <artifact name="memshell-party-server-all-3.4.0-SNAPSHOT.module">
-            <sha256 value="3378b62c2e8d0dae71a4f8ab70a4efb4f64c4539b5d8be1e5385553f4bd48600" origin="Pinned 3.4.0-20261224.114657-8"/>
+            <sha256 value="30396364368194a70132b2bbf2812bb068ff78402d8da66a519759156c2e4db4" origin="Pinned 3.4.0-20261227.022326-9"/>
          </artifact>
          <artifact name="memshell-party-server-all-3.4.0-SNAPSHOT.pom">
-            <sha256 value="4fd11d5e41131126f436ddef4763ee1bb3769900c8c4d4d06c61b224fcc7a953" origin="Pinned 3.4.0-20261224.114657-8"/>
+            <sha256 value="26e55c0482500ff4510a9bf52920ba47dab07ef1c9b2744f30b13ef5de765432" origin="Pinned 3.4.0-20261227.022326-9"/>
          </artifact>
       </component>
       <component group="io.github.reajason" name="memshell-party-server-servlet" version="3.3.0">
@@ -618,13 +618,13 @@
       </component>
       <component group="io.github.reajason" name="memshell-party-server-spring-webflux" version="3.4.0-SNAPSHOT">
          <artifact name="memshell-party-server-spring-webflux-3.4.0-SNAPSHOT.jar">
-            <sha256 value="4119b8f2a2efef6d4ee37d2a2793c16307dff045369a32a206d368e259880b68" origin="Pinned 3.4.0-20261224.114657-8"/>
+            <sha256 value="bee6ef37a8dfe646960be8dbd631690a6b83043fff0c9e90001fc008e759ef62" origin="Pinned 3.4.0-20261227.022326-9"/>
          </artifact>
          <artifact name="memshell-party-server-spring-webflux-3.4.0-SNAPSHOT.module">
-            <sha256 value="9dd15d7377a783842923bca658296ebcf80badbe1738f8b0e1970a6a32390e29" origin="Pinned 3.4.0-20261224.114657-8"/>
+            <sha256 value="0fc2e28a028e1443499ae7c5a8a6009aeb82be1e698c77cd3398676441c6edcd" origin="Pinned 3.4.0-20261227.022326-9"/>
          </artifact>
          <artifact name="memshell-party-server-spring-webflux-3.4.0-SNAPSHOT.pom">
-            <sha256 value="c6d61ba7f648b45ac875443bdeee464280d70fc0df6738642d583e1f7d25d214" origin="Pinned 3.4.0-20261224.114657-8"/>
+            <sha256 value="2f965a54345382461fcb73c3b3eb74394699f995679e8854fec8b0fc043321b4" origin="Pinned 3.4.0-20261227.022326-9"/>
          </artifact>
       </component>
       <component group="io.github.reajason" name="memshell-party-server-spring-webmvc" version="3.3.0">
@@ -637,13 +637,13 @@
       </component>
       <component group="io.github.reajason" name="memshell-party-server-spring-webmvc" version="3.4.0-SNAPSHOT">
          <artifact name="memshell-party-server-spring-webmvc-3.4.0-SNAPSHOT.jar">
-            <sha256 value="c7c356cc9f625e0eec36df57b8ea02cb8d2754c51bb3b5ce5e1ccc0eb192bfd2" origin="Pinned 3.4.0-20261224.114657-8"/>
+            <sha256 value="969ee2fc2d552b6eddf045d356026312aa70c8015cfe91e494263fdae8aa4659" origin="Pinned 3.4.0-20261227.022326-9"/>
          </artifact>
          <artifact name="memshell-party-server-spring-webmvc-3.4.0-SNAPSHOT.module">
-            <sha256 value="92460b3916b631171f35e0eac887bba76f2947917b470b2707bffc0350fe1508" origin="Pinned 3.4.0-20261224.114657-8"/>
+            <sha256 value="c7e9ca15be75872f58c034be16e0a2c1748af4969b7abce979850c5a7a71e0d6" origin="Pinned 3.4.0-20261227.022326-9"/>
          </artifact>
          <artifact name="memshell-party-server-spring-webmvc-3.4.0-SNAPSHOT.pom">
-            <sha256 value="4c33640d156d485dee886b732452b22da8bd31dc7bf909b0951f34997618a068" origin="Pinned 3.4.0-20261224.114657-8"/>
+            <sha256 value="c1d651e834e716b198d3d1f7d5372c15e78cd64d474b635349c06d1e81a54785" origin="Pinned 3.4.0-20261227.022326-9"/>
          </artifact>
       </component>
       <component group="io.github.reajason" name="memshell-party-server-struts2" version="3.0.0">
