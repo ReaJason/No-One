@@ -143,7 +143,10 @@ http.createServer((req, res) => mw(req, res, () => {
         await route.fulfill({
           status: 500,
           contentType: 'application/json',
-          body: JSON.stringify({ error_code: 'internal_error', error: 'simulated snapshot list failure' }),
+          body: JSON.stringify({
+            error_code: 'internal_error',
+            error: 'simulated snapshot list failure',
+          }),
         });
         return;
       }

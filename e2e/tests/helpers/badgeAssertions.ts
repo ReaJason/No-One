@@ -51,7 +51,10 @@ export async function assertVisibleBadgesUnclipped(page: Page, context: string):
         });
       }
 
-      if (badge.scrollWidth > badge.clientWidth + 1 || badge.scrollHeight > badge.clientHeight + 1) {
+      if (
+        badge.scrollWidth > badge.clientWidth + 1 ||
+        badge.scrollHeight > badge.clientHeight + 1
+      ) {
         violations.push({
           text,
           testId,

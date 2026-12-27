@@ -46,7 +46,11 @@ test.describe('Tokenized 4px Spatial System & Semantic Pair Bindings', () => {
 
     // 2. Open single-step Create Site modal and verify FieldError aria-describedby,
     //    1:3 intra/inter ratio, and FieldDescription <-> Input aria-describedby binding.
-    await page.getByTestId('open-create-site-btn').or(page.getByTestId('onboarding-create-site-btn')).first().click();
+    await page
+      .getByTestId('open-create-site-btn')
+      .or(page.getByTestId('onboarding-create-site-btn'))
+      .first()
+      .click();
     await expect(page.getByTestId('create-site-modal')).toBeVisible();
 
     // Trigger empty name validation to verify FieldError <-> Input aria-describedby binding.
@@ -56,14 +60,18 @@ test.describe('Tokenized 4px Spatial System & Semantic Pair Bindings', () => {
     const modalAudit = await page.evaluate(() => {
       const modal = document.querySelector('[data-testid="create-site-modal"]');
       const fieldGroup = modal?.querySelector('[data-slot="field-group"]');
-      const nameField = document.querySelector('[data-testid="create-site-name"]')?.closest('[data-slot="field"]');
+      const nameField = document
+        .querySelector('[data-testid="create-site-name"]')
+        ?.closest('[data-slot="field"]');
       const nameInput = document.querySelector('[data-testid="create-site-name"]');
       const nameError = document.querySelector('[data-testid="create-site-name-error"]');
 
       const px = (el: Element | null | undefined, prop: 'rowGap' | 'paddingTop') =>
         el ? parseFloat(getComputedStyle(el)[prop]) : NaN;
 
-      const nameDescribedBy = (nameInput?.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+      const nameDescribedBy = (nameInput?.getAttribute('aria-describedby') || '')
+        .split(/\s+/)
+        .filter(Boolean);
       const nameErrorId = nameError?.getAttribute('id') || '';
 
       const dangling: string[] = [];
@@ -100,7 +108,9 @@ test.describe('Tokenized 4px Spatial System & Semantic Pair Bindings', () => {
       const endpoint = document.querySelector('[data-testid="create-site-endpoint"]');
       const field = endpoint?.closest('[data-slot="field"]');
       const desc = field?.querySelector('[data-slot="field-description"]');
-      const describedBy = (endpoint?.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+      const describedBy = (endpoint?.getAttribute('aria-describedby') || '')
+        .split(/\s+/)
+        .filter(Boolean);
       const descId = desc?.getAttribute('id') || '';
 
       const dangling: string[] = [];

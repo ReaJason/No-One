@@ -5,7 +5,11 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-import { ensureAdvancedOptionsExpanded, openGenerator, selectWizardRuntime } from './helpers/siteWizard';
+import {
+  ensureAdvancedOptionsExpanded,
+  openGenerator,
+  selectWizardRuntime,
+} from './helpers/siteWizard';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 
@@ -124,7 +128,8 @@ async function installClipboardSpy(ctx: BrowserContext) {
 
 async function readCopiedText(page: Page): Promise<string> {
   return page.evaluate(
-    () => (window as unknown as { __copiedSpy?: { lastCopied: string } }).__copiedSpy?.lastCopied || ''
+    () =>
+      (window as unknown as { __copiedSpy?: { lastCopied: string } }).__copiedSpy?.lastCopied || ''
   );
 }
 

@@ -135,9 +135,7 @@ test('Standalone Generator, single-step CreateSiteModal pairing, onboarding hub 
   // 1. Standalone Generator: select Node.js + ESM profile, verify password badge, generate artifact & guides
   await openGenerator(page);
   await expect(
-    page
-      .getByTestId('generator-view')
-      .getByRole('button', { name: /Manage Profiles|管理 Profile/ })
+    page.getByTestId('generator-view').getByRole('button', { name: /Manage Profiles|管理 Profile/ })
   ).toHaveCount(0);
   await expect(page.getByTestId('generator-profile-select')).toBeVisible();
   await expect(page.getByTestId('generator-profile-password')).toBeVisible();
@@ -572,7 +570,9 @@ test('CreateSiteModal accepts ws:// and wss:// endpoints with TLS hint and proto
 
   await expect(page.getByTestId(`site-row-${wsSite.id}`)).toBeVisible();
   await expect(page.getByTestId(`site-runtime-${wsSite.id}`)).toHaveText('Java');
-  await expect(page.getByTestId(`site-runtime-${wsSite.id}`).locator('[data-runtime="java"]')).toBeVisible();
+  await expect(
+    page.getByTestId(`site-runtime-${wsSite.id}`).locator('[data-runtime="java"]')
+  ).toBeVisible();
   await expect(page.getByTestId(`site-os-${wsSite.id}`)).toHaveText(/Pending probe|待探测/);
   await expect(page.getByTestId(`site-tls-${wsSite.id}`)).toHaveText('WS');
 

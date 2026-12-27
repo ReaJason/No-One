@@ -1,9 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 
-import {
-  startHeadlessServer,
-  type HeadlessServerHandle,
-} from './helpers/server';
+import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
 import {
   ensureAdvancedOptionsExpanded,
   openCreateSiteWizard,
@@ -100,8 +97,7 @@ test('Generator .NET target version matrix and Java JDK 8+ performance tier badg
   await expect(dotnetSelect.locator('option[value="net35"]')).toBeEnabled();
 
   const corePreviewPromise = page.waitForResponse(
-    (resp) =>
-      resp.url().endsWith('/api/scripts/preview') && resp.request().method() === 'POST'
+    (resp) => resp.url().endsWith('/api/scripts/preview') && resp.request().method() === 'POST'
   );
   await page.getByTestId('builtin-generate-btn').click();
   const corePreviewResp = await corePreviewPromise;
@@ -119,8 +115,7 @@ test('Generator .NET target version matrix and Java JDK 8+ performance tier badg
   await expect(dotnetSelect).toHaveValue('net45');
 
   const ashxPreviewPromise = page.waitForResponse(
-    (resp) =>
-      resp.url().endsWith('/api/scripts/preview') && resp.request().method() === 'POST'
+    (resp) => resp.url().endsWith('/api/scripts/preview') && resp.request().method() === 'POST'
   );
   await page.getByTestId('builtin-generate-btn').click();
   const ashxPreviewResp = await ashxPreviewPromise;

@@ -2,25 +2,17 @@ import { expect, test } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
-import Module from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
-import { REPO_ROOT, startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
+import { loadNodeMiddleware } from './helpers/nodeMiddleware';
+import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
 import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
-function loadNodeMiddleware(code: string) {
-  const mod = new (Module as any)('noone-middleware.js');
-  mod.paths = (Module as any)._nodeModulePaths(REPO_ROOT);
-  mod._compile(code, 'noone-middleware.js');
-  const exported = mod.exports;
-  if (typeof exported === 'function') return exported;
-  if (typeof exported?.nooneMiddleware === 'function') return exported.nooneMiddleware;
-  if (typeof exported?.createNoOneMiddleware === 'function') return exported.createNoOneMiddleware();
-  throw new Error('Could not resolve middleware export from generated script');
-}
-
-function verifyZip(zipPath: string, password: string): { names: string[]; content: string; encrypted: boolean } {
+function verifyZip(
+  zipPath: string,
+  password: string
+): { names: string[]; content: string; encrypted: boolean } {
   const py = [
     'import zipfile,sys,json',
     'z=zipfile.ZipFile(sys.argv[1])',
@@ -188,7 +180,9 @@ test.describe('Plugin schema, run logs and encrypted archive E2E', () => {
     await expect(page.getByTestId('fs-resolved-path')).toContainText(path.basename(rootDir), {
       timeout: 15_000,
     });
-    const resolvedRoot = ((await page.getByTestId('fs-resolved-path').textContent()) || rootDir).trim();
+    const resolvedRoot = (
+      (await page.getByTestId('fs-resolved-path').textContent()) || rootDir
+    ).trim();
     await page.getByTestId('fs-select-a.txt').click();
     await page.getByTestId('fs-select-dir').click();
     await expect(page.getByTestId('fs-batch-bar')).toContainText('2 selected');
@@ -214,12 +208,16 @@ test.describe('Plugin schema, run logs and encrypted archive E2E', () => {
     // File Manager Archive Inspector: inspect encrypted archive, verify Encrypted badge, and extract with password.
     await page.getByTestId('fs-inspect-archive-protected-bundle.zip').click();
     await expect(page.getByTestId('fs-archive-inspector-modal')).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByTestId('fs-archive-entry-encrypted').first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('fs-archive-entry-encrypted').first()).toBeVisible({
+      timeout: 15_000,
+    });
     const inspectorExtractDir = path.join(resolvedRoot, 'inspector-extracted');
     await page.getByTestId('fs-archive-extract-output').fill(inspectorExtractDir);
     await page.getByTestId('fs-archive-extract-password').fill(password);
     await page.getByTestId('fs-archive-extract-submit').click();
-    await expect(page.getByTestId('fs-archive-inspector-modal')).toHaveCount(0, { timeout: 20_000 });
+    await expect(page.getByTestId('fs-archive-inspector-modal')).toHaveCount(0, {
+      timeout: 20_000,
+    });
     expect(fs.readFileSync(path.join(inspectorExtractDir, 'a.txt'), 'utf8')).toBe(
       'alpha payload for archive system\n'
     );

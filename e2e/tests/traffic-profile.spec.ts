@@ -152,10 +152,14 @@ test.beforeAll(async () => {
     binPath,
     [
       '-headless',
-      '-static-dir', path.join(REPO_ROOT, 'frontend', 'dist'),
-      '-workspace', workspaceDir,
-      '-http-addr', `127.0.0.1:${httpPort}`,
-      '-mcp-addr', `127.0.0.1:${mcpPort}`,
+      '-static-dir',
+      path.join(REPO_ROOT, 'frontend', 'dist'),
+      '-workspace',
+      workspaceDir,
+      '-http-addr',
+      `127.0.0.1:${httpPort}`,
+      '-mcp-addr',
+      `127.0.0.1:${mcpPort}`,
     ],
     { cwd: REPO_ROOT, stdio: 'pipe' }
   );
@@ -175,7 +179,9 @@ test.afterAll(async () => {
   }
 });
 
-test('Traffic Profile full workflow: library CRUD, live Node.js connector handshake, drift two-step flow, MCP metadata & audit logs', async ({ page }) => {
+test('Traffic Profile full workflow: library CRUD, live Node.js connector handshake, drift two-step flow, MCP metadata & audit logs', async ({
+  page,
+}) => {
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
   page.on('console', (msg) => {
@@ -219,7 +225,9 @@ test('Traffic Profile full workflow: library CRUD, live Node.js connector handsh
   expect(scrollIsolation.docScrollTop).toBe(0);
   expect(scrollIsolation.listScrollTop).toBe(0);
   expect(scrollIsolation.detailScrollTop).toBeGreaterThan(0);
-  expect(Math.abs(scrollIsolation.headerTopAfter - scrollIsolation.headerTopBefore)).toBeLessThan(1);
+  expect(Math.abs(scrollIsolation.headerTopAfter - scrollIsolation.headerTopBefore)).toBeLessThan(
+    1
+  );
 
   // Select built-in JSON REST API Envelope (wire spec read-only, connection password editable)
   const jsonBuiltinCard = page.getByTestId('traffic-profile-card-nnep-json-api-v1');
@@ -268,24 +276,28 @@ test('Traffic Profile full workflow: library CRUD, live Node.js connector handsh
   await expect(page.getByTestId('tp-library-name-dialog')).toHaveCount(0);
 
   await expect(page.getByTestId('tp-http-request-editor')).toBeVisible();
-  await page.getByTestId('tp-http-request-editor').fill(
-    [
-      'POST /api/v2/sync HTTP/1.1',
-      'Host: target.example',
-      'Content-Type: application/json',
-      'X-Api-Channel: burp-custom-v1',
-      '',
-      '{"burp_req":"{{payload}}"}',
-    ].join('\n')
-  );
-  await page.getByTestId('tp-http-response-editor').fill(
-    [
-      'HTTP/1.1 201 Created',
-      'Content-Type: application/json',
-      '',
-      '{"burp_resp":"{{payload}}"}',
-    ].join('\n')
-  );
+  await page
+    .getByTestId('tp-http-request-editor')
+    .fill(
+      [
+        'POST /api/v2/sync HTTP/1.1',
+        'Host: target.example',
+        'Content-Type: application/json',
+        'X-Api-Channel: burp-custom-v1',
+        '',
+        '{"burp_req":"{{payload}}"}',
+      ].join('\n')
+    );
+  await page
+    .getByTestId('tp-http-response-editor')
+    .fill(
+      [
+        'HTTP/1.1 201 Created',
+        'Content-Type: application/json',
+        '',
+        '{"burp_resp":"{{payload}}"}',
+      ].join('\n')
+    );
   await expect(page.getByTestId('tp-http-request-error')).toHaveCount(0);
   await expect(page.getByTestId('tp-http-response-error')).toHaveCount(0);
   await page.getByTestId('tp-library-preview-btn').click();
@@ -441,7 +453,9 @@ srv.listen(${connPort}, '127.0.0.1');
   await expect(page.getByTestId('create-site-profile-summary')).toHaveCount(0);
   await expect(page.getByTestId('create-site-modal')).toContainText('JSON REST API Envelope');
   await page.getByTestId('create-site-name').fill('Node JSON Traffic Site');
-  await page.getByTestId('create-site-endpoint').fill(`http://127.0.0.1:${connPort}/api/v1/telemetry`);
+  await page
+    .getByTestId('create-site-endpoint')
+    .fill(`http://127.0.0.1:${connPort}/api/v1/telemetry`);
   await expect(page.getByTestId('advanced-options-content')).toBeVisible();
   await ensureAdvancedOptionsExpanded(page);
   await page.getByTestId('toggle-tls-options-btn').click();
@@ -465,7 +479,9 @@ srv.listen(${connPort}, '127.0.0.1');
   await selectWizardRuntime(page, 'nodejs');
   await page.getByTestId('create-site-profile-select').selectOption('nnep-json-api-v1');
   await page.getByTestId('create-site-name').fill('Node JSON Traffic Site 2');
-  await page.getByTestId('create-site-endpoint').fill(`http://127.0.0.1:${connPort}/api/v1/telemetry`);
+  await page
+    .getByTestId('create-site-endpoint')
+    .fill(`http://127.0.0.1:${connPort}/api/v1/telemetry`);
   await page.getByTestId('create-site-test-btn').click();
   await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 20_000 });
   await page.getByTestId('create-site-submit').click();
@@ -482,7 +498,9 @@ srv.listen(${connPort}, '127.0.0.1');
     const r = await fetch('/api/sites', { headers: { 'X-NoOne-Token': token } });
     return r.json();
   });
-  const primarySite = sitesRes.sites.find((s: { name: string }) => s.name === 'Node JSON Traffic Site');
+  const primarySite = sitesRes.sites.find(
+    (s: { name: string }) => s.name === 'Node JSON Traffic Site'
+  );
   expect(primarySite?.traffic_profile?.id).toBe('nnep-json-api-v1');
   expect(sitesRes.sites.length).toBe(2);
 
@@ -599,7 +617,9 @@ srv.listen(${connPort}, '127.0.0.1');
   await expect(page.getByTestId('mcp-tools-catalog')).toContainText('unelevate_site');
   await expect(page.getByTestId('mcp-tools-catalog')).toContainText('list_plugins');
   await expect(page.getByTestId('mcp-tools-group-cmd:exec')).toContainText('exec_command');
-  await expect(page.getByTestId('mcp-tools-group-priv:read')).toContainText('get_site_privilege_status');
+  await expect(page.getByTestId('mcp-tools-group-priv:read')).toContainText(
+    'get_site_privilege_status'
+  );
   await expect(page.getByTestId('mcp-tools-group-priv:manage')).toContainText('elevate_site');
   await expect(page.getByTestId('mcp-tools-group-plugin:manage')).toContainText('exec_plugin');
   await expect(page.getByTestId('mcp-tools-group-db:read')).toContainText('db_query');

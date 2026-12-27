@@ -291,6 +291,7 @@ http.createServer((req, res) => mw(req, res, () => {
       page.getByTestId('terminal-command-card').getByTestId('terminal-cwd')
     ).toBeVisible();
     const terminalCwd = await page.getByTestId('terminal-cwd').textContent();
+    if (terminalCwd === null) throw new Error('terminal-cwd textContent is null');
     await expect(page.getByTestId('terminal-prompt-context')).toHaveText(
       `${os.userInfo().username}@${terminalCwd}`
     );
@@ -564,9 +565,7 @@ http.createServer((req, res) => mw(req, res, () => {
       Math.abs(cidrGeometry['portscan-ip-input'].width - singleGeometry['portscan-ip-input'].width)
     ).toBeLessThanOrEqual(1);
     expect(
-      Math.abs(
-        cidrGeometry['portscan-start-btn'].left - singleGeometry['portscan-start-btn'].left
-      )
+      Math.abs(cidrGeometry['portscan-start-btn'].left - singleGeometry['portscan-start-btn'].left)
     ).toBeLessThanOrEqual(1);
     expect(
       Math.abs(cidrGeometry['portscan-start-btn'].top - singleGeometry['portscan-start-btn'].top)
@@ -587,9 +586,7 @@ http.createServer((req, res) => mw(req, res, () => {
         if (!mark || !text) return Number.POSITIVE_INFINITY;
         const markRect = mark.getBoundingClientRect();
         const textRect = text.getBoundingClientRect();
-        return Math.abs(
-          markRect.top + markRect.height / 2 - (textRect.top + textRect.height / 2)
-        );
+        return Math.abs(markRect.top + markRect.height / 2 - (textRect.top + textRect.height / 2));
       });
       expect(centerDelta).toBeLessThanOrEqual(1);
     }
@@ -664,10 +661,14 @@ http.createServer((req, res) => mw(req, res, () => {
     expect(Math.abs(filterRowHeights[0] - filterRowHeights[1])).toBeLessThanOrEqual(1);
     for (const testId of ['procnet-only-anomalous-btn', 'procnet-only-with-ports-btn']) {
       const button = page.getByTestId(testId);
-      const initialWidth = await button.evaluate((element) => element.getBoundingClientRect().width);
+      const initialWidth = await button.evaluate(
+        (element) => element.getBoundingClientRect().width
+      );
       await button.click();
       await expect(button).toHaveAttribute('aria-pressed', 'true');
-      const selectedWidth = await button.evaluate((element) => element.getBoundingClientRect().width);
+      const selectedWidth = await button.evaluate(
+        (element) => element.getBoundingClientRect().width
+      );
       expect(selectedWidth).toBe(initialWidth);
       await button.click();
       await expect(button).toHaveAttribute('aria-pressed', 'false');
@@ -1449,9 +1450,8 @@ http.createServer((req, res) => mw(req, res, () => {
         { width: 1024, height: 680 },
       ]) {
         await page.setViewportSize(vp);
-        const clippedControls = await page
-          .getByTestId('http-repeater-request-panel')
-          .evaluate((panel, testIds) => {
+        const clippedControls = await page.getByTestId('http-repeater-request-panel').evaluate(
+          (panel, testIds) => {
             const panelRect = panel.getBoundingClientRect();
             return testIds.filter((testId) => {
               const element = panel.querySelector(`[data-testid="${testId}"]`);
@@ -1463,7 +1463,8 @@ http.createServer((req, res) => mw(req, res, () => {
                 rect.width === 0
               );
             });
-          }, [
+          },
+          [
             'http-repeater-method-select',
             'http-repeater-url-input',
             'http-repeater-send-btn',
@@ -1475,7 +1476,8 @@ http.createServer((req, res) => mw(req, res, () => {
             'http-repeater-tab-auth',
             'http-repeater-tab-req-raw',
             'http-repeater-add-param-btn',
-          ]);
+          ]
+        );
         expect(clippedControls).toEqual([]);
         await expectNoOuterPageScrollbar(page);
         await expectInternalScrollContainer(page, 'http-repeater-history-scroll');

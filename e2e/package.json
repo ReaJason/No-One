@@ -1,15 +1,24 @@
 {
   "name": "noone-e2e-tests",
-  "private": true,
   "version": "2026.12.0",
+  "private": true,
   "scripts": {
     "test": "playwright test",
     "test:chromium": "playwright test --project=chromium",
     "test:webkit": "playwright test --project=webkit",
     "test:smoke": "playwright test tests/groups.spec.ts tests/webkit-compat.spec.ts",
-    "test:javagen": "playwright test tests/javagen.spec.ts"
+    "test:javagen": "playwright test tests/javagen.spec.ts",
+    "lint": "oxlint --type-aware --deny-warnings --report-unused-disable-directives .",
+    "fmt": "oxfmt --write .",
+    "fmt:check": "oxfmt --check .",
+    "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@playwright/test": "^1.66.1"
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
+    "oxfmt": "^0.83.0",
+    "oxlint": "^1.98.0",
+    "oxlint-tsgolint": "^7.1.2000",
+    "typescript": "^7.1.2"
   }
 }

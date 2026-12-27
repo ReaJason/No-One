@@ -500,7 +500,9 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
+          cache-dependency-path: |
+            frontend/pnpm-lock.yaml
+            e2e/pnpm-lock.yaml
 
       - name: Install frontend dependencies
         run: pnpm --dir frontend install --frozen-lockfile
@@ -519,6 +521,18 @@ jobs:
 
       - name: Typecheck and build frontend
         run: pnpm --dir frontend build
+
+      - name: Install e2e dependencies
+        run: pnpm --dir e2e install --frozen-lockfile
+
+      - name: Check e2e formatting (oxfmt)
+        run: pnpm --dir e2e run fmt:check
+
+      - name: Lint e2e (oxlint --type-aware)
+        run: pnpm --dir e2e run lint
+
+      - name: Typecheck e2e (tsc)
+        run: pnpm --dir e2e run typecheck
 
       - uses: actions/setup-go@v7
         with:

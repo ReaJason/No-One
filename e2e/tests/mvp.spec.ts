@@ -6,7 +6,6 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import http from 'node:http';
 
-import { expectFileInputVerticallyCentered } from './helpers/fileInputAssertions';
 import {
   ensureAdvancedOptionsExpanded,
   openGenerator,
@@ -94,20 +93,51 @@ function deployGeneratedScript(runtime: string, content: string) {
     tempDirsToClean.push(tmpOut);
     const hasHostDotnet = spawnSync('dotnet', ['--version'], { stdio: 'ignore' }).status === 0;
     if (hasHostDotnet) {
-      const proj = path.join(REPO_ROOT, 'lab', 'hosts', 'dotnet-middleware', 'NoOneMiddleware.csproj');
-      execFileSync('dotnet', ['build', proj, '-c', 'Release', `-p:MiddlewareSource=${csPath}`, '-o', tmpOut, '--nologo', '-v', 'quiet']);
+      const proj = path.join(
+        REPO_ROOT,
+        'lab',
+        'hosts',
+        'dotnet-middleware',
+        'NoOneMiddleware.csproj'
+      );
+      execFileSync('dotnet', [
+        'build',
+        proj,
+        '-c',
+        'Release',
+        `-p:MiddlewareSource=${csPath}`,
+        '-o',
+        tmpOut,
+        '--nologo',
+        '-v',
+        'quiet',
+      ]);
     } else {
       execFileSync('docker', [
-        'run', '--rm',
-        '-v', 'noone-dotnet-nuget-cache:/root/.nuget/packages',
-        '-v', `${REPO_ROOT}:/repo`,
-        '-v', `${csPath}:/tmp/NoOneMiddleware.cs:ro`,
-        '-v', `${tmpOut}:/out`,
-        '-w', '/repo',
+        'run',
+        '--rm',
+        '-v',
+        'noone-dotnet-nuget-cache:/root/.nuget/packages',
+        '-v',
+        `${REPO_ROOT}:/repo`,
+        '-v',
+        `${csPath}:/tmp/NoOneMiddleware.cs:ro`,
+        '-v',
+        `${tmpOut}:/out`,
+        '-w',
+        '/repo',
         'mcr.microsoft.com/dotnet/sdk:8.0-alpine',
-        'dotnet', 'build', '/repo/lab/hosts/dotnet-middleware/NoOneMiddleware.csproj',
-        '-c', 'Release', '-p:MiddlewareSource=/tmp/NoOneMiddleware.cs',
-        '-o', '/out', '--nologo', '-v', 'quiet',
+        'dotnet',
+        'build',
+        '/repo/lab/hosts/dotnet-middleware/NoOneMiddleware.csproj',
+        '-c',
+        'Release',
+        '-p:MiddlewareSource=/tmp/NoOneMiddleware.cs',
+        '-o',
+        '/out',
+        '--nologo',
+        '-v',
+        'quiet',
       ]);
     }
     const dstDll = path.join(runtimeDir, 'dotnet', 'deploy', 'NoOneMiddleware.dll');
@@ -157,10 +187,14 @@ test.beforeEach(async () => {
     builtBinPath,
     [
       '-headless',
-      '-static-dir', path.join(REPO_ROOT, 'frontend', 'dist'),
-      '-workspace', workspaceDir,
-      '-http-addr', `127.0.0.1:${E2E_PORT}`,
-      '-mcp-addr', `127.0.0.1:${E2E_MCP_PORT}`,
+      '-static-dir',
+      path.join(REPO_ROOT, 'frontend', 'dist'),
+      '-workspace',
+      workspaceDir,
+      '-http-addr',
+      `127.0.0.1:${E2E_PORT}`,
+      '-mcp-addr',
+      `127.0.0.1:${E2E_MCP_PORT}`,
     ],
     { cwd: REPO_ROOT, stdio: 'pipe' }
   );
@@ -195,7 +229,10 @@ test.afterAll(async () => {
   }
 });
 
-test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -> File Manager -> MCP -> Export & Archive', async ({ page, context }) => {
+test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -> File Manager -> MCP -> Export & Archive', async ({
+  page,
+  context,
+}) => {
   test.slow();
   const consoleErrors: string[] = [];
   const attachErrorListeners = (p: typeof page) => {
@@ -217,7 +254,10 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   await page.goto(BASE_URL);
   await expect(page.getByTestId('empty-sites-hint')).toBeVisible();
 
-  const caCertPEM = fs.readFileSync(path.join(REPO_ROOT, 'lab', 'certs', 'generated', 'ca.crt'), 'utf8');
+  const caCertPEM = fs.readFileSync(
+    path.join(REPO_ROOT, 'lab', 'certs', 'generated', 'ca.crt'),
+    'utf8'
+  );
 
   // 1. Register all 4 runtime sites in Control Hub, then enter each in a dedicated site window
   const siteSpecs: Array<{
@@ -298,16 +338,21 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     await selectWizardRuntime(page, spec.runtime);
     if (spec.scriptProfile) {
       await page.getByTestId(`script-profile-option-${spec.scriptProfile}`).click();
-      await expect(
-        page.getByTestId(`script-profile-option-${spec.scriptProfile}`)
-      ).toHaveAttribute('aria-checked', 'true');
+      await expect(page.getByTestId(`script-profile-option-${spec.scriptProfile}`)).toHaveAttribute(
+        'aria-checked',
+        'true'
+      );
     }
 
-    const previewPromise = page.waitForResponse((r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST');
+    const previewPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
     await page.getByTestId('builtin-generate-btn').click();
     const previewResp = await previewPromise;
     expect(previewResp.ok()).toBeTruthy();
-    const scriptPayload: { runtime: string; filename: string; content: string } = (await previewResp.json()).script;
+    const scriptPayload: { runtime: string; filename: string; content: string } = (
+      await previewResp.json()
+    ).script;
     await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
 
     expect(scriptPayload.runtime).toBe(spec.runtime);
@@ -315,11 +360,15 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     expect(scriptPayload.content).toContain(spec.scriptMarker);
 
     // Inspect deploy & rollback guides in Generator tabs (no inline source preview)
-    await expect(page.getByTestId('wizard-inline-deploy-guide')).toContainText(spec.deployGuideKeyword);
+    await expect(page.getByTestId('wizard-inline-deploy-guide')).toContainText(
+      spec.deployGuideKeyword
+    );
     await expect(page.getByTestId('wizard-tab-script')).toHaveCount(0);
     await expect(page.getByTestId('wizard-inline-script-preview')).toHaveCount(0);
     await page.getByTestId('wizard-tab-rollback').click();
-    await expect(page.getByTestId('wizard-inline-rollback-guide')).toContainText(spec.deployGuideKeyword);
+    await expect(page.getByTestId('wizard-inline-rollback-guide')).toContainText(
+      spec.deployGuideKeyword
+    );
 
     // Deploy the generated inline-PSK script to the live Docker container BEFORE pairing!
     deployGeneratedScript(spec.runtime, scriptPayload.content);
@@ -327,7 +376,10 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     // Pair site via single-step CreateSiteModal (runtime & profile pre-selected)
     await page.getByTestId('generator-pair-site-btn').click();
     await expect(page.getByTestId('create-site-modal')).toBeVisible();
-    await expect(page.getByTestId('create-site-name')).toHaveAttribute('placeholder', spec.namePlaceholder);
+    await expect(page.getByTestId('create-site-name')).toHaveAttribute(
+      'placeholder',
+      spec.namePlaceholder
+    );
     await page.getByTestId('create-site-name').fill(spec.name);
     await expect(page.getByTestId('create-site-endpoint')).toHaveAttribute(
       'placeholder',
@@ -346,14 +398,18 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     }
 
     // Test Connection directly inside CreateSiteModal before saving
-    const draftTestPromise = page.waitForResponse((r) => r.url().endsWith('/api/sites/test-draft') && r.request().method() === 'POST');
+    const draftTestPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/sites/test-draft') && r.request().method() === 'POST'
+    );
     await page.getByTestId('create-site-test-btn').click();
     const draftTestResp = await draftTestPromise;
     expect(draftTestResp.ok(), await draftTestResp.text()).toBeTruthy();
     await expect(page.getByTestId('create-site-test-result')).toContainText('Handshake succeeded');
 
     // Save Site -> keeps user on Control Hub with exact runtime & TLS badges
-    const createRespPromise = page.waitForResponse((r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST');
+    const createRespPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
+    );
     await page.getByTestId('create-site-submit').click();
     const createResp = await createRespPromise;
     expect(createResp.ok()).toBeTruthy();
@@ -467,7 +523,9 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
 
   // Manual Diagnostics Refresh on PHP window while Java window stays open
   await phpPage.getByTestId('collect-snapshot-btn').click();
-  await expect(phpPage.getByTestId('toast-container')).toContainText('Snapshot collected successfully');
+  await expect(phpPage.getByTestId('toast-container')).toContainText(
+    'Snapshot collected successfully'
+  );
   await expect(phpPage.getByTestId('latest-succeeded-card')).toContainText('2 saved');
 
   // 3. File Manager GUI full flow across BOTH simultaneously open windows (PHP & Java)
@@ -574,31 +632,34 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   }
 
   // 3b. Java Container View & dynamic sidebar keyboard shortcuts verification on live Tomcat 10.1 vs PHP
-  await expect(phpPage.getByTestId('site-nav-group-core').getByTestId('site-nav-database')).toBeVisible();
+  await expect(
+    phpPage.getByTestId('site-nav-group-core').getByTestId('site-nav-database')
+  ).toBeVisible();
   await expect(phpPage.getByTestId('site-nav-database')).toHaveAttribute(
     'aria-keyshortcuts',
     /(Meta|Control)\+4/
   );
-  await expect(phpPage.getByTestId('site-nav-group-network').getByTestId('site-nav-recon')).toHaveAttribute(
-    'aria-keyshortcuts',
-    /(Meta|Control)\+8/
-  );
+  await expect(
+    phpPage.getByTestId('site-nav-group-network').getByTestId('site-nav-recon')
+  ).toHaveAttribute('aria-keyshortcuts', /(Meta|Control)\+8/);
   await expect(phpPage.getByTestId('site-nav-group-runtime')).toHaveCount(0);
   await expect(phpPage.getByTestId('site-nav-container')).toHaveCount(0);
-  await expect(phpPage.getByTestId('site-nav-group-extensions').getByTestId('site-nav-plugins')).toHaveAttribute(
-    'aria-keyshortcuts',
-    /(Meta|Control)\+9/
-  );
-  await expect(javaPage.getByTestId('site-nav-group-core').getByTestId('site-nav-database')).toBeVisible();
+  await expect(
+    phpPage.getByTestId('site-nav-group-extensions').getByTestId('site-nav-plugins')
+  ).toHaveAttribute('aria-keyshortcuts', /(Meta|Control)\+9/);
+  await expect(
+    javaPage.getByTestId('site-nav-group-core').getByTestId('site-nav-database')
+  ).toBeVisible();
   await expect(javaPage.getByTestId('site-nav-database')).toHaveAttribute(
     'aria-keyshortcuts',
     /(Meta|Control)\+4/
   );
-  await expect(javaPage.getByTestId('site-nav-group-network').getByTestId('site-nav-recon')).toHaveAttribute(
-    'aria-keyshortcuts',
-    /(Meta|Control)\+8/
-  );
-  await expect(javaPage.getByTestId('site-nav-group-runtime').getByTestId('site-nav-container')).toBeVisible();
+  await expect(
+    javaPage.getByTestId('site-nav-group-network').getByTestId('site-nav-recon')
+  ).toHaveAttribute('aria-keyshortcuts', /(Meta|Control)\+8/);
+  await expect(
+    javaPage.getByTestId('site-nav-group-runtime').getByTestId('site-nav-container')
+  ).toBeVisible();
   await expect(javaPage.getByTestId('site-nav-container')).toHaveAttribute(
     'aria-keyshortcuts',
     /(Meta|Control)\+9/
@@ -627,9 +688,9 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   ).toBeVisible();
   await javaPage.getByTestId('java-container-filter-all').click();
   await javaPage.getByTestId('java-container-scan-btn').click();
-  await expect(
-    javaPage.getByTestId('java-container-history-select').locator('option')
-  ).toHaveCount(2);
+  await expect(javaPage.getByTestId('java-container-history-select').locator('option')).toHaveCount(
+    2
+  );
   await expect(javaPage.getByTestId('java-container-history-delete-btn')).toHaveCount(0);
 
   // 3c. Java Extension Plugins Workbench: built-ins hidden, extension forms execute & record non-deletable history
@@ -687,10 +748,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   await javaPage.getByTestId('plugin-recon-tcp-host').fill('127.0.0.1');
   await javaPage.getByTestId('plugin-recon-tcp-port').fill('8080');
   await javaPage.getByTestId('plugin-recon-tcp-read-response').click();
-  await javaPage
-    .getByTestId('plugin-form-net.recon')
-    .getByTestId('plugin-execute-btn')
-    .click();
+  await javaPage.getByTestId('plugin-form-net.recon').getByTestId('plugin-execute-btn').click();
   await expect(javaPage.getByTestId('recon-result-card')).toBeVisible({ timeout: 20_000 });
   await expect(javaPage.getByTestId('recon-result-card')).toContainText('connected');
 
@@ -735,7 +793,9 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   await expect(page.getByTestId('mcp-listen-addr')).toHaveValue(`127.0.0.1:${E2E_MCP_PORT}`);
   await expect(page.getByTestId('mcp-listen-addr')).toBeDisabled();
   await expect(page.getByTestId('mcp-toggle-btn')).toHaveText('Stop Server');
-  await expect(page.getByTestId('footer-mcp-status')).toContainText(`MCP 127.0.0.1:${E2E_MCP_PORT}`);
+  await expect(page.getByTestId('footer-mcp-status')).toContainText(
+    `MCP 127.0.0.1:${E2E_MCP_PORT}`
+  );
   await page.getByTestId('mcp-toggle-btn').click();
   await expect(page.getByTestId('mcp-toggle-btn')).toHaveText('Start Server');
   await page.getByTestId('mcp-listen-addr').fill(`127.0.0.1:${E2E_MCP_PORT}`);
@@ -768,8 +828,12 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   await expect(page.getByTestId('file-write-risk-warning')).toBeVisible();
   await page.getByTestId('mcp-site-allowed-roots').fill('/sandbox');
   await page.getByTestId('mcp-site-perm-submit').click();
-  await expect(page.getByTestId(`mcp-site-scopes-${createdSiteIds.php}`)).toContainText('file:read');
-  await expect(page.getByTestId(`mcp-site-scopes-${createdSiteIds.php}`)).toContainText('file:write');
+  await expect(page.getByTestId(`mcp-site-scopes-${createdSiteIds.php}`)).toContainText(
+    'file:read'
+  );
+  await expect(page.getByTestId(`mcp-site-scopes-${createdSiteIds.php}`)).toContainText(
+    'file:write'
+  );
   // Other sites remain unaffected (denied by default)
   await expect(page.getByTestId(`mcp-site-scopes-${createdSiteIds.java}`)).toContainText('Denied');
 
@@ -777,8 +841,12 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   await page.getByTestId(`edit-mcp-site-perm-${createdSiteIds.php}`).click();
   await page.getByTestId('mcp-scope-file:write').uncheck();
   await page.getByTestId('mcp-site-perm-submit').click();
-  await expect(page.getByTestId(`mcp-site-scopes-${createdSiteIds.php}`)).not.toContainText('file:write');
-  await expect(page.getByTestId(`mcp-site-scopes-${createdSiteIds.php}`)).toContainText('file:read');
+  await expect(page.getByTestId(`mcp-site-scopes-${createdSiteIds.php}`)).not.toContainText(
+    'file:write'
+  );
+  await expect(page.getByTestId(`mcp-site-scopes-${createdSiteIds.php}`)).toContainText(
+    'file:read'
+  );
 
   // Revoke PHP site plugin permissions via GUI (with confirmation dialog)
   await page.getByTestId(`revoke-mcp-site-perm-${createdSiteIds.php}`).click();
@@ -800,7 +868,9 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   await page.getByTestId('settings-tab-workspace').click();
   await expect(page.getByTestId('settings-pane-workspace')).toBeVisible();
   await page.getByTestId('settings-export-db-btn').click();
-  await expect(page.getByTestId('toast-container')).toContainText('Full SQLite VACUUM INTO snapshot including sites, credentials, and history');
+  await expect(page.getByTestId('toast-container')).toContainText(
+    'Full SQLite VACUUM INTO snapshot including sites, credentials, and history'
+  );
   await page.getByTestId('nav-local').click();
   await expect(page.getByTestId('local-data-view')).toBeVisible();
   await expect(page.getByTestId('activity-table')).toContainText('workspace.export_db');
@@ -819,26 +889,34 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   await nodeRebindPage.getByTestId('create-site-endpoint').fill('http://127.0.0.1:28084/rebound');
   await nodeRebindPage.getByTestId('create-site-submit').click();
   await expect(nodeRebindPage.getByTestId('unbound-credential-banner')).toBeVisible();
-  await expect(nodeRebindPage.getByTestId(`site-status-${createdSiteIds.nodejs}`)).toHaveText('Rebind Required');
+  await expect(nodeRebindPage.getByTestId(`site-status-${createdSiteIds.nodejs}`)).toHaveText(
+    'Rebind Required'
+  );
   await expect(nodeRebindPage.getByTestId('site-nav-files')).toBeDisabled();
-  await expect(page.getByTestId(`site-status-${createdSiteIds.nodejs}`)).toHaveText('Rebind Required');
+  await expect(page.getByTestId(`site-status-${createdSiteIds.nodejs}`)).toHaveText(
+    'Rebind Required'
+  );
   await nodeRebindPage.getByTestId('confirm-credential-btn').click();
   await expect(nodeRebindPage.getByTestId('unbound-credential-banner')).toBeHidden();
   await expect(nodeRebindPage.getByTestId('site-nav-files')).toBeEnabled();
   // Verify SOCKS5 proxy configuration & full plaintext display on Node.js site before archiving
   await nodeRebindPage.getByTestId('site-settings-btn').click();
   await expect(nodeRebindPage.getByTestId('edit-site-modal')).toBeVisible();
-  await nodeRebindPage.getByTestId('create-site-proxy').fill('socks5://ops:supersecret@127.0.0.1:1080');
+  await nodeRebindPage
+    .getByTestId('create-site-proxy')
+    .fill('socks5://ops:supersecret@127.0.0.1:1080');
   await nodeRebindPage.getByTestId('create-site-submit').click();
   await nodeRebindPage.getByTestId('site-connection-trigger').click();
-  await expect(nodeRebindPage.getByTestId('site-target-proxy')).toHaveText('socks5://ops:supersecret@127.0.0.1:1080');
+  await expect(nodeRebindPage.getByTestId('site-target-proxy')).toHaveText(
+    'socks5://ops:supersecret@127.0.0.1:1080'
+  );
   await expect(page.getByTestId(`site-proxy-${createdSiteIds.nodejs}`)).toHaveText('SOCKS5 Proxy');
   await nodeRebindPage.close();
 
   await page.mouse.move(0, 0);
-  await expect(
-    page.getByTestId('toast-container').locator('[data-sonner-toast]')
-  ).toHaveCount(0, { timeout: 6000 });
+  await expect(page.getByTestId('toast-container').locator('[data-sonner-toast]')).toHaveCount(0, {
+    timeout: 6000,
+  });
   await page.getByTestId(`site-actions-menu-${createdSiteIds.nodejs}`).click();
   await page.getByTestId(`archive-site-${createdSiteIds.nodejs}`).click();
   await expect(page.getByTestId(`site-status-${createdSiteIds.nodejs}`)).toHaveText('Archived');
@@ -880,7 +958,10 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   expect(consoleErrors).toEqual([]);
 });
 
-test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection Gate & Cached Offline Mode + Hub/Diag/FS Tools', async ({ page, context }) => {
+test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection Gate & Cached Offline Mode + Hub/Diag/FS Tools', async ({
+  page,
+  context,
+}) => {
   const consoleErrors: string[] = [];
   const attachErrorListeners = (p: typeof page) => {
     p.on('pageerror', (e) => consoleErrors.push(e.message));
@@ -912,7 +993,9 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
   await openGenerator(page);
   await selectWizardRuntime(page, 'php');
 
-  const previewRespPromise = page.waitForResponse((r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST');
+  const previewRespPromise = page.waitForResponse(
+    (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+  );
   await page.getByTestId('builtin-generate-btn').click();
   const previewResp = await previewRespPromise;
   expect(previewResp.ok()).toBeTruthy();
@@ -937,7 +1020,9 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
   await page.getByTestId('create-site-name').fill('Draft Onboarded PHP');
   await page.getByTestId('create-site-endpoint').fill('http://127.0.0.1:28081/noone.php');
 
-  const draftTestPromise = page.waitForResponse((r) => r.url().endsWith('/api/sites/test-draft') && r.request().method() === 'POST');
+  const draftTestPromise = page.waitForResponse(
+    (r) => r.url().endsWith('/api/sites/test-draft') && r.request().method() === 'POST'
+  );
   await page.getByTestId('create-site-test-btn').click();
   const draftTestResp = await draftTestPromise;
   expect(draftTestResp.ok(), await draftTestResp.text()).toBeTruthy();
@@ -1066,8 +1151,6 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
   await expect(page.getByTestId('quick-switcher-modal')).toContainText('Draft Onboarded PHP');
   await page.keyboard.press('Escape');
 
-  const unexpectedErrors = consoleErrors.filter(
-    (e) => !e.includes('status of 502')
-  );
+  const unexpectedErrors = consoleErrors.filter((e) => !e.includes('status of 502'));
   expect(unexpectedErrors).toEqual([]);
 });

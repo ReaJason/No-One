@@ -2,22 +2,15 @@ import { expect, test, type Page } from '@playwright/test';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import Module from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
-import { REPO_ROOT, startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
+import { loadNodeMiddleware as compileNodeMiddleware } from './helpers/nodeMiddleware';
+import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
 import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
 function loadNodeMiddleware(code: string) {
-  const mod = new (Module as any)('noone-http-download-middleware.js');
-  mod.paths = (Module as any)._nodeModulePaths(REPO_ROOT);
-  mod._compile(code, 'noone-http-download-middleware.js');
-  const exported = mod.exports;
-  if (typeof exported === 'function') return exported;
-  if (typeof exported?.nooneMiddleware === 'function') return exported.nooneMiddleware;
-  if (typeof exported?.createNoOneMiddleware === 'function') return exported.createNoOneMiddleware();
-  throw new Error('Could not resolve middleware export from generated script');
+  return compileNodeMiddleware(code, 'noone-http-download-middleware.js');
 }
 
 function patternBuffer(size: number, seed: number): Buffer {
@@ -239,8 +232,7 @@ test.describe('net.http_download workbench E2E', () => {
     await page.getByTestId('create-site-name').fill('HTTP Download Node Target');
     await page.getByTestId('create-site-endpoint').fill(endpoint);
     const createPromise = page.waitForResponse(
-      (response) =>
-        response.url().endsWith('/api/sites') && response.request().method() === 'POST'
+      (response) => response.url().endsWith('/api/sites') && response.request().method() === 'POST'
     );
     await page.getByTestId('create-site-submit').click();
     const siteId: string = (await (await createPromise).json()).site.id;
@@ -252,7 +244,9 @@ test.describe('net.http_download workbench E2E', () => {
     await expect(page.getByTestId('plugin-schema-input-url')).toBeVisible();
 
     await page.getByTestId('plugin-schema-input-url').fill(`${artifactBase}/redirect.bin`);
-    await page.getByTestId('plugin-schema-input-headers').fill('X-Download-Token: probe-plain-token');
+    await page
+      .getByTestId('plugin-schema-input-headers')
+      .fill('X-Download-Token: probe-plain-token');
     const probePromise = page.waitForResponse(
       (response) =>
         response.url().endsWith(`/api/sites/${siteId}/http-downloads/probe`) &&
@@ -275,9 +269,9 @@ test.describe('net.http_download workbench E2E', () => {
 
     await page.getByTestId('plugin-schema-input-url').fill(`${artifactBase}/redirect.bin`);
     await page.getByTestId('plugin-schema-input-dest_path').fill(normalDest);
-    await page.getByTestId('plugin-schema-input-headers').fill(
-      'X-Download-Token: download-plain-token'
-    );
+    await page
+      .getByTestId('plugin-schema-input-headers')
+      .fill('X-Download-Token: download-plain-token');
     await page.getByTestId('plugin-schema-input-expected_sha256').fill(normalSha);
     const normalTask = await startDownload(page, siteId);
     await expect(page.getByTestId(`httpdl-status-${normalTask.id}`)).toHaveText('Completed', {
@@ -383,8 +377,7 @@ test.describe('net.http_download workbench E2E', () => {
 
     const clearPromise = page.waitForResponse(
       (response) =>
-        response.url().endsWith(`/http-downloads/clear`) &&
-        response.request().method() === 'POST'
+        response.url().endsWith(`/http-downloads/clear`) && response.request().method() === 'POST'
     );
     await page.getByTestId('httpdl-clear-btn').click();
     expect((await clearPromise).status()).toBe(200);

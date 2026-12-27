@@ -25,7 +25,11 @@ interface JsonResponse<T = Record<string, unknown>> {
 interface SessionClient {
   token: string;
   raw: (method: string, route: string, body?: unknown) => Promise<Response>;
-  json: <T = Record<string, unknown>>(method: string, route: string, body?: unknown) => Promise<JsonResponse<T>>;
+  json: <T = Record<string, unknown>>(
+    method: string,
+    route: string,
+    body?: unknown
+  ) => Promise<JsonResponse<T>>;
 }
 
 interface SiteRecord {
@@ -79,8 +83,9 @@ let mcpRequestID = 1;
 
 async function createSessionClient(server: HeadlessServerHandle): Promise<SessionClient> {
   const html = await (await fetch(server.baseURL)).text();
-  const token = html.match(/name="noone-token" content="([^"]+)"/)?.[1];
-  if (!token) throw new Error('headless server did not expose a session token');
+  const matchedToken = html.match(/name="noone-token" content="([^"]+)"/)?.[1];
+  if (!matchedToken) throw new Error('headless server did not expose a session token');
+  const token: string = matchedToken;
 
   async function raw(method: string, route: string, body?: unknown): Promise<Response> {
     const headers: Record<string, string> = {
@@ -136,9 +141,7 @@ async function getDesktopDescriptor(
     `/api/sites/${siteId}/plugins`
   );
   expect(response.status, JSON.stringify(response.data)).toBe(200);
-  const descriptor = response.data.builtins.find(
-    (item) => item.plugin_id === 'desktop.screenshot'
-  );
+  const descriptor = response.data.builtins.find((item) => item.plugin_id === 'desktop.screenshot');
   if (!descriptor) throw new Error('desktop.screenshot descriptor is missing');
   return descriptor;
 }
@@ -147,7 +150,7 @@ async function execDesktop(
   client: SessionClient,
   siteId: string,
   args: Record<string, string>
-): Promise<JsonResponse<Record<string, unknown>>> {
+): Promise<JsonResponse> {
   return client.json('POST', `/api/sites/${siteId}/plugins/exec`, {
     builtin_id: 'desktop.screenshot',
     plugin_id: 'desktop.screenshot',
@@ -247,8 +250,7 @@ async function installClipboardSpy(context: BrowserContext): Promise<void> {
 async function readCopiedText(page: Page): Promise<string> {
   return page.evaluate(
     () =>
-      (window as unknown as { __copiedSpy?: { lastCopied: string } }).__copiedSpy?.lastCopied ||
-      ''
+      (window as unknown as { __copiedSpy?: { lastCopied: string } }).__copiedSpy?.lastCopied || ''
   );
 }
 
@@ -456,9 +458,7 @@ test.describe('desktop.screenshot headless, API and MCP integration', () => {
       await expect(page.getByTestId('plugin-schema-field-display_index')).toHaveCount(0);
       await expect(page.getByTestId('plugin-schema-input-overwrite')).not.toBeChecked();
       await expect(page.getByTestId('plugin-schema-input-inline')).toBeChecked();
-      await expect(page.getByTestId('plugin-schema-input-max_inline_bytes')).toHaveValue(
-        '262144'
-      );
+      await expect(page.getByTestId('plugin-schema-input-max_inline_bytes')).toHaveValue('262144');
       await page.getByTestId('plugin-schema-input-target').selectOption('display');
       await expect(page.getByTestId('plugin-schema-input-display_index')).toHaveValue('0');
       await page.getByTestId('plugin-schema-input-target').selectOption('primary');
@@ -668,7 +668,7 @@ test.describe('desktop.screenshot headless, API and MCP integration', () => {
     try {
       const site = await createConnectedSite(client, host, 'Desktop Allowed Roots', undefined);
       const framesBefore = await host.frames();
-      const cases = [
+      const cases: Array<{ args: Record<string, string>; reason: string }> = [
         {
           args: {
             action: 'capture',
@@ -696,9 +696,9 @@ test.describe('desktop.screenshot headless, API and MCP integration', () => {
       const history = await getHistory(client, site.id, '?include_response=none');
       expect(history.history.length).toBe(2);
       expect(history.history.every((entry) => entry.plugin_id === 'desktop.screenshot')).toBe(true);
-      expect(history.history.every((entry) => entry.error_message?.includes('permission_denied'))).toBe(
-        true
-      );
+      expect(
+        history.history.every((entry) => entry.error_message?.includes('permission_denied'))
+      ).toBe(true);
       expect(history.history.every((entry) => !entry.has_response)).toBe(true);
 
       const activity = await client.json<{ items: Array<Record<string, any>> }>(
@@ -867,8 +867,8 @@ test.describe('desktop.screenshot graphical capture @graphical', () => {
         expect(secondary).toMatchObject({ x: -1280, y: 0, width: 1280, height: 1080 });
       }
 
-      const primaryDisplay = displays.find((item) => item.primary === 1 || item.primary === true) ??
-        displays[0];
+      const primaryDisplay =
+        displays.find((item) => item.primary === 1 || item.primary === true) ?? displays[0];
       const primaryCapture = await execDesktop(client, site.id, {
         action: 'capture',
         target: 'primary',
@@ -1052,7 +1052,7 @@ test.describe('desktop.screenshot graphical capture @graphical', () => {
         inline: true,
         maxInlineBytes: 524288,
       });
-      const result = executed.result as Record<string, string>;
+      const result = executed.result;
       expect(result.ok).toBe('1');
       expect(result.inline_included).toBe('1');
       const bytes = fs.readFileSync(outputPath);
@@ -1067,9 +1067,7 @@ test.describe('desktop.screenshot graphical capture @graphical', () => {
       await expect(preview).toBeVisible();
       await expect(preview).toHaveAttribute('src', /^blob:/);
       await expect
-        .poll(() =>
-          preview.evaluate((image) => (image as HTMLImageElement).naturalWidth)
-        )
+        .poll(() => preview.evaluate((image) => (image as HTMLImageElement).naturalWidth))
         .toBeGreaterThan(0);
 
       await page.getByTestId('desktop-screenshot-copy-path').click();
@@ -1107,7 +1105,7 @@ test.describe('desktop.screenshot graphical capture @graphical', () => {
       const workspaceResponse = await workspaceResponsePromise;
       expect(workspaceResponse.status()).toBe(200);
       const workspaceData = (await workspaceResponse.json()) as { local_path?: string };
-      const workspacePath = String(workspaceData.local_path || '');
+      const workspacePath = workspaceData.local_path || '';
       expect(workspacePath).not.toBe('');
       expect(fs.existsSync(workspacePath)).toBe(true);
       expect(fs.readFileSync(workspacePath)).toEqual(bytes);
@@ -1158,7 +1156,7 @@ test.describe('desktop.screenshot graphical capture @graphical', () => {
 
       const outputPath = path.join(tempRoot, 'non-inline.png');
       const executed = await runDesktopCaptureInUI(page, site.id, outputPath, { inline: false });
-      const result = executed.result as Record<string, string>;
+      const result = executed.result;
       expect(result.ok).toBe('1');
       expect(result.inline_included).toBe('0');
       expect(result.image_base64 || '').toBe('');
@@ -1195,7 +1193,7 @@ test.describe('desktop.screenshot graphical capture @graphical', () => {
       const transferData = (await transferResponse.json()) as {
         transfer?: { id?: string };
       };
-      const transferID = String(transferData.transfer?.id || '');
+      const transferID = transferData.transfer?.id || '';
       expect(transferID).not.toBe('');
       const artifactResponse = await artifactResponsePromise;
       expect(artifactResponse.status()).toBe(200);
@@ -1247,7 +1245,7 @@ test.describe('desktop.screenshot graphical capture @graphical', () => {
       const lazyResponsePromise = page.waitForResponse(
         (response) =>
           response.url().includes(`/api/sites/${site.id}/plugins/cache`) &&
-          response.url().includes(`entry_id=${newest!.id}`)
+          response.url().includes(`entry_id=${newest.id}`)
       );
       await entry.getByTestId('plugins-history-toggle').click();
       expect((await lazyResponsePromise).status()).toBe(200);
@@ -1289,9 +1287,7 @@ test.describe('desktop.screenshot graphical capture @graphical', () => {
   ]) {
     test(`${carrierCase.carrier} 响应载体捕获强制关闭内联 @graphical`, async () => {
       test.setTimeout(180_000);
-      const server = await startHeadlessServer(
-        `noone-desktop-graphical-${carrierCase.carrier}-`
-      );
+      const server = await startHeadlessServer(`noone-desktop-graphical-${carrierCase.carrier}-`);
       const host = await startDesktopScreenshotHost('java', {
         headless: false,
         responseCarrier: carrierCase.carrier,

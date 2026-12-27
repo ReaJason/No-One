@@ -136,7 +136,7 @@ test.describe('Dev Browser Entry Workflow', () => {
     try {
       await waitForHTTP(`${viteUrl}/`);
     } catch (err) {
-      throw new Error(`${String(err)}\nvite stderr:\n${viteStderr}`);
+      throw new Error(`${String(err)}\nvite stderr:\n${viteStderr}`, { cause: err });
     }
   });
 
@@ -163,7 +163,9 @@ test.describe('Dev Browser Entry Workflow', () => {
     await expect(page.getByTestId('session-token-guide')).toBeVisible();
     await expect(page.getByTestId('session-status-api-url')).toHaveText(apiUrl);
     await expect(page.getByTestId('session-status-workspace')).toHaveText(wsDir);
-    await expect(page.getByTestId('session-status-state')).toContainText(/Dev mode ready|开发模式就绪/);
+    await expect(page.getByTestId('session-status-state')).toContainText(
+      /Dev mode ready|开发模式就绪/
+    );
     await expect(page.getByTestId('enter-dev-session-btn')).toBeVisible();
 
     await page.getByTestId('enter-dev-session-btn').click();
@@ -243,7 +245,7 @@ test.describe('Dev Browser Entry Workflow', () => {
       try {
         await waitForHTTP(`${nonDevViteUrl}/`);
       } catch (err) {
-        throw new Error(`${String(err)}\nvite stderr:\n${nonDevViteStderr}`);
+        throw new Error(`${String(err)}\nvite stderr:\n${nonDevViteStderr}`, { cause: err });
       }
 
       await page.goto(nonDevViteUrl);
