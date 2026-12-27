@@ -14,7 +14,7 @@ const cardVariants = cva('flex flex-col border border-border text-card-foregroun
       default: 'bg-card',
       subtle: 'bg-muted/25',
       interactive:
-        'bg-card transition-colors hover:border-foreground/25 hover:bg-muted/20 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50',
+        'bg-card transition-colors hover:border-foreground/25 hover:bg-muted/20 focus-ring focus-visible:border-ring',
     },
   },
   defaultVariants: {
