@@ -44,7 +44,7 @@
       "bits": 32,
       "filename": "noone-native-helper-windows-x86.exe",
       "size": 89600,
-      "sha256": "64f12730c3710a08656aea6bee57c5ee3812a03ddd605da70a80fb46ab161904"
+      "sha256": "7957fb10eb92a3d53c6c626b2dd13d082da57aaa45f921539ca78812bcfc75c7"
     },
     {
       "platform_id": "windows-x86_64",
@@ -53,7 +53,7 @@
       "bits": 64,
       "filename": "noone-native-helper-windows-x86_64.exe",
       "size": 87552,
-      "sha256": "9b0bc651de5f81bccf3f3f8eb2f6160e3fb20b5c4084ce7c3f5d25bfe05b5c04"
+      "sha256": "7c6c8f2343e7b5acf5f85a591490c24c46e4cd1929ecfb00e0117adfa0d52e6c"
     }
   ]
 }

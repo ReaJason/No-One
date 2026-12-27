@@ -265,6 +265,7 @@ function componentIdForShellType(container: JavaContainer, shellType: string): J
     GrpcService: 'grpc_service',
     JobHandler: 'xxljob_job_handler',
     IJobHandler: 'xxljob_job_handler',
+    XxlJobHandler: 'xxljob_job_handler',
     XxlJobJobHandler: 'xxljob_job_handler',
     QuartzJob: 'quartz_job',
   };

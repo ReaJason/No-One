@@ -1634,7 +1634,7 @@ static void *resolve_coff_external_symbol(const char *raw_name, int *out_is_imp)
         *dollar = '\0';
         const char *lib_name = clean;
         const char *func_name = dollar + 1;
-        char dll_buf[280];
+        char dll_buf[520];
         if (strchr(lib_name, '.') == NULL) {
             snprintf(dll_buf, sizeof(dll_buf), "%s.dll", lib_name);
         } else {

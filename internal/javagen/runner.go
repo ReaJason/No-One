@@ -753,6 +753,7 @@ var componentAliases = map[string]string{
 	"grpcservice":                 "grpc_service",
 	"scgglobalfilter":             "scg_global_filter",
 	"globalfilter":                "scg_global_filter",
+	"xxljobhandler":               "xxljob_job_handler",
 	"xxljobjobhandler":            "xxljob_job_handler",
 	"jobhandler":                  "xxljob_job_handler",
 	"ijobhandler":                 "xxljob_job_handler",
