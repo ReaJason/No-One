@@ -1,12 +1,4 @@
-import React, {
-  forwardRef,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { cn } from 'cn';
 
@@ -1072,6 +1064,7 @@ export const PageScrollBar: React.FC<PageScrollBarProps> = ({
 };
 
 export interface ScrollAreaProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'children'> {
+  ref?: React.Ref<HTMLDivElement>;
   children: React.ReactNode;
   orientation?: ScrollOrientation;
   variant?: ScrollBarVariant;
@@ -1095,29 +1088,27 @@ function assignRef<T>(ref: React.Ref<T> | undefined, value: T | null): void {
   if (typeof ref === 'function') {
     ref(value);
   } else {
-    (ref as React.MutableRefObject<T | null>).current = value;
+    (ref as React.RefObject<T | null>).current = value;
   }
 }
 
-export const ScrollArea = forwardRef<HTMLDivElement, ScrollAreaProps>(function ScrollArea(
-  {
-    children,
-    className,
-    orientation = 'vertical',
-    variant = 'default',
-    as = 'div',
-    viewportClassName,
-    viewportRef,
-    viewportProps,
-    scrollPaddingTop,
-    padContent = true,
-    searchMatches,
-    landmarks,
-    groupSelector,
-    ...hostProps
-  },
-  forwardedHostRef
-) {
+export function ScrollArea({
+  ref,
+  children,
+  className,
+  orientation = 'vertical',
+  variant = 'default',
+  as = 'div',
+  viewportClassName,
+  viewportRef,
+  viewportProps,
+  scrollPaddingTop,
+  padContent = true,
+  searchMatches,
+  landmarks,
+  groupSelector,
+  ...hostProps
+}: ScrollAreaProps) {
   const [viewportNode, setViewportNodeState] = useState<HTMLElement | null>(null);
 
   const setViewportNode = useCallback(
@@ -1163,7 +1154,7 @@ export const ScrollArea = forwardRef<HTMLDivElement, ScrollAreaProps>(function S
 
   return (
     <div
-      ref={forwardedHostRef}
+      ref={ref}
       data-slot="scroll-area"
       className={cn('noone-scroll-host relative flex min-h-0 flex-col overflow-hidden', className)}
       {...hostProps}
@@ -1200,7 +1191,7 @@ export const ScrollArea = forwardRef<HTMLDivElement, ScrollAreaProps>(function S
       />
     </div>
   );
-});
+}
 
 export function scrollElementIntoViewport(
   viewport: HTMLElement | null,

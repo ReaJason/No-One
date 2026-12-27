@@ -237,6 +237,7 @@ export const JavaInspectorThreadsPanel: React.FC<Props> = ({
             data-testid="ji-threads-filter-input"
             value={filterQuery}
             onChange={(e) => onChangeFilterQuery(e.target.value)}
+            aria-label={t('ji.threads_name_placeholder')}
             placeholder={t('ji.threads_name_placeholder')}
           />
           <NativeSelect

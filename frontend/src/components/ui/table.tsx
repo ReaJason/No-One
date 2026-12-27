@@ -40,7 +40,7 @@ function Table({
 
   if (!managesHorizontalScroll) {
     return (
-      <TableContext.Provider value={contextValue}>
+      <TableContext value={contextValue}>
         <div data-slot="table-container" className={cn('relative w-full', containerClassName)}>
           <table
             data-slot="table"
@@ -49,12 +49,12 @@ function Table({
             {...props}
           />
         </div>
-      </TableContext.Provider>
+      </TableContext>
     );
   }
 
   return (
-    <TableContext.Provider value={contextValue}>
+    <TableContext value={contextValue}>
       <div ref={hostRef} data-slot="table-host" className="relative w-full">
         <div
           ref={setContainerEl}
@@ -77,7 +77,7 @@ function Table({
           surface={stickySurface}
         />
       </div>
-    </TableContext.Provider>
+    </TableContext>
   );
 }
 

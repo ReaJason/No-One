@@ -67,16 +67,16 @@ func TestCredentialsPersistedPlaintextInSQLiteAndExport(t *testing.T) {
 		t.Fatalf("GetSiteCustomHeaders mismatch: %+v err=%v", loadedHeaders, err)
 	}
 
-	gen, err := svc.GenerateScript(ctx, site.ID)
+	gen, err := svc.GenerateScriptWithRequest(ctx, AdminActor(), site.ID, GenerateScriptRequest{})
 	if err != nil {
-		t.Fatalf("GenerateScript: %v", err)
+		t.Fatalf("GenerateScriptWithRequest: %v", err)
 	}
 	if !strings.Contains(strings.ToLower(gen.Content), site.PSKHex) {
 		t.Fatalf("generated script missing raw PSK")
 	}
 
-	if _, err := svc.RotateSiteKey(ctx, site.ID); err != nil {
-		t.Fatalf("RotateSiteKey: %v", err)
+	if _, err := svc.RotateSiteKeyWithAllOptions(ctx, site.ID, "", "", nil, nil, nil); err != nil {
+		t.Fatalf("RotateSiteKeyWithAllOptions: %v", err)
 	}
 	rotatedSite, err := svc.GetSite(ctx, site.ID)
 	if err != nil {

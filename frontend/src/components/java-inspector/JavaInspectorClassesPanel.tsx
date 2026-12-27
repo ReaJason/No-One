@@ -489,6 +489,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
             size="sm"
             value={loaderFilter}
             onChange={(e) => setLoaderFilter(e.target.value)}
+            aria-label={t('ji.cl_filter_placeholder')}
             placeholder={t('ji.cl_filter_placeholder')}
             data-testid="ji-cl-filter-input"
           />
@@ -783,6 +784,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
               size="sm"
               className="min-w-44 flex-1"
               disabled={liveDisabled}
+              aria-label={t('ji.classes_pattern_placeholder')}
               data-testid="ji-classes-pattern-input"
               value={clsPattern}
               onChange={(e) => onChangePattern(e.target.value)}

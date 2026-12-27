@@ -58,9 +58,9 @@ func TestGenerateScriptDoesNotMutateActiveSiteTrafficProfile(t *testing.T) {
 	origHash := site.TrafficProfileHash
 
 	defaultProfile := traffic.DefaultTrafficProfile()
-	gen, err := svc.GenerateScriptWithTrafficProfile(ctx, AdminActor(), site.ID, "standalone", nil, &defaultProfile)
+	gen, err := svc.GenerateScriptWithRequest(ctx, AdminActor(), site.ID, GenerateScriptRequest{Profile: "standalone", TrafficProfile: &defaultProfile})
 	if err != nil {
-		t.Fatalf("GenerateScriptWithTrafficProfile(default): %v", err)
+		t.Fatalf("GenerateScriptWithRequest(default): %v", err)
 	}
 	if gen.TrafficProfileHash != defaultProfile.Hash {
 		t.Fatalf("generated TrafficProfileHash = %q, want %q", gen.TrafficProfileHash, defaultProfile.Hash)

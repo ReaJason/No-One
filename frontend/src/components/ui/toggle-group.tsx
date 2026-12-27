@@ -4,7 +4,7 @@ import { ToggleGroup as ToggleGroupPrimitive } from '@base-ui/react/toggle-group
 import { type VariantProps } from 'class-variance-authority';
 import { cn } from 'cn';
 
-import { useFieldDescribedBy } from '@/components/ui/field';
+import { useFieldControl } from '@/components/ui/field';
 import { toggleVariants } from '@/components/ui/toggle';
 
 const ToggleGroupContext = React.createContext<VariantProps<typeof toggleVariants>>({
@@ -17,18 +17,34 @@ function ToggleGroup<Value extends string = string>({
   variant = 'default',
   size = 'sm',
   children,
+  id,
+  'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledBy,
   'aria-describedby': ariaDescribedBy,
   ...props
 }: ToggleGroupPrimitive.Props<Value> & VariantProps<typeof toggleVariants>) {
-  const describedBy = useFieldDescribedBy(ariaDescribedBy);
+  const {
+    id: resolvedId,
+    describedBy,
+    labelledBy,
+  } = useFieldControl({
+    id,
+    describedBy: ariaDescribedBy,
+    ariaLabel,
+    ariaLabelledBy,
+    mode: 'aria-labelledby',
+  });
   const ctxValue = React.useMemo(() => ({ variant, size }), [variant, size]);
 
   return (
-    <ToggleGroupContext.Provider value={ctxValue}>
+    <ToggleGroupContext value={ctxValue}>
       <ToggleGroupPrimitive
+        id={resolvedId}
         data-slot="toggle-group"
         data-variant={variant}
         data-size={size}
+        aria-label={ariaLabel}
+        aria-labelledby={labelledBy}
         aria-describedby={describedBy}
         className={cn(
           'inline-flex w-fit items-center gap-1 rounded-md bg-muted/60 p-1 ring-1 ring-border/60',
@@ -38,7 +54,7 @@ function ToggleGroup<Value extends string = string>({
       >
         {children}
       </ToggleGroupPrimitive>
-    </ToggleGroupContext.Provider>
+    </ToggleGroupContext>
   );
 }
 

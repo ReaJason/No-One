@@ -136,6 +136,7 @@ export const SitesToolbar: React.FC<Props> = ({
                 <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
               </InputGroupAddon>
               <InputGroupInput
+                aria-label={t('sites.search_placeholder')}
                 placeholder={t('sites.search_placeholder')}
                 data-testid="sites-search-input"
                 value={searchQuery}
