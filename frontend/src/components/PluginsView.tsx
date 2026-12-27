@@ -1384,7 +1384,16 @@ export const PluginsView: React.FC<Props> = ({
             </Alert>
           )}
 
-          {error && data && <ErrorFeedbackPanel error={error} compact />}
+          {error && data && (
+            <ErrorFeedbackPanel
+              error={error}
+              compact
+              onRetry={!offlineCachedMode ? () => void loadPlugins(true) : undefined}
+              retryDisabled={loading || Boolean(busyKey)}
+              retrying={loading}
+              onDismiss={() => setErrorRaw(null)}
+            />
+          )}
 
           {offlineCachedMode && cachedSnapshotAt && (
             <Alert
