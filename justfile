@@ -93,10 +93,57 @@ check: fmt-check frontend-fmt-check test check-integration-matrix frontend-test 
 [group('check')]
 check-full: check test-race
 
-# 检查 Go 代码格式（gofmt）
+[private]
+_golangci-lint-bin:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin="$(command -v golangci-lint || true)"
+    if [ -z "$bin" ] && [ -x "$(go env GOPATH)/bin/golangci-lint" ]; then
+        bin="$(go env GOPATH)/bin/golangci-lint"
+    fi
+    if [ -z "$bin" ]; then
+        go_ver="$(awk '/^go / {print $2; exit}' go.mod)"
+        echo "未找到 golangci-lint，请先安装：" >&2
+        echo "  GOTOOLCHAIN=go${go_ver} go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0" >&2
+        exit 1
+    fi
+    printf '%s\n' "$bin"
+
+# 检查 Go 代码格式（golangci-lint fmt：gofmt + goimports）
 [group('check')]
-fmt-check:
-    @out="$(gofmt -l cmd internal scripts/tools tests)"; if [ -n "$out" ]; then echo "以下 Go 文件未格式化（可执行 gofmt -w cmd internal scripts/tools tests 修复）："; echo "$out"; exit 1; fi
+fmt-check *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin="$("{{just_executable()}}" --justfile "{{justfile()}}" --quiet _golangci-lint-bin)"
+    targets=("$@")
+    if [ ${#targets[@]} -eq 0 ]; then
+        targets=(./...)
+    fi
+    fmt_diff=""
+    if ! fmt_diff="$(CGO_ENABLED=0 "$bin" fmt --diff "${targets[@]}")"; then
+        if [ -n "$fmt_diff" ]; then
+            echo "$fmt_diff"
+        fi
+        echo "以下 Go 文件未格式化（可执行 just fmt 修复）" >&2
+        exit 1
+    fi
+    if [ -n "$fmt_diff" ]; then
+        echo "$fmt_diff"
+        echo "以下 Go 文件未格式化（可执行 just fmt 修复）" >&2
+        exit 1
+    fi
+
+# 格式化 Go 代码（golangci-lint fmt：gofmt + goimports）
+[group('check')]
+fmt *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin="$("{{just_executable()}}" --justfile "{{justfile()}}" --quiet _golangci-lint-bin)"
+    if [ $# -eq 0 ]; then
+        CGO_ENABLED=0 "$bin" fmt ./...
+    else
+        CGO_ENABLED=0 "$bin" fmt "$@"
+    fi
 
 # 检查前端代码格式（oxfmt）
 [group('check')]
@@ -128,16 +175,7 @@ check-integration-matrix:
 lint *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    bin="$(command -v golangci-lint || true)"
-    if [ -z "$bin" ] && [ -x "$(go env GOPATH)/bin/golangci-lint" ]; then
-        bin="$(go env GOPATH)/bin/golangci-lint"
-    fi
-    if [ -z "$bin" ]; then
-        go_ver="$(awk '/^go / {print $2; exit}' go.mod)"
-        echo "未找到 golangci-lint，请先安装："
-        echo "  GOTOOLCHAIN=go${go_ver} go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0"
-        exit 1
-    fi
+    bin="$("{{just_executable()}}" --justfile "{{justfile()}}" --quiet _golangci-lint-bin)"
     if [ $# -eq 0 ]; then
         CGO_ENABLED=0 "$bin" run ./...
         CGO_ENABLED=0 "$bin" run --build-tags=interop ./tests/interop/...
