@@ -929,7 +929,10 @@ func generateJavaMatrixScriptWithGate(
 			opts.URLPattern = ""
 		}
 	}
-	gen, err := svc.GenerateScriptWithTrafficProfile(ctx, app.AdminActor(), siteID, "", &opts, profile)
+	gen, err := svc.GenerateScriptWithRequest(ctx, app.AdminActor(), siteID, app.GenerateScriptRequest{
+		JavaOptions:    &opts,
+		TrafficProfile: profile,
+	})
 	if err != nil {
 		t.Fatalf("generate %s %s %s (target_jdk=%d): %v", containerName, tc.target.version, opts.Component, tc.target.targetJDK, err)
 	}
