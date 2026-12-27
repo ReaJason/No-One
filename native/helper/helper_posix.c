@@ -398,7 +398,9 @@ static int run_pty_mode(const uint8_t *payload, uint32_t payload_len) {
         }
 
         if (spec.cwd && spec.cwd[0] != '\0') {
-            (void)chdir(spec.cwd);
+            if (chdir(spec.cwd) != 0) {
+                /* Best-effort cwd change; keep inherited directory on error. */
+            }
         }
         (void)setenv("TERM", spec.term, 1);
         for (uint16_t i = 0; i < spec.env_count; i++) {
