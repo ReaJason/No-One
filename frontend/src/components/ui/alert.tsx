@@ -2,7 +2,7 @@ import * as React from 'react';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from 'cn';
 
-import { applyZhHeadingBreaks } from '@/components/ui/zh-heading-text';
+import { useZhHeadingBreaks } from '@/components/ui/zh-heading-text';
 
 const alertVariants = cva(
   "group/alert relative grid w-full gap-1 rounded-xl border p-4 text-left text-xs has-data-[slot=alert-action]:grid-cols-[1fr_auto] has-data-[slot=alert-action]:gap-x-3 has-[>svg]:grid-cols-[auto_1fr] has-[>svg]:gap-x-2 has-[>svg]:has-data-[slot=alert-action]:grid-cols-[auto_1fr_auto] *:[svg]:row-span-2 *:[svg]:translate-y-0 *:[svg]:text-current *:[svg:not([class*='size-'])]:size-4",
@@ -43,7 +43,7 @@ function Alert({
 }
 
 function AlertTitle({ className, children, ...props }: React.ComponentProps<'div'>) {
-  const { content, segmented } = applyZhHeadingBreaks(children);
+  const { content, segmented } = useZhHeadingBreaks(children);
   return (
     <div
       data-slot="alert-title"

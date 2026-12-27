@@ -11,13 +11,25 @@ import {
 } from '@/components/ui/input-group';
 import { useFieldDescribedBy } from '@/components/ui/field';
 import { ScrollBarOverlay } from '@/components/ui/scroll-area';
+import { useI18n } from '@/lib/i18n';
 import { cn } from 'cn';
 
 const Combobox = ComboboxPrimitive.Root;
 
-function ComboboxTrigger({ className, children, ...props }: ComboboxPrimitive.Trigger.Props) {
+function ComboboxTrigger({
+  className,
+  children,
+  'aria-label': ariaLabel,
+  ...props
+}: ComboboxPrimitive.Trigger.Props) {
+  const { t } = useI18n();
   return (
-    <ComboboxPrimitive.Trigger data-slot="combobox-trigger" className={cn(className)} {...props}>
+    <ComboboxPrimitive.Trigger
+      data-slot="combobox-trigger"
+      aria-label={ariaLabel ?? t('common.combobox_toggle')}
+      className={cn(className)}
+      {...props}
+    >
       {children}
       <HugeiconsIcon
         icon={ArrowDown01Icon}
@@ -28,10 +40,16 @@ function ComboboxTrigger({ className, children, ...props }: ComboboxPrimitive.Tr
   );
 }
 
-function ComboboxClear({ className, ...props }: ComboboxPrimitive.Clear.Props) {
+function ComboboxClear({
+  className,
+  'aria-label': ariaLabel,
+  ...props
+}: ComboboxPrimitive.Clear.Props) {
+  const { t } = useI18n();
   return (
     <ComboboxPrimitive.Clear
       data-slot="combobox-clear"
+      aria-label={ariaLabel ?? t('common.combobox_clear')}
       render={<InputGroupButton variant="ghost" size="icon-xs" />}
       className={cn(className)}
       {...props}
