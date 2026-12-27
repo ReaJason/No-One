@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	utls "github.com/refraction-networking/utls"
 )
 
 // parseClientHelloJA3 parses a raw TLS ClientHello record from conn and returns its JA3 string and MD5 hex.
@@ -537,4 +539,66 @@ func TestRandomizedPresetRepeatedHandshakesAlignHybridKeyShare(t *testing.T) {
 		}
 		_ = resp.Body.Close()
 	}
+}
+
+func TestReconcileRandomizedCipherSuites(t *testing.T) {
+	t.Run("adds missing ECDHE-RSA AEAD before legacy TLS 1.2 ciphers", func(t *testing.T) {
+		spec := &utls.ClientHelloSpec{
+			TLSVersMin:   utls.VersionTLS10,
+			TLSVersMax:   utls.VersionTLS12,
+			CipherSuites: []uint16{0xc023, 0xc027, 0xcca9, 0x009c, 0xc02b, 0x009d, 0xc02c, 0x003c, 0x0005, 0xc009, 0x0035, 0xc00a, 0xc012},
+		}
+		reconcileRandomizedCipherSuites(spec)
+		if len(spec.CipherSuites) != 14 {
+			t.Fatalf("expected 14 cipher suites, got %d: %x", len(spec.CipherSuites), spec.CipherSuites)
+		}
+		if spec.CipherSuites[0] != utls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 {
+			t.Fatalf("expected ECDHE-RSA-AES128-GCM at index 0, got 0x%x", spec.CipherSuites[0])
+		}
+	})
+
+	t.Run("adds missing TLS 1.3 and ECDHE-ECDSA AEAD after GREASE", func(t *testing.T) {
+		spec := &utls.ClientHelloSpec{
+			TLSVersMin:   utls.VersionTLS12,
+			TLSVersMax:   utls.VersionTLS13,
+			CipherSuites: []uint16{utls.GREASE_PLACEHOLDER, utls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
+		}
+		reconcileRandomizedCipherSuites(spec)
+		want := []uint16{
+			utls.GREASE_PLACEHOLDER,
+			utls.TLS_AES_128_GCM_SHA256,
+			utls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+			utls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+		}
+		if len(spec.CipherSuites) != len(want) {
+			t.Fatalf("got %x, want %x", spec.CipherSuites, want)
+		}
+		for i := range want {
+			if spec.CipherSuites[i] != want[i] {
+				t.Fatalf("index %d: got 0x%x, want 0x%x", i, spec.CipherSuites[i], want[i])
+			}
+		}
+	})
+
+	t.Run("preserves spec when modern AEAD suites are already present", func(t *testing.T) {
+		orig := []uint16{
+			utls.TLS_AES_256_GCM_SHA384,
+			utls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+			utls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+		}
+		spec := &utls.ClientHelloSpec{
+			TLSVersMin:   utls.VersionTLS12,
+			TLSVersMax:   utls.VersionTLS13,
+			CipherSuites: append([]uint16(nil), orig...),
+		}
+		reconcileRandomizedCipherSuites(spec)
+		if len(spec.CipherSuites) != len(orig) {
+			t.Fatalf("expected unchanged cipher suites, got %x", spec.CipherSuites)
+		}
+		for i := range orig {
+			if spec.CipherSuites[i] != orig[i] {
+				t.Fatalf("index %d: got 0x%x, want 0x%x", i, spec.CipherSuites[i], orig[i])
+			}
+		}
+	})
 }

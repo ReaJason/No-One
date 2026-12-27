@@ -406,6 +406,7 @@ func (rt *utlsRoundTripper) buildUConn(rawConn net.Conn, ucfg *utls.Config, allo
 			return nil, err
 		}
 		reconcileRandomizedExtensions(spec.Extensions)
+		reconcileRandomizedCipherSuites(&spec)
 		if !allowH2 {
 			spec.Extensions = forceHTTP1Extensions(spec.Extensions)
 		}
@@ -497,6 +498,77 @@ func reconcileRandomizedExtensions(exts []utls.TLSExtension) {
 		filtered = append(filtered, utls.KeyShare{Group: firstECDHE})
 	}
 	ksExt.KeyShares = filtered
+}
+
+// reconcileRandomizedCipherSuites ensures uTLS HelloRandomized specs always retain at
+// least one modern AEAD cipher suite for TLS 1.3 (when advertised) and for TLS 1.2
+// ECDHE-RSA / ECDHE-ECDSA, preventing random cipher pruning from failing handshakes
+// with "no cipher suite supported" or HTTP/2 INADEQUATE_SECURITY errors.
+func reconcileRandomizedCipherSuites(spec *utls.ClientHelloSpec) {
+	if spec == nil {
+		return
+	}
+	var hasTLS13, hasECDHERSA, hasECDHEECDSA bool
+	for _, cs := range spec.CipherSuites {
+		switch cs {
+		case utls.TLS_AES_128_GCM_SHA256,
+			utls.TLS_AES_256_GCM_SHA384,
+			utls.TLS_CHACHA20_POLY1305_SHA256:
+			hasTLS13 = true
+		case utls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+			utls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+			utls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256:
+			hasECDHERSA = true
+		case utls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+			utls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+			utls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256:
+			hasECDHEECDSA = true
+		}
+	}
+
+	if spec.TLSVersMax >= utls.VersionTLS13 && !hasTLS13 {
+		insertAt := 0
+		for insertAt < len(spec.CipherSuites) {
+			cs := spec.CipherSuites[insertAt]
+			if IsGREASEUint16(cs) || cs == utls.GREASE_PLACEHOLDER {
+				insertAt++
+				continue
+			}
+			break
+		}
+		updated := make([]uint16, 0, len(spec.CipherSuites)+1)
+		updated = append(updated, spec.CipherSuites[:insertAt]...)
+		updated = append(updated, utls.TLS_AES_128_GCM_SHA256)
+		updated = append(updated, spec.CipherSuites[insertAt:]...)
+		spec.CipherSuites = updated
+	}
+
+	var missingTLS12 []uint16
+	if !hasECDHERSA {
+		missingTLS12 = append(missingTLS12, utls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256)
+	}
+	if !hasECDHEECDSA {
+		missingTLS12 = append(missingTLS12, utls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256)
+	}
+	if len(missingTLS12) > 0 {
+		insertAt := 0
+		for insertAt < len(spec.CipherSuites) {
+			cs := spec.CipherSuites[insertAt]
+			if IsGREASEUint16(cs) || cs == utls.GREASE_PLACEHOLDER ||
+				cs == utls.TLS_AES_128_GCM_SHA256 ||
+				cs == utls.TLS_AES_256_GCM_SHA384 ||
+				cs == utls.TLS_CHACHA20_POLY1305_SHA256 {
+				insertAt++
+				continue
+			}
+			break
+		}
+		updated := make([]uint16, 0, len(spec.CipherSuites)+len(missingTLS12))
+		updated = append(updated, spec.CipherSuites[:insertAt]...)
+		updated = append(updated, missingTLS12...)
+		updated = append(updated, spec.CipherSuites[insertAt:]...)
+		spec.CipherSuites = updated
+	}
 }
 
 func forceHTTP1Extensions(exts []utls.TLSExtension) []utls.TLSExtension {
