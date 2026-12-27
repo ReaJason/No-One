@@ -20,14 +20,14 @@ import {
   localizedSignatureName,
   localizedSignatureVendor,
   type ProcessIdentification,
-} from '@/lib/processSignatures';
+} from '@/lib/process/processSignatures';
 import {
   formatProcessTagRuleLabel,
   processTagBadgeClass,
   processTagDotClass,
   processTagRowAccentClass,
   type ProcessTagRule,
-} from '@/lib/processTagRules';
+} from '@/lib/process/processTagRules';
 import type { ProcessEntry } from '@/types';
 
 export type ProcRowItem =

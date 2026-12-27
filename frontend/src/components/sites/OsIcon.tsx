@@ -8,7 +8,7 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import type { SiteContainerKind, SiteOsFamily } from '@/lib/siteOs';
+import type { SiteContainerKind, SiteOsFamily } from '@/lib/site/siteOs';
 
 interface OsIconProps {
   family: SiteOsFamily;

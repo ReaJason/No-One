@@ -45,7 +45,7 @@ import {
   isTrafficProfileCompatibleWithProtocol,
   isWebSocketEndpointUrl,
   shortContractHash,
-} from '@/lib/trafficProfile';
+} from '@/lib/traffic/trafficProfile';
 
 export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
   const {

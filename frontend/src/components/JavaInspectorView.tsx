@@ -43,8 +43,8 @@ import {
   sanitizeClassFilename,
   type JavaInspectorObjectPreset,
   type ThreadStatePill,
-} from '@/lib/javaInspectorHelpers';
-import { buildReflectionCallTemplate } from '@/lib/javaRecipes';
+} from '@/lib/java/javaInspectorHelpers';
+import { buildReflectionCallTemplate } from '@/lib/java/javaRecipes';
 import { saveFileWithPicker } from '@/lib/saveFile';
 import type {
   JavaInspectorBridgeTarget,

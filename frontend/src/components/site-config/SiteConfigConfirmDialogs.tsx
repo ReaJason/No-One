@@ -12,7 +12,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { UnsavedChangesDialog } from '@/components/ui/unsaved-changes-dialog';
 import { useI18n } from '@/lib/i18n';
-import type { HopUpgradeConflict } from '@/lib/siteProxy';
+import type { HopUpgradeConflict } from '@/lib/site/siteProxy';
 
 interface Props {
   rotateConfirmOpen: boolean;

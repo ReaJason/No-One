@@ -37,7 +37,7 @@ import {
   getObjectRootOptionByValue,
   type JavaInspectorObjectPreset,
   type ObjectRootGroupKey,
-} from '@/lib/javaInspectorHelpers';
+} from '@/lib/java/javaInspectorHelpers';
 import type {
   JavaInspectorClassloaderNode,
   JavaInspectorObjectFieldItem,

@@ -17,7 +17,7 @@ import {
   buildDotNetExecParentSpec,
   bytesToBase64,
   parseNonEmptyLines,
-} from '@/lib/dotnetExecHelpers';
+} from '@/lib/dotnet/dotnetExecHelpers';
 import { useI18n } from '@/lib/i18n';
 import type {
   DotNetBundleAssemblyItem,

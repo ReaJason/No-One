@@ -1,4 +1,4 @@
-import { flattenGroupOptions, type GroupSelectOption } from './siteGroups.ts';
+import { flattenGroupOptions, type GroupSelectOption } from './site/siteGroups.ts';
 import { DEFAULT_GROUP_ID, type Site, type SiteGroup, type SiteTab } from '../types.ts';
 
 export const SITE_WORKSPACE_TAB_ORDER: readonly SiteTab[] = [

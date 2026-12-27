@@ -10,15 +10,15 @@ import {
 import { pushToast } from '@/components/ui/toast';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
-import { javaProbeValidationErrorKey, normalizeJavaOptionsForRequest } from '@/lib/javaProbe';
+import { javaProbeValidationErrorKey, normalizeJavaOptionsForRequest } from '@/lib/java/javaProbe';
 import {
   deriveJavaTrafficMatchFromConnection,
   isSameJavaTrafficMatch,
-} from '@/lib/javaTrafficGate';
+} from '@/lib/java/javaTrafficGate';
 import { saveFileWithPicker } from '@/lib/saveFile';
 import { DEFAULT_RUNTIME, getDefaultBuiltinProfileId } from '@/lib/runtimeMeta';
-import { normalizeDotNetTargetVersion } from '@/lib/siteProxy';
-import { serializeTrafficProfile } from '@/lib/trafficProfile';
+import { normalizeDotNetTargetVersion } from '@/lib/site/siteProxy';
+import { serializeTrafficProfile } from '@/lib/traffic/trafficProfile';
 import type {
   ConnectionPatch,
   DotNetGenMode,

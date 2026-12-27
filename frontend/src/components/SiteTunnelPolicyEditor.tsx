@@ -35,7 +35,7 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner';
 import { pushToast } from '@/components/ui/toast';
 import { useI18n } from '@/lib/i18n';
-import { isTunnelCapableRuntime } from '@/lib/siteProxy';
+import { isTunnelCapableRuntime } from '@/lib/site/siteProxy';
 import { formatLocalDateTime } from '@/lib/time';
 import type { RuntimeType, SiteTunnelPolicy, TunnelPolicyMode, TunnelPolicyRule } from '@/types';
 

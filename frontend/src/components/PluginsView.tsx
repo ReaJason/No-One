@@ -86,7 +86,7 @@ import {
   buildJavaExecParentSpec,
   extractUiParentStateFromSpec,
   type JavaExecUiParentMode,
-} from '@/lib/javaExecHelpers';
+} from '@/lib/java/javaExecHelpers';
 import {
   SCRIPTED_PLUGINS_CHANGED_EVENT,
   SCRIPTED_PLUGINS_STORAGE_KEY,
@@ -97,10 +97,10 @@ import {
   serializeScriptPluginParamDrafts,
   type JavaScriptedPlugin,
   type ScriptPluginParamDraft,
-} from '@/lib/javaRecipes';
+} from '@/lib/java/javaRecipes';
 import { saveFileWithPicker } from '@/lib/saveFile';
 import { formatLocalDateTime } from '@/lib/time';
-import { isSiteNonBodyCarrier, isSiteNonBodyResponseCarrier } from '@/lib/trafficProfile';
+import { isSiteNonBodyCarrier, isSiteNonBodyResponseCarrier } from '@/lib/traffic/trafficProfile';
 import type {
   JavaExecEnvelope,
   JavaSnippetRunData,

@@ -15,8 +15,8 @@ import {
   signatureCategoryTone,
   type ProcessListAnalysis,
   type SignatureCategory,
-} from '@/lib/processSignatures';
-import { processTagDotClass } from '@/lib/processTagRules';
+} from '@/lib/process/processSignatures';
+import { processTagDotClass } from '@/lib/process/processTagRules';
 
 interface HostRecognitionPopoverProps {
   hostAnalysis: ProcessListAnalysis;

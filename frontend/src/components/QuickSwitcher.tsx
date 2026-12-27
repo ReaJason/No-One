@@ -35,7 +35,7 @@ import {
   matchesSiteToolQuery,
 } from '@/lib/quickSwitcherHelpers';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
-import { buildGroupPathMap } from '@/lib/siteGroups';
+import { buildGroupPathMap } from '@/lib/site/siteGroups';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { ScrollArea } from '@/components/ui/scroll-area';

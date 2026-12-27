@@ -47,7 +47,7 @@ import {
   buildPortScanEnhanceFields,
   type PortScanEnhanceInput,
   type UDPPayloadMode,
-} from '@/lib/portScanEnhanced';
+} from '@/lib/portscan/portScanEnhanced';
 import type { RiskPortSpec } from '@/types';
 import {
   CATEGORY_LABEL_KEY,

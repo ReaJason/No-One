@@ -12,7 +12,7 @@ import {
   isSoapTrafficProfileCompatible,
   isTrafficProfileCompatibleWithProtocol,
   serializeTrafficProfile,
-} from '@/lib/trafficProfile';
+} from '@/lib/traffic/trafficProfile';
 import type { ConnectionPatch, RuntimeType, Site, SiteGroup, TrafficProfile } from '@/types';
 
 interface AsmxTrafficRestoreSnapshot {

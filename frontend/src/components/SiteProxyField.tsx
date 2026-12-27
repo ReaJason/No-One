@@ -14,7 +14,7 @@ import {
   DEFAULT_MAX_HOP_DEPTH,
   filterSiteProxyCandidates,
   inferSiteHopTierLabel,
-} from '@/lib/siteProxy';
+} from '@/lib/site/siteProxy';
 import type { Site, SiteProxyMode } from '@/types';
 
 interface SiteProxyFieldProps {

@@ -58,7 +58,7 @@ import {
   isWebSocketEndpointUrl,
   serializeTrafficProfile,
   shortContractHash,
-} from '@/lib/trafficProfile';
+} from '@/lib/traffic/trafficProfile';
 import type { RuntimeType } from '@/types';
 
 type EditSiteTab = 'connection' | 'transport' | 'tunnel' | 'script' | 'maintenance';
