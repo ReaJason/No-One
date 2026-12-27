@@ -708,7 +708,7 @@ func (s *Store) GetSiteWorkspacePreferences(ctx context.Context, siteID string) 
 // preferences_json are skipped so callers fall back to an empty
 // SiteConnectionPreferences without aborting the batch load.
 func (s *Store) ListAllSiteConnectionPreferences(ctx context.Context) (map[string]SiteConnectionPreferences, error) {
-	rows, err := s.db.QueryContext(
+	rows, err := s.reader().QueryContext(
 		ctx,
 		`SELECT site_id, preferences_json FROM site_workspace_preferences`,
 	)

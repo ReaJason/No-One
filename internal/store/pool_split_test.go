@@ -145,6 +145,14 @@ func TestConcurrentReadsDuringActiveWriteTransaction(t *testing.T) {
 		t.Fatalf("CreatePortScanCIDRTask: %v", err)
 	}
 
+	if _, err := s.PatchSiteWorkspacePreferences(ctx, "site-1", SiteWorkspacePreferences{
+		Connection: &SiteConnectionPreferences{
+			OperationURLs: []string{"https://example.com/op"},
+		},
+	}); err != nil {
+		t.Fatalf("PatchSiteWorkspacePreferences: %v", err)
+	}
+
 	// Acquire the single writer connection and hold an uncommitted write transaction open.
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -243,6 +251,44 @@ func TestConcurrentReadsDuringActiveWriteTransaction(t *testing.T) {
 		}
 		if task.CIDR != "10.0.0.0/24" {
 			return fmt.Errorf("got CIDR %q, want 10.0.0.0/24", task.CIDR)
+		}
+		return nil
+	})
+	runRead("ListPortScanCIDRTask", func() error {
+		tasks, err := s.ListPortScanCIDRTask(readCtx, "site-1", 10)
+		if err != nil {
+			return err
+		}
+		if len(tasks) != 1 || tasks[0].ID != "cidr-1" || len(tasks[0].Results) != 0 {
+			return fmt.Errorf("got tasks %+v, want 1 summary task without results", tasks)
+		}
+		return nil
+	})
+	runRead("ListAllSiteConnectionPreferences", func() error {
+		prefs, err := s.ListAllSiteConnectionPreferences(readCtx)
+		if err != nil {
+			return err
+		}
+		if len(prefs) != 1 || len(prefs["site-1"].OperationURLs) != 1 {
+			return fmt.Errorf("got prefs %+v, want site-1 connection prefs", prefs)
+		}
+		return nil
+	})
+	runRead("GetSiteSnapshotStat", func() error {
+		if _, err := s.GetSiteSnapshotStat(readCtx, "site-1"); err != nil {
+			return err
+		}
+		return nil
+	})
+	runRead("GetAllSiteSnapshotStats", func() error {
+		if _, err := s.GetAllSiteSnapshotStats(readCtx, SiteListFilter{IncludeArchived: false}); err != nil {
+			return err
+		}
+		return nil
+	})
+	runRead("GetAllSiteLatestRuns", func() error {
+		if _, err := s.GetAllSiteLatestRuns(readCtx, SiteListFilter{IncludeArchived: false}); err != nil {
+			return err
 		}
 		return nil
 	})
@@ -401,6 +447,53 @@ func TestVacuumIntoConcurrentlyWithReadsAndWrites(t *testing.T) {
 	var gotName string
 	if err := exportRO.QueryRow(`SELECT name FROM sites WHERE id = 'site-vac'`).Scan(&gotName); err != nil || gotName != "Vacuum Site" {
 		t.Fatalf("exported DB site name = %q, err=%v, want Vacuum Site", gotName, err)
+	}
+}
+
+func TestSQLiteFileURISpecialCharacters(t *testing.T) {
+	uri := sqliteFileURI("/tmp/dir#1?q%20 space/noone#db?1%25.sqlite", "mode=ro&_pragma=query_only(1)")
+	want := "file:/tmp/dir%231%3Fq%2520%20space/noone%23db%3F1%2525.sqlite?mode=ro&_pragma=query_only(1)"
+	if uri != want {
+		t.Fatalf("sqliteFileURI = %q, want %q", uri, want)
+	}
+
+	ctx := context.Background()
+	specialDir := filepath.Join(t.TempDir(), "ws#1?q%20 space")
+	dbPath := filepath.Join(specialDir, "noone#test?1%25.db")
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open(%q): %v", dbPath, err)
+	}
+	defer s.Close()
+
+	if err := s.CreateSite(ctx, Site{
+		ID:            "site-special",
+		Name:          "Special URI Site",
+		Runtime:       "php",
+		PSKHex:        strings.Repeat("44", 32),
+		CredentialRef: "cred-special",
+		CreatedAt:     "2026-01-01T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	got, err := s.GetSite(ctx, "site-special")
+	if err != nil || got.Name != "Special URI Site" {
+		t.Fatalf("GetSite = %+v, err=%v", got, err)
+	}
+
+	if err := rejectNewerSchemaVersion(dbPath); err != nil {
+		t.Fatalf("rejectNewerSchemaVersion: %v", err)
+	}
+	if err := verifySQLiteIntegrityReadOnly(dbPath); err != nil {
+		t.Fatalf("verifySQLiteIntegrityReadOnly: %v", err)
+	}
+
+	exportPath := filepath.Join(specialDir, "export#1?q%25.db")
+	if err := s.VacuumInto(ctx, exportPath); err != nil {
+		t.Fatalf("VacuumInto: %v", err)
+	}
+	if err := verifySQLiteIntegrityReadOnly(exportPath); err != nil {
+		t.Fatalf("verifySQLiteIntegrityReadOnly(export): %v", err)
 	}
 }
 

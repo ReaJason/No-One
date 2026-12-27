@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -262,6 +263,16 @@ func isMemoryDBPath(dbPath string) bool {
 	return trimmed == ":memory:" || strings.HasPrefix(trimmed, "file::memory:")
 }
 
+func sqliteFileURI(dbPath, rawQuery string) string {
+	u := url.URL{
+		Scheme:   "file",
+		OmitHost: true,
+		Path:     filepath.ToSlash(dbPath),
+		RawQuery: rawQuery,
+	}
+	return u.String()
+}
+
 func Open(dbPath string) (*Store, error) {
 	inMemory := isMemoryDBPath(dbPath)
 	if !inMemory {
@@ -272,7 +283,7 @@ func Open(dbPath string) (*Store, error) {
 			return nil, err
 		}
 	}
-	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)", dbPath)
+	dsn := sqliteFileURI(dbPath, "_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
 	if inMemory {
 		dsn = "file::memory:?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
 	}
@@ -308,7 +319,7 @@ func Open(dbPath string) (*Store, error) {
 	if inMemory {
 		s.readDB = db
 	} else {
-		roDSN := fmt.Sprintf("file:%s?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)", dbPath)
+		roDSN := sqliteFileURI(dbPath, "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)")
 		readDB, err := sql.Open("sqlite", roDSN)
 		if err != nil {
 			_ = db.Close()
@@ -338,7 +349,7 @@ func rejectNewerSchemaVersion(dbPath string) error {
 	if info.Size() == 0 {
 		return nil
 	}
-	roDSN := fmt.Sprintf("file:%s?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)", dbPath)
+	roDSN := sqliteFileURI(dbPath, "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)")
 	db, err := sql.Open("sqlite", roDSN)
 	if err != nil {
 		return fmt.Errorf("inspect database schema version: %w", err)
@@ -355,7 +366,7 @@ func rejectNewerSchemaVersion(dbPath string) error {
 }
 
 func verifySQLiteIntegrityReadOnly(dbPath string) error {
-	roDSN := fmt.Sprintf("file:%s?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)", dbPath)
+	roDSN := sqliteFileURI(dbPath, "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)")
 	db, err := sql.Open("sqlite", roDSN)
 	if err != nil {
 		return err
@@ -1099,7 +1110,7 @@ func (s *Store) VacuumInto(ctx context.Context, destPath string) error {
 	} else {
 		// Open a dedicated read-only connection without query_only(1) so VACUUM INTO can write
 		// to the destination temp file while reading the source WAL database without blocking Store.db writers.
-		exportDSN := fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(5000)", s.dbPath)
+		exportDSN := sqliteFileURI(s.dbPath, "mode=ro&_pragma=busy_timeout(5000)")
 		exportDB, openErr := sql.Open("sqlite", exportDSN)
 		if openErr != nil {
 			_ = os.Remove(tmpPath)
