@@ -206,6 +206,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
   const [cloneSource, setCloneSource] = useState<TrafficProfile | null>(null);
   const [dialogError, setDialogError] = useState('');
   const dialogErrorRef = useRef<HTMLDivElement | null>(null);
+  const dialogNameInputRef = useRef<HTMLInputElement>(null);
 
   // Delete / rotate confirm
   const [deleteTarget, setDeleteTarget] = useState<TrafficProfile | null>(null);
@@ -1704,7 +1705,11 @@ export const TrafficProfilesView: React.FC<Props> = ({
           }
         }}
       >
-        <DialogContent className="sm:max-w-md" data-testid="tp-library-name-dialog">
+        <DialogContent
+          initialFocus={dialogNameInputRef}
+          className="sm:max-w-md"
+          data-testid="tp-library-name-dialog"
+        >
           <DialogHeader>
             <DialogTitle>
               {nameDialogMode === 'clone'
@@ -1729,10 +1734,10 @@ export const TrafficProfilesView: React.FC<Props> = ({
               <Field>
                 <FieldLabel htmlFor="tp-dialog-name">{t('tp.profile_name')}</FieldLabel>
                 <Input
+                  ref={dialogNameInputRef}
                   id="tp-dialog-name"
                   size="sm"
                   data-testid="tp-library-dialog-name"
-                  autoFocus
                   value={dialogName}
                   onChange={(e) => setDialogName(e.target.value)}
                   required
