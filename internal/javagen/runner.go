@@ -20,6 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"noone/internal/assets"
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/traffic"
@@ -77,11 +79,15 @@ type Runner struct {
 	integrityCache map[string]string
 
 	packerMu  sync.Mutex
+	packerGen uint64
 	packerKey string
 	packers   []PackerCategory
 	serverMu  sync.Mutex
+	serverGen uint64
 	serverKey string
 	servers   []ServerCatalogEntry
+
+	catalogFlight singleflight.Group
 }
 
 // NewRunner creates a Runner with bounded concurrency and default 15s timeout.
@@ -110,11 +116,13 @@ func (r *Runner) ConfiguredJavaPath() string {
 
 func (r *Runner) InvalidateCatalogCache() {
 	r.packerMu.Lock()
+	r.packerGen++
 	r.packerKey = ""
 	r.packers = nil
 	r.packerMu.Unlock()
 
 	r.serverMu.Lock()
+	r.serverGen++
 	r.serverKey = ""
 	r.servers = nil
 	r.serverMu.Unlock()

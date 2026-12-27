@@ -723,9 +723,7 @@ function TruncatedTooltip<
       tabIndex={focusable && truncated ? 0 : undefined}
       className={cn(
         'min-w-0 truncate',
-        focusable &&
-          truncated &&
-          'rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring/50',
+        focusable && truncated && 'rounded-sm focus-ring',
         className
       )}
       {...rest}
@@ -783,7 +781,7 @@ function DisabledTooltipWrapper({
         tabIndex={0}
         data-slot="disabled-tooltip-wrapper"
         className={cn(
-          'inline-flex rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring/50 [&>:disabled]:pointer-events-none',
+          'inline-flex rounded-md focus-ring [&>:disabled]:pointer-events-none',
           className
         )}
       >

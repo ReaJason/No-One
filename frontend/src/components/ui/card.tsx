@@ -2,7 +2,7 @@ import * as React from 'react';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from 'cn';
 
-import { applyZhHeadingBreaks } from '@/components/ui/zh-heading-text';
+import { useZhHeadingBreaks } from '@/components/ui/zh-heading-text';
 
 const cardVariants = cva('flex flex-col border border-border text-card-foreground', {
   variants: {
@@ -14,7 +14,7 @@ const cardVariants = cva('flex flex-col border border-border text-card-foregroun
       default: 'bg-card',
       subtle: 'bg-muted/25',
       interactive:
-        'bg-card transition-colors hover:border-foreground/25 hover:bg-muted/20 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50',
+        'bg-card transition-colors hover:border-foreground/25 hover:bg-muted/20 focus-ring focus-visible:border-ring',
     },
   },
   defaultVariants: {
@@ -55,7 +55,7 @@ function CardHeader({ className, ...props }: React.ComponentProps<'div'>) {
 
 function CardTitle({ className, children, ...props }: React.ComponentProps<'div'>) {
   const isFlex = typeof className === 'string' && /\bflex\b/.test(className);
-  const { content, segmented } = applyZhHeadingBreaks(children, isFlex);
+  const { content, segmented } = useZhHeadingBreaks(children, isFlex);
   return (
     <div
       data-slot="card-title"

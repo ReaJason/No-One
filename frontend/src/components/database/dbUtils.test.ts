@@ -52,12 +52,30 @@ test('parseConnectionString parses jdbc, uri, and ADO.NET formats', () => {
   assert.equal(oracleService?.host, '10.1.1.2');
   assert.equal(oracleService?.port, 1521);
   assert.equal(oracleService?.database, 'ORCLPDB1');
-  assert.equal(oracleService?.java?.oracle_address_mode, 'service');
+  assert.equal(oracleService?.oracle?.address_mode, 'service');
+  assert.equal(oracleService?.java?.oracle_address_mode, undefined);
 
   const oracleSid = parseConnectionString('jdbc:oracle:thin:@10.1.1.2:1521:XE');
   assert.equal(oracleSid?.engine, 'oracle');
   assert.equal(oracleSid?.database, 'XE');
-  assert.equal(oracleSid?.java?.oracle_address_mode, 'sid');
+  assert.equal(oracleSid?.oracle?.address_mode, 'sid');
+  assert.equal(oracleSid?.java?.oracle_address_mode, undefined);
+
+  const oracleTns = parseConnectionString(
+    'jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=10.1.1.3)(PORT=1521))(CONNECT_DATA=(SID=ORCL)))'
+  );
+  assert.equal(oracleTns?.engine, 'oracle');
+  assert.equal(oracleTns?.oracle?.address_mode, 'sid');
+  assert.equal(oracleTns?.java?.oracle_address_mode, undefined);
+
+  const oracleAdo = parseConnectionString(
+    'Data Source=10.1.1.2:1521/ORCLPDB1;User Id=sys;Password=pw;DBA Privilege=SYSDBA;'
+  );
+  assert.equal(oracleAdo?.engine, 'oracle');
+  assert.equal(oracleAdo?.oracle?.address_mode, 'service');
+  assert.equal(oracleAdo?.oracle?.login_mode, 'sysdba');
+  assert.equal(oracleAdo?.java?.oracle_address_mode, undefined);
+  assert.equal(oracleAdo?.java?.oracle_login_mode, undefined);
 
   const sqlite = parseConnectionString('jdbc:sqlite:/var/data/app.sqlite3');
   assert.equal(sqlite?.engine, 'sqlite');

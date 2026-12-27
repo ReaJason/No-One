@@ -40,7 +40,11 @@ import {
   type ReadCursor,
 } from '@/components/file-manager/viewerPagination';
 import { pushToast } from '@/components/ui/toast';
-import type { SiteTransfersController, UploadQueueItem } from '@/hooks/useSiteTransfers';
+import {
+  useSiteTransferSelector,
+  type SiteTransfersController,
+  type UploadQueueItem,
+} from '@/hooks/useSiteTransfers';
 import { useTabActiveRef } from '@/hooks/useTabActive';
 import { getDirCache, listCachedDirs, saveDirCache, type CachedDirListing } from '@/lib/fsCache';
 import { useI18n } from '@/lib/i18n';
@@ -53,9 +57,9 @@ import type {
   SiteFilesPreferences,
 } from '@/types';
 
-const DEFAULT_TREE_WIDTH = 216;
-const MIN_TREE_WIDTH = 160;
-const MAX_TREE_WIDTH = 380;
+export const DEFAULT_TREE_WIDTH = 216;
+export const MIN_TREE_WIDTH = 160;
+export const MAX_TREE_WIDTH = 380;
 const TREE_WIDTH_STORAGE_KEY = 'noone-fm-tree-width';
 
 function loadInitialTreeWidth(): number {
@@ -396,13 +400,18 @@ export function useFileManagerController(
     window.addEventListener('pointercancel', onUp);
   }
 
-  function resetTreeWidth() {
-    setTreeWidth(DEFAULT_TREE_WIDTH);
+  function setPersistedTreeWidth(nextWidth: number) {
+    const clamped = Math.round(Math.min(MAX_TREE_WIDTH, Math.max(MIN_TREE_WIDTH, nextWidth)));
+    setTreeWidth(clamped);
     try {
-      localStorage.setItem(TREE_WIDTH_STORAGE_KEY, String(DEFAULT_TREE_WIDTH));
+      localStorage.setItem(TREE_WIDTH_STORAGE_KEY, String(clamped));
     } catch {
       // ignore storage errors
     }
+  }
+
+  function resetTreeWidth() {
+    setPersistedTreeWidth(DEFAULT_TREE_WIDTH);
   }
 
   function findCachedDir(targetPath?: string): CachedDirListing | null {
@@ -604,6 +613,10 @@ export function useFileManagerController(
     void loadDir(listing?.resolved_path || pathInput, 1, pageSize, field, nextOrder);
   }
 
+  const lastUploadCompletion = useSiteTransferSelector(
+    options?.transfers,
+    (state) => state.lastUploadCompletion
+  );
   const latestRef = useRef({
     loadDir,
     handleSaveEdit,
@@ -617,7 +630,7 @@ export function useFileManagerController(
     optionsInitialPath: options?.initialPath,
     readyForFiles,
     offlineCachedMode,
-    lastUploadCompletion: options?.transfers?.lastUploadCompletion,
+    lastUploadCompletion,
   });
   latestRef.current = {
     loadDir,
@@ -632,7 +645,7 @@ export function useFileManagerController(
     optionsInitialPath: options?.initialPath,
     readyForFiles,
     offlineCachedMode,
-    lastUploadCompletion: options?.transfers?.lastUploadCompletion,
+    lastUploadCompletion,
   };
 
   useEffect(() => {
@@ -754,7 +767,6 @@ export function useFileManagerController(
     void cur.loadDir(cur.initialPathTarget.path, 1, cur.pageSize, cur.sortBy, cur.order, false);
   }, [initialPathTarget?.nonce]);
 
-  const lastUploadCompletion = options?.transfers?.lastUploadCompletion;
   useEffect(() => {
     const cur = latestRef.current;
     if (!cur.lastUploadCompletion || cur.offlineCachedMode || !cur.listingResolvedPath) return;
@@ -1885,6 +1897,7 @@ export function useFileManagerController(
     treeWidth,
     resizingTree,
     handleTreeResizePointerDown,
+    setPersistedTreeWidth,
     resetTreeWidth,
     listing,
     resolvedPathAliases,
