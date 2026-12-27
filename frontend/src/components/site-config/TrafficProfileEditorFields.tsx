@@ -1450,6 +1450,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
         <div className="flex flex-col gap-1">
           <Textarea
             className="min-h-48 font-mono text-2xs"
+            aria-label={t('tp.raw_json_label')}
             data-testid="traffic-profile-editor"
             aria-invalid={Boolean(jsonError) || undefined}
             aria-describedby={jsonError ? 'traffic-profile-json-error' : undefined}

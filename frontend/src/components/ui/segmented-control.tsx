@@ -6,7 +6,7 @@ import { ToggleGroup as ToggleGroupPrimitive } from '@base-ui/react/toggle-group
 import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from 'cn';
 
-import { useFieldDescribedBy } from '@/components/ui/field';
+import { useFieldControl } from '@/components/ui/field';
 
 const segmentedControlVariants = cva(
   'inline-flex w-fit max-w-full flex-wrap items-center gap-1 rounded-md bg-muted/70 p-1 text-muted-foreground ring-1 ring-border/60 dark:bg-muted/50',
@@ -46,23 +46,39 @@ function SegmentedControl<Value extends string = string>({
   className,
   size = 'sm',
   children,
+  id,
+  'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledBy,
   'aria-describedby': ariaDescribedBy,
   ...props
 }: RadioGroupPrimitive.Props<Value> & VariantProps<typeof segmentedControlVariants>) {
   const resolvedSize = size ?? 'sm';
-  const describedBy = useFieldDescribedBy(ariaDescribedBy);
+  const {
+    id: resolvedId,
+    describedBy,
+    labelledBy,
+  } = useFieldControl({
+    id,
+    describedBy: ariaDescribedBy,
+    ariaLabel,
+    ariaLabelledBy,
+    mode: 'aria-labelledby',
+  });
   return (
-    <SegmentedSizeContext.Provider value={resolvedSize}>
+    <SegmentedSizeContext value={resolvedSize}>
       <RadioGroupPrimitive
+        id={resolvedId}
         data-slot="segmented-control"
         data-size={resolvedSize}
+        aria-label={ariaLabel}
+        aria-labelledby={labelledBy}
         aria-describedby={describedBy}
         className={cn(segmentedControlVariants({ size: resolvedSize }), className)}
         {...props}
       >
         {children}
       </RadioGroupPrimitive>
-    </SegmentedSizeContext.Provider>
+    </SegmentedSizeContext>
   );
 }
 
@@ -95,20 +111,39 @@ function SegmentedToggleGroup<Value extends string = string>({
   className,
   size = 'sm',
   children,
+  id,
+  'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledBy,
+  'aria-describedby': ariaDescribedBy,
   ...props
 }: ToggleGroupPrimitive.Props<Value> & VariantProps<typeof segmentedControlVariants>) {
   const resolvedSize = size ?? 'sm';
+  const {
+    id: resolvedId,
+    describedBy,
+    labelledBy,
+  } = useFieldControl({
+    id,
+    describedBy: ariaDescribedBy,
+    ariaLabel,
+    ariaLabelledBy,
+    mode: 'aria-labelledby',
+  });
   return (
-    <SegmentedSizeContext.Provider value={resolvedSize}>
+    <SegmentedSizeContext value={resolvedSize}>
       <ToggleGroupPrimitive
+        id={resolvedId}
         data-slot="segmented-control"
         data-size={resolvedSize}
+        aria-label={ariaLabel}
+        aria-labelledby={labelledBy}
+        aria-describedby={describedBy}
         className={cn(segmentedControlVariants({ size: resolvedSize }), className)}
         {...props}
       >
         {children}
       </ToggleGroupPrimitive>
-    </SegmentedSizeContext.Provider>
+    </SegmentedSizeContext>
   );
 }
 

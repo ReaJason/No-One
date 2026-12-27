@@ -12,36 +12,69 @@ import { cn } from 'cn';
 
 import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
+import {
+  mergeAriaDescribedBy,
+  removeRegisteredControl,
+  resolveAssociatedControlId,
+  resolveFieldControlProps,
+  resolveFieldLabelHtmlFor,
+  upsertRegisteredControl,
+  type FieldControlMode,
+  type RegisteredFieldControl,
+  type UseFieldControlOptions,
+  type UseFieldControlResult,
+} from './fieldState.ts';
 
 interface FieldContextValue {
+  controlId: string;
+  labelId: string | undefined;
+  defaultLabelId: string;
   defaultDescriptionId: string;
   defaultErrorId: string;
+  associatedControlId: string | undefined;
+  hasMultipleControls: boolean;
   describedBy: string | undefined;
+  registerLabel: (id: string) => () => void;
+  registerControl: (token: string, id: string, labelable: boolean) => () => void;
   registerDescription: (id: string) => () => void;
   registerError: (id: string) => () => void;
 }
 
 const FieldContext = createContext<FieldContextValue | null>(null);
+const FieldControlRegisteredContext = createContext<boolean>(false);
 
-function mergeAriaDescribedBy(
-  ...values: Array<string | false | null | undefined>
-): string | undefined {
-  const seen = new Set<string>();
-  const ordered: string[] = [];
-  for (const value of values) {
-    if (!value) continue;
-    for (const token of value.split(/\s+/)) {
-      if (!token || seen.has(token)) continue;
-      seen.add(token);
-      ordered.push(token);
-    }
-  }
-  return ordered.length > 0 ? ordered.join(' ') : undefined;
+function FieldControlScope({ children }: { children: React.ReactNode }) {
+  return <FieldControlRegisteredContext value={true}>{children}</FieldControlRegisteredContext>;
 }
 
 function useFieldDescribedBy(explicit?: string): string | undefined {
   const field = useContext(FieldContext);
   return mergeAriaDescribedBy(explicit, field?.describedBy);
+}
+
+function useFieldControl(options: UseFieldControlOptions = {}): UseFieldControlResult {
+  const field = useContext(FieldContext);
+  const alreadyRegistered = useContext(FieldControlRegisteredContext);
+  const token = useId();
+  const mode = options.mode ?? 'htmlFor';
+  const labelable = mode !== 'aria-labelledby';
+  const registerControl = field?.registerControl;
+  const registeredId = options.id ?? field?.controlId;
+
+  useLayoutEffect(() => {
+    if (!registerControl || alreadyRegistered || !registeredId) return;
+    return registerControl(token, registeredId, labelable);
+  }, [registerControl, alreadyRegistered, token, registeredId, labelable]);
+
+  if (alreadyRegistered) {
+    return {
+      id: options.id,
+      describedBy: mergeAriaDescribedBy(options.describedBy),
+      labelledBy: options.ariaLabelledBy,
+    };
+  }
+
+  return resolveFieldControlProps(field, options);
 }
 
 function FieldSet({ className, ...props }: React.ComponentProps<'fieldset'>) {
@@ -110,8 +143,24 @@ function Field({
   ...props
 }: React.ComponentProps<'div'> & VariantProps<typeof fieldVariants>) {
   const baseId = useId();
+  const [labelIds, setLabelIds] = useState<string[]>([]);
+  const [controls, setControls] = useState<RegisteredFieldControl[]>([]);
   const [descriptionIds, setDescriptionIds] = useState<string[]>([]);
   const [errorIds, setErrorIds] = useState<string[]>([]);
+
+  const registerLabel = useCallback((id: string) => {
+    setLabelIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    return () => {
+      setLabelIds((prev) => prev.filter((item) => item !== id));
+    };
+  }, []);
+
+  const registerControl = useCallback((token: string, id: string, labelable: boolean) => {
+    setControls((prev) => upsertRegisteredControl(prev, { token, id, labelable }));
+    return () => {
+      setControls((prev) => removeRegisteredControl(prev, token));
+    };
+  }, []);
 
   const registerDescription = useCallback((id: string) => {
     setDescriptionIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
@@ -127,6 +176,12 @@ function Field({
     };
   }, []);
 
+  const labelId = useMemo(() => mergeAriaDescribedBy(...labelIds), [labelIds]);
+
+  const associatedControlId = useMemo(() => resolveAssociatedControlId(controls), [controls]);
+
+  const hasMultipleControls = controls.length > 1;
+
   const describedBy = useMemo(
     () => mergeAriaDescribedBy(...descriptionIds, ...errorIds),
     [descriptionIds, errorIds]
@@ -134,17 +189,34 @@ function Field({
 
   const contextValue = useMemo<FieldContextValue>(
     () => ({
+      controlId: `${baseId}-control`,
+      labelId,
+      defaultLabelId: `${baseId}-label`,
       defaultDescriptionId: `${baseId}-desc`,
       defaultErrorId: `${baseId}-err`,
+      associatedControlId,
+      hasMultipleControls,
       describedBy,
+      registerLabel,
+      registerControl,
       registerDescription,
       registerError,
     }),
-    [baseId, describedBy, registerDescription, registerError]
+    [
+      baseId,
+      labelId,
+      associatedControlId,
+      hasMultipleControls,
+      describedBy,
+      registerLabel,
+      registerControl,
+      registerDescription,
+      registerError,
+    ]
   );
 
   return (
-    <FieldContext.Provider value={contextValue}>
+    <FieldContext value={contextValue}>
       <div
         role="group"
         data-slot="field"
@@ -154,7 +226,7 @@ function Field({
       >
         {children}
       </div>
-    </FieldContext.Provider>
+    </FieldContext>
   );
 }
 
@@ -168,9 +240,23 @@ function FieldContent({ className, ...props }: React.ComponentProps<'div'>) {
   );
 }
 
-function FieldLabel({ className, ...props }: React.ComponentProps<typeof Label>) {
+function FieldLabel({ className, id, htmlFor, ...props }: React.ComponentProps<typeof Label>) {
+  const field = useContext(FieldContext);
+  const autoSuffix = useId();
+  const registerLabel = field?.registerLabel;
+  const resolvedId = id ?? (field ? `${field.defaultLabelId}${autoSuffix}` : undefined);
+
+  useLayoutEffect(() => {
+    if (!registerLabel || !resolvedId) return;
+    return registerLabel(resolvedId);
+  }, [registerLabel, resolvedId]);
+
+  const resolvedHtmlFor = resolveFieldLabelHtmlFor(htmlFor, field?.associatedControlId);
+
   return (
     <Label
+      id={resolvedId}
+      htmlFor={resolvedHtmlFor}
       data-slot="field-label"
       className={cn(
         'group/field-label peer/field-label flex w-fit gap-2 leading-snug group-data-[disabled=true]/field:opacity-50 has-data-checked:border-primary/30 has-data-checked:bg-primary/5 has-[>[data-slot=field]]:rounded-md has-[>[data-slot=field]]:border has-[>[data-slot=field]]:border-control-border has-[>[data-slot=field]]:not-has-[:disabled,[data-disabled]]:hover:bg-muted/50 has-[>[data-slot=field]]:has-[:focus-visible]:border-ring has-[>[data-slot=field]]:has-[:focus-visible]:ring-2 has-[>[data-slot=field]]:has-[:focus-visible]:ring-ring has-[>[data-slot=field]]:has-[:focus-visible]:outline-2 has-[>[data-slot=field]]:has-[:focus-visible]:outline-offset-2 has-[>[data-slot=field]]:has-[:focus-visible]:outline-solid has-[>[data-slot=field]]:has-[:focus-visible]:outline-transparent *:data-[slot=field]:p-2 dark:has-data-checked:border-primary/20 dark:has-data-checked:bg-primary/10',
@@ -198,12 +284,13 @@ function FieldTitle({ className, ...props }: React.ComponentProps<'div'>) {
 function FieldDescription({ className, id, ...props }: React.ComponentProps<'p'>) {
   const field = useContext(FieldContext);
   const autoSuffix = useId();
+  const registerDescription = field?.registerDescription;
   const resolvedId = id ?? (field ? `${field.defaultDescriptionId}${autoSuffix}` : undefined);
 
   useLayoutEffect(() => {
-    if (!field || !resolvedId) return;
-    return field.registerDescription(resolvedId);
-  }, [field, resolvedId]);
+    if (!registerDescription || !resolvedId) return;
+    return registerDescription(resolvedId);
+  }, [registerDescription, resolvedId]);
 
   return (
     <p
@@ -260,6 +347,7 @@ function FieldError({
 }) {
   const field = useContext(FieldContext);
   const autoSuffix = useId();
+  const registerError = field?.registerError;
   const resolvedId = id ?? (field ? `${field.defaultErrorId}${autoSuffix}` : undefined);
 
   const content = useMemo(() => {
@@ -284,10 +372,12 @@ function FieldError({
     );
   }, [children, errors]);
 
+  const hasContent = Boolean(content);
+
   useLayoutEffect(() => {
-    if (!field || !resolvedId || !content) return;
-    return field.registerError(resolvedId);
-  }, [field, resolvedId, content]);
+    if (!registerError || !resolvedId || !hasContent) return;
+    return registerError(resolvedId);
+  }, [registerError, resolvedId, hasContent]);
 
   if (!content) {
     return null;
@@ -308,6 +398,7 @@ function FieldError({
 
 export {
   Field,
+  FieldControlScope,
   FieldLabel,
   FieldDescription,
   FieldError,
@@ -318,5 +409,14 @@ export {
   FieldContent,
   FieldTitle,
   mergeAriaDescribedBy,
+  resolveAssociatedControlId,
+  resolveFieldControlProps,
+  useFieldControl,
   useFieldDescribedBy,
+};
+export type {
+  FieldControlMode,
+  RegisteredFieldControl,
+  UseFieldControlOptions,
+  UseFieldControlResult,
 };

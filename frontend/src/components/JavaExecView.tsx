@@ -1776,6 +1776,7 @@ export const JavaExecView: React.FC<Props> = ({
                           </span>
                         </div>
                         <Switch
+                          aria-label={t('je.auto_stub_label')}
                           checked={autoStub}
                           onCheckedChange={setAutoStub}
                           disabled={controlsDisabled}

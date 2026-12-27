@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Input as InputPrimitive } from '@base-ui/react/input';
 import { cn } from 'cn';
 
-import { useFieldDescribedBy } from '@/components/ui/field';
+import { useFieldControl } from '@/components/ui/field';
 
 interface InputProps extends Omit<React.ComponentProps<'input'>, 'size'> {
   size?: 'sm' | 'default' | number;
@@ -12,13 +12,19 @@ function Input({
   className,
   type,
   size = 'sm',
+  id,
   'aria-describedby': ariaDescribedBy,
   ...props
 }: InputProps) {
-  const describedBy = useFieldDescribedBy(ariaDescribedBy);
+  const { id: resolvedId, describedBy } = useFieldControl({
+    id,
+    describedBy: ariaDescribedBy,
+    mode: 'htmlFor',
+  });
   const nativeSize = typeof size === 'number' ? size : undefined;
   return (
     <InputPrimitive
+      id={resolvedId}
       type={type}
       size={nativeSize}
       data-slot="input"
