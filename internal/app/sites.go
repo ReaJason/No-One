@@ -548,7 +548,7 @@ func (s *Service) ArchiveSite(ctx context.Context, siteID string) (*store.Site, 
 	s.invalidateSiteCache(site.ID, true)
 	s.invalidateAffectedTopologyBranches(ctx, affected)
 	if s.transfers != nil {
-		s.transfers.cancelSite(site.ID, "transfer canceled because site was archived")
+		s.transfers.CancelSite(site.ID, "transfer canceled because site was archived")
 	}
 	s.logActivity(ctx, AdminActor(), "site.archive", site.ID, "", "allow", "ok")
 	s.notifySiteChanged(site.ID)
@@ -629,7 +629,7 @@ func (s *Service) DeleteSite(ctx context.Context, siteID string) error {
 	s.invalidateAffectedTopologyBranches(ctx, affected)
 
 	if s.transfers != nil {
-		s.transfers.pruneSite(site.ID)
+		s.transfers.PruneSite(site.ID)
 	}
 	if site.ID != "" {
 		_ = os.RemoveAll(filepath.Join(s.downloadsDir, "scripts", site.ID))
