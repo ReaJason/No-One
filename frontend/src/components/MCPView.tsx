@@ -513,6 +513,12 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     required_scope: 'native:execute',
   },
   {
+    name: 'java_exec_native_bof',
+    description: '',
+    category: 'java_code_exec',
+    required_scope: 'native:execute',
+  },
+  {
     name: 'inspect_java_instrumentation',
     description: '',
     category: 'java_code_exec',
@@ -670,6 +676,17 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
   { name: 'db_inspect', description: '', category: 'database', required_scope: 'db:read' },
   { name: 'db_query', description: '', category: 'database', required_scope: 'db:read' },
   { name: 'db_execute', description: '', category: 'database', required_scope: 'db:write' },
+  {
+    name: 'linux_priv_audit',
+    description: '',
+    category: 'diagnostics',
+    required_scope: 'priv:read',
+  },
+  {
+    name: 'reverse_tunnel_manage',
+    description: '',
+    category: 'tunnel',
+  },
 ];
 
 const FALLBACK_SCOPE_BY_TOOL = new Map<string, string>(

@@ -760,6 +760,9 @@ func (s *Service) invalidateAffectedTopologyBranches(ctx context.Context, affect
 		if s.tunnelProxies != nil {
 			s.tunnelProxies.InvalidateOutlet(id)
 		}
+		if s.reverseTunnels != nil {
+			s.reverseTunnels.InvalidateSite(id)
+		}
 		if s.transfers != nil {
 			s.transfers.cancelSite(id, "transfer canceled because site proxy topology changed")
 		}

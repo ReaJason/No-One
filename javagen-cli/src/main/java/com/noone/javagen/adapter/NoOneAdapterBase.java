@@ -61,6 +61,18 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         new SecureRandom().nextBytes(BOOT_ID);
     }
 
+    protected String cfgTrafficMode() {
+        return "header";
+    }
+
+    protected String[] cfgReqMatchRules() {
+        return new String[0];
+    }
+
+    protected String cfgRespEncoding() {
+        return "raw";
+    }
+
     protected NoOneAdapterBase() {
         super(resolveParentLoader());
     }
@@ -656,7 +668,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         }
     }
 
-    private static byte[] decodeHex(String value, int length) {
+    protected static byte[] decodeHex(String value, int length) {
         if (value == null) return null;
         int n = value.length();
         if (length >= 0 ? n != length * 2 : (n & 1) != 0) return null;
@@ -860,6 +872,53 @@ public abstract class NoOneAdapterBase extends ClassLoader {
             return false;
         }
         return "query".equals(location) && matchQuery(req.getQueryString(), name, op, expected);
+    }
+
+    protected boolean matchesMapTraffic(java.util.Map map) {
+        String[] rules = cfgReqMatchRules();
+        if (rules != null && rules.length >= 4) {
+            for (int i = 0; i + 3 < rules.length; i += 4) {
+                String name = rules[i + 1];
+                String op = rules[i + 2] == null ? "exact" : rules[i + 2].toLowerCase();
+                String expected = rules[i + 3] == null ? "" : rules[i + 3];
+                Object val = lookupMapIgnoreCase(map, name);
+                String actual = val == null ? null : String.valueOf(val);
+                if (!matchValue(actual, op, expected)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        String mode = cfgTrafficMode();
+        if ("none".equalsIgnoreCase(mode)) {
+            return true;
+        }
+        String name = cfgTrafficName;
+        String expected = cfgTrafficValue;
+        if (name == null || name.length() == 0 || map == null) {
+            return false;
+        }
+        Object val = lookupMapIgnoreCase(map, name);
+        if (val == null) {
+            return false;
+        }
+        if (expected == null || expected.length() == 0) {
+            return true;
+        }
+        return String.valueOf(val).indexOf(expected) >= 0;
+    }
+
+    protected static Object lookupMapIgnoreCase(java.util.Map map, String key) {
+        if (map == null || key == null) return null;
+        if (map.containsKey(key)) return map.get(key);
+        java.util.Iterator it = map.entrySet().iterator();
+        while (it.hasNext()) {
+            java.util.Map.Entry e = (java.util.Map.Entry) it.next();
+            if (e.getKey() != null && key.equalsIgnoreCase(String.valueOf(e.getKey()))) {
+                return e.getValue();
+            }
+        }
+        return null;
     }
 
     protected static boolean matchValue(String actual, String op, String expected) {

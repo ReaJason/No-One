@@ -4067,6 +4067,11 @@ func TestJavaExecHardeningJakartaUnloadAndScriptedPlugins(t *testing.T) {
 			t.Setenv("NOONE_JAVAGEN_DIR", defDir)
 		}
 	}
+	if os.Getenv("JAVA_HOME") == "" {
+		if jdkHome := resolveTestJDKHome(t); jdkHome != "" {
+			t.Setenv("JAVA_HOME", jdkHome)
+		}
+	}
 	if javagen.DefaultRunner().Status().Available {
 		beforeScriptAct, _ := svc.CountActivityFiltered(ctx, store.ActivityFilter{Action: "java.code_exec.script_plugin.run", SiteID: site.ID})
 		beforeSnipAct, _ := svc.CountActivityFiltered(ctx, store.ActivityFilter{Action: "java.code_exec.snippet.run", SiteID: site.ID})

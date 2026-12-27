@@ -27,6 +27,7 @@ import (
 	"noone/internal/javacontainer"
 	"noone/internal/javaexec"
 	"noone/internal/javainspector"
+	"noone/internal/linuxaudit"
 	"noone/internal/portscan"
 	"noone/internal/privilege"
 	"noone/internal/procnet"
@@ -87,6 +88,8 @@ func builtinPluginVersion(pluginID string) (string, error) {
 		return "1.0.0", nil
 	case privilege.PluginID:
 		return privilege.PluginVer, nil
+	case assets.PluginIDLinuxPrivAudit:
+		return linuxaudit.PluginVer, nil
 	case dbmanager.PluginID:
 		return dbmanager.PluginVer, nil
 	case dbmanager.InspectorPluginID:
@@ -210,7 +213,8 @@ func BuiltinPluginCategory(pluginID string) string {
 		assets.PluginIDArchivePack,
 		assets.PluginIDHTTPDownload,
 		assets.PluginIDDesktopScreenshot,
-		assets.PluginIDDotNetConfigAudit:
+		assets.PluginIDDotNetConfigAudit,
+		assets.PluginIDLinuxPrivAudit:
 		return PluginCategoryExtension
 	default:
 		return PluginCategoryBuiltin
@@ -341,6 +345,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		{javacontainer.PluginID, javacontainer.PluginVer, "Per-middleware Java container & framework component inspector and live unloader across Servlet containers, Spring MVC/WebFlux, Netty, and JVM Agents"},
 		{dotnetcontainer.PluginID, dotnetcontainer.PluginVer, "Layered .NET IIS, ASP.NET Core, and MVC container component inspector and runtime remover"},
 		{assets.PluginIDDotNetConfigAudit, "1.0.0", "Pure-managed .NET configuration, ProtectedConfiguration, machineKey, IDataProtection KeyRing, IIS app pool, and cloud/K8s posture audit"},
+		{assets.PluginIDLinuxPrivAudit, linuxaudit.PluginVer, "Inspect Linux process capabilities, sensitive mounts, container sockets, SUID/sudoers, Kubernetes RBAC, and cloud IMDS endpoints"},
 		{javainspector.PluginID, javainspector.PluginVer, "Java runtime inspector for threads, bounded object graph search, classes & bytecode, heap diagnostics, and classloader hierarchy"},
 		{assets.PluginIDArchivePack, ArchivePackPluginVer, "Compress, list, and safely extract ZIP archives across Java, PHP, .NET, and Node.js"},
 		{assets.PluginIDDesktopScreenshot, desktopscreenshot.PluginVer, "Probe target graphical sessions and capture desktop PNG screenshots on Java and Windows .NET"},

@@ -22,6 +22,11 @@ test('formatEncodingLabel and formatBackendLabel normalize known values', () => 
   assert.equal(formatEncodingLabel('gbk'), 'GBK');
   assert.equal(formatEncodingLabel('custom-enc'), 'CUSTOM-ENC');
   assert.equal(formatBackendLabel('processbuilder'), 'Java ProcessBuilder');
+  assert.equal(formatBackendLabel('process_builder'), 'Java ProcessBuilder');
+  assert.equal(formatBackendLabel('fork_and_exec'), 'Java fork_and_exec');
+  assert.equal(formatBackendLabel('jna'), 'Java JNA');
+  assert.equal(formatBackendLabel('ffm'), 'Java FFM');
+  assert.equal(formatBackendLabel('native_helper'), 'Native Helper');
   assert.equal(formatBackendLabel('proc_open'), 'PHP proc_open');
   assert.equal(formatBackendLabel('custom_backend'), 'custom_backend');
 });

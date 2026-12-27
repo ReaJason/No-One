@@ -242,6 +242,7 @@ func TestJavaSingleClassAndBytecodeVersions(t *testing.T) {
 		{"internal/assets/dist/codeexec/JavaCodeExecInstrumentPlugin.class", 49, 0},
 		{"internal/assets/dist/codeexec/JavaCodeExecSecretsPlugin.class", 49, 0},
 		{"internal/assets/dist/codeexec/JavaCodeExecNativeHelperPlugin.class", 49, 0},
+		{"internal/assets/dist/codeexec/JavaCodeExecFfmAdapterPlugin.class", 49, 0},
 	}
 	expectedCoreMap := make(map[string]bool, len(expectedCoreVersions))
 	for _, tc := range expectedCoreVersions {

@@ -440,7 +440,7 @@ test.describe('Real build/javagen E2E', () => {
     expect(statusBody.servers.map((server: { name: string }) => server.name)).toEqual([
       'Tomcat', 'Jetty', 'Jetty5', 'Undertow', 'JBoss', 'Resin', 'Resin2', 'WebLogic',
       'WebSphere', 'GlassFish', 'TongWeb', 'BES', 'InforSuite', 'Apusic', 'SpringWebMvc',
-      'SpringWebFlux', 'XXLJOB',
+      'SpringWebFlux', 'XXLJOB', 'Dubbo', 'Grpc', 'SpringCloudGateway', 'Quartz',
     ]);
     expect(statusBody.packers.length).toBeGreaterThan(30);
     const packerLeaves = statusBody.packers.flatMap(
@@ -471,7 +471,14 @@ test.describe('Real build/javagen E2E', () => {
     await expect(page.getByTestId('javagen-server-version')).toBeVisible();
     await expect(page.getByTestId('javagen-component')).toHaveValue('filter');
     await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('6');
-    expect(await getSelectOptionValues(page, 'javagen-target-jdk')).toEqual(['6', '8', '11', '17']);
+    expect(await getSelectOptionValues(page, 'javagen-target-jdk')).toEqual([
+      '6',
+      '8',
+      '11',
+      '17',
+      '21',
+      '25',
+    ]);
 
     const containerBox = await page.getByTestId('javagen-container').boundingBox();
     const serverVersionBox = await page.getByTestId('javagen-server-version').boundingBox();
@@ -509,15 +516,13 @@ test.describe('Real build/javagen E2E', () => {
     const supportedContainers = [
       'tomcat', 'jetty', 'jetty5', 'undertow', 'jboss', 'resin', 'resin2', 'weblogic',
       'websphere', 'glassfish', 'tongweb', 'bes', 'inforsuite', 'apusic', 'spring_mvc',
-      'spring_webflux', 'xxljob',
+      'spring_webflux', 'xxljob', 'dubbo', 'grpc', 'spring_cloud_gateway', 'quartz',
     ];
-    await expect(page.getByTestId('javagen-container').locator('option')).toHaveText(
-      [
-        'Tomcat', 'Jetty', 'Jetty5', 'Undertow', 'JBoss', 'Resin', 'Resin2', 'WebLogic',
-        'WebSphere', 'GlassFish', 'TongWeb', 'BES', 'InforSuite', 'Apusic', 'Spring MVC',
-        'Spring WebFlux', 'XXLJOB',
-      ]
-    );
+    await expect(page.getByTestId('javagen-container').locator('option')).toHaveText([
+      'Tomcat', 'Jetty', 'Jetty5', 'Undertow', 'JBoss', 'Resin', 'Resin2', 'WebLogic',
+      'WebSphere', 'GlassFish', 'TongWeb', 'BES', 'InforSuite', 'Apusic', 'Spring MVC',
+      'Spring WebFlux', 'XXL-JOB', 'Apache Dubbo', 'gRPC', 'Spring Cloud Gateway', 'Quartz',
+    ]);
     for (const container of supportedContainers) {
       await page.getByTestId('javagen-container').selectOption(container);
       await expect(page.getByTestId('javagen-component')).toHaveValue(/.+/);
@@ -1103,12 +1108,17 @@ test.describe('Real build/javagen E2E', () => {
       'jakarta_filter',
       'valve',
       'jakarta_valve',
+      'proxy_valve',
+      'jakarta_proxy_valve',
       'servlet',
       'jakarta_servlet',
       'agent_filter_chain',
       'catalina_agent_context_valve',
+      'websocket',
+      'jakarta_websocket',
       'raw_websocket',
       'jakarta_raw_websocket',
+      'upgrade',
     ]);
     await expect(page.getByTestId('javagen-component')).toHaveValue('filter');
     await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('6');
@@ -1190,8 +1200,12 @@ test.describe('Real build/javagen E2E', () => {
       'jakarta_filter',
       'servlet',
       'jakarta_servlet',
+      'handler',
+      'jakarta_handler',
       'customizer',
       'jetty_agent_handler',
+      'websocket',
+      'jakarta_websocket',
       'raw_websocket',
       'jakarta_raw_websocket',
     ]);
@@ -1215,6 +1229,8 @@ test.describe('Real build/javagen E2E', () => {
       'jakarta_listener',
       'filter',
       'jakarta_filter',
+      'websocket',
+      'jakarta_websocket',
       'servlet',
       'jakarta_servlet',
       'raw_websocket',

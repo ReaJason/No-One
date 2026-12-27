@@ -1,13 +1,26 @@
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileDescriptor;
+import java.io.FileInputStream;
 import java.io.InputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Hashtable;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 @SuppressWarnings({"rawtypes", "unchecked"})
 public final class CmdExecPlugin_j8_win implements Runnable {
+
+    private static final int MAX_STDOUT_BYTES = 262144;
+    private static final int MAX_STDERR_BYTES = 131072;
 
     private InputStream src;
     private ByteArrayOutputStream dst;
@@ -78,6 +91,16 @@ public final class CmdExecPlugin_j8_win implements Runnable {
         }
     }
 
+    private static String normalizeBackend(String raw) {
+        String s = raw == null ? "auto" : raw.trim().toLowerCase(Locale.ENGLISH);
+        if (s.isEmpty() || "auto".equals(s)) return "auto";
+        if ("process_builder".equals(s) || "processbuilder".equals(s)) return "process_builder";
+        if ("fork_and_exec".equals(s) || "forkandexec".equals(s)) return "fork_and_exec";
+        if ("ffm".equals(s)) return "ffm";
+        if ("jna".equals(s)) return "jna";
+        return s;
+    }
+
     private static void runExec(Map args, Map out) {
         long t0 = System.currentTimeMillis();
         String cmd = argStr(args, "cmd", "").trim();
@@ -87,6 +110,7 @@ public final class CmdExecPlugin_j8_win implements Runnable {
         }
         String cwdArg = argStr(args, "cwd", "").trim();
         String shell = argStr(args, "shell", "auto").trim();
+        String reqBackend = normalizeBackend(argStr(args, "backend", "auto"));
         int timeoutMs = argInt(args, "timeout_ms", 10000);
         timeoutMs = timeoutMs < 500 ? 500 : (timeoutMs > 25000 ? 25000 : timeoutMs);
 
@@ -105,7 +129,47 @@ public final class CmdExecPlugin_j8_win implements Runnable {
         String[] argv = "powershell".equalsIgnoreCase(shell)
                 ? new String[]{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd}
                 : new String[]{"cmd.exe", "/c", cmd};
-        execProcess(argv, cwdFile, resolvedCwd, timeoutMs, t0, out);
+
+        if (!"auto".equals(reqBackend) && !"process_builder".equals(reqBackend)
+                && !"fork_and_exec".equals(reqBackend) && !"ffm".equals(reqBackend) && !"jna".equals(reqBackend)) {
+            setErr(out, "invalid_backend", "unsupported cmd.exec backend: ".concat(reqBackend));
+            return;
+        }
+
+        if ("process_builder".equals(reqBackend)) {
+            execProcess(argv, cwdFile, resolvedCwd, timeoutMs, t0, "", out);
+            return;
+        }
+        if ("fork_and_exec".equals(reqBackend)) {
+            execWithForkAndExec(argv, resolvedCwd, timeoutMs, t0, "", out);
+            return;
+        }
+        if ("ffm".equals(reqBackend)) {
+            setErr(out, "cmd_backend_ffm_unavailable", "FFM Windows CreateProcessW not yet implemented; use process_builder or fork_and_exec");
+            return;
+        }
+        if ("jna".equals(reqBackend)) {
+            setErr(out, "cmd_backend_jna_unavailable", "JNA Windows CreateProcessW not available; use process_builder or fork_and_exec");
+            return;
+        }
+
+        StringBuilder reasons = new StringBuilder();
+        Map attempt = new Hashtable();
+        execProcess(argv, cwdFile, resolvedCwd, timeoutMs, t0, "", attempt);
+        if ("1".equals(argStr(attempt, "ok", "0")) || "exec_timeout".equals(argStr(attempt, "error_code", ""))) {
+            out.putAll(attempt);
+            return;
+        }
+        reasons.append("process_builder: ").append(argStr(attempt, "error_message", "failed"));
+
+        attempt = new Hashtable();
+        execWithForkAndExec(argv, resolvedCwd, timeoutMs, t0, reasons.toString(), attempt);
+        if ("1".equals(argStr(attempt, "ok", "0")) || "exec_timeout".equals(argStr(attempt, "error_code", ""))) {
+            out.putAll(attempt);
+            return;
+        }
+        reasons.append("; fork_and_exec: ").append(argStr(attempt, "error_message", "failed"));
+        setErr(out, "exec_failed", reasons.toString());
     }
 
     private static void handleCd(String cmd, File cwdFile, String resolvedCwd, long t0, Map out) {
@@ -123,14 +187,14 @@ public final class CmdExecPlugin_j8_win implements Runnable {
         putStr(out, "ok", "1");
         if (!nextDir.isDirectory()) {
             putStr(out, "exit_code", "1");
-            finish(out, t0, resolvedCwd, "builtin-cd", empty, "cd: no such directory: ".concat(target).concat("\n").getBytes(StandardCharsets.UTF_8), false);
+            finish(out, t0, resolvedCwd, "builtin-cd", "", empty, "cd: no such directory: ".concat(target).concat("\n").getBytes(StandardCharsets.UTF_8), false);
         } else {
             putStr(out, "exit_code", "0");
-            finish(out, t0, safeCanonical(nextDir), "builtin-cd", empty, empty, false);
+            finish(out, t0, safeCanonical(nextDir), "builtin-cd", "", empty, empty, false);
         }
     }
 
-    private static void execProcess(String[] argv, File cwdFile, String resolvedCwd, int timeoutMs, long t0, Map out) {
+    private static void execProcess(String[] argv, File cwdFile, String resolvedCwd, int timeoutMs, long t0, String fallbackReason, Map out) {
         Process proc = null;
         InputStream inStd = null;
         InputStream inErr = null;
@@ -142,8 +206,8 @@ public final class CmdExecPlugin_j8_win implements Runnable {
             ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
             inStd = proc.getInputStream();
             inErr = proc.getErrorStream();
-            CmdExecPlugin_j8_win pOut = new CmdExecPlugin_j8_win(inStd, stdBuf, 262144);
-            CmdExecPlugin_j8_win pErr = new CmdExecPlugin_j8_win(inErr, errBuf, 131072);
+            CmdExecPlugin_j8_win pOut = new CmdExecPlugin_j8_win(inStd, stdBuf, MAX_STDOUT_BYTES);
+            CmdExecPlugin_j8_win pErr = new CmdExecPlugin_j8_win(inErr, errBuf, MAX_STDERR_BYTES);
             Thread tOut = startPump(pOut);
             Thread tErr = startPump(pErr);
 
@@ -167,16 +231,16 @@ public final class CmdExecPlugin_j8_win implements Runnable {
 
             byte[] stdBytes = snapshot(stdBuf);
             byte[] errBytes = snapshot(errBuf);
-            boolean trunc = pOut.overflow || pErr.overflow || stdBytes.length >= 262144 || errBytes.length >= 131072;
+            boolean trunc = pOut.overflow || pErr.overflow || stdBytes.length >= MAX_STDOUT_BYTES || errBytes.length >= MAX_STDERR_BYTES;
             if (timedOut) {
                 setErr(out, "exec_timeout", "command exceeded timeout (".concat(String.valueOf(timeoutMs)).concat(" ms)"));
-                finish(out, t0, resolvedCwd, "ProcessBuilder", stdBytes, errBytes, trunc);
+                finish(out, t0, resolvedCwd, "ProcessBuilder", fallbackReason, stdBytes, errBytes, trunc);
                 return;
             }
 
             putStr(out, "ok", "1");
             putStr(out, "exit_code", String.valueOf(proc.exitValue()));
-            finish(out, t0, resolvedCwd, "ProcessBuilder", stdBytes, errBytes, trunc);
+            finish(out, t0, resolvedCwd, "ProcessBuilder", fallbackReason, stdBytes, errBytes, trunc);
         } catch (Throwable t) {
             if (proc != null && proc.isAlive()) {
                 try { proc.destroyForcibly(); } catch (Throwable ignored) {}
@@ -185,6 +249,213 @@ public final class CmdExecPlugin_j8_win implements Runnable {
             if (inErr != null) closeStreamAsync(inErr);
             setErr(out, "exec_failed", String.valueOf(t));
         }
+    }
+
+    private static void execWithForkAndExec(String[] argv, String resolvedCwd, int timeoutMs, long t0, String fallbackReason, Map out) {
+        try {
+            Class procCls = Class.forName("java.lang.ProcessImpl");
+            List nativeMethods = findMatchingNativeMethods(procCls,
+                    new Class[]{String.class, String.class, String.class, long[].class, Boolean.TYPE},
+                    Long.TYPE, "create");
+            if (nativeMethods.isEmpty()) {
+                setErr(out, "exec_failed", "no native ProcessImpl.create method found");
+                return;
+            }
+            Object unsafe = getSunUnsafe();
+            if (unsafe == null) {
+                setErr(out, "cmd_backend_jpms_blocked", "sun.misc.Unsafe unavailable for allocateInstance");
+                return;
+            }
+            String cmdLine = buildWinCommandLine(argv);
+            long[] stdHandles = new long[]{-1L, -1L, -1L};
+            long handle = -1L;
+            Throwable lastErr = null;
+            for (int i = 0; i < nativeMethods.size(); i++) {
+                Method m = (Method) nativeMethods.get(i);
+                try {
+                    Object res = invokePrivilegedMethod(m, null, new Object[]{cmdLine, null, resolvedCwd, stdHandles, Boolean.FALSE}, unsafe);
+                    handle = ((Long) res).longValue();
+                    lastErr = null;
+                    break;
+                } catch (InvocationTargetException ite) {
+                    Throwable cause = ite.getCause() != null ? ite.getCause() : ite;
+                    lastErr = cause;
+                    if (!(cause instanceof UnsatisfiedLinkError)) break;
+                } catch (UnsatisfiedLinkError ule) {
+                    lastErr = ule;
+                } catch (Throwable cause) {
+                    lastErr = cause;
+                    break;
+                }
+            }
+            if (lastErr != null) {
+                setErr(out, isJpmsBlocked(lastErr) ? "cmd_backend_jpms_blocked" : "exec_failed",
+                        lastErr.getClass().getName().concat(": ").concat(String.valueOf(lastErr.getMessage())));
+                return;
+            }
+            Method newFdM = procCls.getDeclaredMethod("newFileDescriptor", Long.TYPE);
+            FileDescriptor fdOut = stdHandles[1] != -1L ? (FileDescriptor) invokePrivilegedMethod(newFdM, null, new Object[]{Long.valueOf(stdHandles[1])}, unsafe) : null;
+            FileDescriptor fdErr = stdHandles[2] != -1L ? (FileDescriptor) invokePrivilegedMethod(newFdM, null, new Object[]{Long.valueOf(stdHandles[2])}, unsafe) : null;
+            closeWinHandleQuietly(procCls, stdHandles[0], unsafe);
+
+            InputStream inStd = fdOut != null ? new FileInputStream(fdOut) : new ByteArrayInputStream(new byte[0]);
+            InputStream inErr = fdErr != null ? new FileInputStream(fdErr) : new ByteArrayInputStream(new byte[0]);
+            ByteArrayOutputStream stdBuf = new ByteArrayOutputStream();
+            ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+            CmdExecPlugin_j8_win pOut = new CmdExecPlugin_j8_win(inStd, stdBuf, MAX_STDOUT_BYTES);
+            CmdExecPlugin_j8_win pErr = new CmdExecPlugin_j8_win(inErr, errBuf, MAX_STDERR_BYTES);
+            Thread tOut = startPump(pOut);
+            Thread tErr = startPump(pErr);
+
+            Method waitM = procCls.getDeclaredMethod("waitForInterruptibly", Long.TYPE);
+            Method exitM = procCls.getDeclaredMethod("getExitCodeProcess", Long.TYPE);
+            Method termM = procCls.getDeclaredMethod("terminateProcess", Long.TYPE);
+
+            boolean timedOut = false;
+            long deadline = t0 + timeoutMs;
+            int exitCode = 259;
+            while (true) {
+                exitCode = ((Integer) invokePrivilegedMethod(exitM, null, new Object[]{Long.valueOf(handle)}, unsafe)).intValue();
+                if (exitCode != 259) break;
+                if (System.currentTimeMillis() >= deadline) {
+                    timedOut = true;
+                    try { invokePrivilegedMethod(termM, null, new Object[]{Long.valueOf(handle)}, unsafe); } catch (Throwable ignored) {}
+                    break;
+                }
+                Thread.sleep(15L);
+            }
+            if (!timedOut) {
+                try { invokePrivilegedMethod(waitM, null, new Object[]{Long.valueOf(handle)}, unsafe); } catch (Throwable ignored) {}
+                exitCode = ((Integer) invokePrivilegedMethod(exitM, null, new Object[]{Long.valueOf(handle)}, unsafe)).intValue();
+            }
+            long drainDeadline = System.currentTimeMillis() + 200L;
+            if (awaitReaders(tOut, tErr, drainDeadline)) {
+                pOut.closed = true;
+                pErr.closed = true;
+                closeStreamAsync(inStd);
+                closeStreamAsync(inErr);
+                joinReaders(tOut, tErr, 50L);
+            } else {
+                closeQuietly(inStd);
+                closeQuietly(inErr);
+            }
+            closeWinHandleQuietly(procCls, handle, unsafe);
+
+            byte[] stdBytes = snapshot(stdBuf);
+            byte[] errBytes = snapshot(errBuf);
+            boolean trunc = pOut.overflow || pErr.overflow || stdBytes.length >= MAX_STDOUT_BYTES || errBytes.length >= MAX_STDERR_BYTES;
+            if (timedOut) {
+                setErr(out, "exec_timeout", "command exceeded timeout (".concat(String.valueOf(timeoutMs)).concat(" ms)"));
+                finish(out, t0, resolvedCwd, "fork_and_exec", fallbackReason, stdBytes, errBytes, trunc);
+                return;
+            }
+            putStr(out, "ok", "1");
+            putStr(out, "exit_code", String.valueOf(exitCode));
+            finish(out, t0, resolvedCwd, "fork_and_exec", fallbackReason, stdBytes, errBytes, trunc);
+        } catch (Throwable t) {
+            Throwable cause = (t instanceof InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
+            setErr(out, isJpmsBlocked(cause) ? "cmd_backend_jpms_blocked" : "exec_failed",
+                    cause.getClass().getName().concat(": ").concat(String.valueOf(cause.getMessage())));
+        }
+    }
+
+    private static void closeWinHandleQuietly(Class procCls, long handle, Object unsafe) {
+        if (handle == -1L || handle == 0L) return;
+        try {
+            Method cm = procCls.getDeclaredMethod("closeHandle", Long.TYPE);
+            invokePrivilegedMethod(cm, null, new Object[]{Long.valueOf(handle)}, unsafe);
+        } catch (Throwable ignored) {}
+    }
+
+    private static String buildWinCommandLine(String[] argv) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < argv.length; i++) {
+            if (i > 0) sb.append(' ');
+            String arg = String.valueOf(argv[i]);
+            boolean needsQuote = arg.isEmpty() || arg.indexOf(' ') >= 0 || arg.indexOf('\t') >= 0 || arg.indexOf('"') >= 0;
+            if (!needsQuote) sb.append(arg);
+            else {
+                sb.append('"');
+                for (int j = 0; j < arg.length(); j++) {
+                    char c = arg.charAt(j);
+                    if (c == '"') sb.append("\\\"");
+                    else sb.append(c);
+                }
+                sb.append('"');
+            }
+        }
+        return sb.toString();
+    }
+
+    private static List findMatchingNativeMethods(Class cls, Class[] wantParams, Class wantRet, String preferredName) {
+        List prefixed = new ArrayList();
+        List exact = new ArrayList();
+        Method[] methods = cls.getDeclaredMethods();
+        for (int i = 0; i < methods.length; i++) {
+            Method m = methods[i];
+            if (!Modifier.isNative(m.getModifiers())) continue;
+            if (wantRet != null && !wantRet.equals(m.getReturnType())) continue;
+            Class[] pt = m.getParameterTypes();
+            if (pt.length != wantParams.length) continue;
+            boolean ok = true;
+            for (int j = 0; j < pt.length; j++) {
+                if (!pt[j].equals(wantParams[j])) { ok = false; break; }
+            }
+            if (!ok) continue;
+            if (preferredName.equals(m.getName())) exact.add(m);
+            else prefixed.add(m);
+        }
+        List out = new ArrayList(exact.size() + prefixed.size());
+        out.addAll(exact);
+        out.addAll(prefixed);
+        return out;
+    }
+
+    private static Object getSunUnsafe() {
+        try {
+            Class uc = Class.forName("sun.misc.Unsafe");
+            Field f = uc.getDeclaredField("theUnsafe");
+            f.setAccessible(true);
+            return f.get(null);
+        } catch (Throwable ignored) { return null; }
+    }
+
+    private static Object invokePrivilegedMethod(Method m, Object target, Object[] args, Object unsafe) throws Throwable {
+        try {
+            m.setAccessible(true);
+            return m.invoke(target, args);
+        } catch (InvocationTargetException ite) {
+            throw ite;
+        } catch (Throwable blocked) {
+            if (unsafe == null) throw blocked;
+            try {
+                Class aoCls = Class.forName("java.lang.reflect.AccessibleObject");
+                Field ov = aoCls.getDeclaredField("override");
+                long off = ((Long) unsafe.getClass().getMethod("objectFieldOffset", Field.class).invoke(unsafe, ov)).longValue();
+                unsafe.getClass().getMethod("putBoolean", Object.class, Long.TYPE, Boolean.TYPE).invoke(unsafe, m, Long.valueOf(off), Boolean.TRUE);
+                return m.invoke(target, args);
+            } catch (Throwable ignored) {}
+
+            Class lkpCls = Class.forName("java.lang.invoke.MethodHandles$Lookup");
+            Field implF = lkpCls.getDeclaredField("IMPL_LOOKUP");
+            Object base = unsafe.getClass().getMethod("staticFieldBase", Field.class).invoke(unsafe, implF);
+            long off = ((Long) unsafe.getClass().getMethod("staticFieldOffset", Field.class).invoke(unsafe, implF)).longValue();
+            Object implLkp = unsafe.getClass().getMethod("getObject", Object.class, Long.TYPE).invoke(unsafe, base, Long.valueOf(off));
+            Object mh = lkpCls.getMethod("unreflect", Method.class).invoke(implLkp, m);
+            Method invM = Class.forName("java.lang.invoke.MethodHandle").getMethod("invokeWithArguments", Object[].class);
+            if (Modifier.isStatic(m.getModifiers())) return invM.invoke(mh, new Object[]{args});
+            int alen = args == null ? 0 : args.length;
+            Object[] fullArgs = new Object[1 + alen];
+            fullArgs[0] = target;
+            if (alen > 0) System.arraycopy(args, 0, fullArgs, 1, alen);
+            return invM.invoke(mh, new Object[]{fullArgs});
+        }
+    }
+
+    private static boolean isJpmsBlocked(Throwable t) {
+        if (t == null) return false;
+        String n = t.getClass().getName();
+        return "java.lang.reflect.InaccessibleObjectException".equals(n) || "java.lang.IllegalAccessException".equals(n);
     }
 
     private static Thread startPump(CmdExecPlugin_j8_win r) {
@@ -232,11 +503,12 @@ public final class CmdExecPlugin_j8_win implements Runnable {
         }
     }
 
-    private static void finish(Map out, long t0, String cwd, String backend, byte[] std, byte[] err, boolean trunc) {
+    private static void finish(Map out, long t0, String cwd, String backend, String fallbackReason, byte[] std, byte[] err, boolean trunc) {
         out.put("stdout", std);
         out.put("stderr", err);
         putStr(out, "cwd", cwd);
         putStr(out, "backend", backend);
+        if (fallbackReason != null && !fallbackReason.isEmpty()) putStr(out, "fallback_reason", fallbackReason);
         String cs = System.getProperty("native.encoding", "");
         if (cs == null || cs.isEmpty()) cs = System.getProperty("sun.jnu.encoding", "");
         if (cs == null || cs.isEmpty()) cs = System.getProperty("file.encoding", "");

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -119,6 +120,9 @@ func (c *UnaryHTTPCarrier) exchangeWithLBRetry(ctx context.Context, wire []byte)
 		lastErr = err
 		if ctx.Err() != nil || !c.isLoadBalancerSiblingMiss(err) || attempt+1 >= maxLBUnaryAttempts {
 			return nil, err
+		}
+		if c.stack != nil && c.stack.StickyCookies() != nil {
+			c.stack.StickyCookies().Reset()
 		}
 		c.CloseIdleConnections()
 	}
@@ -241,7 +245,11 @@ func notifyBootstrap(onBootstrap func([envelope.EndpointIDSize]byte, [8]byte), t
 
 func (c *UnaryHTTPCarrier) exchangeOnce(ctx context.Context, wire []byte) ([]byte, error) {
 	codec := traffic.HTTPFrameCodec{Profile: c.profile}
-	req, err := newProfileHTTPRequest(ctx, c.routes.Pick(ctx), c.profile, c.customHeaders, c.customQuery, wire, time.Now())
+	var sticky *netdial.StickyCookieStore
+	if c.stack != nil {
+		sticky = c.stack.StickyCookies()
+	}
+	req, err := newProfileHTTPRequestWithCookies(ctx, c.routes.Pick(ctx), c.profile, c.customHeaders, c.customQuery, sticky, wire, time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -251,6 +259,9 @@ func (c *UnaryHTTPCarrier) exchangeOnce(ctx context.Context, wire []byte) ([]byt
 		return nil, classifyNetError(err)
 	}
 	defer resp.Body.Close()
+	if sticky != nil {
+		sticky.ObserveResponse(req.URL, resp)
+	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return nil, &TransportError{Code: ErrCodeRedirectBlocked, HTTPStatus: resp.StatusCode, Message: "endpoint redirects are not allowed"}
 	}
@@ -296,12 +307,23 @@ func (c *UnaryHTTPCarrier) exchangeOnce(ctx context.Context, wire []byte) ([]byt
 	return wireResp, nil
 }
 
-func mergeCookieHeader(siteRaw string, profileCookies map[string]string) string {
-	if siteRaw == "" && len(profileCookies) == 0 {
+func mergeCookieHeaderWithSticky(stickyCookies map[string]string, siteRaw string, profileCookies map[string]string) string {
+	if len(stickyCookies) == 0 && siteRaw == "" && len(profileCookies) == 0 {
 		return ""
 	}
 	ordered := make([]string, 0)
 	vals := make(map[string]string)
+	if len(stickyCookies) > 0 {
+		keys := make([]string, 0, len(stickyCookies))
+		for k := range stickyCookies {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			ordered = append(ordered, k)
+			vals[k] = stickyCookies[k]
+		}
+	}
 	if siteRaw != "" {
 		for pair := range strings.SplitSeq(siteRaw, ";") {
 			pair = strings.TrimSpace(pair)
@@ -320,11 +342,18 @@ func mergeCookieHeader(siteRaw string, profileCookies map[string]string) string 
 			vals[k] = v
 		}
 	}
-	for k, v := range profileCookies {
-		if _, exists := vals[k]; !exists {
-			ordered = append(ordered, k)
+	if len(profileCookies) > 0 {
+		keys := make([]string, 0, len(profileCookies))
+		for k := range profileCookies {
+			keys = append(keys, k)
 		}
-		vals[k] = v
+		sort.Strings(keys)
+		for _, k := range keys {
+			if _, exists := vals[k]; !exists {
+				ordered = append(ordered, k)
+			}
+			vals[k] = profileCookies[k]
+		}
 	}
 	parts := make([]string, 0, len(ordered))
 	for _, k := range ordered {

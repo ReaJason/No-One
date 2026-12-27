@@ -198,7 +198,8 @@ public final class PluginHarness extends ClassLoader {
             String reconPath = args.length >= 17 ? args[16] : null;
             String desktopScreenshotPath = args.length >= 18 ? args[17] : null;
             String javaInspectorPath = args.length >= 19 ? args[18] : null;
-            verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5], portScanPath, procNetPath, httpRepPath, javaContainerPath, toolkitPaths, dbManagerPath, dbInspectorPath, reconPath, desktopScreenshotPath, javaInspectorPath);
+            String linuxPrivAuditPath = args.length >= 20 ? args[19] : null;
+            verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5], portScanPath, procNetPath, httpRepPath, javaContainerPath, toolkitPaths, dbManagerPath, dbInspectorPath, reconPath, desktopScreenshotPath, javaInspectorPath, linuxPrivAuditPath);
         }
     }
 
@@ -273,7 +274,7 @@ public final class PluginHarness extends ClassLoader {
         return out.toByteArray();
     }
 
-    private static void verifyOfficialPluginMapAbi(String fsPath, String cmdPath, String diagPath, String tempPath, String portScanPath, String procNetPath, String httpRepPath, String javaContainerPath, String[] toolkitPaths, String dbManagerPath, String dbInspectorPath, String reconPath, String desktopScreenshotPath, String javaInspectorPath) throws Exception {
+    private static void verifyOfficialPluginMapAbi(String fsPath, String cmdPath, String diagPath, String tempPath, String portScanPath, String procNetPath, String httpRepPath, String javaContainerPath, String[] toolkitPaths, String dbManagerPath, String dbInspectorPath, String reconPath, String desktopScreenshotPath, String javaInspectorPath, String linuxPrivAuditPath) throws Exception {
         PluginHarness loader = new PluginHarness();
         String source = "二维 Map 参数";
         java.io.FileOutputStream file = new java.io.FileOutputStream(tempPath);
@@ -1181,7 +1182,34 @@ public final class PluginHarness extends ClassLoader {
                 throw new RuntimeException("java.inspector invalid action mismatch: " + out);
             }
         }
-        System.out.println("Verified fs.manager, cmd.exec, diag.sys_info, net.port_scan, sys.proc_net, net.http_repeater, java.container, java.inspector, db.manager, db.inspector, net.recon, desktop.screenshot and 5 toolkit plugins Map ABI");
+        if (linuxPrivAuditPath != null) {
+            Object lpa = loader.loadAnonymousPlugin(linuxPrivAuditPath);
+            args = new java.util.LinkedHashMap();
+            args.put("action", "all");
+            args.put("probe_k8s_api", "0");
+            args.put("probe_imds", "0");
+            out = new java.util.LinkedHashMap();
+            if (!lpa.equals(new Object[]{"exec", args, out})) throw new RuntimeException("linux.priv_audit Map ABI rejected");
+            if (!"1".equals(asStr(out.get("ok")))) {
+                throw new RuntimeException("linux.priv_audit audit failed: " + out);
+            }
+            args = new java.util.LinkedHashMap();
+            args.put("action", "bogus");
+            out = new java.util.LinkedHashMap();
+            if (!lpa.equals(new Object[]{"exec", args, out})) throw new RuntimeException("linux.priv_audit bogus Map ABI rejected");
+            if (!"0".equals(asStr(out.get("ok"))) || !"invalid_action".equals(asStr(out.get("error_code")))) {
+                throw new RuntimeException("linux.priv_audit invalid action mismatch: " + out);
+            }
+            java.io.File privCoreFile = new java.io.File(new java.io.File(linuxPrivAuditPath).getParentFile(), "PrivCorePlugin.class");
+            if (privCoreFile.isFile()) {
+                Object pc = loader.loadAnonymousPlugin(privCoreFile.getPath());
+                args = new java.util.LinkedHashMap();
+                args.put("action", "status");
+                out = new java.util.LinkedHashMap();
+                if (!pc.equals(new Object[]{"exec", args, out})) throw new RuntimeException("priv.core Map ABI rejected");
+            }
+        }
+        System.out.println("Verified fs.manager, cmd.exec, diag.sys_info, net.port_scan, sys.proc_net, net.http_repeater, java.container, java.inspector, linux.priv_audit, db.manager, db.inspector, net.recon, desktop.screenshot and 5 toolkit plugins Map ABI");
     }
 
     private static String findNetFixturePath() {

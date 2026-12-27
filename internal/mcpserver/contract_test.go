@@ -55,6 +55,7 @@ func TestToolRegistryIntegrity(t *testing.T) {
 		"plugin_manage":       true,
 		"database":            true,
 		"java_code_exec":      true,
+		"tunnel":              true,
 	}
 	validScopes := map[string]bool{
 		"":                           true,
@@ -357,6 +358,7 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 		"downgrade_site_transport": {args: map[string]any{"site_id": siteID}, wantError: true},
 		"list_snapshots":           {args: map[string]any{"site_id": siteID}},
 		"get_snapshot":             {args: map[string]any{"site_id": siteID}, wantError: true},
+		"reverse_tunnel_manage":    {args: map[string]any{"action": "create", "name": "probe", "site_id": siteID, "remote_bind_port": 0, "local_target_host": "127.0.0.1", "local_target_port": 8080}, wantError: true},
 	}
 
 	for name, probe := range baseProbes {
@@ -399,6 +401,7 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 		"unload_java_jar":                 {"site_id": siteID, "jar_id": "jar_1"},
 		"execute_native_shellcode":        {"site_id": siteID, "payload_hex": "90", "declared_os": "linux", "declared_arch": "x86_64", "declared_bits": "64"},
 		"execute_native_pe":               {"site_id": siteID, "payload_hex": "4d5a"},
+		"java_exec_native_bof":            {"site_id": siteID, "bof_bytes_hex": "90"},
 		"inspect_java_instrumentation":    {"site_id": siteID},
 		"manage_java_instrumentation":     {"site_id": siteID, "action": "jpms_open"},
 		"harvest_java_secrets":            {"site_id": siteID},
@@ -428,6 +431,7 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 		"get_site_privilege_status":       {"site_id": siteID},
 		"elevate_site":                    {"site_id": siteID},
 		"unelevate_site":                  {"site_id": siteID},
+		"linux_priv_audit":                {"site_id": siteID},
 		"list_plugins":                    {"site_id": siteID},
 		"load_plugin":                     {"site_id": siteID, "builtin_id": "diag.sys_info"},
 		"exec_plugin":                     {"site_id": siteID, "plugin_id": "custom.probe"},

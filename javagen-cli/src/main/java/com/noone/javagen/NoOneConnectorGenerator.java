@@ -155,14 +155,23 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
     private int runtimeFlags(String templateClassName) {
         if (templateClassName == null) throw new IllegalArgumentException("shellTemplateClassName is required");
         int flags;
-        if (templateClassName.endsWith("NoOneRawWebSocketAdapter")) {
+        if (templateClassName.endsWith("NoOneRawWebSocketAdapter")
+                || templateClassName.endsWith("NoOneWebSocketAdapter")
+                || templateClassName.endsWith("NoOneUpgradeAdapter")) {
             flags = RUNTIME_FLAG_RAW_WS;
         } else if (templateClassName.endsWith("NoOneSpringWebFluxNettyHandlerAdapter")) {
             flags = RUNTIME_FLAG_REACTIVE | RUNTIME_FLAG_NETTY;
         } else if (templateClassName.endsWith("NoOneSpringWebFluxWebFilterAdapter")
                 || templateClassName.endsWith("NoOneSpringWebFluxHandlerMethodAdapter")
-                || templateClassName.endsWith("NoOneSpringWebFluxHandlerFunctionAdapter")) {
+                || templateClassName.endsWith("NoOneSpringWebFluxHandlerFunctionAdapter")
+                || templateClassName.endsWith("NoOneScgFilterAdapter")) {
             flags = RUNTIME_FLAG_REACTIVE | RUNTIME_FLAG_WEBFLUX;
+        } else if (templateClassName.endsWith("NoOneDubboFilterAdapter")
+                || templateClassName.endsWith("NoOneDubboTripleAdapter")
+                || templateClassName.endsWith("NoOneGrpcAdapter")
+                || templateClassName.endsWith("NoOneXxlJobHandlerAdapter")
+                || templateClassName.endsWith("NoOneQuartzJobAdapter")) {
+            flags = 0;
         } else {
             boolean jakarta = shellConfig.isJakarta()
                     || (shellConfig.getShellType() != null && shellConfig.getShellType().toLowerCase().contains("jakarta"));
@@ -224,10 +233,17 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         baseNode.sourceFile = null;
         baseNode.sourceDebug = null;
 
-        // Flatten superclass directly to java/lang/ClassLoader so the output class is 100% self-contained.
-        // The signature attribute still names the template superclass; remapping would make it self-referential.
-        childNode.signature = null;
-        childNode.superName = baseNode.superName;
+        boolean webSocketEndpoint = templateClassName.endsWith("NoOneWebSocketAdapter");
+        boolean jettyHandler = templateClassName.endsWith("NoOneJettyHandlerAdapter");
+        String targetSuperName = webSocketEndpoint
+                ? "javax/websocket/Endpoint"
+                : (jettyHandler ? "java/lang/Object" : baseNode.superName);
+        // Flatten superclass directly to java/lang/ClassLoader (or Endpoint/Object for specialized supertypes)
+        // so the output class is 100% self-contained.
+        childNode.signature = webSocketEndpoint
+                ? "Ljavax/websocket/Endpoint;Ljavax/websocket/MessageHandler$Whole<[B>;"
+                : null;
+        childNode.superName = targetSuperName;
         for (String interfaceName : baseNode.interfaces) {
             if (!childNode.interfaces.contains(interfaceName)) childNode.interfaces.add(interfaceName);
         }
@@ -284,8 +300,8 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         // Rewrite super() call in concrete adapter constructor:
         //   INVOKESPECIAL NoOneAdapterBase.<init>()V
         // ->
-        //   INVOKESTATIC <child>.resolveParentLoader()Ljava/lang/ClassLoader;
-        //   INVOKESPECIAL java/lang/ClassLoader.<init>(Ljava/lang/ClassLoader;)V
+        //   INVOKESTATIC <child>.resolveParentLoader()Ljava/lang/ClassLoader; (when extending ClassLoader)
+        //   INVOKESPECIAL <targetSuperName>.<init>(...)V
         for (MethodNode m : childNode.methods) {
             if (!"<init>".equals(m.name)) {
                 continue;
@@ -295,22 +311,33 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
                 if (insn.getOpcode() == Opcodes.INVOKESPECIAL && insn instanceof MethodInsnNode) {
                     MethodInsnNode call = (MethodInsnNode) insn;
                     if (baseInternal.equals(call.owner) && "<init>".equals(call.name) && "()V".equals(call.desc)) {
-                        MethodInsnNode loadParent = new MethodInsnNode(
-                                Opcodes.INVOKESTATIC,
-                                childInternal,
-                                "resolveParentLoader",
-                                "()Ljava/lang/ClassLoader;",
-                                false
-                        );
-                        MethodInsnNode superInit = new MethodInsnNode(
-                                Opcodes.INVOKESPECIAL,
-                                "java/lang/ClassLoader",
-                                "<init>",
-                                "(Ljava/lang/ClassLoader;)V",
-                                false
-                        );
-                        insns.insertBefore(call, loadParent);
-                        insns.set(call, superInit);
+                        if (webSocketEndpoint || jettyHandler) {
+                            MethodInsnNode superInit = new MethodInsnNode(
+                                    Opcodes.INVOKESPECIAL,
+                                    targetSuperName,
+                                    "<init>",
+                                    "()V",
+                                    false
+                            );
+                            insns.set(call, superInit);
+                        } else {
+                            MethodInsnNode loadParent = new MethodInsnNode(
+                                    Opcodes.INVOKESTATIC,
+                                    childInternal,
+                                    "resolveParentLoader",
+                                    "()Ljava/lang/ClassLoader;",
+                                    false
+                            );
+                            MethodInsnNode superInit = new MethodInsnNode(
+                                    Opcodes.INVOKESPECIAL,
+                                    "java/lang/ClassLoader",
+                                    "<init>",
+                                    "(Ljava/lang/ClassLoader;)V",
+                                    false
+                            );
+                            insns.insertBefore(call, loadParent);
+                            insns.set(call, superInit);
+                        }
                         break;
                     }
                 }
@@ -423,7 +450,9 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         else if ("header".equals(responseCarrier)) responseMethod = "writeConfiguredResponseHeader";
         else if ("cookie".equals(responseCarrier)) responseMethod = "writeConfiguredResponseCookie";
 
-        boolean rawWebSocket = templateClassName.endsWith("NoOneRawWebSocketAdapter");
+        boolean rawWebSocket = templateClassName.endsWith("NoOneRawWebSocketAdapter")
+                || templateClassName.endsWith("NoOneWebSocketAdapter")
+                || templateClassName.endsWith("NoOneUpgradeAdapter");
         if (rawWebSocket) {
             if ("matchesTrafficRules".equals(matchMethod)) {
                 specializeMatchRules(childNode, config.getReqMatchRules(), baseInternal);

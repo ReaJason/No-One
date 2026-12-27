@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
-import { Alert02Icon, Upload01Icon } from '@hugeicons/core-free-icons';
+import { Alert02Icon, Delete02Icon, PlusSignIcon, Upload01Icon } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
 import { api, formatErrorHint } from '@/api';
@@ -14,15 +14,16 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Textarea } from '@/components/ui/textarea';
-import { useI18n } from '@/lib/i18n';
+import { pushToast } from '@/components/ui/toast';
+import { type I18nKey, useI18n } from '@/lib/i18n';
 import { bytesToBase64, type JavaTargetEnv } from '@/lib/javaExecHelpers';
 import { checkPEArchMismatch, parsePEHeader, type PEHeaderInfo } from '@/lib/peParser';
-import type { JavaExecEnvelope } from '@/types';
+import type { BOFArg, BOFArgType, JavaExecEnvelope, MemoryLoadMode } from '@/types';
 import type { JavaExecConfirmState } from './JavaExecConfirmDialog';
 
 export interface NativePanelPrefill {
   nonce: number;
-  mode: 'shellcode' | 'pe';
+  mode: 'shellcode' | 'pe' | 'bof';
   declaredOs?: string;
   declaredArch?: string;
   declaredBits?: string;
@@ -30,11 +31,12 @@ export interface NativePanelPrefill {
   payloadPath?: string;
   exportName?: string;
   argText?: string;
+  bofEntry?: string;
 }
 
 interface Props {
   siteId: string;
-  activeMode: 'shellcode' | 'pe';
+  activeMode: 'shellcode' | 'pe' | 'bof';
   offlineCachedMode: boolean;
   targetEnv: JavaTargetEnv;
   onEnvelope: (env: JavaExecEnvelope) => void;
@@ -44,6 +46,17 @@ interface Props {
   onBusyChange?: (busy: boolean) => void;
   prefill?: NativePanelPrefill | null;
 }
+
+const BOF_ARG_TYPES: BOFArgType[] = ['z', 'Z', 'i', 's', 'b'];
+const BOF_ARG_TYPE_LABEL_KEYS: Readonly<Record<BOFArgType, I18nKey>> = {
+  z: 'je.bof_arg_type_z',
+  Z: 'je.bof_arg_type_wide',
+  i: 'je.bof_arg_type_i',
+  s: 'je.bof_arg_type_s',
+  b: 'je.bof_arg_type_b',
+};
+const MAX_INLINE_BOF_BYTES = 256 * 1024;
+const MAX_INLINE_PAYLOAD_BYTES = 4 * 1024 * 1024;
 
 function asText(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -97,11 +110,24 @@ export const JavaExecNativePanel: React.FC<Props> = ({
   const [exportName, setExportName] = useState('');
   const [peArgText, setPeArgText] = useState('');
 
+  // BOF (COFF) state
+  const [bofPayloadPath, setBofPayloadPath] = useState('');
+  const [bofPayloadRaw, setBofPayloadRaw] = useState('');
+  const [bofFileLabel, setBofFileLabel] = useState('');
+  const [bofDragActive, setBofDragActive] = useState(false);
+  const [bofEntry, setBofEntry] = useState('go');
+  const [bofArgMode, setBofArgMode] = useState<'structured' | 'b64'>('structured');
+  const [bofArgs, setBofArgs] = useState<BOFArg[]>([]);
+  const [bofArgsB64, setBofArgsB64] = useState('');
+
+  const [memoryLoadMode, setMemoryLoadMode] = useState<MemoryLoadMode>('auto');
+  const [stagingPath, setStagingPath] = useState('');
   const [timeoutMS, setTimeoutMS] = useState('10000');
   const [helperOut, setHelperOut] = useState<Record<string, unknown> | null>(null);
 
   const peFileInputRef = useRef<HTMLInputElement | null>(null);
   const scFileInputRef = useRef<HTMLInputElement | null>(null);
+  const bofFileInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
   const siteGenRef = useRef(0);
   const reqSeqRef = useRef(0);
@@ -120,6 +146,24 @@ export const JavaExecNativePanel: React.FC<Props> = ({
   useEffect(() => {
     mountedRef.current = true;
     siteGenRef.current += 1;
+    reqSeqRef.current += 1;
+    activeOpsRef.current = 0;
+    setBusy(false);
+    setHelperVerifyResult(null);
+    setHelperOut(null);
+    setScPayloadPath('');
+    setScPayloadRaw('');
+    setPePayloadPath('');
+    setPePayloadRaw('');
+    setPeFileLabel('');
+    setPeInfo(null);
+    setPeParseFailed(false);
+    setBofPayloadPath('');
+    setBofPayloadRaw('');
+    setBofFileLabel('');
+    osEditedRef.current = false;
+    archEditedRef.current = false;
+    bitsEditedRef.current = false;
     return () => {
       mountedRef.current = false;
       siteGenRef.current += 1;
@@ -147,6 +191,9 @@ export const JavaExecNativePanel: React.FC<Props> = ({
       if (prefill.executionMode) setExecMode(prefill.executionMode);
       if (prefill.payloadPath !== undefined) setScPayloadPath(prefill.payloadPath);
       if (prefill.argText !== undefined) setScArgText(prefill.argText);
+    } else if (prefill.mode === 'bof') {
+      if (prefill.payloadPath !== undefined) setBofPayloadPath(prefill.payloadPath);
+      if (prefill.bofEntry !== undefined) setBofEntry(prefill.bofEntry);
     } else {
       if (prefill.payloadPath !== undefined) setPePayloadPath(prefill.payloadPath);
       if (prefill.exportName !== undefined) setExportName(prefill.exportName);
@@ -209,6 +256,17 @@ export const JavaExecNativePanel: React.FC<Props> = ({
 
   const handleLoadPEFile = async (file: File) => {
     if (controlsDisabled) return;
+    if (file.size > MAX_INLINE_PAYLOAD_BYTES) {
+      pushToast(
+        t('je.inline_file_too_large', {
+          max: formatBytes(MAX_INLINE_PAYLOAD_BYTES),
+          size: formatBytes(file.size),
+        }),
+        'error',
+        4500
+      );
+      return;
+    }
     const buf = new Uint8Array(await file.arrayBuffer());
     if (!mountedRef.current) return;
     setPePayloadRaw(bytesToBase64(buf));
@@ -224,10 +282,41 @@ export const JavaExecNativePanel: React.FC<Props> = ({
 
   const handleLoadShellcodeFile = async (file: File) => {
     if (controlsDisabled) return;
+    if (file.size > MAX_INLINE_PAYLOAD_BYTES) {
+      pushToast(
+        t('je.inline_file_too_large', {
+          max: formatBytes(MAX_INLINE_PAYLOAD_BYTES),
+          size: formatBytes(file.size),
+        }),
+        'error',
+        4500
+      );
+      return;
+    }
     const buf = new Uint8Array(await file.arrayBuffer());
     if (!mountedRef.current) return;
     setScPayloadRaw(bytesToBase64(buf));
     setScPayloadPath('');
+  };
+
+  const handleLoadBOFFile = async (file: File) => {
+    if (controlsDisabled) return;
+    if (file.size > MAX_INLINE_BOF_BYTES) {
+      pushToast(
+        t('je.inline_file_too_large', {
+          max: formatBytes(MAX_INLINE_BOF_BYTES),
+          size: formatBytes(file.size),
+        }),
+        'error',
+        4500
+      );
+      return;
+    }
+    const buf = new Uint8Array(await file.arrayBuffer());
+    if (!mountedRef.current) return;
+    setBofPayloadRaw(bytesToBase64(buf));
+    setBofPayloadPath('');
+    setBofFileLabel(`${file.name} (${formatBytes(buf.byteLength)})`);
   };
 
   const handleRunShellcode = () => {
@@ -255,6 +344,8 @@ export const JavaExecNativePanel: React.FC<Props> = ({
             arg_text: scArgText.trim() || undefined,
             execution_mode: execMode,
             confirm_in_process: execMode === 'in_process',
+            staging_path: stagingPath.trim() || undefined,
+            memory_load_mode: memoryLoadMode,
             timeout_ms: Number(timeoutMS) || 10000,
           });
           if (!op.isCurrent()) return;
@@ -293,6 +384,50 @@ export const JavaExecNativePanel: React.FC<Props> = ({
             payload_b64: !pePayloadPath.trim() && !isHexLike(raw) ? raw : undefined,
             export_name: exportName.trim() || undefined,
             arg_text: peArgText.trim() || undefined,
+            staging_path: stagingPath.trim() || undefined,
+            memory_load_mode: memoryLoadMode,
+            timeout_ms: Number(timeoutMS) || 10000,
+          });
+          if (!op.isCurrent()) return;
+          onEnvelope(env);
+          setHelperOut(env.data || null);
+          onAfterRun?.();
+          if (env.status !== 'ok') {
+            onError(`${env.error_code}: ${env.error_message}`);
+          }
+        } catch (err) {
+          if (op.isCurrent()) {
+            onError(formatErrorHint(err, locale));
+          }
+        } finally {
+          op.end();
+        }
+      },
+    });
+  };
+
+  const handleRunBOF = () => {
+    if (controlsDisabled) return;
+    const entry = bofEntry.trim() || 'go';
+    onRequestConfirm({
+      title: t('je.confirm_bof_title'),
+      description: t('je.confirm_bof_desc', { entry }),
+      destructive: true,
+      onConfirm: async () => {
+        if (offlineCachedMode) return;
+        const op = beginOp();
+        onError(null);
+        try {
+          const raw = bofPayloadRaw.trim();
+          const env = await api.javaExecNativeBOF(siteId, {
+            bof_path: bofPayloadPath.trim() || undefined,
+            bof_bytes_hex: !bofPayloadPath.trim() && isHexLike(raw) ? raw : undefined,
+            bof_bytes_b64: !bofPayloadPath.trim() && !isHexLike(raw) ? raw : undefined,
+            bof_entry: entry,
+            args: bofArgMode === 'structured' && bofArgs.length > 0 ? bofArgs : undefined,
+            bof_args_b64: bofArgMode === 'b64' ? bofArgsB64.trim() || undefined : undefined,
+            staging_path: stagingPath.trim() || undefined,
+            memory_load_mode: memoryLoadMode,
             timeout_ms: Number(timeoutMS) || 10000,
           });
           if (!op.isCurrent()) return;
@@ -426,7 +561,7 @@ export const JavaExecNativePanel: React.FC<Props> = ({
             </Field>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
             <Field>
               <FieldLabel>{t('je.native_payload_path')}</FieldLabel>
               <Input
@@ -447,6 +582,24 @@ export const JavaExecNativePanel: React.FC<Props> = ({
                 placeholder={t('je.native_arg_text_ph')}
                 disabled={controlsDisabled}
               />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="native-sc-memory-load-mode">
+                {t('je.native_memory_load_mode')}
+              </FieldLabel>
+              <NativeSelect
+                id="native-sc-memory-load-mode"
+                size="sm"
+                className="w-full font-mono"
+                data-testid="native-memory-load-mode"
+                disabled={controlsDisabled}
+                value={memoryLoadMode}
+                onChange={(e) => setMemoryLoadMode(e.target.value as MemoryLoadMode)}
+              >
+                <NativeSelectOption value="auto">{t('je.memory_load_auto')}</NativeSelectOption>
+                <NativeSelectOption value="memfd">{t('je.memory_load_memfd')}</NativeSelectOption>
+                <NativeSelectOption value="disk">{t('je.memory_load_disk')}</NativeSelectOption>
+              </NativeSelect>
             </Field>
             <Field>
               <FieldLabel>{t('je.native_timeout_ms')}</FieldLabel>
@@ -482,7 +635,7 @@ export const JavaExecNativePanel: React.FC<Props> = ({
             </Button>
           </div>
         </section>
-      ) : (
+      ) : activeMode === 'pe' ? (
         <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
           <p className="text-xs text-muted-foreground">{t('je.native_non_win_note')}</p>
 
@@ -601,7 +754,7 @@ export const JavaExecNativePanel: React.FC<Props> = ({
             </Alert>
           )}
 
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
             <Field>
               <FieldLabel>{t('je.native_payload_path')}</FieldLabel>
               <Input
@@ -609,6 +762,24 @@ export const JavaExecNativePanel: React.FC<Props> = ({
                 onChange={(e) => setPePayloadPath(e.target.value)}
                 disabled={controlsDisabled}
               />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="native-pe-memory-load-mode">
+                {t('je.native_memory_load_mode')}
+              </FieldLabel>
+              <NativeSelect
+                id="native-pe-memory-load-mode"
+                size="sm"
+                className="w-full font-mono"
+                data-testid="native-pe-memory-load-mode"
+                disabled={controlsDisabled}
+                value={memoryLoadMode}
+                onChange={(e) => setMemoryLoadMode(e.target.value as MemoryLoadMode)}
+              >
+                <NativeSelectOption value="auto">{t('je.memory_load_auto')}</NativeSelectOption>
+                <NativeSelectOption value="memfd">{t('je.memory_load_memfd')}</NativeSelectOption>
+                <NativeSelectOption value="disk">{t('je.memory_load_disk')}</NativeSelectOption>
+              </NativeSelect>
             </Field>
             <Field>
               <FieldLabel>{t('je.native_timeout_ms')}</FieldLabel>
@@ -698,6 +869,272 @@ export const JavaExecNativePanel: React.FC<Props> = ({
             </Button>
           </div>
         </section>
+      ) : (
+        <section
+          data-testid="native-bof-section"
+          className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
+        >
+          <p className="text-xs text-muted-foreground">{t('je.native_bof_desc')}</p>
+
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!controlsDisabled) setBofDragActive(true);
+            }}
+            onDragLeave={() => setBofDragActive(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setBofDragActive(false);
+              if (controlsDisabled) return;
+              const file = e.dataTransfer.files?.[0];
+              if (file) void handleLoadBOFFile(file);
+            }}
+            data-testid="native-bof-dropzone"
+            className={cn(
+              'flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed p-3 text-xs transition-colors',
+              bofDragActive ? 'border-primary bg-primary/5' : 'border-border bg-muted/20'
+            )}
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <HugeiconsIcon
+                icon={Upload01Icon}
+                strokeWidth={2}
+                className="size-4 shrink-0 text-muted-foreground"
+              />
+              <div className="flex min-w-0 flex-col gap-1">
+                <span className="font-medium text-foreground">{t('je.native_bof_drop_title')}</span>
+                {bofFileLabel && (
+                  <span className="truncate font-mono text-2xs text-muted-foreground">
+                    {bofFileLabel}
+                  </span>
+                )}
+              </div>
+            </div>
+            <input
+              ref={bofFileInputRef}
+              type="file"
+              accept=".o,.obj"
+              className="hidden"
+              disabled={controlsDisabled}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) void handleLoadBOFFile(file);
+              }}
+              data-testid="native-bof-file-input"
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={controlsDisabled}
+              onClick={() => bofFileInputRef.current?.click()}
+            >
+              {t('je.native_bof_file_btn')}
+            </Button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+            <Field>
+              <FieldLabel htmlFor="native-bof-entry">{t('je.native_bof_entry')}</FieldLabel>
+              <Input
+                id="native-bof-entry"
+                data-testid="native-bof-entry"
+                className="font-mono"
+                value={bofEntry}
+                onChange={(e) => setBofEntry(e.target.value)}
+                placeholder="go"
+                disabled={controlsDisabled}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="native-bof-path">{t('je.native_bof_path')}</FieldLabel>
+              <Input
+                id="native-bof-path"
+                className="font-mono"
+                value={bofPayloadPath}
+                onChange={(e) => setBofPayloadPath(e.target.value)}
+                placeholder={t('je.native_bof_path_ph')}
+                disabled={controlsDisabled}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="native-bof-memory-load-mode">
+                {t('je.native_memory_load_mode')}
+              </FieldLabel>
+              <NativeSelect
+                id="native-bof-memory-load-mode"
+                size="sm"
+                className="w-full font-mono"
+                data-testid="native-bof-memory-load-mode"
+                disabled={controlsDisabled}
+                value={memoryLoadMode}
+                onChange={(e) => setMemoryLoadMode(e.target.value as MemoryLoadMode)}
+              >
+                <NativeSelectOption value="auto">{t('je.memory_load_auto')}</NativeSelectOption>
+                <NativeSelectOption value="memfd">{t('je.memory_load_memfd')}</NativeSelectOption>
+                <NativeSelectOption value="disk">{t('je.memory_load_disk')}</NativeSelectOption>
+              </NativeSelect>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="native-bof-timeout">{t('je.native_timeout_ms')}</FieldLabel>
+              <Input
+                id="native-bof-timeout"
+                className="font-mono"
+                value={timeoutMS}
+                onChange={(e) => setTimeoutMS(e.target.value)}
+                disabled={controlsDisabled}
+              />
+            </Field>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <Field>
+              <FieldLabel htmlFor="native-bof-staging">{t('je.jna_staging_label')}</FieldLabel>
+              <Input
+                id="native-bof-staging"
+                className="font-mono"
+                value={stagingPath}
+                onChange={(e) => setStagingPath(e.target.value)}
+                placeholder={t('je.native_bof_staging_ph')}
+                disabled={controlsDisabled}
+              />
+            </Field>
+            <Field>
+              <FieldLabel>{t('je.native_bof_args_mode')}</FieldLabel>
+              <SegmentedControl
+                size="sm"
+                value={bofArgMode}
+                disabled={controlsDisabled}
+                onValueChange={(v) => setBofArgMode(v === 'b64' ? 'b64' : 'structured')}
+              >
+                <SegmentedControlItem value="structured" data-testid="bof-arg-mode-structured">
+                  {t('je.native_bof_args_structured')}
+                </SegmentedControlItem>
+                <SegmentedControlItem value="b64" data-testid="bof-arg-mode-b64">
+                  {t('je.native_bof_args_b64')}
+                </SegmentedControlItem>
+              </SegmentedControl>
+            </Field>
+          </div>
+
+          {bofArgMode === 'structured' ? (
+            <div className="flex flex-col gap-2 rounded-lg border border-border/70 bg-muted/20 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-foreground">
+                  {t('je.native_bof_args_builder')}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="bof-add-arg-btn"
+                  disabled={controlsDisabled}
+                  onClick={() => setBofArgs([...bofArgs, { type: 'z', value: '' }])}
+                >
+                  <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />
+                  {t('je.jna_add_arg')}
+                </Button>
+              </div>
+              {bofArgs.length === 0 ? (
+                <p className="text-2xs text-muted-foreground">{t('je.native_bof_args_empty')}</p>
+              ) : (
+                bofArgs.map((arg, idx) => (
+                  <div
+                    key={idx}
+                    data-testid={`bof-arg-row-${idx}`}
+                    className="flex flex-wrap items-center gap-2"
+                  >
+                    <NativeSelect
+                      size="sm"
+                      className="w-52 shrink-0 font-mono"
+                      aria-label={t('je.jna_arg_type')}
+                      data-testid={`bof-arg-type-${idx}`}
+                      disabled={controlsDisabled}
+                      value={arg.type}
+                      onChange={(e) => {
+                        const next = bofArgs.slice();
+                        next[idx] = { ...arg, type: e.target.value as BOFArgType };
+                        setBofArgs(next);
+                      }}
+                    >
+                      {BOF_ARG_TYPES.map((bt) => (
+                        <NativeSelectOption key={bt} value={bt}>
+                          {t(BOF_ARG_TYPE_LABEL_KEYS[bt])}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                    <Input
+                      size="sm"
+                      className="min-w-40 flex-1 font-mono"
+                      aria-label={t('je.jna_call_once_arg_value')}
+                      data-testid={`bof-arg-value-${idx}`}
+                      value={arg.value}
+                      placeholder={
+                        arg.type === 'b'
+                          ? t('je.native_bof_bin_ph')
+                          : t('je.jna_call_once_arg_value')
+                      }
+                      disabled={controlsDisabled}
+                      onChange={(e) => {
+                        const next = bofArgs.slice();
+                        next[idx] = { ...arg, value: e.target.value };
+                        setBofArgs(next);
+                      }}
+                    />
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label={t('common.delete')}
+                      disabled={controlsDisabled}
+                      onClick={() => setBofArgs(bofArgs.filter((_, i) => i !== idx))}
+                    >
+                      <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
+                    </Button>
+                  </div>
+                ))
+              )}
+            </div>
+          ) : (
+            <Field>
+              <FieldLabel htmlFor="native-bof-args-b64">{t('je.native_bof_args_b64')}</FieldLabel>
+              <Input
+                id="native-bof-args-b64"
+                data-testid="native-bof-args-b64"
+                className="font-mono text-xs"
+                value={bofArgsB64}
+                onChange={(e) => setBofArgsB64(e.target.value)}
+                placeholder={t('je.native_bof_args_b64_ph')}
+                disabled={controlsDisabled}
+              />
+            </Field>
+          )}
+
+          <Field>
+            <FieldLabel htmlFor="native-bof-payload">{t('je.native_bof_bytes_label')}</FieldLabel>
+            <Textarea
+              id="native-bof-payload"
+              data-testid="native-bof-payload-input"
+              rows={3}
+              className="font-mono text-xs"
+              value={bofPayloadRaw}
+              onChange={(e) => setBofPayloadRaw(e.target.value)}
+              disabled={controlsDisabled}
+            />
+          </Field>
+
+          <div>
+            <Button
+              type="button"
+              data-testid="native-run-bof-btn"
+              disabled={controlsDisabled || (!bofPayloadPath.trim() && !bofPayloadRaw.trim())}
+              onClick={handleRunBOF}
+            >
+              {t('je.native_run_bof_btn')}
+            </Button>
+          </div>
+        </section>
       )}
 
       {helperOut && (
@@ -716,12 +1153,42 @@ export const JavaExecNativePanel: React.FC<Props> = ({
                 </span>
               </Badge>
             )}
+            {Boolean(asText(helperOut.load_method)) && (
+              <Badge
+                variant="secondary"
+                className="font-mono text-2xs"
+                data-testid="native-load-method-badge"
+              >
+                <span className="truncate">
+                  {t('je.native_load_method_badge', { method: asText(helperOut.load_method) })}
+                </span>
+              </Badge>
+            )}
+            {(helperOut.noexec_bypassed === true || helperOut.noexec_bypassed === '1') && (
+              <Badge variant="info" className="text-2xs" data-testid="native-noexec-bypassed-badge">
+                <span className="truncate">{t('je.native_noexec_bypassed')}</span>
+              </Badge>
+            )}
             {helperOut.crashed === '1' && (
               <Badge variant="destructive" data-testid="native-crash-badge">
                 <span className="truncate">{t('je.native_crash_badge')}</span>
               </Badge>
             )}
           </div>
+          {Boolean(asText(helperOut.output)) && (
+            <ScrollArea
+              variant="compact"
+              className="max-h-48 rounded-md border border-border bg-background"
+              viewportClassName="p-2"
+            >
+              <pre
+                data-testid="native-bof-output-text"
+                className="whitespace-pre-wrap break-all font-mono text-xs text-foreground"
+              >
+                {asText(helperOut.output)}
+              </pre>
+            </ScrollArea>
+          )}
           {helperOut.arg_text_supported === '0' && Boolean(helperOut.arg_text_note) && (
             <Alert variant="info">
               <AlertDescription>

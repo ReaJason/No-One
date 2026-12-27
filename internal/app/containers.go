@@ -137,6 +137,10 @@ func (s *Service) inspectJavaContainerAllLayers(ctx context.Context, site *store
 	for _, layer := range target.JavaLayers {
 		var variantID, slotID string
 		switch layer {
+		case "tomcat_ext":
+			variantID, slotID = "java5-tomcat-ext", javacontainer.InternalTomcatExtID
+		case "jetty_ext":
+			variantID, slotID = "java5-jetty-ext", javacontainer.InternalJettyExtID
 		case "spring_mvc":
 			variantID, slotID = "java5-spring-mvc", javacontainer.InternalSpringMVCID
 		case "netty":
@@ -144,6 +148,16 @@ func (s *Service) inspectJavaContainerAllLayers(ctx context.Context, site *store
 				continue
 			}
 			variantID, slotID = "java5-netty", javacontainer.InternalNettyID
+		case "rpc":
+			if ctxFilter != "" {
+				continue
+			}
+			variantID, slotID = "java5-rpc", javacontainer.InternalRpcID
+		case "scheduler":
+			if ctxFilter != "" {
+				continue
+			}
+			variantID, slotID = "java5-scheduler", javacontainer.InternalSchedulerID
 		case "agent":
 			if ctxFilter != "" {
 				continue

@@ -54,6 +54,7 @@ export const MCP_TOOL_DESC_KEYS: Readonly<Record<string, I18nKey>> = {
   unload_java_jar: 'mcp.tool.unload_java_jar',
   execute_native_shellcode: 'mcp.tool.execute_native_shellcode',
   execute_native_pe: 'mcp.tool.execute_native_pe',
+  java_exec_native_bof: 'mcp.tool.java_exec_native_bof',
   inspect_java_instrumentation: 'mcp.tool.inspect_java_instrumentation',
   manage_java_instrumentation: 'mcp.tool.manage_java_instrumentation',
   harvest_java_secrets: 'mcp.tool.harvest_java_secrets',
@@ -92,6 +93,8 @@ export const MCP_TOOL_DESC_KEYS: Readonly<Record<string, I18nKey>> = {
   db_inspect: 'mcp.tool.db_inspect',
   db_query: 'mcp.tool.db_query',
   db_execute: 'mcp.tool.db_execute',
+  linux_priv_audit: 'mcp.tool.linux_priv_audit',
+  reverse_tunnel_manage: 'mcp.tool.reverse_tunnel_manage',
 };
 
 export function resolveMcpToolDescription(

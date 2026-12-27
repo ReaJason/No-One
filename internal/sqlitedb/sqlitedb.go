@@ -9,6 +9,7 @@ package sqlitedb
 
 import (
 	"errors"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -32,6 +33,24 @@ var (
 	readObservers    []readObserver
 )
 
+func matchesReadObserverDSN(dsn, dsnMatch string) bool {
+	if dsnMatch == "" || strings.Contains(dsn, dsnMatch) {
+		return true
+	}
+	normMatch := strings.ReplaceAll(dsnMatch, "\\", "/")
+	normDSN := strings.ReplaceAll(dsn, "\\", "/")
+	if strings.Contains(normDSN, normMatch) {
+		return true
+	}
+	baseDSN, _, _ := strings.Cut(normDSN, "?")
+	if unescaped, err := url.PathUnescape(baseDSN); err == nil {
+		if strings.Contains(strings.ReplaceAll(unescaped, "\\", "/"), normMatch) {
+			return true
+		}
+	}
+	return false
+}
+
 // RegisterReadObserver registers an observer invoked whenever a SQLite
 // connection whose DSN contains dsnMatch authorizes a column read on
 // table.column. Calling the returned cleanup function unregisters the observer.
@@ -41,7 +60,7 @@ func RegisterReadObserver(dsnMatch string, onRead func(table, column string)) fu
 			readObserverMu.RLock()
 			hasMatch := false
 			for _, obs := range readObservers {
-				if obs.dsnMatch == "" || strings.Contains(dsn, obs.dsnMatch) {
+				if matchesReadObserverDSN(dsn, obs.dsnMatch) {
 					hasMatch = true
 					break
 				}
@@ -58,7 +77,7 @@ func RegisterReadObserver(dsnMatch string, onRead func(table, column string)) fu
 				if action == sqlite.AuthRead {
 					readObserverMu.RLock()
 					for _, obs := range readObservers {
-						if obs.dsnMatch == "" || strings.Contains(dsn, obs.dsnMatch) {
+						if matchesReadObserverDSN(dsn, obs.dsnMatch) {
 							obs.onRead(arg1, arg2)
 						}
 					}

@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 final class NoOneJsonTrafficStreamFixture {
     private NoOneJsonTrafficStreamFixture() {
     }
@@ -83,10 +84,27 @@ final class NoOneJsonTrafficStreamFixture {
 
     static byte[] jsonSseWire(byte[] body) {
         String text = new String(body, StandardCharsets.UTF_8);
+        while (text.startsWith(":")) {
+            int split = text.indexOf("\n\n");
+            if (split < 0) throw new AssertionError(text);
+            text = text.substring(split + 2);
+        }
         String prefix = "data: {\"code\":0,\"msg\":\"ok\",\"data\":\"";
         if (!text.startsWith(prefix) || !text.endsWith("\"}\n\n")) throw new AssertionError(text);
         String encoded = text.substring(prefix.length(), text.length() - 4);
         return Base64.getUrlDecoder().decode(encoded);
+    }
+
+    static byte[] readSseEventChunk(InputStream input) throws IOException {
+        while (true) {
+            byte[] chunk = readChunk(input);
+            String text = new String(chunk, StandardCharsets.UTF_8);
+            if (text.startsWith(":")) {
+                assertTrue(text.endsWith("\n\n"), text);
+                continue;
+            }
+            return chunk;
+        }
     }
 
     static byte[] jsonSse(byte[] body, byte[] psk, byte[] site, int expectedMode, byte[] expectedPayload) throws Exception {
