@@ -457,6 +457,50 @@ function buildActivityQuery(params?: ActivityListParams): URLSearchParams {
   return q;
 }
 
+let pageUnloadController = new AbortController();
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  const onPageUnload = () => {
+    pageUnloadController.abort();
+  };
+  window.addEventListener('beforeunload', onPageUnload);
+  window.addEventListener('pagehide', onPageUnload);
+  window.addEventListener('pageshow', () => {
+    if (pageUnloadController.signal.aborted) {
+      pageUnloadController = new AbortController();
+    }
+  });
+}
+
+function attachPageUnloadSignal(init?: RequestInit): {
+  signal: AbortSignal | undefined;
+  cleanup: () => void;
+} {
+  if (init?.keepalive) {
+    return { signal: init.signal ?? undefined, cleanup: () => {} };
+  }
+  const unloadSignal = pageUnloadController.signal;
+  const callerSignal = init?.signal;
+  if (!callerSignal) {
+    return { signal: unloadSignal, cleanup: () => {} };
+  }
+  const combined = new AbortController();
+  const onAbort = () => combined.abort();
+  if (unloadSignal.aborted || callerSignal.aborted) {
+    combined.abort();
+    return { signal: combined.signal, cleanup: () => {} };
+  }
+  unloadSignal.addEventListener('abort', onAbort, { once: true });
+  callerSignal.addEventListener('abort', onAbort, { once: true });
+  return {
+    signal: combined.signal,
+    cleanup: () => {
+      unloadSignal.removeEventListener('abort', onAbort);
+      callerSignal.removeEventListener('abort', onAbort);
+    },
+  };
+}
+
 export async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return req<T>(path, init);
 }
@@ -470,12 +514,20 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   if (!(init?.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const res = await fetch(apiURL(path), {
-    ...init,
-    headers,
-  });
-  if (res.ok) notifyOpsecResponse(res);
-  const text = await res.text();
+  const { signal, cleanup } = attachPageUnloadSignal(init);
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetch(apiURL(path), {
+      ...init,
+      headers,
+      signal,
+    });
+    if (res.ok) notifyOpsecResponse(res);
+    text = await res.text();
+  } finally {
+    cleanup();
+  }
   let data: any = {};
   let jsonParseFailed = false;
   if (text) {
@@ -803,7 +855,8 @@ export const api = {
       body: JSON.stringify({ java_path: javaPath }),
     }),
 
-  getUpdateStatus: () => req<UpdateStatus>('/api/updates/status'),
+  getUpdateStatus: (opts?: { signal?: AbortSignal }) =>
+    req<UpdateStatus>('/api/updates/status', opts?.signal ? { signal: opts.signal } : undefined),
   saveUpdateSettings: (body: { channel: UpdateChannel; auto_check?: boolean }) =>
     req<UpdateStatus>('/api/updates/settings', {
       method: 'PUT',

@@ -533,6 +533,7 @@ function MainControlWindow({
       api.listSites(true),
       api.listGroups(),
       api.getWorkspace(),
+      syncUpdateStatusFromServer(),
     ]);
     if (broadcastSiteId !== undefined) {
       postSyncMessage({ type: 'sites-changed', siteId: broadcastSiteId || undefined });
@@ -545,7 +546,6 @@ function MainControlWindow({
     setGroups(nextGroups);
     setSelectedGroupId((prev) => (prev && !nextGroups.some((g) => g.id === prev) ? null : prev));
     setWorkspace(wRes);
-    void syncUpdateStatusFromServer();
     setInitialErrorRaw(null);
     if (wRes.desktop_mode && isDesktopSession() && Array.isArray(wRes.open_site_windows)) {
       setOpenSiteIds(new Set(wRes.open_site_windows));

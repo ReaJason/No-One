@@ -971,6 +971,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             .getSiteCacheSummary(siteId)
             .catch(() => ({ summary: null as SiteCacheSummary | null })),
           refreshSitePreferences(),
+          syncUpdateStatusFromServer(),
         ]);
         if (seq !== fetchSeqRef.current) return;
         lastFetchAtRef.current = Date.now();
@@ -978,7 +979,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         setSite(loaded);
         setCacheSummary(cacheRes.summary);
         setWorkspace(wsRes);
-        void syncUpdateStatusFromServer();
         setSiteDeleted(false);
         setLoadErrorRaw(null);
         setLoadError('');

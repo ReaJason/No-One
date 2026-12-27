@@ -58,7 +58,31 @@ const IDLE_STATE: AppUpdateState = {
 
 let state: AppUpdateState = IDLE_STATE;
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
+let inFlightSync: Promise<UpdateStatus | null> | null = null;
+let inFlightController: AbortController | null = null;
+let pageUnloading = false;
 const listeners = new Set<() => void>();
+
+function abortInFlightSync() {
+  if (inFlightController !== null) {
+    inFlightController.abort();
+    inFlightController = null;
+  }
+  inFlightSync = null;
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  const onPageUnload = () => {
+    pageUnloading = true;
+    clearPollTimer();
+    abortInFlightSync();
+  };
+  window.addEventListener('beforeunload', onPageUnload);
+  window.addEventListener('pagehide', onPageUnload);
+  window.addEventListener('pageshow', () => {
+    pageUnloading = false;
+  });
+}
 
 function emit() {
   for (const listener of listeners) {
@@ -173,13 +197,33 @@ export function applyServerUpdateStatus(status: UpdateStatus): void {
 }
 
 export async function syncUpdateStatusFromServer(): Promise<UpdateStatus | null> {
-  try {
-    const status = await api.getUpdateStatus();
-    applyServerUpdateStatus(status);
-    return status;
-  } catch {
+  if (pageUnloading) {
     return null;
   }
+  if (inFlightSync !== null) {
+    return inFlightSync;
+  }
+  const controller = new AbortController();
+  inFlightController = controller;
+  const task = (async () => {
+    try {
+      const status = await api.getUpdateStatus({ signal: controller.signal });
+      if (pageUnloading || controller.signal.aborted) {
+        return null;
+      }
+      applyServerUpdateStatus(status);
+      return status;
+    } catch {
+      return null;
+    } finally {
+      if (inFlightController === controller) {
+        inFlightController = null;
+        inFlightSync = null;
+      }
+    }
+  })();
+  inFlightSync = task;
+  return task;
 }
 
 export async function startAppUpdateDownload(version?: string): Promise<void> {
@@ -212,6 +256,8 @@ export async function restartAppUpdate(beforeRestart?: () => Promise<void>): Pro
 
 export function resetAppUpdateStoreForTest(): void {
   clearPollTimer();
+  abortInFlightSync();
+  pageUnloading = false;
   state = IDLE_STATE;
   emit();
 }
