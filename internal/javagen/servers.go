@@ -141,7 +141,7 @@ func validateServerCatalog(response serverCatalogResponse) error {
 			return fmt.Errorf("%w: server %q has invalid minimum_target_jre_version", ErrIntegrity, name)
 		}
 		if len(server.ShellTypes) == 0 {
-			return fmt.Errorf("%w: server %q has no shell types", ErrIntegrity, name)
+			return fmt.Errorf("%w: server %q has no component types", ErrIntegrity, name)
 		}
 		for typeIndex, shellType := range server.ShellTypes {
 			if strings.TrimSpace(shellType) == "" {

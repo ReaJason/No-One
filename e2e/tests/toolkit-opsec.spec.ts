@@ -454,7 +454,7 @@ test.describe('Suo5 & File-to-Memory JavaGen E2E', () => {
       // EditSiteModal (via ScriptPreviewPanel) must NOT expose Suo5 selector
       await page.getByTestId('generator-pair-site-btn').click();
       await page.getByTestId('create-site-name').fill('Java NoSuo5 Site');
-      await page.getByTestId('create-site-endpoint').fill('http://127.0.0.1:1/shell.jsp');
+      await page.getByTestId('create-site-endpoint').fill('http://127.0.0.1:1/noone.jsp');
       const createPromise = page.waitForResponse(
         (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
       );

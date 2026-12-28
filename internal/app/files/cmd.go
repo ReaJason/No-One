@@ -63,7 +63,7 @@ func (s *Service) preflightCmdExec(ctx context.Context, actor hostdeps.Actor, si
 		if enabled {
 			blockedErr := &cmdexec.Error{
 				Code:    cmdexec.CodeOpsecBlocked,
-				Message: "OPSEC mode blocked command execution; disable OPSEC in the warning or while creating the shell connection to continue",
+				Message: "OPSEC mode blocked command execution; disable OPSEC in the warning or while creating the site connection to continue",
 			}
 			s.host.LogActivityWithDetails(ctx, actor, "cmd.exec", siteID, reqCwd, "deny", blockedErr.Code, &store.ActivityDetails{
 				Summary:    "Command execution blocked by OPSEC mode",

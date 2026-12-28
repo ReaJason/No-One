@@ -26,7 +26,7 @@ export const SITE_TAB_SEARCH_ALIASES: Readonly<Record<SiteTab, readonly string[]
   procnet: ['procnet', 'processes & net', 'processes & ports', 'process', 'netstat'],
   http_repeater: ['http_repeater', 'http repeater', 'repeater', 'http'],
   recon: ['recon', 'network recon', 'discovery'],
-  container: ['container', 'servlet', 'memshell', 'filter'],
+  container: ['container', 'component', 'connector', 'servlet', 'filter'],
   dotnet_exec: [
     'dotnet_exec',
     'dotnet exec',

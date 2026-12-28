@@ -30,7 +30,7 @@ func TestConvertFileToMemoryEndToEnd(t *testing.T) {
 	tp := traffic.DefaultTrafficProfile()
 	built, err := builder.NewGenerator().Build(builder.BuildRequest{Runtime: "java", Profile: "jsp", PSKHex: pskHex, SiteBaseID: siteBase, TrafficProfile: &tp})
 	if err != nil {
-		t.Fatalf("build file shell: %v", err)
+		t.Fatalf("build deployment script: %v", err)
 	}
 	if !strings.Contains(built.Content, "NN_PSK_HEX") {
 		t.Fatalf("generated JSP missing PSK constant: %s", built.Content[:min(200, len(built.Content))])

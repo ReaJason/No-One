@@ -382,7 +382,7 @@ func (r *Runner) runCLI(ctx context.Context, javaBin, jarPath, label string, max
 	return bytes.TrimSpace(stdoutBuf.Bytes()), nil
 }
 
-// NormalizeShellTool validates the requested memory-shell tool, mapping the
+// NormalizeShellTool validates the requested connector tool, mapping the
 // empty value to the default NoOne connector generator.
 func NormalizeShellTool(raw string) (string, error) {
 	tool := strings.ToLower(strings.TrimSpace(raw))
