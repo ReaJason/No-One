@@ -257,6 +257,82 @@ func TestWorkflowGateScriptsBehavior(t *testing.T) {
 	}
 }
 
+func TestGoJobDoesNotGrantActionsWrite(t *testing.T) {
+	root := repoRoot(t)
+	relPath := filepath.Join(".github", "workflows", "test.yml")
+	raw, err := os.ReadFile(filepath.Join(root, relPath))
+	if err != nil {
+		t.Fatalf("read %s: %v", relPath, err)
+	}
+	content := string(raw)
+
+	goLines := extractYAMLJobLines(content, "go")
+	if len(goLines) == 0 {
+		t.Fatalf("%s: failed to extract lines for job %q", relPath, "go")
+	}
+	goPerms := extractYAMLJobPermissions(goLines)
+	if strings.EqualFold(goPerms["actions"], "write") {
+		t.Errorf("%s: job %q must not grant `actions: write`; isolate cache pruning in a dedicated default-branch job", relPath, "go")
+	}
+
+	pruneLines := extractYAMLJobLines(content, "prune-go-build-cache")
+	if len(pruneLines) == 0 {
+		t.Fatalf("%s: expected dedicated job %q for Go build cache pruning", relPath, "prune-go-build-cache")
+	}
+	prunePerms := extractYAMLJobPermissions(pruneLines)
+	if prunePerms["actions"] != "write" {
+		t.Errorf("%s: job %q must grant `actions: write` (got %v)", relPath, "prune-go-build-cache", prunePerms)
+	}
+	pruneBlock := strings.Join(pruneLines, "\n")
+	if strings.Contains(pruneBlock, "actions/checkout") {
+		t.Errorf("%s: job %q must not check out repository code", relPath, "prune-go-build-cache")
+	}
+	if !strings.Contains(pruneBlock, "github.event_name == 'push'") ||
+		!strings.Contains(pruneBlock, "refs/heads/master") ||
+		!strings.Contains(pruneBlock, "refs/heads/main") {
+		t.Errorf("%s: job %q must be gated to default-branch push events", relPath, "prune-go-build-cache")
+	}
+}
+
+func extractYAMLJobPermissions(jobLines []string) map[string]string {
+	perms := make(map[string]string)
+	inPerms := false
+	for _, rawLine := range jobLines {
+		line := stripYAMLComment(rawLine)
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "    ") && !strings.HasPrefix(line, "     ") {
+			if after, ok := strings.CutPrefix(trimmed, "permissions:"); ok {
+				rest := strings.TrimSpace(after)
+				if rest == "" {
+					inPerms = true
+					continue
+				}
+				inPerms = false
+				if strings.HasPrefix(rest, "{") && strings.HasSuffix(rest, "}") {
+					inner := strings.TrimSpace(rest[1 : len(rest)-1])
+					for entry := range strings.SplitSeq(inner, ",") {
+						if k, v, ok := strings.Cut(entry, ":"); ok {
+							perms[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
+						}
+					}
+				}
+				continue
+			}
+			inPerms = false
+			continue
+		}
+		if inPerms {
+			if k, v, ok := strings.Cut(trimmed, ":"); ok {
+				perms[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
+			}
+		}
+	}
+	return perms
+}
+
 func extractYAMLTopLevelJobNames(content string) []string {
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	inJobs := false
