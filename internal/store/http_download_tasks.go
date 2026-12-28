@@ -109,10 +109,6 @@ func (s *Store) ListAllHTTPDownloadTasks(ctx context.Context) ([]HTTPDownloadTas
 		 ORDER BY created_at ASC, id ASC`)
 }
 
-func (s *Store) ListHTTPDownloadTasks(ctx context.Context, siteID, status string, limit, offset int) ([]HTTPDownloadTaskRecord, error) {
-	return listHTTPDownloadTasksWith(ctx, s.reader(), siteID, status, limit, offset)
-}
-
 func (s *Store) ListAndSummarizeHTTPDownloadTasks(ctx context.Context, siteID, status string, limit, offset int) ([]HTTPDownloadTaskRecord, HTTPDownloadTaskSummary, error) {
 	tx, err := s.reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -178,10 +174,6 @@ func (s *Store) GetHTTPDownloadTask(ctx context.Context, siteID, taskID string) 
 		return nil, err
 	}
 	return &rec, nil
-}
-
-func (s *Store) SummarizeHTTPDownloadTasks(ctx context.Context, siteID string) (HTTPDownloadTaskSummary, error) {
-	return summarizeHTTPDownloadTasksWith(ctx, s.reader(), siteID)
 }
 
 func summarizeHTTPDownloadTasksWith(ctx context.Context, q httpDownloadTaskQuerier, siteID string) (HTTPDownloadTaskSummary, error) {

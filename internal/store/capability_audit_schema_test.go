@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"noone/internal/comm/handshake"
@@ -337,6 +338,31 @@ func TestAppendActivityAtomicWithCausalAudit(t *testing.T) {
 	}
 }
 
+func upsertTestCapability(ctx context.Context, s *Store, entry CapabilityRegistryEntry) error {
+	if strings.TrimSpace(entry.PluginID) == "" || strings.TrimSpace(entry.Version) == "" {
+		return errors.New("store: plugin_id and version are required")
+	}
+	if strings.TrimSpace(entry.AIToolSchemaJSON) == "" {
+		entry.AIToolSchemaJSON = "{}"
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO capability_registry
+		 (plugin_id, version, risk_level, execution_mode, required_capabilities, supported_runtimes, ai_tool_schema_json)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(plugin_id, version) DO UPDATE SET
+		   risk_level = excluded.risk_level,
+		   execution_mode = excluded.execution_mode,
+		   required_capabilities = excluded.required_capabilities,
+		   supported_runtimes = excluded.supported_runtimes,
+		   ai_tool_schema_json = excluded.ai_tool_schema_json`,
+		entry.PluginID, entry.Version, entry.RiskLevel, entry.ExecutionMode,
+		encodeStringSliceJSON(entry.RequiredCapabilities),
+		encodeStringSliceJSON(entry.SupportedRuntimes),
+		entry.AIToolSchemaJSON,
+	)
+	return err
+}
+
 func TestSeedBuiltinCapabilitiesPrunesStaleVersionsAndPreservesCustomEntries(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "cap_upgrade.db")
@@ -344,7 +370,7 @@ func TestSeedBuiltinCapabilitiesPrunesStaleVersionsAndPreservesCustomEntries(t *
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if err := s.UpsertCapability(ctx, CapabilityRegistryEntry{
+	if err := upsertTestCapability(ctx, s, CapabilityRegistryEntry{
 		PluginID: "fs.manager", Version: "1.1.0",
 		RiskLevel: "mutating", ExecutionMode: "in_process_payload",
 		SupportedRuntimes: []string{"php"},
@@ -352,7 +378,7 @@ func TestSeedBuiltinCapabilitiesPrunesStaleVersionsAndPreservesCustomEntries(t *
 	}); err != nil {
 		t.Fatalf("seed stale fs.manager: %v", err)
 	}
-	if err := s.UpsertCapability(ctx, CapabilityRegistryEntry{
+	if err := upsertTestCapability(ctx, s, CapabilityRegistryEntry{
 		PluginID: "custom.audit_probe", Version: "0.3.0",
 		RiskLevel: "read_only", ExecutionMode: "in_process_payload",
 		SupportedRuntimes: []string{"nodejs"},

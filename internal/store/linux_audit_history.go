@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -163,57 +162,4 @@ func (s *Store) ListLinuxPrivAuditHistory(ctx context.Context, siteID string, li
 		out = append(out, item)
 	}
 	return out, rows.Err()
-}
-
-func (s *Store) GetLinuxPrivAuditHistory(ctx context.Context, siteID, entryID string) (*LinuxPrivAuditHistoryEntry, error) {
-	row := s.db.QueryRowContext(ctx,
-		`SELECT id, site_id, action, summary_json, findings_json, raw_json, duration_ms, created_at
-		 FROM linux_priv_audit_history
-		 WHERE site_id = ? AND id = ?`,
-		strings.TrimSpace(siteID), strings.TrimSpace(entryID),
-	)
-	var item LinuxPrivAuditHistoryEntry
-	var summaryStr, findingsStr, rawStr string
-	err := row.Scan(
-		&item.ID,
-		&item.SiteID,
-		&item.Action,
-		&summaryStr,
-		&findingsStr,
-		&rawStr,
-		&item.DurationMS,
-		&item.CreatedAt,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	item.CreatedAt = normalizeSQLiteTimestamp(item.CreatedAt)
-	if strings.TrimSpace(summaryStr) != "" {
-		item.Summary = json.RawMessage(summaryStr)
-	}
-	if strings.TrimSpace(findingsStr) != "" {
-		item.Findings = json.RawMessage(findingsStr)
-	}
-	if strings.TrimSpace(rawStr) != "" {
-		item.RawJSON = rawStr
-		item.Report = json.RawMessage(rawStr)
-	}
-	return &item, nil
-}
-
-func (s *Store) DeleteLinuxPrivAuditHistory(ctx context.Context, siteID, entryID string) error {
-	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM linux_priv_audit_history WHERE site_id = ? AND id = ?`,
-		strings.TrimSpace(siteID), strings.TrimSpace(entryID),
-	)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
 }

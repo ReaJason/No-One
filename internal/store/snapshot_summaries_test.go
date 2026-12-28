@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -272,6 +274,113 @@ func TestLegacyDatabaseBackfillIsIdempotentAndSafe(t *testing.T) {
 	}
 }
 
+func rebuildSiteSnapshotSummaryTx(ctx context.Context, tx *sql.Tx, siteID string) error {
+	var cnt int
+	var latestAt sql.NullString
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*), MAX(received_at) FROM snapshots WHERE site_id = ?`, siteID,
+	).Scan(&cnt, &latestAt); err != nil {
+		return err
+	}
+	if cnt == 0 {
+		_, err := tx.ExecContext(ctx, `DELETE FROM site_snapshot_summaries WHERE site_id = ?`, siteID)
+		return err
+	}
+	var latestRunID, bodyJSON string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT run_id, body_json
+		 FROM snapshots
+		 WHERE site_id = ?
+		 ORDER BY received_at DESC, run_id DESC
+		 LIMIT 1`, siteID,
+	).Scan(&latestRunID, &bodyJSON); err != nil {
+		return err
+	}
+	hostOS, runtimeInfo, err := extractSnapshotSummaryFromBody(bodyJSON)
+	if err != nil {
+		return err
+	}
+	args := summaryInsertArgs(siteID, cnt, latestAt.String, latestRunID, hostOS, runtimeInfo)
+	_, err = tx.ExecContext(ctx,
+		`INSERT OR REPLACE INTO site_snapshot_summaries (
+			site_id, snapshot_count, latest_received_at, latest_run_id,
+			has_host_os, os_family, os_name, os_version, kernel_version, arch,
+			is_container, container_runtime, k8s_detected,
+			has_runtime_info, runtime_version, runtime_container, runtime_sapi_or_host
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		args...,
+	)
+	return err
+}
+
+func deleteTestSnapshot(ctx context.Context, s *Store, runID string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var siteID string
+	err = tx.QueryRowContext(ctx, `SELECT site_id FROM snapshots WHERE run_id = ?`, runID).Scan(&siteID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM snapshots WHERE run_id = ?`, runID); err != nil {
+		return err
+	}
+	if err := rebuildSiteSnapshotSummaryTx(ctx, tx, siteID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func pruneTestSiteSnapshots(ctx context.Context, s *Store, siteID string, keepLatest int) (int64, error) {
+	if keepLatest < 0 {
+		keepLatest = 0
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var res sql.Result
+	if keepLatest == 0 {
+		res, err = tx.ExecContext(ctx, `DELETE FROM snapshots WHERE site_id = ?`, siteID)
+	} else {
+		res, err = tx.ExecContext(ctx,
+			`DELETE FROM snapshots
+			 WHERE site_id = ?
+			   AND run_id NOT IN (
+				SELECT run_id FROM snapshots
+				WHERE site_id = ?
+				ORDER BY received_at DESC, run_id DESC
+				LIMIT ?
+			   )`,
+			siteID, siteID, keepLatest,
+		)
+	}
+	if err != nil {
+		return 0, err
+	}
+	deleted, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if deleted > 0 {
+		if err := rebuildSiteSnapshotSummaryTx(ctx, tx, siteID); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return deleted, nil
+}
+
 func TestSnapshotSummarySynchronizationOnDeleteAndPrune(t *testing.T) {
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "sync.db"))
@@ -294,8 +403,8 @@ func TestSnapshotSummarySynchronizationOnDeleteAndPrune(t *testing.T) {
 	completeTestSnapshot(t, s, "site-b", "b1", t1, `{"host":{"os_family":"windows","os_name":"Windows 11"},"runtime":{"language_version":"8.0"}}`)
 
 	// 1. Delete latest snapshot -> summary falls back to a2.
-	if err := s.DeleteSnapshot(ctx, "a3"); err != nil {
-		t.Fatalf("DeleteSnapshot a3: %v", err)
+	if err := deleteTestSnapshot(ctx, s, "a3"); err != nil {
+		t.Fatalf("deleteTestSnapshot a3: %v", err)
 	}
 	st, err := s.GetSiteSnapshotStat(ctx, "site-a")
 	if err != nil {
@@ -306,9 +415,9 @@ func TestSnapshotSummarySynchronizationOnDeleteAndPrune(t *testing.T) {
 	}
 
 	// 2. Prune site-a keeping only 1 latest -> count becomes 1, still Debian 12.
-	pruned, err := s.PruneSiteSnapshots(ctx, "site-a", 1)
+	pruned, err := pruneTestSiteSnapshots(ctx, s, "site-a", 1)
 	if err != nil || pruned != 1 {
-		t.Fatalf("PruneSiteSnapshots = %d err=%v, want 1", pruned, err)
+		t.Fatalf("pruneTestSiteSnapshots = %d err=%v, want 1", pruned, err)
 	}
 	st, err = s.GetSiteSnapshotStat(ctx, "site-a")
 	if err != nil || st.Count != 1 || st.LatestAt != t2 || st.HostOS == nil || st.HostOS.OSName != "Debian 12" {
@@ -316,8 +425,8 @@ func TestSnapshotSummarySynchronizationOnDeleteAndPrune(t *testing.T) {
 	}
 
 	// 3. Delete last remaining snapshot -> summary row removed, count=0.
-	if err := s.DeleteSnapshot(ctx, "a2"); err != nil {
-		t.Fatalf("DeleteSnapshot a2: %v", err)
+	if err := deleteTestSnapshot(ctx, s, "a2"); err != nil {
+		t.Fatalf("deleteTestSnapshot a2: %v", err)
 	}
 	st, err = s.GetSiteSnapshotStat(ctx, "site-a")
 	if err != nil || st.Count != 0 || st.LatestAt != "" || st.HostOS != nil || st.RuntimeInfo != nil {

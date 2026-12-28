@@ -99,10 +99,6 @@ func (s Site) DerivedStatus() string {
 	}
 }
 
-func (s Site) HasPendingScript() bool {
-	return strings.TrimSpace(s.PendingTrafficHash) != ""
-}
-
 func (s Site) ProxyMode() string {
 	if strings.TrimSpace(s.ProxySiteID) != "" {
 		return SiteProxyModeSiteProxy
@@ -111,18 +107,6 @@ func (s Site) ProxyMode() string {
 		return SiteProxyModeExternalProxy
 	}
 	return SiteProxyModeDirect
-}
-
-func (s Site) IsDeploymentConfirmed() bool {
-	return strings.TrimSpace(s.DeployedTrafficHash) != ""
-}
-
-// HasTrafficContractDrift aligns with frontend hasTrafficProfileDrift/hasSiteTrafficDrift:
-// unconfirmed initial deployments (empty deployed_traffic_hash) do not report online drift.
-func (s Site) HasTrafficContractDrift() bool {
-	active := strings.TrimSpace(s.TrafficProfileHash)
-	deployed := strings.TrimSpace(s.DeployedTrafficHash)
-	return active != "" && deployed != "" && !strings.EqualFold(active, deployed)
 }
 
 type TrafficProfileRecord struct {

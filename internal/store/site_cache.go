@@ -105,7 +105,6 @@ const (
 	ProcNetHistoryResponseAll        ProcNetHistoryResponseMode = "all"
 	ProcNetHistoryResponseLatestPair ProcNetHistoryResponseMode = "latest_pair"
 	ProcNetHistoryResponseLatest     ProcNetHistoryResponseMode = "latest"
-	ProcNetHistoryResponseNone       ProcNetHistoryResponseMode = "none"
 )
 
 type ProcNetHistoryQuery struct {
@@ -172,9 +171,7 @@ type PluginActionHistoryQuery struct {
 type JavaContainerHistoryResponseMode string
 
 const (
-	JavaContainerHistoryResponseAll    JavaContainerHistoryResponseMode = "all"
-	JavaContainerHistoryResponseLatest JavaContainerHistoryResponseMode = "latest"
-	JavaContainerHistoryResponseNone   JavaContainerHistoryResponseMode = "none"
+	JavaContainerHistoryResponseAll JavaContainerHistoryResponseMode = "all"
 )
 
 type JavaContainerHistoryQuery struct {

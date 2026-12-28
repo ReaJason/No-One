@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"strings"
 )
@@ -253,116 +252,6 @@ func upsertSiteSnapshotSummaryTx(ctx context.Context, tx *sql.Tx, snap Snapshot,
 		args...,
 	)
 	return err
-}
-
-func rebuildSiteSnapshotSummaryTx(ctx context.Context, tx *sql.Tx, siteID string) error {
-	var cnt int
-	var latestAt sql.NullString
-	if err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*), MAX(received_at) FROM snapshots WHERE site_id = ?`, siteID,
-	).Scan(&cnt, &latestAt); err != nil {
-		return err
-	}
-	if cnt == 0 {
-		_, err := tx.ExecContext(ctx, `DELETE FROM site_snapshot_summaries WHERE site_id = ?`, siteID)
-		return err
-	}
-	var latestRunID, bodyJSON string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT run_id, body_json
-		 FROM snapshots
-		 WHERE site_id = ?
-		 ORDER BY received_at DESC, run_id DESC
-		 LIMIT 1`, siteID,
-	).Scan(&latestRunID, &bodyJSON); err != nil {
-		return err
-	}
-	hostOS, runtimeInfo, err := extractSnapshotSummaryFromBody(bodyJSON)
-	if err != nil {
-		return err
-	}
-	args := summaryInsertArgs(siteID, cnt, latestAt.String, latestRunID, hostOS, runtimeInfo)
-	_, err = tx.ExecContext(ctx,
-		`INSERT OR REPLACE INTO site_snapshot_summaries (
-			site_id, snapshot_count, latest_received_at, latest_run_id,
-			has_host_os, os_family, os_name, os_version, kernel_version, arch,
-			is_container, container_runtime, k8s_detected,
-			has_runtime_info, runtime_version, runtime_container, runtime_sapi_or_host
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		args...,
-	)
-	return err
-}
-
-// DeleteSnapshot deletes a single snapshot by run_id and synchronizes the site's materialized summary.
-func (s *Store) DeleteSnapshot(ctx context.Context, runID string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var siteID string
-	err = tx.QueryRowContext(ctx, `SELECT site_id FROM snapshots WHERE run_id = ?`, runID).Scan(&siteID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM snapshots WHERE run_id = ?`, runID); err != nil {
-		return err
-	}
-	if err := rebuildSiteSnapshotSummaryTx(ctx, tx, siteID); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-// PruneSiteSnapshots removes older snapshots for a site, retaining at most keepLatest newest rows,
-// and synchronizes the site's materialized summary.
-func (s *Store) PruneSiteSnapshots(ctx context.Context, siteID string, keepLatest int) (int64, error) {
-	if keepLatest < 0 {
-		keepLatest = 0
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var res sql.Result
-	if keepLatest == 0 {
-		res, err = tx.ExecContext(ctx, `DELETE FROM snapshots WHERE site_id = ?`, siteID)
-	} else {
-		res, err = tx.ExecContext(ctx,
-			`DELETE FROM snapshots
-			 WHERE site_id = ?
-			   AND run_id NOT IN (
-				SELECT run_id FROM snapshots
-				WHERE site_id = ?
-				ORDER BY received_at DESC, run_id DESC
-				LIMIT ?
-			   )`,
-			siteID, siteID, keepLatest,
-		)
-	}
-	if err != nil {
-		return 0, err
-	}
-	deleted, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if deleted > 0 {
-		if err := rebuildSiteSnapshotSummaryTx(ctx, tx, siteID); err != nil {
-			return 0, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return deleted, nil
 }
 
 func scanSiteSnapshotSummaryRow(sc rowScanner, siteIDDest *string) (SiteSnapshotStat, error) {

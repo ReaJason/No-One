@@ -364,31 +364,6 @@ func (s *Store) ListCapabilities(ctx context.Context) ([]CapabilityRegistryEntry
 	return out, rows.Err()
 }
 
-func (s *Store) UpsertCapability(ctx context.Context, entry CapabilityRegistryEntry) error {
-	if strings.TrimSpace(entry.PluginID) == "" || strings.TrimSpace(entry.Version) == "" {
-		return errors.New("store: plugin_id and version are required")
-	}
-	if strings.TrimSpace(entry.AIToolSchemaJSON) == "" {
-		entry.AIToolSchemaJSON = "{}"
-	}
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO capability_registry
-		 (plugin_id, version, risk_level, execution_mode, required_capabilities, supported_runtimes, ai_tool_schema_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(plugin_id, version) DO UPDATE SET
-		   risk_level = excluded.risk_level,
-		   execution_mode = excluded.execution_mode,
-		   required_capabilities = excluded.required_capabilities,
-		   supported_runtimes = excluded.supported_runtimes,
-		   ai_tool_schema_json = excluded.ai_tool_schema_json`,
-		entry.PluginID, entry.Version, entry.RiskLevel, entry.ExecutionMode,
-		encodeStringSliceJSON(entry.RequiredCapabilities),
-		encodeStringSliceJSON(entry.SupportedRuntimes),
-		entry.AIToolSchemaJSON,
-	)
-	return err
-}
-
 func (s *Store) UpdateSiteCapabilities(ctx context.Context, siteID string, caps *handshake.EndpointCapabilities) error {
 	raw := "{}"
 	if caps != nil {
@@ -507,50 +482,6 @@ func appendCausalAuditTx(ctx context.Context, tx *sql.Tx, entry CausalAuditEntry
 	}
 	entry.SeqID, _ = res.LastInsertId()
 	return &entry, nil
-}
-
-func (s *Store) AppendCausalAudit(ctx context.Context, entry CausalAuditEntry) (*CausalAuditEntry, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	out, err := appendCausalAuditTx(ctx, tx, entry)
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (s *Store) ListCausalAuditLogs(ctx context.Context, limit int) ([]CausalAuditEntry, error) {
-	if limit <= 0 || limit > 1000 {
-		limit = 200
-	}
-	rows, err := s.reader().QueryContext(ctx,
-		`SELECT seq_id, id, trace_id, created_at, stage, actor_type, client_id, action, target_site_id, target_path, decision, result_code, envelope_sha256, details_json, prev_hash, curr_hash
-		 FROM causal_audit_logs ORDER BY seq_id ASC LIMIT ?`, limit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []CausalAuditEntry{}
-	for rows.Next() {
-		var e CausalAuditEntry
-		if err := rows.Scan(
-			&e.SeqID, &e.ID, &e.TraceID, &e.CreatedAt, &e.Stage, &e.ActorType, &e.ClientID,
-			&e.Action, &e.TargetSiteID, &e.TargetPath, &e.Decision, &e.ResultCode,
-			&e.EnvelopeSHA256, &e.DetailsJSON, &e.PrevHash, &e.CurrHash,
-		); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
 }
 
 // VerifyCausalAuditChain verifies every prev_hash link and curr_hash digest in seq_id order.

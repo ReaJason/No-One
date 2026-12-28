@@ -353,14 +353,6 @@ func (s *Store) RecoverInterruptedPortScanCIDRTaskRecords(ctx context.Context) (
 	return recovered, nil
 }
 
-func (s *Store) RecoverInterruptedPortScanCIDRTask(ctx context.Context) (int64, error) {
-	recovered, err := s.RecoverInterruptedPortScanCIDRTaskRecords(ctx)
-	if err != nil {
-		return 0, err
-	}
-	return int64(len(recovered)), nil
-}
-
 func (s *Store) ListPortScanCIDRTasksNeedingHistory(ctx context.Context) ([]PortScanCIDRTask, error) {
 	rows, err := s.reader().QueryContext(ctx,
 		`SELECT `+portScanCIDRTaskSelectColumns+`

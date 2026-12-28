@@ -130,10 +130,6 @@ func TestPortScanCIDRTaskStoreCRUDValidationAndRecovery(t *testing.T) {
 	if err != nil || len(secondRecovery) != 0 {
 		t.Fatalf("second recovery = %+v err=%v", secondRecovery, err)
 	}
-	count, err := s.RecoverInterruptedPortScanCIDRTask(ctx)
-	if err != nil || count != 0 {
-		t.Fatalf("RecoverInterruptedPortScanCIDRTask count=%d err=%v", count, err)
-	}
 }
 
 func TestPortScanCIDRTaskStorePreservesActiveTasksDuringPrune(t *testing.T) {

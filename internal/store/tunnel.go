@@ -737,27 +737,6 @@ func (s *Store) ListReverseTunnels(ctx context.Context) ([]ReverseTunnel, error)
 	return out, rows.Err()
 }
 
-func (s *Store) ListReverseTunnelsBySite(ctx context.Context, siteID string) ([]ReverseTunnel, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, site_id, name, remote_bind_host, remote_bind_port, local_target_host, local_target_port, enabled, created_at
-		 FROM reverse_tunnels WHERE site_id = ? ORDER BY created_at ASC, id ASC`,
-		strings.TrimSpace(siteID),
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []ReverseTunnel{}
-	for rows.Next() {
-		rt, err := scanReverseTunnel(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *rt)
-	}
-	return out, rows.Err()
-}
-
 func (s *Store) GetReverseTunnel(ctx context.Context, id string) (*ReverseTunnel, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, site_id, name, remote_bind_host, remote_bind_port, local_target_host, local_target_port, enabled, created_at
@@ -797,34 +776,6 @@ func (s *Store) CreateReverseTunnel(ctx context.Context, rt ReverseTunnel) (*Rev
 		return nil, err
 	}
 	return &rt, nil
-}
-
-func (s *Store) UpdateReverseTunnel(ctx context.Context, rt ReverseTunnel) (*ReverseTunnel, error) {
-	rt.ID = strings.TrimSpace(rt.ID)
-	rt.SiteID = strings.TrimSpace(rt.SiteID)
-	rt.Name = strings.TrimSpace(rt.Name)
-	rt.RemoteBindHost = strings.TrimSpace(rt.RemoteBindHost)
-	if rt.RemoteBindHost == "" {
-		rt.RemoteBindHost = "0.0.0.0"
-	}
-	rt.LocalTargetHost = strings.TrimSpace(rt.LocalTargetHost)
-	if err := ValidateReverseTunnel(rt); err != nil {
-		return nil, err
-	}
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE reverse_tunnels
-		 SET site_id = ?, name = ?, remote_bind_host = ?, remote_bind_port = ?, local_target_host = ?, local_target_port = ?, enabled = ?
-		 WHERE id = ?`,
-		rt.SiteID, rt.Name, rt.RemoteBindHost, rt.RemoteBindPort,
-		rt.LocalTargetHost, rt.LocalTargetPort, boolToInt(rt.Enabled), rt.ID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, ErrNotFound
-	}
-	return s.GetReverseTunnel(ctx, rt.ID)
 }
 
 func (s *Store) DeleteReverseTunnel(ctx context.Context, id string) error {

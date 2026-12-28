@@ -15,9 +15,7 @@ const DefaultHTTPRepeaterHistoryLimit = 50
 type HTTPRepeaterHistoryResponseMode string
 
 const (
-	HTTPRepeaterHistoryResponseAll    HTTPRepeaterHistoryResponseMode = "all"
-	HTTPRepeaterHistoryResponseLatest HTTPRepeaterHistoryResponseMode = "latest"
-	HTTPRepeaterHistoryResponseNone   HTTPRepeaterHistoryResponseMode = "none"
+	HTTPRepeaterHistoryResponseAll HTTPRepeaterHistoryResponseMode = "all"
 )
 
 type HTTPRepeaterHistoryQuery struct {

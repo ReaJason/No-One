@@ -181,9 +181,9 @@ func TestPruneSiteHistoryWithStatusFilters(t *testing.T) {
 			t.Fatalf("UpsertHTTPDownloadTask %s: %v", rec.ID, err)
 		}
 	}
-	dlTasks, err := s.ListHTTPDownloadTasks(ctx, "site-st", "", 10, 0)
+	dlTasks, _, err := s.ListAndSummarizeHTTPDownloadTasks(ctx, "site-st", "", 10, 0)
 	if err != nil {
-		t.Fatalf("ListHTTPDownloadTasks: %v", err)
+		t.Fatalf("ListAndSummarizeHTTPDownloadTasks: %v", err)
 	}
 	if len(dlTasks) != 3 {
 		t.Fatalf("download tasks len = %d (%+v), want 3 (running + 2 newest terminal)", len(dlTasks), dlTasks)

@@ -89,11 +89,6 @@ func (s *Store) UpsertSitePrivilege(ctx context.Context, item SitePrivilege) (*S
 	return &item, nil
 }
 
-func (s *Store) DeleteSitePrivilege(ctx context.Context, siteID string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM site_privileges WHERE site_id = ?`, siteID)
-	return err
-}
-
 func (s *Store) ListSitePrivileges(ctx context.Context) ([]SitePrivilege, error) {
 	rows, err := s.reader().QueryContext(ctx,
 		`SELECT site_id, status, identity, scope, technique, executor_kind, boot_instance_id,

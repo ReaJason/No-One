@@ -180,9 +180,9 @@ func TestHTTPDownloadTaskRetentionSummaryAndPagination(t *testing.T) {
 		}
 	}
 
-	all, err := s.ListHTTPDownloadTasks(ctx, "site-a", "", 500, 0)
+	all, summary, err := s.ListAndSummarizeHTTPDownloadTasks(ctx, "site-a", "", 500, 0)
 	if err != nil {
-		t.Fatalf("ListHTTPDownloadTasks: %v", err)
+		t.Fatalf("ListAndSummarizeHTTPDownloadTasks: %v", err)
 	}
 	if len(all) != DefaultHTTPDownloadTaskLimit+3 {
 		t.Fatalf("retained records = %d, want %d", len(all), DefaultHTTPDownloadTaskLimit+3)
@@ -197,9 +197,9 @@ func TestHTTPDownloadTaskRetentionSummaryAndPagination(t *testing.T) {
 		t.Fatalf("terminal-005 should remain: %v", err)
 	}
 
-	failed, err := s.ListHTTPDownloadTasks(ctx, "site-a", "failed", 10, 1)
+	failed, _, err := s.ListAndSummarizeHTTPDownloadTasks(ctx, "site-a", "failed", 10, 1)
 	if err != nil {
-		t.Fatalf("ListHTTPDownloadTasks failed: %v", err)
+		t.Fatalf("ListAndSummarizeHTTPDownloadTasks failed: %v", err)
 	}
 	if len(failed) != 10 {
 		t.Fatalf("failed page size = %d, want 10", len(failed))
@@ -210,10 +210,6 @@ func TestHTTPDownloadTaskRetentionSummaryAndPagination(t *testing.T) {
 		}
 	}
 
-	summary, err := s.SummarizeHTTPDownloadTasks(ctx, "site-a")
-	if err != nil {
-		t.Fatalf("SummarizeHTTPDownloadTasks: %v", err)
-	}
 	if summary.Total != 203 || summary.Active != 3 || summary.Queued != 1 || summary.Running != 1 || summary.Canceling != 1 {
 		t.Fatalf("unexpected active summary: %+v", summary)
 	}
@@ -241,7 +237,7 @@ func TestHTTPDownloadTaskRetentionSummaryAndPagination(t *testing.T) {
 	if err != nil || cleared != 200 {
 		t.Fatalf("ClearTerminalHTTPDownloadTasks = %d err=%v, want 200", cleared, err)
 	}
-	remaining, err := s.ListHTTPDownloadTasks(ctx, "site-a", "", 500, 0)
+	remaining, _, err := s.ListAndSummarizeHTTPDownloadTasks(ctx, "site-a", "", 500, 0)
 	if err != nil || len(remaining) != 3 {
 		t.Fatalf("remaining after clear = %d err=%v, want 3 active", len(remaining), err)
 	}
