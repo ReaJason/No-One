@@ -3073,7 +3073,7 @@ export const ZH_MESSAGES: Record<I18nKey, string> = {
   'settings.ui_font_desc': '表格、侧边栏与标题文字。',
   'settings.mono_font_title': '等宽字体',
   'settings.mono_font_desc': '标识符、命令与代码文本。',
-  'settings.font_system': '系统默认',
+  'settings.font_system': '系统字体',
   'settings.font_mono_system': '系统等宽',
   'settings.text_size_title': '界面大小',
   'settings.text_size_desc_desktop': '等比缩放所有窗口的文字、图标与控件（支持 ⌘+ / ⌘− / ⌘0）。',

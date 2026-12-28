@@ -128,6 +128,24 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await page.getByTestId('theme-option-system').click();
     await expect(page.getByTestId('theme-switcher')).toHaveAttribute('data-theme-mode', 'system');
 
+    await expect(page.locator('html')).toHaveAttribute('data-accent', 'green');
+    await expect(page.getByTestId('accent-option-green')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('appearance-interface-font')).toHaveValue('IBM Plex Sans');
+    await expect(page.getByTestId('appearance-mono-font')).toHaveValue('system');
+
+    const uiFontOptions = await page
+      .getByTestId('appearance-interface-font')
+      .locator('option')
+      .evaluateAll((els) => els.map((el) => (el as HTMLOptionElement).value));
+    const monoFontOptions = await page
+      .getByTestId('appearance-mono-font')
+      .locator('option')
+      .evaluateAll((els) => els.map((el) => (el as HTMLOptionElement).value));
+    expect(uiFontOptions.slice(0, 2)).toEqual(['IBM Plex Sans', 'system']);
+    expect(uiFontOptions).not.toContain('SF Pro Text');
+    expect(monoFontOptions[0]).toBe('system');
+    expect(monoFontOptions).not.toContain('SF Mono');
+
     await page.getByTestId('accent-option-purple').click();
     await expect(page.locator('html')).toHaveAttribute('data-accent', 'purple');
     await expect(page.getByTestId('accent-option-purple')).toHaveAttribute('aria-checked', 'true');
@@ -151,8 +169,9 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await expect(page.locator('html')).toHaveAttribute('data-accent', '#e11d48');
     await expect(page.getByTestId('accent-option-custom')).toHaveAttribute('aria-pressed', 'true');
 
-    await page.getByTestId('appearance-interface-font').selectOption('Inter');
-    await page.getByTestId('appearance-mono-font').selectOption('JetBrains Mono');
+    await page.getByTestId('appearance-interface-font').selectOption('system');
+    const chosenMonoFont = monoFontOptions.find((f) => f !== 'system') ?? 'system';
+    await page.getByTestId('appearance-mono-font').selectOption(chosenMonoFont);
 
     const iconBefore = (await page
       .getByTestId('settings-tab-appearance')
@@ -184,8 +203,11 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     expect(domAppearance.accent).toBe('#e11d48');
     expect(domAppearance.primaryVar).toMatch(/^#[0-9a-f]{6}$/);
     expect(domAppearance.textSize).toBe('125');
-    expect(domAppearance.uiFont).toContain('Inter');
-    expect(domAppearance.monoFont).toContain('JetBrains Mono');
+    expect(domAppearance.uiFont).toContain('system-ui');
+    expect(domAppearance.uiFont).not.toContain('IBM Plex Sans');
+    if (chosenMonoFont !== 'system') {
+      expect(domAppearance.monoFont).toContain(chosenMonoFont);
+    }
     expect(domAppearance.cssZoom).toBe('1.25');
     expect(domAppearance.logFontSize).toBe('15px');
 
@@ -201,7 +223,9 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     expect(Math.abs(tabsAfter.y - tabsBefore.y)).toBeLessThanOrEqual(1);
 
     await page.getByTestId('appearance-reset-btn').click();
-    await expect(page.locator('html')).toHaveAttribute('data-accent', 'blue');
+    await expect(page.locator('html')).toHaveAttribute('data-accent', 'green');
+    await expect(page.getByTestId('appearance-interface-font')).toHaveValue('IBM Plex Sans');
+    await expect(page.getByTestId('appearance-mono-font')).toHaveValue('system');
     await expect(page.getByTestId('appearance-text-size')).toHaveAttribute('data-text-size', '100');
     await expect(page.getByTestId('appearance-log-font-size-value')).toHaveText('11px');
 

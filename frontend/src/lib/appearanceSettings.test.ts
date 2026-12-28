@@ -4,28 +4,39 @@ import test from 'node:test';
 import {
   CUSTOM_COLOR_PALETTE,
   DEFAULT_APPEARANCE_SETTINGS,
+  INTERFACE_FONT_DEFAULT,
+  INTERFACE_FONT_SYSTEM,
+  MONO_FONT_DEFAULT,
   PALETTE_COLUMNS,
   buildInterfaceFontStack,
   buildMonoFontStack,
   computeCustomAccentTokens,
   contrastRatio,
+  getAvailableInterfaceFonts,
+  getAvailableMonoFonts,
   isCustomAccent,
   isDefaultAppearanceSettings,
   normalizeAppearanceSettings,
   normalizeTextSize,
   parseHexColor,
+  parseStoredAppearanceSettings,
+  resolveAvailableFont,
   stepTextSize,
 } from './appearanceSettings.ts';
 
-test('normalizeAppearanceSettings accepts presets and custom hex colors while rejecting invalid values', () => {
+test('normalizeAppearanceSettings defaults to green accent and IBM Plex Sans while rejecting invalid values', () => {
+  assert.equal(DEFAULT_APPEARANCE_SETTINGS.accent, 'green');
+  assert.equal(DEFAULT_APPEARANCE_SETTINGS.interfaceFont, 'IBM Plex Sans');
+  assert.equal(DEFAULT_APPEARANCE_SETTINGS.monoFont, 'system');
+
   const invalid = normalizeAppearanceSettings({
-    accent: 'invalid' as 'blue',
+    accent: 'invalid' as 'green',
     interfaceFont: 'Inter"; color: red',
     monoFont: 'JetBrains Mono',
     textSize: 125,
     logFontSize: 4,
   });
-  assert.equal(invalid.accent, 'blue');
+  assert.equal(invalid.accent, 'green');
   assert.equal(invalid.interfaceFont, 'Inter color: red');
   assert.equal(invalid.monoFont, 'JetBrains Mono');
   assert.equal(invalid.textSize, 125);
@@ -52,21 +63,68 @@ test('computeCustomAccentTokens guarantees readable WCAG AA contrast on both lig
   assert.ok(contrastRatio(darkOnDark.primary, darkOnDark.primaryForeground) >= 4.5);
 });
 
-test('buildInterfaceFontStack and buildMonoFontStack return null for defaults and quoted stacks otherwise', () => {
-  assert.equal(buildInterfaceFontStack('system'), null);
-  assert.equal(buildMonoFontStack('system'), null);
-  const ibmStack = buildInterfaceFontStack('IBM Plex Sans') || '';
-  assert.match(ibmStack, /^'IBM Plex Sans Variable', 'IBM Plex Sans', /);
-  assert.match(ibmStack, /"PingFang SC"/);
-  assert.match(ibmStack, /"Microsoft YaHei UI"/);
-  assert.match(ibmStack, /"Noto Sans CJK SC"/);
+test('buildInterfaceFontStack and buildMonoFontStack handle bundled IBM Plex Sans default, true system stack, and custom fonts', () => {
+  assert.equal(buildInterfaceFontStack(INTERFACE_FONT_DEFAULT), null);
+  assert.equal(buildMonoFontStack(MONO_FONT_DEFAULT), null);
 
-  const interStack = buildInterfaceFontStack('Inter') || '';
-  assert.match(interStack, /^"Inter", /);
-  assert.match(interStack, /"PingFang SC"/);
-  assert.match(interStack, /"Noto Sans CJK SC"/);
+  const systemStack = buildInterfaceFontStack(INTERFACE_FONT_SYSTEM) || '';
+  assert.match(systemStack, /^system-ui, -apple-system,/);
+  assert.doesNotMatch(systemStack, /IBM Plex Sans/);
+  assert.match(systemStack, /"PingFang SC"/);
+  assert.match(systemStack, /"Microsoft YaHei UI"/);
+  assert.match(systemStack, /"Noto Sans CJK SC"/);
+
+  const pingFangStack = buildInterfaceFontStack('PingFang SC') || '';
+  assert.match(pingFangStack, /^"PingFang SC", /);
+  assert.match(pingFangStack, /"Microsoft YaHei UI"/);
+  assert.match(pingFangStack, /"Noto Sans CJK SC"/);
 
   assert.match(buildMonoFontStack('JetBrains Mono') || '', /^"JetBrains Mono", /);
+});
+
+test('available font filtering drops unavailable fonts while always keeping built-in and system entries', () => {
+  const installed = new Set(['PingFang SC', 'Helvetica Neue', 'Menlo', 'JetBrains Mono']);
+  const probe = (font: string) => installed.has(font);
+
+  assert.deepEqual(getAvailableInterfaceFonts(probe), [
+    'IBM Plex Sans',
+    'system',
+    'PingFang SC',
+    'Helvetica Neue',
+  ]);
+  assert.deepEqual(getAvailableMonoFonts(probe), ['system', 'Menlo', 'JetBrains Mono']);
+  assert.equal(
+    resolveAvailableFont('Segoe UI', getAvailableInterfaceFonts(probe), INTERFACE_FONT_DEFAULT),
+    INTERFACE_FONT_DEFAULT
+  );
+  assert.equal(
+    resolveAvailableFont('Consolas', getAvailableMonoFonts(probe), MONO_FONT_DEFAULT),
+    MONO_FONT_DEFAULT
+  );
+  assert.equal(
+    resolveAvailableFont('Menlo', getAvailableMonoFonts(probe), MONO_FONT_DEFAULT),
+    'Menlo'
+  );
+});
+
+test('parseStoredAppearanceSettings migrates legacy v1 system interfaceFont to IBM Plex Sans while preserving explicit v2 system choice', () => {
+  const legacyV1 = parseStoredAppearanceSettings(
+    JSON.stringify({ accent: 'blue', interfaceFont: 'system', monoFont: 'system' })
+  );
+  assert.equal(legacyV1.accent, 'blue');
+  assert.equal(legacyV1.interfaceFont, 'IBM Plex Sans');
+  assert.equal(legacyV1.monoFont, 'system');
+
+  const explicitV2 = parseStoredAppearanceSettings(
+    JSON.stringify({
+      schemaVersion: 2,
+      accent: 'green',
+      interfaceFont: 'system',
+      monoFont: 'Menlo',
+    })
+  );
+  assert.equal(explicitV2.interfaceFont, 'system');
+  assert.equal(explicitV2.monoFont, 'Menlo');
 });
 
 test('stepTextSize steps cleanly across discrete Magpie presets and resets to 100', () => {

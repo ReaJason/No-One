@@ -45,7 +45,7 @@
           if (rawApp) {
             const app = JSON.parse(rawApp);
             if (app && typeof app === 'object') {
-              const accents = ['blue', 'purple', 'orange', 'teal', 'pink', 'green'];
+              const accents = ['green', 'blue', 'purple', 'orange', 'teal', 'pink'];
               if (accents.includes(app.accent)) {
                 document.documentElement.dataset.accent = app.accent;
               } else if (
@@ -125,15 +125,18 @@
               }
               const clean = (v) =>
                 typeof v === 'string' ? v.replace(/["'\\;{}<>]/g, '').trim() : '';
-              const uiFont = clean(app.interfaceFont);
-              if (uiFont && uiFont !== 'system') {
-                const uiFontFallback =
-                  '\'IBM Plex Sans Fallback\', -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif';
+              const schemaVersion = typeof app.schemaVersion === 'number' ? app.schemaVersion : 1;
+              const rawUiFont = clean(app.interfaceFont);
+              const uiFont =
+                schemaVersion < 2 && rawUiFont === 'system' ? 'IBM Plex Sans' : rawUiFont;
+              const systemUiFontStack =
+                'system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Segoe UI", "Noto Sans CJK SC", sans-serif';
+              if (uiFont === 'system') {
+                document.documentElement.style.setProperty('--noone-ui-font', systemUiFontStack);
+              } else if (uiFont && uiFont !== 'IBM Plex Sans') {
                 document.documentElement.style.setProperty(
                   '--noone-ui-font',
-                  uiFont === 'IBM Plex Sans'
-                    ? "'IBM Plex Sans Variable', 'IBM Plex Sans', " + uiFontFallback
-                    : '"' + uiFont + "\", 'IBM Plex Sans Variable', " + uiFontFallback
+                  '"' + uiFont + '", ' + systemUiFontStack
                 );
               }
               const monoFont = clean(app.monoFont);

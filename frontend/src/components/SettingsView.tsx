@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
@@ -60,18 +60,20 @@ import {
   ACCENT_OPTIONS,
   CUSTOM_COLOR_PALETTE,
   INTERFACE_FONT_DEFAULT,
-  INTERFACE_FONT_PRESETS,
+  INTERFACE_FONT_SYSTEM,
   LOG_FONT_SIZE_MAX,
   LOG_FONT_SIZE_MIN,
   MONO_FONT_DEFAULT,
-  MONO_FONT_PRESETS,
   PALETTE_COLUMNS,
   TEXT_SIZES,
+  getAvailableInterfaceFonts,
+  getAvailableMonoFonts,
   isCustomAccent,
   isDefaultAppearanceSettings,
   normalizeTextSize,
   parseHexColor,
   resolveAccentPreviewHex,
+  resolveAvailableFont,
   type AccentColorId,
   type AccentPresetId,
   type AppearanceSettings,
@@ -866,6 +868,18 @@ export const SettingsView: React.FC<Props> = ({
       DEFAULT_TRANSFER_SETTINGS.autoSaveBrowserDownloads;
 
   const isDefaultAppearance = isDefaultAppearanceSettings(appearance);
+  const availableInterfaceFonts = useMemo(() => getAvailableInterfaceFonts(), []);
+  const availableMonoFonts = useMemo(() => getAvailableMonoFonts(), []);
+  const effectiveInterfaceFont = resolveAvailableFont(
+    appearance.interfaceFont,
+    availableInterfaceFonts,
+    INTERFACE_FONT_DEFAULT
+  );
+  const effectiveMonoFont = resolveAvailableFont(
+    appearance.monoFont,
+    availableMonoFonts,
+    MONO_FONT_DEFAULT
+  );
   const displayVersion = workspace?.app_version?.trim() || updateStatus?.current_version || 'dev';
   const displayCommit = workspace?.git_commit?.trim() || updateStatus?.git_commit || '';
   const isPrereleaseVersion = Boolean(workspace?.prerelease ?? updateStatus?.prerelease);
@@ -1139,15 +1153,12 @@ export const SettingsView: React.FC<Props> = ({
                       aria-labelledby="settings-ui-font-label"
                       aria-label={t('settings.ui_font_title')}
                       data-testid="appearance-interface-font"
-                      value={appearance.interfaceFont}
+                      value={effectiveInterfaceFont}
                       onChange={(e) => onUpdateAppearance({ interfaceFont: e.target.value })}
                     >
-                      <NativeSelectOption value={INTERFACE_FONT_DEFAULT}>
-                        {t('settings.font_system')}
-                      </NativeSelectOption>
-                      {INTERFACE_FONT_PRESETS.map((font) => (
+                      {availableInterfaceFonts.map((font) => (
                         <NativeSelectOption key={font} value={font}>
-                          {font}
+                          {font === INTERFACE_FONT_SYSTEM ? t('settings.font_system') : font}
                         </NativeSelectOption>
                       ))}
                     </NativeSelect>
@@ -1165,15 +1176,12 @@ export const SettingsView: React.FC<Props> = ({
                       aria-labelledby="settings-mono-font-label"
                       aria-label={t('settings.mono_font_title')}
                       data-testid="appearance-mono-font"
-                      value={appearance.monoFont}
+                      value={effectiveMonoFont}
                       onChange={(e) => onUpdateAppearance({ monoFont: e.target.value })}
                     >
-                      <NativeSelectOption value={MONO_FONT_DEFAULT}>
-                        {t('settings.font_mono_system')}
-                      </NativeSelectOption>
-                      {MONO_FONT_PRESETS.map((font) => (
+                      {availableMonoFonts.map((font) => (
                         <NativeSelectOption key={font} value={font}>
-                          {font}
+                          {font === MONO_FONT_DEFAULT ? t('settings.font_mono_system') : font}
                         </NativeSelectOption>
                       ))}
                     </NativeSelect>

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const WCAG_AA_NORMAL_TEXT_RATIO = 4.5;
-const ACCENT_PRESETS = ['blue', 'purple', 'orange', 'teal', 'pink', 'green'] as const;
+const ACCENT_PRESETS = ['green', 'blue', 'purple', 'orange', 'teal', 'pink'] as const;
 
 type LinearRgb = readonly [number, number, number];
 type TokenMap = Record<string, string>;
@@ -212,23 +212,29 @@ test('dark-mode semantic foreground/background tokens meet WCAG 2.2 AA 4.5:1 con
   }
 });
 
-test('all six accent presets meet WCAG 2.2 AA 4.5:1 contrast in both light and dark modes', () => {
+test('default root and all six accent presets meet WCAG 2.2 AA 4.5:1 contrast in both light and dark modes', () => {
   for (const mode of ['light', 'dark'] as const) {
     const baseTokens = mode === 'light' ? LIGHT_TOKENS : DARK_TOKENS;
+    const defaultTokens = { ...baseTokens };
+    assertContrast(
+      `${mode}[default] --primary-foreground on --primary`,
+      resolveTokenValue(defaultTokens, '--primary-foreground'),
+      resolveTokenValue(defaultTokens, '--primary')
+    );
+    assertContrast(
+      `${mode}[default] --primary on --background`,
+      resolveTokenValue(defaultTokens, '--primary'),
+      resolveTokenValue(defaultTokens, '--background')
+    );
 
     for (const preset of ACCENT_PRESETS) {
-      const presetTokens =
-        preset === 'blue'
-          ? baseTokens
-          : {
-              ...baseTokens,
-              ...parseBlockTokens(
-                STYLES_CSS,
-                mode === 'light'
-                  ? `:root[data-accent='${preset}']`
-                  : `.dark[data-accent='${preset}']`
-              ),
-            };
+      const presetTokens = {
+        ...baseTokens,
+        ...parseBlockTokens(
+          STYLES_CSS,
+          mode === 'light' ? `:root[data-accent='${preset}']` : `.dark[data-accent='${preset}']`
+        ),
+      };
 
       const primary = resolveTokenValue(presetTokens, '--primary');
       const primaryFg = resolveTokenValue(presetTokens, '--primary-foreground');
@@ -252,7 +258,7 @@ test('all six accent presets meet WCAG 2.2 AA 4.5:1 contrast in both light and d
   }
 });
 
-test('recalibrated light-mode orange, teal, and green accents stay within the sRGB gamut', () => {
+test('recalibrated light-mode orange, teal, and light/dark green accents stay within the sRGB gamut', () => {
   for (const preset of ['orange', 'teal', 'green'] as const) {
     const tokens = {
       ...LIGHT_TOKENS,
@@ -264,4 +270,13 @@ test('recalibrated light-mode orange, teal, and green accents stay within the sR
       resolveTokenValue(tokens, '--sidebar-primary')
     );
   }
+  const darkGreen = {
+    ...DARK_TOKENS,
+    ...parseBlockTokens(STYLES_CSS, `.dark[data-accent='green']`),
+  };
+  assertInSrgbGamut('dark[green] --primary', resolveTokenValue(darkGreen, '--primary'));
+  assertInSrgbGamut(
+    'dark[green] --sidebar-primary',
+    resolveTokenValue(darkGreen, '--sidebar-primary')
+  );
 });

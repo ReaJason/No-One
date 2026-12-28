@@ -1,6 +1,7 @@
 export const APPEARANCE_STORAGE_KEY = 'noone-appearance-settings';
+const APPEARANCE_SCHEMA_VERSION = 2;
 
-export type AccentPresetId = 'blue' | 'purple' | 'orange' | 'teal' | 'pink' | 'green';
+export type AccentPresetId = 'green' | 'blue' | 'purple' | 'orange' | 'teal' | 'pink';
 export type CustomHexColor = `#${string}`;
 export type AccentColorId = AccentPresetId | CustomHexColor;
 
@@ -12,12 +13,12 @@ export interface AccentOption {
 }
 
 export const ACCENT_OPTIONS: readonly AccentOption[] = [
+  { id: 'green', swatch: '#1F9D63', previewLight: '#18754b', previewDark: '#48be83' },
   { id: 'blue', swatch: '#0D6EFD', previewLight: '#0284c7', previewDark: '#5aa7f8' },
   { id: 'purple', swatch: '#8C6EF5', previewLight: '#7c3aed', previewDark: '#a78bfa' },
   { id: 'orange', swatch: '#F58228', previewLight: '#ea580c', previewDark: '#fb923c' },
   { id: 'teal', swatch: '#14B4A5', previewLight: '#0d9488', previewDark: '#2dd4bf' },
   { id: 'pink', swatch: '#EC408C', previewLight: '#db2777', previewDark: '#f472b6' },
-  { id: 'green', swatch: '#28AA5A', previewLight: '#16a34a', previewDark: '#4ade80' },
 ] as const;
 
 // Harmonized 13x5 palette (4 chromatic tone rows + 1 neutral grey row, inspired by yetone/magpie).
@@ -48,29 +49,32 @@ export const CUSTOM_COLOR_PALETTE: readonly CustomHexColor[] = [
   ...PALETTE_HUES.map((_, idx) => hslToHex(0, 0, 96 - (idx * 88) / (PALETTE_COLUMNS - 1))),
 ];
 
-export const INTERFACE_FONT_DEFAULT = 'system';
+export const INTERFACE_FONT_SYSTEM = 'system';
+export const INTERFACE_FONT_DEFAULT = 'IBM Plex Sans';
 export const MONO_FONT_DEFAULT = 'system';
 
 export const INTERFACE_FONT_PRESETS = [
   'IBM Plex Sans',
-  'Inter',
-  'SF Pro Text',
   'PingFang SC',
   'Helvetica Neue',
   'Segoe UI',
+  'Microsoft YaHei UI',
+  'Inter',
   'Roboto',
   'Noto Sans',
+  'DejaVu Sans',
 ] as const;
 
 export const MONO_FONT_PRESETS = [
-  'SF Mono',
   'Menlo',
+  'Monaco',
   'JetBrains Mono',
   'Fira Code',
   'Cascadia Code',
-  'Monaco',
   'Consolas',
   'Source Code Pro',
+  'DejaVu Sans Mono',
+  'Liberation Mono',
 ] as const;
 
 // Discrete page-zoom steps (inspired by yetone/magpie) so text, icons, and controls scale together cleanly.
@@ -91,7 +95,7 @@ export interface AppearanceSettings {
 }
 
 export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
-  accent: 'blue',
+  accent: 'green',
   interfaceFont: INTERFACE_FONT_DEFAULT,
   monoFont: MONO_FONT_DEFAULT,
   textSize: TEXT_SIZE_DEFAULT,
@@ -310,17 +314,137 @@ export function isDefaultAppearanceSettings(settings: AppearanceSettings): boole
   );
 }
 
-const UI_FONT_FALLBACK =
-  '\'IBM Plex Sans Fallback\', -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif';
+export const SYSTEM_UI_FONT_STACK =
+  'system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Segoe UI", "Noto Sans CJK SC", sans-serif';
+
+export type LocalFontProbe = (font: string) => boolean;
+
+const BUILTIN_ALWAYS_AVAILABLE_FONTS = new Set<string>([
+  INTERFACE_FONT_DEFAULT,
+  INTERFACE_FONT_SYSTEM,
+  MONO_FONT_DEFAULT,
+]);
+
+const FONT_PROBE_BASES = ['monospace', 'sans-serif', 'serif'] as const;
+const FONT_PROBE_SAMPLES = ['mmmmmmmmmmlli10OQWMg@#$%&', '永国中文字体测宽'] as const;
+const fontAvailabilityCache = new Map<string, boolean>();
+
+function probeDomFonts(candidates: readonly string[]): Map<string, boolean> {
+  const results = new Map<string, boolean>();
+  const uncached: string[] = [];
+
+  for (const font of candidates) {
+    if (BUILTIN_ALWAYS_AVAILABLE_FONTS.has(font)) {
+      results.set(font, true);
+      continue;
+    }
+    const cached = fontAvailabilityCache.get(font);
+    if (cached !== undefined) {
+      results.set(font, cached);
+      continue;
+    }
+    uncached.push(font);
+  }
+
+  if (uncached.length === 0) {
+    return results;
+  }
+
+  if (typeof document === 'undefined' || !document.body) {
+    for (const font of uncached) {
+      results.set(font, true);
+    }
+    return results;
+  }
+
+  // Use DOM layout metrics rather than Canvas 2D measureText because WebKit
+  // blocks user-installed local fonts on canvas while rendering them in DOM.
+  const probe = document.createElement('span');
+  probe.setAttribute('aria-hidden', 'true');
+  probe.style.cssText =
+    'position:fixed;top:-9999px;left:-9999px;visibility:hidden;pointer-events:none;' +
+    'font-size:72px;font-style:normal;font-weight:400;font-variant:normal;' +
+    'letter-spacing:normal;line-height:normal;white-space:nowrap;margin:0;padding:0;border:0;';
+  document.body.appendChild(probe);
+
+  try {
+    const baseMetrics = FONT_PROBE_BASES.map((base) => {
+      probe.style.fontFamily = base;
+      return FONT_PROBE_SAMPLES.map((sample) => {
+        probe.textContent = sample;
+        const rect = probe.getBoundingClientRect();
+        return [rect.width, rect.height] as const;
+      });
+    });
+
+    for (const font of uncached) {
+      let available = false;
+      for (let bIdx = 0; bIdx < FONT_PROBE_BASES.length && !available; bIdx++) {
+        probe.style.fontFamily = `"${font}", ${FONT_PROBE_BASES[bIdx]}`;
+        for (let sIdx = 0; sIdx < FONT_PROBE_SAMPLES.length; sIdx++) {
+          probe.textContent = FONT_PROBE_SAMPLES[sIdx];
+          const rect = probe.getBoundingClientRect();
+          const [baseW, baseH] = baseMetrics[bIdx][sIdx];
+          if (Math.abs(rect.width - baseW) > 0.1 || Math.abs(rect.height - baseH) > 0.1) {
+            available = true;
+            break;
+          }
+        }
+      }
+      fontAvailabilityCache.set(font, available);
+      results.set(font, available);
+    }
+  } finally {
+    probe.remove();
+  }
+
+  return results;
+}
+
+export function getAvailableInterfaceFonts(probe?: LocalFontProbe): string[] {
+  const localPresets = INTERFACE_FONT_PRESETS.filter((font) => font !== INTERFACE_FONT_DEFAULT);
+  if (probe) {
+    return [
+      INTERFACE_FONT_DEFAULT,
+      INTERFACE_FONT_SYSTEM,
+      ...localPresets.filter((font) => probe(font)),
+    ];
+  }
+  const availability = probeDomFonts(localPresets);
+  return [
+    INTERFACE_FONT_DEFAULT,
+    INTERFACE_FONT_SYSTEM,
+    ...localPresets.filter((font) => availability.get(font) === true),
+  ];
+}
+
+export function getAvailableMonoFonts(probe?: LocalFontProbe): string[] {
+  if (probe) {
+    return [MONO_FONT_DEFAULT, ...MONO_FONT_PRESETS.filter((font) => probe(font))];
+  }
+  const availability = probeDomFonts(MONO_FONT_PRESETS);
+  return [
+    MONO_FONT_DEFAULT,
+    ...MONO_FONT_PRESETS.filter((font) => availability.get(font) === true),
+  ];
+}
+
+export function resolveAvailableFont(
+  font: string,
+  availableFonts: readonly string[],
+  fallback: string
+): string {
+  return availableFonts.includes(font) ? font : fallback;
+}
 
 export function buildInterfaceFontStack(font: string): string | null {
   if (!font || font === INTERFACE_FONT_DEFAULT) {
     return null;
   }
-  if (font === 'IBM Plex Sans') {
-    return `'IBM Plex Sans Variable', 'IBM Plex Sans', ${UI_FONT_FALLBACK}`;
+  if (font === INTERFACE_FONT_SYSTEM) {
+    return SYSTEM_UI_FONT_STACK;
   }
-  return `"${font}", 'IBM Plex Sans Variable', ${UI_FONT_FALLBACK}`;
+  return `"${font}", ${SYSTEM_UI_FONT_STACK}`;
 }
 
 export function buildMonoFontStack(font: string): string | null {
@@ -330,14 +454,51 @@ export function buildMonoFontStack(font: string): string | null {
   return `"${font}", ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace`;
 }
 
+interface StoredAppearanceSettings extends Partial<AppearanceSettings> {
+  schemaVersion?: number;
+}
+
+export function parseStoredAppearanceSettings(raw: string | null): AppearanceSettings {
+  if (!raw) return { ...DEFAULT_APPEARANCE_SETTINGS };
+  try {
+    const parsed = JSON.parse(raw) as StoredAppearanceSettings;
+    if (!parsed || typeof parsed !== 'object') {
+      return { ...DEFAULT_APPEARANCE_SETTINGS };
+    }
+    const schemaVersion = typeof parsed.schemaVersion === 'number' ? parsed.schemaVersion : 1;
+    // Legacy v1 stored 'system' as the sentinel for the bundled IBM Plex Sans default.
+    const migrated: Partial<AppearanceSettings> =
+      schemaVersion < APPEARANCE_SCHEMA_VERSION && parsed.interfaceFont === INTERFACE_FONT_SYSTEM
+        ? { ...parsed, interfaceFont: INTERFACE_FONT_DEFAULT }
+        : parsed;
+    return normalizeAppearanceSettings(migrated);
+  } catch {
+    return { ...DEFAULT_APPEARANCE_SETTINGS };
+  }
+}
+
 export function loadAppearanceSettings(): AppearanceSettings {
   try {
     if (typeof localStorage === 'undefined') {
       return { ...DEFAULT_APPEARANCE_SETTINGS };
     }
-    const raw = localStorage.getItem(APPEARANCE_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_APPEARANCE_SETTINGS };
-    return normalizeAppearanceSettings(JSON.parse(raw) as Partial<AppearanceSettings>);
+    const normalized = parseStoredAppearanceSettings(localStorage.getItem(APPEARANCE_STORAGE_KEY));
+    if (typeof document !== 'undefined' && document.body) {
+      return {
+        ...normalized,
+        interfaceFont: resolveAvailableFont(
+          normalized.interfaceFont,
+          getAvailableInterfaceFonts(),
+          INTERFACE_FONT_DEFAULT
+        ),
+        monoFont: resolveAvailableFont(
+          normalized.monoFont,
+          getAvailableMonoFonts(),
+          MONO_FONT_DEFAULT
+        ),
+      };
+    }
+    return normalized;
   } catch {
     return { ...DEFAULT_APPEARANCE_SETTINGS };
   }
@@ -347,7 +508,11 @@ export function saveAppearanceSettings(settings: AppearanceSettings): Appearance
   const normalized = normalizeAppearanceSettings(settings);
   try {
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(normalized));
+      const payload: AppearanceSettings & { schemaVersion: number } = {
+        ...normalized,
+        schemaVersion: APPEARANCE_SCHEMA_VERSION,
+      };
+      localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(payload));
     }
   } catch {
     // ignore storage errors
