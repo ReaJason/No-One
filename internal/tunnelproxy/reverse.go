@@ -1,12 +1,13 @@
 package tunnelproxy
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -211,7 +212,9 @@ func (m *ReverseManager) ListStatus() []ReverseTunnelStatus {
 	for i, inst := range list {
 		out[i] = inst.status()
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	slices.SortFunc(out, func(a, b ReverseTunnelStatus) int {
+		return cmp.Compare(a.ID, b.ID)
+	})
 	return out
 }
 

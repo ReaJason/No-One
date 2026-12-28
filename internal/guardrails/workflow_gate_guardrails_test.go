@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -213,7 +213,7 @@ func TestWorkflowGateScriptsBehavior(t *testing.T) {
 				for k := range vals {
 					keys = append(keys, k)
 				}
-				sort.Strings(keys)
+				slices.Sort(keys)
 				env := append([]string(nil), os.Environ()...)
 				for _, k := range keys {
 					env = append(env, fmt.Sprintf("%s=%s", k, vals[k]))
