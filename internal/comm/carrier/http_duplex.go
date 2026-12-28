@@ -367,8 +367,7 @@ func (c *HTTPDuplexCarrier) dialOnce(ctx context.Context) (*DialedStream, bool, 
 		return nil, false, err
 	}
 
-	transport.wg.Add(1)
-	go transport.uplinkLoop()
+	transport.wg.Go(transport.uplinkLoop)
 
 	return &DialedStream{
 		Transport:      transport,
@@ -1048,7 +1047,6 @@ func (t *httpDuplexTransport) releaseBatchSeq(seq uint64) {
 }
 
 func (t *httpDuplexTransport) uplinkLoop() {
-	defer t.wg.Done()
 	defer t.drainQueuedFailure(io.ErrClosedPipe)
 
 	sem := make(chan struct{}, t.concurrency)

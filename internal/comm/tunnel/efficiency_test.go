@@ -51,8 +51,9 @@ func startWireCountingProxy(t testing.TB, targetAddr string) *wireCountingProxy 
 				return
 			}
 			p.acceptedCon.Add(1)
-			p.wg.Add(1)
-			go p.handleConn(clientConn)
+			p.wg.Go(func() {
+				p.handleConn(clientConn)
+			})
 		}
 	})
 	t.Cleanup(func() {
@@ -98,7 +99,6 @@ func (p *wireCountingProxy) Snapshot() metricSnapshot {
 }
 
 func (p *wireCountingProxy) handleConn(clientConn net.Conn) {
-	defer p.wg.Done()
 	p.mu.Lock()
 	p.conns[clientConn] = struct{}{}
 	p.mu.Unlock()

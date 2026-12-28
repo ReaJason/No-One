@@ -210,11 +210,7 @@ func (h *hopState) triggerEvictIdle() {
 	}
 	var wg sync.WaitGroup
 	for _, fn := range cbs {
-		wg.Add(1)
-		go func(f func()) {
-			defer wg.Done()
-			f()
-		}(fn)
+		wg.Go(fn)
 	}
 	wg.Wait()
 }

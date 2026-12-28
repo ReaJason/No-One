@@ -385,17 +385,15 @@ func TestConcurrentPluginCacheMergePreservesStagedEntries(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	for _, pid := range []string{"plugin.a", "plugin.b"} {
-		wg.Add(1)
-		go func(id string) {
-			defer wg.Done()
+		wg.Go(func() {
 			_, execErr := svc.ExecSitePlugin(ctx, AdminActor(), site.ID, ExecSitePluginInput{
-				PluginID:      id,
+				PluginID:      pid,
 				PluginVer:     "1.0.0",
 				PayloadBase64: payloadB64,
 				Cache:         true,
 			})
 			errs <- execErr
-		}(pid)
+		})
 	}
 
 	select {

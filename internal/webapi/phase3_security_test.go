@@ -273,9 +273,7 @@ func TestPhase3Security_PTYAuthOriginArchivedAndConcurrentRace(t *testing.T) {
 
 	var wg sync.WaitGroup
 	for i := range 8 {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
+		wg.Go(func() {
 			for j := range 10 {
 				msg, _ := json.Marshal(cmdexec.PTYMessage{
 					Type:    "input",
@@ -284,12 +282,12 @@ func TestPhase3Security_PTYAuthOriginArchivedAndConcurrentRace(t *testing.T) {
 				_ = conn.Write(ctx, websocket.MessageText, msg)
 				rsz, _ := json.Marshal(cmdexec.PTYMessage{
 					Type: "resize",
-					Cols: uint16(80 + idx + j),
+					Cols: uint16(80 + i + j),
 					Rows: uint16(24 + j),
 				})
 				_ = conn.Write(ctx, websocket.MessageText, rsz)
 			}
-		}(i)
+		})
 	}
 	wg.Go(func() {
 		for k := range 5 {

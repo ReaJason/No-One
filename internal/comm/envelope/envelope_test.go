@@ -316,16 +316,14 @@ func TestReplayCacheRingEvictionAndConcurrency(t *testing.T) {
 	rc2 := NewReplayCache()
 	var wg sync.WaitGroup
 	for g := range 8 {
-		wg.Add(1)
-		go func(id byte) {
-			defer wg.Done()
+		wg.Go(func() {
 			for i := range 64 {
 				var n [NonceSize]byte
-				n[0] = id
+				n[0] = byte(g)
 				n[1] = byte(i)
 				_ = rc2.CheckAndRecord(n)
 			}
-		}(byte(g))
+		})
 	}
 	wg.Wait()
 }

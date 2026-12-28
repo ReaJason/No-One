@@ -400,8 +400,9 @@ func (m *Manager) dispatchSiteLocked(siteID string) {
 		doneCh := make(chan struct{})
 		m.initEntryForDispatchLocked(next, cancel, doneCh, hostdeps.NowRFC3339())
 		m.runningBySite[siteID]++
-		m.wg.Add(1)
-		go m.runEntry(ctx, next, doneCh)
+		m.wg.Go(func() {
+			m.runEntry(ctx, next, doneCh)
+		})
 	}
 }
 

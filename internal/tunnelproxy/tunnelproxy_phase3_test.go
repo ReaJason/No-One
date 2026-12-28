@@ -706,9 +706,7 @@ func TestReverseManagerPersistentForwardAndStop(t *testing.T) {
 	remoteAddr := fmt.Sprintf("127.0.0.1:%d", st.BoundPort)
 	var wg sync.WaitGroup
 	for i := range 3 {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
+		wg.Go(func() {
 			c, err := net.DialTimeout("tcp", remoteAddr, 3*time.Second)
 			if err != nil {
 				t.Errorf("dial %s: %v", remoteAddr, err)
@@ -716,7 +714,7 @@ func TestReverseManagerPersistentForwardAndStop(t *testing.T) {
 			}
 			defer c.Close()
 			_ = c.SetDeadline(time.Now().Add(3 * time.Second))
-			msg := fmt.Sprintf("rev-msg-%d", idx)
+			msg := fmt.Sprintf("rev-msg-%d", i)
 			if _, err := c.Write([]byte(msg)); err != nil {
 				t.Errorf("write: %v", err)
 				return
@@ -728,7 +726,7 @@ func TestReverseManagerPersistentForwardAndStop(t *testing.T) {
 			if err != nil || string(got) != msg {
 				t.Errorf("read %q (err=%v), want %q", string(got), err, msg)
 			}
-		}(i)
+		})
 	}
 	wg.Wait()
 

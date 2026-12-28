@@ -2998,28 +2998,26 @@ public class ClassStreamCapture {
 	var wg sync.WaitGroup
 	concErrs := make(chan error, 2)
 	for i := range 2 {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			tagOut := fmt.Sprintf("conc-out-%d", idx)
-			tagErr := fmt.Sprintf("conc-err-%d", idx)
-			otherOut := fmt.Sprintf("conc-out-%d", 1-idx)
+		wg.Go(func() {
+			tagOut := fmt.Sprintf("conc-out-%d", i)
+			tagErr := fmt.Sprintf("conc-err-%d", i)
+			otherOut := fmt.Sprintf("conc-out-%d", 1-i)
 			env, rerr := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
 				Template: "body",
 				Body: fmt.Sprintf(`System.out.println("%s");
 Thread.sleep(60);
 System.err.println("%s");
-return "%d";`, tagOut, tagErr, idx),
+return "%d";`, tagOut, tagErr, i),
 			})
 			if rerr != nil || env == nil || env.Status != "ok" {
-				concErrs <- fmt.Errorf("worker %d failed: env=%+v err=%w", idx, env, rerr)
+				concErrs <- fmt.Errorf("worker %d failed: env=%+v err=%w", i, env, rerr)
 				return
 			}
 			rd, ok := env.Data.(app.JavaSnippetRunData)
 			if !ok || !strings.Contains(rd.Stdout, tagOut) || strings.Contains(rd.Stdout, otherOut) || !strings.Contains(rd.Stderr, tagErr) {
-				concErrs <- fmt.Errorf("worker %d stream isolation violated: %+v", idx, rd)
+				concErrs <- fmt.Errorf("worker %d stream isolation violated: %+v", i, rd)
 			}
-		}(i)
+		})
 	}
 	wg.Wait()
 	close(concErrs)
