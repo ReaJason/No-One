@@ -1,7 +1,6 @@
 package mcpserver_test
 
 import (
-	"context"
 	"encoding/json"
 	"go/ast"
 	"go/parser"
@@ -185,7 +184,7 @@ func TestToolRegistryIntegrity(t *testing.T) {
 }
 
 func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -488,7 +487,7 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 }
 
 func TestMCPTransportAuthAndAuditContract(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {

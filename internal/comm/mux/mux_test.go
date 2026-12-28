@@ -79,7 +79,7 @@ func newTestPairWithSuite(t *testing.T, suite envelope.CipherSuite, clientCfgMod
 
 func TestMuxWindowBackpressureLargeTransfer(t *testing.T) {
 	client, server := newTestPair(t, nil, nil)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
 	payload := bytes.Repeat([]byte("0123456789abcdef"), 65536) // 1 MiB
@@ -149,7 +149,7 @@ func TestMuxClockSkewOneHourTolerance(t *testing.T) {
 					}
 				},
 			)
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 
 			// StreamID=0 Unary RPC succeeds under +/- 1h skew
@@ -211,7 +211,7 @@ func TestMuxHelloPolicySyncAndStreamSlotIsolation(t *testing.T) {
 			}
 		},
 	)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	// 1. Exchange binary 29B MUX_HELLO
@@ -265,7 +265,7 @@ func TestMuxHelloPolicySyncAndStreamSlotIsolation(t *testing.T) {
 
 func TestMuxDrainingClosePreservesTailData(t *testing.T) {
 	client, server := newTestPair(t, nil, nil)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	tail := bytes.Repeat([]byte("TAIL-DATA-"), 10240) // 100 KiB
@@ -307,7 +307,7 @@ func TestMuxDrainingClosePreservesTailData(t *testing.T) {
 
 func TestMuxBlockedStreamDoesNotStarveSiblingStream(t *testing.T) {
 	client, server := newTestPair(t, nil, nil)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	s1, err := client.OpenStream(ctx, "slow", nil)
@@ -361,7 +361,7 @@ func TestMuxIdleTimeoutAndRevocation(t *testing.T) {
 	client, server := newTestPair(t, func(c *Config) {
 		c.IdleTimeout = 80 * time.Millisecond
 	}, nil)
-	ctx := context.Background()
+	ctx := t.Context()
 	st, err := client.OpenStream(ctx, "ping", nil)
 	if err != nil {
 		t.Fatalf("OpenStream: %v", err)
@@ -407,7 +407,7 @@ func TestMuxIdleTimeoutAndRevocation(t *testing.T) {
 
 func TestMuxResetPropagatesBinaryStructuredError(t *testing.T) {
 	client, server := newTestPair(t, nil, nil)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	cStream, err := client.OpenStream(ctx, "cmd.exec", nil)
 	if err != nil {
@@ -438,7 +438,7 @@ func TestMuxExchangeUnaryConcurrentAndIdleRefresh(t *testing.T) {
 		}
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	for round := range 3 {
@@ -482,7 +482,7 @@ func TestMuxExchangeUnaryConcurrentAndIdleRefresh(t *testing.T) {
 
 func TestMuxExpandReceiveWindowAllowsLargeInFlightWithoutBlockingRead(t *testing.T) {
 	client, server := newTestPair(t, nil, nil)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
 	payload := bytes.Repeat([]byte("0123456789abcdef"), 3*65536) // 3 MiB
@@ -523,7 +523,7 @@ func TestMuxExpandReceiveWindowAllowsLargeInFlightWithoutBlockingRead(t *testing
 
 func TestSessionTransportEOFDoesNotReportCleanStreamEOF(t *testing.T) {
 	client, server := newTestPair(t, nil, nil)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	var wg sync.WaitGroup

@@ -2,7 +2,6 @@ package webapi
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +20,7 @@ func TestPreviewAndScriptEndpointsReturn503WhenJavaGenUnavailable(t *testing.T) 
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:    "Java503Site",
 		Runtime: "java",
 	})

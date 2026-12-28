@@ -139,7 +139,7 @@ func newMCPDesktopConnectorFixture(t *testing.T, svc *app.Service, runtimeName, 
 		originalHandler.ServeHTTP(w, r)
 	})
 
-	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:     "mcp-desktop-" + runtimeName + "-" + strings.ReplaceAll(t.Name(), "/", "-"),
 		Runtime:  runtimeName,
 		Endpoint: fs.HTTPServer.URL,
@@ -149,7 +149,7 @@ func newMCPDesktopConnectorFixture(t *testing.T, svc *app.Service, runtimeName, 
 		t.Fatalf("CreateSite(%s): %v", runtimeName, err)
 	}
 	fixture.siteID = site.ID
-	if _, err := svc.CheckConnection(context.Background(), app.AdminActor(), site.ID); err != nil {
+	if _, err := svc.CheckConnection(t.Context(), app.AdminActor(), site.ID); err != nil {
 		t.Fatalf("CheckConnection(%s): %v", runtimeName, err)
 	}
 	fixture.requests.Store(0)
@@ -164,7 +164,7 @@ type desktopMCPEnv struct {
 
 func startTestMCPSession(t *testing.T, svc *app.Service) *mcp.ClientSession {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
 		t.Fatalf("RotateMCPKey: %v", err)
@@ -174,7 +174,7 @@ func startTestMCPSession(t *testing.T, svc *app.Service) *mcp.ClientSession {
 	if err != nil {
 		t.Fatalf("start MCP server: %v", err)
 	}
-	t.Cleanup(func() { _ = mcpSrv.Stop(context.Background()) })
+	t.Cleanup(func() { _ = mcpSrv.Stop(context.Background()) }) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 	return connectMCP(t, st.URL, issued.Token)
 }
 
@@ -182,7 +182,7 @@ func newDesktopMCPEnv(t *testing.T, runtimeName, osName, pathSep, version string
 	t.Helper()
 	svc := openTestApp(t)
 	fixture := newMCPDesktopConnectorFixture(t, svc, runtimeName, osName, pathSep, version)
-	if _, err := svc.SetMCPSitePermission(context.Background(), fixture.siteID, app.MCPSitePermissionInput{
+	if _, err := svc.SetMCPSitePermission(t.Context(), fixture.siteID, app.MCPSitePermissionInput{
 		Scopes:       []string{app.ScopePluginManage},
 		AllowedRoots: roots,
 	}); err != nil {
@@ -208,7 +208,7 @@ func TestDesktopScreenshotMCPRuntimeProjection(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.runtime, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			svc := openTestApp(t)
 			site, err := svc.CreateSite(ctx, app.CreateSiteInput{
 				Name:    "mcp-desktop-projection-" + tc.runtime,
@@ -281,7 +281,7 @@ func TestMCPCaptureDesktopDefaultInlineOffAndInlineImage(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			env := newDesktopMCPEnv(t, tc.runtime, tc.osName, tc.pathSep, tc.version, []string{tc.root})
 			pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
 			encoded := base64.StdEncoding.EncodeToString(pngBytes)
@@ -388,7 +388,7 @@ func TestMCPCaptureDesktopDefaultInlineOffAndInlineImage(t *testing.T) {
 }
 
 func TestMCPCaptureDesktopMaxInlineBytesZeroRejected(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	env := newDesktopMCPEnv(t, "java", "Linux", "/", "1.8.0_342", nil)
 	env.fixture.setResponse(map[string]string{
 		"ok":               "1",
@@ -467,7 +467,7 @@ func TestMCPDesktopScreenshotAllowedRootsRejectedBeforeDispatch(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			env := newDesktopMCPEnv(t, "java", "Linux", "/", "1.8.0_342", []string{root})
 			res, err := env.sess.CallTool(ctx, &mcp.CallToolParams{
 				Name:      tc.name,
@@ -501,7 +501,7 @@ func TestMCPExecPluginDesktopScreenshotSharedValidationPreflightAndToolkitBounda
 	const root = "/var/tmp/desktop-allowed"
 	const output = "/var/tmp/desktop-allowed/shot.png"
 	t.Run("invalid-max-inline", func(t *testing.T) {
-		ctx := context.Background()
+		ctx := t.Context()
 		env := newDesktopMCPEnv(t, "java", "Linux", "/", "1.8.0_342", []string{root})
 		res, err := env.sess.CallTool(ctx, &mcp.CallToolParams{
 			Name: "exec_plugin",
@@ -539,7 +539,7 @@ func TestMCPExecPluginDesktopScreenshotSharedValidationPreflightAndToolkitBounda
 	})
 
 	t.Run("unsupported-platform-preflight", func(t *testing.T) {
-		ctx := context.Background()
+		ctx := t.Context()
 		env := newDesktopMCPEnv(t, "dotnet", "Linux", "/", "8.0.0", []string{root})
 		res, err := env.sess.CallTool(ctx, &mcp.CallToolParams{
 			Name: "exec_plugin",
@@ -573,7 +573,7 @@ func TestMCPExecPluginDesktopScreenshotSharedValidationPreflightAndToolkitBounda
 	})
 
 	t.Run("toolkit-whitelist", func(t *testing.T) {
-		ctx := context.Background()
+		ctx := t.Context()
 		env := newDesktopMCPEnv(t, "java", "Linux", "/", "1.8.0_342", []string{root})
 		res, err := env.sess.CallTool(ctx, &mcp.CallToolParams{
 			Name: "run_target_toolkit",
@@ -640,7 +640,7 @@ func firstImageContent(res *mcp.CallToolResult) *mcp.ImageContent {
 
 func requireDeniedActivity(t *testing.T, svc *app.Service, siteID, action, resultCode, reasonCode string) {
 	t.Helper()
-	entries, err := svc.ListActivityFiltered(context.Background(), store.ActivityFilter{
+	entries, err := svc.ListActivityFiltered(t.Context(), store.ActivityFilter{
 		SiteID:   siteID,
 		Action:   action,
 		Decision: "deny",

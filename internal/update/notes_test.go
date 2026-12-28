@@ -1,7 +1,6 @@
 package update
 
 import (
-	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -164,7 +163,7 @@ func TestCheckAggregatesChannelNotesFeedAndStripsBoilerplate(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	res, err := Check(context.Background(), CheckOptions{
+	res, err := Check(t.Context(), CheckOptions{
 		CurrentVersion: "0.1.1-alpha.1",
 		Channel:        ChannelStable,
 		FeedOverride:   srv.URL,

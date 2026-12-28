@@ -361,7 +361,7 @@ public class RealInspectorServer extends ClassLoader {
 		t.Fatalf("compile RealInspectorServer failed: %v\n%s", err, string(out))
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cmd := exec.CommandContext(ctx, javaBin, "-cp", tmpDir, "RealInspectorServer", connClass, hex.EncodeToString(psk), tmpDir)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -466,7 +466,7 @@ func TestJavaInspectorRealJVM(t *testing.T) {
 			continue
 		}
 		t.Run(target.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			svc, err := app.Open(app.Options{WorkspaceDir: t.TempDir()})
 			if err != nil {
 				t.Fatalf("app.Open: %v", err)
@@ -1209,7 +1209,7 @@ func toStringValue(v any) string {
 }
 
 func TestJavaInspectorUnsupportedRuntime(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc, err := app.Open(app.Options{WorkspaceDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("app.Open: %v", err)

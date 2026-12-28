@@ -142,7 +142,7 @@ func newDesktopConnectorFixtureWithProfile(t *testing.T, svc *Service, runtimeNa
 		originalHandler.ServeHTTP(w, r)
 	})
 
-	site, err := svc.CreateSite(context.Background(), CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), CreateSiteInput{
 		Name:           "desktop-" + runtimeName + "-" + strings.ReplaceAll(t.Name(), "/", "-"),
 		Runtime:        runtimeName,
 		Endpoint:       fs.HTTPServer.URL,
@@ -153,7 +153,7 @@ func newDesktopConnectorFixtureWithProfile(t *testing.T, svc *Service, runtimeNa
 		t.Fatalf("CreateSite(%s): %v", runtimeName, err)
 	}
 	fixture.siteID = site.ID
-	if _, err := svc.CheckConnection(context.Background(), AdminActor(), site.ID); err != nil {
+	if _, err := svc.CheckConnection(t.Context(), AdminActor(), site.ID); err != nil {
 		t.Fatalf("CheckConnection(%s): %v", runtimeName, err)
 	}
 	fixture.requests.Store(0)
@@ -194,7 +194,7 @@ func TestListSitePluginsDesktopScreenshotSupportMatrix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := newTestService(t)
 			fixture := newDesktopConnectorFixture(t, svc, tc.runtime, tc.osName, tc.pathSep, tc.version)
-			resp, err := svc.ListSitePlugins(context.Background(), AdminActor(), fixture.siteID)
+			resp, err := svc.ListSitePlugins(t.Context(), AdminActor(), fixture.siteID)
 			if err != nil {
 				t.Fatalf("ListSitePlugins: %v", err)
 			}
@@ -235,7 +235,7 @@ func TestDesktopScreenshotPreflightRejectsUnsupportedTargetsWithoutDispatch(t *t
 		t.Run(tc.name, func(t *testing.T) {
 			svc := newTestService(t)
 			fixture := newDesktopConnectorFixture(t, svc, tc.runtime, tc.osName, tc.pathSep, tc.version)
-			_, err := svc.ExecSitePlugin(context.Background(), AdminActor(), fixture.siteID, ExecSitePluginInput{
+			_, err := svc.ExecSitePlugin(t.Context(), AdminActor(), fixture.siteID, ExecSitePluginInput{
 				BuiltinID: assets.PluginIDDesktopScreenshot,
 				Args:      map[string]string{"action": "probe"},
 			})
@@ -247,7 +247,7 @@ func TestDesktopScreenshotPreflightRejectsUnsupportedTargetsWithoutDispatch(t *t
 				t.Fatalf("rejected execution dispatched requests=%d execs=%d, want 0",
 					fixture.requests.Load(), fixture.execs.Load())
 			}
-			cache, err := svc.GetSitePluginsCache(context.Background(), fixture.siteID, 10)
+			cache, err := svc.GetSitePluginsCache(t.Context(), fixture.siteID, 10)
 			if err != nil {
 				t.Fatalf("GetSitePluginsCache: %v", err)
 			}
@@ -257,7 +257,7 @@ func TestDesktopScreenshotPreflightRejectsUnsupportedTargetsWithoutDispatch(t *t
 			if cache.History[0].HasResponse || !strings.Contains(cache.History[0].ErrorMessage, tc.wantCode) {
 				t.Fatalf("failure history = %+v", cache.History[0])
 			}
-			activities, err := svc.ListActivityFiltered(context.Background(), store.ActivityFilter{
+			activities, err := svc.ListActivityFiltered(t.Context(), store.ActivityFilter{
 				SiteID: fixture.siteID,
 				Action: "plugin.exec",
 				Limit:  10,
@@ -289,7 +289,7 @@ func TestDesktopScreenshotAllowedRootsRejectedBeforeDispatchAndAudited(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			fixture.requests.Store(0)
 			fixture.execs.Store(0)
-			_, err := svc.ExecSitePlugin(context.Background(), AdminActor(), fixture.siteID, ExecSitePluginInput{
+			_, err := svc.ExecSitePlugin(t.Context(), AdminActor(), fixture.siteID, ExecSitePluginInput{
 				BuiltinID: assets.PluginIDDesktopScreenshot,
 				Args: map[string]string{
 					"action":        "capture",
@@ -306,7 +306,7 @@ func TestDesktopScreenshotAllowedRootsRejectedBeforeDispatchAndAudited(t *testin
 			if fixture.requests.Load() != 0 || fixture.execs.Load() != 0 {
 				t.Fatalf("rejected capture dispatched requests=%d execs=%d", fixture.requests.Load(), fixture.execs.Load())
 			}
-			activities, err := svc.ListActivityFiltered(context.Background(), store.ActivityFilter{
+			activities, err := svc.ListActivityFiltered(t.Context(), store.ActivityFilter{
 				SiteID: fixture.siteID,
 				Action: "plugin.exec",
 				Limit:  10,
@@ -350,7 +350,7 @@ func TestDesktopScreenshotNonBodyCarrierForcesInlineOff(t *testing.T) {
 		"image_base64":     pngBase64,
 	})
 
-	resp, err := svc.ExecSitePlugin(context.Background(), AdminActor(), fixture.siteID, ExecSitePluginInput{
+	resp, err := svc.ExecSitePlugin(t.Context(), AdminActor(), fixture.siteID, ExecSitePluginInput{
 		BuiltinID: assets.PluginIDDesktopScreenshot,
 		Args: map[string]string{
 			"action":      "capture",
@@ -370,7 +370,7 @@ func TestDesktopScreenshotNonBodyCarrierForcesInlineOff(t *testing.T) {
 		resp.Result["path"] != "/tmp/desktop.png" {
 		t.Fatalf("control-plane result = %+v", resp.Result)
 	}
-	cache, err := svc.GetSitePluginsCache(context.Background(), fixture.siteID, 10)
+	cache, err := svc.GetSitePluginsCache(t.Context(), fixture.siteID, 10)
 	if err != nil {
 		t.Fatalf("GetSitePluginsCache: %v", err)
 	}
@@ -386,7 +386,7 @@ func TestDesktopScreenshotNonBodyCarrierForcesInlineOff(t *testing.T) {
 func TestDesktopScreenshotHistoryResponseModes(t *testing.T) {
 	svc := newTestService(t)
 	fixture := newDesktopConnectorFixture(t, svc, "java", "Linux", "/", "1.8.0_342")
-	ctx := context.Background()
+	ctx := t.Context()
 
 	fixture.setResponse(map[string]string{
 		"ok":            "1",
@@ -566,7 +566,7 @@ func TestDesktopScreenshotLoadSitePluginPreflightRejectsWithoutDispatch(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			svc := newTestService(t)
 			fixture := newDesktopConnectorFixture(t, svc, tc.runtime, tc.osName, tc.pathSep, tc.version)
-			_, err := svc.LoadSitePlugin(context.Background(), AdminActor(), fixture.siteID, tc.input)
+			_, err := svc.LoadSitePlugin(t.Context(), AdminActor(), fixture.siteID, tc.input)
 			var target *desktopscreenshot.Error
 			if !errors.As(err, &target) || target.Code != tc.wantCode {
 				t.Fatalf("LoadSitePlugin error = %v, want %s", err, tc.wantCode)
@@ -574,7 +574,7 @@ func TestDesktopScreenshotLoadSitePluginPreflightRejectsWithoutDispatch(t *testi
 			if fixture.requests.Load() != 0 {
 				t.Fatalf("rejected LoadSitePlugin dispatched %d requests, want 0", fixture.requests.Load())
 			}
-			activities, err := svc.ListActivityFiltered(context.Background(), store.ActivityFilter{
+			activities, err := svc.ListActivityFiltered(t.Context(), store.ActivityFilter{
 				SiteID: fixture.siteID,
 				Action: "plugin.load",
 				Limit:  10,

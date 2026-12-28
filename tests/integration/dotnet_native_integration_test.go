@@ -2,7 +2,6 @@ package integration_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"net/http"
@@ -146,7 +145,7 @@ func TestDotNetNativeEndToEndIntegration(t *testing.T) {
 		t.Skip("skipping real .NET native helper integration in short mode")
 	}
 	hostOS, hostArch, hostBits := integrationNativeTriple(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	imds := startIntegrationIMDSFixture(t)
 	psk := bytes.Repeat([]byte{0x83}, 32)
 	host := startLocalDotNet8AuditIntegrationHost(t, psk, imds.URL)

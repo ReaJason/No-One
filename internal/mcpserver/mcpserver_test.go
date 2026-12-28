@@ -89,7 +89,7 @@ func connectMCP(t *testing.T, url, token string) *mcp.ClientSession {
 			},
 		},
 	}
-	sess, err := c.Connect(context.Background(), tr, nil)
+	sess, err := c.Connect(t.Context(), tr, nil)
 	if err != nil {
 		t.Fatalf("mcp connect: %v", err)
 	}
@@ -98,7 +98,7 @@ func connectMCP(t *testing.T, url, token string) *mcp.ClientSession {
 }
 
 func TestSinglePlatformKeyAndSitePluginAuthorization(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	mcpSrv := mcpserver.New(svc)
 	st, err := mcpSrv.Start("127.0.0.1:0")
@@ -410,7 +410,7 @@ func TestSinglePlatformKeyAndSitePluginAuthorization(t *testing.T) {
 }
 
 func TestMCPTrafficGateClosedLoop(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	mcpSrv := mcpserver.New(svc)
 	st, err := mcpSrv.Start("127.0.0.1:0")
@@ -534,7 +534,7 @@ func TestMCPTrafficGateClosedLoop(t *testing.T) {
 }
 
 func TestMCPTrafficProfileLifecycleAndDownloadScript(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	mcpSrv := mcpserver.New(svc)
 	st, err := mcpSrv.Start("127.0.0.1:0")
@@ -737,7 +737,7 @@ s.listen(0, '127.0.0.1', () => process.stdout.write('READY:' + s.address().port 
 }
 
 func TestMCPFileUploadAndDownloadBoundaries(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	mcpSrv := mcpserver.New(svc)
 	st, err := mcpSrv.Start("127.0.0.1:0")
@@ -952,7 +952,7 @@ func TestMCPFileUploadAndDownloadBoundaries(t *testing.T) {
 }
 
 func TestMCPDynamicToolPruningBySiteCapabilities(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -1142,7 +1142,7 @@ func TestMCPDynamicToolPruningBySiteCapabilities(t *testing.T) {
 }
 
 func TestMCPServerStopForcesCloseOnTimeoutAndAllowsRestart(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	mcpSrv := mcpserver.New(svc)
 
@@ -1174,7 +1174,7 @@ func TestMCPServerStopForcesCloseOnTimeoutAndAllowsRestart(t *testing.T) {
 }
 
 func TestMCPMultiHopProxyAuthorizationAndDotNetDownloadScript(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 
 	issued, err := svc.RotateMCPKey(ctx)
@@ -1377,7 +1377,7 @@ func TestMCPMultiHopProxyAuthorizationAndDotNetDownloadScript(t *testing.T) {
 }
 
 func TestMCPConnectSiteDiagReadGate(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -1614,7 +1614,7 @@ func TestMCPConnectSiteDiagReadGate(t *testing.T) {
 }
 
 func TestMCPNetworkToolsProxyChainPermission(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {

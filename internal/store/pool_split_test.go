@@ -62,7 +62,7 @@ func TestReadWritePoolConfiguration(t *testing.T) {
 
 	for _, memPath := range []string{":memory:", "file::memory:"} {
 		t.Run("in-memory "+memPath+" aliases readDB to db", func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			s, err := Open(memPath)
 			if err != nil {
 				t.Fatalf("Open(%q): %v", memPath, err)
@@ -95,7 +95,7 @@ func TestReadWritePoolConfiguration(t *testing.T) {
 }
 
 func TestConcurrentReadsDuringActiveWriteTransaction(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "concurrent-reads.db")
 	s, err := Open(dbPath)
 	if err != nil {
@@ -323,7 +323,7 @@ func TestConcurrentReadsDuringActiveWriteTransaction(t *testing.T) {
 }
 
 func TestVacuumIntoConcurrentlyWithReadsAndWrites(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "vacuum-concurrent.db")
 	s, err := Open(dbPath)
@@ -478,7 +478,7 @@ func TestSQLiteFileURISpecialCharacters(t *testing.T) {
 		})
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	dirName := "ws#1?q%20 space"
 	dbName := "noone#test?1%25.db"
 	exportName := "export#1?q%25.db"
@@ -529,7 +529,7 @@ func TestSQLiteFileURISpecialCharacters(t *testing.T) {
 
 func BenchmarkConcurrentReadsDuringWrites(b *testing.B) {
 	runCase := func(b *testing.B, singlePool bool) {
-		ctx := context.Background()
+		ctx := b.Context()
 		dbPath := filepath.Join(b.TempDir(), "bench.db")
 		s, err := Open(dbPath)
 		if err != nil {

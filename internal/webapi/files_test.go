@@ -367,7 +367,7 @@ func TestFileArchivePackEndpointIntegration(t *testing.T) {
 		}
 	})
 
-	javaSite, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	javaSite, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:     "Archive-Java-Site",
 		Runtime:  "java",
 		Endpoint: ts.URL,
@@ -376,7 +376,7 @@ func TestFileArchivePackEndpointIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSite java: %v", err)
 	}
-	phpSite, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	phpSite, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:     "Archive-PHP-Site",
 		Runtime:  "php",
 		Endpoint: ts.URL,
@@ -385,7 +385,7 @@ func TestFileArchivePackEndpointIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSite php: %v", err)
 	}
-	aspSite, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	aspSite, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:     "Archive-ASP-Site",
 		Runtime:  "asp",
 		Endpoint: ts.URL,
@@ -454,7 +454,7 @@ func TestFileArchivePackEndpointIntegration(t *testing.T) {
 	}
 
 	// archive.pack from File Manager must NOT record into site_plugin_history
-	pluginCache, err := svc.GetSitePluginsCache(context.Background(), javaSite.ID, 50)
+	pluginCache, err := svc.GetSitePluginsCache(t.Context(), javaSite.ID, 50)
 	if err != nil {
 		t.Fatalf("GetSitePluginsCache: %v", err)
 	}
@@ -624,7 +624,7 @@ func TestFileCopyAndArchiveListExtractEndpointsIntegration(t *testing.T) {
 		return map[string]any{"status": "error", "error": "unexpected_call"}
 	})
 
-	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:     "Copy-Archive-Site",
 		Runtime:  "java",
 		Endpoint: ts.URL,

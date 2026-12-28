@@ -90,7 +90,7 @@ func TestConcurrentGroupMovesPreventCycles(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	grpA, err := svc.CreateSiteGroup(ctx, CreateSiteGroupInput{Name: "Group A"})
 	if err != nil {
 		t.Fatalf("CreateSiteGroup A: %v", err)
@@ -155,7 +155,7 @@ func TestSiteGroupParentValidationAndDepthBoundaries(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	mustCreate := func(name string, parentID *string) *store.SiteGroup {
 		t.Helper()
 		g, createErr := svc.CreateSiteGroup(ctx, CreateSiteGroupInput{Name: name, ParentID: parentID})
@@ -269,7 +269,7 @@ func TestCollectionRunDeduplicationCrashRecoveryAndLiveDBExportGuard(t *testing.
 		t.Fatalf("Open: %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	site, err := svc.CreateSite(ctx, CreateSiteInput{
 		Name:     "Lifecycle-Site",
 		Runtime:  "nodejs",
@@ -333,7 +333,7 @@ func TestConcurrentPluginCacheMergePreservesStagedEntries(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	psk := bytes.Repeat([]byte{0x37}, 32)
 	bothInFlight := make(chan struct{})
 	release := make(chan struct{})

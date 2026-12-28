@@ -208,7 +208,7 @@ func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
 	requireJavaGenRuntime(t)
 	env := newTestEnv(t)
 	svc, mcpSrv, ts, token := env.svc, env.mcpSrv, env.ts, env.token
-	reqCtx := context.Background()
+	reqCtx := t.Context()
 
 	stStatus, _, stBody := getJSONWebAPI(t, reqCtx, ts.URL+"/api/javagen/status", token)
 	if stStatus != http.StatusOK {
@@ -384,13 +384,13 @@ func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
 		t.Fatalf("POST /api/sites/{id}/rotate-key = %d", rotStatus)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	mcpStatus, err := mcpSrv.Start("127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("mcpSrv.Start: %v", err)
 	}
-	defer func() { _ = mcpSrv.Stop(context.Background()) }()
+	defer func() { _ = mcpSrv.Stop(t.Context()) }()
 
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -450,7 +450,7 @@ func TestCustomQueryParamsTransport(t *testing.T) {
 		t.Fatalf("NewUnaryHTTPCarrier: %v", err)
 	}
 
-	if _, err := tr.Exchange(context.Background(), []byte("hello")); err != nil {
+	if _, err := tr.Exchange(t.Context(), []byte("hello")); err != nil {
 		t.Fatalf("Exchange: %v", err)
 	}
 	if gotHeader != "hdr-val" {
@@ -462,7 +462,7 @@ func TestCustomQueryParamsTransport(t *testing.T) {
 }
 
 func TestRotateSiteKeyWithOptionsFailurePreservesPSK(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	env := newTestEnv(t)
 
 	const oldPSKHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -577,7 +577,7 @@ func TestRotateSiteKeyWithOptionsFailurePreservesPSK(t *testing.T) {
 }
 
 func TestCustomQueryParamsDraftAndSiteCRUDPersistence(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	env := newTestEnv(t)
 
 	const draftPSKHex = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
@@ -828,7 +828,7 @@ func TestCustomQueryParamsSpecialCharsJavaURLDecoderInterop(t *testing.T) {
 				t.Fatalf("NewUnaryHTTPCarrier: %v", err)
 			}
 
-			if _, err := tr.Exchange(context.Background(), []byte("hello")); err != nil {
+			if _, err := tr.Exchange(t.Context(), []byte("hello")); err != nil {
 				t.Fatalf("Exchange: %v", err)
 			}
 
@@ -926,14 +926,14 @@ func TestMCPDownloadUpdateAndConnectSiteFlow(t *testing.T) {
 	requireJavaGenRuntime(t)
 	env := newTestEnv(t)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
 	mcpStatus, err := env.mcpSrv.Start("127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("mcpSrv.Start: %v", err)
 	}
-	defer func() { _ = env.mcpSrv.Stop(context.Background()) }()
+	defer func() { _ = env.mcpSrv.Stop(t.Context()) }()
 
 	issued, err := env.svc.RotateMCPKey(ctx)
 	if err != nil {

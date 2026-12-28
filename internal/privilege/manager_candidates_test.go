@@ -143,7 +143,7 @@ func TestUnsupportedLinuxPrivilegeViewZeroesDiagnosticBuild(t *testing.T) {
 			WindowsBuild: 58,
 		},
 	}, nil)
-	view, err := manager.Status(context.Background(), "site-linux")
+	view, err := manager.Status(t.Context(), "site-linux")
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}

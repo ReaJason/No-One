@@ -280,7 +280,7 @@ public class InstrumentTestServer extends ClassLoader {
 	}
 	jvmArgs = append(jvmArgs, "-cp", tmpDir, "InstrumentTestServer", connClass, hex.EncodeToString(psk))
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cmd := exec.CommandContext(ctx, javaBin, jvmArgs...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -407,7 +407,7 @@ func TestJavaExecInstrumentAttachJPMSTransformerAndHotSwapRealJVM(t *testing.T) 
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	site, err := svc.CreateSite(ctx, CreateSiteInput{
 		Name:             "Instrument-Attach-JDK17",
 		Runtime:          "java",
@@ -719,7 +719,7 @@ func TestJavaExecInstrumentJVMTIJNAFallbackAndHotSwapRealJVM(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	site, err := svc.CreateSite(ctx, CreateSiteInput{
 		Name:             "Instrument-JVMTI-JDK17",
 		Runtime:          "java",
@@ -1099,7 +1099,7 @@ func TestJavaCodeExecJarHostServiceLoaderSPIAndSecurityManagerRealJVM(t *testing
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	site, err := svc.CreateSite(ctx, CreateSiteInput{
 		Name:             "JAR-SPI-JDK17",
 		Runtime:          "java",

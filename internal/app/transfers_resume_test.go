@@ -24,7 +24,7 @@ func TestAsyncTransferResumeFromFailedChunkRestartAndAutoRetry(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	site, err := svc.CreateSite(ctx, CreateSiteInput{Name: "ResumeTransferSite", Runtime: "nodejs"})
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)

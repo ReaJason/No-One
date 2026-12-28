@@ -399,7 +399,7 @@ func startNginxProxySuite(t *testing.T, ctx context.Context) *nginxProxySuite {
 		t.Fatalf("create nginx docker network: %v", err)
 	}
 	t.Cleanup(func() {
-		cleanCtx, cancel := context.WithTimeout(context.Background(), javaMatrixExecTimeout)
+		cleanCtx, cancel := context.WithTimeout(context.Background(), javaMatrixExecTimeout) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 		defer cancel()
 		_ = network.Remove(cleanCtx)
 	})

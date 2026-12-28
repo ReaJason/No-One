@@ -143,7 +143,7 @@ func TestOpenTerminalPTYAutoStageHelperCachesAndRestagesOnBootChange(t *testing.
 
 	for _, tc := range runtimes {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			svc, err := app.Open(app.Options{WorkspaceDir: t.TempDir()})
 			if err != nil {
 				t.Fatalf("app.Open: %v", err)
@@ -309,7 +309,7 @@ func TestOpenTerminalPTYAutoStageHelperCachesAndRestagesOnBootChange(t *testing.
 }
 
 func TestOpenTerminalPTYAutoStageFailureIsNonFatal(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc, err := app.Open(app.Options{WorkspaceDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("app.Open: %v", err)
@@ -433,7 +433,7 @@ func TestOpenTerminalPTYAutoStageFailureIsNonFatal(t *testing.T) {
 }
 
 func TestOpenTerminalPTYRejectsMuxEngineWithoutPTYCapability(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
 	svc, err := app.Open(app.Options{WorkspaceDir: t.TempDir()})

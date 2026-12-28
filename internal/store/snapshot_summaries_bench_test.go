@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -11,7 +10,7 @@ import (
 
 func seedBenchmarkSnapshots(b *testing.B, siteCount, snapshotsPerSite int) (*Store, string) {
 	b.Helper()
-	ctx := context.Background()
+	ctx := b.Context()
 	dbPath := filepath.Join(b.TempDir(), "bench.db")
 	s, err := Open(dbPath)
 	if err != nil {
@@ -108,7 +107,7 @@ func seedBenchmarkSnapshots(b *testing.B, siteCount, snapshotsPerSite int) (*Sto
 }
 
 func BenchmarkGetAllSiteSnapshotStats(b *testing.B) {
-	ctx := context.Background()
+	ctx := b.Context()
 	s, _ := seedBenchmarkSnapshots(b, 50, 500)
 
 	b.ReportAllocs()
@@ -125,7 +124,7 @@ func BenchmarkGetAllSiteSnapshotStats(b *testing.B) {
 }
 
 func BenchmarkGetAllSiteSnapshotStatsFilteredByGroup(b *testing.B) {
-	ctx := context.Background()
+	ctx := b.Context()
 	s, groupID := seedBenchmarkSnapshots(b, 50, 500)
 	filter := SiteListFilter{GroupID: groupID, IncludeArchived: false}
 
@@ -143,7 +142,7 @@ func BenchmarkGetAllSiteSnapshotStatsFilteredByGroup(b *testing.B) {
 }
 
 func BenchmarkGetAllSiteLatestRunsFilteredByGroup(b *testing.B) {
-	ctx := context.Background()
+	ctx := b.Context()
 	s, groupID := seedBenchmarkSnapshots(b, 50, 500)
 	filter := SiteListFilter{GroupID: groupID, IncludeArchived: false}
 

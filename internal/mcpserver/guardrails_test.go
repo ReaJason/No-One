@@ -440,7 +440,7 @@ func pluginToolArgsForSite(siteID string) map[string]map[string]any {
 }
 
 func TestPluginToolAuthorizationMatrixAndArchivedSiteGuardrail(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -627,7 +627,7 @@ func assertToolErrorContains(t *testing.T, ctx context.Context, sess *mcp.Client
 }
 
 func TestMCPSitePayloadReturnsFullPlaintextGuardrail(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -739,7 +739,7 @@ func TestMCPSitePayloadReturnsFullPlaintextGuardrail(t *testing.T) {
 }
 
 func TestMCPLoopbackBindAndOriginGuardrail(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -877,7 +877,7 @@ func TestMCPLoopbackBindAndOriginGuardrail(t *testing.T) {
 }
 
 func TestMCPUnknownSiteDeniesUniformlyGuardrail(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -944,7 +944,7 @@ func TestMCPUnknownSiteDeniesUniformlyGuardrail(t *testing.T) {
 }
 
 func TestMCPAllowedRootsAndDownloadSaveAsBoundaries(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -1048,7 +1048,7 @@ func TestMCPAllowedRootsAndDownloadSaveAsBoundaries(t *testing.T) {
 }
 
 func TestMCPInspectProcessPortsReturnsVerbatimOutput(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -1149,7 +1149,7 @@ func TestMCPInspectProcessPortsReturnsVerbatimOutput(t *testing.T) {
 // MCP tools + projectedToolsForSite across its supported runtimes (unless explicitly
 // exempted as a desktop-only high-risk plugin such as cmd.exec).
 func TestBuiltinPluginsCoveredByMCPTools(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -1274,7 +1274,7 @@ func TestBuiltinPluginsCoveredByMCPTools(t *testing.T) {
 }
 
 func TestMCPSendHTTPRequestDefaultsExplicitTLSAndVerbatimOutput(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -1393,7 +1393,7 @@ func TestMCPSendHTTPRequestDefaultsExplicitTLSAndVerbatimOutput(t *testing.T) {
 }
 
 func TestArchivedSiteReadOnlyMetadataVsRemoteToolBoundary(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -1507,7 +1507,7 @@ func TestArchivedSiteReadOnlyMetadataVsRemoteToolBoundary(t *testing.T) {
 }
 
 func TestMCPDatabaseToolsCountReadOnlyAndAllowedRoots(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -1680,7 +1680,7 @@ func TestMCPDatabaseToolsCountReadOnlyAndAllowedRoots(t *testing.T) {
 }
 
 func TestReverseTunnelManageAuthorizationAndOpsecGuardrail(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -1858,7 +1858,7 @@ func TestReverseTunnelManageAuthorizationAndOpsecGuardrail(t *testing.T) {
 }
 
 func TestMCPLinuxPrivAuditProbeArgsForwarded(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {

@@ -161,7 +161,7 @@ public class RealNNEPServer extends ClassLoader {
 		t.Fatalf("compile RealNNEPServer failed: %v\n%s", err, string(out))
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cmd := exec.CommandContext(ctx, javaBin, "-cp", tmpDir, "RealNNEPServer", connClass, hex.EncodeToString(psk))
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -388,7 +388,7 @@ func TestJavaCodeExecRealJVMAndECJ(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
 		Name:             "RealJavaExec-17",
 		Runtime:          "java",
@@ -1143,7 +1143,7 @@ func TestJavaCodeExecPhases2To4RealJVM(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
 		Name:             "RealJavaExec-Phases234",
 		Runtime:          "java",
@@ -2100,7 +2100,7 @@ func TestJavaCodeExecWindowsNativeRealJVM(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
 		Name:             "RealJavaExec-WindowsNative",
 		Runtime:          "java",
@@ -2175,7 +2175,7 @@ func TestJavaCodeExecWindowsNativeRealJVM(t *testing.T) {
 }
 
 func TestJavaExecControlPlaneRemediation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc, err := app.Open(app.Options{WorkspaceDir: evalRealTempDir(t)})
 	if err != nil {
 		t.Fatalf("app.Open: %v", err)
@@ -2888,7 +2888,7 @@ func TestJavaSnippetStdoutStderrAndJNACallOnceRealJVM(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
 		Name:             "RealJavaExec-Stage3",
 		Runtime:          "java",
@@ -3355,7 +3355,7 @@ return "never";`,
 }
 
 func TestExecBuiltinBytecodeReusesResidentCodeExecHost(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc, err := app.Open(app.Options{WorkspaceDir: evalRealTempDir(t)})
 	if err != nil {
 		t.Fatalf("app.Open: %v", err)
@@ -3562,7 +3562,7 @@ func TestExecBuiltinBytecodeReusesResidentCodeExecHost(t *testing.T) {
 }
 
 func TestJavaExecHardeningJakartaUnloadAndScriptedPlugins(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wsDir := evalRealTempDir(t)
 	svc, err := app.Open(app.Options{WorkspaceDir: wsDir})
 	if err != nil {
@@ -4193,7 +4193,7 @@ func TestJavaExecHardeningJakartaUnloadAndScriptedPlugins(t *testing.T) {
 }
 
 func TestDatabasePoolLocatorAllowedRootsDistinction(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wsDir := evalRealTempDir(t)
 	svc, err := app.Open(app.Options{WorkspaceDir: wsDir})
 	if err != nil {

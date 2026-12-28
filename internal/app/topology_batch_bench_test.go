@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -12,7 +11,7 @@ import (
 
 func seedSitesForTopologyBench(tb testing.TB, svc *Service, count int) {
 	tb.Helper()
-	ctx := context.Background()
+	ctx := tb.Context()
 	prof := traffic.DefaultTrafficProfile()
 	if withHash, err := prof.WithHash(); err == nil {
 		prof = withHash
@@ -86,7 +85,7 @@ func makeShareLinksForBench(tb testing.TB, count int) []string {
 }
 
 func BenchmarkRebuildTopologySnapshotLocked_200Sites(b *testing.B) {
-	ctx := context.Background()
+	ctx := b.Context()
 	svc, err := Open(Options{WorkspaceDir: b.TempDir(), SkipLock: true})
 	if err != nil {
 		b.Fatalf("app.Open: %v", err)
@@ -105,7 +104,7 @@ func BenchmarkRebuildTopologySnapshotLocked_200Sites(b *testing.B) {
 }
 
 func BenchmarkImportSiteShare_50Into200Sites(b *testing.B) {
-	ctx := context.Background()
+	ctx := b.Context()
 	svc, err := Open(Options{WorkspaceDir: b.TempDir(), SkipLock: true})
 	if err != nil {
 		b.Fatalf("app.Open: %v", err)

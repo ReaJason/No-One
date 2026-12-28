@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,7 +11,7 @@ import (
 )
 
 func TestCredentialsPersistedPlaintextInSQLiteAndExport(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	ws := t.TempDir()
 	svc, err := Open(Options{WorkspaceDir: ws})
 	if err != nil {

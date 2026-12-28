@@ -506,7 +506,7 @@ func socks5ReadReply(t *testing.T, conn net.Conn) (rep byte, addr net.IP, port u
 
 func TestSOCKS5UDPAssociateRealLoopbackEchoAndFragDrop(t *testing.T) {
 	_, _, pm := setupLocalMuxTunnelProxy(t, "site-udp")
-	ctx := context.Background()
+	ctx := t.Context()
 
 	st, err := pm.Start(ctx, defaultProxyConfig("socks-udp", "site-udp", "127.0.0.1", 0))
 	if err != nil {
@@ -603,7 +603,7 @@ func TestSOCKS5UDPAssociateRealLoopbackEchoAndFragDrop(t *testing.T) {
 
 func TestSOCKS5BindTwoReplyAndBidirectionalRelay(t *testing.T) {
 	_, _, pm := setupLocalMuxTunnelProxy(t, "site-bind")
-	ctx := context.Background()
+	ctx := t.Context()
 
 	st, err := pm.Start(ctx, defaultProxyConfig("socks-bind", "site-bind", "127.0.0.1", 0))
 	if err != nil {
@@ -685,7 +685,7 @@ func TestReverseManagerPersistentForwardAndStop(t *testing.T) {
 		}
 	}()
 
-	ctx := context.Background()
+	ctx := t.Context()
 	st, err := rm.Start(ctx, tunnelproxy.ReverseTunnelConfig{
 		ID:              "rev-echo",
 		SiteID:          "site-rev",
@@ -751,7 +751,7 @@ func TestReverseManagerPersistentForwardAndStop(t *testing.T) {
 
 func TestSOCKS5BindClientEarlyCloseBeforeAccept(t *testing.T) {
 	_, _, pm := setupLocalMuxTunnelProxy(t, "site-bind-early")
-	ctx := context.Background()
+	ctx := t.Context()
 
 	st, err := pm.Start(ctx, defaultProxyConfig("socks-bind-early", "site-bind-early", "127.0.0.1", 0))
 	if err != nil {
@@ -845,7 +845,7 @@ func TestReverseManagerRestartsAfterSessionClosed(t *testing.T) {
 		LocalTargetPort: targetPort,
 		Enabled:         true,
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	st1, err := rm.Start(ctx, cfg)
 	if err != nil || !st1.Running {
 		t.Fatalf("initial rm.Start failed: st=%+v err=%v", st1, err)
@@ -893,7 +893,7 @@ func TestReverseManagerRestartsAfterSessionClosed(t *testing.T) {
 
 func TestSOCKS5UDPAssociateStreamSlotNoLeak(t *testing.T) {
 	_, _, pm := setupLocalMuxTunnelProxy(t, "site-udp-slot")
-	ctx := context.Background()
+	ctx := t.Context()
 
 	cfg := defaultProxyConfig("socks-udp-slot", "site-udp-slot", "127.0.0.1", 0)
 	cfg.MaxConcurrentStreams = 2
@@ -1001,7 +1001,7 @@ func TestValidateReverseTunnelConfigLocalTargetHost(t *testing.T) {
 
 func TestSOCKS5UDPAssociateDstPortAndFirstClientLock(t *testing.T) {
 	_, _, pm := setupLocalMuxTunnelProxy(t, "site-udp-lock")
-	ctx := context.Background()
+	ctx := t.Context()
 
 	st, err := pm.Start(ctx, defaultProxyConfig("socks-udp-lock", "site-udp-lock", "127.0.0.1", 0))
 	if err != nil {
@@ -1147,7 +1147,7 @@ func TestSOCKS5UDPAssociateDstPortAndFirstClientLock(t *testing.T) {
 
 func TestSOCKS5BindAcceptTimeout(t *testing.T) {
 	_, _, pm := setupLocalMuxTunnelProxy(t, "site-bind-timeout")
-	ctx := context.Background()
+	ctx := t.Context()
 
 	cfg := defaultProxyConfig("socks-bind-timeout", "site-bind-timeout", "127.0.0.1", 0)
 	cfg.IdleTimeoutMS = 200
@@ -1211,7 +1211,7 @@ func TestUDPConnDynamicPolicyAndHopInvalidation(t *testing.T) {
 	}
 	defer tm.Close()
 
-	ctx := context.Background()
+	ctx := t.Context()
 	uc, err := tm.DialUDP(ctx, "site-udp-life", mux.FamilyIPv4, 10*time.Second)
 	if err != nil {
 		t.Fatalf("DialUDP: %v", err)

@@ -490,7 +490,7 @@ func assertJavaMatrixMemoryDump(t *testing.T, ctx context.Context, env *testEnv,
 	path := fmt.Sprintf("/tmp/noone-heap-%d.hprof", time.Now().UnixNano())
 	roots := []string{"/tmp"}
 	t.Cleanup(func() {
-		cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 		defer cancel()
 		_, _ = env.svc.FileDelete(cleanCtx, actor, siteID, fsmanager.DeleteRequest{Path: path, AllowedRoots: roots})
 	})

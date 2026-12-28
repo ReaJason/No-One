@@ -425,7 +425,7 @@ foreach (string encoded in File.ReadLines(args[0])) {
 					t.Fatal(err)
 				}
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 			defer cancel()
 			if output, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(directory, "Protocol.csproj")).CombinedOutput(); buildErr != nil {
 				t.Fatalf("bootstrap protocol build failed: %v\n%s", buildErr, output)

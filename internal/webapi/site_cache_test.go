@@ -2,7 +2,6 @@ package webapi_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -20,7 +19,7 @@ func TestSiteCacheEndpointsAndHTTPRepeaterFullResponseReplay(t *testing.T) {
 	srv, svc, token := newTestServer(t)
 	h := srv.Handler()
 
-	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:    "Offline Replay PHP",
 		Runtime: "php",
 	})
@@ -158,7 +157,7 @@ func TestJavaContainerHistoryResponseModesAndEntryLookup(t *testing.T) {
 	srv := webapi.NewWithToken(svc, mcpSrv, staticFS, "", token)
 	h := srv.Handler()
 
-	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:    "Java History Modes",
 		Runtime: "java",
 	})
@@ -181,7 +180,7 @@ func TestJavaContainerHistoryResponseModesAndEntryLookup(t *testing.T) {
 		{ID: "hist-3", SiteID: site.ID, CreatedAt: "2026-12-22T03:00:00Z", Action: "list", TotalCount: 0, ErrorMessage: "probe timeout"},
 	}
 	for _, entry := range seed {
-		if _, err := st.AppendJavaContainerHistory(context.Background(), entry, store.DefaultJavaContainerHistoryLimit); err != nil {
+		if _, err := st.AppendJavaContainerHistory(t.Context(), entry, store.DefaultJavaContainerHistoryLimit); err != nil {
 			t.Fatalf("AppendJavaContainerHistory(%s): %v", entry.ID, err)
 		}
 	}
@@ -282,7 +281,7 @@ func TestDotNetContainerHistoryResponseModesAndEntryLookup(t *testing.T) {
 	srv := webapi.NewWithToken(svc, mcpSrv, staticFS, "", token)
 	h := srv.Handler()
 
-	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:    ".NET History Modes",
 		Runtime: "dotnet",
 	})
@@ -304,7 +303,7 @@ func TestDotNetContainerHistoryResponseModesAndEntryLookup(t *testing.T) {
 		{ID: "dn-3", SiteID: site.ID, CreatedAt: "2026-12-22T03:00:00Z", Action: "list", ErrorMessage: "probe timeout"},
 	}
 	for _, entry := range seed {
-		if _, err := st.AppendDotNetContainerHistory(context.Background(), entry, store.DefaultDotNetContainerHistoryLimit); err != nil {
+		if _, err := st.AppendDotNetContainerHistory(t.Context(), entry, store.DefaultDotNetContainerHistoryLimit); err != nil {
 			t.Fatalf("AppendDotNetContainerHistory(%s): %v", entry.ID, err)
 		}
 	}
@@ -370,7 +369,7 @@ func TestProcNetRepeaterAndPortScanHistoryResponseModes(t *testing.T) {
 	srv := webapi.NewWithToken(svc, mcpSrv, staticFS, "", token)
 	h := srv.Handler()
 
-	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:    "History Modes Site",
 		Runtime: "java",
 	})
@@ -402,7 +401,7 @@ func TestProcNetRepeaterAndPortScanHistoryResponseModes(t *testing.T) {
 		{ID: "pn-3", SiteID: site.ID, CreatedAt: "2026-12-22T03:00:00Z", Mode: "all", ProcessCount: 1, Response: pnResp3},
 		{ID: "pn-4", SiteID: site.ID, CreatedAt: "2026-12-22T04:00:00Z", Mode: "all", ErrorMessage: "timeout"},
 	} {
-		if _, err := st.AppendProcNetHistory(context.Background(), entry, store.DefaultProcNetHistoryLimit); err != nil {
+		if _, err := st.AppendProcNetHistory(t.Context(), entry, store.DefaultProcNetHistoryLimit); err != nil {
 			t.Fatalf("AppendProcNetHistory(%s): %v", entry.ID, err)
 		}
 	}
@@ -442,7 +441,7 @@ func TestProcNetRepeaterAndPortScanHistoryResponseModes(t *testing.T) {
 		{ID: "hr-1", SiteID: site.ID, CreatedAt: "2026-12-22T01:00:00Z", Method: "GET", URL: "http://127.0.0.1/1", Draft: draft, Response: hrResp1},
 		{ID: "hr-2", SiteID: site.ID, CreatedAt: "2026-12-22T02:00:00Z", Method: "GET", URL: "http://127.0.0.1/2", Draft: draft, Response: hrResp2},
 	} {
-		if _, err := st.AppendHTTPRepeaterHistory(context.Background(), entry, store.DefaultHTTPRepeaterHistoryLimit); err != nil {
+		if _, err := st.AppendHTTPRepeaterHistory(t.Context(), entry, store.DefaultHTTPRepeaterHistoryLimit); err != nil {
 			t.Fatalf("AppendHTTPRepeaterHistory(%s): %v", entry.ID, err)
 		}
 	}
@@ -478,7 +477,7 @@ func TestProcNetRepeaterAndPortScanHistoryResponseModes(t *testing.T) {
 		{ID: "ps-1", SiteID: site.ID, CreatedAt: "2026-12-22T01:00:00Z", TargetIP: "127.0.0.1", OpenCount: 1, CheckedCount: 1, Response: psResp1},
 		{ID: "ps-2", SiteID: site.ID, CreatedAt: "2026-12-22T02:00:00Z", TargetIP: "127.0.0.1", OpenCount: 1, CheckedCount: 1, Response: psResp2},
 	} {
-		if _, err := st.AppendPortScanHistory(context.Background(), entry, store.DefaultPortScanHistoryLimit); err != nil {
+		if _, err := st.AppendPortScanHistory(t.Context(), entry, store.DefaultPortScanHistoryLimit); err != nil {
 			t.Fatalf("AppendPortScanHistory(%s): %v", entry.ID, err)
 		}
 	}

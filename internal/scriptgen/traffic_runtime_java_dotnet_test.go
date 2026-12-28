@@ -527,7 +527,7 @@ public class StagedBridge {
 		t.Fatalf("javac failed: %v\n%s", err, out)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, javaBin, "-Xmx256m", "-cp", tmpDir, "JspHarness")
 	cmd.Env = os.Environ()
@@ -916,7 +916,7 @@ public interface JspPage {
 	digestA := sha256.Sum256(renamedA)
 	digestB := sha256.Sum256(renamedB)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, javaBin, "-Xmx256m", "-cp", tmpDir, "StateHarness")
 	cmd.Env = append(os.Environ(), "NN_STATE_CLASSES="+tmpDir)
@@ -1811,7 +1811,7 @@ public final class JspHttpDuplexHarness {
 		t.Fatalf("compile generated JSP: %v\n%s", err, output)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, javaBin, "-Xmx256m", "-cp", tmpDir, "JspHttpDuplexHarness")
 	stdout, err := cmd.StdoutPipe()
@@ -2198,7 +2198,7 @@ await app.WaitForShutdownAsync();
 	}
 	dllPath := filepath.Join(tmpDir, "bin", "Debug", "net8.0", "Harness.dll")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, dotnetBin, dllPath)
 	stdout, err := cmd.StdoutPipe()

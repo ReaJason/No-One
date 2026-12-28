@@ -231,7 +231,7 @@ func executeSpringMatrixRuns(
 				initialized = true
 				sem <- struct{}{}
 				targetT.Cleanup(func() { <-sem })
-				ctx, cancel := context.WithTimeout(context.Background(), springMatrixTargetTimeout(len(run.components)))
+				ctx, cancel := context.WithTimeout(targetT.Context(), springMatrixTargetTimeout(len(run.components)))
 				targetT.Cleanup(cancel)
 				runCase, initErr = prepareTarget(targetT, ctx, run)
 				return runCase, initErr

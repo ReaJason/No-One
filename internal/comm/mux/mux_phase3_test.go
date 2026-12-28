@@ -96,7 +96,7 @@ func TestMuxReverseBindAcceptAndClose(t *testing.T) {
 		},
 	)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	acceptedCh := make(chan *Stream, 1)
@@ -182,7 +182,7 @@ func TestMuxUDPTunnelLoopbackEcho(t *testing.T) {
 	}()
 
 	client, server := newTestPair(t, nil, nil)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	var wg sync.WaitGroup
@@ -268,7 +268,7 @@ func TestMuxUDPTunnelLoopbackEcho(t *testing.T) {
 
 func TestMuxPTYStreamSubframes(t *testing.T) {
 	client, server := newTestPair(t, nil, nil)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	var wg sync.WaitGroup
@@ -372,7 +372,7 @@ func TestMuxRejectsEvenClientStreamID(t *testing.T) {
 		t.Fatalf("SealFrame: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	if err := ct.WriteFrame(ctx, badWire); err != nil {
 		t.Fatalf("WriteFrame: %v", err)

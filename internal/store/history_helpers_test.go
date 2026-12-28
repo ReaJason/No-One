@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -21,7 +20,7 @@ func openHistoryHelperTestStore(t *testing.T) *Store {
 }
 
 func TestWithTxCommitAndRollback(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s := openHistoryHelperTestStore(t)
 	insertTestSiteAndGroup(t, s, DefaultGroupID, DefaultGroupName, "site-tx", "Site TX", false)
 
@@ -67,7 +66,7 @@ func TestWithTxCommitAndRollback(t *testing.T) {
 }
 
 func TestPruneSiteHistoryPlainOrderColumnsAndIsolation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s := openHistoryHelperTestStore(t)
 	insertTestSiteAndGroup(t, s, DefaultGroupID, DefaultGroupName, "site-a", "Site A", false)
 	insertTestSiteAndGroup(t, s, DefaultGroupID, DefaultGroupName, "site-b", "Site B", false)
@@ -136,7 +135,7 @@ func TestPruneSiteHistoryPlainOrderColumnsAndIsolation(t *testing.T) {
 }
 
 func TestPruneGlobalHistoryGenerator(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s := openHistoryHelperTestStore(t)
 
 	for _, row := range []GeneratorHistoryEntry{
@@ -166,7 +165,7 @@ func TestPruneGlobalHistoryGenerator(t *testing.T) {
 }
 
 func TestPruneSiteHistoryWithStatusFilters(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s := openHistoryHelperTestStore(t)
 	insertTestSiteAndGroup(t, s, DefaultGroupID, DefaultGroupName, "site-st", "Site Status", false)
 
@@ -224,7 +223,7 @@ func TestPruneSiteHistoryWithStatusFilters(t *testing.T) {
 }
 
 func TestGetHistoryResponseJSON(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s := openHistoryHelperTestStore(t)
 	insertTestSiteAndGroup(t, s, DefaultGroupID, DefaultGroupName, "site-resp", "Site Resp", false)
 
@@ -281,7 +280,7 @@ func TestGetHistoryResponseJSON(t *testing.T) {
 }
 
 func TestQueryHistoryResponseModesLatestAndLatestPair(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s := openHistoryHelperTestStore(t)
 	insertTestSiteAndGroup(t, s, DefaultGroupID, DefaultGroupName, "site-mode", "Site Mode", false)
 
@@ -328,7 +327,7 @@ func TestQueryHistoryResponseModesLatestAndLatestPair(t *testing.T) {
 }
 
 func TestSnapshotSummarySharedScanner(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s := openHistoryHelperTestStore(t)
 	insertTestSiteAndGroup(t, s, DefaultGroupID, DefaultGroupName, "site-snap-1", "Snap 1", false)
 	insertTestSiteAndGroup(t, s, DefaultGroupID, DefaultGroupName, "site-snap-2", "Snap 2", false)

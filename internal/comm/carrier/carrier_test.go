@@ -146,7 +146,7 @@ func TestUnaryHTTPCarrierWithProfileAndNonBodyLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := c.Exchange(context.Background(), reqWire)
+	got, err := c.Exchange(t.Context(), reqWire)
 	if err != nil {
 		t.Fatalf("Exchange failed: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestUnaryHTTPCarrierWithProfileAndNonBodyLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewUnaryHTTPCarrier GET: %v", err)
 	}
-	_, err = cGet.Exchange(context.Background(), make([]byte, 4096))
+	_, err = cGet.Exchange(t.Context(), make([]byte, 4096))
 	var te *TransportError
 	if !errors.As(err, &te) || te.Code != ErrCodePayloadTooLarge {
 		t.Fatalf("expected payload_exceeds_carrier_limit, got %v", err)
@@ -183,7 +183,7 @@ func TestUnaryHTTPCarrierRejectsFallbackAndClassifiesRedirect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Exchange(context.Background(), []byte("request"))
+	_, err = c.Exchange(t.Context(), []byte("request"))
 	var transport *TransportError
 	if !errors.As(err, &transport) || transport.Code != ErrCodeProtocolError || transport.HTTPStatus != http.StatusOK {
 		t.Fatalf("expected protocol_error for HTTP 200 fallback, got %v", err)
@@ -198,7 +198,7 @@ func TestUnaryHTTPCarrierRejectsFallbackAndClassifiesRedirect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Exchange(context.Background(), []byte("request"))
+	_, err = c.Exchange(t.Context(), []byte("request"))
 	if !errors.As(err, &transport) || transport.Code != ErrCodeRedirectBlocked || transport.HTTPStatus != http.StatusFound {
 		t.Fatalf("expected redirect_blocked, got %v", err)
 	}
@@ -328,7 +328,7 @@ func TestUnaryHTTPCarrierLoadBalancerRetryAndBoundaries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			responseWire, attemptErr := carrier.Exchange(context.Background(), requestWire)
+			responseWire, attemptErr := carrier.Exchange(t.Context(), requestWire)
 			if attempts.Load() != tc.wantAttempts {
 				t.Fatalf("attempts = %d, want %d", attempts.Load(), tc.wantAttempts)
 			}
@@ -387,7 +387,7 @@ func TestHTTPDuplexUplinkRetriesNonEmptyFallbackAcrossLoadBalancer(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	dialed, err := carrier.Dial(ctx)
 	if err != nil {
@@ -478,7 +478,7 @@ func TestHTTPDuplexUplinkLeastConnFindsDeployedPeer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	dialed, err := carrier.Dial(ctx)
 	if err != nil {
@@ -578,7 +578,7 @@ func TestWebSocketCarrierFullDuplexMux(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWebSocketCarrier: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	dialed, err := wsCarrier.Dial(ctx)
@@ -672,7 +672,7 @@ func TestGRPCStreamCarrierNativeH2FullDuplex(t *testing.T) {
 		t.Fatalf("NewGRPCStreamCarrier: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	dialed, err := grpcCarrier.Dial(ctx)
 	if err != nil {
@@ -755,7 +755,7 @@ func TestHTTPDuplexTransportClosesAfterUplinkFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dialed, err := c.Dial(context.Background())
+	dialed, err := c.Dial(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -763,7 +763,7 @@ func TestHTTPDuplexTransportClosesAfterUplinkFailure(t *testing.T) {
 
 	frame, _ := dialed.Codec.SealFrame(envelope.ModeKeepalive, 0, 0, nil)
 	writeDone := make(chan error, 1)
-	go func() { writeDone <- dialed.Transport.WriteFrame(context.Background(), frame) }()
+	go func() { writeDone <- dialed.Transport.WriteFrame(t.Context(), frame) }()
 	select {
 	case <-upRequests:
 	case <-time.After(3 * time.Second):
@@ -840,7 +840,7 @@ func TestHTTPDuplexCarrierThroughRequestBufferingProxy(t *testing.T) {
 	defer proxy.Close()
 
 	wsC, _ := NewWebSocketCarrier(EndpointConfig{Endpoint: proxy.URL, Keys: keys, EndpointID: ep})
-	_, wsErr := wsC.Dial(context.Background())
+	_, wsErr := wsC.Dial(t.Context())
 	var te *TransportError
 	if !errors.As(wsErr, &te) || te.Code != ErrCodeUpgradeRejected {
 		t.Fatalf("expected upgrade_rejected through non-Upgrade proxy, got %v", wsErr)
@@ -850,7 +850,7 @@ func TestHTTPDuplexCarrierThroughRequestBufferingProxy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewHTTPDuplexCarrier: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	dialed, err := dupC.Dial(ctx)
@@ -895,7 +895,7 @@ func TestHTTPDuplexStreamThroughputWithLatency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	dialed, err := dupC.Dial(ctx)
 	if err != nil {
@@ -948,7 +948,7 @@ func TestHTTPDuplexCarrierRejectsBufferedFixedContentLength(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dialed, err := c.Dial(context.Background())
+	dialed, err := c.Dial(t.Context())
 	if dialed != nil {
 		_ = dialed.Transport.Close()
 	}
@@ -981,7 +981,7 @@ func TestHTTPDuplexCarrierDialHeaderTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dialed, err := c.Dial(context.Background())
+	dialed, err := c.Dial(t.Context())
 	if dialed != nil {
 		_ = dialed.Transport.Close()
 	}
@@ -1117,7 +1117,7 @@ func TestEndpointURLSupportsWSAndWSS(t *testing.T) {
 			}
 			defer unary.CloseIdleConnections()
 
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 
 			respWire, err := unary.Exchange(ctx, packReq("ping-"+tc.name))
@@ -1177,7 +1177,7 @@ func TestEndpointURLSupportsWSAndWSS(t *testing.T) {
 			Keys:       keys,
 			EndpointID: ep,
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 
 		unary, err := NewUnaryHTTPCarrier(cfg)
@@ -1320,7 +1320,7 @@ func TestUnaryWebSocketCarrierPureWSBootstrapAndWarmMuxSkip(t *testing.T) {
 		return wire
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	respWire, err := unary.Exchange(ctx, pack(envelope.ModeHandshake, "cold-handshake"))
@@ -1396,7 +1396,7 @@ func TestUnaryHTTPCarrierSendsRandomizedBrowserUA(t *testing.T) {
 	nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
 	traceID, _ := envelope.NewTraceID()
 	wire, _ := envelope.PackFrame(keys, envelope.Header{Mode: envelope.ModeUnaryRPC, EndpointID: ep, Nonce: nonce, TraceID: traceID}, []byte("ping"))
-	if _, err := c.Exchange(context.Background(), wire); err != nil {
+	if _, err := c.Exchange(t.Context(), wire); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(seenUA, "Firefox/") || strings.Contains(strings.ToLower(seenUA), "go-http-client") {
@@ -1495,7 +1495,7 @@ func TestUnaryWebSocketCarrierUpgradeMatchesRequestCipherSuite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	respWire, err := c.Exchange(context.Background(), wire)
+	respWire, err := c.Exchange(t.Context(), wire)
 	if err != nil {
 		t.Fatalf("Exchange: %v", err)
 	}
@@ -1548,7 +1548,7 @@ func dialRawTestWS(t *testing.T, handler func(conn *websocket.Conn, r *http.Requ
 		handler(conn, r)
 	}))
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	dialCtx, dialCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	dialCtx, dialCancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer dialCancel()
 	conn, _, err := websocket.Dial(dialCtx, wsURL, nil)
 	if err != nil {
@@ -1601,7 +1601,7 @@ func TestWebSocketReadFrameSlabCancellationAndContextSwitch(t *testing.T) {
 	}
 
 	// Read frame 1 with cancellable ctx1 (no deadline).
-	ctx1, cancel1 := context.WithCancel(context.Background())
+	ctx1, cancel1 := context.WithCancel(t.Context())
 	sendFrame <- f1
 	slab1, wire1, err := tr.ReadFrameSlab(ctx1)
 	if err != nil {
@@ -1614,7 +1614,7 @@ func TestWebSocketReadFrameSlabCancellationAndContextSwitch(t *testing.T) {
 	}
 
 	// Switch to ctx2 and read frame 2; cancelling old ctx1 must NOT close the connection.
-	ctx2, cancel2 := context.WithCancel(context.Background())
+	ctx2, cancel2 := context.WithCancel(t.Context())
 	defer cancel2()
 	sendFrame <- f2
 	slab2, wire2, err := tr.ReadFrameSlab(ctx2)
@@ -1692,7 +1692,7 @@ func TestWebSocketReadFrameSlabDeadlineBehavior(t *testing.T) {
 	f2, _ := serverCodec.SealFrame(envelope.ModeStreamData, 0, 1, []byte("deadline-2"))
 
 	// Per-call deadline that succeeds must NOT close the connection prematurely.
-	dlCtx1, dlCancel1 := context.WithTimeout(context.Background(), 2*time.Second)
+	dlCtx1, dlCancel1 := context.WithTimeout(t.Context(), 2*time.Second)
 	defer dlCancel1()
 	sendFrame <- f1
 	slab1, wire1, err := tr.ReadFrameSlab(dlCtx1)
@@ -1719,7 +1719,7 @@ func TestWebSocketReadFrameSlabDeadlineBehavior(t *testing.T) {
 	}
 
 	// Short per-call deadline when peer is idle must return context.DeadlineExceeded promptly.
-	shortCtx, shortCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	shortCtx, shortCancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer shortCancel()
 	start := time.Now()
 	slab3, _, err := tr.ReadFrameSlab(shortCtx)
@@ -1750,7 +1750,7 @@ func TestWebSocketCloseUnblocksBlockedReadAndWrite(t *testing.T) {
 
 		readDone := make(chan error, 1)
 		go func() {
-			slab, _, err := tr.ReadFrameSlab(context.Background())
+			slab, _, err := tr.ReadFrameSlab(t.Context())
 			if slab != nil {
 				slab.Release()
 			}
@@ -1802,7 +1802,7 @@ func TestWebSocketCloseUnblocksBlockedReadAndWrite(t *testing.T) {
 				if i == 8 {
 					close(writeBlocked)
 				}
-				if err := tr.WriteFrame(context.Background(), payload); err != nil {
+				if err := tr.WriteFrame(t.Context(), payload); err != nil {
 					writeDone <- err
 					return
 				}
@@ -1872,7 +1872,7 @@ func TestEnqueueSlabFrameNeedAckWebSocketAndHTTPDuplex(t *testing.T) {
 			slab1.Release()
 			t.Fatal(err)
 		}
-		errCh1, err := tr.EnqueueSlabFrame(context.Background(), slab1, wire1, false)
+		errCh1, err := tr.EnqueueSlabFrame(t.Context(), slab1, wire1, false)
 		slab1.Release()
 		if err != nil {
 			t.Fatalf("EnqueueSlabFrame(needAck=false): %v", err)
@@ -1889,7 +1889,7 @@ func TestEnqueueSlabFrameNeedAckWebSocketAndHTTPDuplex(t *testing.T) {
 			slab2.Release()
 			t.Fatal(err)
 		}
-		errCh2, err := tr.EnqueueSlabFrame(context.Background(), slab2, wire2, true)
+		errCh2, err := tr.EnqueueSlabFrame(t.Context(), slab2, wire2, true)
 		slab2.Release()
 		if err != nil {
 			t.Fatalf("EnqueueSlabFrame(needAck=true): %v", err)
@@ -1927,7 +1927,7 @@ func TestEnqueueSlabFrameNeedAckWebSocketAndHTTPDuplex(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		dialed, err := c.Dial(context.Background())
+		dialed, err := c.Dial(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1945,7 +1945,7 @@ func TestEnqueueSlabFrameNeedAckWebSocketAndHTTPDuplex(t *testing.T) {
 			slab1.Release()
 			t.Fatal(err)
 		}
-		errCh1, err := qst.EnqueueSlabFrame(context.Background(), slab1, wire1, false)
+		errCh1, err := qst.EnqueueSlabFrame(t.Context(), slab1, wire1, false)
 		slab1.Release()
 		if err != nil {
 			t.Fatalf("httpDuplex EnqueueSlabFrame(needAck=false): %v", err)
@@ -1961,7 +1961,7 @@ func TestEnqueueSlabFrameNeedAckWebSocketAndHTTPDuplex(t *testing.T) {
 			slab2.Release()
 			t.Fatal(err)
 		}
-		errCh2, err := qst.EnqueueSlabFrame(context.Background(), slab2, wire2, true)
+		errCh2, err := qst.EnqueueSlabFrame(t.Context(), slab2, wire2, true)
 		slab2.Release()
 		if err != nil {
 			t.Fatalf("httpDuplex EnqueueSlabFrame(needAck=true): %v", err)

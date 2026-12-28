@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -10,7 +9,7 @@ import (
 )
 
 func TestDotNetContainerHistoryQueryPruneCacheSummaryAndCascade(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "dotnet-history.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)

@@ -1007,7 +1007,7 @@ func TestDotNetGeneratedIisAshxMonoIntegration(t *testing.T) {
 		hex.EncodeToString(siteBaseID[:]),
 		tp,
 	)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	host := startMonoAshxHost(t, ctx, tc, generated.Content, nil, "")
 
@@ -1059,7 +1059,7 @@ func TestDotNetGeneratedIisAspxMonoIntegration(t *testing.T) {
 		hex.EncodeToString(siteBaseID[:]),
 		tp,
 	)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	host := startMonoDotNetHost(t, ctx, tc, "aspx", generated.Content, nil, "")
 
@@ -1108,7 +1108,7 @@ func TestDotNetGeneratedIisAsmxMonoIntegration(t *testing.T) {
 		hex.EncodeToString(siteBaseID[:]),
 		tp,
 	)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	host := startMonoDotNetHost(t, ctx, tc, "asmx", generated.Content, nil, "")
 
@@ -1166,7 +1166,7 @@ func TestDotNetStaticAshxMonoIntegration(t *testing.T) {
 	psk := bytes.Repeat([]byte{0x42}, 32)
 	siteBaseID := testDefaultSiteBaseID(psk)
 	keys := testDeriveNnep3Keys(psk, siteBaseID)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	host := startMonoAshxHost(t, ctx, tc, string(ashxBytes), []string{
 		"NOONE_PSK_HEX=" + hex.EncodeToString(psk),

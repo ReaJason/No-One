@@ -56,7 +56,7 @@ func waitMCPHTTPDownloadStatus(
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		state, err := svc.GetHTTPDownload(context.Background(), siteID, taskID)
+		state, err := svc.GetHTTPDownload(t.Context(), siteID, taskID)
 		if err == nil && state.Status == want {
 			return *state
 		}
@@ -67,7 +67,7 @@ func waitMCPHTTPDownloadStatus(
 }
 
 func TestMCPHTTPDownloadAllowedRootsAndDynamicOPSEC(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	if _, err := svc.SetOpsecEnabled(ctx, app.AdminActor(), true); err != nil {
 		t.Fatalf("SetOpsecEnabled: %v", err)

@@ -1,7 +1,6 @@
 package mcpserver_test
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -21,7 +20,7 @@ import (
 )
 
 func TestMCPDotNetContainerAuthorizationRuntimeAndProjection(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -182,7 +181,7 @@ func TestMCPDotNetContainerAuthorizationRuntimeAndProjection(t *testing.T) {
 }
 
 func TestMCPDownloadScriptAdvancedDotNetArtifactContract(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {

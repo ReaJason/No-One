@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -29,20 +28,20 @@ func createPluginHistorySite(t *testing.T, s *Store, siteID string) {
 		CredentialRef: "cred-" + siteID,
 		CreatedAt:     "2026-01-01T00:00:00Z",
 	}
-	if err := s.CreateSite(context.Background(), site); err != nil {
+	if err := s.CreateSite(t.Context(), site); err != nil {
 		t.Fatalf("CreateSite(%s): %v", siteID, err)
 	}
 }
 
 func appendPluginHistory(t *testing.T, s *Store, entry PluginActionHistoryEntry) {
 	t.Helper()
-	if _, err := s.AppendPluginActionHistory(context.Background(), entry, 20); err != nil {
+	if _, err := s.AppendPluginActionHistory(t.Context(), entry, 20); err != nil {
 		t.Fatalf("AppendPluginActionHistory(%s): %v", entry.ID, err)
 	}
 }
 
 func TestQueryPluginActionHistoryResponseModesAndSiteIsolation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s := openPluginHistoryStore(t)
 	createPluginHistorySite(t, s, "site-history-a")
 	createPluginHistorySite(t, s, "site-history-b")
@@ -235,7 +234,7 @@ func TestQueryPluginActionHistoryResponseModesAndSiteIsolation(t *testing.T) {
 }
 
 func TestQueryPluginActionHistoryRejectsInvalidStoredJSON(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	cases := []struct {
 		name         string
 		requestJSON  string

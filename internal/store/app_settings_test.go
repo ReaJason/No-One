@@ -1,13 +1,12 @@
 package store
 
 import (
-	"context"
 	"path/filepath"
 	"testing"
 )
 
 func TestOpsecModeDefaultsOnAndPersists(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "opsec.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)

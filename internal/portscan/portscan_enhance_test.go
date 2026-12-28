@@ -390,7 +390,7 @@ func TestClientEnhancedScanOverNNEPAndRealSockets(t *testing.T) {
 	})
 
 	cli := NewClient(sess, []byte("port-scan-enhanced"), "")
-	resp, err := cli.ScanContext(context.Background(), ScanRequest{
+	resp, err := cli.ScanContext(t.Context(), ScanRequest{
 		IP:               "127.0.0.1",
 		Ports:            []int{tcpPort},
 		GrabBanners:      true,
@@ -490,7 +490,7 @@ func TestClientEnhancedScanErrorMapping(t *testing.T) {
 				return tc.response
 			})
 			cli := NewClient(sess, []byte("port-scan-client"), "")
-			_, err := cli.ScanContext(context.Background(), ScanRequest{
+			_, err := cli.ScanContext(t.Context(), ScanRequest{
 				IP: "127.0.0.1", Ports: []int{80}, GrabBanners: true,
 			})
 			var pErr *Error
@@ -512,7 +512,7 @@ func TestClientBasicScanOmitsEnhancementArgs(t *testing.T) {
 		}
 	})
 	cli := NewClient(sess, []byte("port-scan-basic"), "")
-	resp, err := cli.ScanContext(context.Background(), ScanRequest{IP: "127.0.0.1", Ports: []int{80}})
+	resp, err := cli.ScanContext(t.Context(), ScanRequest{IP: "127.0.0.1", Ports: []int{80}})
 	if err != nil {
 		t.Fatalf("ScanContext: %v", err)
 	}

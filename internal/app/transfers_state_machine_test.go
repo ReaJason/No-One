@@ -41,7 +41,7 @@ func runTransfersStateMachineSeed(t *testing.T, seed uint64) {
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	site, err := svc.CreateSite(ctx, CreateSiteInput{Name: fmt.Sprintf("SM-%d", seed), Runtime: "nodejs"})
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)

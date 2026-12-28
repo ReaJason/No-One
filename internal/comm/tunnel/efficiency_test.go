@@ -2,7 +2,6 @@ package tunnel_test
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"io"
 	"net"
@@ -335,12 +334,12 @@ func newProxiedCarrierHarness(t *testing.T, name string, ws, duplex bool) *carri
 	// Warm up persistent mux session (and HTTP/1.1 keep-alive idle pool for HTTPDuplex) before measuring.
 	echoHost, echoPort, stopEcho := startTCPEchoServer(t)
 	defer stopEcho()
-	warmConn, err := tm.Dial(context.Background(), tunnel.DialRequest{HopSiteID: name, Host: echoHost, Port: echoPort})
+	warmConn, err := tm.Dial(t.Context(), tunnel.DialRequest{HopSiteID: name, Host: echoHost, Port: echoPort})
 	if err != nil {
 		t.Fatalf("warmup dial %s: %v", name, err)
 	}
 	_ = warmConn.Close()
-	if _, err := proxiedSession.Handshake(context.Background()); err != nil {
+	if _, err := proxiedSession.Handshake(t.Context()); err != nil {
 		t.Fatalf("warmup Handshake %s: %v", name, err)
 	}
 	// Allow HTTPDuplex uplink POST goroutine to finish closing its response body
@@ -349,7 +348,7 @@ func newProxiedCarrierHarness(t *testing.T, name string, ws, duplex bool) *carri
 
 	// Verify steady-state active mux Handshake (CheckConnection) opens 0 new TCP connections.
 	beforeCheck := proxy.Snapshot()
-	if _, err := proxiedSession.Handshake(context.Background()); err != nil {
+	if _, err := proxiedSession.Handshake(t.Context()); err != nil {
 		t.Fatalf("active mux Handshake %s: %v", name, err)
 	}
 	afterCheck := proxy.Snapshot()
@@ -393,7 +392,7 @@ func runTransferSample(
 			if h == nil {
 				conn, err = net.DialTimeout("tcp", fmt.Sprintf("%s:%d", srv.host, srv.port), 5*time.Second)
 			} else {
-				conn, err = h.tm.Dial(context.Background(), tunnel.DialRequest{HopSiteID: h.name, Host: srv.host, Port: srv.port})
+				conn, err = h.tm.Dial(t.Context(), tunnel.DialRequest{HopSiteID: h.name, Host: srv.host, Port: srv.port})
 			}
 			if err != nil {
 				errCh <- err
@@ -596,7 +595,7 @@ func BenchmarkTunnelB9_CompressibleStructuredStream(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		conn, err := tm.Dial(context.Background(), tunnel.DialRequest{HopSiteID: "bench-hop", Host: srv.host, Port: srv.port})
+		conn, err := tm.Dial(b.Context(), tunnel.DialRequest{HopSiteID: "bench-hop", Host: srv.host, Port: srv.port})
 		if err != nil {
 			b.Fatal(err)
 		}

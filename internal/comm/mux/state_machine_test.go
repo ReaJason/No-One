@@ -29,7 +29,7 @@ func TestMuxSessionStateMachineRandomInterleaving(t *testing.T) {
 func runMuxStateMachineSeed(t *testing.T, seed uint64) {
 	t.Helper()
 	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
 	const smInitialWindow = 256 * 1024
@@ -270,7 +270,7 @@ func TestDispatchStreamOpenAfterCloseDoesNotLeakStreamOrBudget(t *testing.T) {
 		t.Fatalf("server.recvBudgetUsed = %d, want 0", used)
 	}
 
-	if _, err := client.OpenStream(context.Background(), "sm.op", nil); err == nil {
+	if _, err := client.OpenStream(t.Context(), "sm.op", nil); err == nil {
 		t.Fatal("client.OpenStream on closed session succeeded, want error")
 	}
 	if got := client.ActiveStreams(); got != 0 {

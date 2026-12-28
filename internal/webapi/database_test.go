@@ -21,7 +21,7 @@ import (
 )
 
 func TestDatabaseWebAPICRUDHistorySavedQueriesAndOpsec(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	srv, svc, token := newTestServer(t)
 	h := srv.Handler()
 
@@ -284,7 +284,7 @@ func TestDatabaseWebAPIInspectSiteRoundTrip(t *testing.T) {
 	if _, err := assets.ResolveBaselinePluginArtifact(assets.PluginIDDBInspector, "nodejs"); errors.Is(err, fs.ErrNotExist) {
 		t.Skip("db.inspector dist payload not yet built on this branch")
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	srv, svc, token := newTestServer(t)
 	h := srv.Handler()
 

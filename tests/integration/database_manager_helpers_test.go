@@ -83,7 +83,7 @@ func startDatabaseLabStack(t *testing.T, ctx context.Context) *dbLabStack {
 		t.Fatalf("create shared docker bridge network: %v", err)
 	}
 	t.Cleanup(func() {
-		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 30*time.Second) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 		defer cleanCancel()
 		_ = netw.Remove(cleanCtx)
 	})
@@ -217,7 +217,7 @@ func downloadCachedLabArtifact(t *testing.T, cacheDir, filename string, urls []s
 	cli := &http.Client{Timeout: 90 * time.Second}
 	var lastErr error
 	for _, targetURL := range urls {
-		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, targetURL, http.NoBody)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, targetURL, http.NoBody)
 		if err != nil {
 			lastErr = err
 			continue

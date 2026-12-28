@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -10,7 +9,7 @@ import (
 )
 
 func TestDotNetExecHistoryAppendFilterRetentionAndSummary(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "dotnet_exec_history.db"))
 	if err != nil {
 		t.Fatalf("Open store: %v", err)
@@ -155,7 +154,7 @@ func TestDotNetExecHistoryAppendFilterRetentionAndSummary(t *testing.T) {
 }
 
 func TestMigrateV17ToV18DotNetCodeExec(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "v17_upgrade.db")
 	s, err := Open(dbPath)
 	if err != nil {

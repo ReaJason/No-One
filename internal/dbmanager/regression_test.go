@@ -900,7 +900,7 @@ func (h *realSQLitePluginHarness) siteContext(siteID, runtime string) *SiteConte
 }
 
 func TestSessionOwnershipContextConcurrencySavepointAndEviction(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wsDir := t.TempDir()
 	st, err := store.Open(filepath.Join(wsDir, "noone.db"))
 	if err != nil {
@@ -1128,7 +1128,7 @@ func TestSessionOwnershipContextConcurrencySavepointAndEviction(t *testing.T) {
 }
 
 func TestExportPaginationBudgetZeroProgressCancelAndAtomicPartial(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wsDir := t.TempDir()
 	st, err := store.Open(filepath.Join(wsDir, "noone.db"))
 	if err != nil {
@@ -1283,7 +1283,7 @@ func waitForExportTerminal(t *testing.T, mgr *Manager, siteID, jobID string) *Ex
 			}
 		}
 
-		j, err := mgr.GetExport(context.Background(), siteID, jobID)
+		j, err := mgr.GetExport(t.Context(), siteID, jobID)
 		if err != nil {
 			t.Fatalf("GetExport(%s): %v", jobID, err)
 		}

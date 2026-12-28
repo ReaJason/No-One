@@ -2,7 +2,6 @@ package session
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -230,7 +229,7 @@ func TestPluginLifecycleMetadataAndInlineExecution(t *testing.T) {
 		"data": map[string]any{"sha_preserved": true},
 	})
 	sess := srv.session(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	loaded, err := sess.PluginLoad(ctx, PluginLoadRequest{
 		PluginID: "fs.manager", PluginVer: "2.0.0", Payload: []byte("payload"),
 		SHA256: []byte("digest"), Entry: "PluginMain",
@@ -320,7 +319,7 @@ func TestPluginErrorMetadataAndConcurrentRegistration(t *testing.T) {
 		"error_code": "exec_failed", "error_detail": "plugin returned exit status 7",
 	})
 	sess := srv.session(t)
-	failed, err := sess.InvokePlugin(context.Background(), PluginExecRequest{
+	failed, err := sess.InvokePlugin(t.Context(), PluginExecRequest{
 		PluginID: "cmd.exec", PluginVer: "2.0.0", Payload: []byte("payload"),
 	})
 	if err != nil {
@@ -387,7 +386,7 @@ func TestPluginListFallbacksFromPluginsAndHandshakeLimits(t *testing.T) {
 		"plugins":     []any{"diag.sys_info@1.0.0", "cmd.exec@1.0.0"},
 	})
 	sess := srv.session(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	if _, err := sess.Handshake(ctx); err != nil {
 		t.Fatalf("handshake failed: %v", err)
 	}
@@ -436,7 +435,7 @@ func TestInvokePluginReplacesPreexistingAndChangedDigestPlugins(t *testing.T) {
 	})
 
 	sess := srv.session(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	payloadV1 := []byte("procnet-dll-v1")
 	shaV1 := ComputePluginSHA256(payloadV1)
 	payloadV2 := []byte("procnet-dll-v2-rebuilt")

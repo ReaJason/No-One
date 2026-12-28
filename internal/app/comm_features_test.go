@@ -269,7 +269,7 @@ func startResidentHTTPStreamTestEndpoint(t *testing.T, psk []byte) *residentHTTP
 }
 
 func TestUpgradeStreamStatePersistsAndAutoUpgradesOnReentry(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	ws := t.TempDir()
 	actor := AdminActor()
 

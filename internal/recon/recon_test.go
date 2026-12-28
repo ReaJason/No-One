@@ -473,7 +473,7 @@ func TestClientAllActionsOverNNEP(t *testing.T) {
 		}
 	})
 	cli := NewClient(sess, []byte("recon-plugin"), "recon.js")
-	ctx := context.Background()
+	ctx := t.Context()
 
 	dnsQuery, err := cli.DNSQuery(ctx, DNSQueryRequest{Name: "example.com", RecordType: "aaaa", Server: "[127.0.0.1]", ServerPort: 5353, TimeoutMS: 400})
 	if err != nil {
@@ -765,7 +765,7 @@ func TestMS17ProbeResultNormalization(t *testing.T) {
 				}
 			})
 			cli := NewClient(sess, []byte("recon-plugin"), "ReconPlugin")
-			got, err := cli.MS17Probe(context.Background(), HostPortRequest{Host: "10.0.0.5", Port: 445, TimeoutMS: 1000})
+			got, err := cli.MS17Probe(t.Context(), HostPortRequest{Host: "10.0.0.5", Port: 445, TimeoutMS: 1000})
 			if err != nil {
 				t.Fatalf("MS17Probe: %v", err)
 			}
@@ -861,7 +861,7 @@ func TestClientErrorMapping(t *testing.T) {
 				return tc.response
 			})
 			cli := NewClient(sess, []byte("recon-plugin"), "")
-			_, err := cli.SMBProbe(context.Background(), HostPortRequest{Host: "fileserver"})
+			_, err := cli.SMBProbe(t.Context(), HostPortRequest{Host: "fileserver"})
 			assertCode(t, err, tc.wantCode)
 		})
 	}
@@ -874,7 +874,7 @@ func TestClientRejectsInvalidInputBeforeInvoke(t *testing.T) {
 		return map[string]any{"status": "error", "error_code": "unexpected_invoke"}
 	})
 	cli := NewClient(sess, []byte("recon-plugin"), "")
-	ctx := context.Background()
+	ctx := t.Context()
 	if _, err := cli.DNSQuery(ctx, DNSQueryRequest{Name: "bad/name"}); err == nil {
 		t.Fatal("expected DNSQuery invalid name error")
 	} else {

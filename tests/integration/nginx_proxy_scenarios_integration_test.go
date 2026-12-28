@@ -13,7 +13,7 @@ import (
 func TestNginxReverseProxyAndLoadBalancerScenarios(t *testing.T) {
 	javaMatrixRequireDocker(t)
 	requireContainerMatrixTimeoutBudget(t, 12*time.Minute)
-	ctx, cancel := context.WithTimeout(context.Background(), nginxProxyTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), nginxProxyTimeout)
 	defer cancel()
 	suite := startNginxProxySuite(t, ctx)
 	defer func() {

@@ -201,7 +201,7 @@ func connectTestMCP(t *testing.T, endpoint, token string) *mcp.ClientSession {
 			},
 		},
 	}
-	sess, err := client.Connect(context.Background(), transport, nil)
+	sess, err := client.Connect(t.Context(), transport, nil)
 	if err != nil {
 		t.Fatalf("connect MCP %s: %v", endpoint, err)
 	}

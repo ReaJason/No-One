@@ -187,7 +187,7 @@ func TestSessionDegradationCooldownAndWorkerRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterSite: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	// 1. Declarative API call
@@ -296,7 +296,7 @@ func TestManagerCloseReleasesSessionsAndIdleConnections(t *testing.T) {
 		if registerErr != nil {
 			t.Fatal(registerErr)
 		}
-		if _, handshakeErr := sess.Handshake(context.Background()); handshakeErr != nil {
+		if _, handshakeErr := sess.Handshake(t.Context()); handshakeErr != nil {
 			t.Fatal(handshakeErr)
 		}
 	}
@@ -350,7 +350,7 @@ func TestManagerReuseUpdatesRevocation(t *testing.T) {
 	if revoked != first || !mgr.IsRevoked(spec.SiteID) {
 		t.Fatal("same-configuration registration must apply revocation")
 	}
-	if _, err := revoked.CallAPI(context.Background(), "sys.env_probe", nil); err == nil {
+	if _, err := revoked.CallAPI(t.Context(), "sys.env_probe", nil); err == nil {
 		t.Fatal("revoked reused session must reject calls")
 	}
 
@@ -512,7 +512,7 @@ func TestSessionManualUpgradeMuxUnaryReuseAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterSite: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	// 1. Handshake stays on unary HTTP and OpenStream rejects implicit upgrades.
@@ -694,7 +694,7 @@ func TestSessionPreferredSwitchAndCallAPIRestartReset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterSite: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	// Upgrade to http_duplex explicitly first.
@@ -850,7 +850,7 @@ func TestSessionUpgradeRefreshesStaleStagedExtension(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	mode, err := sess.UpgradeTransport(ctx, "auto")
@@ -1097,7 +1097,7 @@ func TestSessionWSAndWSSEndpointUpgradeLifecycle(t *testing.T) {
 				t.Fatalf("RegisterSite(%s): %v", endpoint, err)
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 
 			caps, err := sess.Handshake(ctx)
@@ -1274,7 +1274,7 @@ func TestDialMuxSessionEnforcesCarrierTimeout(t *testing.T) {
 			if registerErr != nil {
 				t.Fatal(registerErr)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			started := time.Now()
 			muxSess, _, ensureErr := sess.EnsureStreamSession(ctx, EnsureStreamOptions{
@@ -1453,7 +1453,7 @@ func TestCapabilitiesSnapshotConcurrencyNoRace(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for range 200 {
-			snap, capErr := sess.Capabilities(context.Background())
+			snap, capErr := sess.Capabilities(t.Context())
 			if capErr != nil {
 				t.Errorf("Capabilities: %v", capErr)
 				return
@@ -1467,7 +1467,7 @@ func TestCapabilitiesSnapshotConcurrencyNoRace(t *testing.T) {
 	}()
 	wg.Wait()
 
-	finalCaps, err := sess.Capabilities(context.Background())
+	finalCaps, err := sess.Capabilities(t.Context())
 	if err != nil {
 		t.Fatalf("final Capabilities: %v", err)
 	}
@@ -1518,18 +1518,18 @@ func TestReusedSessionRespectsPerCallContextTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := first.Handshake(context.Background()); err != nil {
+	if _, err := first.Handshake(t.Context()); err != nil {
 		t.Fatalf("initial fast handshake: %v", err)
 	}
 
 	delay.Store(int64(180 * time.Millisecond))
-	longCtx, cancelLong := context.WithTimeout(context.Background(), 2*time.Second)
+	longCtx, cancelLong := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancelLong()
 	if _, err := first.Handshake(longCtx); err != nil {
 		t.Fatalf("reused session should respect 2s call deadline instead of initial 80ms timeout: %v", err)
 	}
 
-	shortCtx, cancelShort := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	shortCtx, cancelShort := context.WithTimeout(t.Context(), 40*time.Millisecond)
 	defer cancelShort()
 	if _, err := first.Handshake(shortCtx); err == nil {
 		t.Fatal("expected short per-call deadline to time out")
@@ -1910,7 +1910,7 @@ func TestLimitedMuxCarrierRoutesOversizedRequestThroughUnaryChunkedFrame(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
 	if _, err := sess.Handshake(ctx); err != nil {
@@ -2074,7 +2074,7 @@ func TestEnsureStreamSessionAllowAutoStageAndCarrierCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = sess.EnsureStreamSession(context.Background(), EnsureStreamOptions{
+	_, _, err = sess.EnsureStreamSession(t.Context(), EnsureStreamOptions{
 		AllowAutoStage: false,
 		RecordCooldown: false,
 		RequireTunnel:  true,
@@ -2134,7 +2134,7 @@ func TestEnsureStreamSessionAllowAutoStageAndCarrierCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = nbSess.EnsureStreamSession(context.Background(), EnsureStreamOptions{
+	_, _, err = nbSess.EnsureStreamSession(t.Context(), EnsureStreamOptions{
 		AllowAutoStage: false,
 		RecordCooldown: false,
 		RequireTunnel:  true,
@@ -2295,7 +2295,7 @@ func TestSessionHandshakeFallsBackAcrossTieredCipherSuites(t *testing.T) {
 			if err != nil {
 				t.Fatalf("RegisterSite: %v", err)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			caps, err := sess.Handshake(ctx)
 			if err != nil {
@@ -2344,7 +2344,7 @@ func TestSessionHandshakeFallsBackAcrossTieredCipherSuites(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RegisterSite: %v", err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		_, err = sess.Handshake(ctx)
 		var trErr *carrier.TransportError
@@ -2571,7 +2571,7 @@ func TestSessionBlobStageAndPluginPin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterSite: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	// 1. Multi-chunk UploadBlob routes via UploadURLs

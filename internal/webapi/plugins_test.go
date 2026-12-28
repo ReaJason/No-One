@@ -71,7 +71,7 @@ func newSiteWithLocalNNEPServer(
 		return resp
 	})
 
-	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:     "Local-NNEP-Site",
 		Runtime:  "nodejs",
 		Endpoint: ts.URL,
@@ -246,7 +246,7 @@ func TestPluginAPILifecycleAndArchivedGuard(t *testing.T) {
 	}
 
 	// 5. Archived site blocks all plugin endpoints with 409 site_archived
-	if _, err := svc.ArchiveSite(context.Background(), siteID); err != nil {
+	if _, err := svc.ArchiveSite(t.Context(), siteID); err != nil {
 		t.Fatalf("ArchiveSite: %v", err)
 	}
 	for _, tc := range []struct {
@@ -301,7 +301,7 @@ func TestJavaBuiltinPluginPayloadsUseRandomPluginClassNames(t *testing.T) {
 		}
 	})
 
-	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:     "Java-Plugin-Random-Site",
 		Runtime:  "java",
 		Endpoint: ts.URL,
@@ -601,7 +601,7 @@ func TestBuiltinPluginVariantSelectionAcrossRuntimes(t *testing.T) {
 			}))
 			t.Cleanup(ts.Close)
 
-			site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+			site, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 				Name:     "Variant-" + tc.name,
 				Runtime:  tc.siteRuntime,
 				Endpoint: ts.URL,
@@ -713,7 +713,7 @@ func TestPluginCategoriesAndBuiltinExecHistory(t *testing.T) {
 		}
 	})
 
-	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:     "Java-Extension-Plugin-Site",
 		Runtime:  "java",
 		Endpoint: ts.URL,

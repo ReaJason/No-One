@@ -470,7 +470,7 @@ public static class Program
 			t.Fatal(err)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	if output, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); buildErr != nil {
 		t.Fatalf("isolation harness build failed: %v\n%s", buildErr, output)
@@ -538,7 +538,7 @@ func TestDotNetGeneratedIisAshxHTTPDuplexRuntime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	if output, err := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); err != nil {
 		t.Fatalf("generated ASHX build failed: %v\n%s", err, output)
@@ -731,7 +731,7 @@ public static class Net45WsHarness
 			t.Fatal(err)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	if output, err := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); err != nil {
 		t.Fatalf("net45 ASHX WS harness build failed: %v\n%s", err, output)
@@ -767,7 +767,7 @@ func TestDotNetGeneratedHostMuxIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	host := startDotNetMuxHost(t, ctx, dotnetBin, generated.Content)
 
@@ -1361,7 +1361,7 @@ public static class TryProcessAshxHarness
 			t.Fatal(err)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	if out, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); buildErr != nil {
 		t.Fatalf("build TryProcessAshxHarness failed: %v\n%s", buildErr, out)
@@ -1488,7 +1488,7 @@ public static class Program
 			t.Fatal(err)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	if out, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); buildErr != nil {
 		t.Fatalf("build root-services harness failed: %v\n%s", buildErr, out)

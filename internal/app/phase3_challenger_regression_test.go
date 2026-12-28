@@ -246,7 +246,7 @@ public class CmdExecMixedOutputProbe extends ClassLoader {
 		classPath := filepath.Join(pluginsDir, v.fileName)
 		for _, backend := range []string{"ffm", "jna"} {
 			t.Run(fmt.Sprintf("%s/%s", v.className, backend), func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+				ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 				defer cancel()
 				cp := tmpDir + string(os.PathListSeparator) + jnaJar
 				cmd := exec.CommandContext(ctx, javaBin, "--enable-native-access=ALL-UNNAMED", "-cp", cp, "CmdExecMixedOutputProbe", classPath, v.className, backend)

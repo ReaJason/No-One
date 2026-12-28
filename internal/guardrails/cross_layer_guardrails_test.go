@@ -269,7 +269,7 @@ func collectInteropCorpus(t *testing.T, root string) map[string]string {
 }
 
 func TestBuiltinPluginRegistryVersionRuntimeAndInteropParity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	root := repoRoot(t)
 
 	variantsByPlugin := make(map[string][]assets.PluginVariantSpec)
@@ -687,7 +687,7 @@ func validateMCPToolProjectionAndScopeParity(
 
 func mcpJSONRPCPost(t *testing.T, endpointURL, token, siteHeader, body string) []byte {
 	t.Helper()
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, endpointURL, strings.NewReader(body))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, endpointURL, strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("new mcp request: %v", err)
 	}
@@ -720,7 +720,7 @@ func mcpJSONRPCPost(t *testing.T, endpointURL, token, siteHeader, body string) [
 }
 
 func TestMCPProjectedToolsAndScopeFilterParity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc, err := app.Open(app.Options{WorkspaceDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("app.Open: %v", err)

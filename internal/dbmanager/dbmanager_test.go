@@ -361,7 +361,7 @@ func TestProtocolGzipCarrierBudgetAndErrors(t *testing.T) {
 }
 
 func TestManagerLifecycleAffinityConcurrencyMutateAndExports(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wsDir := t.TempDir()
 	st, err := store.Open(filepath.Join(wsDir, "noone.db"))
 	if err != nil {
@@ -810,7 +810,7 @@ func TestOracleLegacyJavaOptionsNormalizationAndValidation(t *testing.T) {
 	})
 
 	t.Run("persistence_strips_legacy_keys_and_unmigrated_records_remain_readable", func(t *testing.T) {
-		ctx := context.Background()
+		ctx := t.Context()
 		tmpDir := t.TempDir()
 		st, err := store.Open(filepath.Join(tmpDir, "noone.db"))
 		if err != nil {

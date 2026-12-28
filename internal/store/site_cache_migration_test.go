@@ -1,14 +1,13 @@
 package store
 
 import (
-	"context"
 	"database/sql"
 	"path/filepath"
 	"testing"
 )
 
 func TestSitePortScanHistoryOldSchemaMigratesBeforeTaskIndex(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "legacy-site-cache.db")
 	s, err := Open(dbPath)
 	if err != nil {

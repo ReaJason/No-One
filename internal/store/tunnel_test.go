@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -10,7 +9,7 @@ import (
 
 func createTestSite(t *testing.T, s *Store, id, name, runtimeName, proxyURL, proxySiteID string) {
 	t.Helper()
-	err := s.CreateSite(context.Background(), Site{
+	err := s.CreateSite(t.Context(), Site{
 		ID:            id,
 		Name:          name,
 		Runtime:       runtimeName,
@@ -27,7 +26,7 @@ func createTestSite(t *testing.T, s *Store, id, name, runtimeName, proxyURL, pro
 }
 
 func TestSiteProxySiteIDConflictAndProxyMode(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "site-proxy.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -124,7 +123,7 @@ func TestSiteProxySiteIDConflictAndProxyMode(t *testing.T) {
 }
 
 func TestDeleteSiteReferenceProtection(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "delete-protect.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -211,7 +210,7 @@ func TestDeleteSiteReferenceProtection(t *testing.T) {
 }
 
 func TestTunnelSettingsCRUDAndValidation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "tunnel-settings.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -285,7 +284,7 @@ func TestTunnelSettingsCRUDAndValidation(t *testing.T) {
 }
 
 func TestSiteTunnelPolicyCRUDValidationAndCorruptJSON(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "tunnel-policy.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -383,7 +382,7 @@ func TestSiteTunnelPolicyCRUDValidationAndCorruptJSON(t *testing.T) {
 }
 
 func TestTunnelProxyCRUDValidationAndForeignKeys(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "tunnel-proxies.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -496,7 +495,7 @@ func TestTunnelProxyCRUDValidationAndForeignKeys(t *testing.T) {
 }
 
 func TestOpenInMemorySQLite(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(":memory:")
 	if err != nil {
 		t.Fatalf("Open(:memory:): %v", err)

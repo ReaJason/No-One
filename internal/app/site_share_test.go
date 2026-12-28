@@ -26,7 +26,7 @@ func openShareTestWorkspace(t *testing.T) *app.Service {
 }
 
 func TestSiteShareLinkAcrossWorkspacesHandshakeAndProfileIsolation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wsA := openShareTestWorkspace(t)
 	wsB := openShareTestWorkspace(t)
 
@@ -193,7 +193,7 @@ func TestSiteShareLinkAcrossWorkspacesHandshakeAndProfileIsolation(t *testing.T)
 }
 
 func TestSiteShareConflictPoliciesAndSharedProfileMatching(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wsA := openShareTestWorkspace(t)
 	wsB := openShareTestWorkspace(t)
 
@@ -339,7 +339,7 @@ func TestSiteShareConflictPoliciesAndSharedProfileMatching(t *testing.T) {
 }
 
 func TestSiteSharePreconditionsAndErrorCases(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	ws := openShareTestWorkspace(t)
 
 	noEndpointSite, err := ws.CreateSite(ctx, app.CreateSiteInput{

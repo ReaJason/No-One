@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -12,7 +11,7 @@ import (
 )
 
 func TestDatabaseSchema12CRUDCascadePruneAndBackup(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "db12.db")
 	s, err := Open(dbPath)
 	if err != nil {
@@ -283,7 +282,7 @@ func TestDatabaseSchema11To12UpgradeBackup(t *testing.T) {
 }
 
 func TestDatabaseSchema12ToCurrentMigrationBackupAndRollback(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "v12.db")
 	s1, err := Open(dbPath)
 	if err != nil {
@@ -430,7 +429,7 @@ func TestDatabaseSchema12ToCurrentMigrationBackupAndRollback(t *testing.T) {
 }
 
 func TestEnsureSitesRuntimeSupportsASPPreservesAll34ColumnsIndexesTriggers(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "legacy-pre-asp.db")
 	s, err := Open(dbPath)
 	if err != nil {

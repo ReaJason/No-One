@@ -1,7 +1,6 @@
 package javagen
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -37,7 +36,7 @@ func TestPackerCatalogMock(t *testing.T) {
 	setupMockJavagenDir(t, script)
 	flagsFile = filepath.Join(dir, "flags.txt")
 
-	got, err := NewRunner().PackerCatalog(context.Background())
+	got, err := NewRunner().PackerCatalog(t.Context())
 	if err != nil {
 		t.Fatalf("PackerCatalog failed: %v", err)
 	}
@@ -75,12 +74,12 @@ func TestPackerCatalogCachesPerRuntime(t *testing.T) {
 	setupMockJavagenDir(t, script)
 
 	runner := NewRunner()
-	first, err := runner.PackerCatalog(context.Background())
+	first, err := runner.PackerCatalog(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	first[0].Name = "mutated"
-	second, err := runner.PackerCatalog(context.Background())
+	second, err := runner.PackerCatalog(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -89,7 +89,7 @@ console.log('ASP_STATELESS_OK');
 `
 	run := func(name, bin, source string, connector string) {
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			dir := t.TempDir()
 			sourcePath := filepath.Join(dir, "verify"+filepath.Ext(connector))

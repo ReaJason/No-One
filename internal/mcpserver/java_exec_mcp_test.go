@@ -75,7 +75,7 @@ func assertJavaMCPPathNotAllowed(t *testing.T, ctx context.Context, svc *app.Ser
 }
 
 func TestJavaCodeExecMCP(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -352,7 +352,7 @@ func TestJavaCodeExecMCP(t *testing.T) {
 }
 
 func TestJavaExecMCPExtendedParentMethodAndScriptedPluginTools(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -473,7 +473,7 @@ func TestJavaExecMCPExtendedParentMethodAndScriptedPluginTools(t *testing.T) {
 }
 
 func TestJavaExecMCPAllowedRootsBytecodeTransitiveJarsAndScriptedAudit(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {

@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -9,7 +8,7 @@ import (
 )
 
 func TestSiteCacheTablesPersistenceSummaryAndCascadeDelete(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "site-cache.db")
 	s, err := Open(dbPath)
 	if err != nil {
@@ -215,7 +214,7 @@ func TestSiteCacheTablesPersistenceSummaryAndCascadeDelete(t *testing.T) {
 }
 
 func TestMigrateSiteCacheTablesAddsPortScanColumnsBeforeTaskIndex(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "legacy-port-scan.db")
 	s, err := Open(dbPath)
 	if err != nil {

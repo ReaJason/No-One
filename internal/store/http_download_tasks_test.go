@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +11,7 @@ import (
 
 func createHTTPDownloadTestSite(t *testing.T, s *Store, id string) {
 	t.Helper()
-	err := s.CreateSite(context.Background(), Site{
+	err := s.CreateSite(t.Context(), Site{
 		ID:            id,
 		Name:          "HTTP Download " + id,
 		Runtime:       "java",
@@ -26,7 +25,7 @@ func createHTTPDownloadTestSite(t *testing.T, s *Store, id string) {
 }
 
 func TestHTTPDownloadTaskStorageCRUDAndPlaintextJSON(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "http-download-tasks.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -125,7 +124,7 @@ func TestHTTPDownloadTaskStorageCRUDAndPlaintextJSON(t *testing.T) {
 }
 
 func TestHTTPDownloadTaskRetentionSummaryAndPagination(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "http-download-retention.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -251,7 +250,7 @@ func TestHTTPDownloadTaskRetentionSummaryAndPagination(t *testing.T) {
 }
 
 func TestHTTPDownloadTasksCascadeDeleteSite(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "http-download-cascade.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)

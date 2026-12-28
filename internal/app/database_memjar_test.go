@@ -3,7 +3,6 @@ package app_test
 import (
 	"archive/zip"
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"os"
@@ -303,7 +302,7 @@ func TestDatabaseManagerMemoryJarDriverRealJVM(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
 		Name:             "RealJavaDB-MemJar",
 		Runtime:          "java",

@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -14,7 +13,7 @@ import (
 )
 
 func TestAppPortScanHistoryFiltersRetrievalAndExports(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openPSAppService(t)
 	site := createPSAppSite(t, svc, "nodejs", nil)
 
@@ -412,7 +411,7 @@ func TestAppPortScanHistoryFiltersRetrievalAndExports(t *testing.T) {
 }
 
 func TestAppPortScanHistoryExportEmptyAndHTMLOnlyPlain(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openPSAppService(t)
 	site := createPSAppSite(t, svc, "nodejs", nil)
 

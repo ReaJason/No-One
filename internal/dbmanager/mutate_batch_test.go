@@ -21,7 +21,7 @@ import (
 
 func setupStatefulBatchTestEnv(t testing.TB) (*Manager, *Connection, string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	wsDir := t.TempDir()
 	st, err := store.Open(filepath.Join(wsDir, "noone.db"))
 	if err != nil {
@@ -85,7 +85,7 @@ func makeStatefulOpenResponse(sid string) *InvokeResponse {
 }
 
 func TestStatefulMutateRowsBatchSingleRPC(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	mgr, conn, siteID := setupStatefulBatchTestEnv(t)
 
 	const remoteSID = "remote-sid-batch-20"
@@ -216,7 +216,7 @@ func TestStatefulMutateRowsBatchSingleRPC(t *testing.T) {
 }
 
 func TestStatefulMutateRowsSingleRowKeepsParameterizedPath(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	mgr, conn, siteID := setupStatefulBatchTestEnv(t)
 
 	const remoteSID = "remote-sid-single"
@@ -292,7 +292,7 @@ func TestStatefulMutateRowsSingleRowKeepsParameterizedPath(t *testing.T) {
 }
 
 func TestStatefulMutateRowsBoundViolationInsideActiveTx(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	mgr, conn, siteID := setupStatefulBatchTestEnv(t)
 
 	h := newRealSQLitePluginHarness(t)
@@ -410,7 +410,7 @@ func TestStatefulMutateRowsBoundViolationInsideActiveTx(t *testing.T) {
 }
 
 func TestStatefulMutateRowsBinaryFallback(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	mgr, conn, siteID := setupStatefulBatchTestEnv(t)
 
 	const remoteSID = "remote-sid-bin"
@@ -498,7 +498,7 @@ func TestStatefulMutateRowsBinaryFallback(t *testing.T) {
 }
 
 func TestStatefulMutateRowsSavepointCapabilityFallback(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	mgr, conn, siteID := setupStatefulBatchTestEnv(t)
 
 	const remoteSID = "remote-sid-sp-fallback"
@@ -634,7 +634,7 @@ func TestStatefulMutateRowsSavepointCapabilityFallback(t *testing.T) {
 }
 
 func TestStatefulMutateRowsCarrierBudgetFallback(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	mgr, conn, siteID := setupStatefulBatchTestEnv(t)
 
 	const remoteSID = "remote-sid-carrier"
@@ -725,7 +725,7 @@ func TestStatefulMutateRowsCarrierBudgetFallback(t *testing.T) {
 }
 
 func TestStatefulMutateRowsOracleTemporalFallback(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	mgr, _, siteID := setupStatefulBatchTestEnv(t)
 
 	oraConn, err := mgr.CreateConnection(ctx, siteID, ConnectionConfig{
@@ -854,7 +854,7 @@ func TestStatefulMutateRowsOracleTemporalFallback(t *testing.T) {
 }
 
 func TestStatefulMutateRowsNulByteTextFallback(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	mgr, pgConn, siteID := setupStatefulBatchTestEnv(t)
 
 	mysqlConn, err := mgr.CreateConnection(ctx, siteID, ConnectionConfig{
@@ -958,7 +958,7 @@ func TestStatefulMutateRowsNulByteTextFallback(t *testing.T) {
 }
 
 func TestStatefulMutateRowsActiveTxTransactionStateErrorMarksFailed(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	mgr, conn, siteID := setupStatefulBatchTestEnv(t)
 
 	const remoteSID = "remote-sid-tx-state-err"
@@ -1073,7 +1073,7 @@ func TestStatefulMutateRowsActiveTxTransactionStateErrorMarksFailed(t *testing.T
 }
 
 func BenchmarkStatefulMutateRows50(b *testing.B) {
-	ctx := context.Background()
+	ctx := b.Context()
 	const (
 		rowCount   = 50
 		remoteSID  = "remote-sid-bench"

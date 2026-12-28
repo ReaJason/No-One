@@ -418,7 +418,7 @@ func mcpAssertNoOpsecAnnotation(t *testing.T, out map[string]any) {
 }
 
 func TestMCPReconAndPortScanToolsSchemaOpsAndExecution(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {

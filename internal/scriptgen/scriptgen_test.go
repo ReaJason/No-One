@@ -1,7 +1,6 @@
 package scriptgen
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -254,7 +253,7 @@ func TestGenerateWithTrafficProfileMatrixAndGuards(t *testing.T) {
 	if _, err := GenerateWithTrafficProfile("asp", "", psk, &jsonProfile); err != nil {
 		t.Fatalf("asp custom traffic profile err = %v", err)
 	}
-	if _, err := GenerateWithOptions(context.Background(), "java", "", psk, &javagen.JavaOptions{
+	if _, err := GenerateWithOptions(t.Context(), "java", "", psk, &javagen.JavaOptions{
 		Container:      "tomcat",
 		Component:      "jakarta_filter",
 		TargetJDK:      17,

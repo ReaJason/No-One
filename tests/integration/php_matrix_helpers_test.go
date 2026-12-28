@@ -524,7 +524,7 @@ func runPHPContainerMatrix(t *testing.T, cfg phpMatrixSuiteConfig) {
 			if run.target.fullPlugins {
 				budgetCount++
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), phpMatrixTargetTimeout(budgetCount))
+			ctx, cancel := context.WithTimeout(t.Context(), phpMatrixTargetTimeout(budgetCount))
 			defer cancel()
 
 			ctr := cfg.start(t, ctx, run.target)
@@ -645,7 +645,7 @@ func deployPHPPrependScript(t *testing.T, ctx context.Context, ctr *phpMatrixCon
 			t.Fatalf("write global prepend script %s: %v", ctr.prependGlobalDst, err)
 		}
 		t.Cleanup(func() {
-			cleanCtx, cancel := context.WithTimeout(context.Background(), javaMatrixExecTimeout)
+			cleanCtx, cancel := context.WithTimeout(context.Background(), javaMatrixExecTimeout) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 			defer cancel()
 			_ = ctr.targetFileContainer().CopyToContainer(cleanCtx, []byte("<?php\n"), ctr.prependGlobalDst, 0o644)
 		})

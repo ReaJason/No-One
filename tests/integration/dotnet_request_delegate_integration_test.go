@@ -342,7 +342,7 @@ func prepareDotNetRequestDelegateIntegration(t *testing.T) (context.Context, str
 	if err != nil {
 		t.Skip("dotnet not installed")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	t.Cleanup(cancel)
 	return ctx, dotnetBin
 }

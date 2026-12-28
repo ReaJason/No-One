@@ -675,7 +675,7 @@ func runDesktopNonBodyControlPlane(
 			t.Logf("app.Close: %v", closeErr)
 		}
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 
 	site, err := svc.CreateSite(ctx, app.CreateSiteInput{

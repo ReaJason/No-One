@@ -192,7 +192,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 
 	wsDir := t.TempDir()
 	s := &mvpSuiteContext{
-		ctx:            context.Background(),
+		ctx:            t.Context(),
 		root:           root,
 		wsDir:          wsDir,
 		svc:            openTestService(t, wsDir, 10*time.Second, 30*time.Second, 30*time.Second),
@@ -1130,7 +1130,7 @@ func runMVPGroupC(t *testing.T, s *mvpSuiteContext) {
 	if err != nil {
 		t.Fatalf("start mcp server: %v", err)
 	}
-	defer func() { _ = s.mcpSrv.Stop(context.Background()) }()
+	defer func() { _ = s.mcpSrv.Stop(t.Context()) }()
 
 	platformKey1, err := svc.RotateMCPKey(ctx)
 	if err != nil {

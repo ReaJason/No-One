@@ -426,7 +426,7 @@ func TestHTTPDuplexJSONTrafficProfileEndToEnd(t *testing.T) {
 		backend.jsonBody = true
 		backend.requestHook = func(r *http.Request) {
 			mu.Lock()
-			requests = append(requests, r.Clone(context.Background()))
+			requests = append(requests, r.Clone(t.Context()))
 			mu.Unlock()
 			if r.Header.Get("X-Api-Channel") != "sync" || r.Header.Get("X-Site-Extra") != "configured" || r.URL.Query().Get("tenant") != "lab" || r.URL.Query().Get("region") != "test" {
 				t.Errorf("profile request metadata was not merged")
@@ -442,7 +442,7 @@ func TestHTTPDuplexJSONTrafficProfileEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dialed, err := c.Dial(context.Background())
+	dialed, err := c.Dial(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +451,7 @@ func TestHTTPDuplexJSONTrafficProfileEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sess.Close()
-	stream, err := sess.OpenStream(context.Background(), "test.echo", nil)
+	stream, err := sess.OpenStream(t.Context(), "test.echo", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +495,7 @@ func TestHTTPDuplexSSEEventParsingAndBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dialed, err := c.Dial(context.Background())
+	dialed, err := c.Dial(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,7 +505,7 @@ func TestHTTPDuplexSSEEventParsingAndBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sess.Close()
-	stream, err := sess.OpenStream(context.Background(), "test.echo", nil)
+	stream, err := sess.OpenStream(t.Context(), "test.echo", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -585,7 +585,7 @@ func TestHTTPDuplexRejectsNonStreamSuccessfulResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dialed, err := c.Dial(context.Background())
+	dialed, err := c.Dial(t.Context())
 	if dialed != nil {
 		_ = dialed.Transport.Close()
 	}
@@ -625,7 +625,7 @@ func TestHTTPDuplexMuxSessionCoalescesBinaryUplinkBatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dialed, err := c.Dial(context.Background())
+	dialed, err := c.Dial(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -637,7 +637,7 @@ func TestHTTPDuplexMuxSessionCoalescesBinaryUplinkBatches(t *testing.T) {
 	}
 	defer sess.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	st, err := sess.OpenStream(ctx, "test.sink", nil)
 	if err != nil {
@@ -698,7 +698,7 @@ func TestHTTPDuplexMuxKeepaliveWaitForAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dialed, err := c.Dial(context.Background())
+	dialed, err := c.Dial(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -711,7 +711,7 @@ func TestHTTPDuplexMuxKeepaliveWaitForAck(t *testing.T) {
 	defer sess.Close()
 
 	failUplink.Store(true)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	if err := sess.SendKeepalive(ctx); err == nil {
 		t.Fatal("expected SendKeepalive to synchronously fail when binary uplink returns HTTP 500")
@@ -752,7 +752,7 @@ func TestHTTPDuplexSequenceWindowPreventsReorderOverflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dialed, err := c.Dial(context.Background())
+	dialed, err := c.Dial(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -764,7 +764,7 @@ func TestHTTPDuplexSequenceWindowPreventsReorderOverflow(t *testing.T) {
 	}
 	defer sess.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	st, err := sess.OpenStream(ctx, "test.echo", nil)
 	if err != nil {
@@ -888,7 +888,7 @@ func TestHTTPDuplexLeastConnMultiNodeReverseProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dialed, err := c.Dial(context.Background())
+	dialed, err := c.Dial(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -900,7 +900,7 @@ func TestHTTPDuplexLeastConnMultiNodeReverseProxy(t *testing.T) {
 	}
 	defer sess.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
 	st, err := sess.OpenStream(ctx, "test.echo", nil)

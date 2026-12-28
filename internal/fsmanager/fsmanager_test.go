@@ -325,18 +325,18 @@ func TestFSClientCoreOperationsAndTransfers(t *testing.T) {
 
 	// Multi-chunk upload + empty upload + canceled upload
 	payload := bytes.Repeat([]byte("chunk-data-"), 500)
-	upRes, err := client.UploadReaderContext(context.Background(), "/sandbox/up.bin", bytes.NewReader(payload), int64(len(payload)), true, 1024, []string{"/sandbox"}, nil)
+	upRes, err := client.UploadReaderContext(t.Context(), "/sandbox/up.bin", bytes.NewReader(payload), int64(len(payload)), true, 1024, []string{"/sandbox"}, nil)
 	if err != nil || upRes.Chunks < 5 || upRes.ReceivedBytes != int64(len(payload)) {
 		t.Fatalf("UploadReaderContext failed: %+v err=%v", upRes, err)
 	}
 	if !bytes.Equal(files["/sandbox/up.bin"], payload) {
 		t.Fatal("uploaded payload content mismatch")
 	}
-	emptyUp, err := client.UploadReaderContext(context.Background(), "/sandbox/empty.bin", bytes.NewReader(nil), 0, true, 1024, []string{"/sandbox"}, nil)
+	emptyUp, err := client.UploadReaderContext(t.Context(), "/sandbox/empty.bin", bytes.NewReader(nil), 0, true, 1024, []string{"/sandbox"}, nil)
 	if err != nil || emptyUp.ReceivedBytes != 0 || emptyUp.Chunks != 1 {
 		t.Fatalf("empty upload failed: %+v err=%v", emptyUp, err)
 	}
-	canceledCtx, cancel := context.WithCancel(context.Background())
+	canceledCtx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := client.UploadReaderContext(canceledCtx, "/sandbox/cancel.bin", bytes.NewReader(payload), int64(len(payload)), true, 1024, nil, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled upload err = %v, want context.Canceled", err)
@@ -345,7 +345,7 @@ func TestFSClientCoreOperationsAndTransfers(t *testing.T) {
 	// Multi-chunk download + SHA-256 verification
 	dlDir := t.TempDir()
 	dlDest := filepath.Join(dlDir, "down.bin")
-	dlRes, err := client.DownloadToFileContext(context.Background(), "/sandbox/up.bin", dlDest, 1024, []string{"/sandbox"}, nil)
+	dlRes, err := client.DownloadToFileContext(t.Context(), "/sandbox/up.bin", dlDest, 1024, []string{"/sandbox"}, nil)
 	if err != nil || dlRes.Chunks < 5 || dlRes.FileSize != int64(len(payload)) {
 		t.Fatalf("DownloadToFileContext failed: %+v err=%v", dlRes, err)
 	}
@@ -357,7 +357,7 @@ func TestFSClientCoreOperationsAndTransfers(t *testing.T) {
 	// Checksum mismatch cleans up temporary .part.* file
 	corruptDownloadSHA = true
 	badDest := filepath.Join(dlDir, "bad_sha.bin")
-	_, err = client.DownloadToFileContext(context.Background(), "/sandbox/up.bin", badDest, 1024, []string{"/sandbox"}, nil)
+	_, err = client.DownloadToFileContext(t.Context(), "/sandbox/up.bin", badDest, 1024, []string{"/sandbox"}, nil)
 	corruptDownloadSHA = false
 	var fsErr *Error
 	if !errors.As(err, &fsErr) || fsErr.Code != "checksum_mismatch" {
@@ -373,7 +373,7 @@ func TestFSClientCoreOperationsAndTransfers(t *testing.T) {
 	// Mid-stream download failure cleans up temporary .part.* file
 	failDownloadChunk2 = true
 	midDest := filepath.Join(dlDir, "mid_fail.bin")
-	if _, err := client.DownloadToFileContext(context.Background(), "/sandbox/up.bin", midDest, 1024, []string{"/sandbox"}, nil); err == nil {
+	if _, err := client.DownloadToFileContext(t.Context(), "/sandbox/up.bin", midDest, 1024, []string{"/sandbox"}, nil); err == nil {
 		t.Fatal("expected mid-stream download error")
 	}
 	failDownloadChunk2 = false
@@ -440,7 +440,7 @@ func TestFSClientPerChunkTimeoutAndMidRequestCancellation(t *testing.T) {
 	chunkDelay = 70 * time.Millisecond
 	client := NewClientWithTimeout(sess, []byte("fs-plugin"), "", 180*time.Millisecond)
 	payload := bytes.Repeat([]byte("a"), 4096)
-	up, err := client.UploadReaderContext(context.Background(), "/sandbox/large.bin", bytes.NewReader(payload), int64(len(payload)), true, 1024, nil, nil)
+	up, err := client.UploadReaderContext(t.Context(), "/sandbox/large.bin", bytes.NewReader(payload), int64(len(payload)), true, 1024, nil, nil)
 	if err != nil {
 		t.Fatalf("multi-chunk upload with per-chunk timeout failed: %v", err)
 	}
@@ -454,7 +454,7 @@ func TestFSClientPerChunkTimeoutAndMidRequestCancellation(t *testing.T) {
 	inFlightCh = make(chan struct{}, 1)
 	defer close(blockCh)
 
-	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancelCtx, cancel := context.WithCancel(t.Context())
 	start := time.Now()
 	go func() {
 		<-inFlightCh
@@ -591,16 +591,16 @@ func TestFSClientTransferOptionsMD5AndDisabledChecksum(t *testing.T) {
 	wantMD5 := hex.EncodeToString(wantMD5Sum[:])
 
 	// 1. Validation rejects out-of-range chunk size & unsupported checksum
-	if _, err := client.UploadReaderWithOptionsContext(context.Background(), "/sandbox/bad.bin", bytes.NewReader(payload), int64(len(payload)), true, TransferOptions{ChunkSize: 512, ChecksumAlgorithm: ChecksumMD5}, nil, nil); err == nil {
+	if _, err := client.UploadReaderWithOptionsContext(t.Context(), "/sandbox/bad.bin", bytes.NewReader(payload), int64(len(payload)), true, TransferOptions{ChunkSize: 512, ChecksumAlgorithm: ChecksumMD5}, nil, nil); err == nil {
 		t.Fatal("expected error for chunk_size < MinChunkSize")
 	}
-	if _, err := client.UploadReaderWithOptionsContext(context.Background(), "/sandbox/bad.bin", bytes.NewReader(payload), int64(len(payload)), true, TransferOptions{ChunkSize: 2048, ChecksumAlgorithm: "crc32"}, nil, nil); err == nil {
+	if _, err := client.UploadReaderWithOptionsContext(t.Context(), "/sandbox/bad.bin", bytes.NewReader(payload), int64(len(payload)), true, TransferOptions{ChunkSize: 2048, ChecksumAlgorithm: "crc32"}, nil, nil); err == nil {
 		t.Fatal("expected error for unsupported checksum algorithm")
 	}
 
 	// 2. Upload with MD5 + 1500B chunks -> 3 chunks, verified MD5
 	var progressUpdates []TransferProgress
-	upMD5, err := client.UploadReaderWithOptionsContext(context.Background(), "/sandbox/md5.bin", bytes.NewReader(payload), int64(len(payload)), true, TransferOptions{
+	upMD5, err := client.UploadReaderWithOptionsContext(t.Context(), "/sandbox/md5.bin", bytes.NewReader(payload), int64(len(payload)), true, TransferOptions{
 		ChunkSize:         1500,
 		ChecksumAlgorithm: ChecksumMD5,
 	}, []string{"/sandbox"}, func(p TransferProgress) {
@@ -617,7 +617,7 @@ func TestFSClientTransferOptionsMD5AndDisabledChecksum(t *testing.T) {
 	}
 
 	// 3. Upload with ChecksumNone skips hashing
-	upNone, err := client.UploadReaderWithOptionsContext(context.Background(), "/sandbox/none.bin", bytes.NewReader(payload), int64(len(payload)), true, TransferOptions{
+	upNone, err := client.UploadReaderWithOptionsContext(t.Context(), "/sandbox/none.bin", bytes.NewReader(payload), int64(len(payload)), true, TransferOptions{
 		ChunkSize:         2048,
 		ChecksumAlgorithm: ChecksumNone,
 	}, []string{"/sandbox"}, nil)
@@ -630,7 +630,7 @@ func TestFSClientTransferOptionsMD5AndDisabledChecksum(t *testing.T) {
 
 	// 4. Download with MD5 + 1500B chunks -> verified MD5
 	dlDir := t.TempDir()
-	dlMD5, err := client.DownloadToFileWithOptionsContext(context.Background(), "/sandbox/md5.bin", filepath.Join(dlDir, "md5.bin"), TransferOptions{
+	dlMD5, err := client.DownloadToFileWithOptionsContext(t.Context(), "/sandbox/md5.bin", filepath.Join(dlDir, "md5.bin"), TransferOptions{
 		ChunkSize:         1500,
 		ChecksumAlgorithm: ChecksumMD5,
 	}, []string{"/sandbox"}, nil)
@@ -643,7 +643,7 @@ func TestFSClientTransferOptionsMD5AndDisabledChecksum(t *testing.T) {
 
 	// 5. Download with corrupted MD5 fails with checksum_mismatch and cleans .part file
 	corruptMD5 = true
-	_, err = client.DownloadToFileWithOptionsContext(context.Background(), "/sandbox/md5.bin", filepath.Join(dlDir, "bad_md5.bin"), TransferOptions{
+	_, err = client.DownloadToFileWithOptionsContext(t.Context(), "/sandbox/md5.bin", filepath.Join(dlDir, "bad_md5.bin"), TransferOptions{
 		ChunkSize:         1500,
 		ChecksumAlgorithm: ChecksumMD5,
 	}, []string{"/sandbox"}, nil)
@@ -654,7 +654,7 @@ func TestFSClientTransferOptionsMD5AndDisabledChecksum(t *testing.T) {
 	}
 
 	// 6. Download with ChecksumNone sends neither with_sha256 nor with_md5
-	dlNone, err := client.DownloadToFileWithOptionsContext(context.Background(), "/sandbox/md5.bin", filepath.Join(dlDir, "none.bin"), TransferOptions{
+	dlNone, err := client.DownloadToFileWithOptionsContext(t.Context(), "/sandbox/md5.bin", filepath.Join(dlDir, "none.bin"), TransferOptions{
 		ChunkSize:         2048,
 		ChecksumAlgorithm: ChecksumNone,
 	}, []string{"/sandbox"}, nil)
@@ -666,7 +666,7 @@ func TestFSClientTransferOptionsMD5AndDisabledChecksum(t *testing.T) {
 	}
 
 	// 7. AbortUploadContext cleans remote staging upload session
-	if err := client.AbortUploadContext(context.Background(), "up_abort_123", []string{"/sandbox"}); err != nil {
+	if err := client.AbortUploadContext(t.Context(), "up_abort_123", []string{"/sandbox"}); err != nil {
 		t.Fatalf("AbortUploadContext: %v", err)
 	}
 	if !abortedIDs["up_abort_123"] {
@@ -801,29 +801,29 @@ func TestFSClientPostExecutionResolvedPathGuardAndMetadataValidation(t *testing.
 	_, err = client.Read(ReadRequest{Path: "/sandbox/link", AllowedRoots: roots})
 	expectDenied("Read", err)
 
-	_, err = client.UploadReaderWithOptionsContext(context.Background(), "/sandbox/link", bytes.NewReader([]byte("abc")), 3, true, TransferOptions{ChunkSize: 1024, ChecksumAlgorithm: ChecksumNone}, roots, nil)
+	_, err = client.UploadReaderWithOptionsContext(t.Context(), "/sandbox/link", bytes.NewReader([]byte("abc")), 3, true, TransferOptions{ChunkSize: 1024, ChecksumAlgorithm: ChecksumNone}, roots, nil)
 	expectDenied("Upload", err)
 
-	_, err = client.HashFileContext(context.Background(), "/sandbox/link", ChecksumSHA256, roots)
+	_, err = client.HashFileContext(t.Context(), "/sandbox/link", ChecksumSHA256, roots)
 	expectDenied("Hash", err)
 
 	dlDir := t.TempDir()
 	dlDest := filepath.Join(dlDir, "escaped.bin")
-	_, err = client.DownloadToFileWithOptionsContext(context.Background(), "/sandbox/link", dlDest, TransferOptions{ChunkSize: 1024, ChecksumAlgorithm: ChecksumNone}, roots, nil)
+	_, err = client.DownloadToFileWithOptionsContext(t.Context(), "/sandbox/link", dlDest, TransferOptions{ChunkSize: 1024, ChecksumAlgorithm: ChecksumNone}, roots, nil)
 	expectDenied("Download", err)
 	if entries, _ := os.ReadDir(dlDir); len(entries) != 0 {
 		t.Fatalf("download permission_denied left artifacts behind: %+v", entries)
 	}
 
 	mode = "bad_size"
-	_, err = client.DownloadToFileWithOptionsContext(context.Background(), "/sandbox/file.bin", filepath.Join(dlDir, "bad_size.bin"), TransferOptions{ChunkSize: 1024, ChecksumAlgorithm: ChecksumNone}, roots, nil)
+	_, err = client.DownloadToFileWithOptionsContext(t.Context(), "/sandbox/file.bin", filepath.Join(dlDir, "bad_size.bin"), TransferOptions{ChunkSize: 1024, ChecksumAlgorithm: ChecksumNone}, roots, nil)
 	var fe *Error
 	if !errors.As(err, &fe) || fe.Code != "io_error" {
 		t.Fatalf("invalid file_size error = %v, want io_error", err)
 	}
 
 	mode = "bad_mtime"
-	_, err = client.DownloadToFileWithOptionsContext(context.Background(), "/sandbox/file.bin", filepath.Join(dlDir, "bad_mtime.bin"), TransferOptions{ChunkSize: 1024, ChecksumAlgorithm: ChecksumNone}, roots, nil)
+	_, err = client.DownloadToFileWithOptionsContext(t.Context(), "/sandbox/file.bin", filepath.Join(dlDir, "bad_mtime.bin"), TransferOptions{ChunkSize: 1024, ChecksumAlgorithm: ChecksumNone}, roots, nil)
 	if !errors.As(err, &fe) || fe.Code != "io_error" {
 		t.Fatalf("invalid mtime error = %v, want io_error", err)
 	}
@@ -959,7 +959,7 @@ func TestFSClientOverwritePropagationAutoAbortAndLargeTwoPhaseTransfer(t *testin
 
 	// 1. Overwrite=false propagates overwrite=0 and rejects existing remote file
 	noOverwrite := false
-	_, err := client.UploadReaderWithOptionsContext(context.Background(), "/sandbox/existing.bin", bytes.NewReader([]byte("new")), 3, true, TransferOptions{
+	_, err := client.UploadReaderWithOptionsContext(t.Context(), "/sandbox/existing.bin", bytes.NewReader([]byte("new")), 3, true, TransferOptions{
 		ChunkSize:         1024,
 		ChecksumAlgorithm: ChecksumSHA256,
 		Overwrite:         &noOverwrite,
@@ -975,7 +975,7 @@ func TestFSClientOverwritePropagationAutoAbortAndLargeTwoPhaseTransfer(t *testin
 	// 2. Mid-upload failure triggers automatic best-effort abort=1 unless DisableAutoAbort is set
 	failChunk2 = true
 	abortedIDs = nil
-	_, err = client.UploadReaderWithOptionsContext(context.Background(), "/sandbox/abort_me.bin", bytes.NewReader(bytes.Repeat([]byte("x"), 2500)), 2500, true, TransferOptions{
+	_, err = client.UploadReaderWithOptionsContext(t.Context(), "/sandbox/abort_me.bin", bytes.NewReader(bytes.Repeat([]byte("x"), 2500)), 2500, true, TransferOptions{
 		ChunkSize:         1024,
 		ChecksumAlgorithm: ChecksumSHA256,
 	}, []string{"/sandbox"}, nil)
@@ -983,7 +983,7 @@ func TestFSClientOverwritePropagationAutoAbortAndLargeTwoPhaseTransfer(t *testin
 		t.Fatalf("expected auto abort on chunk 2 error, err=%v aborted=%+v", err, abortedIDs)
 	}
 	abortedIDs = nil
-	_, err = client.UploadReaderWithOptionsContext(context.Background(), "/sandbox/no_abort.bin", bytes.NewReader(bytes.Repeat([]byte("x"), 2500)), 2500, true, TransferOptions{
+	_, err = client.UploadReaderWithOptionsContext(t.Context(), "/sandbox/no_abort.bin", bytes.NewReader(bytes.Repeat([]byte("x"), 2500)), 2500, true, TransferOptions{
 		ChunkSize:         1024,
 		ChecksumAlgorithm: ChecksumSHA256,
 		DisableAutoAbort:  true,
@@ -996,7 +996,7 @@ func TestFSClientOverwritePropagationAutoAbortAndLargeTwoPhaseTransfer(t *testin
 	// 3. Large upload (> threshold) splits last data chunk and final commit/hash frame
 	largePayload := bytes.Repeat([]byte("ABCD"), 1024) // 4096 bytes > 2048 threshold
 	uploadFrames = nil
-	upRes, err := client.UploadReaderWithOptionsContext(context.Background(), "/sandbox/large_two_phase.bin", bytes.NewReader(largePayload), int64(len(largePayload)), true, TransferOptions{
+	upRes, err := client.UploadReaderWithOptionsContext(t.Context(), "/sandbox/large_two_phase.bin", bytes.NewReader(largePayload), int64(len(largePayload)), true, TransferOptions{
 		ChunkSize:         1024,
 		ChecksumAlgorithm: ChecksumSHA256,
 	}, []string{"/sandbox"}, nil)
@@ -1014,7 +1014,7 @@ func TestFSClientOverwritePropagationAutoAbortAndLargeTwoPhaseTransfer(t *testin
 	dlDir := t.TempDir()
 	downloadWithShaFlags = nil
 	hashCalls = 0
-	dlRes, err := client.DownloadToFileWithOptionsContext(context.Background(), "/sandbox/large_two_phase.bin", filepath.Join(dlDir, "dl_hash.bin"), TransferOptions{
+	dlRes, err := client.DownloadToFileWithOptionsContext(t.Context(), "/sandbox/large_two_phase.bin", filepath.Join(dlDir, "dl_hash.bin"), TransferOptions{
 		ChunkSize:         1024,
 		ChecksumAlgorithm: ChecksumSHA256,
 	}, []string{"/sandbox"}, nil)
@@ -1035,7 +1035,7 @@ func TestFSClientOverwritePropagationAutoAbortAndLargeTwoPhaseTransfer(t *testin
 	disableHashAction = true
 	downloadWithShaFlags = nil
 	hashCalls = 0
-	dlFallback, err := client.DownloadToFileWithOptionsContext(context.Background(), "/sandbox/large_two_phase.bin", filepath.Join(dlDir, "dl_fallback.bin"), TransferOptions{
+	dlFallback, err := client.DownloadToFileWithOptionsContext(t.Context(), "/sandbox/large_two_phase.bin", filepath.Join(dlDir, "dl_fallback.bin"), TransferOptions{
 		ChunkSize:         1024,
 		ChecksumAlgorithm: ChecksumSHA256,
 	}, []string{"/sandbox"}, nil)
@@ -1108,7 +1108,7 @@ func TestOneMiBChunkTransferClampsFrameAndDowngradesDownload(t *testing.T) {
 	})
 
 	// 1. 1 MiB upload must clamp chunk size below NNEP/3.0 1 MiB frame payload limit and succeed.
-	upRes, err := client.UploadReaderWithOptionsContext(context.Background(), "/sandbox/big.bin", bytes.NewReader(data), int64(len(data)), true, TransferOptions{
+	upRes, err := client.UploadReaderWithOptionsContext(t.Context(), "/sandbox/big.bin", bytes.NewReader(data), int64(len(data)), true, TransferOptions{
 		ChunkSize:         MaxChunkSize,
 		ChecksumAlgorithm: ChecksumSHA256,
 	}, []string{"/sandbox"}, nil)
@@ -1121,7 +1121,7 @@ func TestOneMiBChunkTransferClampsFrameAndDowngradesDownload(t *testing.T) {
 
 	// 2. 1 MiB download clamps below 1 MiB and automatically downgrades to 256 KiB on payload_too_large.
 	dlDest := filepath.Join(t.TempDir(), "big.bin")
-	dlRes, err := client.DownloadToFileWithOptionsContext(context.Background(), "/sandbox/big.bin", dlDest, TransferOptions{
+	dlRes, err := client.DownloadToFileWithOptionsContext(t.Context(), "/sandbox/big.bin", dlDest, TransferOptions{
 		ChunkSize:         MaxChunkSize,
 		ChecksumAlgorithm: ChecksumSHA256,
 	}, []string{"/sandbox"}, nil)
@@ -1565,7 +1565,7 @@ func TestFSClientStreamDownloadOverHTTPDuplexAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	if _, err := sess.UpgradeTransport(ctx, handshake.TransportHTTPDuplex); err != nil {
 		t.Fatalf("UpgradeTransport: %v", err)
 	}
@@ -1867,7 +1867,7 @@ func TestFSClientDeclarativeStatReadAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	client := NewClientWithTimeout(sess, []byte("fs-plugin"), "", 5*time.Second)
 
 	// 1. Default list uses declarative fs.stat_read, sorts directories before files by name asc, and derives ParentPath.
@@ -2100,7 +2100,7 @@ func TestFSClientStreamUploadOverHTTPDuplexAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	if _, err := sess.UpgradeTransport(ctx, handshake.TransportHTTPDuplex); err != nil {
 		t.Fatalf("UpgradeTransport: %v", err)
 	}
@@ -2366,7 +2366,7 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	if _, err := sess.UpgradeTransport(ctx, handshake.TransportHTTPDuplex); err != nil {
 		t.Fatalf("UpgradeTransport: %v", err)
 	}
@@ -2458,7 +2458,7 @@ func TestFSClientSetAttributesProtocol(t *testing.T) {
 	mode := 0o755
 	mtime := int64(1700000000)
 	atime := int64(1700001234)
-	resp, err := client.SetAttributesContext(context.Background(), SetAttributesRequest{
+	resp, err := client.SetAttributesContext(t.Context(), SetAttributesRequest{
 		Path: "/sandbox/run.sh", Mode: &mode, Mtime: &mtime, Atime: &atime,
 		AllowedRoots: []string{"/sandbox"},
 	})
@@ -2472,18 +2472,18 @@ func TestFSClientSetAttributesProtocol(t *testing.T) {
 		t.Fatalf("unexpected setattr response: %+v", resp)
 	}
 
-	if _, err := client.SetAttributesContext(context.Background(), SetAttributesRequest{
+	if _, err := client.SetAttributesContext(t.Context(), SetAttributesRequest{
 		Path: "/sandbox/run.sh", AllowedRoots: []string{"/sandbox"},
 	}); err == nil {
 		t.Fatal("expected invalid_argument when no attribute is provided")
 	}
 	badMode := 0o10000
-	if _, err := client.SetAttributesContext(context.Background(), SetAttributesRequest{
+	if _, err := client.SetAttributesContext(t.Context(), SetAttributesRequest{
 		Path: "/sandbox/run.sh", Mode: &badMode, AllowedRoots: []string{"/sandbox"},
 	}); err == nil {
 		t.Fatal("expected invalid_argument for out-of-range mode")
 	}
-	if _, err := client.SetAttributesContext(context.Background(), SetAttributesRequest{
+	if _, err := client.SetAttributesContext(t.Context(), SetAttributesRequest{
 		Path: "/etc/passwd", Mode: &mode, AllowedRoots: []string{"/sandbox"},
 	}); err == nil {
 		t.Fatal("expected path boundary rejection")
@@ -2519,7 +2519,7 @@ func TestClientCopyContextAndAllowedRoots(t *testing.T) {
 		}
 	})
 	recTrue := true
-	resp, err := client.CopyContext(context.Background(), CopyRequest{
+	resp, err := client.CopyContext(t.Context(), CopyRequest{
 		Path:          "/sandbox/src",
 		NewPath:       "/sandbox/dst",
 		Overwrite:     true,
@@ -2536,12 +2536,12 @@ func TestClientCopyContextAndAllowedRoots(t *testing.T) {
 	if resp.ResolvedPath != "/sandbox/dst" || resp.CopiedFiles != 3 || resp.CopiedDirs != 1 || resp.BytesCopied != 512 {
 		t.Fatalf("unexpected copy response: %+v", resp)
 	}
-	if _, err := client.CopyContext(context.Background(), CopyRequest{
+	if _, err := client.CopyContext(t.Context(), CopyRequest{
 		Path: "/etc/passwd", NewPath: "/sandbox/out", AllowedRoots: []string{"/sandbox"},
 	}); err == nil {
 		t.Fatal("expected source path outside allowed_roots to be denied")
 	}
-	if _, err := client.CopyContext(context.Background(), CopyRequest{
+	if _, err := client.CopyContext(t.Context(), CopyRequest{
 		Path: "/sandbox/src", NewPath: "/etc/out", AllowedRoots: []string{"/sandbox"},
 	}); err == nil {
 		t.Fatal("expected destination path outside allowed_roots to be denied")
@@ -2574,7 +2574,7 @@ func TestWriteOperationsRejectTraversalSegments(t *testing.T) {
 		}
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	_, err := client.WriteContext(ctx, WriteRequest{Path: "/tmp/../escape.txt", Content: []byte("x")})
 	assertInvalidArg("WriteContext", err)
 

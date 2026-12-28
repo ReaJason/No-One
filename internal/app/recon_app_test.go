@@ -58,7 +58,7 @@ func psAppReconRawData(data map[string]any) map[string]any {
 }
 
 func TestAppReconNineOperationsSuccessAndActivity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openPSAppService(t)
 	var mu sync.Mutex
 	captured := make([]map[string]any, 0, 12)
@@ -335,7 +335,7 @@ func TestAppReconNineOperationsSuccessAndActivity(t *testing.T) {
 }
 
 func TestAppReconSystemResolverAndFireAndForgetUDP(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openPSAppService(t)
 	var mu sync.Mutex
 	captured := make([]map[string]any, 0, 2)
@@ -425,7 +425,7 @@ func TestAppReconSystemResolverAndFireAndForgetUDP(t *testing.T) {
 }
 
 func TestAppReconValidationRejectsWithoutPluginCall(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openPSAppService(t)
 	var mu sync.Mutex
 	calls := 0
@@ -726,7 +726,7 @@ func TestAppReconValidationRejectsWithoutPluginCall(t *testing.T) {
 }
 
 func TestAppReconPluginFailuresAndActivity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openPSAppService(t)
 	handler := newPSAppReconHandler(func(_ context.Context, action string, _ map[string]any) map[string]any {
 		switch action {
@@ -825,7 +825,7 @@ func TestAppReconPluginFailuresAndActivity(t *testing.T) {
 }
 
 func TestAppReconUnsupportedRuntimeAndMissingSite(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openPSAppService(t)
 	handler := newPSAppReconHandler(func(_ context.Context, _ string, _ map[string]any) map[string]any {
 		return map[string]any{"status": "error", "error_code": "plugin_should_not_be_called"}

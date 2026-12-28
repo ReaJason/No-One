@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -26,7 +25,7 @@ const legacyGeneratorHistoryDDL = `CREATE TABLE generator_history (
 )`
 
 func TestGeneratorHistorySchema13To14MigrationPreservesRowsAndEnablesDotNetGen(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "v13.db")
 	s, err := Open(dbPath)
 	if err != nil {

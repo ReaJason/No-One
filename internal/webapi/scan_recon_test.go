@@ -27,7 +27,7 @@ import (
 
 func createWebAPIScanSite(t *testing.T, svc *app.Service, runtimeName string, handler sessiontest.Handler) *store.Site {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	if handler == nil {
 		handler = func(_ context.Context, _ map[string]any) map[string]any {
 			return map[string]any{"status": "error", "error_code": "unexpected_plugin"}
@@ -294,11 +294,11 @@ func setWebAPISiteRuntimeRaw(t *testing.T, svc *app.Service, siteID, runtimeName
 	if err != nil {
 		t.Fatalf("open raw sqlite: %v", err)
 	}
-	if _, err := rawDB.ExecContext(context.Background(), "PRAGMA ignore_check_constraints = ON"); err != nil {
+	if _, err := rawDB.ExecContext(t.Context(), "PRAGMA ignore_check_constraints = ON"); err != nil {
 		_ = rawDB.Close()
 		t.Fatalf("disable check constraints: %v", err)
 	}
-	result, err := rawDB.ExecContext(context.Background(), "UPDATE sites SET runtime = ? WHERE id = ?", runtimeName, siteID)
+	result, err := rawDB.ExecContext(t.Context(), "UPDATE sites SET runtime = ? WHERE id = ?", runtimeName, siteID)
 	if err != nil {
 		_ = rawDB.Close()
 		t.Fatalf("update site runtime: %v", err)
@@ -343,7 +343,7 @@ func waitWebAPIAppCIDRTask(t *testing.T, svc *app.Service, siteID, taskID string
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		task, err := svc.GetPortScanCIDRTask(context.Background(), siteID, taskID)
+		task, err := svc.GetPortScanCIDRTask(t.Context(), siteID, taskID)
 		if err != nil {
 			t.Fatalf("GetPortScanCIDRTask: %v", err)
 		}
@@ -364,7 +364,7 @@ func TestWebAPIPortScanEnhancedCIDRAndCancel(t *testing.T) {
 		return webAPIPortScanSuccessHandler(ip, args, ports)
 	})
 	site := createWebAPIScanSite(t, svc, "nodejs", handler)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	rec := doWebAPIRequest(h, token, http.MethodPost, "/api/sites/"+site.ID+"/portscan", "{")
 	assertWebAPIErrorCode(t, rec, http.StatusBadRequest, "invalid_input")
@@ -537,7 +537,7 @@ func TestWebAPIPortScanHistoryFiltersAndExports(t *testing.T) {
 		return webAPIPortScanSuccessHandler(ip, args, ports)
 	})
 	site := createWebAPIScanSite(t, svc, "nodejs", handler)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	_, err := svc.ScanPorts(ctx, app.AdminActor(), site.ID, portscan.ScanRequest{
 		IP: "127.0.0.1", Ports: []int{80}, TimeoutMS: 500, Concurrency: 2,

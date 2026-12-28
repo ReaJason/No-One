@@ -21,7 +21,7 @@ import (
 )
 
 func TestExecuteNativeBOFRejectsConflictingArgsAndBase64(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc, err := app.Open(app.Options{WorkspaceDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("app.Open: %v", err)
@@ -55,7 +55,7 @@ func TestExecuteNativeBOFRejectsConflictingArgsAndBase64(t *testing.T) {
 }
 
 func TestDeleteSiteAndDowngradeCleanUpReverseTunnelsAndPTY(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc, err := app.Open(app.Options{WorkspaceDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("app.Open: %v", err)

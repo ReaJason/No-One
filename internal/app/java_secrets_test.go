@@ -910,7 +910,7 @@ public class SecretsTestServer extends ClassLoader {
 		t.Fatalf("compile SecretsTestServer: %v\n%s", err, string(out))
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cmd := exec.CommandContext(ctx, javaBin, "-cp", tmpDir, "SecretsTestServer", connClass, hex.EncodeToString(psk), strconv.Itoa(redisPort), redisPass)
 	cmd.Env = append(os.Environ(),
 		"AWS_ACCESS_KEY_ID=AKIAENVDIRECT123",
@@ -988,7 +988,7 @@ func TestJavaSecretsHarvestAndRedisExecRealJVM(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	site, err := svc.CreateSite(ctx, CreateSiteInput{
 		Name:             "Secrets-JDK17",
 		Runtime:          "java",
@@ -1322,7 +1322,7 @@ func TestJavaScriptedPluginsSecretsAndRedisV2(t *testing.T) {
 	jdk17 := findModernJDKHomeForInstrumentTest(t)
 	t.Setenv("JAVA_HOME", jdk17)
 
-	ctx := context.Background()
+	ctx := t.Context()
 	wsDir := t.TempDir()
 	svc, err := Open(Options{WorkspaceDir: wsDir})
 	if err != nil {

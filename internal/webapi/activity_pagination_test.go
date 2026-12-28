@@ -1,7 +1,6 @@
 package webapi_test
 
 import (
-	"context"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -23,7 +22,7 @@ func TestActivityPaginationAndFilters(t *testing.T) {
 
 	st := svc.Store()
 
-	ctx := context.Background()
+	ctx := t.Context()
 	baseTime := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	for i := 1; i <= 45; i++ {
 		actor := "admin"
@@ -134,7 +133,7 @@ func TestActivityPaginationAndFilters(t *testing.T) {
 
 func TestActivityInvestigationFiltersDetailsAndExport(t *testing.T) {
 	srv, svc, token := newTestServer(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	st := svc.Store()
 
 	site, err := svc.CreateSite(ctx, app.CreateSiteInput{

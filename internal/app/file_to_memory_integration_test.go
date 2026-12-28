@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -38,7 +37,7 @@ func TestConvertFileToMemoryEndToEnd(t *testing.T) {
 	opts := javagen.JavaOptions{Container: "tomcat", Component: "filter", TargetJDK: 8, Packer: "jsp", URLPattern: "/*",
 		TrafficMatch: &javagen.TrafficMatch{Mode: "header", Name: "X-Gate", Value: "gate-token"}}
 	svc := &Service{}
-	res, err := svc.ConvertFileToMemory(context.Background(), "java", "jsp", built.Content, &opts, &tp)
+	res, err := svc.ConvertFileToMemory(t.Context(), "java", "jsp", built.Content, &opts, &tp)
 	if err != nil {
 		t.Fatalf("ConvertFileToMemory: %v", err)
 	}

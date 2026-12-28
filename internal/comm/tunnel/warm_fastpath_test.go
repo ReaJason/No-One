@@ -89,7 +89,7 @@ func TestTunnelWarmFastPathSkipsSingleflightAndCoalescesMisses(t *testing.T) {
 		autoStagedCalls.Add(1)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	// 1. Cold start: 8 concurrent dials coalesce through singleflight into 1 AcquireHopSession + 1 EnsureStreamSession.
@@ -270,7 +270,7 @@ func TestTunnelWarmFastPathInvalidationRevocationAndClose(t *testing.T) {
 
 	t.Run("InvalidateHop", func(t *testing.T) {
 		tm, topo, _ := setupHop(t, "hop-inv")
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 
 		c1, err := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-inv", Host: echoHost, Port: echoPort})
@@ -296,7 +296,7 @@ func TestTunnelWarmFastPathInvalidationRevocationAndClose(t *testing.T) {
 
 	t.Run("MuxSessionClose", func(t *testing.T) {
 		tm, topo, fs := setupHop(t, "hop-close")
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 
 		c1, err := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-close", Host: echoHost, Port: echoPort})
@@ -328,7 +328,7 @@ func TestTunnelWarmFastPathInvalidationRevocationAndClose(t *testing.T) {
 
 	t.Run("RouteKeyChange", func(t *testing.T) {
 		tm, topo, fs := setupHop(t, "hop-rk")
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 
 		c1, err := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-rk", Host: echoHost, Port: echoPort})
@@ -359,7 +359,7 @@ func TestTunnelWarmFastPathInvalidationRevocationAndClose(t *testing.T) {
 
 	t.Run("RevokeSite", func(t *testing.T) {
 		tm, topo, fs := setupHop(t, "hop-rev")
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 
 		c1, err := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-rev", Host: echoHost, Port: echoPort})
@@ -424,7 +424,7 @@ func TestTunnelWarmFastPathConcurrentInvalidateHop(t *testing.T) {
 		}
 		defer tm.Close()
 
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 
 		c1, err := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-inflight-inv", Host: echoHost, Port: echoPort})
@@ -485,7 +485,7 @@ func TestTunnelWarmFastPathConcurrentInvalidateHop(t *testing.T) {
 		}
 		defer tm.Close()
 
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 
 		c1, err := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-stale-gen", Host: echoHost, Port: echoPort})
@@ -543,7 +543,7 @@ func TestTunnelWarmFastPathConcurrentInvalidateHop(t *testing.T) {
 		}
 		defer tm.Close()
 
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 
 		var stop atomic.Bool

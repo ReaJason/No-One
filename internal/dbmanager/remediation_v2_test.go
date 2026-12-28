@@ -178,7 +178,7 @@ func TestTypedGridMutationBindingAndPreviewParity(t *testing.T) {
 			},
 		}
 
-		res, err := mgr.MutateRows(context.Background(), siteCtx, conn, MutateRequest{
+		res, err := mgr.MutateRows(t.Context(), siteCtx, conn, MutateRequest{
 			Schema: "public",
 			Table:  "users",
 			Operations: []MutateOperation{
@@ -200,7 +200,7 @@ func TestTypedGridMutationBindingAndPreviewParity(t *testing.T) {
 			t.Fatalf("unexpected bound params: p0=%+v p1=%+v", p0, p1)
 		}
 		// Second call must reuse cached columns without extra catalog query.
-		if _, err := mgr.MutateRows(context.Background(), siteCtx, conn, MutateRequest{
+		if _, err := mgr.MutateRows(t.Context(), siteCtx, conn, MutateRequest{
 			Schema:     "public",
 			Table:      "users",
 			PreviewSQL: true,
@@ -217,7 +217,7 @@ func TestTypedGridMutationBindingAndPreviewParity(t *testing.T) {
 }
 
 func TestFailedTransactionSyncDerbyCancelAndPartialBatchHistory(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	st, err := store.Open(filepath.Join(t.TempDir(), "tx.db"))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
@@ -387,7 +387,7 @@ func TestFailedTransactionSyncDerbyCancelAndPartialBatchHistory(t *testing.T) {
 }
 
 func TestMultiEngineCatalogDDLAndDerbyPagination(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 
 	t.Run("derby_wrap_pagination_uses_sql2008_fetch", func(t *testing.T) {
 		paged := WrapPagination(FamilyPostgreSQL, "derby", "SELECT * FROM app.users;", 50, 100)
@@ -671,7 +671,7 @@ func TestMultiEngineCatalogDDLAndDerbyPagination(t *testing.T) {
 }
 
 func TestReadOnlyEnforcementOnExportAndStatefulSessions(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	st, err := store.Open(filepath.Join(t.TempDir(), "ro.db"))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)

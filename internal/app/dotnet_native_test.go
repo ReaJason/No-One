@@ -1,7 +1,6 @@
 package app_test
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -146,7 +145,7 @@ func findStagedNativeHelperDirs(t *testing.T, root string) []string {
 
 func TestDotNetNativeRealKestrelAndHelper(t *testing.T) {
 	hostOS, hostArch, hostBits := hostDotNetNativeTriple(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	imds := startLocalIMDSFixture(t)
 	psk := make([]byte, 32)
 	for i := range psk {
@@ -439,7 +438,7 @@ func TestDotNetNativeRealKestrelAndHelper(t *testing.T) {
 
 func TestDotNetNativeNonCanonicalOSSnapshotFallsBackToRemoteProbe(t *testing.T) {
 	hostOS, hostArch, hostBits := hostDotNetNativeTriple(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	psk := make([]byte, 32)
 	for i := range psk {
 		psk[i] = byte(0x50 + i)

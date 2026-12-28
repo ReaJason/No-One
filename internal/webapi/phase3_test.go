@@ -26,7 +26,7 @@ import (
 )
 
 func TestPhase3ReverseTunnelsLinuxAuditBOFAndPTYHandlers(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	srv, svc, token := newTestServer(t)
 	h := srv.Handler()
 

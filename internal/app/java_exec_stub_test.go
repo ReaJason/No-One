@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -111,7 +110,7 @@ func TestJavaInspectorMemoryBytecodeAndTamperCheckRealJVM(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	site, err := svc.CreateSite(ctx, CreateSiteInput{
 		Name:             "M2-MemoryBytecode-JDK17",
 		Runtime:          "java",
@@ -387,7 +386,7 @@ public @interface BombAnn {
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	site, err := svc.CreateSite(ctx, CreateSiteInput{
 		Name:             "M2-AutoStub-JDK17",
 		Runtime:          "java",
@@ -609,7 +608,7 @@ public class HotTarget {
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	site, err := svc.CreateSite(ctx, CreateSiteInput{
 		Name:             "M2-ChunkInterleave-JDK17",
 		Runtime:          "java",
@@ -741,7 +740,7 @@ func TestJavaInspectorMemoryBytecodeJVMTIJNARealJVM(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	site, err := svc.CreateSite(ctx, CreateSiteInput{
 		Name:             "M2-JVMTI-MemoryBytecode-JDK17",
 		Runtime:          "java",

@@ -7,7 +7,7 @@ import (
 )
 
 func TestAnnotateToolOpsecWarning(t *testing.T) {
-	enabledCtx := context.WithValue(context.Background(), opsecEnabledContextKey{}, true)
+	enabledCtx := context.WithValue(t.Context(), opsecEnabledContextKey{}, true)
 	out := annotateToolOpsec(enabledCtx, "exec_command", nil, map[string]any{"stdout": "ok"})
 	warning, _ := out["opsec_warning"].(string)
 	if !strings.Contains(warning, "NO OPSEC") || out["opsec_operation"] != "cmd.exec" {
@@ -16,7 +16,7 @@ func TestAnnotateToolOpsecWarning(t *testing.T) {
 	if out["stdout"] != "ok" {
 		t.Fatalf("annotation changed existing result fields: %+v", out)
 	}
-	disabledCtx := context.WithValue(context.Background(), opsecEnabledContextKey{}, false)
+	disabledCtx := context.WithValue(t.Context(), opsecEnabledContextKey{}, false)
 	if got := annotateToolOpsec(disabledCtx, "exec_command", nil, map[string]any{"stdout": "ok"}); got["opsec_warning"] != nil {
 		t.Fatalf("disabled OPSEC mode must not add warning: %+v", got)
 	}

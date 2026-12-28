@@ -243,7 +243,7 @@ namespace DotNetAuditHostApp
 		}
 	}
 
-	buildCtx, buildCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	buildCtx, buildCancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer buildCancel()
 	buildCmd := exec.CommandContext(buildCtx, dotnetBin, "build", filepath.Join(srcDir, "DotNetAuditHost.csproj"), "-c", "Release", "-o", outDir, "--nologo", "-v", "quiet")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
@@ -258,7 +258,7 @@ namespace DotNetAuditHostApp
 		t.Fatalf("DefaultSiteBaseID: %v", err)
 	}
 
-	runCtx, runCancel := context.WithCancel(context.Background())
+	runCtx, runCancel := context.WithCancel(t.Context())
 	hostDLL := filepath.Join(outDir, "DotNetAuditHost.dll")
 	cmd := exec.CommandContext(runCtx, dotnetBin, hostDLL)
 	cmd.Dir = appDir
@@ -351,7 +351,7 @@ func startLocalIMDSFixture(t *testing.T) *httptest.Server {
 }
 
 func TestDotNetConfigAuditRealAspNetCore8Host(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	imds := startLocalIMDSFixture(t)
 	psk := bytes.Repeat([]byte{0x5a}, 32)
 	host := startRealDotNet8AuditHost(t, psk, imds.URL)
@@ -590,7 +590,7 @@ func TestDotNetConfigAuditRealAspNetCore8Host(t *testing.T) {
 }
 
 func TestDotNetConfigAuditJsonBudgetOverflow(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	bigBlob := strings.Repeat("B", 130*1024)
 	imdsPayload := `{"Code":"Success","AccessKeyId":"AKIABUDGETTEST","SecretAccessKey":"budgetSecretPlain","Blob":"` + bigBlob + `"}`
 	imds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

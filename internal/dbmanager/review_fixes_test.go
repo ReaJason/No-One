@@ -43,7 +43,7 @@ func makePluginOKResponse(res map[string]any) *InvokeResponse {
 }
 
 func TestReadOnlyEnforcementOnExecuteAndMutateRows(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	mgr := openTestManager(t)
 
 	var invokedActions []string
@@ -286,7 +286,7 @@ func TestNodeAndMultiRuntimeTLSOracleCharsetAndAliasMapping(t *testing.T) {
 }
 
 func TestGenericDialectResolutionAndOracleVersionFlavor(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	mgr := openTestManager(t)
 
 	// Oracle 10g & 9i must normalize to oracle11 and paginate with ROWNUM, not OFFSET/FETCH.

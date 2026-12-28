@@ -212,7 +212,7 @@ func TestAuditClientNNEPIntegrationAndGzip(t *testing.T) {
 		})
 		cli := NewClient(sess, []byte("linux-priv-audit-class"), "LinuxPrivAuditPlugin")
 		probeFalse := false
-		report, err := cli.Audit(context.Background(), AuditRequest{
+		report, err := cli.Audit(t.Context(), AuditRequest{
 			Action:      "capabilities",
 			Checks:      []string{"capabilities"},
 			TimeoutMS:   5000,

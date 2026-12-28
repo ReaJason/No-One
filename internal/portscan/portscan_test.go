@@ -141,7 +141,7 @@ func TestClientScanContextOverNNEPAndRealTCP(t *testing.T) {
 	})
 
 	cli := NewClient(sess, []byte("port-scan-plugin-bytes"), "")
-	resp, err := cli.ScanContext(context.Background(), ScanRequest{
+	resp, err := cli.ScanContext(t.Context(), ScanRequest{
 		IP:    "127.0.0.1",
 		Ports: []int{openPort, closedPort},
 	})
@@ -195,7 +195,7 @@ func TestClientScanRejectsMalformedEndpointPayload(t *testing.T) {
 				}
 			})
 			cli := NewClient(sess, []byte("port-scan-plugin-bytes"), "")
-			_, err := cli.ScanContext(context.Background(), ScanRequest{
+			_, err := cli.ScanContext(t.Context(), ScanRequest{
 				IP:    "127.0.0.1",
 				Ports: []int{80},
 			})

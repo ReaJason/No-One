@@ -1,14 +1,13 @@
 package store
 
 import (
-	"context"
 	"errors"
 	"path/filepath"
 	"testing"
 )
 
 func TestJavaScriptedPluginsCRUDAndIdempotentImport(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	st, err := Open(filepath.Join(t.TempDir(), "scripted.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)

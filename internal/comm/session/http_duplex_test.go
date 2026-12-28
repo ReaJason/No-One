@@ -530,7 +530,7 @@ func TestHTTPDuplexMultiWorkerEndpointIDSyncPreservesActiveMux(t *testing.T) {
 		t.Fatalf("RegisterSite: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
 	// Stateless handshake lands on worker B (epNodeB / boot-node-b).

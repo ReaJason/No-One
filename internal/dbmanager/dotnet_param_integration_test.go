@@ -224,7 +224,7 @@ func TestDotNetPluginEndToEndParameterBinding(t *testing.T) {
 	for _, variant := range variants {
 		t.Run(variant.name, func(t *testing.T) {
 			bridge := startDotNetPluginBridge(t, dotnetBin, variant.path)
-			ctx := context.Background()
+			ctx := t.Context()
 			mgr := openTestManager(t)
 
 			var recordedParamSets [][]string

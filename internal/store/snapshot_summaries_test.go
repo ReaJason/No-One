@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -11,7 +10,7 @@ import (
 
 func insertTestSiteAndGroup(t *testing.T, s *Store, groupID, groupName, siteID, siteName string, archived bool) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if groupID != DefaultGroupID {
 		_, err := s.db.ExecContext(ctx,
@@ -44,7 +43,7 @@ func insertTestSiteAndGroup(t *testing.T, s *Store, groupID, groupName, siteID, 
 
 func completeTestSnapshot(t *testing.T, s *Store, siteID, runID, at, bodyJSON string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	if _, _, err := s.StartCollectionRun(ctx, CollectionRun{
 		ID:        runID,
 		SiteID:    siteID,
@@ -80,7 +79,7 @@ func completeTestSnapshot(t *testing.T, s *Store, siteID, runID, at, bodyJSON st
 }
 
 func TestMaterializedSummaryParityWithExtractSnapshotSummaryFromBody(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "parity.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -173,7 +172,7 @@ func TestMaterializedSummaryParityWithExtractSnapshotSummaryFromBody(t *testing.
 }
 
 func TestLegacyDatabaseBackfillIsIdempotentAndSafe(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "legacy.db")
 	s, err := Open(dbPath)
 	if err != nil {
@@ -273,7 +272,7 @@ func TestLegacyDatabaseBackfillIsIdempotentAndSafe(t *testing.T) {
 }
 
 func TestSnapshotSummarySynchronizationOnDeleteAndPrune(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "sync.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -338,7 +337,7 @@ func TestSnapshotSummarySynchronizationOnDeleteAndPrune(t *testing.T) {
 }
 
 func TestSiteListSQLFiltersScopeStatsAndRuns(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "filters.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)

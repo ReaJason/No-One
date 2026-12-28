@@ -81,7 +81,7 @@ func connectMCPWithProgress(t *testing.T, endpoint, token string, onProgress fun
 			},
 		},
 	}
-	sess, err := c.Connect(context.Background(), tr, nil)
+	sess, err := c.Connect(t.Context(), tr, nil)
 	if err != nil {
 		t.Fatalf("mcp connect: %v", err)
 	}
@@ -90,7 +90,7 @@ func connectMCPWithProgress(t *testing.T, endpoint, token string, onProgress fun
 }
 
 func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	mcpSrv := mcpserver.New(svc)
 	st, err := mcpSrv.Start("127.0.0.1:0")
@@ -357,7 +357,7 @@ func TestMCPProgressNotificationsCollectAndChunkedTransfer(t *testing.T) {
 }
 
 func TestMCPClientDisconnectCancelsDownstreamRequest(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	mcpSrv := mcpserver.New(svc)
 	st, err := mcpSrv.Start("127.0.0.1:0")

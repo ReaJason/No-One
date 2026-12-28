@@ -1,14 +1,13 @@
 package store
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
 )
 
 func TestSitePrivilegesAndPreferencesPersistAcrossReopen(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	path := t.TempDir() + "/privilege.db"
 	s, err := Open(path)
 	if err != nil {

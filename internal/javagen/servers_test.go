@@ -1,7 +1,6 @@
 package javagen
 
 import (
-	"context"
 	"errors"
 	"testing"
 )
@@ -33,7 +32,7 @@ func TestServerCatalogReadsSdkCatalog(t *testing.T) {
 	payload := `{"schema_version":"noone.javagen.v1","servers":[{"name":"Tomcat","minimum_target_jre_version":50,"shell_types":["Filter"]}]}`
 	setupMockJavagenDir(t, "cat >/dev/null\nprintf '%s\\n' '"+payload+"'\n")
 
-	servers, err := NewRunner().ServerCatalog(context.Background())
+	servers, err := NewRunner().ServerCatalog(t.Context())
 	if err != nil {
 		t.Fatalf("ServerCatalog failed: %v", err)
 	}

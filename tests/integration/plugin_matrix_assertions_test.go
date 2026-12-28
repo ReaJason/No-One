@@ -193,7 +193,7 @@ func assertMatrixFSManagerAllActions(
 	roots := []string{workDir}
 
 	t.Cleanup(func() {
-		cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 		defer cancel()
 		_, _ = env.svc.FileDelete(cleanCtx, actor, siteID, fsmanager.DeleteRequest{
 			Path:         workDir,
@@ -531,7 +531,7 @@ func assertMatrixFSManagerAllActions(
 		}
 		defer func() {
 			if env.svc.ActiveTransportForSite(siteID) != string(handshake.TransportUnaryHTTP) {
-				downCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				downCtx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 				defer cancel()
 				_, _ = env.svc.DowngradeSiteTransport(downCtx, actor, siteID)
 			}
@@ -862,7 +862,7 @@ func assertMatrixPortScanAllActions(
 		}
 		defer func() {
 			if env.svc.ActiveTransportForSite(siteID) != string(handshake.TransportUnaryHTTP) {
-				downCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				downCtx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 				defer cancel()
 				_, _ = env.svc.DowngradeSiteTransport(downCtx, actor, siteID)
 			}
@@ -1146,7 +1146,7 @@ func assertMatrixHTTPRepeaterCommon(
 		}
 		defer func() {
 			if env.svc.ActiveTransportForSite(siteID) != string(handshake.TransportUnaryHTTP) {
-				downCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				downCtx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 				defer cancel()
 				_, _ = env.svc.DowngradeSiteTransport(downCtx, actor, siteID)
 			}
@@ -1231,7 +1231,7 @@ func assertMatrixArchivePack(
 	workDir := fmt.Sprintf("/tmp/noone-%s-archive-%d", safeLabel, time.Now().UnixNano())
 	roots := []string{workDir}
 	t.Cleanup(func() {
-		cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 		defer cancel()
 		_, _ = env.svc.FileDelete(cleanCtx, actor, siteID, fsmanager.DeleteRequest{
 			Path:         workDir,

@@ -1,7 +1,6 @@
 package dbmanager
 
 import (
-	"context"
 	"encoding/binary"
 	"errors"
 	"os"
@@ -1422,7 +1421,7 @@ public class BorrowHarness {
 	}
 
 	// Execute real JVM verification
-	ctx := context.Background()
+	ctx := t.Context()
 	cmd := exec.CommandContext(ctx, java8, "-cp", harnessClassesDir, "test.BorrowHarness", buildDir, inspFQCN, mgrFQCN)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

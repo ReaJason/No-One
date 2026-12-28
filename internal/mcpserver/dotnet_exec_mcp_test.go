@@ -22,7 +22,7 @@ import (
 )
 
 func TestDotNetCodeExecMCPProjectionScopesAndAllowedRoots(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {

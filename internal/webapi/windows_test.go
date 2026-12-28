@@ -2,7 +2,6 @@ package webapi_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -96,7 +95,7 @@ func TestWindowEndpointsAndSiteSPARoute(t *testing.T) {
 	srv, svc, token := newTestServer(t)
 	handler := srv.Handler()
 
-	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:    "Lab PHP",
 		Runtime: "php",
 	})
@@ -236,7 +235,7 @@ func TestGenerateScriptSupportsRuntimeSwitching(t *testing.T) {
 	srv, svc, token := newTestServer(t)
 	handler := srv.Handler()
 
-	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:    "Polyglot Site",
 		Runtime: "java",
 	})
@@ -280,7 +279,7 @@ func TestGenerateScriptSupportsRuntimeSwitching(t *testing.T) {
 			t.Fatalf("unexpected %s script output: runtime=%q filename=%q", tc.runtime, gen.Runtime, gen.Filename)
 		}
 
-		updated, err := svc.GetSite(context.Background(), site.ID)
+		updated, err := svc.GetSite(t.Context(), site.ID)
 		if err != nil {
 			t.Fatalf("reload site: %v", err)
 		}
@@ -296,14 +295,14 @@ func TestDeleteSiteCascadesSecretAndClosesWindow(t *testing.T) {
 	srv.SetWindowManager(wm)
 	handler := srv.Handler()
 
-	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:    "Disposable PHP",
 		Runtime: "php",
 	})
 	if err != nil {
 		t.Fatalf("create site: %v", err)
 	}
-	if _, err := svc.SetMCPSitePermission(context.Background(), site.ID, app.MCPSitePermissionInput{
+	if _, err := svc.SetMCPSitePermission(t.Context(), site.ID, app.MCPSitePermissionInput{
 		Scopes:       []string{"file:read"},
 		AllowedRoots: []string{"/sandbox"},
 	}); err != nil {
@@ -330,10 +329,10 @@ func TestDeleteSiteCascadesSecretAndClosesWindow(t *testing.T) {
 		t.Fatalf("DELETE /api/sites/{id} status = %d, body = %s", rec.Code, rec.Body.String())
 	}
 
-	if _, err := svc.GetSite(context.Background(), site.ID); err == nil {
+	if _, err := svc.GetSite(t.Context(), site.ID); err == nil {
 		t.Fatalf("expected deleted site to be missing")
 	}
-	perms, err := svc.ListMCPSitePermissions(context.Background())
+	perms, err := svc.ListMCPSitePermissions(t.Context())
 	if err != nil {
 		t.Fatalf("list mcp permissions: %v", err)
 	}
@@ -360,7 +359,7 @@ func TestDeleteSiteCascadesSecretAndClosesWindow(t *testing.T) {
 	}
 
 	// Activity log preserves site.delete record
-	acts, err := svc.ListActivityFiltered(context.Background(), store.ActivityFilter{SiteID: site.ID, Limit: 20})
+	acts, err := svc.ListActivityFiltered(t.Context(), store.ActivityFilter{SiteID: site.ID, Limit: 20})
 	if err != nil {
 		t.Fatalf("list activity: %v", err)
 	}
@@ -408,7 +407,7 @@ func TestSiteProxyConfigAPIAndPlaintext(t *testing.T) {
 	}
 
 	// Verify VACUUM INTO export preserves full plaintext proxy URL.
-	exportPath, err := svc.ExportDatabase(context.Background(), "")
+	exportPath, err := svc.ExportDatabase(t.Context(), "")
 	if err != nil {
 		t.Fatalf("export database: %v", err)
 	}
@@ -480,7 +479,7 @@ func TestSiteProxyConfigAPIAndPlaintext(t *testing.T) {
 func TestSnapshotListOmitsBodyAndAtomicUpdatesPreserveRuntimeStatus(t *testing.T) {
 	srv, svc, token := newTestServer(t)
 	handler := srv.Handler()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
 		Name:     "Status Safety Site",
@@ -586,7 +585,7 @@ func TestOpenSiteWindowAcceptsAllFrontendSiteTabsAndMissingAssetsReturn404(t *te
 	srv, svc, token := newTestServer(t)
 	handler := srv.Handler()
 
-	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:    "Tab Contract Site",
 		Runtime: "nodejs",
 	})
@@ -638,7 +637,7 @@ func TestSiteConnectionFailureTransitionsConnectedToOfflineAndNotifiesWindows(t 
 	wm := &stubWindowManager{}
 	srv.SetWindowManager(wm)
 	handler := srv.Handler()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// Allocate and immediately close a loopback listener so the endpoint reliably refuses connections.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

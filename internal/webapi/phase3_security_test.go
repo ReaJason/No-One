@@ -48,7 +48,7 @@ func buildMinimalTestCOFF(machine, sections uint16) []byte {
 }
 
 func TestPhase3Security_BOFValidationAndMCPScopeAndAllowedRoots(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	srv, svc, token := newTestServer(t)
 	h := srv.Handler()
 
@@ -168,7 +168,7 @@ func TestPhase3Security_BOFValidationAndMCPScopeAndAllowedRoots(t *testing.T) {
 }
 
 func TestPhase3Security_PTYAuthOriginArchivedAndConcurrentRace(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	srv, svc, token := newTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -347,7 +347,7 @@ func TestPhase3Security_PTYAuthOriginArchivedAndConcurrentRace(t *testing.T) {
 }
 
 func TestPhase3Security_JavaPrivOSGateAndLinuxAuditFullVisibilityAndReverseBindConflict(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	srv, svc, token := newTestServer(t)
 	h := srv.Handler()
 
@@ -550,7 +550,7 @@ func TestPhase3Security_JavaPrivOSGateAndLinuxAuditFullVisibilityAndReverseBindC
 }
 
 func TestPhase3Security_ReverseTunnelControlPlanePortProtectionAndLocalHostValidation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	srv, svc, token := newTestServer(t)
 	srv.SetAPIURL("http://127.0.0.1:19876")
 	h := srv.Handler()
@@ -651,7 +651,7 @@ func TestPhase3Security_ReverseTunnelControlPlanePortProtectionAndLocalHostValid
 }
 
 func TestPhase3Security_PTYInlineResizeNoAuditSpamAndCloseNoDeadlockAndDeleteSiteOrder(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	srv, svc, token := newTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()

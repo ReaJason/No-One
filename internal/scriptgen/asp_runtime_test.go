@@ -2,7 +2,6 @@ package scriptgen
 
 import (
 	"bytes"
-	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -135,7 +134,7 @@ const source = input.script.replace(/^<%@[^%]+%><%/, '').replace(/%>\s*$/, '');
 vm.runInContext(source, sandbox);
 const leakedGlobals = Object.getOwnPropertyNames(sandbox).filter(key => key !== 'NNEP_NOW_OVERRIDE' && /^(NN_|nn)/.test(key));
 process.stdout.write(JSON.stringify({ application: storage, application_accesses: applicationAccesses, application_writes: applicationWrites, leaked_globals: leakedGlobals, status: sandbox.Response.Status, content_type: sandbox.Response.ContentType, headers: responseHeaders, body_b64: Buffer.concat(bodyChunks).toString('base64') }));`
-	command := exec.CommandContext(context.Background(), node, "-e", javascript)
+	command := exec.CommandContext(t.Context(), node, "-e", javascript)
 	command.Stdin = bytes.NewReader(payload)
 	output, err := command.CombinedOutput()
 	if err != nil {

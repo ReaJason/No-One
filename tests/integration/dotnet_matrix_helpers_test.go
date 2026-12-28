@@ -189,7 +189,7 @@ func runDotNetMatrixTargets[T any](
 			if fullPlugins {
 				scenarios++
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), dotnetMatrixTargetTimeout(scenarios))
+			ctx, cancel := context.WithTimeout(t.Context(), dotnetMatrixTargetTimeout(scenarios))
 			defer cancel()
 			runTarget(t, ctx, target)
 		})

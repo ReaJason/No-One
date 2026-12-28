@@ -1,14 +1,13 @@
 package store
 
 import (
-	"context"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestSiteWorkspacePreferencesMergeValidateAndCascade(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "prefs.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -215,7 +214,7 @@ func TestSiteConnectionPreferencesValidationAndRoundTrip(t *testing.T) {
 		}
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "routing.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -259,7 +258,7 @@ func TestSiteConnectionPreferencesValidationAndRoundTrip(t *testing.T) {
 }
 
 func TestListAllSiteConnectionPreferences(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "batch-prefs.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -338,7 +337,7 @@ func TestListAllSiteConnectionPreferences(t *testing.T) {
 }
 
 func TestSiteDatabasePerConnectionContextPreferences(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "dbprefs.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)

@@ -631,7 +631,7 @@ func TestDotNetContainerMonoFrameworkHostIntegration(t *testing.T) {
 	if err != nil {
 		t.Skip("mcs compiler not installed")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), javaMatrixExecTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), javaMatrixExecTimeout)
 	defer cancel()
 
 	pskBytes, err := hex.DecodeString(dotNetContainerIntegrationPSK)
@@ -796,7 +796,7 @@ func TestDotNetContainerMonoAshxInjectorIntegration(t *testing.T) {
 	if err != nil {
 		t.Skip("mcs compiler not installed")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), javaMatrixExecTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), javaMatrixExecTimeout)
 	defer cancel()
 
 	pskBytes, err := hex.DecodeString(dotNetContainerIntegrationPSK)

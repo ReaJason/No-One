@@ -592,7 +592,7 @@ public sealed class MonoAshxRouterHost
 		t.Fatalf("%s build iis-ashx router failed: %v\n%s", tc.name, err, out)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	appRoot := tmpDir
 	if resolved, err := filepath.EvalSymlinks(appRoot); err == nil && resolved != "" {

@@ -2,7 +2,6 @@ package store
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -54,7 +53,7 @@ func openSQLiteReadOnly(t *testing.T, dbPath string) *sql.DB {
 }
 
 func TestSchemaMigrationCreatesReadableBackup(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "schema8.db")
 	s, err := Open(path)
 	if err != nil {
@@ -149,7 +148,7 @@ func TestSchemaMigrationCreatesReadableBackup(t *testing.T) {
 }
 
 func TestV5DatabaseMigratesToLatestEndToEnd(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "v5-to-v9.db")
 	s, err := Open(path)
 	if err != nil {
@@ -200,7 +199,7 @@ func TestV5DatabaseMigratesToLatestEndToEnd(t *testing.T) {
 }
 
 func TestOpenRejectsNewerSchemaVersionWithoutMutatingDatabase(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "future.db")
 	s, err := Open(path)
 	if err != nil {
@@ -258,7 +257,7 @@ func TestOpenRejectsNewerSchemaVersionWithoutMutatingDatabase(t *testing.T) {
 }
 
 func TestMigrationFailureRestoresOriginalDatabaseAndRetainsBackup(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "fail-migrate.db")
 	s, err := Open(path)
 	if err != nil {
@@ -394,7 +393,7 @@ func TestMigrationFailureRestoresOriginalDatabaseAndRetainsBackup(t *testing.T) 
 }
 
 func TestRestoreDatabaseBackupFailurePreservesExistingDatabase(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "live.db")
 	s, err := Open(dbPath)
@@ -432,7 +431,7 @@ func TestRestoreDatabaseBackupFailurePreservesExistingDatabase(t *testing.T) {
 }
 
 func TestListActivityFilteredAndExportLimits(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "activity-limits.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -504,7 +503,7 @@ func TestListActivityFilteredAndExportLimits(t *testing.T) {
 }
 
 func TestSchema10To11MigrationPreservesLegacySitePSKAndDeleteHistoryErrNotFound(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "schema10-legacy.db")
 	s, err := Open(dbPath)
 	if err != nil {

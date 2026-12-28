@@ -555,7 +555,7 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 }
 
 func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	srv, svc, sessionToken := newTestServer(t)
 	h := srv.Handler()
 

@@ -26,7 +26,7 @@ func waitForTransferStatus(t *testing.T, svc *Service, siteID, taskID string, ma
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		task, err := svc.GetFileTransfer(context.Background(), siteID, taskID)
+		task, err := svc.GetFileTransfer(t.Context(), siteID, taskID)
 		if err != nil {
 			t.Fatalf("GetFileTransfer(%s): %v", taskID, err)
 		}
@@ -35,7 +35,7 @@ func waitForTransferStatus(t *testing.T, svc *Service, siteID, taskID string, ma
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	task, _ := svc.GetFileTransfer(context.Background(), siteID, taskID)
+	task, _ := svc.GetFileTransfer(t.Context(), siteID, taskID)
 	t.Fatalf("timed out waiting for transfer %s, last state=%+v", taskID, task)
 	return nil
 }
@@ -48,7 +48,7 @@ func TestAsyncFileTransfersLifecycleCancelRetryAndChecksums(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	site, err := svc.CreateSite(ctx, CreateSiteInput{Name: "TransferTest", Runtime: "nodejs"})
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
@@ -399,7 +399,7 @@ func TestAsyncFileTransfersCancelRetryRaceArchiveAndCarrierLimits(t *testing.T) 
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// 1. Non-body TrafficProfile rejects oversized chunk_size before queueing
 	headerProfile := traffic.TrafficProfile{

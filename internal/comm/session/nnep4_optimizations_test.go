@@ -85,7 +85,7 @@ func TestNNEP4InlineHandshakeWebSocketProbeReuseCoalescingAndWriteTo(t *testing.
 		},
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	pol, err := tunnel.CompilePolicy(tunnel.SitePolicy{

@@ -520,7 +520,7 @@ func javaMatrixRequireDocker(t *testing.T) {
 		return v == "1" || strings.EqualFold(v, "true")
 	}()
 
-	daemonHost, err := resolveDockerDaemonHost(context.Background())
+	daemonHost, err := resolveDockerDaemonHost(t.Context())
 	if err != nil {
 		t.Fatalf("docker daemon unreachable while %s=1: %v", containerMatrixEnv, err)
 	}
@@ -976,7 +976,7 @@ func runJavaContainerMatrix(t *testing.T, cfg javaMatrixSuiteConfig) {
 			if run.target.fullPlugins {
 				budgetCount++
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), javaMatrixTargetTimeout(budgetCount))
+			ctx, cancel := context.WithTimeout(t.Context(), javaMatrixTargetTimeout(budgetCount))
 			defer cancel()
 
 			ctr := cfg.start(t, ctx, run.target)

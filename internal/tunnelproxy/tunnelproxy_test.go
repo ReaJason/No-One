@@ -271,14 +271,14 @@ func TestLoopbackEnforcementAndListenConflict(t *testing.T) {
 	}
 	for _, host := range invalidHosts {
 		cfg := defaultProxyConfig("p-bad", "site-loop", host, 0)
-		_, err := pm.Start(context.Background(), cfg)
+		_, err := pm.Start(t.Context(), cfg)
 		if !errors.Is(err, tunnelproxy.ErrInvalidListenHost) {
 			t.Fatalf("host %q: err = %v, want ErrInvalidListenHost", host, err)
 		}
 	}
 
 	// 127.0.0.1 with ephemeral port 0
-	st4, err := pm.Start(context.Background(), defaultProxyConfig("p-v4", "site-loop", "127.0.0.1", 0))
+	st4, err := pm.Start(t.Context(), defaultProxyConfig("p-v4", "site-loop", "127.0.0.1", 0))
 	if err != nil {
 		t.Fatalf("Start 127.0.0.1: %v", err)
 	}
@@ -287,7 +287,7 @@ func TestLoopbackEnforcementAndListenConflict(t *testing.T) {
 	}
 
 	// Listen conflict on already bound port returns ErrListenConflict
-	_, err = pm.Start(context.Background(), defaultProxyConfig("p-conflict", "site-loop", "127.0.0.1", st4.BoundPort))
+	_, err = pm.Start(t.Context(), defaultProxyConfig("p-conflict", "site-loop", "127.0.0.1", st4.BoundPort))
 	if !errors.Is(err, tunnelproxy.ErrListenConflict) {
 		t.Fatalf("duplicate bind err = %v, want ErrListenConflict", err)
 	}
@@ -295,7 +295,7 @@ func TestLoopbackEnforcementAndListenConflict(t *testing.T) {
 	// ::1 with ephemeral port 0
 	if ln6, err6 := net.Listen("tcp6", "[::1]:0"); err6 == nil {
 		_ = ln6.Close()
-		st6, err := pm.Start(context.Background(), defaultProxyConfig("p-v6", "site-loop", "::1", 0))
+		st6, err := pm.Start(t.Context(), defaultProxyConfig("p-v6", "site-loop", "::1", 0))
 		if err != nil {
 			t.Fatalf("Start ::1: %v", err)
 		}
@@ -307,7 +307,7 @@ func TestLoopbackEnforcementAndListenConflict(t *testing.T) {
 
 func TestSinglePortProtocolDispatchRejections(t *testing.T) {
 	_, _, pm := setupSingleHop(t, "site-disp", nil)
-	st, err := pm.Start(context.Background(), defaultProxyConfig("p-disp", "site-disp", "127.0.0.1", 0))
+	st, err := pm.Start(t.Context(), defaultProxyConfig("p-disp", "site-disp", "127.0.0.1", 0))
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -377,7 +377,7 @@ func TestSOCKS5StrictRFC1928IPv4IPv6DomainHalfCloseAndErrors(t *testing.T) {
 	_, tm, pm := setupSingleHop(t, "site-s5", pol)
 	cfg := defaultProxyConfig("p-s5", "site-s5", "127.0.0.1", 0)
 	cfg.MaxConcurrentStreams = 2
-	st, err := pm.Start(context.Background(), cfg)
+	st, err := pm.Start(t.Context(), cfg)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -634,7 +634,7 @@ func TestHTTPConnectStreamingAbsoluteURIAndWebSocketUpgrade(t *testing.T) {
 	_, _, pm := setupSingleHop(t, "site-http", pol)
 	cfg := defaultProxyConfig("p-http", "site-http", "127.0.0.1", 0)
 	cfg.MaxConcurrentStreams = 16
-	st, err := pm.Start(context.Background(), cfg)
+	st, err := pm.Start(t.Context(), cfg)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -804,7 +804,7 @@ func TestHTTPConnectStreamingAbsoluteURIAndWebSocketUpgrade(t *testing.T) {
 	// 5. Plaintext ws:// 101 Upgrade round-trip through the HTTP proxy.
 	{
 		wsURL := "ws" + strings.TrimPrefix(httpSrv.URL, "http") + "/ws"
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
 		wsClient := &http.Client{
 			Transport: &http.Transport{
@@ -843,7 +843,7 @@ func TestHTTPConnectStreamingAbsoluteURIAndWebSocketUpgrade(t *testing.T) {
 	{
 		limitCfg := defaultProxyConfig("p-limit", "site-http", "127.0.0.1", 0)
 		limitCfg.MaxConcurrentStreams = 1
-		lst, err := pm.Start(context.Background(), limitCfg)
+		lst, err := pm.Start(t.Context(), limitCfg)
 		if err != nil {
 			t.Fatalf("Start p-limit: %v", err)
 		}
@@ -900,7 +900,7 @@ func TestHTTPConnectStreamingAbsoluteURIAndWebSocketUpgrade(t *testing.T) {
 		pmEvict := tunnelproxy.NewManager(tmEvict)
 		defer pmEvict.Close()
 
-		eSt, err := pmEvict.Start(context.Background(), defaultProxyConfig("p-evict", "site-evict", "127.0.0.1", 0))
+		eSt, err := pmEvict.Start(t.Context(), defaultProxyConfig("p-evict", "site-evict", "127.0.0.1", 0))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -925,12 +925,12 @@ func TestHTTPConnectStreamingAbsoluteURIAndWebSocketUpgrade(t *testing.T) {
 		// Two simultaneous direct dials on site-evict succeed because EvictIdle reclaims the idle pooled HTTP stream first!
 		echoHost, echoPort, stopEcho := startTCPEchoServer(t, "tcp4", "127.0.0.1:0")
 		defer stopEcho()
-		cA, err := tmEvict.Dial(context.Background(), tunnel.DialRequest{HopSiteID: "site-evict", Host: echoHost, Port: echoPort})
+		cA, err := tmEvict.Dial(t.Context(), tunnel.DialRequest{HopSiteID: "site-evict", Host: echoHost, Port: echoPort})
 		if err != nil {
 			t.Fatalf("dial A after watermark evict: %v", err)
 		}
 		defer cA.Close()
-		cB, err := tmEvict.Dial(context.Background(), tunnel.DialRequest{HopSiteID: "site-evict", Host: echoHost, Port: echoPort})
+		cB, err := tmEvict.Dial(t.Context(), tunnel.DialRequest{HopSiteID: "site-evict", Host: echoHost, Port: echoPort})
 		if err != nil {
 			t.Fatalf("dial B should succeed after EvictIdle freed upstreamTransport idle conn: %v", err)
 		}
@@ -1016,7 +1016,7 @@ func TestHotUpdateOutletSwitchZeroCrossOutletLeakAndTeardown(t *testing.T) {
 	defer pm.Close()
 
 	cfgA := defaultProxyConfig("p-hot", "site-A", "127.0.0.1", 0)
-	st, err := pm.Start(context.Background(), cfgA)
+	st, err := pm.Start(t.Context(), cfgA)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -1057,7 +1057,7 @@ func TestHotUpdateOutletSwitchZeroCrossOutletLeakAndTeardown(t *testing.T) {
 	// 3. Hot Update switching outlet_site_id from site-A -> site-B on the SAME port.
 	cfgB := cfgA
 	cfgB.OutletSiteID = "site-B"
-	updatedSt, err := pm.Update(context.Background(), cfgB)
+	updatedSt, err := pm.Update(t.Context(), cfgB)
 	if err != nil {
 		t.Fatalf("Update to site-B: %v", err)
 	}
@@ -1142,7 +1142,7 @@ func TestHotUpdateOutletSwitchZeroCrossOutletLeakAndTeardown(t *testing.T) {
 		t.Fatalf("unexpected addr type %T", blockerLn.Addr())
 	}
 	conflictCfg.ListenPort = blockerAddr.Port
-	if _, err := pm.Update(context.Background(), conflictCfg); !errors.Is(err, tunnelproxy.ErrListenConflict) {
+	if _, err := pm.Update(t.Context(), conflictCfg); !errors.Is(err, tunnelproxy.ErrListenConflict) {
 		t.Fatalf("Update to busy port err = %v, want ErrListenConflict", err)
 	}
 
@@ -1160,7 +1160,7 @@ func TestHotUpdateOutletSwitchZeroCrossOutletLeakAndTeardown(t *testing.T) {
 
 	rebindCfg := cfgB
 	rebindCfg.ListenPort = freePort
-	reboundSt, err := pm.Update(context.Background(), rebindCfg)
+	reboundSt, err := pm.Update(t.Context(), rebindCfg)
 	if err != nil {
 		t.Fatalf("Update rebind port: %v", err)
 	}
@@ -1204,7 +1204,7 @@ func TestShortConnChurnZeroLeak(t *testing.T) {
 	_, tm, pm := setupSingleHop(t, "site-churn", nil)
 	cfg := defaultProxyConfig("p-churn", "site-churn", "127.0.0.1", 0)
 	cfg.MaxConcurrentStreams = 64
-	st, err := pm.Start(context.Background(), cfg)
+	st, err := pm.Start(t.Context(), cfg)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}

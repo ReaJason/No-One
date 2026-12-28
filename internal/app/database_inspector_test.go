@@ -134,7 +134,7 @@ func TestInspectSiteDatabasesRoundTripAndAudit(t *testing.T) {
 	if _, err := assets.ResolveBaselinePluginArtifact(assets.PluginIDDBInspector, "nodejs"); errors.Is(err, fs.ErrNotExist) {
 		t.Skip("db.inspector dist payload not yet built on this branch")
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	svc, err := Open(Options{WorkspaceDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("Open: %v", err)

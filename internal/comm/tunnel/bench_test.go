@@ -2,7 +2,6 @@ package tunnel_test
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -104,7 +103,7 @@ func BenchmarkTunnelB1_SingleStreamThroughput(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		conn, err := tm.Dial(context.Background(), tunnel.DialRequest{HopSiteID: "bench-hop", Host: host, Port: port})
+		conn, err := tm.Dial(b.Context(), tunnel.DialRequest{HopSiteID: "bench-hop", Host: host, Port: port})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -142,7 +141,7 @@ func BenchmarkTunnelB2_Concurrent64Mixed(b *testing.B) {
 				if idx < 32 {
 					payload = dataPayload
 				}
-				conn, err := tm.Dial(context.Background(), tunnel.DialRequest{HopSiteID: "bench-hop", Host: echoHost, Port: echoPort})
+				conn, err := tm.Dial(b.Context(), tunnel.DialRequest{HopSiteID: "bench-hop", Host: echoHost, Port: echoPort})
 				if err != nil {
 					errCh <- err
 					return
@@ -181,7 +180,7 @@ func BenchmarkTunnelB3_BinaryHTTPDuplexThroughput(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		conn, err := tm.Dial(context.Background(), tunnel.DialRequest{HopSiteID: "bench-hop", Host: host, Port: port})
+		conn, err := tm.Dial(b.Context(), tunnel.DialRequest{HopSiteID: "bench-hop", Host: host, Port: port})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -254,7 +253,7 @@ func BenchmarkTunnelB4_MultiHop(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
-				conn, err := tm.Dial(context.Background(), tunnel.DialRequest{HopSiteID: prevID, Host: host, Port: port})
+				conn, err := tm.Dial(b.Context(), tunnel.DialRequest{HopSiteID: prevID, Host: host, Port: port})
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -283,7 +282,7 @@ func BenchmarkTunnelB5_BackpressureWindowTransfer(b *testing.B) {
 	b.ResetTimer()
 	buf := make([]byte, 16*1024)
 	for range b.N {
-		conn, err := tm.Dial(context.Background(), tunnel.DialRequest{HopSiteID: "bench-hop", Host: host, Port: port})
+		conn, err := tm.Dial(b.Context(), tunnel.DialRequest{HopSiteID: "bench-hop", Host: host, Port: port})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -321,7 +320,7 @@ func BenchmarkTunnelB6_ShortConnChurn(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		for range 16 {
-			conn, err := tm.Dial(context.Background(), tunnel.DialRequest{HopSiteID: "bench-hop", Host: echoHost, Port: echoPort})
+			conn, err := tm.Dial(b.Context(), tunnel.DialRequest{HopSiteID: "bench-hop", Host: echoHost, Port: echoPort})
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -407,7 +406,7 @@ func BenchmarkTunnelB8_SlowConsumerCloseWriteHalfClose(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		conn, err := tm.Dial(context.Background(), tunnel.DialRequest{HopSiteID: "bench-hop", Host: host, Port: port})
+		conn, err := tm.Dial(b.Context(), tunnel.DialRequest{HopSiteID: "bench-hop", Host: host, Port: port})
 		if err != nil {
 			b.Fatal(err)
 		}

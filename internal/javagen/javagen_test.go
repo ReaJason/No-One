@@ -107,7 +107,7 @@ func TestStatusUnavailableWithoutDir(t *testing.T) {
 	if st.Available {
 		t.Fatalf("expected unavailable status, got %+v", st)
 	}
-	_, err := r.Generate(context.Background(), testPSK, JavaOptions{
+	_, err := r.Generate(t.Context(), testPSK, JavaOptions{
 		Container:    "tomcat",
 		Component:    "jakarta_filter",
 		TargetJDK:    17,
@@ -163,7 +163,7 @@ func TestGenerateMockSuccessUTF8AndBase64(t *testing.T) {
 	if !r.Status().Available {
 		t.Fatalf("expected Status().Available == true")
 	}
-	got, err := r.Generate(context.Background(), testPSK, JavaOptions{
+	got, err := r.Generate(t.Context(), testPSK, JavaOptions{
 		Container:    "tomcat",
 		Component:    "jakarta_filter",
 		TargetJDK:    17,
@@ -200,7 +200,7 @@ func TestGenerateRejectsConnectorMismatch(t *testing.T) {
 	rawResp, _ := json.Marshal(resp)
 	setupMockJavagenDir(t, "cat >/dev/null\nprintf '%s\\n' '"+string(rawResp)+"'")
 
-	_, err := NewRunner().Generate(context.Background(), testPSK, JavaOptions{
+	_, err := NewRunner().Generate(t.Context(), testPSK, JavaOptions{
 		Container:    "tomcat",
 		Component:    "filter",
 		TargetJDK:    8,
@@ -285,7 +285,7 @@ func TestGenerateRejectsTamperedArtifactSHA256(t *testing.T) {
 			}
 			setupMockJavagenDir(t, "cat >/dev/null\nprintf '%s\\n' '"+string(rawResp)+"'")
 
-			_, err = NewRunner().Generate(context.Background(), testPSK, opts)
+			_, err = NewRunner().Generate(t.Context(), testPSK, opts)
 			if !errors.Is(err, ErrIntegrity) || !strings.Contains(err.Error(), tc.substr) {
 				t.Fatalf("expected ErrIntegrity containing %q, got %v", tc.substr, err)
 			}
@@ -356,7 +356,7 @@ func TestGenerateConcurrencySemaphore(t *testing.T) {
 	// Start 2 blocking requests to saturate maxConcurrency = 2.
 	for range maxConcurrency {
 		wg.Go(func() {
-			_, genErr := r.Generate(context.Background(), testPSK, opts)
+			_, genErr := r.Generate(t.Context(), testPSK, opts)
 			errCh <- genErr
 		})
 	}
@@ -372,7 +372,7 @@ func TestGenerateConcurrencySemaphore(t *testing.T) {
 	}
 
 	// A 3rd request with a short context deadline must wait on the semaphore and fail without spawning a 3rd process.
-	shortCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	shortCtx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
 	defer cancel()
 	_, thirdTimedOutErr := r.Generate(shortCtx, testPSK, opts)
 	if !errors.Is(thirdTimedOutErr, context.DeadlineExceeded) {
@@ -390,7 +390,7 @@ func TestGenerateConcurrencySemaphore(t *testing.T) {
 	thirdDone := make(chan struct{})
 	wg.Go(func() {
 		defer close(thirdDone)
-		_, genErr := r.Generate(context.Background(), testPSK, opts)
+		_, genErr := r.Generate(t.Context(), testPSK, opts)
 		errCh <- genErr
 	})
 
@@ -429,7 +429,7 @@ func TestGenerateRejectsStdoutOverflow(t *testing.T) {
 	// Emit 17 MiB (> maxStdoutBytes = 16 MiB) on stdout.
 	setupMockJavagenDir(t, "cat >/dev/null\ndd if=/dev/zero bs=1048576 count=17 2>/dev/null")
 
-	_, err := NewRunner().Generate(context.Background(), testPSK, JavaOptions{
+	_, err := NewRunner().Generate(t.Context(), testPSK, JavaOptions{
 		Container:    "tomcat",
 		Component:    "filter",
 		TargetJDK:    8,
@@ -464,7 +464,7 @@ func TestGenerateRejectsStdoutOverflow(t *testing.T) {
 func TestGeneratePreservesStderrVerbatim(t *testing.T) {
 	setupMockJavagenDir(t, "cat >/dev/null\necho 'failed with psk "+testPSK+"' >&2\nexit 1")
 
-	_, err := NewRunner().Generate(context.Background(), testPSK, JavaOptions{
+	_, err := NewRunner().Generate(t.Context(), testPSK, JavaOptions{
 		Container:    "tomcat",
 		Component:    "filter",
 		TargetJDK:    8,
@@ -485,7 +485,7 @@ func TestGenerateTimeoutKillsProcess(t *testing.T) {
 	r.timeout = 150 * time.Millisecond
 
 	start := time.Now()
-	_, err := r.Generate(context.Background(), testPSK, JavaOptions{
+	_, err := r.Generate(t.Context(), testPSK, JavaOptions{
 		Container:    "tomcat",
 		Component:    "filter",
 		TargetJDK:    8,
@@ -533,7 +533,7 @@ func TestGeneratePassesJVMFlagsAndStripsPluginsEnv(t *testing.T) {
 			"printf '%s\\n' '"+string(rawResp)+"'",
 	)
 
-	_, err = NewRunner().Generate(context.Background(), testPSK, JavaOptions{
+	_, err = NewRunner().Generate(t.Context(), testPSK, JavaOptions{
 		Container:    "tomcat",
 		Component:    "filter",
 		TargetJDK:    8,
@@ -579,7 +579,7 @@ func TestGenerateWaitDelayUnblocksOnOrphanedPipeGrandchild(t *testing.T) {
 	r.waitDelay = 150 * time.Millisecond
 
 	start := time.Now()
-	_, err := r.Generate(context.Background(), testPSK, JavaOptions{
+	_, err := r.Generate(t.Context(), testPSK, JavaOptions{
 		Container:    "tomcat",
 		Component:    "filter",
 		TargetJDK:    8,
@@ -774,7 +774,7 @@ func TestRuntimeIntegrityVerification(t *testing.T) {
 				t.Fatalf("expected Status().Reason to contain %q, got %q", tc.substr, st.Reason)
 			}
 
-			_, err := r.Generate(context.Background(), testPSK, opts)
+			_, err := r.Generate(t.Context(), testPSK, opts)
 			if !errors.Is(err, ErrIntegrity) {
 				t.Fatalf("expected ErrIntegrity, got %v", err)
 			}
@@ -1652,7 +1652,7 @@ echo "broken-json-output"
 	t.Setenv("NOONE_JAVAGEN_DIR", dir)
 
 	r := NewRunner()
-	st := r.StatusWithCatalogs(context.Background())
+	st := r.StatusWithCatalogs(t.Context())
 	if !st.Available {
 		t.Fatalf("expected runtime Available=true despite catalog failure, got %+v", st)
 	}
@@ -2088,7 +2088,7 @@ func TestGenerateProbeRequestNormalizationAndResponsePassThrough(t *testing.T) {
 			)
 			opts := probeTestOptions()
 			tc.mutate(&opts)
-			got, err := NewRunner().Generate(context.Background(), testPSK, opts)
+			got, err := NewRunner().Generate(t.Context(), testPSK, opts)
 			if err != nil {
 				t.Fatalf("Generate failed: %v", err)
 			}
@@ -2221,7 +2221,7 @@ func TestGenerateValidatesProbeResponseIntegrity(t *testing.T) {
 			setupMockJavagenDir(t, "cat >/dev/null\nprintf '%s\\n' '"+rawResp+"'")
 			opts := probeTestOptions()
 			opts.Probe = tc.probe
-			_, err := NewRunner().Generate(context.Background(), testPSK, opts)
+			_, err := NewRunner().Generate(t.Context(), testPSK, opts)
 			if err == nil || !errors.Is(err, ErrIntegrity) || !strings.Contains(err.Error(), tc.wantSubstr) {
 				t.Fatalf("expected ErrIntegrity containing %q, got %v", tc.wantSubstr, err)
 			}
@@ -2234,7 +2234,7 @@ func TestGenerateProbeRandomHeaderAcceptsResolvedToken(t *testing.T) {
 	setupMockJavagenDir(t, "cat >/dev/null\nprintf '%s\\n' '"+rawResp+"'")
 	opts := probeTestOptions()
 	opts.Probe = &ProbeOptions{Enabled: true, Method: "ResponseHeader", RespHeaderName: ""}
-	got, err := NewRunner().Generate(context.Background(), testPSK, opts)
+	got, err := NewRunner().Generate(t.Context(), testPSK, opts)
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
 	}

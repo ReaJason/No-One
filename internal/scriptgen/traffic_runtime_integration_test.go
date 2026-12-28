@@ -308,7 +308,7 @@ server.listen(0, '127.0.0.1', () => {
 					t.Fatal(err)
 				}
 
-				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 				defer cancel()
 				cmd := exec.CommandContext(ctx, nodeBin, serverFile)
 				stdout, err := cmd.StdoutPipe()
@@ -441,7 +441,7 @@ server.listen(0, '127.0.0.1', () => {
 				t.Fatal(err)
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, nodeBin, serverPath)
 			stdout, err := cmd.StdoutPipe()
@@ -555,7 +555,7 @@ func TestPHPTrafficProfileRealRuntime(t *testing.T) {
 	addr := ln.Addr().String()
 	_ = ln.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, phpBin, "-d", `sys_temp_dir="`+filepath.ToSlash(tmpDir)+`"`, "-d", "enable_post_data_reading=On", "-d", "upload_max_filesize=16M", "-d", "post_max_size=16M", "-S", addr, "-t", tmpDir)
 	cmd.Env = append(os.Environ(), "TMPDIR="+tmpDir, "TMP="+tmpDir, "TEMP="+tmpDir)

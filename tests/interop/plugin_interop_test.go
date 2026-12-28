@@ -388,7 +388,7 @@ func TestLivePluginClientDeltaHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterSite: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	capabilities, err := endpoint.Capabilities(ctx)
 	if err != nil {
@@ -504,7 +504,7 @@ func TestLiveNodeWebSocketStreams(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	if endpoint.ActiveTransport() != handshake.TransportUnaryHTTP {
 		t.Fatalf("initial ActiveTransport=%s, want unary_http", endpoint.ActiveTransport())

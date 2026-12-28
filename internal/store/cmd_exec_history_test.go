@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -10,7 +9,7 @@ import (
 )
 
 func TestCmdExecHistoryCRUDTrimAndCascadeDelete(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	st, err := Open(filepath.Join(t.TempDir(), "noone.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)

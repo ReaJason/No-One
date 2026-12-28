@@ -3,7 +3,6 @@ package integration_test
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
@@ -696,7 +695,7 @@ func TestJavaCodeExecAndRuntimePluginsIntegration(t *testing.T) {
 	jdkHome, jdkMajor := resolvePrimaryJDKHome(t)
 	requireJavaGenRuntime(t)
 
-	ctx := context.Background()
+	ctx := t.Context()
 	psk := bytes.Repeat([]byte{0x6a}, 32)
 	target := startLocalJavaNNEPTarget(t, psk, localJavaTargetOptions{
 		javaHome: jdkHome,

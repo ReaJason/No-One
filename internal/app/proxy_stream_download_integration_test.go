@@ -290,7 +290,7 @@ func TestAsyncDownloadThroughBurpLikeSSEThrottlingProxyAfterStreamUpgrade(t *tes
 		t.Fatalf("Open: %v", err)
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	actor := AdminActor()
 
 	var jsonProfile traffic.TrafficProfile

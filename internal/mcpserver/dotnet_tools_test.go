@@ -246,7 +246,7 @@ namespace DotNetMcpHostApp
 		}
 	}
 
-	bCtx, bCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	bCtx, bCancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer bCancel()
 	if out, berr := exec.CommandContext(bCtx, dotnetBin, "build", filepath.Join(srcDir, "DotNetMcpHost.csproj"), "-c", "Release", "-o", outDir, "--nologo", "-v", "quiet").CombinedOutput(); berr != nil {
 		t.Fatalf("dotnet build DotNetMcpHost failed: %v\n%s", berr, string(out))
@@ -259,7 +259,7 @@ namespace DotNetMcpHostApp
 	if err != nil {
 		t.Fatal(err)
 	}
-	rCtx, rCancel := context.WithCancel(context.Background())
+	rCtx, rCancel := context.WithCancel(t.Context())
 	cmd := exec.CommandContext(rCtx, dotnetBin, filepath.Join(outDir, "DotNetMcpHost.dll"))
 	cmd.Dir = appDir
 	cmd.Env = append(os.Environ(),
@@ -326,7 +326,7 @@ namespace DotNetMcpHostApp
 
 func TestDotNetMCPToolsRealHostProjectionScopeOpsecAndExecution(t *testing.T) {
 	hostOS, hostArch, hostBits := mcpHostNativeTriple(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	sandbox := evalRealTempDirMCP(t)
 	allowedDir := filepath.Join(sandbox, "allowed")

@@ -457,7 +457,7 @@ func compileGeneratedTemplate(t *testing.T, dotnetBin string, opts hooks.DotNetO
 	if writeErr := os.WriteFile(project, []byte(testProjectXML(resolveIdentity(norm), sourceFile)), 0o600); writeErr != nil {
 		t.Fatal(writeErr)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", "-c", "Release", project)
 	output, buildErr := cmd.CombinedOutput()
@@ -774,7 +774,7 @@ public static class Program
 				t.Fatal(err)
 			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 		defer cancel()
 		if out, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(dir, "CoreFixTest.csproj")).CombinedOutput(); buildErr != nil {
 			t.Fatalf("build CoreFixTest failed: %v\n%s", buildErr, out)
@@ -1052,7 +1052,7 @@ public static class Program
 				t.Fatal(err)
 			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 		defer cancel()
 		if out, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(dir, "IisFixTest.csproj")).CombinedOutput(); buildErr != nil {
 			t.Fatalf("build IisFixTest failed: %v\n%s", buildErr, out)

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -21,7 +20,7 @@ func openPresetTestApp(t *testing.T) *Service {
 }
 
 func TestPortScanPresetsCRUDAndEffectiveCatalog(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openPresetTestApp(t)
 	actor := AdminActor()
 

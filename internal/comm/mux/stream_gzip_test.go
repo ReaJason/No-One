@@ -33,7 +33,7 @@ func compressBytesForMuxTest(t *testing.T, plain []byte) []byte {
 
 func TestMuxStreamGzipSlabRoundTrip(t *testing.T) {
 	client, server := newTestPair(t, nil, nil)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
 	// Negotiate NNEP/4.0 with stream gzip enabled.
@@ -87,7 +87,7 @@ func TestMuxDispatchGzipWindowViolationAndMalformed(t *testing.T) {
 		cfg.InitialWindow = smallWindow
 		cfg.MaxWindow = smallWindow
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	// Case 1: Decompressed gzip payload exceeds receive window -> ResetCodeWindowViolation.

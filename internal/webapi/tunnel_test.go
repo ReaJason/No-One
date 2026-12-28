@@ -2,7 +2,6 @@ package webapi_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -33,7 +32,7 @@ func doTunnelJSON(t *testing.T, h http.Handler, token, method, path string, body
 }
 
 func TestTunnelSettingsPolicyProxiesAndMetricsWebAPI(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	srv, svc, token := newTestServer(t)
 	h := srv.Handler()
 
@@ -242,7 +241,7 @@ func TestTunnelSettingsPolicyProxiesAndMetricsWebAPI(t *testing.T) {
 }
 
 func TestSiteProxyValidationDraftUpgradeAndDotNetOptions(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	srv, svc, token := newTestServer(t)
 	h := srv.Handler()
 

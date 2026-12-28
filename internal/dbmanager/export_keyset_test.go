@@ -409,7 +409,7 @@ func TestSelectKeysetColumns(t *testing.T) {
 }
 
 func TestStatelessExportKeysetPaginationSingleAndComposite(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wsDir := t.TempDir()
 	st, err := store.Open(filepath.Join(wsDir, "noone.db"))
 	if err != nil {
@@ -590,7 +590,7 @@ func TestStatelessExportKeysetPaginationSingleAndComposite(t *testing.T) {
 }
 
 func TestExportFallbackKeylessCustomSQLAndTruncatedKey(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wsDir := t.TempDir()
 	st, err := store.Open(filepath.Join(wsDir, "noone.db"))
 	if err != nil {

@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -10,7 +9,7 @@ import (
 )
 
 func TestCapabilityAndAuditSchemaHashChain(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "capability_audit.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -96,7 +95,7 @@ func TestCapabilityAndAuditSchemaHashChain(t *testing.T) {
 }
 
 func TestSiteBaseIDUniquenessAndStatusConstraints(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "constraints.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -146,7 +145,7 @@ func TestSiteBaseIDUniquenessAndStatusConstraints(t *testing.T) {
 }
 
 func TestSitePreferredStreamModePersistenceAndMigration(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "stream_pref.db")
 	s, err := Open(dbPath)
 	if err != nil {
@@ -238,7 +237,7 @@ func TestSitePreferredStreamModePersistenceAndMigration(t *testing.T) {
 }
 
 func TestMCPSitePermissionCorruptJSONFailsClosed(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "mcp_perm_corrupt.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -295,7 +294,7 @@ func TestMCPSitePermissionCorruptJSONFailsClosed(t *testing.T) {
 }
 
 func TestAppendActivityAtomicWithCausalAudit(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "atomic_audit.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -338,7 +337,7 @@ func TestAppendActivityAtomicWithCausalAudit(t *testing.T) {
 }
 
 func TestSeedBuiltinCapabilitiesPrunesStaleVersionsAndPreservesCustomEntries(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "cap_upgrade.db")
 	s, err := Open(dbPath)
 	if err != nil {

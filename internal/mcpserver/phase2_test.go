@@ -45,7 +45,7 @@ func installMCPCodeExecPhase2Override(t *testing.T) {
 }
 
 func TestPhase2MCPProjectionAndNonJavaIsolation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -134,7 +134,7 @@ func TestPhase2MCPProjectionAndNonJavaIsolation(t *testing.T) {
 }
 
 func TestPhase2MCPScopeBoundariesAndAllowedRoots(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {
@@ -217,7 +217,7 @@ func TestPhase2MCPScopeBoundariesAndAllowedRoots(t *testing.T) {
 
 func TestPhase2MCPLiveExecutionFullVisibilityAndOPSEC(t *testing.T) {
 	installMCPCodeExecPhase2Override(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {

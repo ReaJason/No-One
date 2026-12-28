@@ -249,7 +249,7 @@ func runExtendedMatrix(t *testing.T, targets []extendedMatrixTarget) {
 				initialized = true
 				sem <- struct{}{}
 				targetT.Cleanup(func() { <-sem })
-				ctx, cancel := context.WithTimeout(context.Background(), extendedMatrixTargetTimeout(len(run.components)))
+				ctx, cancel := context.WithTimeout(targetT.Context(), extendedMatrixTargetTimeout(len(run.components)))
 				targetT.Cleanup(cancel)
 				ctr, initErr = startExtendedMatrixContainer(targetT, ctx, run.target)
 				if initErr == nil {
@@ -264,7 +264,7 @@ func runExtendedMatrix(t *testing.T, targets []extendedMatrixTarget) {
 					if err != nil {
 						subT.Fatalf("prepare %s: %v", run.name, err)
 					}
-					ctx, cancel := context.WithTimeout(context.Background(), extendedMatrixTargetTimeout(1))
+					ctx, cancel := context.WithTimeout(subT.Context(), extendedMatrixTargetTimeout(1))
 					defer cancel()
 					runExtendedMatrixCase(subT, ctx, containerRef, run.target, component)
 				})

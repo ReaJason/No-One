@@ -91,7 +91,7 @@ func startPHPFPMMatrixContainer(t *testing.T, ctx context.Context, target phpMat
 		t.Fatalf("create docker network for %s: %v", target.image, err)
 	}
 	t.Cleanup(func() {
-		cleanCtx, cancel := context.WithTimeout(context.Background(), javaMatrixExecTimeout)
+		cleanCtx, cancel := context.WithTimeout(context.Background(), javaMatrixExecTimeout) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 		defer cancel()
 		_ = netw.Remove(cleanCtx)
 	})

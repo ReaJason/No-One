@@ -110,7 +110,7 @@ func newHTTPDownloadTestSite(
 			}
 		},
 	})
-	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:     "HTTP Download " + runtimeName,
 		Runtime:  runtimeName,
 		Endpoint: full.HTTPServer.URL,
@@ -119,7 +119,7 @@ func newHTTPDownloadTestSite(
 	if err != nil {
 		t.Fatalf("CreateSite(%s): %v", runtimeName, err)
 	}
-	if _, err := svc.CheckConnection(context.Background(), app.AdminActor(), site.ID); err != nil {
+	if _, err := svc.CheckConnection(t.Context(), app.AdminActor(), site.ID); err != nil {
 		t.Fatalf("CheckConnection(%s): %v", runtimeName, err)
 	}
 	return site.ID
@@ -407,7 +407,7 @@ func TestHTTPDownloadRestartReconciliationAndRuntimeGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open initial app: %v", err)
 	}
-	site, err := svc1.CreateSite(context.Background(), app.CreateSiteInput{Name: "Restart PHP", Runtime: "php"})
+	site, err := svc1.CreateSite(t.Context(), app.CreateSiteInput{Name: "Restart PHP", Runtime: "php"})
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
 	}
@@ -424,7 +424,7 @@ func TestHTTPDownloadRestartReconciliationAndRuntimeGuards(t *testing.T) {
 		BytesDownloaded: 1024, NextOffset: 1024, CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:01:00Z",
 	}
 	raw, _ := json.Marshal(active)
-	if err := st.UpsertHTTPDownloadTask(context.Background(), store.HTTPDownloadTaskRecord{
+	if err := st.UpsertHTTPDownloadTask(t.Context(), store.HTTPDownloadTaskRecord{
 		ID: active.ID, SiteID: site.ID, Status: active.Status, DestPath: active.Request.DestPath,
 		CreatedAt: active.CreatedAt, UpdatedAt: active.UpdatedAt, Task: raw,
 	}, store.DefaultHTTPDownloadTaskLimit); err != nil {
@@ -457,7 +457,7 @@ func TestHTTPDownloadRestartReconciliationAndRuntimeGuards(t *testing.T) {
 		t.Fatalf("unexpected reconciled summary: %+v", list.Summary)
 	}
 
-	aspSite, err := svc2.CreateSite(context.Background(), app.CreateSiteInput{Name: "Classic ASP", Runtime: "asp"})
+	aspSite, err := svc2.CreateSite(t.Context(), app.CreateSiteInput{Name: "Classic ASP", Runtime: "asp"})
 	if err != nil {
 		t.Fatalf("CreateSite(asp): %v", err)
 	}
@@ -483,7 +483,7 @@ func TestHTTPDownloadRestartReconciliationAndRuntimeGuards(t *testing.T) {
 			t.Fatalf("ASP %s %s = %d body=%s, want 403 unsupported_runtime", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
 	}
-	if _, err := svc2.ArchiveSite(context.Background(), site.ID); err != nil {
+	if _, err := svc2.ArchiveSite(t.Context(), site.ID); err != nil {
 		t.Fatalf("ArchiveSite: %v", err)
 	}
 	archivedRec := doAuthedJSON(t, h, token, http.MethodPost, "/api/sites/"+site.ID+"/http-downloads", map[string]any{

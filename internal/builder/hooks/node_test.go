@@ -114,7 +114,7 @@ func startNodeServer(t *testing.T, source string) (string, *lockedBuffer) {
 	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	cmd := exec.CommandContext(ctx, node, path)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -544,7 +544,7 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 				t.Fatalf("RegisterSite: %v", err)
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			conn, resp, err := websocket.Dial(ctx, wsEndpoint, &websocket.DialOptions{
 				HTTPHeader: http.Header{"X-Nnep-Upgrade": []string{"pending"}, "X-Ws-Channel": []string{"live"}},
@@ -780,7 +780,7 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 
 	// ---- 1. WebSocket + session_open + 25B frames + MUX_HELLO + POLICY_SYNC + Tunnel TCP + Stream0 RPC ----
 	t.Run("WebSocketTunnelAndMux", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
 		hsPlain, _ := ntlv.EncodeMap(map[string]any{"ver": int32(4)})
 		authWire, err := nnep3PackStateless(keys, nnep3ModeHandshake, 0, nnep3SuiteAESGCM, hsPlain)
@@ -1085,7 +1085,7 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 		hsPlain, _ := ntlv.EncodeMap(map[string]any{"ver": int32(4)})
 		authWire, _ := nnep3PackStateless(keys, nnep3ModeHandshake, 0, nnep3SuiteAESGCM, hsPlain)
 		pr, pw := io.Pipe()
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 		defer cancel()
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, h2Endpoint, pr)
 		req.Header.Set("Content-Type", "application/grpc+nnep")

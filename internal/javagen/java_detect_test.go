@@ -1,7 +1,6 @@
 package javagen
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -121,7 +120,7 @@ func TestRunnerOmitsJPMSFlagsForJDK8AndIncludesForJDK17(t *testing.T) {
 		if !st.Available || st.JavaMajor != 8 || st.JavaVersion != "1.8.0_381" || !st.BundledJRE {
 			t.Fatalf("unexpected JDK 8 status: %+v", st)
 		}
-		if _, err := r.ServerCatalog(context.Background()); err != nil {
+		if _, err := r.ServerCatalog(t.Context()); err != nil {
 			t.Fatalf("ServerCatalog on JDK 8: %v", err)
 		}
 		rawArgs, err := os.ReadFile(argsFile)
@@ -141,7 +140,7 @@ func TestRunnerOmitsJPMSFlagsForJDK8AndIncludesForJDK17(t *testing.T) {
 		if !st.Available || st.JavaMajor != 17 {
 			t.Fatalf("unexpected JDK 17 status: %+v", st)
 		}
-		if _, err := r.ServerCatalog(context.Background()); err != nil {
+		if _, err := r.ServerCatalog(t.Context()); err != nil {
 			t.Fatalf("ServerCatalog on JDK 17: %v", err)
 		}
 		rawArgs, err := os.ReadFile(argsFile)
@@ -167,7 +166,7 @@ func TestValidateJavaPathRealAndInvalid(t *testing.T) {
 	if err := os.WriteFile(javaBin, []byte("#!/bin/sh\necho 'openjdk version \"21.0.5\" 2024-10-15' >&2\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	resolved, ver, major, err := ValidateJavaPath(context.Background(), dir)
+	resolved, ver, major, err := ValidateJavaPath(t.Context(), dir)
 	if err != nil {
 		t.Fatalf("ValidateJavaPath valid JDK home failed: %v", err)
 	}
@@ -180,7 +179,7 @@ func TestValidateJavaPathRealAndInvalid(t *testing.T) {
 	if err := os.WriteFile(oldBin, []byte("#!/bin/sh\necho 'java version \"1.7.0_80\"' >&2\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := ValidateJavaPath(context.Background(), oldBin); err == nil {
+	if _, _, _, err := ValidateJavaPath(t.Context(), oldBin); err == nil {
 		t.Fatalf("expected JDK 7 to be rejected")
 	}
 }
@@ -207,7 +206,7 @@ func TestResolveAndValidateRejectNonJavaExecutableWithoutExecution(t *testing.T)
 	if _, err := ResolveJavaExecutable(inertTool); err == nil {
 		t.Fatalf("expected ResolveJavaExecutable to reject non-java filename %q", inertTool)
 	}
-	if _, _, _, err := ValidateJavaPath(context.Background(), inertTool); err == nil {
+	if _, _, _, err := ValidateJavaPath(t.Context(), inertTool); err == nil {
 		t.Fatalf("expected ValidateJavaPath to reject non-java filename %q", inertTool)
 	}
 	if _, err := os.Stat(markerFile); !errors.Is(err, os.ErrNotExist) {
@@ -232,7 +231,7 @@ func TestValidateJavaPathRejectsFailingShebangScriptEvenWithReleaseFile(t *testi
 		t.Fatal(err)
 	}
 
-	if _, _, _, err := ValidateJavaPath(context.Background(), fakeJava); err == nil {
+	if _, _, _, err := ValidateJavaPath(t.Context(), fakeJava); err == nil {
 		t.Fatalf("expected ValidateJavaPath to reject failing java shebang script even when sibling release file exists")
 	}
 }
@@ -251,7 +250,7 @@ func TestValidateJavaPathAcceptsJavaSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resolved, ver, major, err := ValidateJavaPath(context.Background(), linkBin)
+	resolved, ver, major, err := ValidateJavaPath(t.Context(), linkBin)
 	if err != nil {
 		t.Fatalf("ValidateJavaPath symlink named java failed: %v", err)
 	}
@@ -296,7 +295,7 @@ func TestRealHostJDK8RunsJavagenCLIIfAvailable(t *testing.T) {
 	t.Setenv("NOONE_JAVAGEN_DIR", repoJavagen)
 	r := NewRunner()
 	r.SetConfiguredJavaPath(hostJDK8)
-	st := r.StatusWithCatalogs(context.Background())
+	st := r.StatusWithCatalogs(t.Context())
 	if !st.Available || st.JavaMajor != 8 || st.JavaSource != JavaSourceCustom {
 		t.Fatalf("expected real host JDK 8 to run javagen, got: %+v", st)
 	}

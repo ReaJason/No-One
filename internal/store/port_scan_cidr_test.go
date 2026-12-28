@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -11,7 +10,7 @@ import (
 
 func openPortScanStoreTest(t *testing.T) (*Store, Site) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	s, err := Open(filepath.Join(t.TempDir(), "portscan.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -32,7 +31,7 @@ func openPortScanStoreTest(t *testing.T) (*Store, Site) {
 }
 
 func TestPortScanCIDRTaskStoreCRUDValidationAndRecovery(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, site := openPortScanStoreTest(t)
 
 	if _, err := s.CreatePortScanCIDRTask(ctx, PortScanCIDRTask{SiteID: site.ID, CIDR: "10.0.0.0/30"}, 10); err == nil {
@@ -137,7 +136,7 @@ func TestPortScanCIDRTaskStoreCRUDValidationAndRecovery(t *testing.T) {
 }
 
 func TestPortScanCIDRTaskStorePreservesActiveTasksDuringPrune(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, site := openPortScanStoreTest(t)
 
 	mustCreate := func(id, createdAt, status string) {
@@ -185,7 +184,7 @@ func TestPortScanCIDRTaskStorePreservesActiveTasksDuringPrune(t *testing.T) {
 }
 
 func TestPortScanCIDRTasksNeedingHistory(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, site := openPortScanStoreTest(t)
 	seed := []PortScanCIDRTask{
 		{ID: "queued", Status: PortScanCIDRStatusQueued, CIDR: "10.0.0.0/30", CreatedAt: "2026-01-01T00:00:01Z"},
@@ -211,7 +210,7 @@ func TestPortScanCIDRTasksNeedingHistory(t *testing.T) {
 }
 
 func TestPortScanHistoryStoreFiltersPaginationAndValidation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, site := openPortScanStoreTest(t)
 	entries := []PortScanHistoryEntry{
 		{ID: "e1", SiteID: site.ID, CreatedAt: "2026-01-01T18:00:00+08:00", TargetIP: "10.0.0.1", PortsExpr: "22,80", OpenCount: 1, CheckedCount: 2, DurationMS: 10, Response: json.RawMessage(`{"ip":"10.0.0.1"}`)},
@@ -329,7 +328,7 @@ func TestPortScanHistoryStoreFiltersPaginationAndValidation(t *testing.T) {
 }
 
 func TestPortScanHistoryStorePrunesOldestEntries(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, site := openPortScanStoreTest(t)
 	for i, id := range []string{"h1", "h2", "h3"} {
 		if _, err := s.AppendPortScanHistory(ctx, PortScanHistoryEntry{
@@ -352,7 +351,7 @@ func TestPortScanHistoryStorePrunesOldestEntries(t *testing.T) {
 }
 
 func TestUpdatePortScanCIDRTaskWithActivityIsAtomic(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, site := openPortScanStoreTest(t)
 	created, err := s.CreatePortScanCIDRTask(ctx, PortScanCIDRTask{
 		ID:        "task-atomic",
@@ -418,7 +417,7 @@ func TestUpdatePortScanCIDRTaskWithActivityIsAtomic(t *testing.T) {
 }
 
 func TestListPortScanCIDRTaskOmitsAndSkipsValidatingResultsJSON(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, site := openPortScanStoreTest(t)
 
 	validResults := json.RawMessage(`[{"host":"10.0.0.1","status":"ok","open_ports":[80,443],"open_count":2,"checked_count":10}]`)
@@ -492,7 +491,7 @@ func TestListPortScanCIDRTaskOmitsAndSkipsValidatingResultsJSON(t *testing.T) {
 }
 
 func TestUpdatePortScanCIDRTaskProgressValidation(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, site := openPortScanStoreTest(t)
 
 	created, err := s.CreatePortScanCIDRTask(ctx, PortScanCIDRTask{

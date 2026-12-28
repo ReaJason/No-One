@@ -186,7 +186,7 @@ func TestTunnelAllCipherSuitesAndCarriers(t *testing.T) {
 				}
 				defer tm.Close()
 
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 				defer cancel()
 
 				conn, err := tm.Dial(ctx, tunnel.DialRequest{
@@ -262,7 +262,7 @@ func TestTunnelCloseWriteHalfClose(t *testing.T) {
 	}
 	defer tm.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	conn, err := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-hc", Host: host, Port: port})
 	if err != nil {
@@ -368,7 +368,7 @@ func TestTunnelMultiHop2And4NestedSiteNetDialerAndTLS_H2(t *testing.T) {
 			}
 			defer stack.Close()
 
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, targetSrv.URL+"/probe", http.NoBody)
 			resp, err := stack.HTTPClient(true).Do(req)
@@ -466,7 +466,7 @@ func TestTunnelValidationErrorsCycleDepthRuntimeAndRouteKey(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := tm.Dial(context.Background(), tc.req)
+			_, err := tm.Dial(t.Context(), tc.req)
 			if err == nil {
 				t.Fatalf("expected error %s, got nil", tc.wantCode)
 			}
@@ -514,7 +514,7 @@ func TestTunnelPolicyEpochMismatchAutoResyncAndRetryOnce(t *testing.T) {
 	}
 	defer tm.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	// Pre-warm session cleanly.
@@ -584,7 +584,7 @@ func TestTunnelHotReloadEvictIdleWatermarkAndInvalidateHop(t *testing.T) {
 	})
 	defer unreg()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	// Open 3 connections (reaching 75% watermark of 4).
@@ -688,12 +688,12 @@ func TestTunnelEndpointSidePolicyDenial(t *testing.T) {
 	defer tm.Close()
 
 	// Direct IP rejected by control-plane pre-check.
-	_, err = tm.Dial(context.Background(), tunnel.DialRequest{HopSiteID: "hop-deny", Host: echoHost, Port: echoPort})
+	_, err = tm.Dial(t.Context(), tunnel.DialRequest{HopSiteID: "hop-deny", Host: echoHost, Port: echoPort})
 	if tunnel.ErrorCode(err) != tunnel.CodeDenied {
 		t.Fatalf("direct IP dial err = %v, want tunnel_denied", err)
 	}
 	// Hostname "localhost" passes control-plane domain check, rejected by endpoint post-DNS IP policy check.
-	_, err = tm.Dial(context.Background(), tunnel.DialRequest{HopSiteID: "hop-deny", Host: "localhost", Port: echoPort})
+	_, err = tm.Dial(t.Context(), tunnel.DialRequest{HopSiteID: "hop-deny", Host: "localhost", Port: echoPort})
 	if err == nil || (tunnel.ErrorCode(err) != tunnel.CodeDenied && !errors.Is(err, context.DeadlineExceeded)) {
 		t.Fatalf("localhost post-DNS dial err = %v, want tunnel_denied", err)
 	}
@@ -753,7 +753,7 @@ func TestTunnelScopedPolicyControlPlaneAndWireEnforcement(t *testing.T) {
 		{HopSiteID: "hop-scoped", Host: "public.test", Port: 443},
 	}
 	for _, req := range allowedTargets {
-		_, dialErr := tm.Dial(context.Background(), req)
+		_, dialErr := tm.Dial(t.Context(), req)
 		if tunnel.ErrorCode(dialErr) == tunnel.CodeDenied {
 			t.Fatalf("expected %s:%d to pass policy pre-check, got %v", req.Host, req.Port, dialErr)
 		}
@@ -770,7 +770,7 @@ func TestTunnelScopedPolicyControlPlaneAndWireEnforcement(t *testing.T) {
 		{HopSiteID: "hop-scoped", Host: "other.test", Port: 443},
 	}
 	for _, req := range deniedTargets {
-		_, dialErr := tm.Dial(context.Background(), req)
+		_, dialErr := tm.Dial(t.Context(), req)
 		if tunnel.ErrorCode(dialErr) != tunnel.CodeDenied {
 			t.Fatalf("expected %s:%d denied, got %v", req.Host, req.Port, dialErr)
 		}
@@ -895,7 +895,7 @@ func TestTunnelEndpointDomainAllowlistViaCheckHostIPPort(t *testing.T) {
 	}
 	defer tm.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	// Domain target "localhost" must pass both control-plane CheckHostPort and endpoint CheckHostIPPort.

@@ -2,7 +2,6 @@ package webapi_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -96,7 +95,7 @@ func TestJavaInspectorWebAPIEnvelopeHistoryAndRuntimeGuard(t *testing.T) {
 		if errBody := decodeAPIError(t, rec); errBody.ErrorCode != "invalid_action" {
 			t.Fatalf("invalid action %s error_code=%q, want invalid_action", tc.suffix, errBody.ErrorCode)
 		}
-		cnt, err := svc.CountActivityFiltered(context.Background(), store.ActivityFilter{
+		cnt, err := svc.CountActivityFiltered(t.Context(), store.ActivityFilter{
 			Action:   tc.action,
 			SiteID:   javaID,
 			Decision: "deny",

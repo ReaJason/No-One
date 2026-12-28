@@ -185,7 +185,7 @@ func TestClientRemoveTransformerEncodesRetransformClasses(t *testing.T) {
 		},
 	}
 	cli := NewLayerClient(stub, InternalAgentID, []byte{0xca, 0xfe, 0xba, 0xbe}, "Demo", true)
-	resp, err := cli.Remove(context.Background(), RemoveRequest{
+	resp, err := cli.Remove(t.Context(), RemoveRequest{
 		Type:               "transformer",
 		ContextPath:        "/",
 		Scope:              "jvm",

@@ -222,7 +222,7 @@ func TestDotNetCodeExecEndToEndIntegration(t *testing.T) {
 		t.Skip("skipping real .NET code exec integration in short mode")
 	}
 	hostOS, hostArch, hostBits := integrationNativeTriple(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	imds := startIntegrationIMDSFixture(t)
 	psk := bytes.Repeat([]byte{0x91}, 32)
 	host := startLocalDotNet8AuditIntegrationHost(t, psk, imds.URL)
@@ -915,7 +915,7 @@ func TestDotNetCodeExecEmpiricalProbes(t *testing.T) {
 		t.Skip("skipping real .NET empirical probes in short mode")
 	}
 	hostOS, hostArch, hostBits := integrationNativeTriple(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	imds := startIntegrationIMDSFixture(t)
 	psk := bytes.Repeat([]byte{0x95}, 32)
 	host := startLocalDotNet8AuditIntegrationHost(t, psk, imds.URL)

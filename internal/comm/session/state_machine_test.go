@@ -141,7 +141,7 @@ func TestSessionManagerStateMachineConcurrentBootstrapAndRevoke(t *testing.T) {
 		t.Fatalf("RegisterSite: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
 	// Phase 1: transient outage fails cleanly without poisoning session state for subsequent recovery.

@@ -101,7 +101,7 @@ func TestFSClientUploadChunkAutoRetryAndDroppedResponseIdempotency(t *testing.T)
 
 	var maxRetrySeen int
 	res, err := client.UploadReaderWithOptionsContext(
-		context.Background(),
+		t.Context(),
 		"/sandbox/retry_idempotent.bin",
 		bytes.NewReader(payload),
 		int64(len(payload)),
@@ -199,7 +199,7 @@ func TestFSClientUploadResumeFromFailedChunkAndRemoteLossFallback(t *testing.T) 
 	uploadID := "resumeup01"
 	var lastCP TransferCheckpoint
 	_, err := client.UploadReaderWithOptionsContext(
-		context.Background(),
+		t.Context(),
 		"/sandbox/resume_up.bin",
 		bytes.NewReader(payload),
 		int64(len(payload)),
@@ -228,7 +228,7 @@ func TestFSClientUploadResumeFromFailedChunkAndRemoteLossFallback(t *testing.T) 
 	mu.Unlock()
 
 	res, err := client.UploadReaderWithOptionsContext(
-		context.Background(),
+		t.Context(),
 		"/sandbox/resume_up.bin",
 		bytes.NewReader(payload),
 		int64(len(payload)),
@@ -262,7 +262,7 @@ func TestFSClientUploadResumeFromFailedChunkAndRemoteLossFallback(t *testing.T) 
 	seenOffsets = nil
 	mu.Unlock()
 	resFallback, err := client.UploadReaderWithOptionsContext(
-		context.Background(),
+		t.Context(),
 		"/sandbox/resume_up_lost.bin",
 		bytes.NewReader(payload),
 		int64(len(payload)),
@@ -356,7 +356,7 @@ func TestFSClientDownloadChunkAutoRetryAndResumeWithRemoteChangeFallback(t *test
 	var lastCP TransferCheckpoint
 
 	_, err := client.DownloadToFileWithOptionsContext(
-		context.Background(),
+		t.Context(),
 		"/sandbox/dl.bin",
 		dest,
 		TransferOptions{
@@ -389,7 +389,7 @@ func TestFSClientDownloadChunkAutoRetryAndResumeWithRemoteChangeFallback(t *test
 	mu.Unlock()
 
 	dlRes, err := client.DownloadToFileWithOptionsContext(
-		context.Background(),
+		t.Context(),
 		"/sandbox/dl.bin",
 		dest,
 		TransferOptions{
@@ -437,7 +437,7 @@ func TestFSClientDownloadChunkAutoRetryAndResumeWithRemoteChangeFallback(t *test
 	mu.Unlock()
 
 	dlV2, err := client.DownloadToFileWithOptionsContext(
-		context.Background(),
+		t.Context(),
 		"/sandbox/dl.bin",
 		dest2,
 		TransferOptions{
@@ -466,7 +466,7 @@ func TestFSClientDownloadChunkAutoRetryAndResumeWithRemoteChangeFallback(t *test
 }
 
 func TestIsRetryableChunkErrorClassification(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	canceledCtx, cancel := context.WithCancel(ctx)
 	cancel()
 

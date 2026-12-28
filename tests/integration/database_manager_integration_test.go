@@ -28,7 +28,7 @@ func TestDatabaseManagerDockerIntegration(t *testing.T) {
 	javaMatrixRequireDocker(t)
 	requireContainerMatrixTimeoutBudget(t, 15*time.Minute)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 28*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 28*time.Minute)
 	defer cancel()
 
 	stack := startDatabaseLabStack(t, ctx)

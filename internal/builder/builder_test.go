@@ -90,7 +90,7 @@ func TestBuildUsesExplicitSiteBaseID(t *testing.T) {
 	_ = ln.Close()
 
 	cacheDir := t.TempDir()
-	srvCtx, stopSrv := context.WithCancel(context.Background())
+	srvCtx, stopSrv := context.WithCancel(t.Context())
 	cmd := exec.CommandContext(srvCtx, phpBin, "-d", "sys_temp_dir="+cacheDir, "-d", "apc.enable_cli=0", "-S", addr, "-t", dir)
 	cmd.Env = append(os.Environ(), "TMPDIR="+cacheDir, "TMP="+cacheDir, "TEMP="+cacheDir)
 	var stderr bytes.Buffer
@@ -152,7 +152,7 @@ func TestBuildUsesExplicitSiteBaseID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	respWire, err := explicitCarrier.Exchange(context.Background(), wire)
+	respWire, err := explicitCarrier.Exchange(t.Context(), wire)
 	if err != nil {
 		t.Fatalf("handshake with explicit SiteBaseID failed: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestBuildUsesExplicitSiteBaseID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := defaultCarrier.Exchange(context.Background(), defWire); err == nil {
+	if _, err := defaultCarrier.Exchange(t.Context(), defWire); err == nil {
 		t.Fatal("expected handshake using default SiteBaseID-derived keys to fail")
 	}
 }

@@ -30,7 +30,7 @@ func requireDotNetContainerCode(t *testing.T, err error, code string) {
 }
 
 func TestDotNetContainerRejectsNonDotNetRuntimeBeforeRemoteSession(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openAppForJavaGenTest(t)
 	var hits atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -109,7 +109,7 @@ func TestDotNetContainerRejectsNonDotNetRuntimeBeforeRemoteSession(t *testing.T)
 }
 
 func TestGenericPluginAPIRejectsDotNetContainerPluginFamily(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openAppForJavaGenTest(t)
 	var hits atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -181,7 +181,7 @@ func newDotNetContainerTargetFixture(t *testing.T, svc *Service, state *dotNetCo
 		RuntimePathSep:  `\`,
 		Handler:         state.handle,
 	})
-	site, err := svc.CreateSite(context.Background(), CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), CreateSiteInput{
 		Name:     "dotnet-container-" + strings.ReplaceAll(t.Name(), "/", "-"),
 		Runtime:  "dotnet",
 		Endpoint: fs.HTTPServer.URL,
@@ -190,7 +190,7 @@ func newDotNetContainerTargetFixture(t *testing.T, svc *Service, state *dotNetCo
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
 	}
-	if _, err := svc.CheckConnection(context.Background(), AdminActor(), site.ID); err != nil {
+	if _, err := svc.CheckConnection(t.Context(), AdminActor(), site.ID); err != nil {
 		t.Fatalf("CheckConnection: %v", err)
 	}
 	return site.ID, fs
@@ -331,7 +331,7 @@ func (st *dotNetContainerTargetState) handle(_ context.Context, request map[stri
 }
 
 func TestDotNetContainerProbeCacheReuseAndRequestedOverride(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openAppForJavaGenTest(t)
 	state := &dotNetContainerTargetState{
 		containerType: dotnetcontainer.ContainerAspNetCore,
@@ -437,7 +437,7 @@ func TestDotNetContainerProbeCacheReuseAndRequestedOverride(t *testing.T) {
 }
 
 func TestDotNetContainerReprobesOnRestartContainerChangeAndMissingLayer(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openAppForJavaGenTest(t)
 	state := &dotNetContainerTargetState{
 		containerType: dotnetcontainer.ContainerAspNetCore,

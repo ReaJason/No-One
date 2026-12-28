@@ -561,7 +561,7 @@ func TestClientProbeDisablesRemotePluginCaching(t *testing.T) {
 		},
 	})
 
-	ctx := context.Background()
+	ctx := t.Context()
 	probeClient := NewLayerClient(fs.Session, InternalProbePluginID, []byte("probe-dll-bytes"), "DotNetContainerProbePlugin", false)
 	for i := range 2 {
 		probed, err := probeClient.Probe(ctx)

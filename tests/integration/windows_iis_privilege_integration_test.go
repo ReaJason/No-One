@@ -314,7 +314,7 @@ func TestWindowsIISPrivilegeIntegration(t *testing.T) {
 
 func runWindowsLabSite(t *testing.T, repoRoot string, site windowsLabSiteRef, result *windowsLabSiteResult, runSpooler, runAppxService, runConcurrency bool) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	env := newTestEnv(t)
 	created, err := env.svc.CreateSite(ctx, app.CreateSiteInput{
 		Name:     fmt.Sprintf("Windows lab %s %s", site.Host, site.Name),
@@ -325,7 +325,7 @@ func runWindowsLabSite(t *testing.T, repoRoot string, site windowsLabSiteRef, re
 		t.Fatalf("create site: %v", err)
 	}
 	t.Cleanup(func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 		defer cancel()
 		_, _ = env.svc.UnelevateSite(cleanupCtx, app.AdminActor(), created.ID)
 	})

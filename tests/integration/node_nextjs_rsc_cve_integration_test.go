@@ -59,7 +59,7 @@ func TestNextJSRSCDeserializationCVE202555182FullPlugins(t *testing.T) {
 	javaMatrixRequireDocker(t)
 	requireContainerMatrixTimeoutBudget(t, 8*time.Minute)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 	defer cancel()
 
 	ctr := startNextJSRSCContainer(t, ctx)
@@ -83,7 +83,7 @@ func TestNextJSRSCDeserializationCVE202555182FullPlugins(t *testing.T) {
 		t.Fatalf("copy middleware to Next.js container: %v", err)
 	}
 	t.Cleanup(func() {
-		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 		defer cleanCancel()
 		_, _, _ = ctr.ctr.Exec(cleanCtx, []string{"rm", "-f", nextJSRSCMiddlewarePath})
 	})

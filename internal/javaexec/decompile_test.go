@@ -1,7 +1,6 @@
 package javaexec
 
 import (
-	"context"
 	"encoding/base64"
 	"os"
 	"path/filepath"
@@ -28,7 +27,7 @@ func TestDecompileClassesRealJavaGenCLI(t *testing.T) {
 	}
 	t.Setenv("NOONE_JAVAGEN_DIR", javagenDir)
 
-	ctx := context.Background()
+	ctx := t.Context()
 	compiled, err := javagen.DefaultRunner().CompileSnippet(ctx, javagen.SnippetCompileCLIRequest{
 		Source: `package sample.cfr;
 import java.util.Arrays;

@@ -1,7 +1,6 @@
 package carrier
 
 import (
-	"context"
 	"net/url"
 	"testing"
 	"time"
@@ -19,13 +18,13 @@ func TestProfileHTTPRequestAddsFreshRandomNoise(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WithHash: %v", err)
 	}
-	first, err := newProfileHTTPRequest(context.Background(), "https://example.test/noone.jsp", profile,
+	first, err := newProfileHTTPRequest(t.Context(), "https://example.test/noone.jsp", profile,
 		map[string]string{"X-Site-Header": "keep"}, map[string]string{"site_param": "keep"},
 		[]byte("wire"), time.Unix(1700000000, 0))
 	if err != nil {
 		t.Fatalf("first request: %v", err)
 	}
-	second, err := newProfileHTTPRequest(context.Background(), "https://example.test/noone.jsp", profile,
+	second, err := newProfileHTTPRequest(t.Context(), "https://example.test/noone.jsp", profile,
 		map[string]string{"X-Site-Header": "keep"}, map[string]string{"site_param": "keep"},
 		[]byte("wire"), time.Unix(1700000000, 0))
 	if err != nil {

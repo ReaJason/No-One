@@ -3,7 +3,6 @@ package app
 import (
 	"archive/zip"
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -36,7 +35,7 @@ func openAppForJavaGenTest(t *testing.T) *Service {
 }
 
 func TestScriptGenErrorClassificationPreserved(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openAppForJavaGenTest(t)
 
 	site, err := svc.CreateSite(ctx, CreateSiteInput{
@@ -405,7 +404,7 @@ func TestJavaGenPreservesExistingMatchingUserAgentOnExistingSite(t *testing.T) {
 	}
 	t.Setenv("NOONE_JAVAGEN_DIR", dir)
 
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openAppForJavaGenTest(t)
 	existingUA := "Mozilla/5.0 (Windows NT 10.0; Win64; x64; lLAqLK) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 	site, err := svc.CreateSite(ctx, CreateSiteInput{

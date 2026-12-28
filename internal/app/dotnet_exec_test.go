@@ -86,7 +86,7 @@ func makeTestBundleZip(t *testing.T, name string, data []byte) []byte {
 }
 
 func TestDotNetExecStatusLegacyUpgradeHostResetAndCleanup(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc, err := app.Open(app.Options{WorkspaceDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("app.Open: %v", err)
@@ -261,7 +261,7 @@ func TestDotNetExecStatusLegacyUpgradeHostResetAndCleanup(t *testing.T) {
 func TestRealDotNet8WorkbenchAssemblyBundleInteropAndPinning(t *testing.T) {
 	dotnetBin := requireDotNetSDKForAppTest(t)
 
-	ctx := context.Background()
+	ctx := t.Context()
 	svc, err := app.Open(app.Options{WorkspaceDir: evalRealTempDir(t)})
 	if err != nil {
 		t.Fatalf("app.Open: %v", err)
@@ -543,7 +543,7 @@ namespace DemoApp {
 }
 
 func TestDotNetExecRepairContractsAndEdgeCases(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	ws := evalRealTempDir(t)
 	svc, err := app.Open(app.Options{WorkspaceDir: ws})
 	if err != nil {
@@ -970,7 +970,7 @@ func TestDotNetExecRepairContractsAndEdgeCases(t *testing.T) {
 }
 
 func TestDotNetExecTraceLogsSnippetCapDefaultsAndScopeHardening(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc, err := app.Open(app.Options{WorkspaceDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("app.Open: %v", err)

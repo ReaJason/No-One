@@ -85,7 +85,7 @@ func TestEnsureStreamSessionWarmFastPathDoesNotBlockOnUpgradeMu(t *testing.T) {
 	defer tm.Close()
 
 	// Cold dial establishes warm mux session at policy epoch 1.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	c1, err := tm.Dial(ctx, tunnel.DialRequest{HopSiteID: "hop-warm-sess", Host: "127.0.0.1", Port: echoPort})
 	if err != nil {
@@ -111,7 +111,7 @@ func TestEnsureStreamSessionWarmFastPathDoesNotBlockOnUpgradeMu(t *testing.T) {
 	}()
 
 	// 1. Warm EnsureStreamSession with matching policy epoch MUST NOT block on upgradeMu.
-	fastCtx, fastCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	fastCtx, fastCancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer fastCancel()
 	gotMux, gotMode, err := fs.Session.EnsureStreamSession(fastCtx, session.EnsureStreamOptions{
 		RequireTunnel: true,

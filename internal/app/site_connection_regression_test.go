@@ -30,7 +30,7 @@ func newTestService(t *testing.T) *Service {
 
 func TestRotateJavaFailurePreservesCredential(t *testing.T) {
 	svc := newTestService(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	site, err := svc.CreateSite(ctx, CreateSiteInput{Name: "java", Runtime: "java"})
 	if err != nil {
 		t.Fatal(err)
@@ -69,30 +69,30 @@ func TestCheckConnectionRefreshesHandshakeAndDetectsOfflineEndpoint(t *testing.T
 		originalHandler.ServeHTTP(w, r)
 	})
 
-	site, err := svc.CreateSite(context.Background(), CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), CreateSiteInput{
 		Name: "fresh-handshake", Runtime: "nodejs", Endpoint: ts.URL, PSKHex: hex.EncodeToString(psk),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.CheckConnection(context.Background(), AdminActor(), site.ID); err != nil {
+	if _, err := svc.CheckConnection(t.Context(), AdminActor(), site.ID); err != nil {
 		t.Fatalf("initial connection: %v", err)
 	}
-	if _, err := svc.CheckConnection(context.Background(), AdminActor(), site.ID); err != nil {
+	if _, err := svc.CheckConnection(t.Context(), AdminActor(), site.ID); err != nil {
 		t.Fatalf("repeated connection: %v", err)
 	}
 	if got := requests.Load(); got != 2 {
 		t.Fatalf("connection checks sent %d handshake requests, want 2", got)
 	}
 	ts.Close()
-	if _, err := svc.CheckConnection(context.Background(), AdminActor(), site.ID); err == nil {
+	if _, err := svc.CheckConnection(t.Context(), AdminActor(), site.ID); err == nil {
 		t.Fatal("cached capabilities hid the offline endpoint")
 	}
 }
 
 func TestQueryParamsArePersistedInSQLite(t *testing.T) {
 	svc := newTestService(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	params := map[string]string{"z": "1", "a": "2"}
 	site, err := svc.CreateSite(ctx, CreateSiteInput{Name: "query", Runtime: "php", CustomQueryParams: params})
 	if err != nil {
@@ -146,7 +146,7 @@ func TestRuntimesMatch(t *testing.T) {
 
 func TestTieredJavaConnectorConnectionAndDraftProbeFallBackToGCMSuite(t *testing.T) {
 	svc := newTestService(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	psk := bytes.Repeat([]byte{0x2b}, envelope.KeySize)
 	fs := sessiontest.NewFullServer(t, sessiontest.ServerOptions{
 		PSK:              psk,
@@ -217,7 +217,7 @@ func TestTieredJavaConnectorConnectionAndDraftProbeFallBackToGCMSuite(t *testing
 }
 
 func TestDraftProbeTokenPersistsConnectedSiteAndIgnoresMismatch(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc, err := Open(Options{WorkspaceDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("Open: %v", err)

@@ -58,7 +58,7 @@ func queryCIDRUpdateStats(tb testing.TB, rawDB *sql.DB, taskID string) (count, t
 }
 
 func TestAppPortScanCIDRSlash24BoundedConcurrencyDeterministicOrderAndThrottledUpdates(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	workspace := t.TempDir()
 	svc, err := Open(Options{WorkspaceDir: workspace})
 	if err != nil {
@@ -172,7 +172,7 @@ func TestAppPortScanCIDRSlash24BoundedConcurrencyDeterministicOrderAndThrottledU
 
 func TestAppPortScanCIDRCancelAndShutdownPersistCompletedHosts(t *testing.T) {
 	runCase := func(t *testing.T, triggerShutdown bool) {
-		ctx := context.Background()
+		ctx := t.Context()
 		svc := openPSAppService(t)
 		svc.cidrHostConcurrency = 4
 		svc.cidrFlushBatch = 100 // Ensure completed hosts are buffered in memory until finalization.
@@ -297,7 +297,7 @@ func BenchmarkPortScanCIDR256Hosts(b *testing.B) {
 
 	for _, mode := range modes {
 		b.Run(mode.name, func(b *testing.B) {
-			ctx := context.Background()
+			ctx := b.Context()
 			workspace := b.TempDir()
 			svc, err := Open(Options{WorkspaceDir: workspace})
 			if err != nil {

@@ -1,7 +1,6 @@
 package webapi_test
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"path/filepath"
@@ -24,7 +23,7 @@ func TestSitesAPIProjectsHostOSFromLatestSnapshotOrCapabilities(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	ctx := context.Background()
+	ctx := t.Context()
 	pendingSite, err := svc.CreateSite(ctx, app.CreateSiteInput{
 		Name:    "Pending Site",
 		Runtime: "java",
@@ -212,7 +211,7 @@ func TestSitesAPIProjectsHostOSFromLatestSnapshotOrCapabilities(t *testing.T) {
 func TestSitesAPIGroupAndArchiveSQLFiltering(t *testing.T) {
 	srv, svc, token := newTestServer(t)
 	h := srv.Handler()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// Create a custom group.
 	grpRec := doAuthedJSON(t, h, token, http.MethodPost, "/api/groups", map[string]any{"name": "Prod"})

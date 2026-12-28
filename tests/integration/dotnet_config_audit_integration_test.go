@@ -317,7 +317,7 @@ func startLocalDotNet8AuditIntegrationHost(t *testing.T, psk []byte, imdsURL str
 		t.Fatal(err)
 	}
 
-	rCtx, rCancel := context.WithCancel(context.Background())
+	rCtx, rCancel := context.WithCancel(t.Context())
 	cmd := exec.CommandContext(rCtx, dotnetBin, hostDLL)
 	cmd.Dir = appDir
 	cmd.Env = append(os.Environ(),
@@ -429,7 +429,7 @@ func startLocalMonoHost(t *testing.T, psk []byte, imdsURL string) *localDotNetHo
 		t.Fatal(err)
 	}
 
-	rCtx, rCancel := context.WithCancel(context.Background())
+	rCtx, rCancel := context.WithCancel(t.Context())
 	cmd := exec.CommandContext(rCtx, monoBin, exePath, connCopyPath)
 	cmd.Dir = appDir
 	cmd.Env = append(os.Environ(),
@@ -512,7 +512,7 @@ func TestDotNetConfigAuditEndToEndIntegration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping real .NET config audit integration in short mode")
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	imds := startIntegrationIMDSFixture(t)
 	psk := bytes.Repeat([]byte{0x61}, 32)
 	host := startLocalDotNet8AuditIntegrationHost(t, psk, imds.URL)

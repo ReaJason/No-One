@@ -2,7 +2,6 @@ package webapi_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -149,7 +148,7 @@ func TestHTTPRepeaterWebAPICompatibilityDefaultsAndExplicitValues(t *testing.T) 
 	}
 
 	// 5. Internal Service.SendHTTPRequest rejects omitted InsecureTLS directly without applying WebAPI defaults.
-	_, err := svc.SendHTTPRequest(context.Background(), app.AdminActor(), siteID, httprepeater.SendRequest{
+	_, err := svc.SendHTTPRequest(t.Context(), app.AdminActor(), siteID, httprepeater.SendRequest{
 		Method:       http.MethodGet,
 		URL:          "https://127.0.0.1:8443/api",
 		TimeoutMS:    httprepeater.DefaultTimeoutMS,
@@ -165,7 +164,7 @@ func TestHTTPRepeaterPreviewAndSQLiteHistoryLifecycle(t *testing.T) {
 	srv, svc, token := newTestServer(t)
 	h := srv.Handler()
 
-	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:    "Repeater History Site",
 		Runtime: "nodejs",
 	})
@@ -244,10 +243,10 @@ func TestHTTPRepeaterPreviewAndSQLiteHistoryLifecycle(t *testing.T) {
 	if addRec2.Code != http.StatusCreated {
 		t.Fatalf("append history 2 status = %d", addRec2.Code)
 	}
-	if err := svc.DeleteSite(context.Background(), site.ID); err != nil {
+	if err := svc.DeleteSite(t.Context(), site.ID); err != nil {
 		t.Fatalf("DeleteSite: %v", err)
 	}
-	leftover, err := svc.Store().ListHTTPRepeaterHistory(context.Background(), site.ID, 10)
+	leftover, err := svc.Store().ListHTTPRepeaterHistory(t.Context(), site.ID, 10)
 	if err != nil || len(leftover) != 0 {
 		t.Fatalf("expected cascade cleanup of repeater history on site delete, got len=%d err=%v", len(leftover), err)
 	}

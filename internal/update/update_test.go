@@ -5,7 +5,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -122,7 +121,7 @@ func TestSignedFeedCheckAndVariantSelection(t *testing.T) {
 	defer srv.Close()
 
 	// Preview channel with bundled JRE picks standard asset and verifies Ed25519 signature.
-	res, err := Check(context.Background(), CheckOptions{
+	res, err := Check(t.Context(), CheckOptions{
 		CurrentVersion: "0.1.1-alpha.1",
 		Channel:        ChannelPreview,
 		FeedOverride:   srv.URL,
@@ -142,7 +141,7 @@ func TestSignedFeedCheckAndVariantSelection(t *testing.T) {
 	}
 
 	// Without bundled JRE picks -no-jre asset.
-	resNoJRE, err := Check(context.Background(), CheckOptions{
+	resNoJRE, err := Check(t.Context(), CheckOptions{
 		CurrentVersion: "2026.12.0-beta.1",
 		Channel:        ChannelPreview,
 		FeedOverride:   srv.URL,
@@ -163,7 +162,7 @@ func TestSignedFeedCheckAndVariantSelection(t *testing.T) {
 
 	// Wrong public key must be rejected with ErrSignatureVerification.
 	otherPub, _, _ := ed25519.GenerateKey(rand.Reader)
-	_, err = Check(context.Background(), CheckOptions{
+	_, err = Check(t.Context(), CheckOptions{
 		CurrentVersion: "2026.12.0-beta.1",
 		Channel:        ChannelPreview,
 		FeedOverride:   srv.URL,
@@ -179,7 +178,7 @@ func TestSignedFeedCheckAndVariantSelection(t *testing.T) {
 	}
 
 	// Stable channel with no formal releases returns NoRelease=true.
-	resStable, err := Check(context.Background(), CheckOptions{
+	resStable, err := Check(t.Context(), CheckOptions{
 		CurrentVersion: "2026.12.0-beta.1",
 		Channel:        ChannelStable,
 		FeedOverride:   srv.URL,
@@ -253,7 +252,7 @@ func TestStandaloneArchiveInstallAndCleanup(t *testing.T) {
 	if !target.CanSelfUpdate || target.BundledJRE {
 		t.Fatalf("unexpected detected target: %+v", target)
 	}
-	res, err := Install(context.Background(), InstallOptions{
+	res, err := Install(t.Context(), InstallOptions{
 		CheckResult: &CheckResult{
 			LatestVersion: ver,
 			AssetName:     assetName,
@@ -407,7 +406,7 @@ func TestMacOSDMGInstall(t *testing.T) {
 	}()
 	defer func() { <-sleepDone }()
 
-	res, err := Install(context.Background(), InstallOptions{
+	res, err := Install(t.Context(), InstallOptions{
 		CheckResult: &CheckResult{
 			LatestVersion: ver,
 			AssetName:     assetName,
@@ -510,12 +509,12 @@ func TestManagerChannelSwitchInvalidationAndConcurrentCheckCoalescing(t *testing
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		resAuto, errAuto = mgr.CheckWithManual(context.Background(), ChannelPreview, false)
+		resAuto, errAuto = mgr.CheckWithManual(t.Context(), ChannelPreview, false)
 	}()
 	<-gateEntered
 	go func() {
 		defer wg.Done()
-		resManual, errManual = mgr.CheckWithManual(context.Background(), ChannelPreview, true)
+		resManual, errManual = mgr.CheckWithManual(t.Context(), ChannelPreview, true)
 	}()
 	time.Sleep(40 * time.Millisecond)
 	close(gateRelease)
@@ -712,7 +711,7 @@ func TestInstallRejectsSymlinkEscapeArchives(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			_, err := Install(context.Background(), InstallOptions{
+			_, err := Install(t.Context(), InstallOptions{
 				CheckResult: &CheckResult{
 					LatestVersion: "0.2.0",
 					AssetName:     tc.assetName,

@@ -160,7 +160,7 @@ func TestStickyCookieMergeUnaryAndDuplexSharedStack(t *testing.T) {
 		t.Fatalf("NewHTTPDuplexCarrier: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	makeReqWire := func() []byte {
@@ -428,7 +428,7 @@ func TestHTTPDuplexSSECommentPaddingAndRebindLosslessResume(t *testing.T) {
 					_ = sess.Close()
 					channels.Delete(chHex)
 				}()
-				st, err := sess.AcceptStream(context.Background())
+				st, err := sess.AcceptStream(t.Context())
 				if err != nil {
 					return
 				}
@@ -495,7 +495,7 @@ func TestHTTPDuplexSSECommentPaddingAndRebindLosslessResume(t *testing.T) {
 		t.Fatalf("NewHTTPDuplexCarrier: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
 	ds, err := c.Dial(ctx)
@@ -630,7 +630,7 @@ func TestHTTPDuplexGraceTimeoutNegativeSendsZeroGraceAndUplinkBurstResetsSticky(
 		t.Fatalf("NewHTTPDuplexCarrier: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
 	ds, err := c.Dial(ctx)

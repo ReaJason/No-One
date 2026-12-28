@@ -109,7 +109,7 @@ func TestSiteSupportsWindowsPrivilegeJavaAndArchFields(t *testing.T) {
 }
 
 func TestJavaSiteElevateAndScopedSessionPreservesJavaRuntime(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	st, err := store.Open(t.TempDir() + "/priv_java.db")
 	if err != nil {
 		t.Fatal(err)

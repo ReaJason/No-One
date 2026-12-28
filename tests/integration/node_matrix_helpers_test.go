@@ -515,7 +515,7 @@ func (c *nodeMatrixContainer) deployMiddleware(t *testing.T, ctx context.Context
 		t.Fatalf("copy middleware %s to container: %v", filename, err)
 	}
 	t.Cleanup(func() {
-		cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 		defer cancel()
 		_, _, _ = c.ctr.Exec(cleanCtx, []string{"rm", "-f", remoteScript})
 	})
@@ -832,7 +832,7 @@ func runNodeMatrix(t *testing.T, targets []nodeMatrixTarget, components []nodeMa
 			if run.target.fullPlugins {
 				budgetCount++
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), nodeMatrixTargetTimeout(budgetCount))
+			ctx, cancel := context.WithTimeout(t.Context(), nodeMatrixTargetTimeout(budgetCount))
 			defer cancel()
 
 			ctr := startNodeMatrixContainer(t, ctx, run.target)

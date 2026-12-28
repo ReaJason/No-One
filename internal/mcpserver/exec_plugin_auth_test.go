@@ -121,7 +121,7 @@ func newExecPluginConnectorFixture(t *testing.T, svc *app.Service, runtimeName, 
 		origHandler.ServeHTTP(w, r)
 	})
 
-	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+	site, err := svc.CreateSite(t.Context(), app.CreateSiteInput{
 		Name:     "exec-plugin-auth-" + runtimeName + "-" + strings.ToLower(osName) + "-" + strings.ReplaceAll(t.Name(), "/", "-"),
 		Runtime:  runtimeName,
 		Endpoint: fs.HTTPServer.URL,
@@ -131,7 +131,7 @@ func newExecPluginConnectorFixture(t *testing.T, svc *app.Service, runtimeName, 
 		t.Fatalf("CreateSite(%s/%s): %v", runtimeName, osName, err)
 	}
 	fixture.siteID = site.ID
-	if _, err := svc.CheckConnection(context.Background(), app.AdminActor(), site.ID); err != nil {
+	if _, err := svc.CheckConnection(t.Context(), app.AdminActor(), site.ID); err != nil {
 		t.Fatalf("CheckConnection(%s/%s): %v", runtimeName, osName, err)
 	}
 	fixture.requests.Store(0)
@@ -140,7 +140,7 @@ func newExecPluginConnectorFixture(t *testing.T, svc *app.Service, runtimeName, 
 }
 
 func TestMCPExecPluginSecondaryScopeAndAllowedRootsEnforcement(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	fixture := newExecPluginConnectorFixture(t, svc, "dotnet", "Linux", "/", "8.0.0")
 	if _, err := svc.SetMCPSitePermission(ctx, fixture.siteID, app.MCPSitePermissionInput{
@@ -344,7 +344,7 @@ func TestMCPExecPluginSecondaryScopeAndAllowedRootsEnforcement(t *testing.T) {
 }
 
 func TestMCPExecPluginOpsecCommandGate(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	fixture := newExecPluginConnectorFixture(t, svc, "dotnet", "Linux", "/", "8.0.0")
 	if _, err := svc.SetMCPSitePermission(ctx, fixture.siteID, app.MCPSitePermissionInput{
@@ -405,7 +405,7 @@ func TestMCPExecPluginOpsecCommandGate(t *testing.T) {
 }
 
 func TestMCPPrivilegeOSProjectionPreservesCaptureDesktopContract(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openTestApp(t)
 	issued, err := svc.RotateMCPKey(ctx)
 	if err != nil {

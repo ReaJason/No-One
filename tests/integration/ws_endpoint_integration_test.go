@@ -292,7 +292,7 @@ func startRawWSIntegrationEndpoint(t *testing.T, pskHex, gateHeader, gateValue s
 
 func TestJavaGenRawWebSocketMCPAndWebAPIWithWSAndWSSEndpoints(t *testing.T) {
 	requireJavaGenRuntime(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 
 	env := newTestEnv(t)
@@ -304,7 +304,7 @@ func TestJavaGenRawWebSocketMCPAndWebAPIWithWSAndWSSEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mcpSrv.Start: %v", err)
 	}
-	t.Cleanup(func() { _ = env.mcpSrv.Stop(context.Background()) })
+	t.Cleanup(func() { _ = env.mcpSrv.Stop(context.Background()) }) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 
 	sess := connectTestMCP(t, st.URL, issued.Token)
 
@@ -498,7 +498,7 @@ func TestTomcatRawWebSocketRealContainerWSAndWSS(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+			ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 			defer cancel()
 
 			env := newTestEnv(t)

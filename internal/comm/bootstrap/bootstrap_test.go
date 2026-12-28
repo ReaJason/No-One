@@ -159,7 +159,7 @@ func TestStageOrInlineMultiChunkAndRetry(t *testing.T) {
 		}
 		return sealTestResponse(t, keys, epID, header, ack), nil
 	}
-	response, err := StageOrInline(context.Background(), StageRequest{
+	response, err := StageOrInline(t.Context(), StageRequest{
 		Exchange:       exchange,
 		Keys:           keys,
 		EndpointID:     epID,
@@ -218,7 +218,7 @@ func TestStageOrInlinePreservesLargeBusinessPayload(t *testing.T) {
 		responseHeader := envelope.Header{Mode: innerHeader.Mode, Flags: envelope.FlagResponse, CipherSuite: innerHeader.CipherSuite, EndpointID: epID, Nonce: responseNonce, TraceID: innerHeader.TraceID}
 		return envelope.PackFrame(keys, responseHeader, []byte("business-response"))
 	}
-	response, err := StageOrInline(context.Background(), StageRequest{
+	response, err := StageOrInline(t.Context(), StageRequest{
 		Exchange:       exchange,
 		Keys:           keys,
 		EndpointID:     epID,
@@ -244,7 +244,7 @@ func TestStageOrInlinePersistenceRequirementAndError(t *testing.T) {
 	epID := envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{})
 	profile := traffic.DefaultTrafficProfile()
 	profile.Request.Carrier.Type = traffic.CarrierHeader
-	_, err := StageOrInline(context.Background(), StageRequest{
+	_, err := StageOrInline(t.Context(), StageRequest{
 		Exchange: func(context.Context, []byte) ([]byte, error) {
 			return nil, errors.New("unexpected exchange")
 		},
@@ -306,7 +306,7 @@ func TestStageRejectionAndConcurrentEarlyCompletion(t *testing.T) {
 		}
 		return sealTestResponse(t, keys, reqHdr.EndpointID, reqHdr, []byte("world")), nil
 	}
-	resp, stageErr := StageOrInline(context.Background(), StageRequest{
+	resp, stageErr := StageOrInline(t.Context(), StageRequest{
 		Exchange:       exchange,
 		Keys:           keys,
 		EndpointID:     epID,
@@ -395,7 +395,7 @@ func TestExchangeChunkedFrameRoundTrip(t *testing.T) {
 	}
 	_, exchange := newBootstrapProfileServer(t, profile, handler)
 
-	response, err := ExchangeChunkedFrame(context.Background(), ChunkedFrameRequest{
+	response, err := ExchangeChunkedFrame(t.Context(), ChunkedFrameRequest{
 		Exchange:   exchange,
 		Keys:       keys,
 		EndpointID: epID,
@@ -471,7 +471,7 @@ func TestMaybePullChunkedResponseRoundTrip(t *testing.T) {
 	}
 	_, exchange := newBootstrapProfileServer(t, profile, handler)
 
-	response, err := MaybePullChunkedResponse(context.Background(), keys, requestHdr, initialWire, exchange, time.Now)
+	response, err := MaybePullChunkedResponse(t.Context(), keys, requestHdr, initialWire, exchange, time.Now)
 	if err != nil {
 		t.Fatalf("MaybePullChunkedResponse: %v", err)
 	}
@@ -527,7 +527,7 @@ func TestStageOrInlineMultiNodeSiblingRecoveryAndBounds(t *testing.T) {
 			return sealTestResponseFlags(t, keys, epID, hdr, envelope.FlagResponse, []byte("multi-node-ok")), nil
 		}
 		_, exchange := newBootstrapProfileServer(t, profile, handler)
-		response, err := StageOrInline(context.Background(), StageRequest{
+		response, err := StageOrInline(t.Context(), StageRequest{
 			Exchange:       exchange,
 			Keys:           keys,
 			EndpointID:     epID,
@@ -588,7 +588,7 @@ func TestStageOrInlineMultiNodeSiblingRecoveryAndBounds(t *testing.T) {
 			return sealTestResponseFlags(t, keys, epID, hdr, envelope.FlagResponse, []byte("chunk-retry-ok")), nil
 		}
 		_, exchange := newBootstrapProfileServer(t, headerProfile, handler)
-		response, err := StageOrInline(context.Background(), StageRequest{
+		response, err := StageOrInline(t.Context(), StageRequest{
 			Exchange:       exchange,
 			Keys:           keys,
 			EndpointID:     epID,
@@ -646,7 +646,7 @@ func TestStageOrInlineMultiNodeSiblingRecoveryAndBounds(t *testing.T) {
 			return sealTestResponseFlags(t, keys, epID, hdr, envelope.FlagResponse, []byte("target-node-staged")), nil
 		}
 		_, exchange := newBootstrapProfileServer(t, headerProfile, handler)
-		response, err := StageOrInline(context.Background(), StageRequest{
+		response, err := StageOrInline(t.Context(), StageRequest{
 			Exchange:       exchange,
 			Keys:           keys,
 			EndpointID:     epID,
@@ -687,7 +687,7 @@ func TestStageOrInlineMultiNodeSiblingRecoveryAndBounds(t *testing.T) {
 			return sealTestResponseFlags(t, keys, epID, hdr, FlagChallenge, bootstrapChallengePlain(RuntimeNodeJS, boot1)), nil
 		}
 		_, exchange := newBootstrapProfileServer(t, profile, handler)
-		_, err := StageOrInline(context.Background(), StageRequest{
+		_, err := StageOrInline(t.Context(), StageRequest{
 			Exchange:       exchange,
 			Keys:           keys,
 			EndpointID:     epID,
@@ -720,7 +720,7 @@ func TestStageOrInlineMultiNodeSiblingRecoveryAndBounds(t *testing.T) {
 			return sealTestResponseFlags(t, keys, epID, hdr, FlagChallenge, bootstrapChallengePlain(RuntimeNodeJS, boot)), nil
 		}
 		_, exchange := newBootstrapProfileServer(t, profile, handler)
-		_, err := StageOrInline(context.Background(), StageRequest{
+		_, err := StageOrInline(t.Context(), StageRequest{
 			Exchange:       exchange,
 			Keys:           keys,
 			EndpointID:     epID,

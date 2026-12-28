@@ -297,7 +297,7 @@ func startLocalJavaHTTPDuplexHost(t *testing.T, psk []byte) *localProcessHost {
 		t.Fatal(err)
 	}
 
-	rCtx, rCancel := context.WithCancel(context.Background())
+	rCtx, rCancel := context.WithCancel(t.Context())
 	cmd := exec.CommandContext(rCtx, javaBin, "-cp", classDir, "JavaHTTPDuplexHost")
 	cmd.Dir = canonicalTempDir(t)
 	cmd.Env = append(os.Environ(),
@@ -431,7 +431,7 @@ func startLocalDotNetWebFormsHost(t *testing.T, psk []byte) *localProcessHost {
 		t.Fatal(err)
 	}
 
-	rCtx, rCancel := context.WithCancel(context.Background())
+	rCtx, rCancel := context.WithCancel(t.Context())
 	cmd := exec.CommandContext(rCtx, dotnetBin, hostDLL)
 	cmd.Dir = canonicalTempDir(t)
 	cmd.Env = append(os.Environ(),
@@ -507,7 +507,7 @@ server.listen(0, '127.0.0.1', () => {
 		t.Fatal(err)
 	}
 
-	rCtx, rCancel := context.WithCancel(context.Background())
+	rCtx, rCancel := context.WithCancel(t.Context())
 	cmd := exec.CommandContext(rCtx, nodeBin, scriptPath)
 	cmd.Dir = workDir
 	cmd.Env = append(os.Environ(),
@@ -800,7 +800,7 @@ func TestPTYAndPhase3MuxIntegration(t *testing.T) {
 	}
 
 	t.Run("Java_HTTPDuplex_PTY_ReverseTunnel_UDPTunnel", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
 
 		env := newTestEnv(t)
@@ -1005,8 +1005,8 @@ func TestPTYAndPhase3MuxIntegration(t *testing.T) {
 				t.Fatalf("CreateReverseTunnel: %v", rerr)
 			}
 			t.Cleanup(func() {
-				_, _ = env.svc.StopReverseTunnel(context.Background(), actor, rtStatus.ID)
-				_ = env.svc.DeleteReverseTunnel(context.Background(), actor, rtStatus.ID)
+				_, _ = env.svc.StopReverseTunnel(context.Background(), actor, rtStatus.ID) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
+				_ = env.svc.DeleteReverseTunnel(context.Background(), actor, rtStatus.ID)  //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 			})
 			if !rtStatus.Running || rtStatus.LastError != "" {
 				t.Fatalf("expected running reverse tunnel, got status=%+v", rtStatus)
@@ -1138,7 +1138,7 @@ func TestPTYAndPhase3MuxIntegration(t *testing.T) {
 	})
 
 	t.Run("DotNet8_WebSocket_And_HTTPDuplex_PTY_And_WebForms_Boundary", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
 
 		env := newTestEnv(t)
@@ -1253,7 +1253,7 @@ func TestPTYAndPhase3MuxIntegration(t *testing.T) {
 	})
 
 	t.Run("NodeJS_WebSocket_And_HTTPDuplex_PTY", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
 
 		env := newTestEnv(t)

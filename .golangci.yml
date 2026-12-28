@@ -97,6 +97,8 @@ linters:
         - -ST1020
         - -ST1021
         - -ST1022
+    usetesting:
+      context-background: true
   exclusions:
     generated: lax
     presets:

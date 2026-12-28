@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"testing"
 
 	"noone/internal/comm/traffic"
@@ -9,7 +8,7 @@ import (
 )
 
 func TestSiteTrafficProfileStoredOnlyInSQLite(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	ws := t.TempDir()
 	svc, err := Open(Options{WorkspaceDir: ws, SkipLock: true})
 	if err != nil {
@@ -39,7 +38,7 @@ func TestSiteTrafficProfileStoredOnlyInSQLite(t *testing.T) {
 }
 
 func TestGenerateScriptDoesNotMutateActiveSiteTrafficProfile(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	ws := t.TempDir()
 	svc, err := Open(Options{WorkspaceDir: ws, SkipLock: true})
 	if err != nil {
@@ -87,7 +86,7 @@ func TestGenerateScriptDoesNotMutateActiveSiteTrafficProfile(t *testing.T) {
 }
 
 func TestSyncBuiltinTrafficProfilesRefreshesExistingRecords(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	ws := t.TempDir()
 	svc, err := Open(Options{WorkspaceDir: ws, SkipLock: true})
 	if err != nil {

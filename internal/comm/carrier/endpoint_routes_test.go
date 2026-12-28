@@ -20,8 +20,8 @@ func TestEndpointRouteSelectorPoolsAndStrategies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEndpointRouteSelector: %v", err)
 	}
-	opCtx := WithRequestClass(context.Background(), RequestClassOperation)
-	uploadCtx := WithRequestClass(context.Background(), RequestClassUpload)
+	opCtx := WithRequestClass(t.Context(), RequestClassOperation)
+	uploadCtx := WithRequestClass(t.Context(), RequestClassUpload)
 	if got := selector.Pick(opCtx); got != "https://op1.test/a.jsp" {
 		t.Fatalf("first operation pick = %q", got)
 	}
@@ -69,7 +69,7 @@ func TestEndpointRouteSelectorPoolsAndStrategies(t *testing.T) {
 	if _, err := NewEndpointRouteSelector("", nil, nil, ""); err == nil {
 		t.Fatal("expected error without any endpoint")
 	}
-	if RequestClassFromContext(context.Background()) != RequestClassOperation {
+	if RequestClassFromContext(t.Context()) != RequestClassOperation {
 		t.Fatal("default request class must be operation")
 	}
 }
@@ -105,7 +105,7 @@ func TestUnaryHTTPCarrierRoutesUploadsToUploadPool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewUnaryHTTPCarrier: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	for range 4 {
 		_, _ = carrier.exchangeOnce(ctx, []byte("wire"))

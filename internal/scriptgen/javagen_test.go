@@ -111,7 +111,7 @@ func TestAdvancedJavaGenerationSharesConcurrencyLimit(t *testing.T) {
 		TargetJDK: 8, Packer: "jsp",
 		TrafficMatch: &javagen.TrafficMatch{Mode: "header", Name: "X-Gate", Value: "v"},
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	const calls = 6
 	errs := make(chan error, calls)
@@ -252,7 +252,7 @@ func TestGenerateWithOptionsMapsProbeResult(t *testing.T) {
 				TrafficMatch: &javagen.TrafficMatch{Mode: "header", Name: "X-Gate", Value: "v"},
 				Probe:        tc.requestPro,
 			}
-			generated, err := GenerateWithOptions(context.Background(), "java", "jsp", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", &opts)
+			generated, err := GenerateWithOptions(t.Context(), "java", "jsp", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", &opts)
 			if err != nil {
 				t.Fatalf("GenerateWithOptions failed: %v", err)
 			}
@@ -341,7 +341,7 @@ func TestGenerateWithOptionsSuo5OmitsTrafficProfileAndPatch(t *testing.T) {
 		TrafficProfile:  &defaultProfile,
 		TrafficMatch:    &javagen.TrafficMatch{Mode: "header", Name: "X-Gate", Value: "v"},
 	}
-	generated, err := GenerateWithOptions(context.Background(), "java", "jsp", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", &opts)
+	generated, err := GenerateWithOptions(t.Context(), "java", "jsp", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", &opts)
 	if err != nil {
 		t.Fatalf("GenerateWithOptions(suo5) failed: %v", err)
 	}

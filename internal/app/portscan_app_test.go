@@ -52,7 +52,7 @@ func psAppString(t *testing.T, values map[string]any, key string) string {
 
 func createPSAppSite(t *testing.T, svc *Service, runtimeName string, handler sessiontest.Handler) *store.Site {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	if handler == nil {
 		handler = func(_ context.Context, _ map[string]any) map[string]any {
 			return map[string]any{"status": "error", "error_code": "unexpected_plugin"}
@@ -324,7 +324,7 @@ func waitPSAppCIDRTaskTerminal(t *testing.T, svc *Service, siteID, taskID string
 	t.Helper()
 	deadline := time.Now().Add(8 * time.Second)
 	for {
-		task, err := svc.GetPortScanCIDRTask(context.Background(), siteID, taskID)
+		task, err := svc.GetPortScanCIDRTask(t.Context(), siteID, taskID)
 		if err != nil {
 			t.Fatalf("GetPortScanCIDRTask(%s): %v", taskID, err)
 		}
@@ -342,7 +342,7 @@ func waitPSAppCIDRTaskTerminal(t *testing.T, svc *Service, siteID, taskID string
 
 func findPSAppActivities(t *testing.T, svc *Service, filter store.ActivityFilter) []store.ActivityEntry {
 	t.Helper()
-	items, err := svc.ListActivityFiltered(context.Background(), filter)
+	items, err := svc.ListActivityFiltered(t.Context(), filter)
 	if err != nil {
 		t.Fatalf("ListActivityFiltered(%+v): %v", filter, err)
 	}
@@ -360,7 +360,7 @@ func filterPSAppActivitiesByResult(items []store.ActivityEntry, resultCode strin
 }
 
 func TestAppScanPortsEnhancedRealSocketsHistoryAndActivity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openPSAppService(t)
 	banner := "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13\r\n"
 	tcpPort := startPSAppBannerServer(t, banner)
@@ -474,7 +474,7 @@ func TestAppScanPortsEnhancedRealSocketsHistoryAndActivity(t *testing.T) {
 }
 
 func TestAppScanPortsValidationAndFailureHistory(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openPSAppService(t)
 	var mu sync.Mutex
 	calls := 0
@@ -533,7 +533,7 @@ func TestAppScanPortsValidationAndFailureHistory(t *testing.T) {
 }
 
 func TestAppPortScanCIDRSuccessEnhancedAndIdempotentHistory(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openPSAppService(t)
 	tcpPort := startPSAppBannerServer(t, "SSH-2.0-OpenSSH_9.6p1 Ubuntu\r\n")
 	udpPort := startPSAppUDPEchoServer(t)
@@ -697,7 +697,7 @@ func TestAppPortScanCIDRSuccessEnhancedAndIdempotentHistory(t *testing.T) {
 }
 
 func TestAppPortScanCIDRPartialAndAllHostFailures(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openPSAppService(t)
 	tcpPort := startPSAppBannerServer(t, "SSH-2.0-OpenSSH_9.6p1\r\n")
 	var mu sync.Mutex
@@ -791,7 +791,7 @@ func TestAppPortScanCIDRPartialAndAllHostFailures(t *testing.T) {
 }
 
 func TestAppPortScanCIDRValidationDefaultsAndCancel(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openPSAppService(t)
 	started := make(chan string, 8)
 	blocking := true
@@ -939,7 +939,7 @@ func TestAppPortScanCIDRValidationDefaultsAndCancel(t *testing.T) {
 }
 
 func TestAppPortScanCIDRClosedServiceInterruptsTask(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openPSAppService(t)
 	site := createPSAppSite(t, svc, "nodejs", nil)
 	svc.closePortScanCIDRTasks(time.Second)
@@ -971,7 +971,7 @@ func TestAppPortScanCIDRClosedServiceInterruptsTask(t *testing.T) {
 }
 
 func TestAppPortScanCIDRRestartRecoveryFinalizesPendingHistories(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	workspace := t.TempDir()
 	svc, err := Open(Options{WorkspaceDir: workspace})
 	if err != nil {
@@ -1172,7 +1172,7 @@ func TestAppPortScanCIDRRestartRecoveryFinalizesPendingHistories(t *testing.T) {
 }
 
 func TestAppUnsupportedRuntimeErrorsAndHistory(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	workspace := t.TempDir()
 	svc, err := Open(Options{WorkspaceDir: workspace})
 	if err != nil {

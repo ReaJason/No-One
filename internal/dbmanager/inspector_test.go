@@ -411,7 +411,7 @@ func TestDecodeSiteInspectionResponseEnvelopes(t *testing.T) {
 }
 
 func TestManagerInspectSiteAndGenericMetaFallbackDDL(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)

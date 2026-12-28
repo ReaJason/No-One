@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -197,7 +196,7 @@ func TestCheckDBConnectionAllowedRootsOverrides(t *testing.T) {
 }
 
 func TestGetDatabaseExportArtifactRequiresSucceeded(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	wsDir := t.TempDir()
 	svc, err := Open(Options{WorkspaceDir: wsDir})
 	if err != nil {
@@ -392,7 +391,7 @@ func TestCheckDBConnectionAllowedRootsAllEnginesAndSQLGuard(t *testing.T) {
 	}
 
 	// MCP execute/query rejects SQLite ATTACH DATABASE / VACUUM INTO outside allowed_roots before contacting remote site.
-	ctx := context.Background()
+	ctx := t.Context()
 	svc, err := Open(Options{WorkspaceDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -426,7 +425,7 @@ func TestCheckDBConnectionAllowedRootsAllEnginesAndSQLGuard(t *testing.T) {
 }
 
 func TestDatabaseReadOnlyExecuteMutateAndAuditConsistency(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc, err := Open(Options{WorkspaceDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("Open: %v", err)

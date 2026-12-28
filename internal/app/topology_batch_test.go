@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"reflect"
@@ -16,7 +15,7 @@ import (
 )
 
 func TestRebuildTopologySnapshotParity(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := newTestService(t)
 
 	prof := traffic.DefaultTrafficProfile()
@@ -226,7 +225,7 @@ func TestRebuildTopologySnapshotParity(t *testing.T) {
 }
 
 func TestImportSiteShareSingleRebuildAndMidBatchDefer(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := newTestService(t)
 
 	links := makeShareLinksForBench(t, 10)
@@ -366,7 +365,7 @@ func TestImportSiteShareAndRebuildQueryCountRegression(t *testing.T) {
 	})
 	t.Cleanup(cleanup)
 
-	ctx := context.Background()
+	ctx := t.Context()
 	svc, err := Open(Options{WorkspaceDir: wsDir, SkipLock: true})
 	if err != nil {
 		t.Fatalf("app.Open: %v", err)

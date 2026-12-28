@@ -245,7 +245,7 @@ func runShiroKeyMavenPackage(t *testing.T, mavenBin, projectDir string) {
 		}
 		args = append(args, "package")
 
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 		command := exec.CommandContext(ctx, mavenBin, args...)
 		command.Dir = projectDir
 		command.Env = append(os.Environ(), "MAVEN_OPTS=-XX:TieredStopAtLevel=1 -Xmx768m")
@@ -375,7 +375,7 @@ func runShiroKeyFixtureMode(
 	addOpens bool,
 ) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	workDir := filepath.Join(projectDir, "target", "runs", mode)
 	if err := os.MkdirAll(workDir, 0o755); err != nil {

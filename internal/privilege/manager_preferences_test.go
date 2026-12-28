@@ -11,7 +11,7 @@ import (
 
 func openPrivilegeStore(t *testing.T) (*store.Store, string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	st, err := store.Open(t.TempDir() + "/privilege.db")
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +32,7 @@ func openPrivilegeStore(t *testing.T) (*store.Store, string) {
 }
 
 func TestFinalizeViewRestoresElevatedIdentityOnlyForActiveCapability(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	st, siteID := openPrivilegeStore(t)
 	manager := NewManager(nil, st)
 	identity := IdentityElevated
@@ -88,7 +88,7 @@ func TestFinalizeViewRestoresElevatedIdentityOnlyForActiveCapability(t *testing.
 }
 
 func TestFinalizeViewDefaultsActiveCapabilityToElevatedWithoutStoredPreferences(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	st, siteID := openPrivilegeStore(t)
 	manager := NewManager(nil, st)
 
@@ -128,7 +128,7 @@ func TestFinalizeViewDefaultsActiveCapabilityToElevatedWithoutStoredPreferences(
 }
 
 func TestLegacySnapshotRestoresChainIDByTechnique(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	st, siteID := openPrivilegeStore(t)
 	if _, err := st.UpsertSitePrivilege(ctx, store.SitePrivilege{
 		SiteID:         siteID,
@@ -226,7 +226,7 @@ func (b stubPrivilegeBackend) InvokePrivCore(_ context.Context, _ string, _ map[
 }
 
 func TestElevateRejectedByBusyLockOrAlreadyElevatedPreservesPreferences(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	st, siteID := openPrivilegeStore(t)
 	backend := stubPrivilegeBackend{
 		target: TargetContext{
@@ -293,7 +293,7 @@ func TestElevateRejectedByBusyLockOrAlreadyElevatedPreservesPreferences(t *testi
 }
 
 func TestPreferencesDropRemovedChains(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	st, siteID := openPrivilegeStore(t)
 	if _, err := st.UpsertSitePrivilegePreferences(ctx, store.SitePrivilegePreferences{
 		SiteID:          siteID,

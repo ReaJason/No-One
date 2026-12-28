@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -68,7 +67,7 @@ func assertSingleAdvancedArtifactHash(t *testing.T, artifacts []scriptgen.Script
 }
 
 func TestDotNetGenCatalogPreviewAndVersionFallback(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openAppForJavaGenTest(t)
 
 	catalog := svc.DotNetGenCatalog()
@@ -152,7 +151,7 @@ func TestDotNetGenCatalogPreviewAndVersionFallback(t *testing.T) {
 }
 
 func TestDotNetGenGenerateRotateAndDownload(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openAppForJavaGenTest(t)
 	initialPSK := strings.Repeat("22", 32)
 	site, err := svc.CreateSite(ctx, CreateSiteInput{
@@ -264,7 +263,7 @@ func assertDownloadedSingleArtifact(t *testing.T, downloaded *DownloadedScript) 
 }
 
 func TestAppendGeneratorHistoryDotNetGenValidationAndPlaintext(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	svc := openAppForJavaGenTest(t)
 
 	optionsJSON, err := json.Marshal(advancedDotNetOptions("net8"))

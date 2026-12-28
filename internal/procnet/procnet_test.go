@@ -181,7 +181,7 @@ func TestParseWindowsProcTSVPartialPrivilegeAndWarning(t *testing.T) {
 	})
 
 	cli := NewClient(sess, []byte("proc-net-dotnet"), "")
-	snap, err := cli.CollectContext(context.Background(), SnapshotRequest{Mode: ModeAll})
+	snap, err := cli.CollectContext(t.Context(), SnapshotRequest{Mode: ModeAll})
 	if err != nil {
 		t.Fatalf("CollectContext: %v", err)
 	}
@@ -247,7 +247,7 @@ func TestClientCollectRejectsMalformedEndpointPayload(t *testing.T) {
 				}
 			})
 			cli := NewClient(sess, []byte("proc-net-plugin-bytes"), "")
-			_, err := cli.CollectContext(context.Background(), SnapshotRequest{Mode: ModeAll})
+			_, err := cli.CollectContext(t.Context(), SnapshotRequest{Mode: ModeAll})
 			if err == nil {
 				t.Fatalf("expected decode_failed error for %s, got nil", tc.name)
 			}

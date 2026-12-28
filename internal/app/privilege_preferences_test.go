@@ -1,14 +1,13 @@
 package app
 
 import (
-	"context"
 	"testing"
 
 	"noone/internal/privilege"
 )
 
 func TestSitePrivilegePreferencesPersistAcrossWorkspaceRestart(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	ws := t.TempDir()
 	svc, err := Open(Options{WorkspaceDir: ws, SkipLock: true})
 	if err != nil {

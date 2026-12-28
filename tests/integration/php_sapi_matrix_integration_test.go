@@ -343,7 +343,7 @@ func TestPHPRuntimeEdgeScenarios(t *testing.T) {
 
 	for _, scenario := range scenarios {
 		t.Run(scenario.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), phpMatrixTargetTimeout(scenario.timeoutUnits))
+			ctx, cancel := context.WithTimeout(t.Context(), phpMatrixTargetTimeout(scenario.timeoutUnits))
 			defer cancel()
 
 			if len(scenario.cases) == 1 && scenario.cases[0].name == "" {
