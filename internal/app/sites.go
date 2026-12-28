@@ -40,6 +40,7 @@ type CreateSiteInput struct {
 	TrafficProfileID  string                  `json:"traffic_profile_id,omitempty"`
 	DraftID           string                  `json:"draft_id,omitempty"`
 	PSKHex            string                  `json:"psk_hex,omitempty"`
+	ProbeToken        string                  `json:"probe_token,omitempty"`
 }
 
 func validateEndpointURL(raw string) (string, error) {
@@ -206,6 +207,28 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 		site.TrafficProfileID = in.TrafficProfile.ID
 		site.TrafficProfileHash = in.TrafficProfile.Hash
 	}
+	if strings.TrimSpace(in.ProbeToken) != "" {
+		fp := computeDraftProbeFingerprint(
+			site.Runtime,
+			site.Endpoint,
+			site.PSKHex,
+			site.TrafficProfileHash,
+			site.ProxyURL,
+			site.ProxySiteID,
+			site.TLSVerify,
+			site.CACertPEM,
+			site.TLSFingerprint,
+			site.TLSJA3,
+			site.CustomHeaders,
+			site.CustomQueryParams,
+		)
+		if entry, ok := s.consumeDraftProbe(in.ProbeToken, fp); ok {
+			probedAt := entry.probedAt
+			site.LastConnectedAt = &probedAt
+			site.Capabilities = entry.capabilities
+			site.DeployedTrafficHash = entry.deployedTrafficHash
+		}
+	}
 	s.topologyWriteMu.Lock()
 	if proxySiteID != "" {
 		if err := s.validateProxySiteTarget(s.topology.Load(), "", proxySiteID); err != nil {
@@ -219,6 +242,9 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 	}
 	_ = s.rebuildTopologySnapshotLocked(ctx, nil)
 	s.topologyWriteMu.Unlock()
+	if site.Capabilities != nil && strings.EqualFold(site.Runtime, "dotnet") {
+		s.observeDotNetSiteCaps(site.ID, site.Capabilities)
+	}
 	if draftID != "" {
 		s.deleteDraftPSK(draftID)
 	}
@@ -686,6 +712,7 @@ type DraftConnectionResult struct {
 	RuntimeReported string `json:"runtime_reported"`
 	RTTMS           int64  `json:"rtt_ms"`
 	RuntimeMatch    bool   `json:"runtime_match"`
+	ProbeToken      string `json:"probe_token,omitempty"`
 }
 
 func isBareVersionString(s string) bool {
@@ -769,6 +796,27 @@ func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInp
 	if err != nil {
 		return nil, err
 	}
+	proxyNormalized := fullProxy
+	validHeaders, err := carrier.ValidateCustomHeaders(in.CustomHeaders)
+	if err != nil {
+		return nil, err
+	}
+	validQueryParams, err := carrier.ValidateCustomQueryParams(in.CustomQueryParams)
+	if err != nil {
+		return nil, err
+	}
+	trafficProfileHash := ""
+	if in.TrafficProfile != nil {
+		if strings.TrimSpace(in.TrafficProfile.Hash) != "" {
+			trafficProfileHash = in.TrafficProfile.Hash
+		} else if h, hashErr := in.TrafficProfile.ContractHash(); hashErr == nil {
+			trafficProfileHash = h
+		}
+	} else {
+		if defaultProf, profErr := s.resolveTrafficProfile(ctx, "nnep-http-raw-v1"); profErr == nil && defaultProf != nil {
+			trafficProfileHash = defaultProf.Hash
+		}
+	}
 
 	var (
 		dialContext     netdial.DialFunc
@@ -839,8 +887,8 @@ func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInp
 		CACertPEM:         strings.TrimSpace(in.CACertPEM),
 		TLSFingerprint:    normDraftFP,
 		TLSJA3:            normDraftJA3,
-		CustomHeaders:     in.CustomHeaders,
-		CustomQueryParams: in.CustomQueryParams,
+		CustomHeaders:     validHeaders,
+		CustomQueryParams: validQueryParams,
 		TrafficProfile:    in.TrafficProfile,
 		Timeout:           s.pingTimeout,
 		Runtime:           in.Runtime,
@@ -877,11 +925,27 @@ func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInp
 		}
 	}
 	rtt := time.Since(start).Milliseconds()
+	fp := computeDraftProbeFingerprint(
+		in.Runtime,
+		ep,
+		hex.EncodeToString(pskRaw),
+		trafficProfileHash,
+		proxyNormalized,
+		proxySiteID,
+		in.TLSVerify,
+		strings.TrimSpace(in.CACertPEM),
+		normDraftFP,
+		normDraftJA3,
+		validHeaders,
+		validQueryParams,
+	)
+	probeToken := s.storeDraftProbe(fp, capabilities, nowRFC3339(), trafficProfileHash)
 	return &DraftConnectionResult{
 		OK:              true,
 		RuntimeReported: runtimeLabel(capabilities),
 		RTTMS:           rtt,
 		RuntimeMatch:    runtimesMatch(in.Runtime, capabilities.Runtime.Language),
+		ProbeToken:      probeToken,
 	}, nil
 }
 

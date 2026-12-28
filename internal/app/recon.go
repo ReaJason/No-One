@@ -352,11 +352,11 @@ func (s *Service) ReconMS17Probe(ctx context.Context, actor Actor, siteID string
 	return invokeReconOperation(ctx, s, actor, siteID, opsec.OperationMS17Probe, norm.Host, params, reconCallTimeout(s.fileTimeout, norm.TimeoutMS+1500), func(callCtx context.Context, cli *recon.Client) (*recon.MS17ProbeResult, error) {
 		return cli.MS17Probe(callCtx, req)
 	}, func(out *recon.MS17ProbeResult) (string, map[string]any) {
-		return fmt.Sprintf("MS17 probe %s:%d %s (vulnerable=%t)", out.Host, out.Port, out.Status, out.Vulnerable), map[string]any{
+		summary := fmt.Sprintf("MS17 probe %s:%d %s", out.Host, out.Port, out.Status)
+		res := map[string]any{
 			"host":            out.Host,
 			"port":            out.Port,
 			"status":          out.Status,
-			"vulnerable":      out.Vulnerable,
 			"access_denied":   out.AccessDenied,
 			"nt_status_hex":   out.NTStatusHex,
 			"smb1_negotiated": out.Smb1Negotiated,
@@ -364,5 +364,10 @@ func (s *Service) ReconMS17Probe(ctx context.Context, actor Actor, siteID string
 			"duration_ms":     out.DurationMS,
 			"backend":         out.Backend,
 		}
+		if out.Vulnerable != nil {
+			summary = fmt.Sprintf("MS17 probe %s:%d %s (vulnerable=%t)", out.Host, out.Port, out.Status, *out.Vulnerable)
+			res["vulnerable"] = *out.Vulnerable
+		}
+		return summary, res
 	})
 }

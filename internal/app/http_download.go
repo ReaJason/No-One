@@ -133,6 +133,7 @@ func (m *httpDownloadManager) persist(state httpdownload.TaskState) {
 	if closed {
 		return
 	}
+	state.PopulateDerivedFields()
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return
@@ -299,6 +300,7 @@ func (s *Service) StartHTTPDownload(ctx context.Context, actor Actor, siteID str
 		TotalBytes: params.ExpectedTotalBytes, TotalBytesKnown: params.ExpectedTotalBytes > 0,
 		CreatedAt: now, UpdatedAt: now,
 	}
+	state.PopulateDerivedFields()
 	m := s.httpDownloads
 	m.mu.Lock()
 	if m.closed {
@@ -1080,6 +1082,7 @@ func (s *Service) CancelHTTPDownloadWithRoots(ctx context.Context, actor Actor, 
 	if rt.finalized || httpdownload.IsTerminalStatus(rt.state.Status) {
 		stateCopy := rt.state
 		m.mu.Unlock()
+		stateCopy.PopulateDerivedFields()
 		return &stateCopy, nil
 	}
 	rt.cancelRequested = true
@@ -1228,6 +1231,7 @@ func (s *Service) RetryHTTPDownload(ctx context.Context, actor Actor, siteID, ta
 		Timestamp: now, Level: "info", Kind: "retry", Message: "Download retry scheduled",
 		Data: map[string]string{"restart": httpdownload.BoolArg(params.Restart), "resume": httpdownload.BoolArg(params.Resume)},
 	})
+	next.PopulateDerivedFields()
 	baseEvents := append([]httpdownload.Event(nil), next.Events...)
 	m := s.httpDownloads
 	m.mu.Lock()
@@ -1320,6 +1324,7 @@ func (s *Service) ListHTTPDownloads(ctx context.Context, siteID, status string, 
 	for _, rec := range records {
 		var state httpdownload.TaskState
 		if json.Unmarshal(rec.Task, &state) == nil {
+			state.PopulateDerivedFields()
 			tasks = append(tasks, state)
 		}
 	}
@@ -1343,6 +1348,7 @@ func (s *Service) GetHTTPDownload(ctx context.Context, siteID, taskID string) (*
 		if rt != nil {
 			state := rt.state
 			m.mu.Unlock()
+			state.PopulateDerivedFields()
 			return &state, nil
 		}
 		m.mu.Unlock()
@@ -1358,6 +1364,7 @@ func (s *Service) GetHTTPDownload(ctx context.Context, siteID, taskID string) (*
 	if err := json.Unmarshal(rec.Task, &state); err != nil {
 		return nil, err
 	}
+	state.PopulateDerivedFields()
 	return &state, nil
 }
 

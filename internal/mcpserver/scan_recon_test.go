@@ -326,9 +326,10 @@ func mcpReconPluginResponse(t *testing.T, action string, args map[string]any) ma
 		}
 	case recon.ActionMS17Probe:
 		result = map[string]any{
-			"status":          "ok",
+			"status":          "patched",
 			"vulnerable":      false,
 			"access_denied":   true,
+			"nt_status":       0xc0000022,
 			"nt_status_hex":   "c0000022",
 			"nt_status_name":  "STATUS_ACCESS_DENIED",
 			"smb1_negotiated": true,
@@ -1024,7 +1025,7 @@ func TestMCPReconAndPortScanToolsSchemaOpsAndExecution(t *testing.T) {
 					t.Fatalf("decode ms17_probe result: %v", err)
 				}
 				if result.Action != recon.ActionMS17Probe || result.Backend != "net" || result.Host != "10.0.0.23" ||
-					result.Port != 445 || result.Status != "ok" || result.Vulnerable || !result.AccessDenied ||
+					result.Port != 445 || result.Status != "patched" || result.Vulnerable == nil || *result.Vulnerable || !result.AccessDenied ||
 					result.NTStatusHex != "c0000022" || result.NTStatusName != "STATUS_ACCESS_DENIED" ||
 					!result.Smb1Negotiated || !result.SessionSetup || !result.TreeConnect ||
 					!result.PipeProbeSent || len(result.Frames) != 1 || result.Frames[0].Step != "negotiate" {

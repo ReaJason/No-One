@@ -283,7 +283,7 @@ func ParseWindowsBuild(raw string) int {
 }
 
 func (s *SysInfoSnapshot) WindowsBuild() int {
-	if s == nil {
+	if s == nil || !strings.EqualFold(strings.TrimSpace(s.Host.OSFamily), "windows") {
 		return 0
 	}
 	if s.Host.OSBuild != nil && *s.Host.OSBuild > 0 {

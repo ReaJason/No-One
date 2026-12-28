@@ -83,7 +83,7 @@ func buildNodeConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error
 			props["tls_verify"] = strconv.FormatBool(v)
 		}
 	}
-	if backend == "" && len(spec.NodeBackends) > 0 {
+	if backend == "" && len(spec.NodeBackends) > 0 && cfg.Engine != EngineSQLite {
 		backend = spec.NodeBackends[0]
 	}
 

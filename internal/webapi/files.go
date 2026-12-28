@@ -61,6 +61,10 @@ func (s *Server) handleFileWrite(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
+	if fsmanager.HasTraversalSegment(body.Path) {
+		writeErrCode(w, http.StatusBadRequest, "invalid_argument", "path must not contain path traversal segments (..)")
+		return
+	}
 	overwrite := true
 	if body.Overwrite != nil {
 		overwrite = *body.Overwrite
@@ -111,6 +115,10 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	remotePath := strings.TrimSpace(r.FormValue("path"))
 	if remotePath == "" {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", "path is required")
+		return
+	}
+	if fsmanager.HasTraversalSegment(remotePath) {
+		writeErrCode(w, http.StatusBadRequest, "invalid_argument", "path must not contain path traversal segments (..)")
 		return
 	}
 	createParents := r.FormValue("create_parents") == "1" || strings.EqualFold(r.FormValue("create_parents"), "true")
@@ -250,6 +258,10 @@ func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
 	}
+	if fsmanager.HasTraversalSegment(body.Path) {
+		writeErrCode(w, http.StatusBadRequest, "invalid_argument", "path must not contain path traversal segments (..)")
+		return
+	}
 	resp, err := s.app.FileDelete(r.Context(), app.AdminActor(), r.PathValue("id"), fsmanager.DeleteRequest{
 		Path:      body.Path,
 		Recursive: body.Recursive,
@@ -263,6 +275,10 @@ func (s *Server) handleFileMkdir(w http.ResponseWriter, r *http.Request) {
 		CreateParents *bool  `json:"create_parents"`
 	}
 	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
+		return
+	}
+	if fsmanager.HasTraversalSegment(body.Path) {
+		writeErrCode(w, http.StatusBadRequest, "invalid_argument", "path must not contain path traversal segments (..)")
 		return
 	}
 	createParents := true
@@ -283,6 +299,10 @@ func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
 		Overwrite bool   `json:"overwrite"`
 	}
 	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
+		return
+	}
+	if fsmanager.HasTraversalSegment(body.Path) || fsmanager.HasTraversalSegment(body.NewPath) {
+		writeErrCode(w, http.StatusBadRequest, "invalid_argument", "path and new_path must not contain path traversal segments (..)")
 		return
 	}
 	resp, err := s.app.FileRename(r.Context(), app.AdminActor(), r.PathValue("id"), fsmanager.RenameRequest{
@@ -306,6 +326,10 @@ func (s *Server) handleFileCopy(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(body.Path) == "" || strings.TrimSpace(body.NewPath) == "" {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", "path and new_path are required")
+		return
+	}
+	if fsmanager.HasTraversalSegment(body.NewPath) {
+		writeErrCode(w, http.StatusBadRequest, "invalid_argument", "new_path must not contain path traversal segments (..)")
 		return
 	}
 	resp, err := s.app.FileCopy(r.Context(), app.AdminActor(), r.PathValue("id"), fsmanager.CopyRequest{

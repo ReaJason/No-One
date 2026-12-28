@@ -118,12 +118,17 @@ func (m *Manager) executeExportPipeline(ctx context.Context, state *activeExport
 }
 
 func (m *Manager) writeExportDDL(ctx context.Context, state *activeExportState, siteCtx *SiteContext, conn *Connection, exportDB, exportSchema string, cw io.Writer) error {
+	sessionID := ""
+	if state.job.Options != nil {
+		sessionID = strings.TrimSpace(state.job.Options.SessionID)
+	}
 	catRes, err := m.LoadCatalog(ctx, siteCtx, conn, CatalogRequest{
-		Action:   "ddl",
-		Database: exportDB,
-		Schema:   exportSchema,
-		Table:    state.job.TableRef.Table,
-		Refresh:  true,
+		SessionID: sessionID,
+		Action:    "ddl",
+		Database:  exportDB,
+		Schema:    exportSchema,
+		Table:     state.job.TableRef.Table,
+		Refresh:   true,
 	})
 	if err != nil {
 		return err
@@ -185,6 +190,9 @@ func (m *Manager) initExportPipelineState(ctx context.Context, state *activeExpo
 			p.sessionID = ""
 			p.cursorID = ""
 		}
+	}
+	if isInMemorySQLite(conn) && p.sessionID == "" {
+		return nil, NewError(CodeSessionNotFound, "in-memory SQLite export requires an active database session")
 	}
 
 	if !p.useCursor && state.job.TableRef != nil && strings.TrimSpace(state.job.TableRef.Table) != "" {

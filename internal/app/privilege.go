@@ -8,7 +8,6 @@ import (
 	"log"
 	"maps"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -161,9 +160,6 @@ func (b *privilegeBackend) PrivTargetContext(ctx context.Context, siteID string)
 		return target, nil
 	}
 	target.WindowsBuild = windowsBuildFromSnapshot(snapshot)
-	if snapshot.Host.OSBuild != nil && *snapshot.Host.OSBuild > 0 {
-		target.WindowsBuild = *snapshot.Host.OSBuild
-	}
 	if snapshot.Host.OSArch != nil {
 		target.OSArch = strings.TrimSpace(*snapshot.Host.OSArch)
 	}
@@ -398,38 +394,7 @@ func windowsBuildFromSnapshot(snapshot *diag.SysInfoSnapshot) int {
 	if snapshot == nil {
 		return 0
 	}
-	if snapshot.Host.KernelVersion != nil {
-		if build := parseWindowsBuild(*snapshot.Host.KernelVersion); build > 0 {
-			return build
-		}
-	}
-	if snapshot.Host.OSVersion != nil {
-		return parseWindowsBuild(*snapshot.Host.OSVersion)
-	}
-	return 0
-}
-
-func parseWindowsBuild(raw string) int {
-	parts := strings.FieldsFunc(strings.TrimSpace(raw), func(r rune) bool {
-		return r < '0' || r > '9'
-	})
-	numbers := make([]int, 0, len(parts))
-	for _, part := range parts {
-		value, err := strconv.Atoi(part)
-		if err == nil {
-			numbers = append(numbers, value)
-		}
-	}
-	if len(numbers) == 0 {
-		return 0
-	}
-	if len(numbers) == 1 {
-		return numbers[0]
-	}
-	if len(numbers) >= 3 {
-		return numbers[2]
-	}
-	return 0
+	return snapshot.WindowsBuild()
 }
 
 func snapshotPrivilegeIdentity(snapshot *diag.SysInfoSnapshot, osFamily string) (string, bool) {

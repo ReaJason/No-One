@@ -289,7 +289,7 @@ var engineRegistry = map[string]EngineSpec{
 		JavaDrivers:     []string{"org.sqlite.JDBC"},
 		DotNetProviders: []string{"Microsoft.Data.Sqlite", "System.Data.SQLite", "System.Data.Odbc"},
 		PHPBackends:     []string{"sqlite3", "pdo_sqlite", "pdo_odbc", "odbc"},
-		NodeBackends:    []string{"sqlite_cli"},
+		NodeBackends:    []string{"node_sqlite", "sqlite_cli"},
 		ASPProviders:    []string{"SQLite3 ODBC Driver"},
 	},
 	EngineKingbase: {
@@ -436,7 +436,7 @@ func runtimeSupportForEngine(rt string, spec EngineSpec) *RuntimeEngineSupport {
 		if len(sup.Backends) > 0 {
 			sup.DefaultBackend = sup.Backends[0]
 		}
-		sup.RequiresCLIPath = sup.DefaultBackend == "cli"
+		sup.RequiresCLIPath = sup.DefaultBackend == "cli" || sup.DefaultBackend == "sqlite_cli"
 		sup.SupportsSSL = sup.DefaultBackend == "mysql_wire" || sup.DefaultBackend == "pg_wire"
 		sup.SupportsCACert = sup.SupportsSSL
 		if sup.RequiresCLIPath {

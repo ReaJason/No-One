@@ -10,6 +10,12 @@ import (
 const (
 	ModeBackground = "background"
 	ModeChunked    = "chunked"
+
+	ChecksumStatusUnconfigured = "unconfigured"
+	ChecksumStatusVerified     = "verified"
+	ChecksumStatusMismatch     = "mismatch"
+	ChecksumStatusPending      = "pending"
+	ChecksumStatusNotRun       = "not_run"
 )
 
 type RequestSnapshot struct {
@@ -77,6 +83,7 @@ type TaskState struct {
 	LastModified      string          `json:"last_modified,omitempty"`
 	SHA256            string          `json:"sha256,omitempty"`
 	ChecksumVerified  bool            `json:"checksum_verified"`
+	ChecksumStatus    string          `json:"checksum_status,omitempty"`
 	ErrorCode         string          `json:"error_code,omitempty"`
 	ErrorMessage      string          `json:"error_message,omitempty"`
 	Events            []Event         `json:"events,omitempty"`
@@ -362,6 +369,29 @@ func SummarizeTasks(tasks []TaskState) TaskSummary {
 	}
 	summary.Active = summary.Queued + summary.Running + summary.Canceling
 	return summary
+}
+
+func DeriveChecksumStatus(expectedSHA256 string, verified bool, status, errorCode string) string {
+	if strings.TrimSpace(expectedSHA256) == "" {
+		return ChecksumStatusUnconfigured
+	}
+	if verified {
+		return ChecksumStatusVerified
+	}
+	if strings.EqualFold(strings.TrimSpace(errorCode), CodeChecksumMismatch) {
+		return ChecksumStatusMismatch
+	}
+	if IsActiveStatus(status) {
+		return ChecksumStatusPending
+	}
+	return ChecksumStatusNotRun
+}
+
+func (t *TaskState) PopulateDerivedFields() {
+	if t == nil {
+		return
+	}
+	t.ChecksumStatus = DeriveChecksumStatus(t.Request.ExpectedSHA256, t.ChecksumVerified, t.Status, t.ErrorCode)
 }
 
 func cloneStringMap(in map[string]string) map[string]string {

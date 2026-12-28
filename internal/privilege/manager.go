@@ -62,6 +62,7 @@ func (m *Manager) Status(ctx context.Context, siteID string) (*PrivilegeView, er
 	}
 	if !siteSupportsWindowsPrivilege(target) {
 		view.Status = StatusUnsupported
+		view.DiagnosticBuild = 0
 		return m.finalizeView(ctx, siteID, &view)
 	}
 	if target.ExistingRoot {
@@ -759,12 +760,17 @@ func (m *Manager) baseView(siteID string, target TargetContext, req ElevateReque
 }
 
 func (m *Manager) newView(siteID string, target TargetContext, candidates []ChainCandidate, status string) PrivilegeView {
+	diagBuild := target.WindowsBuild
+	if status == StatusUnsupported || !siteSupportsWindowsPrivilege(target) ||
+		(strings.TrimSpace(target.Profile.OSFamily) != "" && !strings.EqualFold(strings.TrimSpace(target.Profile.OSFamily), defaultPlatform)) {
+		diagBuild = 0
+	}
 	return PrivilegeView{
 		SiteID:          siteID,
 		Status:          status,
 		Candidates:      candidates,
 		UpdatedAt:       m.nowUTC(),
-		DiagnosticBuild: target.WindowsBuild,
+		DiagnosticBuild: diagBuild,
 	}
 }
 

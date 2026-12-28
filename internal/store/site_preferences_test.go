@@ -114,6 +114,18 @@ func TestSiteWorkspacePreferencesMergeValidateAndCascade(t *testing.T) {
 		t.Fatalf("preserved diagnostics prefs = %+v", second.Diagnostics)
 	}
 
+	linuxAudit, err := s.PatchSiteWorkspacePreferences(ctx, "site-pref-1", SiteWorkspacePreferences{
+		Diagnostics: &SiteDiagnosticsPreferences{
+			ActiveTab: new("linux_audit"),
+		},
+	})
+	if err != nil {
+		t.Fatalf("PatchSiteWorkspacePreferences(linux_audit): %v", err)
+	}
+	if linuxAudit.Diagnostics == nil || linuxAudit.Diagnostics.ActiveTab == nil || *linuxAudit.Diagnostics.ActiveTab != "linux_audit" {
+		t.Fatalf("linux_audit diagnostics prefs = %+v", linuxAudit.Diagnostics)
+	}
+
 	reloaded, err := s.GetSiteWorkspacePreferences(ctx, "site-pref-1")
 	if err != nil {
 		t.Fatalf("GetSiteWorkspacePreferences(reloaded): %v", err)

@@ -2547,3 +2547,64 @@ func TestClientCopyContextAndAllowedRoots(t *testing.T) {
 		t.Fatal("expected destination path outside allowed_roots to be denied")
 	}
 }
+
+func TestWriteOperationsRejectTraversalSegments(t *testing.T) {
+	for _, bad := range []string{"..", "../escape", "/tmp/../escape", `C:\tmp\..\escape`, "a/b/../c"} {
+		if !HasTraversalSegment(bad) {
+			t.Fatalf("HasTraversalSegment(%q) = false, want true", bad)
+		}
+	}
+	for _, okPath := range []string{"", "/", "/tmp/file.txt", "/tmp/foo..bar/baz.txt", "/tmp/.../x", `C:\tmp\file..name`} {
+		if HasTraversalSegment(okPath) {
+			t.Fatalf("HasTraversalSegment(%q) = true, want false", okPath)
+		}
+	}
+
+	called := false
+	client := newLocalNNEPFSServer(t, func(args map[string][]byte) map[string][]byte {
+		called = true
+		return map[string][]byte{"ok": []byte("1"), "resolved_path": args["path"]}
+	})
+
+	assertInvalidArg := func(name string, err error) {
+		t.Helper()
+		var fsErr *Error
+		if !errors.As(err, &fsErr) || fsErr.Code != "invalid_argument" {
+			t.Fatalf("%s err = %v, want invalid_argument", name, err)
+		}
+	}
+
+	ctx := context.Background()
+	_, err := client.WriteContext(ctx, WriteRequest{Path: "/tmp/../escape.txt", Content: []byte("x")})
+	assertInvalidArg("WriteContext", err)
+
+	_, err = client.MkdirContext(ctx, MkdirRequest{Path: "../escape_dir"})
+	assertInvalidArg("MkdirContext", err)
+
+	_, err = client.DeleteContext(ctx, DeleteRequest{Path: `/tmp/sub\..\escape`})
+	assertInvalidArg("DeleteContext", err)
+
+	_, err = client.RenameContext(ctx, RenameRequest{Path: "/tmp/../src", NewPath: "/tmp/dst"})
+	assertInvalidArg("RenameContext(path)", err)
+
+	_, err = client.RenameContext(ctx, RenameRequest{Path: "/tmp/src", NewPath: "/tmp/../dst"})
+	assertInvalidArg("RenameContext(new_path)", err)
+
+	_, err = client.CopyContext(ctx, CopyRequest{Path: "/tmp/src", NewPath: "../dst"})
+	assertInvalidArg("CopyContext(new_path)", err)
+
+	_, err = client.UploadReaderWithOptionsContext(ctx, "/tmp/../up.bin", strings.NewReader("abc"), 3, false, TransferOptions{}, nil, nil)
+	assertInvalidArg("UploadReaderWithOptionsContext", err)
+
+	if called {
+		t.Fatal("remote plugin must not be invoked when traversal segment is rejected")
+	}
+
+	// Clean path without ".." segment continues to succeed.
+	if _, err := client.MkdirContext(ctx, MkdirRequest{Path: "/tmp/foo..bar/clean"}); err != nil {
+		t.Fatalf("MkdirContext(clean path with .. inside name) failed: %v", err)
+	}
+	if !called {
+		t.Fatal("expected clean path MkdirContext to invoke plugin")
+	}
+}

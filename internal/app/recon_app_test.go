@@ -121,7 +121,7 @@ func TestAppReconNineOperationsSuccessAndActivity(t *testing.T) {
 			}, "net", "9")
 		case recon.ActionMS17Probe:
 			return psAppReconPluginOK(map[string]any{
-				"status": "ok", "vulnerable": false, "access_denied": true, "nt_status_hex": "c0000022",
+				"status": "patched", "vulnerable": false, "access_denied": true, "nt_status": 0xc0000022, "nt_status_hex": "c0000022",
 				"smb1_negotiated": true, "pipe_probe_sent": true, "duration_ms": 20,
 			}, "net", "20")
 		default:
@@ -230,7 +230,7 @@ func TestAppReconNineOperationsSuccessAndActivity(t *testing.T) {
 		t.Fatalf("ReconMS17Probe: %v", err)
 	}
 	if ms17.Action != recon.ActionMS17Probe || ms17.Backend != "net" || ms17.Host != "127.0.0.1" || ms17.Port != 445 ||
-		ms17.Status != "ok" || ms17.Vulnerable || !ms17.AccessDenied || ms17.NTStatusHex != "c0000022" ||
+		ms17.Status != "patched" || ms17.Vulnerable == nil || *ms17.Vulnerable || !ms17.AccessDenied || ms17.NTStatusHex != "c0000022" ||
 		!ms17.Smb1Negotiated || !ms17.PipeProbeSent {
 		t.Fatalf("unexpected MS17Probe result: %+v", ms17)
 	}
@@ -285,8 +285,8 @@ func TestAppReconNineOperationsSuccessAndActivity(t *testing.T) {
 			map[string]any{"host": "127.0.0.1", "port": float64(137), "status": "ok", "netbios_name": "WORKSTATION", "workgroup": "CORP", "name_count": float64(2), "mac_address": "00:11:22:33:44:55", "duration_ms": float64(10), "backend": "net"}},
 		{opsec.OperationOXIDProbe, "127.0.0.1", "OXID probe 127.0.0.1:135 ok", "port", float64(135),
 			map[string]any{"host": "127.0.0.1", "port": float64(135), "status": "ok", "endpoint": "epmapper", "interface_uuid": "e1af8308-5d1f-11c9-91a4-08002b14a0fa", "server_alive": true, "binding_count": float64(1), "duration_ms": float64(9), "backend": "net"}},
-		{opsec.OperationMS17Probe, "127.0.0.1", "MS17 probe 127.0.0.1:445 ok (vulnerable=false)", "port", float64(445),
-			map[string]any{"host": "127.0.0.1", "port": float64(445), "status": "ok", "vulnerable": false, "access_denied": true, "nt_status_hex": "c0000022", "smb1_negotiated": true, "pipe_probe_sent": true, "duration_ms": float64(20), "backend": "net"}},
+		{opsec.OperationMS17Probe, "127.0.0.1", "MS17 probe 127.0.0.1:445 patched (vulnerable=false)", "port", float64(445),
+			map[string]any{"host": "127.0.0.1", "port": float64(445), "status": "patched", "vulnerable": false, "access_denied": true, "nt_status_hex": "c0000022", "smb1_negotiated": true, "pipe_probe_sent": true, "duration_ms": float64(20), "backend": "net"}},
 	}
 	totalActivities := 0
 	for _, tc := range activityCases {

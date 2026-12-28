@@ -438,9 +438,9 @@ type MS17ProbeResult struct {
 	Host           string      `json:"host"`
 	Port           int         `json:"port"`
 	Status         string      `json:"status"`
-	Vulnerable     bool        `json:"vulnerable"`
+	Vulnerable     *bool       `json:"vulnerable,omitempty"`
 	AccessDenied   bool        `json:"access_denied"`
-	NTStatus       uint32      `json:"nt_status"`
+	NTStatus       *uint32     `json:"nt_status,omitempty"`
 	NTStatusHex    string      `json:"nt_status_hex,omitempty"`
 	NTStatusName   string      `json:"nt_status_name,omitempty"`
 	Smb1Negotiated bool        `json:"smb1_negotiated"`

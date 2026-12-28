@@ -20,9 +20,11 @@ func buildJavaConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error
 	}
 
 	driver := ""
+	driverExplicit := false
 	var libs []string
 	if cfg.Java != nil {
 		driver = strings.TrimSpace(cfg.Java.DriverClass)
+		driverExplicit = driver != ""
 		for _, rawLib := range cfg.Java.DriverLibs {
 			trimmed := strings.TrimSpace(rawLib)
 			if trimmed == "" {
@@ -45,6 +47,7 @@ func buildJavaConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error
 		Family:           cfg.EffectiveDialectFamily(),
 		Backend:          driver,
 		Driver:           driver,
+		DriverExplicit:   driverExplicit,
 		Libs:             libs,
 		Host:             cfg.Host,
 		Port:             cfg.Port,

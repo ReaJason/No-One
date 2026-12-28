@@ -145,6 +145,26 @@ func exportRecordFromJob(job ExportJob) store.DatabaseExportJobRecord {
 	return rec
 }
 
+func isInMemorySQLite(conn *Connection) bool {
+	if conn == nil || NormalizeEngineID(conn.Engine) != EngineSQLite {
+		return false
+	}
+	for _, raw := range []string{conn.Path, conn.Database, conn.URLOverride, conn.ConnectionStringOverride} {
+		v := strings.ToLower(strings.TrimSpace(raw))
+		if v == "" {
+			continue
+		}
+		if v == ":memory:" ||
+			v == "jdbc:sqlite::memory:" ||
+			strings.HasPrefix(v, "jdbc:sqlite::memory:?") ||
+			strings.Contains(v, "data source=:memory:") ||
+			strings.Contains(v, "data source = :memory:") {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) StartExport(
 	ctx context.Context,
 	siteCtx *SiteContext,
@@ -162,6 +182,32 @@ func (m *Manager) StartExport(
 	// Pre-flight non-body carrier check: refuse export if non-body profile without persistent stream.
 	if siteCtx != nil && !siteCtx.StreamUpgraded && IsNonBodyTrafficProfile(siteCtx.TrafficProfile) {
 		return nil, NewError(CodePayloadExceedsCarrier, "background export is unavailable on non-body traffic profile without persistent stream")
+	}
+
+	if topSessID := strings.TrimSpace(req.SessionID); topSessID != "" {
+		if req.Options == nil {
+			req.Options = &ExportOptions{}
+		}
+		if strings.TrimSpace(req.Options.SessionID) == "" {
+			req.Options.SessionID = topSessID
+		}
+	}
+
+	if isInMemorySQLite(conn) {
+		exportSessID := ""
+		if req.Options != nil {
+			exportSessID = strings.TrimSpace(req.Options.SessionID)
+		}
+		if exportSessID == "" {
+			return nil, NewError(CodeInvalidArgument, "in-memory SQLite export requires an active database session")
+		}
+		sess := m.getSession(exportSessID)
+		if sess == nil ||
+			(siteCtx != nil && sess.SiteID != siteCtx.SiteID) ||
+			sess.ConnectionID != conn.ID ||
+			(sess.ConfigHash != "" && sess.ConfigHash != conn.ConfigHash()) {
+			return nil, NewError(CodeInvalidArgument, "in-memory SQLite export requires an active database session")
+		}
 	}
 
 	// Normalize flat table fields and option aliases into canonical structures.

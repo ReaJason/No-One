@@ -39,6 +39,7 @@ func (s *Server) handleGetWorkspace(w http.ResponseWriter, r *http.Request) {
 		"open_site_windows":  openSiteIDs,
 		"api_url":            s.effectiveAPIURL(r),
 		"dev_mode":           devMode,
+		"dev_url":            s.devOrigin,
 		"dev_browser_entry":  devMode,
 		"authenticated":      s.validSession(r),
 	})

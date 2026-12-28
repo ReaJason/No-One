@@ -684,4 +684,23 @@ func TestFileCopyAndArchiveListExtractEndpointsIntegration(t *testing.T) {
 	if extBadPw.Code != http.StatusBadRequest {
 		t.Fatalf("POST /files/archive/extract long utf8 password = %d body=%s", extBadPw.Code, extBadPw.Body.String())
 	}
+
+	// 5. File write operations reject unnormalized ".." traversal segments with 400 invalid_argument.
+	for _, tc := range []struct {
+		name string
+		path string
+		body map[string]any
+	}{
+		{"write", "/files/write", map[string]any{"path": "/tmp/../escape.txt", "content": "hi"}},
+		{"mkdir", "/files/mkdir", map[string]any{"path": "../escape_dir"}},
+		{"delete", "/files/delete", map[string]any{"path": "/tmp/../escape.txt"}},
+		{"rename_src", "/files/rename", map[string]any{"path": "/tmp/../a", "new_path": "/tmp/b"}},
+		{"rename_dst", "/files/rename", map[string]any{"path": "/tmp/a", "new_path": "/tmp/../b"}},
+		{"copy_dst", "/files/copy", map[string]any{"path": "/tmp/a", "new_path": `C:\tmp\..\b`}},
+	} {
+		rec := postJSON(tc.path, tc.body)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"invalid_argument"`) {
+			t.Fatalf("%s traversal request: status=%d body=%s, want 400 invalid_argument", tc.name, rec.Code, rec.Body.String())
+		}
+	}
 }

@@ -163,8 +163,10 @@ type serviceConfig struct {
 }
 
 type draftPSKState struct {
-	draftPSKs   map[string]draftPSKEntry
-	draftPSKSeq uint64
+	draftPSKs     map[string]draftPSKEntry
+	draftPSKSeq   uint64
+	draftProbes   map[string]draftProbeEntry
+	draftProbeSeq uint64
 }
 
 type tunnelTopologyState struct {
@@ -396,6 +398,135 @@ func (s *Service) deleteDraftPSK(draftID string) {
 	s.mu.Unlock()
 }
 
+const (
+	draftProbeTTL        = 10 * time.Minute
+	maxActiveDraftProbes = 128
+)
+
+type draftProbeEntry struct {
+	fingerprint         string
+	capabilities        *handshake.EndpointCapabilities
+	probedAt            string
+	deployedTrafficHash string
+	expiresAt           time.Time
+	seq                 uint64
+}
+
+func (s *Service) pruneExpiredDraftProbesLocked(now time.Time) {
+	for tok, entry := range s.draftProbes {
+		if now.After(entry.expiresAt) {
+			delete(s.draftProbes, tok)
+		}
+	}
+}
+
+func computeDraftProbeFingerprint(
+	runtime, endpoint, pskHex, trafficProfileHash, proxyNormalized, proxySiteID string,
+	tlsVerify bool, trimmedCACertPEM, normTLSFP, normTLSJA3 string,
+	customHeaders, customQueryParams map[string]string,
+) string {
+	h := sha256.New()
+	writeField := func(k, v string) {
+		_, _ = fmt.Fprintf(h, "%s=%d:%s\n", k, len(v), v)
+	}
+	writeField("runtime", strings.ToLower(strings.TrimSpace(runtime)))
+	writeField("endpoint", strings.TrimSpace(endpoint))
+	writeField("psk_hex", strings.ToLower(strings.TrimSpace(pskHex)))
+	writeField("traffic_profile_hash", strings.ToLower(strings.TrimSpace(trafficProfileHash)))
+	writeField("proxy_url", strings.TrimSpace(proxyNormalized))
+	writeField("proxy_site_id", strings.TrimSpace(proxySiteID))
+	if tlsVerify {
+		writeField("tls_verify", "1")
+	} else {
+		writeField("tls_verify", "0")
+	}
+	writeField("ca_cert_pem", strings.TrimSpace(trimmedCACertPEM))
+	writeField("tls_fingerprint", strings.TrimSpace(normTLSFP))
+	writeField("tls_ja3", strings.TrimSpace(normTLSJA3))
+
+	headerKeys := make([]string, 0, len(customHeaders))
+	for k := range customHeaders {
+		headerKeys = append(headerKeys, k)
+	}
+	slices.Sort(headerKeys)
+	for _, k := range headerKeys {
+		writeField("hdr:"+k, customHeaders[k])
+	}
+
+	queryKeys := make([]string, 0, len(customQueryParams))
+	for k := range customQueryParams {
+		queryKeys = append(queryKeys, k)
+	}
+	slices.Sort(queryKeys)
+	for _, k := range queryKeys {
+		writeField("qry:"+k, customQueryParams[k])
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (s *Service) storeDraftProbe(fingerprint string, caps *handshake.EndpointCapabilities, probedAt, deployedTrafficHash string) string {
+	buf := make([]byte, 16)
+	_, _ = rand.Read(buf)
+	token := hex.EncodeToString(buf)
+	now := time.Now()
+	clonedCaps := caps.Clone()
+	if clonedCaps != nil && strings.TrimSpace(clonedCaps.Status) == "" {
+		clonedCaps.Status = "ok"
+	}
+
+	s.mu.Lock()
+	if s.draftProbes == nil {
+		s.draftProbes = make(map[string]draftProbeEntry)
+	}
+	s.pruneExpiredDraftProbesLocked(now)
+	if len(s.draftProbes) >= maxActiveDraftProbes {
+		var oldestTok string
+		var oldestExp time.Time
+		var oldestSeq uint64
+		for tok, entry := range s.draftProbes {
+			if oldestTok == "" || entry.expiresAt.Before(oldestExp) || (entry.expiresAt.Equal(oldestExp) && entry.seq < oldestSeq) {
+				oldestTok = tok
+				oldestExp = entry.expiresAt
+				oldestSeq = entry.seq
+			}
+		}
+		if oldestTok != "" {
+			delete(s.draftProbes, oldestTok)
+		}
+	}
+	s.draftProbeSeq++
+	s.draftProbes[token] = draftProbeEntry{
+		fingerprint:         fingerprint,
+		capabilities:        clonedCaps,
+		probedAt:            probedAt,
+		deployedTrafficHash: deployedTrafficHash,
+		expiresAt:           now.Add(draftProbeTTL),
+		seq:                 s.draftProbeSeq,
+	}
+	s.mu.Unlock()
+	return token
+}
+
+func (s *Service) consumeDraftProbe(token, expectedFingerprint string) (draftProbeEntry, bool) {
+	tok := strings.TrimSpace(token)
+	if tok == "" {
+		return draftProbeEntry{}, false
+	}
+	now := time.Now()
+	s.mu.Lock()
+	s.pruneExpiredDraftProbesLocked(now)
+	entry, ok := s.draftProbes[tok]
+	if ok {
+		delete(s.draftProbes, tok)
+	}
+	s.mu.Unlock()
+	if !ok || entry.fingerprint != expectedFingerprint {
+		return draftProbeEntry{}, false
+	}
+	entry.capabilities = entry.capabilities.Clone()
+	return entry, true
+}
+
 type cachedPluginPayload struct {
 	variantID string
 	payload   []byte
@@ -582,6 +713,11 @@ func (s *Service) enrichTargetFromLatestSnapshot(ctx context.Context, siteID str
 			strings.EqualFold(snap.Runtime.Framework, "spring-webflux")
 		if hasNetty && seed.javaContainer != "netty" {
 			addLayer("netty")
+		}
+		hasRPC := snap.Runtime.Details != nil && snap.Runtime.Details.JVM != nil &&
+			(snap.Runtime.Details.JVM.DubboDetected || snap.Runtime.Details.JVM.GrpcDetected)
+		if hasRPC && seed.javaContainer != "rpc" {
+			addLayer("rpc")
 		}
 		if seed.javaContainer != "" || len(seed.javaLayers) > 0 {
 			addLayer("agent")

@@ -1,6 +1,7 @@
 package privilege
 
 import (
+	"context"
 	"slices"
 	"testing"
 
@@ -116,4 +117,40 @@ func findCandidate(t *testing.T, candidates []ChainCandidate, chainID string) Ch
 	}
 	t.Fatalf("candidate %s not found in %v", chainID, candidateIDs(candidates))
 	return ChainCandidate{}
+}
+
+type staticPrivBackend struct {
+	target TargetContext
+}
+
+func (b staticPrivBackend) InvokePrivCore(context.Context, string, map[string]any, uint32) (*CoreInvocation, error) {
+	return nil, nil
+}
+
+func (b staticPrivBackend) PrivTargetContext(context.Context, string) (TargetContext, error) {
+	return b.target, nil
+}
+
+func (b staticPrivBackend) PrivConnectionIdentity(context.Context, string) (string, string, error) {
+	return "127.0.0.1", "boot-1", nil
+}
+
+func TestUnsupportedLinuxPrivilegeViewZeroesDiagnosticBuild(t *testing.T) {
+	manager := NewManager(staticPrivBackend{
+		target: TargetContext{
+			SiteRuntime:  "java",
+			Profile:      assets.TargetProfile{OSFamily: assets.OSLinux},
+			WindowsBuild: 58,
+		},
+	}, nil)
+	view, err := manager.Status(context.Background(), "site-linux")
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if view.Status != StatusUnsupported {
+		t.Fatalf("Status = %q, want %q", view.Status, StatusUnsupported)
+	}
+	if view.DiagnosticBuild != 0 {
+		t.Fatalf("DiagnosticBuild = %d, want 0 on unsupported Linux target", view.DiagnosticBuild)
+	}
 }

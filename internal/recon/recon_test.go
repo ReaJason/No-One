@@ -634,8 +634,172 @@ func TestClientAllActionsOverNNEP(t *testing.T) {
 	if call.action != ActionMS17Probe || scalarInt(t, call.args, "p") != DefaultMS17Port || scalarInt(t, call.args, "t") != 1500 {
 		t.Fatalf("unexpected MS17 args: %#v", call.args)
 	}
-	if ms17.Action != ActionMS17Probe || ms17.Backend != "node" || ms17.Host != "fileserver" || ms17.Port != 445 || !ms17.Vulnerable || !ms17.PipeProbeSent {
+	if ms17.Action != ActionMS17Probe || ms17.Backend != "node" || ms17.Host != "fileserver" || ms17.Port != 445 || ms17.Vulnerable == nil || !*ms17.Vulnerable || !ms17.PipeProbeSent {
 		t.Fatalf("unexpected MS17 result: %+v", ms17)
+	}
+}
+
+func TestMS17ProbeResultNormalization(t *testing.T) {
+	cases := []struct {
+		name           string
+		payload        map[string]any
+		wantVuln       *bool
+		wantNTStatus   *uint32
+		wantNTHex      string
+		wantNTName     string
+		wantJSONOmit   []string
+		wantJSONHasKey []string
+	}{
+		{
+			name: "refused omits vulnerable and java/dotnet zero STATUS_SUCCESS",
+			payload: map[string]any{
+				"status":          "refused",
+				"vulnerable":      false,
+				"nt_status":       0,
+				"nt_status_hex":   "0x00000000",
+				"nt_status_name":  "STATUS_SUCCESS",
+				"smb1_negotiated": false,
+				"frames":          []any{},
+				"error_code":      "connection_refused",
+			},
+			wantVuln:     nil,
+			wantNTStatus: nil,
+			wantJSONOmit: []string{"vulnerable", "nt_status", "nt_status_hex", "nt_status_name"},
+		},
+		{
+			name: "timeout omits vulnerable and nt_status",
+			payload: map[string]any{
+				"status":     "timeout",
+				"vulnerable": false,
+				"nt_status":  0,
+				"frames":     []any{},
+				"error_code": "timeout",
+			},
+			wantVuln:     nil,
+			wantNTStatus: nil,
+			wantJSONOmit: []string{"vulnerable", "nt_status", "nt_status_hex", "nt_status_name"},
+		},
+		{
+			name: "inconclusive omits vulnerable but keeps real SMB nt_status",
+			payload: map[string]any{
+				"status":          "inconclusive",
+				"vulnerable":      false,
+				"nt_status":       0xc000006d,
+				"nt_status_hex":   "0xc000006d",
+				"nt_status_name":  "STATUS_LOGON_FAILURE",
+				"smb1_negotiated": true,
+				"frames":          []map[string]any{{"step": "session_setup_authenticate", "status": 0xc000006d}},
+			},
+			wantVuln:       nil,
+			wantNTStatus:   new(uint32(0xc000006d)),
+			wantNTHex:      "0xc000006d",
+			wantNTName:     "STATUS_LOGON_FAILURE",
+			wantJSONOmit:   []string{"vulnerable"},
+			wantJSONHasKey: []string{"nt_status", "nt_status_hex", "nt_status_name"},
+		},
+		{
+			name: "vulnerable populates verdict and nt_status",
+			payload: map[string]any{
+				"status":          "vulnerable",
+				"vulnerable":      true,
+				"nt_status":       0xc0000205,
+				"nt_status_hex":   "0xc0000205",
+				"nt_status_name":  "STATUS_INSUFF_SERVER_RESOURCES",
+				"smb1_negotiated": true,
+				"pipe_probe_sent": true,
+				"frames":          []map[string]any{{"step": "peek_named_pipe", "status": 0xc0000205}},
+			},
+			wantVuln:       new(true),
+			wantNTStatus:   new(uint32(0xc0000205)),
+			wantNTHex:      "0xc0000205",
+			wantNTName:     "STATUS_INSUFF_SERVER_RESOURCES",
+			wantJSONHasKey: []string{"vulnerable", "nt_status", "nt_status_hex", "nt_status_name"},
+		},
+		{
+			name: "patched populates false verdict and access denied nt_status",
+			payload: map[string]any{
+				"status":          "patched",
+				"vulnerable":      false,
+				"access_denied":   true,
+				"nt_status":       0xc0000022,
+				"nt_status_hex":   "0xc0000022",
+				"nt_status_name":  "STATUS_ACCESS_DENIED",
+				"smb1_negotiated": true,
+				"pipe_probe_sent": true,
+				"frames":          []map[string]any{{"step": "peek_named_pipe", "status": 0xc0000022}},
+			},
+			wantVuln:       new(false),
+			wantNTStatus:   new(uint32(0xc0000022)),
+			wantNTHex:      "0xc0000022",
+			wantNTName:     "STATUS_ACCESS_DENIED",
+			wantJSONHasKey: []string{"vulnerable", "nt_status", "nt_status_hex", "nt_status_name"},
+		},
+		{
+			name: "smb1_disabled populates false verdict",
+			payload: map[string]any{
+				"status":         "smb1_disabled",
+				"vulnerable":     false,
+				"nt_status":      0xc00000bb,
+				"nt_status_hex":  "0xc00000bb",
+				"nt_status_name": "STATUS_NOT_SUPPORTED",
+				"frames":         []map[string]any{{"step": "negotiate", "status": 0xc00000bb}},
+			},
+			wantVuln:       new(false),
+			wantNTStatus:   new(uint32(0xc00000bb)),
+			wantNTHex:      "0xc00000bb",
+			wantNTName:     "STATUS_NOT_SUPPORTED",
+			wantJSONHasKey: []string{"vulnerable", "nt_status"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(tc.payload)
+			if err != nil {
+				t.Fatalf("marshal payload: %v", err)
+			}
+			_, sess := sessiontest.NewServer(t, bytes.Repeat([]byte{0x5a}, 32), func(_ context.Context, _ map[string]any) map[string]any {
+				return map[string]any{
+					"status": "ok", "runtime": "java", "duration_ms": int64(3),
+					"data": map[string]any{"ok": "1", "result": string(raw), "b": "java", "ms": "3"},
+				}
+			})
+			cli := NewClient(sess, []byte("recon-plugin"), "ReconPlugin")
+			got, err := cli.MS17Probe(context.Background(), HostPortRequest{Host: "10.0.0.5", Port: 445, TimeoutMS: 1000})
+			if err != nil {
+				t.Fatalf("MS17Probe: %v", err)
+			}
+			if (got.Vulnerable == nil) != (tc.wantVuln == nil) || (got.Vulnerable != nil && *got.Vulnerable != *tc.wantVuln) {
+				t.Fatalf("Vulnerable = %v, want %v", got.Vulnerable, tc.wantVuln)
+			}
+			if (got.NTStatus == nil) != (tc.wantNTStatus == nil) || (got.NTStatus != nil && *got.NTStatus != *tc.wantNTStatus) {
+				t.Fatalf("NTStatus = %v, want %v", got.NTStatus, tc.wantNTStatus)
+			}
+			if got.NTStatusHex != tc.wantNTHex || got.NTStatusName != tc.wantNTName {
+				t.Fatalf("NTStatusHex/Name = (%q, %q), want (%q, %q)", got.NTStatusHex, got.NTStatusName, tc.wantNTHex, tc.wantNTName)
+			}
+			encoded, err := json.Marshal(got)
+			if err != nil {
+				t.Fatalf("marshal result: %v", err)
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal(encoded, &decoded); err != nil {
+				t.Fatalf("unmarshal result: %v", err)
+			}
+			for _, key := range tc.wantJSONOmit {
+				if _, exists := decoded[key]; exists {
+					t.Fatalf("JSON unexpectedly contains %q: %s", key, string(encoded))
+				}
+			}
+			for _, key := range tc.wantJSONHasKey {
+				if _, exists := decoded[key]; !exists {
+					t.Fatalf("JSON missing expected key %q: %s", key, string(encoded))
+				}
+			}
+			if tc.wantNTStatus == nil && strings.Contains(string(encoded), "STATUS_SUCCESS") {
+				t.Fatalf("JSON unexpectedly contains STATUS_SUCCESS: %s", string(encoded))
+			}
+		})
 	}
 }
 

@@ -445,4 +445,35 @@ func TestActivityInvestigationFiltersDetailsAndExport(t *testing.T) {
 			t.Fatalf("non-high-risk entry returned for high_risk=1: %+v", it)
 		}
 	}
+
+	// 10. Export records q and high_risk filters in both exported JSON and activity.export audit entry.
+	expFiltered := doGet("/api/activity/export?format=json&q=" + url.QueryEscape("config.php") + "&high_risk=1")
+	if expFiltered.Code != http.StatusOK {
+		t.Fatalf("filtered export status=%d body=%s", expFiltered.Code, expFiltered.Body.String())
+	}
+	var filteredDoc struct {
+		Filters       map[string]any `json:"filters"`
+		ExportedCount int            `json:"exported_count"`
+	}
+	if err := json.Unmarshal(expFiltered.Body.Bytes(), &filteredDoc); err != nil {
+		t.Fatalf("decode filtered export json: %v", err)
+	}
+	if filteredDoc.Filters["q"] != "config.php" || filteredDoc.Filters["high_risk"] != true {
+		t.Fatalf("exported JSON filters = %+v, want q=config.php and high_risk=true", filteredDoc.Filters)
+	}
+	if filteredDoc.ExportedCount != 1 {
+		t.Fatalf("filtered export count = %d, want 1", filteredDoc.ExportedCount)
+	}
+	auditRec := doGet("/api/activity?action=activity.export&limit=1")
+	var latestExpAudit activityPageResp
+	if err := json.Unmarshal(auditRec.Body.Bytes(), &latestExpAudit); err != nil {
+		t.Fatalf("decode latest export audit: %v", err)
+	}
+	if len(latestExpAudit.Items) == 0 || latestExpAudit.Items[0].Details == nil {
+		t.Fatalf("missing activity.export audit item: %+v", latestExpAudit)
+	}
+	auditFilters, _ := latestExpAudit.Items[0].Details.Params["filters"].(map[string]any)
+	if auditFilters["q"] != "config.php" || auditFilters["high_risk"] != true {
+		t.Fatalf("activity.export audit params.filters = %+v, want q=config.php and high_risk=true", auditFilters)
+	}
 }

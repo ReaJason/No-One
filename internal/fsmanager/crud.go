@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -156,12 +157,32 @@ func (c *Client) ReadContext(ctx context.Context, req ReadRequest) (*ReadRespons
 	return out, nil
 }
 
+func HasTraversalSegment(p string) bool {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return false
+	}
+	return slices.Contains(strings.FieldsFunc(trimmed, func(r rune) bool {
+		return r == '/' || r == '\\'
+	}), "..")
+}
+
+func rejectTraversalPath(field, p string) error {
+	if HasTraversalSegment(p) {
+		return &Error{Code: "invalid_argument", Message: fmt.Sprintf("%s must not contain path traversal segments (..)", field)}
+	}
+	return nil
+}
+
 func (c *Client) Write(req WriteRequest) (*WriteResponse, error) {
 	return c.WriteContext(context.Background(), req)
 }
 
 func (c *Client) WriteContext(ctx context.Context, req WriteRequest) (*WriteResponse, error) {
 	if err := CheckAllowedRoots(req.Path, req.AllowedRoots); err != nil {
+		return nil, err
+	}
+	if err := rejectTraversalPath("path", req.Path); err != nil {
 		return nil, err
 	}
 	if len(req.Content) > MaxWriteBytes {
@@ -287,6 +308,9 @@ func (c *Client) DeleteContext(ctx context.Context, req DeleteRequest) (*DeleteR
 	if err := CheckAllowedRoots(req.Path, req.AllowedRoots); err != nil {
 		return nil, err
 	}
+	if err := rejectTraversalPath("path", req.Path); err != nil {
+		return nil, err
+	}
 	args := map[string]any{
 		"action":    []byte("delete"),
 		"path":      []byte(req.Path),
@@ -313,6 +337,9 @@ func (c *Client) Mkdir(req MkdirRequest) (*MkdirResponse, error) {
 
 func (c *Client) MkdirContext(ctx context.Context, req MkdirRequest) (*MkdirResponse, error) {
 	if err := CheckAllowedRoots(req.Path, req.AllowedRoots); err != nil {
+		return nil, err
+	}
+	if err := rejectTraversalPath("path", req.Path); err != nil {
 		return nil, err
 	}
 	args := map[string]any{
@@ -342,6 +369,12 @@ func (c *Client) RenameContext(ctx context.Context, req RenameRequest) (*RenameR
 		return nil, err
 	}
 	if err := CheckAllowedRoots(req.NewPath, req.AllowedRoots); err != nil {
+		return nil, err
+	}
+	if err := rejectTraversalPath("path", req.Path); err != nil {
+		return nil, err
+	}
+	if err := rejectTraversalPath("new_path", req.NewPath); err != nil {
 		return nil, err
 	}
 	args := map[string]any{
@@ -375,6 +408,9 @@ func (c *Client) CopyContext(ctx context.Context, req CopyRequest) (*CopyRespons
 		return nil, err
 	}
 	if err := CheckAllowedRoots(req.NewPath, req.AllowedRoots); err != nil {
+		return nil, err
+	}
+	if err := rejectTraversalPath("new_path", req.NewPath); err != nil {
 		return nil, err
 	}
 	recursive := true

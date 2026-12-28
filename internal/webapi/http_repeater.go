@@ -1,7 +1,9 @@
 package webapi
 
 import (
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"noone/internal/app"
@@ -31,7 +33,7 @@ func resolveHTTPRepeaterRequest(in httpRepeaterRequest) httprepeater.SendRequest
 		method = http.MethodGet
 	}
 	rawURL := strings.TrimSpace(in.URL)
-	if rawURL != "" && !strings.Contains(rawURL, "://") {
+	if looksLikeBareHTTPTarget(rawURL) {
 		rawURL = "http://" + rawURL
 	}
 	timeoutMS := httprepeater.DefaultTimeoutMS
@@ -66,6 +68,75 @@ func resolveHTTPRepeaterRequest(in httpRepeaterRequest) httprepeater.SendRequest
 		InsecureTLS:     &insecureTLS,
 		MaxBodyBytes:    maxBodyBytes,
 	}
+}
+
+func looksLikeBareHTTPTarget(raw string) bool {
+	if raw == "" || strings.Contains(raw, "://") || strings.ContainsAny(raw, " \t\r\n") {
+		return false
+	}
+	if strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "?") || strings.HasPrefix(raw, "#") {
+		return false
+	}
+	authority := raw
+	if idx := strings.IndexAny(authority, "/?#"); idx >= 0 {
+		authority = authority[:idx]
+	}
+	if authority == "" {
+		return false
+	}
+	if strings.HasPrefix(authority, "[") {
+		if host, port, err := net.SplitHostPort(authority); err == nil {
+			return net.ParseIP(host) != nil && isValidHTTPPort(port)
+		}
+		if strings.HasSuffix(authority, "]") {
+			return net.ParseIP(authority[1:len(authority)-1]) != nil
+		}
+		return false
+	}
+	host := authority
+	hasPort := false
+	if h, p, err := net.SplitHostPort(authority); err == nil {
+		if h == "" || !isValidHTTPPort(p) {
+			return false
+		}
+		host = h
+		hasPort = true
+	} else if strings.Contains(authority, ":") {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") || net.ParseIP(host) != nil {
+		return true
+	}
+	if hasPort {
+		return isValidHostLabelSequence(host)
+	}
+	return strings.Contains(host, ".") && isValidHostLabelSequence(host)
+}
+
+func isValidHTTPPort(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	port, err := strconv.Atoi(raw)
+	return err == nil && port >= 1 && port <= 65535
+}
+
+func isValidHostLabelSequence(host string) bool {
+	if host == "" {
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if label == "" || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (s *Server) handleHTTPRepeater(w http.ResponseWriter, r *http.Request) {

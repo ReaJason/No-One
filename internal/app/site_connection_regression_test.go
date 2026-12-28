@@ -14,6 +14,7 @@ import (
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/sessiontest"
 	"noone/internal/javagen"
+	"noone/internal/store"
 )
 
 func newTestService(t *testing.T) *Service {
@@ -212,5 +213,127 @@ func TestTieredJavaConnectorConnectionAndDraftProbeFallBackToGCMSuite(t *testing
 	}
 	if rejected.Load() <= afterCheck {
 		t.Fatal("TestDraftConnection did not probe the rejected CTR-HMAC suite before GCM")
+	}
+}
+
+func TestDraftProbeTokenPersistsConnectedSiteAndIgnoresMismatch(t *testing.T) {
+	ctx := context.Background()
+	svc, err := Open(Options{WorkspaceDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	psk := bytes.Repeat([]byte{0x42}, 32)
+	pskHex := hex.EncodeToString(psk)
+	fs := sessiontest.NewFullServer(t, sessiontest.ServerOptions{
+		PSK:             psk,
+		RuntimeLanguage: "nodejs",
+		RuntimeVersion:  "22.11.0",
+		Handler: func(_ context.Context, _ map[string]any) map[string]any {
+			return map[string]any{"status": "ok"}
+		},
+	})
+
+	// 1. TestDraftConnection returns a probe_token for the probed config.
+	draft, err := svc.TestDraftConnection(ctx, DraftConnectionInput{
+		Runtime:       "nodejs",
+		Endpoint:      fs.HTTPServer.URL,
+		PSKHex:        pskHex,
+		CustomHeaders: map[string]string{"X-Test": "alpha"},
+	})
+	if err != nil {
+		t.Fatalf("TestDraftConnection: %v", err)
+	}
+	if !draft.OK || strings.TrimSpace(draft.ProbeToken) == "" {
+		t.Fatalf("expected non-empty probe_token, got %+v", draft)
+	}
+
+	// 2. Creating a site with the exact same config and probe_token persists connected status + capabilities.
+	created, err := svc.CreateSite(ctx, CreateSiteInput{
+		Name:          "Probed-Connected-Site",
+		Runtime:       "nodejs",
+		Endpoint:      fs.HTTPServer.URL,
+		PSKHex:        pskHex,
+		CustomHeaders: map[string]string{"X-Test": "alpha"},
+		ProbeToken:    draft.ProbeToken,
+	})
+	if err != nil {
+		t.Fatalf("CreateSite(matching token): %v", err)
+	}
+	if created.DerivedStatus() != store.SiteStatusConnected {
+		t.Fatalf("created.DerivedStatus() = %q, want %q", created.DerivedStatus(), store.SiteStatusConnected)
+	}
+	if created.LastConnectedAt == nil || created.Capabilities == nil || created.DeployedTrafficHash == "" {
+		t.Fatalf("expected LastConnectedAt, Capabilities, and DeployedTrafficHash persisted: %+v", created)
+	}
+	reloaded, err := svc.GetSite(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetSite: %v", err)
+	}
+	if reloaded.DerivedStatus() != store.SiteStatusConnected || reloaded.Capabilities == nil || reloaded.LastConnectedAt == nil || reloaded.DeployedTrafficHash == "" {
+		t.Fatalf("reloaded site lost probe persistence: %+v", reloaded)
+	}
+
+	// 3. Reusing the already-consumed probe_token stays pending_deploy.
+	reused, err := svc.CreateSite(ctx, CreateSiteInput{
+		Name:          "Reused-Token-Site",
+		Runtime:       "nodejs",
+		Endpoint:      fs.HTTPServer.URL,
+		PSKHex:        pskHex,
+		CustomHeaders: map[string]string{"X-Test": "alpha"},
+		ProbeToken:    draft.ProbeToken,
+	})
+	if err != nil {
+		t.Fatalf("CreateSite(reused token): %v", err)
+	}
+	if reused.DerivedStatus() != store.SiteStatusPendingDeploy || reused.Capabilities != nil {
+		t.Fatalf("reused token should stay pending_deploy without capabilities, got status=%q caps=%+v", reused.DerivedStatus(), reused.Capabilities)
+	}
+
+	// 4. Fresh probe_token with mismatched endpoint is ignored and stays pending_deploy.
+	draft2, err := svc.TestDraftConnection(ctx, DraftConnectionInput{
+		Runtime:  "nodejs",
+		Endpoint: fs.HTTPServer.URL,
+		PSKHex:   pskHex,
+	})
+	if err != nil || draft2.ProbeToken == "" {
+		t.Fatalf("TestDraftConnection #2: err=%v res=%+v", err, draft2)
+	}
+	mismatchEP, err := svc.CreateSite(ctx, CreateSiteInput{
+		Name:       "Mismatch-Endpoint-Site",
+		Runtime:    "nodejs",
+		Endpoint:   fs.HTTPServer.URL + "/other",
+		PSKHex:     pskHex,
+		ProbeToken: draft2.ProbeToken,
+	})
+	if err != nil {
+		t.Fatalf("CreateSite(mismatch endpoint): %v", err)
+	}
+	if mismatchEP.DerivedStatus() != store.SiteStatusPendingDeploy || mismatchEP.Capabilities != nil || mismatchEP.LastConnectedAt != nil {
+		t.Fatalf("mismatched endpoint should stay pending_deploy, got status=%q caps=%+v last=%v", mismatchEP.DerivedStatus(), mismatchEP.Capabilities, mismatchEP.LastConnectedAt)
+	}
+
+	// 5. Fresh probe_token with mismatched PSK is ignored and stays pending_deploy.
+	draft3, err := svc.TestDraftConnection(ctx, DraftConnectionInput{
+		Runtime:  "nodejs",
+		Endpoint: fs.HTTPServer.URL,
+		PSKHex:   pskHex,
+	})
+	if err != nil || draft3.ProbeToken == "" {
+		t.Fatalf("TestDraftConnection #3: err=%v res=%+v", err, draft3)
+	}
+	mismatchPSK, err := svc.CreateSite(ctx, CreateSiteInput{
+		Name:       "Mismatch-PSK-Site",
+		Runtime:    "nodejs",
+		Endpoint:   fs.HTTPServer.URL,
+		PSKHex:     strings.Repeat("99", 32),
+		ProbeToken: draft3.ProbeToken,
+	})
+	if err != nil {
+		t.Fatalf("CreateSite(mismatch psk): %v", err)
+	}
+	if mismatchPSK.DerivedStatus() != store.SiteStatusPendingDeploy || mismatchPSK.Capabilities != nil || mismatchPSK.LastConnectedAt != nil {
+		t.Fatalf("mismatched PSK should stay pending_deploy, got status=%q caps=%+v last=%v", mismatchPSK.DerivedStatus(), mismatchPSK.Capabilities, mismatchPSK.LastConnectedAt)
 	}
 }

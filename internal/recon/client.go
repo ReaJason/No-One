@@ -332,5 +332,39 @@ func (c *Client) MS17Probe(ctx context.Context, req HostPortRequest) (*MS17Probe
 	}
 	result.Host = norm.Host
 	result.Port = norm.Port
+	normalizeMS17Result(&result)
 	return &result, nil
+}
+
+func normalizeMS17Result(result *MS17ProbeResult) {
+	status := strings.ToLower(strings.TrimSpace(result.Status))
+	switch status {
+	case "vulnerable":
+		v := true
+		result.Vulnerable = &v
+	case "patched", "smb1_disabled":
+		v := false
+		result.Vulnerable = &v
+	default:
+		result.Vulnerable = nil
+	}
+
+	isTransportFailure := status == "refused" || status == "timeout" || status == "error" || status == "dns_error" || status == "unreachable"
+	hasSMBExchange := len(result.Frames) > 0 || result.Smb1Negotiated || result.SessionSetup || result.TreeConnect || result.PipeProbeSent
+	if (isTransportFailure && (len(result.Frames) == 0 || (result.NTStatus != nil && *result.NTStatus == 0))) ||
+		(!hasSMBExchange && result.NTStatus != nil && *result.NTStatus == 0) {
+		result.NTStatus = nil
+		result.NTStatusHex = ""
+		result.NTStatusName = ""
+		return
+	}
+
+	hasNTStatusEvidence := len(result.Frames) > 0 || strings.TrimSpace(result.NTStatusHex) != "" || strings.TrimSpace(result.NTStatusName) != ""
+	if result.NTStatus == nil || !hasNTStatusEvidence {
+		result.NTStatus = nil
+		if !hasNTStatusEvidence {
+			result.NTStatusHex = ""
+			result.NTStatusName = ""
+		}
+	}
 }

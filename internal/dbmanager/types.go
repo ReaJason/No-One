@@ -322,9 +322,9 @@ func (c ConnectionConfig) Validate() error {
 	}
 	if norm.NodeJS != nil {
 		switch strings.ToLower(strings.TrimSpace(norm.NodeJS.Backend)) {
-		case "", "mysql_wire", "pg_wire", "sqlite_cli", "cli":
+		case "", "mysql_wire", "pg_wire", "node_sqlite", "sqlite_cli", "cli":
 		default:
-			return NewError(CodeInvalidArgument, "nodejs.backend must be mysql_wire, pg_wire, sqlite_cli, or cli")
+			return NewError(CodeInvalidArgument, "nodejs.backend must be mysql_wire, pg_wire, node_sqlite, sqlite_cli, or cli")
 		}
 	}
 	if norm.ASP != nil && norm.ASP.CommandTimeoutSec < 0 {
@@ -341,6 +341,7 @@ type PluginConnectionSpec struct {
 	DSN              string            `json:"dsn,omitempty"`
 	ConnStr          string            `json:"connstr,omitempty"`
 	Driver           string            `json:"driver,omitempty"`
+	DriverExplicit   bool              `json:"driver_explicit,omitempty"`
 	Libs             []string          `json:"libs,omitempty"`
 	Host             string            `json:"host,omitempty"`
 	Port             int               `json:"port,omitempty"`
@@ -385,6 +386,7 @@ func (s *PluginConnectionSpec) ToMap() map[string]any {
 	}
 	if s.Driver != "" {
 		m["driver"] = s.Driver
+		m["driver_explicit"] = s.DriverExplicit
 	}
 	if len(s.Libs) > 0 {
 		libs := make([]any, len(s.Libs))
@@ -816,6 +818,7 @@ type ExportOptions struct {
 type StartExportRequest struct {
 	ConnectionID string          `json:"connection_id"`
 	Format       string          `json:"format"` // csv | json | jsonl | sql | ddl
+	SessionID    string          `json:"session_id,omitempty"`
 	SourceSQL    string          `json:"source_sql,omitempty"`
 	Database     string          `json:"database,omitempty"`
 	Schema       string          `json:"schema,omitempty"`

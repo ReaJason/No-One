@@ -110,6 +110,16 @@ func TestHTTPRepeaterWebAPICompatibilityDefaultsAndExplicitValues(t *testing.T) 
 		t.Fatalf("empty url status = %d, want 400, body = %s", rec.Code, rec.Body.String())
 	}
 
+	// 4b. Bare invalid single-label string is NOT prefixed with http:// and is rejected with 400 invalid_url.
+	rec = post(`{"url":"not-a-url"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("bare invalid url status = %d, want 400, body = %s", rec.Code, rec.Body.String())
+	}
+	errPayload.ErrorCode = ""
+	if err := json.Unmarshal(rec.Body.Bytes(), &errPayload); err != nil || errPayload.ErrorCode != "invalid_url" {
+		t.Fatalf("bare invalid url error_code = %q (err=%v), want invalid_url", errPayload.ErrorCode, err)
+	}
+
 	mu.Lock()
 	defer mu.Unlock()
 	if len(capturedArgs) != 2 {

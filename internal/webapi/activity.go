@@ -148,6 +148,12 @@ func (s *Server) handleExportActivity(w http.ResponseWriter, r *http.Request) {
 	if filter.RequestID != "" {
 		activeFilters["request_id"] = filter.RequestID
 	}
+	if filter.Query != "" {
+		activeFilters["q"] = filter.Query
+	}
+	if filter.HighRiskOnly {
+		activeFilters["high_risk"] = true
+	}
 	if filter.From != "" {
 		activeFilters["from"] = filter.From
 	}

@@ -1280,7 +1280,6 @@ func (s *Service) CompareJavaClassBytecode(ctx context.Context, actor Actor, sit
 	resolvedLID := firstNonEmpty(ntlv.ScalarString(meta["loader_id"]), strings.TrimSpace(req.LoaderID))
 	memoryAvailable, _ := meta["memory_available"].(bool)
 	diskAvailable, _ := meta["disk_available"].(bool)
-	tampered, _ := meta["tampered"].(bool)
 
 	warnings := []string{}
 	var (
@@ -1363,13 +1362,41 @@ func (s *Service) CompareJavaClassBytecode(ctx context.Context, actor Actor, sit
 		}
 	}
 
-	if memFetched != nil && diskFetched != nil {
-		tampered = memFetched.sha256 != diskFetched.sha256
+	rawBytesDiffer := memFetched != nil && diskFetched != nil && !bytes.Equal(memFetched.bytes, diskFetched.bytes)
+	var (
+		tamperStatus  string
+		semanticMatch bool
+		tampered      bool
+	)
+	switch {
+	case memFetched != nil && diskFetched != nil && !rawBytesDiffer:
+		tamperStatus = "clean"
+		semanticMatch = true
+		tampered = false
+	case memFetched != nil && diskFetched != nil:
+		equiv, semErr := javaclass.SemanticallyEquivalent(memFetched.bytes, diskFetched.bytes)
+		if semErr == nil && equiv && (strings.TrimSpace(memorySource) == "" || strings.TrimSpace(diskSource) == "" || strings.TrimSpace(memorySource) == strings.TrimSpace(diskSource)) {
+			tamperStatus = "reconstituted_equivalent"
+			semanticMatch = true
+			tampered = false
+		} else {
+			tamperStatus = "tampered"
+			semanticMatch = false
+			tampered = true
+		}
+	default:
+		tamperStatus = "partial"
+		semanticMatch = false
+		tampered = false
 	}
 
-	data := make(map[string]any, len(meta)+6)
+	data := make(map[string]any, len(meta)+10)
 	maps.Copy(data, meta)
-	data["tampered"] = tampered
+	data["tamper_status"] = tamperStatus
+	data["raw_bytes_differ"] = rawBytesDiffer
+	data["semantic_match"] = semanticMatch
+	data["checked_at"] = time.Now().UTC().Format(time.RFC3339)
+	data["tampered"] = tamperStatus == "tampered"
 	data["memory_source"] = memorySource
 	data["disk_source"] = diskSource
 	if decompiler != "" {

@@ -72,3 +72,29 @@ func TestDiagWindowsJavaProbeFieldsAndWOW64(t *testing.T) {
 		t.Fatalf("NormalizeSnapshot not idempotent on Windows snapshot:\nfirst=%s\nsecond=%s", first, second)
 	}
 }
+
+func TestDiagLinuxKernelDoesNotProduceWindowsBuild(t *testing.T) {
+	rawLinux := []byte(`{
+		"runtime":{"language":"java","language_version":"17.0.12","framework":"tomcat"},
+		"host":{"hostname":"linux-app","os_family":"linux","os_name":"Linux","os_version":"6.12.58-linuxkit","kernel_version":"6.12.58-linuxkit","arch":"amd64"},
+		"capabilities":{"memory_resident":true}
+	}`)
+	res, err := ParseAndValidateSysInfo(map[string][]byte{"data": rawLinux}, ParseDiagOptions{Scope: ProbeScopeFull})
+	if err != nil {
+		t.Fatalf("ParseAndValidateSysInfo(linux): %v", err)
+	}
+	snap := res.Snapshot
+	if snap.Host.OSFamily != "linux" {
+		t.Fatalf("OSFamily = %q, want linux", snap.Host.OSFamily)
+	}
+	if snap.WindowsBuild() != 0 {
+		t.Fatalf("WindowsBuild() = %d, want 0 for Linux kernel 6.12.58-linuxkit", snap.WindowsBuild())
+	}
+	if snap.Host.OSBuild != nil {
+		t.Fatalf("Host.OSBuild = %v, want nil for Linux host", *snap.Host.OSBuild)
+	}
+	epCtx := BuildEndpointContext(snap)
+	if epCtx.OSBuild != 0 {
+		t.Fatalf("EndpointContext.OSBuild = %d, want 0 for Linux host", epCtx.OSBuild)
+	}
+}

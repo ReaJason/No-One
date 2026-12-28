@@ -102,6 +102,9 @@ func (c *Client) UploadReaderWithOptionsContext(ctx context.Context, remotePath 
 	if err := CheckAllowedRoots(remotePath, allowedRoots); err != nil {
 		return nil, err
 	}
+	if err := rejectTraversalPath("path", remotePath); err != nil {
+		return nil, err
+	}
 	if err := ValidateTransferOptions(opts); err != nil {
 		return nil, err
 	}

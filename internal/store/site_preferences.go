@@ -203,7 +203,7 @@ func ValidateSiteWorkspacePreferencesPatch(patch SiteWorkspacePreferences) error
 
 func validateDiagnosticsPreferences(p *SiteDiagnosticsPreferences) error {
 	if p.ActiveTab != nil {
-		if err := validateEnum("diagnostics.active_tab", *p.ActiveTab, "props", "env", "caps", "raw"); err != nil {
+		if err := validateEnum("diagnostics.active_tab", *p.ActiveTab, "props", "env", "caps", "linux_audit", "raw"); err != nil {
 			return err
 		}
 	}

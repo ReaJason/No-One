@@ -31,9 +31,9 @@ func TestDevBrowserSessionDisabledByDefault(t *testing.T) {
 	if ws["workspace_dir"] != svc.WorkspaceDir() {
 		t.Fatalf("workspace_dir = %v, want %q", ws["workspace_dir"], svc.WorkspaceDir())
 	}
-	if ws["dev_mode"] != false || ws["dev_browser_entry"] != false || ws["authenticated"] != false {
-		t.Fatalf("unexpected non-dev workspace flags: dev_mode=%v dev_browser_entry=%v authenticated=%v",
-			ws["dev_mode"], ws["dev_browser_entry"], ws["authenticated"])
+	if ws["dev_mode"] != false || ws["dev_browser_entry"] != false || ws["authenticated"] != false || ws["dev_url"] != "" {
+		t.Fatalf("unexpected non-dev workspace flags: dev_mode=%v dev_url=%v dev_browser_entry=%v authenticated=%v",
+			ws["dev_mode"], ws["dev_url"], ws["dev_browser_entry"], ws["authenticated"])
 	}
 
 	// Authenticated /api/workspace reports authenticated=true
@@ -90,7 +90,7 @@ func TestDevBrowserSessionEnabledWithDevOrigin(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &ws); err != nil {
 		t.Fatalf("decode dev workspace: %v", err)
 	}
-	if ws["dev_mode"] != true || ws["dev_browser_entry"] != true || ws["api_url"] != "http://127.0.0.1:18760" {
+	if ws["dev_mode"] != true || ws["dev_browser_entry"] != true || ws["api_url"] != "http://127.0.0.1:18760" || ws["dev_url"] != "http://127.0.0.1:5173" {
 		t.Fatalf("unexpected dev workspace metadata: %+v", ws)
 	}
 

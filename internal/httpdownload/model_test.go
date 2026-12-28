@@ -95,3 +95,42 @@ func TestTaskStatusHelpers(t *testing.T) {
 		}
 	}
 }
+
+func TestDeriveChecksumStatusAllStates(t *testing.T) {
+	sha := "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	cases := []struct {
+		name     string
+		expected string
+		verified bool
+		status   string
+		errCode  string
+		want     string
+	}{
+		{"unconfigured", "", false, StatusCompleted, "", ChecksumStatusUnconfigured},
+		{"verified", sha, true, StatusCompleted, "", ChecksumStatusVerified},
+		{"mismatch", sha, false, StatusFailed, CodeChecksumMismatch, ChecksumStatusMismatch},
+		{"pending_queued", sha, false, StatusQueued, "", ChecksumStatusPending},
+		{"pending_running", sha, false, StatusRunning, "", ChecksumStatusPending},
+		{"pending_canceling", sha, false, StatusCanceling, "", ChecksumStatusPending},
+		{"not_run_network_error", sha, false, StatusFailed, CodeNetworkError, ChecksumStatusNotRun},
+		{"not_run_canceled", sha, false, StatusCanceled, CodeCanceled, ChecksumStatusNotRun},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := DeriveChecksumStatus(tc.expected, tc.verified, tc.status, tc.errCode)
+			if got != tc.want {
+				t.Fatalf("DeriveChecksumStatus = %q, want %q", got, tc.want)
+			}
+			state := TaskState{
+				Status:           tc.status,
+				Request:          RequestSnapshot{ExpectedSHA256: tc.expected},
+				ChecksumVerified: tc.verified,
+				ErrorCode:        tc.errCode,
+			}
+			state.PopulateDerivedFields()
+			if state.ChecksumStatus != tc.want {
+				t.Fatalf("PopulateDerivedFields ChecksumStatus = %q, want %q", state.ChecksumStatus, tc.want)
+			}
+		})
+	}
+}
