@@ -312,6 +312,20 @@ jobs:
         shell: bash
         run: bash -n scripts/*.sh scripts/lib/*.sh
 
+      - name: Python script lint (ruff)
+        if: runner.os == 'Linux' && matrix.part == ''
+        uses: astral-sh/ruff-action@v3
+        with:
+          version: '0.17.6'
+          args: 'check scripts/'
+
+      - name: Python script format check (ruff)
+        if: runner.os == 'Linux' && matrix.part == ''
+        uses: astral-sh/ruff-action@v3
+        with:
+          version: '0.17.6'
+          args: 'format --check --diff scripts/'
+
       - name: Python script unit tests
         if: runner.os == 'Linux' && matrix.part == ''
         shell: bash

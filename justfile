@@ -91,9 +91,9 @@ build-linux *args:
 update-keygen:
     go run ./scripts/tools/packaging update-keygen
 
-# 运行全套快速护栏检查（Go/前端/E2E 格式检查 + Shell 语法检查 + 脚本单测 + Go 单测 + 矩阵分组隔离单测 + 前端单测 + 全模块 go vet + golangci-lint + oxlint + E2E 类型检查 + i18n 检查 + 前端类型检查与构建）
+# 运行全套快速护栏检查（Go/前端/E2E/Python 格式检查 + Shell 语法检查 + 脚本单测 + Go 单测 + 矩阵分组隔离单测 + 前端单测 + 全模块 go vet + golangci-lint + ruff + oxlint + E2E 类型检查 + i18n 检查 + 前端类型检查与构建）
 [group('check')]
-check: fmt-check frontend-fmt-check e2e-fmt-check shell-check script-test test check-integration-matrix frontend-test vet lint frontend-lint e2e-lint e2e-typecheck check-i18n frontend-build
+check: fmt-check frontend-fmt-check e2e-fmt-check python-fmt-check shell-check script-test test check-integration-matrix frontend-test vet lint python-lint frontend-lint e2e-lint e2e-typecheck check-i18n frontend-build
 
 # 运行完整本地检查（快速护栏检查 + Go 竞态检测）
 [group('check')]
@@ -111,6 +111,22 @@ _golangci-lint-bin:
         go_ver="$(awk '/^go / {print $2; exit}' go.mod)"
         echo "未找到 golangci-lint，请先安装：" >&2
         echo "  GOTOOLCHAIN=go${go_ver} go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0" >&2
+        exit 1
+    fi
+    printf '%s\n' "$bin"
+
+[private]
+_ruff-bin:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin="$(command -v ruff || true)"
+    if [ -z "$bin" ] && [ -x "${HOME}/.local/bin/ruff" ]; then
+        bin="${HOME}/.local/bin/ruff"
+    fi
+    if [ -z "$bin" ]; then
+        echo "未找到 ruff，请先安装固定版本 0.17.6：" >&2
+        echo "  uv tool install ruff==0.17.6" >&2
+        echo "  # 或：python3 -m pip install --user ruff==0.17.6" >&2
         exit 1
     fi
     printf '%s\n' "$bin"
@@ -155,6 +171,45 @@ fmt *args:
 [group('check')]
 shell-check:
     for f in scripts/*.sh scripts/lib/*.sh .githooks/pre-commit; do bash -n "$f"; done
+
+# 检查 Python 脚本格式（ruff format --check）
+[group('check')]
+python-fmt-check *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin="$("{{just_executable()}}" --justfile "{{justfile()}}" --quiet _ruff-bin)"
+    if [ $# -eq 0 ]; then
+        if ! "$bin" format --check --diff scripts/; then
+            echo "以下 Python 文件未格式化（可执行 just python-fmt 修复）" >&2
+            exit 1
+        fi
+    else
+        "$bin" format --check --diff "$@"
+    fi
+
+# 格式化 Python 脚本（ruff format）
+[group('check')]
+python-fmt *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin="$("{{just_executable()}}" --justfile "{{justfile()}}" --quiet _ruff-bin)"
+    if [ $# -eq 0 ]; then
+        "$bin" format scripts/
+    else
+        "$bin" format "$@"
+    fi
+
+# 运行 Python 脚本静态检查（ruff check）
+[group('check')]
+python-lint *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin="$("{{just_executable()}}" --justfile "{{justfile()}}" --quiet _ruff-bin)"
+    if [ $# -eq 0 ]; then
+        "$bin" check scripts/
+    else
+        "$bin" check "$@"
+    fi
 
 # 检查前端代码格式（oxfmt）
 [group('check')]

@@ -6,7 +6,6 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import shutil
@@ -15,17 +14,16 @@ import sys
 import tarfile
 import tempfile
 import time
+from pathlib import Path
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 from common import (
-    DEFAULT_RUNS_ROOT,
     GIT_DIFF_TIMEOUT_SECONDS,
     GIT_SHORT_TIMEOUT_SECONDS,
     PNPM_INSTALL_TIMEOUT_SECONDS,
-    PROTOCOL_PATH,
     REPO_ROOT,
     SCRIPT_DIR,
     TEST_TIMEOUT_SECONDS,
@@ -34,7 +32,6 @@ from common import (
     collect_git_diffs,
     load_protocol,
     resolve_runs_root,
-    root_commit_sha,
     run_command,
     warn_malformed_jsonl,
 )

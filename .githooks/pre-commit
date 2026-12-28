@@ -46,7 +46,7 @@ while IFS= read -r -d '' path; do
         e2e/*)
             run_e2e_fmt=1
             ;;
-        scripts/*|justfile)
+        scripts/*|justfile|ruff.toml)
             run_script_tests=1
             ;;
     esac
@@ -122,6 +122,26 @@ if [ "$run_e2e_fmt" -eq 1 ]; then
 fi
 
 if [ "$run_script_tests" -eq 1 ]; then
+    ruff_bin="$(command -v ruff || true)"
+    if [ -z "$ruff_bin" ] && [ -x "${HOME}/.local/bin/ruff" ]; then
+        ruff_bin="${HOME}/.local/bin/ruff"
+    fi
+    if [ -z "$ruff_bin" ]; then
+        echo "pre-commit: ruff not found in PATH; install pinned ruff 0.17.6 before committing Python changes:" >&2
+        echo "  uv tool install ruff==0.17.6  (or: python3 -m pip install --user ruff==0.17.6)" >&2
+        exit 1
+    fi
+    if ! "$ruff_bin" format --check --diff scripts/; then
+        echo "pre-commit: Python formatting check failed." >&2
+        echo "Fix with: just python-fmt (or ruff format scripts/)" >&2
+        exit 1
+    fi
+    if ! "$ruff_bin" check scripts/; then
+        echo "pre-commit: Python lint check failed." >&2
+        echo "Re-run with: just python-lint (or ruff check scripts/)" >&2
+        exit 1
+    fi
+
     py_bin=""
     if command -v python3 >/dev/null 2>&1 && python3 -c "import sys; assert sys.version_info >= (3, 8)" >/dev/null 2>&1; then
         py_bin="python3"

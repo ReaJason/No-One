@@ -1,9 +1,9 @@
 import argparse
 import contextlib
 import os
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 
 @contextlib.contextmanager
@@ -50,7 +50,7 @@ def main():
             command = command[1:]
         if not command:
             parser.error("a command or --hold is required")
-        return subprocess.run(command, cwd=root).returncode
+        return subprocess.run(command, check=False, cwd=root).returncode
 
 
 if __name__ == "__main__":

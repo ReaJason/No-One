@@ -4,7 +4,6 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import os
-from pathlib import Path
 import random
 import re
 import secrets
@@ -14,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
@@ -21,11 +21,9 @@ if _SCRIPT_DIR not in sys.path:
 
 from common import (
     BUILD_TIMEOUT_SECONDS,
-    DEFAULT_RUNS_ROOT,
     GIT_DIFF_TIMEOUT_SECONDS,
     PLAYWRIGHT_TIMEOUT_SECONDS,
     PROBES_DIR,
-    PROTOCOL_PATH,
     SCRIPT_DIR,
     TEST_TIMEOUT_SECONDS,
     atomic_write_json,
@@ -94,7 +92,19 @@ def run_just_check(work_dir: Path) -> tuple[bool, bool, str]:
 def build_artifact_summary(work_dir: Path) -> dict:
     base_sha = root_commit_sha(work_dir)
     changed = run_command(
-        ["git", "-C", str(work_dir), "diff", "--name-only", base_sha, "--", ".", ":!AGENTS.md", ":!README.md", ":!docs"],
+        [
+            "git",
+            "-C",
+            str(work_dir),
+            "diff",
+            "--name-only",
+            base_sha,
+            "--",
+            ".",
+            ":!AGENTS.md",
+            ":!README.md",
+            ":!docs",
+        ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -473,7 +483,8 @@ def evaluate_prune_rule(pooled: dict[str, dict], rule: dict) -> dict:
     a_vs_w_lat_ratio = round(pooled["A"]["median_latency_s"] / max(pooled[winner]["median_latency_s"], 0.01), 2)
     keep_a = (
         a_vs_w_gain >= min_gain
-        and pooled["A"]["timeout_rate"] <= pooled[winner]["timeout_rate"] + float(rule["max_timeout_regression_a_vs_winner"])
+        and pooled["A"]["timeout_rate"]
+        <= pooled[winner]["timeout_rate"] + float(rule["max_timeout_regression_a_vs_winner"])
         and a_vs_w_lat_ratio <= max_lat_ratio
     )
     final_winner = "A" if keep_a else winner

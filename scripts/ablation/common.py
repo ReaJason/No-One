@@ -1,21 +1,19 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
+from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
 PROTOCOL_PATH = SCRIPT_DIR / "protocol.json"
 PROBES_DIR = SCRIPT_DIR / "probes"
 RUNS_ROOT_ENV = "NOONE_ABLATION_RUNS_ROOT"
-DEFAULT_RUNS_ROOT = Path(
-    os.environ.get(RUNS_ROOT_ENV) or (Path(tempfile.gettempdir()) / "noone-ablation-runs")
-)
+DEFAULT_RUNS_ROOT = Path(os.environ.get(RUNS_ROOT_ENV) or (Path(tempfile.gettempdir()) / "noone-ablation-runs"))
 
 GIT_SHORT_TIMEOUT_SECONDS = 60
 GIT_DIFF_TIMEOUT_SECONDS = 120
@@ -71,7 +69,7 @@ def atomic_write_json(path: Path, value: object, *, ensure_ascii: bool = False) 
 def run_command(
     cmd: list[str],
     *,
-    timeout: int | float,
+    timeout: float,
     cwd: Path | str | None = None,
     env: Mapping[str, str] | None = None,
     stdout=None,

@@ -4,12 +4,12 @@ import importlib.util
 import io
 import json
 import os
-from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 import zipfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE_PATH = ROOT / "scripts" / "javagen_distribution.py"
@@ -32,8 +32,7 @@ def write_json(path, value):
 
 def snapshot(directory):
     return {
-        str(path.relative_to(directory)): path.read_bytes()
-        for path in sorted(directory.rglob("*")) if path.is_file()
+        str(path.relative_to(directory)): path.read_bytes() for path in sorted(directory.rglob("*")) if path.is_file()
     }
 
 
@@ -64,11 +63,17 @@ class DistributionTest(unittest.TestCase):
                 archive.writestr("payload.bin", data)
             coord = f"{group}:{name}:{version}"
             ref = f"pkg:maven/{group}/{name}@{version}?type=jar"
-            self.components.append({
-                "type": "library", "bom-ref": ref, "group": group, "name": name,
-                "version": version, "purl": ref,
-                "hashes": [{"alg": "SHA-256", "content": hashlib.sha256(jar.read_bytes()).hexdigest()}],
-            })
+            self.components.append(
+                {
+                    "type": "library",
+                    "bom-ref": ref,
+                    "group": group,
+                    "name": name,
+                    "version": version,
+                    "purl": ref,
+                    "hashes": [{"alg": "SHA-256", "content": hashlib.sha256(jar.read_bytes()).hexdigest()}],
+                }
+            )
             self.lock_lines.append(f"{coord}=runtimeClasspath")
             pom_dir = self.cache / "caches" / "modules-2" / "files-2.1" / group / name / version / "pom-hash"
             pom_dir.mkdir(parents=True)
@@ -78,10 +83,16 @@ class DistributionTest(unittest.TestCase):
                 encoding="utf-8",
             )
         bom_ref = "pkg:maven/io.github.test/aggregate-bom@1.0.0?type=pom"
-        self.components.append({
-            "type": "library", "bom-ref": bom_ref, "group": "io.github.test",
-            "name": "aggregate-bom", "version": "1.0.0", "purl": bom_ref,
-        })
+        self.components.append(
+            {
+                "type": "library",
+                "bom-ref": bom_ref,
+                "group": "io.github.test",
+                "name": "aggregate-bom",
+                "version": "1.0.0",
+                "purl": bom_ref,
+            }
+        )
         self.lock_lines.append("io.github.test:aggregate-bom:1.0.0=runtimeClasspath")
         (self.root / "javagen-cli" / "gradle.lockfile").write_text(
             "\n".join(sorted(self.lock_lines)) + "\nempty=\n", encoding="utf-8"
@@ -94,14 +105,19 @@ class DistributionTest(unittest.TestCase):
         self.temp.cleanup()
 
     def write_sbom(self):
-        write_json(self.root / "javagen-cli" / "build" / "reports" / "sbom.json", {
-            "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
-            "metadata": {
-                "timestamp": "2026-12-11T12:00:00Z",
-                "component": {"type": "application", "name": "javagen-cli"},
+        write_json(
+            self.root / "javagen-cli" / "build" / "reports" / "sbom.json",
+            {
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.6",
+                "version": 1,
+                "metadata": {
+                    "timestamp": "2026-12-11T12:00:00Z",
+                    "component": {"type": "application", "name": "javagen-cli"},
+                },
+                "components": self.components,
             },
-            "components": self.components,
-        })
+        )
 
     def write_verification_metadata(self):
         root = ET.Element("verification-metadata")
@@ -109,10 +125,15 @@ class DistributionTest(unittest.TestCase):
         for component in self.components:
             if not component.get("hashes"):
                 continue
-            node = ET.SubElement(components, "component", {
-                "group": component["group"], "name": component["name"],
-                "version": component["version"],
-            })
+            node = ET.SubElement(
+                components,
+                "component",
+                {
+                    "group": component["group"],
+                    "name": component["name"],
+                    "version": component["version"],
+                },
+            )
             filename = f"{component['name']}-{component['version']}.jar"
             artifact = ET.SubElement(node, "artifact", {"name": filename})
             ET.SubElement(artifact, "sha256", {"value": component["hashes"][0]["content"]})
@@ -150,7 +171,7 @@ class DistributionTest(unittest.TestCase):
         self.assertTrue(all(set(item) == javagen.INVENTORY_FIELDS for item in manifest["license_inventory"]))
         self.assertNotIn("timestamp", json.loads((staging / "sbom.json").read_text())["metadata"])
         command = f'source "{ROOT}/scripts/lib/packaging.sh"; verify_javagen_payload "{staging}"'
-        result = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
+        result = subprocess.run(["bash", "-c", command], check=False, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_legacy_fields_fail(self):
@@ -164,7 +185,7 @@ class DistributionTest(unittest.TestCase):
     def test_tampered_missing_and_extra_jars_fail(self):
         for operation in ("tamper", "missing", "extra"):
             staging = self.prepare(operation)
-            jar = sorted((staging / "lib").glob("*.jar"))[0]
+            jar = min((staging / "lib").glob("*.jar"))
             if operation == "tamper":
                 jar.write_bytes(jar.read_bytes() + b"tampered")
             elif operation == "missing":
@@ -227,13 +248,16 @@ class DistributionTest(unittest.TestCase):
             self.assert_invalid(staging)
 
     def test_bom_aggregate_cannot_impersonate_jar(self):
-        jar = sorted(self.lib.glob("*.jar"))[0]
+        jar = min(self.lib.glob("*.jar"))
         jar.unlink()
         lock_path = self.root / "javagen-cli" / "gradle.lockfile"
         coord = next(line for line in self.lock_lines if jar.name.startswith(line.split(":")[1] + "-"))
         lock_path.write_text(lock_path.read_text().replace(coord + "\n", ""))
         for component in self.components:
-            if component.get("hashes") and javagen.expected_filename(javagen.component_coordinates(component)) == jar.name:
+            if (
+                component.get("hashes")
+                and javagen.expected_filename(javagen.component_coordinates(component)) == jar.name
+            ):
                 component["bom-ref"] = component["purl"] = component["purl"].replace("type=jar", "type=pom")
                 component.pop("hashes")
         self.write_sbom()
@@ -273,7 +297,7 @@ class DistributionTest(unittest.TestCase):
         self.assertNotIn("class-obf GPL", script)
         self.assertNotIn("javagen-dist/manifest.json", script)
         self.assertNotIn("NOONE_JAVAGEN_LICENSE_APPROVED", script)
-        self.assertIn("javagen_distribution.py\" publish", script)
+        self.assertIn('javagen_distribution.py" publish', script)
 
     def test_check_fresh_detects_missing_connector_source_and_staged_drift(self):
         main_src = self.root / "javagen-cli" / "src" / "main" / "java" / "Main.java"
@@ -291,7 +315,9 @@ class DistributionTest(unittest.TestCase):
 
         cli_result = subprocess.run(
             ["python3", "-I", str(MODULE_PATH), "check-fresh", str(self.root), str(destination)],
-            capture_output=True, text=True,
+            check=False,
+            capture_output=True,
+            text=True,
         )
         self.assertEqual(cli_result.returncode, 0, cli_result.stderr)
         self.assertIn("fresh", cli_result.stdout)
@@ -339,7 +365,15 @@ class DistributionTest(unittest.TestCase):
     def test_corrupt_pom_emits_stderr_warning_and_legal_writes_leave_no_temp_files(self):
         group, name, version = COORDINATES[0]
         pom_path = (
-            self.cache / "caches" / "modules-2" / "files-2.1" / group / name / version / "pom-hash" / f"{name}-{version}.pom"
+            self.cache
+            / "caches"
+            / "modules-2"
+            / "files-2.1"
+            / group
+            / name
+            / version
+            / "pom-hash"
+            / f"{name}-{version}.pom"
         )
         pom_path.write_text("<project><licenses><unclosed>", encoding="utf-8")
 

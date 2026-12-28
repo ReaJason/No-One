@@ -17,17 +17,17 @@ if _SCRIPT_DIR not in sys.path:
 
 from lab_manifest import (
     DOTNET_PUBLISH_TIMEOUT_SECONDS,
-    HOSTING_BUNDLE_URL,
-    HOSTING_BUNDLE_VERSION,
     HOST_PROJECT,
     HOST_PUBLISH_DIR,
     HOST_ZIP,
+    HOSTING_BUNDLE_URL,
+    HOSTING_BUNDLE_VERSION,
     LOCAL_HOSTING_BUNDLE,
     LOCAL_UPLOADS_DIR,
-    LabError,
-    REMOTE_HOSTING_BUNDLE,
     REMOTE_HOST_DIR,
+    REMOTE_HOSTING_BUNDLE,
     REPO_ROOT,
+    LabError,
     normalize_output,
     parse_marked_json,
     ps_quote,
@@ -110,7 +110,7 @@ def provision_one(lab: RemoteLab, host: str, bundle_path: Path | None, skip_host
         result = parse_marked_json(stdout)
         ok = bool(result.get("ok")) and not result.get("fatal_errors")
         return {"host": host, "ok": ok, "result": result, "log": str(log_path)}
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         log_path = write_log(f"{host}-provision-error.log", str(exc) + "\n")
         return {"host": host, "ok": False, "error": str(exc), "log": str(log_path)}
 
@@ -141,6 +141,7 @@ def build_host_payload(timeout: int = DOTNET_PUBLISH_TIMEOUT_SECONDS) -> None:
     try:
         proc = subprocess.run(
             command,
+            check=False,
             capture_output=True,
             text=True,
             env=env,
@@ -165,9 +166,7 @@ def build_host_payload(timeout: int = DOTNET_PUBLISH_TIMEOUT_SECONDS) -> None:
         raise LabError("published IIS host is missing required files: " + ", ".join(missing))
 
     HOST_ZIP.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        dir=HOST_ZIP.parent, prefix=HOST_ZIP.name + ".", delete=False
-    ) as tmp_handle:
+    with tempfile.NamedTemporaryFile(dir=HOST_ZIP.parent, prefix=HOST_ZIP.name + ".", delete=False) as tmp_handle:
         tmp_zip = Path(tmp_handle.name)
     try:
         with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -283,6 +282,7 @@ def direct_http_get(url: str, timeout: float = 5.0) -> tuple[int, str]:
         ]
         proc = subprocess.run(
             command,
+            check=False,
             capture_output=True,
             text=True,
             errors="replace",
@@ -310,7 +310,7 @@ def wait_business_ready(url: str, timeout: float = 45.0) -> str:
             if status == 200 and "business_ok" in body:
                 return body
             last_error = f"status={status} body={body[:500]}"
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             last_error = str(exc)
         time.sleep(1)
     raise LabError(f"business endpoint {url} did not become ready: {last_error}")
@@ -390,7 +390,7 @@ def _create_single_site(lab: RemoteLab, host: str, host_result: dict, spec: dict
         wait_business_ready(site_entry["business_url"])
         site_entry["ready"] = True
         return site_entry, None
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         site_entry["error"] = str(exc)
         return site_entry, f"{spec['name']}: {exc}"
 
@@ -421,7 +421,7 @@ def prepare_one_host(lab: RemoteLab, entry: dict, host_zip_ready: bool) -> dict:
 
     try:
         _deploy_aspnet_host(lab, host, specs, host_zip_ready)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         outcome["ok"] = False
         outcome["errors"].append(str(exc))
         return outcome

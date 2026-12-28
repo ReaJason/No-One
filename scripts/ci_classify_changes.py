@@ -4,9 +4,9 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
 import json
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 GO_MATRIX_LINUX = [
@@ -346,15 +346,9 @@ def classify_test(
             "e2e_projects": fmt_json([]),
         }
 
-    desktop_cross_os = all_code or any(
-        matches_any(p, DESKTOP_CROSS_OS_PREFIXES, DESKTOP_CROSS_OS_EXACT) for p in paths
-    )
-    webkit_needed = all_code or any(
-        matches_any(p, WEBKIT_E2E_PREFIXES, WEBKIT_E2E_EXACT) for p in paths
-    )
-    javagen = all_code or any(
-        matches_any(p, JAVAGEN_PREFIXES, JAVAGEN_EXACT) for p in paths
-    )
+    desktop_cross_os = all_code or any(matches_any(p, DESKTOP_CROSS_OS_PREFIXES, DESKTOP_CROSS_OS_EXACT) for p in paths)
+    webkit_needed = all_code or any(matches_any(p, WEBKIT_E2E_PREFIXES, WEBKIT_E2E_EXACT) for p in paths)
+    javagen = all_code or any(matches_any(p, JAVAGEN_PREFIXES, JAVAGEN_EXACT) for p in paths)
     xorg_screenshot = all_code or any(
         matches_any(p, XORG_SCREENSHOT_PREFIXES, XORG_SCREENSHOT_EXACT)
         or (p.startswith("plugins/") and ("DesktopScreenshot" in p or "desktop_screenshot" in p))
@@ -404,9 +398,7 @@ def _filter_interop_paths(paths: list[str]) -> list[str]:
     return [
         p
         for p in paths
-        if not is_doc_only_path(p)
-        and not p.startswith("frontend/")
-        and not is_headless_only_e2e_path(p)
+        if not is_doc_only_path(p) and not p.startswith("frontend/") and not is_headless_only_e2e_path(p)
     ]
 
 
@@ -416,10 +408,7 @@ def _matches_language_matrix(
     exact: set[str] | None = None,
 ) -> bool:
     extra_exact = exact or set()
-    return any(
-        p in SHARED_MATRIX_HELPERS or p in extra_exact or p.startswith(prefixes)
-        for p in paths
-    )
+    return any(p in SHARED_MATRIX_HELPERS or p in extra_exact or p.startswith(prefixes) for p in paths)
 
 
 def _matches_db_matrix(paths: list[str], all_code: bool) -> bool:
@@ -431,10 +420,7 @@ def _matches_db_matrix(paths: list[str], all_code: bool) -> bool:
 
 
 def _matches_nginx_matrix(paths: list[str], all_code: bool) -> bool:
-    return all_code or any(
-        matches_any(p, NGINX_MATRIX_PREFIXES, INTEROP_WORKFLOW_EXACT)
-        for p in paths
-    )
+    return all_code or any(matches_any(p, NGINX_MATRIX_PREFIXES, INTEROP_WORKFLOW_EXACT) for p in paths)
 
 
 def _matches_interop_core(paths: list[str], all_code: bool) -> bool:
@@ -451,9 +437,7 @@ def classify_interop_lab(
     options: InteropLabOptions | None = None,
 ) -> dict[str, str]:
     opts = options or InteropLabOptions()
-    full_mode = event_name == "schedule" or (
-        event_name == "workflow_dispatch" and opts.run_all_matrices
-    )
+    full_mode = event_name == "schedule" or (event_name == "workflow_dispatch" and opts.run_all_matrices)
     if full_mode:
         return _interop_output(
             core=True,
@@ -496,9 +480,7 @@ def classify_interop_lab(
         nginx_matrix=_matches_nginx_matrix(relevant, all_code),
         java_matrix=_matches_language_matrix(relevant, JAVA_MATRIX_PREFIXES),
         node_matrix=_matches_language_matrix(relevant, NODE_MATRIX_PREFIXES),
-        dotnet_matrix=_matches_language_matrix(
-            relevant, DOTNET_MATRIX_PREFIXES, DOTNET_MATRIX_EXACT
-        ),
+        dotnet_matrix=_matches_language_matrix(relevant, DOTNET_MATRIX_PREFIXES, DOTNET_MATRIX_EXACT),
         php_matrix=_matches_language_matrix(relevant, PHP_MATRIX_PREFIXES),
     )
 
@@ -550,7 +532,9 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     lines = [f"{k}={v}" for k, v in outputs.items()]
-    print(f"CI classification ({args.workflow}, event={args.event_name}, paths={len(paths)}, all_code={args.all_code}):")
+    print(
+        f"CI classification ({args.workflow}, event={args.event_name}, paths={len(paths)}, all_code={args.all_code}):"
+    )
     for line in lines:
         print(f"  {line}")
 

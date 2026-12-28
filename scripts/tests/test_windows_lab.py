@@ -1,10 +1,9 @@
-import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WINDOWS_LAB_DIR = REPO_ROOT / "scripts" / "windows-lab"
@@ -12,9 +11,10 @@ if str(WINDOWS_LAB_DIR) not in sys.path:
     sys.path.insert(0, str(WINDOWS_LAB_DIR))
 
 import host_prepare
-import lab as lab_cli
 import lab_manifest
 import ssh_transport
+
+import lab as lab_cli
 
 
 class TestWindowsLab(unittest.TestCase):
@@ -190,8 +190,12 @@ class TestWindowsLab(unittest.TestCase):
 
     def test_parse_go_timeout_seconds_and_timeout_constants(self):
         self.assertGreater(lab_manifest.DOTNET_PUBLISH_TIMEOUT_SECONDS, 0)
-        self.assertEqual(lab_manifest.parse_go_timeout_seconds("45m"), 45 * 60 + lab_manifest.GO_TEST_TIMEOUT_GRACE_SECONDS)
-        self.assertEqual(lab_manifest.parse_go_timeout_seconds("1h30m"), 90 * 60 + lab_manifest.GO_TEST_TIMEOUT_GRACE_SECONDS)
+        self.assertEqual(
+            lab_manifest.parse_go_timeout_seconds("45m"), 45 * 60 + lab_manifest.GO_TEST_TIMEOUT_GRACE_SECONDS
+        )
+        self.assertEqual(
+            lab_manifest.parse_go_timeout_seconds("1h30m"), 90 * 60 + lab_manifest.GO_TEST_TIMEOUT_GRACE_SECONDS
+        )
         self.assertEqual(lab_manifest.parse_go_timeout_seconds("90s"), 90 + lab_manifest.GO_TEST_TIMEOUT_GRACE_SECONDS)
         self.assertEqual(lab_manifest.parse_go_timeout_seconds("0"), lab_manifest.DEFAULT_GO_TEST_TIMEOUT_SECONDS)
         self.assertEqual(lab_manifest.parse_go_timeout_seconds("invalid"), lab_manifest.DEFAULT_GO_TEST_TIMEOUT_SECONDS)
@@ -229,6 +233,7 @@ class TestWindowsLab(unittest.TestCase):
 
         proc = subprocess.run(
             [sys.executable, str(WINDOWS_LAB_DIR / "lab.py"), "--help"],
+            check=False,
             capture_output=True,
             text=True,
             timeout=30,

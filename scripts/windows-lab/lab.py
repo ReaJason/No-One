@@ -34,22 +34,20 @@ from host_prepare import (
 from lab_manifest import (
     DEFAULT_GO_TEST_TIMEOUT_SECONDS,
     DOTNET_PUBLISH_TIMEOUT_SECONDS,
-    HOSTING_BUNDLE_URL,
-    HOSTING_BUNDLE_VERSION,
     HOST_PROJECT,
     HOST_PUBLISH_DIR,
     HOST_ZIP,
+    HOSTING_BUNDLE_URL,
+    HOSTING_BUNDLE_VERSION,
     KNOWN_HOSTS_PATH,
     LOCAL_HOSTING_BUNDLE,
     LOCAL_UPLOADS_DIR,
     LOGS_DIR,
-    LabConfig,
-    LabError,
     MANIFEST_PATH,
     PREPARE_REPORT_PATH,
     PROVISION_REPORT_PATH,
-    REMOTE_HOSTING_BUNDLE,
     REMOTE_HOST_DIR,
+    REMOTE_HOSTING_BUNDLE,
     REMOTE_ROOT,
     REMOTE_SCRIPTS,
     REMOTE_UPLOADS,
@@ -59,6 +57,8 @@ from lab_manifest import (
     SCRIPT_DIR,
     STATE_DIR,
     UPLOAD_HASH_PREFIX,
+    LabConfig,
+    LabError,
     atomic_write_text,
     default_results_path,
     ensure_state_dirs,
@@ -99,8 +99,6 @@ __all__ = [
     "LOCAL_HOSTING_BUNDLE",
     "LOCAL_UPLOADS_DIR",
     "LOGS_DIR",
-    "LabConfig",
-    "LabError",
     "MANIFEST_PATH",
     "PREPARE_REPORT_PATH",
     "PROVISION_REPORT_PATH",
@@ -112,10 +110,12 @@ __all__ = [
     "REPO_ROOT",
     "RESULT_BEGIN",
     "RESULT_END",
-    "RemoteLab",
     "SCRIPT_DIR",
     "STATE_DIR",
     "UPLOAD_HASH_PREFIX",
+    "LabConfig",
+    "LabError",
+    "RemoteLab",
     "allocate_loopback_port",
     "atomic_write_text",
     "build_host_payload",
@@ -174,28 +174,24 @@ def cmd_provision(args) -> int:
         print(f"[provision] hosting bundle: {bundle_path}")
 
     print(f"[provision] starting {len(hosts)} host(s)")
-    with RemoteLab(config) as lab:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(hosts))) as pool:
-            futures = {
-                pool.submit(provision_one, lab, host, bundle_path, args.skip_hosting_bundle): host
-                for host in hosts
-            }
-            results = []
-            for future in concurrent.futures.as_completed(futures):
-                entry = future.result()
-                results.append(entry)
-                if entry.get("ok"):
-                    result = entry.get("result", {})
-                    print(
-                        f"[provision] {entry['host']}: ok "
-                        f"os_build={result.get('os_build')} "
-                        f"iis={result.get('iis_version')} "
-                        f"netfx3={result.get('netfx3_state')} "
-                        f"netfx4={result.get('netfx4_version')} "
-                        f"ancm_v2={result.get('ancm_v2_installed')}"
-                    )
-                else:
-                    print(f"[provision] {entry['host']}: failed: {entry.get('error', 'see result')}")
+    with RemoteLab(config) as lab, concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(hosts))) as pool:
+        futures = {pool.submit(provision_one, lab, host, bundle_path, args.skip_hosting_bundle): host for host in hosts}
+        results = []
+        for future in concurrent.futures.as_completed(futures):
+            entry = future.result()
+            results.append(entry)
+            if entry.get("ok"):
+                result = entry.get("result", {})
+                print(
+                    f"[provision] {entry['host']}: ok "
+                    f"os_build={result.get('os_build')} "
+                    f"iis={result.get('iis_version')} "
+                    f"netfx3={result.get('netfx3_state')} "
+                    f"netfx4={result.get('netfx4_version')} "
+                    f"ancm_v2={result.get('ancm_v2_installed')}"
+                )
+            else:
+                print(f"[provision] {entry['host']}: failed: {entry.get('error', 'see result')}")
 
     results.sort(key=lambda item: item["host"])
     write_json(PROVISION_REPORT_PATH, {"hosts": results})
@@ -234,22 +230,23 @@ def cmd_prepare(args) -> int:
     print(f"[prepare] host package: {HOST_ZIP}")
 
     outcomes = []
-    with RemoteLab(config) as lab:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(selected_entries))) as pool:
-            futures = [pool.submit(prepare_one_host, lab, entry, True) for entry in selected_entries]
-            for future in concurrent.futures.as_completed(futures):
-                outcome = future.result()
-                outcomes.append(outcome)
-                ready = [site for site in outcome.get("sites", []) if site.get("ready")]
-                failed = [site for site in outcome.get("sites", []) if not site.get("ready")]
-                print(
-                    f"[prepare] {outcome['host']}: ready={len(ready)} "
-                    f"failed={len(failed)} unavailable={len(outcome.get('unavailable', []))}"
-                )
-                for site in ready:
-                    print(f"[prepare]   {site['id']} {site['business_url']}")
-                for site in failed:
-                    print(f"[prepare]   failed {site['id']}: {site.get('error', 'unknown')}")
+    with RemoteLab(config) as lab, concurrent.futures.ThreadPoolExecutor(
+        max_workers=min(4, len(selected_entries))
+    ) as pool:
+        futures = [pool.submit(prepare_one_host, lab, entry, True) for entry in selected_entries]
+        for future in concurrent.futures.as_completed(futures):
+            outcome = future.result()
+            outcomes.append(outcome)
+            ready = [site for site in outcome.get("sites", []) if site.get("ready")]
+            failed = [site for site in outcome.get("sites", []) if not site.get("ready")]
+            print(
+                f"[prepare] {outcome['host']}: ready={len(ready)} "
+                f"failed={len(failed)} unavailable={len(outcome.get('unavailable', []))}"
+            )
+            for site in ready:
+                print(f"[prepare]   {site['id']} {site['business_url']}")
+            for site in failed:
+                print(f"[prepare]   failed {site['id']}: {site.get('error', 'unknown')}")
 
     outcomes.sort(key=lambda item: item["host"])
     manifest = build_manifest_from_outcomes(outcomes)
@@ -347,7 +344,7 @@ def cmd_control(args) -> int:
 
 def _run_go_test(command: list[str], env: dict[str, str], timeout_seconds: int) -> int:
     try:
-        proc = subprocess.run(command, env=env, cwd=str(REPO_ROOT), timeout=timeout_seconds)
+        proc = subprocess.run(command, check=False, env=env, cwd=str(REPO_ROOT), timeout=timeout_seconds)
     except subprocess.TimeoutExpired as exc:
         raise LabError(f"go test timed out after {timeout_seconds}s") from exc
     return proc.returncode
@@ -412,7 +409,9 @@ def build_parser() -> argparse.ArgumentParser:
     provision = subparsers.add_parser("provision", help="install IIS, NetFx3, and ASP.NET Core Hosting Bundle")
     provision.add_argument("--host", action="append", help="limit provisioning to a configured host")
     provision.add_argument("--bundle", help="use a local ASP.NET Core Hosting Bundle executable")
-    provision.add_argument("--skip-hosting-bundle", action="store_true", help="skip ASP.NET Core Hosting Bundle installation")
+    provision.add_argument(
+        "--skip-hosting-bundle", action="store_true", help="skip ASP.NET Core Hosting Bundle installation"
+    )
     provision.set_defaults(func=cmd_provision)
 
     prepare = subparsers.add_parser("prepare", help="publish host and create IIS sites")

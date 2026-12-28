@@ -18,9 +18,7 @@ PROVISION_REPORT_PATH = STATE_DIR / "provision-report.json"
 PREPARE_REPORT_PATH = STATE_DIR / "prepare-report.json"
 KNOWN_HOSTS_PATH = STATE_DIR / "known_hosts"
 SCRIPT_DIR = REPO_ROOT / "scripts" / "windows-lab"
-HOST_PROJECT = (
-    REPO_ROOT / "tests" / "integration" / "testdata" / "windows_iis_host" / "NoOneIISPrivHost.csproj"
-)
+HOST_PROJECT = REPO_ROOT / "tests" / "integration" / "testdata" / "windows_iis_host" / "NoOneIISPrivHost.csproj"
 HOSTING_BUNDLE_VERSION = "8.0.34"
 HOSTING_BUNDLE_URL = (
     "https://builds.dotnet.microsoft.com/dotnet/aspnetcore/Runtime/"

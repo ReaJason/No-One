@@ -1,0 +1,41 @@
+target-version = "py38"
+line-length = 120
+include = ["scripts/**/*.py"]
+
+[lint]
+select = [
+    "E",
+    "F",
+    "W",
+    "I",
+    "B",
+    "UP",
+    "SIM",
+    "PLW",
+    "BLE",
+    "TRY",
+    "FURB",
+    "PYI",
+    "RUF",
+]
+ignore = [
+    # Line length is enforced by `ruff format`.
+    "E501",
+    # Allow descriptive inline exception messages and direct try/return flows.
+    "TRY003",
+    "TRY300",
+    "TRY301",
+    # Allow explicit list/tuple concatenation where clearer than unpacking.
+    "RUF005",
+]
+
+[lint.per-file-ignores]
+# Standalone CLI/test scripts adjust sys.path before importing sibling modules.
+"scripts/ablation/*.py" = ["E402"]
+"scripts/tests/*.py" = ["E402"]
+"scripts/windows-lab/*.py" = ["E402"]
+
+[format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 import secrets
 import socket
@@ -11,6 +10,7 @@ import sys
 import tempfile
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
@@ -19,11 +19,11 @@ if _SCRIPT_DIR not in sys.path:
 
 from lab_manifest import (
     KNOWN_HOSTS_PATH,
-    LabConfig,
-    LabError,
     REPO_ROOT,
     SCRIPT_DIR,
     UPLOAD_HASH_PREFIX,
+    LabConfig,
+    LabError,
     atomic_write_text,
     ensure_state_dirs,
     normalize_output,
@@ -112,14 +112,10 @@ class RemoteLab:
         wrapper = (
             "$ErrorActionPreference='Stop'\n"
             "$ProgressPreference='SilentlyContinue'\n"
-            "[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)\n"
-            + script
+            "[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)\n" + script
         )
         encoded = base64.b64encode(wrapper.encode("utf-16le")).decode("ascii")
-        remote_command = (
-            "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass "
-            f"-EncodedCommand {encoded}"
-        )
+        remote_command = f"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}"
         command = self._ssh_command(host, remote_command, extra_ssh_args=extra_ssh_args)
         run_kwargs = {
             "capture_output": True,
@@ -134,7 +130,7 @@ class RemoteLab:
         else:
             run_kwargs["input"] = input_text
         try:
-            proc = subprocess.run(command, **run_kwargs)
+            proc = subprocess.run(command, check=False, **run_kwargs)
         except subprocess.TimeoutExpired as exc:
             raise LabError(f"SSH command timed out after {timeout}s on {host}") from exc
         stdout = normalize_output(proc.stdout or "")
@@ -179,9 +175,7 @@ class RemoteLab:
         server_thread.start()
         stdout = ""
         try:
-            stdout = self._download_over_reverse_tunnel(
-                host, destination, token, server.server_port, timeout=timeout
-            )
+            stdout = self._download_over_reverse_tunnel(host, destination, token, server.server_port, timeout=timeout)
         finally:
             server.shutdown()
             server.server_close()

@@ -1,11 +1,10 @@
 import contextlib
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
-
+from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "with_lab_lock.py"
 

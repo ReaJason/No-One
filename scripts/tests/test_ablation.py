@@ -1,11 +1,11 @@
 import contextlib
 import io
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ABLATION_DIR = REPO_ROOT / "scripts" / "ablation"
@@ -137,7 +137,9 @@ class TestAblation(unittest.TestCase):
                         "state": "DONE",
                         "step_index": 2,
                         "tool_name": "run_command",
-                        "tool_info": {"parameters": {"CommandLine": "cat docs/out-scope.md && echo .worktrees/agent-docs-audit"}},
+                        "tool_info": {
+                            "parameters": {"CommandLine": "cat docs/out-scope.md && echo .worktrees/agent-docs-audit"}
+                        },
                     },
                 }
             ),
@@ -211,7 +213,9 @@ class TestAblation(unittest.TestCase):
             [
                 "{broken go test json",
                 json.dumps({"Test": "TestAblationTask2ContractInspection/sub_a", "Action": "pass"}),
-                json.dumps({"Test": "TestAblationTask2ContractInspection/sub_b", "Action": "output", "Output": "FAIL: boom\n"}),
+                json.dumps(
+                    {"Test": "TestAblationTask2ContractInspection/sub_b", "Action": "output", "Output": "FAIL: boom\n"}
+                ),
                 json.dumps({"Test": "TestAblationTask2ContractInspection/sub_b", "Action": "fail"}),
             ]
         )
@@ -240,7 +244,7 @@ class TestAblation(unittest.TestCase):
         self.assertNotIn("/Users/someone", scrubbed)
         self.assertNotIn("/home/dev", scrubbed)
 
-        self.assertEqual(grade_ablation.strip_json_fences("```json\n{\"a\": 1}\n```"), '{"a": 1}')
+        self.assertEqual(grade_ablation.strip_json_fences('```json\n{"a": 1}\n```'), '{"a": 1}')
 
         pooled = {
             "A": {"median_total": 90.0, "median_latency_s": 100.0, "timeout_rate": 0.0},

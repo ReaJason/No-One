@@ -2,7 +2,6 @@
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import sys
@@ -10,6 +9,7 @@ import tempfile
 import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
+from pathlib import Path
 
 SCHEMA = "noone.javagen.v1"
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -21,10 +21,26 @@ REQUIRED = (
     "memshell-party-server-struts2-3.0.0.jar",
 )
 SPDX_LICENSES = {
-    "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "CDDL-1.0", "CDDL-1.1",
-    "EPL-1.0", "EPL-2.0", "GPL-2.0-only", "GPL-2.0-or-later", "GPL-3.0-only",
-    "GPL-3.0-or-later", "LGPL-2.1-only", "LGPL-2.1-or-later", "LGPL-3.0-only",
-    "LGPL-3.0-or-later", "MIT", "MPL-2.0", "UPL-1.0", "W3C", "Zlib",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CDDL-1.0",
+    "CDDL-1.1",
+    "EPL-1.0",
+    "EPL-2.0",
+    "GPL-2.0-only",
+    "GPL-2.0-or-later",
+    "GPL-3.0-only",
+    "GPL-3.0-or-later",
+    "LGPL-2.1-only",
+    "LGPL-2.1-or-later",
+    "LGPL-3.0-only",
+    "LGPL-3.0-or-later",
+    "MIT",
+    "MPL-2.0",
+    "UPL-1.0",
+    "W3C",
+    "Zlib",
 }
 SPDX_ALIASES = {
     "apache license 2.0": "Apache-2.0",
@@ -35,7 +51,12 @@ SPDX_ALIASES = {
     "the apache software license, version 2.0": "Apache-2.0",
 }
 INVENTORY_FIELDS = {
-    "file", "sha256", "coordinates", "bom_ref", "license", "license_texts",
+    "file",
+    "sha256",
+    "coordinates",
+    "bom_ref",
+    "license",
+    "license_texts",
     "evidence_sources",
 }
 
@@ -59,7 +80,10 @@ def load_json(path):
 def atomic_bytes(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
-        mode="wb", dir=path.parent, prefix=path.name + ".", delete=False,
+        mode="wb",
+        dir=path.parent,
+        prefix=path.name + ".",
+        delete=False,
     ) as f:
         tmp = Path(f.name)
         try:
@@ -75,8 +99,12 @@ def atomic_bytes(path, data):
 def atomic_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", newline="\n", dir=path.parent,
-        prefix=path.name + ".", delete=False,
+        mode="w",
+        encoding="utf-8",
+        newline="\n",
+        dir=path.parent,
+        prefix=path.name + ".",
+        delete=False,
     ) as f:
         tmp = Path(f.name)
         try:
@@ -112,15 +140,13 @@ def component_coordinates(component):
 
 def component_purl(component):
     ref = component.get("bom-ref")
-    if not isinstance(ref, str):
+    if not isinstance(ref, str) or not ref:
         raise ValueError("SBOM component has no bom-ref")
     match = PURL.fullmatch(ref)
     if not match:
         raise ValueError(f"invalid Maven bom-ref: {ref}")
     group, name, version, query = match.groups()
-    coord = coordinates(
-        urllib.parse.unquote(group), urllib.parse.unquote(name), urllib.parse.unquote(version)
-    )
+    coord = coordinates(urllib.parse.unquote(group), urllib.parse.unquote(name), urllib.parse.unquote(version))
     if coord != component_coordinates(component) or component.get("purl") != ref:
         raise ValueError(f"SBOM bom-ref and coordinates differ: {coord}")
     params = urllib.parse.parse_qs(query or "", keep_blank_values=True)
@@ -135,15 +161,13 @@ def canonical_sbom(path):
         raise ValueError("expected SBOM version 1")
     metadata = value.get("metadata")
     if not isinstance(metadata, dict):
-        raise ValueError("SBOM metadata is missing")
+        raise ValueError("SBOM metadata is missing")  # noqa: TRY004
     metadata.pop("timestamp", None)
     if not isinstance(value.get("components"), list) or not all(
         isinstance(component, dict) for component in value["components"]
     ):
         raise ValueError("SBOM components must be a list of objects")
-    value["components"] = sorted(
-        value["components"], key=lambda c: c.get("bom-ref", "")
-    )
+    value["components"] = sorted(value["components"], key=lambda c: c.get("bom-ref", ""))
     return value
 
 
@@ -223,9 +247,7 @@ def read_lockfile(root):
 
 def check_lockfile(sbom, root):
     _, by_ref, _ = sbom_components(sbom)
-    sbom_coords = {
-        component_coordinates(component) for component in sbom.get("components", [])
-    }
+    sbom_coords = {component_coordinates(component) for component in sbom.get("components", [])}
     lock_coords = read_lockfile(root)
     if sbom_coords != lock_coords:
         raise ValueError("Gradle lockfile and SBOM coordinates differ")
@@ -282,12 +304,14 @@ def pom_metadata(root, coord, cache=None):
             if not license_name:
                 continue
             normalized = SPDX_ALIASES.get(license_name.lower(), license_name)
-            declarations.append({
-                "name": license_name,
-                "spdx": normalized if normalized in SPDX_LICENSES else "unverified",
-                "source": f"gradle-cache-pom:{group}/{name}/{version}/{pom.name}",
-                "source_sha256": sha256(pom),
-            })
+            declarations.append(
+                {
+                    "name": license_name,
+                    "spdx": normalized if normalized in SPDX_LICENSES else "unverified",
+                    "source": f"gradle-cache-pom:{group}/{name}/{version}/{pom.name}",
+                    "source_sha256": sha256(pom),
+                }
+            )
     spdx = sorted({item["spdx"] for item in declarations})
     license_id = spdx[0] if len(spdx) == 1 and spdx[0] != "unverified" else "unverified"
     return declarations, license_id
@@ -318,10 +342,7 @@ def check_gradle_verification(root, sbom, locks):
         if packaging == "jar":
             expected[expected_filename(coord)] = (coord, locks[expected_filename(coord)])
     missing = set(expected) - set(artifacts)
-    mismatched = {
-        name for name in set(expected) & set(artifacts)
-        if expected[name] != artifacts[name]
-    }
+    mismatched = {name for name in set(expected) & set(artifacts) if expected[name] != artifacts[name]}
     if missing or mismatched:
         raise ValueError("Gradle dependency verification and runtime JARs differ")
     return artifacts
@@ -360,10 +381,7 @@ def _stage_distribution_files(source, staging, actual_jars, sbom):
 
 
 def _build_license_inventory(root, actual_jars, by_coordinate, locks, lib, license_root, cache):
-    by_filename = {
-        expected_filename(component_coordinates(item)): item
-        for item in by_coordinate.values()
-    }
+    by_filename = {expected_filename(component_coordinates(item)): item for item in by_coordinate.values()}
     inventory = []
     for jar in actual_jars:
         component = by_filename[jar.name]
@@ -372,19 +390,23 @@ def _build_license_inventory(root, actual_jars, by_coordinate, locks, lib, licen
         embedded = legal_materials(lib / jar.name, license_root)
         evidence = list(pom_declarations)
         for filename in embedded:
-            evidence.append({
-                "source": f"jar-entry:{filename}",
-                "sha256": sha256(license_root / filename),
-            })
-        inventory.append({
-            "file": jar.name,
-            "sha256": locks[jar.name],
-            "coordinates": coordinate,
-            "bom_ref": component["bom-ref"],
-            "license": "unverified",
-            "license_texts": embedded,
-            "evidence_sources": evidence,
-        })
+            evidence.append(
+                {
+                    "source": f"jar-entry:{filename}",
+                    "sha256": sha256(license_root / filename),
+                }
+            )
+        inventory.append(
+            {
+                "file": jar.name,
+                "sha256": locks[jar.name],
+                "coordinates": coordinate,
+                "bom_ref": component["bom-ref"],
+                "license": "unverified",
+                "license_texts": embedded,
+                "evidence_sources": evidence,
+            }
+        )
     return inventory
 
 
@@ -404,18 +426,12 @@ def _build_manifest(staging, connector, locks, inventory):
 def prepare(root, staging, cache=None, previous=None):
     root = Path(root).resolve()
     staging = Path(staging).resolve()
-    source, actual_jars, sbom, locks, by_coordinate, connector = _validate_prepare_inputs(
-        root, staging
-    )
+    source, actual_jars, sbom, locks, by_coordinate, connector = _validate_prepare_inputs(root, staging)
     staging.mkdir(parents=True)
     try:
         lib, license_root = _stage_distribution_files(source, staging, actual_jars, sbom)
-        inventory = _build_license_inventory(
-            root, actual_jars, by_coordinate, locks, lib, license_root, cache
-        )
-        shutil.copyfile(
-            root / "javagen-cli" / "legal" / "README.md", license_root / "README.md"
-        )
+        inventory = _build_license_inventory(root, actual_jars, by_coordinate, locks, lib, license_root, cache)
+        shutil.copyfile(root / "javagen-cli" / "legal" / "README.md", license_root / "README.md")
         manifest = _build_manifest(staging, connector, locks, inventory)
         atomic_json(staging / "manifest.json", manifest)
         if previous is not None:
@@ -449,7 +465,7 @@ def _verify_inventory_texts(directory, license_texts):
 
 def _verify_inventory_evidence(evidence):
     if not isinstance(evidence, list):
-        raise ValueError("license evidence_sources is invalid")
+        raise ValueError("license evidence_sources is invalid")  # noqa: TRY004
     for source in evidence:
         if not isinstance(source, dict) or not isinstance(source.get("source"), str) or not source["source"]:
             raise ValueError("license evidence source is invalid")
@@ -486,7 +502,8 @@ def verify_inventory(directory, mf, locks, by_ref):
 
 def expected_coordinate(by_ref, filename):
     matches = [
-        component_coordinates(component) for component in by_ref.values()
+        component_coordinates(component)
+        for component in by_ref.values()
         if expected_filename(component_coordinates(component)) == filename
     ]
     if len(matches) != 1:
@@ -500,8 +517,14 @@ def _verify_manifest_header(directory, mf):
     if "jar_sha256" in mf or "libs_sha256" in mf:
         raise ValueError("legacy manifest integrity fields are not accepted")
     required_fields = {
-        "version", "schema_version", "cli_jar_sha256", "connector_sha256",
-        "dependency_lock", "sbom", "sbom_sha256", "license_inventory",
+        "version",
+        "schema_version",
+        "cli_jar_sha256",
+        "connector_sha256",
+        "dependency_lock",
+        "sbom",
+        "sbom_sha256",
+        "license_inventory",
     }
     if set(mf) != required_fields or mf.get("version") != "1.0.0":
         raise ValueError("manifest fields or version are invalid")
@@ -636,11 +659,7 @@ def check_fresh(root, directory):
 
     legal_readme = root / "javagen-cli" / "legal" / "README.md"
     published_readme = directory / "licenses" / "README.md"
-    if (
-        not legal_readme.is_file()
-        or not published_readme.is_file()
-        or sha256(legal_readme) != sha256(published_readme)
-    ):
+    if not legal_readme.is_file() or not published_readme.is_file() or sha256(legal_readme) != sha256(published_readme):
         raise ValueError("licenses/README.md is stale")
 
     staged_jar = root / "javagen-cli" / "build" / "javagen-dist" / "javagen-cli.jar"
@@ -653,9 +672,7 @@ def check_fresh(root, directory):
     )
     for path in dev_source_paths(root):
         if path.stat().st_mtime_ns > published_mtime_ns:
-            raise ValueError(
-                f"javagen-cli source is newer than published output: {path.relative_to(root)}"
-            )
+            raise ValueError(f"javagen-cli source is newer than published output: {path.relative_to(root)}")
     return mf
 
 
