@@ -315,6 +315,16 @@ func (c *rebindableTestChannel) detach() {
 	c.mu.Unlock()
 }
 
+func (c *rebindableTestChannel) detachWriter(w io.Writer) {
+	c.mu.Lock()
+	if c.w == w {
+		c.detached = true
+		c.w = nil
+		c.flusher = nil
+	}
+	c.mu.Unlock()
+}
+
 func (c *rebindableTestChannel) rebind(w io.Writer, flusher http.Flusher, ackSeq int) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -337,6 +347,7 @@ func (c *rebindableTestChannel) rebind(w io.Writer, flusher http.Flusher, ackSeq
 }
 
 func (c *rebindableTestChannel) Close() error {
+	c.detach()
 	c.closeOnce.Do(func() { close(c.done) })
 	return nil
 }
@@ -346,6 +357,16 @@ func TestHTTPDuplexSSECommentPaddingAndRebindLosslessResume(t *testing.T) {
 	profile := traffic.DefaultTrafficProfile()
 
 	var channels sync.Map
+	var serverWG sync.WaitGroup
+	defer serverWG.Wait()
+	defer func() {
+		channels.Range(func(_, v any) bool {
+			if ch, ok := v.(*rebindableTestChannel); ok {
+				_ = ch.Close()
+			}
+			return true
+		})
+	}()
 	var rebindObserved atomic.Int32
 	var rebindCookieObserved atomic.Value
 	var rebindAckSeq atomic.Int64
@@ -405,6 +426,7 @@ func TestHTTPDuplexSSECommentPaddingAndRebindLosslessResume(t *testing.T) {
 
 			flusher, _ := w.(http.Flusher)
 			ch := newRebindableTestChannel(w, flusher)
+			defer ch.detachWriter(w)
 			channels.Store(chHex, ch)
 
 			http.SetCookie(w, &http.Cookie{Name: "STICKY", Value: "node-rebind", Path: "/"})
@@ -422,7 +444,7 @@ func TestHTTPDuplexSSECommentPaddingAndRebindLosslessResume(t *testing.T) {
 			if err != nil {
 				return
 			}
-			go func() {
+			serverWG.Go(func() {
 				defer func() {
 					_ = ch.Close()
 					_ = sess.Close()
@@ -441,7 +463,7 @@ func TestHTTPDuplexSSECommentPaddingAndRebindLosslessResume(t *testing.T) {
 				_, _ = st.Write([]byte("after-rebind"))
 				_ = st.CloseWrite()
 				sess.Wait()
-			}()
+			})
 
 			// Wait until initial frame is sent, then forcibly close first HTTP response!
 			<-ch.onFirstSent
@@ -470,6 +492,7 @@ func TestHTTPDuplexSSECommentPaddingAndRebindLosslessResume(t *testing.T) {
 			flusher, _ := w.(http.Flusher)
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(http.StatusOK)
+			defer ch.detachWriter(w)
 			if err := ch.rebind(w, flusher, int(ackSeq)); err != nil {
 				return
 			}
