@@ -133,12 +133,6 @@ func formatCSharpStringArray(items []string, scriptBlock bool) string {
 	return b.String()
 }
 
-func CsharpTrafficHelpers() string {
-	return CsharpTrafficHelpersFor(traffic.TrafficProfile{
-		Request: traffic.RequestSpec{Carrier: traffic.CarrierSpec{Type: traffic.CarrierMultipartField}},
-	}, true)
-}
-
 func csharpNeedsPairs(tp traffic.TrafficProfile) bool {
 	if tp.Request.Carrier.Type == traffic.CarrierFormField ||
 		tp.Request.Carrier.Type == traffic.CarrierCookie ||
@@ -625,14 +619,6 @@ byte[]fb=Bytes(%s);context.Response.Clear();context.Response.StatusCode=%d;%scon
 `, csharpWriteResponseBody(tp, respPrefix, respSuffix, false), csharpQuote(tp.Response.FallbackBody, scriptBlock), tp.Response.FallbackStatus, fbType, csharpQuote("Content-Length", scriptBlock))
 }
 
-func GenerateDotNetWithTrafficProfile(pskHex, keyTag, siteBaseIDHex string, tp traffic.TrafficProfile) *BuildResult {
-	res, err := GenerateDotNetWithOptions(pskHex, keyTag, siteBaseIDHex, tp, nil)
-	if err != nil {
-		panic(err)
-	}
-	return res
-}
-
 func GenerateDotNetWithOptions(pskHex, keyTag, siteBaseIDHex string, tp traffic.TrafficProfile, opts *DotNetOptions) (*BuildResult, error) {
 	targetVer, err := ResolveDotNetTargetVersion("aspnet-core", opts)
 	if err != nil {
@@ -846,14 +832,6 @@ app.Run();
 	}, nil
 }
 
-func GenerateDotNetAshxWithTrafficProfile(pskHex, keyTag, siteBaseIDHex string, tp traffic.TrafficProfile) *BuildResult {
-	res, err := GenerateDotNetAshxWithOptions(pskHex, keyTag, siteBaseIDHex, tp, nil)
-	if err != nil {
-		panic(err)
-	}
-	return res
-}
-
 func GenerateDotNetAshxWithOptions(pskHex, keyTag, siteBaseIDHex string, tp traffic.TrafficProfile, opts *DotNetOptions) (*BuildResult, error) {
 	targetVer, err := ResolveDotNetTargetVersion("iis-ashx", opts)
 	if err != nil {
@@ -954,14 +932,6 @@ if (!TryProcessRequest(context))WriteFallback(context);
 	}, nil
 }
 
-func GenerateDotNetAspxWithTrafficProfile(pskHex, keyTag, siteBaseIDHex string, tp traffic.TrafficProfile) *BuildResult {
-	res, err := GenerateDotNetAspxWithOptions(pskHex, keyTag, siteBaseIDHex, tp, nil)
-	if err != nil {
-		panic(err)
-	}
-	return res
-}
-
 func GenerateDotNetAspxWithOptions(pskHex, keyTag, siteBaseIDHex string, tp traffic.TrafficProfile, opts *DotNetOptions) (*BuildResult, error) {
 	targetVer, err := ResolveDotNetTargetVersion("iis-aspx", opts)
 	if err != nil {
@@ -1044,14 +1014,6 @@ func soapActionMethodAttr(tp traffic.TrafficProfile) string {
 		}
 	}
 	return ""
-}
-
-func GenerateDotNetAsmxWithTrafficProfile(pskHex, keyTag, siteBaseIDHex string, tp traffic.TrafficProfile) *BuildResult {
-	res, err := GenerateDotNetAsmxWithOptions(pskHex, keyTag, siteBaseIDHex, tp, nil)
-	if err != nil {
-		panic(err)
-	}
-	return res
 }
 
 func GenerateDotNetAsmxWithOptions(pskHex, keyTag, siteBaseIDHex string, tp traffic.TrafficProfile, opts *DotNetOptions) (*BuildResult, error) {

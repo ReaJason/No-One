@@ -376,7 +376,7 @@ func TestPHPBootstrapTemplateIsMinimalAndSyntacticallyValid(t *testing.T) {
 	tmpDir := t.TempDir()
 	for _, profile := range traffic.BuiltinTrafficProfiles() {
 		for _, prepend := range []bool{false, true} {
-			generated := GeneratePHPWithTrafficProfile(pskHex, hex.EncodeToString(siteBaseID[:]), prepend, profile)
+			generated := GeneratePHPWithConnTag(pskHex, hex.EncodeToString(siteBaseID[:]), "default", prepend, profile)
 			if len(generated.Content) > 18432 {
 				t.Fatalf("generated PHP profile=%s prepend=%t size = %d, want <= 18432", profile.ID, prepend, len(generated.Content))
 			}
@@ -416,7 +416,7 @@ func TestPHPBootstrapSkipsReplayCacheForStagedBusinessFrames(t *testing.T) {
 	psk, _ := hex.DecodeString(pskHex)
 	siteBaseID := nnep3DefaultSiteBaseID(psk)
 	keys := nnep3DeriveKeys(psk, siteBaseID)
-	generated := GeneratePHPWithTrafficProfile(pskHex, hex.EncodeToString(siteBaseID[:]), false, traffic.DefaultTrafficProfile())
+	generated := GeneratePHPWithConnTag(pskHex, hex.EncodeToString(siteBaseID[:]), "default", false, traffic.DefaultTrafficProfile())
 	tmpDir := t.TempDir()
 	cacheDir := filepath.Join(tmpDir, "cache")
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
@@ -559,7 +559,7 @@ func TestPHPBootstrapChunkedBodyAndOuterOutputBufferIsolation(t *testing.T) {
 	keys := nnep3DeriveKeys(psk, siteBaseID)
 	tp := traffic.DefaultTrafficProfile()
 	tp.Request.Match = []traffic.MatchRule{{Location: "header", Name: "X-Gate", Op: "exact", Value: "1"}}
-	generated := GeneratePHPWithTrafficProfile(pskHex, hex.EncodeToString(siteBaseID[:]), true, tp)
+	generated := GeneratePHPWithConnTag(pskHex, hex.EncodeToString(siteBaseID[:]), "default", true, tp)
 
 	tmpDir := t.TempDir()
 	cacheDir := filepath.Join(tmpDir, "cache")
@@ -654,7 +654,7 @@ func TestPHPBootstrapBoundedLockTimeout(t *testing.T) {
 	psk, _ := hex.DecodeString(pskHex)
 	siteBaseID := nnep3DefaultSiteBaseID(psk)
 	keys := nnep3DeriveKeys(psk, siteBaseID)
-	generated := GeneratePHPWithTrafficProfile(pskHex, hex.EncodeToString(siteBaseID[:]), false, traffic.DefaultTrafficProfile())
+	generated := GeneratePHPWithConnTag(pskHex, hex.EncodeToString(siteBaseID[:]), "default", false, traffic.DefaultTrafficProfile())
 	tmpDir := t.TempDir()
 	cacheDir := filepath.Join(tmpDir, "cache")
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
@@ -760,7 +760,7 @@ func TestPHPBootstrapNoGlobalFunctionsAndNoUnmatchedStorage(t *testing.T) {
 		t.Skip("php is not installed")
 	}
 	pskHex := strings.Repeat("66", 32)
-	generated := GeneratePHPWithTrafficProfile(pskHex, strings.Repeat("02", 12), true, traffic.DefaultTrafficProfile())
+	generated := GeneratePHPWithConnTag(pskHex, strings.Repeat("02", 12), "default", true, traffic.DefaultTrafficProfile())
 	tmpDir := t.TempDir()
 	cacheDir := filepath.Join(tmpDir, "cache")
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
@@ -816,7 +816,7 @@ func TestPHPBootstrapConnectorDigestHotReplacementAndCoexistence(t *testing.T) {
 	psk, _ := hex.DecodeString(pskHex)
 	siteBaseID := nnep3DefaultSiteBaseID(psk)
 	keys := nnep3DeriveKeys(psk, siteBaseID)
-	generated := GeneratePHPWithTrafficProfile(pskHex, hex.EncodeToString(siteBaseID[:]), false, traffic.DefaultTrafficProfile())
+	generated := GeneratePHPWithConnTag(pskHex, hex.EncodeToString(siteBaseID[:]), "default", false, traffic.DefaultTrafficProfile())
 
 	rawPHP, err := os.ReadFile(filepath.Join("..", "..", "..", "connectors", "php", "NoOneConnector.php"))
 	if err != nil {
@@ -1034,7 +1034,7 @@ func TestPHPBootstrapPreservesTrafficProfileStringLiterals(t *testing.T) {
 			FallbackBody:   "headers",
 		},
 	}
-	generated := GeneratePHPWithTrafficProfile(pskHex, strings.Repeat("03", 12), false, tp)
+	generated := GeneratePHPWithConnTag(pskHex, strings.Repeat("03", 12), "default", false, tp)
 	for _, literal := range []string{"mode", "status", "plain", "headers"} {
 		quoted := QuotePHPString(literal)
 		if !strings.Contains(generated.Content, quoted) {

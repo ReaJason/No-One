@@ -252,31 +252,6 @@ return out;
 }
 `
 
-const javaCodecDispatchMethods = `private static byte[] nnDecode(byte[] raw, int encoding) {
-if (raw == null) return null;
-if (encoding == 0) return raw;
-String text = nnUTF8String(raw, 0, raw.length).trim();
-if (text.length() == 0) return null;
-if (encoding == 1 || encoding == 2) {
-if (encoding == 2 && (text.indexOf('+') >= 0 || text.indexOf('/') >= 0)) return null;
-return nnB64Decode(text, encoding == 2);
-}
-return nnHexDecode(text);
-}
-
-private static byte[] nnEncode(byte[] raw, int encoding) {
-if (raw == null) return null;
-if (encoding == 0) return raw;
-if (encoding == 1 || encoding == 2) return nnB64Encode(raw, encoding == 2);
-return nnHexEncode(raw);
-}
-`
-
-func JavaTrafficHelperMethods() string {
-	return javaMatchMethods + javaPairMethods + javaAnchorMethods + javaMultipartMethods +
-		javaBaseCodecMethods + javaB64DecodeMethods + javaB64EncodeMethod + javaHexEncodeMethod + javaCodecDispatchMethods
-}
-
 func JavaTrafficHelperMethodsFor(tp traffic.TrafficProfile) string {
 	var methods strings.Builder
 	methods.WriteString(javaBaseCodecMethods)

@@ -118,20 +118,3 @@ func BuildLLMCompactView(s *SysInfoSnapshot, maxBytes int) ([]byte, error) {
 	}
 	return json.Marshal(minimal)
 }
-
-// ShouldTripMemoryBreaker evaluates the fail-safe memory watermark circuit breaker (default 88%).
-func ShouldTripMemoryBreaker(s *SysInfoSnapshot, thresholdPct float64) bool {
-	if thresholdPct <= 0 {
-		thresholdPct = 88.0
-	}
-	if s.Memory != nil && s.Memory.HeapUtilizationPct != nil && *s.Memory.HeapUtilizationPct >= thresholdPct {
-		return true
-	}
-	if s.Container != nil && s.Container.CgroupMemLimitBytes != nil && s.Container.CgroupMemUsageBytes != nil && *s.Container.CgroupMemLimitBytes > 0 {
-		pct := (float64(*s.Container.CgroupMemUsageBytes) * 100.0) / float64(*s.Container.CgroupMemLimitBytes)
-		if pct >= thresholdPct {
-			return true
-		}
-	}
-	return false
-}

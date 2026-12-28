@@ -2,8 +2,6 @@ package httpdownload
 
 import (
 	"encoding/hex"
-	"fmt"
-	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -423,14 +421,6 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func (p Params) HeaderMap() map[string]string {
-	out := make(map[string]string, len(p.HeaderEntries))
-	for _, entry := range p.HeaderEntries {
-		out[entry.Name] = entry.Value
-	}
-	return out
-}
-
 func ValidateDestAllowedRootsForOS(destPath string, roots []string, isWindows bool) error {
 	if len(roots) == 0 {
 		return nil
@@ -467,10 +457,6 @@ func ParseAllowedRootsForOS(raw string, isWindows bool) ([]string, error) {
 	return out, nil
 }
 
-func ValidateAllowedRoots(roots []string, pathOS string) error {
-	return ValidateAllowedRootsForOS(roots, PathOSIsWindows(pathOS))
-}
-
 func ValidateAllowedRootsForOS(roots []string, isWindows bool) error {
 	for _, root := range roots {
 		if len(root) > MaxPathBytes {
@@ -498,23 +484,6 @@ func HeaderLines(entries []HeaderEntry) string {
 
 func NormalizeSHA256(raw string) string {
 	return strings.ToLower(strings.TrimSpace(raw))
-}
-
-func NormalizeProxyURL(raw string) (string, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", nil
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		return "", err
-	}
-	host := parsed.Hostname()
-	port := parsed.Port()
-	if host == "" || port == "" {
-		return "", fmt.Errorf("proxy host and port are required")
-	}
-	return "http://" + net.JoinHostPort(host, port), nil
 }
 
 func (p Params) Clone() Params {

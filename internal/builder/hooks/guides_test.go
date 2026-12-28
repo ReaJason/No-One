@@ -19,11 +19,18 @@ func TestDotNetAndPHPDeployGuidesMarkdownAndGuidance(t *testing.T) {
 	pskHex := strings.Repeat("19", 32)
 	siteHex := strings.Repeat("01", 12)
 
+	mustGenerate := func(res *BuildResult, err error) *BuildResult {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("generate dotnet hook: %v", err)
+		}
+		return res
+	}
 	dotnetResults := []*BuildResult{
-		GenerateDotNetWithTrafficProfile(pskHex, "guide-test", siteHex, rawProfile),
-		GenerateDotNetAshxWithTrafficProfile(pskHex, "guide-test", siteHex, rawProfile),
-		GenerateDotNetAspxWithTrafficProfile(pskHex, "guide-test", siteHex, rawProfile),
-		GenerateDotNetAsmxWithTrafficProfile(pskHex, "guide-test", siteHex, soapProfile),
+		mustGenerate(GenerateDotNetWithOptions(pskHex, "guide-test", siteHex, rawProfile, nil)),
+		mustGenerate(GenerateDotNetAshxWithOptions(pskHex, "guide-test", siteHex, rawProfile, nil)),
+		mustGenerate(GenerateDotNetAspxWithOptions(pskHex, "guide-test", siteHex, rawProfile, nil)),
+		mustGenerate(GenerateDotNetAsmxWithOptions(pskHex, "guide-test", siteHex, soapProfile, nil)),
 	}
 	for _, res := range dotnetResults {
 		for _, text := range []string{res.DeployGuide, res.RollbackGuide} {
@@ -48,8 +55,8 @@ func TestDotNetAndPHPDeployGuidesMarkdownAndGuidance(t *testing.T) {
 		}
 	}
 
-	phpStandalone := GeneratePHPWithTrafficProfile(pskHex, siteHex, false, rawProfile)
-	phpPrepend := GeneratePHPWithTrafficProfile(pskHex, siteHex, true, rawProfile)
+	phpStandalone := GeneratePHPWithConnTag(pskHex, siteHex, "default", false, rawProfile)
+	phpPrepend := GeneratePHPWithConnTag(pskHex, siteHex, "default", true, rawProfile)
 	if phpStandalone.DeployGuide == phpPrepend.DeployGuide {
 		t.Fatal("PHP standalone and prepend deploy guides must be distinct")
 	}

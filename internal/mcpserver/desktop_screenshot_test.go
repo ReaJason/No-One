@@ -418,9 +418,12 @@ func TestMCPCaptureDesktopMaxInlineBytesZeroRejected(t *testing.T) {
 		t.Fatalf("invalid max_inline_bytes dispatched requests=%d execs=%d",
 			env.fixture.requests.Load(), env.fixture.execs.Load())
 	}
-	cache, err := env.svc.GetSitePluginsCache(ctx, env.fixture.siteID, 10)
+	cache, err := env.svc.QuerySitePluginsCache(ctx, env.fixture.siteID, store.PluginActionHistoryQuery{
+		Limit:        10,
+		ResponseMode: store.PluginHistoryResponseAll,
+	})
 	if err != nil {
-		t.Fatalf("GetSitePluginsCache: %v", err)
+		t.Fatalf("QuerySitePluginsCache: %v", err)
 	}
 	if len(cache.History) == 0 || cache.History[0].HasResponse ||
 		!strings.Contains(cache.History[0].ErrorMessage, "max_inline_bytes") {
@@ -486,9 +489,12 @@ func TestMCPDesktopScreenshotAllowedRootsRejectedBeforeDispatch(t *testing.T) {
 					env.fixture.requests.Load(), env.fixture.execs.Load())
 			}
 			requireDeniedActivity(t, env.svc, env.fixture.siteID, tc.audit, "permission_denied", "path_outside_allowed_roots")
-			cache, err := env.svc.GetSitePluginsCache(ctx, env.fixture.siteID, 10)
+			cache, err := env.svc.QuerySitePluginsCache(ctx, env.fixture.siteID, store.PluginActionHistoryQuery{
+				Limit:        10,
+				ResponseMode: store.PluginHistoryResponseAll,
+			})
 			if err != nil {
-				t.Fatalf("GetSitePluginsCache: %v", err)
+				t.Fatalf("QuerySitePluginsCache: %v", err)
 			}
 			if len(cache.History) != 0 {
 				t.Fatalf("pre-dispatch path denial created plugin history: %+v", cache.History)
@@ -527,9 +533,12 @@ func TestMCPExecPluginDesktopScreenshotSharedValidationPreflightAndToolkitBounda
 			t.Fatalf("invalid exec_plugin args dispatched requests=%d execs=%d",
 				env.fixture.requests.Load(), env.fixture.execs.Load())
 		}
-		cache, err := env.svc.GetSitePluginsCache(ctx, env.fixture.siteID, 10)
+		cache, err := env.svc.QuerySitePluginsCache(ctx, env.fixture.siteID, store.PluginActionHistoryQuery{
+			Limit:        10,
+			ResponseMode: store.PluginHistoryResponseAll,
+		})
 		if err != nil {
-			t.Fatalf("GetSitePluginsCache: %v", err)
+			t.Fatalf("QuerySitePluginsCache: %v", err)
 		}
 		if len(cache.History) == 0 || cache.History[0].HasResponse ||
 			!strings.Contains(cache.History[0].ErrorMessage, "max_inline_bytes") {
@@ -562,9 +571,12 @@ func TestMCPExecPluginDesktopScreenshotSharedValidationPreflightAndToolkitBounda
 			t.Fatalf("unsupported platform dispatched requests=%d execs=%d",
 				env.fixture.requests.Load(), env.fixture.execs.Load())
 		}
-		cache, err := env.svc.GetSitePluginsCache(ctx, env.fixture.siteID, 10)
+		cache, err := env.svc.QuerySitePluginsCache(ctx, env.fixture.siteID, store.PluginActionHistoryQuery{
+			Limit:        10,
+			ResponseMode: store.PluginHistoryResponseAll,
+		})
 		if err != nil {
-			t.Fatalf("GetSitePluginsCache: %v", err)
+			t.Fatalf("QuerySitePluginsCache: %v", err)
 		}
 		if len(cache.History) == 0 || cache.History[0].HasResponse ||
 			!strings.Contains(cache.History[0].ErrorMessage, "unsupported_platform") {
@@ -596,9 +608,12 @@ func TestMCPExecPluginDesktopScreenshotSharedValidationPreflightAndToolkitBounda
 			t.Fatalf("toolkit boundary dispatched requests=%d execs=%d",
 				env.fixture.requests.Load(), env.fixture.execs.Load())
 		}
-		cache, err := env.svc.GetSitePluginsCache(ctx, env.fixture.siteID, 10)
+		cache, err := env.svc.QuerySitePluginsCache(ctx, env.fixture.siteID, store.PluginActionHistoryQuery{
+			Limit:        10,
+			ResponseMode: store.PluginHistoryResponseAll,
+		})
 		if err != nil {
-			t.Fatalf("GetSitePluginsCache: %v", err)
+			t.Fatalf("QuerySitePluginsCache: %v", err)
 		}
 		if len(cache.History) != 0 {
 			t.Fatalf("toolkit rejection created plugin history: %+v", cache.History)

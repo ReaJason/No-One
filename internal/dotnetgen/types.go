@@ -1,7 +1,6 @@
 package dotnetgen
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -58,17 +57,6 @@ func (e *Error) ErrorCode() string {
 
 func newError(code, field, format string, args ...any) *Error {
 	return &Error{Code: code, Field: field, Message: fmt.Sprintf(format, args...)}
-}
-
-func IsInvalidInput(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, hooks.ErrInvalidInput) {
-		return true
-	}
-	_, ok := errors.AsType[*Error](err)
-	return ok
 }
 
 type TargetVersion struct {

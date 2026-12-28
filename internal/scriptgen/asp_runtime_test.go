@@ -310,7 +310,7 @@ func TestClassicASPTrafficProfilesInNodeVM(t *testing.T) {
 	siteBaseIDHex := hex.EncodeToString(keys.SiteBaseID[:])
 	for _, profile := range traffic.BuiltinTrafficProfiles() {
 		t.Run(profile.ID, func(t *testing.T) {
-			generated := hooks.GenerateASPWithTrafficProfile(pskHex, siteBaseIDHex, profile)
+			generated := hooks.GenerateASPWithConnTag(pskHex, siteBaseIDHex, "default", profile)
 			if len(generated.Content) > 24576 || strings.Contains(generated.Content, "NoOneConnector.prototype._dispatch") {
 				t.Fatalf("ASP generated size=%d or connector core present", len(generated.Content))
 			}
@@ -391,7 +391,7 @@ func TestClassicASPInlineAndReplay(t *testing.T) {
 	const pskHex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 	_, keys := runtimeTestIdentity(t, pskHex)
 	profile := traffic.DefaultTrafficProfile()
-	generated := hooks.GenerateASPWithTrafficProfile(pskHex, hex.EncodeToString(keys.SiteBaseID[:]), profile)
+	generated := hooks.GenerateASPWithConnTag(pskHex, hex.EncodeToString(keys.SiteBaseID[:]), "default", profile)
 	plain, _ := ntlv.EncodeMap(map[string]any{"op": "ping"})
 	bundle, err := bootstrap.PrepareConnectorBundle(bootstrap.RuntimeASP, 0)
 	if err != nil {
@@ -441,7 +441,7 @@ func TestClassicASPBootstrapNonceDerivationAndNoDuplicateReplayWrite(t *testing.
 	const pskHex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 	_, keys := runtimeTestIdentity(t, pskHex)
 	profile := traffic.DefaultTrafficProfile()
-	generated := hooks.GenerateASPWithTrafficProfile(pskHex, hex.EncodeToString(keys.SiteBaseID[:]), profile)
+	generated := hooks.GenerateASPWithConnTag(pskHex, hex.EncodeToString(keys.SiteBaseID[:]), "default", profile)
 
 	// Freeze Date.prototype.getTime and Math.random inside the script to prove response nonce derivation
 	// depends on HMAC-SHA256(E2CMacKey, ReqNonce || millis || BE32(counter)).
@@ -557,7 +557,7 @@ func TestClassicASPApplicationFallbackUsesSingleReplayKey(t *testing.T) {
 	const pskHex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 	_, keys := runtimeTestIdentity(t, pskHex)
 	profile := traffic.DefaultTrafficProfile()
-	generated := hooks.GenerateASPWithTrafficProfile(pskHex, hex.EncodeToString(keys.SiteBaseID[:]), profile)
+	generated := hooks.GenerateASPWithConnTag(pskHex, hex.EncodeToString(keys.SiteBaseID[:]), "default", profile)
 	application := map[string]string{}
 	plain, _ := ntlv.EncodeMap(map[string]any{"op": "ping"})
 
@@ -585,7 +585,7 @@ func TestClassicASPFSOFirstStorageAndZeroApplicationAccess(t *testing.T) {
 	const pskHex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 	_, keys := runtimeTestIdentity(t, pskHex)
 	profile := traffic.DefaultTrafficProfile()
-	generated := hooks.GenerateASPWithTrafficProfile(pskHex, hex.EncodeToString(keys.SiteBaseID[:]), profile)
+	generated := hooks.GenerateASPWithConnTag(pskHex, hex.EncodeToString(keys.SiteBaseID[:]), "default", profile)
 	application := map[string]string{}
 	plain, _ := ntlv.EncodeMap(map[string]any{"op": "ping"})
 
@@ -617,7 +617,7 @@ func TestClassicASPDigestAwareHotReplacement(t *testing.T) {
 	const pskHex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 	_, keys := runtimeTestIdentity(t, pskHex)
 	profile := traffic.DefaultTrafficProfile()
-	generated := hooks.GenerateASPWithTrafficProfile(pskHex, hex.EncodeToString(keys.SiteBaseID[:]), profile)
+	generated := hooks.GenerateASPWithConnTag(pskHex, hex.EncodeToString(keys.SiteBaseID[:]), "default", profile)
 	application := map[string]string{}
 	plain, _ := ntlv.EncodeMap(map[string]any{"op": "ping"})
 

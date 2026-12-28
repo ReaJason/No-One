@@ -45,16 +45,6 @@ type PTYOpenRequest struct {
 	EnforceOpsec bool `json:"-"`
 }
 
-type PTYResizeRequest struct {
-	Cols uint16 `json:"cols"`
-	Rows uint16 `json:"rows"`
-}
-
-type PTYSignalRequest struct {
-	Signal int    `json:"signal,omitempty"`
-	Name   string `json:"name,omitempty"`
-}
-
 type PTYReadyInfo struct {
 	PTYMode string `json:"pty_mode"`
 	PID     int    `json:"pid"`
@@ -66,18 +56,6 @@ type PTYReadyInfo struct {
 type PTYExitInfo struct {
 	ExitCode int32  `json:"exit_code"`
 	Message  string `json:"message,omitempty"`
-}
-
-type PTYSessionInfo struct {
-	PTYID     string `json:"pty_id"`
-	SiteID    string `json:"site_id"`
-	PTYMode   string `json:"pty_mode"`
-	PID       int    `json:"pid,omitempty"`
-	Shell     string `json:"shell,omitempty"`
-	Cols      uint16 `json:"cols"`
-	Rows      uint16 `json:"rows"`
-	CreatedAt string `json:"created_at"`
-	Active    bool   `json:"active"`
 }
 
 type PTYMessage struct {

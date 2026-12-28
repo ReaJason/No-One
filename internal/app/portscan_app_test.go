@@ -648,7 +648,7 @@ func TestAppPortScanCIDRSuccessEnhancedAndIdempotentHistory(t *testing.T) {
 		t.Fatalf("UpdatePortScanCIDRTask stale history id: %v", err)
 	}
 	template, storedResults := decodePortScanCIDRTaskState(stale)
-	finalized, finalReport, err := svc.finalizePortScanCIDRTask(stale, template, stale.HostCount, storedResults, store.PortScanCIDRStatusCompleted, "", 25*time.Millisecond)
+	finalized, finalReport, err := svc.finalizePortScanCIDRTaskInternal(stale, template, stale.HostCount, storedResults, store.PortScanCIDRStatusCompleted, "", 25*time.Millisecond, nil)
 	if err != nil {
 		t.Fatalf("idempotent finalize: %v", err)
 	}
@@ -674,7 +674,7 @@ func TestAppPortScanCIDRSuccessEnhancedAndIdempotentHistory(t *testing.T) {
 	staleCancel := *task
 	staleCancel.HistoryEntryID = ""
 	template, storedResults = decodePortScanCIDRTaskState(staleCancel)
-	preserved, preservedReport, err := svc.finalizePortScanCIDRTask(staleCancel, template, staleCancel.HostCount, storedResults, store.PortScanCIDRStatusCancelled, "cancelled by request", time.Millisecond)
+	preserved, preservedReport, err := svc.finalizePortScanCIDRTaskInternal(staleCancel, template, staleCancel.HostCount, storedResults, store.PortScanCIDRStatusCancelled, "cancelled by request", time.Millisecond, nil)
 	if err != nil {
 		t.Fatalf("stale cancel finalize: %v", err)
 	}

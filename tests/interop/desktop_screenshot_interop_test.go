@@ -25,6 +25,7 @@ import (
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/traffic"
+	"noone/internal/store"
 )
 
 const desktopScreenshotInteropPluginPath = "internal/assets/dist/plugins/DesktopScreenshotPlugin.class"
@@ -767,9 +768,12 @@ func runDesktopNonBodyControlPlane(
 			carrierSeq, dispatchSeq, captured.Logs)
 	}
 
-	cache, err := svc.GetSitePluginsCache(ctx, site.ID, 10)
+	cache, err := svc.QuerySitePluginsCache(ctx, site.ID, store.PluginActionHistoryQuery{
+		Limit:        10,
+		ResponseMode: store.PluginHistoryResponseAll,
+	})
 	if err != nil {
-		t.Fatalf("GetSitePluginsCache: %v", err)
+		t.Fatalf("QuerySitePluginsCache: %v", err)
 	}
 	foundCapture := false
 	for _, entry := range cache.History {

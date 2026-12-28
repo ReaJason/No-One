@@ -36,14 +36,6 @@ func (s *Service) bestEffortCloseRemoteDBSessionsMultiSite(ctx context.Context, 
 	}
 }
 
-func checkDBConnectionAllowedRoots(runtime string, conn *dbmanager.Connection, allowedRoots []string) error {
-	return appdb.CheckDBConnectionAllowedRoots(runtime, conn, allowedRoots)
-}
-
-func filterSiteInspectionByAllowedRoots(runtime string, res *dbmanager.SiteInspectionResult, allowedRoots []string) {
-	appdb.FilterSiteInspectionByAllowedRoots(runtime, res, allowedRoots)
-}
-
 // CloseSiteDatabaseSessions closes all active database sessions for a site (e.g. when a site desktop window closes).
 func (s *Service) CloseSiteDatabaseSessions(ctx context.Context, siteID string) {
 	if s.dbSvc != nil {

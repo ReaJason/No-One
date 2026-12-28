@@ -129,14 +129,6 @@ func CommonRiskPorts() []RiskPortSpec {
 	return out
 }
 
-func DefaultRiskPortNumbers() []int {
-	out := make([]int, len(commonRiskPorts))
-	for i, spec := range commonRiskPorts {
-		out[i] = spec.Port
-	}
-	return out
-}
-
 func DefaultRiskPortPresets() []RiskPortPreset {
 	out := make([]RiskPortPreset, len(defaultRiskPortPresets))
 	for i, preset := range defaultRiskPortPresets {

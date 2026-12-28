@@ -8,9 +8,8 @@ import (
 )
 
 const (
-	SnippetCompileSchemaVersion = "noone.snippet.compile.v1"
-	DefaultSnippetCompileTO     = 10 * time.Second
-	maxCompileStdoutBytes       = 4 * 1024 * 1024
+	DefaultSnippetCompileTO = 10 * time.Second
+	maxCompileStdoutBytes   = 4 * 1024 * 1024
 )
 
 var supportedECJReleases = []int{5, 6, 7, 8, 11, 17, 21, 25}

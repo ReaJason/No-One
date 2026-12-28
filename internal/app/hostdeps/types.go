@@ -3,8 +3,6 @@ package hostdeps
 import (
 	"context"
 	"errors"
-	"sync"
-	"time"
 
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/session"
@@ -75,25 +73,4 @@ type RemotePluginCall struct {
 	Keys   envelope.DerivedKeys
 	Sess   session.EndpointSession
 	Cancel context.CancelFunc
-}
-
-const (
-	MaxPendingJarUploadsPerSite = 4
-	PendingJarUploadTTL         = 10 * time.Minute
-)
-
-type PendingJarUploadSession struct {
-	Mu          sync.Mutex
-	Buf         []byte
-	TotalBytes  int
-	ExpectedSHA string
-	CreatedAt   time.Time
-	ExpiresAt   time.Time
-	Closed      bool
-}
-
-type LoadedJarMeta struct {
-	SHA256       string
-	DiskPath     string
-	ParentJarIDs []string
 }

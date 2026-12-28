@@ -1091,18 +1091,6 @@ func (s *Service) GetSiteCustomHeaders(ctx context.Context, siteID string) (map[
 	return site.CustomHeaders, nil
 }
 
-// GetSiteCustomQueryParams loads a site's custom URL query parameters from SQLite.
-func (s *Service) GetSiteCustomQueryParams(ctx context.Context, siteID string) (map[string]string, error) {
-	site, err := s.store.GetSite(ctx, siteID)
-	if err != nil {
-		return nil, err
-	}
-	if len(site.CustomQueryParams) == 0 {
-		return nil, nil
-	}
-	return site.CustomQueryParams, nil
-}
-
 // GetSiteTrafficProfile loads the site's versioned HTTP traffic contract from SQLite.
 func (s *Service) GetSiteTrafficProfile(ctx context.Context, siteID string) (*traffic.TrafficProfile, error) {
 	site, err := s.store.GetSite(ctx, siteID)

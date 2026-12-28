@@ -725,8 +725,8 @@ func TestSiteConnectionFailureTransitionsConnectedToOfflineAndNotifiesWindows(t 
 	if err := svc.Store().RecordSiteConnectionResult(ctx, site.ID, site.Endpoint, &connAt, ""); err != nil {
 		t.Fatalf("reset connected state for credential_missing check: %v", err)
 	}
-	if err := svc.DeleteSiteCredential(ctx, site.ID); err != nil {
-		t.Fatalf("delete site credential: %v", err)
+	if err := svc.Store().UpdateSitePSKHex(ctx, site.ID, ""); err != nil {
+		t.Fatalf("clear site psk: %v", err)
 	}
 	wm.siteChangedIDs = nil
 

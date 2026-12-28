@@ -541,14 +541,6 @@ func (u *chunkedUploadState) run() (*UploadResponse, error) {
 	}
 }
 
-func (c *Client) UploadFileContext(ctx context.Context, remotePath, localPath string, createParents bool, chunkSize int, allowedRoots []string, onProgress func(TransferProgress)) (*UploadResponse, error) {
-	return c.UploadFileWithOptionsContext(ctx, remotePath, localPath, createParents, TransferOptions{
-		ChunkSize:         chunkSize,
-		ChecksumAlgorithm: ChecksumSHA256,
-		ChunkMaxRetries:   DefaultChunkMaxRetries,
-	}, allowedRoots, onProgress)
-}
-
 func (c *Client) UploadFileWithOptionsContext(ctx context.Context, remotePath, localPath string, createParents bool, opts TransferOptions, allowedRoots []string, onProgress func(TransferProgress)) (*UploadResponse, error) {
 	f, err := os.Open(localPath)
 	if err != nil {

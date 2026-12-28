@@ -32,42 +32,6 @@ type JavaExecNativeBOFRequest struct {
 	StagingPath    string   `json:"staging_path,omitempty"`
 }
 
-type JavaExecNativeBOFResult struct {
-	OK             bool   `json:"ok"`
-	ExitCode       int    `json:"exit_code"`
-	Output         string `json:"output"`
-	Stdout         string `json:"stdout,omitempty"`
-	Stderr         string `json:"stderr,omitempty"`
-	LoadMethod     string `json:"load_method,omitempty"`
-	NoExecBypassed bool   `json:"noexec_bypassed,omitempty"`
-	DurationMS     int64  `json:"duration_ms"`
-	Truncated      bool   `json:"truncated,omitempty"`
-	ErrorCode      string `json:"error_code,omitempty"`
-	ErrorMessage   string `json:"error_message,omitempty"`
-}
-
-type NativeProbeResult struct {
-	HostID                string   `json:"host_id,omitempty"`
-	OSName                string   `json:"os_name,omitempty"`
-	OSArch                string   `json:"os_arch,omitempty"`
-	PEArch                string   `json:"pe_arch,omitempty"`
-	OSBuild               int      `json:"os_build,omitempty"`
-	TokenPrivileges       []string `json:"token_privileges,omitempty"`
-	Bits                  string   `json:"bits,omitempty"`
-	StagingDir            string   `json:"staging_dir,omitempty"`
-	StagingWritable       bool     `json:"staging_writable"`
-	StagingNoExec         string   `json:"staging_noexec,omitempty"`
-	HelperAvailable       bool     `json:"helper_available"`
-	HelperStaged          bool     `json:"helper_staged"`
-	MemoryLoadMode        string   `json:"memory_load_mode,omitempty"`
-	LoadMethod            string   `json:"load_method,omitempty"`
-	FFMAvailable          bool     `json:"ffm_available"`
-	MemfdAvailable        bool     `json:"memfd_available"`
-	NativeAccessPermitted bool     `json:"native_access_permitted"`
-	JavaMajor             int      `json:"java_major,omitempty"`
-	NoExecBypassed        bool     `json:"noexec_bypassed,omitempty"`
-}
-
 type NativePayloadRequest struct {
 	PayloadB64       string `json:"payload_b64,omitempty"`
 	PayloadHex       string `json:"payload_hex,omitempty"`
@@ -84,18 +48,6 @@ type NativePayloadRequest struct {
 	MemoryLoadMode   string `json:"memory_load_mode,omitempty"`
 	StagingPath      string `json:"staging_path,omitempty"`
 	TimeoutMS        uint32 `json:"timeout_ms,omitempty"`
-}
-
-type JNARuntimeRequest struct {
-	Action         string         `json:"action,omitempty"`
-	StagingPath    string         `json:"staging_path,omitempty"`
-	Force          bool           `json:"force,omitempty"`
-	MemoryLoadMode string         `json:"memory_load_mode,omitempty"`
-	ToolID         string         `json:"tool_id,omitempty"`
-	ConsumerID     string         `json:"consumer_id,omitempty"`
-	LeaseID        string         `json:"lease_id,omitempty"`
-	ToolAction     string         `json:"tool_action,omitempty"`
-	CallArgs       map[string]any `json:"call_args,omitempty"`
 }
 
 func NormalizeMemoryLoadMode(raw string) (string, error) {

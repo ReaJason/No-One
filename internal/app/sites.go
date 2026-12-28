@@ -502,58 +502,6 @@ func (s *Service) ConfirmCredentialBinding(ctx context.Context, siteID string) (
 	return s.store.GetSite(ctx, site.ID)
 }
 
-func (s *Service) DeleteSiteCredential(ctx context.Context, siteID string) error {
-	site, err := s.store.GetSite(ctx, siteID)
-	if err != nil {
-		return err
-	}
-	s.cleanupSitePrivilege(ctx, site.ID, "site_credential_deleted")
-
-	s.topologyWriteMu.Lock()
-	if err := s.store.UpdateSitePSKHex(ctx, site.ID, ""); err != nil {
-		s.topologyWriteMu.Unlock()
-		return err
-	}
-	affected := s.rebuildTopologySnapshotLocked(ctx, nil)
-	s.topologyWriteMu.Unlock()
-
-	s.invalidateSiteCache(site.ID, false)
-	s.invalidateAffectedTopologyBranches(ctx, affected)
-	return nil
-}
-
-func (s *Service) SetSitePSKHex(ctx context.Context, siteID, pskHex string) error {
-	site, err := s.store.GetSite(ctx, siteID)
-	if err != nil {
-		return err
-	}
-	psk, err := hex.DecodeString(strings.TrimSpace(pskHex))
-	if err != nil || len(psk) != 32 {
-		return fmt.Errorf("%w: psk_hex must be 64 hexadecimal characters", ErrInvalidInput)
-	}
-	s.cleanupSitePrivilege(ctx, site.ID, "site_key_changed")
-
-	s.topologyWriteMu.Lock()
-	if err := s.store.UpdateSitePSKHex(ctx, siteID, hex.EncodeToString(psk)); err != nil {
-		s.topologyWriteMu.Unlock()
-		return err
-	}
-	if err := s.store.SetSiteCredentialBound(ctx, siteID, true); err != nil {
-		s.topologyWriteMu.Unlock()
-		return err
-	}
-	affected := s.rebuildTopologySnapshotLocked(ctx, nil)
-	s.topologyWriteMu.Unlock()
-
-	s.mu.Lock()
-	delete(s.pluginClients, siteID)
-	s.mu.Unlock()
-	s.cleanupSiteDotNetExecState(siteID)
-	s.invalidateSiteCache(siteID, true)
-	s.invalidateAffectedTopologyBranches(ctx, affected)
-	return nil
-}
-
 func (s *Service) ArchiveSite(ctx context.Context, siteID string) (*store.Site, error) {
 	site, err := s.store.GetSite(ctx, siteID)
 	if err != nil {

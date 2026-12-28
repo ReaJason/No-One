@@ -22,7 +22,7 @@ func TestASPGeneratedStagelessAndInstalledPluginAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	generated := GenerateASPWithTrafficProfile(vectors.Keys.PSKHex, vectors.Keys.SiteBaseIDHex, traffic.DefaultTrafficProfile())
+	generated := GenerateASPWithConnTag(vectors.Keys.PSKHex, vectors.Keys.SiteBaseIDHex, "default", traffic.DefaultTrafficProfile())
 	dir := t.TempDir()
 	generatedPath := filepath.Join(dir, generated.Filename)
 	if err := os.WriteFile(generatedPath, []byte(generated.Content), 0o600); err != nil {
@@ -75,7 +75,7 @@ if (leaked.length) throw new Error('Classic ASP globals leaked: ' + leaked.join(
 		t.Fatal(err)
 	}
 	for index, profile := range traffic.BuiltinTrafficProfiles() {
-		generated := GenerateASPWithTrafficProfile(vectors.Keys.PSKHex, vectors.Keys.SiteBaseIDHex, profile)
+		generated := GenerateASPWithConnTag(vectors.Keys.PSKHex, vectors.Keys.SiteBaseIDHex, "default", profile)
 		if len(generated.Content) > 24576 {
 			t.Fatalf("%s generated size %d exceeds 24576", profile.ID, len(generated.Content))
 		}

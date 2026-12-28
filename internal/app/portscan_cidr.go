@@ -698,10 +698,6 @@ func isPortScanCIDRTerminalStatus(status string) bool {
 	}
 }
 
-func (s *Service) finalizePortScanCIDRTask(task store.PortScanCIDRTask, template PortScanCIDRRequest, hostCount int, results []PortScanCIDRHostResult, status, errorMessage string, elapsed time.Duration) (store.PortScanCIDRTask, PortScanCIDRReport, error) {
-	return s.finalizePortScanCIDRTaskInternal(task, template, hostCount, results, status, errorMessage, elapsed, nil)
-}
-
 func (s *Service) finalizePortScanCIDRTaskRecorded(task store.PortScanCIDRTask, template PortScanCIDRRequest, hostCount int, results []PortScanCIDRHostResult, status, errorMessage string, elapsed time.Duration, actor Actor) (store.PortScanCIDRTask, PortScanCIDRReport, error) {
 	return s.finalizePortScanCIDRTaskInternal(task, template, hostCount, results, status, errorMessage, elapsed, &actor)
 }

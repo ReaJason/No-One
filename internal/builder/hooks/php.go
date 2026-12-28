@@ -7,10 +7,6 @@ import (
 	"noone/internal/comm/traffic"
 )
 
-func GeneratePHPWithTrafficProfile(pskHex, siteBaseIDHex string, prependMode bool, tp traffic.TrafficProfile) *BuildResult {
-	return GeneratePHPWithConnTag(pskHex, siteBaseIDHex, "default", prependMode, tp)
-}
-
 func GeneratePHPWithConnTag(pskHex, siteBaseIDHex, connTag string, prependMode bool, tp traffic.TrafficProfile) *BuildResult {
 	respPrefix, respSuffix := splitResponseTemplate(tp.Response)
 	reqCT := canonicalMediaType(tp.Request.ContentType)

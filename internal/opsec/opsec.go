@@ -386,12 +386,6 @@ func RoutePatternOperation(pattern string) (Operation, bool) {
 	return Lookup(id)
 }
 
-// RouteOperation returns the OPSEC operation classified for a WebAPI method and
-// path-only pattern.
-func RouteOperation(method, pattern string) (Operation, bool) {
-	return RoutePatternOperation(strings.ToUpper(strings.TrimSpace(method)) + " " + strings.TrimSpace(pattern))
-}
-
 // ToolOperation returns the OPSEC operation classified for an MCP tool name.
 func ToolOperation(toolName string) (Operation, bool) {
 	id, ok := toolOperations[strings.TrimSpace(toolName)]

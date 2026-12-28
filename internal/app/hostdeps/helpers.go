@@ -1,7 +1,6 @@
 package hostdeps
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,13 +24,6 @@ func NewID(prefix string) string {
 	return prefix + "_" + RandomHex(8)
 }
 
-func EnsureReqID(id string) string {
-	if strings.TrimSpace(id) != "" {
-		return id
-	}
-	return NewID("req")
-}
-
 func RandomHex(nBytes int) string {
 	b := make([]byte, nBytes)
 	_, _ = rand.Read(b)
@@ -45,13 +37,6 @@ func SHA256Hex(s string) string {
 
 func NowRFC3339() string {
 	return time.Now().UTC().Format(time.RFC3339Nano)
-}
-
-func DetachedContext(ctx context.Context) context.Context {
-	if ctx == nil {
-		return context.Background()
-	}
-	return context.WithoutCancel(ctx)
 }
 
 func AllowedRootsFromScope(authScope *store.ActivityAuthScope) []string {

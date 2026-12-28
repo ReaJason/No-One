@@ -1001,12 +1001,16 @@ func TestDotNetGeneratedIisAshxMonoIntegration(t *testing.T) {
 	siteBaseID := testDefaultSiteBaseID(psk)
 	keys := testDeriveNnep3Keys(psk, siteBaseID)
 	tp := hookBuiltinTrafficProfileForTest(t, "nnep-json-api-v1")
-	generated := GenerateDotNetAshxWithTrafficProfile(
+	generated, err := GenerateDotNetAshxWithOptions(
 		hex.EncodeToString(psk),
 		"mono-integration",
 		hex.EncodeToString(siteBaseID[:]),
 		tp,
+		nil,
 	)
+	if err != nil {
+		t.Fatalf("GenerateDotNetAshxWithOptions: %v", err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	host := startMonoAshxHost(t, ctx, tc, generated.Content, nil, "")
@@ -1053,12 +1057,16 @@ func TestDotNetGeneratedIisAspxMonoIntegration(t *testing.T) {
 	siteBaseID := testDefaultSiteBaseID(psk)
 	keys := testDeriveNnep3Keys(psk, siteBaseID)
 	tp := hookBuiltinTrafficProfileForTest(t, "nnep-json-api-v1")
-	generated := GenerateDotNetAspxWithTrafficProfile(
+	generated, err := GenerateDotNetAspxWithOptions(
 		hex.EncodeToString(psk),
 		"mono-aspx-integration",
 		hex.EncodeToString(siteBaseID[:]),
 		tp,
+		nil,
 	)
+	if err != nil {
+		t.Fatalf("GenerateDotNetAspxWithOptions: %v", err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	host := startMonoDotNetHost(t, ctx, tc, "aspx", generated.Content, nil, "")
@@ -1102,12 +1110,16 @@ func TestDotNetGeneratedIisAsmxMonoIntegration(t *testing.T) {
 	siteBaseID := testDefaultSiteBaseID(psk)
 	keys := testDeriveNnep3Keys(psk, siteBaseID)
 	tp := hookBuiltinTrafficProfileForTest(t, "nnep-soap-v1")
-	generated := GenerateDotNetAsmxWithTrafficProfile(
+	generated, err := GenerateDotNetAsmxWithOptions(
 		hex.EncodeToString(psk),
 		"mono-asmx-integration",
 		hex.EncodeToString(siteBaseID[:]),
 		tp,
+		nil,
 	)
+	if err != nil {
+		t.Fatalf("GenerateDotNetAsmxWithOptions: %v", err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	host := startMonoDotNetHost(t, ctx, tc, "asmx", generated.Content, nil, "")

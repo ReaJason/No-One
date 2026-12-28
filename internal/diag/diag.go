@@ -1,7 +1,6 @@
 package diag
 
 import (
-	"strings"
 	"time"
 )
 
@@ -15,10 +14,8 @@ const (
 type ProbeScope string
 
 const (
-	ProbeScopeHandshake ProbeScope = "handshake"
-	ProbeScopeBasic     ProbeScope = "basic"
-	ProbeScopeFull      ProbeScope = "full"
-	ProbeScopeCustom    ProbeScope = "custom"
+	ProbeScopeBasic ProbeScope = "basic"
+	ProbeScopeFull  ProbeScope = "full"
 )
 
 // MemoryModel isolates process-level heap metrics from request-scoped PHP-FPM allocations.
@@ -29,50 +26,6 @@ const (
 	MemoryModelRequestScoped MemoryModel = "request_scoped"
 	MemoryModelUnavailable   MemoryModel = "unavailable"
 )
-
-// ProbeArgs configures an invocation of diag.sys_info.
-type ProbeArgs struct {
-	Scope                 ProbeScope
-	Sections              []string
-	IncludeEnv            *bool
-	IncludeProperties     *bool
-	IncludeNetwork        *bool
-	IncludeExtensions     *bool
-	IncludeMounts         *bool
-	IncludeRuntimeDetails *bool
-	IncludeGCThreads      *bool
-}
-
-// EncodeProbeArgsKV encodes ProbeArgs into flat NNEP binary KV pairs.
-func EncodeProbeArgsKV(a ProbeArgs) map[string][]byte {
-	kv := make(map[string][]byte)
-	scope := a.Scope
-	if scope == "" {
-		scope = ProbeScopeBasic
-	}
-	kv["scope"] = []byte(scope)
-	if len(a.Sections) > 0 {
-		kv["sections"] = []byte(strings.Join(a.Sections, ","))
-	}
-	setBool := func(k string, v *bool) {
-		if v == nil {
-			return
-		}
-		if *v {
-			kv[k] = []byte("1")
-		} else {
-			kv[k] = []byte("0")
-		}
-	}
-	setBool("include_env", a.IncludeEnv)
-	setBool("include_properties", a.IncludeProperties)
-	setBool("include_network", a.IncludeNetwork)
-	setBool("include_extensions", a.IncludeExtensions)
-	setBool("include_mounts", a.IncludeMounts)
-	setBool("include_runtime_details", a.IncludeRuntimeDetails)
-	setBool("include_gc_threads", a.IncludeGCThreads)
-	return kv
-}
 
 // RawLinuxFiles carries unparsed small Linux /proc and /sys/fs/cgroup snapshots collected by thin plugins.
 // Go parses them centrally so target-side plugins never duplicate Linux text parsers.

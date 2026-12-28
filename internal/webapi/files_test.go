@@ -21,6 +21,7 @@ import (
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
 	"noone/internal/comm/sessiontest"
+	"noone/internal/store"
 )
 
 func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
@@ -454,9 +455,12 @@ func TestFileArchivePackEndpointIntegration(t *testing.T) {
 	}
 
 	// archive.pack from File Manager must NOT record into site_plugin_history
-	pluginCache, err := svc.GetSitePluginsCache(context.Background(), javaSite.ID, 50)
+	pluginCache, err := svc.QuerySitePluginsCache(context.Background(), javaSite.ID, store.PluginActionHistoryQuery{
+		Limit:        50,
+		ResponseMode: store.PluginHistoryResponseAll,
+	})
 	if err != nil {
-		t.Fatalf("GetSitePluginsCache: %v", err)
+		t.Fatalf("QuerySitePluginsCache: %v", err)
 	}
 	if len(pluginCache.History) != 0 {
 		t.Fatalf("expected file.archive not to write site_plugin_history, got %d entries", len(pluginCache.History))

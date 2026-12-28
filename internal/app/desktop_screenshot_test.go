@@ -247,9 +247,12 @@ func TestDesktopScreenshotPreflightRejectsUnsupportedTargetsWithoutDispatch(t *t
 				t.Fatalf("rejected execution dispatched requests=%d execs=%d, want 0",
 					fixture.requests.Load(), fixture.execs.Load())
 			}
-			cache, err := svc.GetSitePluginsCache(context.Background(), fixture.siteID, 10)
+			cache, err := svc.QuerySitePluginsCache(context.Background(), fixture.siteID, store.PluginActionHistoryQuery{
+				Limit:        10,
+				ResponseMode: store.PluginHistoryResponseAll,
+			})
 			if err != nil {
-				t.Fatalf("GetSitePluginsCache: %v", err)
+				t.Fatalf("QuerySitePluginsCache: %v", err)
 			}
 			if len(cache.History) != 1 {
 				t.Fatalf("history entries = %d, want 1", len(cache.History))
@@ -370,9 +373,12 @@ func TestDesktopScreenshotNonBodyCarrierForcesInlineOff(t *testing.T) {
 		resp.Result["path"] != "/tmp/desktop.png" {
 		t.Fatalf("control-plane result = %+v", resp.Result)
 	}
-	cache, err := svc.GetSitePluginsCache(context.Background(), fixture.siteID, 10)
+	cache, err := svc.QuerySitePluginsCache(context.Background(), fixture.siteID, store.PluginActionHistoryQuery{
+		Limit:        10,
+		ResponseMode: store.PluginHistoryResponseAll,
+	})
 	if err != nil {
-		t.Fatalf("GetSitePluginsCache: %v", err)
+		t.Fatalf("QuerySitePluginsCache: %v", err)
 	}
 	if len(cache.History) != 1 {
 		t.Fatalf("history entries = %d, want 1", len(cache.History))

@@ -723,15 +723,11 @@ func TestCustomQueryParamsDraftAndSiteCRUDPersistence(t *testing.T) {
 		t.Fatalf("reopen app.Service: %v", err)
 	}
 	reopenedSite, err := reopened.GetSite(ctx, siteID)
-	if err != nil {
-		_ = reopened.Close()
-		t.Fatalf("reopened.GetSite: %v", err)
-	}
-	reopenedParams, err := reopened.GetSiteCustomQueryParams(ctx, siteID)
 	_ = reopened.Close()
 	if err != nil {
-		t.Fatalf("reopened.GetSiteCustomQueryParams: %v", err)
+		t.Fatalf("reopened.GetSite: %v", err)
 	}
+	reopenedParams := reopenedSite.CustomQueryParams
 	if len(reopenedSite.CustomQueryParamNames) != 1 || reopenedSite.CustomQueryParamNames[0] != "nn_gate" || reopenedParams["nn_gate"] != "gate-v2" {
 		t.Fatalf("persisted query params mismatch after reopen: names=%v params=%v", reopenedSite.CustomQueryParamNames, reopenedParams)
 	}
@@ -746,9 +742,9 @@ func TestCustomQueryParamsDraftAndSiteCRUDPersistence(t *testing.T) {
 	if len(gotParams) != 0 || len(gotNames) != 0 {
 		t.Fatalf("expected cleared custom_query_params, got params=%+v names=%+v", gotParams, gotNames)
 	}
-	svcParams, err := env.svc.GetSiteCustomQueryParams(ctx, siteID)
-	if err != nil || len(svcParams) != 0 {
-		t.Fatalf("expected empty GetSiteCustomQueryParams after clear, got params=%+v err=%v", svcParams, err)
+	clearedSite, err := env.svc.GetSite(ctx, siteID)
+	if err != nil || len(clearedSite.CustomQueryParams) != 0 {
+		t.Fatalf("expected empty CustomQueryParams after clear, got site=%+v err=%v", clearedSite, err)
 	}
 	if _, err := env.svc.CheckConnection(ctx, app.AdminActor(), siteID); err == nil {
 		t.Fatal("expected CheckConnection to fail after clearing required custom_query_params")

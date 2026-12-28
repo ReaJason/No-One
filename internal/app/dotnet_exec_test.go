@@ -932,7 +932,7 @@ func TestDotNetExecRepairContractsAndEdgeCases(t *testing.T) {
 		t.Fatalf("err = %v, want path_not_allowed", err)
 	}
 
-	// 7. SetSitePSKHex and UpdateSiteAs endpoint change clear dotNetExecState + artifacts.
+	// 7. UpdateSite PSK change and endpoint change clear dotNetExecState + artifacts.
 	compEnv2, err := svc.CompileDotNetSnippet(ctx, admin, site.ID, app.DotNetSnippetCompileInput{Mode: "body", Body: "return 2;"})
 	if err != nil {
 		t.Fatalf("CompileDotNetSnippet 2: %v", err)
@@ -942,14 +942,24 @@ func TestDotNetExecRepairContractsAndEdgeCases(t *testing.T) {
 		t.Fatalf("unexpected compile2 data type %T", compEnv2.Data)
 	}
 	artID2 := compData2.ArtifactID
-	if err := svc.SetSitePSKHex(ctx, site.ID, strings.Repeat("aa", 32)); err != nil {
-		t.Fatalf("SetSitePSKHex: %v", err)
+	tp, err := svc.GetSiteTrafficProfile(ctx, site.ID)
+	if err != nil {
+		t.Fatalf("GetSiteTrafficProfile: %v", err)
+	}
+	tpRotated := *tp
+	tpRotated.Password = ""
+	tpRotated.PSKHex = strings.Repeat("aa", 32)
+	if _, err := svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{TrafficProfile: &tpRotated}); err != nil {
+		t.Fatalf("UpdateSite PSKHex: %v", err)
 	}
 	if _, err := svc.GetDotNetExecArtifact(ctx, admin, site.ID, artID2); err == nil {
-		t.Fatal("expected SetSitePSKHex to clear dotNetExecArtifacts")
+		t.Fatal("expected UpdateSite PSKHex change to clear dotNetExecArtifacts")
 	}
-	if err := svc.SetSitePSKHex(ctx, site.ID, hex.EncodeToString(psk)); err != nil {
-		t.Fatalf("restore SetSitePSKHex: %v", err)
+	tpRestored := *tp
+	tpRestored.Password = ""
+	tpRestored.PSKHex = hex.EncodeToString(psk)
+	if _, err := svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{TrafficProfile: &tpRestored}); err != nil {
+		t.Fatalf("restore UpdateSite PSKHex: %v", err)
 	}
 	compEnv3, err := svc.CompileDotNetSnippet(ctx, admin, site.ID, app.DotNetSnippetCompileInput{Mode: "body", Body: "return 3;"})
 	if err != nil {

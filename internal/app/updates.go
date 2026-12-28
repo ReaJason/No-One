@@ -123,10 +123,6 @@ func (s *Service) SaveUpdateSettings(ctx context.Context, actor Actor, channel s
 	return &st, nil
 }
 
-func (s *Service) CheckForUpdates(ctx context.Context) (*update.Status, error) {
-	return s.CheckForUpdatesWithMode(ctx, true)
-}
-
 func (s *Service) CheckForUpdatesWithMode(ctx context.Context, manual bool) (*update.Status, error) {
 	channel, err := s.store.GetUpdateChannel(ctx)
 	if err != nil {

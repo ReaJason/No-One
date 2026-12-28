@@ -44,11 +44,7 @@ const (
 	CodeAllChainsFailed             = "all_chains_failed"
 	CodeNoImpersonationPrivilege    = "no_impersonation_privilege"
 	CodeSpoolerStopped              = "spooler_stopped"
-	CodeEfsRPCUnavailable           = "efsrpc_unavailable"
-	CodeAppxServiceUnavailable      = "appx_service_unavailable"
 	CodeAppxUnsupportedBuild        = "appx_unsupported_build"
-	CodeAppxUnsupportedArchitecture = "appx_unsupported_architecture"
-	CodeAppxRPCUnavailable          = "appx_rpc_unavailable"
 	CodeInternalPlugin              = "internal_plugin"
 )
 

@@ -5,11 +5,6 @@ import (
 	"unicode"
 )
 
-func ValidateDestPath(raw string) error {
-	isWindows := IsWindowsAbsolutePath(raw)
-	return ValidateDestPathForOS(raw, isWindows)
-}
-
 func ValidateDestPathForOS(raw string, isWindows bool) error {
 	if raw == "" {
 		return NewError(CodeInvalidPath, "dest_path is required")

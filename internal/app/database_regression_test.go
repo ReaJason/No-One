@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	appdb "noone/internal/app/db"
 	"noone/internal/dbmanager"
 	"noone/internal/store"
 )
@@ -129,9 +130,9 @@ func TestCheckDBConnectionAllowedRootsOverrides(t *testing.T) {
 
 	for _, tc := range deniedCases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := checkDBConnectionAllowedRoots(tc.runtime, &tc.conn, allowed)
+			err := appdb.CheckDBConnectionAllowedRoots(tc.runtime, &tc.conn, allowed)
 			if dbErr, ok := errors.AsType[*dbmanager.Error](err); !ok || dbErr.Code != dbmanager.CodePathOutsideAllowedRoots {
-				t.Fatalf("checkDBConnectionAllowedRoots = %v, want path_outside_allowed_roots", err)
+				t.Fatalf("CheckDBConnectionAllowedRoots = %v, want path_outside_allowed_roots", err)
 			}
 		})
 	}
@@ -189,8 +190,8 @@ func TestCheckDBConnectionAllowedRootsOverrides(t *testing.T) {
 
 	for _, tc := range allowedCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := checkDBConnectionAllowedRoots(tc.runtime, &tc.conn, allowed); err != nil {
-				t.Fatalf("checkDBConnectionAllowedRoots = %v, want nil", err)
+			if err := appdb.CheckDBConnectionAllowedRoots(tc.runtime, &tc.conn, allowed); err != nil {
+				t.Fatalf("CheckDBConnectionAllowedRoots = %v, want nil", err)
 			}
 		})
 	}
@@ -349,9 +350,9 @@ func TestCheckDBConnectionAllowedRootsAllEnginesAndSQLGuard(t *testing.T) {
 
 	for _, tc := range deniedConns {
 		t.Run("deny_"+tc.name, func(t *testing.T) {
-			err := checkDBConnectionAllowedRoots(tc.runtime, &tc.conn, allowed)
+			err := appdb.CheckDBConnectionAllowedRoots(tc.runtime, &tc.conn, allowed)
 			if dbErr, ok := errors.AsType[*dbmanager.Error](err); !ok || dbErr.Code != dbmanager.CodePathOutsideAllowedRoots {
-				t.Fatalf("checkDBConnectionAllowedRoots = %v, want path_outside_allowed_roots", err)
+				t.Fatalf("CheckDBConnectionAllowedRoots = %v, want path_outside_allowed_roots", err)
 			}
 		})
 	}
@@ -385,8 +386,8 @@ func TestCheckDBConnectionAllowedRootsAllEnginesAndSQLGuard(t *testing.T) {
 	}
 	for _, tc := range allowedConns {
 		t.Run("allow_"+tc.name, func(t *testing.T) {
-			if err := checkDBConnectionAllowedRoots(tc.runtime, &tc.conn, allowed); err != nil {
-				t.Fatalf("checkDBConnectionAllowedRoots = %v, want nil", err)
+			if err := appdb.CheckDBConnectionAllowedRoots(tc.runtime, &tc.conn, allowed); err != nil {
+				t.Fatalf("CheckDBConnectionAllowedRoots = %v, want nil", err)
 			}
 		})
 	}

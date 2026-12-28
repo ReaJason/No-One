@@ -9,26 +9,22 @@ import (
 )
 
 const (
-	PluginID             = "net.http_download"
-	PluginVer            = "1.0.0"
-	DefaultTimeoutMS     = 30000
-	MinTimeoutMS         = 500
-	MaxTimeoutMS         = 30000
-	DefaultConnectMS     = 10000
-	DefaultReadMS        = 30000
-	DefaultMaxRedirects  = 5
-	MaxRedirects         = 10
-	DefaultSliceBytes    = 4 * 1024 * 1024
-	DefaultSliceMS       = 15000
-	MaxURLBytes          = 8192
-	MaxPathBytes         = 4096
-	MaxHeaderLines       = 128
-	MaxHeaderBytes       = 64 * 1024
-	MaxResponseLineBytes = 16 * 1024
-	MaxResponseHeaders   = 128 * 1024
-	MaxSafeInteger       = int64(9007199254740991)
-	MaxActiveTasks       = 8
-	MaxTerminalSummaries = 100
+	PluginID            = "net.http_download"
+	PluginVer           = "1.0.0"
+	DefaultTimeoutMS    = 30000
+	MinTimeoutMS        = 500
+	MaxTimeoutMS        = 30000
+	DefaultConnectMS    = 10000
+	DefaultReadMS       = 30000
+	DefaultMaxRedirects = 5
+	MaxRedirects        = 10
+	DefaultSliceBytes   = 4 * 1024 * 1024
+	DefaultSliceMS      = 15000
+	MaxURLBytes         = 8192
+	MaxPathBytes        = 4096
+	MaxHeaderLines      = 128
+	MaxHeaderBytes      = 64 * 1024
+	MaxSafeInteger      = int64(9007199254740991)
 )
 
 const (

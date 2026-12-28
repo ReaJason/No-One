@@ -441,12 +441,6 @@ func (c *Client) CopyContext(ctx context.Context, req CopyRequest) (*CopyRespons
 	}, nil
 }
 
-// MaxPermissionBits covers Unix rwx bits plus setuid/setgid/sticky.
-
-func (c *Client) SetAttributes(req SetAttributesRequest) (*SetAttributesResponse, error) {
-	return c.SetAttributesContext(context.Background(), req)
-}
-
 // SetAttributesContext edits permission bits and timestamps through fs.manager
 // action "setattr". Plugins apply exactly the provided values and report the
 // observed post-change metadata; failures are surfaced as errors.

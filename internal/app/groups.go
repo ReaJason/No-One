@@ -102,10 +102,6 @@ func walkGroupAncestors(byID map[string]store.SiteGroup, startID, forbidID strin
 	return depth, nil
 }
 
-func computeGroupDepth(byID map[string]store.SiteGroup, groupID string) (int, error) {
-	return walkGroupAncestors(byID, groupID, "")
-}
-
 func validateGroupParent(byID map[string]store.SiteGroup, selfID string, parentID *string) error {
 	if parentID == nil {
 		return nil

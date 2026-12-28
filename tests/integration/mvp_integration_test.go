@@ -487,11 +487,10 @@ func runMVPGroupA(t *testing.T, s *mvpSuiteContext) {
 		}
 
 		epJCA := "https://127.0.0.1:28442/noone.jsp"
-		sBadCA, _ := svc.CreateSite(ctx, app.CreateSiteInput{
-			Name: "J-BadCA", Runtime: "java", Endpoint: epJCA, TLSVerify: true, CACertPEM: s.otherCACertPEM,
-		})
 		jSite, _ := svc.GetSite(ctx, s.siteJ.ID)
-		_ = svc.SetSitePSKHex(ctx, sBadCA.ID, jSite.PSKHex)
+		sBadCA, _ := svc.CreateSite(ctx, app.CreateSiteInput{
+			Name: "J-BadCA", Runtime: "java", Endpoint: epJCA, TLSVerify: true, CACertPEM: s.otherCACertPEM, PSKHex: jSite.PSKHex,
+		})
 		_, err = svc.CheckConnection(ctx, app.AdminActor(), sBadCA.ID)
 		if !errors.As(err, &te) || te.Code != carrier.TransportErrTLSVerifyFailed {
 			t.Fatalf("expected tls_verify_failed with mismatched CA, got %v", err)
@@ -547,7 +546,7 @@ func runMVPGroupA(t *testing.T, s *mvpSuiteContext) {
 		}))
 		defer missSrv.Close()
 		sMiss, _ := svc.CreateSite(ctx, app.CreateSiteInput{Name: "MissingCred", Runtime: "php", Endpoint: missSrv.URL})
-		_ = svc.DeleteSiteCredential(ctx, sMiss.ID)
+		_ = svc.Store().UpdateSitePSKHex(ctx, sMiss.ID, "")
 		_, err = svc.CheckConnection(ctx, app.AdminActor(), sMiss.ID)
 		if !errors.Is(err, app.ErrCredentialMissing) {
 			t.Fatalf("expected ErrCredentialMissing, got %v", err)
@@ -710,9 +709,8 @@ func runMVPGroupA(t *testing.T, s *mvpSuiteContext) {
 		defer newSrv.Close()
 
 		newEp := newSrv.URL
-		sCopy, _ := svc.CreateSite(ctx, app.CreateSiteInput{Name: "ArchTest", Runtime: "php", Endpoint: s.epP})
 		pSite, _ := svc.GetSite(ctx, s.siteP.ID)
-		_ = svc.SetSitePSKHex(ctx, sCopy.ID, pSite.PSKHex)
+		sCopy, _ := svc.CreateSite(ctx, app.CreateSiteInput{Name: "ArchTest", Runtime: "php", Endpoint: s.epP, PSKHex: pSite.PSKHex})
 		if _, err := svc.ConnectSite(ctx, app.AdminActor(), sCopy.ID); err != nil {
 			t.Fatalf("connect ArchTest: %v", err)
 		}

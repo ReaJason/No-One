@@ -484,7 +484,11 @@ func TestMCPTrafficGateClosedLoop(t *testing.T) {
 		t.Fatalf("update_site(preserve) failed: err=%v text=%s", err, extractText(updKeep))
 	}
 	hdrs, _ := svc.GetSiteCustomHeaders(ctx, siteID)
-	qparams, _ := svc.GetSiteCustomQueryParams(ctx, siteID)
+	siteAfterKeep, _ := svc.GetSite(ctx, siteID)
+	var qparams map[string]string
+	if siteAfterKeep != nil {
+		qparams = siteAfterKeep.CustomQueryParams
+	}
 	if hdrs["X-NoOne-Gate"] != "initial-hdr" || qparams["nn_gate"] != "initial-qry" {
 		t.Fatalf("expected omitted fields to preserve existing headers/query params, got hdrs=%v qparams=%v", hdrs, qparams)
 	}
@@ -527,7 +531,11 @@ func TestMCPTrafficGateClosedLoop(t *testing.T) {
 		t.Fatalf("update_site(clear) failed: err=%v text=%s", err, extractText(updClear))
 	}
 	hdrs, _ = svc.GetSiteCustomHeaders(ctx, siteID)
-	qparams, _ = svc.GetSiteCustomQueryParams(ctx, siteID)
+	siteAfterClear, _ := svc.GetSite(ctx, siteID)
+	qparams = nil
+	if siteAfterClear != nil {
+		qparams = siteAfterClear.CustomQueryParams
+	}
 	if len(hdrs) != 0 || len(qparams) != 0 {
 		t.Fatalf("expected empty {} to clear headers/query params, got hdrs=%v qparams=%v", hdrs, qparams)
 	}

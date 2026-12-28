@@ -240,10 +240,6 @@ func (s *Service) ListRuns(ctx context.Context, siteID string, limit int) ([]sto
 	return s.store.ListRuns(ctx, siteID, limit)
 }
 
-func (s *Service) ListRiskPortCatalog() []portscan.RiskPortSpec {
-	return portscan.CommonRiskPorts()
-}
-
 func applyPortScanRequestDefaults(req *portscan.ScanRequest) {
 	if strings.TrimSpace(req.IP) == "" {
 		req.IP = portscan.DefaultIP

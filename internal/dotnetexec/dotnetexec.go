@@ -274,16 +274,6 @@ func ClampExecTimeoutMS(ms uint32) uint32 {
 	return ms
 }
 
-func ClampCompileTimeoutMS(ms uint32) uint32 {
-	if ms == 0 {
-		return DefaultCompileTimeoutMS
-	}
-	if ms > MaxCompileTimeoutMS {
-		return MaxCompileTimeoutMS
-	}
-	return ms
-}
-
 func ClampSnippetCompileTimeoutMS(ms uint32) uint32 {
 	if ms == 0 {
 		return DefaultSnippetCompileTimeoutMS

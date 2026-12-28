@@ -141,7 +141,7 @@ func TestConcurrentGroupMovesPreventCycles(t *testing.T) {
 		byID[g.ID] = g
 	}
 	for _, g := range groups {
-		if _, err := computeGroupDepth(byID, g.ID); err != nil {
+		if _, err := walkGroupAncestors(byID, g.ID, ""); err != nil {
 			t.Fatalf("cyclic hierarchy detected after concurrent moves: %v", err)
 		}
 	}

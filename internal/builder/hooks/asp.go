@@ -20,10 +20,6 @@ func formatES3StringArray(items []string) string {
 	return result.String()
 }
 
-func GenerateASPWithTrafficProfile(pskHex, siteBaseIDHex string, tp traffic.TrafficProfile) *BuildResult {
-	return GenerateASPWithConnTag(pskHex, siteBaseIDHex, "default", tp)
-}
-
 func GenerateASPWithConnTag(pskHex, siteBaseIDHex, connTag string, tp traffic.TrafficProfile) *BuildResult {
 	responsePrefix, responseSuffix := splitResponseTemplate(tp.Response)
 	content := fmt.Sprintf(`<%%@ Language="JScript" %%><%%

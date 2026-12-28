@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	appdb "noone/internal/app/db"
 	"noone/internal/assets"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/sessiontest"
@@ -100,7 +101,7 @@ func TestFilterSiteInspectionByAllowedRoots(t *testing.T) {
 		},
 	}
 
-	filterSiteInspectionByAllowedRoots("java", res, []string{"/sandbox"})
+	appdb.FilterSiteInspectionByAllowedRoots("java", res, []string{"/sandbox"})
 
 	if len(res.AvailableDrivers) != 2 {
 		t.Fatalf("AvailableDrivers len = %d, want 2", len(res.AvailableDrivers))

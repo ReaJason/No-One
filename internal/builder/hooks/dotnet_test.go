@@ -482,12 +482,16 @@ public static class Program
 }
 
 func TestDotNetGeneratedIisAshxPreservesHTTPDuplex(t *testing.T) {
-	generated := GenerateDotNetAshxWithTrafficProfile(
+	generated, err := GenerateDotNetAshxWithOptions(
 		strings.Repeat("19", 32),
 		"integration",
 		strings.Repeat("00", 12),
 		traffic.DefaultTrafficProfile(),
+		nil,
 	)
+	if err != nil {
+		t.Fatalf("GenerateDotNetAshxWithOptions: %v", err)
+	}
 	if !strings.Contains(generated.Content, "Invoke(active, wire)") {
 		t.Fatal("IIS Unary invocation changed")
 	}
@@ -510,7 +514,10 @@ func TestDotNetGeneratedIisAshxHTTPDuplexRuntime(t *testing.T) {
 		t.Skip("dotnet not installed")
 	}
 	artifacts := buildFreshDotNetArtifacts(t)
-	generated := GenerateDotNetAshxWithTrafficProfile(strings.Repeat("00", 32), "integration", strings.Repeat("01", 12), traffic.DefaultTrafficProfile())
+	generated, err := GenerateDotNetAshxWithOptions(strings.Repeat("00", 32), "integration", strings.Repeat("01", 12), traffic.DefaultTrafficProfile(), nil)
+	if err != nil {
+		t.Fatalf("GenerateDotNetAshxWithOptions: %v", err)
+	}
 	tmpDir := t.TempDir()
 	lineEnd := strings.IndexByte(generated.Content, '\n')
 	if lineEnd < 0 {

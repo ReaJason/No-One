@@ -2332,22 +2332,31 @@ public class TrafficHelperCheck {
 
         // 3. Base64URL unpadded round-trip and strict rejection of standard '+'/'/'
         byte[] raw = new byte[]{0, (byte) 0xfb, (byte) 0xff, 42};
-        byte[] enc = nnEncode(raw, 2);
+        byte[] enc = nnB64Encode(raw, true);
         String encStr = new String(enc, StandardCharsets.UTF_8);
         if (encStr.contains("=") || encStr.contains("+") || encStr.contains("/")) {
             throw new AssertionError("invalid base64url encoding: " + encStr);
         }
-        byte[] dec = nnDecode(enc, 2);
+        byte[] dec = nnB64Decode(encStr, true);
         if (!Arrays.equals(raw, dec)) {
             throw new AssertionError("base64url round-trip mismatch");
         }
-        if (nnDecode("ab+c".getBytes(StandardCharsets.UTF_8), 2) != null) {
+        if (nnB64Decode("ab+c", true) != null) {
             throw new AssertionError("base64url accepted '+'");
         }
         System.out.println("JAVA_OK");
     }
 }
-`, hooks.JavaTrafficHelperMethods())
+`, hooks.JavaTrafficHelperMethodsFor(traffic.TrafficProfile{
+		Request: traffic.RequestSpec{
+			Carrier:  traffic.CarrierSpec{Type: traffic.CarrierMultipartField},
+			Encoding: traffic.EncodingBase64URL,
+			Match:    []traffic.MatchRule{{Location: "cookie", Name: "route", Op: "equals", Value: "a"}},
+		},
+		Response: traffic.ResponseSpec{
+			Encoding: traffic.EncodingBase64URL,
+		},
+	}))
 
 	srcPath := filepath.Join(tmpDir, "TrafficHelperCheck.java")
 	if err := os.WriteFile(srcPath, []byte(javaSrc), 0o600); err != nil {
@@ -2381,15 +2390,24 @@ public class TrafficHelperCompatCheck {
 %s
     public static void main(String[] args) throws Exception {
         byte[] raw = new byte[] {0, 1, 2, 63, 64, 65, 126, 127, -1};
-        byte[] encoded = nnEncode(raw, 2);
-        if (!Arrays.equals(raw, nnDecode(encoded, 2))) throw new AssertionError("base64url");
-        byte[] standard = nnEncode(raw, 1);
-        if (!Arrays.equals(raw, nnDecode(standard, 1))) throw new AssertionError("base64");
+        byte[] encoded = nnB64Encode(raw, true);
+        if (!Arrays.equals(raw, nnB64Decode(nnUTF8String(encoded, 0, encoded.length), true))) throw new AssertionError("base64url");
+        byte[] standard = nnB64Encode(raw, false);
+        if (!Arrays.equals(raw, nnB64Decode(nnUTF8String(standard, 0, standard.length), false))) throw new AssertionError("base64");
         if (!"compat".equals(nnUTF8String(nnUTF8Bytes("compat"), 0, 6))) throw new AssertionError("utf8");
         System.out.println("JAVA_15_OK");
     }
 }
-`, hooks.JavaTrafficHelperMethods())
+`, hooks.JavaTrafficHelperMethodsFor(traffic.TrafficProfile{
+		Request: traffic.RequestSpec{
+			Carrier:  traffic.CarrierSpec{Type: traffic.CarrierMultipartField},
+			Encoding: traffic.EncodingBase64URL,
+			Match:    []traffic.MatchRule{{Location: "cookie", Name: "route", Op: "equals", Value: "a"}},
+		},
+		Response: traffic.ResponseSpec{
+			Encoding: traffic.EncodingBase64URL,
+		},
+	}))
 	compatPath := filepath.Join(tmpDir, "TrafficHelperCompatCheck.java")
 	if err := os.WriteFile(compatPath, []byte(compatSrc), 0o600); err != nil {
 		t.Fatal(err)
@@ -2478,7 +2496,9 @@ public class Program
         Console.WriteLine("DOTNET_OK");
     }
 }
-`, hooks.CsharpTrafficHelpers())
+`, hooks.CsharpTrafficHelpersFor(traffic.TrafficProfile{
+		Request: traffic.RequestSpec{Carrier: traffic.CarrierSpec{Type: traffic.CarrierMultipartField}},
+	}, true))
 
 	if err := os.WriteFile(filepath.Join(tmpDir, "Check.csproj"), []byte(csproj), 0o600); err != nil {
 		t.Fatal(err)

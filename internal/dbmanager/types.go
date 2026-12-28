@@ -17,10 +17,8 @@ const (
 	MaxBytesLimit            = 512 * 1024
 	MaxUncompressedJSONBytes = 4 * 1024 * 1024
 	NonBodyCarrierMaxBytes   = 1800
-	NonBodyCarrierFrameLimit = 4096
 
 	DefaultPreviewBytes   = 16 * 1024
-	MaxPreviewBytes       = 64 * 1024
 	ExportPreviewBytes    = 256 * 1024
 	MaxExportPreviewBytes = 512 * 1024
 
