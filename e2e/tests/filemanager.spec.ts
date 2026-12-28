@@ -1062,6 +1062,24 @@ test.describe('FileManager Workbench E2E', () => {
     expect(fs.existsSync(blockedExtractDir)).toBe(false);
     expect(fs.existsSync(path.join(sandboxDir, 'escaped_evil.txt'))).toBe(false);
 
+    // N-03: Node.js filesystem root '/' lists cleanly without setattr-root error
+    await page.getByTestId('fs-path-input').fill('/');
+    await page.getByTestId('fs-go-btn').click();
+    await expect(page.getByTestId('fs-resolved-path')).toHaveText('/', { timeout: 10_000 });
+    await expect(page.getByTestId('fs-entries-table')).toBeVisible();
+
+    // N-04: New Folder rejects relative parent traversal '../escape' with inline error and disabled submit
+    await page.getByTestId('fs-path-input').fill(sandboxDir);
+    await page.getByTestId('fs-go-btn').click();
+    await expect(page.getByTestId('fs-resolved-path')).toHaveText(sandboxDir, { timeout: 10_000 });
+    await page.getByTestId('fs-mkdir-btn').click();
+    await expect(page.getByTestId('fs-mkdir-modal')).toBeVisible();
+    await page.getByTestId('fs-mkdir-path').fill('../escape');
+    await expect(page.getByTestId('fs-mkdir-path-error')).toBeVisible();
+    await expect(page.getByTestId('fs-mkdir-submit')).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('fs-mkdir-modal')).toBeHidden();
+
     expect(consoleErrors).toEqual([]);
   });
 });

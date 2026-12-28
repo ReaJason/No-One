@@ -143,6 +143,17 @@ test('Java Inspector workbench: 4 auto-loading views, CFR decompile, static fiel
     );
     await expect(page.getByText('Request is in flight.')).toHaveCount(0, { timeout: 10_000 });
 
+    // J-08 & J-09: Tamper Compare tab is visible/mouse-clickable and unmodified class is not falsely flagged red tampered
+    const tamperTab = page.getByTestId('ji-class-tab-tamper');
+    await expect(tamperTab).toBeVisible();
+    await tamperTab.click();
+    await expect(page.getByTestId('ji-class-tamper-panel')).toBeVisible();
+    await page.getByTestId('ji-class-tamper-check-btn').click();
+    await expect(page.getByTestId('ji-class-tamper-panel')).not.toContainText(
+      /Tampering detected|检测到篡改/i,
+      { timeout: 25_000 }
+    );
+
     // 5. Objects panel: roots auto-load into visual selector, presets visible, bounded search runs & live object handle handoff works.
     await page.getByTestId('java-inspector-nav-objects').click();
     await expect(page.getByTestId('ji-panel-objects')).toBeVisible();

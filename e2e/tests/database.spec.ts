@@ -649,3 +649,93 @@ test('Database Workbench E2E: connection wizard, catalog tabs, filtering, staged
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
+
+test('Database regressions: Node 22 node:sqlite :memory:, local SQL import, export guard, and clean last-connection deletion', async ({
+  page,
+}) => {
+  test.slow();
+  const localTarget = await startInProcessNodeTarget();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  try {
+    await page.goto(baseURL);
+    await openGenerator(page);
+    await selectWizardRuntime(page, 'nodejs');
+    const previewPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('builtin-generate-btn').click();
+    const previewResp = await previewPromise;
+    expect(previewResp.ok()).toBeTruthy();
+    const scriptContent: string = (await previewResp.json()).script.content;
+    localTarget.setMiddlewareFromCode(scriptContent, 'noone-db-reg-middleware.js');
+
+    await page.getByTestId('generator-pair-site-btn').click();
+    await page.getByTestId('create-site-name').fill('DB Regression Node');
+    await page.getByTestId('create-site-endpoint').fill(localTarget.url);
+    const createSitePromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('create-site-submit').click();
+    const siteId: string = (await (await createSitePromise).json()).site.id;
+    await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+
+    await page.goto(`${baseURL}/sites/${siteId}?tab=database`);
+    await expect(page.getByTestId('database-view')).toBeVisible({ timeout: 20_000 });
+
+    // N-08 & J-07: Connect :memory: via Node 22 built-in node:sqlite and run imported SQL file
+    await page.getByTestId('db-empty-new-conn-btn').click();
+    await expect(page.getByTestId('db-connection-dialog')).toBeVisible();
+    await page.getByTestId('db-conn-name-input').fill('Memory SQLite');
+    await page.getByTestId('db-conn-engine-select').selectOption('sqlite');
+    await page.getByTestId('db-conn-sqlite-path-input').fill(':memory:');
+    await page.getByTestId('db-conn-test-btn').click();
+    await expect(page.getByTestId('db-conn-test-success')).toBeVisible({ timeout: 15_000 });
+    await page.getByTestId('db-conn-save-btn').click();
+    await expect(page.getByTestId('db-connection-dialog')).toHaveCount(0);
+
+    // N-11: Exports popover disables Start when no table or SQL target exists
+    await page.getByTestId('db-export-popover-trigger').click();
+    await expect(page.getByTestId('db-export-start-btn')).toBeDisabled();
+    await expect(page.getByTestId('db-export-hint')).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // J-13: Import a local .sql file into a new Query tab and execute it against :memory:
+    await page.getByTestId('db-new-query-tab-btn').click();
+    await expect(page.getByTestId('db-query-import-sql-btn')).toBeVisible();
+    const sqlFilePath = path.join(sandboxDir, 'import-regression.sql');
+    fs.writeFileSync(
+      sqlFilePath,
+      "CREATE TABLE mem_items (id INTEGER PRIMARY KEY, label TEXT);\nINSERT INTO mem_items (id, label) VALUES (1, 'imported-ok');\nSELECT id, label FROM mem_items;\n",
+      'utf8'
+    );
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.getByTestId('db-query-import-sql-btn').click(),
+    ]);
+    await chooser.setFiles(sqlFilePath);
+    await expect(page.getByTestId('db-sql-textarea')).toHaveValue(/imported-ok/);
+    await page.getByTestId('db-query-run-all-btn').click();
+    await expect(page.getByTestId('db-query-result-tab-2')).toBeVisible({ timeout: 15_000 });
+    await page.getByTestId('db-query-result-tab-2').click();
+    await expect(page.getByTestId('db-data-grid')).toContainText('imported-ok', {
+      timeout: 15_000,
+    });
+
+    // N-10: Delete the last connection and verify clean reset back to empty state
+    await page.getByTestId('db-connection-switcher').click();
+    await page
+      .locator('[data-testid^="db-connection-option-"]')
+      .filter({ hasText: 'Memory SQLite' })
+      .locator('[data-testid^="db-edit-connection-"]')
+      .click();
+    await expect(page.getByTestId('db-connection-dialog')).toBeVisible();
+    await page.getByTestId('db-conn-delete-btn').click();
+    await page.getByTestId('db-conn-delete-confirm-btn').click();
+    await expect(page.getByTestId('db-empty-new-conn-btn')).toBeVisible({ timeout: 15_000 });
+    expect(pageErrors).toEqual([]);
+  } finally {
+    await localTarget.stop();
+  }
+});

@@ -618,3 +618,34 @@ test('WebSocket Traffic Profile preset, protocol-aware editor options, and RawWe
 
   expect(consoleErrors).toEqual([]);
 });
+
+test('Traffic Profiles regressions: Generate Script inherits selected profile and empty filter clears stale detail pane', async ({
+  page,
+}) => {
+  const consoleErrors = attachConsoleErrorCollector(page);
+
+  await page.goto(server!.baseURL);
+  await page.getByTestId('nav-traffic-profiles').click();
+  await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();
+
+  // D-01 / P-02: Generate Script from JSON REST API Envelope inherits nnep-json-api-v1
+  await page.getByTestId('traffic-profile-card-nnep-json-api-v1').click();
+  await page.getByTestId('tp-open-generator-btn').click();
+  await expect(page.getByTestId('generator-profile-select')).toHaveValue('nnep-json-api-v1');
+
+  // Repeat with Form URL-Encoded Submit to verify subsequent jumps override previous sessionSnapshot
+  await page.getByTestId('nav-traffic-profiles').click();
+  await page.getByTestId('traffic-profile-card-nnep-form-submit-v1').click();
+  await page.getByTestId('tp-open-generator-btn').click();
+  await expect(page.getByTestId('generator-profile-select')).toHaveValue('nnep-form-submit-v1');
+
+  // N-01: Search + category filter with 0 matches hides stale detail and shows empty state
+  await page.getByTestId('nav-traffic-profiles').click();
+  await page.getByTestId('traffic-profile-card-nnep-json-api-v1').click();
+  await page.getByTestId('tp-library-search-input').fill('WebSocket');
+  await page.getByTestId('tp-task-filter-select').selectOption('json-api');
+  await expect(page.getByTestId('tp-detail-empty-filtered')).toBeVisible();
+  await expect(page.getByTestId('tp-detail-header')).toHaveCount(0);
+
+  expect(consoleErrors).toEqual([]);
+});
