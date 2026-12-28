@@ -84,6 +84,10 @@ func SanitizeSnapshot(snap *SysInfoSnapshot) {
 
 	if snap.Runtime.Details != nil && snap.Runtime.Details.JVM != nil {
 		sanitizePtr(snap.Runtime.Details.JVM.ContainerVariant)
+		sanitizePtr(snap.Runtime.Details.JVM.GrpcVersion)
+		sanitizePtr(snap.Runtime.Details.JVM.SCGVersion)
+		sanitizePtr(snap.Runtime.Details.JVM.XXLJobVersion)
+		sanitizePtr(snap.Runtime.Details.JVM.QuartzVersion)
 		sanitizeSlice(snap.Runtime.Details.JVM.InputArgs)
 	}
 

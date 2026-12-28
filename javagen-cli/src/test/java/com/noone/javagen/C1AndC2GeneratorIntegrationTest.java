@@ -208,6 +208,31 @@ class C1AndC2GeneratorIntegrationTest {
     }
 
     @Test
+    void extendedServersRejectJdk6AndTreatZeroAsDefault() throws Exception {
+        String[][] cases = {
+                {"dubbo", "dubbo_filter"},
+                {"dubbo", "triple_service"},
+                {"grpc", "grpc_interceptor"},
+                {"grpc", "grpc_service"},
+                {"spring_cloud_gateway", "scg_global_filter"},
+                {"spring_webflux", "scg_global_filter"},
+                {"xxljob", "xxljob_job_handler"},
+                {"xxljob", "xxljob_netty_handler"},
+                {"quartz", "quartz_job"},
+        };
+        for (String[] c : cases) {
+            CliRequest rejected = request(c[0], c[1], 6);
+            IllegalArgumentException error = org.junit.jupiter.api.Assertions.assertThrows(
+                    IllegalArgumentException.class, () -> Main.generate(rejected),
+                    c[0] + "/" + c[1] + " must reject target_jdk=6");
+            assertTrue(error.getMessage().contains("target_jdk=6"), error.getMessage());
+
+            CliRequest defaulted = request(c[0], c[1], 0);
+            assertTrue(Main.generate(defaulted).artifacts.size() == 1, c[0] + "/" + c[1] + " target_jdk=0");
+        }
+    }
+
+    @Test
     void trafficProfileReqMatchRulesAreEnforcedWhenTrafficModeIsNoneAcrossNewAdapters() throws Exception {
         byte[] psk = new byte[32];
         for (int i = 0; i < psk.length; i++) psk[i] = (byte) i;

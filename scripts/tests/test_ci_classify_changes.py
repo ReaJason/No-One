@@ -250,6 +250,9 @@ class TestCIClassifyChanges(unittest.TestCase):
         for path in (
             "tests/integration/java_container_matrix_helpers_test.go",
             "tests/integration/java_plugin_matrix_helpers_test.go",
+            "tests/integration/java_extended_matrix_helpers_test.go",
+            "tests/integration/java_extended_matrix_integration_test.go",
+            "tests/integration/testdata/java_extended_matrix/GrpcFixture.java",
         ):
             out = run_classifier(
                 ["--workflow", "interop-lab", "--event-name", "pull_request"],

@@ -1236,6 +1236,82 @@ func TestValidateOptions(t *testing.T) {
 			},
 		},
 		{
+			name: "dubbo target_jdk 6 invalid",
+			opts: JavaOptions{
+				Container:    "dubbo",
+				Component:    "dubbo_filter",
+				TargetJDK:    6,
+				Packer:       "class",
+				TrafficMatch: &TrafficMatch{Mode: "header", Name: "X-Gate", Value: "1"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "grpc target_jdk 6 invalid",
+			opts: JavaOptions{
+				Container:    "grpc",
+				Component:    "grpc_interceptor",
+				TargetJDK:    6,
+				Packer:       "class",
+				TrafficMatch: &TrafficMatch{Mode: "header", Name: "X-Gate", Value: "1"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "spring cloud gateway target_jdk 6 invalid",
+			opts: JavaOptions{
+				Container:    "spring_cloud_gateway",
+				Component:    "scg_global_filter",
+				TargetJDK:    6,
+				Packer:       "class",
+				TrafficMatch: &TrafficMatch{Mode: "header", Name: "X-Gate", Value: "1"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "spring webflux scg target_jdk 6 invalid",
+			opts: JavaOptions{
+				Container:    "spring_webflux",
+				Component:    "scg_global_filter",
+				TargetJDK:    6,
+				Packer:       "class",
+				TrafficMatch: &TrafficMatch{Mode: "header", Name: "X-Gate", Value: "1"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "xxljob target_jdk 6 invalid",
+			opts: JavaOptions{
+				Container:    "xxljob",
+				Component:    "xxljob_job_handler",
+				TargetJDK:    6,
+				Packer:       "class",
+				TrafficMatch: &TrafficMatch{Mode: "header", Name: "X-Gate", Value: "1"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "quartz target_jdk 6 invalid",
+			opts: JavaOptions{
+				Container:    "quartz",
+				Component:    "quartz_job",
+				TargetJDK:    6,
+				Packer:       "class",
+				TrafficMatch: &TrafficMatch{Mode: "header", Name: "X-Gate", Value: "1"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "dubbo target_jdk 0 default valid",
+			opts: JavaOptions{
+				Container:    "dubbo",
+				Component:    "dubbo_filter",
+				TargetJDK:    0,
+				Packer:       "class",
+				TrafficMatch: &TrafficMatch{Mode: "header", Name: "X-Gate", Value: "1"},
+			},
+		},
+		{
 			name: "target_jdk 21 valid",
 			opts: JavaOptions{
 				Container:    "tomcat",

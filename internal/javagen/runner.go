@@ -916,7 +916,21 @@ func validateCapabilityCombination(container, component string, targetJDK int, p
 	if !components[component] {
 		return fmt.Errorf("%w: unsupported_combination container=%s component=%s", ErrInvalidInput, container, component)
 	}
+	if targetJDK == 6 && requiresJava8Runtime(container, component) {
+		return fmt.Errorf("%w: unsupported_combination target_jdk=6 container=%s component=%s", ErrInvalidInput, container, component)
+	}
 	return nil
+}
+
+func requiresJava8Runtime(container, component string) bool {
+	switch container {
+	case "dubbo", "grpc", "spring_cloud_gateway", "xxljob", "quartz":
+		return true
+	case "spring_webflux":
+		return component == "scg_global_filter"
+	default:
+		return false
+	}
 }
 
 func trafficProfileHasNonBodyMatch(profile *traffic.TrafficProfile) bool {

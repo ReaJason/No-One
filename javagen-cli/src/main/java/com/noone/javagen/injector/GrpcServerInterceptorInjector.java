@@ -4,17 +4,21 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
+import java.lang.invoke.MethodHandles;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -29,18 +33,20 @@ public class GrpcServerInterceptorInjector implements InvocationHandler {
 
     private Object shell;
     private Object delegateHandler;
+    private Object delegateListener;
     private Class<?> listenerBridgeClass;
     private Method closeMethod;
     private Method sendHeadersMethod;
     private Method sendMessageMethod;
     private Method requestMethod;
-    private Method getMessageMethod;
     private Object statusOk;
     private Class<?> metadataClass;
     private Method metadataKeysMethod;
     private Method metadataGetMethod;
     private Class<?> asciiKeyClass;
     private Method asciiKeyOfMethod;
+    private Object responseMarshaller;
+    private Method responseParseMethod;
 
     public String getClassName() {
         return "{{className}}";
@@ -66,11 +72,18 @@ public class GrpcServerInterceptorInjector implements InvocationHandler {
         ok = true;
     }
 
-    private GrpcServerInterceptorInjector(Object shell, Object delegateHandler, Class<?> listenerBridgeClass, ClassLoader cl) {
+    private GrpcServerInterceptorInjector(Object shell, Object delegateHandler, Class<?> listenerBridgeClass,
+                                          ClassLoader cl, Object responseMarshaller, Method responseParseMethod) {
         this.shell = shell;
         this.delegateHandler = delegateHandler;
         this.listenerBridgeClass = listenerBridgeClass;
+        this.responseMarshaller = responseMarshaller;
+        this.responseParseMethod = responseParseMethod;
         initGrpcReflection(cl);
+    }
+
+    private GrpcServerInterceptorInjector(Object delegateListener) {
+        this.delegateListener = delegateListener;
     }
 
     private void initGrpcReflection(ClassLoader cl) {
@@ -83,7 +96,6 @@ public class GrpcServerInterceptorInjector implements InvocationHandler {
             sendHeadersMethod = callCls.getMethod("sendHeaders", new Class[]{metadataClass});
             sendMessageMethod = callCls.getMethod("sendMessage", new Class[]{Object.class});
             requestMethod = callCls.getMethod("request", new Class[]{Integer.TYPE});
-            getMessageMethod = null;
             metadataKeysMethod = metadataClass.getMethod("keys", new Class[0]);
             Class<?> keyCls = Class.forName("io.grpc.Metadata$Key", false, cl);
             metadataGetMethod = metadataClass.getMethod("get", new Class[]{keyCls});
@@ -96,8 +108,11 @@ public class GrpcServerInterceptorInjector implements InvocationHandler {
 
     private Object activeCall;
     private Map<String, String> activeHeaders;
-    private byte[] pendingRaw;
-    private boolean pendingStreamMessage;
+    private List<byte[]> pendingRaws;
+    private List<Boolean> pendingStreamMessages;
+    private boolean headersSent;
+    private boolean closed;
+    private boolean cancelled;
 
     public String toString() {
         return msg;
@@ -124,24 +139,20 @@ public class GrpcServerInterceptorInjector implements InvocationHandler {
                 Object metadata = args[1];
                 Map<String, String> headersMap = extractMetadata(metadata);
                 boolean matched = shell != null && shell.equals(new Object[]{"grpc_match", headersMap, null, null});
-                if (!matched && delegateHandler != null) {
-                    return forwardInvoke(method, delegateHandler, args);
+                if (!matched) {
+                    if (delegateHandler == null) {
+                        return null;
+                    }
+                    Object delegateResult = forwardInvoke(method, delegateHandler, args);
+                    return wrapListener(delegateResult, call.getClass().getClassLoader());
                 }
-                if (requestMethod != null) {
-                    requestMethod.invoke(call, new Object[]{Integer.valueOf(1)});
-                }
-                Object listener = listenerBridgeClass.newInstance();
                 GrpcServerInterceptorInjector dispatcher = new GrpcServerInterceptorInjector(
-                        shell, delegateHandler, listenerBridgeClass, call.getClass().getClassLoader());
+                        shell, null, listenerBridgeClass, call.getClass().getClassLoader(),
+                        responseMarshaller, responseParseMethod);
                 dispatcher.activeCall = call;
                 dispatcher.activeHeaders = headersMap;
-                dispatcher.metadataClass = this.metadataClass;
-                dispatcher.sendHeadersMethod = this.sendHeadersMethod;
-                dispatcher.sendMessageMethod = this.sendMessageMethod;
-                dispatcher.closeMethod = this.closeMethod;
-                dispatcher.statusOk = this.statusOk;
-                listenerBridgeClass.getField("handler").set(listener, dispatcher);
-                return listener;
+                dispatcher.requestMore();
+                return dispatcher.newListenerBridge();
             }
         }
         if (delegateHandler != null && method != null) {
@@ -151,29 +162,175 @@ public class GrpcServerInterceptorInjector implements InvocationHandler {
     }
 
     private Object handleListenerEvent(String event, Object payload) throws Throwable {
+        if (delegateListener != null) {
+            return forwardListenerEvent(event, payload);
+        }
         if ("onMessage".equals(event)) {
-            pendingStreamMessage = !(payload instanceof byte[]);
-            pendingRaw = extractRawBytes(payload);
-        } else if ("onHalfClose".equals(event)) {
-            if (pendingRaw != null && shell != null && activeCall != null) {
-                Object[] out = new Object[1];
-                if (shell.equals(new Object[]{"grpc_call", activeHeaders, pendingRaw, out})
-                        && out[0] instanceof byte[]) {
-                    byte[] respBytes = (byte[]) out[0];
-                    Object respMsg = pendingStreamMessage ? (Object) new ByteArrayInputStream(respBytes) : respBytes;
-                    Object emptyMeta = metadataClass.newInstance();
-                    sendHeadersMethod.invoke(activeCall, new Object[]{emptyMeta});
-                    sendMessageMethod.invoke(activeCall, new Object[]{respMsg});
-                    closeMethod.invoke(activeCall, new Object[]{statusOk, metadataClass.newInstance()});
-                    return Boolean.TRUE;
+            if (!cancelled && !closed) {
+                if (pendingRaws == null) {
+                    pendingRaws = new ArrayList<byte[]>();
+                    pendingStreamMessages = new ArrayList<Boolean>();
+                }
+                pendingRaws.add(extractRawBytes(payload));
+                pendingStreamMessages.add(Boolean.valueOf(payload instanceof InputStream));
+                if (isBidiStream()) {
+                    processPendingMessages();
+                } else {
+                    requestMore();
                 }
             }
-            if (activeCall != null && metadataClass != null) {
-                sendHeadersMethod.invoke(activeCall, new Object[]{metadataClass.newInstance()});
-                closeMethod.invoke(activeCall, new Object[]{statusOk, metadataClass.newInstance()});
+        } else if ("onHalfClose".equals(event)) {
+            if (!cancelled && !closed) {
+                processPendingMessages();
+                closeOk();
+            }
+        } else if ("onCancel".equals(event)) {
+            cancelled = true;
+            closed = true;
+            pendingRaws = null;
+            pendingStreamMessages = null;
+        } else if ("onComplete".equals(event)) {
+            closed = true;
+            pendingRaws = null;
+            pendingStreamMessages = null;
+        } else if ("onReady".equals(event)) {
+            if (!cancelled && !closed && !isBidiStream()) {
+                requestMore();
             }
         }
         return Boolean.TRUE;
+    }
+
+    private Object newListenerBridge() throws Exception {
+        Object listener = listenerBridgeClass.newInstance();
+        listenerBridgeClass.getField("handler").set(listener, this);
+        return listener;
+    }
+
+    private Object wrapListener(Object delegate, ClassLoader cl) throws Exception {
+        if (delegate == null || listenerBridgeClass == null) {
+            return delegate;
+        }
+        Object listener = listenerBridgeClass.newInstance();
+        listenerBridgeClass.getField("handler").set(listener, new GrpcServerInterceptorInjector(delegate));
+        return listener;
+    }
+
+    private Object forwardListenerEvent(String event, Object payload) throws Throwable {
+        Method[] methods = delegateListener.getClass().getMethods();
+        Method matched = null;
+        for (int i = 0; i < methods.length; i++) {
+            Method candidate = methods[i];
+            if (!event.equals(candidate.getName())) {
+                continue;
+            }
+            Class<?>[] params = candidate.getParameterTypes();
+            if (params.length == 0) {
+                if (payload == null) {
+                    matched = candidate;
+                    break;
+                }
+            } else if (params.length == 1 && payload != null
+                    && params[0].isAssignableFrom(payload.getClass())) {
+                matched = candidate;
+                if (params[0].equals(payload.getClass())) {
+                    break;
+                }
+            }
+        }
+        if (matched == null) {
+            return null;
+        }
+        try {
+            matched.setAccessible(true);
+        } catch (Throwable ignored) {
+        }
+        if (matched.getParameterTypes().length == 0) {
+            return forwardInvoke(matched, delegateListener, new Object[0]);
+        }
+        return forwardInvoke(matched, delegateListener, new Object[]{payload});
+    }
+
+    private boolean isBidiStream() {
+        if (activeCall == null) {
+            return false;
+        }
+        try {
+            Object descriptor = activeCall.getClass().getMethod("getMethodDescriptor", new Class[0])
+                    .invoke(activeCall, new Object[0]);
+            Object type = descriptor.getClass().getMethod("getType", new Class[0])
+                    .invoke(descriptor, new Object[0]);
+            return "BIDI_STREAMING".equals(String.valueOf(type));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void requestMore() {
+        if (requestMethod == null || activeCall == null || cancelled || closed) {
+            return;
+        }
+        try {
+            requestMethod.invoke(activeCall, new Object[]{Integer.valueOf(1)});
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void processPendingMessages() throws Throwable {
+        if (pendingRaws == null || pendingRaws.isEmpty() || shell == null || activeCall == null) {
+            return;
+        }
+        List<byte[]> raws = pendingRaws;
+        List<Boolean> streams = pendingStreamMessages;
+        pendingRaws = null;
+        pendingStreamMessages = null;
+        for (int i = 0; i < raws.size(); i++) {
+            byte[] raw = raws.get(i);
+            if (raw == null || cancelled || closed) {
+                continue;
+            }
+            Object[] out = new Object[1];
+            if (!shell.equals(new Object[]{"grpc_call", activeHeaders, raw, out})
+                    || !(out[0] instanceof byte[])) {
+                continue;
+            }
+            byte[] responseBytes = (byte[]) out[0];
+            Object response = toResponseMessage(responseBytes,
+                    streams != null && i < streams.size() && streams.get(i).booleanValue());
+            ensureHeadersSent();
+            sendMessageMethod.invoke(activeCall, new Object[]{response});
+        }
+    }
+
+    private Object toResponseMessage(byte[] responseBytes, boolean streamRequest) {
+        if (responseMarshaller != null && responseParseMethod != null) {
+            try {
+                Object parsed = responseParseMethod.invoke(responseMarshaller,
+                        new Object[]{new ByteArrayInputStream(responseBytes)});
+                if (parsed != null) {
+                    return parsed;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return streamRequest ? (Object) new ByteArrayInputStream(responseBytes) : responseBytes;
+    }
+
+    private void ensureHeadersSent() throws Exception {
+        if (headersSent || cancelled || closed || metadataClass == null || sendHeadersMethod == null) {
+            return;
+        }
+        sendHeadersMethod.invoke(activeCall, new Object[]{metadataClass.newInstance()});
+        headersSent = true;
+    }
+
+    private void closeOk() throws Exception {
+        if (closed || cancelled || metadataClass == null || closeMethod == null) {
+            return;
+        }
+        ensureHeadersSent();
+        closeMethod.invoke(activeCall, new Object[]{statusOk, metadataClass.newInstance()});
+        closed = true;
     }
 
     private static byte[] extractRawBytes(Object msgObj) {
@@ -226,8 +383,11 @@ public class GrpcServerInterceptorInjector implements InvocationHandler {
         try {
             Class<?> handlerIface = Class.forName("io.grpc.ServerCallHandler", false, cl);
             Class<?> smdCls = Class.forName("io.grpc.ServerMethodDefinition", false, cl);
+            Class<?> marshallerIface = Class.forName("io.grpc.MethodDescriptor$Marshaller", false, cl);
+            Method parseMethod = marshallerIface.getMethod("parse", new Class[]{InputStream.class});
             Method withHandler = smdCls.getMethod("withServerCallHandler", new Class[]{handlerIface});
             Method getCallHandler = smdCls.getMethod("getServerCallHandler", new Class[0]);
+            Method getMethodDescriptor = smdCls.getMethod("getMethodDescriptor", new Class[0]);
 
             for (String regFieldName : new String[]{"registry", "fallbackRegistry"}) {
                 Object reg = getFieldValue(server, regFieldName);
@@ -250,13 +410,26 @@ public class GrpcServerInterceptorInjector implements InvocationHandler {
                         wrapped = true;
                         continue;
                     }
+                    Object responseMarshaller = null;
+                    try {
+                        Object descriptor = getMethodDescriptor.invoke(smd, new Object[0]);
+                        responseMarshaller = descriptor.getClass().getMethod("getResponseMarshaller", new Class[0])
+                                .invoke(descriptor, new Object[0]);
+                    } catch (Throwable ignored) {
+                    }
                     Object proxyHandler = Proxy.newProxyInstance(cl, new Class[]{handlerIface},
-                            new GrpcServerInterceptorInjector(shellInstance, origHandler, listenerBridge, cl));
+                            new GrpcServerInterceptorInjector(
+                                    shellInstance, origHandler, listenerBridge, cl,
+                                    responseMarshaller, parseMethod));
                     Object wrappedSmd = withHandler.invoke(smd, new Object[]{proxyHandler});
                     newMethods.put(e.getKey(), wrappedSmd);
                     wrapped = true;
                 }
-                setFieldValue(reg, methodsField, newMethods);
+                try {
+                    ((Map) methodsObj).putAll(newMethods);
+                } catch (Throwable ignored) {
+                    setFieldValue(reg, methodsField, newMethods);
+                }
             }
         } catch (Throwable ignored) {
         }
@@ -288,14 +461,27 @@ public class GrpcServerInterceptorInjector implements InvocationHandler {
 
     private List<Object> collectGrpcServers(ClassLoader cl) {
         List<Object> servers = new ArrayList<Object>();
-        try {
-            Class<?> chzCls = Class.forName("io.grpc.InternalChannelz", false, cl);
-            Object instance = chzCls.getMethod("instance", new Class[0]).invoke(null, new Object[0]);
-            Object serversMap = getFieldValue(instance, "servers");
-            if (serversMap instanceof Map) {
-                servers.addAll(((Map<?, ?>) serversMap).values());
+        Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>());
+        String[] channelzNames = new String[]{
+                "io.grpc.InternalChannelz",
+                "io.grpc.internal.Channelz"
+        };
+        for (int i = 0; i < channelzNames.length; i++) {
+            try {
+                Class<?> chzCls = Class.forName(channelzNames[i], false, cl);
+                Object instance = chzCls.getMethod("instance", new Class[0]).invoke(null, new Object[0]);
+                Object serversMap = getFieldValue(instance, "servers");
+                if (serversMap instanceof Map) {
+                    Iterator<?> it = ((Map<?, ?>) serversMap).values().iterator();
+                    while (it.hasNext()) {
+                        Object server = it.next();
+                        if (server != null && seen.add(server)) {
+                            servers.add(server);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
         }
         return servers;
     }
@@ -329,10 +515,7 @@ public class GrpcServerInterceptorInjector implements InvocationHandler {
             clazz = cl.loadClass(getClassName());
         } catch (Throwable ignored) {
             byte[] raw = gzipDecompress(Base64.getDecoder().decode(getBase64String()));
-            Method defineClass = ClassLoader.class.getDeclaredMethod(
-                    "defineClass", new Class[]{byte[].class, Integer.TYPE, Integer.TYPE});
-            defineClass.setAccessible(true);
-            clazz = (Class<?>) defineClass.invoke(cl, new Object[]{raw, Integer.valueOf(0), Integer.valueOf(raw.length)});
+            clazz = defineInChildLoader(cl, getClassName(), raw);
         }
         return clazz.newInstance();
     }
@@ -344,10 +527,110 @@ public class GrpcServerInterceptorInjector implements InvocationHandler {
         } catch (ClassNotFoundException ignored) {
         }
         byte[] bytes = buildListenerBridgeBytecode(bridgeName.replace('.', '/'));
+        return defineInChildLoader(cl, bridgeName, bytes);
+    }
+
+    private static int loaderSequence;
+
+    private static synchronized Class<?> defineInChildLoader(ClassLoader target, String name, byte[] bytes) throws Exception {
+        String ownerName = GrpcServerInterceptorInjector.class.getName();
+        String helperName = ownerName + "$__Loader" + (++loaderSequence);
+        byte[] helperBytes = buildDefineClassHelper(helperName.replace('.', '/'));
+        Class<?> helperClass = defineHelperClass(helperName, helperBytes);
+        Object loader = helperClass.getConstructor(new Class[]{ClassLoader.class}).newInstance(new Object[]{target});
+        return (Class<?>) helperClass.getMethod("d", new Class[]{String.class, byte[].class})
+                .invoke(loader, new Object[]{name, bytes});
+    }
+
+    private static Class<?> defineHelperClass(String name, byte[] bytes) throws Exception {
+        ClassLoader ownerLoader = GrpcServerInterceptorInjector.class.getClassLoader();
+        try {
+            Class<?> lookupType = Class.forName("java.lang.invoke.MethodHandles$Lookup");
+            Method define = lookupType.getMethod("defineClass", new Class[]{byte[].class});
+            return (Class<?>) define.invoke(MethodHandles.lookup(), new Object[]{bytes});
+        } catch (ClassNotFoundException ignored) {
+            return defineOnJava8(ownerLoader, name, bytes);
+        } catch (NoSuchMethodException ignored) {
+            return defineOnJava8(ownerLoader, name, bytes);
+        } catch (InvocationTargetException error) {
+            Throwable cause = error.getTargetException();
+            if (cause instanceof LinkageError) {
+                return Class.forName(name, false, ownerLoader);
+            }
+            throw asException(cause);
+        }
+    }
+
+    private static Class<?> defineOnJava8(ClassLoader ownerLoader, String name, byte[] bytes) throws Exception {
+        String spec = System.getProperty("java.specification.version", "");
+        if (!"1.8".equals(spec)) {
+            throw new IllegalStateException("MethodHandles.Lookup#defineClass is unavailable on Java " + spec);
+        }
         Method defineClass = ClassLoader.class.getDeclaredMethod(
                 "defineClass", new Class[]{String.class, byte[].class, Integer.TYPE, Integer.TYPE});
         defineClass.setAccessible(true);
-        return (Class<?>) defineClass.invoke(cl, new Object[]{bridgeName, bytes, Integer.valueOf(0), Integer.valueOf(bytes.length)});
+        return (Class<?>) defineClass.invoke(ownerLoader, new Object[]{name, bytes, Integer.valueOf(0), Integer.valueOf(bytes.length)});
+    }
+
+    private static Exception asException(Throwable error) {
+        if (error instanceof Exception) {
+            return (Exception) error;
+        }
+        return new RuntimeException(error);
+    }
+
+    private static byte[] buildDefineClassHelper(String internalName) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        DataOutputStream dos = new DataOutputStream(baos);
+        dos.writeInt(0xCAFEBABE);
+        dos.writeShort(0);
+        dos.writeShort(52);
+
+        List<byte[]> cp = new ArrayList<byte[]>();
+        cp.add(null);
+        int cThis = addClass(cp, internalName);
+        int cSuper = addClass(cp, "java/lang/ClassLoader");
+        int uInit = addUtf8(cp, "<init>");
+        int uInitDesc = addUtf8(cp, "(Ljava/lang/ClassLoader;)V");
+        int nSuperInit = addNameAndType(cp, uInit, uInitDesc);
+        int mSuperInit = addMethodref(cp, cSuper, nSuperInit);
+        int uDefine = addUtf8(cp, "d");
+        int uDefineDesc = addUtf8(cp, "(Ljava/lang/String;[B)Ljava/lang/Class;");
+        int uParentDefine = addUtf8(cp, "defineClass");
+        int uParentDefineDesc = addUtf8(cp, "(Ljava/lang/String;[BII)Ljava/lang/Class;");
+        int nParentDefine = addNameAndType(cp, uParentDefine, uParentDefineDesc);
+        int mParentDefine = addMethodref(cp, cSuper, nParentDefine);
+        int uCode = addUtf8(cp, "Code");
+
+        dos.writeShort(cp.size());
+        for (int i = 1; i < cp.size(); i++) {
+            dos.write(cp.get(i));
+        }
+        dos.writeShort(0x0021);
+        dos.writeShort(cThis);
+        dos.writeShort(cSuper);
+        dos.writeShort(0);
+        dos.writeShort(0);
+        dos.writeShort(2);
+        writeSimpleMethod(dos, uInit, uInitDesc, uCode, 2, 2, new byte[]{
+                0x2a,
+                0x2b,
+                (byte) 0xb7, (byte) (mSuperInit >> 8), (byte) mSuperInit,
+                (byte) 0xb1
+        });
+        writeSimpleMethod(dos, uDefine, uDefineDesc, uCode, 5, 3, new byte[]{
+                0x2a,
+                0x2b,
+                0x2c,
+                0x03,
+                0x2c,
+                (byte) 0xbe,
+                (byte) 0xb7, (byte) (mParentDefine >> 8), (byte) mParentDefine,
+                (byte) 0xb0
+        });
+        dos.writeShort(0);
+        dos.flush();
+        return baos.toByteArray();
     }
 
     private static byte[] buildListenerBridgeBytecode(String internalName) throws IOException {
@@ -374,6 +657,8 @@ public class GrpcServerInterceptorInjector implements InvocationHandler {
         int uOnMsgDesc = addUtf8(cp, "(Ljava/lang/Object;)V");
         int uOnHalf = addUtf8(cp, "onHalfClose");
         int uOnCancel = addUtf8(cp, "onCancel");
+        int uOnComplete = addUtf8(cp, "onComplete");
+        int uOnReady = addUtf8(cp, "onReady");
         int uCode = addUtf8(cp, "Code");
 
         int nSuperInit = addNameAndType(cp, uInit, uVoidDesc);
@@ -388,6 +673,8 @@ public class GrpcServerInterceptorInjector implements InvocationHandler {
         int sOnMsg = addString(cp, "onMessage");
         int sOnHalf = addString(cp, "onHalfClose");
         int sOnCancel = addString(cp, "onCancel");
+        int sOnComplete = addString(cp, "onComplete");
+        int sOnReady = addString(cp, "onReady");
 
         dos.writeShort(cp.size());
         for (int i = 1; i < cp.size(); i++) {
@@ -406,8 +693,8 @@ public class GrpcServerInterceptorInjector implements InvocationHandler {
         dos.writeShort(uHandlerDesc);
         dos.writeShort(0);
 
-        // 4 methods: <init>, onMessage, onHalfClose, onCancel
-        dos.writeShort(4);
+        // 6 methods: <init>, onMessage, onHalfClose, onCancel, onComplete, onReady
+        dos.writeShort(6);
 
         // <init>()V
         writeSimpleMethod(dos, uInit, uVoidDesc, uCode, 1, 1, new byte[]{
@@ -437,7 +724,7 @@ public class GrpcServerInterceptorInjector implements InvocationHandler {
                 (byte) 0xb4, (byte) (fHandler >> 8), (byte) fHandler,
                 0x2a,
                 0x01,
-                0x04, // iconst_1
+                0x04,
                 (byte) 0xbd, (byte) (cObj >> 8), (byte) cObj,
                 0x59, 0x03, 0x13, (byte) (sOnHalf >> 8), (byte) sOnHalf, 0x53,
                 (byte) 0xb9, (byte) (mInvoke >> 8), (byte) mInvoke, 0x04, 0x00,
@@ -454,6 +741,34 @@ public class GrpcServerInterceptorInjector implements InvocationHandler {
                 0x04, // iconst_1
                 (byte) 0xbd, (byte) (cObj >> 8), (byte) cObj,
                 0x59, 0x03, 0x13, (byte) (sOnCancel >> 8), (byte) sOnCancel, 0x53,
+                (byte) 0xb9, (byte) (mInvoke >> 8), (byte) mInvoke, 0x04, 0x00,
+                0x57,
+                (byte) 0xb1
+        });
+
+        // onComplete()V
+        writeSimpleMethod(dos, uOnComplete, uVoidDesc, uCode, 8, 1, new byte[]{
+                0x2a,
+                (byte) 0xb4, (byte) (fHandler >> 8), (byte) fHandler,
+                0x2a,
+                0x01,
+                0x04,
+                (byte) 0xbd, (byte) (cObj >> 8), (byte) cObj,
+                0x59, 0x03, 0x13, (byte) (sOnComplete >> 8), (byte) sOnComplete, 0x53,
+                (byte) 0xb9, (byte) (mInvoke >> 8), (byte) mInvoke, 0x04, 0x00,
+                0x57,
+                (byte) 0xb1
+        });
+
+        // onReady()V
+        writeSimpleMethod(dos, uOnReady, uVoidDesc, uCode, 8, 1, new byte[]{
+                0x2a,
+                (byte) 0xb4, (byte) (fHandler >> 8), (byte) fHandler,
+                0x2a,
+                0x01,
+                0x04,
+                (byte) 0xbd, (byte) (cObj >> 8), (byte) cObj,
+                0x59, 0x03, 0x13, (byte) (sOnReady >> 8), (byte) sOnReady, 0x53,
                 (byte) 0xb9, (byte) (mInvoke >> 8), (byte) mInvoke, 0x04, 0x00,
                 0x57,
                 (byte) 0xb1
@@ -555,16 +870,28 @@ public class GrpcServerInterceptorInjector implements InvocationHandler {
     }
 
     private static void setFieldValue(Object target, Field f, Object val) throws Exception {
-        f.setAccessible(true);
-        if (Modifier.isFinal(f.getModifiers())) {
-            try {
-                Field mod = Field.class.getDeclaredField("modifiers");
-                mod.setAccessible(true);
-                mod.setInt(f, f.getModifiers() & ~Modifier.FINAL);
-            } catch (Throwable ignored) {
-            }
+        try {
+            f.setAccessible(true);
+            f.set(target, val);
+            return;
+        } catch (Throwable ignored) {
         }
-        f.set(target, val);
+        Class<?> unsafeType = Class.forName("sun.misc.Unsafe");
+        Field theUnsafe = unsafeType.getDeclaredField("theUnsafe");
+        theUnsafe.setAccessible(true);
+        Object unsafe = theUnsafe.get(null);
+        Object base = target;
+        long offset;
+        if (Modifier.isStatic(f.getModifiers())) {
+            base = unsafeType.getMethod("staticFieldBase", new Class[]{Field.class}).invoke(unsafe, new Object[]{f});
+            offset = ((Long) unsafeType.getMethod("staticFieldOffset", new Class[]{Field.class})
+                    .invoke(unsafe, new Object[]{f})).longValue();
+        } else {
+            offset = ((Long) unsafeType.getMethod("objectFieldOffset", new Class[]{Field.class})
+                    .invoke(unsafe, new Object[]{f})).longValue();
+        }
+        unsafeType.getMethod("putObject", new Class[]{Object.class, Long.TYPE, Object.class})
+                .invoke(unsafe, new Object[]{base, Long.valueOf(offset), val});
     }
 
     private static byte[] gzipDecompress(byte[] data) throws IOException {

@@ -166,8 +166,10 @@ public class NoOneXxlJobHandlerAdapter extends NoOneAdapterBase {
         ClassLoader cl = getClass().getClassLoader();
         try {
             Class retCls = Class.forName("com.xxl.job.core.biz.model.ReturnT", false, cl);
-            return retCls.getConstructor(new Class[]{Integer.TYPE, String.class})
+            Object result = retCls.getConstructor(new Class[]{Integer.TYPE, String.class})
                     .newInstance(new Object[]{Integer.valueOf(200), content});
+            retCls.getMethod("setContent", new Class[]{Object.class}).invoke(result, new Object[]{content});
+            return result;
         } catch (Throwable ignored) {
             return content;
         }

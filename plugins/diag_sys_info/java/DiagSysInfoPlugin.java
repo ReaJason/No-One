@@ -1,6 +1,7 @@
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
@@ -12,6 +13,7 @@ import java.lang.management.ThreadMXBean;
 import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.security.Signature;
@@ -115,6 +117,13 @@ public final class DiagSysInfoPlugin {
                 || hasClass("reactor.ipc.netty.http.server.HttpServer");
         boolean hasSpring = hasClass("org.springframework.web.servlet.DispatcherServlet");
         boolean hasDubbo = hasClass("org.apache.dubbo.rpc.Filter") || hasClass("com.alibaba.dubbo.rpc.Filter");
+        boolean hasGrpc = hasClass("io.grpc.Server")
+                || hasClass("io.grpc.InternalChannelz")
+                || hasClass("io.grpc.internal.Channelz");
+        boolean hasScg = hasClass("org.springframework.cloud.gateway.handler.FilteringWebHandler")
+                || hasClass("org.springframework.cloud.gateway.filter.GlobalFilter");
+        boolean hasXxlJob = hasClass("com.xxl.job.core.executor.XxlJobExecutor");
+        boolean hasQuartz = hasClass("org.quartz.impl.SchedulerRepository") || hasClass("org.quartz.Scheduler");
         boolean hasNetty = hasClass("io.netty.channel.ChannelPipeline");
         boolean hasWs = hasClass("jakarta.websocket.Session") || hasClass("javax.websocket.Session");
         String framework = hasWebFlux ? "spring-webflux" : (hasSpring ? "spring-mvc" : (hasDubbo ? "dubbo" : (hasJakarta || hasJavax ? "servlet" : "standalone")));
@@ -169,6 +178,28 @@ public final class DiagSysInfoPlugin {
             if (contVar != null) kv(sb, "container_variant", contVar, true);
             sb.append(",\"dubbo_detected\":").append(hasDubbo);
             sb.append(",\"webflux_detected\":").append(hasWebFlux);
+            sb.append(",\"grpc_detected\":").append(hasGrpc);
+            String grpcVersion = hasGrpc ? detectVersion(
+                    new String[]{"io.grpc.internal.GrpcUtil", "io.grpc.InternalChannelz", "io.grpc.internal.Channelz", "io.grpc.Server"},
+                    new String[]{"io.grpc/grpc-core", "io.grpc/grpc-api"}) : "";
+            if (grpcVersion.length() > 0) kv(sb, "grpc_version", grpcVersion, true);
+            sb.append(",\"scg_detected\":").append(hasScg);
+            String scgVersion = hasScg ? detectVersion(
+                    new String[]{"org.springframework.cloud.gateway.handler.FilteringWebHandler",
+                            "org.springframework.cloud.gateway.filter.GlobalFilter"},
+                    new String[]{"org.springframework.cloud/spring-cloud-gateway-server",
+                            "org.springframework.cloud/spring-cloud-gateway-server-webflux"}) : "";
+            if (scgVersion.length() > 0) kv(sb, "scg_version", scgVersion, true);
+            sb.append(",\"xxljob_detected\":").append(hasXxlJob);
+            String xxlVersion = hasXxlJob ? detectVersion(
+                    new String[]{"com.xxl.job.core.executor.XxlJobExecutor"},
+                    new String[]{"com.xuxueli/xxl-job-core"}) : "";
+            if (xxlVersion.length() > 0) kv(sb, "xxljob_version", xxlVersion, true);
+            sb.append(",\"quartz_detected\":").append(hasQuartz);
+            String quartzVersion = hasQuartz ? detectVersion(
+                    new String[]{"org.quartz.core.QuartzScheduler", "org.quartz.impl.SchedulerRepository", "org.quartz.Scheduler"},
+                    new String[]{"org.quartz-scheduler/quartz"}) : "";
+            if (quartzVersion.length() > 0) kv(sb, "quartz_version", quartzVersion, true);
             sb.append(",\"netty_detected\":").append(hasNetty);
             boolean clClassesReadable = probeFieldAccessible(ClassLoader.class, "classes");
             boolean threadLocalsReadable = probeFieldAccessible(Thread.class, "threadLocals");
@@ -559,6 +590,10 @@ public final class DiagSysInfoPlugin {
         if (prop("jetty.home", "").length() > 0 || hasClass("org.eclipse.jetty.server.Server") || hasClass("org.mortbay.jetty.Server") || hasClass("org.mortbay.jetty.servlet.WebApplicationContext")) return "Eclipse Jetty";
         if (hasClass("io.undertow.Undertow") || hasClass("io.undertow.servlet.handlers.ServletRequestContext")) return "Undertow";
         if (hasClass("org.apache.catalina.core.StandardContext")) return "Apache Tomcat";
+        if (hasClass("org.apache.dubbo.rpc.Protocol") || hasClass("com.alibaba.dubbo.rpc.Protocol")) return "Apache Dubbo";
+        if (hasClass("io.grpc.Server") || hasClass("io.grpc.InternalChannelz") || hasClass("io.grpc.internal.Channelz")) return "gRPC";
+        if (hasClass("com.xxl.job.core.executor.XxlJobExecutor")) return "XXL-JOB";
+        if (hasClass("org.quartz.impl.SchedulerRepository") || hasClass("org.quartz.Scheduler")) return "Quartz";
         if (hasClass("reactor.netty.http.server.HttpServer")
                 || hasClass("reactor.ipc.netty.http.server.HttpServer")) return "Reactor Netty";
         if (hasClass("io.netty.channel.ChannelPipeline")) return "Netty";
@@ -588,6 +623,10 @@ public final class DiagSysInfoPlugin {
         }
         if (hasClass("io.undertow.Undertow") || hasClass("io.undertow.servlet.handlers.ServletRequestContext")) return "undertow";
         if (hasClass("org.apache.catalina.core.StandardContext")) return "tomcat";
+        if (hasClass("org.apache.dubbo.rpc.Protocol") || hasClass("com.alibaba.dubbo.rpc.Protocol")) return "rpc";
+        if (hasClass("io.grpc.Server") || hasClass("io.grpc.InternalChannelz") || hasClass("io.grpc.internal.Channelz")) return "rpc";
+        if (hasClass("com.xxl.job.core.executor.XxlJobExecutor")) return "scheduler";
+        if (hasClass("org.quartz.impl.SchedulerRepository") || hasClass("org.quartz.Scheduler")) return "scheduler";
         if (hasWebFlux) return "spring_webflux";
         if (hasNetty) return "netty";
         return null;
@@ -687,6 +726,88 @@ public final class DiagSysInfoPlugin {
 
     private static boolean hasClass(String n) {
         return resolveCls(n) != null;
+    }
+
+    private static String detectVersion(String[] classNames, String[] pomPaths) {
+        for (int i = 0; i < classNames.length; i++) {
+            Class<?> cls = resolveCls(classNames[i]);
+            if (cls == null) continue;
+            String version = packageVersion(cls);
+            if (version.length() > 0) return version;
+            for (int p = 0; p < pomPaths.length; p++) {
+                version = pomVersion(cls, pomPaths[p]);
+                if (version.length() > 0) return version;
+            }
+            version = reflectedVersion(cls);
+            if (version.length() > 0) return version;
+        }
+        return "";
+    }
+
+    private static String packageVersion(Class<?> cls) {
+        try {
+            Package pkg = cls.getPackage();
+            if (pkg != null) {
+                String version = pkg.getImplementationVersion();
+                if (version != null && version.length() > 0) return version;
+                version = pkg.getSpecificationVersion();
+                if (version != null && version.length() > 0) return version;
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
+    private static String pomVersion(Class<?> cls, String pomPath) {
+        String resource = "META-INF/maven/" + pomPath + "/pom.properties";
+        InputStream in = null;
+        try {
+            ClassLoader cl = cls.getClassLoader();
+            if (cl != null) in = cl.getResourceAsStream(resource);
+            if (in == null) in = cls.getResourceAsStream("/" + resource);
+            if (in == null) {
+                ClassLoader tc = Thread.currentThread().getContextClassLoader();
+                if (tc != null) in = tc.getResourceAsStream(resource);
+            }
+            if (in == null) return "";
+            Properties props = new Properties();
+            props.load(in);
+            String version = props.getProperty("version");
+            return version != null ? version : "";
+        } catch (Throwable ignored) {
+            return "";
+        } finally {
+            if (in != null) { try { in.close(); } catch (Throwable ignored) {} }
+        }
+    }
+
+    private static String reflectedVersion(Class<?> cls) {
+        Class<?> cur = cls;
+        while (cur != null && cur != Object.class) {
+            String[] fields = new String[]{"VERSION", "VERSION_STRING", "IMPLEMENTATION_VERSION"};
+            for (int i = 0; i < fields.length; i++) {
+                try {
+                    Field f = cur.getDeclaredField(fields[i]);
+                    if (!Modifier.isStatic(f.getModifiers()) || f.getType() != String.class) continue;
+                    f.setAccessible(true);
+                    Object value = f.get(null);
+                    if (value instanceof String && ((String) value).length() > 0) return (String) value;
+                } catch (Throwable ignored) {}
+            }
+            try {
+                Method[] methods = cur.getDeclaredMethods();
+                for (int i = 0; i < methods.length; i++) {
+                    Method m = methods[i];
+                    if (!Modifier.isStatic(m.getModifiers()) || m.getParameterTypes().length != 0
+                            || m.getReturnType() != String.class) continue;
+                    if (!"getVersion".equals(m.getName()) && !"version".equals(m.getName())) continue;
+                    m.setAccessible(true);
+                    Object value = m.invoke(null, new Object[0]);
+                    if (value instanceof String && ((String) value).length() > 0) return (String) value;
+                }
+            } catch (Throwable ignored) {}
+            cur = cur.getSuperclass();
+        }
+        return "";
     }
 
     private static Class<?> resolveCls(String name) {

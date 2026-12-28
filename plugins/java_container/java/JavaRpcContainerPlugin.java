@@ -74,7 +74,8 @@ public final class JavaRpcContainerPlugin {
         if (cl == null) return false;
         return hasClass(cl, "org.apache.dubbo.rpc.Protocol")
                 || hasClass(cl, "com.alibaba.dubbo.rpc.Protocol")
-                || hasClass(cl, "io.grpc.InternalChannelz");
+                || hasClass(cl, "io.grpc.InternalChannelz")
+                || hasClass(cl, "io.grpc.internal.Channelz");
     }
 
     private static boolean hasClass(ClassLoader cl, String name) {
@@ -131,9 +132,9 @@ public final class JavaRpcContainerPlugin {
             Object proto = protocols.get(i);
             if (proto == null || !seen.add(new Integer(System.identityHashCode(proto)))) continue;
             boolean isTri = proto.getClass().getName().indexOf("Triple") >= 0;
-            Object expMap = fld(proto, "exporterMap");
-            if (!(expMap instanceof Map)) continue;
-            for (Iterator it = ((Map) expMap).entrySet().iterator(); it.hasNext();) {
+            Map expMap = dubboExporterMap(proto);
+            if (expMap == null) continue;
+            for (Iterator it = expMap.entrySet().iterator(); it.hasNext();) {
                 Map.Entry e = (Map.Entry) it.next();
                 String key = String.valueOf(e.getKey());
                 Object exporter = e.getValue();
@@ -148,7 +149,7 @@ public final class JavaRpcContainerPlugin {
                         if (shellObj != null) {
                             String compType = isTri ? "triple_service" : "dubbo_filter";
                             Class sc = shellObj.getClass();
-                            appendComp(sb, cnt, compType, "/", "dubbo", key, sc.getName(), ih.getClass().getName(), idx++, sc, active);
+                            appendComp(sb, cnt, compType, "/", "application", key, sc.getName(), ih.getClass().getName(), idx++, sc, active);
                         }
                         cur = fld(ih, "delegateInvoker");
                         continue;
@@ -172,7 +173,7 @@ public final class JavaRpcContainerPlugin {
         for (int i = 0; i < resolvers.size(); i++) {
             Object resolver = resolvers.get(i);
             if (resolver == null || !seen.add(new Integer(System.identityHashCode(resolver)))) continue;
-            Object mapping = fld(resolver, "mapping");
+            Object mapping = pathResolverMap(resolver);
             if (!(mapping instanceof Map)) continue;
             for (Iterator it = ((Map) mapping).entrySet().iterator(); it.hasNext();) {
                 Map.Entry e = (Map.Entry) it.next();
@@ -182,7 +183,7 @@ public final class JavaRpcContainerPlugin {
                     InvocationHandler ih = Proxy.getInvocationHandler(inv);
                     Object shellObj = fld(ih, "shell");
                     if (shellObj != null) {
-                        appendComp(sb, cnt, "triple_service", "/", "dubbo_triple", pathKey,
+                        appendComp(sb, cnt, "triple_service", "/", "application", pathKey,
                                 shellObj.getClass().getName(), ih.getClass().getName(), idx++, shellObj.getClass(), active);
                     }
                 }
@@ -197,25 +198,89 @@ public final class JavaRpcContainerPlugin {
             try {
                 Class lc = Class.forName(loaderNames[i], false, cl);
                 Class fc = Class.forName(filterIfaces[i], false, cl);
-                Object loader = lc.getMethod("getExtensionLoader", new Class[]{Class.class}).invoke(null, new Object[]{fc});
-                Object cached = fld(loader, "cachedInstances");
-                if (!(cached instanceof Map)) continue;
-                int idx = 0;
-                for (Iterator it = ((Map) cached).entrySet().iterator(); it.hasNext();) {
-                    Map.Entry e = (Map.Entry) it.next();
-                    String name = String.valueOf(e.getKey());
-                    Object val = fld(e.getValue(), "value");
-                    if (val == null) continue;
-                    if (Proxy.isProxyClass(val.getClass())) {
-                        InvocationHandler ih = Proxy.getInvocationHandler(val);
-                        Object shellObj = fld(ih, "shell");
-                        if (shellObj != null) {
-                            appendComp(sb, cnt, "dubbo_filter", "/", "dubbo_extension", name,
-                                    shellObj.getClass().getName(), ih.getClass().getName(), idx++, shellObj.getClass(), active);
+                List loaders = collectDubboExtensionLoaders(cl, lc, fc);
+                for (int l = 0; l < loaders.size(); l++) {
+                    Object cached = fld(loaders.get(l), "cachedInstances");
+                    if (!(cached instanceof Map)) continue;
+                    int idx = 0;
+                    for (Iterator it = ((Map) cached).entrySet().iterator(); it.hasNext();) {
+                        Map.Entry e = (Map.Entry) it.next();
+                        String name = String.valueOf(e.getKey());
+                        Object val = fld(e.getValue(), "value");
+                        if (val == null) val = e.getValue();
+                        if (val == null) continue;
+                        if (Proxy.isProxyClass(val.getClass())) {
+                            InvocationHandler ih = Proxy.getInvocationHandler(val);
+                            Object shellObj = fld(ih, "shell");
+                            if (shellObj != null) {
+                                appendComp(sb, cnt, "dubbo_filter", "/", "application", name,
+                                        shellObj.getClass().getName(), ih.getClass().getName(), idx++, shellObj.getClass(), active);
+                            }
                         }
                     }
                 }
             } catch (Throwable ignored) {}
+        }
+    }
+
+    private static List collectDubboExtensionLoaders(ClassLoader cl, Class lc, Class iface) {
+        List out = new ArrayList();
+        Set seen = new HashSet();
+        try {
+            Object loader = lc.getMethod("getExtensionLoader", new Class[]{Class.class}).invoke(null, new Object[]{iface});
+            addExtensionLoader(out, seen, loader);
+        } catch (Throwable ignored) {}
+        try {
+            Class fwCls = Class.forName("org.apache.dubbo.rpc.model.FrameworkModel", false, cl);
+            Object models = fwCls.getMethod("getAllInstances", new Class[0]).invoke(null, new Object[0]);
+            if (models instanceof Collection) {
+                for (Iterator it = ((Collection) models).iterator(); it.hasNext();) {
+                    Object fw = it.next();
+                    addScopeExtensionLoader(out, seen, fw, iface);
+                    Object apps = invokeOptional(fw, "getAllApplicationModels");
+                    if (!(apps instanceof Collection)) apps = invokeOptional(fw, "getApplicationModels");
+                    if (apps instanceof Collection) {
+                        for (Iterator ait = ((Collection) apps).iterator(); ait.hasNext();) {
+                            Object app = ait.next();
+                            addScopeExtensionLoader(out, seen, app, iface);
+                            Object modules = invokeOptional(app, "getModuleModels");
+                            if (modules instanceof Collection) {
+                                for (Iterator mit = ((Collection) modules).iterator(); mit.hasNext();) {
+                                    addScopeExtensionLoader(out, seen, mit.next(), iface);
+                                }
+                            }
+                            addScopeExtensionLoader(out, seen, invokeOptional(app, "getDefaultModule"), iface);
+                            addScopeExtensionLoader(out, seen, invokeOptional(app, "getInternalModule"), iface);
+                        }
+                    }
+                    addScopeExtensionLoader(out, seen, invokeOptional(fw, "getInternalApplicationModel"), iface);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    private static void addScopeExtensionLoader(List out, Set seen, Object scope, Class iface) {
+        if (scope == null) return;
+        try {
+            Object loader = scope.getClass().getMethod("getExtensionLoader", new Class[]{Class.class})
+                    .invoke(scope, new Object[]{iface});
+            addExtensionLoader(out, seen, loader);
+        } catch (Throwable ignored) {}
+    }
+
+    private static Object invokeOptional(Object target, String name) {
+        if (target == null) return null;
+        try {
+            return target.getClass().getMethod(name, new Class[0]).invoke(target, new Object[0]);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void addExtensionLoader(List out, Set seen, Object loader) {
+        if (loader != null && seen.add(Integer.valueOf(System.identityHashCode(loader)))) {
+            out.add(loader);
         }
     }
 
@@ -228,9 +293,9 @@ public final class JavaRpcContainerPlugin {
             Object proto = protocols.get(i);
             boolean isTri = proto.getClass().getName().indexOf("Triple") >= 0;
             if ((wantTriple && !isTri) || (wantFilter && isTri)) continue;
-            Object expMap = fld(proto, "exporterMap");
-            if (!(expMap instanceof Map)) continue;
-            for (Iterator it = ((Map) expMap).entrySet().iterator(); it.hasNext();) {
+            Map expMap = dubboExporterMap(proto);
+            if (expMap == null) continue;
+            for (Iterator it = expMap.entrySet().iterator(); it.hasNext();) {
                 Map.Entry e = (Map.Entry) it.next();
                 String key = String.valueOf(e.getKey());
                 Object exporter = e.getValue();
@@ -248,7 +313,7 @@ public final class JavaRpcContainerPlugin {
                         InvocationHandler ih = Proxy.getInvocationHandler(cur);
                         Object shellObj = fld(ih, "shell");
                         String sc = shellObj != null ? shellObj.getClass().getName() : "";
-                        if (matches(name, clsName, key, sc, ih.getClass().getName())) {
+                        if (matchesShell(name, clsName, key, sc, ih.getClass().getName())) {
                             if (!force && isActive(sc, ih.getClass().getName(), active)) {
                                 err[0] = "cannot_remove_active_endpoint";
                                 err[1] = "Refusing to remove active RPC endpoint without force=true";
@@ -275,24 +340,32 @@ public final class JavaRpcContainerPlugin {
                 try {
                     Class lc = Class.forName(loaderNames[i], false, cl);
                     Class fc = Class.forName(filterIfaces[i], false, cl);
-                    Object loader = lc.getMethod("getExtensionLoader", new Class[]{Class.class}).invoke(null, new Object[]{fc});
-                    Object cached = fld(loader, "cachedInstances");
-                    if (cached instanceof Map) {
+                    List loaders = collectDubboExtensionLoaders(cl, lc, fc);
+                    for (int l = 0; l < loaders.size(); l++) {
+                        Object cached = fld(loaders.get(l), "cachedInstances");
+                        if (!(cached instanceof Map)) continue;
+                        List keys = new ArrayList();
                         for (Iterator it = ((Map) cached).entrySet().iterator(); it.hasNext();) {
                             Map.Entry e = (Map.Entry) it.next();
                             String extName = String.valueOf(e.getKey());
                             Object val = fld(e.getValue(), "value");
+                            if (val == null) val = e.getValue();
                             if (val != null && Proxy.isProxyClass(val.getClass())) {
                                 InvocationHandler ih = Proxy.getInvocationHandler(val);
                                 Object shellObj = fld(ih, "shell");
                                 String sc = shellObj != null ? shellObj.getClass().getName() : "";
-                                if (matches(name, clsName, extName, sc, ih.getClass().getName())) {
+                                if (matchesShell(name, clsName, extName, sc, ih.getClass().getName())) {
                                     Field shellFld = findField(ih.getClass(), "shell");
-                                    if (shellFld != null) setField(ih, shellFld, null);
-                                    it.remove();
-                                    removed = true;
+                                    try {
+                                        if (shellFld != null) setField(ih, shellFld, null);
+                                    } catch (Throwable ignored) {}
+                                    keys.add(e.getKey());
                                 }
                             }
+                        }
+                        for (int k = 0; k < keys.size(); k++) {
+                            Object prior = ((Map) cached).remove(keys.get(k));
+                            if (prior != null) removed = true;
                         }
                     }
                 } catch (Throwable ignored) {}
@@ -302,7 +375,7 @@ public final class JavaRpcContainerPlugin {
             List resolvers = collectDubboPathResolvers(cl);
             for (int i = 0; i < resolvers.size(); i++) {
                 Object resolver = resolvers.get(i);
-                Object mapping = fld(resolver, "mapping");
+                Object mapping = pathResolverMap(resolver);
                 if (!(mapping instanceof Map)) continue;
                 for (Iterator it = ((Map) mapping).entrySet().iterator(); it.hasNext();) {
                     Map.Entry e = (Map.Entry) it.next();
@@ -312,7 +385,7 @@ public final class JavaRpcContainerPlugin {
                         InvocationHandler ih = Proxy.getInvocationHandler(inv);
                         Object shellObj = fld(ih, "shell");
                         String sc = shellObj != null ? shellObj.getClass().getName() : "";
-                        if (matches(name, clsName, pathKey, sc, ih.getClass().getName())) {
+                        if (matchesShell(name, clsName, pathKey, sc, ih.getClass().getName())) {
                             if (!force && isActive(sc, ih.getClass().getName(), active)) {
                                 err[0] = "cannot_remove_active_endpoint";
                                 err[1] = "Refusing to remove active Triple path without force=true";
@@ -330,6 +403,28 @@ public final class JavaRpcContainerPlugin {
             }
         }
         return removed;
+    }
+
+    private static Object pathResolverMap(Object resolver) {
+        Object mapping = fld(resolver, "mapping");
+        if (mapping instanceof Map) return mapping;
+        return fld(resolver, "path2Invoker");
+    }
+
+    private static Map dubboExporterMap(Object proto) {
+        Object current = proto;
+        for (int depth = 0; current != null && depth < 8; depth++) {
+            Object raw = fld(current, "exporterMap");
+            if (raw instanceof Map) return (Map) raw;
+            if (raw != null) {
+                Object inner = fld(raw, "exporterMap");
+                if (inner instanceof Map) return (Map) inner;
+            }
+            Object next = fld(current, "protocol");
+            if (next == null || next == current) break;
+            current = next;
+        }
+        return null;
     }
 
     private static List collectDubboProtocols(ClassLoader cl) {
@@ -381,22 +476,15 @@ public final class JavaRpcContainerPlugin {
             for (int l = 0; l < loaderNames.length; l++) {
                 try {
                     Class lc = Class.forName(loaderNames[l], false, cl);
-                    Object loader = lc.getMethod("getExtensionLoader", new Class[]{Class.class}).invoke(null, new Object[]{iface});
-                    collectCachedHolders(loader, out, seen);
-                } catch (Throwable ignored) {}
-            }
-            Class fwCls = Class.forName("org.apache.dubbo.rpc.model.FrameworkModel", false, cl);
-            Object fwList = fwCls.getMethod("getAllInstances", new Class[0]).invoke(null, new Object[0]);
-            if (fwList instanceof Collection) {
-                for (Iterator it = ((Collection) fwList).iterator(); it.hasNext();) {
-                    Object fw = it.next();
-                    try {
-                        Object loader = fw.getClass().getMethod("getExtensionLoader", new Class[]{Class.class}).invoke(fw, new Object[]{iface});
-                        collectCachedHolders(loader, out, seen);
-                    } catch (Throwable ignored) {}
+                    List loaders = collectDubboExtensionLoaders(cl, lc, iface);
+                    for (int i = 0; i < loaders.size(); i++) {
+                        collectCachedHolders(loaders.get(i), out, seen);
+                    }
+                } catch (Throwable ignored) {
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void collectCachedHolders(Object loader, List out, Set seen) {
@@ -404,7 +492,9 @@ public final class JavaRpcContainerPlugin {
         Object cached = fld(loader, "cachedInstances");
         if (!(cached instanceof Map)) return;
         for (Iterator it = ((Map) cached).values().iterator(); it.hasNext();) {
-            Object val = fld(it.next(), "value");
+            Object holder = it.next();
+            Object val = fld(holder, "value");
+            if (val == null) val = holder;
             if (val != null && seen.add(new Integer(System.identityHashCode(val)))) out.add(val);
         }
     }
@@ -427,12 +517,12 @@ public final class JavaRpcContainerPlugin {
                         InvocationHandler ih = Proxy.getInvocationHandler(h);
                         Object shellObj = fld(ih, "shell");
                         if (shellObj != null) {
-                            appendComp(sb, cnt, "grpc_interceptor", "/", "grpc", mName,
+                            appendComp(sb, cnt, "grpc_interceptor", "/", "application", mName,
                                     shellObj.getClass().getName(), ih.getClass().getName(), idx++, shellObj.getClass(), active);
                         }
                     } else if (smd != null) {
                         Class sc = h != null ? h.getClass() : smd.getClass();
-                        appendComp(sb, cnt, "grpc_service", "/", "grpc", mName, sc.getName(), sc.getName(), idx++, sc, active);
+                        appendComp(sb, cnt, "grpc_service", "/", "application", mName, sc.getName(), sc.getName(), idx++, sc, active);
                     }
                 }
             }
@@ -499,12 +589,21 @@ public final class JavaRpcContainerPlugin {
 
     private static List collectGrpcServers(ClassLoader cl) {
         List out = new ArrayList();
-        try {
-            Class chz = Class.forName("io.grpc.InternalChannelz", false, cl);
-            Object inst = chz.getMethod("instance", new Class[0]).invoke(null, new Object[0]);
-            Object map = fld(inst, "servers");
-            if (map instanceof Map) out.addAll(((Map) map).values());
-        } catch (Throwable ignored) {}
+        Set seen = new HashSet();
+        String[] names = new String[]{"io.grpc.InternalChannelz", "io.grpc.internal.Channelz"};
+        for (int i = 0; i < names.length; i++) {
+            try {
+                Class chz = Class.forName(names[i], false, cl);
+                Object inst = chz.getMethod("instance", new Class[0]).invoke(null, new Object[0]);
+                Object map = fld(inst, "servers");
+                if (map instanceof Map) {
+                    for (Iterator it = ((Map) map).values().iterator(); it.hasNext();) {
+                        Object server = it.next();
+                        if (server != null && seen.add(new Integer(System.identityHashCode(server)))) out.add(server);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
         return out;
     }
 
@@ -615,6 +714,13 @@ public final class JavaRpcContainerPlugin {
         return (tName.length() > 0 || tCls.length() > 0) && nm && cm;
     }
 
+    private static boolean matchesShell(String tName, String tCls, String name, String cls, String inst) {
+        if (tCls.length() > 0) {
+            return tCls.equals(cls) || tCls.equals(inst);
+        }
+        return tName.length() > 0 && tName.equals(name);
+    }
+
     private static Thread[] allThreads() {
         ThreadGroup g = Thread.currentThread().getThreadGroup();
         while (g != null && g.getParent() != null) g = g.getParent();
@@ -637,19 +743,68 @@ public final class JavaRpcContainerPlugin {
         if (target == null) return null;
         Field f = findField(target.getClass(), name);
         if (f == null) return null;
-        try { f.setAccessible(true); return f.get(target); } catch (Throwable ignored) { return null; }
+        try {
+            f.setAccessible(true);
+            return f.get(target);
+        } catch (Throwable ignored) {
+            return unsafeReadField(f, target);
+        }
+    }
+
+    private static Object unsafeReadField(Field f, Object target) {
+        try {
+            Class unsafeType = Class.forName("sun.misc.Unsafe");
+            Field theUnsafe = unsafeType.getDeclaredField("theUnsafe");
+            theUnsafe.setAccessible(true);
+            Object unsafe = theUnsafe.get(null);
+            Object base;
+            long offset;
+            if (Modifier.isStatic(f.getModifiers())) {
+                base = unsafeType.getMethod("staticFieldBase", new Class[]{Field.class}).invoke(unsafe, new Object[]{f});
+                offset = ((Long) unsafeType.getMethod("staticFieldOffset", new Class[]{Field.class})
+                        .invoke(unsafe, new Object[]{f})).longValue();
+            } else {
+                base = target;
+                offset = ((Long) unsafeType.getMethod("objectFieldOffset", new Class[]{Field.class})
+                        .invoke(unsafe, new Object[]{f})).longValue();
+            }
+            return unsafeType.getMethod("getObject", new Class[]{Object.class, Long.TYPE})
+                    .invoke(unsafe, new Object[]{base, Long.valueOf(offset)});
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static void setField(Object target, Field f, Object val) throws Exception {
-        f.setAccessible(true);
-        if (Modifier.isFinal(f.getModifiers())) {
-            try {
-                Field m = Field.class.getDeclaredField("modifiers");
-                m.setAccessible(true);
-                m.setInt(f, f.getModifiers() & ~Modifier.FINAL);
-            } catch (Throwable ignored) {}
+        try {
+            f.setAccessible(true);
+            if (Modifier.isFinal(f.getModifiers())) {
+                try {
+                    Field m = Field.class.getDeclaredField("modifiers");
+                    m.setAccessible(true);
+                    m.setInt(f, f.getModifiers() & ~Modifier.FINAL);
+                } catch (Throwable ignored) {}
+            }
+            f.set(target, val);
+            return;
+        } catch (Throwable ignored) {
         }
-        f.set(target, val);
+        Class unsafeType = Class.forName("sun.misc.Unsafe");
+        Field theUnsafe = unsafeType.getDeclaredField("theUnsafe");
+        theUnsafe.setAccessible(true);
+        Object unsafe = theUnsafe.get(null);
+        Object base = target;
+        long offset;
+        if (Modifier.isStatic(f.getModifiers())) {
+            base = unsafeType.getMethod("staticFieldBase", new Class[]{Field.class}).invoke(unsafe, new Object[]{f});
+            offset = ((Long) unsafeType.getMethod("staticFieldOffset", new Class[]{Field.class})
+                    .invoke(unsafe, new Object[]{f})).longValue();
+        } else {
+            offset = ((Long) unsafeType.getMethod("objectFieldOffset", new Class[]{Field.class})
+                    .invoke(unsafe, new Object[]{f})).longValue();
+        }
+        unsafeType.getMethod("putObject", new Class[]{Object.class, Long.TYPE, Object.class})
+                .invoke(unsafe, new Object[]{base, Long.valueOf(offset), val});
     }
 
     private static Object inv0(Object target, String name) {

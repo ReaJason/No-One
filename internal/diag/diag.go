@@ -177,6 +177,14 @@ type JVMDetails struct {
 	ContainerVariant           *string  `json:"container_variant,omitempty"`
 	DubboDetected              bool     `json:"dubbo_detected"`
 	WebFluxDetected            bool     `json:"webflux_detected"`
+	GrpcDetected               bool     `json:"grpc_detected"`
+	GrpcVersion                *string  `json:"grpc_version,omitempty"`
+	SCGDetected                bool     `json:"scg_detected"`
+	SCGVersion                 *string  `json:"scg_version,omitempty"`
+	XXLJobDetected             bool     `json:"xxljob_detected"`
+	XXLJobVersion              *string  `json:"xxljob_version,omitempty"`
+	QuartzDetected             bool     `json:"quartz_detected"`
+	QuartzVersion              *string  `json:"quartz_version,omitempty"`
 	NettyDetected              bool     `json:"netty_detected,omitempty"`
 	ModuleAccessRestricted     *bool    `json:"module_access_restricted,omitempty"`
 	ClassloaderClassesReadable *bool    `json:"classloader_classes_readable,omitempty"`

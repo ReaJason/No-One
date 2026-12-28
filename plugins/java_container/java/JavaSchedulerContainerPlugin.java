@@ -134,7 +134,7 @@ public final class JavaSchedulerContainerPlugin {
                 if (handler == null) continue;
                 Object target = fld(handler, "target");
                 Class tc = target != null ? target.getClass() : handler.getClass();
-                appendComp(sb, cnt, "xxljob_job_handler", "/", "xxljob", name,
+                appendComp(sb, cnt, "xxljob_job_handler", "/", "application", name,
                         tc.getName(), handler.getClass().getName(), idx++, tc, active);
             }
         } catch (Throwable ignored) {}
@@ -176,29 +176,22 @@ public final class JavaSchedulerContainerPlugin {
             Object repo = repoCls.getMethod("getInstance", new Class[0]).invoke(null, new Object[0]);
             Object scheds = repoCls.getMethod("lookupAll", new Class[0]).invoke(repo, new Object[0]);
             if (!(scheds instanceof Collection)) return;
-            Class matchers = Class.forName("org.quartz.impl.matchers.GroupMatcher", false, cl);
-            Object anyGroup = matchers.getMethod("anyJobGroup", new Class[0]).invoke(null, new Object[0]);
-            Method getJobKeys = null;
-            Method getJobDetail = null;
+            Class schedulerCls = Class.forName("org.quartz.Scheduler", false, cl);
+            Class jobKeyCls = Class.forName("org.quartz.JobKey", false, cl);
+            Method getJobDetail = schedulerCls.getMethod("getJobDetail", new Class[]{jobKeyCls});
             int idx = 0;
             for (Iterator it = ((Collection) scheds).iterator(); it.hasNext();) {
                 Object sched = it.next();
-                if (getJobKeys == null) {
-                    getJobKeys = sched.getClass().getMethod("getJobKeys", new Class[]{Class.forName("org.quartz.impl.matchers.GroupMatcher", false, cl)});
-                    getJobDetail = sched.getClass().getMethod("getJobDetail", new Class[]{Class.forName("org.quartz.JobKey", false, cl)});
-                }
-                Object keys = getJobKeys.invoke(sched, new Object[]{anyGroup});
-                if (keys instanceof Collection) {
-                    for (Iterator kit = ((Collection) keys).iterator(); kit.hasNext();) {
-                        Object jk = kit.next();
-                        Object detail = getJobDetail.invoke(sched, new Object[]{jk});
-                        if (detail == null) continue;
-                        Class jc = (Class) inv0(detail, "getJobClass");
-                        String kn = String.valueOf(inv0(jk, "getName"));
-                        String gn = String.valueOf(inv0(jk, "getGroup"));
-                        String jcn = jc != null ? jc.getName() : "";
-                        appendComp(sb, cnt, "quartz_job", "/" + gn, "quartz", kn, jcn, jcn, idx++, jc, active);
-                    }
+                List keys = quartzJobKeys(cl, sched);
+                for (Iterator kit = keys.iterator(); kit.hasNext();) {
+                    Object jk = kit.next();
+                    Object detail = getJobDetail.invoke(sched, new Object[]{jk});
+                    if (detail == null) continue;
+                    Class jc = (Class) inv0(detail, "getJobClass");
+                    String kn = String.valueOf(inv0(jk, "getName"));
+                    String gn = String.valueOf(inv0(jk, "getGroup"));
+                    String jcn = jc != null ? jc.getName() : "";
+                    appendComp(sb, cnt, "quartz_job", "/" + gn, "application", kn, jcn, jcn, idx++, jc, active);
                 }
             }
         } catch (Throwable ignored) {}
@@ -210,32 +203,35 @@ public final class JavaSchedulerContainerPlugin {
             Object repo = repoCls.getMethod("getInstance", new Class[0]).invoke(null, new Object[0]);
             Object scheds = repoCls.getMethod("lookupAll", new Class[0]).invoke(repo, new Object[0]);
             if (!(scheds instanceof Collection)) return false;
-            Class matchers = Class.forName("org.quartz.impl.matchers.GroupMatcher", false, cl);
-            Object anyGroup = matchers.getMethod("anyJobGroup", new Class[0]).invoke(null, new Object[0]);
+            Class schedulerCls = Class.forName("org.quartz.Scheduler", false, cl);
             Class jobKeyCls = Class.forName("org.quartz.JobKey", false, cl);
+            Method getJobDetail = schedulerCls.getMethod("getJobDetail", new Class[]{jobKeyCls});
+            Method deleteJob = schedulerCls.getMethod("deleteJob", new Class[]{jobKeyCls});
             boolean removed = false;
             for (Iterator it = ((Collection) scheds).iterator(); it.hasNext();) {
                 Object sched = it.next();
-                Object keys = sched.getClass().getMethod("getJobKeys", new Class[]{matchers}).invoke(sched, new Object[]{anyGroup});
-                if (keys instanceof Collection) {
-                    for (Iterator kit = ((Collection) keys).iterator(); kit.hasNext();) {
-                        Object jk = kit.next();
-                        Object detail = sched.getClass().getMethod("getJobDetail", new Class[]{jobKeyCls}).invoke(sched, new Object[]{jk});
-                        Class jc = detail != null ? (Class) inv0(detail, "getJobClass") : null;
-                        String kn = String.valueOf(inv0(jk, "getName"));
-                        String jcn = jc != null ? jc.getName() : "";
-                        if (matches(name, clsName, kn, jcn, jcn)) {
-                            if (!force && isActive(jcn, jcn, active)) {
-                                err[0] = "cannot_remove_active_endpoint";
-                                err[1] = "Refusing to remove active Quartz job without force=true";
-                                return false;
-                            }
-                            Boolean res = (Boolean) sched.getClass().getMethod("deleteJob", new Class[]{jobKeyCls})
-                                    .invoke(sched, new Object[]{jk});
-                            if (res != null && res.booleanValue()) removed = true;
+                Set removedJobNames = new HashSet();
+                List keys = quartzJobKeys(cl, sched);
+                for (Iterator kit = keys.iterator(); kit.hasNext();) {
+                    Object jk = kit.next();
+                    Object detail = getJobDetail.invoke(sched, new Object[]{jk});
+                    Class jc = detail != null ? (Class) inv0(detail, "getJobClass") : null;
+                    String kn = String.valueOf(inv0(jk, "getName"));
+                    String jcn = jc != null ? jc.getName() : "";
+                    if (matches(name, clsName, kn, jcn, jcn)) {
+                        if (!force && isActive(jcn, jcn, active)) {
+                            err[0] = "cannot_remove_active_endpoint";
+                            err[1] = "Refusing to remove active Quartz job without force=true";
+                            return false;
+                        }
+                        Boolean res = (Boolean) deleteJob.invoke(sched, new Object[]{jk});
+                        if (res != null && res.booleanValue()) {
+                            removedJobNames.add(kn);
+                            removed = true;
                         }
                     }
                 }
+                if (removedJobNames.isEmpty()) continue;
                 Object lm = inv0(sched, "getListenerManager");
                 Object tls = lm != null ? inv0(lm, "getTriggerListeners") : null;
                 if (tls instanceof List) {
@@ -245,8 +241,8 @@ public final class JavaSchedulerContainerPlugin {
                             Object ih = java.lang.reflect.Proxy.getInvocationHandler(tl);
                             Object sh = fld(ih, "shell");
                             String ln = String.valueOf(inv0(tl, "getName"));
-                            String sc = sh != null ? sh.getClass().getName() : "";
-                            if (matches(name, clsName, ln, sc, ih.getClass().getName())) {
+                            Object targetJobName = fld(ih, "targetJobName");
+                            if (sh != null && targetJobName != null && removedJobNames.contains(String.valueOf(targetJobName))) {
                                 lm.getClass().getMethod("removeTriggerListener", new Class[]{String.class}).invoke(lm, new Object[]{ln});
                             }
                         }
@@ -255,6 +251,23 @@ public final class JavaSchedulerContainerPlugin {
             }
             return removed;
         } catch (Throwable ignored) { return false; }
+    }
+
+    private static List quartzJobKeys(ClassLoader cl, Object scheduler) throws Exception {
+        List keys = new ArrayList();
+        Class schedulerCls = Class.forName("org.quartz.Scheduler", false, cl);
+        Class matcherCls = Class.forName("org.quartz.impl.matchers.GroupMatcher", false, cl);
+        Object groups = schedulerCls.getMethod("getJobGroupNames", new Class[0])
+                .invoke(scheduler, new Object[0]);
+        if (!(groups instanceof List)) return keys;
+        Method groupEquals = matcherCls.getMethod("groupEquals", new Class[]{String.class});
+        Method getJobKeys = schedulerCls.getMethod("getJobKeys", new Class[]{matcherCls});
+        for (Iterator it = ((List) groups).iterator(); it.hasNext();) {
+            Object matcher = groupEquals.invoke(null, new Object[]{String.valueOf(it.next())});
+            Object groupKeys = getJobKeys.invoke(scheduler, new Object[]{matcher});
+            if (groupKeys instanceof Collection) keys.addAll((Collection) groupKeys);
+        }
+        return keys;
     }
 
     private static void appendComp(StringBuilder sb, int[] cnt, String type, String ctxPath, String scope,
@@ -386,7 +399,36 @@ public final class JavaSchedulerContainerPlugin {
         if (target == null) return null;
         Field f = findField(target.getClass(), name);
         if (f == null) return null;
-        try { f.setAccessible(true); return f.get(target); } catch (Throwable ignored) { return null; }
+        try {
+            f.setAccessible(true);
+            return f.get(target);
+        } catch (Throwable ignored) {
+            return unsafeReadField(f, target);
+        }
+    }
+
+    private static Object unsafeReadField(Field f, Object target) {
+        try {
+            Class unsafeType = Class.forName("sun.misc.Unsafe");
+            Field theUnsafe = unsafeType.getDeclaredField("theUnsafe");
+            theUnsafe.setAccessible(true);
+            Object unsafe = theUnsafe.get(null);
+            Object base;
+            long offset;
+            if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                base = unsafeType.getMethod("staticFieldBase", new Class[]{Field.class}).invoke(unsafe, new Object[]{f});
+                offset = ((Long) unsafeType.getMethod("staticFieldOffset", new Class[]{Field.class})
+                        .invoke(unsafe, new Object[]{f})).longValue();
+            } else {
+                base = target;
+                offset = ((Long) unsafeType.getMethod("objectFieldOffset", new Class[]{Field.class})
+                        .invoke(unsafe, new Object[]{f})).longValue();
+            }
+            return unsafeType.getMethod("getObject", new Class[]{Object.class, Long.TYPE})
+                    .invoke(unsafe, new Object[]{base, Long.valueOf(offset)});
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static Object inv0(Object target, String name) {

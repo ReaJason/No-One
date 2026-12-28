@@ -360,7 +360,7 @@ test-integration *args:
 # 运行独立 Java 容器与 Spring Testcontainers 矩阵（不持有共享靶场锁，默认 120m 超时，可传 -run 指定单个套件）
 [group('test')]
 test-matrix-java *args:
-    NOONE_CONTAINER_MATRIX=1 go test -v -count=1 -timeout 120m -run '^(TestTomcatMatrixScriptToDiagnostics|TestJettyMatrixScriptToDiagnostics|TestGlassFishMatrixScriptToDiagnostics|TestWildFlyMatrixScriptToDiagnostics|TestResinMatrixScriptToDiagnostics|TestGeronimoMatrixScriptToDiagnostics|TestLibertyMatrixScriptToDiagnostics|TestSpringMVCMatrix|TestSpringWebFluxMatrix|TestTomcatRawWebSocketRealContainerWSAndWSS)$' "$@" ./tests/integration
+    NOONE_CONTAINER_MATRIX=1 go test -v -count=1 -timeout 120m -run '^(TestTomcatMatrixScriptToDiagnostics|TestJettyMatrixScriptToDiagnostics|TestGlassFishMatrixScriptToDiagnostics|TestWildFlyMatrixScriptToDiagnostics|TestResinMatrixScriptToDiagnostics|TestGeronimoMatrixScriptToDiagnostics|TestLibertyMatrixScriptToDiagnostics|TestSpringMVCMatrix|TestSpringWebFluxMatrix|TestTomcatRawWebSocketRealContainerWSAndWSS|TestDubboMatrix|TestGrpcMatrix|TestSpringCloudGatewayMatrix|TestXXLJobMatrix|TestQuartzMatrix)$' "$@" ./tests/integration
 
 # 运行独立 Node.js 与 Next.js RSC CVE Testcontainers 矩阵（不持有共享靶场锁，默认 45m 超时，可传 -run 指定单个套件）
 [group('test')]

@@ -137,6 +137,7 @@ func TestAllContainerMatrixSuitesRegisteredInWorkflow(t *testing.T) {
 		"runJavaContainerMatrix":              true,
 		"runPHPContainerMatrix":               true,
 		"runSpringMatrix":                     true,
+		"runExtendedMatrix":                   true,
 		"runNodeMatrix":                       true,
 	}
 

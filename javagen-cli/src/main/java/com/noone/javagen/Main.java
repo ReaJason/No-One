@@ -1324,6 +1324,19 @@ public class Main {
         if (!supportsComponent(container, component)) {
             throw new IllegalArgumentException("unsupported_combination container=" + container + " component=" + component);
         }
+        if (req.targetJdk == 6 && requiresJava8Runtime(container, component)) {
+            throw new IllegalArgumentException("unsupported_combination target_jdk=6 container="
+                    + container + " component=" + component);
+        }
+    }
+
+    private static boolean requiresJava8Runtime(String container, String component) {
+        if ("dubbo".equals(container) || "grpc".equals(container)
+                || "spring_cloud_gateway".equals(container)
+                || "xxljob".equals(container) || "quartz".equals(container)) {
+            return true;
+        }
+        return "spring_webflux".equals(container) && "scg_global_filter".equals(component);
     }
 
     private static boolean isServletShellType(String component) {

@@ -36,6 +36,36 @@ test('flattenRuntimeProperties merges Java system properties without overwriting
   assert.equal(out['empty.flag'], '');
 });
 
+test('flattenRuntimeProperties exposes Java server detection and versions', () => {
+  const data: SysInfoSnapshotData = {
+    runtime: {
+      language: 'java',
+      details: {
+        jvm: {
+          grpc_detected: true,
+          grpc_version: '1.68.1',
+          scg_detected: true,
+          scg_version: '4.2.7',
+          xxljob_detected: true,
+          xxljob_version: '3.2.0',
+          quartz_detected: true,
+          quartz_version: '2.5.2',
+        },
+      },
+    },
+  };
+
+  const out = flattenRuntimeProperties(data);
+  assert.equal(out['jvm.grpc_detected'], 'true');
+  assert.equal(out['jvm.grpc_version'], '1.68.1');
+  assert.equal(out['jvm.scg_detected'], 'true');
+  assert.equal(out['jvm.scg_version'], '4.2.7');
+  assert.equal(out['jvm.xxljob_detected'], 'true');
+  assert.equal(out['jvm.xxljob_version'], '3.2.0');
+  assert.equal(out['jvm.quartz_detected'], 'true');
+  assert.equal(out['jvm.quartz_version'], '2.5.2');
+});
+
 test('reconcileCompareBaseRunId prevents self-comparison when switching active snapshot', () => {
   const snaps = [{ run_id: 'run-2' }, { run_id: 'run-1' }];
   assert.equal(reconcileCompareBaseRunId(snaps, 'run-1', 'run-1'), 'run-2');
