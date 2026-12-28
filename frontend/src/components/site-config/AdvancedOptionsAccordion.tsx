@@ -20,33 +20,17 @@ export const HEADER_PRESETS: KeyValuePreset[] = [
   { label: '+ Cookie', name: 'Cookie', value: '' },
 ];
 
-interface Props {
+interface TransportOptionsFieldsProps {
   controller: SiteConfigController;
-  onOpenProxyPresetsSettings?: () => void;
 }
 
-export const AdvancedOptionsFields: React.FC<Props> = ({
+export const TransportOptionsFields: React.FC<TransportOptionsFieldsProps> = ({
   controller: c,
-  onOpenProxyPresetsSettings,
 }) => {
   const { t } = useI18n();
 
   return (
-    <div className="flex flex-col gap-3" data-testid="advanced-options-content">
-      <SiteProxyField
-        inputId="create-site-proxy-input"
-        currentSiteId={c.localSite?.id || null}
-        allSites={c.allSites}
-        maxHopDepth={c.maxHopDepth}
-        proxyMode={c.proxyMode}
-        proxyUrl={c.proxyUrl}
-        proxySiteId={c.proxySiteId}
-        onChangeProxyMode={c.setProxyMode}
-        onChangeProxyUrl={c.setProxyUrl}
-        onChangeProxySiteId={c.setProxySiteId}
-        onManagePresets={onOpenProxyPresetsSettings}
-      />
-
+    <>
       <TlsOptionsSection
         expanded={c.showAdvancedTLS}
         onToggleExpanded={() => c.setShowAdvancedTLS((v) => !v)}
@@ -129,6 +113,36 @@ export const AdvancedOptionsFields: React.FC<Props> = ({
         rowValueTestIdPrefix="custom-query-param-value"
         rowRemoveTestIdPrefix="remove-custom-query-param"
       />
+    </>
+  );
+};
+
+interface Props {
+  controller: SiteConfigController;
+  onOpenProxyPresetsSettings?: () => void;
+}
+
+export const AdvancedOptionsFields: React.FC<Props> = ({
+  controller: c,
+  onOpenProxyPresetsSettings,
+}) => {
+  return (
+    <div className="flex flex-col gap-3" data-testid="advanced-options-content">
+      <SiteProxyField
+        inputId="create-site-proxy-input"
+        currentSiteId={c.localSite?.id || null}
+        allSites={c.allSites}
+        maxHopDepth={c.maxHopDepth}
+        proxyMode={c.proxyMode}
+        proxyUrl={c.proxyUrl}
+        proxySiteId={c.proxySiteId}
+        onChangeProxyMode={c.setProxyMode}
+        onChangeProxyUrl={c.setProxyUrl}
+        onChangeProxySiteId={c.setProxySiteId}
+        onManagePresets={onOpenProxyPresetsSettings}
+      />
+
+      <TransportOptionsFields controller={c} />
     </div>
   );
 };

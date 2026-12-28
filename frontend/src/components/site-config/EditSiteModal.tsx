@@ -9,8 +9,7 @@ import {
 
 import { api, formatErrorHint } from '@/api';
 import { ConnectionTestBar } from '@/components/site-config/ConnectionTestBar';
-import { HEADER_PRESETS } from '@/components/site-config/AdvancedOptionsAccordion';
-import { KeyValueListEditor } from '@/components/site-config/KeyValueListEditor';
+import { TransportOptionsFields } from '@/components/site-config/AdvancedOptionsAccordion';
 import { SiteProxyField } from '@/components/SiteProxyField';
 import {
   SiteTunnelPolicyEditor,
@@ -18,7 +17,6 @@ import {
 } from '@/components/SiteTunnelPolicyEditor';
 import { ScriptPreviewPanel } from '@/components/site-config/ScriptPreviewPanel';
 import { SiteConfigConfirmDialogs } from '@/components/site-config/SiteConfigConfirmDialogs';
-import { TlsOptionsSection } from '@/components/site-config/TlsOptionsSection';
 import { TrafficProfileSection } from '@/components/site-config/TrafficProfileSection';
 import {
   ConnectionRoutingSection,
@@ -49,7 +47,6 @@ import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
 import { useDelayedAction } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
 import { getRuntimeMeta, RUNTIME_ORDER } from '@/lib/runtimeMeta';
-import { generateRandomBrowserUA } from '@/lib/tlsFingerprint';
 import { formatLocalDateTime } from '@/lib/time';
 import {
   hasTrafficProfileDrift,
@@ -366,105 +363,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     onDirtyChange={setRoutingDirty}
                   />
                 )}
-                <TlsOptionsSection
-                  expanded={c.showAdvancedTLS}
-                  onToggleExpanded={() => c.setShowAdvancedTLS((v) => !v)}
-                  tlsVerify={c.tlsVerify}
-                  onChangeTlsVerify={c.setTlsVerify}
-                  caCertPem={c.caCertPem}
-                  onChangeCaCertPem={c.setCaCertPem}
-                  tlsFingerprint={c.tlsFingerprint}
-                  onChangeTlsFingerprint={c.setTlsFingerprint}
-                  tlsJa3={c.tlsJa3}
-                  onChangeTlsJa3={c.setTlsJa3}
-                />
-
-                <KeyValueListEditor
-                  title={t('modal.custom_headers')}
-                  expanded={c.showCustomHeaders}
-                  onToggleExpanded={() => c.setShowCustomHeaders((v) => !v)}
-                  rows={c.headerRows}
-                  presets={HEADER_PRESETS}
-                  onAddPreset={(presetName, presetValue) => {
-                    const resolvedValue =
-                      presetName.toLowerCase() === 'user-agent'
-                        ? generateRandomBrowserUA(
-                            c.tlsFingerprint || c.parsedTrafficProfile?.tls_fingerprint || 'random'
-                          )
-                        : presetValue;
-                    c.setShowCustomHeaders(true);
-                    c.setHeaderRows((prev) => {
-                      if (
-                        prev.some((r) => r.name.trim().toLowerCase() === presetName.toLowerCase())
-                      ) {
-                        return prev;
-                      }
-                      return [
-                        ...prev,
-                        { id: c.nextRowId(), name: presetName, value: resolvedValue },
-                      ];
-                    });
-                  }}
-                  onAddRow={() => {
-                    c.setShowCustomHeaders(true);
-                    c.setHeaderRows((prev) => [
-                      ...prev,
-                      { id: c.nextRowId(), name: '', value: '' },
-                    ]);
-                  }}
-                  onUpdateRow={(id, field, val) =>
-                    c.setHeaderRows((prev) =>
-                      prev.map((r) => (r.id === id ? { ...r, [field]: val } : r))
-                    )
-                  }
-                  onRemoveRow={(id) => c.setHeaderRows((prev) => prev.filter((r) => r.id !== id))}
-                  emptyTitle={t('empty.kv_headers')}
-                  namePlaceholder={t('modal.header_name_placeholder')}
-                  valuePlaceholder={t('modal.header_value_placeholder')}
-                  removeAriaLabel={t('common.delete')}
-                  toggleTestId="toggle-custom-headers-btn"
-                  editorTestId="custom-headers-editor"
-                  addTestId="add-custom-header-btn"
-                  rowNameTestIdPrefix="custom-header-name"
-                  rowValueTestIdPrefix="custom-header-value"
-                  rowRemoveTestIdPrefix="remove-custom-header"
-                  caseInsensitiveKeys
-                />
-
-                <KeyValueListEditor
-                  title={t('modal.custom_query_params')}
-                  expanded={c.showCustomQueryParams}
-                  onToggleExpanded={() => c.setShowCustomQueryParams((v) => !v)}
-                  rows={c.queryParamRows}
-                  onAddRow={() => {
-                    c.setShowCustomQueryParams(true);
-                    c.setQueryParamRows((prev) => [
-                      ...prev,
-                      { id: c.nextRowId(), name: '', value: '' },
-                    ]);
-                  }}
-                  onUpdateRow={(id, field, val) =>
-                    c.setQueryParamRows((prev) =>
-                      prev.map((r) => (r.id === id ? { ...r, [field]: val } : r))
-                    )
-                  }
-                  onRemoveRow={(id) =>
-                    c.setQueryParamRows((prev) => prev.filter((r) => r.id !== id))
-                  }
-                  emptyTitle={t('empty.kv_query')}
-                  namePlaceholder={t('modal.query_name_placeholder')}
-                  valuePlaceholder={t('modal.query_value_placeholder')}
-                  nameAriaLabel={t('modal.query_name_placeholder')}
-                  valueAriaLabel={t('modal.query_value_placeholder')}
-                  removeAriaLabel={t('common.delete')}
-                  toggleTestId="toggle-custom-query-params-btn"
-                  editorTestId="custom-query-params-editor"
-                  editorId="custom-query-params-editor"
-                  addTestId="add-custom-query-param-btn"
-                  rowNameTestIdPrefix="custom-query-param-name"
-                  rowValueTestIdPrefix="custom-query-param-value"
-                  rowRemoveTestIdPrefix="remove-custom-query-param"
-                />
+                <TransportOptionsFields controller={c} />
 
                 <TrafficProfileSection
                   expanded={c.showTrafficProfile}
