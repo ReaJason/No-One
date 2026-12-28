@@ -190,9 +190,14 @@ export const GeneratorView: React.FC<Props> = ({
   const [profiles, setProfiles] = useState<TrafficProfile[]>([]);
   const [profilesLoading, setProfilesLoading] = useState(true);
   const [profilesErrorRaw, setProfilesErrorRaw] = useState<unknown>(null);
-  const [selectedProfileId, setSelectedProfileId] = useState(
-    () => handoffProfileId ?? sessionSnapshot?.selectedProfileId ?? ''
+  const hasPendingProfileJump = Boolean(
+    initialProfileId && profileJumpNonce > (sessionSnapshot?.appliedProfileJumpNonce ?? 0)
   );
+  const [selectedProfileId, setSelectedProfileId] = useState(() => {
+    if (handoffProfileId) return handoffProfileId;
+    if (hasPendingProfileJump && initialProfileId) return initialProfileId;
+    return sessionSnapshot?.selectedProfileId ?? '';
+  });
 
   const [runtime, setRuntime] = useState<RuntimeType>(resolvedInitialRuntime);
   const [scriptProfile, setScriptProfile] = useState<string>(resolvedInitialScriptProfile);
@@ -265,6 +270,55 @@ export const GeneratorView: React.FC<Props> = ({
   const abortRef = useRef<AbortController | null>(null);
   const appliedJumpNonceRef = useRef(sessionSnapshot?.appliedProfileJumpNonce ?? 0);
   const appliedDraftConsumedRef = useRef(draftConsumedNonce);
+  const selectedProfileIdRef = useRef(selectedProfileId);
+  selectedProfileIdRef.current = selectedProfileId;
+  const modeStateRef = useRef({
+    runtime,
+    dotnetGenMode,
+    scriptProfile,
+    javaGenMode,
+    javaComponent: javaOpts.component,
+  });
+  modeStateRef.current = {
+    runtime,
+    dotnetGenMode,
+    scriptProfile,
+    javaGenMode,
+    javaComponent: javaOpts.component,
+  };
+  const asmxHandledRef = useRef(
+    Boolean(
+      sessionSnapshot &&
+      sessionSnapshot.runtime === 'dotnet' &&
+      sessionSnapshot.scriptProfile === 'iis-asmx' &&
+      sessionSnapshot.dotnetGenMode !== 'advanced'
+    )
+  );
+  const asmxRestoreRef = useRef<{ beforeId: string; appliedId: string } | null>(null);
+
+  const resetConflictingModeForProfile = useCallback((targetProfile: TrafficProfile) => {
+    const mode = modeStateRef.current;
+    if (
+      mode.runtime === 'dotnet' &&
+      mode.dotnetGenMode === 'builtin' &&
+      mode.scriptProfile === 'iis-asmx' &&
+      !isSoapTrafficProfileCompatible(targetProfile)
+    ) {
+      const nextBuiltin = getDefaultBuiltinProfileId('dotnet');
+      asmxRestoreRef.current = null;
+      asmxHandledRef.current = false;
+      setScriptProfile(nextBuiltin);
+      setDotnetTargetVersion(normalizeDotNetTargetVersion(nextBuiltin));
+    }
+    if (
+      mode.runtime === 'java' &&
+      mode.javaGenMode === 'advanced' &&
+      isRawWebSocketComponent(mode.javaComponent) &&
+      !isTrafficProfileCompatibleWithProtocol(targetProfile, 'ws')
+    ) {
+      setJavaGenMode('builtin');
+    }
+  }, []);
 
   useEffect(() => {
     if (draftConsumedNonce <= appliedDraftConsumedRef.current) return;
@@ -279,34 +333,37 @@ export const GeneratorView: React.FC<Props> = ({
       const res = await api.listTrafficProfiles();
       const list = res.traffic_profiles || [];
       setProfiles(list);
-      setSelectedProfileId((prev) => {
-        if (
-          profileJumpNonce > appliedJumpNonceRef.current &&
-          initialProfileId &&
-          list.some((p) => p.id === initialProfileId)
-        ) {
-          appliedJumpNonceRef.current = profileJumpNonce;
-          return initialProfileId;
+
+      const jumpedProfile =
+        profileJumpNonce > appliedJumpNonceRef.current && initialProfileId
+          ? list.find((p) => p.id === initialProfileId) || null
+          : null;
+      let nextProfileId: string;
+      if (jumpedProfile) {
+        appliedJumpNonceRef.current = profileJumpNonce;
+        resetConflictingModeForProfile(jumpedProfile);
+        nextProfileId = jumpedProfile.id;
+      } else {
+        const currentId = selectedProfileIdRef.current;
+        if (currentId && list.some((p) => p.id === currentId)) {
+          nextProfileId = currentId;
+        } else if (initialProfileId && list.some((p) => p.id === initialProfileId)) {
+          nextProfileId = initialProfileId;
+        } else {
+          nextProfileId =
+            list.find((p) => p.id === DEFAULT_HTTP_TRAFFIC_PROFILE_ID)?.id ||
+            list.find((p) => p.builtin)?.id ||
+            list[0]?.id ||
+            '';
         }
-        if (prev && list.some((p) => p.id === prev)) {
-          return prev;
-        }
-        if (initialProfileId && list.some((p) => p.id === initialProfileId)) {
-          return initialProfileId;
-        }
-        return (
-          list.find((p) => p.id === DEFAULT_HTTP_TRAFFIC_PROFILE_ID)?.id ||
-          list.find((p) => p.builtin)?.id ||
-          list[0]?.id ||
-          ''
-        );
-      });
+      }
+      setSelectedProfileId(nextProfileId);
     } catch (err) {
       setProfilesErrorRaw(err);
     } finally {
       setProfilesLoading(false);
     }
-  }, [initialProfileId, profileJumpNonce]);
+  }, [initialProfileId, profileJumpNonce, resetConflictingModeForProfile]);
 
   useEffect(() => {
     void loadProfiles();
@@ -315,10 +372,14 @@ export const GeneratorView: React.FC<Props> = ({
   useEffect(() => {
     if (profileJumpNonce <= appliedJumpNonceRef.current || profiles.length === 0) return;
     appliedJumpNonceRef.current = profileJumpNonce;
-    if (initialProfileId && profiles.some((p) => p.id === initialProfileId)) {
-      setSelectedProfileId(initialProfileId);
+    const jumpedProfile = initialProfileId
+      ? profiles.find((p) => p.id === initialProfileId) || null
+      : null;
+    if (jumpedProfile) {
+      resetConflictingModeForProfile(jumpedProfile);
+      setSelectedProfileId(jumpedProfile.id);
     }
-  }, [initialProfileId, profileJumpNonce, profiles]);
+  }, [initialProfileId, profileJumpNonce, profiles, resetConflictingModeForProfile]);
 
   useEffect(() => {
     let cancelled = false;
@@ -432,15 +493,6 @@ export const GeneratorView: React.FC<Props> = ({
   // Auto-select SOAP 1.1 template for .NET IIS ASMX and restore previous profile when leaving
   const isAsmxMode =
     runtime === 'dotnet' && dotnetGenMode === 'builtin' && scriptProfile === 'iis-asmx';
-  const asmxHandledRef = useRef(
-    Boolean(
-      sessionSnapshot &&
-      sessionSnapshot.runtime === 'dotnet' &&
-      sessionSnapshot.scriptProfile === 'iis-asmx' &&
-      sessionSnapshot.dotnetGenMode !== 'advanced'
-    )
-  );
-  const asmxRestoreRef = useRef<{ beforeId: string; appliedId: string } | null>(null);
   useEffect(() => {
     if (!isAsmxMode) {
       asmxHandledRef.current = false;

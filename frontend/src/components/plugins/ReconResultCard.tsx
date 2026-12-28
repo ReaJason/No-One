@@ -53,6 +53,23 @@ interface Props {
   state: ReconResultState;
 }
 
+const MS17_TRANSPORT_FAILURE_STATUSES = new Set([
+  'refused',
+  'timeout',
+  'error',
+  'dns_error',
+  'unreachable',
+  'connect_failed',
+  'connection_refused',
+  'network_error',
+]);
+
+function isMS17TransportFailure(result: MS17ProbeResult): boolean {
+  const status = (result.status || '').trim().toLowerCase();
+  if (MS17_TRANSPORT_FAILURE_STATUSES.has(status)) return true;
+  return !result.smb1_negotiated && !result.pipe_probe_sent && Boolean(result.error_code);
+}
+
 function displayScalar(value: unknown, yes: string, no: string, empty: string): string {
   if (value === undefined || value === null || value === '') return empty;
   if (typeof value === 'boolean') return value ? yes : no;
@@ -684,6 +701,11 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
   }
 
   function renderMS17(result: MS17ProbeResult) {
+    const notTested = result.vulnerable == null || isMS17TransportFailure(result);
+    const vulnerableDisplay = notTested ? t('recon.ms17_not_tested') : scalar(result.vulnerable);
+    const hasNtStatus =
+      result.nt_status != null || Boolean(result.nt_status_hex) || Boolean(result.nt_status_name);
+
     return (
       <>
         <Section>
@@ -691,11 +713,17 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
             {renderKV(t('plugins.recon_host'), result.host)}
             {renderKV(t('plugins.recon_port'), result.port)}
             {renderKV(t('plugins.recon_field_status'), result.status)}
-            {renderKV(t('plugins.recon_field_vulnerable'), result.vulnerable)}
+            <KeyValueRow label={t('plugins.recon_field_vulnerable')} value={vulnerableDisplay} />
             {renderKV(t('plugins.recon_field_access_denied'), result.access_denied)}
-            {renderKV(t('plugins.recon_field_nt_status'), result.nt_status)}
-            {renderKV(t('plugins.recon_field_nt_status_hex'), result.nt_status_hex)}
-            {renderKV(t('plugins.recon_field_nt_status_name'), result.nt_status_name)}
+            {hasNtStatus &&
+              result.nt_status != null &&
+              renderKV(t('plugins.recon_field_nt_status'), result.nt_status)}
+            {hasNtStatus &&
+              result.nt_status_hex &&
+              renderKV(t('plugins.recon_field_nt_status_hex'), result.nt_status_hex)}
+            {hasNtStatus &&
+              result.nt_status_name &&
+              renderKV(t('plugins.recon_field_nt_status_name'), result.nt_status_name)}
             {renderKV(t('plugins.recon_field_smb1_negotiated'), result.smb1_negotiated)}
             {renderKV(t('plugins.recon_field_session_setup'), result.session_setup)}
             {renderKV(t('plugins.recon_field_tree_connect'), result.tree_connect)}
@@ -776,7 +804,10 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
 
   const backend = (response as { backend?: string }).backend;
   const durationMs = (response as { duration_ms?: number }).duration_ms;
-  const showVulnerableBadge = action === 'ms17_probe' && state.response.vulnerable;
+  const showVulnerableBadge =
+    action === 'ms17_probe' &&
+    state.response.vulnerable === true &&
+    !isMS17TransportFailure(state.response);
 
   return (
     <div

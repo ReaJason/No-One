@@ -264,9 +264,9 @@ export interface MS17ProbeResult {
   host: string;
   port: number;
   status: string;
-  vulnerable: boolean;
+  vulnerable?: boolean | null;
   access_denied: boolean;
-  nt_status: number;
+  nt_status?: number | null;
   nt_status_hex?: string;
   nt_status_name?: string;
   smb1_negotiated: boolean;

@@ -513,6 +513,8 @@ export interface JavaInstrumentActionRequest {
 export interface JavaInstrumentActionData {
   ok?: string | boolean;
   already_bootstrapped?: string | boolean;
+  requested_channel?: string;
+  reuse_reason?: string;
   attach_fallback_reason?: string;
   control_kind?: string;
   channel?: string;
@@ -1403,6 +1405,12 @@ export interface JavaInspectorClassBytecodeData {
   [key: string]: unknown;
 }
 
+export type JavaInspectorTamperStatus =
+  | 'clean'
+  | 'reconstituted_equivalent'
+  | 'tampered'
+  | 'partial';
+
 export interface JavaInspectorClassTamperCheckData {
   class_name: string;
   loader_id?: string;
@@ -1413,6 +1421,12 @@ export interface JavaInspectorClassTamperCheckData {
   memory_bytes_len?: number;
   disk_bytes_len?: number;
   tampered: boolean;
+  tamper_status?: JavaInspectorTamperStatus;
+  raw_bytes_differ?: boolean;
+  semantic_match?: boolean;
+  checked_at?: string;
+  disk_source_kind?: string;
+  disk_source_path?: string;
   memory_engine?: string;
   memory_unavailable_reason?: string;
   memory_source?: string;

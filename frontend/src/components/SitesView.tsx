@@ -229,53 +229,11 @@ export const SitesView: React.FC<Props> = ({
     setInspectedSiteId((prev) => (prev && !allIds.has(prev) ? null : prev));
   }, [sites, scopedSites, updateSelectedSiteIds]);
 
-  const statusCounts = useMemo<SitesStatusCounts>(() => {
-    const counts: SitesStatusCounts = {
-      all: scopedSites.length,
-      active: 0,
-      connected: 0,
-      offline: 0,
-      pending_deploy: 0,
-      archived: 0,
-      attention: 0,
-      drift: 0,
-      rebind: 0,
-    };
-    for (const s of scopedSites) {
-      if (s.status !== 'archived') counts.active++;
-      if (s.status === 'connected') counts.connected++;
-      else if (s.status === 'offline') counts.offline++;
-      else if (s.status === 'archived') counts.archived++;
-      else counts.pending_deploy++;
-
-      if (!s.archived_at) {
-        const drift = hasTrafficProfileDrift(s);
-        const rebind = s.status === 'credential_unbound';
-        if (drift) counts.drift++;
-        if (rebind) counts.rebind++;
-        if (siteNeedsAttention(s)) counts.attention++;
-      }
-    }
-    return counts;
-  }, [scopedSites]);
-
-  const filteredSites = useMemo(() => {
+  const sitesBeforeStatusFilter = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const now = Date.now();
     return scopedSites.filter((st) => {
       if (runtimeFilter && st.runtime !== runtimeFilter) return false;
-      if (statusFilter === 'active' && st.status === 'archived') return false;
-      if (statusFilter === 'connected' && st.status !== 'connected') return false;
-      if (statusFilter === 'offline' && st.status !== 'offline') return false;
-      if (
-        statusFilter === 'pending_deploy' &&
-        st.status !== 'pending_deploy' &&
-        st.status !== 'credential_unbound'
-      ) {
-        return false;
-      }
-      if (statusFilter === 'archived' && st.status !== 'archived') return false;
-      if (statusFilter === 'attention' && !siteNeedsAttention(st)) return false;
 
       const activityTimestamp = siteActivityTimestamp(st);
       if (activityFilter === 'none' && activityTimestamp) return false;
@@ -300,7 +258,55 @@ export const SitesView: React.FC<Props> = ({
       }
       return true;
     });
-  }, [scopedSites, searchQuery, runtimeFilter, statusFilter, activityFilter, groupPathById]);
+  }, [scopedSites, searchQuery, runtimeFilter, activityFilter, groupPathById]);
+
+  const statusCounts = useMemo<SitesStatusCounts>(() => {
+    const counts: SitesStatusCounts = {
+      all: sitesBeforeStatusFilter.length,
+      active: 0,
+      connected: 0,
+      offline: 0,
+      pending_deploy: 0,
+      archived: 0,
+      attention: 0,
+      drift: 0,
+      rebind: 0,
+    };
+    for (const s of sitesBeforeStatusFilter) {
+      if (s.status !== 'archived') counts.active++;
+      if (s.status === 'connected') counts.connected++;
+      else if (s.status === 'offline') counts.offline++;
+      else if (s.status === 'archived') counts.archived++;
+      else counts.pending_deploy++;
+
+      if (!s.archived_at) {
+        const drift = hasTrafficProfileDrift(s);
+        const rebind = s.status === 'credential_unbound';
+        if (drift) counts.drift++;
+        if (rebind) counts.rebind++;
+        if (siteNeedsAttention(s)) counts.attention++;
+      }
+    }
+    return counts;
+  }, [sitesBeforeStatusFilter]);
+
+  const filteredSites = useMemo(() => {
+    return sitesBeforeStatusFilter.filter((st) => {
+      if (statusFilter === 'active' && st.status === 'archived') return false;
+      if (statusFilter === 'connected' && st.status !== 'connected') return false;
+      if (statusFilter === 'offline' && st.status !== 'offline') return false;
+      if (
+        statusFilter === 'pending_deploy' &&
+        st.status !== 'pending_deploy' &&
+        st.status !== 'credential_unbound'
+      ) {
+        return false;
+      }
+      if (statusFilter === 'archived' && st.status !== 'archived') return false;
+      if (statusFilter === 'attention' && !siteNeedsAttention(st)) return false;
+      return true;
+    });
+  }, [sitesBeforeStatusFilter, statusFilter]);
 
   const inspectedSite = useMemo(
     () => (inspectedSiteId ? sites.find((s) => s.id === inspectedSiteId) || null : null),

@@ -99,6 +99,7 @@ export function useSiteConnectionTest({
     status: 'idle',
     elapsedMs: 0,
   });
+  const [probeToken, setProbeToken] = useState('');
   const [hopUpgradePrompt, setHopUpgradePrompt] = useState<HopUpgradeConflict | null>(null);
   const testAbortRef = useRef<AbortController | null>(null);
 
@@ -107,10 +108,12 @@ export function useSiteConnectionTest({
       testAbortRef.current?.abort();
       testAbortRef.current = null;
       setTestState({ status: 'idle', elapsedMs: 0 });
+      setProbeToken('');
       setHopUpgradePrompt(null);
       return;
     }
     setTestState({ status: 'idle', elapsedMs: 0 });
+    setProbeToken('');
     setHopUpgradePrompt(null);
   }, [open]);
 
@@ -131,6 +134,7 @@ export function useSiteConnectionTest({
     testAbortRef.current = null;
     active?.abort();
     setTestState({ status: 'idle', elapsedMs: 0 });
+    setProbeToken('');
     setHopUpgradePrompt(null);
   }, []);
 
@@ -161,6 +165,7 @@ export function useSiteConnectionTest({
       testAbortRef.current = ctrl;
       const isStale = () => testAbortRef.current !== ctrl || ctrl.signal.aborted;
       setError('');
+      setProbeToken('');
       setHopUpgradePrompt(null);
       setTestState({ status: 'testing', elapsedMs: 0 });
 
@@ -276,6 +281,7 @@ export function useSiteConnectionTest({
           }
           const res = await api.testDraftConnection(testPayload, ctrl.signal);
           if (isStale()) return;
+          setProbeToken(res.probe_token || '');
           setTestState({
             status: 'ok',
             elapsedMs: Date.now() - started,
@@ -286,6 +292,7 @@ export function useSiteConnectionTest({
         }
       } catch (err) {
         if (testAbortRef.current !== ctrl) return;
+        setProbeToken('');
         if (ctrl.signal.aborted) {
           setTestState({ status: 'idle', elapsedMs: 0 });
           return;
@@ -370,6 +377,7 @@ export function useSiteConnectionTest({
   return {
     testState,
     setTestState,
+    probeToken,
     testAbortRef,
     resetTestState,
     handleTestConnection,

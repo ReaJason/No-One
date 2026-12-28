@@ -53,6 +53,13 @@ export interface HttpDownloadRequestSnapshot {
   allowed_roots?: string[];
 }
 
+export type HttpDownloadChecksumStatus =
+  | 'unconfigured'
+  | 'pending'
+  | 'verified'
+  | 'mismatch'
+  | 'not_run';
+
 export interface HttpDownloadTask {
   id: string;
   site_id?: string;
@@ -76,6 +83,7 @@ export interface HttpDownloadTask {
   last_modified?: string;
   sha256?: string;
   checksum_verified: boolean;
+  checksum_status?: HttpDownloadChecksumStatus;
   error_code?: string;
   error_message?: string;
   events?: HttpDownloadEvent[];

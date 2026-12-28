@@ -143,6 +143,17 @@ export function appendDirSeparator(dirPath: string): string {
   return `${clean}${sep}`;
 }
 
+export function isAbsoluteRemotePath(rawPath: string): boolean {
+  const trimmed = rawPath.trim();
+  return trimmed.startsWith('/') || isWindowsPath(trimmed);
+}
+
+export function hasParentTraversalSegment(rawPath: string): boolean {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return false;
+  return trimmed.split(/[\\/]+/).some((seg) => seg === '..');
+}
+
 export function joinRemotePath(baseDir: string, inputPath: string): string {
   const trimmed = inputPath.trim();
   if (trimmed.startsWith('/') || isWindowsPath(trimmed)) {
@@ -153,6 +164,24 @@ export function joinRemotePath(baseDir: string, inputPath: string): string {
   const cleanBase = (baseDir || '').replace(/[\\/]+$/, '');
   if (!cleanBase) return win ? `C:\\${trimmed}` : `/${trimmed}`;
   return `${cleanBase}${sep}${trimmed}`;
+}
+
+export function normalizeRemotePathPreview(baseDir: string, inputPath: string): string {
+  const trimmed = inputPath.trim();
+  if (!trimmed) return baseDir ? normalizeRemotePath(baseDir) : '';
+  return normalizeRemotePath(joinRemotePath(baseDir, trimmed));
+}
+
+export function isPathOutsideDirectory(baseDir: string, targetPath: string): boolean {
+  const cleanBase = baseDir.trim();
+  const cleanTarget = targetPath.trim();
+  if (!cleanBase || !cleanTarget) return false;
+  const baseKey = remotePathKey(cleanBase);
+  const targetKey = remotePathKey(cleanTarget);
+  if (baseKey === targetKey) return false;
+  const sep = isWindowsPath(cleanBase) ? '\\' : '/';
+  const prefix = baseKey.endsWith(sep) ? baseKey : `${baseKey}${sep}`;
+  return !targetKey.startsWith(prefix);
 }
 
 export function orderEntriesDirectoriesFirst<T extends { type: string }>(

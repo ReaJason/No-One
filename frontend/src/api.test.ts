@@ -11,6 +11,7 @@ import {
   isJavaRecipesModuleLoadedForTest,
   requestJson,
   setDevBrowserSessionToken,
+  setUnauthorizedHandler,
 } from './api.ts';
 
 function createMemoryStorage(): Storage {
@@ -311,7 +312,8 @@ test('api.exportActivity and api.fileDownloadBrowser propagate save picker saved
   saveDesktopBehavior = 'saved';
   const savedExport = await api.exportActivity('json', { action: 'mcp.start' });
   assert.deepEqual(savedExport, {
-    filename: 'noone-audit-test.json',
+    filename: 'exported.json',
+    path: '/tmp/exported.json',
     count: 13,
     truncated: false,
     status: 'saved',
@@ -1391,4 +1393,58 @@ test('phase 3 API client calls BOF, FFM bridge, PTY, Linux Audit, and Reverse Tu
   await api.startReverseTunnel('rt-1');
   await api.stopReverseTunnel('rt-1');
   await api.deleteReverseTunnel('rt-1');
+});
+
+test('setUnauthorizedHandler triggers on 401 unauthorized except /api/dev/session', async (t) => {
+  const server = http.createServer((req, res) => {
+    res.statusCode = 401;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(
+      JSON.stringify({
+        error: {
+          code: 'unauthorized',
+          message: `expired on ${req.url || ''}`,
+        },
+      })
+    );
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  const apiBaseURL = `http://127.0.0.1:${port}`;
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  Object.defineProperty(globalThis, 'window', {
+    value: {
+      location: { hostname: '127.0.0.1', hash: '', pathname: '/', search: '' },
+      history: { replaceState: () => {} },
+      __NOONE__: { apiBaseURL, token: 'tok-stale' },
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  const captured: ApiError[] = [];
+  setUnauthorizedHandler((err) => {
+    captured.push(err);
+  });
+
+  t.after(async () => {
+    setUnauthorizedHandler(null);
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else
+      Object.defineProperty(globalThis, 'window', {
+        value: prevWindow,
+        configurable: true,
+        writable: true,
+      });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  await assert.rejects(() => api.createDevBrowserSession(), ApiError);
+  assert.equal(captured.length, 0);
+
+  await assert.rejects(() => api.listSites(), ApiError);
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].code, 'unauthorized');
+  assert.equal(captured[0].status, 401);
 });

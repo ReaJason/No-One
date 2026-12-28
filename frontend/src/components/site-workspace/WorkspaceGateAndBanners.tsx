@@ -75,7 +75,16 @@ export const WorkspaceGateScreen: React.FC<WorkspaceGateScreenProps> = ({
 
   if (loading) {
     return (
-      <div className="flex flex-col gap-4" data-testid="site-window-loading">
+      <div
+        role="status"
+        aria-busy="true"
+        className="flex flex-col gap-4"
+        data-testid="site-window-loading"
+      >
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Spinner className="size-4" />
+          <span>{t('ws.loading_site')}</span>
+        </div>
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <Skeleton className="h-48 w-full" />
           <Skeleton className="h-48 w-full" />

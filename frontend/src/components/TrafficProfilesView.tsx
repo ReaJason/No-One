@@ -339,6 +339,9 @@ export const TrafficProfilesView: React.FC<Props> = ({
   );
 
   const isFiltered = Boolean(normalizedQuery) || categoryFilter !== 'all';
+  const isSelectedVisible = Boolean(
+    selectedProfile && visibleProfiles.some((p) => p.id === selectedProfile.id)
+  );
 
   const previewSeqRef = useRef(0);
 
@@ -408,12 +411,25 @@ export const TrafficProfilesView: React.FC<Props> = ({
   }, [loadProfiles]);
 
   useEffect(() => {
-    if (!selectedProfile && visibleProfiles.length > 0) {
+    if (loading || profiles.length === 0) return;
+    if (isCustomDirty) return;
+    if (visibleProfiles.length === 0) return;
+    if (!selectedProfile || !visibleProfiles.some((p) => p.id === selectedProfile.id)) {
       const first = visibleProfiles[0];
       setSelectedId(first.id);
+      setError('');
+      setEditMode('structured');
+      setShowAllSites(false);
       loadEditorFromProfile(first);
     }
-  }, [selectedProfile, visibleProfiles, loadEditorFromProfile]);
+  }, [
+    loading,
+    profiles.length,
+    isCustomDirty,
+    selectedProfile,
+    visibleProfiles,
+    loadEditorFromProfile,
+  ]);
 
   useEffect(() => {
     if (detailScrollRef.current) {
@@ -1099,7 +1115,44 @@ export const TrafficProfilesView: React.FC<Props> = ({
           </div>
 
           <div className="flex min-h-0 min-w-0 flex-col overflow-hidden">
-            {!selectedProfile ? (
+            {visibleProfiles.length === 0 && !isCustomDirty ? (
+              <EmptyState
+                size="page"
+                data-testid="tp-detail-empty-filtered"
+                icon={{
+                  name: isFiltered ? 'search' : 'puzzle',
+                  tone: isFiltered ? 'accent' : 'neutral',
+                }}
+                title={
+                  isFiltered
+                    ? normalizedQuery
+                      ? t('tp.search_empty_title')
+                      : t('tp.task_empty_category')
+                    : t('tp.library_select_hint')
+                }
+                description={
+                  isFiltered
+                    ? normalizedQuery
+                      ? t('tp.search_empty_desc')
+                      : t('empty.tp_category_desc')
+                    : t('tp.library_subtitle')
+                }
+                actions={
+                  isFiltered
+                    ? [
+                        {
+                          label: t('common.reset_filters'),
+                          onClick: () => {
+                            setSearchQuery('');
+                            setCategoryFilter('all');
+                          },
+                          variant: 'secondary',
+                        },
+                      ]
+                    : undefined
+                }
+              />
+            ) : !selectedProfile ? (
               <EmptyState
                 size="page"
                 icon={{ name: 'puzzle', tone: 'neutral' }}
@@ -1285,6 +1338,31 @@ export const TrafficProfilesView: React.FC<Props> = ({
                   viewportClassName="flex flex-col gap-4 pt-3 pr-4 pb-8"
                   viewportProps={{ 'data-testid': 'tp-detail-scroll' }}
                 >
+                  {isCustomDirty && !isSelectedVisible && (
+                    <Alert
+                      className="border-status-warn/40 bg-status-warn/10 text-status-warn"
+                      data-testid="tp-hidden-by-filter-banner"
+                    >
+                      <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+                      <AlertDescription className="text-status-warn">
+                        {t('tp.edited_hidden_by_filter')}
+                      </AlertDescription>
+                      <AlertAction>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          onClick={() => {
+                            setSearchQuery('');
+                            setCategoryFilter('all');
+                          }}
+                        >
+                          {t('common.reset_filters')}
+                        </Button>
+                      </AlertAction>
+                    </Alert>
+                  )}
+
                   {isSelectedInUse && (
                     <Alert
                       className="border-status-warn/40 bg-status-warn/10 text-status-warn"

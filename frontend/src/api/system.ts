@@ -143,8 +143,19 @@ export function createSystemApi(t: ApiTransport) {
         blob,
         headers.get('content-type') || undefined
       );
+      const savedPath = saveResult.status === 'saved' ? saveResult.path?.trim() : undefined;
+      const savedBasename = savedPath
+        ? savedPath.replace(/\\/g, '/').split('/').filter(Boolean).pop()
+        : undefined;
+      const resolvedFilename = savedBasename || filename;
 
-      return { filename, count, truncated, status: saveResult.status };
+      return {
+        filename: resolvedFilename,
+        ...(savedPath ? { path: savedPath } : {}),
+        count,
+        truncated,
+        status: saveResult.status,
+      };
     },
     javagenStatus: () => t.req<JavaGenStatus>('/api/javagen/status'),
     updateJavagenConfig: (javaPath: string) =>

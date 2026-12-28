@@ -316,7 +316,12 @@ export const FileManagerToolbar: React.FC<Props> = ({
               runtime === 'dotnet' ? t('fm.path_placeholder_dotnet') : t('fm.path_placeholder_unix')
             }
           />
-          <Button size="sm" data-testid="fs-go-btn" onClick={() => onNavigate(pathInput)}>
+          <Button
+            size="sm"
+            data-testid="fs-go-btn"
+            disabled={busy}
+            onClick={() => onNavigate(pathInput)}
+          >
             {t('fm.open')}
           </Button>
           <TooltipLabel content={t('common.refresh')}>
@@ -469,12 +474,21 @@ export const FileManagerToolbar: React.FC<Props> = ({
             </TooltipLabel>
           )}
 
-          <span
-            className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground"
-            data-testid="fs-total-count"
-          >
-            {t('fm.items_count', { count: listing?.total ?? 0 })}
-          </span>
+          {listing ? (
+            <span
+              className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground"
+              data-testid="fs-total-count"
+            >
+              {t('fm.items_count', { count: listing.total })}
+            </span>
+          ) : busy ? (
+            <span
+              className="shrink-0 font-mono text-2xs text-muted-foreground"
+              data-testid="fs-total-count"
+            >
+              {t('fm.loading_entries')}
+            </span>
+          ) : null}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

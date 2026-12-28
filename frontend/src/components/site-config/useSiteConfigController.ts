@@ -124,7 +124,7 @@ export function useSiteConfigController(
   resetTestRef.current = connTest.resetTestState;
 
   const prevConnParamsKeyRef = useRef(form.connectionParamsKey);
-  const { resetTestState, testState } = connTest;
+  const { resetTestState, testState, probeToken } = connTest;
   const {
     setValidTrafficProfile,
     setSelectedTrafficProfileID,
@@ -142,10 +142,10 @@ export function useSiteConfigController(
   useEffect(() => {
     if (prevConnParamsKeyRef.current === form.connectionParamsKey) return;
     prevConnParamsKeyRef.current = form.connectionParamsKey;
-    if (testState.status !== 'idle') {
+    if (testState.status !== 'idle' || probeToken) {
       resetTestState();
     }
-  }, [form.connectionParamsKey, testState.status, resetTestState]);
+  }, [form.connectionParamsKey, testState.status, probeToken, resetTestState]);
 
   const desiredTrafficProtocol =
     form.runtime === 'java' &&
@@ -268,8 +268,9 @@ export function useSiteConfigController(
   }, [syncTrafficGatePatch, previewPatch]);
 
   const handleSubmit = useCallback(
-    (enterAfter: boolean) => submitForm(enterAfter, previewDraftId || undefined),
-    [submitForm, previewDraftId]
+    (enterAfter: boolean) =>
+      submitForm(enterAfter, previewDraftId || undefined, probeToken || undefined),
+    [submitForm, previewDraftId, probeToken]
   );
 
   return {

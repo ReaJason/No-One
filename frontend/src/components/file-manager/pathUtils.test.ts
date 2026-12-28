@@ -9,10 +9,14 @@ import {
   getPathBaseName,
   getRemoteBaseName,
   getRootPath,
+  hasParentTraversalSegment,
+  isAbsoluteRemotePath,
+  isPathOutsideDirectory,
   isSameRemotePath,
   isWindowsPath,
   joinRemotePath,
   normalizeRemotePath,
+  normalizeRemotePathPreview,
   orderEntriesDirectoriesFirst,
   remotePathKey,
   splitBreadcrumbs,
@@ -105,4 +109,35 @@ test('orderEntriesDirectoriesFirst stably partitions directories before files an
     ordered.map((e) => e.name),
     ['z_dir', 'a_dir', 'README.md', 'link', 'app.ts']
   );
+});
+
+test('detects parent traversal segments, previews normalized paths, and checks directory containment', () => {
+  assert.equal(isAbsoluteRemotePath('/tmp/demo'), true);
+  assert.equal(isAbsoluteRemotePath('C:\\temp\\demo'), true);
+  assert.equal(isAbsoluteRemotePath('sub/demo'), false);
+
+  assert.equal(hasParentTraversalSegment('../outside'), true);
+  assert.equal(hasParentTraversalSegment('sub\\..\\escape'), true);
+  assert.equal(hasParentTraversalSegment('..'), true);
+  assert.equal(hasParentTraversalSegment('..hidden'), false);
+  assert.equal(hasParentTraversalSegment('sub/file.txt'), false);
+
+  assert.equal(
+    normalizeRemotePathPreview('/var/www/app', 'nested/index.php'),
+    '/var/www/app/nested/index.php'
+  );
+  assert.equal(normalizeRemotePathPreview('/var/www/app', '/tmp/test.txt'), '/tmp/test.txt');
+  assert.equal(
+    normalizeRemotePathPreview('C:\\inetpub\\wwwroot', 'sub/a.txt'),
+    'C:\\inetpub\\wwwroot\\sub\\a.txt'
+  );
+
+  assert.equal(isPathOutsideDirectory('/var/www/app', '/var/www/app/sub/file.txt'), false);
+  assert.equal(isPathOutsideDirectory('/var/www/app', '/var/www/app2/file.txt'), true);
+  assert.equal(isPathOutsideDirectory('/var/www/app', '/tmp/test.txt'), true);
+  assert.equal(
+    isPathOutsideDirectory('C:\\inetpub\\wwwroot', 'C:\\inetpub\\wwwroot\\a.txt'),
+    false
+  );
+  assert.equal(isPathOutsideDirectory('C:\\inetpub\\wwwroot', 'D:\\temp\\a.txt'), true);
 });

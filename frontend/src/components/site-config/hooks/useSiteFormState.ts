@@ -193,6 +193,7 @@ export function useSiteFormState({
   const connectionParamsKey = useMemo(
     () =>
       JSON.stringify([
+        runtime,
         endpoint,
         proxyMode,
         proxyUrl,
@@ -203,8 +204,11 @@ export function useSiteFormState({
         tlsJa3,
         headerRows.map((r) => [r.name, r.value]),
         queryParamRows.map((r) => [r.name, r.value]),
+        selectedTrafficProfileID,
+        trafficProfileJSON,
       ]),
     [
+      runtime,
       endpoint,
       proxyMode,
       proxyUrl,
@@ -215,6 +219,8 @@ export function useSiteFormState({
       tlsJa3,
       headerRows,
       queryParamRows,
+      selectedTrafficProfileID,
+      trafficProfileJSON,
     ]
   );
 
@@ -733,7 +739,7 @@ export function useSiteFormState({
   ]);
 
   const handleSubmit = useCallback(
-    async (enterAfter: boolean, draftId?: string) => {
+    async (enterAfter: boolean, draftId?: string, probeToken?: string) => {
       if (!name.trim()) {
         setError(t('modal.name_required'));
         return;
@@ -821,6 +827,9 @@ export function useSiteFormState({
           }
           if (draftId) {
             createPayload.draft_id = draftId;
+          }
+          if (probeToken) {
+            createPayload.probe_token = probeToken;
           }
           const { site: created } = await api.createSite(createPayload);
           clearCreateSiteDraft();

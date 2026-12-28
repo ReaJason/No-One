@@ -194,6 +194,7 @@ export const JavaInspectorView: React.FC<Props> = ({
   const [clsBytecode, setClsBytecode] = useState<JavaInspectorClassBytecodeData | null>(null);
   const [clsDecompile, setClsDecompile] = useState<JavaInspectorClassDecompileData | null>(null);
   const [clsTamper, setClsTamper] = useState<JavaInspectorClassTamperCheckData | null>(null);
+  const [hotswappedAtByClass, setHotswappedAtByClass] = useState<Record<string, number>>({});
   const [bytecodeSource, setBytecodeSource] = useState<'auto' | 'memory' | 'disk'>('auto');
   const [hotswapping, setHotswapping] = useState(false);
   const [detailTabRequest, setDetailTabRequest] = useState<{
@@ -385,7 +386,11 @@ export const JavaInspectorView: React.FC<Props> = ({
       } else if (env.action === 'decompile') {
         setClsDecompile(data as unknown as JavaInspectorClassDecompileData);
       } else if (env.action === 'tamper_check') {
-        setClsTamper(data as unknown as JavaInspectorClassTamperCheckData);
+        const tamperData = data as unknown as JavaInspectorClassTamperCheckData;
+        setClsTamper({
+          ...tamperData,
+          checked_at: tamperData.checked_at || env.finished_at || new Date().toISOString(),
+        });
       }
       return;
     }
@@ -551,6 +556,7 @@ export const JavaInspectorView: React.FC<Props> = ({
   // Reset per-site auto-load tracking when site switches
   useEffect(() => {
     autoLoadedRef.current = new Set();
+    setHotswappedAtByClass({});
   }, [site.id]);
 
   useEffect(() => {
@@ -825,6 +831,12 @@ export const JavaInspectorView: React.FC<Props> = ({
           setErrorBanner(env.error_message || env.error_code || 'HotSwap failed');
           return false;
         }
+        const nowMs = Date.now();
+        setHotswappedAtByClass((prev) => ({
+          ...prev,
+          [`${selectedClass.class_name}::${effectiveLoaderId}`]: nowMs,
+          [`${selectedClass.class_name}::`]: nowMs,
+        }));
         pushToast(
           t('ji.classes_hotswap_success', {
             className: selectedClass.class_name,
@@ -835,7 +847,6 @@ export const JavaInspectorView: React.FC<Props> = ({
         );
         onCacheSummaryChange?.();
         void handleDecompileClass(undefined, 'memory');
-        void handleTamperCheck();
         return true;
       } catch (err) {
         setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
@@ -847,7 +858,6 @@ export const JavaInspectorView: React.FC<Props> = ({
     [
       clsLoaderId,
       handleDecompileClass,
-      handleTamperCheck,
       isJavaSite,
       locale,
       offlineCachedMode,
@@ -862,10 +872,20 @@ export const JavaInspectorView: React.FC<Props> = ({
     if (!selectedClass || offlineCachedMode || !isJavaSite) return;
     setDownloadingClass(true);
     try {
+      const rawLoader = selectedClass.loader_id || clsLoaderId;
+      const effectiveLoaderId = isBootstrapClassloaderId(rawLoader) ? '' : rawLoader.trim();
+      const decompileLoader = isBootstrapClassloaderId(clsDecompile?.loader_id)
+        ? ''
+        : (clsDecompile?.loader_id ?? '').trim();
+      const decompileSourceMatches = (clsDecompile?.bytecode_source || 'auto') === bytecodeSource;
+      const decompileLoaderMatches =
+        !effectiveLoaderId || !decompileLoader || effectiveLoaderId === decompileLoader;
       if (
         clsDecompile &&
         clsDecompile.class_name === selectedClass.class_name &&
-        clsDecompile.bytes_base64
+        clsDecompile.bytes_base64 &&
+        decompileSourceMatches &&
+        decompileLoaderMatches
       ) {
         const bytes = base64ToUint8Array(clsDecompile.bytes_base64);
         const filename = sanitizeClassFilename(clsDecompile.class_name);
@@ -882,13 +902,12 @@ export const JavaInspectorView: React.FC<Props> = ({
         );
         return;
       }
-      const rawLoader = selectedClass.loader_id || clsLoaderId;
-      const effectiveLoaderId = isBootstrapClassloaderId(rawLoader) ? '' : rawLoader.trim();
       const env = await runChannel('classes_bytecode', 'java.inspector.classes', () =>
         api.inspectJavaClasses(site.id, {
           action: 'bytecode',
           class_name: selectedClass.class_name,
           loader_id: effectiveLoaderId || undefined,
+          bytecode_source: bytecodeSource,
         })
       );
       const data = env?.data as JavaInspectorClassBytecodeData | undefined;
@@ -913,6 +932,7 @@ export const JavaInspectorView: React.FC<Props> = ({
       setDownloadingClass(false);
     }
   }, [
+    bytecodeSource,
     clsDecompile,
     clsLoaderId,
     isJavaSite,
@@ -1504,6 +1524,20 @@ export const JavaInspectorView: React.FC<Props> = ({
     );
   }
 
+  const tamperStale = (() => {
+    if (!selectedClass || !clsTamper || clsTamper.class_name !== selectedClass.class_name) {
+      return false;
+    }
+    const rawLoader = selectedClass.loader_id || clsLoaderId;
+    const loaderKey = isBootstrapClassloaderId(rawLoader) ? '' : rawLoader.trim();
+    const hotswappedAt =
+      hotswappedAtByClass[`${selectedClass.class_name}::${loaderKey}`] ??
+      hotswappedAtByClass[`${selectedClass.class_name}::`];
+    if (!hotswappedAt) return false;
+    const checkedAtMs = clsTamper.checked_at ? Date.parse(clsTamper.checked_at) : 0;
+    return !Number.isFinite(checkedAtMs) || checkedAtMs < hotswappedAt;
+  })();
+
   return (
     <div
       className="flex h-full min-h-0 flex-1 flex-col gap-3 p-4 overflow-hidden"
@@ -1591,6 +1625,7 @@ export const JavaInspectorView: React.FC<Props> = ({
               clsBytecode={clsBytecode}
               clsDecompile={clsDecompile}
               clsTamper={clsTamper}
+              tamperStale={tamperStale}
               bytecodeSource={bytecodeSource}
               onChangeBytecodeSource={handleChangeBytecodeSource}
               loadingBytecode={Boolean(runningTasks.classes_bytecode)}

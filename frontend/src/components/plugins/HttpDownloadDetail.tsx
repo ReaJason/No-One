@@ -13,7 +13,19 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { useI18n } from '@/lib/i18n';
 import { formatLocalDateTime } from '@/lib/time';
 import { formatTransferSpeed } from '@/lib/transferSettings';
-import type { HttpDownloadTask } from '@/types';
+import type { HttpDownloadChecksumStatus, HttpDownloadTask } from '@/types';
+
+function resolveChecksumStatus(task: HttpDownloadTask): HttpDownloadChecksumStatus {
+  if (task.checksum_status) return task.checksum_status;
+  const expected = (task.request.expected_sha256 || '').trim();
+  if (!expected) return 'unconfigured';
+  if (task.checksum_verified) return 'verified';
+  if (task.error_code === 'checksum_mismatch') return 'mismatch';
+  if (task.status === 'queued' || task.status === 'running' || task.status === 'canceling') {
+    return 'pending';
+  }
+  return 'not_run';
+}
 
 interface Props {
   task: HttpDownloadTask;
@@ -65,6 +77,17 @@ export const HttpDownloadDetail: React.FC<Props> = ({ task, onOpenParent }) => {
     task.total_bytes_known && task.total_bytes > 0
       ? `${Math.min(100, Math.round((task.bytes_downloaded / task.total_bytes) * 100))}%`
       : null;
+  const checksumStatus = resolveChecksumStatus(task);
+  const checksumStatusLabel =
+    checksumStatus === 'verified'
+      ? t('httpdl.checksum_passed')
+      : checksumStatus === 'mismatch'
+        ? t('httpdl.checksum_mismatch')
+        : checksumStatus === 'pending'
+          ? t('httpdl.checksum_pending')
+          : checksumStatus === 'not_run'
+            ? t('httpdl.checksum_not_run')
+            : t('httpdl.checksum_unconfigured');
 
   function flagLabel(value: boolean): string {
     return value ? t('common.yes') : t('common.no');
@@ -160,10 +183,6 @@ export const HttpDownloadDetail: React.FC<Props> = ({ task, onOpenParent }) => {
           <FieldItem label={t('httpdl.retry_count')} value={String(task.retry_count)} mono />
           <FieldItem label={t('httpdl.next_offset')} value={String(task.next_offset)} mono />
           <FieldItem label={t('httpdl.slice_completed')} value={flagLabel(task.slice_completed)} />
-          <FieldItem
-            label={t('httpdl.checksum_verified')}
-            value={flagLabel(task.checksum_verified)}
-          />
         </dl>
       </div>
 
@@ -249,7 +268,9 @@ export const HttpDownloadDetail: React.FC<Props> = ({ task, onOpenParent }) => {
           <FieldItem
             label={t('httpdl.checksum_verified')}
             value={
-              task.checksum_verified ? t('httpdl.checksum_passed') : t('httpdl.checksum_failed')
+              <span data-testid="httpdl-checksum-status" data-checksum-status={checksumStatus}>
+                {checksumStatusLabel}
+              </span>
             }
           />
         </dl>

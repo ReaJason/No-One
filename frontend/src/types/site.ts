@@ -292,6 +292,27 @@ export interface DraftConnectionResult {
   runtime_reported: string;
   rtt_ms: number;
   runtime_match: boolean;
+  probe_token?: string;
+}
+
+export interface CreateSiteInput {
+  group_id?: string;
+  name: string;
+  runtime: RuntimeType;
+  endpoint?: string;
+  proxy_mode?: SiteProxyMode;
+  proxy_url?: string;
+  proxy_site_id?: string;
+  tls_verify?: boolean;
+  ca_cert_pem?: string;
+  tls_fingerprint?: string;
+  tls_ja3?: string;
+  custom_headers?: Record<string, string>;
+  custom_query_params?: Record<string, string>;
+  traffic_profile?: TrafficProfile;
+  traffic_profile_id?: string;
+  draft_id?: string;
+  probe_token?: string;
 }
 
 export type SiteTab =

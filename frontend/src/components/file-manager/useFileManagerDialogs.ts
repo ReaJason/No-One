@@ -12,9 +12,12 @@ import {
 import {
   fmtSize,
   getParentRemotePath,
+  hasParentTraversalSegment,
+  isAbsoluteRemotePath,
   isSameRemotePath,
   isWindowsPath,
   joinRemotePath,
+  normalizeRemotePathPreview,
 } from '@/components/file-manager/pathUtils';
 import { pushToast } from '@/components/ui/toast';
 import type { TranslateFn } from '@/lib/i18n';
@@ -160,17 +163,28 @@ export function useFileManagerDialogs({
 
   async function handleCreateFile(e: React.FormEvent) {
     e.preventDefault();
-    const fullPath = joinRemotePath(listing?.resolved_path || '', newFilePath);
+    const trimmed = newFilePath.trim();
+    if (!trimmed) return;
+    if (!isAbsoluteRemotePath(trimmed) && hasParentTraversalSegment(trimmed)) {
+      setNewFileError(t('fm.path_traversal_error'));
+      return;
+    }
+    const fullPath = normalizeRemotePathPreview(listing?.resolved_path || '', trimmed);
     await commitWriteNewFile(fullPath, false);
   }
 
   async function handleMkdirSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!mkdirPath.trim()) return;
+    const trimmed = mkdirPath.trim();
+    if (!trimmed) return;
+    if (!isAbsoluteRemotePath(trimmed) && hasParentTraversalSegment(trimmed)) {
+      setMkdirError(t('fm.path_traversal_error'));
+      return;
+    }
     setBusy(true);
     setMkdirError('');
     try {
-      const fullPath = joinRemotePath(listing?.resolved_path || '', mkdirPath);
+      const fullPath = normalizeRemotePathPreview(listing?.resolved_path || '', trimmed);
       const res = await api.fileMkdir(siteId, fullPath, mkdirCreateParents);
       setMkdirModal(false);
       setMkdirPath('');

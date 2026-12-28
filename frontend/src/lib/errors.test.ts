@@ -361,3 +361,38 @@ test('buildBoundaryAppError preserves verbatim message and stack without overwri
   const messageOnly = buildBoundaryAppError(errMessageOnly, 'Title', 'Localized desc');
   assert.equal(messageOnly.technicalDetail, 'plain message only');
 });
+
+test('classifies session auth and loopback origin/host codes distinctly and preserves invalid_argument detail', () => {
+  for (const locale of ['en', 'zh'] as const) {
+    const unauth = classifyError(
+      new ApiError('unauthorized', 'invalid session token', 401),
+      locale
+    );
+    assert.equal(unauth.category, 'auth_failed');
+    assert.doesNotMatch(unauth.summary, /NNEP\/4\.0|PSK/i);
+
+    const originErr = classifyError(
+      new ApiError('forbidden_origin', 'origin http://127.0.0.1:4173 not allowed', 403),
+      locale
+    );
+    assert.equal(originErr.category, 'permission_denied');
+    assert.match(originErr.summary, /Origin|来源/);
+
+    const hostErr = classifyError(
+      new ApiError('forbidden_host', 'host example.com not allowed', 403),
+      locale
+    );
+    assert.equal(hostErr.category, 'permission_denied');
+    assert.match(hostErr.summary, /Host/);
+
+    const invalidArg = classifyError(
+      new ApiError('invalid_argument', 'source_sql or table_ref.table is required', 400),
+      locale
+    );
+    assert.equal(invalidArg.category, 'invalid_config');
+    assert.ok(invalidArg.summary.includes('source_sql or table_ref.table is required'));
+    assert.ok(
+      formatErrorMessage(invalidArg, locale).includes('source_sql or table_ref.table is required')
+    );
+  }
+});

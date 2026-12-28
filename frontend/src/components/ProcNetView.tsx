@@ -25,6 +25,7 @@ import { useProcNetData } from '@/components/proc-net/useProcNetData';
 import { useProcNetFiltering } from '@/components/proc-net/useProcNetFiltering';
 import { useProcNetPreferences } from '@/components/proc-net/useProcNetPreferences';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Spinner } from '@/components/ui/spinner';
 import { pushToast } from '@/components/ui/toast';
 import { useTabActiveRef } from '@/hooks/useTabActive';
 import { useVirtualTableRows } from '@/hooks/useVirtualTableRows';
@@ -125,7 +126,11 @@ export const ProcNetView: React.FC<Props> = ({
   useEffect(() => {
     const el = rootRef.current;
     if (!el) return;
-    const syncWidth = () => setContainerWidth(el.clientWidth);
+    const syncWidth = () => {
+      if (el.clientWidth > 0) {
+        setContainerWidth(el.clientWidth);
+      }
+    };
     syncWidth();
     const ro = new ResizeObserver(syncWidth);
     ro.observe(el);
@@ -730,19 +735,23 @@ export const ProcNetView: React.FC<Props> = ({
       )}
 
       {initialLoading || historyHydrating ? (
-        initialLoading || showHistorySkeleton ? (
-          <div
-            className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
-            data-testid="procnet-skeleton"
-          >
+        <div
+          role="status"
+          aria-busy="true"
+          className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
+          data-testid="procnet-skeleton"
+        >
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Spinner className="size-4" />
+            <span>{t('procnet.loading_data')}</span>
+          </div>
+          {(initialLoading || showHistorySkeleton) && (
             <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-2 gap-3 @[960px]:grid-cols-2 @[960px]:grid-rows-1">
               <Skeleton className="h-full min-h-0 w-full rounded-lg" />
               <Skeleton className="h-full min-h-0 w-full rounded-lg" />
             </div>
-          </div>
-        ) : (
-          <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden" />
-        )
+          )}
+        </div>
       ) : (
         <>
           <ProcNetWarningsBanner

@@ -112,6 +112,10 @@ export function useWorkspaceNavigation({
     path: string;
     nonce: number;
   } | null>(null);
+  const [databaseSqlImportTarget, setDatabaseSqlImportTarget] = useState<{
+    path: string;
+    nonce: number;
+  } | null>(null);
   const [javaInspectorTarget, setJavaInspectorTarget] = useState<JavaInspectorBridgeTarget | null>(
     null
   );
@@ -419,9 +423,22 @@ export function useWorkspaceNavigation({
     [switchTab]
   );
 
+  const handleOpenSqlInDatabase = useCallback(
+    (remotePath: string) => {
+      setDatabaseSqlImportTarget((prev) => ({
+        path: remotePath,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+      switchTab('database', true);
+    },
+    [switchTab]
+  );
+
   const resetNavigationForSiteChange = useCallback((siteChanged: boolean) => {
     setLastFileManagerPath('');
     setTerminalCwdTarget(null);
+    setDatabaseSqliteTarget(null);
+    setDatabaseSqlImportTarget(null);
     setJavaInspectorTarget(null);
     setJavaExecTarget(null);
     if (siteChanged) {
@@ -457,6 +474,7 @@ export function useWorkspaceNavigation({
     procNetPortTarget,
     httpRepeaterUrlTarget,
     databaseSqliteTarget,
+    databaseSqlImportTarget,
     javaInspectorTarget,
     javaExecTarget,
     lastFileManagerPath,
@@ -483,6 +501,7 @@ export function useWorkspaceNavigation({
     handleInspectPortInProcNet,
     handleOpenPortInHttpRepeater,
     handleOpenSqliteInDatabase,
+    handleOpenSqlInDatabase,
     resetNavigationForSiteChange,
   };
 }

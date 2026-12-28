@@ -254,7 +254,7 @@ export const PrivilegeBar: React.FC<Props> = ({ controller, embedded }) => {
               {t('priv.meta_idle_expiry', { time: formatUnixMtime(view.idle_expires_at) })}
             </span>
           ) : null}
-          {view?.windows_build ? (
+          {view?.status !== 'unsupported' && view?.windows_build ? (
             <span className="font-mono text-3xs text-muted-foreground">
               {t('priv.meta_windows_build', { build: view.windows_build })}
             </span>

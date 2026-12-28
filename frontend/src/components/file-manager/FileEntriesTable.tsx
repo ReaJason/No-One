@@ -36,6 +36,7 @@ import {
 } from '@/components/ui/context-menu';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Spinner } from '@/components/ui/spinner';
 import {
   Table,
   TableBody,
@@ -96,12 +97,17 @@ interface Props {
   onEditAttributes: (entry: FsEntry) => void;
   onDelete: (entry: FsEntry) => void;
   onOpenSqliteInDatabase?: (remotePath: string) => void;
+  onOpenSqlInDatabase?: (remotePath: string) => void;
   onOpenTerminalAtPath?: (dirPath: string) => void;
   onPageChange: (page: number) => void;
 }
 
 function isSqliteFilename(name: string): boolean {
   return /\.(?:db|sqlite|sqlite3)$/i.test(name);
+}
+
+function isSqlFilename(name: string): boolean {
+  return /\.(?:sql|ddl)$/i.test(name);
 }
 
 function isZipFilename(name: string): boolean {
@@ -149,6 +155,7 @@ export const FileEntriesTable: React.FC<Props> = ({
   onEditAttributes,
   onDelete,
   onOpenSqliteInDatabase,
+  onOpenSqlInDatabase,
   onOpenTerminalAtPath,
   onPageChange,
 }) => {
@@ -473,6 +480,23 @@ export const FileEntriesTable: React.FC<Props> = ({
                                   </Button>
                                 </TooltipLabel>
                               )}
+                              {onOpenSqlInDatabase && isSqlFilename(entry.name) && (
+                                <TooltipLabel content={t('db.open_in_database_query')}>
+                                  <Button
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    aria-label={t('db.open_in_database_query')}
+                                    data-testid={`fs-open-sql-${entry.name}`}
+                                    onClick={() => onOpenSqlInDatabase(entry.path)}
+                                  >
+                                    <HugeiconsIcon
+                                      icon={Database02Icon}
+                                      strokeWidth={2}
+                                      className="text-primary"
+                                    />
+                                  </Button>
+                                </TooltipLabel>
+                              )}
                               {onInspectArchive && isZipFilename(entry.name) && (
                                 <TooltipLabel content={t('fm.archive_inspect_action')}>
                                   <Button
@@ -589,39 +613,58 @@ export const FileEntriesTable: React.FC<Props> = ({
                     </TableRow>
                   );
                 })}
-                {!listing &&
-                  busy &&
-                  SKELETON_NAME_WIDTHS.map((widthClass, idx) => (
-                    <TableRow key={`fs-skel-${idx}`} className="hover:bg-transparent">
-                      <TableCell className={cn(hasActiveFile ? 'w-8 pl-2 pr-1' : 'w-9 pl-3 pr-1')}>
-                        <Skeleton className="size-4 rounded-xs" />
-                      </TableCell>
-                      <TableCell>
-                        <Skeleton className={cn('h-4', widthClass)} />
-                      </TableCell>
-                      {!hasActiveFile && (
-                        <TableCell>
-                          <Skeleton className="h-4 w-12" />
-                        </TableCell>
-                      )}
-                      <TableCell align="end" className={cn(hasActiveFile && 'px-2')}>
-                        <Skeleton className="ms-auto h-4 w-12" />
-                      </TableCell>
-                      {!hasActiveFile && (
-                        <TableCell>
-                          <Skeleton className="h-4 w-24" />
-                        </TableCell>
-                      )}
-                      {!hasActiveFile && (
-                        <TableCell>
-                          <Skeleton className="h-4 w-8" />
-                        </TableCell>
-                      )}
-                      <TableCell align="end" className={cn(hasActiveFile ? 'pe-2' : 'pe-3')}>
-                        <Skeleton className={cn('ms-auto h-5', hasActiveFile ? 'w-16' : 'w-20')} />
+                {!listing && busy && (
+                  <>
+                    <TableRow className="hover:bg-transparent">
+                      <TableCell colSpan={colSpan} className="py-2">
+                        <div
+                          role="status"
+                          aria-busy="true"
+                          data-testid="fs-loading-status"
+                          className="flex items-center gap-2 text-xs text-muted-foreground"
+                        >
+                          <Spinner className="size-3" />
+                          <span>{t('fm.loading_entries')}</span>
+                        </div>
                       </TableCell>
                     </TableRow>
-                  ))}
+                    {SKELETON_NAME_WIDTHS.map((widthClass, idx) => (
+                      <TableRow key={`fs-skel-${idx}`} className="hover:bg-transparent">
+                        <TableCell
+                          className={cn(hasActiveFile ? 'w-8 pl-2 pr-1' : 'w-9 pl-3 pr-1')}
+                        >
+                          <Skeleton className="size-4 rounded-xs" />
+                        </TableCell>
+                        <TableCell>
+                          <Skeleton className={cn('h-4', widthClass)} />
+                        </TableCell>
+                        {!hasActiveFile && (
+                          <TableCell>
+                            <Skeleton className="h-4 w-12" />
+                          </TableCell>
+                        )}
+                        <TableCell align="end" className={cn(hasActiveFile && 'px-2')}>
+                          <Skeleton className="ms-auto h-4 w-12" />
+                        </TableCell>
+                        {!hasActiveFile && (
+                          <TableCell>
+                            <Skeleton className="h-4 w-24" />
+                          </TableCell>
+                        )}
+                        {!hasActiveFile && (
+                          <TableCell>
+                            <Skeleton className="h-4 w-8" />
+                          </TableCell>
+                        )}
+                        <TableCell align="end" className={cn(hasActiveFile ? 'pe-2' : 'pe-3')}>
+                          <Skeleton
+                            className={cn('ms-auto h-5', hasActiveFile ? 'w-16' : 'w-20')}
+                          />
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </>
+                )}
                 {!busy && listError?.category === 'permission_denied' && (
                   <TableRow className="hover:bg-transparent">
                     <TableCell colSpan={colSpan} className="p-0">
@@ -688,6 +731,32 @@ export const FileEntriesTable: React.FC<Props> = ({
                       </TableCell>
                     </TableRow>
                   )}
+                {!listing && !busy && !isCacheMiss && !listError && (
+                  <TableRow className="hover:bg-transparent">
+                    <TableCell colSpan={colSpan} className="p-0">
+                      <EmptyState
+                        size="page"
+                        data-testid="fs-unloaded-dir"
+                        icon={{ name: 'folder', tone: 'neutral' }}
+                        title={t('fm.dir_not_loaded_title')}
+                        description={t('fm.dir_not_loaded_desc')}
+                        actions={
+                          onRetryList
+                            ? [
+                                {
+                                  label: t('fm.load_directory'),
+                                  onClick: onRetryList,
+                                  variant: 'secondary',
+                                  icon: RefreshIcon,
+                                  busy: retryingList,
+                                },
+                              ]
+                            : undefined
+                        }
+                      />
+                    </TableCell>
+                  </TableRow>
+                )}
                 {listing && entries.length === 0 && listError?.category !== 'permission_denied' && (
                   <TableRow className="hover:bg-transparent">
                     <TableCell colSpan={colSpan} className="p-0">
@@ -818,6 +887,22 @@ export const FileEntriesTable: React.FC<Props> = ({
                 >
                   <HugeiconsIcon icon={Database02Icon} strokeWidth={2} />
                   {t('fm.open_in_database')}
+                </FloatingContextMenuItem>
+              )}
+            {contextMenu.entry.type !== 'dir' &&
+              onOpenSqlInDatabase &&
+              isSqlFilename(contextMenu.entry.name) && (
+                <FloatingContextMenuItem
+                  data-testid="fs-context-open-sql"
+                  className="text-primary"
+                  onClick={() => {
+                    const entry = contextMenu.entry;
+                    setContextMenu(null);
+                    onOpenSqlInDatabase(entry.path);
+                  }}
+                >
+                  <HugeiconsIcon icon={Database02Icon} strokeWidth={2} />
+                  {t('db.open_in_database_query')}
                 </FloatingContextMenuItem>
               )}
             {contextMenu.entry.type !== 'dir' &&

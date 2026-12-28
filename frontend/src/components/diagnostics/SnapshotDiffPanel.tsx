@@ -187,7 +187,22 @@ export const SnapshotDiffPanel = memo(function SnapshotDiffPanel({
           return <EmptyState size="row" title={t('empty.diag_unreadable')} />;
         }
         if (visibleRows.length === 0) {
-          return <EmptyState size="row" title={t('diag.diff_none')} />;
+          if (diffRows.length === 0) {
+            return <EmptyState size="row" title={t('diag.diff_none')} />;
+          }
+          return (
+            <EmptyState
+              size="row"
+              title={t('diag.diff_category_empty')}
+              actions={[
+                {
+                  label: t('diag.diff_show_all_changes'),
+                  onClick: () => setFilter('all'),
+                  variant: 'secondary',
+                },
+              ]}
+            />
+          );
         }
         return (
           <ScrollArea orientation="both" className="max-h-72" viewportClassName="pe-4 pb-4">

@@ -10,6 +10,7 @@ import {
   ArrowUp01Icon,
   Cancel01Icon,
   Copy01Icon,
+  Database02Icon,
   Image01Icon,
   Maximize01Icon,
   Minimize01Icon,
@@ -93,6 +94,7 @@ interface Props {
   onJumpChunk: (rawInput: string) => boolean;
   onChangeChunkLimit: (limit: number) => void;
   onInspectArchive?: (path: string) => void;
+  onOpenSqlInDatabase?: (remotePath: string) => void;
 }
 
 export const FileViewerPanel: React.FC<Props> = ({
@@ -127,6 +129,7 @@ export const FileViewerPanel: React.FC<Props> = ({
   onJumpChunk,
   onChangeChunkLimit,
   onInspectArchive,
+  onOpenSqlInDatabase,
 }) => {
   const { t } = useI18n();
   const showSaveSpinner = useDelayedLoading(busy && editing);
@@ -642,6 +645,20 @@ export const FileViewerPanel: React.FC<Props> = ({
               {t('common.copy')}
             </Button>
           )}
+          {!activeFile.is_binary &&
+            !editing &&
+            onOpenSqlInDatabase &&
+            /\.(?:sql|ddl)$/i.test(activeFileName) && (
+              <Button
+                size="xs"
+                variant="outline"
+                data-testid="fs-viewer-open-sql-btn"
+                onClick={() => onOpenSqlInDatabase(activeFile.resolved_path)}
+              >
+                <HugeiconsIcon icon={Database02Icon} strokeWidth={2} data-icon="inline-start" />
+                {t('db.open_in_database_query')}
+              </Button>
+            )}
           {editing && (
             <>
               <Button size="xs" data-testid="fs-save-edit-btn" onClick={onSaveEdit} disabled={busy}>

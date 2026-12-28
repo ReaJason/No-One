@@ -18,7 +18,7 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { api, classifyError, type AppError } from '@/api';
+import { ApiError, api, classifyError, type AppError } from '@/api';
 import { useDebouncedPreferences } from '@/hooks/useDebouncedPreferences';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { EmptyState, type EmptyAction, type EmptyStateProps } from '@/components/empty/EmptyState';
@@ -246,6 +246,12 @@ const REPEATER_SPLIT_STORAGE_KEY = 'noone:http_repeater_split_pct';
 const DEFAULT_REPEATER_SPLIT_PCT = 46;
 const MIN_REPEATER_SPLIT_PCT = 28;
 const MAX_REPEATER_SPLIT_PCT = 72;
+const CLIENT_VALIDATION_ERROR_CODES = new Set([
+  'invalid_url',
+  'invalid_method',
+  'invalid_header',
+  'invalid_argument',
+]);
 
 function clampRepeaterSplitPct(value: number): number {
   return Math.min(MAX_REPEATER_SPLIT_PCT, Math.max(MIN_REPEATER_SPLIT_PCT, Math.round(value)));
@@ -293,6 +299,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
   const [timeoutDraft, setTimeoutDraft] = useState<string>(() =>
     String(preferences?.timeout_ms ?? createDefaultDraft().timeoutMs)
   );
+  const [urlError, setUrlError] = useState('');
 
   const commitTimeoutDraft = useCallback(
     (rawValue: string): number => {
@@ -308,6 +315,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
 
   useEffect(() => {
     if (!initialTargetUrl?.url) return;
+    setUrlError('');
     setDraft((prev) => ({
       ...createDefaultDraft(),
       method: 'GET',
@@ -500,6 +508,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
       active?.abort();
       cancelHistoryHydration();
       setSending(false);
+      setUrlError('');
       setActiveHistoryId(entry.id);
       setTimeoutDraft(String(entry.draft.timeoutMs));
       setDraft({
@@ -706,6 +715,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
   const enabledHeaderCount = draft.headers.filter((h) => h.enabled && h.key.trim()).length;
 
   const handleUrlChange = (nextUrl: string) => {
+    setUrlError('');
     setDraft((prev) => ({
       ...prev,
       url: nextUrl,
@@ -778,6 +788,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
   };
 
   const handleImportDraft = (imported: RepeaterDraft) => {
+    setUrlError('');
     setDraft(imported);
     setTimeoutDraft(String(imported.timeoutMs));
     setErrorRaw(null);
@@ -795,6 +806,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
     active?.abort();
     cancelHistoryHydration();
     setSending(false);
+    setUrlError('');
     setActiveHistoryId('');
     setResponse(null);
     setErrorRaw(null);
@@ -873,9 +885,24 @@ export const HttpRepeaterView: React.FC<Props> = ({
     if (offlineCachedMode) return;
     const trimmedUrl = draft.url.trim();
     if (!trimmedUrl) {
-      pushToast(t('repeater.url_required'), 'error');
+      setUrlError(t('repeater.url_required'));
       return;
     }
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(trimmedUrl);
+    } catch {
+      setUrlError(t('repeater.url_invalid'));
+      return;
+    }
+    if (
+      (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') ||
+      !parsedUrl.hostname
+    ) {
+      setUrlError(t('repeater.url_invalid_scheme_host'));
+      return;
+    }
+    setUrlError('');
 
     const resolvedTimeout = commitTimeoutDraft(timeoutDraft);
     const effectiveDraft: RepeaterDraft = {
@@ -922,13 +949,21 @@ export const HttpRepeaterView: React.FC<Props> = ({
       if (abortRef.current !== ctrl || ctrl.signal.aborted) return;
       setResponse(null);
       setErrorRaw(err);
-      void recordHistoryEntry({
-        method: effectiveDraft.method,
-        url: trimmedUrl,
-        errorCode: classifyError(err, locale).code,
-        errorMessage: err instanceof Error ? err.message : String(err),
-        draft: effectiveDraft,
-      });
+      const classified = classifyError(err, locale);
+      const isClientValidationError =
+        (err instanceof ApiError &&
+          err.status === 400 &&
+          CLIENT_VALIDATION_ERROR_CODES.has(err.code)) ||
+        CLIENT_VALIDATION_ERROR_CODES.has(classified.code);
+      if (!isClientValidationError) {
+        void recordHistoryEntry({
+          method: effectiveDraft.method,
+          url: trimmedUrl,
+          errorCode: classified.code,
+          errorMessage: err instanceof Error ? err.message : String(err),
+          draft: effectiveDraft,
+        });
+      }
     } finally {
       if (abortRef.current === ctrl) {
         abortRef.current = null;
@@ -1345,8 +1380,13 @@ export const HttpRepeaterView: React.FC<Props> = ({
                   }
                 }}
                 aria-label={t('repeater.url_label')}
+                aria-invalid={Boolean(urlError) || undefined}
+                aria-describedby={urlError ? 'http-repeater-url-error' : undefined}
                 placeholder={t('repeater.url_placeholder')}
-                className="min-w-[200px] flex-1 font-mono text-xs"
+                className={cn(
+                  'min-w-[200px] flex-1 font-mono text-xs',
+                  urlError && 'border-destructive focus-visible:ring-destructive/40'
+                )}
                 data-testid="http-repeater-url-input"
               />
 
@@ -1374,6 +1414,17 @@ export const HttpRepeaterView: React.FC<Props> = ({
                 </Button>
               )}
             </div>
+
+            {urlError && (
+              <p
+                id="http-repeater-url-error"
+                role="alert"
+                data-testid="http-repeater-url-error"
+                className="shrink-0 text-2xs text-destructive"
+              >
+                {urlError}
+              </p>
+            )}
 
             {/* Request options strip */}
             <div className="flex shrink-0 flex-wrap items-center gap-4 text-xs text-muted-foreground">

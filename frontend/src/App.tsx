@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
+  Alert02Icon,
   AppWindowIcon,
   ArrowRight01Icon,
   Audit02Icon,
@@ -22,10 +23,12 @@ import {
   classifyError,
   clearDevBrowserSessionToken,
   formatErrorHint,
+  formatErrorMessage,
   getSessionSource,
   hasSessionToken,
   isDesktopSession,
   setDevBrowserSessionToken,
+  setUnauthorizedHandler,
   type AppError,
   type SessionSource,
 } from '@/api';
@@ -52,6 +55,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -1561,19 +1565,19 @@ function SessionTokenGuide({
   onAuthenticated: () => void;
   onRetry: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { themeMode, resolvedDark, setThemeMode } = useSyncedTheme();
   useSyncedAppearance(resolvedDark);
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   const [probing, setProbing] = useState(true);
   const [enteringDev, setEnteringDev] = useState(false);
-  const [devError, setDevError] = useState('');
+  const [devErrorInfo, setDevErrorInfo] = useState<AppError | null>(null);
   const probeSeqRef = useRef(0);
 
   const probeWorkspace = useCallback(async () => {
     const seq = ++probeSeqRef.current;
     setProbing(true);
-    setDevError('');
+    setDevErrorInfo(null);
     try {
       const ws = await api.getWorkspace();
       if (seq !== probeSeqRef.current) return;
@@ -1597,17 +1601,17 @@ function SessionTokenGuide({
 
   const handleEnterDevSession = useCallback(async () => {
     setEnteringDev(true);
-    setDevError('');
+    setDevErrorInfo(null);
     try {
       const res = await api.createDevBrowserSession();
       setDevBrowserSessionToken(res.token);
       onAuthenticated();
     } catch (err) {
-      setDevError(t('auth.dev_entry_failed', { error: formatErrorHint(err) }));
+      setDevErrorInfo(classifyError(err, locale));
     } finally {
       setEnteringDev(false);
     }
-  }, [onAuthenticated, t]);
+  }, [locale, onAuthenticated]);
 
   const handleReload = useCallback(() => {
     if (bootstrapDevBrowserSessionFromHash()) {
@@ -1624,6 +1628,19 @@ function SessionTokenGuide({
   const canEnterDevSession = Boolean(workspace?.dev_browser_entry);
   const apiAddressDisplay = probing ? '…' : workspace?.api_url || t('auth.api_unreachable_value');
   const workspaceDisplay = probing ? '…' : workspace?.workspace_dir || '—';
+
+  const expectedDevOrigin = useMemo(() => {
+    if (!workspace?.dev_url) return '';
+    try {
+      return new URL(workspace.dev_url).origin;
+    } catch {
+      return workspace.dev_url.replace(/\/+$/, '');
+    }
+  }, [workspace?.dev_url]);
+  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const hasDevOriginMismatch = Boolean(
+    workspace?.dev_mode && expectedDevOrigin && currentOrigin && expectedDevOrigin !== currentOrigin
+  );
 
   let sessionStatusLabel = t('auth.status_token_missing');
   let sessionDotClass = 'bg-status-warn';
@@ -1663,6 +1680,42 @@ function SessionTokenGuide({
             <p className="text-xs leading-relaxed text-muted-foreground">{t('auth.token_desc')}</p>
           </div>
         </div>
+
+        {authError && (
+          <Alert variant="destructive" data-testid="session-expired-notice">
+            <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
+            <AlertTitle>{t('auth.status_expired')}</AlertTitle>
+            <AlertDescription>{t('auth.session_expired_notice')}</AlertDescription>
+          </Alert>
+        )}
+
+        {hasDevOriginMismatch && workspace?.dev_url && (
+          <Alert
+            className="border-status-warn/40 bg-status-warn/10 text-status-warn"
+            data-testid="dev-origin-mismatch-alert"
+          >
+            <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
+            <AlertTitle>{t('auth.dev_origin_mismatch_title')}</AlertTitle>
+            <AlertDescription className="flex flex-col gap-2 text-xs">
+              <span>
+                {t('auth.dev_origin_mismatch_desc', {
+                  current: currentOrigin,
+                  expected: expectedDevOrigin,
+                })}
+              </span>
+              <div>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => window.location.assign(workspace.dev_url!)}
+                >
+                  {t('auth.dev_origin_open_expected', { url: workspace.dev_url })}
+                </Button>
+              </div>
+            </AlertDescription>
+          </Alert>
+        )}
 
         <dl
           data-testid="session-status-panel"
@@ -1708,10 +1761,22 @@ function SessionTokenGuide({
               <span className="font-medium text-foreground">{t('auth.dev_entry_title')}</span>
               <p className="leading-relaxed text-muted-foreground">{t('auth.dev_entry_desc')}</p>
             </div>
-            {devError && (
-              <p className="text-destructive" data-testid="dev-browser-entry-error">
-                {devError}
-              </p>
+            {devErrorInfo && (
+              <div
+                className="flex flex-col gap-1 rounded-md border border-destructive/30 bg-destructive/8 p-2 text-destructive"
+                data-testid="dev-browser-entry-error"
+              >
+                <p className="font-medium">
+                  {t('auth.dev_entry_failed', {
+                    error: formatErrorMessage(devErrorInfo, locale),
+                  })}
+                </p>
+                {devErrorInfo.technicalDetail && (
+                  <p className="font-mono text-2xs break-all text-destructive/90">
+                    {t('auth.dev_entry_detail_label')}: {devErrorInfo.technicalDetail}
+                  </p>
+                )}
+              </div>
             )}
             <div className="flex items-center justify-end">
               <Button
@@ -1787,6 +1852,13 @@ export default function App() {
     clearDevBrowserSessionToken();
     setAuthError(true);
   }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      handleUnauthorized();
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [handleUnauthorized]);
 
   const handleLeaveDevSession = useCallback(() => {
     clearDevBrowserSessionToken();

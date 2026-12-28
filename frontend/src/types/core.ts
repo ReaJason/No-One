@@ -55,6 +55,7 @@ export interface WorkspaceInfo {
   desktop_mode?: boolean;
   open_site_windows?: string[];
   api_url?: string;
+  dev_url?: string;
   dev_mode?: boolean;
   dev_browser_entry?: boolean;
   authenticated?: boolean;
@@ -336,6 +337,7 @@ export interface ActivityListResponse {
 
 export interface ActivityExportResult {
   filename: string;
+  path?: string;
   count: number;
   truncated: boolean;
   status: 'saved' | 'canceled';

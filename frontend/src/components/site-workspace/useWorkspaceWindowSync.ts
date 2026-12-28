@@ -211,6 +211,7 @@ export function useWorkspaceWindowSync({
   }, [site?.runtime]);
 
   useEffect(() => {
+    if (import.meta.env.DEV) return;
     if (gateState !== 'connected' && gateState !== 'cached') return;
     const warm = () => warmWorkspaceViews(site?.runtime);
     const w = window as Window & {

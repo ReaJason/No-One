@@ -215,19 +215,15 @@ export const QuickSwitcher: React.FC<Props> = ({
         (s.group_id === DEFAULT_GROUP_ID ? defaultGroupLabel : s.group_name) ||
         ''
       ).toLowerCase();
-      if (
+      return (
         s.name.toLowerCase().includes(q) ||
         s.id.toLowerCase().includes(q) ||
         s.runtime.toLowerCase().includes(q) ||
         gPath.includes(q) ||
         (s.endpoint || '').toLowerCase().includes(q)
-      ) {
-        return true;
-      }
-      const tools = allSiteToolsById.get(s.id) ?? [];
-      return tools.some((tool) => matchesSiteToolQuery(tool.tab, tool.label, tool.openLabel, q));
+      );
     });
-  }, [sites, currentSite, query, groupPathById, defaultGroupLabel, allSiteToolsById]);
+  }, [sites, currentSite, query, groupPathById, defaultGroupLabel]);
 
   const quickActions = useMemo<QuickActionItem[]>(() => {
     const items: QuickActionItem[] = [];

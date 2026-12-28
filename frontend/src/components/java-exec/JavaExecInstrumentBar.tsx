@@ -7,6 +7,8 @@ import {
   Settings01Icon,
 } from '@hugeicons/core-free-icons';
 
+import { cn } from 'cn';
+
 import { api, classifyError, formatErrorMessage } from '@/api';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -39,6 +41,10 @@ export const JavaExecInstrumentBar: React.FC<Props> = ({
   const [status, setStatus] = useState<JavaInstrumentStatusData | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [bootstrapping, setBootstrapping] = useState(false);
+  const [bootstrapNotice, setBootstrapNotice] = useState<{
+    tone: 'success' | 'info' | 'warning';
+    text: string;
+  } | null>(null);
   const [channel, setChannel] = useState<'auto' | 'attach' | 'jvmti_jna'>('auto');
   const [jpmsOpenExpanded, setJpmsOpenExpanded] = useState(false);
   const [jpmsModule, setJpmsModule] = useState('java.base');
@@ -91,6 +97,7 @@ export const JavaExecInstrumentBar: React.FC<Props> = ({
     statusAbortRef.current?.abort();
     actionAbortRef.current?.abort();
     setStatus(null);
+    setBootstrapNotice(null);
     setLoadingStatus(false);
     setBootstrapping(false);
     setOpeningJpms(false);
@@ -135,14 +142,48 @@ export const JavaExecInstrumentBar: React.FC<Props> = ({
           can_retransform_classes: data.can_retransform_classes ?? prev?.can_retransform_classes,
           can_redefine_classes: data.can_redefine_classes ?? prev?.can_redefine_classes,
         }));
-        pushToast(
-          t('je.inst_bootstrap_ok', {
-            channel: data.channel || channel,
-            kind: data.control_kind || 'ready',
-          }),
-          'success',
-          2800
-        );
+        const alreadyBootstrapped = isNtlvTrue(data.already_bootstrapped);
+        const effectiveChannel = data.channel || channel;
+        const effectiveKind = data.control_kind || 'ready';
+        const requestedChannel = (data.requested_channel || channel || '').trim();
+        const reuseReason = (data.reuse_reason || '').trim() || t('je.inst_reuse_reason_default');
+        const fallbackReason = (data.attach_fallback_reason || '').trim();
+
+        if (alreadyBootstrapped) {
+          const channelDiffers =
+            requestedChannel !== '' &&
+            requestedChannel !== 'auto' &&
+            effectiveChannel !== '' &&
+            requestedChannel !== effectiveChannel;
+          const msg = channelDiffers
+            ? t('je.inst_bootstrap_reused_mismatch', {
+                requested: requestedChannel,
+                channel: effectiveChannel,
+                kind: effectiveKind,
+                reason: reuseReason,
+              })
+            : t('je.inst_bootstrap_reused', {
+                channel: effectiveChannel,
+                kind: effectiveKind,
+              });
+          setBootstrapNotice({ tone: channelDiffers ? 'warning' : 'info', text: msg });
+          pushToast(msg, 'info', 3600);
+        } else if (fallbackReason) {
+          const msg = t('je.inst_bootstrap_fallback', {
+            channel: effectiveChannel,
+            kind: effectiveKind,
+            reason: fallbackReason,
+          });
+          setBootstrapNotice({ tone: 'warning', text: msg });
+          pushToast(msg, 'info', 3800);
+        } else {
+          const msg = t('je.inst_bootstrap_ok', {
+            channel: effectiveChannel,
+            kind: effectiveKind,
+          });
+          setBootstrapNotice({ tone: 'success', text: msg });
+          pushToast(msg, 'success', 2800);
+        }
         void refreshStatus();
       } else if (env.error_message) {
         onError?.(env.error_message);
@@ -323,6 +364,23 @@ export const JavaExecInstrumentBar: React.FC<Props> = ({
           </Button>
         </div>
       </div>
+
+      {bootstrapNotice && (
+        <div
+          role="status"
+          data-testid="java-exec-inst-notice"
+          className={cn(
+            'rounded-md border px-3 py-2 text-2xs',
+            bootstrapNotice.tone === 'warning'
+              ? 'border-status-warn-border bg-status-warn-subtle text-status-warn-fg'
+              : bootstrapNotice.tone === 'success'
+                ? 'border-status-ok-border bg-status-ok-subtle text-status-ok-fg'
+                : 'border-border bg-muted/40 text-foreground'
+          )}
+        >
+          {bootstrapNotice.text}
+        </div>
+      )}
 
       <Collapsible open={jpmsOpenExpanded} onOpenChange={setJpmsOpenExpanded}>
         <CollapsibleTrigger className="hidden" />

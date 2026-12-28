@@ -2,6 +2,12 @@ import React from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { AlertCircleIcon } from '@hugeicons/core-free-icons';
 
+import {
+  hasParentTraversalSegment,
+  isAbsoluteRemotePath,
+  isPathOutsideDirectory,
+  normalizeRemotePathPreview,
+} from '@/components/file-manager/pathUtils';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
   ARCHIVE_PREFLIGHT_MESSAGE_KEYS,
@@ -204,6 +210,58 @@ export const FileManagerDialogs: React.FC<Props> = ({
 }) => {
   const { t } = useI18n();
   const showBusySpinner = useDelayedLoading(busy);
+  const [mkdirCrossDirConfirmed, setMkdirCrossDirConfirmed] = React.useState(false);
+  const [newFileCrossDirConfirmed, setNewFileCrossDirConfirmed] = React.useState(false);
+
+  React.useEffect(() => {
+    setMkdirCrossDirConfirmed(false);
+  }, [mkdirModal, mkdirPath]);
+
+  React.useEffect(() => {
+    setNewFileCrossDirConfirmed(false);
+  }, [newFileModal, newFilePath]);
+
+  const mkdirTrimmed = mkdirPath.trim();
+  const mkdirIsAbsolute = isAbsoluteRemotePath(mkdirTrimmed);
+  const mkdirHasRelativeTraversal = !mkdirIsAbsolute && hasParentTraversalSegment(mkdirTrimmed);
+  const mkdirPreviewPath = mkdirTrimmed
+    ? normalizeRemotePathPreview(resolvedPath, mkdirTrimmed)
+    : resolvedPath
+      ? normalizeRemotePathPreview(resolvedPath, '')
+      : '';
+  const mkdirIsCrossDir = Boolean(
+    mkdirTrimmed &&
+    mkdirIsAbsolute &&
+    resolvedPath &&
+    isPathOutsideDirectory(resolvedPath, mkdirPreviewPath)
+  );
+  const mkdirSubmitDisabled =
+    busy ||
+    !mkdirTrimmed ||
+    mkdirHasRelativeTraversal ||
+    (mkdirIsCrossDir && !mkdirCrossDirConfirmed);
+
+  const newFileTrimmed = newFilePath.trim();
+  const newFileIsAbsolute = isAbsoluteRemotePath(newFileTrimmed);
+  const newFileHasRelativeTraversal =
+    !newFileIsAbsolute && hasParentTraversalSegment(newFileTrimmed);
+  const newFilePreviewPath = newFileTrimmed
+    ? normalizeRemotePathPreview(resolvedPath, newFileTrimmed)
+    : resolvedPath
+      ? normalizeRemotePathPreview(resolvedPath, '')
+      : '';
+  const newFileIsCrossDir = Boolean(
+    newFileTrimmed &&
+    newFileIsAbsolute &&
+    resolvedPath &&
+    isPathOutsideDirectory(resolvedPath, newFilePreviewPath)
+  );
+  const newFileSubmitDisabled =
+    busy ||
+    !newFileTrimmed ||
+    newFileHasRelativeTraversal ||
+    (newFileIsCrossDir && !newFileCrossDirConfirmed);
+
   const archivePlanIssues = React.useMemo(
     () =>
       analyzeArchivePlan(
@@ -244,12 +302,57 @@ export const FileManagerDialogs: React.FC<Props> = ({
                   size="sm"
                   className="font-mono"
                   data-testid="fs-mkdir-path"
+                  aria-invalid={mkdirHasRelativeTraversal || undefined}
                   value={mkdirPath}
                   onChange={(e) => onMkdirPathChange(e.target.value)}
                   placeholder={t('fm.folder_placeholder')}
                   required
                 />
+                {mkdirPreviewPath && !mkdirHasRelativeTraversal && (
+                  <p
+                    className="font-mono text-2xs break-all text-muted-foreground"
+                    data-testid="fs-mkdir-path-preview"
+                  >
+                    {t('fm.target_path_preview', { path: mkdirPreviewPath })}
+                  </p>
+                )}
+                {mkdirHasRelativeTraversal && (
+                  <p
+                    role="alert"
+                    className="text-2xs text-destructive"
+                    data-testid="fs-mkdir-path-error"
+                  >
+                    {t('fm.path_traversal_error')}
+                  </p>
+                )}
               </Field>
+              {mkdirIsCrossDir && (
+                <div className="flex flex-col gap-2">
+                  <Alert
+                    className="border-status-warn/40 bg-status-warn/10 text-status-warn"
+                    data-testid="fs-mkdir-cross-dir-notice"
+                  >
+                    <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+                    <AlertDescription className="text-2xs break-all text-status-warn">
+                      {t('fm.cross_dir_notice', {
+                        currentDir: resolvedPath,
+                        targetPath: mkdirPreviewPath,
+                      })}
+                    </AlertDescription>
+                  </Alert>
+                  <Field orientation="horizontal">
+                    <Checkbox
+                      id="fs-mkdir-cross-dir-confirm"
+                      data-testid="fs-mkdir-cross-dir-confirm"
+                      checked={mkdirCrossDirConfirmed}
+                      onCheckedChange={(checked) => setMkdirCrossDirConfirmed(checked)}
+                    />
+                    <FieldLabel htmlFor="fs-mkdir-cross-dir-confirm" className="font-normal">
+                      {t('fm.cross_dir_confirm_label')}
+                    </FieldLabel>
+                  </Field>
+                </div>
+              )}
               <Field orientation="horizontal">
                 <Checkbox
                   id="fs-mkdir-parents-check"
@@ -270,7 +373,12 @@ export const FileManagerDialogs: React.FC<Props> = ({
               >
                 {t('common.cancel')}
               </Button>
-              <Button type="submit" size="sm" data-testid="fs-mkdir-submit" disabled={busy}>
+              <Button
+                type="submit"
+                size="sm"
+                data-testid="fs-mkdir-submit"
+                disabled={mkdirSubmitDisabled}
+              >
                 {showBusySpinner && <Spinner data-icon="inline-start" />}
                 {t('fm.create_folder')}
               </Button>
@@ -449,12 +557,57 @@ export const FileManagerDialogs: React.FC<Props> = ({
                   size="sm"
                   className="font-mono"
                   data-testid="fs-new-file-path"
+                  aria-invalid={newFileHasRelativeTraversal || undefined}
                   value={newFilePath}
                   onChange={(e) => onNewFilePathChange(e.target.value)}
                   placeholder={t('fm.file_placeholder')}
                   required
                 />
+                {newFilePreviewPath && !newFileHasRelativeTraversal && (
+                  <p
+                    className="font-mono text-2xs break-all text-muted-foreground"
+                    data-testid="fs-new-file-path-preview"
+                  >
+                    {t('fm.target_path_preview', { path: newFilePreviewPath })}
+                  </p>
+                )}
+                {newFileHasRelativeTraversal && (
+                  <p
+                    role="alert"
+                    className="text-2xs text-destructive"
+                    data-testid="fs-new-file-path-error"
+                  >
+                    {t('fm.path_traversal_error')}
+                  </p>
+                )}
               </Field>
+              {newFileIsCrossDir && (
+                <div className="flex shrink-0 flex-col gap-2">
+                  <Alert
+                    className="border-status-warn/40 bg-status-warn/10 text-status-warn"
+                    data-testid="fs-new-file-cross-dir-notice"
+                  >
+                    <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+                    <AlertDescription className="text-2xs break-all text-status-warn">
+                      {t('fm.cross_dir_notice', {
+                        currentDir: resolvedPath,
+                        targetPath: newFilePreviewPath,
+                      })}
+                    </AlertDescription>
+                  </Alert>
+                  <Field orientation="horizontal">
+                    <Checkbox
+                      id="fs-new-file-cross-dir-confirm"
+                      data-testid="fs-new-file-cross-dir-confirm"
+                      checked={newFileCrossDirConfirmed}
+                      onCheckedChange={(checked) => setNewFileCrossDirConfirmed(checked)}
+                    />
+                    <FieldLabel htmlFor="fs-new-file-cross-dir-confirm" className="font-normal">
+                      {t('fm.cross_dir_confirm_label')}
+                    </FieldLabel>
+                  </Field>
+                </div>
+              )}
               <Field className="min-h-0 flex-1">
                 <FieldLabel htmlFor="fs-new-file-content-input" className="shrink-0">
                   {t('fm.file_content')}
@@ -487,7 +640,12 @@ export const FileManagerDialogs: React.FC<Props> = ({
               >
                 {t('common.cancel')}
               </Button>
-              <Button type="submit" size="sm" data-testid="fs-new-file-submit" disabled={busy}>
+              <Button
+                type="submit"
+                size="sm"
+                data-testid="fs-new-file-submit"
+                disabled={newFileSubmitDisabled}
+              >
                 {showBusySpinner && <Spinner data-icon="inline-start" />}
                 {t('fm.write_file')}
               </Button>

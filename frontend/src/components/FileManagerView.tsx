@@ -72,6 +72,7 @@ interface Props {
   subView?: FileManagerSubView;
   onSubViewChange?: (view: FileManagerSubView) => void;
   onOpenSqliteInDatabase?: (remotePath: string) => void;
+  onOpenSqlInDatabase?: (remotePath: string) => void;
   onOpenTerminalAtPath?: (dirPath: string) => void;
 }
 
@@ -107,6 +108,7 @@ export const FileManagerView: React.FC<Props> = ({
   subView = 'browser',
   onSubViewChange,
   onOpenSqliteInDatabase,
+  onOpenSqlInDatabase,
   onOpenTerminalAtPath,
 }) => {
   const { t } = useI18n();
@@ -502,6 +504,7 @@ export const FileManagerView: React.FC<Props> = ({
                     c.setDeleteRecursive(false);
                   }}
                   onOpenSqliteInDatabase={onOpenSqliteInDatabase}
+                  onOpenSqlInDatabase={onOpenSqlInDatabase}
                   onOpenTerminalAtPath={onOpenTerminalAtPath}
                   onPageChange={(nextPage) =>
                     c.listing && c.navigateDirGuarded(c.listing.resolved_path, nextPage)
@@ -552,6 +555,7 @@ export const FileManagerView: React.FC<Props> = ({
                   onJumpChunk={c.handleJumpChunk}
                   onChangeChunkLimit={c.handleChangeChunkLimit}
                   onInspectArchive={supportsArchivePack ? c.openArchiveInspector : undefined}
+                  onOpenSqlInDatabase={onOpenSqlInDatabase}
                 />
               )}
             </div>

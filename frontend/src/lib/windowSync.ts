@@ -489,7 +489,7 @@ export async function openSiteManagementWindow(
   options: { desktopMode?: boolean; tab?: SiteTab; mode?: 'cached' } = {}
 ): Promise<{ url: string; blocked: boolean }> {
   const url = buildSiteWindowUrl(site.id, options.tab, undefined, options.mode);
-  if (options.desktopMode) {
+  if (options.desktopMode && isDesktopSession()) {
     await api.openSiteWindow(site.id, options.tab, options.mode);
     return { url, blocked: false };
   }
@@ -518,7 +518,7 @@ export async function focusControlHubWindow(
       action: target.action,
     });
   }
-  if (desktopMode) {
+  if (desktopMode && isDesktopSession()) {
     try {
       await api.focusMainWindow();
       return;

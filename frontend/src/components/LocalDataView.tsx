@@ -269,10 +269,12 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
       if (res.status !== 'saved') {
         return;
       }
+      const savedName =
+        res.path?.trim().replace(/\\/g, '/').split('/').filter(Boolean).pop() || res.filename;
       pushToast(
         t(res.truncated ? 'local.toast_audit_exported_truncated' : 'local.toast_audit_exported', {
           count: res.count,
-          filename: res.filename,
+          filename: savedName,
         }),
         'success'
       );

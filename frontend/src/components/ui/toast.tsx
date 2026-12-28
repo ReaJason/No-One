@@ -612,6 +612,10 @@ export const Toaster: React.FC = () => {
     <div
       ref={pillRef}
       key={active.id}
+      role={isLeaving ? undefined : active.tone === 'error' ? 'alert' : 'status'}
+      aria-live={isLeaving ? undefined : active.tone === 'error' ? 'assertive' : 'polite'}
+      aria-atomic={isLeaving ? undefined : 'true'}
+      aria-hidden={isLeaving || undefined}
       data-sonner-toast=""
       data-toast-kind={active.kind}
       data-toast-tone={active.tone}
@@ -758,26 +762,14 @@ export const Toaster: React.FC = () => {
   ) : null;
 
   const liveRegion = (
-    <>
-      <div
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        className="sr-only"
-        data-announce-seq={state.politeAnnounceSeq}
-      >
-        {state.politeAnnouncement}
-      </div>
-      <div
-        role="alert"
-        aria-live="assertive"
-        aria-atomic="true"
-        className="sr-only"
-        data-alert-announce-seq={state.assertiveAnnounceSeq}
-      >
-        {state.assertiveAnnouncement}
-      </div>
-    </>
+    <div
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      className="sr-only"
+      data-announce-seq={state.politeAnnounceSeq}
+      data-alert-announce-seq={state.assertiveAnnounceSeq}
+    />
   );
 
   if (modalPortal) {

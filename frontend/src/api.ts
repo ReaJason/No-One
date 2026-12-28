@@ -71,6 +71,19 @@ export {
 
 export type SessionSource = 'desktop' | 'meta' | 'dev_browser' | 'none';
 
+export type UnauthorizedHandler = (err: ApiError) => void;
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+
+export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
+  unauthorizedHandler = handler;
+}
+
+function notifyUnauthorizedIfNeeded(path: string, err: ApiError): void {
+  if (err.status !== 401 || err.code !== 'unauthorized') return;
+  if (path === '/api/dev/session' || path.startsWith('/api/dev/session?')) return;
+  unauthorizedHandler?.(err);
+}
+
 export function isDesktopRuntime(): boolean {
   return typeof window !== 'undefined' && Boolean(window.__NOONE__);
 }
@@ -198,11 +211,13 @@ async function reqBlobResponse(path: string): Promise<{ blob: Blob; headers: Hea
     } catch {
       data = {};
     }
-    throw new ApiError(
+    const apiErr = new ApiError(
       data.error_code || 'http_error',
       data.error_message || `HTTP ${res.status}`,
       res.status
     );
+    notifyUnauthorizedIfNeeded(path, apiErr);
+    throw apiErr;
   }
   return { blob: await res.blob(), headers: res.headers };
 }
@@ -243,13 +258,13 @@ function uploadFormData<T>(
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve(data as T);
       } else {
-        reject(
-          new ApiError(
-            data.error_code || 'http_error',
-            data.error_message || `HTTP ${xhr.status}`,
-            xhr.status
-          )
+        const apiErr = new ApiError(
+          data.error_code || 'http_error',
+          data.error_message || `HTTP ${xhr.status}`,
+          xhr.status
         );
+        notifyUnauthorizedIfNeeded(path, apiErr);
+        reject(apiErr);
       }
     };
     xhr.onerror = () => {
@@ -321,7 +336,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
         mergedDetails[key] = data[key];
       }
     }
-    throw new ApiError(errorCode, errorMessage, res.status, {
+    const apiErr = new ApiError(errorCode, errorMessage, res.status, {
       failedIndex: typeof data.failed_index === 'number' ? data.failed_index : undefined,
       sqlState: typeof data.sql_state === 'string' ? data.sql_state : undefined,
       vendorCode:
@@ -330,6 +345,8 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
           : undefined,
       details: Object.keys(mergedDetails).length > 0 ? mergedDetails : undefined,
     });
+    notifyUnauthorizedIfNeeded(path, apiErr);
+    throw apiErr;
   }
   if (jsonParseFailed) {
     throw new ApiError('invalid_json', `Unexpected non-JSON response from ${path}`, res.status);

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { cn } from 'cn';
 
-import { classifyError, runtimesMatch } from '@/api';
+import { classifyError, isDesktopSession, runtimesMatch } from '@/api';
 import {
   buildQuickPathBookmarks,
   extractFileRoots,
@@ -184,10 +184,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     switchTab: nav.switchTab,
   });
 
+  const isDesktopWindow = Boolean(lifecycle.workspace?.desktop_mode) && isDesktopSession();
+
   const quickAndShortcuts = useWorkspaceShortcutsAndQuickSwitcher({
     siteId,
     isMac,
-    desktopMode: lifecycle.workspace?.desktop_mode,
+    desktopMode: isDesktopWindow,
     quickOpen: ui.quickOpen,
     settingsOpen: ui.settingsOpen,
     pendingTabSwitch: ui.pendingTabSwitch,
@@ -291,8 +293,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const defaultTerminalCwd = defaultWorkingDir || latestSnapData?.filesystem?.app_root || '';
 
   const handleBackToHub = useCallback(() => {
-    void focusControlHubWindow(workspace?.desktop_mode);
-  }, [workspace?.desktop_mode]);
+    void focusControlHubWindow(isDesktopWindow);
+  }, [isDesktopWindow]);
   const handleOpenSettings = useCallback(() => {
     dispatchUi({ type: 'SET_SETTINGS_OPEN', open: true });
   }, []);
@@ -304,17 +306,17 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     switchTab('diagnostics', false);
   }, [switchTab]);
   const handleOpenPresetSettings = useCallback(() => {
-    void focusControlHubWindow(workspace?.desktop_mode, {
+    void focusControlHubWindow(isDesktopWindow, {
       tab: 'settings',
       settingsTab: 'portscan',
     });
-  }, [workspace?.desktop_mode]);
+  }, [isDesktopWindow]);
   const handleOpenTagSettings = useCallback(() => {
-    void focusControlHubWindow(workspace?.desktop_mode, {
+    void focusControlHubWindow(isDesktopWindow, {
       tab: 'settings',
       settingsTab: 'process_tags',
     });
-  }, [workspace?.desktop_mode]);
+  }, [isDesktopWindow]);
   const handleQuickOpenSiteSettings = useCallback(() => {
     dispatchUi({ type: 'SET_INSPECTOR_OPEN', open: false });
     dispatchUi({ type: 'SET_SETTINGS_OPEN', open: true });
@@ -456,7 +458,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         siteId={siteId}
         site={site}
         loading={lifecycle.loading}
-        desktopMode={workspace?.desktop_mode}
+        desktopMode={isDesktopWindow}
         tab={nav.tab}
         cachedMode={cachedMode}
         gateActive={gateActive}
@@ -640,6 +642,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   procNetPortTarget={nav.procNetPortTarget}
                   httpRepeaterUrlTarget={nav.httpRepeaterUrlTarget}
                   databaseSqliteTarget={nav.databaseSqliteTarget}
+                  databaseSqlImportTarget={nav.databaseSqlImportTarget}
                   dotnetExecPanel={nav.dotnetExecPanel}
                   dotnetExecAction={nav.dotnetExecAction}
                   javaExecPanel={nav.javaExecPanel}
@@ -665,6 +668,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   onInspectPortInProcNet={nav.handleInspectPortInProcNet}
                   onOpenPortInHttpRepeater={nav.handleOpenPortInHttpRepeater}
                   onOpenSqliteInDatabase={nav.handleOpenSqliteInDatabase}
+                  onOpenSqlInDatabase={nav.handleOpenSqlInDatabase}
                   onDotNetExecPanelChange={nav.handleDotNetExecPanelChange}
                   onJavaExecPanelChange={nav.handleJavaExecPanelChange}
                   onJavaInspectorPanelChange={nav.handleJavaInspectorPanelChange}
@@ -691,7 +695,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         groups={quickAndShortcuts.groups}
         allSites={quickAndShortcuts.allSites}
         openSiteIds={quickAndShortcuts.openSiteIds}
-        desktopMode={workspace?.desktop_mode}
+        desktopMode={isDesktopWindow}
         tab={nav.tab}
         gateState={gateState}
         cachedMode={cachedMode}

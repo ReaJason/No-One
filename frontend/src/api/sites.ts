@@ -3,6 +3,7 @@ import type {
   CheckConnectionResult,
   CollectionRun,
   ConnectResult,
+  CreateSiteInput,
   CreateSiteShareLinksResponse,
   DotNetGenOptions,
   GeneratedScript,
@@ -45,24 +46,8 @@ export function createSitesApi(t: ApiTransport) {
       }>(`/api/groups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     listSites: (includeArchived = true) =>
       t.req<{ sites: Site[] }>(`/api/sites?include_archived=${includeArchived ? '1' : '0'}`),
-    createSite: (body: {
-      group_id?: string;
-      name: string;
-      runtime: RuntimeType;
-      endpoint?: string;
-      proxy_mode?: SiteProxyMode;
-      proxy_url?: string;
-      proxy_site_id?: string;
-      tls_verify?: boolean;
-      ca_cert_pem?: string;
-      tls_fingerprint?: string;
-      tls_ja3?: string;
-      custom_headers?: Record<string, string>;
-      custom_query_params?: Record<string, string>;
-      traffic_profile?: TrafficProfile;
-      traffic_profile_id?: string;
-      draft_id?: string;
-    }) => t.req<{ site: Site }>('/api/sites', { method: 'POST', body: JSON.stringify(body) }),
+    createSite: (body: CreateSiteInput) =>
+      t.req<{ site: Site }>('/api/sites', { method: 'POST', body: JSON.stringify(body) }),
     createSiteShareLinks: (body: { site_ids: string[]; include_proxy?: boolean }) =>
       t.req<CreateSiteShareLinksResponse>('/api/sites/share-links', {
         method: 'POST',

@@ -55,6 +55,7 @@ import {
   formatBytecodeHexPreview,
   isBootstrapClassloaderId,
 } from '@/lib/java/javaInspectorHelpers';
+import { formatLocalDateTime } from '@/lib/time';
 import type {
   JavaInspectorClassBytecodeData,
   JavaInspectorClassDecompileData,
@@ -64,6 +65,7 @@ import type {
   JavaInspectorClassloaderNode,
   JavaInspectorClassloadersTreeData,
   JavaInspectorStaticFieldItem,
+  JavaInspectorTamperStatus,
 } from '@/types';
 
 import { asArray, asRecord, asStr, formatContextRef, simpleClassName } from './shared';
@@ -93,6 +95,45 @@ function buildSourceDiffRows(diskSource?: string, memorySource?: string): Source
     });
   }
   return rows;
+}
+
+function normalizeComparableLoaderId(loaderId?: string): string {
+  const trimmed = (loaderId ?? '').trim();
+  if (!trimmed || isBootstrapClassloaderId(trimmed)) return '';
+  return trimmed;
+}
+
+function matchesSelectedLoader(expected?: string, actual?: string): boolean {
+  const exp = normalizeComparableLoaderId(expected);
+  const act = normalizeComparableLoaderId(actual);
+  if (!exp || !act) return true;
+  return exp === act;
+}
+
+function resolveTamperStatus(data: JavaInspectorClassTamperCheckData): JavaInspectorTamperStatus {
+  if (
+    data.tamper_status === 'clean' ||
+    data.tamper_status === 'reconstituted_equivalent' ||
+    data.tamper_status === 'tampered' ||
+    data.tamper_status === 'partial'
+  ) {
+    return data.tamper_status;
+  }
+  if (!data.memory_available || !data.disk_available) {
+    return 'partial';
+  }
+  if (data.tampered) {
+    return 'tampered';
+  }
+  const rawDiff =
+    data.raw_bytes_differ ??
+    (Boolean(data.memory_sha256) &&
+      Boolean(data.disk_sha256) &&
+      data.memory_sha256 !== data.disk_sha256);
+  if (rawDiff && data.semantic_match !== false) {
+    return 'reconstituted_equivalent';
+  }
+  return 'clean';
 }
 
 interface Props {
@@ -125,6 +166,7 @@ interface Props {
   clsBytecode: JavaInspectorClassBytecodeData | null;
   clsDecompile: JavaInspectorClassDecompileData | null;
   clsTamper: JavaInspectorClassTamperCheckData | null;
+  tamperStale?: boolean;
   bytecodeSource: 'auto' | 'memory' | 'disk';
   onChangeBytecodeSource: (src: 'auto' | 'memory' | 'disk') => void;
   loadingBytecode: boolean;
@@ -192,6 +234,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
   clsBytecode,
   clsDecompile,
   clsTamper,
+  tamperStale = false,
   bytecodeSource,
   onChangeBytecodeSource,
   loadingBytecode,
@@ -285,19 +328,27 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
     resetKey: `${siteId}:classes:${visibleClasses.length}:${clsLoaderId}`,
   });
 
+  const activeBytecode = useMemo(() => {
+    if (!selectedClass || !clsBytecode) return null;
+    if (clsBytecode.class_name !== selectedClass.class_name) return null;
+    if (!matchesSelectedLoader(selectedClass.loader_id, clsBytecode.loader_id)) return null;
+    return clsBytecode;
+  }, [clsBytecode, selectedClass]);
+
   const bytecodeHex = useMemo(() => {
-    if (!clsBytecode?.bytes_base64) return '';
+    if (!activeBytecode?.bytes_base64) return '';
     try {
-      const bytes = base64ToUint8Array(clsBytecode.bytes_base64);
+      const bytes = base64ToUint8Array(activeBytecode.bytes_base64);
       return formatBytecodeHexPreview(bytes, 512);
     } catch {
       return '';
     }
-  }, [clsBytecode?.bytes_base64]);
+  }, [activeBytecode?.bytes_base64]);
 
   const activeDecompile = useMemo(() => {
     if (!selectedClass || !clsDecompile) return null;
     if (clsDecompile.class_name !== selectedClass.class_name) return null;
+    if (!matchesSelectedLoader(selectedClass.loader_id, clsDecompile.loader_id)) return null;
     return clsDecompile;
   }, [clsDecompile, selectedClass]);
 
@@ -309,8 +360,26 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
   const activeTamper = useMemo(() => {
     if (!selectedClass || !clsTamper) return null;
     if (clsTamper.class_name !== selectedClass.class_name) return null;
+    if (!matchesSelectedLoader(selectedClass.loader_id, clsTamper.loader_id)) return null;
     return clsTamper;
   }, [clsTamper, selectedClass]);
+
+  const tamperStatus = useMemo(
+    () => (activeTamper ? resolveTamperStatus(activeTamper) : null),
+    [activeTamper]
+  );
+
+  const tamperDiskSource = useMemo(() => {
+    if (!activeTamper) return '';
+    return (
+      activeTamper.disk_source_path ||
+      activeTamper.disk_source_kind ||
+      asStr(asRecord(activeTamper).disk_source, '') ||
+      clsInfo?.code_source ||
+      clsInfo?.resource_path ||
+      ''
+    );
+  }, [activeTamper, clsInfo?.code_source, clsInfo?.resource_path]);
 
   const tamperDiffRows = useMemo(() => {
     if (!activeTamper) return [];
@@ -437,7 +506,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
         </div>
       ) : (
         <aside
-          className="flex w-64 shrink-0 flex-col gap-2 rounded-xl border border-border bg-card p-3 overflow-hidden"
+          className="flex w-56 shrink-0 flex-col gap-2 rounded-xl border border-border bg-card p-3 overflow-hidden xl:w-64"
           data-testid="ji-cl-tree-pane"
         >
           <div className="flex items-center justify-between gap-2">
@@ -740,7 +809,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
       )}
 
       {/* Center pane: Class search bar + results table */}
-      <div className="flex min-w-64 flex-1 flex-col gap-3 overflow-hidden">
+      <div className="flex min-w-48 flex-1 flex-col gap-3 overflow-hidden">
         <div className="flex flex-col gap-2 rounded-xl border border-border bg-card p-3">
           <div className="flex flex-wrap items-center gap-2">
             <SegmentedControl
@@ -934,7 +1003,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
 
       {/* Right pane: Class details with CFR Decompile & Live Static Fields */}
       <div
-        className="flex w-[360px] shrink-0 flex-col gap-3 rounded-xl border border-border bg-card p-4 overflow-hidden xl:w-[440px]"
+        className="flex w-[380px] min-w-0 max-w-full shrink flex-col gap-3 rounded-xl border border-border bg-card p-4 overflow-hidden xl:w-[460px] xl:shrink-0"
         data-testid="ji-class-detail"
       >
         {selectedClass ? (
@@ -1007,32 +1076,6 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                   <span>{t('ji.classes_hotswap_btn')}</span>
                 </Button>
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-2xs text-muted-foreground">
-                  {t('ji.classes_source_label')}
-                </span>
-                <SegmentedControl
-                  size="sm"
-                  value={bytecodeSource}
-                  onValueChange={(val) => {
-                    if (val === 'auto' || val === 'memory' || val === 'disk') {
-                      onChangeBytecodeSource(val);
-                    }
-                  }}
-                  aria-label={t('ji.classes_source_label')}
-                  data-testid="ji-class-bytecode-source-control"
-                >
-                  <SegmentedControlItem value="auto">
-                    {t('ji.classes_source_auto')}
-                  </SegmentedControlItem>
-                  <SegmentedControlItem value="memory">
-                    {t('ji.classes_source_memory')}
-                  </SegmentedControlItem>
-                  <SegmentedControlItem value="disk">
-                    {t('ji.classes_source_disk')}
-                  </SegmentedControlItem>
-                </SegmentedControl>
-              </div>
             </div>
 
             <Tabs
@@ -1040,20 +1083,40 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
               onValueChange={handleDetailTabChange}
               className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden"
             >
-              <TabsList size="sm" className="w-full">
-                <TabsTrigger value="overview" data-testid="ji-class-tab-overview">
+              <TabsList size="sm" className="h-auto w-full flex-wrap justify-start gap-1">
+                <TabsTrigger
+                  value="overview"
+                  className="flex-none shrink-0"
+                  data-testid="ji-class-tab-overview"
+                >
                   <span>{t('ji.classes_tab_overview')}</span>
                 </TabsTrigger>
-                <TabsTrigger value="decompile" data-testid="ji-class-tab-decompile">
+                <TabsTrigger
+                  value="decompile"
+                  className="flex-none shrink-0"
+                  data-testid="ji-class-tab-decompile"
+                >
                   <span>{t('ji.classes_tab_decompile_cfr')}</span>
                 </TabsTrigger>
-                <TabsTrigger value="statics" data-testid="ji-class-tab-statics">
+                <TabsTrigger
+                  value="statics"
+                  className="flex-none shrink-0"
+                  data-testid="ji-class-tab-statics"
+                >
                   <span>{t('ji.classes_tab_statics')}</span>
                 </TabsTrigger>
-                <TabsTrigger value="bytecode" data-testid="ji-class-tab-bytecode">
+                <TabsTrigger
+                  value="bytecode"
+                  className="flex-none shrink-0"
+                  data-testid="ji-class-tab-bytecode"
+                >
                   <span>{t('ji.classes_tab_bytecode')}</span>
                 </TabsTrigger>
-                <TabsTrigger value="tamper" data-testid="ji-class-tab-tamper">
+                <TabsTrigger
+                  value="tamper"
+                  className="flex-none shrink-0"
+                  data-testid="ji-class-tab-tamper"
+                >
                   <span>{t('ji.classes_tab_tamper')}</span>
                 </TabsTrigger>
               </TabsList>
@@ -1257,6 +1320,32 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                         </Button>
                       </>
                     )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-2xs text-muted-foreground">
+                      {t('ji.classes_source_label')}
+                    </span>
+                    <SegmentedControl
+                      size="sm"
+                      value={bytecodeSource}
+                      onValueChange={(val) => {
+                        if (val === 'auto' || val === 'memory' || val === 'disk') {
+                          onChangeBytecodeSource(val);
+                        }
+                      }}
+                      aria-label={t('ji.classes_source_label')}
+                      data-testid="ji-class-bytecode-source-control"
+                    >
+                      <SegmentedControlItem value="auto">
+                        {t('ji.classes_source_auto')}
+                      </SegmentedControlItem>
+                      <SegmentedControlItem value="memory">
+                        {t('ji.classes_source_memory')}
+                      </SegmentedControlItem>
+                      <SegmentedControlItem value="disk">
+                        {t('ji.classes_source_disk')}
+                      </SegmentedControlItem>
+                    </SegmentedControl>
                   </div>
                 </div>
 
@@ -1477,7 +1566,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
               >
                 <ScrollArea className="min-h-0 flex-1" viewportClassName="pe-4">
                   <div className="flex flex-col gap-3">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <Button
                         type="button"
                         size="xs"
@@ -1493,46 +1582,72 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                         )}
                         <span>{t('ji.classes_load_bytecode')}</span>
                       </Button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-2xs text-muted-foreground">
+                          {t('ji.classes_source_label')}
+                        </span>
+                        <SegmentedControl
+                          size="sm"
+                          value={bytecodeSource}
+                          onValueChange={(val) => {
+                            if (val === 'auto' || val === 'memory' || val === 'disk') {
+                              onChangeBytecodeSource(val);
+                            }
+                          }}
+                          aria-label={t('ji.classes_source_label')}
+                          data-testid="ji-class-bytecode-source-control"
+                        >
+                          <SegmentedControlItem value="auto">
+                            {t('ji.classes_source_auto')}
+                          </SegmentedControlItem>
+                          <SegmentedControlItem value="memory">
+                            {t('ji.classes_source_memory')}
+                          </SegmentedControlItem>
+                          <SegmentedControlItem value="disk">
+                            {t('ji.classes_source_disk')}
+                          </SegmentedControlItem>
+                        </SegmentedControl>
+                      </div>
                     </div>
 
-                    {clsBytecode && clsBytecode.class_name === selectedClass.class_name ? (
+                    {activeBytecode ? (
                       <div className="flex flex-col gap-2 text-2xs">
                         <div className="flex flex-col gap-1 rounded-md border border-border/60 bg-background p-2 font-mono">
                           <div className="text-muted-foreground">
                             {t('ji.classes_bytecode_preview_note', {
-                              shown: Math.min(clsBytecode.size, 512),
-                              total: clsBytecode.size,
-                              major: clsBytecode.classfile_major ?? 0,
-                              minor: clsBytecode.classfile_minor ?? 0,
+                              shown: Math.min(activeBytecode.size, 512),
+                              total: activeBytecode.size,
+                              major: activeBytecode.classfile_major ?? 0,
+                              minor: activeBytecode.classfile_minor ?? 0,
                             })}
                           </div>
-                          {clsBytecode.sha256 && (
+                          {activeBytecode.sha256 && (
                             <div className="break-all text-3xs text-muted-foreground">
-                              SHA-256: {clsBytecode.sha256}
+                              SHA-256: {activeBytecode.sha256}
                             </div>
                           )}
-                          {(clsBytecode.effective_source || clsBytecode.memory_engine) && (
+                          {(activeBytecode.effective_source || activeBytecode.memory_engine) && (
                             <div className="flex flex-wrap gap-2 text-3xs text-muted-foreground">
-                              {clsBytecode.effective_source && (
+                              {activeBytecode.effective_source && (
                                 <span>
                                   {t('ji.classes_effective_source', {
-                                    source: clsBytecode.effective_source,
+                                    source: activeBytecode.effective_source,
                                   })}
                                 </span>
                               )}
-                              {clsBytecode.memory_engine && (
+                              {activeBytecode.memory_engine && (
                                 <span>
                                   {t('ji.classes_memory_engine', {
-                                    engine: clsBytecode.memory_engine,
+                                    engine: activeBytecode.memory_engine,
                                   })}
                                 </span>
                               )}
                             </div>
                           )}
-                          {clsBytecode.memory_unavailable_reason && (
+                          {activeBytecode.memory_unavailable_reason && (
                             <div className="text-3xs text-status-warn-fg">
                               {t('ji.classes_memory_unavailable', {
-                                reason: clsBytecode.memory_unavailable_reason,
+                                reason: activeBytecode.memory_unavailable_reason,
                               })}
                             </div>
                           )}
@@ -1591,21 +1706,72 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                   )}
                 </div>
 
+                <p className="text-2xs text-muted-foreground">
+                  {t('ji.classes_tamper_source_note')}
+                </p>
+
+                {tamperStale && activeTamper && (
+                  <div
+                    role="status"
+                    data-testid="ji-tamper-stale-banner"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-warn-border bg-status-warn-subtle px-3 py-2 text-2xs text-status-warn-fg"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <HugeiconsIcon
+                        icon={Alert02Icon}
+                        strokeWidth={2}
+                        className="size-4 shrink-0"
+                      />
+                      <span>{t('ji.classes_tamper_stale_notice')}</span>
+                    </div>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={liveDisabled || loadingTamper}
+                      onClick={onTamperCheck}
+                    >
+                      <span>{t('ji.classes_tamper_rerun_now')}</span>
+                    </Button>
+                  </div>
+                )}
+
                 {loadingTamper && !activeTamper ? (
                   <div className="flex items-center gap-2 rounded-md border border-border bg-muted/20 p-4 text-xs text-muted-foreground">
                     <Spinner className="size-4" />
                     <span>{t('ji.classes_tamper_running')}</span>
                   </div>
-                ) : activeTamper ? (
+                ) : activeTamper && tamperStatus ? (
                   <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
                     <div className="flex flex-wrap items-center gap-2">
-                      {activeTamper.tampered ? (
-                        <Badge variant="destructive" className="gap-1 text-2xs">
+                      {tamperStatus === 'tampered' ? (
+                        <Badge
+                          variant="destructive"
+                          data-tamper-status="tampered"
+                          className="gap-1 text-2xs"
+                        >
                           <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3" />
                           <span>{t('ji.classes_tamper_status_tampered')}</span>
                         </Badge>
-                      ) : activeTamper.memory_available && activeTamper.disk_available ? (
-                        <Badge variant="success" className="gap-1 text-2xs">
+                      ) : tamperStatus === 'reconstituted_equivalent' ? (
+                        <Badge
+                          variant="info"
+                          data-tamper-status="reconstituted_equivalent"
+                          className="gap-1 text-2xs"
+                        >
+                          <HugeiconsIcon
+                            icon={CheckmarkCircle02Icon}
+                            strokeWidth={2}
+                            className="size-3"
+                          />
+                          <span>{t('ji.classes_tamper_status_reconstituted')}</span>
+                        </Badge>
+                      ) : tamperStatus === 'clean' ? (
+                        <Badge
+                          variant="success"
+                          data-tamper-status="clean"
+                          className="gap-1 text-2xs"
+                        >
                           <HugeiconsIcon
                             icon={CheckmarkCircle02Icon}
                             strokeWidth={2}
@@ -1614,7 +1780,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                           <span>{t('ji.classes_tamper_status_clean')}</span>
                         </Badge>
                       ) : (
-                        <Badge variant="warning" className="text-2xs">
+                        <Badge variant="warning" data-tamper-status="partial" className="text-2xs">
                           <span>{t('ji.classes_tamper_status_partial')}</span>
                         </Badge>
                       )}
@@ -1627,7 +1793,40 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                       )}
                     </div>
 
+                    <div
+                      className={cn(
+                        'rounded-md border px-3 py-2 text-2xs',
+                        tamperStatus === 'tampered'
+                          ? 'border-status-danger-border bg-status-danger-subtle text-status-danger-fg'
+                          : tamperStatus === 'partial'
+                            ? 'border-status-warn-border bg-status-warn-subtle text-status-warn-fg'
+                            : 'border-border bg-muted/30 text-muted-foreground'
+                      )}
+                    >
+                      {tamperStatus === 'tampered'
+                        ? t('ji.classes_tamper_explain_tampered')
+                        : tamperStatus === 'reconstituted_equivalent'
+                          ? t('ji.classes_tamper_explain_reconstituted')
+                          : tamperStatus === 'clean'
+                            ? t('ji.classes_tamper_explain_clean')
+                            : t('ji.classes_tamper_explain_partial')}
+                    </div>
+
                     <div className="flex flex-col gap-1 rounded-md border border-border bg-muted/30 p-2 font-mono text-3xs">
+                      {activeTamper.checked_at && (
+                        <div className="text-muted-foreground">
+                          {t('ji.classes_tamper_checked_at', {
+                            time: formatLocalDateTime(activeTamper.checked_at),
+                          })}
+                        </div>
+                      )}
+                      {tamperDiskSource && (
+                        <div className="break-all text-muted-foreground">
+                          {t('ji.classes_tamper_disk_source', {
+                            source: tamperDiskSource,
+                          })}
+                        </div>
+                      )}
                       <div className="break-all">
                         <span className="font-semibold text-foreground">
                           {t('ji.classes_tamper_memory_sha', {

@@ -201,6 +201,8 @@ const EXACT_CODE_CATEGORY: Record<string, ErrorCategory> = {
   unauthenticated_response: 'auth_failed',
   credential_missing: 'auth_failed',
   unauthorized: 'auth_failed',
+  forbidden_origin: 'permission_denied',
+  forbidden_host: 'permission_denied',
   auth_failed: 'auth_failed',
   permission_denied: 'permission_denied',
   access_denied: 'permission_denied',
@@ -771,6 +773,55 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
 };
 
 const CODE_COPY_OVERRIDES: Record<string, { en: LocalizedCopy; zh: LocalizedCopy }> = {
+  unauthorized: {
+    en: {
+      title: 'Session Token Missing or Expired',
+      summary:
+        'Your NoOne desktop or dev browser session token is missing, invalid, or has expired.',
+      nextSteps: [
+        'Re-establish the dev browser session or reload from the NoOne desktop window.',
+        'If the local backend restarted, refresh the page to obtain a new session token.',
+      ],
+    },
+    zh: {
+      title: '会话令牌缺失或已过期',
+      summary: '当前 NoOne 桌面或开发浏览器会话令牌缺失、无效或已过期。',
+      nextSteps: [
+        '请重新建立开发浏览器会话，或从 NoOne 桌面窗口重新打开页面。',
+        '若本地后端已重启，请刷新页面以重新获取会话令牌。',
+      ],
+    },
+  },
+  forbidden_origin: {
+    en: {
+      title: 'Browser Origin Rejected',
+      summary: 'The backend rejected this browser page Origin under the loopback/dev-url policy.',
+      nextSteps: [
+        'Open the page using the exact loopback origin (dev_url) printed by the backend.',
+        'Avoid mixing localhost and 127.0.0.1 or accessing through an unregistered dev port.',
+      ],
+    },
+    zh: {
+      title: '浏览器页面来源（Origin）被拒绝',
+      summary: '后端依据本机回环 / dev-url 策略拒绝了当前浏览器页面的 Origin。',
+      nextSteps: [
+        '请使用后端启动日志中输出的精确回环地址（dev_url）打开页面。',
+        '避免混用 localhost 与 127.0.0.1，或使用未登记的开发端口访问。',
+      ],
+    },
+  },
+  forbidden_host: {
+    en: {
+      title: 'Non-Loopback Host Rejected',
+      summary: 'The backend rejected the HTTP Host header because only loopback hosts are allowed.',
+      nextSteps: ['Access the local control plane via 127.0.0.1, localhost, or [::1].'],
+    },
+    zh: {
+      title: '非回环 Host 请求被拒绝',
+      summary: '后端拒绝了当前请求的 Host 头，本地控制面仅允许回环地址访问。',
+      nextSteps: ['请通过 127.0.0.1、localhost 或 [::1] 访问本地控制面。'],
+    },
+  },
   credential_missing: {
     en: {
       title: 'Local Credentials Missing',
@@ -1644,11 +1695,24 @@ export function classifyError(input: ErrorInput, locale: LocaleMode): AppError {
     : CODE_COPY_OVERRIDES[extracted.code];
   const localized = (override ?? descriptor)[locale];
 
+  let summary = localized.summary;
+  if (
+    extracted.code === 'invalid_argument' &&
+    extracted.message &&
+    extracted.message !== extracted.code &&
+    !/^HTTP\s+\d+$/i.test(extracted.message)
+  ) {
+    summary =
+      locale === 'zh'
+        ? `${localized.summary.replace(/。$/, '')}：${extracted.message}。`
+        : `${localized.summary.replace(/\.$/, '')}: ${extracted.message}.`;
+  }
+
   return {
     category,
     code: extracted.code || category,
     title: localized.title,
-    summary: localized.summary,
+    summary,
     nextStep: localized.nextSteps[0] ?? '',
     nextSteps: localized.nextSteps,
     recommendedActions: descriptor.recommendedActions,

@@ -5,7 +5,8 @@ import { Kbd } from '@/components/ui/kbd';
 import { usePageScrollRegistry } from '@/components/ui/page-scroll-context';
 import { PageScrollBar } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
-import type { TranslateFn } from '@/lib/i18n';
+import { Spinner } from '@/components/ui/spinner';
+import { useI18n, type TranslateFn } from '@/lib/i18n';
 import type { FileManagerSubView, Site, SiteTab } from '@/types';
 
 export type GateState = 'none' | 'probing' | 'connected' | 'failed' | 'cached';
@@ -112,12 +113,11 @@ export const KeepAliveTabPanel = memo(
       }
     }, [active]);
 
-    let panelClassName =
-      'pointer-events-none invisible absolute inset-0 overflow-hidden [content-visibility:hidden]';
+    let panelClassName = 'hidden';
     if (viewportLocked) {
       panelClassName = active
         ? 'absolute inset-0 flex min-h-0 min-w-0 flex-col gap-6 overflow-hidden'
-        : 'pointer-events-none invisible absolute inset-0 flex min-h-0 min-w-0 flex-col gap-6 overflow-hidden [content-visibility:hidden]';
+        : 'hidden';
     } else if (active) {
       panelClassName = 'flex min-w-0 flex-1 flex-col gap-6';
     }
@@ -144,8 +144,18 @@ export function WorkspacePageScrollBar({ enabled }: { enabled: boolean }) {
 }
 
 export function WorkspaceViewLoading() {
+  const { t } = useI18n();
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4" aria-hidden="true">
+    <div
+      role="status"
+      aria-busy="true"
+      data-testid="workspace-view-loading"
+      className="flex min-h-0 flex-1 flex-col gap-4"
+    >
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <Spinner className="size-4" />
+        <span>{t('ws.loading_view')}</span>
+      </div>
       <Skeleton className="h-8 w-48" />
       <Skeleton className="h-24 w-full rounded-2xl" />
       <Skeleton className="h-64 w-full rounded-2xl" />

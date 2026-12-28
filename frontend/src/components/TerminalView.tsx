@@ -109,7 +109,8 @@ export const TerminalView: React.FC<Props> = ({
   const privilegeEnabled =
     !offlineCachedMode &&
     !site.archived_at &&
-    (site.runtime === 'dotnet' || (site.runtime === 'java' && isWindowsTarget));
+    (site.runtime === 'dotnet' || site.runtime === 'java') &&
+    isWindowsTarget;
   const privilegeController = useSitePrivilege(site.id, privilegeEnabled);
   const ptyHostTrack = site.capabilities?.capabilities?.host_track || '';
   const ptyStreamCapable = useMemo(() => {

@@ -76,6 +76,7 @@ interface WorkspaceTabPanelsProps {
   procNetPortTarget: { port: string; nonce: number } | null;
   httpRepeaterUrlTarget: { url: string; nonce: number } | null;
   databaseSqliteTarget: { path: string; nonce: number } | null;
+  databaseSqlImportTarget?: { path: string; nonce: number } | null;
   dotnetExecPanel: DotNetExecPanelId;
   dotnetExecAction: string | undefined;
   javaExecPanel: JavaExecPanelId;
@@ -101,6 +102,7 @@ interface WorkspaceTabPanelsProps {
   onInspectPortInProcNet: (port: number) => void;
   onOpenPortInHttpRepeater: (url: string) => void;
   onOpenSqliteInDatabase: (remotePath: string) => void;
+  onOpenSqlInDatabase?: (remotePath: string) => void;
   onDotNetExecPanelChange: (panel: DotNetExecPanelId, action?: string) => void;
   onJavaExecPanelChange: (panel: JavaExecPanelId, action?: string) => void;
   onJavaInspectorPanelChange: (panel: JavaInspectorPanelId, action?: string) => void;
@@ -154,6 +156,7 @@ export const WorkspaceTabPanels: React.FC<WorkspaceTabPanelsProps> = ({
   procNetPortTarget,
   httpRepeaterUrlTarget,
   databaseSqliteTarget,
+  databaseSqlImportTarget = null,
   dotnetExecPanel,
   dotnetExecAction,
   javaExecPanel,
@@ -179,6 +182,7 @@ export const WorkspaceTabPanels: React.FC<WorkspaceTabPanelsProps> = ({
   onInspectPortInProcNet,
   onOpenPortInHttpRepeater,
   onOpenSqliteInDatabase,
+  onOpenSqlInDatabase,
   onDotNetExecPanelChange,
   onJavaExecPanelChange,
   onJavaInspectorPanelChange,
@@ -280,6 +284,7 @@ export const WorkspaceTabPanels: React.FC<WorkspaceTabPanelsProps> = ({
             subView={filesSubView}
             onSubViewChange={onFilesSubViewChange}
             onOpenSqliteInDatabase={onOpenSqliteInDatabase}
+            onOpenSqlInDatabase={onOpenSqlInDatabase}
             onOpenTerminalAtPath={terminalEnabled ? onOpenTerminalAtPath : undefined}
           />
         </Suspense>
@@ -302,6 +307,7 @@ export const WorkspaceTabPanels: React.FC<WorkspaceTabPanelsProps> = ({
     onGoHomeDiagnostics,
     onLastFileManagerPathChange,
     onOpenSettings,
+    onOpenSqlInDatabase,
     onOpenSqliteInDatabase,
     onOpenTerminalAtPath,
     onReconnect,
@@ -331,7 +337,7 @@ export const WorkspaceTabPanels: React.FC<WorkspaceTabPanelsProps> = ({
           onUpdatePreferences={onUpdateTerminalPreferences}
           initialCwdTarget={terminalCwdTarget}
           defaultCwd={defaultTerminalCwd}
-          osFamily={latestSnapData?.host?.os_family}
+          osFamily={latestSnapData?.host?.os_family || site.host_os?.os_family}
           username={latestSnapData?.process?.user}
           onOpenPathInFiles={canUseFm ? onOpenPathInFiles : undefined}
           onOpenSettings={onOpenSettings}
@@ -709,6 +715,7 @@ export const WorkspaceTabPanels: React.FC<WorkspaceTabPanelsProps> = ({
             onUpdatePreferences={onUpdateDatabasePreferences}
             latestSnapData={latestSnapData}
             sqliteTarget={databaseSqliteTarget}
+            sqlImportTarget={databaseSqlImportTarget}
             transfers={transfers}
             onOpenSettings={onOpenSettings}
             onBackToDiagnostics={onBackToDiagnostics}
@@ -722,6 +729,7 @@ export const WorkspaceTabPanels: React.FC<WorkspaceTabPanelsProps> = ({
   }, [
     cachedMode,
     databaseMounted,
+    databaseSqlImportTarget,
     databaseSqliteTarget,
     latestSnapData,
     onBackToDiagnostics,

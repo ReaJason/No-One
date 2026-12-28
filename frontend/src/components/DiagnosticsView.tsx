@@ -1536,11 +1536,27 @@ export const DiagnosticsView: React.FC<Props> = ({
   );
   const [busy, setBusy] = useState(false);
 
+  const hydratedPrefsSiteRef = useRef<string | null>(
+    preferences?.active_tab !== undefined ? site.id : null
+  );
+  const userSelectedTabRef = useRef(false);
+
   useEffect(() => {
-    if (preferences?.active_tab !== undefined) {
+    hydratedPrefsSiteRef.current = preferences?.active_tab !== undefined ? site.id : null;
+    userSelectedTabRef.current = false;
+    setActiveTab(preferences?.active_tab ?? 'props');
+    // Only reset hydration state when switching sites.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [site.id]);
+
+  useEffect(() => {
+    if (hydratedPrefsSiteRef.current === site.id) return;
+    if (preferences?.active_tab === undefined) return;
+    hydratedPrefsSiteRef.current = site.id;
+    if (!userSelectedTabRef.current) {
       setActiveTab(preferences.active_tab);
     }
-  }, [preferences?.active_tab]);
+  }, [site.id, preferences?.active_tab]);
   const showCollectSpinner = useDelayedLoading(busy);
 
   const propsSearchRef = useRef<HTMLInputElement | null>(null);
@@ -2043,8 +2059,22 @@ export const DiagnosticsView: React.FC<Props> = ({
   const showStatusStrip =
     (historyLoading && !historyLoadedOnce) || snapshots.length > 0 || Boolean(latestRun);
   const latestSnapshotRel = snapshots[0] ? formatRelativeTime(snapshots[0].received_at, t) : '';
-  const isLinuxTarget =
-    (parsedBody?.host?.os_family || site.host_os?.os_family || '').toLowerCase() === 'linux';
+  const knownOsFamily = (
+    parsedBody?.host?.os_family ||
+    site.host_os?.os_family ||
+    ''
+  ).toLowerCase();
+  const isLinuxTarget = knownOsFamily === 'linux';
+  const canShowLinuxAudit = isLinuxTarget && site.runtime === 'java';
+  const effectiveActiveTab: DiagnosticsDetailTab =
+    !canShowLinuxAudit && activeTab === 'linux_audit' ? 'props' : activeTab;
+
+  useEffect(() => {
+    if (activeTab !== 'linux_audit') return;
+    if (site.runtime !== 'java' || (knownOsFamily !== '' && knownOsFamily !== 'linux')) {
+      setActiveTab('props');
+    }
+  }, [activeTab, knownOsFamily, site.runtime]);
 
   return (
     <div ref={rootRef} className="@container flex flex-col gap-6" data-testid="diagnostics-view">
@@ -2474,9 +2504,11 @@ export const DiagnosticsView: React.FC<Props> = ({
             {/* Searchable Tables */}
             <div className="border-t border-border/60 pt-6">
               <Tabs
-                value={activeTab}
+                value={effectiveActiveTab}
                 onValueChange={(next) => {
                   const tab = next as DiagnosticsDetailTab;
+                  userSelectedTabRef.current = true;
+                  hydratedPrefsSiteRef.current = site.id;
                   setActiveTab(tab);
                   onUpdatePreferences?.({ active_tab: tab });
                 }}
@@ -2503,7 +2535,7 @@ export const DiagnosticsView: React.FC<Props> = ({
                         </span>
                       )}
                     </TabsTrigger>
-                    {(isLinuxTarget || activeTab === 'linux_audit') && (
+                    {canShowLinuxAudit && (
                       <TabsTrigger value="linux_audit" data-testid="diag-tab-linux-audit">
                         {t('diag.tab_linux_audit')}
                       </TabsTrigger>
@@ -2550,7 +2582,7 @@ export const DiagnosticsView: React.FC<Props> = ({
                   />
                 </TabsContent>
 
-                {(isLinuxTarget || activeTab === 'linux_audit') && (
+                {canShowLinuxAudit && (
                   <TabsContent value="linux_audit">
                     <LinuxAuditPanel
                       siteId={site.id}
