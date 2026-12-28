@@ -424,3 +424,300 @@ func extractStepRunScript(jobLines []string) string {
 	}
 	return strings.Join(scriptLines, "\n")
 }
+
+func TestPreCommitHookUsesGolangciLintFmt(t *testing.T) {
+	root := repoRoot(t)
+	hookPath := filepath.Join(root, ".githooks", "pre-commit")
+	raw, err := os.ReadFile(hookPath)
+	if err != nil {
+		t.Fatalf("read .githooks/pre-commit: %v", err)
+	}
+	content := string(raw)
+
+	requiredSnippets := []string{
+		"command -v golangci-lint",
+		"go env GOPATH",
+		"go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0",
+		`git show ":$go_file"`,
+		"CGO_ENABLED=0",
+		"fmt --config",
+		".golangci.yml",
+		"Fix with: just fmt",
+	}
+	for _, want := range requiredSnippets {
+		if !strings.Contains(content, want) {
+			t.Errorf(".githooks/pre-commit missing required snippet %q", want)
+		}
+	}
+
+	forbiddenSnippets := []string{
+		"command -v gofmt",
+		"gofmt <",
+		"gofmt -w",
+	}
+	for _, forbidden := range forbiddenSnippets {
+		if strings.Contains(content, forbidden) {
+			t.Errorf(".githooks/pre-commit must not contain bare gofmt snippet %q", forbidden)
+		}
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("pre-commit hook executes under bash on Unix")
+	}
+
+	setupTempRepo := func(t *testing.T) string {
+		t.Helper()
+		tmpRepo := t.TempDir()
+
+		runGit := func(args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = tmpRepo
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v failed: %v\n%s", args, err, out)
+			}
+		}
+		runGit("init")
+
+		if err := os.MkdirAll(filepath.Join(tmpRepo, ".githooks"), 0o755); err != nil {
+			t.Fatalf("mkdir .githooks: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(tmpRepo, ".githooks", "pre-commit"), raw, 0o755); err != nil {
+			t.Fatalf("write pre-commit: %v", err)
+		}
+		golangciCfg, err := os.ReadFile(filepath.Join(root, ".golangci.yml"))
+		if err != nil {
+			t.Fatalf("read .golangci.yml: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(tmpRepo, ".golangci.yml"), golangciCfg, 0o600); err != nil {
+			t.Fatalf("write .golangci.yml: %v", err)
+		}
+		goMod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+		if err != nil {
+			t.Fatalf("read go.mod: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(tmpRepo, "go.mod"), goMod, 0o600); err != nil {
+			t.Fatalf("write go.mod: %v", err)
+		}
+		return tmpRepo
+	}
+
+	stageFile := func(t *testing.T, repoDir, relPath, body string) {
+		t.Helper()
+		full := filepath.Join(repoDir, filepath.FromSlash(relPath))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", relPath, err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", relPath, err)
+		}
+		cmd := exec.Command("git", "add", relPath)
+		cmd.Dir = repoDir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git add %s failed: %v\n%s", relPath, err, out)
+		}
+	}
+
+	t.Run("missing_golangci_lint_fails_fast_with_install_hint", func(t *testing.T) {
+		tmpRepo := setupTempRepo(t)
+		stageFile(t, tmpRepo, "sample.go", "package sample\n")
+
+		binDir := t.TempDir()
+		for _, tool := range []string{"bash", "git", "awk", "mktemp", "cmp", "rm", "cat", "env"} {
+			if resolved, err := exec.LookPath(tool); err == nil {
+				if err := os.Symlink(resolved, filepath.Join(binDir, tool)); err != nil {
+					t.Fatalf("symlink %s: %v", tool, err)
+				}
+			}
+		}
+
+		cmd := exec.Command("bash", filepath.Join(tmpRepo, ".githooks", "pre-commit"))
+		cmd.Dir = tmpRepo
+		cmd.Env = []string{
+			"PATH=" + binDir,
+			"GOPATH=" + t.TempDir(),
+			"HOME=" + t.TempDir(),
+		}
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("expected pre-commit to fail when golangci-lint is missing, but exited 0:\n%s", out)
+		}
+		if !strings.Contains(string(out), "go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0") {
+			t.Errorf("expected install hint in output, got:\n%s", out)
+		}
+	})
+
+	golangciBin := resolveGolangciLintBin(t)
+	if golangciBin == "" {
+		t.Skip("golangci-lint not installed in PATH or GOPATH/bin; skipping live hook formatting check")
+	}
+
+	runHook := func(t *testing.T, repoDir string) (string, error) {
+		t.Helper()
+		cmd := exec.Command("bash", filepath.Join(repoDir, ".githooks", "pre-commit"))
+		cmd.Dir = repoDir
+		cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(golangciBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	t.Run("rejects_misordered_noone_imports", func(t *testing.T) {
+		tmpRepo := setupTempRepo(t)
+		// Bare gofmt accepts this file, but golangci-lint fmt (goimports with local-prefixes: [noone]) rejects it.
+		misordered := `package sample
+
+import (
+	"fmt"
+	"noone/internal/buildinfo"
+)
+
+func f() { fmt.Println(buildinfo.Version) }
+`
+		stageFile(t, tmpRepo, "sample.go", misordered)
+
+		out, err := runHook(t, tmpRepo)
+		if err == nil {
+			t.Fatalf("expected pre-commit to reject misordered noone imports, but exited 0:\n%s", out)
+		}
+		if !strings.Contains(out, "sample.go") || !strings.Contains(out, "Fix with: just fmt") {
+			t.Errorf("expected unformatted file and 'Fix with: just fmt' hint, got:\n%s", out)
+		}
+	})
+
+	t.Run("rejects_invalid_go_syntax", func(t *testing.T) {
+		tmpRepo := setupTempRepo(t)
+		stageFile(t, tmpRepo, "broken.go", "package sample\nfunc broken( {\n")
+
+		out, err := runHook(t, tmpRepo)
+		if err == nil {
+			t.Fatalf("expected pre-commit to reject invalid Go syntax, but exited 0:\n%s", out)
+		}
+		if !strings.Contains(out, "broken.go") {
+			t.Errorf("expected broken.go in error output, got:\n%s", out)
+		}
+	})
+
+	t.Run("passes_formatted_staged_file_ignoring_unstaged_edits", func(t *testing.T) {
+		tmpRepo := setupTempRepo(t)
+		formatted := `package sample
+
+import (
+	"fmt"
+
+	"noone/internal/buildinfo"
+)
+
+func f() { fmt.Println(buildinfo.Version) }
+`
+		stageFile(t, tmpRepo, "sample.go", formatted)
+
+		// Introduce an unstaged misordered import in the working tree; hook must inspect staged index only.
+		unstaged := `package sample
+
+import (
+	"noone/internal/buildinfo"
+	"fmt"
+)
+
+func f() { fmt.Println(buildinfo.Version) }
+`
+		if err := os.WriteFile(filepath.Join(tmpRepo, "sample.go"), []byte(unstaged), 0o600); err != nil {
+			t.Fatalf("write unstaged edit: %v", err)
+		}
+
+		out, err := runHook(t, tmpRepo)
+		if err != nil {
+			t.Fatalf("expected pre-commit to pass for formatted staged snapshot, got %v:\n%s", err, out)
+		}
+	})
+}
+
+func resolveGolangciLintBin(t *testing.T) string {
+	t.Helper()
+	if p, err := exec.LookPath("golangci-lint"); err == nil {
+		return p
+	}
+	if out, err := exec.Command("go", "env", "GOPATH").Output(); err == nil {
+		gopath := strings.TrimSpace(string(out))
+		if gopath != "" {
+			candidate := filepath.Join(gopath, "bin", "golangci-lint")
+			if runtime.GOOS == "windows" {
+				candidate += ".exe"
+			}
+			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+				return candidate
+			}
+		}
+	}
+	return ""
+}
+
+func TestReleaseVerifyCIInlineFallbackParity(t *testing.T) {
+	root := repoRoot(t)
+	releasePath := filepath.Join(root, ".github", "workflows", "release.yml")
+	raw, err := os.ReadFile(releasePath)
+	if err != nil {
+		t.Fatalf("read release.yml: %v", err)
+	}
+
+	verifyLines := extractYAMLJobLines(string(raw), "verify-ci")
+	if len(verifyLines) == 0 {
+		t.Fatal(".github/workflows/release.yml: verify-ci job not found")
+	}
+	verifyBlock := strings.Join(verifyLines, "\n")
+
+	if strings.Contains(verifyBlock, "gofmt -l") {
+		t.Error("release.yml verify-ci inline fallback must not use bare `gofmt -l`; use `golangci-lint fmt --diff ./...`")
+	}
+
+	requiredSnippets := []string{
+		"if: steps.ci_gate.outputs.needs_inline == 'true'",
+		"uses: golangci/golangci-lint-action@v9",
+		"version: v2.16.0",
+		"args: ./...",
+		"CGO_ENABLED=0 golangci-lint fmt --diff ./...",
+		"args: --build-tags=interop ./tests/interop/...",
+		"bash -n scripts/*.sh scripts/lib/*.sh .githooks/pre-commit",
+		"python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v",
+		"CGO_ENABLED=0 go vet ./...",
+		"pnpm --dir e2e install --frozen-lockfile",
+		"pnpm --dir e2e run fmt:check",
+		"pnpm --dir e2e run lint",
+		"pnpm --dir e2e run typecheck",
+	}
+	for _, want := range requiredSnippets {
+		if !strings.Contains(verifyBlock, want) {
+			t.Errorf("release.yml verify-ci inline fallback missing required CI parity check %q", want)
+		}
+	}
+
+	// Ensure every step after the initial ci_gate check stays gated on needs_inline == 'true'
+	// so normal releases with a passing Test workflow skip all inline steps.
+	stepCount := 0
+	var currentStep []string
+	flushStep := func() {
+		if len(currentStep) == 0 {
+			return
+		}
+		stepCount++
+		if stepCount > 1 {
+			stepBlock := strings.Join(currentStep, "\n")
+			if !strings.Contains(stepBlock, "if: steps.ci_gate.outputs.needs_inline == 'true'") {
+				t.Errorf("release.yml verify-ci inline step #%d must be gated on `if: steps.ci_gate.outputs.needs_inline == 'true'`:\n%s", stepCount, currentStep[0])
+			}
+		}
+		currentStep = nil
+	}
+	for _, line := range verifyLines {
+		if strings.HasPrefix(line, "      - ") {
+			flushStep()
+		}
+		if len(currentStep) > 0 || strings.HasPrefix(line, "      - ") {
+			currentStep = append(currentStep, line)
+		}
+	}
+	flushStep()
+	if stepCount < 10 {
+		t.Errorf("release.yml verify-ci expected at least 10 steps (including golangci-lint steps), got %d", stepCount)
+	}
+}
