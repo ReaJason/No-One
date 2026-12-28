@@ -13,7 +13,155 @@ import (
 	"testing"
 )
 
-var reNeedsResultExpr = regexp.MustCompile(`\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.result\s*\}\}`)
+var (
+	reNeedsResultExpr = regexp.MustCompile(`\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.result\s*\}\}`)
+	rePinnedActionRef = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$`)
+	reBlockScalarLine = regexp.MustCompile(`:\s*[|>][+-]?\d*$`)
+)
+
+func TestWorkflowExternalActionsPinnedToCommitSHA(t *testing.T) {
+	root := repoRoot(t)
+	workflowsDir := filepath.Join(root, ".github", "workflows")
+	entries, err := os.ReadDir(workflowsDir)
+	if err != nil {
+		t.Fatalf("read %s: %v", workflowsDir, err)
+	}
+
+	scanned := 0
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".yml") && !strings.HasSuffix(name, ".yaml") {
+			continue
+		}
+		scanned++
+		relPath := filepath.ToSlash(filepath.Join(".github", "workflows", name))
+		raw, err := os.ReadFile(filepath.Join(workflowsDir, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", relPath, err)
+		}
+		for _, violation := range findUnpinnedWorkflowActions(relPath, string(raw)) {
+			t.Error(violation)
+		}
+	}
+
+	if scanned == 0 {
+		t.Fatalf("no workflow files found under %s", workflowsDir)
+	}
+}
+
+func TestWorkflowActionPinValidatorPositiveAndNegative(t *testing.T) {
+	t.Run("accepts pinned external actions and ignores local and docker directives", func(t *testing.T) {
+		workflow := strings.Join([]string{
+			"jobs:",
+			"  reusable:",
+			"    uses: ./.github/workflows/package.yml",
+			"  build:",
+			"    steps:",
+			"      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+			"      - name: Restore cache",
+			"        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0",
+			"      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0",
+			`      - uses: "pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115" # v6.1.1`,
+			"      - uses: ./local-composite-action",
+			"      - uses: docker://alpine:3.20",
+			"      - name: Script mentioning uses",
+			"        run: |",
+			"          echo 'uses: actions/checkout@v7'",
+			"          uses: not-a-step@v1",
+		}, "\n")
+
+		violations := findUnpinnedWorkflowActions(".github/workflows/valid.yml", workflow)
+		if len(violations) != 0 {
+			t.Fatalf("expected no violations, got: %v", violations)
+		}
+	})
+
+	t.Run("rejects mutable tags, branches, short or uppercase SHAs, and missing refs", func(t *testing.T) {
+		workflow := strings.Join([]string{
+			"jobs:",
+			"  build:",
+			"    steps:",
+			"      - uses: actions/checkout@v7",
+			"      - uses: actions/setup-go@v7.1.0",
+			"      - uses: gradle/actions/setup-gradle@main",
+			"      - uses: pnpm/action-setup@73e4699",
+			"      - uses: actions/checkout@3D3C42E5AAC5BA805825DA76410C181273BA90B1",
+			"      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1a",
+			"      - uses: actions/checkout",
+		}, "\n")
+
+		violations := findUnpinnedWorkflowActions(".github/workflows/invalid.yml", workflow)
+		if len(violations) != 7 {
+			t.Fatalf("expected 7 violations, got %d: %v", len(violations), violations)
+		}
+		wantSubstrings := []string{
+			".github/workflows/invalid.yml:4:",
+			".github/workflows/invalid.yml:5:",
+			".github/workflows/invalid.yml:6:",
+			".github/workflows/invalid.yml:7:",
+			".github/workflows/invalid.yml:8:",
+			".github/workflows/invalid.yml:9:",
+			".github/workflows/invalid.yml:10:",
+		}
+		for i, want := range wantSubstrings {
+			if !strings.Contains(violations[i], want) {
+				t.Errorf("violation[%d] = %q, want substring %q", i, violations[i], want)
+			}
+		}
+	})
+}
+
+func findUnpinnedWorkflowActions(relPath, content string) []string {
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	var violations []string
+	inBlockScalar := false
+	blockParentIndent := 0
+
+	for idx, rawLine := range lines {
+		indent := len(rawLine) - len(strings.TrimLeft(rawLine, " "))
+		if inBlockScalar {
+			if strings.TrimSpace(rawLine) == "" || indent > blockParentIndent {
+				continue
+			}
+			inBlockScalar = false
+		}
+
+		line := strings.TrimSpace(stripYAMLComment(rawLine))
+		if line == "" {
+			continue
+		}
+		if reBlockScalarLine.MatchString(line) {
+			inBlockScalar = true
+			blockParentIndent = indent
+			continue
+		}
+
+		candidate := line
+		if after, ok := strings.CutPrefix(candidate, "- "); ok {
+			candidate = strings.TrimSpace(after)
+		}
+		afterUses, ok := strings.CutPrefix(candidate, "uses:")
+		if !ok {
+			continue
+		}
+
+		ref := strings.TrimSpace(afterUses)
+		ref = strings.Trim(ref, `"'`)
+		if ref == "" || strings.HasPrefix(ref, "./") || strings.HasPrefix(ref, "docker://") {
+			continue
+		}
+		if !rePinnedActionRef.MatchString(ref) {
+			violations = append(violations, fmt.Sprintf(
+				"%s:%d: external action `uses: %s` must be pinned to a 40-character lowercase commit SHA",
+				relPath, idx+1, ref,
+			))
+		}
+	}
+	return violations
+}
 
 func TestWorkflowAggregateGateJobs(t *testing.T) {
 	root := repoRoot(t)
