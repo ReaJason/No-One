@@ -955,3 +955,65 @@ func TestSidebarNumericOnlyShortcutsGuardrail(t *testing.T) {
 		}
 	}
 }
+
+// TestFrontendFocusRingNoOutlineTransitionFlashGuardrail prevents focusable controls
+// from transitioning outline-color from base outline-ring to transparent on focus.
+func TestFrontendFocusRingNoOutlineTransitionFlashGuardrail(t *testing.T) {
+	root := repoRoot(t)
+
+	cssPath := filepath.Join(root, "frontend", "src", "styles.css")
+	cssRaw, err := os.ReadFile(cssPath)
+	if err != nil {
+		t.Fatalf("read styles.css: %v", err)
+	}
+	cssSrc := string(cssRaw)
+
+	reUtilityBlock := regexp.MustCompile(`@utility\s+(focus-ring(?:-destructive|-none)?)\s*\{([^}]*)\}`)
+	foundUtilities := make(map[string]string)
+	for _, m := range reUtilityBlock.FindAllStringSubmatch(cssSrc, -1) {
+		foundUtilities[m[1]] = m[2]
+	}
+	for _, name := range []string{"focus-ring", "focus-ring-destructive", "focus-ring-none"} {
+		body, ok := foundUtilities[name]
+		if !ok {
+			t.Errorf("frontend/src/styles.css missing @utility %s", name)
+			continue
+		}
+		if !strings.Contains(body, "outline-transparent") {
+			t.Errorf("frontend/src/styles.css @utility %s must include base outline-transparent to avoid outline-color transition flashes", name)
+		}
+		if strings.Contains(body, "focus-visible:outline-solid") || strings.Contains(body, "focus-visible:outline-transparent") {
+			t.Errorf("frontend/src/styles.css @utility %s must use focus-visible:outline-hidden instead of unconditional focus-visible:outline-solid/outline-transparent", name)
+		}
+		if name != "focus-ring-none" && !strings.Contains(body, "focus-visible:outline-hidden") {
+			t.Errorf("frontend/src/styles.css @utility %s must preserve forced-colors focus outline via focus-visible:outline-hidden", name)
+		}
+	}
+
+	reFocusTransparentOutline := regexp.MustCompile(`(?:focus|focus-visible|focus-within)[^\s'"` + "`" + `]*:outline-transparent`)
+	srcDir := filepath.Join(root, "frontend", "src")
+	if err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if !strings.HasSuffix(path, ".tsx") && !strings.HasSuffix(path, ".ts") && !strings.HasSuffix(path, ".css") {
+			return nil
+		}
+		if strings.HasSuffix(path, ".test.ts") || strings.HasSuffix(path, ".test.tsx") {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		for idx, line := range strings.Split(string(raw), "\n") {
+			if m := reFocusTransparentOutline.FindString(line); m != "" {
+				t.Errorf("%s:%d uses %q which transitions outline-color from base outline-ring under transition-colors; use base outline-none outline-transparent with :outline-hidden", filepath.ToSlash(rel), idx+1, m)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk frontend/src for focus outline flash guardrail: %v", err)
+	}
+}

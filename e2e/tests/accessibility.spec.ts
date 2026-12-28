@@ -1,7 +1,11 @@
 import { AxeBuilder } from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
-import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
+import {
+  createSessionClient,
+  startHeadlessServer,
+  type HeadlessServerHandle,
+} from './helpers/server';
 
 const GUARDED_AXE_RULES = [
   'button-name',
@@ -467,5 +471,145 @@ test.describe('Accessibility (WCAG 2.2 ARIA Primitives & Axe Regression)', () =>
     await page.evaluate(() => {
       document.getElementById('a11y-sticky-table-probe')?.remove();
     });
+  });
+
+  test('focusable controls avoid outline-color transition flashes and preserve forced-colors outlines', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const client = await createSessionClient(server.baseURL);
+    const seedRes = await client.json('POST', '/api/sites', {
+      name: 'Focus Audit Site',
+      endpoint: 'http://127.0.0.1:1/focus.php',
+      runtime: 'php',
+    });
+    expect(seedRes.ok).toBe(true);
+
+    await page.goto(server.baseURL);
+    const searchInput = page.getByTestId('sites-search-input');
+    await expect(searchInput).toBeVisible();
+
+    const probeFocus = async (selector: string, observedSelector = selector) =>
+      page.evaluate(
+        async ({ sel, obsSel }) => {
+          const el = document.querySelector<HTMLElement>(sel);
+          const obs = document.querySelector<HTMLElement>(obsSel);
+          if (!el || !obs) {
+            throw new Error(`Missing element for probe: sel=${sel} obs=${obsSel}`);
+          }
+          el.blur();
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+          );
+          const beforeOutlineStyle = window.getComputedStyle(obs).outlineStyle;
+          el.focus();
+          const cs = window.getComputedStyle(obs);
+          const outlineStyle = cs.outlineStyle;
+          const outlineWidth = cs.outlineWidth;
+          const outlineColor = cs.outlineColor;
+          const animations = obs.getAnimations();
+          const transitionProps = animations
+            .filter((anim): anim is CSSTransition => 'transitionProperty' in anim)
+            .map((anim) => anim.transitionProperty);
+          const focusVisible = el.matches(':focus-visible');
+          await Promise.all(animations.map((anim) => anim.finished.catch(() => undefined)));
+          const settledBoxShadow = window.getComputedStyle(obs).boxShadow;
+          el.blur();
+          return {
+            focusVisible,
+            beforeOutlineStyle,
+            outlineStyle,
+            outlineWidth,
+            outlineColor,
+            boxShadow: settledBoxShadow,
+            transitionProps,
+          };
+        },
+        { sel: selector, obsSel: observedSelector }
+      );
+
+    // Switch input modality to keyboard so programmatic focus triggers :focus-visible across engines.
+    await page.keyboard.press('Tab');
+
+    for (const [label, sel, obsSel] of [
+      [
+        'InputGroup (homepage search)',
+        '[data-testid="sites-search-input"]',
+        '[data-slot="input-group"]',
+      ],
+      [
+        'InputGroupInput inner control',
+        '[data-testid="sites-search-input"]',
+        '[data-testid="sites-search-input"]',
+      ],
+      [
+        'NativeSelect (runtime filter)',
+        '[data-testid="sites-runtime-filter"]',
+        '[data-testid="sites-runtime-filter"]',
+      ],
+      ['Checkbox (table select all)', '[data-slot="checkbox"]', '[data-slot="checkbox"]'],
+    ] as const) {
+      const state = await probeFocus(sel, obsSel);
+      expect(state.focusVisible, `${label}: expected :focus-visible`).toBe(true);
+      expect(state.outlineStyle, `${label}: normal mode must not paint an outline`).toBe('none');
+      expect(state.outlineColor, `${label}: outline-color must remain transparent`).toBe(
+        'rgba(0, 0, 0, 0)'
+      );
+      expect(
+        state.transitionProps,
+        `${label}: must not animate outline-color on focus`
+      ).not.toContain('outline-color');
+      if (label !== 'InputGroupInput inner control') {
+        expect(state.boxShadow, `${label}: focus ring shadow must remain visible`).toContain('2px');
+      }
+    }
+
+    await page.getByTestId('open-create-site-btn').click();
+    await expect(page.getByTestId('create-site-modal')).toBeVisible();
+    await page.keyboard.press('Tab');
+
+    for (const [label, sel] of [
+      ['Standalone Input', '[data-testid="create-site-name"]'],
+      ['RadioCard', '[data-testid="wizard-runtime-card-java"]'],
+      ['Button', '[data-testid="create-site-submit"]'],
+    ] as const) {
+      const state = await probeFocus(sel);
+      expect(state.focusVisible, `${label}: expected :focus-visible`).toBe(true);
+      expect(state.outlineStyle, `${label}: normal mode must not paint an outline`).toBe('none');
+      expect(state.outlineColor, `${label}: outline-color must remain transparent`).toBe(
+        'rgba(0, 0, 0, 0)'
+      );
+      expect(
+        state.transitionProps,
+        `${label}: must not animate outline-color on focus`
+      ).not.toContain('outline-color');
+      expect(state.boxShadow, `${label}: focus ring shadow must remain visible`).toContain('2px');
+    }
+
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+
+    // Emulate forced-colors: active -> focused controls expose a 2px solid HCM outline while unfocused stay none.
+    await page.emulateMedia({ forcedColors: 'active' });
+    await page.keyboard.press('Tab');
+
+    const hcmSearchGroup = await probeFocus(
+      '[data-testid="sites-search-input"]',
+      '[data-slot="input-group"]'
+    );
+    expect(hcmSearchGroup.beforeOutlineStyle).toBe('none');
+    expect(hcmSearchGroup.outlineStyle).toBe('solid');
+    expect(hcmSearchGroup.outlineWidth).toBe('2px');
+    expect(hcmSearchGroup.transitionProps).not.toContain('outline-color');
+
+    const hcmSearchInner = await probeFocus('[data-testid="sites-search-input"]');
+    expect(hcmSearchInner.outlineStyle).toBe('none');
+
+    const hcmSelect = await probeFocus('[data-testid="sites-runtime-filter"]');
+    expect(hcmSelect.beforeOutlineStyle).toBe('none');
+    expect(hcmSelect.outlineStyle).toBe('solid');
+    expect(hcmSelect.outlineWidth).toBe('2px');
+
+    await page.emulateMedia({ forcedColors: 'none' });
   });
 });
