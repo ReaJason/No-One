@@ -7,7 +7,6 @@ import {
   ArrowUp01Icon,
   Cancel01Icon,
   Copy01Icon,
-  Delete02Icon,
   Download01Icon,
   Globe02Icon,
   PlayIcon,
@@ -26,6 +25,7 @@ import { DiagnosticsWireframe } from '@/components/empty/EmptyWireframes';
 import { ImportRequestDialog } from '@/components/http-repeater/ImportRequestDialog';
 import { JsonTreeView } from '@/components/http-repeater/JsonTreeView';
 import { MarkupCodeView } from '@/components/http-repeater/MarkupCodeView';
+import { RepeaterKeyValueTable } from '@/components/http-repeater/RepeaterKeyValueTable';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -1519,276 +1519,51 @@ export const HttpRepeaterView: React.FC<Props> = ({
 
             {/* Tab: Query Params */}
             {reqTab === 'params' && (
-              <div
-                className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden"
-                data-testid="http-repeater-params-panel"
-              >
-                <ScrollArea
-                  orientation="both"
-                  className="min-h-0 flex-1 rounded-md border border-border/70"
-                  viewportClassName="pr-4 pb-4"
-                >
-                  <Table containerClassName="overflow-visible" className="table-fixed">
-                    <TableHeader className="sticky top-0 z-10 bg-muted/95 backdrop-blur-xs">
-                      <TableRow className="hover:bg-transparent">
-                        <TableHead className="h-8 w-10 px-2 text-center [&:has([role=checkbox])]:pr-2">
-                          <Checkbox
-                            aria-label={t('repeater.toggle_all_rows')}
-                            disabled={draft.queryParams.length === 0}
-                            checked={
-                              draft.queryParams.length > 0 &&
-                              draft.queryParams.every((r) => r.enabled)
-                            }
-                            onCheckedChange={(checked) =>
-                              updateQueryParams((rows) =>
-                                rows.map((r) => ({ ...r, enabled: checked }))
-                              )
-                            }
-                          />
-                        </TableHead>
-                        <TableHead className="h-8 w-[38%] text-2xs font-medium text-muted-foreground">
-                          {t('repeater.col_key')}
-                        </TableHead>
-                        <TableHead className="h-8 text-2xs font-medium text-muted-foreground">
-                          {t('repeater.col_value')}
-                        </TableHead>
-                        <TableHead className="h-8 w-10 px-2" />
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {draft.queryParams.length === 0 ? (
-                        <TableRow className="hover:bg-transparent">
-                          <TableCell
-                            colSpan={4}
-                            className="py-4 text-center text-xs whitespace-normal text-muted-foreground"
-                          >
-                            {t('repeater.params_empty')}
-                          </TableCell>
-                        </TableRow>
-                      ) : (
-                        draft.queryParams.map((row, idx) => (
-                          <TableRow key={row.id || idx}>
-                            <TableCell className="text-center [&:has([role=checkbox])]:pr-2">
-                              <Checkbox
-                                aria-label={t('repeater.toggle_row')}
-                                checked={row.enabled}
-                                onCheckedChange={(checked) =>
-                                  updateQueryParams((rows) =>
-                                    rows.map((r, i) => (i === idx ? { ...r, enabled: checked } : r))
-                                  )
-                                }
-                                data-testid={`http-repeater-param-toggle-${idx}`}
-                              />
-                            </TableCell>
-                            <TableCell>
-                              <Input
-                                size="sm"
-                                value={row.key}
-                                onChange={(e) =>
-                                  updateQueryParams((rows) =>
-                                    rows.map((r, i) =>
-                                      i === idx ? { ...r, key: e.target.value } : r
-                                    )
-                                  )
-                                }
-                                aria-label={t('repeater.col_key')}
-                                placeholder={t('repeater.param_key_placeholder')}
-                                className="font-mono text-xs"
-                                data-testid={`http-repeater-param-key-${idx}`}
-                              />
-                            </TableCell>
-                            <TableCell>
-                              <Input
-                                size="sm"
-                                value={row.value}
-                                onChange={(e) =>
-                                  updateQueryParams((rows) =>
-                                    rows.map((r, i) =>
-                                      i === idx ? { ...r, value: e.target.value } : r
-                                    )
-                                  )
-                                }
-                                aria-label={t('repeater.col_value')}
-                                placeholder={t('repeater.param_value_placeholder')}
-                                className="font-mono text-xs"
-                                data-testid={`http-repeater-param-val-${idx}`}
-                              />
-                            </TableCell>
-                            <TableCell className="text-center">
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-xs"
-                                onClick={() =>
-                                  updateQueryParams((rows) => rows.filter((_, i) => i !== idx))
-                                }
-                                aria-label={t('common.delete')}
-                              >
-                                <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
-                              </Button>
-                            </TableCell>
-                          </TableRow>
-                        ))
-                      )}
-                    </TableBody>
-                  </Table>
-                </ScrollArea>
-                <div className="shrink-0">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      updateQueryParams((rows) => [
-                        ...rows,
-                        { id: nextRowId('qp'), key: '', value: '', enabled: true },
-                      ])
-                    }
-                    data-testid="http-repeater-add-param-btn"
-                  >
-                    <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
-                    {t('repeater.add_param')}
-                  </Button>
-                </div>
-              </div>
+              <RepeaterKeyValueTable
+                rows={draft.queryParams}
+                onUpdateRows={updateQueryParams}
+                createRow={() => ({ id: nextRowId('qp'), key: '', value: '', enabled: true })}
+                panelTestId="http-repeater-params-panel"
+                addButtonTestId="http-repeater-add-param-btn"
+                keyColumnHeader={t('repeater.col_key')}
+                valueColumnHeader={t('repeater.col_value')}
+                emptyMessage={t('repeater.params_empty')}
+                addButtonLabel={t('repeater.add_param')}
+                keyPlaceholder={t('repeater.param_key_placeholder')}
+                keyAriaLabel={t('repeater.col_key')}
+                valuePlaceholder={t('repeater.param_value_placeholder')}
+                valueAriaLabel={t('repeater.col_value')}
+                getToggleTestId={(idx) => `http-repeater-param-toggle-${idx}`}
+                getKeyTestId={(idx) => `http-repeater-param-key-${idx}`}
+                getValueTestId={(idx) => `http-repeater-param-val-${idx}`}
+              />
             )}
 
             {/* Tab: Headers */}
             {reqTab === 'headers' && (
-              <div
-                className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden"
-                data-testid="http-repeater-headers-panel"
-              >
-                <ScrollArea
-                  orientation="both"
-                  className="min-h-0 flex-1 rounded-md border border-border/70"
-                  viewportClassName="pr-4 pb-4"
-                >
-                  <Table containerClassName="overflow-visible" className="table-fixed">
-                    <TableHeader className="sticky top-0 z-10 bg-muted/95 backdrop-blur-xs">
-                      <TableRow className="hover:bg-transparent">
-                        <TableHead className="h-8 w-10 px-2 text-center [&:has([role=checkbox])]:pr-2">
-                          <Checkbox
-                            aria-label={t('repeater.toggle_all_rows')}
-                            disabled={draft.headers.length === 0}
-                            checked={
-                              draft.headers.length > 0 && draft.headers.every((r) => r.enabled)
-                            }
-                            onCheckedChange={(checked) =>
-                              updateHeaders((rows) => rows.map((r) => ({ ...r, enabled: checked })))
-                            }
-                          />
-                        </TableHead>
-                        <TableHead className="h-8 w-[38%] text-2xs font-medium text-muted-foreground">
-                          {t('repeater.col_header_name')}
-                        </TableHead>
-                        <TableHead className="h-8 text-2xs font-medium text-muted-foreground">
-                          {t('repeater.col_header_value')}
-                        </TableHead>
-                        <TableHead className="h-8 w-10 px-2" />
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {draft.headers.length === 0 ? (
-                        <TableRow className="hover:bg-transparent">
-                          <TableCell
-                            colSpan={4}
-                            className="py-4 text-center text-xs whitespace-normal text-muted-foreground"
-                          >
-                            {t('repeater.headers_empty')}
-                          </TableCell>
-                        </TableRow>
-                      ) : (
-                        draft.headers.map((row, idx) => (
-                          <TableRow key={row.id || idx}>
-                            <TableCell className="text-center [&:has([role=checkbox])]:pr-2">
-                              <Checkbox
-                                aria-label={t('repeater.toggle_row')}
-                                checked={row.enabled}
-                                onCheckedChange={(checked) =>
-                                  updateHeaders((rows) =>
-                                    rows.map((r, i) => (i === idx ? { ...r, enabled: checked } : r))
-                                  )
-                                }
-                              />
-                            </TableCell>
-                            <TableCell>
-                              <Input
-                                size="sm"
-                                list="repeater-common-headers"
-                                value={row.key}
-                                onChange={(e) =>
-                                  updateHeaders((rows) =>
-                                    rows.map((r, i) =>
-                                      i === idx ? { ...r, key: e.target.value } : r
-                                    )
-                                  )
-                                }
-                                aria-label={t('repeater.header_name_placeholder')}
-                                placeholder={t('repeater.header_name_placeholder')}
-                                className="font-mono text-xs"
-                                data-testid={`http-repeater-header-key-${idx}`}
-                              />
-                            </TableCell>
-                            <TableCell>
-                              <Input
-                                size="sm"
-                                list={
-                                  row.key.trim().toLowerCase() === 'content-type'
-                                    ? 'repeater-common-content-types'
-                                    : undefined
-                                }
-                                value={row.value}
-                                onChange={(e) =>
-                                  updateHeaders((rows) =>
-                                    rows.map((r, i) =>
-                                      i === idx ? { ...r, value: e.target.value } : r
-                                    )
-                                  )
-                                }
-                                aria-label={t('repeater.header_value_placeholder')}
-                                placeholder={t('repeater.header_value_placeholder')}
-                                className="font-mono text-xs"
-                                data-testid={`http-repeater-header-val-${idx}`}
-                              />
-                            </TableCell>
-                            <TableCell className="text-center">
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-xs"
-                                onClick={() =>
-                                  updateHeaders((rows) => rows.filter((_, i) => i !== idx))
-                                }
-                                aria-label={t('common.delete')}
-                              >
-                                <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
-                              </Button>
-                            </TableCell>
-                          </TableRow>
-                        ))
-                      )}
-                    </TableBody>
-                  </Table>
-                </ScrollArea>
-                <div className="shrink-0">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      updateHeaders((rows) => [
-                        ...rows,
-                        { id: nextRowId('hdr'), key: '', value: '', enabled: true },
-                      ])
-                    }
-                    data-testid="http-repeater-add-header-btn"
-                  >
-                    <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
-                    {t('repeater.add_header')}
-                  </Button>
-                </div>
-              </div>
+              <RepeaterKeyValueTable
+                rows={draft.headers}
+                onUpdateRows={updateHeaders}
+                createRow={() => ({ id: nextRowId('hdr'), key: '', value: '', enabled: true })}
+                panelTestId="http-repeater-headers-panel"
+                addButtonTestId="http-repeater-add-header-btn"
+                keyColumnHeader={t('repeater.col_header_name')}
+                valueColumnHeader={t('repeater.col_header_value')}
+                emptyMessage={t('repeater.headers_empty')}
+                addButtonLabel={t('repeater.add_header')}
+                keyPlaceholder={t('repeater.header_name_placeholder')}
+                keyAriaLabel={t('repeater.header_name_placeholder')}
+                valuePlaceholder={t('repeater.header_value_placeholder')}
+                valueAriaLabel={t('repeater.header_value_placeholder')}
+                keyListId="repeater-common-headers"
+                getValueListId={(row) =>
+                  row.key.trim().toLowerCase() === 'content-type'
+                    ? 'repeater-common-content-types'
+                    : undefined
+                }
+                getKeyTestId={(idx) => `http-repeater-header-key-${idx}`}
+                getValueTestId={(idx) => `http-repeater-header-val-${idx}`}
+              />
             )}
 
             {/* Tab: Body */}
@@ -1879,348 +1654,129 @@ export const HttpRepeaterView: React.FC<Props> = ({
                 )}
 
                 {draft.bodyType === 'urlencoded' && (
-                  <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
-                    <ScrollArea
-                      orientation="both"
-                      className="min-h-0 flex-1 rounded-md border border-border/70"
-                      viewportClassName="pr-4 pb-4"
-                    >
-                      <Table containerClassName="overflow-visible" className="table-fixed">
-                        <TableHeader className="sticky top-0 z-10 bg-muted/95 backdrop-blur-xs">
-                          <TableRow className="hover:bg-transparent">
-                            <TableHead className="h-8 w-10 px-2 text-center [&:has([role=checkbox])]:pr-2">
-                              <Checkbox
-                                aria-label={t('repeater.toggle_all_rows')}
-                                disabled={draft.urlencoded.length === 0}
-                                checked={
-                                  draft.urlencoded.length > 0 &&
-                                  draft.urlencoded.every((r) => r.enabled)
-                                }
-                                onCheckedChange={(checked) =>
-                                  updateUrlEncoded((rows) =>
-                                    rows.map((r) => ({ ...r, enabled: checked }))
-                                  )
-                                }
-                              />
-                            </TableHead>
-                            <TableHead className="h-8 w-[38%] text-2xs font-medium text-muted-foreground">
-                              {t('repeater.col_key')}
-                            </TableHead>
-                            <TableHead className="h-8 text-2xs font-medium text-muted-foreground">
-                              {t('repeater.col_value')}
-                            </TableHead>
-                            <TableHead className="h-8 w-10 px-2" />
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {draft.urlencoded.length === 0 ? (
-                            <TableRow className="hover:bg-transparent">
-                              <TableCell
-                                colSpan={4}
-                                className="py-4 text-center text-xs whitespace-normal text-muted-foreground"
-                              >
-                                {t('repeater.fields_empty')}
-                              </TableCell>
-                            </TableRow>
-                          ) : (
-                            draft.urlencoded.map((row, idx) => (
-                              <TableRow key={row.id || idx}>
-                                <TableCell className="text-center [&:has([role=checkbox])]:pr-2">
-                                  <Checkbox
-                                    aria-label={t('repeater.toggle_row')}
-                                    checked={row.enabled}
-                                    onCheckedChange={(checked) =>
-                                      updateUrlEncoded((rows) =>
-                                        rows.map((r, i) =>
-                                          i === idx ? { ...r, enabled: checked } : r
-                                        )
-                                      )
-                                    }
-                                  />
-                                </TableCell>
-                                <TableCell>
-                                  <Input
-                                    size="sm"
-                                    value={row.key}
-                                    onChange={(e) =>
-                                      updateUrlEncoded((rows) =>
-                                        rows.map((r, i) =>
-                                          i === idx ? { ...r, key: e.target.value } : r
-                                        )
-                                      )
-                                    }
-                                    aria-label={t('repeater.col_key')}
-                                    placeholder={t('repeater.param_key_placeholder')}
-                                    className="font-mono text-xs"
-                                  />
-                                </TableCell>
-                                <TableCell>
-                                  <Input
-                                    size="sm"
-                                    value={row.value}
-                                    onChange={(e) =>
-                                      updateUrlEncoded((rows) =>
-                                        rows.map((r, i) =>
-                                          i === idx ? { ...r, value: e.target.value } : r
-                                        )
-                                      )
-                                    }
-                                    aria-label={t('repeater.col_value')}
-                                    placeholder={t('repeater.param_value_placeholder')}
-                                    className="font-mono text-xs"
-                                  />
-                                </TableCell>
-                                <TableCell className="text-center">
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon-xs"
-                                    onClick={() =>
-                                      updateUrlEncoded((rows) => rows.filter((_, i) => i !== idx))
-                                    }
-                                    aria-label={t('common.delete')}
-                                  >
-                                    <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
-                                  </Button>
-                                </TableCell>
-                              </TableRow>
-                            ))
-                          )}
-                        </TableBody>
-                      </Table>
-                    </ScrollArea>
-                    <div className="shrink-0">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() =>
-                          updateUrlEncoded((rows) => [
-                            ...rows,
-                            { id: nextRowId('form'), key: '', value: '', enabled: true },
-                          ])
-                        }
-                      >
-                        <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
-                        {t('repeater.add_field')}
-                      </Button>
-                    </div>
-                  </div>
+                  <RepeaterKeyValueTable
+                    rows={draft.urlencoded}
+                    onUpdateRows={updateUrlEncoded}
+                    createRow={() => ({ id: nextRowId('form'), key: '', value: '', enabled: true })}
+                    keyColumnHeader={t('repeater.col_key')}
+                    valueColumnHeader={t('repeater.col_value')}
+                    emptyMessage={t('repeater.fields_empty')}
+                    addButtonLabel={t('repeater.add_field')}
+                    keyPlaceholder={t('repeater.param_key_placeholder')}
+                    keyAriaLabel={t('repeater.col_key')}
+                    valuePlaceholder={t('repeater.param_value_placeholder')}
+                    valueAriaLabel={t('repeater.col_value')}
+                  />
                 )}
 
                 {draft.bodyType === 'form_data' && (
-                  <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
-                    <ScrollArea
-                      orientation="both"
-                      className="min-h-0 flex-1 rounded-md border border-border/70"
-                      viewportClassName="pr-4 pb-4"
-                    >
-                      <Table containerClassName="overflow-visible" className="table-fixed">
-                        <TableHeader className="sticky top-0 z-10 bg-muted/95 backdrop-blur-xs">
-                          <TableRow className="hover:bg-transparent">
-                            <TableHead className="h-8 w-10 px-2 text-center [&:has([role=checkbox])]:pr-2">
-                              <Checkbox
-                                aria-label={t('repeater.toggle_all_rows')}
-                                disabled={draft.formData.length === 0}
-                                checked={
-                                  draft.formData.length > 0 &&
-                                  draft.formData.every((r) => r.enabled)
-                                }
-                                onCheckedChange={(checked) =>
-                                  updateFormData((rows) =>
-                                    rows.map((r) => ({ ...r, enabled: checked }))
-                                  )
-                                }
-                              />
-                            </TableHead>
-                            <TableHead className="h-8 w-[28%] text-2xs font-medium text-muted-foreground">
-                              {t('repeater.col_key')}
-                            </TableHead>
-                            <TableHead className="h-8 w-28 text-2xs font-medium text-muted-foreground">
-                              {t('repeater.col_type')}
-                            </TableHead>
-                            <TableHead className="h-8 text-2xs font-medium text-muted-foreground">
-                              {t('repeater.col_value')}
-                            </TableHead>
-                            <TableHead className="h-8 w-10 px-2" />
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {draft.formData.length === 0 ? (
-                            <TableRow className="hover:bg-transparent">
-                              <TableCell
-                                colSpan={5}
-                                className="py-4 text-center text-xs whitespace-normal text-muted-foreground"
-                              >
-                                {t('repeater.fields_empty')}
-                              </TableCell>
-                            </TableRow>
+                  <RepeaterKeyValueTable
+                    rows={draft.formData}
+                    onUpdateRows={updateFormData}
+                    createRow={() => ({
+                      id: nextRowId('fd'),
+                      key: '',
+                      type: 'text' as const,
+                      value: '',
+                      enabled: true,
+                    })}
+                    keyColumnHeader={t('repeater.col_key')}
+                    keyColumnClassName="w-[28%]"
+                    valueColumnHeader={t('repeater.col_value')}
+                    emptyMessage={t('repeater.fields_empty')}
+                    addButtonLabel={t('repeater.add_field')}
+                    keyPlaceholder={t('repeater.param_key_placeholder')}
+                    keyAriaLabel={t('repeater.col_key')}
+                    getRowKey={(row, idx) => row.id || `fd-${idx}`}
+                    middleColumn={{
+                      header: t('repeater.col_type'),
+                      headClassName: 'w-28',
+                      renderCell: (row, idx) => (
+                        <NativeSelect
+                          size="sm"
+                          aria-label={t('repeater.col_type')}
+                          value={row.type}
+                          onChange={(e) =>
+                            updateFormData((rows) =>
+                              rows.map((r, i) =>
+                                i === idx ? { ...r, type: e.target.value as 'text' | 'file' } : r
+                              )
+                            )
+                          }
+                        >
+                          <NativeSelectOption value="text">
+                            {t('repeater.field_text')}
+                          </NativeSelectOption>
+                          <NativeSelectOption value="file">
+                            {t('repeater.field_file')}
+                          </NativeSelectOption>
+                        </NativeSelect>
+                      ),
+                    }}
+                    renderValueCell={(row, idx) => {
+                      const rowId = row.id || `fd-${idx}`;
+                      return row.type === 'file' ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() => multipartFileInputRefs.current.get(rowId)?.click()}
+                          >
+                            <HugeiconsIcon
+                              icon={Upload01Icon}
+                              strokeWidth={2}
+                              data-icon="inline-start"
+                            />
+                            {t('repeater.choose_file')}
+                          </Button>
+                          <input
+                            ref={(el) => {
+                              if (el) {
+                                multipartFileInputRefs.current.set(rowId, el);
+                              } else {
+                                multipartFileInputRefs.current.delete(rowId);
+                              }
+                            }}
+                            type="file"
+                            tabIndex={-1}
+                            aria-hidden="true"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.currentTarget.value = '';
+                              void handleFilePick(rowId, file);
+                            }}
+                          />
+                          {row.file_name ? (
+                            <span className="truncate font-mono text-xs text-foreground">
+                              {row.file_name}
+                              {row.file_size !== undefined
+                                ? ` (${formatByteSize(row.file_size)})`
+                                : ''}
+                            </span>
                           ) : (
-                            draft.formData.map((row, idx) => {
-                              const rowId = row.id || `fd-${idx}`;
-                              return (
-                                <TableRow key={rowId}>
-                                  <TableCell className="text-center [&:has([role=checkbox])]:pr-2">
-                                    <Checkbox
-                                      aria-label={t('repeater.toggle_row')}
-                                      checked={row.enabled}
-                                      onCheckedChange={(checked) =>
-                                        updateFormData((rows) =>
-                                          rows.map((r, i) =>
-                                            i === idx ? { ...r, enabled: checked } : r
-                                          )
-                                        )
-                                      }
-                                    />
-                                  </TableCell>
-                                  <TableCell>
-                                    <Input
-                                      size="sm"
-                                      value={row.key}
-                                      onChange={(e) =>
-                                        updateFormData((rows) =>
-                                          rows.map((r, i) =>
-                                            i === idx ? { ...r, key: e.target.value } : r
-                                          )
-                                        )
-                                      }
-                                      aria-label={t('repeater.col_key')}
-                                      placeholder={t('repeater.param_key_placeholder')}
-                                      className="font-mono text-xs"
-                                    />
-                                  </TableCell>
-                                  <TableCell>
-                                    <NativeSelect
-                                      size="sm"
-                                      aria-label={t('repeater.col_type')}
-                                      value={row.type}
-                                      onChange={(e) =>
-                                        updateFormData((rows) =>
-                                          rows.map((r, i) =>
-                                            i === idx
-                                              ? { ...r, type: e.target.value as 'text' | 'file' }
-                                              : r
-                                          )
-                                        )
-                                      }
-                                    >
-                                      <NativeSelectOption value="text">
-                                        {t('repeater.field_text')}
-                                      </NativeSelectOption>
-                                      <NativeSelectOption value="file">
-                                        {t('repeater.field_file')}
-                                      </NativeSelectOption>
-                                    </NativeSelect>
-                                  </TableCell>
-                                  <TableCell>
-                                    {row.type === 'file' ? (
-                                      <div className="flex flex-wrap items-center gap-2">
-                                        <Button
-                                          type="button"
-                                          variant="outline"
-                                          size="xs"
-                                          onClick={() =>
-                                            multipartFileInputRefs.current.get(rowId)?.click()
-                                          }
-                                        >
-                                          <HugeiconsIcon
-                                            icon={Upload01Icon}
-                                            strokeWidth={2}
-                                            data-icon="inline-start"
-                                          />
-                                          {t('repeater.choose_file')}
-                                        </Button>
-                                        <input
-                                          ref={(el) => {
-                                            if (el) {
-                                              multipartFileInputRefs.current.set(rowId, el);
-                                            } else {
-                                              multipartFileInputRefs.current.delete(rowId);
-                                            }
-                                          }}
-                                          type="file"
-                                          tabIndex={-1}
-                                          aria-hidden="true"
-                                          className="hidden"
-                                          onChange={(e) => {
-                                            const file = e.target.files?.[0];
-                                            e.currentTarget.value = '';
-                                            void handleFilePick(rowId, file);
-                                          }}
-                                        />
-                                        {row.file_name ? (
-                                          <span className="truncate font-mono text-xs text-foreground">
-                                            {row.file_name}
-                                            {row.file_size !== undefined
-                                              ? ` (${formatByteSize(row.file_size)})`
-                                              : ''}
-                                          </span>
-                                        ) : (
-                                          <span className="text-xs text-muted-foreground">
-                                            {t('repeater.no_file_selected')}
-                                          </span>
-                                        )}
-                                      </div>
-                                    ) : (
-                                      <Input
-                                        size="sm"
-                                        value={row.value ?? ''}
-                                        onChange={(e) =>
-                                          updateFormData((rows) =>
-                                            rows.map((r, i) =>
-                                              i === idx ? { ...r, value: e.target.value } : r
-                                            )
-                                          )
-                                        }
-                                        aria-label={t('repeater.col_value')}
-                                        placeholder={t('repeater.param_value_placeholder')}
-                                        className="font-mono text-xs"
-                                      />
-                                    )}
-                                  </TableCell>
-                                  <TableCell className="text-center">
-                                    <Button
-                                      type="button"
-                                      variant="ghost"
-                                      size="icon-xs"
-                                      onClick={() =>
-                                        updateFormData((rows) => rows.filter((_, i) => i !== idx))
-                                      }
-                                      aria-label={t('common.delete')}
-                                    >
-                                      <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
-                                    </Button>
-                                  </TableCell>
-                                </TableRow>
-                              );
-                            })
+                            <span className="text-xs text-muted-foreground">
+                              {t('repeater.no_file_selected')}
+                            </span>
                           )}
-                        </TableBody>
-                      </Table>
-                    </ScrollArea>
-                    <div className="shrink-0">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() =>
-                          updateFormData((rows) => [
-                            ...rows,
-                            {
-                              id: nextRowId('fd'),
-                              key: '',
-                              type: 'text',
-                              value: '',
-                              enabled: true,
-                            },
-                          ])
-                        }
-                      >
-                        <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
-                        {t('repeater.add_field')}
-                      </Button>
-                    </div>
-                  </div>
+                        </div>
+                      ) : (
+                        <Input
+                          size="sm"
+                          value={row.value ?? ''}
+                          onChange={(e) =>
+                            updateFormData((rows) =>
+                              rows.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r))
+                            )
+                          }
+                          aria-label={t('repeater.col_value')}
+                          placeholder={t('repeater.param_value_placeholder')}
+                          className="font-mono text-xs"
+                        />
+                      );
+                    }}
+                  />
                 )}
               </div>
             )}
