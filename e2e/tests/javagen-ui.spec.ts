@@ -406,13 +406,33 @@ test.describe('Real build/javagen E2E', () => {
 
     const trafficGateBox = await page.getByTestId('javagen-traffic-gate-section').boundingBox();
     const packagingBox = await page.getByTestId('javagen-packaging-section').boundingBox();
-    const generateBtnBox = await page.getByTestId('javagen-generate-btn').boundingBox();
+    const footerPlacement = await page.evaluate(() => {
+      const optionsCard = document.querySelector('[data-testid="wizard-script-options-content"]');
+      const configScroll = document.querySelector('[data-testid="generator-config-scroll"]');
+      const footer = document.querySelector('[data-testid="generator-action-footer"]');
+      const generateBtn = document.querySelector('[data-testid="javagen-generate-btn"]');
+      if (!optionsCard || !configScroll || !footer || !generateBtn) return null;
+      const scrollRect = configScroll.getBoundingClientRect();
+      const footerRect = footer.getBoundingClientRect();
+      const btnRect = generateBtn.getBoundingClientRect();
+      return {
+        inFooter: footer.contains(generateBtn),
+        inOptionsCard: optionsCard.contains(generateBtn),
+        inConfigScroll: configScroll.contains(generateBtn),
+        footerBelowScroll: footerRect.top >= scrollRect.bottom - 1,
+        btnVisibleInViewport: btnRect.top >= 0 && btnRect.bottom <= window.innerHeight + 1,
+      };
+    });
     expect(trafficGateBox).not.toBeNull();
     expect(packagingBox).not.toBeNull();
-    expect(generateBtnBox).not.toBeNull();
     expect(packagingBox!.y).toBeGreaterThanOrEqual(trafficGateBox!.y + trafficGateBox!.height);
-    expect(generateBtnBox!.y).toBeGreaterThanOrEqual(packagingBox!.y + packagingBox!.height);
-    expect(generateBtnBox!.y - (packagingBox!.y + packagingBox!.height)).toBeLessThan(40);
+    expect(footerPlacement).toEqual({
+      inFooter: true,
+      inOptionsCard: false,
+      inConfigScroll: false,
+      footerBelowScroll: true,
+      btnVisibleInViewport: true,
+    });
 
     expect(consoleErrors).toEqual([]);
   });
@@ -468,17 +488,17 @@ test.describe('Real build/javagen E2E', () => {
     await expect(page.getByTestId('create-site-copy-script')).toBeEnabled();
     await expect(page.getByTestId('create-site-download-script')).toBeEnabled();
 
-    const packagingGapAfterGen = await page.evaluate(() => {
-      const packaging = document.querySelector('[data-testid="javagen-packaging-section"]');
+    const footerAfterGen = await page.evaluate(() => {
+      const optionsCard = document.querySelector('[data-testid="wizard-script-options-content"]');
+      const footer = document.querySelector('[data-testid="generator-action-footer"]');
       const generateBtn = document.querySelector('[data-testid="javagen-generate-btn"]');
-      if (!packaging || !generateBtn) return null;
-      const pRect = packaging.getBoundingClientRect();
-      const gRect = generateBtn.getBoundingClientRect();
-      return gRect.top - (pRect.top + pRect.height);
+      if (!optionsCard || !footer || !generateBtn) return null;
+      return {
+        inFooter: footer.contains(generateBtn),
+        inOptionsCard: optionsCard.contains(generateBtn),
+      };
     });
-    expect(packagingGapAfterGen).not.toBeNull();
-    expect(packagingGapAfterGen!).toBeGreaterThanOrEqual(0);
-    expect(packagingGapAfterGen!).toBeLessThan(40);
+    expect(footerAfterGen).toEqual({ inFooter: true, inOptionsCard: false });
     await expect(page.getByTestId('javagen-sync-gate-btn')).toHaveCount(0);
 
     await ensureTrafficGateExpanded(page);
@@ -536,7 +556,11 @@ test.describe('Real build/javagen E2E', () => {
       const artifactHeader = document.querySelector<HTMLElement>(
         '[data-testid="generator-artifact-header"]'
       )!;
+      const generateBtn = document.querySelector<HTMLElement>(
+        '[data-testid="javagen-generate-btn"]'
+      )!;
       const headerTopBefore = artifactHeader.getBoundingClientRect().top;
+      const generateBtnTopBefore = generateBtn.getBoundingClientRect().top;
       configEl.scrollTop = 140;
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const state = {
@@ -547,6 +571,8 @@ test.describe('Real build/javagen E2E', () => {
         resultScrollTop: resultEl.scrollTop,
         headerTopBefore,
         headerTopAfter: artifactHeader.getBoundingClientRect().top,
+        generateBtnTopBefore,
+        generateBtnTopAfter: generateBtn.getBoundingClientRect().top,
       };
       configEl.scrollTop = 0;
       return state;
@@ -559,6 +585,11 @@ test.describe('Real build/javagen E2E', () => {
     }
     expect(
       Math.abs(configScrollIsolation.headerTopAfter - configScrollIsolation.headerTopBefore)
+    ).toBeLessThan(1);
+    expect(
+      Math.abs(
+        configScrollIsolation.generateBtnTopAfter - configScrollIsolation.generateBtnTopBefore
+      )
     ).toBeLessThan(1);
 
     expect(consoleErrors).toEqual([]);

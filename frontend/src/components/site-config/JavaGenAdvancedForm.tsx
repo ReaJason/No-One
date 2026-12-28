@@ -472,6 +472,7 @@ interface Props {
   scriptLoading: boolean;
   generateDisabled?: boolean;
   hideModeHeader?: boolean;
+  hideGenerateAction?: boolean;
   allowSuo5?: boolean;
   afterTrafficGate?: React.ReactNode;
   onChangeMode: (mode: 'builtin' | 'advanced') => void;
@@ -1242,6 +1243,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
   scriptLoading,
   generateDisabled = false,
   hideModeHeader = false,
+  hideGenerateAction = false,
   allowSuo5 = false,
   afterTrafficGate,
   onChangeMode,
@@ -1529,23 +1531,23 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
 
       <Separator />
 
-      <div className="flex flex-col gap-3">
-        <div className="flex flex-col gap-3" data-testid="javagen-packaging-section">
-          <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-            <HugeiconsIcon
-              icon={PackageIcon}
-              strokeWidth={2}
-              className="size-4 shrink-0 text-muted-foreground"
-            />
-            <span>{t('modal.javagen_section_packaging')}</span>
-          </div>
-          <PackerSelector
-            categories={packerCategories}
-            value={javaOpts.packer}
-            onChange={(packer) => onChangeOpts((prev) => ({ ...prev, packer }))}
+      <div className="flex flex-col gap-3" data-testid="javagen-packaging-section">
+        <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+          <HugeiconsIcon
+            icon={PackageIcon}
+            strokeWidth={2}
+            className="size-4 shrink-0 text-muted-foreground"
           />
+          <span>{t('modal.javagen_section_packaging')}</span>
         </div>
+        <PackerSelector
+          categories={packerCategories}
+          value={javaOpts.packer}
+          onChange={(packer) => onChangeOpts((prev) => ({ ...prev, packer }))}
+        />
+      </div>
 
+      {!hideGenerateAction && (
         <div className="flex flex-col gap-2">
           {isDirty && hasGenerated && (
             <span className="text-2xs text-status-warn" data-testid="javagen-dirty-hint">
@@ -1584,7 +1586,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
             </Button>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 

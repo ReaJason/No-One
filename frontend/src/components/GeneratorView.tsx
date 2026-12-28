@@ -4,6 +4,7 @@ import {
   Activity01Icon,
   Alert02Icon,
   AlertCircleIcon,
+  CheckmarkCircle02Icon,
   CodeIcon,
   Copy01Icon,
   Delete02Icon,
@@ -51,7 +52,12 @@ import { DisabledTooltipWrapper, TooltipLabel } from '@/components/ui/tooltip';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
-import { normalizeJavaOptionsForRequest, normalizeJavaOptionsForState } from '@/lib/java/javaProbe';
+import {
+  javaProbeValidationErrorKey,
+  normalizeJavaOptionsForRequest,
+  normalizeJavaOptionsForState,
+  normalizeJavaProbeState,
+} from '@/lib/java/javaProbe';
 import {
   DEFAULT_RUNTIME,
   getBuiltinProfiles,
@@ -215,6 +221,7 @@ export const GeneratorView: React.FC<Props> = ({
       ? defaultDotNetOptions()
       : (sessionSnapshot?.dotnetOpts ?? defaultDotNetOptions())
   );
+  const [dotnetCatalogReady, setDotnetCatalogReady] = useState(false);
   const [javaGenStatus, setJavaGenStatus] = useState<'loading' | 'available' | 'unavailable'>(
     'loading'
   );
@@ -583,6 +590,29 @@ export const GeneratorView: React.FC<Props> = ({
     : isAdvancedDotNet
       ? generatedDotNetOptsKey === null
       : generatedBuiltinKey === null;
+  const hasGeneratedActive = !awaitingGenerate;
+  const javaProbeInvalid =
+    isAdvancedJava &&
+    javaProbeValidationErrorKey({
+      probe: normalizeJavaProbeState(javaOpts.probe),
+      container: javaOpts.container,
+      component: javaOpts.component,
+    }) !== null;
+  const generateButtonTestId = isAdvancedJava
+    ? 'javagen-generate-btn'
+    : isAdvancedDotNet
+      ? 'dotnetgen-generate-btn'
+      : 'builtin-generate-btn';
+  const dirtyHintTestId = isAdvancedJava
+    ? 'javagen-dirty-hint'
+    : isAdvancedDotNet
+      ? 'dotnetgen-dirty-hint'
+      : 'builtin-dirty-hint';
+  const generateButtonDisabled =
+    scriptLoading ||
+    (!isSuo5Tool && !selectedProfile) ||
+    (isAdvancedJava && (javaGenStatus !== 'available' || javaProbeInvalid)) ||
+    (isAdvancedDotNet && !dotnetCatalogReady);
 
   const activeHistoryEntry = useMemo(
     () => (activeHistoryId ? history.find((item) => item.id === activeHistoryId) || null : null),
@@ -673,6 +703,7 @@ export const GeneratorView: React.FC<Props> = ({
       setDotnetTargetVersion(normalizeDotNetTargetVersion(nextBuiltin));
       setDotnetGenMode('builtin');
       setDotnetOpts(defaultDotNetOptions());
+      setDotnetCatalogReady(false);
       setJavaGenMode('builtin');
       asmxRestoreRef.current = null;
       asmxHandledRef.current = false;
@@ -927,6 +958,9 @@ export const GeneratorView: React.FC<Props> = ({
       if (matchedProfile) {
         setSelectedProfileId(matchedProfile.id);
       }
+      if (entry.runtime !== runtime) {
+        setDotnetCatalogReady(false);
+      }
       setRuntime(entry.runtime);
       setDotnetGenMode(nextIsAdvancedDotNet ? 'advanced' : 'builtin');
       setDotnetOpts(nextDotNetOpts);
@@ -994,7 +1028,7 @@ export const GeneratorView: React.FC<Props> = ({
       setActiveHistoryId(entry.id);
       setOutputTab('result');
     },
-    [profiles, selectedProfile, javaOpts, t]
+    [profiles, runtime, selectedProfile, javaOpts, t]
   );
 
   const handlePairHistoryEntry = useCallback(
@@ -1225,11 +1259,12 @@ export const GeneratorView: React.FC<Props> = ({
           className="grid h-full min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[464px_minmax(0,1fr)] lg:gap-6 xl:grid-cols-[504px_minmax(0,1fr)]"
           data-testid="generator-loading"
         >
-          <div className="flex flex-col gap-4 lg:border-r lg:border-border/70 lg:pr-4">
+          <div className="flex min-h-0 flex-col gap-4 lg:border-r lg:border-border/70 lg:pr-4">
             <Skeleton className="h-12 w-full rounded-md" />
             <Skeleton className="h-24 w-full rounded-xl" />
             <Skeleton className="h-28 w-full rounded-xl" />
             <Skeleton className="h-48 w-full rounded-xl" />
+            <Skeleton className="mt-auto h-8 w-full rounded-md lg:mb-4" />
           </div>
           <div className="flex min-w-0 flex-col gap-4">
             <Skeleton className="h-12 w-full rounded-md" />
@@ -1448,12 +1483,14 @@ export const GeneratorView: React.FC<Props> = ({
               >
                 {runtime === 'dotnet' ? (
                   <DotNetGenAdvancedForm
+                    hideGenerateAction
                     dotnetGenMode={dotnetGenMode}
                     dotnetOpts={dotnetOpts}
                     isDirty={isDotNetOptsDirty}
                     hasGenerated={generatedDotNetOptsKey !== null}
                     scriptLoading={scriptLoading}
                     generateDisabled={!selectedProfile}
+                    onCatalogReadyChange={setDotnetCatalogReady}
                     onChangeMode={(mode) => {
                       if (mode === dotnetGenMode) return;
                       abortRef.current?.abort();
@@ -1473,9 +1510,10 @@ export const GeneratorView: React.FC<Props> = ({
                 ) : null}
 
                 {runtime === 'java' ? (
-                  <div className="flex flex-col gap-2">
+                  <div className={cn('flex flex-col', isAdvancedJava ? 'gap-3' : 'gap-2')}>
                     <JavaGenAdvancedForm
                       allowSuo5
+                      hideGenerateAction
                       javaGenAvailable={javaGenStatus === 'available'}
                       javaGenStatusLoading={javaGenStatus === 'loading'}
                       javaGenPackers={javaGenPackers}
@@ -1590,31 +1628,51 @@ export const GeneratorView: React.FC<Props> = ({
                         </FieldDescription>
                       </Field>
                     )}
-
-                    <div className="flex items-center justify-end gap-2">
-                      <Button
-                        type="button"
-                        size="sm"
-                        data-testid="builtin-generate-btn"
-                        disabled={scriptLoading || !selectedProfile}
-                        onClick={() => void handleGenerate()}
-                      >
-                        {scriptLoading ? (
-                          <Spinner data-icon="inline-start" />
-                        ) : (
-                          <HugeiconsIcon
-                            icon={script ? RefreshIcon : TestTube01Icon}
-                            strokeWidth={2}
-                            data-icon="inline-start"
-                          />
-                        )}
-                        {t('modal.javagen_generate')}
-                      </Button>
-                    </div>
                   </div>
                 )}
               </section>
             </ScrollArea>
+
+            <div
+              className="flex shrink-0 flex-col gap-2 border-t border-border/60 pt-3 lg:pb-4"
+              data-testid="generator-action-footer"
+            >
+              {isActiveDirty && hasGeneratedActive && (
+                <span className="text-2xs text-status-warn" data-testid={dirtyHintTestId}>
+                  {t('modal.javagen_dirty_hint')}
+                </span>
+              )}
+              <Button
+                type="button"
+                size="default"
+                variant={isActiveDirty ? 'default' : 'outline'}
+                className="w-full"
+                data-testid={generateButtonTestId}
+                data-dirty={isActiveDirty ? 'true' : 'false'}
+                disabled={generateButtonDisabled}
+                onClick={() => void handleGenerate()}
+              >
+                {scriptLoading ? (
+                  <Spinner data-icon="inline-start" />
+                ) : !isActiveDirty && hasGeneratedActive ? (
+                  <HugeiconsIcon
+                    icon={CheckmarkCircle02Icon}
+                    strokeWidth={2}
+                    data-icon="inline-start"
+                    className="text-status-ok"
+                  />
+                ) : hasGeneratedActive ? (
+                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                ) : (
+                  <HugeiconsIcon icon={TestTube01Icon} strokeWidth={2} data-icon="inline-start" />
+                )}
+                {!hasGeneratedActive
+                  ? t('modal.javagen_generate')
+                  : isActiveDirty
+                    ? t('modal.javagen_regenerate')
+                    : t('modal.javagen_generated')}
+              </Button>
+            </div>
           </div>
 
           <section
