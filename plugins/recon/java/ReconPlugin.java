@@ -1608,7 +1608,10 @@ public final class ReconPlugin {
         } else if ("no_response".equals(ustatus)) {
             status = "timeout"; errCode = "timeout"; errMsg = "NetBIOS node status query timed out";
         } else {
-            status = "error"; errCode = "netbios_error"; errMsg = dnsStr(u, "errorMessage");
+            String uCode = dnsStr(u, "errorCode");
+            status = "error";
+            errCode = ("port_unreachable".equals(uCode) || "resolve_failed".equals(uCode)) ? uCode : "netbios_error";
+            errMsg = dnsStr(u, "errorMessage");
         }
         sb.append(",\"response_hex\":"); jstr(sb, "responded".equals(ustatus) ? hex((byte[]) u.get("data")) : "");
         sb.append(",\"status\":"); jstr(sb, status);
@@ -1918,7 +1921,8 @@ public final class ReconPlugin {
         int port = argInt(args, "p", 445);
         int timeout = Math.max(200, Math.min(15000, argInt(args, "t", 4000)));
         String status = "error"; boolean vulnerable = false; boolean accessDenied = false;
-        long ntStatus = 0; boolean smb1Neg = false; boolean sessionSetup = false; boolean treeConnect = false; boolean pipeProbe = false;
+        long ntStatus = 0; boolean hasNtStatus = false;
+        boolean smb1Neg = false; boolean sessionSetup = false; boolean treeConnect = false; boolean pipeProbe = false;
         String errCode = ""; String errMsg = "";
         List frames = new ArrayList();
         List evidence = new ArrayList();
@@ -1933,50 +1937,54 @@ public final class ReconPlugin {
             byte[] negReq = smb1NegotiateRequest(mid++);
             byte[] negFrame = sendRecvSMB1(sock, os, in, negReq, deadline, "negotiate", frames);
             long negStatus = smb1Status(negFrame);
+            ntStatus = negStatus;
+            hasNtStatus = true;
             lastReqHex = hex(negReq); lastRespHex = hex(negFrame);
             String[] negParsed = parseSmb1Negotiate(negFrame.length > 4 ? slice(negFrame, 4, negFrame.length - 4) : new byte[0]);
             if (negStatus != 0 || negParsed == null) {
                 boolean disabled = (negStatus & 0xffffffffL) == 0xc00000bbL || negFrame.length < 8 || !(negFrame[4] == (byte) 0xff && negFrame[5] == 'S' && negFrame[6] == 'M' && negFrame[7] == 'B');
                 status = disabled ? "smb1_disabled" : "inconclusive";
-                ntStatus = negStatus;
                 evidence.add("SMB1 negotiate failed: " + ntStatusName(negStatus));
                 if (disabled) evidence.add("SMB1 dialect negotiation unavailable or rejected");
-                return ms17Json(host, port, status, vulnerable, accessDenied, ntStatus, smb1Neg, sessionSetup, treeConnect, pipeProbe, frames, evidence, lastReqHex, lastRespHex, "", "", t0);
+                return ms17Json(host, port, status, vulnerable, accessDenied, hasNtStatus, ntStatus, smb1Neg, sessionSetup, treeConnect, pipeProbe, frames, evidence, lastReqHex, lastRespHex, "", "", t0);
             }
             smb1Neg = true;
             evidence.add("SMB1 negotiate succeeded with dialect NT LM 0.12");
             byte[] ss1Req = sessionSetupRequest(mid++, ntlmType1());
             byte[] ss1Resp = sendRecvSMB1(sock, os, in, ss1Req, deadline, "session_setup_negotiate", frames);
             long ss1Status = smb1Status(ss1Resp);
+            ntStatus = ss1Status;
+            hasNtStatus = true;
             uid = smb1Uid(ss1Resp);
             long type2Flags = ntlmType2Flags(smb1SecurityBlob(ss1Resp));
             if (type2Flags < 0 || (ss1Status != 0 && (ss1Status & 0xffffffffL) != 0xc0000016L)) {
-                ntStatus = ss1Status;
                 evidence.add("NTLMSSP challenge unavailable or session setup rejected: " + ntStatusName(ss1Status));
-                return ms17Json(host, port, "inconclusive", false, false, ntStatus, smb1Neg, false, false, false, frames, evidence, hex(ss1Req), hex(ss1Resp), "", "", t0);
+                return ms17Json(host, port, "inconclusive", false, false, hasNtStatus, ntStatus, smb1Neg, false, false, false, frames, evidence, hex(ss1Req), hex(ss1Resp), "", "", t0);
             }
             byte[] ss2Req = sessionSetupRequest(mid++, ntlmType3(type2Flags));
             byte[] ss2Resp = sendRecvSMB1(sock, os, in, ss2Req, deadline, "session_setup_authenticate", frames);
             long ss2Status = smb1Status(ss2Resp);
+            ntStatus = ss2Status;
+            hasNtStatus = true;
             int newUid = smb1Uid(ss2Resp);
             if (newUid != 0) uid = newUid;
             if (ss2Status != 0) {
                 accessDenied = (ss2Status & 0xffffffffL) == 0xc0000022L;
-                ntStatus = ss2Status;
                 evidence.add("anonymous NTLMSSP session setup failed: " + ntStatusName(ss2Status));
-                return ms17Json(host, port, "inconclusive", false, accessDenied, ntStatus, smb1Neg, false, false, false, frames, evidence, hex(ss2Req), hex(ss2Resp), "", "", t0);
+                return ms17Json(host, port, "inconclusive", false, accessDenied, hasNtStatus, ntStatus, smb1Neg, false, false, false, frames, evidence, hex(ss2Req), hex(ss2Resp), "", "", t0);
             }
             sessionSetup = true;
             evidence.add("anonymous NTLMSSP session established");
             byte[] tcReq = treeConnectRequest(mid++, uid, 0, host);
             byte[] tcResp = sendRecvSMB1(sock, os, in, tcReq, deadline, "tree_connect_ipc", frames);
             long tcStatus = smb1Status(tcResp);
+            ntStatus = tcStatus;
+            hasNtStatus = true;
             tid = smb1Tid(tcResp);
             if (tcStatus != 0) {
                 accessDenied = (tcStatus & 0xffffffffL) == 0xc0000022L;
-                ntStatus = tcStatus;
                 evidence.add("IPC$ tree connect failed: " + ntStatusName(tcStatus));
-                return ms17Json(host, port, "inconclusive", false, accessDenied, ntStatus, smb1Neg, sessionSetup, false, false, frames, evidence, hex(tcReq), hex(tcResp), "", "", t0);
+                return ms17Json(host, port, "inconclusive", false, accessDenied, hasNtStatus, ntStatus, smb1Neg, sessionSetup, false, false, frames, evidence, hex(tcReq), hex(tcResp), "", "", t0);
             }
             treeConnect = true;
             evidence.add("IPC$ tree connected");
@@ -1985,6 +1993,7 @@ public final class ReconPlugin {
             byte[] peekResp = sendRecvSMB1(sock, os, in, peekReq, deadline, "peek_named_pipe", frames);
             long peekStatus = smb1Status(peekResp);
             ntStatus = peekStatus;
+            hasNtStatus = true;
             lastReqHex = hex(peekReq); lastRespHex = hex(peekResp);
             long ps = peekStatus & 0xffffffffL;
             if (ps == 0xc0000205L) {
@@ -2000,12 +2009,15 @@ public final class ReconPlugin {
                 status = "inconclusive";
                 evidence.add("PeekNamedPipe transaction returned " + ntStatusName(peekStatus) + "; classification inconclusive");
             }
-            return ms17Json(host, port, status, vulnerable, accessDenied, ntStatus, smb1Neg, sessionSetup, treeConnect, pipeProbe, frames, evidence, lastReqHex, lastRespHex, "", "", t0);
+            return ms17Json(host, port, status, vulnerable, accessDenied, hasNtStatus, ntStatus, smb1Neg, sessionSetup, treeConnect, pipeProbe, frames, evidence, lastReqHex, lastRespHex, "", "", t0);
         } catch (Throwable t) {
             String code = classifyConnectError(t);
             if ("net_disabled".equals(code)) return "ERR:net_disabled|" + String.valueOf(t.getMessage());
             if (frames.isEmpty()) {
                 status = "refused".equals(code) ? "refused" : ("timeout".equals(code) ? "timeout" : "error");
+                errCode = "refused".equals(code) ? "connection_refused"
+                    : ("timeout".equals(code) ? "timeout"
+                    : ("resolve_failed".equals(code) ? "resolve_failed" : "smb_error"));
                 errMsg = t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage());
                 evidence.add("transport error: " + errMsg);
             } else {
@@ -2014,7 +2026,7 @@ public final class ReconPlugin {
                 errMsg = t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage());
                 evidence.add("transport error: " + errMsg);
             }
-            return ms17Json(host, port, status, vulnerable, accessDenied, ntStatus, smb1Neg, sessionSetup, treeConnect, pipeProbe, frames, evidence, lastReqHex, lastRespHex, errCode, errMsg, t0);
+            return ms17Json(host, port, status, vulnerable, accessDenied, hasNtStatus, ntStatus, smb1Neg, sessionSetup, treeConnect, pipeProbe, frames, evidence, lastReqHex, lastRespHex, errCode, errMsg, t0);
         } finally { closeQuietly(sock); }
     }
 
@@ -2029,18 +2041,22 @@ public final class ReconPlugin {
         return frame;
     }
 
-    private static String ms17Json(String host, int port, String status, boolean vuln, boolean accessDenied, long ntStatus,
+    private static String ms17Json(String host, int port, String status, boolean vuln, boolean accessDenied, boolean hasNtStatus, long ntStatus,
             boolean smb1Neg, boolean sessionSetup, boolean treeConnect, boolean pipeProbe, List frames, List evidence,
             String reqHex, String respHex, String errCode, String errMsg, long t0) {
         StringBuilder sb = new StringBuilder();
         sb.append("{\"action\":\"ms17_probe\",\"host\":"); jstr(sb, host);
         sb.append(",\"port\":").append(port);
         sb.append(",\"status\":"); jstr(sb, status);
-        sb.append(",\"vulnerable\":").append(vuln ? "true" : "false");
+        if (hasNtStatus && !"refused".equals(status) && !"timeout".equals(status) && !"error".equals(status)) {
+            sb.append(",\"vulnerable\":").append(vuln ? "true" : "false");
+        }
         sb.append(",\"access_denied\":").append(accessDenied ? "true" : "false");
-        sb.append(",\"nt_status\":").append(ntStatus & 0xffffffffL);
-        sb.append(",\"nt_status_hex\":"); jstr(sb, "0x" + pad8Hex(ntStatus & 0xffffffffL));
-        sb.append(",\"nt_status_name\":"); jstr(sb, ntStatusName(ntStatus));
+        if (hasNtStatus) {
+            sb.append(",\"nt_status\":").append(ntStatus & 0xffffffffL);
+            sb.append(",\"nt_status_hex\":"); jstr(sb, "0x" + pad8Hex(ntStatus & 0xffffffffL));
+            sb.append(",\"nt_status_name\":"); jstr(sb, ntStatusName(ntStatus));
+        }
         sb.append(",\"smb1_negotiated\":").append(smb1Neg ? "true" : "false");
         sb.append(",\"session_setup\":").append(sessionSetup ? "true" : "false");
         sb.append(",\"tree_connect\":").append(treeConnect ? "true" : "false");
@@ -2114,6 +2130,7 @@ public final class ReconPlugin {
     }
 
     private static String classifyConnectError(Throwable t) {
+        if (t instanceof UnknownHostException) return "resolve_failed";
         if (t instanceof PortUnreachableException) return "port_unreachable";
         if (t instanceof SocketTimeoutException) return "timeout";
         if (t instanceof ConnectException) return "refused";

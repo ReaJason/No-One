@@ -437,18 +437,28 @@ public final class JavaCodeExecInstrumentPlugin implements InvocationHandler {
         if ("instrumentation".equals(ctrl.get("kind")) && ctrl.get("instrumentation") instanceof Instrumentation) {
             handleStatus(host, out);
             out.put("already_bootstrapped", "1");
+            out.put("requested_channel", channel);
+            if (!"auto".equals(channel) && !channel.equals(String.valueOf(out.get("channel")))) {
+                out.put("reuse_reason", "existing_instrumentation_active");
+            }
             return;
         }
         if ("jvmti_jna".equals(channel) && "jvmti_jna".equals(ctrl.get("kind"))
                 && ctrl.get("jvmti_env_ptr") instanceof Number && ((Number) ctrl.get("jvmti_env_ptr")).longValue() != 0L) {
             handleStatus(host, out);
             out.put("already_bootstrapped", "1");
+            out.put("requested_channel", channel);
+            if (!channel.equals(String.valueOf(out.get("channel")))) {
+                out.put("reuse_reason", "existing_jvmti_active");
+            }
             return;
         }
         if ("auto".equals(channel) && "jvmti_jna".equals(ctrl.get("kind"))
                 && ctrl.get("jvmti_env_ptr") instanceof Number && ((Number) ctrl.get("jvmti_env_ptr")).longValue() != 0L) {
             handleStatus(host, out);
             out.put("already_bootstrapped", "1");
+            out.put("requested_channel", channel);
+            out.put("reuse_reason", "existing_jvmti_active");
             return;
         }
 
@@ -463,6 +473,7 @@ public final class JavaCodeExecInstrumentPlugin implements InvocationHandler {
                         : "no writable staging directory for agent JAR";
                 if ("attach".equals(channel)) {
                     setErr(out, attachErrorCode, attachErrorMsg);
+                    out.put("requested_channel", channel);
                     return;
                 }
             } else {
@@ -474,12 +485,14 @@ public final class JavaCodeExecInstrumentPlugin implements InvocationHandler {
                     setRuntimeControl(host, "instrumentation", inst, 0L, usedChan, caps);
                     handleStatus(host, out);
                     out.put("already_bootstrapped", "0");
+                    out.put("requested_channel", channel);
                     return;
                 }
                 attachErrorCode = stringValOr(attachOut.get("error_code"), "attach_failed");
                 attachErrorMsg = stringValOr(attachOut.get("error_message"), "self-attach failed");
                 if ("attach".equals(channel)) {
                     setErr(out, attachErrorCode, attachErrorMsg);
+                    out.put("requested_channel", channel);
                     return;
                 }
             }
@@ -495,12 +508,14 @@ public final class JavaCodeExecInstrumentPlugin implements InvocationHandler {
                 errMsg = errMsg + " (attach fallback reason: " + attachErrorMsg + ")";
             }
             setErr(out, errCode, errMsg);
+            out.put("requested_channel", channel);
             return;
         }
         Map caps = readJvmtiCapabilitiesMap(envPtr);
         setRuntimeControl(host, "jvmti_jna", null, envPtr, "jvmti_jna", caps);
         handleStatus(host, out);
         out.put("already_bootstrapped", "0");
+        out.put("requested_channel", channel);
         if (attachErrorMsg.length() > 0) {
             out.put("attach_fallback_reason", attachErrorMsg);
         }

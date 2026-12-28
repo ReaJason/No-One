@@ -2002,7 +2002,12 @@ public sealed class NoOnePlugin
             catch (Exception ex) { status = "error"; errCode = "netbios_error"; errMsg = ex.Message; }
         }
         else if (u.Status == "no_response") { status = "timeout"; errCode = "timeout"; errMsg = "NetBIOS node status query timed out"; }
-        else { status = "error"; errCode = "netbios_error"; errMsg = u.ErrorMessage; }
+        else
+        {
+            status = "error";
+            errCode = (u.ErrorCode == "port_unreachable" || u.ErrorCode == "resolve_failed") ? u.ErrorCode : "netbios_error";
+            errMsg = u.ErrorMessage;
+        }
         sb.Append(",\"response_hex\":"); Json.Str(sb, u.Status == "responded" ? Hex(u.Data) : "");
         sb.Append(",\"status\":"); Json.Str(sb, status);
         sb.Append(",\"name_count\":").Append(nameCount);
@@ -2319,7 +2324,7 @@ public sealed class NoOnePlugin
         string host = ArgStr(args, "h", "").Trim();
         int port = ArgInt(args, "p", 445);
         int timeout = Math.Max(200, Math.Min(15000, ArgInt(args, "t", 4000)));
-        string status = "error"; bool vuln = false; bool accessDenied = false; uint ntStatus = 0;
+        string status = "error"; bool vuln = false; bool accessDenied = false; uint ntStatus = 0; bool hasNtStatus = false;
         bool smb1Neg = false; bool sessionSetup = false; bool treeConnect = false; bool pipeProbe = false;
         List<string> frames = new List<string>(); List<string> evidence = new List<string>();
         string lastReqHex = ""; string lastRespHex = "";
@@ -2332,53 +2337,57 @@ public sealed class NoOnePlugin
             byte[] negReq = Smb1NegotiateRequest(mid++);
             byte[] negFrame;
             uint negStatus = SendRecvSmb1(sock, negReq, deadline, "negotiate", frames, out negFrame, ref lastReqHex, ref lastRespHex);
+            ntStatus = negStatus;
+            hasNtStatus = true;
             Smb1NegInfo negInfo = ParseSmb1Negotiate(negFrame.Length > 4 ? Slice(negFrame, 4, negFrame.Length - 4) : new byte[0]);
             if (negStatus != 0 || negInfo == null)
             {
                 bool disabled = ntStatusEq(negStatus, 0xc00000bb) || negFrame.Length < 8 || negFrame[4] != 0xff || negFrame[5] != (byte)'S' || negFrame[6] != (byte)'M' || negFrame[7] != (byte)'B';
                 status = disabled ? "smb1_disabled" : "inconclusive";
-                ntStatus = negStatus;
                 evidence.Add("SMB1 negotiate failed: " + NtStatusName(negStatus));
                 if (disabled) evidence.Add("SMB1 dialect negotiation unavailable or rejected");
-                return Ms17Json(host, port, status, vuln, accessDenied, ntStatus, smb1Neg, sessionSetup, treeConnect, pipeProbe, frames, evidence, lastReqHex, lastRespHex, "", "", sw.ElapsedMilliseconds);
+                return Ms17Json(host, port, status, vuln, accessDenied, hasNtStatus, ntStatus, smb1Neg, sessionSetup, treeConnect, pipeProbe, frames, evidence, lastReqHex, lastRespHex, "", "", sw.ElapsedMilliseconds);
             }
             smb1Neg = true;
             evidence.Add("SMB1 negotiate succeeded with dialect NT LM 0.12");
             byte[] ss1Req = SessionSetupRequest(mid++, NtlmType1());
             byte[] ss1Frame;
             uint ss1Status = SendRecvSmb1(sock, ss1Req, deadline, "session_setup_negotiate", frames, out ss1Frame, ref lastReqHex, ref lastRespHex);
+            ntStatus = ss1Status;
+            hasNtStatus = true;
             uid = Smb1Uid(ss1Frame);
             long type2Flags = NtlmType2Flags(Smb1SecurityBlob(ss1Frame));
             if (type2Flags < 0 || (ss1Status != 0 && !ntStatusEq(ss1Status, 0xc0000016)))
             {
-                ntStatus = ss1Status;
                 evidence.Add("NTLMSSP challenge unavailable or session setup rejected: " + NtStatusName(ss1Status));
-                return Ms17Json(host, port, "inconclusive", false, false, ntStatus, smb1Neg, false, false, false, frames, evidence, Hex(ss1Req), Hex(ss1Frame), "", "", sw.ElapsedMilliseconds);
+                return Ms17Json(host, port, "inconclusive", false, false, hasNtStatus, ntStatus, smb1Neg, false, false, false, frames, evidence, Hex(ss1Req), Hex(ss1Frame), "", "", sw.ElapsedMilliseconds);
             }
             byte[] ss2Req = SessionSetupRequest(mid++, NtlmType3((uint)type2Flags));
             byte[] ss2Frame;
             uint ss2Status = SendRecvSmb1(sock, ss2Req, deadline, "session_setup_authenticate", frames, out ss2Frame, ref lastReqHex, ref lastRespHex);
+            ntStatus = ss2Status;
+            hasNtStatus = true;
             int newUid = Smb1Uid(ss2Frame);
             if (newUid != 0) uid = newUid;
             if (ss2Status != 0)
             {
                 accessDenied = ntStatusEq(ss2Status, 0xc0000022);
-                ntStatus = ss2Status;
                 evidence.Add("anonymous NTLMSSP session setup failed: " + NtStatusName(ss2Status));
-                return Ms17Json(host, port, "inconclusive", false, accessDenied, ntStatus, smb1Neg, false, false, false, frames, evidence, Hex(ss2Req), Hex(ss2Frame), "", "", sw.ElapsedMilliseconds);
+                return Ms17Json(host, port, "inconclusive", false, accessDenied, hasNtStatus, ntStatus, smb1Neg, false, false, false, frames, evidence, Hex(ss2Req), Hex(ss2Frame), "", "", sw.ElapsedMilliseconds);
             }
             sessionSetup = true;
             evidence.Add("anonymous NTLMSSP session established");
             byte[] tcReq = TreeConnectRequest(mid++, uid, 0, host);
             byte[] tcFrame;
             uint tcStatus = SendRecvSmb1(sock, tcReq, deadline, "tree_connect_ipc", frames, out tcFrame, ref lastReqHex, ref lastRespHex);
+            ntStatus = tcStatus;
+            hasNtStatus = true;
             tid = Smb1Tid(tcFrame);
             if (tcStatus != 0)
             {
                 accessDenied = ntStatusEq(tcStatus, 0xc0000022);
-                ntStatus = tcStatus;
                 evidence.Add("IPC$ tree connect failed: " + NtStatusName(tcStatus));
-                return Ms17Json(host, port, "inconclusive", false, accessDenied, ntStatus, smb1Neg, sessionSetup, false, false, frames, evidence, Hex(tcReq), Hex(tcFrame), "", "", sw.ElapsedMilliseconds);
+                return Ms17Json(host, port, "inconclusive", false, accessDenied, hasNtStatus, ntStatus, smb1Neg, sessionSetup, false, false, frames, evidence, Hex(tcReq), Hex(tcFrame), "", "", sw.ElapsedMilliseconds);
             }
             treeConnect = true;
             evidence.Add("IPC$ tree connected");
@@ -2387,6 +2396,7 @@ public sealed class NoOnePlugin
             byte[] peekFrame;
             uint peekStatus = SendRecvSmb1(sock, peekReq, deadline, "peek_named_pipe", frames, out peekFrame, ref lastReqHex, ref lastRespHex);
             ntStatus = peekStatus;
+            hasNtStatus = true;
             if (ntStatusEq(peekStatus, 0xc0000205))
             {
                 status = "vulnerable"; vuln = true;
@@ -2407,34 +2417,36 @@ public sealed class NoOnePlugin
                 status = "inconclusive";
                 evidence.Add("PeekNamedPipe transaction returned " + NtStatusName(peekStatus) + "; classification inconclusive");
             }
-            return Ms17Json(host, port, status, vuln, accessDenied, ntStatus, smb1Neg, sessionSetup, treeConnect, pipeProbe, frames, evidence, lastReqHex, lastRespHex, "", "", sw.ElapsedMilliseconds);
+            return Ms17Json(host, port, status, vuln, accessDenied, hasNtStatus, ntStatus, smb1Neg, sessionSetup, treeConnect, pipeProbe, frames, evidence, lastReqHex, lastRespHex, "", "", sw.ElapsedMilliseconds);
         }
         catch (ReconErr err)
         {
             if (err.Code == "net_disabled") throw;
-            return Ms17Error(host, port, err.Code, err.Message, frames, evidence, sw, lastReqHex, lastRespHex, ref ntStatus, ref vuln, ref accessDenied, ref smb1Neg, ref sessionSetup, ref treeConnect, ref pipeProbe);
+            return Ms17Error(host, port, err.Code, err.Message, frames, evidence, sw, lastReqHex, lastRespHex, hasNtStatus, ref ntStatus, ref vuln, ref accessDenied, ref smb1Neg, ref sessionSetup, ref treeConnect, ref pipeProbe);
         }
         catch (Exception ex)
         {
             string code = IsTimeout(ex) ? "timeout" : "error";
-            return Ms17Error(host, port, code, ex.Message, frames, evidence, sw, lastReqHex, lastRespHex, ref ntStatus, ref vuln, ref accessDenied, ref smb1Neg, ref sessionSetup, ref treeConnect, ref pipeProbe);
+            return Ms17Error(host, port, code, ex.Message, frames, evidence, sw, lastReqHex, lastRespHex, hasNtStatus, ref ntStatus, ref vuln, ref accessDenied, ref smb1Neg, ref sessionSetup, ref treeConnect, ref pipeProbe);
         }
         finally { if (sock != null) try { sock.Close(); } catch (Exception) { } }
     }
 
     private static string Ms17Error(string host, int port, string code, string msg, List<string> frames, List<string> evidence, Stopwatch sw,
-        string lastReqHex, string lastRespHex, ref uint ntStatus, ref bool vuln, ref bool accessDenied, ref bool smb1Neg, ref bool sessionSetup, ref bool treeConnect, ref bool pipeProbe)
+        string lastReqHex, string lastRespHex, bool hasNtStatus, ref uint ntStatus, ref bool vuln, ref bool accessDenied, ref bool smb1Neg, ref bool sessionSetup, ref bool treeConnect, ref bool pipeProbe)
     {
         evidence.Add("transport error: " + msg);
         if (frames.Count == 0)
         {
             string status = code == "refused" ? "refused" : (code == "timeout" ? "timeout" : "error");
-            string errCode = code == "refused" ? "connection_refused" : (code == "timeout" ? "timeout" : "smb_error");
-            return Ms17Json(host, port, status, false, false, ntStatus, false, false, false, false, frames, evidence, lastReqHex, lastRespHex, errCode, msg, sw.ElapsedMilliseconds);
+            string errCode = code == "refused" ? "connection_refused"
+                : (code == "timeout" ? "timeout"
+                : (code == "resolve_failed" ? "resolve_failed" : "smb_error"));
+            return Ms17Json(host, port, status, false, false, false, ntStatus, false, false, false, false, frames, evidence, lastReqHex, lastRespHex, errCode, msg, sw.ElapsedMilliseconds);
         }
         string st = code == "timeout" ? "timeout" : "inconclusive";
         string ec = code == "timeout" ? "timeout" : "smb_error";
-        return Ms17Json(host, port, st, vuln, accessDenied, ntStatus, smb1Neg, sessionSetup, treeConnect, pipeProbe, frames, evidence, lastReqHex, lastRespHex, ec, msg, sw.ElapsedMilliseconds);
+        return Ms17Json(host, port, st, vuln, accessDenied, hasNtStatus, ntStatus, smb1Neg, sessionSetup, treeConnect, pipeProbe, frames, evidence, lastReqHex, lastRespHex, ec, msg, sw.ElapsedMilliseconds);
     }
 
     private static bool ntStatusEq(uint a, uint b) { return a == b; }
@@ -2465,18 +2477,24 @@ public sealed class NoOnePlugin
         return st;
     }
 
-    private static string Ms17Json(string host, int port, string status, bool vuln, bool accessDenied, uint ntStatus, bool smb1Neg, bool sessionSetup,
+    private static string Ms17Json(string host, int port, string status, bool vuln, bool accessDenied, bool hasNtStatus, uint ntStatus, bool smb1Neg, bool sessionSetup,
         bool treeConnect, bool pipeProbe, List<string> frames, List<string> evidence, string reqHex, string respHex, string errCode, string errMsg, long durationMs)
     {
         StringBuilder sb = new StringBuilder();
         sb.Append("{\"action\":\"ms17_probe\",\"host\":"); Json.Str(sb, host);
         sb.Append(",\"port\":").Append(port);
         sb.Append(",\"status\":"); Json.Str(sb, status);
-        sb.Append(",\"vulnerable\":").Append(vuln ? "true" : "false");
+        if (hasNtStatus && status != "refused" && status != "timeout" && status != "error")
+        {
+            sb.Append(",\"vulnerable\":").Append(vuln ? "true" : "false");
+        }
         sb.Append(",\"access_denied\":").Append(accessDenied ? "true" : "false");
-        sb.Append(",\"nt_status\":").Append(ntStatus);
-        sb.Append(",\"nt_status_hex\":"); Json.Str(sb, "0x" + ntStatus.ToString("x8", CultureInfo.InvariantCulture));
-        sb.Append(",\"nt_status_name\":"); Json.Str(sb, NtStatusName(ntStatus));
+        if (hasNtStatus)
+        {
+            sb.Append(",\"nt_status\":").Append(ntStatus);
+            sb.Append(",\"nt_status_hex\":"); Json.Str(sb, "0x" + ntStatus.ToString("x8", CultureInfo.InvariantCulture));
+            sb.Append(",\"nt_status_name\":"); Json.Str(sb, NtStatusName(ntStatus));
+        }
         sb.Append(",\"smb1_negotiated\":").Append(smb1Neg ? "true" : "false");
         sb.Append(",\"session_setup\":").Append(sessionSetup ? "true" : "false");
         sb.Append(",\"tree_connect\":").Append(treeConnect ? "true" : "false");

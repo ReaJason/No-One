@@ -145,23 +145,84 @@ function recon_read_netbios_frame($fp, $deadline_ms, &$frame, &$err_code, &$err_
         return true;
     }
 }
+function recon_udp_socket_err($fp, $check_so_error = false) {
+    $sockErr = 0; $sockMsg = '';
+    if (is_resource($fp) && function_exists('socket_import_stream')) {
+        $rawSock = @socket_import_stream($fp);
+        if ($rawSock !== false) {
+            if ($check_so_error && function_exists('socket_get_option') && defined('SOL_SOCKET') && defined('SO_ERROR')) {
+                $opt = @socket_get_option($rawSock, SOL_SOCKET, SO_ERROR);
+                if (is_int($opt) && $opt > 0) $sockErr = $opt;
+            }
+            if ($sockErr === 0 && function_exists('socket_last_error')) {
+                $se = @socket_last_error($rawSock);
+                if (is_int($se) && $se > 0) $sockErr = $se;
+            }
+            if ($sockErr > 0 && function_exists('socket_strerror')) {
+                $sockMsg = trim((string) @socket_strerror($sockErr));
+            }
+        }
+    }
+    return array($sockErr, $sockMsg);
+}
+function recon_udp_classify_error($phase, $errno, $errstr, $lastMsg, $sockErr, $sockMsg, $fallback) {
+    $effErrno = ($errno > 0) ? $errno : $sockErr;
+    $details = array();
+    foreach (array($errstr, $sockMsg, $lastMsg) as $part) {
+        $p = trim((string) $part);
+        if ($p !== '' && !in_array($p, $details, true)) $details[] = $p;
+    }
+    $combined = count($details) > 0 ? implode('; ', $details) : $fallback;
+    $lower = strtolower($combined);
+    $code = 'udp_error';
+    if (in_array($effErrno, array(111, 61, 10061, 104, 54, 10054), true)
+        || strpos($lower, 'connection refused') !== false
+        || strpos($lower, 'connection reset') !== false
+        || strpos($lower, 'port unreachable') !== false) {
+        $code = 'port_unreachable';
+    } elseif (in_array($effErrno, array(13, 1, 10013), true)
+        || strpos($lower, 'permission denied') !== false
+        || strpos($lower, 'operation not permitted') !== false) {
+        $code = 'net_disabled';
+    } elseif (strpos($lower, 'getaddrinfo') !== false
+        || strpos($lower, 'php_network_getaddresses') !== false
+        || strpos($lower, 'name or service not known') !== false
+        || strpos($lower, 'nodename nor servname') !== false
+        || strpos($lower, 'no such host') !== false
+        || strpos($lower, 'temporary failure in name resolution') !== false) {
+        $code = 'resolve_failed';
+    }
+    $prefix = 'UDP ' . $phase . ' failed';
+    if ($effErrno > 0) $prefix .= ' (errno=' . $effErrno . ')';
+    $msg = $combined !== '' ? ($prefix . ': ' . $combined) : $prefix;
+    return array($code, $msg);
+}
 function recon_udp_exchange($host, $port, $payload, $timeout_ms, $expect_response = true) {
     $out = array('status' => 'error', 'data' => '', 'source' => '', 'error_code' => '', 'error_message' => '');
     if (!function_exists('stream_socket_client') || !function_exists('stream_socket_recvfrom')) {
         $out['error_code'] = 'net_disabled'; $out['error_message'] = 'UDP socket functions are disabled'; return $out;
     }
     $errno = 0; $errstr = '';
+    if (function_exists('error_clear_last')) @error_clear_last();
     $fp = @stream_socket_client('udp://' . recon_stream_target($host, $port), $errno, $errstr, max(0.1, $timeout_ms / 1000.0));
     if ($fp === false) {
-        $out['error_code'] = ($errno === 111 || $errno === 61) ? 'port_unreachable' : 'udp_error';
-        $out['error_message'] = $errstr !== '' ? $errstr : 'UDP socket creation failed';
+        $last = error_get_last();
+        $lastMsg = (is_array($last) && isset($last['message'])) ? (string) $last['message'] : '';
+        $cls = recon_udp_classify_error('connect', $errno, $errstr, $lastMsg, 0, '', 'UDP socket creation failed');
+        $out['error_code'] = $cls[0];
+        $out['error_message'] = $cls[1];
         return $out;
     }
     stream_set_blocking($fp, false);
+    if (function_exists('error_clear_last')) @error_clear_last();
     $w = function_exists('stream_socket_sendto') ? @stream_socket_sendto($fp, $payload) : @fwrite($fp, $payload);
     if ($w === false) {
+        $last = error_get_last();
+        $lastMsg = (is_array($last) && isset($last['message'])) ? (string) $last['message'] : '';
+        $se = recon_udp_socket_err($fp, true);
         @fclose($fp);
-        $out['error_code'] = 'udp_error'; $out['error_message'] = 'UDP send failed'; return $out;
+        $cls = recon_udp_classify_error('send', 0, '', $lastMsg, $se[0], $se[1], 'UDP send failed');
+        $out['error_code'] = $cls[0]; $out['error_message'] = $cls[1]; return $out;
     }
     if (!$expect_response) {
         @fclose($fp);
@@ -175,25 +236,50 @@ function recon_udp_exchange($host, $port, $payload, $timeout_ms, $expect_respons
         $rem = $deadline - recon_now_ms();
         if ($rem <= 0) break;
         $r = array($fp); $warr = null; $e = null;
+        if (function_exists('error_clear_last')) @error_clear_last();
         $n = @stream_select($r, $warr, $e, intval($rem / 1000), ($rem % 1000) * 1000);
         if ($n === false) {
+            $last = error_get_last();
+            $lastMsg = (is_array($last) && isset($last['message'])) ? (string) $last['message'] : '';
+            $se = recon_udp_socket_err($fp, true);
             @fclose($fp);
-            $out['error_code'] = 'udp_error'; $out['error_message'] = 'UDP select failed'; return $out;
+            $cls = recon_udp_classify_error('select', 0, '', $lastMsg, $se[0], $se[1], 'UDP select failed');
+            $out['error_code'] = $cls[0]; $out['error_message'] = $cls[1]; return $out;
         }
         if ($n === 0) break;
+        $soBefore = recon_udp_socket_err($fp, true);
+        if ($soBefore[0] > 0) {
+            @fclose($fp);
+            $cls = recon_udp_classify_error('receive', 0, '', '', $soBefore[0], $soBefore[1], 'UDP receive failed');
+            $out['error_code'] = $cls[0]; $out['error_message'] = $cls[1]; return $out;
+        }
+        if (function_exists('error_clear_last')) @error_clear_last();
         $chunk = @stream_socket_recvfrom($fp, 65536, 0, $peer);
         if ($chunk === false) {
+            $last = error_get_last();
+            $lastMsg = (is_array($last) && isset($last['message'])) ? (string) $last['message'] : '';
+            $se = recon_udp_socket_err($fp, false);
             $meta = @stream_get_meta_data($fp);
             @fclose($fp);
+            if ($lastMsg !== '' || $se[0] > 0) {
+                $cls = recon_udp_classify_error('receive', 0, '', $lastMsg, $se[0], $se[1], 'UDP receive failed');
+                $out['error_code'] = $cls[0]; $out['error_message'] = $cls[1]; return $out;
+            }
+            if (is_array($meta) && !empty($meta['timed_out'])) {
+                $out['status'] = 'no_response';
+                $out['error_code'] = 'timeout';
+                $out['error_message'] = 'no UDP response received before timeout';
+                return $out;
+            }
             $out['error_code'] = 'udp_error';
-            $out['error_message'] = (is_array($meta) && !empty($meta['timed_out'])) ? 'no UDP response within timeout' : 'UDP receive failed';
+            $out['error_message'] = 'UDP receive failed';
             return $out;
         }
         $data = $chunk;
         break;
     }
     @fclose($fp);
-    if ($data === '' && $peer === '') {
+    if ($data === '' && ($peer === '' || $peer === null)) {
         $out['status'] = 'no_response';
         $out['error_code'] = 'timeout';
         $out['error_message'] = 'no UDP response received before timeout';
@@ -201,7 +287,7 @@ function recon_udp_exchange($host, $port, $payload, $timeout_ms, $expect_respons
     }
     $out['status'] = 'responded';
     $out['data'] = $data;
-    $out['source'] = $peer;
+    $out['source'] = is_string($peer) ? $peer : '';
     return $out;
 }
 
@@ -1154,7 +1240,10 @@ function recon_handle_netbios_probe($args) {
     } elseif ($u['error_code'] === 'net_disabled') {
         return array('ok' => false, 'error_code' => 'net_disabled', 'error_message' => $u['error_message']);
     } else {
-        $result['status'] = 'error'; $result['error_code'] = 'netbios_error'; $result['error_message'] = $u['error_message'];
+        $uCode = isset($u['error_code']) ? $u['error_code'] : '';
+        $result['status'] = 'error';
+        $result['error_code'] = ($uCode === 'port_unreachable' || $uCode === 'resolve_failed') ? $uCode : 'netbios_error';
+        $result['error_message'] = $u['error_message'];
     }
     $result['duration_ms'] = recon_now_ms() - $t0;
     return array('ok' => true, 'result' => $result);
@@ -1381,14 +1470,16 @@ function recon_handle_ms17_probe($args) {
     $host = trim(recon_arg_str($args, 'h', ''));
     $port = recon_arg_int($args, 'p', 445);
     $timeout = max(200, min(15000, recon_arg_int($args, 't', 4000)));
-    $result = array('action' => 'ms17_probe', 'host' => $host, 'port' => $port, 'status' => 'error', 'vulnerable' => false,
-        'access_denied' => false, 'nt_status' => 0, 'smb1_negotiated' => false, 'session_setup' => false,
+    $result = array('action' => 'ms17_probe', 'host' => $host, 'port' => $port, 'status' => 'error',
+        'access_denied' => false, 'smb1_negotiated' => false, 'session_setup' => false,
         'tree_connect' => false, 'pipe_probe_sent' => false, 'frames' => array(), 'evidence' => array(), 'duration_ms' => 0);
+    $hasNtStatus = false;
     $conn = recon_connect_tcp($host, $port, $timeout);
     if (!$conn[0]) {
         if ($conn[1] === 'net_disabled') return array('ok' => false, 'error_code' => 'net_disabled', 'error_message' => $conn[2]);
-        $result['status'] = $conn[1] === 'refused' ? 'refused' : ($conn[1] === 'timeout' ? 'timeout' : 'error');
-        $result['error_code'] = $conn[1] === 'refused' ? 'connection_refused' : ($conn[1] === 'timeout' ? 'timeout' : 'smb_error');
+        $failure = recon_tcp_connect_failure($conn[1], $conn[2]);
+        $result['status'] = ($failure[0] === 'refused' || $failure[0] === 'timeout') ? $failure[0] : 'error';
+        $result['error_code'] = ($failure[1] === 'connection_refused' || $failure[1] === 'timeout' || $failure[1] === 'resolve_failed') ? $failure[1] : 'smb_error';
         $result['error_message'] = $conn[2];
         $result['duration_ms'] = recon_now_ms() - $t0;
         return array('ok' => true, 'result' => $result);
@@ -1396,7 +1487,13 @@ function recon_handle_ms17_probe($args) {
     $fp = $conn[0];
     $deadline = recon_now_ms() + $timeout;
     $uid = 0; $tid = 0; $mid = 1;
-    $sendRecv = function ($request, $step) use ($fp, $deadline, &$result) {
+    $setNtStatus = function ($st) use (&$result, &$hasNtStatus) {
+        $hasNtStatus = true;
+        $result['nt_status'] = $st;
+        $result['nt_status_hex'] = sprintf('0x%08x', $st);
+        $result['nt_status_name'] = recon_nt_status_name($st);
+    };
+    $sendRecv = function ($request, $step) use ($fp, $deadline, &$result, $setNtStatus) {
         $written = 0;
         while ($written < strlen($request)) {
             if (recon_now_ms() >= $deadline) return array(false, 'timeout', 'write timed out');
@@ -1412,14 +1509,23 @@ function recon_handle_ms17_probe($args) {
         }
         $status = recon_smb1_status($frame);
         if ($status === null) $status = 0xffffffff;
+        $setNtStatus($status);
         $entry = array('step' => $step, 'request_hex' => bin2hex($request), 'response_hex' => bin2hex($frame), 'status' => $status,
             'status_hex' => sprintf('0x%08x', $status), 'detail' => recon_nt_status_name($status));
         $result['frames'][] = $entry;
         return array(true, $frame, '');
     };
-    $finish = function ($status, $code, $msg) use ($fp, &$result, $t0) {
+    $finish = function ($status, $code, $msg) use ($fp, &$result, &$hasNtStatus, $t0) {
         @fclose($fp);
         $result['status'] = $status;
+        if ($hasNtStatus && $status !== 'refused' && $status !== 'timeout' && $status !== 'error') {
+            if (!array_key_exists('vulnerable', $result)) $result['vulnerable'] = ($status === 'vulnerable');
+        } else {
+            unset($result['vulnerable']);
+        }
+        if (!$hasNtStatus) {
+            unset($result['nt_status'], $result['nt_status_hex'], $result['nt_status_name'], $result['vulnerable']);
+        }
         if ($code !== '') $result['error_code'] = $code;
         if ($msg !== '') { $result['error_message'] = $msg; $result['evidence'][] = 'transport error: ' . $msg; }
         $result['duration_ms'] = recon_now_ms() - $t0;
@@ -1437,9 +1543,8 @@ function recon_handle_ms17_probe($args) {
     if ($negStatus !== 0 || $negParsed === null) {
         $disabled = ($negStatus === 0xc00000bb) || (substr($negFrame, 4, 4) !== "\xffSMB");
         $result['status'] = $disabled ? 'smb1_disabled' : 'inconclusive';
-        $result['nt_status'] = $negStatus;
-        $result['nt_status_hex'] = sprintf('0x%08x', $negStatus);
-        $result['nt_status_name'] = recon_nt_status_name($negStatus);
+        $result['vulnerable'] = false;
+        $setNtStatus($negStatus);
         $result['evidence'][] = 'SMB1 negotiate failed: ' . $result['nt_status_name'];
         if ($disabled) $result['evidence'][] = 'SMB1 dialect negotiation unavailable or rejected';
         return $finish($result['status'], '', '');
@@ -1455,7 +1560,8 @@ function recon_handle_ms17_probe($args) {
     $uid = recon_smb1_uid($ss1Resp);
     $type2Flags = recon_ntlm_type2_flags(recon_smb1_security_blob($ss1Resp));
     if ($type2Flags === null || ($ss1Status !== 0 && $ss1Status !== 0xc0000016)) {
-        $result['nt_status'] = $ss1Status; $result['nt_status_hex'] = sprintf('0x%08x', $ss1Status); $result['nt_status_name'] = recon_nt_status_name($ss1Status);
+        $result['vulnerable'] = false;
+        $setNtStatus($ss1Status);
         $result['evidence'][] = 'NTLMSSP challenge unavailable or session setup rejected: ' . $result['nt_status_name'];
         return $finish('inconclusive', '', '');
     }
@@ -1468,8 +1574,9 @@ function recon_handle_ms17_probe($args) {
     $newUid = recon_smb1_uid($ss2Resp);
     if ($newUid !== 0) $uid = $newUid;
     if ($ss2Status !== 0) {
+        $result['vulnerable'] = false;
         $result['access_denied'] = ($ss2Status === 0xc0000022);
-        $result['nt_status'] = $ss2Status; $result['nt_status_hex'] = sprintf('0x%08x', $ss2Status); $result['nt_status_name'] = recon_nt_status_name($ss2Status);
+        $setNtStatus($ss2Status);
         $result['evidence'][] = 'anonymous NTLMSSP session setup failed: ' . $result['nt_status_name'];
         return $finish('inconclusive', '', '');
     }
@@ -1483,8 +1590,9 @@ function recon_handle_ms17_probe($args) {
     if ($tcStatus === null) $tcStatus = 0xffffffff;
     $tid = recon_smb1_tid($tcResp);
     if ($tcStatus !== 0) {
+        $result['vulnerable'] = false;
         $result['access_denied'] = ($tcStatus === 0xc0000022);
-        $result['nt_status'] = $tcStatus; $result['nt_status_hex'] = sprintf('0x%08x', $tcStatus); $result['nt_status_name'] = recon_nt_status_name($tcStatus);
+        $setNtStatus($tcStatus);
         $result['evidence'][] = 'IPC$ tree connect failed: ' . $result['nt_status_name'];
         return $finish('inconclusive', '', '');
     }
@@ -1502,19 +1610,22 @@ function recon_handle_ms17_probe($args) {
     if ($peekStatus === null) $peekStatus = 0xffffffff;
     $result['request_hex'] = bin2hex($peekReq);
     $result['response_hex'] = bin2hex($peekResp);
-    $result['nt_status'] = $peekStatus; $result['nt_status_hex'] = sprintf('0x%08x', $peekStatus); $result['nt_status_name'] = recon_nt_status_name($peekStatus);
+    $setNtStatus($peekStatus);
     if ($peekStatus === 0xc0000205) {
         $result['vulnerable'] = true;
         $result['evidence'][] = 'PeekNamedPipe transaction returned STATUS_INSUFF_SERVER_RESOURCES (MS17-010 vulnerable response)';
         return $finish('vulnerable', '', '');
     } elseif ($peekStatus === 0xc0000022) {
+        $result['vulnerable'] = false;
         $result['access_denied'] = true;
         $result['evidence'][] = 'PeekNamedPipe transaction returned STATUS_ACCESS_DENIED (MS17-010 patched response)';
         return $finish('patched', '', '');
     } elseif ($peekStatus === 0xc0000008) {
+        $result['vulnerable'] = false;
         $result['evidence'][] = 'PeekNamedPipe transaction returned STATUS_INVALID_HANDLE (MS17-010 patched response)';
         return $finish('patched', '', '');
     }
+    $result['vulnerable'] = false;
     $result['evidence'][] = 'PeekNamedPipe transaction returned ' . $result['nt_status_name'] . '; classification inconclusive';
     return $finish('inconclusive', '', '');
 }

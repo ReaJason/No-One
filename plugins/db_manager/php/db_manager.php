@@ -814,12 +814,20 @@ return function ($action, $args) {
         $t0, $capabilities, $sessionInfo, $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8, $encodeBinaryCell,
         $mapKindByTypeName, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError, $database, $appendBatchResult
     ) {
-        if ($backend === 'pdo_sqlite' && ($database === '' || $database === ':memory:')) {
-            if ($database === '') {
+        $pdoDsn = $buildPdoDsn();
+        if ($backend === 'pdo_sqlite') {
+            $sqliteTarget = trim($database);
+            if ($sqliteTarget === '' && stripos($pdoDsn, 'sqlite:') === 0) {
+                $sqliteTarget = trim(substr($pdoDsn, 7));
+            }
+            if ($sqliteTarget === '') {
                 return $packError('invalid_argument', 'sqlite database path is required');
             }
+            $sqliteLower = strtolower($sqliteTarget);
+            if ($sqliteLower === ':memory:' || strpos($sqliteLower, 'file::memory:') === 0) {
+                return $packError('capability_unsupported', ':memory: is not supported in stateless PHP mode; specify a persistent file path');
+            }
         }
-        $pdoDsn = $buildPdoDsn();
         $opts = array(
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_TIMEOUT => max(1, (int) ceil($connectTimeoutMs / 1000)),
@@ -1279,8 +1287,13 @@ return function ($action, $args) {
         $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8, $encodeBinaryCell, $enforceBudgetOnRows,
         $checkAffBounds, $packResult, $packError, $classifyError, $appendBatchResult
     ) {
-        if ($database === '') {
+        $sqliteTarget = trim($database);
+        if ($sqliteTarget === '') {
             return $packError('invalid_argument', 'sqlite database path is required');
+        }
+        $sqliteLower = strtolower($sqliteTarget);
+        if ($sqliteLower === ':memory:' || strpos($sqliteLower, 'file::memory:') === 0) {
+            return $packError('capability_unsupported', ':memory: is not supported in stateless PHP mode; specify a persistent file path');
         }
         $flags = $readOnly ? SQLITE3_OPEN_READONLY : (SQLITE3_OPEN_READWRITE | SQLITE3_OPEN_CREATE);
         $db = new SQLite3($database, $flags);

@@ -1614,7 +1614,7 @@ public sealed class NoOneConnector
     {
 #if NET8_MODERN
         AssemblyLoadContext ctx = alc as AssemblyLoadContext;
-        if (ctx != null) try { ctx.Unload(); } catch { }
+        if (ctx != null && ctx.IsCollectible) try { ctx.Unload(); } catch { }
 #else
         if (alc != null && AlcUnload != null) try { AlcUnload.Invoke(alc, null); } catch { }
 #endif

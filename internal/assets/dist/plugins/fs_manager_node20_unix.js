@@ -197,7 +197,6 @@ function handleList(args, allowedRoots) {
 
   const resolved = resolveRealOrParent(rawPath);
   if (!isWithinAllowedRoots(resolved, allowedRoots)) return errOut('permission_denied', 'path outside allowed_roots');
-  if (path.parse(resolved).root === resolved) return errOut('invalid_argument', 'cannot modify attributes of filesystem root');
   let st;
   try { st = fs.statSync(resolved); } catch (e) { return mapFsErr(e); }
   if (!st.isDirectory()) return errOut('not_a_directory', 'path is not a directory');
@@ -868,6 +867,7 @@ function handleSetattr(args, allowedRoots) {
   if (isDanglingSymlink(rawPath)) return errOut('permission_denied', 'refusing unresolved symlink');
   const resolved = resolveRealOrParent(rawPath);
   if (!isWithinAllowedRoots(resolved, allowedRoots)) return errOut('permission_denied', 'path outside allowed_roots');
+  if (isRootPath(resolved)) return errOut('invalid_argument', 'cannot modify attributes of filesystem root');
   let st;
   try { st = fs.statSync(resolved); } catch (e) { return mapFsErr(e); }
   try {

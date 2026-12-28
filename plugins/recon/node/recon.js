@@ -767,7 +767,7 @@ async function udpExchangeCore(host, port, payload, timeoutMs, maxBytes, expectR
   } catch (err) {
     const code = err && err.code ? String(err.code) : '';
     out.status = 'error';
-    out.error_code = code === 'ECONNREFUSED' ? 'port_unreachable' : 'udp_error';
+    out.error_code = (code === 'ECONNREFUSED' || code === 'ECONNRESET') ? 'port_unreachable' : 'udp_error';
     out.error_message = err && err.message ? err.message : String(err);
   } finally {
     try { socket.close(); } catch (_) {}
@@ -1123,8 +1123,9 @@ async function handleNetBIOSProbe(args) {
       if (result.mac_address) result.evidence.push(`mac_address=${result.mac_address}`);
     }
   } catch (err) {
+    const code = err && err.code ? String(err.code) : '';
     result.status = 'error';
-    result.error_code = 'netbios_error';
+    result.error_code = (code === 'ECONNREFUSED' || code === 'ECONNRESET') ? 'port_unreachable' : 'netbios_error';
     result.error_message = err && err.message ? err.message : String(err);
   } finally {
     try { socket.close(); } catch (_) {}
@@ -1461,9 +1462,16 @@ async function handleMS17Probe(args) {
   const port = argInt(args, 'p', 445);
   const timeoutMs = Math.max(200, Math.min(15000, argInt(args, 't', 4000)));
   const result = {
-    action: 'ms17_probe', host, port, status: 'error', vulnerable: false, access_denied: false,
-    nt_status: 0, smb1_negotiated: false, session_setup: false, tree_connect: false,
+    action: 'ms17_probe', host, port, status: 'error', access_denied: false,
+    smb1_negotiated: false, session_setup: false, tree_connect: false,
     pipe_probe_sent: false, frames: [], evidence: [], duration_ms: 0,
+  };
+  let hasNtStatus = false;
+  const setNtStatus = (st) => {
+    hasNtStatus = true;
+    result.nt_status = st;
+    result.nt_status_hex = `0x${(st >>> 0).toString(16).padStart(8, '0')}`;
+    result.nt_status_name = ntStatusName(st);
   };
   let conn = null;
   let sock = null;
@@ -1482,15 +1490,14 @@ async function handleMS17Probe(args) {
     const negStatus = smb1StatusFromFrame(negResp) ?? 0xffffffff;
     const negPayload = negResp.slice(4);
     const negParsed = parseSMB1Negotiate(negPayload);
+    setNtStatus(negStatus);
     result.frames.push({ step: 'negotiate', request_hex: hex(negReq), response_hex: hex(negResp), status: negStatus, status_hex: `0x${negStatus.toString(16).padStart(8, '0')}`, detail: ntStatusName(negStatus) });
     result.request_hex = hex(negReq);
     result.response_hex = hex(negResp);
     if (negStatus !== 0 || !negParsed) {
       const disabled = (negStatus >>> 0) === 0xc00000bb || negResp.slice(4, 8).toString('binary') !== '\xffSMB';
       result.status = disabled ? 'smb1_disabled' : 'inconclusive';
-      result.nt_status = negStatus;
-      result.nt_status_hex = `0x${(negStatus >>> 0).toString(16).padStart(8, '0')}`;
-      result.nt_status_name = ntStatusName(negStatus);
+      result.vulnerable = false;
       result.evidence.push(`SMB1 negotiate failed: ${result.nt_status_name}`);
       if (disabled) result.evidence.push('SMB1 dialect negotiation unavailable or rejected');
       result.duration_ms = Date.now() - t0;
@@ -1503,15 +1510,14 @@ async function handleMS17Probe(args) {
     sock.write(ss1Req);
     const ss1Resp = await readNetbiosFrame(conn, remaining());
     const ss1Status = smb1StatusFromFrame(ss1Resp) ?? 0xffffffff;
+    setNtStatus(ss1Status);
     result.frames.push({ step: 'session_setup_negotiate', request_hex: hex(ss1Req), response_hex: hex(ss1Resp), status: ss1Status, status_hex: `0x${(ss1Status >>> 0).toString(16).padStart(8, '0')}`, detail: ntStatusName(ss1Status) });
     uid = smb1Uid(ss1Resp);
     const blob2 = smb1SecurityBlob(ss1Resp);
     const type2 = extractNTLMType2(blob2);
     if (!type2 || ((ss1Status >>> 0) !== 0 && (ss1Status >>> 0) !== 0xc0000016)) {
       result.status = 'inconclusive';
-      result.nt_status = ss1Status;
-      result.nt_status_hex = `0x${(ss1Status >>> 0).toString(16).padStart(8, '0')}`;
-      result.nt_status_name = ntStatusName(ss1Status);
+      result.vulnerable = false;
       result.evidence.push(`NTLMSSP challenge unavailable or session setup rejected: ${result.nt_status_name}`);
       result.duration_ms = Date.now() - t0;
       return { ok: true, result };
@@ -1521,14 +1527,13 @@ async function handleMS17Probe(args) {
     sock.write(ss2Req);
     const ss2Resp = await readNetbiosFrame(conn, remaining());
     const ss2Status = smb1StatusFromFrame(ss2Resp) ?? 0xffffffff;
+    setNtStatus(ss2Status);
     result.frames.push({ step: 'session_setup_authenticate', request_hex: hex(ss2Req), response_hex: hex(ss2Resp), status: ss2Status, status_hex: `0x${(ss2Status >>> 0).toString(16).padStart(8, '0')}`, detail: ntStatusName(ss2Status) });
     uid = smb1Uid(ss2Resp) || uid;
     if ((ss2Status >>> 0) !== 0) {
       result.status = 'inconclusive';
+      result.vulnerable = false;
       result.access_denied = (ss2Status >>> 0) === 0xc0000022;
-      result.nt_status = ss2Status;
-      result.nt_status_hex = `0x${(ss2Status >>> 0).toString(16).padStart(8, '0')}`;
-      result.nt_status_name = ntStatusName(ss2Status);
       result.evidence.push(`anonymous NTLMSSP session setup failed: ${result.nt_status_name}`);
       result.duration_ms = Date.now() - t0;
       return { ok: true, result };
@@ -1539,14 +1544,13 @@ async function handleMS17Probe(args) {
     sock.write(tcReq);
     const tcResp = await readNetbiosFrame(conn, remaining());
     const tcStatus = smb1StatusFromFrame(tcResp) ?? 0xffffffff;
+    setNtStatus(tcStatus);
     result.frames.push({ step: 'tree_connect_ipc', request_hex: hex(tcReq), response_hex: hex(tcResp), status: tcStatus, status_hex: `0x${(tcStatus >>> 0).toString(16).padStart(8, '0')}`, detail: ntStatusName(tcStatus) });
     tid = smb1Tid(tcResp);
     if ((tcStatus >>> 0) !== 0) {
       result.status = 'inconclusive';
+      result.vulnerable = false;
       result.access_denied = (tcStatus >>> 0) === 0xc0000022;
-      result.nt_status = tcStatus;
-      result.nt_status_hex = `0x${(tcStatus >>> 0).toString(16).padStart(8, '0')}`;
-      result.nt_status_name = ntStatusName(tcStatus);
       result.evidence.push(`IPC$ tree connect failed: ${result.nt_status_name}`);
       result.duration_ms = Date.now() - t0;
       return { ok: true, result };
@@ -1558,29 +1562,32 @@ async function handleMS17Probe(args) {
     result.pipe_probe_sent = true;
     const peekResp = await readNetbiosFrame(conn, remaining());
     const peekStatus = smb1StatusFromFrame(peekResp) ?? 0xffffffff;
+    setNtStatus(peekStatus);
     result.frames.push({ step: 'peek_named_pipe', request_hex: hex(peekReq), response_hex: hex(peekResp), status: peekStatus, status_hex: `0x${(peekStatus >>> 0).toString(16).padStart(8, '0')}`, detail: ntStatusName(peekStatus) });
     result.request_hex = hex(peekReq);
     result.response_hex = hex(peekResp);
-    result.nt_status = peekStatus;
-    result.nt_status_hex = `0x${(peekStatus >>> 0).toString(16).padStart(8, '0')}`;
-    result.nt_status_name = ntStatusName(peekStatus);
     if ((peekStatus >>> 0) === 0xc0000205) {
       result.status = 'vulnerable';
       result.vulnerable = true;
       result.evidence.push('PeekNamedPipe transaction returned STATUS_INSUFF_SERVER_RESOURCES (MS17-010 vulnerable response)');
     } else if ((peekStatus >>> 0) === 0xc0000022) {
       result.status = 'patched';
+      result.vulnerable = false;
       result.access_denied = true;
       result.evidence.push('PeekNamedPipe transaction returned STATUS_ACCESS_DENIED (MS17-010 patched response)');
     } else if ((peekStatus >>> 0) === 0xc0000008) {
       result.status = 'patched';
+      result.vulnerable = false;
       result.evidence.push('PeekNamedPipe transaction returned STATUS_INVALID_HANDLE (MS17-010 patched response)');
     } else {
       result.status = 'inconclusive';
+      result.vulnerable = false;
       result.evidence.push(`PeekNamedPipe transaction returned ${result.nt_status_name}; classification inconclusive`);
     }
   } catch (err) {
     const ts = transportStatus(err);
+    const errCodeRaw = err && err.code ? String(err.code) : '';
+    const isResolve = errCodeRaw === 'ENOTFOUND' || errCodeRaw === 'EAI_AGAIN' || errCodeRaw === 'EAI_NONAME' || errCodeRaw === 'EAI_FAIL' || errCodeRaw === 'EAI_NODATA';
     if (result.smb1_negotiated && !result.pipe_probe_sent && ts === 'timeout') {
       result.status = 'timeout';
     } else if (ts === 'refused') {
@@ -1591,8 +1598,15 @@ async function handleMS17Probe(args) {
       result.status = 'error';
     } else {
       result.status = 'inconclusive';
+      if (hasNtStatus) result.vulnerable = false;
     }
-    result.error_code = ts === 'refused' ? 'connection_refused' : (ts === 'timeout' ? 'timeout' : 'smb_error');
+    if (!hasNtStatus) {
+      delete result.nt_status;
+      delete result.nt_status_hex;
+      delete result.nt_status_name;
+      delete result.vulnerable;
+    }
+    result.error_code = ts === 'refused' ? 'connection_refused' : (ts === 'timeout' ? 'timeout' : (isResolve ? 'resolve_failed' : 'smb_error'));
     result.error_message = err && err.message ? err.message : String(err);
     result.evidence.push(`transport error: ${result.error_message}`);
   } finally {

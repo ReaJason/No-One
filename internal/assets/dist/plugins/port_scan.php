@@ -456,33 +456,108 @@ return function ($action, $args) {
             $toMs = (int) max(50, min($udpTimeout, $rem * 1000));
             $timeoutSec = $toMs / 1000.0;
             $status = 'no_response'; $data = ''; $source = ''; $ec = ''; $em = '';
+            $psUdpSockErr = function ($s, $checkSoErr) {
+                $se = 0; $sm = '';
+                if (is_resource($s) && function_exists('socket_import_stream')) {
+                    $rs = @socket_import_stream($s);
+                    if ($rs !== false) {
+                        if ($checkSoErr && function_exists('socket_get_option') && defined('SOL_SOCKET') && defined('SO_ERROR')) {
+                            $opt = @socket_get_option($rs, SOL_SOCKET, SO_ERROR);
+                            if (is_int($opt) && $opt > 0) $se = $opt;
+                        }
+                        if ($se === 0 && function_exists('socket_last_error')) {
+                            $le = @socket_last_error($rs);
+                            if (is_int($le) && $le > 0) $se = $le;
+                        }
+                        if ($se > 0 && function_exists('socket_strerror')) {
+                            $sm = trim((string) @socket_strerror($se));
+                        }
+                    }
+                }
+                return array($se, $sm);
+            };
+            $psUdpClassify = function ($phase, $en, $es, $lm, $se, $sm, $fb) {
+                $eff = ($en > 0) ? $en : $se;
+                $parts = array();
+                foreach (array($es, $sm, $lm) as $p) {
+                    $t = trim((string) $p);
+                    if ($t !== '' && !in_array($t, $parts, true)) $parts[] = $t;
+                }
+                $comb = count($parts) > 0 ? implode('; ', $parts) : $fb;
+                $low = strtolower($comb);
+                $code = 'udp_error';
+                if (in_array($eff, array(111, 61, 10061, 104, 54, 10054), true)
+                    || strpos($low, 'connection refused') !== false
+                    || strpos($low, 'connection reset') !== false
+                    || strpos($low, 'port unreachable') !== false) {
+                    $code = 'port_unreachable';
+                } elseif (in_array($eff, array(13, 1, 10013), true)
+                    || strpos($low, 'permission denied') !== false
+                    || strpos($low, 'operation not permitted') !== false) {
+                    $code = 'net_disabled';
+                }
+                $pref = 'UDP ' . $phase . ' failed';
+                if ($eff > 0) $pref .= ' (errno=' . $eff . ')';
+                return array($code, $comb !== '' ? ($pref . ': ' . $comb) : $pref);
+            };
             $sock = false; $errno = 0; $errstr = '';
             if ($canCall('stream_socket_client')) {
+                if (function_exists('error_clear_last')) @error_clear_last();
                 $sock = @stream_socket_client('udp://' . $host . ':' . $up, $errno, $errstr, $timeoutSec);
             }
             if ($sock === false) {
-                $status = 'error'; $ec = 'udp_error'; $em = $errstr !== '' ? $errstr : 'UDP socket creation failed';
+                $last = error_get_last();
+                $lm = (is_array($last) && isset($last['message'])) ? (string) $last['message'] : '';
+                $cls = $psUdpClassify('connect', $errno, $errstr, $lm, 0, '', 'UDP socket creation failed');
+                $status = 'error'; $ec = $cls[0]; $em = $cls[1];
             } else {
                 @stream_set_blocking($sock, false);
+                if (function_exists('error_clear_last')) @error_clear_last();
                 $sent = function_exists('stream_socket_sendto') ? @stream_socket_sendto($sock, $udpPayload) : @fwrite($sock, $udpPayload);
                 if ($sent === false) {
-                    $status = 'error'; $ec = 'udp_error'; $em = 'UDP send failed';
+                    $last = error_get_last();
+                    $lm = (is_array($last) && isset($last['message'])) ? (string) $last['message'] : '';
+                    $se = $psUdpSockErr($sock, true);
+                    $cls = $psUdpClassify('send', 0, '', $lm, $se[0], $se[1], 'UDP send failed');
+                    $status = 'error'; $ec = $cls[0]; $em = $cls[1];
                 } else {
                     $r = array($sock); $w = null; $e = null;
                     $secI = (int) floor($timeoutSec);
                     $usecI = (int) (($timeoutSec - $secI) * 1000000);
+                    if (function_exists('error_clear_last')) @error_clear_last();
                     $sel = @stream_select($r, $w, $e, $secI, $usecI);
-                    if ($sel === false) { $status = 'error'; $ec = 'udp_error'; $em = 'UDP select failed'; }
-                    elseif ($sel === 0) { $status = 'no_response'; $ec = 'timeout'; $em = 'no UDP response received before timeout'; }
-                    else {
-                        $peer = '';
-                        $data = @stream_socket_recvfrom($sock, 65536, 0, $peer);
-                        if ($data === false || $data === '') {
-                            $status = 'no_response'; $ec = 'timeout'; $em = 'no UDP response received before timeout';
+                    if ($sel === false) {
+                        $last = error_get_last();
+                        $lm = (is_array($last) && isset($last['message'])) ? (string) $last['message'] : '';
+                        $se = $psUdpSockErr($sock, true);
+                        $cls = $psUdpClassify('select', 0, '', $lm, $se[0], $se[1], 'UDP select failed');
+                        $status = 'error'; $ec = $cls[0]; $em = $cls[1];
+                    } elseif ($sel === 0) {
+                        $status = 'no_response'; $ec = 'timeout'; $em = 'no UDP response received before timeout';
+                    } else {
+                        $soBefore = $psUdpSockErr($sock, true);
+                        if ($soBefore[0] > 0) {
+                            $cls = $psUdpClassify('receive', 0, '', '', $soBefore[0], $soBefore[1], 'UDP receive failed');
+                            $status = 'error'; $ec = $cls[0]; $em = $cls[1];
                         } else {
-                            $status = 'responded'; $source = is_string($peer) ? $peer : '';
-                            if (strlen($data) > $udpMaxBytes) $data = substr($data, 0, $udpMaxBytes);
-                            $respondedUdp[] = $up;
+                            $peer = '';
+                            if (function_exists('error_clear_last')) @error_clear_last();
+                            $data = @stream_socket_recvfrom($sock, 65536, 0, $peer);
+                            if ($data === false || ($data === '' && ($peer === '' || $peer === null))) {
+                                $last = error_get_last();
+                                $lm = (is_array($last) && isset($last['message'])) ? (string) $last['message'] : '';
+                                $se = $psUdpSockErr($sock, false);
+                                if ($lm !== '' || $se[0] > 0) {
+                                    $cls = $psUdpClassify('receive', 0, '', $lm, $se[0], $se[1], 'UDP receive failed');
+                                    $status = 'error'; $ec = $cls[0]; $em = $cls[1];
+                                } else {
+                                    $status = 'no_response'; $ec = 'timeout'; $em = 'no UDP response received before timeout';
+                                }
+                            } else {
+                                $status = 'responded'; $source = is_string($peer) ? $peer : '';
+                                if (strlen($data) > $udpMaxBytes) $data = substr($data, 0, $udpMaxBytes);
+                                $respondedUdp[] = $up;
+                            }
                         }
                     }
                 }

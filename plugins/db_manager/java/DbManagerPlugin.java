@@ -1834,6 +1834,7 @@ public final class DbManagerPlugin extends ClassLoader implements Runnable {
         if (explicitDriver.length() == 0) {
             explicitDriver = argStr(c, "backend", "").trim();
         }
+        boolean driverExplicit = argBool(c, "driver_explicit", true);
         List rawLibs = argStringList(c, "libs");
         List jarFiles = collectJarFiles(rawLibs);
         int jvmMajor = getJvmClassMajor();
@@ -2086,6 +2087,13 @@ public final class DbManagerPlugin extends ClassLoader implements Runnable {
                 String msg = String.valueOf(dmt.getMessage());
                 if (msg.indexOf("No suitable driver") >= 0) {
                     if (loadFailure != null) {
+                        if (!driverExplicit && rawLibs.isEmpty() && memJarRecs.isEmpty() && (loadFailure instanceof ClassNotFoundException)) {
+                            emitError(out, nativeTypes, "driver_missing",
+                                "JDBC driver class not found on target JVM: " + explicitDriver
+                                    + " (engine=" + engine + "); upload the driver JAR or specify the driver JAR path",
+                                null, null);
+                            return null;
+                        }
                         emitError(out, nativeTypes, "driver_load_failed",
                             "failed to load driver " + explicitDriver + ": " + formatThrowable(loadFailure), null, null);
                         return null;
@@ -2106,7 +2114,14 @@ public final class DbManagerPlugin extends ClassLoader implements Runnable {
                 emitError(out, nativeTypes, mapThrowableCode(connectFailure, true), formatThrowable(connectFailure),
                     extractSqlState(connectFailure), extractVendorCode(connectFailure));
             } else if (loadFailure != null) {
-                emitError(out, nativeTypes, "driver_load_failed", formatThrowable(loadFailure), null, null);
+                if (!driverExplicit && rawLibs.isEmpty() && memJarRecs.isEmpty() && (loadFailure instanceof ClassNotFoundException)) {
+                    emitError(out, nativeTypes, "driver_missing",
+                        "JDBC driver class not found on target JVM: " + explicitDriver
+                            + " (engine=" + engine + "); upload the driver JAR or specify the driver JAR path",
+                        null, null);
+                } else {
+                    emitError(out, nativeTypes, "driver_load_failed", formatThrowable(loadFailure), null, null);
+                }
             } else {
                 emitError(out, nativeTypes, "driver_missing", "no suitable JDBC driver accepted URL: " + url, null, null);
             }

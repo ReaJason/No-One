@@ -188,9 +188,6 @@ function handleList(args, allowedRoots) {
   if (!isWithinAllowedRoots(resolved, allowedRoots)) {
     return errOut('permission_denied', 'path outside allowed_roots');
   }
-  if (path.parse(resolved).root === resolved) {
-    return errOut('invalid_argument', 'cannot modify attributes of filesystem root');
-  }
   let st;
   try {
     st = fs.statSync(resolved);
@@ -1257,6 +1254,9 @@ function handleSetattr(args, allowedRoots) {
   const resolved = resolveRealOrParent(rawPath);
   if (!isWithinAllowedRoots(resolved, allowedRoots)) {
     return errOut('permission_denied', 'path outside allowed_roots');
+  }
+  if (isRootPath(resolved)) {
+    return errOut('invalid_argument', 'cannot modify attributes of filesystem root');
   }
   let st;
   try {

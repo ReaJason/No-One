@@ -14,7 +14,7 @@ using System.Text;
 
 /// <summary>
 /// NoOne Database Manager Plugin (db.manager v1.0.0) for .NET 8+ Core.
-/// Zero external NuGet dependencies; uses collectible AssemblyLoadContext for dynamic ADO.NET providers.
+/// Zero external NuGet dependencies; uses non-collectible AssemblyLoadContext for dynamic ADO.NET providers.
 /// </summary>
 public sealed class NoOnePlugin
 {
@@ -45,7 +45,7 @@ public sealed class NoOnePlugin
         private readonly Dictionary<string, Assembly> _loaded = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
 
         public ProviderLoadContext(string name, List<string> dllFiles, List<string> rawLibs)
-            : base(name, isCollectible: true)
+            : base(name, isCollectible: false)
         {
             HashSet<string> dirSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string dll in dllFiles)
@@ -89,8 +89,36 @@ public sealed class NoOnePlugin
             return asm;
         }
 
+        public IEnumerable<Assembly> LoadedAssembliesSnapshot()
+        {
+            lock (_loaded)
+            {
+                return new List<Assembly>(_loaded.Values);
+            }
+        }
+
         protected override Assembly Load(AssemblyName assemblyName)
         {
+            string simpleName = assemblyName?.Name;
+            if (string.IsNullOrEmpty(simpleName)) return null;
+
+            foreach (Assembly loaded in AssemblyLoadContext.Default.Assemblies)
+            {
+                try
+                {
+                    if (string.Equals(loaded.GetName().Name, simpleName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return loaded;
+                    }
+                }
+                catch { }
+            }
+
+            if (IsSharedFrameworkAssembly(simpleName))
+            {
+                return null;
+            }
+
             foreach (AssemblyDependencyResolver resolver in _resolvers)
             {
                 try
@@ -100,13 +128,40 @@ public sealed class NoOnePlugin
                 }
                 catch { }
             }
-            string fileName = assemblyName.Name + ".dll";
+            string fileName = simpleName + ".dll";
             foreach (string dir in _searchDirs)
             {
                 string candidate = Path.Combine(dir, fileName);
                 if (File.Exists(candidate)) return LoadAssemblyPath(candidate);
             }
             return null;
+        }
+
+        private static bool IsSharedFrameworkAssembly(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            if (string.Equals(name, "netstandard", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "mscorlib", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            if (name.StartsWith("Microsoft.AspNetCore.", StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith("Microsoft.Extensions.", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            if (name.StartsWith("System.", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.Equals(name, "System.Data.SqlClient", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, "System.Data.SQLite", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, "System.Data.Odbc", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, "System.Data.OleDb", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+                return true;
+            }
+            return false;
         }
 
         protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)
@@ -121,17 +176,70 @@ public sealed class NoOnePlugin
                 catch { }
             }
             string[] candidates = BuildNativeCandidates(unmanagedDllName);
+            List<string> rids = BuildRidCandidates();
             foreach (string dir in _searchDirs)
             {
                 foreach (string name in candidates)
                 {
                     string direct = Path.Combine(dir, name);
                     if (File.Exists(direct)) return LoadUnmanagedDllFromPath(direct);
-                    string ridDir = Path.Combine(dir, "runtimes", RuntimeInformation.RuntimeIdentifier, "native", name);
-                    if (File.Exists(ridDir)) return LoadUnmanagedDllFromPath(ridDir);
+                    foreach (string rid in rids)
+                    {
+                        string ridDir = Path.Combine(dir, "runtimes", rid, "native", name);
+                        if (File.Exists(ridDir)) return LoadUnmanagedDllFromPath(ridDir);
+                    }
                 }
             }
             return IntPtr.Zero;
+        }
+
+        private static List<string> BuildRidCandidates()
+        {
+            List<string> rids = new List<string>();
+            string current = RuntimeInformation.RuntimeIdentifier;
+            if (!string.IsNullOrEmpty(current)) rids.Add(current);
+            string arch = RuntimeInformation.ProcessArchitecture switch
+            {
+                Architecture.Arm64 => "arm64",
+                Architecture.X64 => "x64",
+                Architecture.Arm => "arm",
+                Architecture.X86 => "x86",
+                _ => RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
+            };
+            if (OperatingSystem.IsLinux())
+            {
+                bool isMusl = !string.IsNullOrEmpty(current) &&
+                    (current.Contains("musl", StringComparison.OrdinalIgnoreCase) ||
+                     current.Contains("alpine", StringComparison.OrdinalIgnoreCase));
+                if (isMusl)
+                {
+                    AddUnique(rids, "linux-musl-" + arch);
+                    AddUnique(rids, "linux-" + arch);
+                }
+                else
+                {
+                    AddUnique(rids, "linux-" + arch);
+                    AddUnique(rids, "linux-musl-" + arch);
+                }
+                AddUnique(rids, "linux");
+                AddUnique(rids, "unix");
+            }
+            else if (OperatingSystem.IsMacOS())
+            {
+                AddUnique(rids, "osx-" + arch);
+                AddUnique(rids, "osx");
+                AddUnique(rids, "unix");
+            }
+            else if (OperatingSystem.IsWindows())
+            {
+                AddUnique(rids, "win-" + arch);
+                AddUnique(rids, "win");
+            }
+            else
+            {
+                AddUnique(rids, "unix");
+            }
+            return rids;
         }
 
         private static string[] BuildNativeCandidates(string libName)
@@ -143,13 +251,27 @@ public sealed class NoOnePlugin
             }
             else if (OperatingSystem.IsMacOS())
             {
-                if (!libName.EndsWith(".dylib", StringComparison.OrdinalIgnoreCase)) list.Add(libName + ".dylib");
-                if (!libName.StartsWith("lib", StringComparison.Ordinal)) list.Add("lib" + libName + ".dylib");
+                if (!libName.EndsWith(".dylib", StringComparison.OrdinalIgnoreCase))
+                {
+                    list.Add(libName + ".dylib");
+                    if (!libName.StartsWith("lib", StringComparison.Ordinal)) list.Add("lib" + libName + ".dylib");
+                }
+                else if (!libName.StartsWith("lib", StringComparison.Ordinal))
+                {
+                    list.Add("lib" + libName);
+                }
             }
             else
             {
-                if (!libName.EndsWith(".so", StringComparison.OrdinalIgnoreCase)) list.Add(libName + ".so");
-                if (!libName.StartsWith("lib", StringComparison.Ordinal)) list.Add("lib" + libName + ".so");
+                if (!libName.EndsWith(".so", StringComparison.OrdinalIgnoreCase))
+                {
+                    list.Add(libName + ".so");
+                    if (!libName.StartsWith("lib", StringComparison.Ordinal)) list.Add("lib" + libName + ".so");
+                }
+                else if (!libName.StartsWith("lib", StringComparison.Ordinal))
+                {
+                    list.Add("lib" + libName);
+                }
             }
             return list.ToArray();
         }
@@ -1838,9 +1960,13 @@ public sealed class NoOnePlugin
     private static string AdaptSqliteConnStrForProvider(string connStr, string providerName)
     {
         if (string.IsNullOrEmpty(connStr) || string.IsNullOrEmpty(providerName)) return connStr;
-        if (providerName.IndexOf("System.Data.SQLite", StringComparison.OrdinalIgnoreCase) < 0) return connStr;
+        bool isSystemDataSqlite = providerName.IndexOf("System.Data.SQLite", StringComparison.OrdinalIgnoreCase) >= 0;
+        bool isSqlite = isSystemDataSqlite || providerName.IndexOf("Sqlite", StringComparison.OrdinalIgnoreCase) >= 0;
+        if (!isSqlite) return connStr;
+
         string[] parts = connStr.Split(';');
-        List<string> rewritten = new List<string>(parts.Length);
+        bool hasPooling = false;
+        List<string> rewritten = isSystemDataSqlite ? new List<string>(parts.Length + 1) : null;
         for (int i = 0; i < parts.Length; i++)
         {
             string p = parts[i].Trim();
@@ -1850,15 +1976,26 @@ public sealed class NoOnePlugin
             {
                 string k = p.Substring(0, eq).Trim().ToLowerInvariant();
                 string v = p.Substring(eq + 1).Trim().Trim('"', '\'').ToLowerInvariant();
-                if (k == "mode" && v == "readonly")
+                if (k == "pooling") hasPooling = true;
+                if (isSystemDataSqlite && k == "mode" && v == "readonly")
                 {
                     rewritten.Add("Read Only=True");
                     continue;
                 }
             }
-            rewritten.Add(p);
+            if (rewritten != null) rewritten.Add(p);
         }
-        return string.Join(";", rewritten);
+        if (rewritten != null)
+        {
+            if (!hasPooling) rewritten.Add("Pooling=False");
+            return string.Join(";", rewritten);
+        }
+        if (!hasPooling)
+        {
+            string trimmed = connStr.TrimEnd();
+            return (trimmed.EndsWith(";", StringComparison.Ordinal) ? trimmed : trimmed + ";") + "Pooling=False";
+        }
+        return connStr;
     }
 
     private static bool EngineSupportsReadOnlySession(string engine, string family)
@@ -1972,7 +2109,99 @@ public sealed class NoOnePlugin
                 loadErr ??= ex;
             }
         }
+
+        if (dllFiles == null || dllFiles.Count == 0)
+        {
+            DbProviderFactory probed = TryResolveProviderFromBaseDirs(name, out Exception probeErr);
+            if (probed != null)
+            {
+                source = "app_dir";
+                return probed;
+            }
+            if (probeErr != null) loadErr ??= probeErr;
+        }
         return null;
+    }
+
+    private static DbProviderFactory TryResolveProviderFromBaseDirs(string name, out Exception loadErr)
+    {
+        loadErr = null;
+        List<string> probeDirs = new List<string>();
+        try
+        {
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            if (!string.IsNullOrEmpty(baseDir) && Directory.Exists(baseDir))
+            {
+                probeDirs.Add(baseDir);
+                string binSub = Path.Combine(baseDir, "bin");
+                if (Directory.Exists(binSub)) probeDirs.Add(binSub);
+            }
+        }
+        catch { }
+        if (probeDirs.Count == 0) return null;
+
+        List<string> dllNames = ExpandProviderDllNames(name);
+        foreach (string dir in probeDirs)
+        {
+            foreach (string dllName in dllNames)
+            {
+                string candidate = Path.Combine(dir, dllName);
+                if (!File.Exists(candidate)) continue;
+                try
+                {
+                    string fullPath = Path.GetFullPath(candidate);
+                    ProviderLoadContext probedPlc = GetOrCreateLoadContext(new List<string> { fullPath }, probeDirs);
+                    Assembly asm = probedPlc.LoadAssemblyPath(fullPath);
+                    DbProviderFactory f = FindFactoryInAssemblyByName(asm, name);
+                    if (f == null)
+                    {
+                        foreach (Type ft in FindFactoryTypesInAssembly(asm))
+                        {
+                            f = InstantiateFactory(ft);
+                            if (f != null) break;
+                        }
+                    }
+                    if (f != null) return f;
+                }
+                catch (Exception ex)
+                {
+                    loadErr ??= ex;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static List<string> ExpandProviderDllNames(string name)
+    {
+        List<string> list = new List<string>();
+        switch (name)
+        {
+            case "Microsoft.Data.Sqlite": AddUnique(list, "Microsoft.Data.Sqlite.dll"); break;
+            case "System.Data.SQLite": AddUnique(list, "System.Data.SQLite.dll"); break;
+            case "MySqlConnector": AddUnique(list, "MySqlConnector.dll"); break;
+            case "MySql.Data.MySqlClient": AddUnique(list, "MySql.Data.dll"); break;
+            case "Npgsql": AddUnique(list, "Npgsql.dll"); break;
+            case "Microsoft.Data.SqlClient": AddUnique(list, "Microsoft.Data.SqlClient.dll"); break;
+            case "System.Data.SqlClient": AddUnique(list, "System.Data.SqlClient.dll"); break;
+            case "Oracle.ManagedDataAccess.Client": AddUnique(list, "Oracle.ManagedDataAccess.dll"); break;
+            case "Oracle.DataAccess.Client": AddUnique(list, "Oracle.DataAccess.dll"); break;
+            case "System.Data.Odbc": AddUnique(list, "System.Data.Odbc.dll"); break;
+            case "System.Data.OleDb": AddUnique(list, "System.Data.OleDb.dll"); break;
+            case "Dm": AddUnique(list, "DmProvider.dll"); break;
+            case "Kdbndp": AddUnique(list, "Kdbndp.dll"); break;
+        }
+        int comma = name.IndexOf(',');
+        if (comma > 0 && comma + 1 < name.Length)
+        {
+            string asmName = name.Substring(comma + 1).Trim();
+            if (asmName.Length > 0) AddUnique(list, asmName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? asmName : asmName + ".dll");
+        }
+        else if (!string.IsNullOrEmpty(name) && name.IndexOfAny(new[] { '/', '\\', ':' }) < 0)
+        {
+            AddUnique(list, name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? name : name + ".dll");
+        }
+        return list;
     }
 
     private static string[] ExpandProviderTypeCandidates(string name)
@@ -2915,18 +3144,70 @@ public sealed class NoOnePlugin
     private static void CloseAllResources()
     {
         List<DbSession> toClose = new List<DbSession>();
-        List<ProviderLoadContext> contexts = new List<ProviderLoadContext>();
         lock (StateLock)
         {
             toClose.AddRange(Sessions.Values);
             Sessions.Clear();
-            contexts.AddRange(LoadContexts.Values);
-            LoadContexts.Clear();
         }
         foreach (DbSession s in toClose) CloseSessionResources(s);
+        TryClearAllSqlitePools();
+    }
+
+    private static void TryClearSqlitePoolsFromType(Type t)
+    {
+        if (t == null) return;
+        try
+        {
+            MethodInfo clearAll = t.GetMethod("ClearAllPools", BindingFlags.Public | BindingFlags.Static, null, Type.EmptyTypes, null);
+            if (clearAll != null) clearAll.Invoke(null, null);
+        }
+        catch { }
+    }
+
+    private static void TryClearSqlitePoolsForConnection(DbConnection c)
+    {
+        if (c == null) return;
+        try
+        {
+            Type t = c.GetType();
+            string fullName = t.FullName ?? "";
+            if (fullName.IndexOf("Sqlite", StringComparison.OrdinalIgnoreCase) < 0) return;
+            TryClearSqlitePoolsFromType(t);
+        }
+        catch { }
+    }
+
+    private static void TryClearAllSqlitePools()
+    {
+        List<ProviderLoadContext> contexts;
+        lock (StateLock)
+        {
+            contexts = new List<ProviderLoadContext>(LoadContexts.Values);
+        }
         foreach (ProviderLoadContext plc in contexts)
         {
-            try { plc.Unload(); } catch { }
+            foreach (Assembly asm in plc.LoadedAssembliesSnapshot())
+            {
+                try
+                {
+                    string asmName = asm.GetName().Name ?? "";
+                    if (asmName.IndexOf("Sqlite", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    TryClearSqlitePoolsFromType(asm.GetType("Microsoft.Data.Sqlite.SqliteConnection", false));
+                    TryClearSqlitePoolsFromType(asm.GetType("System.Data.SQLite.SQLiteConnection", false));
+                }
+                catch { }
+            }
+        }
+        foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            try
+            {
+                string asmName = asm.GetName().Name ?? "";
+                if (asmName.IndexOf("Sqlite", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                TryClearSqlitePoolsFromType(asm.GetType("Microsoft.Data.Sqlite.SqliteConnection", false));
+                TryClearSqlitePoolsFromType(asm.GetType("System.Data.SQLite.SQLiteConnection", false));
+            }
+            catch { }
         }
     }
 
@@ -3256,5 +3537,5 @@ public sealed class NoOnePlugin
 
     private static void QuietCloseReader(DbDataReader r) { if (r != null) { try { r.Close(); } catch { } try { r.Dispose(); } catch { } } }
     private static void QuietDisposeCmd(DbCommand c) { if (c != null) { try { c.Dispose(); } catch { } } }
-    private static void QuietCloseConn(DbConnection c) { if (c != null) { try { c.Close(); } catch { } try { c.Dispose(); } catch { } } }
+    private static void QuietCloseConn(DbConnection c) { if (c != null) { try { c.Close(); } catch { } try { c.Dispose(); } catch { } TryClearSqlitePoolsForConnection(c); } }
 }

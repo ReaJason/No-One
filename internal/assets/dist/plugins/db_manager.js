@@ -15,6 +15,33 @@ try {
   tlsMod = null;
 }
 
+let nodeSqliteMod = null;
+try {
+  const m = require('node:sqlite');
+  if (m && typeof m.DatabaseSync === 'function') nodeSqliteMod = m;
+} catch (_) {
+  nodeSqliteMod = null;
+}
+
+let cachedNodeSqliteVersion = null;
+function probeNodeSqliteVersion() {
+  if (!nodeSqliteMod) return { available: false, version: '' };
+  if (cachedNodeSqliteVersion !== null) return { available: true, version: cachedNodeSqliteVersion };
+  let version = '';
+  let db = null;
+  try {
+    db = new nodeSqliteMod.DatabaseSync(':memory:');
+    const row = db.prepare('SELECT sqlite_version() AS v').get();
+    if (row && row.v !== undefined && row.v !== null) version = String(row.v);
+  } catch (_) {
+    version = '';
+  } finally {
+    if (db) { try { db.close(); } catch (_) {} }
+  }
+  cachedNodeSqliteVersion = version;
+  return { available: true, version };
+}
+
 const MAX_SESSIONS = 16;
 const SESSION_IDLE_MS = 600000;
 const MAX_CURSORS_PER_SESSION = 4;
@@ -337,20 +364,22 @@ function parseConnSpec(rawC, args) {
     else if (engine === 'oracle' || engine === 'dm') family = 'oracle';
     else if (engine === 'sqlserver') family = 'sqlserver';
   }
+  const props = argMap(c, 'props');
+  const libs = argList(c, 'libs').map((x) => (Buffer.isBuffer(x) ? x.toString('utf8') : String(x)));
   let backend = argStr(c, 'backend', '').trim().toLowerCase();
-  if (!backend) {
+  if (!backend || backend === 'auto') {
     if (family === 'mysql') backend = 'mysql_wire';
     else if (engine === 'postgresql') backend = 'pg_wire';
-    else if (family === 'sqlite') backend = 'sqlite_cli';
-    else {
-      const props = argMap(c, 'props');
-      const libs = argList(c, 'libs');
+    else if (family === 'sqlite') {
+      const hasCliOverride = Boolean(propStr(props, ['cli_path'], '') || libs.length > 0);
+      backend = (!hasCliOverride && nodeSqliteMod) ? 'node_sqlite' : 'sqlite_cli';
+    } else {
       if (propStr(props, ['cli_path'], '') || libs.length > 0) backend = 'cli';
       else if (family === 'postgresql') backend = 'pg_wire';
     }
+  } else if (backend === 'node_sqlite' && !nodeSqliteMod) {
+    backend = 'sqlite_cli';
   }
-  const props = argMap(c, 'props');
-  const libs = argList(c, 'libs').map((x) => (Buffer.isBuffer(x) ? x.toString('utf8') : String(x)));
   const after = argList(c, 'after').map((x) => (Buffer.isBuffer(x) ? x.toString('utf8') : String(x)));
   const urlVal = argStr(c, 'url', '');
   const dsnVal = argStr(c, 'dsn', '');
@@ -2578,6 +2607,717 @@ async function cancelPgQuery(session, deadline) {
 }
 
 // ============================================================================
+// Node.js Built-in SQLite Backend (node_sqlite, Node >= 22.5)
+// ============================================================================
+
+function mapNodeSqliteError(err, fallbackCode) {
+  if (err && err.dbCode) return err;
+  const msg = (err && err.message) ? String(err.message) : String(err || 'node:sqlite error');
+  const errcode = err && typeof err.errcode === 'number' ? err.errcode : 0;
+  const vendor = errcode ? String(errcode) : '';
+  const primary = errcode & 0xff;
+  if (primary === 19 || /UNIQUE constraint|FOREIGN KEY constraint|NOT NULL constraint|CHECK constraint|PRIMARY KEY/i.test(msg)) {
+    return dbErr('constraint_violation', msg, '', vendor);
+  }
+  if (/no such table|no such column|no such index|no such view/i.test(msg)) {
+    return dbErr('object_not_found', msg, '', vendor);
+  }
+  if (/syntax error|incomplete input|unrecognized token/i.test(msg)) {
+    return dbErr('sql_syntax_error', msg, '', vendor);
+  }
+  if (primary === 8 || /readonly database|attempt to write a readonly/i.test(msg)) {
+    return dbErr('read_only_violation', msg, '', vendor);
+  }
+  if (primary === 5 || primary === 6 || /database is locked|database table is locked/i.test(msg)) {
+    return dbErr('transaction_conflict', msg, '', vendor);
+  }
+  if (primary === 14 || /unable to open database|cannot open/i.test(msg)) {
+    return dbErr('connect_failed', msg, '', vendor);
+  }
+  return dbErr(fallbackCode || 'exec_failed', msg, '', vendor);
+}
+
+function nodeSqliteBindValues(params) {
+  const out = [];
+  if (!params || params.length === 0) return out;
+  for (let i = 0; i < params.length; i++) {
+    const item = params[i];
+    if (!item || typeof item !== 'object') {
+      out.push(item === undefined ? null : item);
+      continue;
+    }
+    const kind = argStr(item, 'k', 'text').toLowerCase();
+    const val = item.v;
+    if (kind === 'null' || val === null || val === undefined) {
+      out.push(null);
+    } else if (kind === 'int') {
+      const s = String(val).trim();
+      let bound = s;
+      if (/^-?\d+$/.test(s)) {
+        try {
+          const bi = BigInt(s);
+          if (bi >= -9223372036854775808n && bi <= 9223372036854775807n) bound = bi;
+        } catch (_) {}
+      }
+      out.push(bound);
+    } else if (kind === 'float') {
+      const num = Number(val);
+      out.push(Number.isFinite(num) ? num : String(val));
+    } else if (kind === 'bool') {
+      out.push((val === true || val === 1 || val === '1' || String(val).toLowerCase() === 'true') ? 1 : 0);
+    } else if (kind === 'binary') {
+      out.push(decodeParamBytes(val));
+    } else {
+      out.push(Buffer.isBuffer(val) ? val.toString('utf8') : String(val));
+    }
+  }
+  return out;
+}
+
+function nodeSqliteKindFromDecl(declType) {
+  const dt = String(declType || '').trim().toUpperCase();
+  if (!dt) return 'unknown';
+  if (dt.indexOf('INT') >= 0) return 'int';
+  if (dt.indexOf('BLOB') >= 0 || dt.indexOf('BINARY') >= 0) return 'binary';
+  if (dt.indexOf('REAL') >= 0 || dt.indexOf('FLOA') >= 0 || dt.indexOf('DOUB') >= 0) return 'float';
+  if (dt.indexOf('DEC') >= 0 || dt.indexOf('NUM') >= 0) return 'decimal';
+  if (dt.indexOf('BOOL') >= 0) return 'bool';
+  if (dt.indexOf('JSON') >= 0) return 'json';
+  if (dt.indexOf('TIMESTAMP') >= 0 || dt.indexOf('DATETIME') >= 0) return 'timestamp';
+  if (dt.indexOf('DATE') >= 0) return 'date';
+  if (dt.indexOf('TIME') >= 0) return 'time';
+  if (dt.indexOf('CHAR') >= 0 || dt.indexOf('TEXT') >= 0 || dt.indexOf('CLOB') >= 0) return 'text';
+  return 'unknown';
+}
+
+function nodeSqliteFormatCell(val, previewBytes) {
+  if (val === null || val === undefined) return { val: null, truncated: false, kind: 'unknown' };
+  if (Buffer.isBuffer(val) || ArrayBuffer.isView(val)) {
+    const buf = Buffer.isBuffer(val) ? val : Buffer.from(val.buffer, val.byteOffset, val.byteLength);
+    const enc = encodeBinaryCell(buf, previewBytes);
+    return { val: enc, truncated: enc.truncated, kind: 'binary' };
+  }
+  if (typeof val === 'bigint') {
+    return { val: val.toString(), truncated: false, kind: 'int' };
+  }
+  if (typeof val === 'number') {
+    return { val: String(val), truncated: false, kind: Number.isInteger(val) ? 'int' : 'float' };
+  }
+  const dec = truncateUtf8(String(val), previewBytes);
+  return { val: dec.text, truncated: dec.truncated, kind: 'text' };
+}
+
+function nodeSqliteTxState(db, fallback) {
+  if (db && typeof db.isTransaction === 'boolean') return db.isTransaction ? 'active' : 'none';
+  return fallback || 'none';
+}
+
+function nodeSqliteExecuteStmt(db, sql, params, maxRows, previewBytes, byteBudget, allowBufferedCursor) {
+  const stmt = db.prepare(sql);
+  if (typeof stmt.setReadBigInts === 'function') stmt.setReadBigInts(true);
+  const bound = nodeSqliteBindValues(params);
+  const hasColumnsApi = typeof stmt.columns === 'function';
+  const rawCols = hasColumnsApi ? stmt.columns() : null;
+
+  if (rawCols !== null && rawCols.length === 0) {
+    const info = stmt.run(...bound);
+    return {
+      kind: 'update',
+      affected_rows: Number(info && info.changes !== undefined ? info.changes : 0),
+    };
+  }
+  if (rawCols === null && !/^\s*(?:SELECT|WITH|PRAGMA|EXPLAIN|VALUES)\b|\bRETURNING\b/i.test(sql)) {
+    const info = stmt.run(...bound);
+    return {
+      kind: 'update',
+      affected_rows: Number(info && info.changes !== undefined ? info.changes : 0),
+    };
+  }
+
+  let useArrays = false;
+  if (rawCols !== null && typeof stmt.setReturnArrays === 'function') {
+    stmt.setReturnArrays(true);
+    useArrays = true;
+  }
+
+  let colMetas = rawCols
+    ? rawCols.map((c, idx) => {
+      const label = (c && c.name) ? String(c.name) : ('col_' + idx);
+      const colName = (c && c.column) ? String(c.column) : label;
+      const decl = (c && c.type) ? String(c.type) : '';
+      const kind = nodeSqliteKindFromDecl(decl);
+      return {
+        name: colName,
+        label,
+        kind,
+        native_type: decl || '',
+        precision: 0,
+        scale: 0,
+        nullable: true,
+        schema: (c && c.database) ? String(c.database) : 'main',
+        table: (c && c.table) ? String(c.table) : '',
+      };
+    })
+    : null;
+
+  const rows = [];
+  const bufferedRows = [];
+  let bufferedBytes = 0;
+  let bufferLimitHit = false;
+  let hasMore = false;
+  let truncated = false;
+  let budgetExhausted = false;
+  let firstRowTooLarge = false;
+  let approxBytes = 640 + (colMetas ? Buffer.byteLength(JSON.stringify(colMetas), 'utf8') : 0);
+
+  const processRow = (rawRow) => {
+    if (!colMetas) {
+      const keys = rawRow && typeof rawRow === 'object' ? Object.keys(rawRow) : [];
+      colMetas = keys.map((k) => ({
+        name: k, label: k, kind: 'unknown', native_type: '',
+        precision: 0, scale: 0, nullable: true, schema: 'main', table: '',
+      }));
+      approxBytes = 640 + Buffer.byteLength(JSON.stringify(colMetas), 'utf8');
+    }
+    const overflowing = maxRows === 0 || rows.length >= maxRows || budgetExhausted;
+    if (overflowing && !allowBufferedCursor) {
+      hasMore = true;
+      return false;
+    }
+    if (overflowing && allowBufferedCursor && (bufferedRows.length >= MYSQL_CURSOR_MAX_ROWS || bufferedBytes >= MYSQL_CURSOR_MAX_BYTES)) {
+      hasMore = true;
+      bufferLimitHit = true;
+      truncated = true;
+      return false;
+    }
+    const colCount = colMetas.length;
+    const outRow = new Array(colCount);
+    for (let i = 0; i < colCount; i++) {
+      const rawCell = useArrays ? rawRow[i] : rawRow[colMetas[i].label];
+      const fmt = nodeSqliteFormatCell(rawCell, previewBytes);
+      if (fmt.truncated) truncated = true;
+      if (colMetas[i].kind === 'unknown' && fmt.kind !== 'unknown') {
+        colMetas[i].kind = fmt.kind;
+      }
+      outRow[i] = fmt.val;
+    }
+    const rb = Buffer.byteLength(JSON.stringify(outRow), 'utf8') + 2;
+    if (overflowing) {
+      hasMore = true;
+      if (bufferedRows.length < MYSQL_CURSOR_MAX_ROWS && bufferedBytes + rb <= MYSQL_CURSOR_MAX_BYTES) {
+        bufferedRows.push(outRow);
+        bufferedBytes += rb;
+      } else {
+        bufferLimitHit = true;
+        truncated = true;
+        return false;
+      }
+      return true;
+    }
+    if (approxBytes + rb > byteBudget) {
+      if (rows.length === 0) {
+        firstRowTooLarge = true;
+        hasMore = true;
+        budgetExhausted = true;
+        return false;
+      }
+      hasMore = true;
+      truncated = true;
+      budgetExhausted = true;
+      if (allowBufferedCursor) {
+        if (bufferedRows.length < MYSQL_CURSOR_MAX_ROWS && bufferedBytes + rb <= MYSQL_CURSOR_MAX_BYTES) {
+          bufferedRows.push(outRow);
+          bufferedBytes += rb;
+        } else {
+          bufferLimitHit = true;
+          return false;
+        }
+        return true;
+      }
+      return false;
+    }
+    rows.push(outRow);
+    approxBytes += rb;
+    return true;
+  };
+
+  if (typeof stmt.iterate === 'function') {
+    const iter = stmt.iterate(...bound);
+    try {
+      for (const rawRow of iter) {
+        if (!processRow(rawRow)) break;
+      }
+    } finally {
+      if (iter && typeof iter.return === 'function') {
+        try { iter.return(); } catch (_) {}
+      }
+    }
+  } else {
+    const allRows = stmt.all(...bound);
+    for (let i = 0; i < allRows.length; i++) {
+      if (!processRow(allRows[i])) break;
+    }
+  }
+
+  if (firstRowTooLarge) {
+    throw dbErr('result_too_large', 'single row exceeds response byte budget (' + byteBudget + ' bytes)');
+  }
+  if (!colMetas) colMetas = [];
+  for (let i = 0; i < colMetas.length; i++) {
+    if (colMetas[i].kind === 'unknown') colMetas[i].kind = 'text';
+    if (!colMetas[i].native_type) colMetas[i].native_type = colMetas[i].kind.toUpperCase();
+  }
+
+  const out = {
+    kind: 'rows',
+    columns: colMetas,
+    rows,
+    row_count: rows.length,
+    has_more: hasMore,
+    truncated,
+    budget_exhausted: budgetExhausted,
+  };
+  if (allowBufferedCursor) {
+    out._bufferedRows = bufferedRows;
+    out._bufferLimitHit = bufferLimitHit;
+  }
+  return out;
+}
+
+function openNodeSqliteConn(spec) {
+  if (!nodeSqliteMod) {
+    throw dbErr('driver_missing', 'node:sqlite DatabaseSync is not available on Node.js ' + process.version);
+  }
+  const dbPath = (spec.database || '').trim();
+  if (!dbPath) {
+    throw dbErr('invalid_argument', 'sqlite database path is required');
+  }
+  const lowerPath = dbPath.toLowerCase();
+  const isMemory = lowerPath === ':memory:' || lowerPath.indexOf('file::memory:') === 0;
+  if (!isMemory && spec.readOnly && !fs.existsSync(dbPath)) {
+    throw dbErr('connect_failed', 'SQLite database file does not exist: ' + dbPath);
+  }
+  let db;
+  try {
+    db = new nodeSqliteMod.DatabaseSync(dbPath, { readOnly: Boolean(spec.readOnly) });
+  } catch (err) {
+    throw mapNodeSqliteError(err, 'connect_failed');
+  }
+  try {
+    if (spec.queryTimeoutMs > 0) {
+      try { db.exec('PRAGMA busy_timeout = ' + String(spec.queryTimeoutMs)); } catch (_) {}
+    }
+    if (spec.readOnly) {
+      try { db.exec('PRAGMA query_only = ON'); } catch (_) {}
+    }
+    const warnings = [];
+    for (let i = 0; i < spec.after.length; i++) {
+      const stmt = spec.after[i].trim();
+      if (!stmt) continue;
+      try { db.exec(stmt); } catch (afterErr) {
+        warnings.push('init SQL ignored (' + stmt + '): ' + (afterErr && afterErr.message ? afterErr.message : String(afterErr)));
+      }
+    }
+    let ver = '';
+    try {
+      const row = db.prepare('SELECT sqlite_version() AS v').get();
+      if (row && row.v !== undefined && row.v !== null) ver = String(row.v);
+    } catch (_) {}
+    return {
+      conn: {
+        db,
+        destroy() {
+          try { db.close(); } catch (_) {}
+        },
+      },
+      readOnly: Boolean(spec.readOnly),
+      warnings,
+      server: {
+        product: 'SQLite',
+        version: ver,
+        driver: 'node:sqlite',
+        driver_version: process.version,
+        backend: 'node_sqlite',
+      },
+      capabilities: {
+        transactions_interactive: true,
+        transactions_batch: true,
+        cursors: true,
+        cancel: false,
+        ddl_extract: true,
+        binary_cells: true,
+        read_only_session: true,
+        structured_mutate: true,
+        meta_fallback: false,
+      },
+    };
+  } catch (err) {
+    try { db.close(); } catch (_) {}
+    throw mapNodeSqliteError(err, 'connect_failed');
+  }
+}
+
+function runNodeSqliteSync(action, spec, args, t0, existingSession) {
+  const sid = argStr(args, 'sid', '');
+  const maxRows = clamp(argInt(args, 'mx', DEFAULT_MAX_ROWS), 0, HARD_MAX_ROWS);
+  const byteBudget = clamp(argInt(args, 'bb', DEFAULT_BYTE_BUDGET), 256, HARD_BYTE_BUDGET);
+
+  try {
+    if (action === 'test') {
+      const opened = openNodeSqliteConn(spec);
+      try {
+        opened.conn.db.prepare('SELECT 1').get();
+        const payload = {
+          kind: 'ok',
+          server: opened.server,
+          session: { mode: 'stateful', transaction: 'none', read_only: opened.readOnly },
+          capabilities: opened.capabilities,
+          elapsed_ms: Date.now() - t0,
+        };
+        if (opened.warnings.length > 0) payload.warnings = opened.warnings;
+        return packResult('stateful', '', payload);
+      } finally {
+        opened.conn.destroy();
+      }
+    }
+
+    if (action === 'open') {
+      evictOldestSessionIfFull();
+      const opened = openNodeSqliteConn(spec);
+      const newSid = 's' + (++sessionSeq) + '_' + crypto.randomBytes(4).toString('hex');
+      const session = {
+        id: newSid,
+        backend: 'node_sqlite',
+        engine: spec.engine || 'sqlite',
+        family: 'sqlite',
+        spec,
+        conn: opened.conn,
+        server: opened.server,
+        capabilities: opened.capabilities,
+        txState: 'none',
+        readOnly: opened.readOnly,
+        busy: false,
+        cursors: new Map(),
+        lastUsed: Date.now(),
+      };
+      sessions.set(newSid, session);
+      ensureSweepTimer();
+      const payload = {
+        kind: 'ok',
+        server: session.server,
+        session: { mode: 'stateful', transaction: 'none', read_only: session.readOnly },
+        capabilities: session.capabilities,
+        elapsed_ms: Date.now() - t0,
+      };
+      if (opened.warnings.length > 0) payload.warnings = opened.warnings;
+      return packResult('stateful', newSid, payload);
+    }
+
+    let session = existingSession || (sid ? sessions.get(sid) : null);
+    let ephemeral = false;
+    if (sid && !session) {
+      return packError('stateful', sid, 'session_not_found', 'database session not found: ' + sid);
+    }
+    if (action === 'cancel') {
+      return packError('stateful', session ? session.id : sid, 'capability_unsupported', 'cancel is not supported on node_sqlite backend');
+    }
+    if (!session) {
+      if (action === 'tx' || action === 'fetch' || action === 'close_cursor') {
+        return packError('stateful', '', 'session_not_found', 'sid is required for ' + action);
+      }
+      const opened = openNodeSqliteConn(spec);
+      session = {
+        id: '',
+        backend: 'node_sqlite',
+        engine: spec.engine || 'sqlite',
+        family: 'sqlite',
+        spec,
+        conn: opened.conn,
+        server: opened.server,
+        capabilities: opened.capabilities,
+        txState: 'none',
+        readOnly: opened.readOnly,
+        busy: false,
+        cursors: new Map(),
+        lastUsed: Date.now(),
+      };
+      ephemeral = true;
+    }
+
+    if (session.busy) {
+      return packError('stateful', session.id, 'transaction_state_error', 'session is busy with an active statement');
+    }
+    session.busy = true;
+    session.lastUsed = Date.now();
+    const previewBytes = clamp(argInt(args, 'pb', session.spec.previewBytes), 64, HARD_PREVIEW_BYTES);
+    const db = session.conn.db;
+
+    try {
+      if (action === 'ping') {
+        db.prepare('SELECT 1').get();
+        session.txState = nodeSqliteTxState(db, session.txState);
+        return packResult('stateful', session.id, {
+          kind: 'ok',
+          server: session.server,
+          session: { mode: 'stateful', transaction: session.txState, read_only: session.readOnly },
+          capabilities: session.capabilities,
+          elapsed_ms: Date.now() - t0,
+        });
+      }
+
+      if (action === 'tx') {
+        const op = argStr(args, 'op', '').trim().toLowerCase();
+        if (op !== 'begin' && op !== 'commit' && op !== 'rollback') {
+          return packError('stateful', session.id, 'invalid_argument', 'invalid tx op: ' + op);
+        }
+        session.txState = nodeSqliteTxState(db, session.txState);
+        if (op === 'begin' && session.txState === 'active') {
+          return packError('stateful', session.id, 'transaction_state_error', 'transaction is already active');
+        }
+        if ((op === 'commit' || op === 'rollback') && session.txState !== 'active') {
+          return packError('stateful', session.id, 'transaction_state_error', 'no active transaction to ' + op);
+        }
+        db.exec(op === 'begin' ? 'BEGIN' : (op === 'commit' ? 'COMMIT' : 'ROLLBACK'));
+        session.txState = nodeSqliteTxState(db, op === 'begin' ? 'active' : 'none');
+        return packResult('stateful', session.id, {
+          kind: 'ok',
+          server: session.server,
+          session: { mode: 'stateful', transaction: session.txState, read_only: session.readOnly },
+          capabilities: session.capabilities,
+          elapsed_ms: Date.now() - t0,
+        });
+      }
+
+      if (action === 'fetch') {
+        const qid = argStr(args, 'qid', '');
+        if (!qid) return packError('stateful', session.id, 'invalid_argument', 'qid is required');
+        const cur = session.cursors.get(qid);
+        if (!cur) return packError('stateful', session.id, 'cursor_not_found', 'cursor not found: ' + qid);
+        cur.lastUsed = Date.now();
+        const want = maxRows > 0 ? maxRows : DEFAULT_MAX_ROWS;
+        const slice = cur.rows.slice(cur.offset, cur.offset + want);
+        const warnings = [];
+        const baseRes = {
+          kind: 'rows',
+          columns: cur.columns,
+          rows: [],
+          row_count: 0,
+          has_more: false,
+          truncated: false,
+          budget_exhausted: false,
+          warnings,
+        };
+        const budgeted = enforceBudgetOnRows(baseRes, slice, byteBudget);
+        if (slice.length > 0 && budgeted.rows.length === 0 && budgeted.budgetExhausted) {
+          session.cursors.delete(qid);
+          return packError('stateful', session.id, 'result_too_large', 'single row exceeds response byte budget (' + byteBudget + ' bytes)');
+        }
+        cur.offset += budgeted.rows.length;
+        const hasMore = cur.offset < cur.rows.length;
+        let truncated = budgeted.budgetExhausted;
+        if (!hasMore) {
+          session.cursors.delete(qid);
+          if (cur.bufferTruncated) {
+            truncated = true;
+            warnings.push('SQLite buffered cursor reached limit (' + MYSQL_CURSOR_MAX_ROWS + ' rows / 4 MiB); remaining rows were truncated');
+          }
+        }
+        return packResult('stateful', session.id, {
+          kind: 'rows',
+          columns: cur.columns,
+          rows: budgeted.rows,
+          row_count: budgeted.rows.length,
+          has_more: hasMore,
+          cursor_id: hasMore ? qid : undefined,
+          truncated,
+          budget_exhausted: budgeted.budgetExhausted,
+          warnings: warnings.length > 0 ? warnings : undefined,
+          server: session.server,
+          session: { mode: 'stateful', transaction: session.txState, read_only: session.readOnly },
+          capabilities: session.capabilities,
+          elapsed_ms: Date.now() - t0,
+        });
+      }
+
+      if (action === 'close_cursor') {
+        const qid = argStr(args, 'qid', '');
+        if (qid) session.cursors.delete(qid);
+        return packResult('stateful', session.id, {
+          kind: 'ok',
+          server: session.server,
+          session: { mode: 'stateful', transaction: session.txState, read_only: session.readOnly },
+          capabilities: session.capabilities,
+          elapsed_ms: Date.now() - t0,
+        });
+      }
+
+      if (action === 'query') {
+        const q = argStr(args, 'q', '').trim();
+        if (!q) return packError('stateful', session.id, 'invalid_argument', 'q is required');
+        const params = argList(args, 'p');
+        const allowBufferedCursor = !ephemeral && maxRows > 0;
+        const res = nodeSqliteExecuteStmt(db, q, params, maxRows, previewBytes, byteBudget, allowBufferedCursor);
+        session.txState = nodeSqliteTxState(db, session.txState);
+        if (res && res._bufferedRows) {
+          const bufferedRows = res._bufferedRows;
+          const bufferLimitHit = Boolean(res._bufferLimitHit);
+          delete res._bufferedRows;
+          delete res._bufferLimitHit;
+          if (allowBufferedCursor && bufferedRows.length > 0) {
+            while (session.cursors.size >= MAX_CURSORS_PER_SESSION) {
+              const oldestKey = session.cursors.keys().next().value;
+              session.cursors.delete(oldestKey);
+            }
+            const qid = 'c' + (++cursorSeq);
+            session.cursors.set(qid, {
+              qid,
+              kind: 'buffered',
+              columns: res.columns,
+              rows: bufferedRows,
+              offset: 0,
+              bufferTruncated: bufferLimitHit,
+              lastUsed: Date.now(),
+            });
+            res.cursor_id = qid;
+            res.has_more = true;
+          }
+          if (bufferLimitHit) {
+            res.truncated = true;
+            if (!Array.isArray(res.warnings)) res.warnings = [];
+            res.warnings.push('SQLite buffered cursor reached limit (' + MYSQL_CURSOR_MAX_ROWS + ' rows / 4 MiB); remaining rows were truncated');
+          }
+        }
+        return packResult('stateful', session.id, Object.assign(res, {
+          server: session.server,
+          session: { mode: 'stateful', transaction: session.txState, read_only: session.readOnly },
+          capabilities: session.capabilities,
+          elapsed_ms: Date.now() - t0,
+        }));
+      }
+
+      if (action === 'exec') {
+        const st = argList(args, 'st').map((s) => (Buffer.isBuffer(s) ? s.toString('utf8') : String(s)).trim()).filter(Boolean);
+        const stBounds = parseStBounds(args);
+        const atomic = argBool(args, 'atomic', false);
+        session.txState = nodeSqliteTxState(db, session.txState);
+
+        if (st.length > 0) {
+          const hasBounds = stBounds.some((b) => b !== null);
+          const needTx = atomic || hasBounds;
+          const startedTx = needTx && session.txState !== 'active';
+          const useSavepoint = needTx && session.txState === 'active';
+          if (startedTx) db.exec('BEGIN IMMEDIATE');
+          else if (useSavepoint) db.exec('SAVEPOINT sp_batch');
+
+          const results = [];
+          let totalAff = 0;
+          let currentIdx = -1;
+          let usedBatchBytes = 256;
+          const batchReserve = 384;
+          let batchTruncated = false;
+          let batchBudgetExhausted = false;
+          try {
+            for (let i = 0; i < st.length; i++) {
+              currentIdx = i;
+              const remBudget = batchBudgetExhausted ? 256 : Math.max(256, byteBudget - usedBatchBytes - batchReserve);
+              const r = nodeSqliteExecuteStmt(db, st[i], [], maxRows, previewBytes, remBudget, false);
+              const aff = typeof r.affected_rows === 'number' ? r.affected_rows : (typeof r.row_count === 'number' ? r.row_count : 0);
+              const b = i < stBounds.length ? stBounds[i] : null;
+              if (b && ((b.minAff !== null && aff < b.minAff) || (b.maxAff !== null && aff > b.maxAff))) {
+                throw dbErr('constraint_violation', 'statement ' + i + ' affected rows ' + aff + ' outside expected bounds [' + (b.minAff !== null ? b.minAff : '-inf') + ', ' + (b.maxAff !== null ? b.maxAff : '+inf') + ']', '', '', { failedIndex: i });
+              }
+              totalAff += aff;
+              if (r.truncated) batchTruncated = true;
+              if (r.budget_exhausted) batchBudgetExhausted = true;
+              if (!batchBudgetExhausted) {
+                const entry = Object.assign({ index: i }, r);
+                const itemBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8') + (results.length > 0 ? 1 : 0);
+                if (usedBatchBytes + itemBytes + batchReserve > byteBudget) {
+                  batchTruncated = true;
+                  batchBudgetExhausted = true;
+                } else {
+                  results.push(entry);
+                  usedBatchBytes += itemBytes;
+                }
+              }
+            }
+            currentIdx = -1;
+            if (startedTx) db.exec('COMMIT');
+            else if (useSavepoint) db.exec('RELEASE SAVEPOINT sp_batch');
+          } catch (batchErr) {
+            const mappedErr = mapNodeSqliteError(batchErr);
+            if (mappedErr.failedIndex === undefined && currentIdx >= 0) mappedErr.failedIndex = currentIdx;
+            if (startedTx) { try { db.exec('ROLLBACK'); } catch (_) {} }
+            else if (useSavepoint) { try { db.exec('ROLLBACK TO SAVEPOINT sp_batch'); } catch (_) {} }
+            throw mappedErr;
+          }
+          session.txState = nodeSqliteTxState(db, session.txState);
+          const payload = {
+            kind: 'batch',
+            server: session.server,
+            session: { mode: 'stateful', transaction: session.txState, read_only: session.readOnly },
+            affected_rows: totalAff,
+            results,
+            elapsed_ms: Date.now() - t0,
+            capabilities: session.capabilities,
+          };
+          if (batchTruncated) payload.truncated = true;
+          if (batchBudgetExhausted) payload.budget_exhausted = true;
+          return packResult('stateful', session.id, payload);
+        }
+
+        const q = argStr(args, 'q', '').trim();
+        if (!q) return packError('stateful', session.id, 'invalid_argument', 'q or st is required');
+        const params = argList(args, 'p');
+        const minAff = argOptInt(args, 'min_aff');
+        const maxAff = argOptInt(args, 'max_aff');
+        const checkAff = minAff !== null || maxAff !== null;
+        const startedTx = checkAff && session.txState !== 'active';
+        const useSavepoint = checkAff && session.txState === 'active';
+        if (startedTx) db.exec('BEGIN IMMEDIATE');
+        else if (useSavepoint) db.exec('SAVEPOINT sp_aff');
+
+        let res;
+        try {
+          res = nodeSqliteExecuteStmt(db, q, params, maxRows, previewBytes, byteBudget, false);
+          if (checkAff) {
+            const aff = typeof res.affected_rows === 'number' ? res.affected_rows : (typeof res.row_count === 'number' ? res.row_count : 0);
+            if ((minAff !== null && aff < minAff) || (maxAff !== null && aff > maxAff)) {
+              throw dbErr('constraint_violation', 'affected rows ' + aff + ' outside expected bounds [' + (minAff !== null ? minAff : '-inf') + ', ' + (maxAff !== null ? maxAff : '+inf') + ']');
+            }
+          }
+          if (startedTx) db.exec('COMMIT');
+          else if (useSavepoint) db.exec('RELEASE SAVEPOINT sp_aff');
+        } catch (execErr) {
+          if (startedTx) { try { db.exec('ROLLBACK'); } catch (_) {} }
+          else if (useSavepoint) { try { db.exec('ROLLBACK TO SAVEPOINT sp_aff'); } catch (_) {} }
+          throw mapNodeSqliteError(execErr);
+        }
+        session.txState = nodeSqliteTxState(db, session.txState);
+        return packResult('stateful', session.id, Object.assign(res, {
+          server: session.server,
+          session: { mode: 'stateful', transaction: session.txState, read_only: session.readOnly },
+          capabilities: session.capabilities,
+          elapsed_ms: Date.now() - t0,
+        }));
+      }
+
+      return packError('stateful', session.id, 'invalid_argument', 'unsupported action: ' + action);
+    } catch (err) {
+      const mapped = mapSqlError(mapNodeSqliteError(err));
+      return packError('stateful', ephemeral ? '' : session.id, mapped.code, mapped.message, mapped.sqlState, mapped.vendorCode, mapped.failedIndex);
+    } finally {
+      session.busy = false;
+      session.lastUsed = Date.now();
+      if (ephemeral) session.conn.destroy();
+    }
+  } catch (err) {
+    const mapped = mapSqlError(mapNodeSqliteError(err));
+    return packError('stateful', sid, mapped.code, mapped.message, mapped.sqlState, mapped.vendorCode, mapped.failedIndex);
+  }
+}
+
+// ============================================================================
 // SQLite CLI Backend (sqlite_cli) & Optional CLI Backend (cli)
 // ============================================================================
 
@@ -3710,6 +4450,7 @@ async function runWireAction(action, spec, args, t0) {
 // ============================================================================
 
 function handleHello(t0) {
+  const nodeSqliteInfo = probeNodeSqliteVersion();
   const sqliteProbe = probeCliVersion('sqlite3', ['--version']);
   return packResult('stateful', '', {
     kind: 'hello',
@@ -3725,6 +4466,7 @@ function handleHello(t0) {
     backends: [
       { backend: 'mysql_wire', available: true, engines: ['mysql', 'mariadb', 'gaussdb_mysql'], tls: Boolean(tlsMod) },
       { backend: 'pg_wire', available: true, engines: ['postgresql', 'opengauss', 'gaussdb', 'kingbase'], tls: Boolean(tlsMod) },
+      { backend: 'node_sqlite', available: nodeSqliteInfo.available, version: nodeSqliteInfo.version, engines: ['sqlite'] },
       { backend: 'sqlite_cli', available: sqliteProbe.available, version: sqliteProbe.version, engines: ['sqlite'] },
       { backend: 'cli', available: true, engines: ['oracle', 'dm', 'opengauss', 'gaussdb', 'kingbase', 'sqlserver'] },
     ],
@@ -3744,6 +4486,7 @@ function handleHello(t0) {
 }
 
 function handleDrivers(args, t0) {
+  const nodeSqliteInfo = probeNodeSqliteVersion();
   const libs = argList(args, 'libs').map((x) => (Buffer.isBuffer(x) ? x.toString('utf8') : String(x)));
   const cliTargets = [
     { name: 'sqlite3', engine: 'sqlite', verArgs: ['--version'] },
@@ -3781,12 +4524,14 @@ function handleDrivers(args, t0) {
     backends: [
       { backend: 'mysql_wire', available: true, tls: Boolean(tlsMod), engines: ['mysql', 'mariadb', 'gaussdb_mysql'] },
       { backend: 'pg_wire', available: true, tls: Boolean(tlsMod), engines: ['postgresql', 'opengauss', 'gaussdb', 'kingbase'] },
+      { backend: 'node_sqlite', available: nodeSqliteInfo.available, version: nodeSqliteInfo.version, engines: ['sqlite'] },
       { backend: 'sqlite_cli', available: clis[0].available, version: clis[0].version, engines: ['sqlite'] },
     ],
     clis,
     candidates: [
       { driver: 'mysql_wire', loaded: true, source: 'builtin', compatible: true },
       { driver: 'pg_wire', loaded: true, source: 'builtin', compatible: true },
+      { driver: 'node_sqlite', loaded: nodeSqliteInfo.available, version: nodeSqliteInfo.version, source: 'builtin', compatible: nodeSqliteInfo.available },
       { driver: 'sqlite3', loaded: clis[0].available, source: 'cli', compatible: clis[0].available },
     ],
     elapsed_ms: Date.now() - t0,
@@ -3834,14 +4579,21 @@ module.exports = {
     if (action === 'fetch' || action === 'close_cursor' || action === 'tx' || action === 'cancel') {
       if (!sid) return packError('stateful', '', 'invalid_argument', 'sid is required for ' + action);
       if (!existing) return packError('stateful', sid, 'session_not_found', 'database session not found: ' + sid);
+      if (existing.backend === 'node_sqlite') return runNodeSqliteSync(action, existing.spec, args, t0, existing);
       return runWireAction(action, existing.spec, args, t0);
     }
 
+    if (existing && existing.backend === 'node_sqlite') {
+      return runNodeSqliteSync(action, existing.spec, args, t0, existing);
+    }
     if (existing && (existing.backend === 'mysql_wire' || existing.backend === 'pg_wire')) {
       return runWireAction(action, existing.spec, args, t0);
     }
     if (spec.backend === 'mysql_wire' || spec.backend === 'pg_wire') {
       return runWireAction(action, spec, args, t0);
+    }
+    if (spec.backend === 'node_sqlite') {
+      return runNodeSqliteSync(action, spec, args, t0, null);
     }
     if (spec.backend === 'sqlite_cli' || spec.family === 'sqlite' || spec.engine === 'sqlite') {
       return runSqliteCliSync(action, spec, args, t0);
