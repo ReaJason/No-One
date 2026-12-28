@@ -12,11 +12,12 @@ import { useI18n } from '@/lib/i18n';
 
 const FIELD_LINE_RE = /^([A-Za-z][A-Za-z0-9 ]{0,24}):\s+(.+)$/;
 const STEP_LINE_RE = /^(\d+)\.\s+(.*)$/;
+const HEADING_LINE_RE = /^(#{2,6})\s+(.+)$/;
 const NON_COPYABLE_FIELDS = new Set(['target', 'packer', 'deploy']);
 
 type GuideLine =
-  | { kind: 'code'; text: string }
-  | { kind: 'heading'; text: string }
+  | { kind: 'codeblock'; lang: string; code: string }
+  | { kind: 'heading'; level: number; text: string }
   | { kind: 'step'; number: string; text: string }
   | {
       kind: 'field';
@@ -37,33 +38,49 @@ function toFieldSlug(label: string): string {
 }
 
 function parseGuideLines(text: string): GuideLine[] {
-  const rawLines = text
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
+  const rawLines = text.replace(/\r\n/g, '\n').split('\n');
   const parsed: GuideLine[] = [];
   let inCodeFence = false;
+  let fenceLang = '';
+  let fenceLines: string[] = [];
 
-  for (const line of rawLines) {
-    if (line.startsWith('```')) {
-      inCodeFence = !inCodeFence;
-      parsed.push({ kind: 'code', text: line });
-      continue;
-    }
+  for (const rawLine of rawLines) {
+    const trimmed = rawLine.trim();
     if (inCodeFence) {
-      parsed.push({ kind: 'code', text: line });
+      if (trimmed.startsWith('```')) {
+        parsed.push({ kind: 'codeblock', lang: fenceLang, code: fenceLines.join('\n') });
+        inCodeFence = false;
+        fenceLang = '';
+        fenceLines = [];
+      } else {
+        fenceLines.push(rawLine);
+      }
       continue;
     }
-    if (line.startsWith('### ')) {
-      parsed.push({ kind: 'heading', text: line.slice(4) });
+
+    if (!trimmed) continue;
+
+    if (trimmed.startsWith('```')) {
+      inCodeFence = true;
+      fenceLang = trimmed.slice(3).trim();
+      fenceLines = [];
       continue;
     }
-    const stepMatch = line.match(STEP_LINE_RE);
+    const headingMatch = trimmed.match(HEADING_LINE_RE);
+    if (headingMatch) {
+      parsed.push({
+        kind: 'heading',
+        level: headingMatch[1].length,
+        text: headingMatch[2].trim(),
+      });
+      continue;
+    }
+    const stepMatch = trimmed.match(STEP_LINE_RE);
     if (stepMatch) {
       parsed.push({ kind: 'step', number: stepMatch[1], text: stepMatch[2] });
       continue;
     }
-    const fieldMatch = line.match(FIELD_LINE_RE);
+    const fieldMatch = trimmed.match(FIELD_LINE_RE);
     if (fieldMatch) {
       const [, label, value] = fieldMatch;
       const lower = label.trim().toLowerCase();
@@ -77,7 +94,11 @@ function parseGuideLines(text: string): GuideLine[] {
       });
       continue;
     }
-    parsed.push({ kind: 'text', text: line });
+    parsed.push({ kind: 'text', text: trimmed });
+  }
+
+  if (inCodeFence && fenceLines.length > 0) {
+    parsed.push({ kind: 'codeblock', lang: fenceLang, code: fenceLines.join('\n') });
   }
   return parsed;
 }
@@ -140,13 +161,13 @@ export const GuideStepsBox: React.FC<{
     };
   }, []);
 
-  async function handleCopyField(value: string, label: string) {
+  async function handleCopyField(value: string, label: string, key = label) {
     const ok = await copyText(value);
     if (!ok) {
       pushToast(t('common.copy_failed'), 'error');
       return;
     }
-    setCopiedKey(label);
+    setCopiedKey(key);
     if (copiedTimerRef.current) {
       clearTimeout(copiedTimerRef.current);
     }
@@ -168,16 +189,57 @@ export const GuideStepsBox: React.FC<{
       padContent={false}
     >
       {lines.map((item, idx) => {
-        if (item.kind === 'code') {
+        if (item.kind === 'codeblock') {
+          const codeKey = `code-${idx}`;
+          const isCopied = copiedKey === codeKey;
           return (
-            <p key={idx} className="font-mono text-xs leading-relaxed text-muted-foreground">
-              {item.text}
-            </p>
+            <div
+              key={idx}
+              data-testid={`${testId}-codeblock-${idx}`}
+              className="overflow-hidden rounded-lg border border-border/70 bg-background/80"
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-border/50 bg-muted/30 px-3 py-1">
+                <span className="font-mono text-3xs uppercase text-muted-foreground">
+                  {item.lang || t('common.code')}
+                </span>
+                <TooltipLabel content={clickToCopyTitle}>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    className="h-6 gap-1 px-2 text-2xs text-muted-foreground hover:text-foreground"
+                    aria-label={t('common.copy')}
+                    data-testid={`${testId}-copy-code-${idx}`}
+                    onClick={() =>
+                      void handleCopyField(item.code, item.lang || t('common.code'), codeKey)
+                    }
+                  >
+                    <HugeiconsIcon
+                      icon={isCopied ? CheckmarkCircle02Icon : Copy01Icon}
+                      strokeWidth={2}
+                      className={cn('size-3', isCopied && 'text-status-ok')}
+                    />
+                    <span>{t('common.copy')}</span>
+                  </Button>
+                </TooltipLabel>
+              </div>
+              <ScrollArea orientation="horizontal" variant="compact" padContent={false}>
+                <pre className="p-3 font-mono text-2xs leading-relaxed text-foreground">
+                  <code>{item.code}</code>
+                </pre>
+              </ScrollArea>
+            </div>
           );
         }
         if (item.kind === 'heading') {
           return (
-            <h4 key={idx} className="font-heading text-xs font-semibold text-foreground">
+            <h4
+              key={idx}
+              className={cn(
+                'font-heading font-semibold text-foreground',
+                item.level >= 4 ? 'mt-1 text-2xs' : 'text-xs'
+              )}
+            >
               {item.text}
             </h4>
           );

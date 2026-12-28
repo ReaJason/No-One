@@ -814,11 +814,26 @@ if (!isStream&&(!%s||rawCT.Split(';')[0].Trim()!=%s))return false;
 		bootstrap,
 	)
 	content = compactCSharpSource(content)
-	deployGuide := `###ASP.NET Core Deployment Guide
-1.Add NoOneMiddleware.cs to the application and wrap the final RequestDelegate with next.UseNoOneManagement().
-2.Configure the endpoint URL and connection contract in NoOne Control.`
-	rollbackGuide := `###ASP.NET Core Rollback Guide
-1.Remove next.UseNoOneManagement() and the generated source, then redeploy.`
+	deployGuide := `### ASP.NET Core Deployment Guide
+1. Add ` + "`NoOneMiddleware.cs`" + ` to your ASP.NET Core project and import ` + "`NoOne.Management`" + `.
+2. Register the middleware early in ` + "`Program.cs`" + ` (after ` + "`app.UseWebSockets()`" + ` when using a WebSocket stream profile, and before terminal endpoint routing such as ` + "`app.MapControllers()`" + ` / ` + "`app.MapGet(...)`" + `):
+
+` + "```csharp" + `
+using NoOne.Management;
+
+var builder = WebApplication.CreateBuilder(args);
+var app = builder.Build();
+
+app.UseWebSockets(); // Required before middleware when WebSocket transport is enabled
+app.Use(next => next.UseNoOneManagement());
+
+app.MapGet("/", () => "ok");
+app.Run();
+` + "```" + `
+
+3. Configure the application endpoint URL and connection contract in NoOne Control.`
+	rollbackGuide := `### ASP.NET Core Rollback Guide
+1. Remove ` + "`app.Use(next => next.UseNoOneManagement());`" + ` and ` + "`NoOneMiddleware.cs`" + ` from the project, then redeploy.`
 	return &BuildResult{
 		Runtime:       "dotnet",
 		Profile:       "aspnet-core",
@@ -922,11 +937,11 @@ if (!TryProcessRequest(context))WriteFallback(context);
 	)
 	content = compactCSharpSource(content)
 
-	deployGuide := `###IIS Handler Deployment Guide
-1.Deploy noone.ashx to the IIS application root.
-2.Configure the handler URL and connection contract in NoOne Control.`
-	rollbackGuide := `###IIS Handler Rollback Guide
-1.Delete noone.ashx from the IIS application root.`
+	deployGuide := `### IIS Handler Deployment Guide
+1. Deploy noone.ashx to the IIS application root.
+2. Configure the handler URL and connection contract in NoOne Control.`
+	rollbackGuide := `### IIS Handler Rollback Guide
+1. Delete noone.ashx from the IIS application root.`
 	return &BuildResult{
 		Runtime:       "dotnet",
 		Profile:       "iis-ashx",
@@ -1002,11 +1017,11 @@ context.Response.End();
 		bootstrap,
 	)
 	content = compactCSharpSource(content)
-	deployGuide := `###IIS Web Forms Deployment Guide
-1.Deploy noone.aspx to the IIS application root.
-2.Configure the page URL and connection contract in NoOne Control.`
-	rollbackGuide := `###IIS Web Forms Rollback Guide
-1.Delete noone.aspx from the IIS application root.`
+	deployGuide := `### IIS Web Forms Deployment Guide
+1. Deploy noone.aspx to the IIS application root.
+2. Configure the page URL and connection contract in NoOne Control.`
+	rollbackGuide := `### IIS Web Forms Rollback Guide
+1. Delete noone.aspx from the IIS application root.`
 	return &BuildResult{
 		Runtime:       "dotnet",
 		Profile:       "iis-aspx",
@@ -1127,11 +1142,11 @@ public string Execute(){ProcessCurrentRequest();return "ok";}
 		soapActionMethodAttr(tp),
 	)
 	content = compactCSharpSource(content)
-	deployGuide := `###IIS SOAP Service Deployment Guide
-1.Deploy noone.asmx to the IIS application root.
-2.Configure the SOAP endpoint URL and connection contract in NoOne Control.`
-	rollbackGuide := `###IIS SOAP Service Rollback Guide
-1.Delete noone.asmx from the IIS application root.`
+	deployGuide := `### IIS SOAP Service Deployment Guide
+1. Deploy noone.asmx to the IIS application root.
+2. Configure the SOAP endpoint URL and connection contract in NoOne Control.`
+	rollbackGuide := `### IIS SOAP Service Rollback Guide
+1. Delete noone.asmx from the IIS application root.`
 	return &BuildResult{
 		Runtime:       "dotnet",
 		Profile:       "iis-asmx",

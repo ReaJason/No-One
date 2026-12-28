@@ -68,15 +68,40 @@ func GeneratePHPWithConnTag(pskHex, siteBaseIDHex, connTag string, prependMode b
 `, tp.Response.FallbackStatus, tp.Response.FallbackStatus, tp.Response.FallbackStatus, fbCT, QuotePHPString(tp.Response.FallbackBody))
 	filename := "noone.php"
 	profile := "standalone"
+	deployGuide := `### PHP Standalone Deployment Guide
+1. Deploy ` + "`noone.php`" + ` to your PHP web root.
+2. Configure the endpoint URL (for example ` + "`http://target/noone.php`" + `) and connection contract in NoOne Control.`
+	rollbackGuide := `### PHP Standalone Rollback Guide
+1. Delete ` + "`noone.php`" + ` from the PHP web root.`
 	if prependMode {
 		tail = "// unmatched prepend request: fall through to host app\n"
 		filename = "noone-prepend.php"
 		profile = "prepend"
+		deployGuide = `### PHP Auto-Prepend Deployment Guide
+1. Save the generated file as ` + "`noone-prepend.php`" + ` (for example ` + "`/var/www/html/noone-prepend.php`" + `).
+2. Register ` + "`auto_prepend_file`" + ` using one of the following methods:
+   - Per-directory ` + "`.user.ini`" + ` (PHP-FPM / CGI / FastCGI):
+` + "```ini" + `
+auto_prepend_file=/var/www/html/noone-prepend.php
+` + "```" + `
+     Note: ` + "`.user.ini`" + ` changes are cached by PHP for ` + "`user_ini.cache_ttl`" + ` seconds (default 300s) before taking effect.
+   - Global ` + "`php.ini`" + ` (requires PHP-FPM / web server reload):
+` + "```ini" + `
+auto_prepend_file = /var/www/html/noone-prepend.php
+` + "```" + `
+   - Apache ` + "`mod_php`" + ` via ` + "`.htaccess`" + `:
+` + "```apache" + `
+php_value auto_prepend_file "/var/www/html/noone-prepend.php"
+` + "```" + `
+3. Pair the site in NoOne Control using an existing host application ` + "`.php`" + ` endpoint URL (for example ` + "`http://target/index.php`" + `), rather than requesting ` + "`noone-prepend.php`" + ` directly.`
+		rollbackGuide = `### PHP Auto-Prepend Rollback Guide
+1. Remove the ` + "`auto_prepend_file`" + ` directive from ` + "`.user.ini`" + `, ` + "`php.ini`" + `, or ` + "`.htaccess`" + ` (wait for ` + "`user_ini.cache_ttl`" + ` or reload PHP-FPM / Apache).
+2. Delete ` + "`noone-prepend.php`" + `.`
 	}
 	needReqChunk := !traffic.IsBodyCarrier(tp.Request.Carrier.Type)
 	needRespPull := tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie
 	content := compactPHPSource(configuration + phpBootstrapFor(needReqChunk, needRespPull) + phpHTTPAdapter(tp) + tail + "});\n")
-	return &BuildResult{Runtime: "php", Profile: profile, Filename: filename, ContentType: "text/plain; charset=utf-8", Content: content, DeployGuide: "### PHP Deployment Guide\n1. Deploy the generated file to the configured web root or auto_prepend_file path.\n2. Configure the endpoint URL and connection contract in NoOne Control.", RollbackGuide: "### PHP Rollback Guide\n1. Remove the generated file and any auto_prepend_file or require_once registration.", SHA256: SHA256HexString(content)}
+	return &BuildResult{Runtime: "php", Profile: profile, Filename: filename, ContentType: "text/plain; charset=utf-8", Content: content, DeployGuide: deployGuide, RollbackGuide: rollbackGuide, SHA256: SHA256HexString(content)}
 }
 
 func boolLiteral(value bool) string {
