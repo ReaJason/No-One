@@ -487,6 +487,9 @@ func runDatabaseLabNodeSuite(t *testing.T, ctx context.Context, stack *dbLabStac
 			Name:   "node-sqlite-missing",
 			Engine: dbmanager.EngineSQLite,
 			Path:   "/tmp/noone-node.sqlite",
+			NodeJS: &dbmanager.NodeJSConnectionOptions{
+				Backend: "sqlite_cli",
+			},
 		})
 		if err != nil {
 			t.Fatalf("CreateDatabaseConnection(node-sqlite): %v", err)
