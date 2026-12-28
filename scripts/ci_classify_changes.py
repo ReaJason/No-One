@@ -135,7 +135,6 @@ PHP_MATRIX_TEST_PREFIXES = (
 
 NODE_MATRIX_TEST_PREFIXES = (
     "tests/integration/node_",
-    "tests/integration/testdata/nextjs_rsc_cve/",
 )
 
 STANDALONE_MATRIX_TEST_PREFIXES = (
@@ -148,11 +147,6 @@ STANDALONE_MATRIX_TEST_PREFIXES = (
         "tests/integration/nginx_proxy_",
         "tests/integration/weblogic_",
         "tests/integration/websphere_",
-        "tests/integration/apusic_",
-        "tests/integration/bes_",
-        "tests/integration/inforsuite_",
-        "tests/integration/tongweb_",
-        "tests/integration/suo5_",
         "tests/integration/windows_iis_",
     )
 )
@@ -186,13 +180,6 @@ INTEROP_WORKFLOW_EXACT = {
 
 JAVA_MATRIX_PREFIXES = (
     "connectors/java/",
-    "plugins/java/",
-    "plugins/java_container/",
-    "plugins/java_code_exec/",
-    "plugins/java_inspector/",
-    "plugins/linux_priv_audit/",
-    "plugins/memory_dump/",
-    "plugins/priv_core/",
     "javagen-cli/",
     "internal/javagen/",
     "internal/javacontainer/",
@@ -202,19 +189,12 @@ JAVA_MATRIX_PREFIXES = (
 ) + JAVA_MATRIX_TEST_PREFIXES
 
 NODE_MATRIX_PREFIXES = (
-    "connectors/nodejs/",
-    "plugins/nodejs/",
+    "connectors/node/",
 ) + NODE_MATRIX_TEST_PREFIXES
 
 DOTNET_MATRIX_PREFIXES = (
     "connectors/dotnet/",
-    "plugins/dotnet/",
-    "plugins/dotnet_assembly/",
-    "plugins/dotnet_snippet/",
-    "plugins/dotnet_interop/",
-    "plugins/dotnet_bundle/",
     "plugins/dotnet_shared/",
-    "plugins/dotnet_native_helper/",
     "internal/dotnetgen/",
     "internal/dotnetcontainer/",
     "internal/dotnetexec/",
@@ -224,7 +204,6 @@ DOTNET_MATRIX_EXACT = {"scripts/build-roslyn-pack.sh"}
 
 PHP_MATRIX_PREFIXES = (
     "connectors/php/",
-    "plugins/php/",
 ) + PHP_MATRIX_TEST_PREFIXES
 
 DB_MATRIX_PREFIXES = (
@@ -410,14 +389,24 @@ def _filter_interop_paths(paths: list[str]) -> list[str]:
     ]
 
 
+def _matches_plugin_runtime(path: str, runtime: str) -> bool:
+    parts = path.split("/")
+    return len(parts) >= 4 and parts[0] == "plugins" and bool(parts[1]) and parts[2] == runtime
+
+
 def _matches_language_matrix(
     paths: list[str],
     prefixes: tuple[str, ...],
+    *,
+    plugin_runtime: str | None = None,
     exact: set[str] | None = None,
 ) -> bool:
     extra_exact = exact or set()
     return any(
-        p in SHARED_MATRIX_HELPERS or p in extra_exact or p.startswith(prefixes)
+        p in SHARED_MATRIX_HELPERS
+        or p in extra_exact
+        or p.startswith(prefixes)
+        or (plugin_runtime is not None and _matches_plugin_runtime(p, plugin_runtime))
         for p in paths
     )
 
@@ -494,12 +483,21 @@ def classify_interop_lab(
         core=_matches_interop_core(relevant, all_code),
         db_matrix=_matches_db_matrix(relevant, all_code),
         nginx_matrix=_matches_nginx_matrix(relevant, all_code),
-        java_matrix=_matches_language_matrix(relevant, JAVA_MATRIX_PREFIXES),
-        node_matrix=_matches_language_matrix(relevant, NODE_MATRIX_PREFIXES),
-        dotnet_matrix=_matches_language_matrix(
-            relevant, DOTNET_MATRIX_PREFIXES, DOTNET_MATRIX_EXACT
+        java_matrix=_matches_language_matrix(
+            relevant, JAVA_MATRIX_PREFIXES, plugin_runtime="java"
         ),
-        php_matrix=_matches_language_matrix(relevant, PHP_MATRIX_PREFIXES),
+        node_matrix=_matches_language_matrix(
+            relevant, NODE_MATRIX_PREFIXES, plugin_runtime="node"
+        ),
+        dotnet_matrix=_matches_language_matrix(
+            relevant,
+            DOTNET_MATRIX_PREFIXES,
+            plugin_runtime="dotnet",
+            exact=DOTNET_MATRIX_EXACT,
+        ),
+        php_matrix=_matches_language_matrix(
+            relevant, PHP_MATRIX_PREFIXES, plugin_runtime="php"
+        ),
     )
 
 
