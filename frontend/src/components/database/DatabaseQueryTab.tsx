@@ -6,6 +6,7 @@ import {
   PlayIcon,
   RefreshIcon,
   StopIcon,
+  Upload01Icon,
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
@@ -13,6 +14,7 @@ import { ApiError, api, classifyError, formatErrorHint, type AppError } from '@/
 import { DatabaseDataGrid, type SelectedGridCell } from '@/components/database/DatabaseDataGrid';
 import { DatabaseSqlEditor } from '@/components/database/DatabaseSqlEditor';
 import { findStatementAtCursor, splitSqlStatements } from '@/components/database/dbUtils';
+import { formatBytes } from '@/components/diagnostics/formatters';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { EmptyState } from '@/components/empty/EmptyState';
 import { Badge } from '@/components/ui/badge';
@@ -31,6 +33,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { pushToast } from '@/components/ui/toast';
+import { TooltipLabel } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
 import type {
   DatabaseCapabilities,
@@ -41,6 +44,9 @@ import type {
 } from '@/types';
 
 type QueryRunState = 'idle' | 'running' | 'cancelling';
+
+const MAX_SQL_IMPORT_BYTES = 4 * 1024 * 1024;
+const SQL_IMPORT_NAME_RE = /\.(sql|ddl|txt)$/i;
 
 const RECONNECTABLE_DB_ERROR_CODES = new Set([
   'connection_lost',
@@ -109,6 +115,7 @@ interface Props {
   offlineCachedMode: boolean;
   initialHistoryEntry?: DatabaseHistoryEntry;
   onChangeSql: (sql: string) => void;
+  onImportedFileName?: (fileName: string) => void;
   onChangeSplitRatio: (ratio: number) => void;
   onSaveQuery: (name: string, sql: string) => Promise<void>;
   onRequestExport: (sql: string) => void;
@@ -137,6 +144,7 @@ export const DatabaseQueryTab: React.FC<Props> = ({
   offlineCachedMode,
   initialHistoryEntry,
   onChangeSql,
+  onImportedFileName,
   onChangeSplitRatio,
   onSaveQuery,
   onRequestExport,
@@ -167,7 +175,10 @@ export const DatabaseQueryTab: React.FC<Props> = ({
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [saveName, setSaveName] = useState('');
   const [savingQuery, setSavingQuery] = useState(false);
+  const [draggingSqlFile, setDraggingSqlFile] = useState(false);
   const saveNameInputRef = useRef<HTMLInputElement>(null);
+  const sqlFileInputRef = useRef<HTMLInputElement>(null);
+  const dragDepthRef = useRef(0);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -579,6 +590,72 @@ export const DatabaseQueryTab: React.FC<Props> = ({
     }
   };
 
+  const importLocalSqlFile = useCallback(
+    async (file: File) => {
+      if (file.size > MAX_SQL_IMPORT_BYTES) {
+        pushToast(t('db.import_sql_too_large'), 'error', 4500);
+        return;
+      }
+      try {
+        const text = await file.text();
+        onChangeSql(text);
+        onImportedFileName?.(file.name);
+        pushToast(
+          t('db.import_sql_loaded', { name: file.name, size: formatBytes(file.size) }),
+          'success'
+        );
+      } catch (err) {
+        const error = err instanceof Error ? err.message : String(err);
+        pushToast(t('db.import_sql_failed', { error }), 'error', 4500);
+      }
+    },
+    [onChangeSql, onImportedFileName, t]
+  );
+
+  const handleSqlFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    void importLocalSqlFile(file);
+  };
+
+  const handleEditorDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setDraggingSqlFile(true);
+  };
+
+  const handleEditorDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleEditorDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setDraggingSqlFile(false);
+    }
+  };
+
+  const handleEditorDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    dragDepthRef.current = 0;
+    setDraggingSqlFile(false);
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    e.preventDefault();
+    const isSqlLike =
+      SQL_IMPORT_NAME_RE.test(file.name) || file.type.includes('sql') || file.type === 'text/plain';
+    if (!isSqlLike) {
+      pushToast(t('db.import_sql_failed', { error: file.name }), 'error', 4500);
+      return;
+    }
+    void importLocalSqlFile(file);
+  };
+
   const editorPercent = Math.round(Math.max(0.2, Math.min(0.8, splitRatio)) * 100);
 
   const hasSelection = selectionRange.end > selectionRange.start;
@@ -738,6 +815,27 @@ export const DatabaseQueryTab: React.FC<Props> = ({
             <NativeSelectOption value="1000">1000</NativeSelectOption>
           </NativeSelect>
 
+          <input
+            ref={sqlFileInputRef}
+            type="file"
+            accept=".sql,.ddl,.txt,text/sql,application/sql"
+            className="hidden"
+            onChange={handleSqlFileInputChange}
+            data-testid="db-query-import-sql-input"
+          />
+          <TooltipLabel content={t('db.import_sql_tooltip')} side="bottom">
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              data-testid="db-query-import-sql-btn"
+              onClick={() => sqlFileInputRef.current?.click()}
+            >
+              <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} data-icon="inline-start" />
+              {t('db.import_sql_file')}
+            </Button>
+          </TooltipLabel>
+
           <Button
             type="button"
             size="xs"
@@ -766,8 +864,12 @@ export const DatabaseQueryTab: React.FC<Props> = ({
 
       {/* Top Pane: SQL Editor */}
       <div
-        className="flex min-h-0 flex-col overflow-hidden"
+        className="relative flex min-h-0 flex-col overflow-hidden"
         style={{ height: `${editorPercent}%` }}
+        onDragEnter={handleEditorDragEnter}
+        onDragOver={handleEditorDragOver}
+        onDragLeave={handleEditorDragLeave}
+        onDrop={handleEditorDrop}
       >
         <DatabaseSqlEditor
           value={sql}
@@ -781,6 +883,14 @@ export const DatabaseQueryTab: React.FC<Props> = ({
           onRunCurrent={() => void executeStatements('current')}
           onRunAll={() => void executeStatements('all')}
         />
+        {draggingSqlFile && (
+          <div
+            data-testid="db-query-drop-overlay"
+            className="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-md border-2 border-dashed border-primary bg-background/85 text-xs font-medium text-primary backdrop-blur-xs"
+          >
+            {t('db.import_sql_tooltip')}
+          </div>
+        )}
       </div>
 
       {/* Horizontal Split Handle */}

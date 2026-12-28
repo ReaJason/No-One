@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  applyOptimisticCommitToResult,
+  mergeStagedCellEdit,
+  mergeStagedInsertEdit,
+} from './databaseTabHelpers.ts';
+import {
   buildMutationPreviewSql,
   buildTableBrowseSql,
   buildTableExportSql,
@@ -9,11 +14,15 @@ import {
   coerceTypedCellValue,
   detectImageMimeFromBase64,
   discoverTargetDbEndpoints,
+  engineMetaFromPreset,
   findStatementAtCursor,
   formatRowsAsInsertSQL,
   formatRowsAsJSON,
   formatRowsAsTSV,
+  getEngineDriverJarPlaceholder,
   getEngineMeta,
+  getEngineNodeCliPlaceholder,
+  isInMemorySqliteConnection,
   normalizeDatabaseEngine,
   parseConnectionString,
   pickDefaultDatabase,
@@ -612,4 +621,100 @@ test('parseConnectionString preserves TLS verification, removes duplicate props,
   assert.equal(normalizeDatabaseEngine('postgres'), 'postgresql');
   assert.equal(getEngineMeta('oracle').defaultSql, 'SELECT 1 FROM DUAL;');
   assert.deepEqual([...getEngineMeta('oracle').sslModes], ['disable']);
+});
+
+test('engineMetaFromPreset preserves runtime driver/provider metadata and dynamic placeholders', () => {
+  const sqliteMeta = engineMetaFromPreset({
+    id: 'sqlite',
+    display_name: 'SQLite',
+    family: 'sqlite',
+    default_port: 0,
+    default_connect_timeout_ms: 10000,
+    default_query_timeout_ms: 15000,
+    java_drivers: ['org.sqlite.JDBC'],
+    dotnet_providers: ['Microsoft.Data.Sqlite', 'System.Data.SQLite'],
+    php_backends: ['sqlite3', 'pdo_sqlite'],
+    node_backends: ['sqlite_cli'],
+    asp_providers: ['SQLite3 ODBC Driver'],
+  });
+  assert.deepEqual(sqliteMeta.javaDrivers, ['org.sqlite.JDBC']);
+  assert.deepEqual(sqliteMeta.dotnetProviders, ['Microsoft.Data.Sqlite', 'System.Data.SQLite']);
+  assert.deepEqual(sqliteMeta.phpBackends, ['sqlite3', 'pdo_sqlite']);
+  assert.deepEqual(sqliteMeta.nodeBackends, ['sqlite_cli']);
+  assert.deepEqual(sqliteMeta.aspProviders, ['SQLite3 ODBC Driver']);
+  assert.match(getEngineDriverJarPlaceholder('sqlite'), /sqlite-jdbc\.jar/);
+  assert.match(getEngineDriverJarPlaceholder('postgresql'), /postgresql\.jar/);
+  assert.equal(getEngineNodeCliPlaceholder('sqlite'), '/usr/bin/sqlite3');
+  assert.equal(getEngineNodeCliPlaceholder('postgresql'), '/usr/bin/psql');
+});
+
+test('isInMemorySqliteConnection detects in-memory sqlite configurations accurately', () => {
+  assert.equal(isInMemorySqliteConnection({ engine: 'sqlite', path: ':memory:' }), true);
+  assert.equal(
+    isInMemorySqliteConnection({ engine: 'sqlite', database: 'file::memory:?cache=shared' }),
+    true
+  );
+  assert.equal(
+    isInMemorySqliteConnection({ engine: 'sqlite', url_override: 'file:memdb?mode=memory' }),
+    true
+  );
+  assert.equal(isInMemorySqliteConnection({ engine: 'sqlite', path: '/tmp/app.sqlite3' }), false);
+  assert.equal(isInMemorySqliteConnection({ engine: 'postgresql', database: ':memory:' }), false);
+  assert.equal(isInMemorySqliteConnection(null), false);
+});
+
+test('applyOptimisticCommitToResult patches committed updates and removes committed deletes', () => {
+  const columns = [
+    { name: 'id', kind: 'int' as const, primary_key: true },
+    { name: 'email', kind: 'text' as const },
+    { name: 'age', kind: 'int' as const },
+  ];
+  const rowKeys = [serializeRowKey({ id: 1 }), serializeRowKey({ id: 2 })];
+  const initialResult = {
+    kind: 'rows' as const,
+    columns,
+    rows: [
+      [1, 'old@example.com', 20],
+      [2, 'remove@example.com', 30],
+    ],
+    row_count: 2,
+  };
+  let staged = mergeStagedCellEdit([], {
+    rowKey: rowKeys[0],
+    rowIndex: 0,
+    keys: { id: 1 },
+    colName: 'email',
+    value: 'new@example.com',
+  });
+  staged = mergeStagedCellEdit(staged, {
+    rowKey: rowKeys[0],
+    rowIndex: 0,
+    keys: { id: 1 },
+    colName: 'age',
+    value: '25',
+  });
+  staged.push({
+    id: 'del-2',
+    op: 'delete',
+    rowKey: rowKeys[1],
+    rowIndex: 1,
+    keys: { id: 2 },
+    values: {},
+  });
+
+  const patched = applyOptimisticCommitToResult(initialResult, columns, rowKeys, staged, {
+    id: 'int',
+    email: 'text',
+    age: 'int',
+  });
+  assert.equal(patched?.rows?.length, 1);
+  assert.deepEqual(patched?.rows?.[0], [1, 'new@example.com', 25]);
+  assert.equal(patched?.row_count, 1);
+
+  const inserted = mergeStagedInsertEdit([{ id: 'ins-1', op: 'insert', values: {} }], {
+    mutationId: 'ins-1',
+    colName: 'email',
+    value: 'draft@example.com',
+  });
+  assert.equal(inserted[0]?.values.email, 'draft@example.com');
 });

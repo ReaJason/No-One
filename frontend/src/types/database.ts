@@ -498,6 +498,7 @@ export interface DatabaseExportOptions {
   include_ddl?: boolean;
   order_by?: string[];
   max_rows?: number;
+  session_id?: string;
 }
 
 export interface DatabaseExportJob {
@@ -585,4 +586,5 @@ export type DatabaseWorkspaceTab =
       sql: string;
       savedQueryId?: string;
       initialHistoryEntry?: DatabaseHistoryEntry;
+      isDefaultTitle?: boolean;
     };

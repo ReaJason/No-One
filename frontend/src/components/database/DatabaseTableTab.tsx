@@ -9,6 +9,12 @@ import { DatabaseFilterBar } from '@/components/database/DatabaseFilterBar';
 import { DatabaseStagedChangesBar } from '@/components/database/DatabaseStagedChangesBar';
 import { DatabaseStructureView } from '@/components/database/DatabaseStructureView';
 import {
+  applyOptimisticCommitToResult,
+  mergeStagedCellEdit,
+  mergeStagedInsertEdit,
+  type FlushedInlineEdit,
+} from '@/components/database/databaseTabHelpers';
+import {
   buildTableBrowseSql,
   buildTableExportSql,
   coerceRecordByColumnTypes,
@@ -132,6 +138,7 @@ interface Props {
   onOpenSqlInQueryTab: (sql: string) => void;
   onRequestExport: (sql: string, table: string) => void;
   onSelectCell: (cell: SelectedGridCell | null) => void;
+  onSyncSelectedCell?: (tabId: string, cell: SelectedGridCell | null) => void;
   onCellDoubleClick?: () => void;
   onAuthOrDriverError?: (err: unknown) => void;
   onConnectionError?: (err: unknown) => void;
@@ -172,6 +179,7 @@ export const DatabaseTableTab: React.FC<Props> = ({
   onOpenSqlInQueryTab,
   onRequestExport,
   onSelectCell,
+  onSyncSelectedCell,
   onCellDoubleClick,
   onAuthOrDriverError,
   onConnectionError,
@@ -204,6 +212,15 @@ export const DatabaseTableTab: React.FC<Props> = ({
   const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
   const [selectedRowIdx, setSelectedRowIdx] = useState<number | null>(null);
   const [selectedColIdx, setSelectedColIdx] = useState<number | null>(null);
+
+  const flushPendingEditRef = useRef<(() => FlushedInlineEdit | null) | null>(null);
+  const stagedMutationsRef = useRef(stagedMutations);
+  stagedMutationsRef.current = stagedMutations;
+  const selectedCellPosRef = useRef<{
+    rowKey: string | null;
+    rowIndex: number | null;
+    colIndex: number | null;
+  }>({ rowKey: null, rowIndex: null, colIndex: null });
 
   const dataAbortRef = useRef<AbortController | null>(null);
   const fetchAbortRef = useRef<AbortController | null>(null);
@@ -842,29 +859,15 @@ export const DatabaseTableTab: React.FC<Props> = ({
       const resolvedKeys = extractRowKeys(idx);
       onPinTab();
       onChangeFailedMutationId(null);
-      onChangeStagedMutations((prev) => {
-        const existingIdx = prev.findIndex((m) => m.op === 'update' && m.rowKey === rowKey);
-        if (existingIdx >= 0) {
-          const updated = [...prev];
-          updated[existingIdx] = {
-            ...updated[existingIdx],
-            rowIndex: idx,
-            values: { ...updated[existingIdx].values, [colName]: nextValue },
-          };
-          return updated;
-        }
-        return [
-          ...prev,
-          {
-            id: `mut-upd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            op: 'update',
-            rowKey,
-            rowIndex: idx,
-            keys: resolvedKeys,
-            values: { [colName]: nextValue },
-          },
-        ];
-      });
+      const editParams = {
+        rowKey,
+        rowIndex: idx,
+        keys: resolvedKeys,
+        colName,
+        value: nextValue,
+      };
+      stagedMutationsRef.current = mergeStagedCellEdit(stagedMutationsRef.current, editParams);
+      onChangeStagedMutations((prev) => mergeStagedCellEdit(prev, editParams));
     },
     [
       canEditRows,
@@ -895,11 +898,9 @@ export const DatabaseTableTab: React.FC<Props> = ({
     (mutationId: string, colName: string, nextValue: DatabaseCellValue) => {
       if (!canEditRows || submittingRef.current) return;
       onChangeFailedMutationId(null);
-      onChangeStagedMutations((prev) =>
-        prev.map((m) =>
-          m.id === mutationId ? { ...m, values: { ...m.values, [colName]: nextValue } } : m
-        )
-      );
+      const editParams = { mutationId, colName, value: nextValue };
+      stagedMutationsRef.current = mergeStagedInsertEdit(stagedMutationsRef.current, editParams);
+      onChangeStagedMutations((prev) => mergeStagedInsertEdit(prev, editParams));
     },
     [canEditRows, onChangeFailedMutationId, onChangeStagedMutations]
   );
@@ -984,8 +985,37 @@ export const DatabaseTableTab: React.FC<Props> = ({
   );
 
   const handleCommitStaged = useCallback(async () => {
-    if (!isConnectionBound || submittingRef.current || stagedMutations.length === 0) return;
-    const snapshot = stagedMutations.slice();
+    if (!isConnectionBound || submittingRef.current) return;
+    const flushed = flushPendingEditRef.current?.() ?? null;
+    let snapshot = stagedMutationsRef.current.slice();
+    if (flushed) {
+      if (flushed.mutationId) {
+        const editParams = {
+          mutationId: flushed.mutationId,
+          colName: flushed.colName,
+          value: flushed.value,
+        };
+        snapshot = mergeStagedInsertEdit(snapshot, editParams);
+        stagedMutationsRef.current = snapshot;
+        onChangeStagedMutations((prev) => mergeStagedInsertEdit(prev, editParams));
+      } else if (flushed.rowKey) {
+        const idx = rowKeys.indexOf(flushed.rowKey);
+        if (idx >= 0) {
+          const editParams = {
+            rowKey: flushed.rowKey,
+            rowIndex: idx,
+            keys: extractRowKeys(idx),
+            colName: flushed.colName,
+            value: flushed.value,
+          };
+          snapshot = mergeStagedCellEdit(snapshot, editParams);
+          stagedMutationsRef.current = snapshot;
+          onChangeStagedMutations((prev) => mergeStagedCellEdit(prev, editParams));
+        }
+      }
+    }
+    if (snapshot.length === 0) return;
+
     const snapshotIds = new Set(snapshot.map((m) => m.id));
     const hasColumnTypes = Object.keys(columnTypesMap).length > 0;
 
@@ -1019,10 +1049,43 @@ export const DatabaseTableTab: React.FC<Props> = ({
         pushToast(res.result.error_message || t('db.toast_mutate_failed'), 'error', 4800);
         return;
       }
+
+      // Apply committed updates optimistically before reloading so cells never flash stale values.
+      setResult((prev) =>
+        applyOptimisticCommitToResult(prev, enrichedColumns, rowKeys, snapshot, columnTypesMap)
+      );
+      if (selectedCellPosRef.current.rowKey) {
+        const updatedSelf = snapshot.find(
+          (m) => m.op === 'update' && m.rowKey === selectedCellPosRef.current.rowKey
+        );
+        if (updatedSelf && updatedSelf.keys && pkColumnIndices.length > 0) {
+          const coercedVals =
+            coerceRecordByColumnTypes(updatedSelf.values, columnTypesMap) ?? updatedSelf.values;
+          const nextKeys: Record<string, DatabaseCellValue> = { ...updatedSelf.keys };
+          let pkChanged = false;
+          for (const { name } of pkColumnIndices) {
+            if (name in coercedVals) {
+              nextKeys[name] = coercedVals[name];
+              pkChanged = true;
+            }
+          }
+          if (pkChanged) {
+            const nextRowKey = serializeRowKey(nextKeys);
+            selectedCellPosRef.current = { ...selectedCellPosRef.current, rowKey: nextRowKey };
+            setSelectedRowKey(nextRowKey);
+          }
+        }
+      }
+
+      const refreshed = await loadData(browseSql);
+      stagedMutationsRef.current = stagedMutationsRef.current.filter((m) => !snapshotIds.has(m.id));
       onChangeStagedMutations((prev) => prev.filter((m) => !snapshotIds.has(m.id)));
       onChangeFailedMutationId(null);
-      pushToast(t('db.toast_mutate_committed', { count: res.result.affected_rows }), 'success');
-      await loadData(browseSql);
+      if (refreshed) {
+        pushToast(t('db.toast_mutate_committed', { count: res.result.affected_rows }), 'success');
+      } else {
+        pushToast(t('db.mutate_refresh_failed'), 'info', 4800);
+      }
     } catch (err) {
       const failedIdx =
         err instanceof ApiError && typeof err.failedIndex === 'number'
@@ -1044,18 +1107,74 @@ export const DatabaseTableTab: React.FC<Props> = ({
     columnTypesMap,
     connection.id,
     database,
+    enrichedColumns,
+    extractRowKeys,
     isConnectionBound,
     loadData,
     onChangeFailedMutationId,
     onChangeStagedMutations,
     onConnectionError,
+    pkColumnIndices,
+    rowKeys,
     schema,
     sessionId,
     siteId,
-    stagedMutations,
     t,
     table,
   ]);
+
+  useEffect(() => {
+    if (!onSyncSelectedCell) return;
+    const pos = selectedCellPosRef.current;
+    if (pos.colIndex === null || (pos.rowKey === null && pos.rowIndex === null)) return;
+    const rows = result?.rows ?? [];
+    let resolvedIdx = -1;
+    if (pos.rowKey) {
+      resolvedIdx = rowKeys.indexOf(pos.rowKey);
+    }
+    if (
+      resolvedIdx < 0 &&
+      pos.rowIndex !== null &&
+      pos.rowIndex >= 0 &&
+      pos.rowIndex < rows.length
+    ) {
+      resolvedIdx = pos.rowIndex;
+    }
+    if (resolvedIdx < 0 || pos.colIndex < 0 || pos.colIndex >= enrichedColumns.length) {
+      selectedCellPosRef.current = { rowKey: null, rowIndex: null, colIndex: null };
+      setSelectedRowKey(null);
+      setSelectedRowIdx(null);
+      setSelectedColIdx(null);
+      onSyncSelectedCell(tabId, null);
+      return;
+    }
+    const row = rows[resolvedIdx];
+    const resolvedRowKey = rowKeys[resolvedIdx] ?? '';
+    const stagedUpdate = resolvedRowKey
+      ? stagedMutations.find((m) => m.op === 'update' && m.rowKey === resolvedRowKey)
+      : undefined;
+    const rowRecord: Record<string, DatabaseCellValue> = {};
+    enrichedColumns.forEach((col, cIdx) => {
+      const base = row[cIdx] ?? null;
+      rowRecord[col.name] =
+        stagedUpdate && col.name in stagedUpdate.values ? stagedUpdate.values[col.name] : base;
+    });
+    const col = enrichedColumns[pos.colIndex];
+    const val = rowRecord[col.name] ?? null;
+    if (resolvedIdx !== pos.rowIndex) {
+      selectedCellPosRef.current = { ...pos, rowIndex: resolvedIdx };
+      setSelectedRowIdx(resolvedIdx);
+    }
+    onSyncSelectedCell(tabId, {
+      tabId,
+      rowKey: resolvedRowKey || undefined,
+      rowIndex: resolvedIdx,
+      columnIndex: pos.colIndex,
+      column: col,
+      value: val,
+      row: rowRecord,
+    });
+  }, [enrichedColumns, onSyncSelectedCell, result, rowKeys, stagedMutations, tabId]);
 
   const handleFetchMore = useCallback(async () => {
     if (offlineCachedMode || !isConnectionBound || dataLoading) return;
@@ -1365,6 +1484,13 @@ export const DatabaseTableTab: React.FC<Props> = ({
               setSelectedRowKey(cell.rowKey ?? null);
               setSelectedRowIdx(cell.rowIndex);
               setSelectedColIdx(cell.columnIndex);
+              selectedCellPosRef.current = cell.isNewRow
+                ? { rowKey: null, rowIndex: null, colIndex: null }
+                : {
+                    rowKey: cell.rowKey ?? null,
+                    rowIndex: cell.rowIndex,
+                    colIndex: cell.columnIndex,
+                  };
               onSelectCell({ ...cell, tabId });
             }}
             onCellDoubleClick={onCellDoubleClick}
@@ -1377,6 +1503,7 @@ export const DatabaseTableTab: React.FC<Props> = ({
             }}
             onToggleDeleteRow={handleToggleDeleteRow}
             onFetchMore={handleFetchMore}
+            flushPendingEditRef={flushPendingEditRef}
           />
 
           <DatabaseStagedChangesBar

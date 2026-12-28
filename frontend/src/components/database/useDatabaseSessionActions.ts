@@ -110,17 +110,18 @@ export function useDatabaseSessionActions({
   );
 
   const handleInspectDrivers = useCallback(
-    async (overrideConn?: DatabaseConnection) => {
+    async (overrideConn?: DatabaseConnection | null, overrideLibs?: string[]) => {
       if (offlineCachedMode) return;
-      const targetConn = overrideConn ?? activeConnection;
+      const targetConn = overrideConn === undefined ? activeConnection : overrideConn;
       const targetConnId = targetConn?.id ?? null;
+      const libs = overrideLibs ?? targetConn?.java?.driver_libs;
       const inspectSeq = ++inspectSeqRef.current;
       setInspectingDrivers(true);
       try {
         const res = await api.inspectDatabaseDrivers(siteId, {
           engine: targetConn?.engine,
           connection_id: targetConn?.id,
-          libs: targetConn?.java?.driver_libs,
+          libs: libs && libs.length > 0 ? libs : undefined,
         });
         if (
           !mountedRef.current ||

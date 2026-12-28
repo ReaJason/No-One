@@ -10,6 +10,7 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
+import type { FlushedInlineEdit } from '@/components/database/databaseTabHelpers';
 import {
   detectImageMimeFromBase64,
   formatRowsAsInsertSQL,
@@ -96,6 +97,7 @@ interface Props {
   onRemoveInsertDraft?: (mutationId: string) => void;
   onToggleDeleteRow?: (rowKey: string, rowIndex: number) => void;
   onFetchMore?: () => Promise<void> | void;
+  flushPendingEditRef?: React.MutableRefObject<(() => FlushedInlineEdit | null) | null>;
 }
 
 const DEFAULT_COL_WIDTH = 160;
@@ -402,6 +404,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
   onRemoveInsertDraft,
   onToggleDeleteRow,
   onFetchMore,
+  flushPendingEditRef,
 }) => {
   const { t } = useI18n();
   const [colWidths, setColWidths] = useState<Record<string, number>>({});
@@ -635,24 +638,46 @@ export const DatabaseDataGrid: React.FC<Props> = ({
     [columns, updatesByRowKey]
   );
 
+  const flushPendingEdit = useCallback((): FlushedInlineEdit | null => {
+    const current = editingCellRef.current;
+    if (!current) return null;
+    editingCellRef.current = null;
+    setEditingCell(null);
+    if (!canInteractEdit || !current.dirty) return null;
+    return {
+      mutationId: current.mutationId,
+      rowKey: current.rowKey,
+      rowIndex: current.rowIndex,
+      colName: current.colName,
+      value: current.draft,
+    };
+  }, [canInteractEdit]);
+
+  if (flushPendingEditRef) {
+    flushPendingEditRef.current = flushPendingEdit;
+  }
+
+  useEffect(() => {
+    return () => {
+      if (flushPendingEditRef) {
+        flushPendingEditRef.current = null;
+      }
+    };
+  }, [flushPendingEditRef]);
+
   const commitInlineEdit = useCallback(
     (nextVal: DatabaseCellValue, force = false) => {
       const current = editingCellRef.current;
       if (!current) return;
-      if (!canInteractEdit) {
-        setEditingCell(null);
-        return;
-      }
-      if (!force && !current.dirty) {
-        setEditingCell(null);
-        return;
-      }
+      editingCellRef.current = null;
+      setEditingCell(null);
+      if (!canInteractEdit) return;
+      if (!force && !current.dirty) return;
       if (current.mutationId) {
         onStageInsertEdit?.(current.mutationId, current.colName, nextVal);
       } else if (current.rowKey && current.rowIndex !== undefined) {
         onStageCellEdit?.(current.rowKey, current.rowIndex, current.colName, nextVal);
       }
-      setEditingCell(null);
     },
     [canInteractEdit, onStageCellEdit, onStageInsertEdit]
   );
@@ -774,6 +799,16 @@ export const DatabaseDataGrid: React.FC<Props> = ({
       className="flex min-h-0 flex-1 flex-col overflow-hidden"
       data-testid="db-data-grid"
     >
+      {loading && rows.length > 0 && (
+        <div
+          role="progressbar"
+          aria-label={t('common.loading')}
+          data-testid="db-grid-refreshing-bar"
+          className="h-1 w-full shrink-0 overflow-hidden bg-primary/15"
+        >
+          <div className="h-full w-1/3 animate-pulse bg-primary" />
+        </div>
+      )}
       <ScrollArea
         orientation="both"
         className="min-h-0 flex-1"

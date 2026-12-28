@@ -16,6 +16,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { pushToast } from '@/components/ui/toast';
+import type { SiteTransfersController } from '@/hooks/useSiteTransfers';
 import { useI18n } from '@/lib/i18n';
 import type {
   DatabaseCatalogItem,
@@ -28,6 +29,7 @@ import type {
 interface DatabaseWorkspaceDialogsProps {
   site: Site;
   offlineCachedMode: boolean;
+  transfers?: SiteTransfersController;
   connections: DatabaseConnection[];
   activeConnId: string | null;
   objects: DatabaseCatalogItem[];
@@ -48,7 +50,6 @@ interface DatabaseWorkspaceDialogsProps {
   onOpenSiteInspector: () => void;
   onConnectionSaved: (saved: DatabaseConnection) => void;
   onConnectionDeleted: (deletedId: string) => void;
-  onJumpDriverDiagnostics: () => void;
   onSiteInspectorConnectionCreated: (saved: DatabaseConnection, selectAndConnect: boolean) => void;
   onSelectConnection: (connId: string) => void;
   onEditCandidate: (draft: Partial<DatabaseConnectionInput>) => void;
@@ -63,6 +64,7 @@ interface DatabaseWorkspaceDialogsProps {
 export const DatabaseWorkspaceDialogs: React.FC<DatabaseWorkspaceDialogsProps> = ({
   site,
   offlineCachedMode,
+  transfers,
   connections,
   activeConnId,
   objects,
@@ -83,7 +85,6 @@ export const DatabaseWorkspaceDialogs: React.FC<DatabaseWorkspaceDialogsProps> =
   onOpenSiteInspector,
   onConnectionSaved,
   onConnectionDeleted,
-  onJumpDriverDiagnostics,
   onSiteInspectorConnectionCreated,
   onSelectConnection,
   onEditCandidate,
@@ -106,10 +107,10 @@ export const DatabaseWorkspaceDialogs: React.FC<DatabaseWorkspaceDialogsProps> =
         initialDraft={connInitialDraft}
         discoveredEndpoints={discoveredEndpoints}
         offlineCachedMode={offlineCachedMode}
+        transfers={transfers}
         onOpenSiteInspector={onOpenSiteInspector}
         onSaved={onConnectionSaved}
         onDeleted={onConnectionDeleted}
-        onJumpDriverDiagnostics={onJumpDriverDiagnostics}
       />
 
       <DatabaseSiteInspectorDialog

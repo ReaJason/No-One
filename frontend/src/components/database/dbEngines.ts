@@ -28,6 +28,11 @@ export interface DatabaseEngineMeta {
   sslModes: readonly string[];
   defaultSql: string;
   commonSql?: readonly DatabaseSQLSnippet[];
+  javaDrivers?: readonly string[];
+  dotnetProviders?: readonly string[];
+  phpBackends?: readonly string[];
+  nodeBackends?: readonly string[];
+  aspProviders?: readonly string[];
   runtimeSupport?: DatabaseRuntimeEngineSupport;
 }
 
@@ -45,6 +50,15 @@ export const DATABASE_ENGINES: readonly DatabaseEngineMeta[] = [
     defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: ['PREFERRED', 'DISABLED', 'REQUIRED', 'VERIFY_CA', 'VERIFY_IDENTITY'],
     defaultSql: 'SELECT 1;',
+    javaDrivers: ['com.mysql.cj.jdbc.Driver', 'com.mysql.jdbc.Driver'],
+    dotnetProviders: ['MySqlConnector', 'MySql.Data.MySqlClient', 'System.Data.Odbc'],
+    phpBackends: ['mysqli', 'pdo_mysql', 'mysql', 'pdo_odbc', 'odbc'],
+    nodeBackends: ['mysql_wire'],
+    aspProviders: [
+      'MySQL ODBC 8.0 Unicode Driver',
+      'MySQL ODBC 5.3 Unicode Driver',
+      'MySQL ODBC 8.0 ANSI Driver',
+    ],
   },
   {
     engine: 'mariadb',
@@ -59,6 +73,11 @@ export const DATABASE_ENGINES: readonly DatabaseEngineMeta[] = [
     defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: ['PREFERRED', 'DISABLED', 'REQUIRED', 'VERIFY_CA', 'VERIFY_IDENTITY'],
     defaultSql: 'SELECT 1;',
+    javaDrivers: ['org.mariadb.jdbc.Driver', 'com.mysql.cj.jdbc.Driver', 'com.mysql.jdbc.Driver'],
+    dotnetProviders: ['MySqlConnector', 'MySql.Data.MySqlClient', 'System.Data.Odbc'],
+    phpBackends: ['mysqli', 'pdo_mysql', 'mysql', 'pdo_odbc', 'odbc'],
+    nodeBackends: ['mysql_wire'],
+    aspProviders: ['MariaDB ODBC 3.1 Driver', 'MySQL ODBC 8.0 Unicode Driver'],
   },
   {
     engine: 'postgresql',
@@ -74,6 +93,11 @@ export const DATABASE_ENGINES: readonly DatabaseEngineMeta[] = [
     defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: ['prefer', 'disable', 'allow', 'require', 'verify-ca', 'verify-full'],
     defaultSql: 'SELECT 1;',
+    javaDrivers: ['org.postgresql.Driver'],
+    dotnetProviders: ['Npgsql', 'System.Data.Odbc'],
+    phpBackends: ['pgsql', 'pdo_pgsql', 'pdo_odbc', 'odbc'],
+    nodeBackends: ['pg_wire'],
+    aspProviders: ['PostgreSQL Unicode', 'PostgreSQL ANSI', 'PostgreSQL OLE DB Provider'],
   },
   {
     engine: 'sqlite',
@@ -88,6 +112,11 @@ export const DATABASE_ENGINES: readonly DatabaseEngineMeta[] = [
     defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: [],
     defaultSql: 'SELECT 1;',
+    javaDrivers: ['org.sqlite.JDBC'],
+    dotnetProviders: ['Microsoft.Data.Sqlite', 'System.Data.SQLite', 'System.Data.Odbc'],
+    phpBackends: ['sqlite3', 'pdo_sqlite', 'pdo_odbc', 'odbc'],
+    nodeBackends: ['sqlite_cli'],
+    aspProviders: ['SQLite3 ODBC Driver'],
   },
   {
     engine: 'oracle',
@@ -103,6 +132,15 @@ export const DATABASE_ENGINES: readonly DatabaseEngineMeta[] = [
     defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: ['disable'],
     defaultSql: 'SELECT 1 FROM DUAL;',
+    javaDrivers: ['oracle.jdbc.OracleDriver', 'oracle.jdbc.driver.OracleDriver'],
+    dotnetProviders: [
+      'Oracle.ManagedDataAccess.Client',
+      'Oracle.DataAccess.Client',
+      'System.Data.Odbc',
+    ],
+    phpBackends: ['oci8', 'pdo_oci', 'pdo_odbc', 'odbc'],
+    nodeBackends: ['cli'],
+    aspProviders: ['OraOLEDB.Oracle', 'MSDAORA'],
   },
   {
     engine: 'dm',
@@ -117,6 +155,11 @@ export const DATABASE_ENGINES: readonly DatabaseEngineMeta[] = [
     defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: ['disable'],
     defaultSql: 'SELECT 1 FROM DUAL;',
+    javaDrivers: ['dm.jdbc.driver.DmDriver'],
+    dotnetProviders: ['Dm.DmClientFactory', 'System.Data.Odbc'],
+    phpBackends: ['pdo_odbc', 'odbc'],
+    nodeBackends: ['cli'],
+    aspProviders: ['DM8 ODBC DRIVER', 'DM7 ODBC DRIVER'],
   },
   {
     engine: 'opengauss',
@@ -131,6 +174,11 @@ export const DATABASE_ENGINES: readonly DatabaseEngineMeta[] = [
     defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: ['prefer', 'disable', 'require', 'verify-ca', 'verify-full'],
     defaultSql: 'SELECT 1;',
+    javaDrivers: ['org.opengauss.Driver', 'org.postgresql.Driver'],
+    dotnetProviders: ['Npgsql', 'System.Data.Odbc'],
+    phpBackends: ['pgsql', 'pdo_pgsql', 'pdo_odbc', 'odbc'],
+    nodeBackends: ['pg_wire', 'cli'],
+    aspProviders: ['PostgreSQL Unicode'],
   },
   {
     engine: 'gaussdb',
@@ -146,6 +194,16 @@ export const DATABASE_ENGINES: readonly DatabaseEngineMeta[] = [
     defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: ['prefer', 'disable', 'require', 'verify-ca', 'verify-full'],
     defaultSql: 'SELECT 1;',
+    javaDrivers: [
+      'com.huawei.gaussdb.jdbc.Driver',
+      'com.huawei.gauss200.jdbc.Driver',
+      'org.opengauss.Driver',
+      'org.postgresql.Driver',
+    ],
+    dotnetProviders: ['Npgsql', 'System.Data.Odbc'],
+    phpBackends: ['pdo_odbc', 'odbc', 'pgsql', 'pdo_pgsql'],
+    nodeBackends: ['pg_wire', 'cli'],
+    aspProviders: ['GaussDB ODBC Driver', 'PostgreSQL Unicode'],
   },
   {
     engine: 'gaussdb_mysql',
@@ -160,6 +218,11 @@ export const DATABASE_ENGINES: readonly DatabaseEngineMeta[] = [
     defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: ['PREFERRED', 'DISABLED', 'REQUIRED', 'VERIFY_CA', 'VERIFY_IDENTITY'],
     defaultSql: 'SELECT 1;',
+    javaDrivers: ['com.mysql.cj.jdbc.Driver', 'com.mysql.jdbc.Driver'],
+    dotnetProviders: ['MySqlConnector', 'MySql.Data.MySqlClient', 'System.Data.Odbc'],
+    phpBackends: ['mysqli', 'pdo_mysql', 'pdo_odbc', 'odbc'],
+    nodeBackends: ['mysql_wire'],
+    aspProviders: ['MySQL ODBC 8.0 Unicode Driver'],
   },
   {
     engine: 'kingbase',
@@ -175,6 +238,11 @@ export const DATABASE_ENGINES: readonly DatabaseEngineMeta[] = [
     defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: ['prefer', 'disable', 'require', 'verify-ca', 'verify-full'],
     defaultSql: 'SELECT 1;',
+    javaDrivers: ['com.kingbase8.Driver', 'com.kingbase.Driver'],
+    dotnetProviders: ['Kdbndp', 'Npgsql', 'System.Data.Odbc'],
+    phpBackends: ['pdo_odbc', 'odbc', 'pgsql', 'pdo_pgsql'],
+    nodeBackends: ['pg_wire', 'cli'],
+    aspProviders: ['KingbaseES 8 ODBC Driver'],
   },
   {
     engine: 'sqlserver',
@@ -190,6 +258,11 @@ export const DATABASE_ENGINES: readonly DatabaseEngineMeta[] = [
     defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: ['disable', 'trust', 'require', 'verify-full'],
     defaultSql: 'SELECT 1;',
+    javaDrivers: ['com.microsoft.sqlserver.jdbc.SQLServerDriver'],
+    dotnetProviders: ['System.Data.SqlClient', 'Microsoft.Data.SqlClient', 'System.Data.Odbc'],
+    phpBackends: ['sqlsrv', 'pdo_sqlsrv', 'pdo_odbc', 'odbc'],
+    nodeBackends: ['cli'],
+    aspProviders: ['MSOLEDBSQL', 'SQLOLEDB', 'SQLNCLI11'],
   },
   {
     engine: 'generic',
@@ -204,6 +277,11 @@ export const DATABASE_ENGINES: readonly DatabaseEngineMeta[] = [
     defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: ['disable', 'prefer', 'require', 'verify-ca', 'verify-full'],
     defaultSql: 'SELECT 1;',
+    javaDrivers: [],
+    dotnetProviders: ['System.Data.Odbc'],
+    phpBackends: ['pdo_odbc', 'odbc'],
+    nodeBackends: ['cli'],
+    aspProviders: [],
   },
 ];
 
@@ -242,6 +320,11 @@ export function engineMetaFromPreset(preset: DatabaseEnginePreset): DatabaseEngi
     sslModes: preset.ssl_modes ?? fallback.sslModes,
     defaultSql: preset.default_sql || fallback.defaultSql,
     commonSql: preset.common_sql,
+    javaDrivers: preset.java_drivers ?? fallback.javaDrivers,
+    dotnetProviders: preset.dotnet_providers ?? fallback.dotnetProviders,
+    phpBackends: preset.php_backends ?? fallback.phpBackends,
+    nodeBackends: preset.node_backends ?? fallback.nodeBackends,
+    aspProviders: preset.asp_providers ?? fallback.aspProviders,
     runtimeSupport: preset.runtime_support,
   };
 }
@@ -397,6 +480,70 @@ export function pickDefaultSchema(params: {
   }
 
   return schemas[0] || '';
+}
+
+const ENGINE_DRIVER_JAR_EXAMPLES: Record<DatabaseEngine, string> = {
+  mysql: '/opt/drivers/mysql-connector-j.jar',
+  mariadb: '/opt/drivers/mariadb-java-client.jar',
+  postgresql: '/opt/drivers/postgresql.jar',
+  sqlite: '/opt/drivers/sqlite-jdbc.jar',
+  oracle: '/opt/drivers/ojdbc8.jar',
+  dm: '/opt/drivers/DmJdbcDriver18.jar',
+  opengauss: '/opt/drivers/opengauss-jdbc.jar',
+  gaussdb: '/opt/drivers/gsjdbc4.jar',
+  gaussdb_mysql: '/opt/drivers/mysql-connector-j.jar',
+  kingbase: '/opt/drivers/kingbase8.jar',
+  sqlserver: '/opt/drivers/mssql-jdbc.jar',
+  generic: '/opt/drivers/jdbc-driver.jar',
+};
+
+const ENGINE_NODE_CLI_EXAMPLES: Record<DatabaseEngine, string> = {
+  mysql: '/usr/bin/mysql',
+  mariadb: '/usr/bin/mariadb',
+  postgresql: '/usr/bin/psql',
+  sqlite: '/usr/bin/sqlite3',
+  oracle: '/usr/bin/sqlplus',
+  dm: '/opt/dmdbms/bin/disql',
+  opengauss: '/usr/bin/gsql',
+  gaussdb: '/usr/bin/gsql',
+  gaussdb_mysql: '/usr/bin/mysql',
+  kingbase: '/opt/Kingbase/ES/V8/Server/bin/ksql',
+  sqlserver: '/opt/mssql-tools/bin/sqlcmd',
+  generic: '',
+};
+
+export function getEngineDriverJarPlaceholder(engine: DatabaseEngine): string {
+  const jarPath = ENGINE_DRIVER_JAR_EXAMPLES[engine] ?? ENGINE_DRIVER_JAR_EXAMPLES.generic;
+  return `${jarPath}\njar:jar_1a2b3c4d`;
+}
+
+export function getEngineNodeCliPlaceholder(engine: DatabaseEngine): string {
+  return ENGINE_NODE_CLI_EXAMPLES[engine] ?? '';
+}
+
+export function isInMemorySqliteConnection(
+  conn:
+    | Pick<
+        DatabaseConnectionConfig,
+        'engine' | 'path' | 'database' | 'url_override' | 'connection_string_override'
+      >
+    | null
+    | undefined
+): boolean {
+  if (!conn || conn.engine !== 'sqlite') return false;
+  const candidates = [conn.path, conn.database, conn.url_override, conn.connection_string_override];
+  for (const raw of candidates) {
+    const trimmed = raw?.trim().toLowerCase();
+    if (!trimmed) continue;
+    if (
+      trimmed === ':memory:' ||
+      trimmed.includes(':memory:') ||
+      /(?:[?&;]|^)mode=memory(?:[&;]|$)/i.test(trimmed)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function formatConnectionSummary(conn: DatabaseConnectionConfig): string {

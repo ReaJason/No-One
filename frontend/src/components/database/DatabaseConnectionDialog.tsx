@@ -15,12 +15,15 @@ import {
 } from '@hugeicons/core-free-icons';
 
 import { api, classifyError, formatErrorHint, type AppError } from '@/api';
+import { DatabaseDiagnosticsContent } from '@/components/database/DatabaseInspectorPane';
 import {
   DATABASE_ENGINES,
   DEFAULT_DB_CONNECT_TIMEOUT_MS,
   DEFAULT_DB_QUERY_TIMEOUT_MS,
   engineMetaFromPreset,
+  getEngineDriverJarPlaceholder,
   getEngineMeta,
+  getEngineNodeCliPlaceholder,
   parseConnectionString,
   type DatabaseEngineMeta,
   type DiscoveredDbEndpoint,
@@ -50,16 +53,19 @@ import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
+import type { SiteTransfersController } from '@/hooks/useSiteTransfers';
 import { useI18n } from '@/lib/i18n';
 import type {
   DatabaseConnection,
   DatabaseConnectionInput,
   DatabaseDialectFamily,
   DatabaseEngine,
+  DatabaseInspectionResult,
   DatabasePoolLocator,
   DatabaseSessionResult,
   JavaJARHandle,
@@ -74,9 +80,9 @@ interface Props {
   initialDraft?: Partial<DatabaseConnectionInput> | null;
   discoveredEndpoints: DiscoveredDbEndpoint[];
   offlineCachedMode: boolean;
+  transfers?: SiteTransfersController;
   onSaved: (conn: DatabaseConnection) => void;
   onDeleted?: (connId: string) => void;
-  onJumpDriverDiagnostics?: () => void;
   onOpenSiteInspector?: () => void;
 }
 
@@ -88,9 +94,9 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   initialDraft,
   discoveredEndpoints,
   offlineCachedMode,
+  transfers,
   onSaved,
   onDeleted,
-  onJumpDriverDiagnostics,
   onOpenSiteInspector,
 }) => {
   const { t, locale } = useI18n();
@@ -158,6 +164,10 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   const [testResult, setTestResult] = useState<DatabaseSessionResult | null>(null);
   const [testError, setTestError] = useState<AppError | null>(null);
   const [formError, setFormError] = useState('');
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [dialogInspection, setDialogInspection] = useState<DatabaseInspectionResult | null>(null);
+  const [dialogInspectingDrivers, setDialogInspectingDrivers] = useState(false);
+  const diagInspectSeqRef = useRef(0);
 
   const formatPropsText = (props?: Record<string, string>) => {
     if (!props) return '';
@@ -293,7 +303,11 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
 
   useEffect(() => {
     dialogSeqRef.current++;
+    diagInspectSeqRef.current++;
     setDeleteConfirmOpen(false);
+    setDiagnosticsOpen(false);
+    setDialogInspection(null);
+    setDialogInspectingDrivers(false);
     if (!open) {
       rollbackUnsavedTestChanges();
       setPersistedConn(null);
@@ -420,6 +434,19 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
 
   const engineMeta = getEngineMeta(engine, enginePresets);
   const isSqlite = engine === 'sqlite';
+  const defaultJavaDriverPlaceholder = engineMeta.javaDrivers?.[0] || 'com.example.jdbc.Driver';
+  const defaultJavaJarPlaceholder = getEngineDriverJarPlaceholder(engine);
+  const defaultPhpBackendsPlaceholder = engineMeta.phpBackends?.length
+    ? engineMeta.phpBackends.join(', ')
+    : t('db.conn_php_backend_order_placeholder');
+  const defaultDotnetProviderPlaceholder = engineMeta.dotnetProviders?.[0] || 'System.Data.Odbc';
+  const defaultDotnetPathsPlaceholder = engineMeta.dotnetProviders?.[0]
+    ? `/opt/drivers/${engineMeta.dotnetProviders[0]}.dll`
+    : '/opt/drivers/DbProvider.dll';
+  const defaultNodeBackend =
+    engineMeta.runtimeSupport?.default_backend || engineMeta.nodeBackends?.[0] || '';
+  const defaultNodeCliPlaceholder = getEngineNodeCliPlaceholder(engine);
+  const defaultAspProviderPlaceholder = engineMeta.aspProviders?.[0] || 'MSOLEDBSQL';
 
   const handleEngineChange = (nextEngine: DatabaseEngine) => {
     const engineChanged = nextEngine !== engine;
@@ -857,6 +884,61 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
         setDeleting(false);
       }
     }
+  };
+
+  const inspectDialogDrivers = async (overrideLibs?: string[]) => {
+    if (offlineCachedMode) return;
+    const seq = ++diagInspectSeqRef.current;
+    const dSeq = dialogSeqRef.current;
+    const libs =
+      overrideLibs ??
+      javaDriverLibs
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    setDialogInspectingDrivers(true);
+    try {
+      const res = await api.inspectDatabaseDrivers(site.id, {
+        engine,
+        connection_id: activeTargetConn?.id,
+        libs: libs.length > 0 ? libs : undefined,
+      });
+      if (
+        !mountedRef.current ||
+        seq !== diagInspectSeqRef.current ||
+        dSeq !== dialogSeqRef.current
+      ) {
+        return;
+      }
+      setDialogInspection(res.inspection);
+    } catch (err) {
+      if (
+        !mountedRef.current ||
+        seq !== diagInspectSeqRef.current ||
+        dSeq !== dialogSeqRef.current
+      ) {
+        return;
+      }
+      pushToast(formatErrorHint(err), 'error');
+    } finally {
+      if (mountedRef.current && seq === diagInspectSeqRef.current) {
+        setDialogInspectingDrivers(false);
+      }
+    }
+  };
+
+  const handleDialogJarUploaded = async (remotePath: string) => {
+    const existingLines = javaDriverLibs
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const nextLibs = existingLines.includes(remotePath)
+      ? existingLines
+      : [...existingLines, remotePath];
+    setJavaDriverLibs(nextLibs.join('\n'));
+    setAdvancedOpen(true);
+    pushToast(t('db.driver_jar_autofilled'), 'success');
+    await inspectDialogDrivers(nextLibs);
   };
 
   const sqlitePathRequired =
@@ -1492,7 +1574,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                             autoComplete="off"
                             value={javaDriverClass}
                             onChange={(e) => setJavaDriverClass(e.target.value)}
-                            placeholder="com.mysql.cj.jdbc.Driver"
+                            placeholder={defaultJavaDriverPlaceholder}
                             className="font-mono"
                           />
                         </Field>
@@ -1505,7 +1587,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                             rows={2}
                             value={javaDriverLibs}
                             onChange={(e) => setJavaDriverLibs(e.target.value)}
-                            placeholder="/opt/drivers/mysql-connector-j.jar&#10;jar:jar_1a2b3c4d"
+                            placeholder={defaultJavaJarPlaceholder}
                             className="font-mono text-xs"
                           />
                           <FieldDescription>{t('db.conn_java_driver_libs_hint')}</FieldDescription>
@@ -1612,7 +1694,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                             autoComplete="off"
                             value={phpBackendOrder}
                             onChange={(e) => setPhpBackendOrder(e.target.value)}
-                            placeholder={t('db.conn_php_backend_order_placeholder')}
+                            placeholder={defaultPhpBackendsPlaceholder}
                             className="font-mono"
                           />
                         </Field>
@@ -1632,6 +1714,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                             autoComplete="off"
                             value={dotnetProvider}
                             onChange={(e) => setDotnetProvider(e.target.value)}
+                            placeholder={defaultDotnetProviderPlaceholder}
                             className="font-mono"
                           />
                         </Field>
@@ -1644,6 +1727,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                             rows={2}
                             value={dotnetPaths}
                             onChange={(e) => setDotnetPaths(e.target.value)}
+                            placeholder={defaultDotnetPathsPlaceholder}
                             className="font-mono text-xs"
                           />
                         </Field>
@@ -1668,7 +1752,9 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                             onChange={(e) => setNodeBackend(e.target.value)}
                           >
                             <NativeSelectOption value="">
-                              {t('db.conn_option_auto')}
+                              {defaultNodeBackend
+                                ? `${t('db.conn_option_auto')} (${defaultNodeBackend})`
+                                : t('db.conn_option_auto')}
                             </NativeSelectOption>
                             <NativeSelectOption value="mysql_wire">
                               {'mysql_wire'}
@@ -1714,6 +1800,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                             autoComplete="off"
                             value={nodeCliPath}
                             onChange={(e) => setNodeCliPath(e.target.value)}
+                            placeholder={defaultNodeCliPlaceholder}
                             className="font-mono"
                           />
                         </Field>
@@ -1759,6 +1846,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                             autoComplete="off"
                             value={aspProvider}
                             onChange={(e) => setAspProvider(e.target.value)}
+                            placeholder={defaultAspProviderPlaceholder}
                             className="font-mono"
                           />
                         </Field>
@@ -1866,15 +1954,16 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                   <div className="font-medium text-destructive">{testError.title}</div>
                   <div className="text-foreground/90">{testError.summary}</div>
                   <ErrorDetailsDisclosure error={testError} />
-                  {onJumpDriverDiagnostics && (
+                  {!offlineCachedMode && (
                     <div>
                       <Button
                         type="button"
                         size="xs"
                         variant="outline"
+                        data-testid="db-conn-jump-diagnostics-btn"
                         onClick={() => {
-                          onOpenChange(false);
-                          onJumpDriverDiagnostics();
+                          setDiagnosticsOpen(true);
+                          void inspectDialogDrivers();
                         }}
                       >
                         <HugeiconsIcon
@@ -1882,7 +1971,9 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                           strokeWidth={2}
                           data-icon="inline-start"
                         />
-                        {t('db.jump_driver_diagnostics')}
+                        {site.runtime === 'java'
+                          ? t('db.jump_driver_diagnostics')
+                          : t('db.jump_driver_diagnostics_only')}
                       </Button>
                     </div>
                   )}
@@ -1973,6 +2064,35 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <Sheet open={diagnosticsOpen} onOpenChange={setDiagnosticsOpen}>
+        <SheetContent
+          side="right"
+          overlayClassName="z-[60]"
+          className="z-[60] flex w-full flex-col p-0 sm:max-w-md"
+          data-testid="db-conn-diagnostics-sheet"
+        >
+          <SheetHeader className="border-b border-border pr-12">
+            <SheetTitle>
+              {site.runtime === 'java'
+                ? t('db.jump_driver_diagnostics')
+                : t('db.jump_driver_diagnostics_only')}
+            </SheetTitle>
+          </SheetHeader>
+          <DatabaseDiagnosticsContent
+            site={site}
+            server={testResult?.server ?? null}
+            capabilities={testResult?.capabilities ?? null}
+            inspection={dialogInspection}
+            inspectingDrivers={dialogInspectingDrivers}
+            offlineCachedMode={offlineCachedMode}
+            transfers={transfers}
+            suppressUploadedToast
+            onInspectDrivers={() => void inspectDialogDrivers()}
+            onDriverJarUploaded={handleDialogJarUploaded}
+          />
+        </SheetContent>
+      </Sheet>
     </>
   );
 };

@@ -48,6 +48,344 @@ import type {
 
 export type DatabaseInspectorTab = 'record' | 'payload' | 'diagnostics';
 
+export interface DatabaseDiagnosticsContentProps {
+  site: Site;
+  server?: DatabaseServerInfo | null;
+  capabilities?: DatabaseCapabilities | null;
+  inspection: DatabaseInspectionResult | null;
+  inspectingDrivers: boolean;
+  offlineCachedMode: boolean;
+  transfers?: SiteTransfersController;
+  suppressUploadedToast?: boolean;
+  onInspectDrivers: () => void;
+  onDriverJarUploaded?: (remotePath: string) => Promise<void> | void;
+}
+
+export const DatabaseDiagnosticsContent: React.FC<DatabaseDiagnosticsContentProps> = ({
+  site,
+  server = null,
+  capabilities = null,
+  inspection,
+  inspectingDrivers,
+  offlineCachedMode,
+  transfers,
+  suppressUploadedToast = false,
+  onInspectDrivers,
+  onDriverJarUploaded,
+}) => {
+  const { t } = useI18n();
+  const [driverUploadDir, setDriverUploadDir] = useState('/tmp/noone-drivers');
+  const [uploadingJar, setUploadingJar] = useState(false);
+  const jarInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const waitForUploadCompletion = async (
+    taskId: string
+  ): Promise<'completed' | 'failed' | 'canceled' | 'unmounted'> => {
+    const deadline = Date.now() + 120_000;
+    while (mountedRef.current && Date.now() < deadline) {
+      const { transfer } = await api.getFileTransfer(site.id, taskId);
+      if (!mountedRef.current) return 'unmounted';
+      if (transfer.status === 'completed') return 'completed';
+      if (transfer.status === 'failed') {
+        throw new Error(transfer.error_message || transfer.error_code || 'upload_failed');
+      }
+      if (transfer.status === 'canceled') return 'canceled';
+      await new Promise((resolve) => window.setTimeout(resolve, 300));
+    }
+    if (!mountedRef.current) return 'unmounted';
+    throw new Error('upload_timeout');
+  };
+
+  const handleJarFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !transfers) return;
+    const baseDir = driverUploadDir.trim().replace(/\/+$/, '') || '/tmp/noone-drivers';
+    const remotePath = `${baseDir}/${file.name}`;
+    setUploadingJar(true);
+    try {
+      const created = await transfers.enqueueUploads([{ remotePath, file, overwrite: true }]);
+      if (!created.length) return;
+      const task = created[0];
+      const status =
+        task.status === 'completed'
+          ? 'completed'
+          : task.status === 'canceled'
+            ? 'canceled'
+            : task.status === 'failed'
+              ? (() => {
+                  throw new Error(task.error_message || task.error_code || 'upload_failed');
+                })()
+              : await waitForUploadCompletion(task.id);
+      if (status === 'unmounted') return;
+      if (status === 'canceled') {
+        pushToast(t('db.driver_jar_upload_cancelled'), 'info');
+        return;
+      }
+      if (!suppressUploadedToast) {
+        pushToast(t('db.driver_jar_uploaded', { path: remotePath }), 'success');
+      }
+      await onDriverJarUploaded?.(remotePath);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      const reason = err instanceof Error ? err.message : String(err);
+      pushToast(t('db.driver_jar_upload_failed', { reason }), 'error', 4800);
+    } finally {
+      if (mountedRef.current) {
+        setUploadingJar(false);
+      }
+    }
+  };
+
+  const capabilityEntries = useMemo(() => {
+    if (!capabilities) return [];
+    return [
+      {
+        key: 'transactions_interactive',
+        label: t('db.cap_tx_interactive'),
+        on: Boolean(capabilities.transactions_interactive),
+      },
+      {
+        key: 'transactions_batch',
+        label: t('db.cap_tx_batch'),
+        on: Boolean(capabilities.transactions_batch),
+      },
+      { key: 'cursors', label: t('db.cap_cursors'), on: Boolean(capabilities.cursors) },
+      { key: 'cancel', label: t('db.cap_cancel'), on: Boolean(capabilities.cancel) },
+      { key: 'ddl_extract', label: t('db.cap_ddl'), on: Boolean(capabilities.ddl_extract) },
+      {
+        key: 'structured_mutate',
+        label: t('db.cap_mutate'),
+        on: capabilities.structured_mutate !== false,
+      },
+      {
+        key: 'read_only_session',
+        label: t('db.cap_readonly'),
+        on: Boolean(capabilities.read_only_session),
+      },
+    ];
+  }, [capabilities, t]);
+
+  return (
+    <ScrollArea
+      className="min-h-0 flex-1"
+      viewportClassName="flex flex-col gap-4 p-3 pr-4 text-xs"
+      data-testid="db-inspector-diagnostics-view"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold text-foreground">{t('db.diag_environment')}</span>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={offlineCachedMode || inspectingDrivers}
+          data-testid="db-inspector-inspect-drivers-btn"
+          onClick={onInspectDrivers}
+        >
+          {inspectingDrivers ? (
+            <Spinner data-icon="inline-start" />
+          ) : (
+            <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+          )}
+          {t('db.diag_recheck')}
+        </Button>
+      </div>
+
+      {server && (
+        <div className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-3">
+          <div className="flex items-center justify-between">
+            <span className="text-muted-foreground">{t('db.diag_server')}</span>
+            <span className="font-mono text-foreground">
+              {[server.product, server.version].filter(Boolean).join(' ') || '—'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-muted-foreground">{t('db.diag_driver')}</span>
+            <span className="truncate font-mono text-foreground">
+              {[server.driver, server.driver_version].filter(Boolean).join(' ') ||
+                server.backend ||
+                '—'}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {capabilityEntries.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <span className="font-medium text-foreground">{t('db.diag_capabilities')}</span>
+          <div className="flex flex-wrap gap-1">
+            {capabilityEntries.map((cap) => (
+              <Badge
+                key={cap.key}
+                variant={cap.on ? 'secondary' : 'outline'}
+                className={cn(
+                  'h-5 px-2 font-mono text-3xs',
+                  cap.on ? 'text-status-ok' : 'text-muted-foreground opacity-60'
+                )}
+              >
+                <span>{cap.label}</span>
+              </Badge>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {inspection && (
+        <div className="flex flex-col gap-3">
+          {inspection.runtime && (
+            <div className="flex flex-col gap-1 rounded-lg border border-border bg-muted/20 p-3 font-mono text-2xs">
+              <div>
+                {inspection.runtime.language} {inspection.runtime.version}
+                {inspection.runtime.bits !== undefined
+                  ? ` (${t('db.diag_process_bits', { bits: inspection.runtime.bits })})`
+                  : inspection.runtime.arch
+                    ? ` (${inspection.runtime.arch})`
+                    : ''}
+              </div>
+              {inspection.runtime.class_major !== undefined && (
+                <div className="text-muted-foreground">
+                  {t('db.diag_jvm_major', { major: inspection.runtime.class_major })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {inspection.backends && inspection.backends.length > 0 && (
+            <div className="flex flex-col gap-1">
+              <span className="font-medium text-foreground">{t('db.diag_backends')}</span>
+              {inspection.backends.map((be) => (
+                <div
+                  key={be.name}
+                  className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1 font-mono text-2xs"
+                >
+                  <span className="truncate">
+                    {be.name}
+                    {be.version ? ` ${be.version}` : ''}
+                  </span>
+                  <Badge
+                    variant={be.available !== false ? 'secondary' : 'outline'}
+                    className="h-4 px-1 text-3xs"
+                  >
+                    <span>{be.available !== false ? t('db.loaded') : t('db.missing')}</span>
+                  </Badge>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {inspection.warnings && inspection.warnings.length > 0 && (
+            <div className="flex flex-col gap-1 rounded-md border border-status-warn/40 bg-status-warn/10 p-2 text-2xs text-status-warn">
+              <span className="font-medium">{t('db.diag_warnings')}</span>
+              {inspection.warnings.map((warn, idx) => (
+                <div key={idx} className="break-words">
+                  {warn}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {inspection.jars && inspection.jars.length > 0 && (
+            <div className="flex flex-col gap-2">
+              <span className="font-medium text-foreground">{t('db.diag_jars')}</span>
+              {inspection.jars.map((jar) => (
+                <div
+                  key={jar.path}
+                  className="flex flex-col gap-1 rounded-2xl border border-border bg-card p-3 font-mono text-2xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-medium text-foreground">{jar.path}</span>
+                    <Badge
+                      variant={jar.compatible ? 'secondary' : 'destructive'}
+                      className="h-4 px-1 text-3xs"
+                    >
+                      <span>{jar.compatible ? t('db.compatible') : t('db.incompatible')}</span>
+                    </Badge>
+                  </div>
+                  {jar.services && jar.services.length > 0 && (
+                    <div className="truncate text-muted-foreground">{jar.services.join(', ')}</div>
+                  )}
+                  {jar.errors && jar.errors.length > 0 && (
+                    <div className="text-destructive">{jar.errors.join('; ')}</div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {inspection.candidates && inspection.candidates.length > 0 && (
+            <div className="flex flex-col gap-1">
+              <span className="font-medium text-foreground">{t('db.diag_candidates')}</span>
+              {inspection.candidates.map((cand) => (
+                <div
+                  key={cand.driver}
+                  className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1 font-mono text-2xs"
+                >
+                  <span className="truncate">{cand.driver}</span>
+                  <Badge
+                    variant={cand.loaded ? 'secondary' : 'outline'}
+                    className="h-4 px-1 text-3xs"
+                  >
+                    <span>{cand.loaded ? t('db.loaded') : t('db.missing')}</span>
+                  </Badge>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {site.runtime === 'java' && transfers && !offlineCachedMode && (
+        <div
+          className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-3"
+          data-testid="db-driver-upload-box"
+        >
+          <span className="font-medium text-foreground">{t('db.driver_upload_title')}</span>
+          <p className="text-2xs text-muted-foreground">{t('db.driver_upload_desc')}</p>
+          <Input
+            size="sm"
+            value={driverUploadDir}
+            onChange={(e) => setDriverUploadDir(e.target.value)}
+            aria-label={t('db.driver_dir_label')}
+            placeholder="/tmp/noone-drivers"
+            className="h-7 font-mono text-xs"
+            data-testid="db-driver-upload-dir-input"
+          />
+          <input
+            ref={jarInputRef}
+            type="file"
+            accept=".jar"
+            className="hidden"
+            onChange={handleJarFileSelected}
+          />
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={uploadingJar}
+            data-testid="db-driver-upload-jar-btn"
+            onClick={() => jarInputRef.current?.click()}
+          >
+            {uploadingJar ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} data-icon="inline-start" />
+            )}
+            {t('db.driver_upload_action')}
+          </Button>
+        </div>
+      )}
+    </ScrollArea>
+  );
+};
+
 interface Props {
   width: number;
   site: Site;
@@ -71,7 +409,6 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
   width,
   site,
   activeTab,
-  connection,
   server,
   capabilities,
   inspection,
@@ -88,17 +425,6 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
   const { t } = useI18n();
   const [fieldFilter, setFieldFilter] = useState('');
   const [payloadSearch, setPayloadSearch] = useState('');
-  const [driverUploadDir, setDriverUploadDir] = useState('/tmp/noone-drivers');
-  const [uploadingJar, setUploadingJar] = useState(false);
-  const jarInputRef = useRef<HTMLInputElement | null>(null);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
 
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [binaryMode, setBinaryMode] = useState<'image' | 'hex'>('image');
@@ -162,92 +488,6 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
     });
     void saveBlobWithPicker(`${selectedCell.column.name}.${ext}`, blob);
   };
-
-  const waitForUploadCompletion = async (
-    taskId: string
-  ): Promise<'completed' | 'failed' | 'canceled' | 'unmounted'> => {
-    const deadline = Date.now() + 120_000;
-    while (mountedRef.current && Date.now() < deadline) {
-      const { transfer } = await api.getFileTransfer(site.id, taskId);
-      if (!mountedRef.current) return 'unmounted';
-      if (transfer.status === 'completed') return 'completed';
-      if (transfer.status === 'failed') {
-        throw new Error(transfer.error_message || transfer.error_code || 'upload_failed');
-      }
-      if (transfer.status === 'canceled') return 'canceled';
-      await new Promise((resolve) => window.setTimeout(resolve, 300));
-    }
-    if (!mountedRef.current) return 'unmounted';
-    throw new Error('upload_timeout');
-  };
-
-  const handleJarFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !transfers) return;
-    const baseDir = driverUploadDir.trim().replace(/\/+$/, '') || '/tmp/noone-drivers';
-    const remotePath = `${baseDir}/${file.name}`;
-    setUploadingJar(true);
-    try {
-      const created = await transfers.enqueueUploads([{ remotePath, file, overwrite: true }]);
-      if (!created.length) return;
-      const task = created[0];
-      const status =
-        task.status === 'completed'
-          ? 'completed'
-          : task.status === 'canceled'
-            ? 'canceled'
-            : task.status === 'failed'
-              ? (() => {
-                  throw new Error(task.error_message || task.error_code || 'upload_failed');
-                })()
-              : await waitForUploadCompletion(task.id);
-      if (status === 'unmounted') return;
-      if (status === 'canceled') {
-        pushToast(t('db.driver_jar_upload_cancelled'), 'info');
-        return;
-      }
-      pushToast(t('db.driver_jar_uploaded', { path: remotePath }), 'success');
-      await onDriverJarUploaded?.(remotePath);
-    } catch (err) {
-      if (!mountedRef.current) return;
-      const reason = err instanceof Error ? err.message : String(err);
-      pushToast(t('db.driver_jar_upload_failed', { reason }), 'error', 4800);
-    } finally {
-      if (mountedRef.current) {
-        setUploadingJar(false);
-      }
-    }
-  };
-
-  const capabilityEntries = useMemo(() => {
-    if (!capabilities) return [];
-    return [
-      {
-        key: 'transactions_interactive',
-        label: t('db.cap_tx_interactive'),
-        on: Boolean(capabilities.transactions_interactive),
-      },
-      {
-        key: 'transactions_batch',
-        label: t('db.cap_tx_batch'),
-        on: Boolean(capabilities.transactions_batch),
-      },
-      { key: 'cursors', label: t('db.cap_cursors'), on: Boolean(capabilities.cursors) },
-      { key: 'cancel', label: t('db.cap_cancel'), on: Boolean(capabilities.cancel) },
-      { key: 'ddl_extract', label: t('db.cap_ddl'), on: Boolean(capabilities.ddl_extract) },
-      {
-        key: 'structured_mutate',
-        label: t('db.cap_mutate'),
-        on: capabilities.structured_mutate !== false,
-      },
-      {
-        key: 'read_only_session',
-        label: t('db.cap_readonly'),
-        on: Boolean(capabilities.read_only_session),
-      },
-    ];
-  }, [capabilities, t]);
 
   return (
     <aside
@@ -524,216 +764,17 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
       )}
 
       {activeTab === 'diagnostics' && (
-        <ScrollArea
-          className="min-h-0 flex-1"
-          viewportClassName="flex flex-col gap-4 p-3 pr-4 text-xs"
-          data-testid="db-inspector-diagnostics-view"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold text-foreground">{t('db.diag_environment')}</span>
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={offlineCachedMode || inspectingDrivers}
-              data-testid="db-inspector-inspect-drivers-btn"
-              onClick={onInspectDrivers}
-            >
-              {inspectingDrivers ? (
-                <Spinner data-icon="inline-start" />
-              ) : (
-                <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-              )}
-              {t('db.diag_recheck')}
-            </Button>
-          </div>
-
-          {server && (
-            <div className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-3">
-              <div className="flex items-center justify-between">
-                <span className="text-muted-foreground">{t('db.diag_server')}</span>
-                <span className="font-mono text-foreground">
-                  {[server.product, server.version].filter(Boolean).join(' ') || '—'}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-muted-foreground">{t('db.diag_driver')}</span>
-                <span className="truncate font-mono text-foreground">
-                  {[server.driver, server.driver_version].filter(Boolean).join(' ') ||
-                    server.backend ||
-                    '—'}
-                </span>
-              </div>
-            </div>
-          )}
-
-          {capabilityEntries.length > 0 && (
-            <div className="flex flex-col gap-2">
-              <span className="font-medium text-foreground">{t('db.diag_capabilities')}</span>
-              <div className="flex flex-wrap gap-1">
-                {capabilityEntries.map((cap) => (
-                  <Badge
-                    key={cap.key}
-                    variant={cap.on ? 'secondary' : 'outline'}
-                    className={cn(
-                      'h-5 px-2 font-mono text-3xs',
-                      cap.on ? 'text-status-ok' : 'text-muted-foreground opacity-60'
-                    )}
-                  >
-                    <span>{cap.label}</span>
-                  </Badge>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {inspection && (
-            <div className="flex flex-col gap-3">
-              {inspection.runtime && (
-                <div className="flex flex-col gap-1 rounded-lg border border-border bg-muted/20 p-3 font-mono text-2xs">
-                  <div>
-                    {inspection.runtime.language} {inspection.runtime.version}
-                    {inspection.runtime.bits !== undefined
-                      ? ` (${t('db.diag_process_bits', { bits: inspection.runtime.bits })})`
-                      : inspection.runtime.arch
-                        ? ` (${inspection.runtime.arch})`
-                        : ''}
-                  </div>
-                  {inspection.runtime.class_major !== undefined && (
-                    <div className="text-muted-foreground">
-                      {t('db.diag_jvm_major', { major: inspection.runtime.class_major })}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {inspection.backends && inspection.backends.length > 0 && (
-                <div className="flex flex-col gap-1">
-                  <span className="font-medium text-foreground">{t('db.diag_backends')}</span>
-                  {inspection.backends.map((be) => (
-                    <div
-                      key={be.name}
-                      className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1 font-mono text-2xs"
-                    >
-                      <span className="truncate">
-                        {be.name}
-                        {be.version ? ` ${be.version}` : ''}
-                      </span>
-                      <Badge
-                        variant={be.available !== false ? 'secondary' : 'outline'}
-                        className="h-4 px-1 text-3xs"
-                      >
-                        <span>{be.available !== false ? t('db.loaded') : t('db.missing')}</span>
-                      </Badge>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {inspection.warnings && inspection.warnings.length > 0 && (
-                <div className="flex flex-col gap-1 rounded-md border border-status-warn/40 bg-status-warn/10 p-2 text-2xs text-status-warn">
-                  <span className="font-medium">{t('db.diag_warnings')}</span>
-                  {inspection.warnings.map((warn, idx) => (
-                    <div key={idx} className="break-words">
-                      {warn}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {inspection.jars && inspection.jars.length > 0 && (
-                <div className="flex flex-col gap-2">
-                  <span className="font-medium text-foreground">{t('db.diag_jars')}</span>
-                  {inspection.jars.map((jar) => (
-                    <div
-                      key={jar.path}
-                      className="flex flex-col gap-1 rounded-2xl border border-border bg-card p-3 font-mono text-2xs"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-medium text-foreground">{jar.path}</span>
-                        <Badge
-                          variant={jar.compatible ? 'secondary' : 'destructive'}
-                          className="h-4 px-1 text-3xs"
-                        >
-                          <span>{jar.compatible ? t('db.compatible') : t('db.incompatible')}</span>
-                        </Badge>
-                      </div>
-                      {jar.services && jar.services.length > 0 && (
-                        <div className="truncate text-muted-foreground">
-                          {jar.services.join(', ')}
-                        </div>
-                      )}
-                      {jar.errors && jar.errors.length > 0 && (
-                        <div className="text-destructive">{jar.errors.join('; ')}</div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {inspection.candidates && inspection.candidates.length > 0 && (
-                <div className="flex flex-col gap-1">
-                  <span className="font-medium text-foreground">{t('db.diag_candidates')}</span>
-                  {inspection.candidates.map((cand) => (
-                    <div
-                      key={cand.driver}
-                      className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1 font-mono text-2xs"
-                    >
-                      <span className="truncate">{cand.driver}</span>
-                      <Badge
-                        variant={cand.loaded ? 'secondary' : 'outline'}
-                        className="h-4 px-1 text-3xs"
-                      >
-                        <span>{cand.loaded ? t('db.loaded') : t('db.missing')}</span>
-                      </Badge>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {site.runtime === 'java' && transfers && !offlineCachedMode && (
-            <div
-              className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-3"
-              data-testid="db-driver-upload-box"
-            >
-              <span className="font-medium text-foreground">{t('db.driver_upload_title')}</span>
-              <p className="text-2xs text-muted-foreground">{t('db.driver_upload_desc')}</p>
-              <Input
-                size="sm"
-                value={driverUploadDir}
-                onChange={(e) => setDriverUploadDir(e.target.value)}
-                aria-label={t('db.driver_dir_label')}
-                placeholder="/tmp/noone-drivers"
-                className="h-7 font-mono text-xs"
-                data-testid="db-driver-upload-dir-input"
-              />
-              <input
-                ref={jarInputRef}
-                type="file"
-                accept=".jar"
-                className="hidden"
-                onChange={handleJarFileSelected}
-              />
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={uploadingJar || !connection}
-                data-testid="db-driver-upload-jar-btn"
-                onClick={() => jarInputRef.current?.click()}
-              >
-                {uploadingJar ? (
-                  <Spinner data-icon="inline-start" />
-                ) : (
-                  <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} data-icon="inline-start" />
-                )}
-                {t('db.driver_upload_action')}
-              </Button>
-            </div>
-          )}
-        </ScrollArea>
+        <DatabaseDiagnosticsContent
+          site={site}
+          server={server}
+          capabilities={capabilities}
+          inspection={inspection}
+          inspectingDrivers={inspectingDrivers}
+          offlineCachedMode={offlineCachedMode}
+          transfers={transfers}
+          onInspectDrivers={onInspectDrivers}
+          onDriverJarUploaded={onDriverJarUploaded}
+        />
       )}
     </aside>
   );

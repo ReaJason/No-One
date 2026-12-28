@@ -353,7 +353,12 @@ export function useDatabaseSessionAndCatalog({
 
   useEffect(() => {
     if (!activeConnection) {
+      connSwitchAbortRef.current?.abort();
+      connSwitchSeqRef.current += 1;
+      abortCatalogRequest();
       closeActiveSessionIfStateful();
+      setConnecting(false);
+      setInspection(null);
       setSessionEntry(null);
       setServerEntry(null);
       setCapabilitiesEntry(null);
@@ -362,7 +367,14 @@ export function useDatabaseSessionAndCatalog({
       return;
     }
     void openConnectionSession(activeConnection);
-  }, [activeConnection, closeActiveSessionIfStateful, openConnectionSession, resetCatalogState]);
+  }, [
+    abortCatalogRequest,
+    activeConnection,
+    closeActiveSessionIfStateful,
+    openConnectionSession,
+    resetCatalogState,
+    setInspection,
+  ]);
 
   const handleSelectDatabase = useCallback(
     (db: string) => {

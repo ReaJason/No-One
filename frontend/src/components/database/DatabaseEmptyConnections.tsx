@@ -30,7 +30,7 @@ export const DatabaseEmptyConnections: React.FC<DatabaseEmptyConnectionsProps> =
   const { t } = useI18n();
 
   return (
-    <div className="flex flex-1 flex-col items-center justify-center p-6">
+    <div className="flex min-w-0 flex-1 flex-col items-center justify-center p-6">
       <EmptyState
         size="page"
         data-testid="db-no-connections-empty"

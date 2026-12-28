@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { Cancel01Icon, Delete02Icon, Download01Icon, PlayIcon } from '@hugeicons/core-free-icons';
 
@@ -18,6 +18,8 @@ import type { DatabaseExportFormat, DatabaseExportJob } from '@/types';
 
 export interface ExportRequestContext {
   connectionId: string;
+  sessionId?: string;
+  isInMemorySqlite?: boolean;
   database?: string;
   schema?: string;
   table?: string;
@@ -50,8 +52,34 @@ export const DatabaseExportPopover: React.FC<Props> = ({
   const [starting, setStarting] = useState(false);
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
 
+  const tableTarget = requestContext?.table?.trim() || '';
+  const sqlTarget = requestContext?.sourceSql?.trim() || '';
+  const requiresSession = Boolean(requestContext?.isInMemorySqlite && !requestContext?.sessionId);
+
+  const exportHint = useMemo(() => {
+    if (!requestContext) return t('db.export_target_missing');
+    if (requiresSession) return t('db.export_memory_requires_session');
+    if (format === 'ddl') {
+      return tableTarget ? null : t('db.export_ddl_requires_table');
+    }
+    return tableTarget || sqlTarget ? null : t('db.export_target_missing');
+  }, [format, requestContext, requiresSession, sqlTarget, t, tableTarget]);
+
+  const canStartExport = Boolean(requestContext && !offlineCachedMode && !starting && !exportHint);
+
+  const exportTargetSummary = useMemo(() => {
+    if (tableTarget) {
+      return requestContext?.schema ? `${requestContext.schema}.${tableTarget}` : tableTarget;
+    }
+    if (sqlTarget) {
+      const collapsed = sqlTarget.replace(/\s+/g, ' ');
+      return collapsed.length > 72 ? `${collapsed.slice(0, 72)}...` : collapsed;
+    }
+    return '';
+  }, [requestContext?.schema, sqlTarget, tableTarget]);
+
   const handleStartExport = async () => {
-    if (!requestContext || offlineCachedMode || starting) return;
+    if (!requestContext || !canStartExport) return;
     setStarting(true);
     try {
       const res = await api.startDatabaseExport(siteId, {
@@ -64,6 +92,7 @@ export const DatabaseExportPopover: React.FC<Props> = ({
         options: {
           include_header: format === 'csv' ? includeHeader : undefined,
           bom: format === 'csv' ? includeBom : undefined,
+          session_id: requestContext.sessionId || undefined,
         },
       });
       onExportStarted(res.job, format);
@@ -119,13 +148,26 @@ export const DatabaseExportPopover: React.FC<Props> = ({
   return (
     <div className="flex flex-col" data-testid="db-export-panel">
       <div className="flex flex-col gap-3 border-b border-border p-3">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-foreground">{t('db.export_title')}</span>
-          {requestContext?.table && (
+          {tableTarget && (
             <Badge variant="outline" className="h-4 px-1 font-mono text-3xs">
-              <span>{requestContext.table}</span>
+              <span>{tableTarget}</span>
             </Badge>
           )}
+        </div>
+
+        <div
+          className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/25 px-2 py-1 text-2xs"
+          data-testid="db-export-target"
+        >
+          <span className="shrink-0 text-muted-foreground">{t('db.export_target_label')}</span>
+          <span
+            className="min-w-0 truncate font-mono text-foreground"
+            title={tableTarget || sqlTarget || undefined}
+          >
+            {exportTargetSummary || '—'}
+          </span>
         </div>
 
         <Field>
@@ -158,11 +200,20 @@ export const DatabaseExportPopover: React.FC<Props> = ({
           </div>
         )}
 
+        {exportHint && (
+          <div
+            className="rounded-md border border-status-warn/40 bg-status-warn/10 px-2 py-1 text-2xs text-status-warn"
+            data-testid="db-export-hint"
+          >
+            {exportHint}
+          </div>
+        )}
+
         <Button
           type="button"
           size="xs"
           variant="default"
-          disabled={offlineCachedMode || starting || !requestContext}
+          disabled={!canStartExport}
           data-testid="db-export-start-btn"
           onClick={() => void handleStartExport()}
         >

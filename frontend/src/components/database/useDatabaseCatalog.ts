@@ -117,6 +117,8 @@ export function useDatabaseCatalog({
 
   const abortCatalogRequest = useCallback(() => {
     catalogAbortRef.current?.abort();
+    catalogSeqRef.current += 1;
+    setLoadingCatalog(false);
   }, []);
 
   const loadObjectsForContext = useCallback(

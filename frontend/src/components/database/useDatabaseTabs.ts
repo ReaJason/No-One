@@ -231,6 +231,7 @@ export function useDatabaseTabs({
         sql: effectiveSql,
         savedQueryId,
         initialHistoryEntry: historyEntry,
+        isDefaultTitle: !title,
       };
       clearSelectionState();
       setTabs((prev) => appendTabWithCap(prev, tab, dirtyTabIds, activeTabIdRef.current));
@@ -344,6 +345,25 @@ export function useDatabaseTabs({
     );
   }, []);
 
+  const updateQueryTitle = useCallback((tabId: string, nextTitle: string) => {
+    const trimmed = nextTitle.trim();
+    if (!trimmed) return;
+    setTabs((prev) =>
+      prev.map((tb) =>
+        tb.id === tabId && tb.kind === 'query' && tb.isDefaultTitle
+          ? { ...tb, title: trimmed, isDefaultTitle: false }
+          : tb
+      )
+    );
+  }, []);
+
+  const syncSelectedGridCell = useCallback((tabId: string, nextCell: SelectedGridCell | null) => {
+    setSelectedCell((prev) => {
+      if (!prev || prev.tabId !== tabId) return prev;
+      return nextCell;
+    });
+  }, []);
+
   const updateStagedMutations = useCallback(
     (
       tabId: string,
@@ -409,13 +429,20 @@ export function useDatabaseTabs({
   );
 
   const cleanupTabsForDeletedConnection = useCallback(
-    (deletedId: string) => {
+    (deletedId: string, noConnectionsRemaining = false) => {
       const removedTabIds = new Set(
-        tabsRef.current.filter((tb) => tb.connectionId === deletedId).map((tb) => tb.id)
+        tabsRef.current
+          .filter((tb) => noConnectionsRemaining || tb.connectionId === deletedId)
+          .map((tb) => tb.id)
       );
       setTabs((prev) => {
-        const next = prev.filter((tb) => tb.connectionId !== deletedId);
-        if (activeTabIdRef.current && removedTabIds.has(activeTabIdRef.current)) {
+        const next = noConnectionsRemaining
+          ? []
+          : prev.filter((tb) => tb.connectionId !== deletedId);
+        if (
+          noConnectionsRemaining ||
+          (activeTabIdRef.current && removedTabIds.has(activeTabIdRef.current))
+        ) {
           setActiveTabId(next[0]?.id ?? null);
           clearSelectionState();
         }
@@ -444,6 +471,7 @@ export function useDatabaseTabs({
     cancelDeferredInspectorOpen,
     clearSelectionState,
     handleSelectGridCell,
+    syncSelectedGridCell,
     alignActiveTabForConnection,
     handleActivateTab,
     handleOpenObjectTab,
@@ -454,6 +482,7 @@ export function useDatabaseTabs({
     pinTab,
     updateTableSubView,
     updateQuerySql,
+    updateQueryTitle,
     updateStagedMutations,
     updateFailedMutationId,
     updateTableEditable,

@@ -6423,6 +6423,71 @@ export const EN_MESSAGES = {
   'de.native_confirm_shellcode_desc': 'Executes raw shellcode in {mode} mode for {triple}.',
   'de.native_confirm_pe_title': 'Execute Windows PE via Isolated Helper',
   'de.native_confirm_pe_desc': 'Stages and executes the Windows PE payload inside the isolated helper child process.',
+
+  'db.jump_driver_diagnostics_only': 'Open Driver Diagnostics',
+  'db.import_sql_file': 'Import SQL',
+  'db.import_sql_tooltip': 'Import a local .sql / .ddl file into the query editor (up to 4 MiB)',
+  'db.import_sql_loaded': 'Loaded {name} ({size}) into the query editor. Review the target connection and atomic transaction toggle before running.',
+  'db.import_sql_too_large': 'SQL file exceeds the 4 MiB limit for the query editor.',
+  'db.import_sql_failed': 'Failed to read SQL file: {error}',
+  'db.open_in_database_query': 'Open in Database Query',
+  'db.export_target_label': 'Export Target',
+  'db.export_target_missing': 'Open a table or enter a SQL query before starting a background export.',
+  'db.export_ddl_requires_table': 'Open a table before exporting DDL.',
+  'db.export_memory_requires_session': 'Background export for in-memory SQLite requires an active database session.',
+  'db.mutate_refresh_failed': 'Changes were committed, but refreshing table data failed. Click Refresh to verify the latest rows.',
+  'db.loading_workspace': 'Loading database workspace...',
+  'db.driver_jar_autofilled': 'Added uploaded JAR path to driver libraries.',
+
+  'auth.session_expired_notice': 'Your previous session expired or was invalidated (for example, after a backend restart). Re-enter a dev browser session or reload from the desktop app.',
+  'auth.dev_origin_mismatch_title': 'Browser origin does not match backend dev_url',
+  'auth.dev_origin_mismatch_desc': 'Current page origin is {current}, while the running backend expects {expected}. Requests from a mismatched origin or port will be rejected with forbidden_origin.',
+  'auth.dev_origin_open_expected': 'Open {url}',
+  'auth.dev_entry_detail_label': 'Technical detail',
+
+  'diag.diff_category_empty': 'No changes in this category',
+  'diag.diff_show_all_changes': 'Show all changes',
+
+  'fm.path_traversal_error': 'Relative paths cannot contain ".." parent traversal segments. Enter a name inside the current directory or an explicit absolute path.',
+  'fm.target_path_preview': 'Resolved target: {path}',
+  'fm.cross_dir_notice': 'The target path ({targetPath}) is outside the current directory ({currentDir}).',
+  'fm.cross_dir_confirm_label': 'Confirm creating target outside the current directory',
+  'fm.dir_not_loaded_title': 'Directory not loaded',
+  'fm.dir_not_loaded_desc': 'The directory listing did not complete. Click below to load this directory.',
+  'fm.load_directory': 'Load Directory',
+
+  'ws.loading_view': 'Loading workspace view...',
+  'ws.loading_site': 'Loading site workspace...',
+  'procnet.loading_data': 'Loading processes and network sockets...',
+
+  'repeater.url_invalid': 'Enter a valid HTTP or HTTPS URL (for example, https://127.0.0.1:8080/api/v1/health).',
+  'repeater.url_invalid_scheme_host': 'URL must use http:// or https:// and include a non-empty host.',
+
+  'recon.ms17_not_tested': 'Not tested (transport error)',
+
+  'httpdl.checksum_unconfigured': 'Not configured',
+  'httpdl.checksum_pending': 'Pending',
+  'httpdl.checksum_mismatch': 'Mismatch',
+  'httpdl.checksum_not_run': 'Not run',
+
+  'ji.classes_tamper_status_reconstituted': 'EQUIVALENT (JVM Reconstituted)',
+  'ji.classes_tamper_explain_clean': 'Live JVM memory bytecode matches the disk/ClassLoader resource byte-for-byte.',
+  'ji.classes_tamper_explain_reconstituted': 'Raw SHA-256 differs because HotSpot retransformClasses reconstitutes classfile bytes from internal JVM metadata, but the decompiled semantic code matches disk.',
+  'ji.classes_tamper_explain_tampered': 'Live JVM memory bytecode diverges semantically from the disk/ClassLoader resource.',
+  'ji.classes_tamper_explain_partial': 'Only one side (memory or disk) could be retrieved; full tamper comparison is unavailable.',
+  'ji.classes_tamper_source_note': 'Tamper Check always compares live JVM memory bytecode against disk/ClassLoader resource bytes.',
+  'ji.classes_tamper_checked_at': 'Checked at: {time}',
+  'ji.classes_tamper_disk_source': 'Disk source: {source}',
+  'ji.classes_tamper_stale_notice': 'This class was redefined via HotSwap after the last tamper check. Re-run Tamper Check to refresh.',
+  'ji.classes_tamper_rerun_now': 'Re-run Check',
+
+  'je.inst_bootstrap_reused': 'Reusing active Instrumentation control plane ({channel}, {kind}).',
+  'je.inst_bootstrap_reused_mismatch': 'Requested {requested}, but kept active control plane ({channel}, {kind}): {reason}',
+  'je.inst_reuse_reason_default': 'existing instrumentation handle is already active',
+  'je.inst_bootstrap_fallback': 'Bootstrapped via fallback channel {channel} ({kind}): {reason}',
+
+  'tp.edited_hidden_by_filter': 'The profile you are editing is hidden by the active search or category filter. Unsaved changes are preserved.',
+  'common.code': 'Code',
 } as const;
 
 export type I18nKey = keyof typeof EN_MESSAGES;
