@@ -50,12 +50,6 @@ var randomBrowserPool = []string{
 	PresetSafari,
 }
 
-func SupportedPresets() []PresetDescriptor {
-	out := make([]PresetDescriptor, len(presetDescriptors))
-	copy(out, presetDescriptors)
-	return out
-}
-
 func normalizePresetToken(raw string) string {
 	v := strings.ToLower(strings.TrimSpace(raw))
 	switch v {

@@ -78,9 +78,7 @@ type FullServer struct {
 }
 
 func (fs *FullServer) PolicySyncCount() int32 { return fs.policySyncCnt.Load() }
-func (fs *FullServer) DuplexUpCount() int32   { return fs.duplexUpCnt.Load() }
 func (fs *FullServer) WSConnCount() int32     { return fs.wsConnCnt.Load() }
-func (fs *FullServer) GRPCConnCount() int32   { return fs.grpcConnCnt.Load() }
 
 func (fs *FullServer) SetBootInstanceID(id string) {
 	fs.mu.Lock()

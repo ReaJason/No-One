@@ -11,7 +11,6 @@ import (
 )
 
 const (
-	DefaultMaxStreams        = DefaultMaxTotalStreams
 	DefaultIdleTimeout       = 60 * time.Second
 	DefaultKeepaliveInterval = 25 * time.Second
 
@@ -322,12 +321,6 @@ func (s *Session) ActiveStreams() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return len(s.streams)
-}
-
-func (s *Session) ActiveTunnelStreams() int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.activeTunnelCnt
 }
 
 func (s *Session) Close() error {

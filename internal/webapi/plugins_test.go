@@ -114,7 +114,7 @@ func TestPluginAPILifecycleAndArchivedGuard(t *testing.T) {
 			return map[string][]byte{
 				"status":     []byte("ok"),
 				"runtime":    []byte("node"),
-				"cache_mode": []byte(session.CacheModeVMContext),
+				"cache_mode": []byte(handshake.CacheVMContext),
 			}, nil
 		case session.OpPluginList:
 			var lines []string
@@ -126,7 +126,7 @@ func TestPluginAPILifecycleAndArchivedGuard(t *testing.T) {
 			return map[string][]byte{
 				"status":            []byte("ok"),
 				"runtime":           []byte("node"),
-				"cache_mode":        []byte(session.CacheModeVMContext),
+				"cache_mode":        []byte(handshake.CacheVMContext),
 				"cache_count":       []byte(fmt.Sprintf("%d", len(staged))),
 				"cache_cap":         []byte("16"),
 				"cache_bytes":       []byte(fmt.Sprintf("%d", totalBytes)),
@@ -143,7 +143,7 @@ func TestPluginAPILifecycleAndArchivedGuard(t *testing.T) {
 						"error_code":   []byte(session.ErrCodePluginNotStaged),
 						"error_detail": []byte("cached exec must not send cache=false"),
 						"runtime":      []byte("node"),
-						"cache_mode":   []byte(session.CacheModeVMContext),
+						"cache_mode":   []byte(handshake.CacheVMContext),
 					}, nil
 				}
 			}
@@ -153,7 +153,7 @@ func TestPluginAPILifecycleAndArchivedGuard(t *testing.T) {
 					"status":     []byte("error"),
 					"error":      []byte(session.ErrCodePluginNotFound),
 					"runtime":    []byte("node"),
-					"cache_mode": []byte(session.CacheModeVMContext),
+					"cache_mode": []byte(handshake.CacheVMContext),
 				}, nil
 			}
 			p.hits++
@@ -165,7 +165,7 @@ func TestPluginAPILifecycleAndArchivedGuard(t *testing.T) {
 			return map[string][]byte{
 				"status":      []byte("ok"),
 				"runtime":     []byte("node"),
-				"cache_mode":  []byte(session.CacheModeVMContext),
+				"cache_mode":  []byte(handshake.CacheVMContext),
 				"cache_hit":   []byte("1"),
 				"duration_ms": []byte("7"),
 				"result":      resBytes,
@@ -180,7 +180,7 @@ func TestPluginAPILifecycleAndArchivedGuard(t *testing.T) {
 			return map[string][]byte{
 				"status":     []byte("ok"),
 				"runtime":    []byte("node"),
-				"cache_mode": []byte(session.CacheModeVMContext),
+				"cache_mode": []byte(handshake.CacheVMContext),
 			}, nil
 		default:
 			return map[string][]byte{"status": []byte("error"), "error": []byte("unknown_op")}, nil

@@ -60,12 +60,6 @@ func init() {
 	}
 }
 
-func BuiltinJA3Templates() []JA3Template {
-	out := make([]JA3Template, len(builtinJA3Templates))
-	copy(out, builtinJA3Templates)
-	return out
-}
-
 // ParsedJA3 holds a parsed 5-field JA3 fingerprint specification.
 type ParsedJA3 struct {
 	Raw          string

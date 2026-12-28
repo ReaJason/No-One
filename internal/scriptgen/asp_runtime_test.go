@@ -325,7 +325,10 @@ func TestClassicASPTrafficProfilesInNodeVM(t *testing.T) {
 			if !ok || challenge.StubCaps != bootstrap.CapPersistMemory {
 				t.Fatalf("ASP challenge=%x caps=%d", challengePlain, challenge.StubCaps)
 			}
-			bundle, err := bootstrap.PrepareConnectorBundle(bootstrap.RuntimeASP, challenge.StubCaps)
+			bundle, err := bootstrap.PrepareConnectorBundleForChallenge(bootstrap.Challenge{
+				RuntimeCode: bootstrap.RuntimeASP,
+				StubCaps:    challenge.StubCaps,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -393,7 +396,9 @@ func TestClassicASPInlineAndReplay(t *testing.T) {
 	profile := traffic.DefaultTrafficProfile()
 	generated := hooks.GenerateASPWithTrafficProfile(pskHex, hex.EncodeToString(keys.SiteBaseID[:]), profile)
 	plain, _ := ntlv.EncodeMap(map[string]any{"op": "ping"})
-	bundle, err := bootstrap.PrepareConnectorBundle(bootstrap.RuntimeASP, 0)
+	bundle, err := bootstrap.PrepareConnectorBundleForChallenge(bootstrap.Challenge{
+		RuntimeCode: bootstrap.RuntimeASP,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -494,7 +499,10 @@ Math.random = function () { return 0.5; };
 
 	// Stage connector into Application, then verify staged business frames do not mutate bootstrap replay slots.
 	application := map[string]string{}
-	bundle, err := bootstrap.PrepareConnectorBundle(bootstrap.RuntimeASP, bootstrap.CapPersistMemory)
+	bundle, err := bootstrap.PrepareConnectorBundleForChallenge(bootstrap.Challenge{
+		RuntimeCode: bootstrap.RuntimeASP,
+		StubCaps:    bootstrap.CapPersistMemory,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -630,7 +638,10 @@ func TestClassicASPDigestAwareHotReplacement(t *testing.T) {
 	if !ok {
 		t.Fatal("invalid Classic ASP challenge")
 	}
-	bundleA, err := bootstrap.PrepareConnectorBundle(bootstrap.RuntimeASP, challenge.StubCaps)
+	bundleA, err := bootstrap.PrepareConnectorBundleForChallenge(bootstrap.Challenge{
+		RuntimeCode: bootstrap.RuntimeASP,
+		StubCaps:    challenge.StubCaps,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,10 +13,6 @@ import (
 	"noone/internal/comm/traffic"
 )
 
-func newProfileHTTPRequest(ctx context.Context, endpoint string, profile traffic.TrafficProfile, customHeaders, customQuery map[string]string, wire []byte, now time.Time) (*http.Request, error) {
-	return newProfileHTTPRequestWithCookies(ctx, endpoint, profile, customHeaders, customQuery, nil, wire, now)
-}
-
 func newProfileHTTPRequestWithCookies(ctx context.Context, endpoint string, profile traffic.TrafficProfile, customHeaders, customQuery map[string]string, sticky *netdial.StickyCookieStore, wire []byte, now time.Time) (*http.Request, error) {
 	encoded, err := (traffic.HTTPFrameCodec{Profile: profile}).EncodeRequest(wire, now)
 	if err != nil {

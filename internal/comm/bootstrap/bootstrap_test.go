@@ -18,6 +18,8 @@ import (
 	"noone/internal/comm/traffic"
 )
 
+const MaxResponseSliceBytes = 1800
+
 func TestParseChallenge(t *testing.T) {
 	plain := make([]byte, ChallengeSize)
 	copy(plain, BootstrapMagic)
@@ -43,7 +45,10 @@ func TestParseChallenge(t *testing.T) {
 func TestPrepareConnectorBundleForAllRuntimes(t *testing.T) {
 	for _, runtimeCode := range []uint8{RuntimeJava, RuntimeDotNet, RuntimeNodeJS, RuntimePHP, RuntimeASP} {
 		t.Run(string(rune('0'+runtimeCode)), func(t *testing.T) {
-			bundle, err := PrepareConnectorBundle(runtimeCode, CapGzipAccepted)
+			bundle, err := PrepareConnectorBundleForChallenge(Challenge{
+				RuntimeCode: runtimeCode,
+				StubCaps:    CapGzipAccepted,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -176,7 +181,10 @@ func TestStageOrInlineMultiChunkAndRetry(t *testing.T) {
 	if err != nil || string(plain) != "business-response" {
 		t.Fatalf("response = %q, %v", plain, err)
 	}
-	bundle, _ := PrepareConnectorBundle(RuntimeNodeJS, CapGzipAccepted)
+	bundle, _ := PrepareConnectorBundleForChallenge(Challenge{
+		RuntimeCode: RuntimeNodeJS,
+		StubCaps:    CapGzipAccepted,
+	})
 	expected := (len(bundle.Payload) + ComputeMaxChunkPayload(profile, MaxRawBytes, 0) - 1) / ComputeMaxChunkPayload(profile, MaxRawBytes, 0)
 	if received != expected {
 		t.Fatalf("stage frames = %d, want %d", received, expected)

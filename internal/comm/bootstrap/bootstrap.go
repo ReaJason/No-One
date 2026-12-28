@@ -45,7 +45,6 @@ const (
 	MaxFrameTransferBytes  = 524288
 	MaxChunks              = 64
 	MaxFrameTransferChunks = 300
-	MaxResponseSliceBytes  = 1800
 
 	maxClusterChunkRetries   = 8
 	maxClusterBootstrapNodes = 8
@@ -101,13 +100,6 @@ func ParseChallenge(plain []byte) (Challenge, bool) {
 		return Challenge{}, false
 	}
 	return challenge, true
-}
-
-func PrepareConnectorBundle(runtimeCode, stubCaps uint8) (ConnectorBundle, error) {
-	return PrepareConnectorBundleForChallenge(Challenge{
-		RuntimeCode: runtimeCode,
-		StubCaps:    stubCaps,
-	})
 }
 
 func PrepareConnectorBundleForChallenge(challenge Challenge) (ConnectorBundle, error) {

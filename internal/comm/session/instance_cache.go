@@ -250,14 +250,6 @@ func (c *InstanceCache) SetStreamStaged(epID [envelope.EndpointIDSize]byte, stag
 	node.state.LastSeen = now
 }
 
-func (c *InstanceCache) ResetAll() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.head = nil
-	c.tail = nil
-	c.entries = make(map[[envelope.EndpointIDSize]byte]*instanceNode, c.capacity)
-}
-
 func (c *InstanceCache) ResetBootstrap(epID [envelope.EndpointIDSize]byte, stubBootID [8]byte, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

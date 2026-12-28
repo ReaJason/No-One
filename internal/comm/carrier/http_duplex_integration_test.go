@@ -517,6 +517,11 @@ func TestHTTPDuplexSSEEventParsingAndBounds(t *testing.T) {
 	}
 }
 
+func readSSEDataLine(reader *bufio.Reader, data *bytes.Buffer) (bool, error) {
+	var line bytes.Buffer
+	return readSSEDataLineInto(reader, &line, data)
+}
+
 func TestHTTPDuplexRejectsOversizedSSEEvent(t *testing.T) {
 	reader := bufio.NewReader(strings.NewReader(":" + strings.Repeat("x", duplexMaxSSEEventBytes+1) + "\n\n"))
 	var data bytes.Buffer

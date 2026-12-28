@@ -18,6 +18,7 @@ import (
 
 	"noone/internal/app"
 	"noone/internal/comm/envelope"
+	"noone/internal/comm/handshake"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
 	"noone/internal/fsmanager"
@@ -69,7 +70,7 @@ func TestAsyncFileTransferAPIEndToEnd(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		if string(req["op"]) == session.OpPluginLoad {
-			return map[string][]byte{"status": []byte("ok"), "runtime": []byte("node"), "cache_mode": []byte(session.CacheModeVMContext)}, nil
+			return map[string][]byte{"status": []byte("ok"), "runtime": []byte("node"), "cache_mode": []byte(handshake.CacheVMContext)}, nil
 		}
 		args, _ := ntlv.DecodeMap(req["args"])
 		action := ntlv.ScalarString(args["action"])
@@ -167,7 +168,7 @@ func TestAsyncFileTransferAPIEndToEnd(t *testing.T) {
 			"runtime":     []byte("node"),
 			"plugin_id":   []byte(fsmanager.PluginID),
 			"plugin_ver":  []byte(fsmanager.PluginVer),
-			"cache_mode":  []byte(session.CacheModeVMContext),
+			"cache_mode":  []byte(handshake.CacheVMContext),
 			"duration_ms": []byte("2"),
 			"result":      resBytes,
 		}, nil
@@ -349,7 +350,7 @@ func TestAsyncFileTransferAPIRetryResumeAndRestart(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		if string(req["op"]) == session.OpPluginLoad {
-			return map[string][]byte{"status": []byte("ok"), "runtime": []byte("node"), "cache_mode": []byte(session.CacheModeVMContext)}, nil
+			return map[string][]byte{"status": []byte("ok"), "runtime": []byte("node"), "cache_mode": []byte(handshake.CacheVMContext)}, nil
 		}
 		args, _ := ntlv.DecodeMap(req["args"])
 		action := ntlv.ScalarString(args["action"])
@@ -407,7 +408,7 @@ func TestAsyncFileTransferAPIRetryResumeAndRestart(t *testing.T) {
 			"runtime":     []byte("node"),
 			"plugin_id":   []byte(fsmanager.PluginID),
 			"plugin_ver":  []byte(fsmanager.PluginVer),
-			"cache_mode":  []byte(session.CacheModeVMContext),
+			"cache_mode":  []byte(handshake.CacheVMContext),
 			"duration_ms": []byte("2"),
 			"result":      resBytes,
 		}, nil

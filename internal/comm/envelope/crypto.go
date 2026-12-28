@@ -48,8 +48,6 @@ const (
 var (
 	ErrAuthFailed          = errors.New("envelope: authentication failed")
 	ErrInvalidKey          = errors.New("envelope: psk must be 32 bytes")
-	ErrInvalidBaseID       = errors.New("envelope: site_base_id must be 12 bytes")
-	ErrInvalidNonce        = errors.New("envelope: nonce must be 12 bytes")
 	ErrEndpointMismatch    = errors.New("envelope: endpoint site_base_id mismatch")
 	ErrUnsupportedSuite    = errors.New("envelope: unsupported cipher suite")
 	ErrSessionSeqExhausted = errors.New("envelope: session sequence space exhausted")
@@ -221,20 +219,6 @@ func (k DerivedKeys) KeysForDirection(dir Direction) (encKey, macKey [KeySize]by
 		return k.E2CEncKey, k.E2CMacKey
 	}
 	return k.C2EEncKey, k.C2EMacKey
-}
-
-func ChaCha20XOR(key [KeySize]byte, initialCounter uint32, nonce [NonceSize]byte, src []byte) []byte {
-	dst := make([]byte, len(src))
-	if len(src) == 0 {
-		return dst
-	}
-	c, err := chacha20.NewUnauthenticatedCipher(key[:], nonce[:])
-	if err != nil {
-		panic(err)
-	}
-	c.SetCounter(initialCounter)
-	c.XORKeyStream(dst, src)
-	return dst
 }
 
 func ComputeTag(macKey [KeySize]byte, header, ciphertext []byte) [TagSize]byte {

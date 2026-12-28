@@ -147,19 +147,3 @@ func (s *EndpointRouteSelector) Pick(ctx context.Context) string {
 	}
 	return pool[n.Int64()]
 }
-
-// HasClassifiedUpload reports whether upload traffic uses a distinct pool.
-func (s *EndpointRouteSelector) HasClassifiedUpload() bool {
-	if s == nil || len(s.operation) == 0 || len(s.upload) == 0 {
-		return false
-	}
-	if len(s.operation) != len(s.upload) {
-		return true
-	}
-	for i := range s.operation {
-		if s.operation[i] != s.upload[i] {
-			return true
-		}
-	}
-	return false
-}

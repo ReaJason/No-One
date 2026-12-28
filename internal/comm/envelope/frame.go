@@ -74,12 +74,6 @@ func (h Header) SiteBaseID() [SiteBaseIDSize]byte {
 	return out
 }
 
-func (h Header) WorkerSubID() [WorkerSubIDSize]byte {
-	var out [WorkerSubIDSize]byte
-	copy(out[:], h.EndpointID[SiteBaseIDSize:EndpointIDSize])
-	return out
-}
-
 func (h Header) IsResponse() bool {
 	return (h.Flags & FlagResponse) != 0
 }

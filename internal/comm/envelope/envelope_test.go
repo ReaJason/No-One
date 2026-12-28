@@ -7,6 +7,8 @@ import (
 	"errors"
 	"sync"
 	"testing"
+
+	"golang.org/x/crypto/chacha20"
 )
 
 func testKeys(t *testing.T) (DerivedKeys, [EndpointIDSize]byte) {
@@ -44,6 +46,20 @@ func TestDeriveKeysDirectionIsolation(t *testing.T) {
 	if _, err := DeriveKeys([]byte("short"), keys.SiteBaseID); !errors.Is(err, ErrInvalidKey) {
 		t.Fatalf("expected ErrInvalidKey, got %v", err)
 	}
+}
+
+func ChaCha20XOR(key [KeySize]byte, initialCounter uint32, nonce [NonceSize]byte, src []byte) []byte {
+	dst := make([]byte, len(src))
+	if len(src) == 0 {
+		return dst
+	}
+	c, err := chacha20.NewUnauthenticatedCipher(key[:], nonce[:])
+	if err != nil {
+		panic(err)
+	}
+	c.SetCounter(initialCounter)
+	c.XORKeyStream(dst, src)
+	return dst
 }
 
 func TestChaCha20RFC8439Vector(t *testing.T) {

@@ -839,7 +839,7 @@ func TestMCPFileUploadAndDownloadBoundaries(t *testing.T) {
 		resBytes, _ := ntlv.EncodeMap(res)
 		return map[string][]byte{
 			"status": []byte("ok"), "runtime": []byte("node"),
-			"cache_mode":  []byte(session.CacheModeVMContext),
+			"cache_mode":  []byte(handshake.CacheVMContext),
 			"duration_ms": []byte("2"), "result": resBytes,
 		}, true
 	})

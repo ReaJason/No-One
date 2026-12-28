@@ -173,16 +173,6 @@ func ResolveTransportSpec(opts ClientOptions) (*ResolvedTransportSpec, error) {
 	}, nil
 }
 
-// NewHTTPClient creates an *http.Client using uTLS for all outbound TLS handshakes
-// and randomized browser User-Agent strings matching the resolved TLS browser family.
-func NewHTTPClient(opts ClientOptions) (*BuiltClient, error) {
-	spec, err := ResolveTransportSpec(opts)
-	if err != nil {
-		return nil, err
-	}
-	return NewHTTPClientFromSpec(spec, opts), nil
-}
-
 // NewHTTPClientFromSpec builds an *http.Client reusing a pre-parsed ResolvedTransportSpec.
 func NewHTTPClientFromSpec(spec *ResolvedTransportSpec, opts ClientOptions) *BuiltClient {
 	hsTimeout := opts.HandshakeLimit

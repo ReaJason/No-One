@@ -22,6 +22,20 @@ import (
 	utls "github.com/refraction-networking/utls"
 )
 
+func BuiltinJA3Templates() []JA3Template {
+	out := make([]JA3Template, len(builtinJA3Templates))
+	copy(out, builtinJA3Templates)
+	return out
+}
+
+func NewHTTPClient(opts ClientOptions) (*BuiltClient, error) {
+	spec, err := ResolveTransportSpec(opts)
+	if err != nil {
+		return nil, err
+	}
+	return NewHTTPClientFromSpec(spec, opts), nil
+}
+
 // parseClientHelloJA3 parses a raw TLS ClientHello record from conn and returns its JA3 string and MD5 hex.
 func captureWireJA3(t *testing.T, fn func(addr string)) (ja3, ja3Hash string) {
 	t.Helper()

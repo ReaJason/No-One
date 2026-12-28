@@ -266,6 +266,8 @@ func TestMuxUDPTunnelLoopbackEcho(t *testing.T) {
 	wg.Wait()
 }
 
+func (s *Stream) PTYOpen() *PtyOpenRequest { return s.ptyOpen }
+
 func TestMuxPTYStreamSubframes(t *testing.T) {
 	client, server := newTestPair(t, nil, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

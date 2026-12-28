@@ -11,6 +11,21 @@ import (
 	"noone/internal/comm/traffic"
 )
 
+func (s *EndpointRouteSelector) HasClassifiedUpload() bool {
+	if s == nil || len(s.operation) == 0 || len(s.upload) == 0 {
+		return false
+	}
+	if len(s.operation) != len(s.upload) {
+		return true
+	}
+	for i := range s.operation {
+		if s.operation[i] != s.upload[i] {
+			return true
+		}
+	}
+	return false
+}
+
 func TestEndpointRouteSelectorPoolsAndStrategies(t *testing.T) {
 	selector, err := NewEndpointRouteSelector("https://primary.test/a.jsp",
 		[]string{"https://op1.test/a.jsp", "https://op2.test/a.jsp"},

@@ -14,7 +14,6 @@ import (
 
 const (
 	DefaultReceiveWindow  = DefaultMaxWindow
-	MaxReceiveWindow      = MaxAllowedWindow
 	WindowUpdateThreshold = 64 * 1024
 	MaxWindowBatchCredit  = 128 * 1024
 	MaxStreamDataChunk    = DefaultMaxChunkBytes
@@ -34,7 +33,7 @@ var (
 type StreamState uint8
 
 const (
-	StateConnecting StreamState = iota
+	_ StreamState = iota
 	StateOpen
 	StateHalfClosedLocal
 	StateHalfClosedRemote
@@ -162,13 +161,8 @@ func (s *Stream) TargetType() uint8                 { return s.targetType }
 func (s *Stream) Target() string                    { return s.target }
 func (s *Stream) Args() map[string]any              { return s.args }
 func (s *Stream) TunnelOpen() *TunnelOpenRequest    { return s.tunnelOpen }
-func (s *Stream) PTYOpen() *PtyOpenRequest          { return s.ptyOpen }
-func (s *Stream) UDPOpen() *UDPOpenRequest          { return s.udpOpen }
 func (s *Stream) ReverseAccept() *ReverseAcceptInfo { return s.reverseAccept }
 func (s *Stream) IsTunnel() bool                    { return s.targetType == StreamTargetTunnel }
-func (s *Stream) IsPTY() bool                       { return s.targetType == StreamTargetPTY }
-func (s *Stream) IsUDPTunnel() bool                 { return s.targetType == StreamTargetUDPTunnel }
-func (s *Stream) IsReverseAccept() bool             { return s.targetType == StreamTargetReverseAccept }
 func (s *Stream) isTunnelSlot() bool {
 	return s.targetType == StreamTargetTunnel || s.targetType == StreamTargetUDPTunnel || s.targetType == StreamTargetReverseAccept
 }

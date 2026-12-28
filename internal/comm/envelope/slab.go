@@ -83,10 +83,6 @@ func (s *Slab) FrameSlice(payloadLen int) []byte {
 	return s.Buf[CarrierPrefixSize : CarrierPrefixSize+SessionHeaderSize+payloadLen+TagSize]
 }
 
-func (s *Slab) PrefixedFrameSlice(prefixLen, payloadLen int) []byte {
-	return s.Buf[CarrierPrefixSize-prefixLen : CarrierPrefixSize+SessionHeaderSize+payloadLen+TagSize]
-}
-
 func (s *Slab) Release() {
 	if s == nil {
 		return

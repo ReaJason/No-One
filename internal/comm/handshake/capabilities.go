@@ -32,7 +32,6 @@ const (
 )
 
 const (
-	RuntimeTierController uint8 = 0
 	RuntimeTierJava5      uint8 = 1
 	RuntimeTierJava8      uint8 = 2
 	RuntimeTierJava11Plus uint8 = 3
@@ -482,12 +481,6 @@ func (c *LinkCooldowns) Block(mode TransportMode, until time.Time) {
 		c.BlockedUntil = make(map[TransportMode]time.Time)
 	}
 	c.BlockedUntil[mode] = until
-}
-
-func (c *LinkCooldowns) Clear() {
-	if c != nil {
-		c.BlockedUntil = nil
-	}
 }
 
 // EffectiveStreamTransports computes the intersection of endpoint capabilities and

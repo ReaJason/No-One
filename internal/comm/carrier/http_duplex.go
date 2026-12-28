@@ -499,14 +499,7 @@ func (t *httpDuplexTransport) stickyCookies() *netdial.StickyCookieStore {
 	return t.stack.StickyCookies()
 }
 
-func (t *httpDuplexTransport) ChannelID() string { return t.channelID }
-
 var sseDataField = []byte("data")
-
-func readSSEDataLine(reader *bufio.Reader, data *bytes.Buffer) (bool, error) {
-	var line bytes.Buffer
-	return readSSEDataLineInto(reader, &line, data)
-}
 
 func readSSEDataLineInto(reader *bufio.Reader, line, data *bytes.Buffer) (bool, error) {
 	line.Reset()

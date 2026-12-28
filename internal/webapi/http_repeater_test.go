@@ -13,6 +13,7 @@ import (
 
 	"noone/internal/app"
 	"noone/internal/comm/envelope"
+	"noone/internal/comm/handshake"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
 	"noone/internal/httprepeater"
@@ -54,7 +55,7 @@ func TestHTTPRepeaterWebAPICompatibilityDefaultsAndExplicitValues(t *testing.T) 
 			return map[string][]byte{
 				"status":      []byte("ok"),
 				"runtime":     []byte("node"),
-				"cache_mode":  []byte(session.CacheModeVMContext),
+				"cache_mode":  []byte(handshake.CacheVMContext),
 				"duration_ms": []byte("5"),
 				"result":      result,
 			}, nil

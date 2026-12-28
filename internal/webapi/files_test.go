@@ -18,6 +18,7 @@ import (
 
 	"noone/internal/app"
 	"noone/internal/comm/envelope"
+	"noone/internal/comm/handshake"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
 	"noone/internal/comm/sessiontest"
@@ -40,7 +41,7 @@ func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		if string(req["op"]) == session.OpPluginLoad {
-			return map[string][]byte{"status": []byte("ok"), "runtime": []byte("node"), "cache_mode": []byte(session.CacheModeVMContext)}, nil
+			return map[string][]byte{"status": []byte("ok"), "runtime": []byte("node"), "cache_mode": []byte(handshake.CacheVMContext)}, nil
 		}
 		args, _ := ntlv.DecodeMap(req["args"])
 		action := ntlv.ScalarString(args["action"])
@@ -129,7 +130,7 @@ func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
 		return map[string][]byte{
 			"status":      []byte("ok"),
 			"runtime":     []byte("node"),
-			"cache_mode":  []byte(session.CacheModeVMContext),
+			"cache_mode":  []byte(handshake.CacheVMContext),
 			"duration_ms": []byte("3"),
 			"result":      resBytes,
 		}, nil

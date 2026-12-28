@@ -18,23 +18,12 @@ const (
 	ErrCodePluginVersionMismatch = "plugin_version_mismatch"
 	ErrCodeDigestMismatch        = "digest_mismatch"
 	ErrCodeExecTimeout           = "exec_timeout"
-	ErrCodeResultTooLarge        = "result_too_large"
 	ErrCodeCacheUnsupported      = "cache_unsupported"
 )
 
 const (
 	DefaultTimeoutMS = 5000
 	MaxTimeoutMS     = 30000
-)
-
-const (
-	CacheModeCollectibleLoader = "collectible_loader"
-	CacheModeCollectibleALC    = "collectible_alc"
-	CacheModeAppDomainMem      = "appdomain_mem"
-	CacheModeAPCu              = "apcu"
-	CacheModeVMContext         = "vm_context"
-	CacheModeProcessMem        = "process_mem"
-	CacheModeEphemeral         = "ephemeral"
 )
 
 // PluginError represents an authenticated plugin error returned by an endpoint connector.

@@ -692,51 +692,6 @@ func EncodeUDPDatagram(d UDPDatagram) ([]byte, error) {
 	}
 }
 
-func DecodeUDPDatagram(raw []byte) (UDPDatagram, error) {
-	if len(raw) < 9 {
-		return UDPDatagram{}, errors.New("mux: truncated UDP datagram frame")
-	}
-	atyp := raw[0]
-	var addr []byte
-	var off int
-	switch atyp {
-	case UDPAddrIPv4:
-		if len(raw) < 9 {
-			return UDPDatagram{}, errors.New("mux: truncated IPv4 UDP datagram")
-		}
-		addr = append([]byte(nil), raw[1:5]...)
-		off = 5
-	case UDPAddrIPv6:
-		if len(raw) < 21 {
-			return UDPDatagram{}, errors.New("mux: truncated IPv6 UDP datagram")
-		}
-		addr = append([]byte(nil), raw[1:17]...)
-		off = 17
-	case UDPAddrDomain:
-		dlen := int(raw[1])
-		if dlen == 0 || len(raw) < 2+dlen+4 {
-			return UDPDatagram{}, errors.New("mux: truncated domain UDP datagram")
-		}
-		addr = append([]byte(nil), raw[2:2+dlen]...)
-		off = 2 + dlen
-	default:
-		return UDPDatagram{}, fmt.Errorf("mux: unsupported UDP atyp 0x%02x", atyp)
-	}
-	port := binary.BigEndian.Uint16(raw[off : off+2])
-	dlen := int(binary.BigEndian.Uint16(raw[off+2 : off+4]))
-	off += 4
-	if off+dlen != len(raw) {
-		return UDPDatagram{}, errors.New("mux: UDP datagram length mismatch")
-	}
-	payload := append([]byte(nil), raw[off:off+dlen]...)
-	return UDPDatagram{
-		Atyp:    atyp,
-		Addr:    addr,
-		Port:    port,
-		Payload: payload,
-	}, nil
-}
-
 type BindOpenRequest struct {
 	BindID       uint32
 	BindHost     string
