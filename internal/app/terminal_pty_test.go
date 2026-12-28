@@ -609,8 +609,7 @@ func TestOpenTerminalPTYRejectsMuxEngineWithoutPTYCapability(t *testing.T) {
 	if openErr == nil {
 		t.Fatal("expected unsupported_runtime error when peer MuxHello does not advertise PTY capability")
 	}
-	var cmdErr *cmdexec.Error
-	if !errors.As(openErr, &cmdErr) || cmdErr.Code != "unsupported_runtime" {
+	if cmdErr, ok := errors.AsType[*cmdexec.Error](openErr); !ok || cmdErr.Code != "unsupported_runtime" {
 		t.Fatalf("OpenTerminalPTY err = %v, want *cmdexec.Error(code=%q)", openErr, "unsupported_runtime")
 	}
 	if ptyStreamOpens.Load() != 0 {

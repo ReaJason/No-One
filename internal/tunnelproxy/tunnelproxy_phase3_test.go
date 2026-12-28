@@ -1242,8 +1242,7 @@ func TestUDPConnDynamicPolicyAndHopInvalidation(t *testing.T) {
 	}, ep)
 
 	sendErr := uc.SendDatagram(mux.UDPAddrIPv4, net.IPv4(127, 0, 0, 1).To4(), 5353, []byte("blocked"))
-	var tErr *tunnel.Error
-	if !errors.As(sendErr, &tErr) || tErr.Code != tunnel.CodeDenied {
+	if tErr, ok := errors.AsType[*tunnel.Error](sendErr); !ok || tErr.Code != tunnel.CodeDenied {
 		t.Fatalf("SendDatagram after policy tighten err=%v, want tunnel.Error(%q)", sendErr, tunnel.CodeDenied)
 	}
 

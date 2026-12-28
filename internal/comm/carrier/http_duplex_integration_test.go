@@ -521,8 +521,7 @@ func TestHTTPDuplexRejectsOversizedSSEEvent(t *testing.T) {
 	reader := bufio.NewReader(strings.NewReader(":" + strings.Repeat("x", duplexMaxSSEEventBytes+1) + "\n\n"))
 	var data bytes.Buffer
 	_, err := readSSEDataLine(reader, &data)
-	var transportErr *TransportError
-	if !errors.As(err, &transportErr) || transportErr.Code != ErrCodeProtocolError {
+	if transportErr, ok := errors.AsType[*TransportError](err); !ok || transportErr.Code != ErrCodeProtocolError {
 		t.Fatalf("expected bounded SSE event error, got %v", err)
 	}
 }
@@ -589,8 +588,7 @@ func TestHTTPDuplexRejectsNonStreamSuccessfulResponse(t *testing.T) {
 	if dialed != nil {
 		_ = dialed.Transport.Close()
 	}
-	var transportErr *TransportError
-	if !errors.As(err, &transportErr) || transportErr.Code != ErrCodeUpgradeRejected {
+	if transportErr, ok := errors.AsType[*TransportError](err); !ok || transportErr.Code != ErrCodeUpgradeRejected {
 		t.Fatalf("expected rejected non-stream response, got %v", err)
 	}
 }

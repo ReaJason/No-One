@@ -78,8 +78,7 @@ type errorTag struct{}
 type Error = pluginclient.CodedError[errorTag]
 
 func IsErrorCode(err error) (string, bool) {
-	var je *Error
-	if errors.As(err, &je) && je != nil {
+	if je, ok := errors.AsType[*Error](err); ok && je != nil {
 		return je.Code, true
 	}
 	return "", false

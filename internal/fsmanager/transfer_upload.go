@@ -363,8 +363,7 @@ func (u *chunkedUploadState) sendUploadFrame(frameOffset int64, frameChunk []byt
 
 		// Legacy plugin without probe support: realign once on initial resumed chunk mismatch.
 		if attempt == 0 && !u.probeSupported && !u.realignedOnce && u.canSeek && u.resumedFrom > 0 && curOffset == u.resumedFrom {
-			var fsErr *Error
-			if errors.As(err, &fsErr) && fsErr.Code == "invalid_range" {
+			if fsErr, ok := errors.AsType[*Error](err); ok && fsErr.Code == "invalid_range" {
 				if expOff, ok := parseExpectedUploadOffset(err); ok && expOff > 0 && (u.totalSize < 0 || expOff <= u.totalSize) {
 					return nil, localSum, true, expOff, nil
 				}

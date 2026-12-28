@@ -452,8 +452,7 @@ func TestAsyncFileTransfersCancelRetryRaceArchiveAndCarrierLimits(t *testing.T) 
 		ChunkSize:         8192,
 		ChecksumAlgorithm: fsmanager.ChecksumSHA256,
 	})
-	var te *carrier.TransportError
-	if !errors.As(err, &te) || te.Code != carrier.TransportErrPayloadExceedsCarrierLimit {
+	if te, ok := errors.AsType[*carrier.TransportError](err); !ok || te.Code != carrier.TransportErrPayloadExceedsCarrierLimit {
 		t.Fatalf("expected payload_exceeds_carrier_limit for header carrier, got %v", err)
 	}
 	if _, statErr := os.Stat(stageHeader); !os.IsNotExist(statErr) {
@@ -715,8 +714,7 @@ func TestAsyncFileTransfersCancelRetryRaceArchiveAndCarrierLimits(t *testing.T) 
 	files["/sandbox/conflict_on_retry.bin"] = []byte("created-meanwhile")
 	mu.Unlock()
 	_, err = svc.RetryFileTransfer(ctx, AdminActor(), site.ID, t2.ID, RetryTransferInput{})
-	var fe *fsmanager.Error
-	if !errors.As(err, &fe) || fe.Code != "already_exists" {
+	if fe, ok := errors.AsType[*fsmanager.Error](err); !ok || fe.Code != "already_exists" {
 		t.Fatalf("RetryFileTransfer overwrite=false conflict = %v, want already_exists", err)
 	}
 

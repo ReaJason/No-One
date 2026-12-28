@@ -364,8 +364,8 @@ func runDatabaseLabJavaSuite(t *testing.T, ctx context.Context, stack *dbLabStac
 				SQL:         "SELECT 1",
 				SkipHistory: true,
 			})
-			var dbErr *dbmanager.Error
-			return errors.As(driftErr, &dbErr) && dbErr.Code == dbmanager.CodeWorkerAffinityLost, nil
+			dbErr, ok := errors.AsType[*dbmanager.Error](driftErr)
+			return ok && dbErr.Code == dbmanager.CodeWorkerAffinityLost, nil
 		})
 		assertDBErrorCode(t, driftErr, dbmanager.CodeWorkerAffinityLost, "tomcat context reload worker drift")
 	})

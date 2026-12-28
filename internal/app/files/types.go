@@ -40,8 +40,7 @@ func NewService(host Host) *Service {
 }
 
 func DecisionForFileErr(err error) string {
-	var fe *fsmanager.Error
-	if errors.As(err, &fe) && (fe.Code == "permission_denied" || fe.Code == "unsafe_archive_entry") {
+	if fe, ok := errors.AsType[*fsmanager.Error](err); ok && (fe.Code == "permission_denied" || fe.Code == "unsafe_archive_entry") {
 		return "deny"
 	}
 	return "allow"

@@ -574,8 +574,7 @@ func TestJavaInspectorRealJVM(t *testing.T) {
 			if _, ambErr := svc.InspectJavaThreadStack(ctx, actor, site.ID, javainspector.ThreadsStackRequest{ThreadName: "noone-dup-worker"}); ambErr == nil {
 				t.Fatal("expected ambiguous_thread for noone-dup-worker")
 			} else {
-				var jeAmb *javainspector.Error
-				if !errors.As(ambErr, &jeAmb) || jeAmb.Code != "ambiguous_thread" {
+				if jeAmb, ok := errors.AsType[*javainspector.Error](ambErr); !ok || jeAmb.Code != "ambiguous_thread" {
 					t.Fatalf("expected ambiguous_thread, got %v", ambErr)
 				}
 			}
@@ -593,14 +592,12 @@ func TestJavaInspectorRealJVM(t *testing.T) {
 			}
 			// Protected nio-mux thread must be denied with protected_thread and decision=deny in activity log.
 			_, muxErr := svc.InterruptJavaThread(ctx, actor, site.ID, javainspector.ThreadInterruptRequest{ThreadID: muxID})
-			var jeMux *javainspector.Error
-			if !errors.As(muxErr, &jeMux) || jeMux.Code != "protected_thread" {
+			if jeMux, ok := errors.AsType[*javainspector.Error](muxErr); !ok || jeMux.Code != "protected_thread" {
 				t.Fatalf("expected protected_thread on nio-mux tid=%d, got %v", muxID, muxErr)
 			}
 			if protectedID > 0 {
 				_, intErr := svc.InterruptJavaThread(ctx, actor, site.ID, javainspector.ThreadInterruptRequest{ThreadID: protectedID})
-				var je *javainspector.Error
-				if !errors.As(intErr, &je) || je.Code != "protected_thread" {
+				if je, ok := errors.AsType[*javainspector.Error](intErr); !ok || je.Code != "protected_thread" {
 					t.Fatalf("expected protected_thread on tid=%d, got %v", protectedID, intErr)
 				}
 			}
@@ -691,8 +688,7 @@ func TestJavaInspectorRealJVM(t *testing.T) {
 					ThreadName: "noone-inspector-sleeper",
 					Path:       []javainspector.ObjectPathSegment{{Type: "field", Name: "definitelyMissingFieldXYZ"}},
 				})
-				var jePath *javainspector.Error
-				if !errors.As(missingPathErr, &jePath) || jePath.Code != "path_not_resolvable" {
+				if jePath, ok := errors.AsType[*javainspector.Error](missingPathErr); !ok || jePath.Code != "path_not_resolvable" {
 					t.Fatalf("expected path_not_resolvable, got %v", missingPathErr)
 				}
 			}
@@ -857,8 +853,7 @@ func TestJavaInspectorRealJVM(t *testing.T) {
 				}
 				if proxyClassName != "" {
 					_, decProxyErr := svc.DecompileJavaClass(ctx, actor, site.ID, javainspector.ClassesDecompileRequest{ClassName: proxyClassName})
-					var jeDecProxy *javainspector.Error
-					if !errors.As(decProxyErr, &jeDecProxy) || jeDecProxy.Code != "bytecode_unavailable" {
+					if jeDecProxy, ok := errors.AsType[*javainspector.Error](decProxyErr); !ok || jeDecProxy.Code != "bytecode_unavailable" {
 						t.Fatalf("expected bytecode_unavailable decompiling proxy %q, got %v", proxyClassName, decProxyErr)
 					}
 				}
@@ -866,8 +861,7 @@ func TestJavaInspectorRealJVM(t *testing.T) {
 
 			if proxyClassName != "" {
 				_, proxyErr := svc.GetJavaClassBytecode(ctx, actor, site.ID, javainspector.ClassesBytecodeRequest{ClassName: proxyClassName})
-				var jeProxy *javainspector.Error
-				if !errors.As(proxyErr, &jeProxy) || jeProxy.Code != "bytecode_unavailable" {
+				if jeProxy, ok := errors.AsType[*javainspector.Error](proxyErr); !ok || jeProxy.Code != "bytecode_unavailable" {
 					t.Fatalf("expected bytecode_unavailable for proxy %q, got %v", proxyClassName, proxyErr)
 				}
 			}
@@ -899,8 +893,8 @@ func TestJavaInspectorRealJVM(t *testing.T) {
 				ClassName: "RealInspectorServer",
 				MaxBytes:  16,
 			})
-			var jeBig *javainspector.Error
-			if !errors.As(tooBigErr, &jeBig) || jeBig.Code != "bytecode_too_large" {
+			jeBig, ok := errors.AsType[*javainspector.Error](tooBigErr)
+			if !ok || jeBig.Code != "bytecode_too_large" {
 				t.Fatalf("expected bytecode_too_large for max_bytes=16, got %v", tooBigErr)
 			}
 			if jeBig.Details == nil || jeBig.Details["size"] == nil || jeBig.Details["sha256"] == "" {
@@ -913,8 +907,7 @@ func TestJavaInspectorRealJVM(t *testing.T) {
 				t.Fatalf("InspectJavaClassloaders: %v", err)
 			}
 			_, notFoundErr := svc.InspectJavaClassloaders(ctx, actor, site.ID, javainspector.ClassloadersTreeRequest{FocusLoaderID: "missing@0:0"})
-			var jeCL *javainspector.Error
-			if !errors.As(notFoundErr, &jeCL) || jeCL.Code != "loader_not_found" {
+			if jeCL, ok := errors.AsType[*javainspector.Error](notFoundErr); !ok || jeCL.Code != "loader_not_found" {
 				t.Fatalf("expected loader_not_found, got %v", notFoundErr)
 			}
 
@@ -967,8 +960,7 @@ func TestJavaInspectorRealJVM(t *testing.T) {
 				Path:         outsidePath,
 				AllowedRoots: []string{dumpDir},
 			})
-			var jePerm *javainspector.Error
-			if !errors.As(permErr, &jePerm) || jePerm.Code != "permission_denied" {
+			if jePerm, ok := errors.AsType[*javainspector.Error](permErr); !ok || jePerm.Code != "permission_denied" {
 				t.Fatalf("expected permission_denied for outside allowed_roots dump, got %v", permErr)
 			}
 			dumpEnv, err := svc.DumpJavaHeap(ctx, actor, site.ID, javainspector.HeapDumpRequest{
@@ -1221,12 +1213,11 @@ func TestJavaInspectorUnsupportedRuntime(t *testing.T) {
 		t.Fatalf("CreateSite: %v", err)
 	}
 	_, probeErr := svc.ProbeJavaInspector(ctx, app.AdminActor(), site.ID)
-	var je *javainspector.Error
-	if !errors.As(probeErr, &je) || je.Code != "unsupported_runtime" {
+	if je, ok := errors.AsType[*javainspector.Error](probeErr); !ok || je.Code != "unsupported_runtime" {
 		t.Fatalf("expected unsupported_runtime probing offline non-java site, got %v", probeErr)
 	}
 	_, histErr := svc.ListJavaInspectorHistory(ctx, site.ID, store.JavaInspectorHistoryQuery{Limit: 5})
-	if !errors.As(histErr, &je) || je.Code != "unsupported_runtime" {
+	if je, ok := errors.AsType[*javainspector.Error](histErr); !ok || je.Code != "unsupported_runtime" {
 		t.Fatalf("expected unsupported_runtime listing history for non-java site, got %v", histErr)
 	}
 }

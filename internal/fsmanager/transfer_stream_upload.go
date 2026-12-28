@@ -133,8 +133,7 @@ func (c *Client) openUploadStream(ctx context.Context, remotePath string, opts T
 		if ctx.Err() != nil {
 			return nil, true, ctx.Err()
 		}
-		var resetErr *mux.StreamResetError
-		if errors.As(err, &resetErr) && !isUnsupportedUploadStreamErr(err) {
+		if _, ok := errors.AsType[*mux.StreamResetError](err); ok && !isUnsupportedUploadStreamErr(err) {
 			return nil, true, mapUploadStreamError(ctx, err)
 		}
 		return nil, false, nil
@@ -268,8 +267,8 @@ func (c *Client) verifyStreamUpload(ctx context.Context, remotePath string, offs
 }
 
 func isUnsupportedUploadStreamErr(err error) bool {
-	var resetErr *mux.StreamResetError
-	if !errors.As(err, &resetErr) {
+	resetErr, ok := errors.AsType[*mux.StreamResetError](err)
+	if !ok {
 		return false
 	}
 	switch resetErr.Code {

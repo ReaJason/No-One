@@ -116,8 +116,8 @@ func (s *Service) resolveDotNetContainerProbe(ctx context.Context, site *store.S
 }
 
 func isDotNetContainerBusinessError(err error) bool {
-	var containerErr *dotnetcontainer.Error
-	if !errors.As(err, &containerErr) {
+	containerErr, ok := errors.AsType[*dotnetcontainer.Error](err)
+	if !ok {
 		return false
 	}
 	switch containerErr.Code {

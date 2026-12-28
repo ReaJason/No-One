@@ -551,8 +551,7 @@ func TestWebAPIPortScanHistoryFiltersAndExports(t *testing.T) {
 	_, err = svc.ScanPorts(ctx, app.AdminActor(), site.ID, portscan.ScanRequest{
 		IP: "127.0.0.2", Ports: []int{80}, TimeoutMS: 500,
 	})
-	var psErr *portscan.Error
-	if !errors.As(err, &psErr) || psErr.Code != "probe_failed" {
+	if psErr, ok := errors.AsType[*portscan.Error](err); !ok || psErr.Code != "probe_failed" {
 		t.Fatalf("seed failed scan err=%v", err)
 	}
 	createdCIDR, err := svc.StartPortScanCIDRTask(ctx, app.AdminActor(), site.ID, app.PortScanCIDRRequest{

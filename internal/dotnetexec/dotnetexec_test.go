@@ -70,10 +70,9 @@ func TestCheckAllowedRoots(t *testing.T) {
 	if err := CheckAllowedRoots("/opt/app/lib.dll", []string{"/opt/app"}); err != nil {
 		t.Fatalf("expected allowed path, got %v", err)
 	}
-	var de *Error
 	if err := CheckAllowedRoots("/etc/passwd", []string{"/opt/app"}); err == nil {
 		t.Fatal("expected path_not_allowed error")
-	} else if !errors.As(err, &de) || de.ErrorCode() != "path_not_allowed" {
+	} else if de, ok := errors.AsType[*Error](err); !ok || de.ErrorCode() != "path_not_allowed" {
 		t.Fatalf("unexpected error type/code: %T %v", err, err)
 	}
 }

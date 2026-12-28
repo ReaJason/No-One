@@ -193,8 +193,7 @@ func TestEnsureStreamSessionWarmFastPathDoesNotBlockOnUpgradeMu(t *testing.T) {
 		RequireTunnel: true,
 		PolicyPayload: pol2.BinaryPayload,
 	})
-	var se *session.SessionError
-	if !errors.As(err, &se) || se.Code != session.ErrCodeSiteRevoked {
+	if se, ok := errors.AsType[*session.SessionError](err); !ok || se.Code != session.ErrCodeSiteRevoked {
 		t.Fatalf("revoked EnsureStreamSession err = %v, want ErrCodeSiteRevoked", err)
 	}
 }

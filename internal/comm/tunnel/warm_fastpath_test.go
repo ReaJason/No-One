@@ -374,8 +374,7 @@ func TestTunnelWarmFastPathInvalidationRevocationAndClose(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected dial after RevokeSite to fail")
 		}
-		var se *session.SessionError
-		if !errors.As(err, &se) || se.Code != session.ErrCodeSiteRevoked {
+		if se, ok := errors.AsType[*session.SessionError](err); !ok || se.Code != session.ErrCodeSiteRevoked {
 			t.Fatalf("dial after RevokeSite err = %v, want wrapped ErrCodeSiteRevoked", err)
 		}
 		if got := topo.acquireCalls.Load(); got != 2 {

@@ -1157,8 +1157,7 @@ func nginxDeterministicPayload(size int) []byte {
 func assertNginxPHPStreamlessFallback(t *testing.T, ctx context.Context, fixture *nginxSiteFixture) {
 	t.Helper()
 	_, err := fixture.env.svc.UpgradeSiteTransport(ctx, app.AdminActor(), fixture.siteID, "auto")
-	var sessionErr *session.SessionError
-	if !errors.As(err, &sessionErr) || sessionErr.Code != session.ErrCodeStreamUnsupported {
+	if sessionErr, ok := errors.AsType[*session.SessionError](err); !ok || sessionErr.Code != session.ErrCodeStreamUnsupported {
 		t.Fatalf("UpgradeSiteTransport(PHP) error = %v, want stream_unsupported", err)
 	}
 	runtime, checkErr := fixture.env.svc.CheckConnection(ctx, app.AdminActor(), fixture.siteID)
@@ -1772,16 +1771,17 @@ func assertNginxProtocolRejected(
 	if elapsed := time.Since(started); elapsed > 8*time.Second {
 		t.Fatalf("ConnectSite protocol rejection took %s", elapsed)
 	}
-	var transportErr *carrier.TransportError
-	if !errors.As(err, &transportErr) {
+	transportErr, ok := errors.AsType[*carrier.TransportError](err)
+	if !ok {
 		t.Fatalf("ConnectSite error = %T %+v, want protocol_error", err, err)
 	}
 	if transportErr.Code != carrier.ErrCodeProtocolError && transportErr.Code != carrier.TransportErrUnauthenticated {
 		t.Fatalf("ConnectSite code = %q, want protocol_error or unauthenticated_response", transportErr.Code)
 	}
-	var underlying *carrier.TransportError
-	if transportErr.Err != nil && errors.As(transportErr.Err, &underlying) && underlying.Code != carrier.ErrCodeProtocolError {
-		t.Fatalf("ConnectSite underlying code = %q, want protocol_error", underlying.Code)
+	if transportErr.Err != nil {
+		if underlying, ok := errors.AsType[*carrier.TransportError](transportErr.Err); ok && underlying.Code != carrier.ErrCodeProtocolError {
+			t.Fatalf("ConnectSite underlying code = %q, want protocol_error", underlying.Code)
+		}
 	}
 }
 
@@ -1860,13 +1860,11 @@ func assertNginxWebSocketUpgradeRejected(
 	if err == nil {
 		t.Fatal("UpgradeSiteTransport(websocket) unexpectedly succeeded through default cascaded Nginx")
 	}
-	var sessionErr *session.SessionError
-	if !errors.As(err, &sessionErr) || sessionErr.Code != session.ErrCodeStreamUnsupported {
+	if sessionErr, ok := errors.AsType[*session.SessionError](err); !ok || sessionErr.Code != session.ErrCodeStreamUnsupported {
 		t.Fatalf("UpgradeSiteTransport(websocket) error = %v, want stream_unsupported", err)
 	}
 	if expectFreshDial {
-		var transportErr *carrier.TransportError
-		if !errors.As(err, &transportErr) || transportErr.Code != carrier.ErrCodeUpgradeRejected {
+		if transportErr, ok := errors.AsType[*carrier.TransportError](err); !ok || transportErr.Code != carrier.ErrCodeUpgradeRejected {
 			t.Fatalf("UpgradeSiteTransport(websocket) underlying error = %v, want upgrade_rejected", err)
 		}
 	}

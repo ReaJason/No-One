@@ -301,8 +301,7 @@ func assertJavaMatrixContainerComponents(
 		ContextPath: targetCtxPath,
 		Name:        "noone-missing-filter-999",
 	})
-	var nfErr *javacontainer.Error
-	if !errors.As(err, &nfErr) || nfErr.Code != "component_not_found" {
+	if nfErr, ok := errors.AsType[*javacontainer.Error](err); !ok || nfErr.Code != "component_not_found" {
 		t.Fatalf("expected component_not_found for missing filter, got %v", err)
 	}
 
@@ -323,8 +322,7 @@ func assertJavaMatrixContainerComponents(
 		Name:        activeComp.Name,
 		ClassName:   activeComp.ClassName,
 	})
-	var activeErr *javacontainer.Error
-	if !errors.As(err, &activeErr) || activeErr.Code != "cannot_remove_active_endpoint" {
+	if activeErr, ok := errors.AsType[*javacontainer.Error](err); !ok || activeErr.Code != "cannot_remove_active_endpoint" {
 		t.Fatalf("expected cannot_remove_active_endpoint removing active %s %s, got %v", activeComp.Type, activeComp.Name, err)
 	}
 
@@ -348,8 +346,7 @@ func assertJavaMatrixContainerComponents(
 			Scope:       basicValve.Scope,
 			ClassName:   basicValve.ClassName,
 		})
-		var jce *javacontainer.Error
-		if !errors.As(err, &jce) || jce.Code != "cannot_remove_basic_valve" {
+		if jce, ok := errors.AsType[*javacontainer.Error](err); !ok || jce.Code != "cannot_remove_basic_valve" {
 			t.Fatalf("expected cannot_remove_basic_valve removing %s on %s, got %v", basicValve.ClassName, effectiveContainer, err)
 		}
 	}
@@ -716,8 +713,7 @@ func assertJavaMatrixDesktopScreenshot(t *testing.T, ctx context.Context, env *t
 			"allowed_roots": "/tmp",
 		},
 	})
-	var dsErr *desktopscreenshot.Error
-	if !errors.As(err, &dsErr) || dsErr.Code != desktopscreenshot.CodePermissionDenied || dsErr.ReasonCode != desktopscreenshot.ReasonPathRequiredForAllowedRoots {
+	if dsErr, ok := errors.AsType[*desktopscreenshot.Error](err); !ok || dsErr.Code != desktopscreenshot.CodePermissionDenied || dsErr.ReasonCode != desktopscreenshot.ReasonPathRequiredForAllowedRoots {
 		t.Fatalf("desktop.screenshot allowed_roots denial error = %v, want %s/%s", err, desktopscreenshot.CodePermissionDenied, desktopscreenshot.ReasonPathRequiredForAllowedRoots)
 	}
 

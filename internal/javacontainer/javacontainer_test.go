@@ -140,8 +140,7 @@ func TestDecodeResponseDataGzipAndErrors(t *testing.T) {
 		"error_code":    "cannot_remove_basic_valve",
 		"error_message": "protected",
 	}, 1)
-	var jerr *Error
-	if !errors.As(err, &jerr) || jerr.Code != "cannot_remove_basic_valve" {
+	if jerr, ok := errors.AsType[*Error](err); !ok || jerr.Code != "cannot_remove_basic_valve" {
 		t.Fatalf("expected cannot_remove_basic_valve, got %v", err)
 	}
 }

@@ -93,8 +93,8 @@ func TestValidateCaptureAllowedRoots(t *testing.T) {
 				}
 				return
 			}
-			var target *Error
-			if !errors.As(err, &target) {
+			target, ok := errors.AsType[*Error](err)
+			if !ok {
 				t.Fatalf("ValidateCaptureAllowedRoots() error = %T %v, want *Error", err, err)
 			}
 			if target.Code != CodePermissionDenied || target.ReasonCode != tc.wantReason {

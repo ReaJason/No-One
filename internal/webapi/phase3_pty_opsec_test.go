@@ -306,8 +306,7 @@ func TestPhase3Security_OpenTerminalPTYOpsecGateBoundaries(t *testing.T) {
 		Rows:         24,
 		EnforceOpsec: true,
 	})
-	var cmdErr *cmdexec.Error
-	if !errors.As(directBlockedErr, &cmdErr) || cmdErr.Code != cmdexec.CodeOpsecBlocked {
+	if cmdErr, ok := errors.AsType[*cmdexec.Error](directBlockedErr); !ok || cmdErr.Code != cmdexec.CodeOpsecBlocked {
 		t.Fatalf("direct OpenTerminalPTY(EnforceOpsec:true) err = %v, want *cmdexec.Error(%q)", directBlockedErr, cmdexec.CodeOpsecBlocked)
 	}
 	if ptyStreamOpens.Load() != 0 {

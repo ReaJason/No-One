@@ -155,8 +155,7 @@ func TestHTTPRepeaterWebAPICompatibilityDefaultsAndExplicitValues(t *testing.T) 
 		TimeoutMS:    httprepeater.DefaultTimeoutMS,
 		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
 	})
-	var hre *httprepeater.Error
-	if !errors.As(err, &hre) || hre.Code != "invalid_tls" {
+	if hre, ok := errors.AsType[*httprepeater.Error](err); !ok || hre.Code != "invalid_tls" {
 		t.Fatalf("internal SendHTTPRequest without InsecureTLS err = %v, want invalid_tls", err)
 	}
 }

@@ -50,8 +50,7 @@ func newLocalNNEPExecServer(
 func TestExecRejectsEmptyCommand(t *testing.T) {
 	client := NewClient(nil, nil, "")
 	_, err := client.Exec(ExecRequest{})
-	var execErr *Error
-	if !errors.As(err, &execErr) || execErr.Code != "invalid_command" {
+	if execErr, ok := errors.AsType[*Error](err); !ok || execErr.Code != "invalid_command" {
 		t.Fatalf("error = %v, want invalid_command", err)
 	}
 }
@@ -191,8 +190,7 @@ func TestExecTimeoutAndPluginErrorMapping(t *testing.T) {
 		{"unknown", "exec_failed"},
 	} {
 		_, err := client.Exec(ExecRequest{Cmd: tc.cmd})
-		var execErr *Error
-		if !errors.As(err, &execErr) || execErr.Code != tc.wantCode {
+		if execErr, ok := errors.AsType[*Error](err); !ok || execErr.Code != tc.wantCode {
 			t.Errorf("cmd=%q: err=%v, want code %q", tc.cmd, err, tc.wantCode)
 		}
 	}
@@ -226,8 +224,7 @@ func TestExecBackendSelectionAndFallbackReason(t *testing.T) {
 	if _, err := client.Exec(ExecRequest{Cmd: "id", Backend: "unknown_backend"}); err == nil {
 		t.Fatal("expected invalid_backend error")
 	} else {
-		var execErr *Error
-		if !errors.As(err, &execErr) || execErr.Code != "invalid_backend" {
+		if execErr, ok := errors.AsType[*Error](err); !ok || execErr.Code != "invalid_backend" {
 			t.Fatalf("err = %v, want invalid_backend", err)
 		}
 	}

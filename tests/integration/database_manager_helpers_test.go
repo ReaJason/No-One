@@ -855,8 +855,7 @@ func assertConcurrentCancel(
 	}
 	// PostgreSQL raises SQLSTATE 57014 (cancelled); MySQL SLEEP(10) returns 1 or error 1317 (cancelled).
 	if qErr != nil {
-		var dbErr *dbmanager.Error
-		if errors.As(qErr, &dbErr) && dbErr.Code != dbmanager.CodeCancelled && dbErr.Code != dbmanager.CodeExecFailed {
+		if dbErr, ok := errors.AsType[*dbmanager.Error](qErr); ok && dbErr.Code != dbmanager.CodeCancelled && dbErr.Code != dbmanager.CodeExecFailed {
 			t.Fatalf("unexpected cancel query error code %q: %v", dbErr.Code, qErr)
 		}
 	}
@@ -1140,8 +1139,7 @@ func assertDBErrorCode(t *testing.T, err error, wantCode, label string) {
 	if err == nil {
 		t.Fatalf("%s: expected error code %q, got nil", label, wantCode)
 	}
-	var dbErr *dbmanager.Error
-	if !errors.As(err, &dbErr) || dbErr.Code != wantCode {
+	if dbErr, ok := errors.AsType[*dbmanager.Error](err); !ok || dbErr.Code != wantCode {
 		t.Fatalf("%s: error = %v, want *dbmanager.Error{Code: %q}", label, err, wantCode)
 	}
 }

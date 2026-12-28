@@ -166,8 +166,7 @@ func TestUnaryHTTPCarrierWithProfileAndNonBodyLimit(t *testing.T) {
 		t.Fatalf("NewUnaryHTTPCarrier GET: %v", err)
 	}
 	_, err = cGet.Exchange(context.Background(), make([]byte, 4096))
-	var te *TransportError
-	if !errors.As(err, &te) || te.Code != ErrCodePayloadTooLarge {
+	if te, ok := errors.AsType[*TransportError](err); !ok || te.Code != ErrCodePayloadTooLarge {
 		t.Fatalf("expected payload_exceeds_carrier_limit, got %v", err)
 	}
 }
@@ -184,8 +183,7 @@ func TestUnaryHTTPCarrierRejectsFallbackAndClassifiesRedirect(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = c.Exchange(context.Background(), []byte("request"))
-	var transport *TransportError
-	if !errors.As(err, &transport) || transport.Code != ErrCodeProtocolError || transport.HTTPStatus != http.StatusOK {
+	if transport, ok := errors.AsType[*TransportError](err); !ok || transport.Code != ErrCodeProtocolError || transport.HTTPStatus != http.StatusOK {
 		t.Fatalf("expected protocol_error for HTTP 200 fallback, got %v", err)
 	}
 
@@ -199,7 +197,7 @@ func TestUnaryHTTPCarrierRejectsFallbackAndClassifiesRedirect(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = c.Exchange(context.Background(), []byte("request"))
-	if !errors.As(err, &transport) || transport.Code != ErrCodeRedirectBlocked || transport.HTTPStatus != http.StatusFound {
+	if transport, ok := errors.AsType[*TransportError](err); !ok || transport.Code != ErrCodeRedirectBlocked || transport.HTTPStatus != http.StatusFound {
 		t.Fatalf("expected redirect_blocked, got %v", err)
 	}
 }
@@ -333,8 +331,7 @@ func TestUnaryHTTPCarrierLoadBalancerRetryAndBoundaries(t *testing.T) {
 				t.Fatalf("attempts = %d, want %d", attempts.Load(), tc.wantAttempts)
 			}
 			if tc.wantErrCode != "" {
-				var transportErr *TransportError
-				if !errors.As(attemptErr, &transportErr) || transportErr.Code != tc.wantErrCode || transportErr.HTTPStatus != tc.wantHTTPStatus {
+				if transportErr, ok := errors.AsType[*TransportError](attemptErr); !ok || transportErr.Code != tc.wantErrCode || transportErr.HTTPStatus != tc.wantHTTPStatus {
 					t.Fatalf("error = %v, want code=%s status=%d", attemptErr, tc.wantErrCode, tc.wantHTTPStatus)
 				}
 				return
@@ -771,8 +768,7 @@ func TestHTTPDuplexTransportClosesAfterUplinkFailure(t *testing.T) {
 	}
 	select {
 	case err := <-writeDone:
-		var transportErr *TransportError
-		if !errors.As(err, &transportErr) || transportErr.Code != ErrCodeHTTPStatus || transportErr.HTTPStatus != http.StatusServiceUnavailable {
+		if transportErr, ok := errors.AsType[*TransportError](err); !ok || transportErr.Code != ErrCodeHTTPStatus || transportErr.HTTPStatus != http.StatusServiceUnavailable {
 			t.Fatalf("uplink failure = %v", err)
 		}
 	case <-time.After(3 * time.Second):
@@ -841,8 +837,7 @@ func TestHTTPDuplexCarrierThroughRequestBufferingProxy(t *testing.T) {
 
 	wsC, _ := NewWebSocketCarrier(EndpointConfig{Endpoint: proxy.URL, Keys: keys, EndpointID: ep})
 	_, wsErr := wsC.Dial(context.Background())
-	var te *TransportError
-	if !errors.As(wsErr, &te) || te.Code != ErrCodeUpgradeRejected {
+	if te, ok := errors.AsType[*TransportError](wsErr); !ok || te.Code != ErrCodeUpgradeRejected {
 		t.Fatalf("expected upgrade_rejected through non-Upgrade proxy, got %v", wsErr)
 	}
 
@@ -952,8 +947,7 @@ func TestHTTPDuplexCarrierRejectsBufferedFixedContentLength(t *testing.T) {
 	if dialed != nil {
 		_ = dialed.Transport.Close()
 	}
-	var te *TransportError
-	if !errors.As(err, &te) || te.Code != ErrCodeUpgradeRejected {
+	if te, ok := errors.AsType[*TransportError](err); !ok || te.Code != ErrCodeUpgradeRejected {
 		t.Fatalf("expected ErrCodeUpgradeRejected for fixed Content-Length downlink, got %v", err)
 	}
 }
@@ -985,8 +979,7 @@ func TestHTTPDuplexCarrierDialHeaderTimeout(t *testing.T) {
 	if dialed != nil {
 		_ = dialed.Transport.Close()
 	}
-	var te *TransportError
-	if !errors.As(err, &te) || te.Code != ErrCodeTimeout {
+	if te, ok := errors.AsType[*TransportError](err); !ok || te.Code != ErrCodeTimeout {
 		t.Fatalf("expected ErrCodeTimeout when streaming headers stall, got %v", err)
 	}
 }
@@ -1186,8 +1179,7 @@ func TestEndpointURLSupportsWSAndWSS(t *testing.T) {
 		}
 		defer unary.CloseIdleConnections()
 		_, err = unary.Exchange(ctx, packReq("strict"))
-		var te *TransportError
-		if !errors.As(err, &te) || te.Code != ErrCodeTLSError {
+		if te, ok := errors.AsType[*TransportError](err); !ok || te.Code != ErrCodeTLSError {
 			t.Fatalf("expected ErrCodeTLSError on unary wss strict TLS, got %v", err)
 		}
 
@@ -1199,15 +1191,14 @@ func TestEndpointURLSupportsWSAndWSS(t *testing.T) {
 		if dialed != nil {
 			_ = dialed.Transport.Close()
 		}
-		if !errors.As(err, &te) || te.Code != ErrCodeTLSError {
+		if te, ok := errors.AsType[*TransportError](err); !ok || te.Code != ErrCodeTLSError {
 			t.Fatalf("expected ErrCodeTLSError on websocket wss strict TLS, got %v", err)
 		}
 	})
 
 	for _, bad := range []string{"ftp://127.0.0.1:8080/ws", "ws:///ws", "wss://", "://missing-scheme"} {
 		_, err := parseEndpointURL(bad)
-		var te *TransportError
-		if !errors.As(err, &te) || te.Code != ErrCodeInvalidEndpoint {
+		if te, ok := errors.AsType[*TransportError](err); !ok || te.Code != ErrCodeInvalidEndpoint {
 			t.Fatalf("parseEndpointURL(%q) expected invalid_endpoint, got %v", bad, err)
 		}
 	}
@@ -1358,8 +1349,7 @@ func TestUnaryWebSocketCarrierPureWSBootstrapAndWarmMuxSkip(t *testing.T) {
 func TestValidateCustomHeadersRejectsReservedNNEPPrefix(t *testing.T) {
 	for _, name := range []string{"X-NNEP-Upgrade", "X-NNEP-Duplex", "X-NNEP-Channel", "x-nnep-custom"} {
 		_, err := ValidateCustomHeaders(map[string]string{name: "value"})
-		var te *TransportError
-		if !errors.As(err, &te) || te.Code != ErrCodeInvalidHeaders {
+		if te, ok := errors.AsType[*TransportError](err); !ok || te.Code != ErrCodeInvalidHeaders {
 			t.Fatalf("ValidateCustomHeaders(%q) = %v, want invalid_headers error", name, err)
 		}
 	}
@@ -1410,8 +1400,7 @@ func TestUnaryHTTPCarrierSendsRandomizedBrowserUA(t *testing.T) {
 		Keys:           keys,
 		EndpointID:     ep,
 	})
-	var te *TransportError
-	if !errors.As(badErr, &te) || te.Code != ErrCodeInvalidTLSFP {
+	if te, ok := errors.AsType[*TransportError](badErr); !ok || te.Code != ErrCodeInvalidTLSFP {
 		t.Fatalf("expected invalid_tls_fingerprint, got %v", badErr)
 	}
 }

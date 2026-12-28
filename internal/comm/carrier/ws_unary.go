@@ -59,8 +59,7 @@ func (c *UnaryWebSocketCarrier) Exchange(ctx context.Context, wire []byte) ([]by
 	}
 	tr, err := c.ws.dialRawWithSuite(opCtx, suite)
 	if err != nil {
-		var te *TransportError
-		if errors.As(err, &te) && te.Code == ErrCodeUpgradeRejected && c.httpFallback != nil {
+		if te, ok := errors.AsType[*TransportError](err); ok && te.Code == ErrCodeUpgradeRejected && c.httpFallback != nil {
 			return c.httpFallback.Exchange(ctx, wire)
 		}
 		return nil, err

@@ -130,8 +130,8 @@ func WellFormedEnviron(env []string) []string {
 // IsUniqueConstraint reports whether err is a SQLite UNIQUE or PRIMARY KEY
 // constraint violation.
 func IsUniqueConstraint(err error) bool {
-	var se *sqlite.Error
-	if !errors.As(err, &se) {
+	se, ok := errors.AsType[*sqlite.Error](err)
+	if !ok {
 		return false
 	}
 	code := se.Code()

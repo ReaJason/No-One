@@ -164,8 +164,7 @@ func TestNormalizeRequestUDPPortsAndPayloadValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			norm, err := NormalizeRequest(tc.req)
 			if tc.wantErr != "" {
-				var pErr *Error
-				if !errors.As(err, &pErr) || pErr.Code != tc.wantErr {
+				if pErr, ok := errors.AsType[*Error](err); !ok || pErr.Code != tc.wantErr {
 					t.Fatalf("err=%v, want code %q", err, tc.wantErr)
 				}
 				return
@@ -493,8 +492,7 @@ func TestClientEnhancedScanErrorMapping(t *testing.T) {
 			_, err := cli.ScanContext(context.Background(), ScanRequest{
 				IP: "127.0.0.1", Ports: []int{80}, GrabBanners: true,
 			})
-			var pErr *Error
-			if !errors.As(err, &pErr) || pErr.Code != tc.wantCode {
+			if pErr, ok := errors.AsType[*Error](err); !ok || pErr.Code != tc.wantCode {
 				t.Fatalf("err=%v, want code %q", err, tc.wantCode)
 			}
 		})

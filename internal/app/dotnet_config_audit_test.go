@@ -574,10 +574,10 @@ func TestDotNetConfigAuditRealAspNetCore8Host(t *testing.T) {
 		"config_path":   outsideCfg,
 		"allowed_roots": host.appDir,
 	}, 10000)
-	var fsErr *fsmanager.Error
-	var jeErr *javaexec.Error
-	fsDenied := errors.As(err, &fsErr) && fsErr.Code == "permission_denied"
-	pathDenied := errors.As(err, &jeErr) && jeErr.Code == "path_not_allowed"
+	fsErr, fsOK := errors.AsType[*fsmanager.Error](err)
+	fsDenied := fsOK && fsErr.Code == "permission_denied"
+	jeErr, jeOK := errors.AsType[*javaexec.Error](err)
+	pathDenied := jeOK && jeErr.Code == "path_not_allowed"
 	if !fsDenied && !pathDenied {
 		t.Fatalf("expected allowed_roots rejection for out-of-bounds config_path, got %v", err)
 	}

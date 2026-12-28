@@ -53,8 +53,7 @@ func (c *Client) fetchRemoteDownloadDigestWithRetry(
 			}
 			return hashResp.SHA256, hashResp.MD5, nil
 		}
-		var fe *Error
-		if errors.As(hashErr, &fe) && (fe.Code == "invalid_argument" || fe.Code == "invalid_action") {
+		if fe, ok := errors.AsType[*Error](hashErr); ok && (fe.Code == "invalid_argument" || fe.Code == "invalid_action") {
 			// Fallback for older plugins without dedicated hash action: request trailing 0-byte EOF chunk with digest.
 			fbArgs := map[string]any{
 				"action":     []byte("download"),

@@ -57,8 +57,7 @@ func TestNormalizeEncodingAliasesAndRejection(t *testing.T) {
 	}
 
 	_, err := NormalizeEncoding("unsupported-xyz-999")
-	var execErr *Error
-	if !errors.As(err, &execErr) || execErr.Code != "invalid_encoding" {
+	if execErr, ok := errors.AsType[*Error](err); !ok || execErr.Code != "invalid_encoding" {
 		t.Fatalf("NormalizeEncoding(invalid) = %v, want invalid_encoding", err)
 	}
 }
@@ -255,8 +254,7 @@ func TestClientExecDecodesGBKAndRejectsInvalidEncoding(t *testing.T) {
 
 	callsBefore := len(*calls)
 	_, err = client.Exec(ExecRequest{Cmd: "dir", Encoding: "no-such-charset"})
-	var execErr *Error
-	if !errors.As(err, &execErr) || execErr.Code != "invalid_encoding" {
+	if execErr, ok := errors.AsType[*Error](err); !ok || execErr.Code != "invalid_encoding" {
 		t.Fatalf("Exec(invalid encoding) = %v, want invalid_encoding", err)
 	}
 	if len(*calls) != callsBefore {

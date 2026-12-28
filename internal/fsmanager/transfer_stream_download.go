@@ -90,8 +90,8 @@ func isStreamTransportFallbackError(err error) bool {
 		errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
-	var trErr *carrier.TransportError
-	return errors.As(err, &trErr)
+	_, ok := errors.AsType[*carrier.TransportError](err)
+	return ok
 }
 
 func (c *Client) openDownloadStream(ctx context.Context, remotePath string, startOffset int64, allowedRoots []string) (*mux.Stream, error) {
@@ -262,8 +262,7 @@ func (c *Client) readFirstDownloadStreamChunk(
 		if ctx.Err() != nil {
 			return streamFirstChunkResult{st: st, stopCancel: stopCancel, readErr: rErr, handled: true, err: ctx.Err()}
 		}
-		var resetErr *mux.StreamResetError
-		if errors.As(rErr, &resetErr) && (resetErr.Code == "stream_unsupported" || resetErr.Code == "plugin_not_staged" || resetErr.Code == "tunnel_unsupported") && c.hasPluginArtifact() {
+		if resetErr, ok := errors.AsType[*mux.StreamResetError](rErr); ok && (resetErr.Code == "stream_unsupported" || resetErr.Code == "plugin_not_staged" || resetErr.Code == "tunnel_unsupported") && c.hasPluginArtifact() {
 			if payload, sha256Sum, entry, rerr := c.resolveArtifact(ctx); rerr == nil && len(payload) > 0 {
 				if _, loadErr := c.pc.PluginLoad(ctx, session.PluginLoadRequest{
 					PluginID:  PluginID,

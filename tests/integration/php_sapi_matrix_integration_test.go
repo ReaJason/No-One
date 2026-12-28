@@ -529,8 +529,7 @@ func runPHPEdgeDisableFunctionsAll(t *testing.T, ctx context.Context, target php
 	}
 
 	_, err = env.svc.ExecCommand(ctx, actor, site.ID, cmdexec.ExecRequest{Cmd: "echo hi"})
-	var cmdErr *cmdexec.Error
-	if !errors.As(err, &cmdErr) || cmdErr.Code != "exec_disabled" {
+	if cmdErr, ok := errors.AsType[*cmdexec.Error](err); !ok || cmdErr.Code != "exec_disabled" {
 		t.Fatalf("ExecCommand with all exec functions disabled: got %v, want exec_disabled", err)
 	}
 }

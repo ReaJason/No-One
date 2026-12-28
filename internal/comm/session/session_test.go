@@ -2079,8 +2079,7 @@ func TestEnsureStreamSessionAllowAutoStageAndCarrierCapacity(t *testing.T) {
 		RecordCooldown: false,
 		RequireTunnel:  true,
 	})
-	var se *SessionError
-	if !errors.As(err, &se) || se.Code != ErrCodeProxyHopNotStaged {
+	if se, ok := errors.AsType[*SessionError](err); !ok || se.Code != ErrCodeProxyHopNotStaged {
 		t.Fatalf("EnsureStreamSession(AllowAutoStage=false) err = %v, want %s", err, ErrCodeProxyHopNotStaged)
 	}
 
@@ -2139,7 +2138,7 @@ func TestEnsureStreamSessionAllowAutoStageAndCarrierCapacity(t *testing.T) {
 		RecordCooldown: false,
 		RequireTunnel:  true,
 	})
-	if !errors.As(err, &se) || se.Code != carrier.ErrCodeCarrierCapacityTooSmall {
+	if se, ok := errors.AsType[*SessionError](err); !ok || se.Code != carrier.ErrCodeCarrierCapacityTooSmall {
 		t.Fatalf("EnsureStreamSession(non-body RequireTunnel) err = %v, want %s", err, carrier.ErrCodeCarrierCapacityTooSmall)
 	}
 }
@@ -2347,8 +2346,7 @@ func TestSessionHandshakeFallsBackAcrossTieredCipherSuites(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_, err = sess.Handshake(ctx)
-		var trErr *carrier.TransportError
-		if !errors.As(err, &trErr) || trErr.Code != carrier.TransportErrUnauthenticated || trErr.HTTPStatus != http.StatusForbidden {
+		if trErr, ok := errors.AsType[*carrier.TransportError](err); !ok || trErr.Code != carrier.TransportErrUnauthenticated || trErr.HTTPStatus != http.StatusForbidden {
 			t.Fatalf("Handshake error = %v, want unauthenticated_response with HTTP 403", err)
 		}
 		if attempts := getAttempts(); len(attempts) != 2 {
