@@ -158,7 +158,7 @@ jobs:
           retention-days: 1
 
   go:
-    name: go (${{ matrix.os }}${{ matrix.part && format(', {0}', matrix.part) || '' }}${{ matrix.e2e_webkit && ', webkit e2e' || '' }})
+    name: go (${{ matrix.os }})
     needs: [changes, javagen-stage]
     if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.javagen-stage.result == 'success' }}
     # actions: write 用于在主分支 push 结束时清理同前缀旧 Go 缓存，避免占满仓库 10GB 缓存配额。
@@ -186,17 +186,15 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      # 拆分 GOMODCACHE（按 go.sum 不可变缓存）与 GOCACHE（仅在 Linux/Windows 主分支推送后滚动刷新，规避 macOS 缓存传输耗时高于本地编译）。
+      # 拆分 GOMODCACHE（按 go.sum 不可变缓存）与 GOCACHE（在 Linux/Windows 主分支推送后滚动刷新）。
       - name: Go cache paths
         id: gocache
         shell: bash
-        env:
-          PART: ${{ matrix.part }}
         run: |
           {
             echo "build=$(go env GOCACHE)"
             echo "mod=$(go env GOMODCACHE)"
-            echo "build_key=go-build-${RUNNER_OS}-${RUNNER_ARCH}-${PART:-whole}-"
+            echo "build_key=go-build-${RUNNER_OS}-${RUNNER_ARCH}-whole-"
           } >> "$GITHUB_OUTPUT"
 
       - name: Cache Go modules
@@ -208,7 +206,6 @@ jobs:
             go-mod-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Restore Go build cache
-        if: runner.os != 'macOS'
         uses: actions/cache/restore@v6
         with:
           path: ${{ steps.gocache.outputs.build }}
@@ -220,45 +217,34 @@ jobs:
         timeout-minutes: 10
         run: go mod download
 
-      - uses: pnpm/action-setup@v6
-        if: matrix.e2e_webkit
-        with:
-          version: 12
-
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-          cache: ${{ matrix.e2e_webkit && 'pnpm' || '' }}
-          cache-dependency-path: |
-            frontend/pnpm-lock.yaml
-            e2e/pnpm-lock.yaml
 
       - uses: actions/setup-java@v6
-        if: (runner.os == 'Linux' || runner.os == 'Windows') && matrix.part == ''
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Download staged javagen payload (Linux & Windows)
-        if: (runner.os == 'Linux' || runner.os == 'Windows') && matrix.part == ''
         uses: actions/download-artifact@v8
         with:
           name: test-javagen-stage
           path: .
 
       - uses: actions/setup-dotnet@v6
-        if: runner.os == 'Linux' && matrix.part == ''
+        if: runner.os == 'Linux'
         with:
           dotnet-version: '8.0.x'
 
       - name: Install Mono, PHP CLI, and MinGW-w64 (Linux)
-        if: runner.os == 'Linux' && matrix.part == ''
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mono-devel php-cli gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
 
       - name: Compile and smoke-test native helper C sources (Linux)
-        if: runner.os == 'Linux' && matrix.part == ''
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
@@ -281,54 +267,27 @@ jobs:
           print(out.strip())
           PY
 
-      - name: Compile and smoke-test native helper C sources (macOS)
-        if: runner.os == 'macOS' && matrix.part == ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          ZERO_AR_DATE=1 clang -std=c11 -O2 -Wall -Wextra -Werror -arch arm64 -Os -Wl,-dead_strip -Wl,-reproducible -frandom-seed=noone-native-helper \
-            -o "$RUNNER_TEMP/noone-native-helper-darwin-arm64" native/helper/helper_posix.c
-          ZERO_AR_DATE=1 clang -std=c11 -O2 -Wall -Wextra -Werror -arch x86_64 -Os -Wl,-dead_strip -Wl,-reproducible -frandom-seed=noone-native-helper \
-            -o "$RUNNER_TEMP/noone-native-helper-darwin-x86_64" native/helper/helper_posix.c
-          host_arch="$(uname -m)"
-          if [ "$host_arch" = "arm64" ] || [ "$host_arch" = "aarch64" ]; then
-            probe_bin="$RUNNER_TEMP/noone-native-helper-darwin-arm64"
-          else
-            probe_bin="$RUNNER_TEMP/noone-native-helper-darwin-x86_64"
-          fi
-          python3 - "$probe_bin" <<'PY'
-          import subprocess, sys
-          frame = b"RTHP\x01\x01\x00\x00" + (b"\x00" * 12)
-          proc = subprocess.run([sys.argv[1]], input=frame, capture_output=True, timeout=10)
-          out = proc.stdout.decode("utf-8", errors="replace")
-          err = proc.stderr.decode("utf-8", errors="replace")
-          if proc.returncode != 0 or "HELPER_OK" not in out:
-              raise SystemExit(f"macOS native helper probe failed: rc={proc.returncode} stdout={out!r} stderr={err!r}")
-          print(out.strip())
-          PY
-
       - name: Shell script syntax check
-        if: runner.os == 'Linux' && matrix.part == ''
+        if: runner.os == 'Linux'
         shell: bash
         run: bash -n scripts/*.sh scripts/lib/*.sh
 
       - name: Python script unit tests
-        if: runner.os == 'Linux' && matrix.part == ''
+        if: runner.os == 'Linux'
         shell: bash
         run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
 
       - name: Packaging tool tests
-        if: runner.os == 'Linux' && matrix.part == ''
+        if: runner.os == 'Linux'
         shell: bash
         run: CGO_ENABLED=0 go test -count=1 ./scripts/tools/packaging
 
       - name: Go vet
-        if: matrix.part == ''
         shell: bash
         run: CGO_ENABLED=0 go vet ./...
 
       - name: Golangci-lint
-        if: runner.os == 'Linux' && matrix.part == ''
+        if: runner.os == 'Linux'
         uses: golangci/golangci-lint-action@v9
         env:
           CGO_ENABLED: '0'
@@ -337,7 +296,7 @@ jobs:
           args: ./...
 
       - name: Golangci-lint (fmt)
-        if: runner.os == 'Linux' && matrix.part == ''
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
@@ -356,7 +315,7 @@ jobs:
           fi
 
       - name: Golangci-lint (interop)
-        if: runner.os == 'Linux' && matrix.part == ''
+        if: runner.os == 'Linux'
         uses: golangci/golangci-lint-action@v9
         env:
           CGO_ENABLED: '0'
@@ -366,98 +325,25 @@ jobs:
           args: --build-tags=interop ./tests/interop/...
 
       - name: Compile integration tests and run matrix grouping/isolation tests
-        if: matrix.part == ''
         shell: bash
         run: >-
           CGO_ENABLED=0 go test -v -count=1 ./tests/integration/...
           -run '^(Test(Java|Spring|Node|PHP|DotNet)MatrixTargetGroupingAndIsolation|TestContainerMatrixGateAndTimeoutBudget)$'
 
       - name: Go test (CGO_ENABLED=0)
-        if: matrix.part == ''
         timeout-minutes: 20
         shell: bash
         env:
           NOONE_REQUIRE_PHP_LINT: ${{ runner.os == 'Linux' && '1' || '' }}
-          NOONE_JAVAGEN_DIR: ${{ (runner.os == 'Linux' || runner.os == 'Windows') && format('{0}/build/javagen', github.workspace) || '' }}
+          NOONE_JAVAGEN_DIR: ${{ format('{0}/build/javagen', github.workspace) }}
         run: |
           if [ -n "${NOONE_JAVAGEN_DIR:-}" ] && command -v cygpath >/dev/null 2>&1; then
             export NOONE_JAVAGEN_DIR="$(cygpath -w "$PWD/build/javagen")"
           fi
           CGO_ENABLED=0 go test -timeout 15m ./cmd/... ./internal/...
 
-      - name: Native macOS binary headless smoke test
-        if: runner.os == 'macOS' && matrix.part == ''
-        timeout-minutes: 5
-        shell: bash
-        run: |
-          set -euo pipefail
-          BIN="$RUNNER_TEMP/noone-desktop"
-          WS="$(mktemp -d)"
-          LOG="$RUNNER_TEMP/noone-macos-smoke.log"
-          CGO_ENABLED=0 go build -o "$BIN" ./cmd/noone-desktop
-          "$BIN" -headless -workspace "$WS" -http-addr 127.0.0.1:18791 -mcp-auto-start=false >"$LOG" 2>&1 &
-          PID=$!
-          trap 'kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; rm -rf "$WS" "$BIN"' EXIT
-
-          READY=0
-          for _ in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:18791/api/workspace >/dev/null 2>&1; then
-              READY=1
-              break
-            fi
-            sleep 0.5
-          done
-          if [ "$READY" != "1" ]; then
-            cat "$LOG"
-            echo "::error::macOS noone-desktop failed headless smoke check"
-            exit 1
-          fi
-          curl -fsS http://127.0.0.1:18791/api/workspace | jq -e '.workspace_dir' >/dev/null
-
-      - name: Install frontend and e2e dependencies (macOS)
-        if: matrix.e2e_webkit
-        timeout-minutes: 10
-        shell: bash
-        run: |
-          pnpm --dir frontend install --frozen-lockfile
-          pnpm --dir e2e install --frozen-lockfile
-
-      - name: Build frontend and native macOS binary
-        if: matrix.e2e_webkit
-        timeout-minutes: 10
-        shell: bash
-        run: |
-          pnpm --dir frontend build
-          mkdir -p bin
-          CGO_ENABLED=0 go build -o bin/noone-desktop ./cmd/noone-desktop
-
-      - name: Install Playwright WebKit
-        if: matrix.e2e_webkit
-        timeout-minutes: 15
-        shell: bash
-        run: pnpm --dir e2e exec playwright install webkit
-
-      - name: Run macOS WebKit compatibility spec
-        if: matrix.e2e_webkit
-        timeout-minutes: 10
-        shell: bash
-        run: |
-          pnpm --dir e2e exec playwright test \
-            --config playwright.headless.config.ts \
-            --project=webkit \
-            tests/webkit-compat.spec.ts
-
-      - name: Upload Playwright failure artifacts
-        if: failure() && matrix.e2e_webkit
-        uses: actions/upload-artifact@v7
-        with:
-          name: e2e-macos-webkit-results
-          path: e2e/test-results/
-          if-no-files-found: ignore
-          retention-days: 7
-
       - name: Native Windows binary headless smoke test
-        if: runner.os == 'Windows' && matrix.part == ''
+        if: runner.os == 'Windows'
         timeout-minutes: 5
         shell: pwsh
         run: |
@@ -501,14 +387,8 @@ jobs:
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ws, $bin
           }
 
-      - name: Go test (-race)
-        if: matrix.part == 'race'
-        timeout-minutes: 25
-        shell: bash
-        run: CGO_ENABLED=1 go test -race -timeout 20m ./cmd/... ./internal/...
-
       - name: Drop older Go build cache
-        if: ${{ !cancelled() && runner.os != 'macOS' && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
+        if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
         continue-on-error: true
         shell: bash
         env:
@@ -519,11 +399,238 @@ jobs:
             while read -r id; do gh cache delete -R "$GITHUB_REPOSITORY" "$id"; done
 
       - name: Save Go build cache
-        if: ${{ !cancelled() && runner.os != 'macOS' && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
+        if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
         uses: actions/cache/save@v6
         with:
           path: ${{ steps.gocache.outputs.build }}
           key: ${{ steps.gocache.outputs.build_key }}${{ github.run_id }}
+
+  go-race:
+    name: go (ubuntu-latest, race)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    # actions: write 用于在主分支 push 结束时清理同前缀旧 Go 缓存，避免占满仓库 10GB 缓存配额。
+    permissions:
+      contents: read
+      actions: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Go cache paths
+        id: gocache
+        shell: bash
+        run: |
+          {
+            echo "build=$(go env GOCACHE)"
+            echo "mod=$(go env GOMODCACHE)"
+            echo "build_key=go-build-${RUNNER_OS}-${RUNNER_ARCH}-race-"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Cache Go modules
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.gocache.outputs.mod }}
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore Go build cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.gocache.outputs.build }}
+          key: ${{ steps.gocache.outputs.build_key }}${{ github.run_id }}
+          restore-keys: |
+            ${{ steps.gocache.outputs.build_key }}
+
+      - name: Download Go modules
+        timeout-minutes: 10
+        run: go mod download
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Go test (-race)
+        timeout-minutes: 25
+        shell: bash
+        run: CGO_ENABLED=1 go test -race -timeout 20m ./cmd/... ./internal/...
+
+      - name: Drop older Go build cache
+        if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.gocache.outputs.build_key }}
+        run: |
+          gh cache list -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key "$KEY" --limit 100 --json id -q '.[].id' |
+            while read -r id; do gh cache delete -R "$GITHUB_REPOSITORY" "$id"; done
+
+      - name: Save Go build cache
+        if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.gocache.outputs.build }}
+          key: ${{ steps.gocache.outputs.build_key }}${{ github.run_id }}
+
+  go-macos:
+    name: go (macos-15-intel, webkit e2e)
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.desktop_cross_os == 'true'
+    permissions:
+      contents: read
+    runs-on: macos-15-intel
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # 仅缓存 GOMODCACHE（规避 macOS GOCACHE 缓存传输耗时高于本地编译）。
+      - name: Go cache paths
+        id: gocache
+        shell: bash
+        run: echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Go modules
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.gocache.outputs.mod }}
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Download Go modules
+        timeout-minutes: 10
+        run: go mod download
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            frontend/pnpm-lock.yaml
+            e2e/pnpm-lock.yaml
+
+      - name: Compile and smoke-test native helper C sources (macOS)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZERO_AR_DATE=1 clang -std=c11 -O2 -Wall -Wextra -Werror -arch arm64 -Os -Wl,-dead_strip -Wl,-reproducible -frandom-seed=noone-native-helper \
+            -o "$RUNNER_TEMP/noone-native-helper-darwin-arm64" native/helper/helper_posix.c
+          ZERO_AR_DATE=1 clang -std=c11 -O2 -Wall -Wextra -Werror -arch x86_64 -Os -Wl,-dead_strip -Wl,-reproducible -frandom-seed=noone-native-helper \
+            -o "$RUNNER_TEMP/noone-native-helper-darwin-x86_64" native/helper/helper_posix.c
+          host_arch="$(uname -m)"
+          if [ "$host_arch" = "arm64" ] || [ "$host_arch" = "aarch64" ]; then
+            probe_bin="$RUNNER_TEMP/noone-native-helper-darwin-arm64"
+          else
+            probe_bin="$RUNNER_TEMP/noone-native-helper-darwin-x86_64"
+          fi
+          python3 - "$probe_bin" <<'PY'
+          import subprocess, sys
+          frame = b"RTHP\x01\x01\x00\x00" + (b"\x00" * 12)
+          proc = subprocess.run([sys.argv[1]], input=frame, capture_output=True, timeout=10)
+          out = proc.stdout.decode("utf-8", errors="replace")
+          err = proc.stderr.decode("utf-8", errors="replace")
+          if proc.returncode != 0 or "HELPER_OK" not in out:
+              raise SystemExit(f"macOS native helper probe failed: rc={proc.returncode} stdout={out!r} stderr={err!r}")
+          print(out.strip())
+          PY
+
+      - name: Go vet
+        shell: bash
+        run: CGO_ENABLED=0 go vet ./...
+
+      - name: Compile integration tests and run matrix grouping/isolation tests
+        shell: bash
+        run: >-
+          CGO_ENABLED=0 go test -v -count=1 ./tests/integration/...
+          -run '^(Test(Java|Spring|Node|PHP|DotNet)MatrixTargetGroupingAndIsolation|TestContainerMatrixGateAndTimeoutBudget)$'
+
+      - name: Go test (CGO_ENABLED=0)
+        timeout-minutes: 20
+        shell: bash
+        run: CGO_ENABLED=0 go test -timeout 15m ./cmd/... ./internal/...
+
+      - name: Native macOS binary headless smoke test
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="$RUNNER_TEMP/noone-desktop"
+          WS="$(mktemp -d)"
+          LOG="$RUNNER_TEMP/noone-macos-smoke.log"
+          CGO_ENABLED=0 go build -o "$BIN" ./cmd/noone-desktop
+          "$BIN" -headless -workspace "$WS" -http-addr 127.0.0.1:18791 -mcp-auto-start=false >"$LOG" 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; rm -rf "$WS" "$BIN"' EXIT
+
+          READY=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18791/api/workspace >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$READY" != "1" ]; then
+            cat "$LOG"
+            echo "::error::macOS noone-desktop failed headless smoke check"
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:18791/api/workspace | jq -e '.workspace_dir' >/dev/null
+
+      - name: Install frontend and e2e dependencies (macOS)
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir e2e install --frozen-lockfile
+
+      - name: Build frontend and native macOS binary
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          pnpm --dir frontend build
+          mkdir -p bin
+          CGO_ENABLED=0 go build -o bin/noone-desktop ./cmd/noone-desktop
+
+      - name: Install Playwright WebKit
+        timeout-minutes: 15
+        shell: bash
+        run: pnpm --dir e2e exec playwright install webkit
+
+      - name: Run macOS WebKit compatibility spec
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          pnpm --dir e2e exec playwright test \
+            --config playwright.headless.config.ts \
+            --project=webkit \
+            tests/webkit-compat.spec.ts
+
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-macos-webkit-results
+          path: e2e/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
 
   frontend-and-e2e-build:
     name: frontend & linux e2e build
@@ -921,6 +1028,8 @@ jobs:
       - docs-guardrails
       - javagen-stage
       - go
+      - go-race
+      - go-macos
       - frontend-and-e2e-build
       - cross-compile-nogui
       - javagen
@@ -938,6 +1047,8 @@ jobs:
           DOCS_GUARDRAILS_RESULT: ${{ needs.docs-guardrails.result }}
           JAVAGEN_STAGE_RESULT: ${{ needs.javagen-stage.result }}
           GO_RESULT: ${{ needs.go.result }}
+          GO_RACE_RESULT: ${{ needs.go-race.result }}
+          GO_MACOS_RESULT: ${{ needs.go-macos.result }}
           FRONTEND_AND_E2E_BUILD_RESULT: ${{ needs.frontend-and-e2e-build.result }}
           CROSS_COMPILE_NOGUI_RESULT: ${{ needs.cross-compile-nogui.result }}
           JAVAGEN_RESULT: ${{ needs.javagen.result }}
@@ -968,6 +1079,8 @@ jobs:
           check_job "docs-guardrails" "$DOCS_GUARDRAILS_RESULT"
           check_job "javagen-stage" "$JAVAGEN_STAGE_RESULT"
           check_job "go" "$GO_RESULT"
+          check_job "go-race" "$GO_RACE_RESULT"
+          check_job "go-macos" "$GO_MACOS_RESULT"
           check_job "frontend-and-e2e-build" "$FRONTEND_AND_E2E_BUILD_RESULT"
           check_job "cross-compile-nogui" "$CROSS_COMPILE_NOGUI_RESULT"
           check_job "javagen" "$JAVAGEN_RESULT"

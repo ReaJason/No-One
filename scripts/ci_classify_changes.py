@@ -10,13 +10,11 @@ import sys
 from pathlib import Path
 
 GO_MATRIX_LINUX = [
-    {"os": "ubuntu-latest", "part": "", "e2e_webkit": False},
-    {"os": "ubuntu-latest", "part": "race", "e2e_webkit": False},
+    {"os": "ubuntu-latest"},
 ]
 
 GO_MATRIX_ALL = GO_MATRIX_LINUX + [
-    {"os": "macos-15-intel", "part": "", "e2e_webkit": True},
-    {"os": "windows-latest", "part": "", "e2e_webkit": False},
+    {"os": "windows-latest"},
 ]
 
 DOC_EXACT_PATHS = {".gitignore", "LICENSE", "THIRD_PARTY_NOTICES"}

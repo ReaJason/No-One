@@ -78,7 +78,7 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(out["javagen"], "false")
         self.assertEqual(out["xorg_screenshot"], "false")
         self.assertEqual(out["fuzz"], "false")
-        self.assertEqual(len(json.loads(out["go_matrix"])), 2)
+        self.assertEqual(len(json.loads(out["go_matrix"])), 1)
         self.assertEqual(json.loads(out["e2e_projects"]), ["chromium", "webkit"])
 
     def test_test_workflow_desktop_shell_and_screenshot_triggers_cross_os_and_xorg(self):
@@ -88,7 +88,7 @@ class TestCIClassifyChanges(unittest.TestCase):
         )
         self.assertEqual(out["desktop_cross_os"], "true")
         self.assertEqual(out["xorg_screenshot"], "true")
-        self.assertEqual(len(json.loads(out["go_matrix"])), 4)
+        self.assertEqual(len(json.loads(out["go_matrix"])), 2)
         self.assertEqual(json.loads(out["e2e_projects"]), ["chromium", "webkit"])
 
     def test_test_workflow_native_helper_and_java_code_exec_triggers_cross_os(self):
@@ -100,7 +100,7 @@ class TestCIClassifyChanges(unittest.TestCase):
         ):
             out = run_classifier(["--workflow", "test", "--event-name", "pull_request"], [path])
             self.assertEqual(out["desktop_cross_os"], "true", path)
-            self.assertEqual(len(json.loads(out["go_matrix"])), 4, path)
+            self.assertEqual(len(json.loads(out["go_matrix"])), 2, path)
         interop = run_classifier(
             ["--workflow", "interop-lab", "--event-name", "pull_request"],
             ["native/helper/helper_posix.c"],
@@ -119,7 +119,7 @@ class TestCIClassifyChanges(unittest.TestCase):
         ):
             test_out = run_classifier(["--workflow", "test", "--event-name", "pull_request"], [path])
             self.assertEqual(test_out["desktop_cross_os"], "true", path)
-            self.assertEqual(len(json.loads(test_out["go_matrix"])), 4, path)
+            self.assertEqual(len(json.loads(test_out["go_matrix"])), 2, path)
 
             interop_out = run_classifier(
                 ["--workflow", "interop-lab", "--event-name", "pull_request"],
@@ -156,7 +156,7 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(out["javagen"], "true")
         self.assertEqual(out["xorg_screenshot"], "true")
         self.assertEqual(out["fuzz"], "true")
-        self.assertEqual(len(json.loads(out["go_matrix"])), 4)
+        self.assertEqual(len(json.loads(out["go_matrix"])), 2)
         self.assertEqual(json.loads(out["e2e_projects"]), ["chromium", "webkit"])
 
     def test_interop_lab_skips_frontend_and_headless_specs(self):
@@ -354,7 +354,7 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(out["javagen"], "false")
         self.assertEqual(out["xorg_screenshot"], "false")
         self.assertEqual(out["fuzz"], "false")
-        self.assertEqual(len(json.loads(out["go_matrix"])), 2)
+        self.assertEqual(len(json.loads(out["go_matrix"])), 1)
         self.assertEqual(json.loads(out["e2e_projects"]), ["chromium"])
 
     def test_e2e_helpers_triggers_webkit_and_interop_core(self):
