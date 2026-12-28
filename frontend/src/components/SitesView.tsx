@@ -41,6 +41,7 @@ import {
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { clearSiteDirCache } from '@/lib/fsCache';
 import { useI18n } from '@/lib/i18n';
+import { saveFileWithPicker } from '@/lib/saveFile';
 import {
   buildGroupPathMap,
   flattenGroupOptions,
@@ -711,8 +712,9 @@ export const SitesView: React.FC<Props> = ({
     }
   }
 
-  function handleBulkExport() {
+  async function handleBulkExport() {
     const targets = sites.filter((site) => selectedSiteIds.has(site.id));
+    if (targets.length === 0) return;
     const payload = {
       exported_at: new Date().toISOString(),
       sites: targets.map((site) => ({
@@ -734,16 +736,20 @@ export const SitesView: React.FC<Props> = ({
         archived_at: site.archived_at,
       })),
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const href = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = href;
-    link.download = `noone-sites-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(href), 0);
-    pushToast(t('sites.bulk_exported', { count: targets.length }), 'success');
+    const filename = `noone-sites-${new Date().toISOString().slice(0, 10)}.json`;
+    try {
+      const res = await saveFileWithPicker({
+        filename,
+        content: JSON.stringify(payload, null, 2),
+        encoding: 'utf8',
+        contentType: 'application/json;charset=utf-8',
+      });
+      if (res.status === 'saved') {
+        pushToast(t('sites.bulk_exported', { count: targets.length }), 'success');
+      }
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error');
+    }
   }
 
   async function handleBulkDelete() {
@@ -1021,7 +1027,7 @@ export const SitesView: React.FC<Props> = ({
         onUnarchive={() => void handleBulkUnarchive()}
         onRetest={() => void handleBulkRetest()}
         onShare={() => void copySiteShareLinks(selectedSites, t)}
-        onExport={handleBulkExport}
+        onExport={() => void handleBulkExport()}
         onMoveGroup={(groupId) => void handleBulkMoveGroup(groupId)}
         onRequestDelete={() => setBulkDeleteOpen(true)}
         onClearHiddenSelection={clearHiddenSelectedSites}

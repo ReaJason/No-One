@@ -1,5 +1,6 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { api, isDesktopRuntime } from '@/api';
 import {
   canUseFileManager,
   canUseLiveTools,
@@ -9,6 +10,7 @@ import {
 import type { WorkspaceUiAction } from '@/components/site-workspace/workspaceUiReducer';
 import { createInitialTerminalSession, type TerminalSessionState } from '@/components/TerminalView';
 import { parseDotNetExecQueryParams } from '@/lib/dotnet/dotnetExecHelpers';
+import { useI18n } from '@/lib/i18n';
 import { parseJavaExecQueryParams } from '@/lib/java/javaExecHelpers';
 import { parseJavaInspectorQueryParams } from '@/lib/java/javaInspectorHelpers';
 import { buildSiteWindowUrl } from '@/lib/windowSync';
@@ -38,6 +40,7 @@ export function useWorkspaceNavigation({
   siteRef,
   dispatchUi,
 }: UseWorkspaceNavigationOptions) {
+  const { t } = useI18n();
   const [tab, setTab] = useState<SiteTab>(() => initialRouteFromUrl.current?.tab ?? 'diagnostics');
   const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<SiteTab>>(
     () => new Set([initialRouteFromUrl.current?.tab ?? 'diagnostics'])
@@ -93,6 +96,11 @@ export function useWorkspaceNavigation({
   filesSubViewRef.current = filesSubView;
   const userSwitchedTabRef = useRef(false);
   const fileEditorDirtyRef = useRef<{ dirty: boolean; path: string }>({ dirty: false, path: '' });
+  const [fileEditorDirtyState, setFileEditorDirtyState] = useState<{
+    dirty: boolean;
+    path: string;
+  }>({ dirty: false, path: '' });
+  const desktopCloseGuardActiveRef = useRef(false);
 
   // Cross-view bridge state
   const [fileNavTarget, setFileNavTarget] = useState<{ path: string; nonce: number } | null>(null);
@@ -170,7 +178,39 @@ export function useWorkspaceNavigation({
 
   const handleFileEditorDirtyChange = useCallback((dirty: boolean, activeFilePath: string) => {
     fileEditorDirtyRef.current = { dirty, path: activeFilePath };
+    setFileEditorDirtyState((prev) =>
+      prev.dirty === dirty && prev.path === activeFilePath ? prev : { dirty, path: activeFilePath }
+    );
   }, []);
+
+  useEffect(() => {
+    if (!isDesktopRuntime()) return;
+    if (fileEditorDirtyState.dirty) {
+      desktopCloseGuardActiveRef.current = true;
+      void api
+        .setSiteWindowCloseGuard(siteId, {
+          dirty: true,
+          title: t('fm.discard_title'),
+          detail: t('fm.discard_desc', { path: fileEditorDirtyState.path }),
+          keep_label: t('fm.keep_editing'),
+          discard_label: t('fm.discard_changes'),
+        })
+        .catch(() => {});
+      return;
+    }
+    if (desktopCloseGuardActiveRef.current) {
+      desktopCloseGuardActiveRef.current = false;
+      void api.setSiteWindowCloseGuard(siteId, { dirty: false }).catch(() => {});
+    }
+  }, [fileEditorDirtyState.dirty, fileEditorDirtyState.path, siteId, t]);
+
+  useEffect(() => {
+    return () => {
+      if (!isDesktopRuntime() || !desktopCloseGuardActiveRef.current) return;
+      desktopCloseGuardActiveRef.current = false;
+      void api.setSiteWindowCloseGuard(siteId, { dirty: false }).catch(() => {});
+    };
+  }, [siteId]);
 
   const handleBeforeUpdateRestart = useCallback(async () => {
     if (fileEditorDirtyRef.current.dirty) {
@@ -448,6 +488,7 @@ export function useWorkspaceNavigation({
     }
     setTerminalSession(createInitialTerminalSession());
     fileEditorDirtyRef.current = { dirty: false, path: '' };
+    setFileEditorDirtyState({ dirty: false, path: '' });
   }, []);
 
   return {

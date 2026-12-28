@@ -2420,6 +2420,7 @@ export const EN_MESSAGES = {
   'notif.enable_btn': 'Enable',
   'notif.desktop_enabled': 'Desktop alerts enabled',
   'notif.desktop_blocked': 'Desktop alerts blocked by browser',
+  'notif.desktop_blocked_os': 'Desktop alerts disabled in system settings',
   'notif.just_now': 'Just now',
   'groups.toast_site_move_restored': 'Restored "{site}" to its previous group.',
   'ws.notif_site_deleted_title': 'Site removed',

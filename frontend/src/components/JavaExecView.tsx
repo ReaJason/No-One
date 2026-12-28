@@ -40,6 +40,7 @@ import { Button } from '@/components/ui/button';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { pushToast } from '@/components/ui/toast';
 import { useI18n } from '@/lib/i18n';
+import { copyText } from '@/lib/clipboard';
 import {
   deriveJavaTargetEnvFromDiagnostics,
   formatJavaMajorVersion,
@@ -346,17 +347,14 @@ export const JavaExecView: React.FC<Props> = ({
   };
 
   const handleCopyText = async (key: string, value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopiedKey(key);
-      window.setTimeout(() => {
-        if (mountedRef.current) {
-          setCopiedKey((prev) => (prev === key ? null : prev));
-        }
-      }, 1400);
-    } catch {
-      // ignore clipboard errors
-    }
+    const ok = await copyText(value);
+    if (!ok) return;
+    setCopiedKey(key);
+    window.setTimeout(() => {
+      if (mountedRef.current) {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }
+    }, 1400);
   };
 
   const targetEnv = useMemo(

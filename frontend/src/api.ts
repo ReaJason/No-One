@@ -10,6 +10,11 @@ import {
   type ErrorInput,
   type ErrorLike,
 } from './lib/errors.ts';
+import { registerDesktopClipboard } from './lib/clipboard.ts';
+import {
+  registerDesktopNotifications,
+  setDesktopNotificationsSupported,
+} from './lib/desktopNotifications.ts';
 import { getCurrentLocale, type LocaleMode } from './lib/locale.ts';
 import { notifyOpsecResponse } from './lib/opsec.ts';
 import { registerDesktopFileSaver, saveBlobWithPicker } from './lib/saveFile.ts';
@@ -366,8 +371,17 @@ const transport: ApiTransport = {
   saveBlobWithPicker,
 };
 
+const systemApi = createSystemApi(transport);
+
 export const api = {
-  ...createSystemApi(transport),
+  ...systemApi,
+  getWorkspace: async () => {
+    const ws = await systemApi.getWorkspace();
+    if (typeof ws.native_notifications === 'boolean') {
+      setDesktopNotificationsSupported(ws.native_notifications);
+    }
+    return ws;
+  },
   ...createTrafficApi(transport),
   ...createSitesApi(transport),
   ...createFilesApi(transport),
@@ -387,4 +401,15 @@ export function formatErrorHint(err: unknown, locale?: LocaleMode): string {
 registerDesktopFileSaver({
   isDesktopRuntime,
   saveDesktopFile: (body) => api.saveDesktopFile(body),
+});
+
+registerDesktopClipboard({
+  isDesktopRuntime,
+  readDesktopClipboard: () => api.readDesktopClipboard(),
+  writeDesktopClipboard: (text) => api.writeDesktopClipboard(text),
+});
+
+registerDesktopNotifications({
+  isDesktopRuntime,
+  sendDesktopNotification: (body) => api.sendDesktopNotification(body),
 });

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,9 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
+
+	"noone/internal/webapi"
 )
 
 func applyPlatformTitleBar(opts mygo.WindowOptions) mygo.WindowOptions {
@@ -26,17 +30,22 @@ func applyPlatformTitleBar(opts mygo.WindowOptions) mygo.WindowOptions {
 }
 
 type desktopWindowManager struct {
-	mu            sync.Mutex
-	openMu        sync.Mutex
-	saveDialogMu  sync.Mutex
-	baseURL       string // React UI origin; the API origin can differ under Vite or mygo://.
-	preloadScript string
-	mainWin       *mygo.Window
-	siteWins      map[string]*mygo.Window
-	cascadeIdx    int
-	lastSaveDir   string
-	zoomFactor    float64
-	onSiteClosed  func(siteID string)
+	mu                  sync.Mutex
+	openMu              sync.Mutex
+	saveDialogMu        sync.Mutex
+	baseURL             string // React UI origin; the API origin can differ under Vite or mygo://.
+	preloadScript       string
+	mainWin             *mygo.Window
+	siteWins            map[string]*mygo.Window
+	siteCloseGuards     map[string]webapi.WindowCloseGuard
+	siteCloseConfirming map[string]bool
+	notifTargets        map[string]string
+	notifTargetOrder    []string
+	sessionEnding       bool
+	cascadeIdx          int
+	lastSaveDir         string
+	zoomFactor          float64
+	onSiteClosed        func(siteID string)
 }
 
 func (m *desktopWindowManager) SetSiteWindowCloseListener(fn func(siteID string)) {
@@ -56,10 +65,13 @@ func (m *desktopWindowManager) notifySiteWindowClosed(siteID string) {
 
 func newDesktopWindowManager(baseURL, preloadScript string) *desktopWindowManager {
 	return &desktopWindowManager{
-		baseURL:       strings.TrimRight(baseURL, "/"),
-		preloadScript: preloadScript,
-		siteWins:      make(map[string]*mygo.Window),
-		zoomFactor:    1.0,
+		baseURL:             strings.TrimRight(baseURL, "/"),
+		preloadScript:       preloadScript,
+		siteWins:            make(map[string]*mygo.Window),
+		siteCloseGuards:     make(map[string]webapi.WindowCloseGuard),
+		siteCloseConfirming: make(map[string]bool),
+		notifTargets:        make(map[string]string),
+		zoomFactor:          1.0,
 	}
 }
 
@@ -286,10 +298,15 @@ func (m *desktopWindowManager) OpenSiteWindow(siteID, title, tab, mode string) (
 
 	win := mygo.NewWindow(m.windowOptions(opts))
 	m.attachWindowOpenHandler(win)
+	win.OnClose(func(e *mygo.CloseEvent) {
+		m.handleSiteWindowClose(siteID, win, e)
+	})
 	win.OnClosed(func() {
 		m.mu.Lock()
 		if m.siteWins[siteID] == win {
 			delete(m.siteWins, siteID)
+			delete(m.siteCloseGuards, siteID)
+			delete(m.siteCloseConfirming, siteID)
 		}
 		m.mu.Unlock()
 		m.notifySiteWindowClosed(siteID)
@@ -298,6 +315,8 @@ func (m *desktopWindowManager) OpenSiteWindow(siteID, title, tab, mode string) (
 
 	m.mu.Lock()
 	m.siteWins[siteID] = win
+	delete(m.siteCloseGuards, siteID)
+	delete(m.siteCloseConfirming, siteID)
 	zoom := m.zoomFactor
 	m.mu.Unlock()
 	if zoom != 1.0 && win.Page() != nil {
@@ -312,9 +331,12 @@ func (m *desktopWindowManager) CloseSiteWindow(siteID string) {
 	m.mu.Lock()
 	win := m.siteWins[siteID]
 	delete(m.siteWins, siteID)
+	delete(m.siteCloseGuards, siteID)
+	delete(m.siteCloseConfirming, siteID)
 	m.mu.Unlock()
 
 	if win != nil && !win.IsDestroyed() {
+		win.SetDocumentEdited(false)
 		win.Close()
 	}
 	m.notifySiteWindowClosed(siteID)
@@ -450,4 +472,167 @@ func (m *desktopWindowManager) SaveFileFromPath(filename, srcPath string) (strin
 	m.lastSaveDir = filepath.Dir(destPath)
 	m.mu.Unlock()
 	return destPath, false, nil
+}
+
+func (m *desktopWindowManager) ReadClipboardText() (string, error) {
+	return mygo.Clipboard.ReadText(), nil
+}
+
+func (m *desktopWindowManager) WriteClipboardText(text string) error {
+	return mygo.Clipboard.Write(transfer.TextData(text))
+}
+
+func (m *desktopWindowManager) MarkSessionEnding() {
+	m.mu.Lock()
+	m.sessionEnding = true
+	m.mu.Unlock()
+}
+
+func (m *desktopWindowManager) SetSiteWindowCloseGuard(siteID string, guard webapi.WindowCloseGuard) {
+	trimmedID := strings.TrimSpace(siteID)
+	if trimmedID == "" {
+		return
+	}
+	m.mu.Lock()
+	if guard.Dirty {
+		m.siteCloseGuards[trimmedID] = guard
+	} else {
+		delete(m.siteCloseGuards, trimmedID)
+	}
+	win := m.siteWins[trimmedID]
+	m.mu.Unlock()
+	if win != nil && !win.IsDestroyed() {
+		win.SetDocumentEdited(guard.Dirty)
+	}
+}
+
+func (m *desktopWindowManager) handleSiteWindowClose(siteID string, win *mygo.Window, e *mygo.CloseEvent) {
+	if e.DefaultPrevented() {
+		return
+	}
+	m.mu.Lock()
+	if m.sessionEnding || m.siteWins[siteID] != win {
+		m.mu.Unlock()
+		return
+	}
+	guard, dirty := m.siteCloseGuards[siteID]
+	if !dirty || !guard.Dirty {
+		m.mu.Unlock()
+		return
+	}
+	if m.siteCloseConfirming[siteID] {
+		m.mu.Unlock()
+		e.PreventDefault()
+		return
+	}
+	m.siteCloseConfirming[siteID] = true
+	m.mu.Unlock()
+
+	e.PreventDefault()
+	quitting := e.Quitting
+	go m.confirmSiteWindowClose(siteID, win, guard, quitting)
+}
+
+func (m *desktopWindowManager) confirmSiteWindowClose(siteID string, win *mygo.Window, guard webapi.WindowCloseGuard, quitting bool) {
+	title := strings.TrimSpace(guard.Title)
+	if title == "" {
+		title = "Discard Unsaved Changes?"
+	}
+	keepLabel := strings.TrimSpace(guard.KeepLabel)
+	if keepLabel == "" {
+		keepLabel = "Keep Editing"
+	}
+	discardLabel := strings.TrimSpace(guard.DiscardLabel)
+	if discardLabel == "" {
+		discardLabel = "Discard Changes"
+	}
+
+	res, err := mygo.Dialog.Message(mygo.MessageOptions{
+		Parent:             win,
+		Type:               mygo.MessageWarning,
+		Title:              title,
+		Message:            title,
+		Detail:             strings.TrimSpace(guard.Detail),
+		Buttons:            []string{keepLabel, discardLabel},
+		DefaultButton:      0,
+		CancelButton:       0,
+		DestructiveButtons: []int{1},
+	})
+
+	m.mu.Lock()
+	delete(m.siteCloseConfirming, siteID)
+	stillOpen := m.siteWins[siteID] == win && !win.IsDestroyed()
+	if err == nil && res.Button == 1 && stillOpen {
+		delete(m.siteCloseGuards, siteID)
+	}
+	m.mu.Unlock()
+
+	if err != nil || res.Button != 1 || !stillOpen {
+		return
+	}
+	win.SetDocumentEdited(false)
+	win.Destroy()
+	if quitting {
+		mygo.App.Quit()
+	}
+}
+
+func (m *desktopWindowManager) NotificationsSupported() bool {
+	return mygo.NotificationsSupported()
+}
+
+func (m *desktopWindowManager) recordNotificationTarget(notifID, siteID string) {
+	if notifID == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.notifTargets[notifID]; !exists {
+		m.notifTargetOrder = append(m.notifTargetOrder, notifID)
+		if len(m.notifTargetOrder) > 128 {
+			oldest := m.notifTargetOrder[0]
+			m.notifTargetOrder = m.notifTargetOrder[1:]
+			delete(m.notifTargets, oldest)
+		}
+	}
+	m.notifTargets[notifID] = strings.TrimSpace(siteID)
+}
+
+func (m *desktopWindowManager) SendNotification(ctx context.Context, input webapi.DesktopNotificationInput) (webapi.DesktopNotificationStatus, error) {
+	if !mygo.NotificationsSupported() {
+		return webapi.DesktopNotificationUnsupported, nil
+	}
+	n := mygo.NewNotification(mygo.NotificationOptions{
+		ID:    input.ID,
+		Title: input.Title,
+		Body:  input.Body,
+	})
+	m.recordNotificationTarget(n.ID(), input.SiteID)
+	if err := n.ShowContext(ctx); err != nil {
+		if errors.Is(err, mygo.ErrNotificationsDenied) {
+			return webapi.DesktopNotificationDenied, nil
+		}
+		return webapi.DesktopNotificationUnsupported, err
+	}
+	return webapi.DesktopNotificationDelivered, nil
+}
+
+func (m *desktopWindowManager) HandleNotificationClick(id string) {
+	m.mu.Lock()
+	siteID := m.notifTargets[id]
+	var siteWin *mygo.Window
+	if siteID != "" {
+		siteWin = m.siteWins[siteID]
+	}
+	m.mu.Unlock()
+
+	if siteWin != nil && !siteWin.IsDestroyed() {
+		if siteWin.IsMinimized() {
+			siteWin.Restore()
+		}
+		siteWin.Show()
+		siteWin.Focus()
+		return
+	}
+	go m.OpenMainWindow()
 }

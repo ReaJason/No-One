@@ -5,6 +5,7 @@ import type {
   ActivityFilterParams,
   ActivityListParams,
   ActivityListResponse,
+  DesktopNotificationResult,
   DevBrowserSessionResult,
   DotNetGenCatalog,
   DotNetGenOptions,
@@ -42,6 +43,7 @@ import type {
   SiteProxyMode,
   SiteTab,
   SiteTunnelPolicy,
+  SiteWindowCloseGuardInput,
   TrafficProfile,
   TunnelMetricsSnapshot,
   TunnelProxyConfig,
@@ -104,6 +106,14 @@ export function createSystemApi(t: ApiTransport) {
           ...(mode ? { mode } : {}),
         }),
       }),
+    setSiteWindowCloseGuard: (siteId: string, body: SiteWindowCloseGuardInput) =>
+      t.req<{ ok: boolean; mode: 'desktop' | 'browser'; dirty: boolean }>(
+        `/api/windows/site/${encodeURIComponent(siteId)}/close-guard`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(body),
+        }
+      ),
     focusMainWindow: () =>
       t.req<{ ok: boolean; mode: 'desktop' | 'browser' }>('/api/windows/main', { method: 'POST' }),
     setTheme: (mode: 'system' | 'light' | 'dark') =>
@@ -191,6 +201,22 @@ export function createSystemApi(t: ApiTransport) {
       }),
     saveDesktopFile: (body: { filename: string; content: string; encoding: 'utf8' | 'base64' }) =>
       t.req<{ saved: boolean; canceled: boolean; path?: string }>('/api/desktop/save-file', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    readDesktopClipboard: () => t.req<{ text: string }>('/api/desktop/clipboard'),
+    writeDesktopClipboard: (text: string) =>
+      t.req<{ ok: boolean }>('/api/desktop/clipboard', {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      }),
+    sendDesktopNotification: (body: {
+      id?: string;
+      title: string;
+      body: string;
+      site_id?: string;
+    }) =>
+      t.req<DesktopNotificationResult>('/api/desktop/notifications', {
         method: 'POST',
         body: JSON.stringify(body),
       }),

@@ -2422,6 +2422,7 @@ export const ZH_MESSAGES: Record<I18nKey, string> = {
   'notif.enable_btn': '开启',
   'notif.desktop_enabled': '系统通知已开启',
   'notif.desktop_blocked': '浏览器已拦截系统通知',
+  'notif.desktop_blocked_os': '系统设置已关闭通知权限',
   'notif.just_now': '刚刚',
   'groups.toast_site_move_restored': '已将「{site}」移回原分组。',
   'ws.notif_site_deleted_title': '站点已删除',

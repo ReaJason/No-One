@@ -14,7 +14,7 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { api, classifyError, type AppError } from '@/api';
+import { api, classifyError, formatErrorHint, type AppError } from '@/api';
 import {
   computeSnapshotDiff,
   flattenRuntimeProperties,
@@ -80,6 +80,7 @@ import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useOnTabActiveChange, useTabActiveRef } from '@/hooks/useTabActive';
 import { copyText } from '@/lib/clipboard';
 import { useI18n, type TranslateFn } from '@/lib/i18n';
+import { saveFileWithPicker } from '@/lib/saveFile';
 import { extractSentencePreview, getEffectiveCssZoom } from '@/lib/scrollManager';
 import { formatWindowsOsDisplayName } from '@/lib/windowsVersion';
 import type {
@@ -1960,18 +1961,23 @@ export const DiagnosticsView: React.FC<Props> = ({
     await copyWithToast(prettyRawJson, t('diag.toast_copied_json'), t('common.copy_failed'));
   }
 
-  function handleExportSnapshotJson() {
+  async function handleExportSnapshotJson() {
     if (!activeSnap || !prettyRawJson) return;
-    const blob = new Blob([prettyRawJson], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
     const safeName = site.name.replace(/[^a-zA-Z0-9._-]+/g, '_');
     const filename = `${safeName}-${activeSnap.run_id}.json`;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
-    pushToast(t('diag.toast_exported', { filename }), 'success');
+    try {
+      const res = await saveFileWithPicker({
+        filename,
+        content: prettyRawJson,
+        encoding: 'utf8',
+        contentType: 'application/json;charset=utf-8',
+      });
+      if (res.status === 'saved') {
+        pushToast(t('diag.toast_exported', { filename }), 'success');
+      }
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error');
+    }
   }
 
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -2165,7 +2171,7 @@ export const DiagnosticsView: React.FC<Props> = ({
                 variant="outline"
                 size="sm"
                 data-testid="diag-export-json-btn"
-                onClick={handleExportSnapshotJson}
+                onClick={() => void handleExportSnapshotJson()}
               >
                 <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
                 {t('diag.export_json')}

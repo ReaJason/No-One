@@ -51,6 +51,13 @@ export async function resetCopiedText(page: Page): Promise<void> {
   });
 }
 
+export async function seedClipboardText(page: Page, text: string): Promise<void> {
+  await page.evaluate((nextText) => {
+    const spy = (window as unknown as { __copiedSpy?: ClipboardSpyState }).__copiedSpy;
+    if (spy) spy.lastCopied = nextText;
+  }, text);
+}
+
 export async function setClipboardWriteFailure(page: Page, fail: boolean): Promise<void> {
   await page.evaluate((nextFail) => {
     const spy = (window as unknown as { __copiedSpy?: ClipboardSpyState }).__copiedSpy;

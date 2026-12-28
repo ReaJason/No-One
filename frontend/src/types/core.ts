@@ -53,6 +53,9 @@ export interface WorkspaceInfo {
   user_version: number;
   mcp_status: MCPStatus;
   desktop_mode?: boolean;
+  native_save_dialog?: boolean;
+  native_clipboard?: boolean;
+  native_notifications?: boolean;
   open_site_windows?: string[];
   api_url?: string;
   dev_url?: string;
@@ -269,6 +272,21 @@ export interface OpenWindowResult {
 export interface WindowsStatus {
   desktop_mode: boolean;
   open_site_ids: string[];
+}
+
+export type DesktopNotificationStatus = 'delivered' | 'denied' | 'unsupported';
+
+export interface DesktopNotificationResult {
+  delivered: boolean;
+  status: DesktopNotificationStatus;
+}
+
+export interface SiteWindowCloseGuardInput {
+  dirty: boolean;
+  title?: string;
+  detail?: string;
+  keep_label?: string;
+  discard_label?: string;
 }
 
 export interface ActivityAuthScope {

@@ -47,6 +47,16 @@ func runDesktopApp(cfg desktopRunConfig) error {
 	cfg.apiSrv.SetThemeController(winMgr)
 	cfg.apiSrv.SetZoomController(winMgr)
 	cfg.apiSrv.SetFileSaver(winMgr)
+	cfg.apiSrv.SetClipboard(winMgr)
+	cfg.apiSrv.SetDesktopNotifier(winMgr)
+	cfg.apiSrv.SetWindowCloseGuardController(winMgr)
+
+	mygo.App.OnNotificationClick(winMgr.HandleNotificationClick)
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		if e.SessionEnding {
+			winMgr.MarkSessionEnding()
+		}
+	})
 
 	mygo.App.WhenReady(winMgr.OpenMainWindow)
 	mygo.App.OnActivate(func(hasVisibleWindows bool) {

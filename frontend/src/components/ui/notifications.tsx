@@ -15,6 +15,12 @@ import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { TooltipLabel } from '@/components/ui/tooltip';
+import {
+  getDesktopNotificationPermissionState,
+  sendDesktopSystemNotification,
+  subscribeDesktopNotificationState,
+  type DesktopNotificationPermissionState,
+} from '@/lib/desktopNotifications';
 import { useI18n } from '@/lib/i18n';
 import { formatRelativeTime } from '@/lib/time';
 
@@ -91,9 +97,18 @@ function emit() {
   }
 }
 
-function trySendSystemNotification(title: string, body: string): void {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return;
-  if (!document.hidden && document.hasFocus()) return;
+function extractActiveSiteId(): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  const match = window.location.pathname.match(/^\/sites\/([^/?#]+)/);
+  if (!match?.[1]) return undefined;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+function sendBrowserSystemNotification(title: string, body: string): void {
   if (typeof Notification === 'undefined') return;
   if (Notification.permission !== 'granted') return;
   try {
@@ -103,6 +118,21 @@ function trySendSystemNotification(title: string, body: string): void {
   } catch {
     // Ignore platform notification restriction errors
   }
+}
+
+function trySendSystemNotification(id: string, title: string, body: string): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (!document.hidden && document.hasFocus()) return;
+  void sendDesktopSystemNotification({
+    id,
+    title,
+    body,
+    siteId: extractActiveSiteId(),
+  }).then((outcome) => {
+    if (outcome === 'fallback') {
+      sendBrowserSystemNotification(title, body);
+    }
+  });
 }
 
 export function pushNotification(input: NotificationInput): string {
@@ -150,7 +180,7 @@ export function pushNotification(input: NotificationInput): string {
   emit();
 
   if (input.systemNotify !== false) {
-    trySendSystemNotification(record.title, record.body);
+    trySendSystemNotification(record.id, record.title, record.body);
   }
 
   return id;
@@ -761,10 +791,21 @@ export const NotificationBell: React.FC = () => {
   const { t, locale } = useI18n();
   const { items, waitingCount } = useNotifications();
   const [open, setOpen] = useState(false);
+  const [desktopPermState, setDesktopPermState] =
+    useState<DesktopNotificationPermissionState | null>(() =>
+      getDesktopNotificationPermissionState()
+    );
   const [permState, setPermState] = useState<NotificationPermission | 'unsupported'>(() => {
     if (typeof Notification === 'undefined') return 'unsupported';
     return Notification.permission;
   });
+
+  useEffect(() => {
+    setDesktopPermState(getDesktopNotificationPermissionState());
+    return subscribeDesktopNotificationState(() => {
+      setDesktopPermState(getDesktopNotificationPermissionState());
+    });
+  }, []);
 
   async function handleRequestDesktopPermission() {
     if (typeof Notification === 'undefined') return;
@@ -917,27 +958,40 @@ export const NotificationBell: React.FC = () => {
           )}
         </ScrollArea>
 
-        {permState !== 'unsupported' && (
-          <div className="flex items-center justify-between border-t border-border/80 bg-muted/20 px-4 py-2 text-2xs text-muted-foreground">
-            {permState === 'granted' ? (
-              <span>{t('notif.desktop_enabled')}</span>
-            ) : permState === 'denied' ? (
-              <span>{t('notif.desktop_blocked')}</span>
-            ) : (
-              <>
-                <span>{t('notif.enable_desktop')}</span>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  onClick={() => void handleRequestDesktopPermission()}
-                >
-                  {t('notif.enable_btn')}
-                </Button>
-              </>
+        {desktopPermState !== null
+          ? desktopPermState !== 'unsupported' && (
+              <div
+                data-testid="notification-desktop-status"
+                className="flex items-center justify-between border-t border-border/80 bg-muted/20 px-4 py-2 text-2xs text-muted-foreground"
+              >
+                <span>
+                  {desktopPermState === 'denied'
+                    ? t('notif.desktop_blocked_os')
+                    : t('notif.desktop_enabled')}
+                </span>
+              </div>
+            )
+          : permState !== 'unsupported' && (
+              <div className="flex items-center justify-between border-t border-border/80 bg-muted/20 px-4 py-2 text-2xs text-muted-foreground">
+                {permState === 'granted' ? (
+                  <span>{t('notif.desktop_enabled')}</span>
+                ) : permState === 'denied' ? (
+                  <span>{t('notif.desktop_blocked')}</span>
+                ) : (
+                  <>
+                    <span>{t('notif.enable_desktop')}</span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => void handleRequestDesktopPermission()}
+                    >
+                      {t('notif.enable_btn')}
+                    </Button>
+                  </>
+                )}
+              </div>
             )}
-          </div>
-        )}
       </PopoverContent>
     </Popover>
   );
