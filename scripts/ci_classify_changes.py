@@ -19,6 +19,15 @@ GO_MATRIX_ALL = GO_MATRIX_LINUX + [
     {"os": "windows-latest", "part": "", "e2e_webkit": False},
 ]
 
+E2E_HEADLESS_MATRIX_CHROMIUM = [
+    {"project": "chromium", "shard": 1, "shard_total": 1},
+]
+
+E2E_HEADLESS_MATRIX_ALL = E2E_HEADLESS_MATRIX_CHROMIUM + [
+    {"project": "webkit", "shard": 1, "shard_total": 2},
+    {"project": "webkit", "shard": 2, "shard_total": 2},
+]
+
 DOC_EXACT_PATHS = {".gitignore", "LICENSE", "THIRD_PARTY_NOTICES"}
 
 SHARED_MATRIX_HELPERS = {
@@ -58,6 +67,7 @@ DESKTOP_CROSS_OS_EXACT = {
     "go.mod",
     "go.sum",
     ".github/workflows/test.yml",
+    ".github/actions/setup-playwright-browser/action.yml",
     "scripts/ci_classify_changes.py",
 }
 
@@ -71,6 +81,7 @@ WEBKIT_E2E_EXACT = {
     "e2e/tests/webkit-compat.spec.ts",
     "e2e/playwright.headless.config.ts",
     ".github/workflows/test.yml",
+    ".github/actions/setup-playwright-browser/action.yml",
     "scripts/ci_classify_changes.py",
 }
 
@@ -99,6 +110,7 @@ XORG_SCREENSHOT_EXACT = {
     "scripts/with-desktop-screenshot-xorg.sh",
     "e2e/tests/desktop-screenshot.spec.ts",
     ".github/workflows/test.yml",
+    ".github/actions/setup-playwright-browser/action.yml",
     "scripts/ci_classify_changes.py",
 }
 
@@ -177,6 +189,7 @@ INTEROP_CORE_EXACT = {
     "go.mod",
     "go.sum",
     ".github/workflows/interop-lab.yml",
+    ".github/actions/setup-playwright-browser/action.yml",
 }
 
 INTEROP_WORKFLOW_EXACT = {
@@ -317,6 +330,7 @@ def classify_test(
             "fuzz": "true",
             "go_matrix": fmt_json(GO_MATRIX_ALL),
             "e2e_projects": fmt_json(["chromium", "webkit"]),
+            "e2e_headless_matrix": fmt_json(E2E_HEADLESS_MATRIX_ALL),
         }
 
     if event_name == "workflow_dispatch":
@@ -329,6 +343,7 @@ def classify_test(
             "fuzz": "false",
             "go_matrix": fmt_json(GO_MATRIX_LINUX),
             "e2e_projects": fmt_json(["chromium"]),
+            "e2e_headless_matrix": fmt_json(E2E_HEADLESS_MATRIX_CHROMIUM),
         }
 
     if not all_code and not paths:
@@ -344,6 +359,7 @@ def classify_test(
             "fuzz": "false",
             "go_matrix": fmt_json([]),
             "e2e_projects": fmt_json([]),
+            "e2e_headless_matrix": fmt_json([]),
         }
 
     desktop_cross_os = all_code or any(
@@ -370,6 +386,9 @@ def classify_test(
         "fuzz": "false",
         "go_matrix": fmt_json(GO_MATRIX_ALL if desktop_cross_os else GO_MATRIX_LINUX),
         "e2e_projects": fmt_json(["chromium", "webkit"] if webkit_needed else ["chromium"]),
+        "e2e_headless_matrix": fmt_json(
+            E2E_HEADLESS_MATRIX_ALL if webkit_needed else E2E_HEADLESS_MATRIX_CHROMIUM
+        ),
     }
 
 

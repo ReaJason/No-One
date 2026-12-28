@@ -1,0 +1,38 @@
+name: Setup Playwright browser
+description: Restore cached Playwright browser binaries and install required browser/OS dependencies
+
+inputs:
+  browser:
+    description: Playwright browser project name (for example, chromium or webkit)
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Cache Playwright browser (${{ inputs.browser }})
+      id: playwright-cache
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.os == 'macOS' && '~/Library/Caches/ms-playwright' || '~/.cache/ms-playwright' }}
+        key: playwright-browser-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.browser }}-${{ hashFiles('e2e/pnpm-lock.yaml') }}
+
+    - name: Install Playwright OS dependencies on Linux cache hit (${{ inputs.browser }})
+      if: runner.os == 'Linux' && steps.playwright-cache.outputs.cache-hit == 'true'
+      shell: bash
+      env:
+        BROWSER: ${{ inputs.browser }}
+      run: pnpm --dir e2e exec playwright install-deps "$BROWSER"
+
+    - name: Install Playwright browser and OS dependencies on Linux cache miss (${{ inputs.browser }})
+      if: runner.os == 'Linux' && steps.playwright-cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        BROWSER: ${{ inputs.browser }}
+      run: pnpm --dir e2e exec playwright install --with-deps "$BROWSER"
+
+    - name: Install Playwright browser on macOS cache miss (${{ inputs.browser }})
+      if: runner.os == 'macOS' && steps.playwright-cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        BROWSER: ${{ inputs.browser }}
+      run: pnpm --dir e2e exec playwright install "$BROWSER"

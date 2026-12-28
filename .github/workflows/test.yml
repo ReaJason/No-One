@@ -40,6 +40,7 @@ jobs:
       fuzz: ${{ steps.classify.outputs.fuzz }}
       go_matrix: ${{ steps.classify.outputs.go_matrix }}
       e2e_projects: ${{ steps.classify.outputs.e2e_projects }}
+      e2e_headless_matrix: ${{ steps.classify.outputs.e2e_headless_matrix }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -431,11 +432,12 @@ jobs:
           mkdir -p bin
           CGO_ENABLED=0 go build -o bin/noone-desktop ./cmd/noone-desktop
 
-      - name: Install Playwright WebKit
+      - name: Setup Playwright WebKit
         if: matrix.e2e_webkit
         timeout-minutes: 15
-        shell: bash
-        run: pnpm --dir e2e exec playwright install webkit
+        uses: ./.github/actions/setup-playwright-browser
+        with:
+          browser: webkit
 
       - name: Run macOS WebKit compatibility spec
         if: matrix.e2e_webkit
@@ -686,7 +688,7 @@ jobs:
         run: python3 -I scripts/javagen_distribution.py verify build/javagen
 
   e2e-headless:
-    name: e2e (headless, ${{ matrix.project }})
+    name: e2e (headless, ${{ matrix.project }}, ${{ matrix.shard }}/${{ matrix.shard_total }})
     needs: [changes, frontend-and-e2e-build, javagen-stage]
     if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.frontend-and-e2e-build.result == 'success' && needs.javagen-stage.result == 'success' }}
     runs-on: ubuntu-latest
@@ -694,7 +696,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: ${{ fromJSON(needs.changes.outputs.e2e_projects) }}
+        include: ${{ fromJSON(needs.changes.outputs.e2e_headless_matrix) }}
     steps:
       - uses: actions/checkout@v7
 
@@ -758,9 +760,11 @@ jobs:
           pnpm --dir frontend install --frozen-lockfile
           pnpm --dir e2e install --frozen-lockfile
 
-      - name: Install Playwright browser (${{ matrix.project }})
+      - name: Setup Playwright browser (${{ matrix.project }})
         timeout-minutes: 15
-        run: pnpm --dir e2e exec playwright install --with-deps ${{ matrix.project }}
+        uses: ./.github/actions/setup-playwright-browser
+        with:
+          browser: ${{ matrix.project }}
 
       - name: Run headless Playwright specs
         timeout-minutes: 20
@@ -768,6 +772,7 @@ jobs:
           pnpm --dir e2e exec playwright test \
             --config playwright.headless.config.ts \
             --project=${{ matrix.project }} \
+            --shard=${{ matrix.shard }}/${{ matrix.shard_total }} \
             --retries=1 \
             tests/accessibility.spec.ts \
             tests/cached-replay.spec.ts \
@@ -804,7 +809,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: e2e-headless-${{ matrix.project }}-results
+          name: e2e-headless-${{ matrix.project }}-shard-${{ matrix.shard }}-of-${{ matrix.shard_total }}-results
           path: e2e/test-results/
           if-no-files-found: ignore
           retention-days: 7
@@ -858,9 +863,11 @@ jobs:
           chmod +x bin/noone-desktop
           pnpm --dir e2e install --frozen-lockfile
 
-      - name: Install Playwright Chromium
+      - name: Setup Playwright Chromium
         timeout-minutes: 15
-        run: pnpm --dir e2e exec playwright install --with-deps chromium
+        uses: ./.github/actions/setup-playwright-browser
+        with:
+          browser: chromium
 
       - name: Run Linux Xorg desktop screenshot specs
         timeout-minutes: 20
