@@ -1294,29 +1294,14 @@ export const GeneratorView: React.FC<Props> = ({
                   )}
                 >
                   <Field>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <FieldLabel
-                        htmlFor={isSuo5Tool ? undefined : 'generator-profile-select'}
-                        className="font-semibold text-foreground"
-                      >
-                        {t('gen.profile_label')}
-                      </FieldLabel>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {selectedProfile && (
-                          <div className="flex flex-wrap items-center gap-1 font-mono text-3xs text-muted-foreground">
-                            <span className="rounded-sm bg-primary/10 px-1 py-0 font-medium text-primary">
-                              {effectiveTrafficProtocol(selectedProfile).toUpperCase()}
-                            </span>
-                            <span>
-                              {selectedProfile.request.method} ·{' '}
-                              {selectedProfile.request.carrier.type} ·{' '}
-                              {selectedProfile.request.encoding}
-                            </span>
-                            {selectedProfile.hash && (
-                              <span>#{shortContractHash(selectedProfile.hash)}</span>
-                            )}
-                          </div>
-                        )}
+                    <div className="flex min-w-0 flex-col gap-1">
+                      <div className="flex min-h-(--control-h-xs) items-center justify-between gap-2">
+                        <FieldLabel
+                          htmlFor={isSuo5Tool ? undefined : 'generator-profile-select'}
+                          className="font-semibold text-foreground"
+                        >
+                          {t('gen.profile_label')}
+                        </FieldLabel>
                         {onOpenTrafficProfilesLibrary && (
                           <Button
                             type="button"
@@ -1334,6 +1319,26 @@ export const GeneratorView: React.FC<Props> = ({
                           </Button>
                         )}
                       </div>
+                      {selectedProfile && (
+                        <div
+                          data-testid={isSuo5Tool ? undefined : 'generator-profile-meta'}
+                          className="flex min-h-4 min-w-0 items-center gap-1 font-mono text-3xs text-muted-foreground"
+                        >
+                          <span className="shrink-0 rounded-sm bg-primary/10 px-1 py-0 font-medium text-primary">
+                            {effectiveTrafficProtocol(selectedProfile).toUpperCase()}
+                          </span>
+                          <span className="min-w-0 truncate">
+                            {selectedProfile.request.method} ·{' '}
+                            {selectedProfile.request.carrier.type} ·{' '}
+                            {selectedProfile.request.encoding}
+                          </span>
+                          {selectedProfile.hash && (
+                            <span className="shrink-0">
+                              #{shortContractHash(selectedProfile.hash)}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
                     <NativeSelect
                       id={isSuo5Tool ? undefined : 'generator-profile-select'}
