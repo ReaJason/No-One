@@ -57,19 +57,6 @@ export function initialPluginArgValues(schema: PluginArgDefinition[]): PluginArg
   return values;
 }
 
-export function normalizePluginArgValues(
-  schema: PluginArgDefinition[],
-  values: PluginArgValues
-): PluginArgValues {
-  const normalized = { ...values };
-  for (const field of schema) {
-    if (field.type === 'boolean' && normalized[field.key] === undefined) {
-      normalized[field.key] = '0';
-    }
-  }
-  return normalized;
-}
-
 export function validatePluginArgValues(
   schema: PluginArgDefinition[],
   values: PluginArgValues

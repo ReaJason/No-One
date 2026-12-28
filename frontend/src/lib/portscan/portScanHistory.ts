@@ -2,12 +2,10 @@ import type {
   PortScanCIDRReport,
   PortScanHistoryEntry,
   PortScanHistoryFilter,
-  PortScanReportResponse,
   PortScanResponse,
 } from '@/types';
 
 export const DEFAULT_PORT_SCAN_HISTORY_LIMIT = 100;
-export const MAX_PORT_SCAN_HISTORY_LIMIT = 300;
 
 export function buildPortScanHistoryQuery(filter: PortScanHistoryFilter = {}): string {
   const params = new URLSearchParams();
@@ -55,10 +53,6 @@ export function isPortScanResponse(value: unknown): value is PortScanResponse {
     typeof record.summary === 'object' &&
     record.summary !== null
   );
-}
-
-export function isPortScanReportResponse(value: unknown): value is PortScanReportResponse {
-  return isPortScanCIDRReport(value) || isPortScanResponse(value);
 }
 
 export function isEnhancedScanResponse(result: PortScanResponse | null | undefined): boolean {

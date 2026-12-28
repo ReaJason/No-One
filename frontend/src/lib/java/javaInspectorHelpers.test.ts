@@ -27,7 +27,6 @@ import {
   normalizeJvmClassNameForInspect,
   parseJavaInspectorQueryParams,
   sanitizeClassFilename,
-  summarizeRuntimeCapabilities,
 } from './javaInspectorHelpers.ts';
 
 test('parseJavaInspectorQueryParams defaults to classes, maps legacy classloaders, and preserves action', () => {
@@ -302,31 +301,6 @@ test('filterHeapHistogramRows and normalizeJvmClassNameForInspect handle class n
   assert.equal(normalizeJvmClassNameForInspect('[Ljava.lang.String;'), 'java.lang.String');
   assert.equal(normalizeJvmClassNameForInspect('java.lang.String[]'), 'java.lang.String');
   assert.equal(normalizeJvmClassNameForInspect('com.example.App'), 'com.example.App');
-});
-
-test('summarizeRuntimeCapabilities handles positive capabilities and inverted module restriction flag', () => {
-  const summary = summarizeRuntimeCapabilities({
-    thread_mxbean: true,
-    deadlock_detection: true,
-    lock_details: true,
-    thread_cpu_time: false,
-    diagnostic_command: true,
-    heap_dump: true,
-    classloader_classes_readable: true,
-    thread_locals_readable: true,
-    module_access_restricted: false,
-  });
-  assert.equal(summary.total, 9);
-  assert.equal(summary.ready, 8);
-  const modItem = summary.items.find((i) => i.key === 'module_access_restricted');
-  assert.equal(modItem?.ok, true);
-  assert.equal(modItem?.inverted, true);
-
-  const restrictedSummary = summarizeRuntimeCapabilities({
-    thread_mxbean: true,
-    module_access_restricted: true,
-  });
-  assert.equal(restrictedSummary.ready, 1);
 });
 
 test('formatObjectPathSegments formats field, array, and map segments cleanly', () => {

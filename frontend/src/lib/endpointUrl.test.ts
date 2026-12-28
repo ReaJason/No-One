@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { isTlsEndpointUrl, validateEndpointUrl } from './endpointUrl.ts';
+import { validateEndpointUrl } from './endpointUrl.ts';
 
 test('validateEndpointUrl accepts http, https, ws, and wss endpoints', () => {
   for (const valid of [
@@ -43,12 +43,4 @@ test('validateEndpointUrl rejects unsupported schemes and malformed URLs', () =>
   ]) {
     assert.equal(validateEndpointUrl(withQuery), 'query', `expected query error: ${withQuery}`);
   }
-});
-
-test('isTlsEndpointUrl matches https and wss schemes case-insensitively', () => {
-  assert.equal(isTlsEndpointUrl('https://127.0.0.1:8443/api'), true);
-  assert.equal(isTlsEndpointUrl('wss://127.0.0.1:8443/ws'), true);
-  assert.equal(isTlsEndpointUrl('WSS://example.local/ws'), true);
-  assert.equal(isTlsEndpointUrl('http://127.0.0.1:8080/api'), false);
-  assert.equal(isTlsEndpointUrl('ws://127.0.0.1:8080/ws'), false);
 });

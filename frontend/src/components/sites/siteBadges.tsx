@@ -2,7 +2,6 @@ import { cn } from 'cn';
 
 import type { TranslateFn } from '@/lib/i18n';
 import { computeSiteProxyChain } from '@/lib/site/siteProxy';
-import { isNativeWebSocketSite } from '@/lib/traffic/trafficProfile';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import type { Site } from '@/types';
 
@@ -219,51 +218,4 @@ export function formatTransportLabel(transport: string | undefined, t: Translate
     default:
       return t('sites.transport_unary_http');
   }
-}
-
-export function renderCapabilityBadges(site: Site, t: TranslateFn) {
-  const cap = site.capabilities;
-  if (!cap) return null;
-  const resident = cap.capabilities.memory_resident;
-  const cacheStore = cap.capabilities.local_cache_store;
-  const reactive = Boolean(cap.runtime.reactive);
-  const transport =
-    site.active_transport || (isNativeWebSocketSite(site) ? 'websocket' : 'unary_http');
-
-  return (
-    <span className="inline-flex items-center gap-1" data-testid={`site-capabilities-${site.id}`}>
-      <span
-        className="rounded-sm bg-muted px-2 py-1 font-mono text-xs text-muted-foreground"
-        data-testid={`site-cap-mode-${site.id}`}
-      >
-        {resident ? t('sites.cap_resident') : t('sites.cap_stateless')}
-      </span>
-      <span
-        className={
-          transport === 'unary_http'
-            ? 'rounded-sm bg-muted px-2 py-1 font-mono text-xs text-muted-foreground'
-            : 'rounded-sm bg-primary/15 px-2 py-1 font-mono text-xs font-medium text-primary'
-        }
-        data-testid={`site-cap-transport-${site.id}`}
-      >
-        {formatTransportLabel(transport, t)}
-      </span>
-      {cacheStore && cacheStore !== 'none' && (
-        <span
-          className="rounded-sm bg-muted px-2 py-1 font-mono text-xs text-muted-foreground"
-          data-testid={`site-cap-cache-${site.id}`}
-        >
-          {t('sites.cap_cache', { store: cacheStore })}
-        </span>
-      )}
-      {reactive && (
-        <span
-          className="rounded-sm bg-primary/15 px-2 py-1 font-mono text-xs font-medium text-primary"
-          data-testid={`site-cap-reactive-${site.id}`}
-        >
-          {t('sites.cap_reactive')}
-        </span>
-      )}
-    </span>
-  );
 }

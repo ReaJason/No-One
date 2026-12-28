@@ -632,7 +632,6 @@ func TestFrontendControlScaleConsistencyGuardrail(t *testing.T) {
 		{"segmented-control.tsx", []string{"size: 'sm'", "min-h-(--control-h-xs) px-2 text-2xs"}},
 		{"tabs.tsx", []string{"size: 'sm'", "min-h-(--control-h-xs) px-2 text-2xs"}},
 		{"button.tsx", []string{"size: 'sm'", "size = 'sm'"}},
-		{"toggle.tsx", []string{"size: 'sm'", "size = 'sm'"}},
 		{"input.tsx", []string{"size = 'sm'"}},
 		{"input-group.tsx", []string{"size = 'sm'"}},
 		{"native-select.tsx", []string{"size = 'sm'"}},

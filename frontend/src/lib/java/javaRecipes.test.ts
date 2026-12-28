@@ -8,18 +8,14 @@ import {
   buildReflectionCallTemplate,
   clearLegacyScriptedPluginsStorage,
   createEmptyScriptPluginParamDraft,
-  deleteScriptedPlugin,
   exportScriptedPluginsJson,
   formatRecipeDefaultParams,
   getRecipeById,
-  importScriptedPluginsJson,
   loadScriptedPlugins,
   normalizeScriptedPluginArgsSchema,
   parseScriptedPluginsImportJson,
   pluginArgsSchemaToDrafts,
-  saveScriptedPlugins,
   serializeScriptPluginParamDrafts,
-  upsertScriptedPlugin,
   type StorageLike,
 } from './javaRecipes.ts';
 
@@ -65,63 +61,59 @@ test('provides all 6 practical built-in Java recipes with unique IDs and runnabl
   assert.equal(formatRecipeDefaultParams(undefined), '');
 });
 
-test('persists, updates, and deletes scripted plugins in storage without losing schema fields', () => {
+test('loads and normalizes scripted plugins from legacy storage without losing schema fields', () => {
   const storage = createMemoryStorage();
   assert.deepEqual(loadScriptedPlugins(storage), []);
 
-  const created = upsertScriptedPlugin(
-    {
-      name: 'Env Dump',
-      description: 'Dump filtered environment keys',
-      source: 'return System.getenv(params.get("key"));',
-      method: 'run',
-      args_schema: [
-        {
-          key: 'key',
-          type: 'string',
-          label: 'Env Key',
-          default: 'PATH',
-          required: true,
-        },
-        {
-          key: '  ',
-          type: 'string',
-          label: 'Ignored Blank Key',
-        },
-      ],
-    },
-    storage
+  storage.setItem(
+    SCRIPTED_PLUGINS_STORAGE_KEY,
+    JSON.stringify([
+      {
+        id: 'script_env_dump_1',
+        name: 'Env Dump',
+        description: 'Dump filtered environment keys',
+        source: 'return System.getenv(params.get("key"));',
+        method: 'run',
+        created_at: '2026-01-01T00:00:00.000Z',
+        args_schema: [
+          {
+            key: 'key',
+            type: 'string',
+            label: 'Env Key',
+            default: 'PATH',
+            required: true,
+          },
+          {
+            key: '  ',
+            type: 'string',
+            label: 'Ignored Blank Key',
+          },
+        ],
+      },
+      {
+        id: 'script_env_dump_1',
+        name: 'Duplicate Should Be Skipped',
+        description: 'Duplicate',
+        source: 'return "dup";',
+        args_schema: [],
+      },
+      {
+        id: '',
+        name: 'Invalid Missing Id',
+        source: 'return "bad";',
+      },
+    ])
   );
-
-  assert.ok(created.id.startsWith('script_env_dump_'));
-  assert.equal(created.args_schema.length, 1);
-  assert.equal(created.args_schema[0].key, 'key');
-  assert.equal(created.args_schema[0].required, true);
-  assert.equal(created.args_schema[0].default, 'PATH');
 
   const loaded = loadScriptedPlugins(storage);
   assert.equal(loaded.length, 1);
-  assert.equal(loaded[0].id, created.id);
+  assert.equal(loaded[0].id, 'script_env_dump_1');
+  assert.equal(loaded[0].name, 'Env Dump');
   assert.equal(loaded[0].method, 'run');
-
-  const updated = upsertScriptedPlugin(
-    {
-      id: created.id,
-      name: 'Env Dump v2',
-      description: 'Updated description',
-      source: 'return String.valueOf(System.getenv());',
-      args_schema: [{ key: 'prefix', type: 'string', label: 'Prefix' }],
-    },
-    storage
-  );
-  assert.equal(updated.id, created.id);
-  assert.equal(updated.created_at, created.created_at);
-  assert.equal(loadScriptedPlugins(storage).length, 1);
-  assert.equal(loadScriptedPlugins(storage)[0].name, 'Env Dump v2');
-
-  const remaining = deleteScriptedPlugin(created.id, storage);
-  assert.equal(remaining.length, 0);
-  assert.deepEqual(loadScriptedPlugins(storage), []);
+  assert.equal(loaded[0].args_schema.length, 1);
+  assert.equal(loaded[0].args_schema[0].key, 'key');
+  assert.equal(loaded[0].args_schema[0].required, true);
+  assert.equal(loaded[0].args_schema[0].default, 'PATH');
 });
 
 test('recovers safely from corrupted storage payloads', () => {
@@ -133,53 +125,48 @@ test('recovers safely from corrupted storage payloads', () => {
   assert.deepEqual(loadScriptedPlugins(storage), []);
 });
 
-test('exports and imports scripted plugins JSON with deduplication and validation', () => {
+test('exports scripted plugins JSON envelope that round-trips through parseScriptedPluginsImportJson', () => {
   const storage = createMemoryStorage();
-  const p1 = upsertScriptedPlugin(
-    {
-      id: 'script_one',
-      name: 'Script One',
-      description: 'First',
-      source: 'return "1";',
-      args_schema: [{ key: 'a', type: 'number', label: 'A', default: '10' }],
-    },
-    storage
+  storage.setItem(
+    SCRIPTED_PLUGINS_STORAGE_KEY,
+    JSON.stringify([
+      {
+        id: 'script_one',
+        name: 'Script One',
+        description: 'First',
+        source: 'return "1";',
+        args_schema: [{ key: 'a', type: 'number', label: 'A', default: '10' }],
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'script_two',
+        name: 'Script Two',
+        description: 'Second',
+        source: 'return "2";',
+        args_schema: [],
+        created_at: '2026-01-02T00:00:00.000Z',
+      },
+    ])
   );
-  const p2 = upsertScriptedPlugin(
-    {
-      id: 'script_two',
-      name: 'Script Two',
-      description: 'Second',
-      source: 'return "2";',
-      args_schema: [],
-    },
-    storage
-  );
 
-  const exported = exportScriptedPluginsJson([p1, p2]);
-  const res = importScriptedPluginsJson(exported, [
-    { ...p1, name: 'Old Name' },
-    {
-      id: 'script_existing',
-      name: 'Existing',
-      description: '',
-      source: 'return "0";',
-      args_schema: [],
-      created_at: '2026-01-01T00:00:00.000Z',
-    },
-  ]);
+  const loaded = loadScriptedPlugins(storage);
+  assert.equal(loaded.length, 2);
 
-  assert.equal(res.error, undefined);
-  assert.equal(res.importedCount, 2);
-  assert.equal(res.plugins.length, 3);
-  assert.equal(res.plugins.find((p) => p.id === 'script_one')?.name, 'Script One');
+  const exported = exportScriptedPluginsJson(loaded);
+  const envelope = JSON.parse(exported) as {
+    schema_version: number;
+    kind: string;
+    plugins: unknown[];
+  };
+  assert.equal(envelope.schema_version, 1);
+  assert.equal(envelope.kind, 'noone.java_scripted_plugins');
+  assert.equal(envelope.plugins.length, 2);
 
-  saveScriptedPlugins(res.plugins, storage);
-  assert.equal(loadScriptedPlugins(storage).length, 3);
-
-  assert.equal(importScriptedPluginsJson('broken', []).error, 'invalid_json');
-  assert.equal(importScriptedPluginsJson('{}', []).error, 'invalid_format');
-  assert.equal(importScriptedPluginsJson('[{"id":""}]', []).error, 'no_valid_plugins');
+  const parsed = parseScriptedPluginsImportJson(exported);
+  assert.equal(parsed.error, undefined);
+  assert.equal(parsed.plugins.length, 2);
+  assert.equal(parsed.plugins.find((p) => p.id === 'script_one')?.name, 'Script One');
+  assert.equal(parsed.plugins.find((p) => p.id === 'script_two')?.name, 'Script Two');
 });
 
 test('normalizes scripted plugin arg definitions and deduplicates keys', () => {

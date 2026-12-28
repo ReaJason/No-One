@@ -100,11 +100,6 @@ export function deriveDotNetTargetEnvFromStatusAndDiag(
   };
 }
 
-export function isDotNetExecPanelId(raw: string | null | undefined): raw is DotNetExecPanelId {
-  if (!raw) return false;
-  return (DOTNET_EXEC_PANELS as readonly string[]).includes(raw);
-}
-
 export function normalizeDotNetExecPanel(raw?: string | null): {
   panel: DotNetExecPanelId;
   subAction?: DotNetExecInitialActionKind;
@@ -341,32 +336,6 @@ export function decodeHexBytes(hex: string): Uint8Array | null {
     out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
   }
   return out;
-}
-
-export function detectDroppedDotNetFileKind(
-  filename: string,
-  bytes: Uint8Array
-): 'assembly' | 'bundle' | 'source' {
-  const lower = filename.trim().toLowerCase();
-  if (lower.endsWith('.zip') || lower.endsWith('.nupkg')) {
-    return 'bundle';
-  }
-  if (lower.endsWith('.dll') || lower.endsWith('.exe')) {
-    return 'assembly';
-  }
-  if (bytes.length >= 2 && bytes[0] === 0x4d && bytes[1] === 0x5a) {
-    return 'assembly';
-  }
-  if (
-    bytes.length >= 4 &&
-    bytes[0] === 0x50 &&
-    bytes[1] === 0x4b &&
-    bytes[2] === 0x03 &&
-    bytes[3] === 0x04
-  ) {
-    return 'bundle';
-  }
-  return 'source';
 }
 
 export function parseDotNetIdList(raw: string, existing?: readonly string[]): string[] {

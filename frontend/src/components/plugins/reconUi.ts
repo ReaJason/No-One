@@ -2,18 +2,6 @@ import type { I18nKey } from '@/lib/i18n';
 import type { ReconBuildErrorCode } from '@/lib/recon';
 import type { ReconAction } from '@/types';
 
-export const RECON_ACTION_ORDER: readonly ReconAction[] = [
-  'dns_bulk',
-  'dns_query',
-  'tcp_probe',
-  'icmp_probe',
-  'udp_probe',
-  'smb_probe',
-  'netbios_probe',
-  'oxid_probe',
-  'ms17_probe',
-];
-
 export const RECON_ACTION_LABEL_KEY: Record<ReconAction, I18nKey> = {
   dns_bulk: 'plugins.recon_action_dns_bulk',
   dns_query: 'plugins.recon_action_dns_query',

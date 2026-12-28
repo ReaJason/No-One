@@ -131,11 +131,6 @@ export function computeHoverCardTop(
   return clamp(markY - cardHeight / 2, margin, maxTop);
 }
 
-export function easeOutCubic(t: number): number {
-  const clamped = clamp(t, 0, 1);
-  return 1 - Math.pow(1 - clamped, 3);
-}
-
 export function easeInOutCubic(t: number): number {
   const clamped = clamp(t, 0, 1);
   return clamped < 0.5 ? 4 * clamped * clamped * clamped : 1 - Math.pow(-2 * clamped + 2, 3) / 2;

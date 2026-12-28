@@ -13,9 +13,7 @@ import {
   decodeBase64Bytes,
   decodeHexBytes,
   deriveDotNetTargetEnvFromStatusAndDiag,
-  detectDroppedDotNetFileKind,
   inspectDotNetPEHeader,
-  isDotNetExecPanelId,
   mapDotNetHistoryEntryToRefill,
   parseDotNetExecParams,
   parseDotNetExecQueryParams,
@@ -87,11 +85,6 @@ function buildMinimalDotNetPE(options: {
 
 test('parses 5-panel dotnet_exec query params and legacy/history aliases', () => {
   assert.deepEqual(DOTNET_EXEC_PANELS, ['assembly', 'snippet', 'interop', 'bundle', 'native']);
-  for (const panel of DOTNET_EXEC_PANELS) {
-    assert.equal(isDotNetExecPanelId(panel), true);
-  }
-  assert.equal(isDotNetExecPanelId('invalid'), false);
-  assert.equal(isDotNetExecPanelId(null), false);
 
   assert.deepEqual(
     parseDotNetExecQueryParams('?tab=dotnet_exec&panel=snippet&action=compiler_status'),
@@ -154,24 +147,12 @@ test('inspects managed IL-only PE, mixed-mode PE, native PE, and invalid bytes',
   assert.equal(nonPe.errorReason, 'truncated');
 });
 
-test('encodes/decodes base64 and hex and detects dropped file kinds', () => {
+test('encodes/decodes base64 and hex', () => {
   const raw = new Uint8Array([0x4d, 0x5a, 0x90, 0x00]);
   const b64 = bytesToBase64(raw);
   assert.deepEqual(decodeBase64Bytes(b64), raw);
   assert.deepEqual(decodeHexBytes('0x4d5a9000'), raw);
   assert.equal(decodeHexBytes('zzzz'), null);
-
-  assert.equal(detectDroppedDotNetFileKind('Plugin.dll', new Uint8Array([0, 1])), 'assembly');
-  assert.equal(detectDroppedDotNetFileKind('Pkg.nupkg', new Uint8Array([0, 1])), 'bundle');
-  assert.equal(detectDroppedDotNetFileKind('mystery.bin', raw), 'assembly');
-  assert.equal(
-    detectDroppedDotNetFileKind('zip.bin', new Uint8Array([0x50, 0x4b, 0x03, 0x04])),
-    'bundle'
-  );
-  assert.equal(
-    detectDroppedDotNetFileKind('Program.cs', new TextEncoder().encode('return "ok";')),
-    'source'
-  );
 });
 
 test('builds parent specs and parses id lists and snippet params', () => {

@@ -605,10 +605,6 @@ export function localizedCategoryLabel(cat: SignatureCategory, locale: Locale): 
   return pickLocalizedText(locale, meta.label, meta.labelEn);
 }
 
-export function isHighAttentionCategory(cat: SignatureCategory): boolean {
-  return cat === 'av' || cat === 'tool' || cat === 'tunnel' || cat === 'remote';
-}
-
 export function isImportantSignatureCategory(cat: SignatureCategory): boolean {
   return cat !== 'system' && cat !== 'update' && cat !== 'desktop' && cat !== 'other';
 }

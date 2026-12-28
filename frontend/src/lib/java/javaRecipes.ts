@@ -732,17 +732,6 @@ export function clearLegacyScriptedPluginsStorage(storage?: StorageLike): void {
   }
 }
 
-export function createScriptedPluginId(name: string): string {
-  const slug = name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 24);
-  const rand = Math.random().toString(36).slice(2, 8);
-  return `script_${slug || 'plugin'}_${rand}`;
-}
-
 export function loadScriptedPlugins(storage?: StorageLike): JavaScriptedPlugin[] {
   const store = resolveStorage(storage);
   if (!store) return [];
@@ -763,52 +752,6 @@ export function loadScriptedPlugins(storage?: StorageLike): JavaScriptedPlugin[]
   } catch {
     return [];
   }
-}
-
-export function saveScriptedPlugins(
-  plugins: readonly JavaScriptedPlugin[],
-  storage?: StorageLike
-): void {
-  const store = resolveStorage(storage);
-  if (!store) return;
-  try {
-    store.setItem(SCRIPTED_PLUGINS_STORAGE_KEY, JSON.stringify(plugins));
-    if (!storage) {
-      notifyScriptedPluginsChanged();
-    }
-  } catch {
-    // ignore quota errors
-  }
-}
-
-export function upsertScriptedPlugin(
-  input: Omit<JavaScriptedPlugin, 'id' | 'created_at'> & { id?: string; created_at?: string },
-  storage?: StorageLike
-): JavaScriptedPlugin {
-  const existing = loadScriptedPlugins(storage);
-  const id = input.id?.trim() || createScriptedPluginId(input.name);
-  const prev = existing.find((item) => item.id === id);
-  const record: JavaScriptedPlugin = {
-    id,
-    name: input.name.trim(),
-    description: input.description.trim(),
-    source: input.source,
-    ...(input.method?.trim() ? { method: input.method.trim() } : {}),
-    args_schema: normalizeScriptedPluginArgsSchema(input.args_schema),
-    created_at: input.created_at?.trim() || prev?.created_at || new Date().toISOString(),
-  };
-  const next = prev
-    ? existing.map((item) => (item.id === id ? record : item))
-    : [record, ...existing];
-  saveScriptedPlugins(next, storage);
-  return record;
-}
-
-export function deleteScriptedPlugin(id: string, storage?: StorageLike): JavaScriptedPlugin[] {
-  const existing = loadScriptedPlugins(storage);
-  const next = existing.filter((item) => item.id !== id);
-  saveScriptedPlugins(next, storage);
-  return next;
 }
 
 export function exportScriptedPluginsJson(plugins: readonly JavaScriptedPlugin[]): string {
@@ -861,54 +804,6 @@ export function parseScriptedPluginsImportJson(rawJson: string): {
 
   return {
     plugins: Array.from(byId.values()),
-  };
-}
-
-export function importScriptedPluginsJson(
-  rawJson: string,
-  existing: readonly JavaScriptedPlugin[] = []
-): { plugins: JavaScriptedPlugin[]; importedCount: number; error?: string } {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawJson);
-  } catch {
-    return { plugins: [...existing], importedCount: 0, error: 'invalid_json' };
-  }
-
-  let list: unknown[] | null = null;
-  if (Array.isArray(parsed)) {
-    list = parsed;
-  } else if (
-    parsed &&
-    typeof parsed === 'object' &&
-    Array.isArray((parsed as Record<string, unknown>).plugins)
-  ) {
-    list = (parsed as Record<string, unknown>).plugins as unknown[];
-  }
-  if (!list) {
-    return { plugins: [...existing], importedCount: 0, error: 'invalid_format' };
-  }
-
-  const byId = new Map<string, JavaScriptedPlugin>();
-  for (const item of existing) {
-    byId.set(item.id, item);
-  }
-
-  let importedCount = 0;
-  for (const rawItem of list) {
-    const norm = normalizeScriptedPlugin(rawItem);
-    if (!norm) continue;
-    byId.set(norm.id, norm);
-    importedCount++;
-  }
-
-  if (importedCount === 0) {
-    return { plugins: [...existing], importedCount: 0, error: 'no_valid_plugins' };
-  }
-
-  return {
-    plugins: Array.from(byId.values()),
-    importedCount,
   };
 }
 

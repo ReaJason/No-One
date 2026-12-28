@@ -22,18 +22,6 @@ export function formatNumBytes(raw: unknown): string {
   return formatBytes(n);
 }
 
-export function formatUptimeMs(raw: unknown): string {
-  const ms = Number(raw);
-  if (!Number.isFinite(ms) || ms < 0) return '-';
-  const sec = Math.floor(ms / 1000);
-  if (sec < 60) return `${sec}s`;
-  const min = Math.floor(sec / 60);
-  const remSec = sec % 60;
-  if (min < 60) return `${min}m ${remSec}s`;
-  const hrs = Math.floor(min / 60);
-  return `${hrs}h ${min % 60}m`;
-}
-
 export function formatContextRef(
   cr: string | { context_path?: string; type?: string; [key: string]: unknown }
 ): string {

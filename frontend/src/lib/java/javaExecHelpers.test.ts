@@ -24,7 +24,6 @@ import {
   parseJavaExecQueryParams,
   parseJavaMajorRelease,
   resolveJavaExecInitialAction,
-  shouldStageSnippetInJar,
 } from './javaExecHelpers.ts';
 
 test('parses 3-view panel and legacy panel aliases and falls back to code', () => {
@@ -379,7 +378,6 @@ test('routes single-class artifacts to Bytecode and multi-class artifacts to JAR
     ],
   };
   assert.equal(canSendSnippetToBytecode(single), true);
-  assert.equal(shouldStageSnippetInJar(single), false);
 
   const multi = {
     artifactId: 'jeart_2',
@@ -395,7 +393,6 @@ test('routes single-class artifacts to Bytecode and multi-class artifacts to JAR
     ],
   };
   assert.equal(canSendSnippetToBytecode(multi), false);
-  assert.equal(shouldStageSnippetInJar(multi), true);
 });
 
 test('parses Java major release and derives target env from System Diagnostics with site.capabilities fallback', () => {

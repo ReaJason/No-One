@@ -482,13 +482,6 @@ export function canSendSnippetToBytecode(
   return artifact.classes.length === 1 && Boolean(artifact.singleClassBytesB64);
 }
 
-export function shouldStageSnippetInJar(
-  artifact: SnippetHandoffArtifact | null | undefined
-): boolean {
-  if (!artifact) return false;
-  return artifact.classes.length > 1;
-}
-
 export type JavaExecHistoryRefill =
   | {
       kind: 'code_source';

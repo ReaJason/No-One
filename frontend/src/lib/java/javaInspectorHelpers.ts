@@ -158,20 +158,6 @@ export interface CapabilitySummary {
   items: CapabilitySummaryItem[];
 }
 
-export function summarizeRuntimeCapabilities(
-  caps?: Partial<Record<string, boolean>> | null
-): CapabilitySummary {
-  const source: Partial<Record<string, boolean>> = caps ?? {};
-  const items: CapabilitySummaryItem[] = JAVA_INSPECTOR_CAPABILITY_DEFS.map((def) => {
-    const rawValue = source[def.key] === true;
-    const inverted = def.inverted === true;
-    const ok = inverted ? !rawValue : rawValue;
-    return { key: def.key, rawValue, ok, inverted };
-  });
-  const ready = items.filter((item) => item.ok).length;
-  return { ready, total: items.length, items };
-}
-
 export type ObjectRootGroupKey =
   | 'web_contexts'
   | 'mounted_jars'

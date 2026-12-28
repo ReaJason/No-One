@@ -3,7 +3,6 @@ export type EndpointValidationError = '' | 'protocol' | 'invalid' | 'credentials
 const SUPPORTED_ENDPOINT_PROTOCOL_RE = /^(https?|wss?):\/\//i;
 const EMPTY_AUTHORITY_RE = /^(https?|wss?):\/\/\//i;
 const EMBEDDED_USERINFO_RE = /^(?:https?|wss?):\/\/[^/?#]*@/i;
-const TLS_ENDPOINT_PROTOCOL_RE = /^(https|wss):\/\//i;
 
 export function validateEndpointUrl(raw: string): EndpointValidationError {
   const trimmed = raw.trim();
@@ -27,8 +26,4 @@ export function validateEndpointUrl(raw: string): EndpointValidationError {
   } catch {
     return 'invalid';
   }
-}
-
-export function isTlsEndpointUrl(raw: string): boolean {
-  return TLS_ENDPOINT_PROTOCOL_RE.test(raw.trim());
 }
