@@ -91,9 +91,9 @@ build-linux *args:
 update-keygen:
     go run ./scripts/tools/packaging update-keygen
 
-# 运行全套快速护栏检查（Go/前端/E2E 格式检查 + Shell 语法检查 + 脚本单测 + Go 单测 + 矩阵分组隔离单测 + 前端单测 + 全模块 go vet + golangci-lint + oxlint + E2E 类型检查 + i18n 检查 + 前端类型检查与构建）
+# 运行全套快速护栏检查（Go/前端/E2E 格式检查 + Shell 与工作流静态检查 + 脚本单测 + Go 单测 + 矩阵分组隔离单测 + 前端单测 + 全模块 go vet + golangci-lint + oxlint + E2E 类型检查 + i18n 检查 + 前端类型检查与构建）
 [group('check')]
-check: fmt-check frontend-fmt-check e2e-fmt-check shell-check script-test test check-integration-matrix frontend-test vet lint frontend-lint e2e-lint e2e-typecheck check-i18n frontend-build
+check: fmt-check frontend-fmt-check e2e-fmt-check shell-check workflow-lint script-test test check-integration-matrix frontend-test vet lint frontend-lint e2e-lint e2e-typecheck check-i18n frontend-build
 
 # 运行完整本地检查（快速护栏检查 + Go 竞态检测）
 [group('check')]
@@ -151,10 +151,60 @@ fmt *args:
         CGO_ENABLED=0 "$bin" fmt "$@"
     fi
 
-# 检查 Shell 脚本语法（bash -n）
+[private]
+_shellcheck-bin:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin="$(command -v shellcheck || true)"
+    if [ -z "$bin" ] && [ -x "${HOME}/.local/bin/shellcheck" ]; then
+        bin="${HOME}/.local/bin/shellcheck"
+    fi
+    if [ -z "$bin" ]; then
+        echo "未找到 shellcheck，请先安装（CI 固定版本 v0.10.0）：" >&2
+        echo "  macOS: brew install shellcheck" >&2
+        echo "  Linux: sudo apt-get install -y shellcheck（或下载 https://github.com/koalaman/shellcheck/releases/tag/v0.10.0）" >&2
+        exit 1
+    fi
+    printf '%s\n' "$bin"
+
+[private]
+_actionlint-bin:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin="$(command -v actionlint || true)"
+    if [ -z "$bin" ] && command -v go >/dev/null 2>&1 && [ -x "$(go env GOPATH)/bin/actionlint" ]; then
+        bin="$(go env GOPATH)/bin/actionlint"
+    fi
+    if [ -z "$bin" ] && [ -x "${HOME}/.local/bin/actionlint" ]; then
+        bin="${HOME}/.local/bin/actionlint"
+    fi
+    if [ -z "$bin" ]; then
+        echo "未找到 actionlint，请先安装（CI 固定版本 v1.7.7）：" >&2
+        echo "  go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7" >&2
+        exit 1
+    fi
+    printf '%s\n' "$bin"
+
+# 检查全部 Shell 脚本语法与静态规则（bash -n + shellcheck）
 [group('check')]
 shell-check:
-    for f in scripts/*.sh scripts/lib/*.sh .githooks/pre-commit; do bash -n "$f"; done
+    #!/usr/bin/env bash
+    set -euo pipefail
+    sc_bin="$("{{just_executable()}}" --justfile "{{justfile()}}" --quiet _shellcheck-bin)"
+    scripts=(scripts/*.sh scripts/lib/*.sh .githooks/pre-commit lab/certs/gen-certs.sh)
+    for f in "${scripts[@]}"; do
+        bash -n "$f"
+    done
+    "$sc_bin" -x "${scripts[@]}"
+
+# 检查全部 GitHub Actions 工作流（actionlint + shellcheck）
+[group('check')]
+workflow-lint:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    sc_bin="$("{{just_executable()}}" --justfile "{{justfile()}}" --quiet _shellcheck-bin)"
+    al_bin="$("{{just_executable()}}" --justfile "{{justfile()}}" --quiet _actionlint-bin)"
+    PATH="$(dirname "$sc_bin"):$PATH" "$al_bin" .github/workflows/*.yml
 
 # 检查前端代码格式（oxfmt）
 [group('check')]

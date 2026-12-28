@@ -222,17 +222,15 @@ validate_release_version() {
       echo "Invalid CalVer release version: '$version' (dirty or git-describe suffix is not allowed)" >&2
       return 1
     fi
-    local old_ifs="$IFS"
     local id
-    IFS='.'
-    for id in $pre; do
+    local -a pre_ids=()
+    IFS='.' read -r -a pre_ids <<< "$pre"
+    for id in "${pre_ids[@]}"; do
       if [[ "$id" =~ $re_digits && "$id" =~ $re_leading_zero ]]; then
-        IFS="$old_ifs"
         echo "Invalid CalVer release version: '$version' (numeric prerelease identifier '$id' must not have leading zeros)" >&2
         return 1
       fi
     done
-    IFS="$old_ifs"
   fi
 
   if [[ ! "$core" =~ $re_core ]]; then

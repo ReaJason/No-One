@@ -38,10 +38,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/noone-channels-XXXXXX")"
-cleanup() {
-  rm -rf "$WORK_DIR"
-}
-trap cleanup EXIT
+trap 'rm -rf "$WORK_DIR"' EXIT
 
 if [[ -z "$OUT_DIR" ]]; then
   OUT_DIR="$WORK_DIR/manifests"

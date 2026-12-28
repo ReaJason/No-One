@@ -403,9 +403,11 @@ done
 # 4. Record deterministic SHA-256 manifest of all connector, bridge, native helper & plugin sources for guardrail verification
 LC_ALL=C find connectors plugins native javagen-cli/src/main/java/com/noone/javagen/bridge -type f \( -name '*.java' -o -name '*.cs' -o -name '*.csproj' -o -name '*.ashx' -o -name '*.php' -o -name '*.js' -o -name '*.asp' -o -name '*.py' -o -name '*.sh' -o -name '*.c' -o -name '*.h' \) \
   ! -path '*/bin/*' ! -path '*/obj/*' | LC_ALL=C sort | xargs shasum -a 256 > "$dist_dir/sources.sha256"
-LC_ALL=C find "$dist_dir/mux" -type f | LC_ALL=C sort | xargs shasum -a 256 >> "$dist_dir/sources.sha256"
-LC_ALL=C find "$dist_dir/priv" -type f | LC_ALL=C sort | xargs shasum -a 256 >> "$dist_dir/sources.sha256"
-LC_ALL=C find "$dist_dir/codeexec" -type f | LC_ALL=C sort | xargs shasum -a 256 >> "$dist_dir/sources.sha256"
-LC_ALL=C find "$dist_dir/native_helper" -type f | LC_ALL=C sort | xargs shasum -a 256 >> "$dist_dir/sources.sha256"
+{
+  LC_ALL=C find "$dist_dir/mux" -type f | LC_ALL=C sort | xargs shasum -a 256
+  LC_ALL=C find "$dist_dir/priv" -type f | LC_ALL=C sort | xargs shasum -a 256
+  LC_ALL=C find "$dist_dir/codeexec" -type f | LC_ALL=C sort | xargs shasum -a 256
+  LC_ALL=C find "$dist_dir/native_helper" -type f | LC_ALL=C sort | xargs shasum -a 256
+} >> "$dist_dir/sources.sha256"
 
 echo "Built connectors & multi-variant plugins into $dist_dir/"

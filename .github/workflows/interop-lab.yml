@@ -173,7 +173,9 @@ jobs:
           java-version: '8'
 
       - name: Record JDK8_HOME
-        run: echo "JDK8_HOME=${{ steps.jdk8.outputs.path }}" >> "$GITHUB_ENV"
+        env:
+          JDK8_PATH: ${{ steps.jdk8.outputs.path }}
+        run: echo "JDK8_HOME=${JDK8_PATH}" >> "$GITHUB_ENV"
 
       - name: Setup JDK 17 (modern JVM verification)
         id: jdk17
@@ -183,7 +185,9 @@ jobs:
           java-version: '17'
 
       - name: Record MODERN_JAVA
-        run: echo "MODERN_JAVA=${{ steps.jdk17.outputs.path }}/bin/java" >> "$GITHUB_ENV"
+        env:
+          JDK17_PATH: ${{ steps.jdk17.outputs.path }}
+        run: echo "MODERN_JAVA=${JDK17_PATH}/bin/java" >> "$GITHUB_ENV"
 
       - uses: actions/setup-dotnet@v6
         with:
@@ -483,7 +487,9 @@ jobs:
 
       - name: Install Playwright browser (${{ matrix.project }})
         timeout-minutes: 15
-        run: pnpm --dir e2e exec playwright install --with-deps ${{ matrix.project }}
+        env:
+          PLAYWRIGHT_PROJECT: ${{ matrix.project }}
+        run: pnpm --dir e2e exec playwright install --with-deps "$PLAYWRIGHT_PROJECT"
 
       - name: Start 4-runtime Docker lab
         timeout-minutes: 10
@@ -495,9 +501,10 @@ jobs:
         timeout-minutes: 20
         env:
           NOONE_REQUIRE_LAB: '1'
+          PLAYWRIGHT_PROJECT: ${{ matrix.project }}
         run: |
           pnpm --dir e2e exec playwright test \
-            --project=${{ matrix.project }} \
+            --project="$PLAYWRIGHT_PROJECT" \
             --retries=1 \
             tests/mvp.spec.ts \
             tests/javagen.spec.ts
@@ -584,7 +591,8 @@ jobs:
           NOONE_SPRING_MATRIX_CONCURRENCY: '3'
           NOONE_EXTENDED_MATRIX_CONCURRENCY: '3'
           NOONE_SPRING_MATRIX_MAVEN_REPO: 'https://maven-central.storage-download.googleapis.com/maven2'
-        run: go test -v -count=1 -timeout 45m ./tests/integration -run '^${{ matrix.test }}$'
+          MATRIX_TEST: ${{ matrix.test }}
+        run: go test -v -count=1 -timeout 45m ./tests/integration -run "^${MATRIX_TEST}$"
 
   node-container-matrix:
     name: nodejs matrix (${{ matrix.suite }})
@@ -611,7 +619,8 @@ jobs:
         timeout-minutes: 35
         env:
           NOONE_CONTAINER_MATRIX: '1'
-        run: go test -v -count=1 -timeout 35m ./tests/integration -run '^${{ matrix.test }}$'
+          MATRIX_TEST: ${{ matrix.test }}
+        run: go test -v -count=1 -timeout 35m ./tests/integration -run "^${MATRIX_TEST}$"
 
   dotnet-container-matrix:
     name: dotnet matrix (${{ matrix.suite }})
@@ -657,7 +666,8 @@ jobs:
         timeout-minutes: 60
         env:
           NOONE_CONTAINER_MATRIX: '1'
-        run: go test -v -count=1 -timeout 60m ./tests/integration -run '^${{ matrix.test }}$'
+          MATRIX_TEST: ${{ matrix.test }}
+        run: go test -v -count=1 -timeout 60m ./tests/integration -run "^${MATRIX_TEST}$"
 
   php-container-matrix:
     name: php matrix (${{ matrix.suite }})
@@ -690,7 +700,8 @@ jobs:
         timeout-minutes: 45
         env:
           NOONE_CONTAINER_MATRIX: '1'
-        run: go test -v -count=1 -timeout 45m ./tests/integration -run '^${{ matrix.test }}$'
+          MATRIX_TEST: ${{ matrix.test }}
+        run: go test -v -count=1 -timeout 45m ./tests/integration -run "^${MATRIX_TEST}$"
 
   interop-lab-gate:
     name: interop-lab-gate

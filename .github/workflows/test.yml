@@ -105,6 +105,51 @@ jobs:
           CGO_ENABLED=0 go test -count=1 ./internal/guardrails/...
           python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
 
+  shell-and-workflow-lint:
+    name: shell & workflow lint
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install pinned shellcheck and actionlint
+        env:
+          SHELLCHECK_VERSION: v0.10.0
+          SHELLCHECK_SHA256: 6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87
+          ACTIONLINT_VERSION: 1.7.7
+          ACTIONLINT_SHA256: 023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757
+        run: |
+          set -euo pipefail
+          lint_bin="$RUNNER_TEMP/lint-bin"
+          mkdir -p "$lint_bin"
+
+          sc_archive="$RUNNER_TEMP/shellcheck.tar.xz"
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz" -o "$sc_archive"
+          printf '%s  %s\n' "$SHELLCHECK_SHA256" "$sc_archive" | sha256sum -c -
+          tar -xJf "$sc_archive" -C "$lint_bin" --strip-components=1 "shellcheck-${SHELLCHECK_VERSION}/shellcheck"
+
+          al_archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -o "$al_archive"
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$al_archive" | sha256sum -c -
+          tar -xzf "$al_archive" -C "$lint_bin" actionlint
+
+          echo "$lint_bin" >> "$GITHUB_PATH"
+
+      - name: Lint shell scripts and GitHub Actions workflows
+        run: |
+          set -euo pipefail
+          shellcheck --version
+          actionlint -version
+          for f in scripts/*.sh scripts/lib/*.sh .githooks/pre-commit lab/certs/gen-certs.sh; do
+            bash -n "$f"
+          done
+          shellcheck -x scripts/*.sh scripts/lib/*.sh .githooks/pre-commit lab/certs/gen-certs.sh
+          actionlint .github/workflows/*.yml
+
   javagen-stage:
     name: stage javagen payload
     needs: changes
@@ -307,11 +352,6 @@ jobs:
           print(out.strip())
           PY
 
-      - name: Shell script syntax check
-        if: runner.os == 'Linux' && matrix.part == ''
-        shell: bash
-        run: bash -n scripts/*.sh scripts/lib/*.sh
-
       - name: Python script unit tests
         if: runner.os == 'Linux' && matrix.part == ''
         shell: bash
@@ -381,7 +421,8 @@ jobs:
           NOONE_JAVAGEN_DIR: ${{ (runner.os == 'Linux' || runner.os == 'Windows') && format('{0}/build/javagen', github.workspace) || '' }}
         run: |
           if [ -n "${NOONE_JAVAGEN_DIR:-}" ] && command -v cygpath >/dev/null 2>&1; then
-            export NOONE_JAVAGEN_DIR="$(cygpath -w "$PWD/build/javagen")"
+            NOONE_JAVAGEN_DIR="$(cygpath -w "$PWD/build/javagen")"
+            export NOONE_JAVAGEN_DIR
           fi
           CGO_ENABLED=0 go test -timeout 15m ./cmd/... ./internal/...
 
@@ -760,14 +801,18 @@ jobs:
 
       - name: Install Playwright browser (${{ matrix.project }})
         timeout-minutes: 15
-        run: pnpm --dir e2e exec playwright install --with-deps ${{ matrix.project }}
+        env:
+          PLAYWRIGHT_PROJECT: ${{ matrix.project }}
+        run: pnpm --dir e2e exec playwright install --with-deps "$PLAYWRIGHT_PROJECT"
 
       - name: Run headless Playwright specs
         timeout-minutes: 20
+        env:
+          PLAYWRIGHT_PROJECT: ${{ matrix.project }}
         run: |
           pnpm --dir e2e exec playwright test \
             --config playwright.headless.config.ts \
-            --project=${{ matrix.project }} \
+            --project="$PLAYWRIGHT_PROJECT" \
             --retries=1 \
             tests/accessibility.spec.ts \
             tests/cached-replay.spec.ts \
@@ -900,7 +945,7 @@ jobs:
         run: |
           set -euo pipefail
           count=0
-          while IFS=: read -r file line decl; do
+          while IFS=: read -r file _ decl; do
             pkg="./$(dirname "$file")"
             fn="$(printf '%s\n' "$decl" | sed -E 's/^func (Fuzz[A-Za-z0-9_]+)\(.*/\1/')"
             echo "==> Fuzzing ${pkg} ${fn} (fuzztime=15s)"
@@ -919,6 +964,7 @@ jobs:
     needs:
       - changes
       - docs-guardrails
+      - shell-and-workflow-lint
       - javagen-stage
       - go
       - frontend-and-e2e-build
@@ -936,6 +982,7 @@ jobs:
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           DOCS_GUARDRAILS_RESULT: ${{ needs.docs-guardrails.result }}
+          SHELL_AND_WORKFLOW_LINT_RESULT: ${{ needs.shell-and-workflow-lint.result }}
           JAVAGEN_STAGE_RESULT: ${{ needs.javagen-stage.result }}
           GO_RESULT: ${{ needs.go.result }}
           FRONTEND_AND_E2E_BUILD_RESULT: ${{ needs.frontend-and-e2e-build.result }}
@@ -966,6 +1013,7 @@ jobs:
           }
 
           check_job "docs-guardrails" "$DOCS_GUARDRAILS_RESULT"
+          check_job "shell-and-workflow-lint" "$SHELL_AND_WORKFLOW_LINT_RESULT"
           check_job "javagen-stage" "$JAVAGEN_STAGE_RESULT"
           check_job "go" "$GO_RESULT"
           check_job "frontend-and-e2e-build" "$FRONTEND_AND_E2E_BUILD_RESULT"

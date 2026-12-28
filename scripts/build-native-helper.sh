@@ -30,7 +30,7 @@ fi
 # 2. Windows (x86_64 + x86) via host MinGW-w64 or Docker alpine:3.20 fallback, plus Linux static musl ELF (x86_64 + aarch64)
 mingw_flags=(
   -std=c11 -Os -s -Wall -Wextra -Werror
-  -Wl,--nxcompat,--dynamicbase -Wl,--no-insert-timestamp
+  '-Wl,--nxcompat,--dynamicbase' '-Wl,--no-insert-timestamp'
   -frandom-seed=rt-helper-v1
 )
 build_linux_helper() {
@@ -78,9 +78,9 @@ fi
 (
   cd "$out_dir"
   if command -v shasum >/dev/null 2>&1; then
-    LC_ALL=C ls -1 noone-native-helper-* | LC_ALL=C sort | xargs shasum -a 256 > SHA256SUMS
+    printf '%s\n' noone-native-helper-* | LC_ALL=C sort | xargs shasum -a 256 > SHA256SUMS
   else
-    LC_ALL=C ls -1 noone-native-helper-* | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
+    printf '%s\n' noone-native-helper-* | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
   fi
 )
 

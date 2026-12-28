@@ -99,7 +99,7 @@ dump_xorg_logs() {
 }
 
 cleanup() {
-  local status=$?
+  local status="${1:-$?}"
   trap - EXIT
   if [[ -n "$xorg_pid" ]]; then
     if [[ "$xorg_sudo" == 1 ]]; then
@@ -130,7 +130,7 @@ cleanup() {
   rm -rf "$work_dir"
   exit "$status"
 }
-trap cleanup EXIT
+trap 'cleanup $?' EXIT
 
 xorg_args=(
   ":$display_num"
@@ -142,11 +142,14 @@ xorg_args=(
   -nolisten tcp
 )
 if [[ "$xorg_sudo" == 1 ]]; then
-  sudo -n Xorg "${xorg_args[@]}" >"$work_dir/xorg.stdout" 2>&1 &
+  exec 3>"$work_dir/xorg.stdout"
+  sudo -n Xorg "${xorg_args[@]}" >&3 2>&1 &
+  xorg_pid=$!
+  exec 3>&-
 else
   Xorg "${xorg_args[@]}" >"$work_dir/xorg.stdout" 2>&1 &
+  xorg_pid=$!
 fi
-xorg_pid=$!
 
 ready=0
 for _ in $(seq 1 200); do
@@ -180,4 +183,4 @@ export DESKTOP_SCREENSHOT_XRANDR_OUTPUT="$output_name"
 
 status=0
 "$@" || status=$?
-exit "$status"
+cleanup "$status"

@@ -405,8 +405,9 @@ verify_jre_modules() {
     return 1
   fi
   local mod
-  local IFS=','
-  for mod in $expected_csv; do
+  local -a expected_mods=()
+  IFS=',' read -r -a expected_mods <<< "$expected_csv"
+  for mod in "${expected_mods[@]}"; do
     case " $modules_line " in
       *" $mod "*) ;;
       *)

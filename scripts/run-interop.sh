@@ -137,13 +137,15 @@ mkdir -p "$work_dir/test-plugins" "$work_dir/testdata" "$work_dir/java-harness" 
   "$work_dir/java-v1" "$work_dir/java-v2" "$work_dir/java-fault" \
   "$work_dir/java-target" "$work_dir/java-screenshot-logs"
 fixture_pid=""
-pids=""
+pids=()
 cleanup_interop() {
   local pid
-  for pid in $pids; do
-    kill "$pid" >/dev/null 2>&1 || true
-    wait "$pid" >/dev/null 2>&1 || true
-  done
+  if [[ ${#pids[@]} -gt 0 ]]; then
+    for pid in "${pids[@]}"; do
+      kill "$pid" >/dev/null 2>&1 || true
+      wait "$pid" >/dev/null 2>&1 || true
+    done
+  fi
   rm -rf "$work_dir"
 }
 trap cleanup_interop EXIT
@@ -174,7 +176,7 @@ done
 "${GO_BIN:-go}" build -o "$work_dir/net-fixture" ./tests/interop/netfixturecmd
 "$work_dir/net-fixture" -config "$work_dir/net_fixture.json" >"$work_dir/net-fixture.log" 2>&1 &
 fixture_pid=$!
-pids="$fixture_pid"
+pids=("$fixture_pid")
 for _ in $(seq 1 100); do
   if [[ -s "$work_dir/net_fixture.json" ]]; then
     break
@@ -304,8 +306,7 @@ wait_for_desktop_ready() {
   local pid="$2"
   local log_file="$3"
   local label="$4"
-  local attempt
-  for attempt in $(seq 1 300); do
+  for _ in $(seq 1 300); do
     if [[ -s "$ready_file" ]]; then
       return 0
     fi
@@ -351,7 +352,7 @@ start_desktop_target() {
   fi
   "${command[@]}" >"$log_file" 2>&1 &
   pid=$!
-  pids="$pids $pid"
+  pids+=("$pid")
   wait_for_desktop_ready "$ready_file" "$pid" "$log_file" "$label"
 }
 
@@ -392,7 +393,7 @@ if [[ "$desktop_target_compiled" == "1" && -n "$base_java" && -x "$base_java" ]]
   desktop_graphical_ready="$work_dir/desktop-graphical.ready"
   desktop_graphical_header_ready="$work_dir/desktop-graphical-header.ready"
   desktop_graphical_cookie_ready="$work_dir/desktop-graphical-cookie.ready"
-  desktop_pids=""
+  desktop_pids=()
 
   start_desktop_target "$base_java" "headless" "$desktop_headless_ready" \
     "$work_dir/java-screenshot-logs/headless.log" "headless" \
@@ -440,7 +441,7 @@ if [[ "$desktop_target_compiled" == "1" && -n "$base_java" && -x "$base_java" ]]
       "$desktop_connector_class" "$desktop_plugin_class" "$desktop_psk_hex" \
       "cookie" "base64url" "nnep_desktop_frame" "application/json"
   fi
-  desktop_pids="$pids"
+  desktop_pids=("${pids[@]}")
 
   export DESKTOP_SCREENSHOT_JAVA_PSK_HEX="$desktop_psk_hex"
   export DESKTOP_SCREENSHOT_JAVA_HEADLESS_READY="$desktop_headless_ready"
@@ -465,12 +466,14 @@ if [[ "$desktop_target_compiled" == "1" && -n "$base_java" && -x "$base_java" ]]
     unset DESKTOP_SCREENSHOT_JAVA_COOKIE_READY 2>/dev/null || true
   fi
   go_interop_test -run '^TestDesktopScreenshotJavaInterop$'
-  for pid in $desktop_pids; do
-    if [[ "$pid" != "$fixture_pid" ]]; then
-      kill "$pid" >/dev/null 2>&1 || true
-      wait "$pid" >/dev/null 2>&1 || true
-    fi
-  done
+  if [[ ${#desktop_pids[@]} -gt 0 ]]; then
+    for pid in "${desktop_pids[@]}"; do
+      if [[ "$pid" != "$fixture_pid" ]]; then
+        kill "$pid" >/dev/null 2>&1 || true
+        wait "$pid" >/dev/null 2>&1 || true
+      fi
+    done
+  fi
 else
   echo 'Java desktop screenshot target not compiled; skipped target interop.' >&2
 fi

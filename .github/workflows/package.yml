@@ -242,7 +242,7 @@ jobs:
         run: |
           set -euo pipefail
           base_args=(
-            --arch arm64,amd64
+            --arch 'arm64,amd64'
             --version "$VERSION"
             --sign "$SIGN_IDENTITY"
             --skip-zip
@@ -744,7 +744,7 @@ jobs:
         run: |
           set -euo pipefail
           base_args=(
-            --arch amd64,arm64
+            --arch 'amd64,arm64'
             --version "$VERSION"
           )
           if [ "$INCLUDE_JAVAGEN" != "true" ]; then

@@ -6,6 +6,7 @@ cd "$repo_root"
 
 go_files=()
 sh_files=()
+workflow_files=()
 run_frontend_fmt=0
 run_e2e_fmt=0
 run_script_tests=0
@@ -36,6 +37,9 @@ while IFS= read -r -d '' path; do
             if [[ "$first_line" =~ $shebang_re ]]; then
                 sh_files+=("$path")
             fi
+            ;;
+        .github/workflows/*.yml|.github/workflows/*.yaml)
+            workflow_files+=("$path")
             ;;
     esac
 
@@ -87,11 +91,60 @@ if [ "${#go_files[@]}" -gt 0 ]; then
     fi
 fi
 
+find_shellcheck() {
+    local bin=""
+    bin="$(command -v shellcheck || true)"
+    if [ -z "$bin" ] && [ -x "${HOME}/.local/bin/shellcheck" ]; then
+        bin="${HOME}/.local/bin/shellcheck"
+    fi
+    if [ -z "$bin" ]; then
+        echo "pre-commit: shellcheck not found in PATH; install shellcheck (CI pinned v0.10.0) before committing shell/workflow changes." >&2
+        echo "Install hint: brew install shellcheck (macOS) or sudo apt-get install -y shellcheck (Linux)" >&2
+        return 1
+    fi
+    printf '%s\n' "$bin"
+}
+
+find_actionlint() {
+    local bin=""
+    bin="$(command -v actionlint || true)"
+    if [ -z "$bin" ] && command -v go >/dev/null 2>&1 && [ -x "$(go env GOPATH)/bin/actionlint" ]; then
+        bin="$(go env GOPATH)/bin/actionlint"
+    fi
+    if [ -z "$bin" ] && [ -x "${HOME}/.local/bin/actionlint" ]; then
+        bin="${HOME}/.local/bin/actionlint"
+    fi
+    if [ -z "$bin" ]; then
+        echo "pre-commit: actionlint not found in PATH; install actionlint (CI pinned v1.7.7) before committing workflow changes." >&2
+        echo "Install hint: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7" >&2
+        return 1
+    fi
+    printf '%s\n' "$bin"
+}
+
 if [ "${#sh_files[@]}" -gt 0 ]; then
+    shellcheck_bin="$(find_shellcheck)"
     for sh_file in "${sh_files[@]}"; do
         if ! git show ":$sh_file" | bash -n; then
             echo "pre-commit: shell syntax check failed for staged file: $sh_file" >&2
             echo "Fix and re-check with: bash -n \"$sh_file\" (or just shell-check)" >&2
+            exit 1
+        fi
+        if ! git show ":$sh_file" | "$shellcheck_bin" -x -; then
+            echo "pre-commit: shellcheck failed for staged file: $sh_file" >&2
+            echo "Fix and re-check with: shellcheck -x \"$sh_file\" (or just shell-check)" >&2
+            exit 1
+        fi
+    done
+fi
+
+if [ "${#workflow_files[@]}" -gt 0 ]; then
+    shellcheck_bin="$(find_shellcheck)"
+    actionlint_bin="$(find_actionlint)"
+    for wf_file in "${workflow_files[@]}"; do
+        if ! git show ":$wf_file" | PATH="$(dirname "$shellcheck_bin"):$PATH" "$actionlint_bin" -; then
+            echo "pre-commit: actionlint failed for staged workflow file: $wf_file" >&2
+            echo "Fix and re-check with: actionlint \"$wf_file\" (or just workflow-lint)" >&2
             exit 1
         fi
     done

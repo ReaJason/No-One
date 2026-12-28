@@ -72,10 +72,37 @@ jobs:
           set -euo pipefail
           go run ./scripts/tools/packaging update-validate-key
 
-      - name: Preflight shell syntax and release guardrails
+      - name: Install pinned shellcheck and actionlint
+        env:
+          SHELLCHECK_VERSION: v0.10.0
+          SHELLCHECK_SHA256: 6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87
+          ACTIONLINT_VERSION: 1.7.7
+          ACTIONLINT_SHA256: 023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757
         run: |
           set -euo pipefail
-          bash -n scripts/*.sh scripts/lib/*.sh
+          lint_bin="$RUNNER_TEMP/lint-bin"
+          mkdir -p "$lint_bin"
+
+          sc_archive="$RUNNER_TEMP/shellcheck.tar.xz"
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz" -o "$sc_archive"
+          printf '%s  %s\n' "$SHELLCHECK_SHA256" "$sc_archive" | sha256sum -c -
+          tar -xJf "$sc_archive" -C "$lint_bin" --strip-components=1 "shellcheck-${SHELLCHECK_VERSION}/shellcheck"
+
+          al_archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -o "$al_archive"
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$al_archive" | sha256sum -c -
+          tar -xzf "$al_archive" -C "$lint_bin" actionlint
+
+          echo "$lint_bin" >> "$GITHUB_PATH"
+
+      - name: Preflight shell/workflow lint and release guardrails
+        run: |
+          set -euo pipefail
+          for f in scripts/*.sh scripts/lib/*.sh .githooks/pre-commit lab/certs/gen-certs.sh; do
+            bash -n "$f"
+          done
+          shellcheck -x scripts/*.sh scripts/lib/*.sh .githooks/pre-commit lab/certs/gen-certs.sh
+          actionlint .github/workflows/*.yml
           if [ -f internal/assets/dist/native_helper/SHA256SUMS.sig ]; then
             export NOONE_REQUIRE_SIGNED_HELPER=1
           fi
@@ -235,16 +262,44 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mono-devel php-cli
 
+      - name: Install pinned shellcheck and actionlint for inline core regression
+        if: steps.ci_gate.outputs.needs_inline == 'true'
+        env:
+          SHELLCHECK_VERSION: v0.10.0
+          SHELLCHECK_SHA256: 6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87
+          ACTIONLINT_VERSION: 1.7.7
+          ACTIONLINT_SHA256: 023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757
+        run: |
+          set -euo pipefail
+          lint_bin="$RUNNER_TEMP/lint-bin"
+          mkdir -p "$lint_bin"
+
+          sc_archive="$RUNNER_TEMP/shellcheck.tar.xz"
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz" -o "$sc_archive"
+          printf '%s  %s\n' "$SHELLCHECK_SHA256" "$sc_archive" | sha256sum -c -
+          tar -xJf "$sc_archive" -C "$lint_bin" --strip-components=1 "shellcheck-${SHELLCHECK_VERSION}/shellcheck"
+
+          al_archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -o "$al_archive"
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$al_archive" | sha256sum -c -
+          tar -xzf "$al_archive" -C "$lint_bin" actionlint
+
+          echo "$lint_bin" >> "$GITHUB_PATH"
+
       - name: Run inline core regression (Go + Frontend + 5-runtime interop)
         if: steps.ci_gate.outputs.needs_inline == 'true'
         run: |
           set -euo pipefail
-          out="$(gofmt -l $(git ls-files '*.go'))"
+          out="$(git ls-files -z '*.go' | xargs -0 gofmt -l)"
           if [ -n "$out" ]; then
             echo "::error::Unformatted Go files: $out"
             exit 1
           fi
-          bash -n scripts/*.sh scripts/lib/*.sh
+          for f in scripts/*.sh scripts/lib/*.sh .githooks/pre-commit lab/certs/gen-certs.sh; do
+            bash -n "$f"
+          done
+          shellcheck -x scripts/*.sh scripts/lib/*.sh .githooks/pre-commit lab/certs/gen-certs.sh
+          actionlint .github/workflows/*.yml
           CGO_ENABLED=0 go vet ./...
           CGO_ENABLED=0 go test -timeout 15m ./cmd/... ./internal/... ./scripts/tools/...
           pnpm --dir frontend install --frozen-lockfile
@@ -394,10 +449,10 @@ jobs:
           fi
 
           : > pr-shas.txt
-          for pr in $(grep -oE '/pull/[0-9]+' generated-notes.md | cut -d/ -f3 | sort -u); do
+          while IFS= read -r pr; do
             gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr}" --jq '.merge_commit_sha // empty' >> pr-shas.txt 2>/dev/null || true
             gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr}/commits" --jq '.[].sha' >> pr-shas.txt 2>/dev/null || true
-          done
+          done < <((grep -oE '/pull/[0-9]+' generated-notes.md || true) | cut -d/ -f3 | sort -u)
 
           macos_ok=false
           if [ "$MACOS_SIGNED" = "true" ] && [ "$MACOS_NOTARIZED" = "true" ]; then
