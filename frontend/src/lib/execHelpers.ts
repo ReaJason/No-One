@@ -156,3 +156,28 @@ export function formatParamsForEditor(raw: unknown): string {
   if (entries.length === 0) return '';
   return entries.map(([k, v]) => `${k}=${asString(v)}`).join('\n');
 }
+
+export function isHexLike(raw: string): boolean {
+  const clean = raw.replace(/^0x/i, '').replace(/\s+/g, '');
+  return clean.length > 0 && clean.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(clean);
+}
+
+export interface InlinePayloadFields {
+  payload_path: string | undefined;
+  payload_hex: string | undefined;
+  payload_b64: string | undefined;
+}
+
+export function buildInlinePayloadRequest(
+  payloadPath: string,
+  payloadRaw: string
+): InlinePayloadFields {
+  const path = payloadPath.trim();
+  const raw = payloadRaw.trim();
+  if (path) {
+    return { payload_path: path, payload_hex: undefined, payload_b64: undefined };
+  }
+  return isHexLike(raw)
+    ? { payload_path: undefined, payload_hex: raw, payload_b64: undefined }
+    : { payload_path: undefined, payload_hex: undefined, payload_b64: raw };
+}
