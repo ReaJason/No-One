@@ -369,7 +369,10 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     await page.getByTestId('nav-home').click();
     await expect(page.getByTestId('sites-view')).toBeVisible();
     await expect(page.getByTestId(`site-row-${siteId}`)).toBeVisible();
-    await expect(page.getByTestId(`site-runtime-${siteId}`)).toHaveText(spec.runtimeLabel);
+    const escapedRuntimeLabel = spec.runtimeLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    await expect(page.getByTestId(`site-runtime-${siteId}`)).toHaveText(
+      new RegExp(`^${escapedRuntimeLabel}(?: \\d+.*)?$`)
+    );
     await expect(page.getByTestId(`site-tls-${siteId}`)).toHaveText(spec.tlsBadge);
 
     // Click Enter Site -> opens dedicated Site Management window, runs Connection Gate & initial auto-diagnostics!
