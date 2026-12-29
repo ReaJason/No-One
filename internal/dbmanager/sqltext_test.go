@@ -162,3 +162,292 @@ func TestCheckSQLFileAccessAllowedRoots(t *testing.T) {
 		})
 	}
 }
+
+func TestSQLLexemeScannerSharedBehavior(t *testing.T) {
+	type wantTok struct {
+		kind  sqlTokenKind
+		text  string
+		upper string
+	}
+
+	cases := []struct {
+		name           string
+		family         string
+		sql            string
+		wantStmts      []string
+		wantTokens     []wantTok
+		skipTokenCheck bool
+	}{
+		{
+			name:           "dash_line_comment_preserves_newline_for_oracle_slash",
+			family:         FamilyOracle,
+			sql:            "BEGIN NULL; END; -- trailing comment;\n/\nSELECT 1 FROM DUAL;",
+			wantStmts:      []string{"BEGIN NULL; END; -- trailing comment;", "SELECT 1 FROM DUAL"},
+			skipTokenCheck: true,
+		},
+		{
+			name:           "dash_line_comment_preserves_newline_for_sqlserver_go",
+			family:         FamilySQLServer,
+			sql:            "SELECT 1 -- comment before GO\nGO\nSELECT 2",
+			wantStmts:      []string{"SELECT 1 -- comment before GO", "SELECT 2"},
+			skipTokenCheck: true,
+		},
+		{
+			name:           "mysql_hash_comment_preserves_newline_for_delimiter",
+			family:         FamilyMySQL,
+			sql:            "# comment with ; ignored\nDELIMITER //\nSELECT 1;//\nDELIMITER ;\nSELECT 2;",
+			wantStmts:      []string{"SELECT 1;", "SELECT 2"},
+			skipTokenCheck: true,
+		},
+		{
+			name:      "mysql_hash_comment_tokenized_as_skipped",
+			family:    FamilyMySQL,
+			sql:       "SELECT 1 # trailing hash comment\n+ 2",
+			wantStmts: []string{"SELECT 1 # trailing hash comment\n+ 2"},
+			wantTokens: []wantTok{
+				{kind: tokWord, text: "SELECT", upper: "SELECT"},
+				{kind: tokPunct, text: "1"},
+				{kind: tokPunct, text: "+"},
+				{kind: tokPunct, text: "2"},
+			},
+		},
+		{
+			name:      "non_mysql_hash_is_punctuation",
+			family:    FamilyPostgreSQL,
+			sql:       "SELECT a # b;",
+			wantStmts: []string{"SELECT a # b"},
+			wantTokens: []wantTok{
+				{kind: tokWord, text: "SELECT", upper: "SELECT"},
+				{kind: tokWord, text: "a", upper: "A"},
+				{kind: tokPunct, text: "#"},
+				{kind: tokWord, text: "b", upper: "B"},
+				{kind: tokPunct, text: ";"},
+			},
+		},
+		{
+			name:      "nested_postgres_block_comment_with_semicolons",
+			family:    FamilyPostgreSQL,
+			sql:       "/* outer /* inner ; */ still comment */ SELECT 1; SELECT 2;",
+			wantStmts: []string{"/* outer /* inner ; */ still comment */ SELECT 1", "SELECT 2"},
+			wantTokens: []wantTok{
+				{kind: tokWord, text: "SELECT", upper: "SELECT"},
+				{kind: tokPunct, text: "1"},
+				{kind: tokPunct, text: ";"},
+				{kind: tokWord, text: "SELECT", upper: "SELECT"},
+				{kind: tokPunct, text: "2"},
+				{kind: tokPunct, text: ";"},
+			},
+		},
+		{
+			name:           "multiline_block_comment_does_not_reset_at_line_start",
+			family:         FamilySQLServer,
+			sql:            "SELECT 1 /* line1\nGO\n*/ GO\nSELECT 2",
+			wantStmts:      []string{"SELECT 1 /* line1\nGO\n*/ GO\nSELECT 2"},
+			skipTokenCheck: true,
+		},
+		{
+			name:      "mysql_executable_comments_emit_token_and_skip_in_split",
+			family:    FamilyMySQL,
+			sql:       "SELECT 1 /*!50000 + 2; */ /*M!100000 + 3 */ /*m! + 4 */ /* regular */; SELECT 5;",
+			wantStmts: []string{"SELECT 1 /*!50000 + 2; */ /*M!100000 + 3 */ /*m! + 4 */ /* regular */", "SELECT 5"},
+			wantTokens: []wantTok{
+				{kind: tokWord, text: "SELECT", upper: "SELECT"},
+				{kind: tokPunct, text: "1"},
+				{kind: tokExecutableComment, text: "/*!50000 + 2; */"},
+				{kind: tokExecutableComment, text: "/*M!100000 + 3 */"},
+				{kind: tokExecutableComment, text: "/*m! + 4 */"},
+				{kind: tokPunct, text: ";"},
+				{kind: tokWord, text: "SELECT", upper: "SELECT"},
+				{kind: tokPunct, text: "5"},
+				{kind: tokPunct, text: ";"},
+			},
+		},
+		{
+			name:      "non_mysql_bang_comment_is_regular_block_comment",
+			family:    FamilyPostgreSQL,
+			sql:       "SELECT /*!50000 1 */ 2;",
+			wantStmts: []string{"SELECT /*!50000 1 */ 2"},
+			wantTokens: []wantTok{
+				{kind: tokWord, text: "SELECT", upper: "SELECT"},
+				{kind: tokPunct, text: "2"},
+				{kind: tokPunct, text: ";"},
+			},
+		},
+		{
+			name:      "single_quoted_strings_with_doubled_and_mysql_backslash_escapes",
+			family:    FamilyMySQL,
+			sql:       `SELECT 'it''s;ok', 'a\'b;c';`,
+			wantStmts: []string{`SELECT 'it''s;ok', 'a\'b;c'`},
+			wantTokens: []wantTok{
+				{kind: tokWord, text: "SELECT", upper: "SELECT"},
+				{kind: tokString, text: `'it''s;ok'`},
+				{kind: tokPunct, text: ","},
+				{kind: tokString, text: `'a\'b;c'`},
+				{kind: tokPunct, text: ";"},
+			},
+		},
+		{
+			name:      "double_quoted_and_backtick_identifiers_with_escapes",
+			family:    FamilySQLite,
+			sql:       "SELECT \"col\"\"1;x\", `col``2;y` FROM tbl;",
+			wantStmts: []string{"SELECT \"col\"\"1;x\", `col``2;y` FROM tbl"},
+			wantTokens: []wantTok{
+				{kind: tokWord, text: "SELECT", upper: "SELECT"},
+				{kind: tokIdent, text: `"col""1;x"`, upper: `"COL""1;X"`},
+				{kind: tokPunct, text: ","},
+				{kind: tokIdent, text: "`col``2;y`", upper: "`COL``2;Y`"},
+				{kind: tokWord, text: "FROM", upper: "FROM"},
+				{kind: tokWord, text: "tbl", upper: "TBL"},
+				{kind: tokPunct, text: ";"},
+			},
+		},
+		{
+			name:      "sqlserver_bracket_identifiers_with_escapes",
+			family:    FamilySQLServer,
+			sql:       "SELECT [a]]b;c] FROM [dbo].[my table];",
+			wantStmts: []string{"SELECT [a]]b;c] FROM [dbo].[my table]"},
+			wantTokens: []wantTok{
+				{kind: tokWord, text: "SELECT", upper: "SELECT"},
+				{kind: tokIdent, text: "[a]]b;c]", upper: "[A]]B;C]"},
+				{kind: tokWord, text: "FROM", upper: "FROM"},
+				{kind: tokIdent, text: "[dbo]", upper: "[DBO]"},
+				{kind: tokPunct, text: "."},
+				{kind: tokIdent, text: "[my table]", upper: "[MY TABLE]"},
+				{kind: tokPunct, text: ";"},
+			},
+		},
+		{
+			name:      "postgres_dollar_quoted_strings_and_non_tag_dollar_params",
+			family:    FamilyPostgreSQL,
+			sql:       "SELECT $tag$semi;colon$tag$, $$raw;str$$, $1;",
+			wantStmts: []string{"SELECT $tag$semi;colon$tag$, $$raw;str$$, $1"},
+			wantTokens: []wantTok{
+				{kind: tokWord, text: "SELECT", upper: "SELECT"},
+				{kind: tokString, text: "$tag$semi;colon$tag$"},
+				{kind: tokPunct, text: ","},
+				{kind: tokString, text: "$$raw;str$$"},
+				{kind: tokPunct, text: ","},
+				{kind: tokPunct, text: "$"},
+				{kind: tokPunct, text: "1"},
+				{kind: tokPunct, text: ";"},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stmts, err := SplitStatements(tc.family, tc.sql)
+			if err != nil {
+				t.Fatalf("SplitStatements(%s, %q): %v", tc.family, tc.sql, err)
+			}
+			if len(stmts) != len(tc.wantStmts) {
+				t.Fatalf("SplitStatements len = %d, want %d: %+v", len(stmts), len(tc.wantStmts), stmts)
+			}
+			for i, want := range tc.wantStmts {
+				if stmts[i].Text != want {
+					t.Errorf("stmt[%d] = %q, want %q", i, stmts[i].Text, want)
+				}
+			}
+
+			if tc.skipTokenCheck {
+				return
+			}
+			tokens, err := tokenizeSQL(tc.family, tc.sql)
+			if err != nil {
+				t.Fatalf("tokenizeSQL(%s, %q): %v", tc.family, tc.sql, err)
+			}
+			if len(tokens) != len(tc.wantTokens) {
+				t.Fatalf("tokenizeSQL len = %d, want %d: %+v", len(tokens), len(tc.wantTokens), tokens)
+			}
+			for i, want := range tc.wantTokens {
+				got := tokens[i]
+				if got.kind != want.kind || got.text != want.text || got.upper != want.upper {
+					t.Errorf("token[%d] = {kind:%v text:%q upper:%q}, want {kind:%v text:%q upper:%q}",
+						i, got.kind, got.text, got.upper, want.kind, want.text, want.upper)
+				}
+			}
+		})
+	}
+}
+
+func TestSQLLexemeScannerUnterminatedErrors(t *testing.T) {
+	cases := []struct {
+		name    string
+		family  string
+		sql     string
+		wantMsg string
+	}{
+		{
+			name:    "block_comment",
+			family:  FamilySQLite,
+			sql:     "SELECT /* unterminated",
+			wantMsg: "unterminated block comment",
+		},
+		{
+			name:    "nested_postgres_block_comment",
+			family:  FamilyPostgreSQL,
+			sql:     "SELECT /* outer /* inner */",
+			wantMsg: "unterminated block comment",
+		},
+		{
+			name:    "single_quoted_string",
+			family:  FamilyMySQL,
+			sql:     `SELECT 'escaped\'`,
+			wantMsg: "unterminated single-quoted string",
+		},
+		{
+			name:    "double_quoted_identifier",
+			family:  FamilyPostgreSQL,
+			sql:     `SELECT "unterminated`,
+			wantMsg: `unterminated " quoted identifier`,
+		},
+		{
+			name:    "backtick_quoted_identifier",
+			family:  FamilyMySQL,
+			sql:     "SELECT `unterminated",
+			wantMsg: "unterminated ` quoted identifier",
+		},
+		{
+			name:    "sqlserver_bracket_identifier",
+			family:  FamilySQLServer,
+			sql:     "SELECT [unterminated",
+			wantMsg: "unterminated bracket identifier",
+		},
+		{
+			name:    "postgres_dollar_quoted_string_tagged",
+			family:  FamilyPostgreSQL,
+			sql:     "SELECT $tag$unterminated",
+			wantMsg: "unterminated dollar-quoted string $tag$",
+		},
+		{
+			name:    "postgres_dollar_quoted_string_empty_tag",
+			family:  FamilyPostgreSQL,
+			sql:     "SELECT $$unterminated",
+			wantMsg: "unterminated dollar-quoted string $$",
+		},
+	}
+
+	assertSyntaxError := func(t *testing.T, fnName string, err error, wantMsg string) {
+		t.Helper()
+		dbErr, ok := errors.AsType[*Error](err)
+		if !ok {
+			t.Fatalf("%s error = %v, want *Error with code %s", fnName, err, CodeSQLSyntaxError)
+		}
+		if dbErr.Code != CodeSQLSyntaxError {
+			t.Errorf("%s error code = %s, want %s", fnName, dbErr.Code, CodeSQLSyntaxError)
+		}
+		if dbErr.Message != wantMsg {
+			t.Errorf("%s error message = %q, want %q", fnName, dbErr.Message, wantMsg)
+		}
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, splitErr := SplitStatements(tc.family, tc.sql)
+			assertSyntaxError(t, "SplitStatements", splitErr, tc.wantMsg)
+
+			_, tokErr := tokenizeSQL(tc.family, tc.sql)
+			assertSyntaxError(t, "tokenizeSQL", tokErr, tc.wantMsg)
+		})
+	}
+}

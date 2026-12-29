@@ -4,7 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -186,7 +186,7 @@ func EncodePTYOpenMetadata(req PTYOpenRequest) ([]byte, error) {
 	for k := range norm.Env {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 
 	appendStr16 := func(dst []byte, s string) ([]byte, error) {
 		if len(s) > 0xFFFF {

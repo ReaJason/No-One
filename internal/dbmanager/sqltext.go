@@ -30,7 +30,28 @@ const (
 	tokIdent
 	tokPunct
 	tokExecutableComment
+	tokComment
 )
+
+type sqlDialectFlags struct {
+	allowBackslashEscape    bool
+	allowHashComment        bool
+	allowNestedBlockComment bool
+	allowDollarQuote        bool
+	allowBracketIdent       bool
+	allowMySQLExecComment   bool
+}
+
+func newSQLDialectFlags(family string) sqlDialectFlags {
+	return sqlDialectFlags{
+		allowBackslashEscape:    family == FamilyMySQL,
+		allowHashComment:        family == FamilyMySQL,
+		allowNestedBlockComment: family == FamilyPostgreSQL,
+		allowDollarQuote:        family == FamilyPostgreSQL,
+		allowBracketIdent:       family == FamilySQLServer,
+		allowMySQLExecComment:   family == FamilyMySQL,
+	}
+}
 
 type sqlToken struct {
 	kind  sqlTokenKind
@@ -108,11 +129,7 @@ func SplitStatements(family, src string) ([]SQLStatement, error) {
 	}
 
 	delimiter := ";"
-	allowBackslashEscape := family == FamilyMySQL
-	allowHashComment := family == FamilyMySQL
-	allowNestedBlockComment := family == FamilyPostgreSQL
-	allowDollarQuote := family == FamilyPostgreSQL
-	allowBracketIdent := family == FamilySQLServer
+	flags := newSQLDialectFlags(family)
 	allowOracleSlash := family == FamilyOracle
 	allowSQLServerGO := family == FamilySQLServer
 	allowTriggerBeginEnd := family == FamilySQLite || family == "" || family == EngineGeneric
@@ -215,129 +232,13 @@ func SplitStatements(family, src string) ([]SQLStatement, error) {
 			atLineStart = false
 		}
 
-		// Line comment: --
-		if c == '-' && i+1 < n && src[i+1] == '-' {
-			i += 2
-			for i < n && src[i] != '\n' {
-				i++
-			}
-			continue
+		next, _, matched, err := scanSQLLexeme(src, i, flags)
+		if err != nil {
+			return nil, err
 		}
-
-		// MySQL line comment: #
-		if allowHashComment && c == '#' {
-			i++
-			for i < n && src[i] != '\n' {
-				i++
-			}
+		if matched {
+			i = next
 			continue
-		}
-
-		// Block comment: /* ... */ (with optional nesting for PostgreSQL)
-		if c == '/' && i+1 < n && src[i+1] == '*' {
-			depth := 1
-			i += 2
-			for i < n && depth > 0 {
-				if allowNestedBlockComment && src[i] == '/' && i+1 < n && src[i+1] == '*' {
-					depth++
-					i += 2
-					continue
-				}
-				if src[i] == '*' && i+1 < n && src[i+1] == '/' {
-					depth--
-					i += 2
-					continue
-				}
-				i++
-			}
-			if depth != 0 {
-				return nil, NewError(CodeSQLSyntaxError, "unterminated block comment")
-			}
-			continue
-		}
-
-		// Single-quoted string literal
-		if c == '\'' {
-			i++
-			closed := false
-			for i < n {
-				if allowBackslashEscape && src[i] == '\\' && i+1 < n {
-					i += 2
-					continue
-				}
-				if src[i] == '\'' {
-					if i+1 < n && src[i+1] == '\'' {
-						i += 2
-						continue
-					}
-					i++
-					closed = true
-					break
-				}
-				i++
-			}
-			if !closed {
-				return nil, NewError(CodeSQLSyntaxError, "unterminated single-quoted string")
-			}
-			continue
-		}
-
-		// Double-quoted or backtick identifier
-		if c == '"' || c == '`' {
-			quote := c
-			i++
-			closed := false
-			for i < n {
-				if src[i] == quote {
-					if i+1 < n && src[i+1] == quote {
-						i += 2
-						continue
-					}
-					i++
-					closed = true
-					break
-				}
-				i++
-			}
-			if !closed {
-				return nil, NewError(CodeSQLSyntaxError, fmt.Sprintf("unterminated %c quoted identifier", quote))
-			}
-			continue
-		}
-
-		// SQL Server [bracket] identifier
-		if allowBracketIdent && c == '[' {
-			i++
-			closed := false
-			for i < n {
-				if src[i] == ']' {
-					if i+1 < n && src[i+1] == ']' {
-						i += 2
-						continue
-					}
-					i++
-					closed = true
-					break
-				}
-				i++
-			}
-			if !closed {
-				return nil, NewError(CodeSQLSyntaxError, "unterminated bracket identifier")
-			}
-			continue
-		}
-
-		// PostgreSQL dollar-quoted string $tag$...$tag$
-		if allowDollarQuote && c == '$' {
-			if tag, tagLen, ok := parseDollarTag(src[i:]); ok {
-				i += tagLen
-				endIdx := strings.Index(src[i:], tag)
-				if endIdx < 0 {
-					return nil, NewError(CodeSQLSyntaxError, "unterminated dollar-quoted string "+tag)
-				}
-				i += endIdx + len(tag)
-				continue
-			}
 		}
 
 		// Current statement delimiter
@@ -725,12 +626,148 @@ func hasMeaningfulCode(family, src string) bool {
 	return err == nil && len(tokens) > 0
 }
 
+func scanSQLLexeme(src string, start int, flags sqlDialectFlags) (next int, kind sqlTokenKind, matched bool, err error) {
+	n := len(src)
+	if start >= n {
+		return start, tokComment, false, nil
+	}
+	c := src[start]
+
+	// Line comment: --
+	if c == '-' && start+1 < n && src[start+1] == '-' {
+		i := start + 2
+		for i < n && src[i] != '\n' {
+			i++
+		}
+		return i, tokComment, true, nil
+	}
+
+	// MySQL line comment: #
+	if flags.allowHashComment && c == '#' {
+		i := start + 1
+		for i < n && src[i] != '\n' {
+			i++
+		}
+		return i, tokComment, true, nil
+	}
+
+	// Block comment: /* ... */ (with optional nesting for PostgreSQL)
+	if c == '/' && start+1 < n && src[start+1] == '*' {
+		isMySQLExecComment := flags.allowMySQLExecComment && ((start+2 < n && src[start+2] == '!') ||
+			(start+3 < n && (src[start+2] == 'M' || src[start+2] == 'm') && src[start+3] == '!'))
+		depth := 1
+		i := start + 2
+		for i < n && depth > 0 {
+			if flags.allowNestedBlockComment && src[i] == '/' && i+1 < n && src[i+1] == '*' {
+				depth++
+				i += 2
+				continue
+			}
+			if src[i] == '*' && i+1 < n && src[i+1] == '/' {
+				depth--
+				i += 2
+				continue
+			}
+			i++
+		}
+		if depth != 0 {
+			return 0, tokComment, false, NewError(CodeSQLSyntaxError, "unterminated block comment")
+		}
+		if isMySQLExecComment {
+			return i, tokExecutableComment, true, nil
+		}
+		return i, tokComment, true, nil
+	}
+
+	// Single-quoted string literal
+	if c == '\'' {
+		i := start + 1
+		closed := false
+		for i < n {
+			if flags.allowBackslashEscape && src[i] == '\\' && i+1 < n {
+				i += 2
+				continue
+			}
+			if src[i] == '\'' {
+				if i+1 < n && src[i+1] == '\'' {
+					i += 2
+					continue
+				}
+				i++
+				closed = true
+				break
+			}
+			i++
+		}
+		if !closed {
+			return 0, tokComment, false, NewError(CodeSQLSyntaxError, "unterminated single-quoted string")
+		}
+		return i, tokString, true, nil
+	}
+
+	// Double-quoted or backtick identifier
+	if c == '"' || c == '`' {
+		quote := c
+		i := start + 1
+		closed := false
+		for i < n {
+			if src[i] == quote {
+				if i+1 < n && src[i+1] == quote {
+					i += 2
+					continue
+				}
+				i++
+				closed = true
+				break
+			}
+			i++
+		}
+		if !closed {
+			return 0, tokComment, false, NewError(CodeSQLSyntaxError, fmt.Sprintf("unterminated %c quoted identifier", quote))
+		}
+		return i, tokIdent, true, nil
+	}
+
+	// SQL Server [bracket] identifier
+	if flags.allowBracketIdent && c == '[' {
+		i := start + 1
+		closed := false
+		for i < n {
+			if src[i] == ']' {
+				if i+1 < n && src[i+1] == ']' {
+					i += 2
+					continue
+				}
+				i++
+				closed = true
+				break
+			}
+			i++
+		}
+		if !closed {
+			return 0, tokComment, false, NewError(CodeSQLSyntaxError, "unterminated bracket identifier")
+		}
+		return i, tokIdent, true, nil
+	}
+
+	// PostgreSQL dollar-quoted string $tag$...$tag$
+	if flags.allowDollarQuote && c == '$' {
+		if tag, tagLen, ok := parseDollarTag(src[start:]); ok {
+			i := start + tagLen
+			endIdx := strings.Index(src[i:], tag)
+			if endIdx < 0 {
+				return 0, tokComment, false, NewError(CodeSQLSyntaxError, "unterminated dollar-quoted string "+tag)
+			}
+			i += endIdx + len(tag)
+			return i, tokString, true, nil
+		}
+	}
+
+	return start, tokComment, false, nil
+}
+
 func tokenizeSQL(family, src string) ([]sqlToken, error) {
-	allowBackslashEscape := family == FamilyMySQL
-	allowHashComment := family == FamilyMySQL
-	allowNestedBlockComment := family == FamilyPostgreSQL
-	allowDollarQuote := family == FamilyPostgreSQL
-	allowBracketIdent := family == FamilySQLServer
+	flags := newSQLDialectFlags(family)
 
 	var out []sqlToken
 	n := len(src)
@@ -740,132 +777,20 @@ func tokenizeSQL(family, src string) ([]sqlToken, error) {
 			i++
 			continue
 		}
-		if c == '-' && i+1 < n && src[i+1] == '-' {
-			i += 2
-			for i < n && src[i] != '\n' {
-				i++
-			}
-			continue
+		next, kind, matched, err := scanSQLLexeme(src, i, flags)
+		if err != nil {
+			return nil, err
 		}
-		if allowHashComment && c == '#' {
-			i++
-			for i < n && src[i] != '\n' {
-				i++
+		if matched {
+			switch kind {
+			case tokString, tokExecutableComment:
+				out = append(out, sqlToken{kind: kind, text: src[i:next], start: i, end: next})
+			case tokIdent:
+				txt := src[i:next]
+				out = append(out, sqlToken{kind: kind, text: txt, upper: strings.ToUpper(txt), start: i, end: next})
 			}
+			i = next
 			continue
-		}
-		if c == '/' && i+1 < n && src[i+1] == '*' {
-			start := i
-			isMySQLExecComment := family == FamilyMySQL && ((i+2 < n && src[i+2] == '!') ||
-				(i+3 < n && (src[i+2] == 'M' || src[i+2] == 'm') && src[i+3] == '!'))
-			depth := 1
-			i += 2
-			for i < n && depth > 0 {
-				if allowNestedBlockComment && src[i] == '/' && i+1 < n && src[i+1] == '*' {
-					depth++
-					i += 2
-					continue
-				}
-				if src[i] == '*' && i+1 < n && src[i+1] == '/' {
-					depth--
-					i += 2
-					continue
-				}
-				i++
-			}
-			if depth != 0 {
-				return nil, NewError(CodeSQLSyntaxError, "unterminated block comment")
-			}
-			if isMySQLExecComment {
-				out = append(out, sqlToken{kind: tokExecutableComment, text: src[start:i], start: start, end: i})
-			}
-			continue
-		}
-		if c == '\'' {
-			start := i
-			i++
-			closed := false
-			for i < n {
-				if allowBackslashEscape && src[i] == '\\' && i+1 < n {
-					i += 2
-					continue
-				}
-				if src[i] == '\'' {
-					if i+1 < n && src[i+1] == '\'' {
-						i += 2
-						continue
-					}
-					i++
-					closed = true
-					break
-				}
-				i++
-			}
-			if !closed {
-				return nil, NewError(CodeSQLSyntaxError, "unterminated single-quoted string")
-			}
-			out = append(out, sqlToken{kind: tokString, text: src[start:i], start: start, end: i})
-			continue
-		}
-		if c == '"' || c == '`' {
-			start := i
-			quote := c
-			i++
-			closed := false
-			for i < n {
-				if src[i] == quote {
-					if i+1 < n && src[i+1] == quote {
-						i += 2
-						continue
-					}
-					i++
-					closed = true
-					break
-				}
-				i++
-			}
-			if !closed {
-				return nil, NewError(CodeSQLSyntaxError, "unterminated quoted identifier")
-			}
-			txt := src[start:i]
-			out = append(out, sqlToken{kind: tokIdent, text: txt, upper: strings.ToUpper(txt), start: start, end: i})
-			continue
-		}
-		if allowBracketIdent && c == '[' {
-			start := i
-			i++
-			closed := false
-			for i < n {
-				if src[i] == ']' {
-					if i+1 < n && src[i+1] == ']' {
-						i += 2
-						continue
-					}
-					i++
-					closed = true
-					break
-				}
-				i++
-			}
-			if !closed {
-				return nil, NewError(CodeSQLSyntaxError, "unterminated bracket identifier")
-			}
-			txt := src[start:i]
-			out = append(out, sqlToken{kind: tokIdent, text: txt, upper: strings.ToUpper(txt), start: start, end: i})
-			continue
-		}
-		if allowDollarQuote && c == '$' {
-			if tag, tagLen, ok := parseDollarTag(src[i:]); ok {
-				start := i
-				i += tagLen
-				endIdx := strings.Index(src[i:], tag)
-				if endIdx < 0 {
-					return nil, NewError(CodeSQLSyntaxError, "unterminated dollar-quoted string "+tag)
-				}
-				i += endIdx + len(tag)
-				out = append(out, sqlToken{kind: tokString, text: src[start:i], start: start, end: i})
-				continue
-			}
 		}
 		if isIdentStart(c) {
 			start := i

@@ -1,6 +1,7 @@
 package javagen
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -8,7 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -348,7 +349,9 @@ func firstMatchingJavaGlob(patterns []string) (string, bool) {
 		if err != nil || len(matches) == 0 {
 			continue
 		}
-		sort.Sort(sort.Reverse(sort.StringSlice(matches)))
+		slices.SortFunc(matches, func(a, b string) int {
+			return cmp.Compare(b, a)
+		})
 		for _, match := range matches {
 			if isRegularFile(match) {
 				return filepath.Clean(match), true

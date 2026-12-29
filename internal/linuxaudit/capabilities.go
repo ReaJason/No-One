@@ -3,7 +3,7 @@ package linuxaudit
 import (
 	"fmt"
 	"math/big"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -357,7 +357,7 @@ func AnalyzeCapabilities(raw *RawCapabilitiesPayload) (*CapabilitiesAnalysis, []
 	for capName := range highRiskSet {
 		res.HighRiskCaps = append(res.HighRiskCaps, capName)
 	}
-	sort.Strings(res.HighRiskCaps)
+	slices.Sort(res.HighRiskCaps)
 
 	if (res.UID != nil && *res.UID == 0) || (res.EUID != nil && *res.EUID == 0) {
 		sev := RiskHigh

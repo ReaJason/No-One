@@ -2,9 +2,9 @@ package linuxaudit
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"slices"
-	"sort"
 	"strings"
 
 	"noone/internal/pluginclient"
@@ -92,15 +92,12 @@ func AnalyzePayload(rawJSON []byte, fallbackDurationMS int64) (*AuditReport, err
 	report.CloudIMDS = imdsAnalysis
 	allFindings = append(allFindings, imdsFindings...)
 
-	sort.SliceStable(allFindings, func(i, j int) bool {
-		ri, rj := severityRank(allFindings[i].Severity), severityRank(allFindings[j].Severity)
-		if ri != rj {
-			return ri > rj
-		}
-		if allFindings[i].Category != allFindings[j].Category {
-			return allFindings[i].Category < allFindings[j].Category
-		}
-		return allFindings[i].ID < allFindings[j].ID
+	slices.SortStableFunc(allFindings, func(a, b Finding) int {
+		return cmp.Or(
+			cmp.Compare(severityRank(b.Severity), severityRank(a.Severity)),
+			cmp.Compare(a.Category, b.Category),
+			cmp.Compare(a.ID, b.ID),
+		)
 	})
 	report.Findings = allFindings
 
@@ -159,7 +156,7 @@ func AnalyzePayload(rawJSON []byte, fallbackDurationMS int64) (*AuditReport, err
 	for v := range vectorSet {
 		summary.EscapeVectors = append(summary.EscapeVectors, v)
 	}
-	sort.Strings(summary.EscapeVectors)
+	slices.Sort(summary.EscapeVectors)
 
 	report.Summary = summary
 	return report, nil

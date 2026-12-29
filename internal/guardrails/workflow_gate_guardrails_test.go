@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -361,7 +361,7 @@ func TestWorkflowGateScriptsBehavior(t *testing.T) {
 				for k := range vals {
 					keys = append(keys, k)
 				}
-				sort.Strings(keys)
+				slices.Sort(keys)
 				env := append([]string(nil), os.Environ()...)
 				for _, k := range keys {
 					env = append(env, fmt.Sprintf("%s=%s", k, vals[k]))
@@ -647,4 +647,448 @@ func extractStepRunScript(jobLines []string) string {
 		}
 	}
 	return strings.Join(scriptLines, "\n")
+}
+
+func TestReleaseWorkflowSecretScoping(t *testing.T) {
+	root := repoRoot(t)
+
+	packageRaw, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "package.yml"))
+	if err != nil {
+		t.Fatalf("read package.yml: %v", err)
+	}
+	releaseRaw, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatalf("read release.yml: %v", err)
+	}
+
+	declaredSecrets := extractWorkflowCallSecrets(string(packageRaw))
+	if len(declaredSecrets) != 10 {
+		t.Fatalf("expected 10 signing secrets declared in package.yml, got %d (%v)", len(declaredSecrets), declaredSecrets)
+	}
+
+	releaseContent := string(releaseRaw)
+	pkgLines := extractYAMLJobLines(releaseContent, "package")
+	if len(pkgLines) == 0 {
+		t.Fatal("release.yml: package job not found")
+	}
+
+	usesInherit, passedSecrets := extractJobSecretsMap(pkgLines)
+	if usesInherit {
+		t.Fatal("release.yml: package job must not use `secrets: inherit`; forward only the signing secrets declared in package.yml")
+	}
+
+	declaredSet := make(map[string]bool, len(declaredSecrets))
+	for _, name := range declaredSecrets {
+		declaredSet[name] = true
+		expectedExpr := fmt.Sprintf("${{ secrets.%s }}", name)
+		gotExpr, ok := passedSecrets[name]
+		if !ok {
+			t.Errorf("release.yml: package job is missing explicit secret %q declared in package.yml", name)
+			continue
+		}
+		if gotExpr != expectedExpr {
+			t.Errorf("release.yml: package job secret %q = %q, want %q", name, gotExpr, expectedExpr)
+		}
+	}
+	for name := range passedSecrets {
+		if !declaredSet[name] {
+			t.Errorf("release.yml: package job forwards undeclared secret %q", name)
+		}
+	}
+
+	for _, job := range extractYAMLTopLevelJobNames(releaseContent) {
+		if job == "prepare" || job == "publish" {
+			continue
+		}
+		block := strings.Join(extractYAMLJobLines(releaseContent, job), "\n")
+		if strings.Contains(block, "NOONE_UPDATE_SIGNING_KEY") {
+			t.Errorf("release.yml: job %q must not reference NOONE_UPDATE_SIGNING_KEY (allowed only in prepare and publish)", job)
+		}
+	}
+}
+
+func TestReleaseWorkflowTagPreflightGuardrail(t *testing.T) {
+	root := repoRoot(t)
+	releaseRaw, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatalf("read release.yml: %v", err)
+	}
+
+	prepareLines := extractYAMLJobLines(string(releaseRaw), "prepare")
+	if len(prepareLines) == 0 {
+		t.Fatal("release.yml: prepare job not found")
+	}
+	stepLines := extractStepLinesByName(prepareLines, "Verify release tag matches target commit")
+	if len(stepLines) == 0 {
+		t.Fatal("release.yml: prepare job is missing step `Verify release tag matches target commit`")
+	}
+
+	ifExpr := extractStepScalarField(stepLines, "if")
+	if !strings.Contains(ifExpr, "github.event_name == 'workflow_dispatch'") || !strings.Contains(ifExpr, "inputs.publish") {
+		t.Errorf("release.yml: tag preflight step `if` = %q, must gate on workflow_dispatch && inputs.publish", ifExpr)
+	}
+
+	script := extractStepRunScript(stepLines)
+	if strings.TrimSpace(script) == "" {
+		t.Fatal("release.yml: failed to extract run script from tag preflight step")
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("prepare job runs on ubuntu-latest bash")
+	}
+
+	tmpDir := t.TempDir()
+	originDir := filepath.Join(tmpDir, "origin.git")
+	workDir := filepath.Join(tmpDir, "work")
+
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	runGit(tmpDir, "init", "--bare", originDir)
+	runGit(tmpDir, "clone", originDir, workDir)
+	if err := os.WriteFile(filepath.Join(workDir, "a.txt"), []byte("a\n"), 0o600); err != nil {
+		t.Fatalf("write a.txt: %v", err)
+	}
+	runGit(workDir, "add", "a.txt")
+	runGit(workDir, "commit", "-m", "commit A")
+	commitA := runGit(workDir, "rev-parse", "HEAD")
+
+	if err := os.WriteFile(filepath.Join(workDir, "b.txt"), []byte("b\n"), 0o600); err != nil {
+		t.Fatalf("write b.txt: %v", err)
+	}
+	runGit(workDir, "add", "b.txt")
+	runGit(workDir, "commit", "-m", "commit B")
+	commitB := runGit(workDir, "rev-parse", "HEAD")
+
+	runGit(workDir, "push", "origin", "HEAD")
+	runGit(workDir, "tag", "v2026.12.0", commitB)
+	runGit(workDir, "tag", "v2026.12.1", commitA)
+	runGit(workDir, "tag", "-a", "v2026.12.2", "-m", "annotated match", commitB)
+	runGit(workDir, "tag", "-a", "v2026.12.3", "-m", "annotated mismatch", commitA)
+	runGit(workDir, "push", "origin", "--tags")
+
+	cases := []struct {
+		name      string
+		ref       string
+		targetSHA string
+		wantErr   bool
+	}{
+		{name: "missing_tag", ref: "v2026.12.99", targetSHA: commitB, wantErr: true},
+		{name: "lightweight_tag_matches", ref: "v2026.12.0", targetSHA: commitB, wantErr: false},
+		{name: "lightweight_tag_mismatches", ref: "v2026.12.1", targetSHA: commitB, wantErr: true},
+		{name: "annotated_tag_matches", ref: "v2026.12.2", targetSHA: commitB, wantErr: false},
+		{name: "annotated_tag_mismatches", ref: "v2026.12.3", targetSHA: commitB, wantErr: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command("bash", "-c", script)
+			cmd.Dir = workDir
+			cmd.Env = append(os.Environ(),
+				"REF="+tc.ref,
+				"TARGET_SHA="+tc.targetSHA,
+			)
+			out, err := cmd.CombinedOutput()
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected tag preflight to fail for %s, but exited 0:\n%s", tc.name, out)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("expected tag preflight to succeed for %s, got %v:\n%s", tc.name, err, out)
+			}
+		})
+	}
+}
+
+func TestReleaseWorkflowVerifyCIGuardrail(t *testing.T) {
+	root := repoRoot(t)
+	releaseRaw, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatalf("read release.yml: %v", err)
+	}
+
+	verifyLines := extractYAMLJobLines(string(releaseRaw), "verify-ci")
+	if len(verifyLines) == 0 {
+		t.Fatal("release.yml: verify-ci job not found")
+	}
+	if !hasJobScalarField(verifyLines, "timeout-minutes", "35") {
+		t.Errorf("release.yml: verify-ci must keep `timeout-minutes: 35`")
+	}
+
+	fullStep := extractStepLinesByName(verifyLines, "Run inline core regression (Go + Frontend + 5-runtime interop)")
+	if len(fullStep) == 0 {
+		t.Fatal("release.yml: verify-ci is missing full inline regression step")
+	}
+	if got := extractStepScalarField(fullStep, "if"); got != "steps.ci_gate.outputs.inline_mode == 'full'" {
+		t.Errorf("release.yml: full inline step `if` = %q, want %q", got, "steps.ci_gate.outputs.inline_mode == 'full'")
+	}
+
+	interopStep := extractStepLinesByName(verifyLines, "Run inline 5-runtime interop verification")
+	if len(interopStep) == 0 {
+		t.Fatal("release.yml: verify-ci is missing interop-only inline step")
+	}
+	if got := extractStepScalarField(interopStep, "if"); got != "steps.ci_gate.outputs.inline_mode == 'interop'" {
+		t.Errorf("release.yml: interop-only step `if` = %q, want %q", got, "steps.ci_gate.outputs.inline_mode == 'interop'")
+	}
+	if !strings.Contains(extractStepRunScript(interopStep), "./scripts/run-interop.sh --skip-build") {
+		t.Errorf("release.yml: interop-only step must execute `./scripts/run-interop.sh --skip-build`")
+	}
+
+	ciGateStep := extractStepLinesByName(verifyLines, "Check GitHub Actions CI status for release commit")
+	if len(ciGateStep) == 0 {
+		t.Fatal("release.yml: verify-ci is missing ci_gate step")
+	}
+	script := extractStepRunScript(ciGateStep)
+	if strings.TrimSpace(script) == "" {
+		t.Fatal("release.yml: failed to extract ci_gate run script")
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("verify-ci job runs on ubuntu-latest bash")
+	}
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not available in PATH")
+	}
+
+	mockBin := t.TempDir()
+	mockGH := filepath.Join(mockBin, "gh")
+	if err := os.WriteFile(mockGH, []byte("#!/usr/bin/env bash\nprintf '%s\\n' \"$MOCK_GH_RESPONSE\"\n"), 0o700); err != nil {
+		t.Fatalf("write mock gh: %v", err)
+	}
+
+	cases := []struct {
+		name     string
+		payload  string
+		wantErr  bool
+		wantMode string
+	}{
+		{
+			name: "both_succeeded",
+			payload: `{"workflow_runs":[
+				{"name":"Test","status":"completed","conclusion":"success","created_at":"2026-12-28T01:00:00Z","html_url":"https://example.invalid/test/1"},
+				{"name":"Interop & Lab Verification","status":"completed","conclusion":"success","created_at":"2026-12-28T01:05:00Z","html_url":"https://example.invalid/interop/1"}
+			]}`,
+			wantMode: "none",
+		},
+		{
+			name: "docs_or_frontend_only_no_interop_run",
+			payload: `{"workflow_runs":[
+				{"name":"Test","status":"completed","conclusion":"success","created_at":"2026-12-28T01:00:00Z","html_url":"https://example.invalid/test/1"}
+			]}`,
+			wantMode: "none",
+		},
+		{
+			name: "test_passed_interop_cancelled",
+			payload: `{"workflow_runs":[
+				{"name":"Test","status":"completed","conclusion":"success","created_at":"2026-12-28T01:00:00Z","html_url":"https://example.invalid/test/1"},
+				{"name":"Interop & Lab Verification","status":"completed","conclusion":"cancelled","created_at":"2026-12-28T01:05:00Z","html_url":"https://example.invalid/interop/2"}
+			]}`,
+			wantMode: "interop",
+		},
+		{
+			name: "interop_cancelled_then_succeeded",
+			payload: `{"workflow_runs":[
+				{"name":"Test","status":"completed","conclusion":"success","created_at":"2026-12-28T01:00:00Z","html_url":"https://example.invalid/test/1"},
+				{"name":"Interop & Lab Verification","status":"completed","conclusion":"cancelled","created_at":"2026-12-28T01:05:00Z","html_url":"https://example.invalid/interop/2"},
+				{"name":"Interop & Lab Verification","status":"completed","conclusion":"success","created_at":"2026-12-28T01:20:00Z","html_url":"https://example.invalid/interop/3"}
+			]}`,
+			wantMode: "none",
+		},
+		{
+			name: "test_passed_interop_failed",
+			payload: `{"workflow_runs":[
+				{"name":"Test","status":"completed","conclusion":"success","created_at":"2026-12-28T01:00:00Z","html_url":"https://example.invalid/test/1"},
+				{"name":"Interop & Lab Verification","status":"completed","conclusion":"failure","created_at":"2026-12-28T01:05:00Z","html_url":"https://example.invalid/interop/4"}
+			]}`,
+			wantErr: true,
+		},
+		{
+			name: "test_passed_interop_timed_out",
+			payload: `{"workflow_runs":[
+				{"name":"Test","status":"completed","conclusion":"success","created_at":"2026-12-28T01:00:00Z","html_url":"https://example.invalid/test/1"},
+				{"name":"Interop & Lab Verification","status":"completed","conclusion":"timed_out","created_at":"2026-12-28T01:05:00Z","html_url":"https://example.invalid/interop/5"}
+			]}`,
+			wantErr: true,
+		},
+		{
+			name: "test_failed",
+			payload: `{"workflow_runs":[
+				{"name":"Test","status":"completed","conclusion":"failure","created_at":"2026-12-28T01:00:00Z","html_url":"https://example.invalid/test/2"}
+			]}`,
+			wantErr: true,
+		},
+		{
+			name:     "no_test_run",
+			payload:  `{"workflow_runs":[]}`,
+			wantMode: "full",
+		},
+		{
+			name: "test_cancelled",
+			payload: `{"workflow_runs":[
+				{"name":"Test","status":"completed","conclusion":"cancelled","created_at":"2026-12-28T01:00:00Z","html_url":"https://example.invalid/test/3"}
+			]}`,
+			wantMode: "full",
+		},
+		{
+			name: "test_passed_interop_skipped",
+			payload: `{"workflow_runs":[
+				{"name":"Test","status":"completed","conclusion":"success","created_at":"2026-12-28T01:00:00Z","html_url":"https://example.invalid/test/1"},
+				{"name":"Interop & Lab Verification","status":"completed","conclusion":"skipped","created_at":"2026-12-28T01:05:00Z","html_url":"https://example.invalid/interop/6"}
+			]}`,
+			wantMode: "none",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ghOutput := filepath.Join(t.TempDir(), "github_output")
+			cmd := exec.Command("bash", "-c", script)
+			cmd.Env = append(os.Environ(),
+				"PATH="+mockBin+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"GITHUB_REPOSITORY=ReaJason/No-One",
+				"TARGET_SHA=deadbeef",
+				"GH_TOKEN=test-token",
+				"GITHUB_OUTPUT="+ghOutput,
+				"MOCK_GH_RESPONSE="+tc.payload,
+			)
+			out, err := cmd.CombinedOutput()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected ci_gate to fail for %s, but exited 0:\n%s", tc.name, out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("expected ci_gate to succeed for %s, got %v:\n%s", tc.name, err, out)
+			}
+			gotOutputBytes, err := os.ReadFile(ghOutput)
+			if err != nil {
+				t.Fatalf("read GITHUB_OUTPUT: %v", err)
+			}
+			gotOutput := strings.TrimSpace(string(gotOutputBytes))
+			wantLine := "inline_mode=" + tc.wantMode
+			if gotOutput != wantLine {
+				t.Fatalf("GITHUB_OUTPUT = %q, want %q\nscript output:\n%s", gotOutput, wantLine, out)
+			}
+		})
+	}
+}
+
+func extractWorkflowCallSecrets(content string) []string {
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	inOn := false
+	inWorkflowCall := false
+	inSecrets := false
+	var secrets []string
+	for _, rawLine := range lines {
+		line := stripYAMLComment(rawLine)
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if !inOn {
+			if line == "on:" {
+				inOn = true
+			}
+			continue
+		}
+		if !strings.HasPrefix(line, " ") {
+			break
+		}
+		if strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "   ") {
+			inWorkflowCall = trimmed == "workflow_call:"
+			inSecrets = false
+			continue
+		}
+		if !inWorkflowCall {
+			continue
+		}
+		if strings.HasPrefix(line, "    ") && !strings.HasPrefix(line, "     ") {
+			inSecrets = trimmed == "secrets:"
+			continue
+		}
+		if inSecrets && strings.HasPrefix(line, "      ") && !strings.HasPrefix(line, "       ") {
+			if name, ok := strings.CutSuffix(trimmed, ":"); ok && name != "" {
+				secrets = append(secrets, name)
+			}
+		}
+	}
+	return secrets
+}
+
+func extractJobSecretsMap(jobLines []string) (bool, map[string]string) {
+	secrets := make(map[string]string)
+	inSecrets := false
+	for _, rawLine := range jobLines {
+		line := stripYAMLComment(rawLine)
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "    ") && !strings.HasPrefix(line, "     ") {
+			if after, ok := strings.CutPrefix(trimmed, "secrets:"); ok {
+				rest := strings.TrimSpace(after)
+				if rest == "inherit" {
+					return true, nil
+				}
+				inSecrets = rest == ""
+				continue
+			}
+			inSecrets = false
+			continue
+		}
+		if inSecrets && strings.HasPrefix(line, "      ") && !strings.HasPrefix(line, "       ") {
+			if k, v, ok := strings.Cut(trimmed, ":"); ok {
+				secrets[strings.TrimSpace(k)] = strings.TrimSpace(v)
+			}
+		}
+	}
+	return false, secrets
+}
+
+func extractStepLinesByName(jobLines []string, stepName string) []string {
+	var result []string
+	inStep := false
+	target := "- name: " + stepName
+	for _, rawLine := range jobLines {
+		trimmed := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(rawLine, "      - ") {
+			if inStep {
+				break
+			}
+			if trimmed == target {
+				inStep = true
+				result = append(result, rawLine)
+			}
+			continue
+		}
+		if inStep {
+			result = append(result, rawLine)
+		}
+	}
+	return result
+}
+
+func extractStepScalarField(stepLines []string, key string) string {
+	prefix := "        " + key + ":"
+	for _, rawLine := range stepLines {
+		line := stripYAMLComment(rawLine)
+		if after, ok := strings.CutPrefix(line, prefix); ok {
+			return strings.TrimSpace(after)
+		}
+	}
+	return ""
 }
