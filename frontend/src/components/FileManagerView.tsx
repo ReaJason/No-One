@@ -407,6 +407,7 @@ export const FileManagerView: React.FC<Props> = ({
               busy={c.busy}
               refreshing={c.refreshingDir}
               offlineCachedMode={offlineCachedMode}
+              cachedAt={c.cachedAt}
               onOpenMkdir={() => c.setMkdirModal(true)}
               onOpenNewFile={() => c.setNewFileModal(true)}
               uploadInputRef={c.uploadInputRef}

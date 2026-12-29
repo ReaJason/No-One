@@ -56,6 +56,7 @@ public sealed class NoOneConnector
     private static readonly Type AlcType = DetectAssemblyLoadContext();
     private static readonly MethodInfo AlcLoadFromStream = AlcType != null ? AlcType.GetMethod("LoadFromStream", new Type[] { typeof(Stream) }) : null;
     private static readonly MethodInfo AlcUnload = AlcType != null ? AlcType.GetMethod("Unload", Type.EmptyTypes) : null;
+    private static readonly PropertyInfo AlcIsCollectible = AlcType != null ? AlcType.GetProperty("IsCollectible") : null;
     private static readonly MethodInfo LinkTargetMethod = typeof(FileSystemInfo).GetMethod("ResolveLinkTarget", new Type[] { typeof(bool) });
 #endif
     private static int AlcSeq;
@@ -734,15 +735,20 @@ public sealed class NoOneConnector
 
     private static Assembly LoadAssemblyBytes(byte[] payload, out object alc)
     {
+        return LoadAssemblyBytes(payload, true, out alc);
+    }
+
+    private static Assembly LoadAssemblyBytes(byte[] payload, bool collectible, out object alc)
+    {
 #if NET8_MODERN
-        AssemblyLoadContext ctx = new AssemblyLoadContext("ext-mod-" + Interlocked.Increment(ref AlcSeq), true);
+        AssemblyLoadContext ctx = new AssemblyLoadContext("ext-mod-" + Interlocked.Increment(ref AlcSeq), collectible);
         alc = ctx;
         return ctx.LoadFromStream(new MemoryStream(payload, false));
 #else
         alc = null;
         if (AlcType != null)
         {
-            alc = Activator.CreateInstance(AlcType, new object[] { "ext-mod-" + Interlocked.Increment(ref AlcSeq), true });
+            alc = Activator.CreateInstance(AlcType, new object[] { "ext-mod-" + Interlocked.Increment(ref AlcSeq), collectible });
             return (Assembly)AlcLoadFromStream.Invoke(alc, new object[] { new MemoryStream(payload, false) });
         }
         return Assembly.Load(payload);
@@ -1321,7 +1327,7 @@ public sealed class NoOneConnector
                 PluginEntry removed = _cache[key];
                 if (id == "*")
                 {
-                    if (!includeInternal && removed != null && (removed.Pinned || IsInternalPluginId(removed.Id))) continue;
+                    if (!includeInternal && removed != null && (removed.Pinned || IsInternalPluginId(removed.Id) || IsPersistentNativePluginId(removed.Id))) continue;
                     dispose.Add(removed);
                     RemoveEntry(key, removed);
                 }
@@ -1374,7 +1380,7 @@ public sealed class NoOneConnector
             {
                 if (usedCount + 1 <= MaxCachedPlugins && usedBytes + entry.SizeBytes <= MaxCacheBytes) break;
                 PluginEntry item = _cache[k];
-                if (k == key || item.Pinned || IsInternalPluginId(item.Id)) continue;
+                if (k == key || item.Pinned || IsInternalPluginId(item.Id) || IsPersistentNativePluginId(item.Id)) continue;
                 evictions.Add(k);
                 usedCount--;
                 usedBytes -= item.SizeBytes;
@@ -1581,7 +1587,8 @@ public sealed class NoOneConnector
     private static PluginEntry InstantiatePlugin(string id, string ver, byte[] payload, string entryName)
     {
         object alc;
-        Assembly asm = LoadAssemblyBytes(payload, out alc);
+        // Native ADO.NET providers and persistent sessions must stay in a non-collectible ALC to avoid native library unload crashes.
+        Assembly asm = LoadAssemblyBytes(payload, !IsPersistentNativePluginId(id), out alc);
         object instance = null;
         try
         {
@@ -1616,7 +1623,15 @@ public sealed class NoOneConnector
         AssemblyLoadContext ctx = alc as AssemblyLoadContext;
         if (ctx != null && ctx.IsCollectible) try { ctx.Unload(); } catch { }
 #else
-        if (alc != null && AlcUnload != null) try { AlcUnload.Invoke(alc, null); } catch { }
+        if (alc != null && AlcUnload != null)
+        {
+            bool canUnload = true;
+            if (AlcIsCollectible != null)
+            {
+                try { canUnload = (bool)AlcIsCollectible.GetValue(alc, null); } catch { }
+            }
+            if (canUnload) try { AlcUnload.Invoke(alc, null); } catch { }
+        }
 #endif
     }
 
@@ -1658,6 +1673,11 @@ public sealed class NoOneConnector
     private static bool GetBool(Dictionary<string, object> map, string key, bool fallback)
     { object v; if (map == null || !map.TryGetValue(key, out v) || v == null) return fallback; if (v is bool) return (bool)v; string s = GetString(map, key); return s == "1" || s == "true"; }
     private static bool IsValidId(string s) { return IsValidIdentifier(s, 64); }
+    private static bool IsPersistentNativePluginId(string id)
+    {
+        return string.Equals(id, "db.manager", StringComparison.OrdinalIgnoreCase)
+            || (id != null && id.StartsWith("db.manager@", StringComparison.OrdinalIgnoreCase));
+    }
     private static bool IsInternalPluginId(string id)
     {
         return IsPrivilegeInternalPluginId(id) || IsDotNetContainerInternalPluginId(id);

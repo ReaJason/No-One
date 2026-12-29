@@ -47,6 +47,7 @@ export interface UseFileManagerDialogsParams {
   setBusy: React.Dispatch<React.SetStateAction<boolean>>;
   setInlineNoticeError: React.Dispatch<React.SetStateAction<string>>;
   loadDir: (targetPath?: string, targetPage?: number) => Promise<void>;
+  onDeletedPaths?: (paths: readonly string[]) => void;
   t: TranslateFn;
 }
 
@@ -67,6 +68,7 @@ export function useFileManagerDialogs({
   setBusy,
   setInlineNoticeError,
   loadDir,
+  onDeletedPaths,
   t,
 }: UseFileManagerDialogsParams) {
   const [newFileModal, setNewFileModal] = useState(false);
@@ -527,6 +529,7 @@ export function useFileManagerDialogs({
     setDeleteError('');
     try {
       const res = await api.fileDelete(siteId, deleteTarget.path, deleteRecursive);
+      onDeletedPaths?.([deleteTarget.path, res.resolved_path].filter(Boolean));
       pushToast(
         t('fm.toast_deleted_item', { path: res.resolved_path, count: res.deleted_count }),
         'info'
@@ -554,6 +557,7 @@ export function useFileManagerDialogs({
     setBusy(true);
     let deletedTotal = 0;
     let deletedItems = 0;
+    const deletedPaths: string[] = [];
     const failures: string[] = [];
     try {
       for (const entry of targets) {
@@ -565,6 +569,8 @@ export function useFileManagerDialogs({
           );
           deletedItems++;
           deletedTotal += res.deleted_count;
+          deletedPaths.push(entry.path);
+          if (res.resolved_path) deletedPaths.push(res.resolved_path);
           if (activeFile?.resolved_path === entry.path) {
             closeViewer();
           }
@@ -575,6 +581,7 @@ export function useFileManagerDialogs({
       setBatchDeleteModal(false);
       setSelectedPaths(new Set());
       if (deletedItems > 0) {
+        onDeletedPaths?.(deletedPaths);
         pushToast(
           t('fm.toast_batch_deleted', { items: deletedItems, total: deletedTotal }),
           'info'

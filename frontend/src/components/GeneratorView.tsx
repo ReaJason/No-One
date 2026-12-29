@@ -37,6 +37,7 @@ import {
   consumePendingGeneratorHandoff,
   type GeneratorHandoffPayload,
 } from '@/components/site-config/generatorHandoff';
+import { stashPendingPairGeneratorPreference } from '@/components/site-config/siteGeneratorPrefs';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -81,8 +82,10 @@ import {
   DEFAULT_SOAP_TRAFFIC_PROFILE_ID,
   DEFAULT_WS_TRAFFIC_PROFILE_ID,
   effectiveTrafficProtocol,
+  filterGeneratorTrafficProfiles,
   isNativeDubboComponent,
   isRawWebSocketComponent,
+  isRuntimeWebSocketSupported,
   isSoapTrafficProfileCompatible,
   isTrafficProfileCompatibleWithProtocol,
   shortContractHash,
@@ -137,6 +140,7 @@ function isSuo5HistoryEntry(entry: GeneratorHistoryEntry): boolean {
 }
 
 const HEX_PREVIEW_MAX_BYTES = 16384;
+const BASE64_PREVIEW_MAX_CHARS = Math.ceil((HEX_PREVIEW_MAX_BYTES + 3) / 3) * 4;
 const HEX_BYTE_LUT = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
 
 function decodedBase64ByteLength(value: string): number {
@@ -613,20 +617,41 @@ export const GeneratorView: React.FC<Props> = ({
     setSelectedProfileId(replacement.id);
   }, [isAsmxMode, profiles, selectedProfile, selectedProfileId]);
 
-  const visibleProfiles = useMemo(() => {
-    if (isAsmxMode) {
-      return profiles.filter((p) => isSoapTrafficProfileCompatible(p));
+  const visibleProfiles = useMemo(
+    () =>
+      filterGeneratorTrafficProfiles(profiles, {
+        runtime,
+        desiredProtocol,
+        isAsmxMode,
+      }),
+    [profiles, runtime, desiredProtocol, isAsmxMode]
+  );
+
+  const hasHiddenWsProfilesForRuntime = useMemo(
+    () =>
+      !isAsmxMode &&
+      desiredProtocol === 'http' &&
+      !isRuntimeWebSocketSupported(runtime) &&
+      profiles.some((p) => effectiveTrafficProtocol(p) === 'ws'),
+    [isAsmxMode, desiredProtocol, runtime, profiles]
+  );
+
+  useEffect(() => {
+    if (profiles.length === 0 || visibleProfiles.length === 0) return;
+    if (visibleProfiles.some((p) => p.id === selectedProfileId)) return;
+    const preferredID =
+      desiredProtocol === 'dubbo'
+        ? DEFAULT_DUBBO_TRAFFIC_PROFILE_ID
+        : desiredProtocol === 'ws'
+          ? DEFAULT_WS_TRAFFIC_PROFILE_ID
+          : isAsmxMode
+            ? DEFAULT_SOAP_TRAFFIC_PROFILE_ID
+            : DEFAULT_HTTP_TRAFFIC_PROFILE_ID;
+    const fallback = visibleProfiles.find((p) => p.id === preferredID) || visibleProfiles[0];
+    if (fallback) {
+      setSelectedProfileId(fallback.id);
     }
-    if (desiredProtocol === 'ws' || desiredProtocol === 'dubbo') {
-      return profiles.filter(
-        (p) =>
-          isTrafficProfileCompatibleWithProtocol(p, desiredProtocol) || p.id === selectedProfileId
-      );
-    }
-    return profiles.filter(
-      (p) => effectiveTrafficProtocol(p) !== 'dubbo' || p.id === selectedProfileId
-    );
-  }, [isAsmxMode, desiredProtocol, profiles, selectedProfileId]);
+  }, [profiles.length, visibleProfiles, selectedProfileId, desiredProtocol, isAsmxMode]);
 
   const builtinKey = useMemo(
     () =>
@@ -939,8 +964,12 @@ export const GeneratorView: React.FC<Props> = ({
       pushToast(t('wizard.script_artifact_ready'), 'success');
     } catch (err) {
       if (seq !== seqRef.current || ctrl.signal.aborted) return;
+      setScript(null);
+      setGeneratedBuiltinKey(null);
+      setGeneratedJavaOptsKey(null);
+      setGeneratedDotNetOptsKey(null);
+      setActiveHistoryId(null);
       setScriptErrorRaw(err);
-      pushToast(formatErrorHint(err), 'error');
     } finally {
       if (seq === seqRef.current) {
         setScriptLoading(false);
@@ -1174,6 +1203,15 @@ export const GeneratorView: React.FC<Props> = ({
         selectedProfile?.id ||
         '';
       if (!profileId && !effectiveTrafficProfile) return;
+      stashPendingPairGeneratorPreference({
+        runtime: entry.runtime,
+        scriptProfile: entry.mode === 'builtin' ? entry.profile_id : undefined,
+        dotnetTargetVersion: entry.dotnet_options?.target_version,
+        dotnetGenMode: entry.mode === 'dotnetgen' ? 'advanced' : 'builtin',
+        dotnetOpts: entry.dotnet_options,
+        javaGenMode: entry.mode === 'javagen' ? 'advanced' : 'builtin',
+        javaOpts: entry.java_options,
+      });
       onPairSite(entry.runtime, profileId, entry.script.connection_patch, effectiveTrafficProfile);
     },
     [handleRestoreHistoryEntry, onPairSite, profiles, selectedProfile]
@@ -1457,13 +1495,24 @@ export const GeneratorView: React.FC<Props> = ({
                 >
                   <Field>
                     <div className="flex min-w-0 flex-col gap-1">
-                      <div className="flex min-h-(--control-h-xs) items-center justify-between gap-2">
-                        <FieldLabel
-                          htmlFor={isSuo5Tool ? undefined : 'generator-profile-select'}
-                          className="font-semibold text-foreground"
-                        >
-                          {t('gen.profile_label')}
-                        </FieldLabel>
+                      <div className="flex min-h-(--control-h-xs) flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <FieldLabel
+                            htmlFor={isSuo5Tool ? undefined : 'generator-profile-select'}
+                            className="font-semibold text-foreground"
+                          >
+                            {t('gen.profile_label')}
+                          </FieldLabel>
+                          {isAsmxMode && (
+                            <Badge
+                              variant="warning"
+                              className="text-3xs font-medium"
+                              data-testid="generator-asmx-filter-badge"
+                            >
+                              {t('gen.asmx_soap_filter_badge')}
+                            </Badge>
+                          )}
+                        </div>
                         {onOpenTrafficProfilesLibrary && (
                           <Button
                             type="button"
@@ -1492,7 +1541,9 @@ export const GeneratorView: React.FC<Props> = ({
                           <span className="min-w-0 truncate">
                             {effectiveTrafficProtocol(selectedProfile) === 'dubbo'
                               ? t('tp.dubbo_card_summary')
-                              : `${selectedProfile.request.method} · ${selectedProfile.request.carrier.type} · ${selectedProfile.request.encoding}`}
+                              : effectiveTrafficProtocol(selectedProfile) === 'ws'
+                                ? `Upgrade · ${selectedProfile.request.carrier.type} · ${selectedProfile.request.encoding}`
+                                : `${selectedProfile.request.method} · ${selectedProfile.request.carrier.type} · ${selectedProfile.request.encoding}`}
                           </span>
                           {selectedProfile.hash && (
                             <span className="shrink-0">
@@ -1520,6 +1571,11 @@ export const GeneratorView: React.FC<Props> = ({
                         </NativeSelectOption>
                       ))}
                     </NativeSelect>
+                    {hasHiddenWsProfilesForRuntime && (
+                      <FieldDescription data-testid="generator-php-ws-hint">
+                        {t('gen.php_ws_unsupported_hint')}
+                      </FieldDescription>
+                    )}
                   </Field>
 
                   {selectedProfile?.password && (
@@ -1654,6 +1710,9 @@ export const GeneratorView: React.FC<Props> = ({
                       generateDisabled={!isSuo5Tool && !selectedProfile}
                       activeProfileMatchCount={
                         isSuo5Tool ? 0 : (selectedProfile?.request.match?.length ?? 0)
+                      }
+                      activeProfileMatchRules={
+                        isSuo5Tool ? undefined : selectedProfile?.request.match
                       }
                       onChangeMode={(mode) => {
                         if (mode === javaGenMode) return;
@@ -1865,30 +1924,47 @@ export const GeneratorView: React.FC<Props> = ({
                     className="flex shrink-0 items-center gap-2"
                     data-testid="generator-pair-site-action"
                   >
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      data-testid="generator-pair-site-btn"
-                      className={cn(
-                        !awaitingGenerate &&
-                          script &&
-                          !isActiveDirty &&
-                          'border-primary/40 bg-primary/5 text-primary hover:bg-primary/10 hover:text-primary'
-                      )}
-                      onClick={() =>
-                        onPairSite(
-                          runtime,
-                          selectedProfile.id,
-                          !isActiveDirty ? script?.connection_patch : undefined,
-                          selectedProfile,
-                          !isActiveDirty ? activeDraftId : undefined
-                        )
-                      }
+                    <DisabledTooltipWrapper
+                      reason={scriptError ? t('gen.pair_disabled_error_tip') : undefined}
                     >
-                      <HugeiconsIcon icon={Link01Icon} strokeWidth={2} data-icon="inline-start" />
-                      {t('gen.pair_site_btn')}
-                    </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid="generator-pair-site-btn"
+                        disabled={Boolean(scriptError)}
+                        className={cn(
+                          !awaitingGenerate &&
+                            script &&
+                            !isActiveDirty &&
+                            !scriptError &&
+                            'border-primary/40 bg-primary/5 text-primary hover:bg-primary/10 hover:text-primary'
+                        )}
+                        onClick={() => {
+                          stashPendingPairGeneratorPreference({
+                            runtime,
+                            scriptProfile:
+                              !isAdvancedJava && !isAdvancedDotNet ? scriptProfile : undefined,
+                            dotnetTargetVersion:
+                              runtime === 'dotnet' ? dotnetTargetVersion : undefined,
+                            dotnetGenMode: runtime === 'dotnet' ? dotnetGenMode : undefined,
+                            dotnetOpts: isAdvancedDotNet ? dotnetOpts : undefined,
+                            javaGenMode: runtime === 'java' ? javaGenMode : undefined,
+                            javaOpts: isAdvancedJava ? javaOpts : undefined,
+                          });
+                          onPairSite(
+                            runtime,
+                            selectedProfile.id,
+                            !isActiveDirty ? script?.connection_patch : undefined,
+                            selectedProfile,
+                            !isActiveDirty ? activeDraftId : undefined
+                          );
+                        }}
+                      >
+                        <HugeiconsIcon icon={Link01Icon} strokeWidth={2} data-icon="inline-start" />
+                        {t('gen.pair_site_btn')}
+                      </Button>
+                    </DisabledTooltipWrapper>
                   </div>
                 ) : isSuo5Tool ? (
                   <span
@@ -1946,7 +2022,16 @@ export const GeneratorView: React.FC<Props> = ({
                     <FailedState
                       size="card"
                       className="px-0 py-1"
-                      error={scriptError}
+                      error={
+                        scriptErrorRaw instanceof Error &&
+                        scriptErrorRaw.message &&
+                        !scriptError.summary.includes(scriptErrorRaw.message)
+                          ? {
+                              ...scriptError,
+                              summary: `${scriptError.summary} (${scriptErrorRaw.message})`,
+                            }
+                          : scriptError
+                      }
                       title={t('empty.script_failed')}
                       onRetry={() => void handleGenerate()}
                       retrying={scriptLoading}
@@ -2120,8 +2205,8 @@ export const GeneratorView: React.FC<Props> = ({
                             reason={
                               isActiveDirty
                                 ? t('gen.dirty_export_tip')
-                                : isBinary
-                                  ? t('wizard.copy_binary_disabled_hint')
+                                : isBinary && binaryViewMode === 'hex'
+                                  ? t('gen.copy_hex_disabled_hint')
                                   : undefined
                             }
                           >
@@ -2130,8 +2215,21 @@ export const GeneratorView: React.FC<Props> = ({
                               size="sm"
                               variant="outline"
                               data-testid="create-site-copy-script"
-                              disabled={isActiveDirty || scriptLoading || isBinary}
-                              onClick={() => void handleCopyScript()}
+                              title={
+                                isActiveDirty
+                                  ? t('gen.dirty_export_tip')
+                                  : isBinary && binaryViewMode === 'hex'
+                                    ? t('gen.copy_hex_disabled_hint')
+                                    : undefined
+                              }
+                              disabled={
+                                isActiveDirty ||
+                                scriptLoading ||
+                                (isBinary && binaryViewMode === 'hex')
+                              }
+                              onClick={() =>
+                                void (isBinary ? handleCopyBase64() : handleCopyScript())
+                              }
                             >
                               <HugeiconsIcon
                                 icon={Copy01Icon}
@@ -2270,6 +2368,20 @@ export const GeneratorView: React.FC<Props> = ({
                                   })}
                                 </span>
                               )}
+                            {isBinary &&
+                              binaryViewMode === 'base64' &&
+                              binaryPreviewMeta?.truncated && (
+                                <span
+                                  className="text-2xs text-muted-foreground"
+                                  data-testid="generator-base64-truncated-hint"
+                                >
+                                  ·{' '}
+                                  {t('gen.base64_truncated_hint', {
+                                    shown: formatBytes(HEX_PREVIEW_MAX_BYTES),
+                                    total: formatBytes(binaryPreviewMeta.totalBytes),
+                                  })}
+                                </span>
+                              )}
                           </div>
 
                           <div className="flex shrink-0 items-center gap-2">
@@ -2368,7 +2480,9 @@ export const GeneratorView: React.FC<Props> = ({
                               viewportProps={{ 'data-testid': 'generator-artifact-base64' }}
                               padContent={false}
                             >
-                              {activeRawContent}
+                              {binaryPreviewMeta?.truncated
+                                ? activeRawContent.slice(0, BASE64_PREVIEW_MAX_CHARS)
+                                : activeRawContent}
                             </ScrollArea>
                           )
                         ) : effectiveWrap ? (

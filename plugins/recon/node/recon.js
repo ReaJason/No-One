@@ -1835,7 +1835,12 @@ async function icmpTcpEchoFallback(host, timeoutMs, overallT0) {
   } catch (err) {
     result.latency_ms = Date.now() - started;
     const failure = tcpConnectFailure(err);
-    if (failure.status === 'resolve_failed') {
+    if (failure.status === 'refused') {
+      result.status = 'reachable';
+      result.reachable = true;
+      result.method = 'tcp_rst';
+      result.output = `TCP port 7 returned connection refused (TCP RST), confirming host stack is reachable (${failure.error_message})`;
+    } else if (failure.status === 'resolve_failed') {
       result.status = 'resolve_failed';
       result.error_code = 'resolve_failed';
       result.error_message = failure.error_message;

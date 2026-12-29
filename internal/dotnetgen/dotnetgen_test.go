@@ -240,6 +240,34 @@ func TestControllerActionNameVirtualPathDefaultAndStartupFilterGate(t *testing.T
 		t.Fatalf("IIS controller deploy guide missing custom action:\n%s", iisCtrl.DeployGuide)
 	}
 
+	coreFilter, err := Generate(GenerateRequest{
+		PSKHex:         strings.Repeat("11", 32),
+		KeyTag:         "123456789abc",
+		SiteBaseIDHex:  strings.Repeat("22", 12),
+		TrafficProfile: traffic.DefaultTrafficProfile(),
+		Options: &hooks.DotNetOptions{
+			Mode:          ModeAdvanced,
+			Container:     ContainerASPNETCore,
+			Component:     ComponentMVCFilter,
+			TargetVersion: hooks.DotNetTargetNet8,
+			ClassName:     "LabCoreFilter",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Generate Core MVC filter: %v", err)
+	}
+	if !strings.Contains(coreFilter.DeployGuide, "existing MVC Controller Action route") ||
+		!strings.Contains(coreFilter.DeployGuide, "Middleware") {
+		t.Fatalf("ASP.NET Core MVC Filter deploy guide missing routing caveat:\n%s", coreFilter.DeployGuide)
+	}
+	if strings.Contains(coreFilter.RollbackGuide, "dotnet.container") {
+		t.Fatalf("rollback guide still mentions internal plugin id dotnet.container:\n%s", coreFilter.RollbackGuide)
+	}
+	cat := Catalog()
+	if strings.Contains(cat.RollbackGuideTemplate, "dotnet.container") {
+		t.Fatalf("catalog rollback guide still mentions dotnet.container: %s", cat.RollbackGuideTemplate)
+	}
+
 	coreCtrl, err := Generate(GenerateRequest{
 		PSKHex:         strings.Repeat("11", 32),
 		KeyTag:         "123456789abc",

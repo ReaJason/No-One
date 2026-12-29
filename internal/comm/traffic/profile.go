@@ -1801,6 +1801,7 @@ func PreviewHTTPExchange(profile TrafficProfile, sampleWire []byte, now time.Tim
 	}
 	fmt.Fprintf(&req, "%s %s HTTP/1.1\r\n", request.Method, requestTarget)
 	if request.ContentType != "" {
+		deleteHeaderFold(request.Headers, "Content-Type")
 		request.Headers["Content-Type"] = request.ContentType
 	}
 	if len(request.Cookies) > 0 {
@@ -1809,6 +1810,7 @@ func PreviewHTTPExchange(profile TrafficProfile, sampleWire []byte, now time.Tim
 			parts = append(parts, key+"="+value)
 		}
 		slices.Sort(parts)
+		deleteHeaderFold(request.Headers, "Cookie")
 		request.Headers["Cookie"] = strings.Join(parts, "; ")
 	}
 	for _, key := range sortedMapKeys(request.Headers) {
@@ -1817,6 +1819,7 @@ func PreviewHTTPExchange(profile TrafficProfile, sampleWire []byte, now time.Tim
 	fmt.Fprintf(&req, "Content-Length: %d\r\n\r\n%s", len(request.Body), request.Body)
 	fmt.Fprintf(&resp, "HTTP/1.1 %d Preview\r\n", withHash.Response.StatusCode)
 	if withHash.Response.ContentType != "" {
+		deleteHTTPHeaderFold(responseHeaders, "Content-Type")
 		responseHeaders.Set("Content-Type", withHash.Response.ContentType)
 	}
 	for _, key := range responseHeadersKeys(responseHeaders) {
@@ -1830,6 +1833,22 @@ func PreviewHTTPExchange(profile TrafficProfile, sampleWire []byte, now time.Tim
 	respIsJSON := isJSONContentType(withHash.Response.ContentType)
 	jsonValid := (reqIsJSON || respIsJSON) && (!reqIsJSON || json.Valid(request.Body)) && (!respIsJSON || json.Valid(responseBody))
 	return HTTPExchangePreview{RequestText: req.String(), ResponseText: resp.String(), ContractHash: withHash.Hash, MaxEncodedRequestBytes: withHash.MaxEncodedRequestBytes(), MaxEncodedResponseBytes: withHash.MaxEncodedResponseBytes(), JSONValid: jsonValid}, nil
+}
+
+func deleteHeaderFold(headers map[string]string, target string) {
+	for k := range headers {
+		if strings.EqualFold(k, target) {
+			delete(headers, k)
+		}
+	}
+}
+
+func deleteHTTPHeaderFold(headers http.Header, target string) {
+	for k := range headers {
+		if strings.EqualFold(k, target) {
+			delete(headers, k)
+		}
+	}
 }
 
 func sortedMapKeys(values map[string]string) []string {

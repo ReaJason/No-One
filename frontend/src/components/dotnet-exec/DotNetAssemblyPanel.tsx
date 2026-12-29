@@ -210,9 +210,22 @@ export const DotNetAssemblyPanel: React.FC<Props> = ({
       onEnvelope(env);
       setResult(env.data ?? null);
       if (env.data?.asm_id) setAsmId(env.data.asm_id);
-      if (Array.isArray(env.data?.handles)) setHandles(env.data.handles);
+      const returnedHandles = Array.isArray(env.data?.handles) ? env.data.handles : null;
+      if (returnedHandles) setHandles(returnedHandles);
       if (env.status !== 'ok' && env.error_message) {
         onError(`${env.error_code ?? 'error'}: ${env.error_message}`);
+      } else if (
+        env.data?.asm_id &&
+        (!returnedHandles || !returnedHandles.some((h) => h.asm_id === env.data?.asm_id))
+      ) {
+        void api
+          .inspectDotNetAssembly(siteId, { action: 'list_handles' })
+          .then((listEnv) => {
+            if (mountedRef.current && Array.isArray(listEnv.data?.handles)) {
+              setHandles(listEnv.data.handles);
+            }
+          })
+          .catch(() => {});
       }
       onAfterRun?.();
     } catch (err) {
@@ -243,8 +256,22 @@ export const DotNetAssemblyPanel: React.FC<Props> = ({
       onEnvelope(env);
       setResult(env.data ?? null);
       if (env.data?.asm_id) setAsmId(env.data.asm_id);
+      const returnedHandles = Array.isArray(env.data?.handles) ? env.data.handles : null;
+      if (returnedHandles) setHandles(returnedHandles);
       if (env.status !== 'ok' && env.error_message) {
         onError(`${env.error_code ?? 'error'}: ${env.error_message}`);
+      } else if (
+        env.data?.asm_id &&
+        (!returnedHandles || !returnedHandles.some((h) => h.asm_id === env.data?.asm_id))
+      ) {
+        void api
+          .inspectDotNetAssembly(siteId, { action: 'list_handles' })
+          .then((listEnv) => {
+            if (mountedRef.current && Array.isArray(listEnv.data?.handles)) {
+              setHandles(listEnv.data.handles);
+            }
+          })
+          .catch(() => {});
       }
       onAfterRun?.();
     } catch (err) {

@@ -47,13 +47,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { pushToast } from '@/components/ui/toast';
 import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
 import { useDelayedAction } from '@/hooks/useDelayedLoading';
-import { canNormalizeDubboEndpoint, normalizeDubboEndpointUrl } from '@/lib/endpointUrl';
+import {
+  canNormalizeDubboEndpoint,
+  endpointPlaceholderForProtocol,
+  normalizeDubboEndpointUrl,
+} from '@/lib/endpointUrl';
 import { useI18n } from '@/lib/i18n';
 import { getRuntimeMeta, RUNTIME_ORDER } from '@/lib/runtimeMeta';
 import { generateRandomBrowserUA } from '@/lib/tlsFingerprint';
 import { formatLocalDateTime } from '@/lib/time';
 import {
-  DUBBO_ENDPOINT_PLACEHOLDER,
   effectiveTrafficProtocol,
   hasTrafficProfileDrift,
   isRawWebSocketComponent,
@@ -80,11 +83,16 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
   });
   const showSavingSpinner = useDelayedAction(c.savingMode, 'none');
   const runtimeMeta = getRuntimeMeta(c.runtime, t);
-  const isDubboEndpoint = trafficProtocolForEndpoint(c.endpoint) === 'dubbo';
-  const endpointPlaceholder =
-    isDubboEndpoint || effectiveTrafficProtocol(c.parsedTrafficProfile) === 'dubbo'
-      ? DUBBO_ENDPOINT_PLACEHOLDER
-      : runtimeMeta.endpointPlaceholder;
+  const endpointProtocol = trafficProtocolForEndpoint(c.endpoint);
+  const isDubboEndpoint = endpointProtocol === 'dubbo';
+  const effectivePlaceholderProtocol =
+    c.endpoint.trim() && endpointProtocol !== 'http'
+      ? endpointProtocol
+      : effectiveTrafficProtocol(c.parsedTrafficProfile);
+  const endpointPlaceholder = endpointPlaceholderForProtocol(
+    runtimeMeta.endpointPlaceholder,
+    effectivePlaceholderProtocol
+  );
   const normalizedDubboEndpoint = normalizeDubboEndpointUrl(c.endpoint);
   const showNormalizeDubboButton = canNormalizeDubboEndpoint(c.endpoint);
 
@@ -660,6 +668,9 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   activeProfileMatchCount={
                     (c.parsedTrafficProfile ?? c.localSite?.traffic_profile)?.request.match
                       ?.length ?? 0
+                  }
+                  activeProfileMatchRules={
+                    (c.parsedTrafficProfile ?? c.localSite?.traffic_profile)?.request.match
                   }
                   editedProfileDirtyForScript={c.editedProfileDirtyForScript}
                   editedProfileValid={

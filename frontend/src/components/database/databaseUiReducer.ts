@@ -56,10 +56,11 @@ export function normalizeQuerySplitRatio(raw?: number): number {
 export function createInitialDatabaseUiState(
   preferences?: SiteDatabasePreferences
 ): DatabaseUiState {
+  const isCompactViewport = typeof window !== 'undefined' && window.innerWidth < 1400;
   return {
     sidebarOpen: preferences?.sidebar_open ?? true,
     sidebarWidth: preferences?.sidebar_width ?? DEFAULT_SIDEBAR_WIDTH,
-    inspectorOpen: preferences?.inspector_open ?? false,
+    inspectorOpen: isCompactViewport ? false : (preferences?.inspector_open ?? false),
     inspectorWidth: preferences?.inspector_width ?? DEFAULT_INSPECTOR_WIDTH,
     inspectorTab: 'record',
     querySplitRatio: normalizeQuerySplitRatio(preferences?.query_split_ratio),

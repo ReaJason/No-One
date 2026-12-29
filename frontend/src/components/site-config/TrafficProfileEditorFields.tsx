@@ -501,11 +501,47 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
   function updateMatchRule(index: number, patch: Partial<TrafficMatchRule>) {
     updateStructured((current) => {
       const rules = [...(current.request.match || [])];
-      rules[index] = { ...rules[index], ...patch };
+      const prevRule = rules[index];
+      const nextRule = { ...prevRule, ...patch };
+      rules[index] = nextRule;
+      const nextHeaders = { ...current.request.headers };
+      if (prevRule?.location === 'header' && prevRule.name.trim()) {
+        const prevKey = Object.keys(nextHeaders).find(
+          (k) => k.toLowerCase() === prevRule.name.trim().toLowerCase()
+        );
+        if (
+          prevKey &&
+          (nextRule.location !== 'header' ||
+            prevRule.name.trim().toLowerCase() !== nextRule.name.trim().toLowerCase()) &&
+          nextHeaders[prevKey] === (prevRule.value ?? '')
+        ) {
+          delete nextHeaders[prevKey];
+        }
+      }
+      if (
+        nextRule.location === 'header' &&
+        nextRule.name.trim() &&
+        nextRule.op !== 'exists' &&
+        (nextRule.value ?? '').trim() !== '' &&
+        !(
+          current.request.carrier.type === 'header' &&
+          (current.request.carrier.field_name?.trim() || '').toLowerCase() ===
+            nextRule.name.trim().toLowerCase()
+        )
+      ) {
+        const existingKey = Object.keys(nextHeaders).find(
+          (k) => k.toLowerCase() === nextRule.name.trim().toLowerCase()
+        );
+        if (existingKey && existingKey !== nextRule.name.trim()) {
+          delete nextHeaders[existingKey];
+        }
+        nextHeaders[nextRule.name.trim()] = nextRule.value ?? '';
+      }
       return {
         ...current,
         request: {
           ...current.request,
+          headers: Object.keys(nextHeaders).length > 0 ? nextHeaders : undefined,
           match: rules,
         },
       };
@@ -528,13 +564,26 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
 
   function removeMatchRule(index: number) {
     setMatchRuleKeys((keys) => keys.filter((_, idx) => idx !== index));
-    updateStructured((current) => ({
-      ...current,
-      request: {
-        ...current.request,
-        match: (current.request.match || []).filter((_, idx) => idx !== index),
-      },
-    }));
+    updateStructured((current) => {
+      const removed = (current.request.match || [])[index];
+      const nextHeaders = { ...current.request.headers };
+      if (removed?.location === 'header' && removed.name.trim()) {
+        const matchedKey = Object.keys(nextHeaders).find(
+          (k) => k.toLowerCase() === removed.name.trim().toLowerCase()
+        );
+        if (matchedKey && nextHeaders[matchedKey] === (removed.value ?? '')) {
+          delete nextHeaders[matchedKey];
+        }
+      }
+      return {
+        ...current,
+        request: {
+          ...current.request,
+          headers: Object.keys(nextHeaders).length > 0 ? nextHeaders : undefined,
+          match: (current.request.match || []).filter((_, idx) => idx !== index),
+        },
+      };
+    });
   }
 
   const hasNonBodyGate = matchRules.some((rule) =>

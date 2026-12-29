@@ -80,6 +80,7 @@ export const ImportTrafficProfileModal: React.FC<ImportTrafficProfileModalProps>
   const [contractChecks, setContractChecks] = useState<Record<number, ContractValidationEntry>>({});
   const [validating, setValidating] = useState(false);
   const [submitError, setSubmitError] = useState('');
+  const [clipboardHint, setClipboardHint] = useState('');
   const [submittingMode, setSubmittingMode] = useState<'none' | 'import' | 'generator'>('none');
 
   const showValidatingSpinner = useDelayedLoading(validating);
@@ -96,6 +97,7 @@ export const ImportTrafficProfileModal: React.FC<ImportTrafficProfileModalProps>
       setContractChecks({});
       setValidating(false);
       setSubmitError('');
+      setClipboardHint('');
       setSubmittingMode('none');
     }
   }, [open]);
@@ -272,15 +274,27 @@ export const ImportTrafficProfileModal: React.FC<ImportTrafficProfileModalProps>
   }
 
   async function handlePasteFromClipboard() {
-    const clip = await readClipboardText();
+    setClipboardHint('');
+    let clip: string | null = null;
+    try {
+      clip = await readClipboardText();
+    } catch {
+      clip = null;
+    }
     if (clip === null) {
-      pushToast(t('tp.import_paste_failed'), 'info');
+      const msg = t('tp.import_paste_failed');
+      setClipboardHint(msg);
+      pushToast(msg, 'error');
       return;
     }
     if (clip.trim()) {
       setNameDraft(null);
       setRawText(clip);
       setSubmitError('');
+    } else {
+      const msg = t('tp.import_paste_empty');
+      setClipboardHint(msg);
+      pushToast(msg, 'info');
     }
   }
 
@@ -385,17 +399,27 @@ export const ImportTrafficProfileModal: React.FC<ImportTrafficProfileModalProps>
                   </div>
                   <Textarea
                     id="tp-import-json-textarea"
-                    rows={6}
+                    rows={8}
                     data-testid="tp-import-textarea"
                     value={rawText}
                     onChange={(e) => {
                       setRawText(e.target.value);
                       setNameDraft(null);
                       if (submitError) setSubmitError('');
+                      if (clipboardHint) setClipboardHint('');
                     }}
                     placeholder={t('tp.import_input_placeholder')}
-                    className="min-h-32 resize-y font-mono text-xs leading-relaxed"
+                    className="field-sizing-fixed h-44 max-h-60 min-h-32 resize-y overflow-y-auto font-mono text-xs leading-relaxed"
                   />
+                  {clipboardHint && (
+                    <p
+                      role="status"
+                      data-testid="tp-import-clipboard-hint"
+                      className="text-2xs leading-relaxed text-status-warn"
+                    >
+                      {clipboardHint}
+                    </p>
+                  )}
                 </Field>
               </FieldGroup>
 

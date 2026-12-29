@@ -177,10 +177,10 @@ func templateArtifacts(container, component string) []string {
 func templateDefinition(container, component, label, description string, versions []TargetVersion) TemplateDefinition {
 	packers := packersForContainer(container)
 	deployGuide := "Upload the generated single-file injector, request it once to install the component in memory, remove the file from disk, and verify the NNEP/4.0 handshake."
-	rollbackGuide := "Remove the component via dotnet.container or recycle the IIS application pool; delete the injector file if it remains on disk."
+	rollbackGuide := "Remove the component from the site Container Components page or recycle the IIS application pool; delete the injector file if it remains on disk."
 	if container == ContainerASPNETCore {
 		deployGuide = "Add the generated self-contained .cs file to the ASP.NET Core host project, apply the registration snippet from the guide, build, and verify the NNEP/4.0 handshake."
-		rollbackGuide = "Remove the registration call and generated .cs file, then rebuild and restart the host, or disable the active component via dotnet.container."
+		rollbackGuide = "Remove the registration call and generated .cs file, then rebuild and restart the host, or disable the active component from the site Container Components page."
 	}
 	return TemplateDefinition{
 		ID:                    container + "/" + component,
@@ -205,12 +205,12 @@ func templates() []TemplateDefinition {
 		templateDefinition(ContainerIIS, ComponentHTTPHandler, "HTTP Handler", "Synchronous or asynchronous IIS HttpHandler adapter.", iisVersions(false)),
 		templateDefinition(ContainerIIS, ComponentMVCRoute, "MVC Route", "ASP.NET MVC route installer backed by the generated handler.", iisVersions(true)),
 		templateDefinition(ContainerIIS, ComponentMVCController, "MVC Controller", "ASP.NET MVC controller adapter.", iisVersions(true)),
-		templateDefinition(ContainerIIS, ComponentMVCFilter, "MVC Filter", "ASP.NET MVC action filter adapter.", iisVersions(true)),
+		templateDefinition(ContainerIIS, ComponentMVCFilter, "MVC Filter", "ASP.NET MVC action filter adapter (runs only on requests matching an existing MVC Controller Action route).", iisVersions(true)),
 		templateDefinition(ContainerIIS, ComponentVirtualPath, "Virtual Path Provider", "Runtime VirtualPathProvider adapter.", iisVersions(false)),
 		templateDefinition(ContainerASPNETCore, ComponentMiddleware, "ASP.NET Core Middleware", "RequestDelegate middleware with a runtime enable switch.", coreVersions()),
 		templateDefinition(ContainerASPNETCore, ComponentEndpoint, "ASP.NET Core Endpoint", "Mutable EndpointDataSource adapter with change-token support.", coreVersions()),
 		templateDefinition(ContainerASPNETCore, ComponentMVCController, "ASP.NET Core MVC Controller", "Attribute-routed controller adapter.", coreVersions()),
-		templateDefinition(ContainerASPNETCore, ComponentMVCFilter, "ASP.NET Core MVC Filter", "Asynchronous MVC action filter adapter.", coreVersions()),
+		templateDefinition(ContainerASPNETCore, ComponentMVCFilter, "ASP.NET Core MVC Filter", "Asynchronous MVC action filter adapter (runs only on requests matching an existing MVC Controller Action route).", coreVersions()),
 		templateDefinition(ContainerASPNETCore, ComponentStartupFilter, "ASP.NET Core Startup Filter", "StartupFilter that installs the generated middleware.", coreVersions()),
 	}
 }
@@ -246,7 +246,7 @@ func Catalog() CatalogResponse {
 		Parameters:            commonParameters(),
 		Artifacts:             []string{"single self-contained connector artifact"},
 		DeployGuideTemplate:   "1. Choose an IIS memory injector (.aspx/.ashx) or single-file C# source (.cs).\n2. Deploy or trigger the single artifact following the generated Deploy Guide.\n3. Verify the NNEP/4.0 handshake on the configured path or route.",
-		RollbackGuideTemplate: "1. Disable or remove the runtime component via dotnet.container, or remove the host registration.\n2. Delete any temporary injector file or generated source file.\n3. Confirm normal application traffic remains healthy.",
+		RollbackGuideTemplate: "1. Disable or remove the runtime component from the site Container Components page, or remove the host registration.\n2. Delete any temporary injector file or generated source file.\n3. Confirm normal application traffic remains healthy.",
 	}
 }
 

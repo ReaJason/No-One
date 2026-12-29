@@ -4,13 +4,16 @@ import test from 'node:test';
 import {
   formatBackendLabel,
   formatEncodingLabel,
+  formatPtyErrorMessage,
   formatTerminalPromptContext,
   formatTranscriptExport,
+  getSupportedCmdExecBackends,
   hasCommandTemplatePlaceholder,
   isCursorOnFirstLine,
   isCursorOnLastLine,
   resolveCommandIdentity,
   resolveHistoryPromptUsername,
+  resolvePtyOutputCharset,
   stepHistoryDown,
   stepHistoryUp,
   validateCommandTemplateInput,
@@ -231,4 +234,44 @@ test('formatTranscriptExport includes exit metadata, cwd transition, stderr, and
   );
   assert.match(out, /\[stderr\]\nPermission denied/);
   assert.match(out, /\[truncated at safety cap\]/);
+});
+
+test('getSupportedCmdExecBackends filters Java-only execution backends off non-Java runtimes', () => {
+  const javaBackends = getSupportedCmdExecBackends('java');
+  assert.equal(javaBackends.includes('process_builder'), true);
+  assert.equal(javaBackends.includes('fork_and_exec'), true);
+  assert.equal(javaBackends.includes('jna'), true);
+  assert.equal(javaBackends.includes('ffm'), true);
+
+  const nodeBackends = getSupportedCmdExecBackends('nodejs');
+  assert.deepEqual(nodeBackends, ['auto']);
+
+  const phpBackends = getSupportedCmdExecBackends('php');
+  assert.deepEqual(phpBackends, ['auto']);
+
+  const dotnetBackends = getSupportedCmdExecBackends('dotnet');
+  assert.deepEqual(dotnetBackends, ['auto', 'native_helper']);
+});
+
+test('formatPtyErrorMessage deduplicates repeated error_code prefix', () => {
+  assert.equal(
+    formatPtyErrorMessage(
+      'pty_not_supported',
+      'pty_not_supported: interactive stream unavailable',
+      'fallback'
+    ),
+    'pty_not_supported: interactive stream unavailable'
+  );
+  assert.equal(
+    formatPtyErrorMessage('pty_not_supported', 'interactive stream unavailable', 'fallback'),
+    'pty_not_supported: interactive stream unavailable'
+  );
+  assert.equal(formatPtyErrorMessage(undefined, '', 'fallback'), 'fallback');
+});
+
+test('resolvePtyOutputCharset uses gb18030 for Windows GBK pipe-fallback sessions', () => {
+  assert.equal(resolvePtyOutputCharset('pipe', 'auto', 'GBK'), 'gb18030');
+  assert.equal(resolvePtyOutputCharset('pipe', 'auto', 'gb2312'), 'gb18030');
+  assert.equal(resolvePtyOutputCharset('pipe', 'utf-8', 'GBK'), 'utf-8');
+  assert.equal(resolvePtyOutputCharset('pty', 'auto', 'GBK'), 'utf-8');
 });

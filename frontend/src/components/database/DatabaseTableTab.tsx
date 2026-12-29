@@ -1534,7 +1534,18 @@ export const DatabaseTableTab: React.FC<Props> = ({
           triggers={structTriggers}
           ddl={ddlText}
           error={subView === 'ddl' ? ddlError : structError}
-          onRetry={() => void loadCatalogForSubView(subView, true)}
+          onRetry={() => {
+            const activeErr = subView === 'ddl' ? ddlError : structError;
+            if (
+              activeErr &&
+              RECONNECTABLE_DB_ERROR_CODES.has(activeErr.code) &&
+              onReconnectDatabase
+            ) {
+              onReconnectDatabase();
+              return;
+            }
+            void loadCatalogForSubView(subView, true);
+          }}
         />
       )}
     </div>

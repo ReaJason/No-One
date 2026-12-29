@@ -48,6 +48,111 @@ import type {
 
 export type DatabaseInspectorTab = 'record' | 'payload' | 'diagnostics';
 
+export interface NormalizedDiagnosticBackend {
+  key: string;
+  label: string;
+  version?: string;
+  available: boolean;
+}
+
+export interface NormalizedDiagnosticCandidate {
+  key: string;
+  label: string;
+  loaded: boolean;
+}
+
+function readDiagnosticString(item: unknown, keys: readonly string[]): string {
+  if (!item || typeof item !== 'object') return '';
+  const record = item as Record<string, unknown>;
+  for (const key of keys) {
+    const val = record[key];
+    if (typeof val === 'string' && val.trim()) {
+      return val.trim();
+    }
+  }
+  return '';
+}
+
+export function normalizeDiagnosticLists(inspection: DatabaseInspectionResult | null): {
+  backends: NormalizedDiagnosticBackend[];
+  candidates: NormalizedDiagnosticCandidate[];
+} {
+  if (!inspection) return { backends: [], candidates: [] };
+  const rawRecord = inspection as DatabaseInspectionResult & {
+    providers?: Array<Record<string, unknown>>;
+  };
+  const backendMap = new Map<string, NormalizedDiagnosticBackend>();
+  const rawBackends: unknown[] = [
+    ...(inspection.backends ?? []),
+    ...(Array.isArray(rawRecord.providers) ? rawRecord.providers : []),
+  ];
+  rawBackends.forEach((entry, idx) => {
+    const rec = entry as Record<string, unknown>;
+    const label = readDiagnosticString(rec, [
+      'name',
+      'backend',
+      'driver',
+      'invariant',
+      'provider',
+      'id',
+    ]);
+    const version = readDiagnosticString(rec, ['version']);
+    const available =
+      typeof rec.available === 'boolean'
+        ? rec.available
+        : typeof rec.loaded === 'boolean'
+          ? rec.loaded
+          : true;
+    const displayLabel = label || (version ? `#${idx + 1}` : '');
+    if (!displayLabel) return;
+    const dedupeKey = displayLabel.toLowerCase();
+    const existing = backendMap.get(dedupeKey);
+    if (!existing) {
+      backendMap.set(dedupeKey, {
+        key: `${dedupeKey}-${idx}`,
+        label: displayLabel,
+        version: version || undefined,
+        available,
+      });
+    } else if (!existing.available && available) {
+      backendMap.set(dedupeKey, {
+        ...existing,
+        version: version || existing.version,
+        available: true,
+      });
+    }
+  });
+
+  const candidateMap = new Map<string, NormalizedDiagnosticCandidate>();
+  (inspection.candidates ?? []).forEach((cand, idx) => {
+    const rec = cand as unknown as Record<string, unknown>;
+    const label = readDiagnosticString(rec, ['driver', 'backend', 'invariant', 'name', 'provider']);
+    if (!label) return;
+    const dedupeKey = label.toLowerCase();
+    // Avoid duplicate rows when backends/providers already contain the exact same driver entry.
+    if (backendMap.has(dedupeKey)) return;
+    const loaded =
+      typeof rec.loaded === 'boolean'
+        ? rec.loaded
+        : typeof rec.available === 'boolean'
+          ? rec.available
+          : false;
+    const existing = candidateMap.get(dedupeKey);
+    if (!existing || (!existing.loaded && loaded)) {
+      candidateMap.set(dedupeKey, {
+        key: `${dedupeKey}-${idx}`,
+        label,
+        loaded,
+      });
+    }
+  });
+
+  return {
+    backends: Array.from(backendMap.values()),
+    candidates: Array.from(candidateMap.values()),
+  };
+}
+
 export interface DatabaseDiagnosticsContentProps {
   site: Site;
   server?: DatabaseServerInfo | null;
@@ -201,15 +306,19 @@ export const DatabaseDiagnosticsContent: React.FC<DatabaseDiagnosticsContentProp
 
       {server && (
         <div className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-3">
-          <div className="flex items-center justify-between">
-            <span className="text-muted-foreground">{t('db.diag_server')}</span>
-            <span className="font-mono text-foreground">
+          <div className="flex items-center justify-between gap-3">
+            <span className="shrink-0 whitespace-nowrap text-muted-foreground">
+              {t('db.diag_server')}
+            </span>
+            <span className="min-w-0 truncate text-right font-mono text-foreground">
               {[server.product, server.version].filter(Boolean).join(' ') || '—'}
             </span>
           </div>
-          <div className="flex items-center justify-between">
-            <span className="text-muted-foreground">{t('db.diag_driver')}</span>
-            <span className="truncate font-mono text-foreground">
+          <div className="flex items-center justify-between gap-3">
+            <span className="shrink-0 whitespace-nowrap text-muted-foreground">
+              {t('db.diag_driver')}
+            </span>
+            <span className="min-w-0 truncate text-right font-mono text-foreground">
               {[server.driver, server.driver_version].filter(Boolean).join(' ') ||
                 server.backend ||
                 '—'}
@@ -238,109 +347,116 @@ export const DatabaseDiagnosticsContent: React.FC<DatabaseDiagnosticsContentProp
         </div>
       )}
 
-      {inspection && (
-        <div className="flex flex-col gap-3">
-          {inspection.runtime && (
-            <div className="flex flex-col gap-1 rounded-lg border border-border bg-muted/20 p-3 font-mono text-2xs">
-              <div>
-                {inspection.runtime.language} {inspection.runtime.version}
-                {inspection.runtime.bits !== undefined
-                  ? ` (${t('db.diag_process_bits', { bits: inspection.runtime.bits })})`
-                  : inspection.runtime.arch
-                    ? ` (${inspection.runtime.arch})`
-                    : ''}
-              </div>
-              {inspection.runtime.class_major !== undefined && (
-                <div className="text-muted-foreground">
-                  {t('db.diag_jvm_major', { major: inspection.runtime.class_major })}
+      {inspection &&
+        (() => {
+          const { backends: normalizedBackends, candidates: normalizedCandidates } =
+            normalizeDiagnosticLists(inspection);
+          return (
+            <div className="flex flex-col gap-3">
+              {inspection.runtime && (
+                <div className="flex flex-col gap-1 rounded-lg border border-border bg-muted/20 p-3 font-mono text-2xs">
+                  <div>
+                    {inspection.runtime.language} {inspection.runtime.version}
+                    {inspection.runtime.bits !== undefined
+                      ? ` (${t('db.diag_process_bits', { bits: inspection.runtime.bits })})`
+                      : inspection.runtime.arch
+                        ? ` (${inspection.runtime.arch})`
+                        : ''}
+                  </div>
+                  {inspection.runtime.class_major !== undefined && (
+                    <div className="text-muted-foreground">
+                      {t('db.diag_jvm_major', { major: inspection.runtime.class_major })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {normalizedBackends.length > 0 && (
+                <div className="flex flex-col gap-1">
+                  <span className="font-medium text-foreground">{t('db.diag_backends')}</span>
+                  {normalizedBackends.map((be) => (
+                    <div
+                      key={be.key}
+                      className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1 font-mono text-2xs"
+                    >
+                      <span className="min-w-0 truncate">
+                        {be.label}
+                        {be.version ? ` ${be.version}` : ''}
+                      </span>
+                      <Badge
+                        variant={be.available ? 'secondary' : 'outline'}
+                        className="h-4 shrink-0 px-1 text-3xs"
+                      >
+                        <span>{be.available ? t('db.loaded') : t('db.missing')}</span>
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {inspection.warnings && inspection.warnings.length > 0 && (
+                <div className="flex flex-col gap-1 rounded-md border border-status-warn/40 bg-status-warn/10 p-2 text-2xs text-status-warn">
+                  <span className="font-medium">{t('db.diag_warnings')}</span>
+                  {inspection.warnings.map((warn, idx) => (
+                    <div key={idx} className="break-words">
+                      {warn}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {inspection.jars && inspection.jars.length > 0 && (
+                <div className="flex flex-col gap-2">
+                  <span className="font-medium text-foreground">{t('db.diag_jars')}</span>
+                  {inspection.jars.map((jar) => (
+                    <div
+                      key={jar.path}
+                      className="flex flex-col gap-1 rounded-2xl border border-border bg-card p-3 font-mono text-2xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-medium text-foreground">{jar.path}</span>
+                        <Badge
+                          variant={jar.compatible ? 'secondary' : 'destructive'}
+                          className="h-4 shrink-0 px-1 text-3xs"
+                        >
+                          <span>{jar.compatible ? t('db.compatible') : t('db.incompatible')}</span>
+                        </Badge>
+                      </div>
+                      {jar.services && jar.services.length > 0 && (
+                        <div className="truncate text-muted-foreground">
+                          {jar.services.join(', ')}
+                        </div>
+                      )}
+                      {jar.errors && jar.errors.length > 0 && (
+                        <div className="text-destructive">{jar.errors.join('; ')}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {normalizedCandidates.length > 0 && (
+                <div className="flex flex-col gap-1">
+                  <span className="font-medium text-foreground">{t('db.diag_candidates')}</span>
+                  {normalizedCandidates.map((cand) => (
+                    <div
+                      key={cand.key}
+                      className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1 font-mono text-2xs"
+                    >
+                      <span className="min-w-0 truncate">{cand.label}</span>
+                      <Badge
+                        variant={cand.loaded ? 'secondary' : 'outline'}
+                        className="h-4 shrink-0 px-1 text-3xs"
+                      >
+                        <span>{cand.loaded ? t('db.loaded') : t('db.missing')}</span>
+                      </Badge>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
-          )}
-
-          {inspection.backends && inspection.backends.length > 0 && (
-            <div className="flex flex-col gap-1">
-              <span className="font-medium text-foreground">{t('db.diag_backends')}</span>
-              {inspection.backends.map((be) => (
-                <div
-                  key={be.name}
-                  className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1 font-mono text-2xs"
-                >
-                  <span className="truncate">
-                    {be.name}
-                    {be.version ? ` ${be.version}` : ''}
-                  </span>
-                  <Badge
-                    variant={be.available !== false ? 'secondary' : 'outline'}
-                    className="h-4 px-1 text-3xs"
-                  >
-                    <span>{be.available !== false ? t('db.loaded') : t('db.missing')}</span>
-                  </Badge>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {inspection.warnings && inspection.warnings.length > 0 && (
-            <div className="flex flex-col gap-1 rounded-md border border-status-warn/40 bg-status-warn/10 p-2 text-2xs text-status-warn">
-              <span className="font-medium">{t('db.diag_warnings')}</span>
-              {inspection.warnings.map((warn, idx) => (
-                <div key={idx} className="break-words">
-                  {warn}
-                </div>
-              ))}
-            </div>
-          )}
-
-          {inspection.jars && inspection.jars.length > 0 && (
-            <div className="flex flex-col gap-2">
-              <span className="font-medium text-foreground">{t('db.diag_jars')}</span>
-              {inspection.jars.map((jar) => (
-                <div
-                  key={jar.path}
-                  className="flex flex-col gap-1 rounded-2xl border border-border bg-card p-3 font-mono text-2xs"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-medium text-foreground">{jar.path}</span>
-                    <Badge
-                      variant={jar.compatible ? 'secondary' : 'destructive'}
-                      className="h-4 px-1 text-3xs"
-                    >
-                      <span>{jar.compatible ? t('db.compatible') : t('db.incompatible')}</span>
-                    </Badge>
-                  </div>
-                  {jar.services && jar.services.length > 0 && (
-                    <div className="truncate text-muted-foreground">{jar.services.join(', ')}</div>
-                  )}
-                  {jar.errors && jar.errors.length > 0 && (
-                    <div className="text-destructive">{jar.errors.join('; ')}</div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-
-          {inspection.candidates && inspection.candidates.length > 0 && (
-            <div className="flex flex-col gap-1">
-              <span className="font-medium text-foreground">{t('db.diag_candidates')}</span>
-              {inspection.candidates.map((cand) => (
-                <div
-                  key={cand.driver}
-                  className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1 font-mono text-2xs"
-                >
-                  <span className="truncate">{cand.driver}</span>
-                  <Badge
-                    variant={cand.loaded ? 'secondary' : 'outline'}
-                    className="h-4 px-1 text-3xs"
-                  >
-                    <span>{cand.loaded ? t('db.loaded') : t('db.missing')}</span>
-                  </Badge>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+          );
+        })()}
 
       {site.runtime === 'java' && transfers && !offlineCachedMode && (
         <div

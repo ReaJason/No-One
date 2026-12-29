@@ -526,6 +526,7 @@ type BinaryCell struct {
 
 type BackendInfo struct {
 	Name      string   `json:"name"`
+	Backend   string   `json:"backend,omitempty"`
 	Available bool     `json:"available"`
 	Version   string   `json:"version,omitempty"`
 	Engines   []string `json:"engines,omitempty"`
@@ -602,6 +603,9 @@ type DriverJarInfo struct {
 
 type DriverCandidateInfo struct {
 	Driver     string `json:"driver"`
+	Name       string `json:"name,omitempty"`
+	Backend    string `json:"backend,omitempty"`
+	Version    string `json:"version,omitempty"`
 	Loaded     bool   `json:"loaded"`
 	Source     string `json:"source,omitempty"`
 	Compatible bool   `json:"compatible"`

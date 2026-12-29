@@ -1257,6 +1257,15 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
 
   const capGroups = useMemo(() => {
     if (!caps) return [];
+    const runtimeLang = (data.runtime?.language || '').toLowerCase();
+    const collectibleLoaderLabel =
+      runtimeLang === 'dotnet'
+        ? t('diag.cap_collectible_loader_dotnet')
+        : runtimeLang === 'nodejs' || runtimeLang === 'node'
+          ? t('diag.cap_collectible_loader_nodejs')
+          : runtimeLang === 'java'
+            ? t('diag.cap_collectible_loader')
+            : t('diag.cap_collectible_loader_generic');
     const groups: Array<{
       title: string;
       testId?: string;
@@ -1266,7 +1275,7 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
         title: t('diag.cap_group_loader'),
         items: [
           { label: t('diag.cap_memory_resident'), on: Boolean(caps.memory_resident) },
-          { label: t('diag.cap_collectible_loader'), on: Boolean(caps.collectible_plugin_loader) },
+          { label: collectibleLoaderLabel, on: Boolean(caps.collectible_plugin_loader) },
           { label: t('diag.cap_non_blocking'), on: Boolean(caps.non_blocking_only) },
         ],
       },
@@ -1321,7 +1330,7 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
       });
     }
     return groups;
-  }, [caps, hasJvmIntrospection, jvmDetails, t]);
+  }, [caps, data.runtime?.language, hasJvmIntrospection, jvmDetails, t]);
 
   const filteredModules = useMemo(() => {
     const mods = ext?.modules ?? [];

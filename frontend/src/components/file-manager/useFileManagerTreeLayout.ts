@@ -30,6 +30,10 @@ export function useFileManagerTreeLayout(
     });
   }
 
+  function collapseTreeForCompactPreview() {
+    setTreeOpenState(false);
+  }
+
   function persistWidth(width: number) {
     try {
       localStorage.setItem(TREE_WIDTH_STORAGE_KEY, String(width));
@@ -74,6 +78,7 @@ export function useFileManagerTreeLayout(
   return {
     treeOpen,
     setTreeOpen,
+    collapseTreeForCompactPreview,
     treeWidth,
     resizingTree,
     handleTreeResizePointerDown,

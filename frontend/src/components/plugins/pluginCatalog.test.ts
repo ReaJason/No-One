@@ -27,6 +27,7 @@ import {
   getWorkbenchPluginOwner,
   isExtensionDescriptor,
   isWorkbenchOwnedPlugin,
+  resolveScriptedPluginDisplay,
   unsupportedReasonKey,
 } from './pluginCatalog.ts';
 
@@ -49,6 +50,7 @@ test('extension plugin catalog deduplicates workbench-owned plugins and preserve
     'desktop.screenshot',
     'dotnet.config_audit',
     'net.http_download',
+    'linux.priv_audit',
   ]);
   assert.deepEqual(WORKBENCH_PLUGIN_OWNERS, {
     'java.bytecode': 'java_exec',
@@ -330,13 +332,59 @@ test('connector cache watermark prefers connector_cache_count and triggers warni
 });
 
 test('http download extension metadata matches its catalog contract', () => {
-  assert.equal(EXTENSION_PLUGIN_IDS.at(-1), 'net.http_download');
+  assert.equal(EXTENSION_PLUGIN_IDS.includes('net.http_download'), true);
+  assert.equal(EXTENSION_PLUGIN_IDS.at(-1), 'linux.priv_audit');
   assert.deepEqual(EXTENSION_PLUGIN_META['net.http_download'], {
     id: 'net.http_download',
     titleKey: 'plugins.ext_http_download_name',
     descKey: 'plugins.ext_http_download_desc',
     defaultTimeoutMS: 30000,
   });
+  assert.deepEqual(EXTENSION_PLUGIN_META['linux.priv_audit'], {
+    id: 'linux.priv_audit',
+    titleKey: 'plugins.ext_linux_priv_audit_name',
+    descKey: 'plugins.ext_linux_priv_audit_desc',
+    defaultTimeoutMS: 30000,
+  });
+});
+
+test('resolveScriptedPluginDisplay localizes built-in Java scripted plugins and preserves custom ones', () => {
+  const fakeT = (key: string) => `localized:${key}`;
+  assert.deepEqual(
+    resolveScriptedPluginDisplay(
+      {
+        id: 'recipe_agent_detector',
+        name: 'Agent & Instrumentation Detector',
+        description: 'Detect JVM flags',
+      },
+      fakeT as never
+    ),
+    {
+      name: 'localized:je.recipe_agent_detector_name',
+      description: 'localized:je.recipe_agent_detector_desc',
+    }
+  );
+  assert.deepEqual(
+    resolveScriptedPluginDisplay(
+      {
+        id: 'recipe_memory_secrets_quick',
+        name: 'In-Memory Secrets Quick Scan',
+        description: 'Dump secrets',
+      },
+      fakeT as never
+    ),
+    {
+      name: 'localized:plugins.scripted_recipe_memory_secrets_name',
+      description: 'localized:plugins.scripted_recipe_memory_secrets_desc',
+    }
+  );
+  assert.deepEqual(
+    resolveScriptedPluginDisplay(
+      { id: 'custom_user_script', name: 'My Custom Script', description: 'User defined' },
+      fakeT as never
+    ),
+    { name: 'My Custom Script', description: 'User defined' }
+  );
 });
 
 test('desktop screenshot extension metadata matches its catalog contract', () => {

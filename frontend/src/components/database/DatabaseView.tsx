@@ -706,6 +706,10 @@ export const DatabaseView: React.FC<Props> = ({
         onSelectSchema={handleSelectSchema}
         onRefreshCatalog={() => {
           if (activeConnection) {
+            if (!session || connectionError) {
+              handleReconnectDatabase();
+              return;
+            }
             void loadObjectsForContext(
               activeConnection,
               session?.session_id,
@@ -768,19 +772,29 @@ export const DatabaseView: React.FC<Props> = ({
                   activeObjectName={activeTab?.kind === 'table' ? activeTab.table : undefined}
                   offlineCachedMode={offlineCachedMode}
                   onRetryCatalog={() => {
-                    if (activeConnection) {
-                      void loadObjectsForContext(
-                        activeConnection,
-                        session?.session_id,
-                        activeDatabase,
-                        activeSchema,
-                        {
-                          refresh: true,
-                          isStateful: session?.mode === 'stateful',
-                          flavor: server?.flavor,
-                        }
-                      );
+                    if (!activeConnection) return;
+                    const errCode = catalogError?.code || connectionError?.code || '';
+                    if (
+                      !session ||
+                      errCode === 'session_not_found' ||
+                      errCode === 'session_expired' ||
+                      errCode === 'connection_lost' ||
+                      errCode === 'worker_affinity_lost'
+                    ) {
+                      handleReconnectDatabase();
+                      return;
                     }
+                    void loadObjectsForContext(
+                      activeConnection,
+                      session?.session_id,
+                      activeDatabase,
+                      activeSchema,
+                      {
+                        refresh: true,
+                        isStateful: session?.mode === 'stateful',
+                        flavor: server?.flavor,
+                      }
+                    );
                   }}
                   onOpenObject={handleOpenObjectTab}
                   onNewQuery={() => handleOpenNewQueryTab('')}
@@ -1077,6 +1091,7 @@ export const DatabaseView: React.FC<Props> = ({
         objects={objects}
         savedQueries={savedQueries}
         discoveredEndpoints={discoveredEndpoints}
+        driverInspection={inspection}
         connDialogOpen={ui.connDialogOpen}
         editingConn={ui.editingConn}
         connInitialDraft={ui.connInitialDraft}

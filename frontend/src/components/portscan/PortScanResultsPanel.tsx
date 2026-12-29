@@ -71,11 +71,56 @@ function resolveCategoryLabel(
   return t('portscan.cat_custom');
 }
 
-function resolveServiceLabel(service: string, t: TranslateFn): string {
-  if (!service || service.trim().toLowerCase() === 'unknown') {
+export const WELL_KNOWN_PORT_SERVICES: Readonly<Record<number, string>> = {
+  21: 'FTP',
+  22: 'SSH',
+  23: 'Telnet',
+  25: 'SMTP',
+  53: 'DNS',
+  69: 'TFTP',
+  80: 'HTTP',
+  110: 'POP3',
+  111: 'RPCBind',
+  123: 'NTP',
+  135: 'MSRPC',
+  137: 'NetBIOS-NS',
+  139: 'NetBIOS-SSN',
+  143: 'IMAP',
+  161: 'SNMP',
+  389: 'LDAP',
+  443: 'HTTPS',
+  445: 'SMB',
+  465: 'SMTPS',
+  514: 'Syslog',
+  587: 'SMTP-Submission',
+  636: 'LDAPS',
+  993: 'IMAPS',
+  995: 'POP3S',
+  1433: 'MSSQL',
+  1521: 'Oracle',
+  2049: 'NFS',
+  3306: 'MySQL',
+  3389: 'RDP',
+  5432: 'PostgreSQL',
+  5900: 'VNC',
+  6379: 'Redis',
+  8000: 'HTTP-Alt',
+  8080: 'HTTP-Proxy',
+  8443: 'HTTPS-Alt',
+  9000: 'HTTP-Alt',
+  9200: 'Elasticsearch',
+  11211: 'Memcached',
+  27017: 'MongoDB',
+};
+
+export function resolveServiceLabel(service: string, port: number, t: TranslateFn): string {
+  const trimmed = (service || '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'unknown') {
+    const wellKnown = WELL_KNOWN_PORT_SERVICES[port];
+    if (wellKnown) return wellKnown;
     return t('portscan.service_unknown');
   }
-  return service;
+  return trimmed;
 }
 
 function isLocalResultIp(ip: string, localTargetSet: ReadonlySet<string>): boolean {
@@ -123,7 +168,7 @@ const PortScanFindingRow = React.memo(function PortScanFindingRow({
         {finding.port}
       </TableCell>
       <TableCell className="truncate whitespace-nowrap font-medium text-foreground">
-        {resolveServiceLabel(finding.service, t)}
+        {resolveServiceLabel(finding.service, finding.port, t)}
       </TableCell>
       <TableCell className="truncate whitespace-nowrap text-xs text-muted-foreground">
         {resolveCategoryLabel(finding.category, presetById, t)}
@@ -221,7 +266,7 @@ export const PortScanResultsPanel: React.FC<Props> = ({
     const matched = result.findings.filter((item) => {
       if (riskFilter !== 'all' && item.risk_level !== riskFilter) return false;
       if (!q) return true;
-      const serviceText = resolveServiceLabel(item.service, t).toLowerCase();
+      const serviceText = resolveServiceLabel(item.service, item.port, t).toLowerCase();
       const catText = resolveCategoryLabel(item.category, presetById, t).toLowerCase();
       return (
         String(item.port).includes(q) ||

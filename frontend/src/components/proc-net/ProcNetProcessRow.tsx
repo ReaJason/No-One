@@ -8,6 +8,7 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
+import { isPlatformHelperProcess } from '@/components/proc-net/procNetHelpers';
 import { Badge } from '@/components/ui/badge';
 import { TableCell, TableRow } from '@/components/ui/table';
 import { TooltipLabel } from '@/components/ui/tooltip';
@@ -155,6 +156,7 @@ export const ProcNetProcessRow = React.memo(function ProcNetProcessRow({
     );
   }
 
+  const isPlatformHelper = isPlatformHelperProcess(proc);
   const heuristicSeverity = ident ? highestHeuristicSeverity(ident.heuristics) : null;
   const rowAccent = isSelected ? '' : processTagRowAccentClass(procTags, heuristicSeverity);
   const rowTaggedTone =
@@ -235,6 +237,17 @@ export const ProcNetProcessRow = React.memo(function ProcNetProcessRow({
             >
               {t('procnet.diff_badge_new')}
             </Badge>
+          )}
+          {isPlatformHelper && (
+            <TooltipLabel content={t('procnet.platform_helper_tooltip')}>
+              <Badge
+                variant="outline"
+                data-testid={`procnet-proc-platform-helper-${proc.pid}`}
+                className="h-5 shrink-0 border-status-info-border bg-status-info-subtle px-2 py-0 text-2xs leading-none font-medium text-status-info-fg"
+              >
+                {t('procnet.platform_helper_badge')}
+              </Badge>
+            </TooltipLabel>
           )}
           {heuristicSeverity && (
             <TooltipLabel content={heuristicSummary}>

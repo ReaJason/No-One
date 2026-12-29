@@ -423,4 +423,21 @@ func (s *Store) ConfirmSiteDeployment(ctx context.Context, siteID, hash string) 
 	return nil
 }
 
+// ConfirmSiteHandshakeDeployment records the verified active contract hash after a live NNEP handshake
+// and clears pending_hash only when it matches the confirmed contract.
+func (s *Store) ConfirmSiteHandshakeDeployment(ctx context.Context, siteID, hash string) error {
+	hash = strings.TrimSpace(hash)
+	if hash == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE sites
+		 SET deployed_traffic_hash = ?,
+		     pending_hash = CASE WHEN pending_hash = ? THEN '' ELSE pending_hash END
+		 WHERE id = ? AND (traffic_profile_hash = ? OR traffic_profile_hash = '')`,
+		hash, hash, siteID, hash,
+	)
+	return err
+}
+
 // ==================== Collection Runs & Snapshots ====================

@@ -1,6 +1,33 @@
 import type { EmptyAction, EmptyStateProps } from '@/components/empty/EmptyState';
+import type { ProcessIdentification } from '@/lib/process/processSignatures';
 import type { ProcessTagRule } from '@/lib/process/processTagRules';
 import type { PortEntry, ProcessEntry, ProcNetSummary } from '@/types';
+
+const PLATFORM_HELPER_PATTERN =
+  /(?:^|[\\/])(?:rt-hlp-host_[A-Za-z0-9._-]+|jvm-spawn-helper|noone-(?:rt-)?helper)(?:\.exe)?(?:\s|$)/i;
+
+export function isPlatformHelperProcess(proc: Pick<ProcessEntry, 'name' | 'command'>): boolean {
+  const name = (proc.name || '').trim();
+  const cmd = (proc.command || '').trim();
+  return PLATFORM_HELPER_PATTERN.test(name) || PLATFORM_HELPER_PATTERN.test(cmd);
+}
+
+export function sanitizePlatformHelperIdentification(
+  proc: Pick<ProcessEntry, 'name' | 'command'>,
+  ident: ProcessIdentification
+): ProcessIdentification {
+  if (!isPlatformHelperProcess(proc) || ident.heuristics.length === 0) {
+    return ident;
+  }
+  const filtered = ident.heuristics.filter((flag) => flag.code !== 'suspect_path');
+  if (filtered.length === ident.heuristics.length) {
+    return ident;
+  }
+  return {
+    ...ident,
+    heuristics: filtered,
+  };
+}
 
 export const EMPTY_PROC_TAGS: readonly ProcessTagRule[] = [];
 

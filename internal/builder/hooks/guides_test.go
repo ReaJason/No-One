@@ -60,12 +60,49 @@ func TestDotNetAndPHPDeployGuidesMarkdownAndGuidance(t *testing.T) {
 		".user.ini",
 		"auto_prepend_file=/var/www/html/noone-prepend.php",
 		"php.ini",
+		"php -d auto_prepend_file=/var/www/html/noone-prepend.php -S 0.0.0.0:8080 -t /var/www/html",
+		"fastcgi_param PHP_VALUE",
+		"AllowOverride",
 		".htaccess",
 		"user_ini.cache_ttl",
 		"http://target/index.php",
 	} {
 		if !strings.Contains(phpPrepend.DeployGuide, marker) {
 			t.Fatalf("PHP prepend deploy guide missing %q:\n%s", marker, phpPrepend.DeployGuide)
+		}
+	}
+
+	nodeCJS := GenerateNodeWithTrafficProfile(pskHex, siteHex, false, rawProfile)
+	for _, marker := range []string{
+		"express.json()",
+		"express.urlencoded()",
+		"multer",
+		"0.0.0.0",
+		"127.0.0.1",
+	} {
+		if !strings.Contains(nodeCJS.DeployGuide, marker) {
+			t.Fatalf("Node deploy guide missing %q:\n%s", marker, nodeCJS.DeployGuide)
+		}
+	}
+
+	jspGuide, _ := javaJSPGuides()
+	if !strings.Contains(jspGuide, `"Add Site"`) || !strings.Contains(jspGuide, `"Test Connection"`) {
+		t.Fatalf("JSP deploy guide missing expected button names:\n%s", jspGuide)
+	}
+
+	allGuides := []string{
+		phpStandalone.DeployGuide,
+		phpPrepend.DeployGuide,
+		nodeCJS.DeployGuide,
+		jspGuide,
+		GenerateASPWithTrafficProfile(pskHex, siteHex, rawProfile).DeployGuide,
+	}
+	for _, res := range dotnetResults {
+		allGuides = append(allGuides, res.DeployGuide, res.RollbackGuide)
+	}
+	for _, text := range allGuides {
+		if strings.Contains(text, "NoOne Control") {
+			t.Fatalf("guide still contains obsolete brand name 'NoOne Control':\n%s", text)
 		}
 	}
 }

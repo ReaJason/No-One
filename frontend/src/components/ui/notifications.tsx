@@ -14,6 +14,7 @@ import { cn } from 'cn';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import { findTopOpenDialogPortal } from '@/components/ui/toast';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import {
   getDesktopNotificationPermissionState,
@@ -76,6 +77,13 @@ const MAX_STACK_VISIBLE = 3;
 const MAX_INBOX_HISTORY = 50;
 const CARD_GAP = 8;
 const STACK_PEEK = 12;
+export const NOTIFICATION_AUTO_DISMISS_MS = 4500;
+
+export function shouldAutoDismissNotification(
+  record: Pick<AppNotification, 'requiresDecision' | 'tone'>
+): boolean {
+  return !record.requiresDecision && record.tone !== 'error';
+}
 
 let seq = 0;
 const listeners = new Set<Listener>();
@@ -620,15 +628,91 @@ export const NotificationHost: React.FC = () => {
   } = useNotifications();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [stackHovered, setStackHovered] = useState(false);
+  const [stackFocused, setStackFocused] = useState(false);
+  const [hasOpenModal, setHasOpenModal] = useState(false);
   const [heights, setHeights] = useState<Record<string, number>>({});
+  const autoDismissRemainingRef = useRef<Map<string, { createdAt: number; remainingMs: number }>>(
+    new Map()
+  );
 
-  const shown = visibleItems.slice(0, MAX_STACK_VISIBLE);
+  // Yield non-decision notification stack while a modal dialog backdrop is open.
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const syncModal = () => {
+      setHasOpenModal(Boolean(findTopOpenDialogPortal()));
+    };
+    syncModal();
+    const obs = new MutationObserver(syncModal);
+    obs.observe(document.body, { childList: true, subtree: true });
+    return () => obs.disconnect();
+  }, []);
+
+  const effectiveVisibleItems = useMemo(
+    () => (hasOpenModal ? visibleItems.filter((item) => item.requiresDecision) : visibleItems),
+    [hasOpenModal, visibleItems]
+  );
+
+  const shown = effectiveVisibleItems.slice(0, MAX_STACK_VISIBLE);
 
   useEffect(() => {
     if (shown.length <= 1) {
       setExpanded(false);
     }
   }, [shown.length]);
+
+  // Auto-retract non-decision, non-error notifications into the inbox after 4.5s;
+  // pause countdown on hover, focus, stack expansion, or open modal dialogs.
+  const autoDismissPaused = expanded || stackHovered || stackFocused || hasOpenModal;
+  useEffect(() => {
+    const visibleIds = new Set(visibleItems.map((item) => item.id));
+    for (const id of autoDismissRemainingRef.current.keys()) {
+      if (!visibleIds.has(id)) {
+        autoDismissRemainingRef.current.delete(id);
+      }
+    }
+
+    const candidates = shown.filter(
+      (item) => shouldAutoDismissNotification(item) && !dismissingIds.has(item.id)
+    );
+    for (const item of candidates) {
+      const existing = autoDismissRemainingRef.current.get(item.id);
+      if (!existing || existing.createdAt !== item.createdAt) {
+        autoDismissRemainingRef.current.set(item.id, {
+          createdAt: item.createdAt,
+          remainingMs: NOTIFICATION_AUTO_DISMISS_MS,
+        });
+      }
+    }
+
+    if (autoDismissPaused || candidates.length === 0) {
+      return;
+    }
+
+    const remainingMap = autoDismissRemainingRef.current;
+    const startedAt = Date.now();
+    const timers: Array<{ id: string; timerId: number }> = [];
+    for (const item of candidates) {
+      const entry = remainingMap.get(item.id);
+      const delay = Math.max(0, entry?.remainingMs ?? NOTIFICATION_AUTO_DISMISS_MS);
+      const timerId = window.setTimeout(() => {
+        remainingMap.delete(item.id);
+        dismissNotificationFromScreen(item.id);
+      }, delay);
+      timers.push({ id: item.id, timerId });
+    }
+
+    return () => {
+      const elapsed = Math.max(0, Date.now() - startedAt);
+      for (const { id, timerId } of timers) {
+        window.clearTimeout(timerId);
+        const entry = remainingMap.get(id);
+        if (entry) {
+          entry.remainingMs = Math.max(300, entry.remainingMs - elapsed);
+        }
+      }
+    };
+  }, [autoDismissPaused, dismissingIds, shown, visibleItems]);
 
   useEffect(() => {
     const el = hostRef.current;
@@ -710,16 +794,22 @@ export const NotificationHost: React.FC = () => {
         data-testid="notification-stack"
         className="noone-top-layer-host noone-notif-host"
         onPointerEnter={() => {
+          setStackHovered(true);
           if (shown.length > 1) setExpanded(true);
         }}
-        onPointerLeave={() => setExpanded(false)}
+        onPointerLeave={() => {
+          setStackHovered(false);
+          setExpanded(false);
+        }}
         onFocus={(e) => {
+          setStackFocused(true);
           if (shown.length > 1 && !e.currentTarget.contains(e.relatedTarget as Node | null)) {
             setExpanded(true);
           }
         }}
         onBlur={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setStackFocused(false);
             setExpanded(false);
           }
         }}

@@ -831,7 +831,7 @@ app.MapGet("/", () => "ok");
 app.Run();
 ` + "```" + `
 
-3. Configure the application endpoint URL and connection contract in NoOne Control.`
+3. Configure the application endpoint URL and connection contract in NoOne.`
 	rollbackGuide := `### ASP.NET Core Rollback Guide
 1. Remove ` + "`app.Use(next => next.UseNoOneManagement());`" + ` and ` + "`NoOneMiddleware.cs`" + ` from the project, then redeploy.`
 	return &BuildResult{
@@ -939,7 +939,7 @@ if (!TryProcessRequest(context))WriteFallback(context);
 
 	deployGuide := `### IIS Handler Deployment Guide
 1. Deploy noone.ashx to the IIS application root.
-2. Configure the handler URL and connection contract in NoOne Control.`
+2. Configure the handler URL and connection contract in NoOne.`
 	rollbackGuide := `### IIS Handler Rollback Guide
 1. Delete noone.ashx from the IIS application root.`
 	return &BuildResult{
@@ -1019,7 +1019,7 @@ context.Response.End();
 	content = compactCSharpSource(content)
 	deployGuide := `### IIS Web Forms Deployment Guide
 1. Deploy noone.aspx to the IIS application root.
-2. Configure the page URL and connection contract in NoOne Control.`
+2. Configure the page URL and connection contract in NoOne.`
 	rollbackGuide := `### IIS Web Forms Rollback Guide
 1. Delete noone.aspx from the IIS application root.`
 	return &BuildResult{
@@ -1144,7 +1144,7 @@ public string Execute(){ProcessCurrentRequest();return "ok";}
 	content = compactCSharpSource(content)
 	deployGuide := `### IIS SOAP Service Deployment Guide
 1. Deploy noone.asmx to the IIS application root.
-2. Configure the SOAP endpoint URL and connection contract in NoOne Control.`
+2. Configure the SOAP endpoint URL and connection contract in NoOne.`
 	rollbackGuide := `### IIS SOAP Service Rollback Guide
 1. Delete noone.asmx from the IIS application root.`
 	return &BuildResult{

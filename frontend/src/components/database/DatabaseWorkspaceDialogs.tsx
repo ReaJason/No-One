@@ -22,6 +22,7 @@ import type {
   DatabaseCatalogItem,
   DatabaseConnection,
   DatabaseConnectionInput,
+  DatabaseInspectionResult,
   DatabaseSavedQuery,
   Site,
 } from '@/types';
@@ -35,6 +36,7 @@ interface DatabaseWorkspaceDialogsProps {
   objects: DatabaseCatalogItem[];
   savedQueries: DatabaseSavedQuery[];
   discoveredEndpoints: DiscoveredDbEndpoint[];
+  driverInspection?: DatabaseInspectionResult | null;
   connDialogOpen: boolean;
   editingConn: DatabaseConnection | null;
   connInitialDraft: Partial<DatabaseConnectionInput> | null;
@@ -70,6 +72,7 @@ export const DatabaseWorkspaceDialogs: React.FC<DatabaseWorkspaceDialogsProps> =
   objects,
   savedQueries,
   discoveredEndpoints,
+  driverInspection = null,
   connDialogOpen,
   editingConn,
   connInitialDraft,
@@ -106,6 +109,7 @@ export const DatabaseWorkspaceDialogs: React.FC<DatabaseWorkspaceDialogsProps> =
         editing={editingConn}
         initialDraft={connInitialDraft}
         discoveredEndpoints={discoveredEndpoints}
+        driverInspection={driverInspection}
         offlineCachedMode={offlineCachedMode}
         transfers={transfers}
         onOpenSiteInspector={onOpenSiteInspector}

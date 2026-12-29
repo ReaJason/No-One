@@ -176,7 +176,7 @@ test('resolveTrafficProfileImportPlan handles builtin collisions, custom updates
 
   assert.equal(updatePlan.items[0].action, 'rename');
   assert.equal(updatePlan.items[0].conflictKind, 'builtin');
-  assert.equal(updatePlan.items[0].targetName, 'JSON REST API Envelope Custom');
+  assert.equal(updatePlan.items[0].targetName, 'JSON REST API Envelope Copy');
   assert.equal(updatePlan.items[0].payload.password, 'team-shared-password');
 
   assert.equal(updatePlan.items[1].action, 'update');
@@ -220,8 +220,8 @@ test('resolveTrafficProfileImportPlan handles builtin collisions, custom updates
   assert.equal(skipPlan.items[0].action, 'skip');
   assert.equal(skipPlan.items[1].action, 'skip');
 
-  const used = new Set(['Alpha', 'Alpha 自定义', 'Alpha 自定义 2']);
-  assert.equal(suggestUniqueTrafficProfileName('Alpha', used, 'zh'), 'Alpha 自定义 3');
+  const used = new Set(['Alpha', 'Alpha 副本', 'Alpha 副本 2']);
+  assert.equal(suggestUniqueTrafficProfileName('Alpha', used, 'zh'), 'Alpha 副本 3');
 
   const lockedPlan = resolveTrafficProfileImportPlan({
     profiles: [importedCustomMatch],
@@ -235,7 +235,7 @@ test('resolveTrafficProfileImportPlan handles builtin collisions, custom updates
   assert.equal(lockedPlan.customConflictCount, 0);
   assert.equal(lockedPlan.items[0].action, 'rename');
   assert.equal(lockedPlan.items[0].conflictKind, 'locked');
-  assert.equal(lockedPlan.items[0].targetName, 'Team Custom API Custom');
+  assert.equal(lockedPlan.items[0].targetName, 'Team Custom API Copy');
 
   const lockedSkipPlan = resolveTrafficProfileImportPlan({
     profiles: [importedCustomMatch],

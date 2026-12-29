@@ -721,6 +721,11 @@ func (m *Manager) CloseSessionForConnection(ctx context.Context, siteCtx *SiteCo
 
 func normalizeBackends(backends []BackendInfo) {
 	for i := range backends {
+		if backends[i].Name == "" && backends[i].Backend != "" {
+			backends[i].Name = backends[i].Backend
+		} else if backends[i].Backend == "" && backends[i].Name != "" {
+			backends[i].Backend = backends[i].Name
+		}
 		if backends[i].Reason == "" && backends[i].Detail != "" {
 			backends[i].Reason = backends[i].Detail
 		} else if backends[i].Detail == "" && backends[i].Reason != "" {

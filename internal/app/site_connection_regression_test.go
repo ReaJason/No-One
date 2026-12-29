@@ -337,3 +337,69 @@ func TestDraftProbeTokenPersistsConnectedSiteAndIgnoresMismatch(t *testing.T) {
 		t.Fatalf("mismatched PSK should stay pending_deploy, got status=%q caps=%+v last=%v", mismatchPSK.DerivedStatus(), mismatchPSK.Capabilities, mismatchPSK.LastConnectedAt)
 	}
 }
+
+func TestSiteCreationPreservesTrafficProfileIDAndHandshakeConfirmsDeployment(t *testing.T) {
+	ctx := context.Background()
+	svc, err := Open(Options{WorkspaceDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	rawProfile, err := svc.GetTrafficProfile(ctx, "nnep-http-raw-v1")
+	if err != nil {
+		t.Fatalf("GetTrafficProfile: %v", err)
+	}
+	psk, _, err := rawProfile.ResolvePSK()
+	if err != nil {
+		t.Fatalf("ResolvePSK: %v", err)
+	}
+	fs := sessiontest.NewFullServer(t, sessiontest.ServerOptions{
+		PSK:             psk,
+		RuntimeLanguage: "nodejs",
+		RuntimeVersion:  "22.11.0",
+		Handler: func(_ context.Context, _ map[string]any) map[string]any {
+			return map[string]any{"status": "ok"}
+		},
+	})
+
+	// Passing an inline traffic_profile copy with empty ID alongside traffic_profile_id must keep the library binding.
+	inlineCopy := *rawProfile
+	inlineCopy.ID = ""
+	site, err := svc.CreateSite(ctx, CreateSiteInput{
+		Name:             "Paired-Node-Site",
+		Runtime:          "nodejs",
+		Endpoint:         fs.HTTPServer.URL,
+		TrafficProfileID: "nnep-http-raw-v1",
+		TrafficProfile:   &inlineCopy,
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	if site.TrafficProfileID != "nnep-http-raw-v1" {
+		t.Fatalf("TrafficProfileID = %q, want nnep-http-raw-v1", site.TrafficProfileID)
+	}
+
+	// Simulate script generation before first connect (sets pending_hash = active hash).
+	if _, err := svc.GenerateScriptWithRequest(ctx, AdminActor(), site.ID, GenerateScriptRequest{Profile: "cjs"}); err != nil {
+		t.Fatalf("GenerateScriptWithRequest: %v", err)
+	}
+
+	// Live handshake must persist deployed_traffic_hash and clear matching pending_hash so no false drift appears.
+	if _, err := svc.CheckConnection(ctx, AdminActor(), site.ID); err != nil {
+		t.Fatalf("CheckConnection: %v", err)
+	}
+	reloaded, err := svc.GetSite(ctx, site.ID)
+	if err != nil {
+		t.Fatalf("GetSite: %v", err)
+	}
+	if reloaded.DeployedTrafficHash != reloaded.TrafficProfileHash {
+		t.Fatalf("DeployedTrafficHash = %q, want %q", reloaded.DeployedTrafficHash, reloaded.TrafficProfileHash)
+	}
+	if reloaded.PendingTrafficHash != "" {
+		t.Fatalf("PendingTrafficHash = %q, want empty after live handshake", reloaded.PendingTrafficHash)
+	}
+	if reloaded.HasTrafficContractDrift() {
+		t.Fatalf("expected no traffic contract drift after successful handshake")
+	}
+}

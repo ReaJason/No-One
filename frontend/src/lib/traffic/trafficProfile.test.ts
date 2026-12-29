@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  allowedCustomizerRequestEncodings,
+  allowedCustomizerResponseEncodings,
   createBlankTrafficProfile,
   effectiveTrafficProtocol,
   estimateMaxEncodedBytes,
+  filterGeneratorTrafficProfiles,
   formatTrafficByteLimit,
   hasTrafficProfileDrift,
   isDubboEndpointUrl,
@@ -13,12 +16,16 @@ import {
   isNonBodyResponseCarrier,
   isRawWebSocketComponent,
   isRequestCarrierAllowed,
+  isRuntimeWebSocketSupported,
   isSiteNonBodyResponseCarrier,
   isSoapTrafficProfileCompatible,
   isTrafficProfileCompatibleWithProtocol,
   isWebSocketEndpointUrl,
   parseTrafficProfileJSON,
+  resolveCustomizerRequestLocation,
+  resolveCustomizerResponseLocation,
   sanitizeTrafficProfile,
+  suggestCloneName,
   trafficProtocolForEndpoint,
 } from './trafficProfile.ts';
 
@@ -358,4 +365,97 @@ test('soap traffic profile compatibility rejects non-SOAP structures and invalid
     mutate(profile);
     assert.equal(isSoapTrafficProfileCompatible(profile), false, name);
   }
+});
+
+test('customizer location helpers reflect template and body carriers and filter encodings', () => {
+  assert.equal(resolveCustomizerRequestLocation('raw_body'), 'body');
+  assert.equal(resolveCustomizerRequestLocation('template'), 'body');
+  assert.equal(resolveCustomizerRequestLocation('form_field'), 'body');
+  assert.equal(resolveCustomizerRequestLocation('multipart_field'), 'body');
+  assert.equal(resolveCustomizerRequestLocation('query'), 'query');
+  assert.equal(resolveCustomizerRequestLocation('header'), 'header');
+  assert.equal(resolveCustomizerRequestLocation('cookie'), null);
+
+  assert.equal(resolveCustomizerResponseLocation('raw_body'), 'body');
+  assert.equal(resolveCustomizerResponseLocation('template'), 'body');
+  assert.equal(resolveCustomizerResponseLocation('header'), 'header');
+  assert.equal(resolveCustomizerResponseLocation('cookie'), null);
+
+  assert.deepEqual(allowedCustomizerRequestEncodings('body', 'template'), [
+    'base64',
+    'base64url',
+    'hex',
+  ]);
+  assert.deepEqual(allowedCustomizerRequestEncodings('body', 'raw_body'), [
+    'raw',
+    'base64',
+    'base64url',
+    'hex',
+  ]);
+  assert.deepEqual(allowedCustomizerResponseEncodings('body', 'template'), [
+    'base64',
+    'base64url',
+    'hex',
+  ]);
+});
+
+test('filterGeneratorTrafficProfiles blocks ws on PHP/ASP and dubbo outside Java Dubbo', () => {
+  assert.equal(isRuntimeWebSocketSupported('php'), false);
+  assert.equal(isRuntimeWebSocketSupported('asp'), false);
+  assert.equal(isRuntimeWebSocketSupported('java'), true);
+  assert.equal(isRuntimeWebSocketSupported('dotnet'), true);
+  assert.equal(isRuntimeWebSocketSupported('nodejs'), true);
+
+  const httpP = { ...createBlankTrafficProfile('HTTP Raw', '', 'http'), id: 'http-1' };
+  const soapP = { ...soapProfile(), id: 'soap-1' };
+  const wsP = { ...createBlankTrafficProfile('WS', '', 'ws'), id: 'ws-1' };
+  const dubboP = { ...createBlankTrafficProfile('Dubbo', '', 'dubbo'), id: 'dubbo-1' };
+  const all = [httpP, soapP, wsP, dubboP];
+
+  assert.deepEqual(
+    filterGeneratorTrafficProfiles(all, { runtime: 'php', desiredProtocol: 'http' }).map(
+      (p) => p.id
+    ),
+    ['http-1', 'soap-1']
+  );
+  assert.deepEqual(
+    filterGeneratorTrafficProfiles(all, { runtime: 'nodejs', desiredProtocol: 'http' }).map(
+      (p) => p.id
+    ),
+    ['http-1', 'soap-1', 'ws-1']
+  );
+  assert.deepEqual(
+    filterGeneratorTrafficProfiles(all, {
+      runtime: 'dotnet',
+      desiredProtocol: 'http',
+      isAsmxMode: true,
+    }).map((p) => p.id),
+    ['soap-1']
+  );
+  assert.deepEqual(
+    filterGeneratorTrafficProfiles(all, { runtime: 'java', desiredProtocol: 'dubbo' }).map(
+      (p) => p.id
+    ),
+    ['dubbo-1']
+  );
+  assert.deepEqual(
+    filterGeneratorTrafficProfiles(all, { runtime: 'java', desiredProtocol: 'ws' }).map(
+      (p) => p.id
+    ),
+    ['ws-1']
+  );
+});
+
+test('suggestCloneName uses Copy / 副本 suffix and avoids duplicate stacking', () => {
+  assert.equal(suggestCloneName('JSON API', 'zh'), 'JSON API 副本');
+  assert.equal(suggestCloneName('JSON API', 'en'), 'JSON API Copy');
+  assert.equal(suggestCloneName('JSON API 自定义', 'zh'), 'JSON API 副本');
+  assert.equal(
+    suggestCloneName('JSON API 副本', 'zh', ['JSON API', 'JSON API 副本']),
+    'JSON API 副本 2'
+  );
+  assert.equal(
+    suggestCloneName('JSON API Copy', 'en', ['JSON API', 'JSON API Copy', 'JSON API Copy 2']),
+    'JSON API Copy 3'
+  );
 });

@@ -10,6 +10,7 @@ import {
   DEFAULT_WS_TRAFFIC_PROFILE_ID,
   effectiveTrafficProtocol,
   isRawWebSocketComponent,
+  isRuntimeWebSocketSupported,
   isSoapTrafficProfileCompatible,
   isTrafficProfileCompatibleWithProtocol,
   serializeTrafficProfile,
@@ -156,15 +157,20 @@ export function useSiteConfigController(
       isRawWebSocketComponent(preview.javaOpts.component)
   );
 
-  const prevDesiredProtocolRef = useRef(desiredTrafficProtocol);
+  const desiredProtocolSupported =
+    (desiredTrafficProtocol !== 'dubbo' || form.runtime === 'java') &&
+    (desiredTrafficProtocol !== 'ws' || isRuntimeWebSocketSupported(form.runtime));
+  const desiredProtocolKey = `${desiredTrafficProtocol}:${desiredProtocolSupported ? '1' : '0'}`;
+
+  const prevDesiredProtocolKeyRef = useRef(desiredProtocolKey);
   useEffect(() => {
     if (!open || form.isEdit || props.hideTrafficProfileSelector) {
-      prevDesiredProtocolRef.current = desiredTrafficProtocol;
+      prevDesiredProtocolKeyRef.current = desiredProtocolKey;
       return;
     }
-    if (prevDesiredProtocolRef.current === desiredTrafficProtocol) return;
-    prevDesiredProtocolRef.current = desiredTrafficProtocol;
-    if (form.trafficProfiles.length === 0) return;
+    if (prevDesiredProtocolKeyRef.current === desiredProtocolKey) return;
+    prevDesiredProtocolKeyRef.current = desiredProtocolKey;
+    if (!desiredProtocolSupported || form.trafficProfiles.length === 0) return;
 
     const current = form.parsedTrafficProfile;
     if (current && effectiveTrafficProtocol(current) === desiredTrafficProtocol) {
@@ -190,8 +196,35 @@ export function useSiteConfigController(
     form.isEdit,
     props.hideTrafficProfileSelector,
     desiredTrafficProtocol,
+    desiredProtocolSupported,
+    desiredProtocolKey,
     form.trafficProfiles,
     form.parsedTrafficProfile,
+    setValidTrafficProfile,
+    setSelectedTrafficProfileID,
+  ]);
+
+  useEffect(() => {
+    if (!open || form.isEdit || props.hideTrafficProfileSelector) return;
+    if (form.trafficProfiles.length === 0 || !form.parsedTrafficProfile) return;
+    const currentProto = effectiveTrafficProtocol(form.parsedTrafficProfile);
+    const incompatibleWs = !isRuntimeWebSocketSupported(form.runtime) && currentProto === 'ws';
+    const incompatibleDubbo = form.runtime !== 'java' && currentProto === 'dubbo';
+    if (!incompatibleWs && !incompatibleDubbo) return;
+    const replacement =
+      form.trafficProfiles.find((item) => item.id === DEFAULT_HTTP_TRAFFIC_PROFILE_ID) ||
+      form.trafficProfiles.find((item) => isTrafficProfileCompatibleWithProtocol(item, 'http'));
+    if (replacement) {
+      setValidTrafficProfile(replacement);
+      setSelectedTrafficProfileID(replacement.id);
+    }
+  }, [
+    open,
+    form.isEdit,
+    form.runtime,
+    form.trafficProfiles,
+    form.parsedTrafficProfile,
+    props.hideTrafficProfileSelector,
     setValidTrafficProfile,
     setSelectedTrafficProfileID,
   ]);

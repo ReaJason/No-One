@@ -148,14 +148,40 @@ export function useWorkspaceWindowSync({
       fetchSite(true).catch(() => {});
     };
 
+    let byeSent = false;
+    const notifyWindowBye = () => {
+      if (byeSent) return;
+      byeSent = true;
+      const byeMsg = { type: 'site-window-bye' as const, siteId };
+      postSyncMessage(byeMsg);
+      // Mirror synchronously via localStorage so the control hub receives the close event
+      // even when the browser tears down BroadcastChannel before delivery on tab close.
+      try {
+        const syncId = `bye-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        localStorage.setItem(
+          'noone-control-sync-event',
+          JSON.stringify({ _syncId: syncId, msg: byeMsg })
+        );
+      } catch {
+        // ignore storage restrictions
+      }
+    };
+
+    const onPageShow = () => {
+      if (!byeSent) return;
+      byeSent = false;
+      postSyncMessage({ type: 'site-window-hello', siteId });
+    };
+
     const onUnload = () => {
-      postSyncMessage({ type: 'site-window-bye', siteId });
+      notifyWindowBye();
     };
 
     window.addEventListener('noone:navigate-tab', onNavigateTab);
     window.addEventListener('focus', onFocus);
     window.addEventListener('beforeunload', onUnload);
     window.addEventListener('pagehide', onUnload);
+    window.addEventListener('pageshow', onPageShow);
 
     return () => {
       unsub();
@@ -163,7 +189,8 @@ export function useWorkspaceWindowSync({
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('beforeunload', onUnload);
       window.removeEventListener('pagehide', onUnload);
-      postSyncMessage({ type: 'site-window-bye', siteId });
+      window.removeEventListener('pageshow', onPageShow);
+      notifyWindowBye();
     };
   }, [
     deletedRef,

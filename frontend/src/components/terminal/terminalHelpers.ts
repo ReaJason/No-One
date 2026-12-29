@@ -1,9 +1,12 @@
 import type {
+  CmdExecBackend,
+  CmdExecEncoding,
   CmdExecResponse,
   CommandIdentity,
   CommandPrivilege,
   PrivilegePreferences,
   PrivilegeView,
+  RuntimeType,
 } from '@/types';
 
 export const COMMAND_TEMPLATE_PLACEHOLDER = '{{command}}';
@@ -232,4 +235,62 @@ export function isCursorOnFirstLine(value: string, selectionStart: number | null
 export function isCursorOnLastLine(value: string, selectionEnd: number | null): boolean {
   if (selectionEnd === null) return true;
   return !value.slice(selectionEnd).includes('\n');
+}
+
+export function getSupportedCmdExecBackends(runtime: RuntimeType): readonly CmdExecBackend[] {
+  if (runtime === 'java') {
+    return ['auto', 'process_builder', 'fork_and_exec', 'jna', 'ffm', 'native_helper'];
+  }
+  if (runtime === 'dotnet') {
+    return ['auto', 'native_helper'];
+  }
+  return ['auto'];
+}
+
+export function formatPtyErrorMessage(
+  errorCode: string | undefined,
+  errorText: string | undefined,
+  fallback: string
+): string {
+  const code = errorCode?.trim() || '';
+  const msg = errorText?.trim() || '';
+  if (!code && !msg) return fallback;
+  if (!code) return msg;
+  if (!msg) return code;
+  const escapedCode = code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const dupPrefixRe = new RegExp(`^(?:${escapedCode}\\s*:\\s*)+`, 'i');
+  const cleanedMsg = msg.replace(dupPrefixRe, '').trim();
+  return cleanedMsg ? `${code}: ${cleanedMsg}` : code;
+}
+
+export function resolvePtyOutputCharset(
+  ptyMode: string | undefined,
+  configuredEncoding: CmdExecEncoding | undefined,
+  runtimeCharset: string | undefined
+): string {
+  const enc = configuredEncoding?.trim().toLowerCase();
+  if (enc && enc !== 'auto') {
+    return enc === 'gbk' ? 'gb18030' : enc;
+  }
+  const isPipe = ptyMode === 'pipe' || ptyMode === 'pipe_fallback';
+  if (!isPipe) return 'utf-8';
+  const raw = runtimeCharset?.trim().toLowerCase() || '';
+  if (!raw || raw === 'utf-8' || raw === 'utf8') return 'utf-8';
+  if (
+    raw === 'gbk' ||
+    raw === 'gb2312' ||
+    raw === 'gb18030' ||
+    raw === 'cp936' ||
+    raw === 'ms936' ||
+    raw === 'x-mswin-936'
+  ) {
+    return 'gb18030';
+  }
+  if (raw === 'big5' || raw === 'cp950') return 'big5';
+  if (raw === 'shift_jis' || raw === 'sjis' || raw === 'cp932' || raw === 'ms932') {
+    return 'shift_jis';
+  }
+  if (raw === 'euc-kr' || raw === 'cp949') return 'euc-kr';
+  if (raw === 'windows-1252' || raw === 'cp1252') return 'windows-1252';
+  return raw;
 }

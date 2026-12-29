@@ -69,9 +69,9 @@ test.describe('UI States & Regression Guards E2E (Isolated Workspace)', () => {
     await expect(page.getByTestId('create-site-copy-script')).toBeVisible({ timeout: 15_000 });
     await page.getByTestId('nav-home').click();
 
-    // 3. Home status bar reports archived count explicitly and no duplicate KPI grid renders
+    // 3. Home status bar reports active and archived counts explicitly and no duplicate KPI grid renders
     await expect(page.getByTestId('home-kpi-grid')).toHaveCount(0);
-    await expect(page.getByTestId('sites-filter-all')).toContainText('2');
+    await expect(page.getByTestId('sites-filter-all')).toContainText('1');
     await expect(page.getByTestId('sites-filter-archived')).toContainText('1');
   });
 

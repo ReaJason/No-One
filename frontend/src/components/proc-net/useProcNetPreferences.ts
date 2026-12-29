@@ -157,10 +157,11 @@ export function useProcNetPreferences({
   );
 
   const setProcSortRisk = useCallback(() => {
-    setProcSortKeyState('risk');
+    const nextKey: ProcSortKey = procSortKey === 'risk' ? 'pid' : 'risk';
+    setProcSortKeyState(nextKey);
     setProcSortDirState('asc');
-    queuePreferencesPatch({ proc_sort_key: 'risk', proc_sort_dir: 'asc' }, true);
-  }, [queuePreferencesPatch]);
+    queuePreferencesPatch({ proc_sort_key: nextKey, proc_sort_dir: 'asc' }, true);
+  }, [procSortKey, queuePreferencesPatch]);
 
   const toggleProcSort = useCallback(
     (key: ProcSortKey) => {

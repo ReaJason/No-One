@@ -263,7 +263,7 @@ export const SitesView: React.FC<Props> = ({
 
   const statusCounts = useMemo<SitesStatusCounts>(() => {
     const counts: SitesStatusCounts = {
-      all: sitesBeforeStatusFilter.length,
+      all: 0,
       active: 0,
       connected: 0,
       offline: 0,
@@ -274,7 +274,10 @@ export const SitesView: React.FC<Props> = ({
       rebind: 0,
     };
     for (const s of sitesBeforeStatusFilter) {
-      if (s.status !== 'archived') counts.active++;
+      if (s.status !== 'archived') {
+        counts.active++;
+        counts.all++;
+      }
       if (s.status === 'connected') counts.connected++;
       else if (s.status === 'offline') counts.offline++;
       else if (s.status === 'archived') counts.archived++;
@@ -293,7 +296,9 @@ export const SitesView: React.FC<Props> = ({
 
   const filteredSites = useMemo(() => {
     return sitesBeforeStatusFilter.filter((st) => {
-      if (statusFilter === 'active' && st.status === 'archived') return false;
+      if ((statusFilter === 'all' || statusFilter === 'active') && st.status === 'archived') {
+        return false;
+      }
       if (statusFilter === 'connected' && st.status !== 'connected') return false;
       if (statusFilter === 'offline' && st.status !== 'offline') return false;
       if (

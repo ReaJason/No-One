@@ -42,6 +42,7 @@ import {
   isBuiltinSidebarPlugin,
   isExtensionPluginId,
   isWorkbenchOwnedPlugin,
+  resolveScriptedPluginDisplay,
   unsupportedReasonKey,
 } from '@/components/plugins/pluginCatalog';
 import type { PluginFormSubmitPayload } from '@/components/plugins/pluginForm';
@@ -463,14 +464,18 @@ export const PluginsView: React.FC<Props> = ({
 
   const filteredScriptedPlugins = useMemo(() => {
     if (!normalizedCatalogQuery) return scriptedPlugins;
-    return scriptedPlugins.filter(
-      (item) =>
+    return scriptedPlugins.filter((item) => {
+      const display = resolveScriptedPluginDisplay(item, t);
+      return (
         item.name.toLowerCase().includes(normalizedCatalogQuery) ||
         item.description.toLowerCase().includes(normalizedCatalogQuery) ||
+        display.name.toLowerCase().includes(normalizedCatalogQuery) ||
+        display.description.toLowerCase().includes(normalizedCatalogQuery) ||
         item.id.toLowerCase().includes(normalizedCatalogQuery) ||
         (item.method ?? '').toLowerCase().includes(normalizedCatalogQuery)
-    );
-  }, [normalizedCatalogQuery, scriptedPlugins]);
+      );
+    });
+  }, [normalizedCatalogQuery, scriptedPlugins, t]);
 
   const filteredCustomPlugins = useMemo(() => {
     if (!normalizedCatalogQuery) return customPlugins;
@@ -1057,6 +1062,10 @@ export const PluginsView: React.FC<Props> = ({
               disabled={formDisabled}
               offlineCachedMode={offlineCachedMode}
               onOpenPathInFiles={onOpenPathInFiles}
+              onPluginInvoked={() => {
+                void loadPlugins(false);
+                onCacheSummaryChange?.();
+              }}
             />
           );
         default:
@@ -1136,20 +1145,24 @@ export const PluginsView: React.FC<Props> = ({
     return null;
   }
 
+  const selectedScriptedDisplay = selectedScripted
+    ? resolveScriptedPluginDisplay(selectedScripted, t)
+    : null;
+
   const activeTitle = selectedExtension
     ? isExtensionPluginId(selectedExtension.plugin_id)
       ? t(EXTENSION_PLUGIN_META[selectedExtension.plugin_id].titleKey)
       : selectedExtension.plugin_id
-    : selectedScripted
-      ? selectedScripted.name
+    : selectedScriptedDisplay
+      ? selectedScriptedDisplay.name
       : selectedCustom?.pluginId || '';
 
   const activeDesc = selectedExtension
     ? isExtensionPluginId(selectedExtension.plugin_id)
       ? t(EXTENSION_PLUGIN_META[selectedExtension.plugin_id].descKey)
       : selectedExtension.description
-    : selectedScripted
-      ? selectedScripted.description
+    : selectedScriptedDisplay
+      ? selectedScriptedDisplay.description
       : t('plugins.ext_custom_desc');
 
   const activeVersion = selectedExtension?.plugin_ver ?? selectedCustom?.pluginVer ?? '';
@@ -1643,6 +1656,13 @@ export const PluginsView: React.FC<Props> = ({
                                     >
                                       <span>{t('plugins.unsupported_badge')}</span>
                                     </Badge>
+                                  ) : isEphemeral ? (
+                                    <Badge
+                                      variant="outline"
+                                      className="border-status-info-border bg-status-info-subtle text-3xs text-status-info-fg"
+                                    >
+                                      <span>{t('plugins.ephemeral_stateless_badge')}</span>
+                                    </Badge>
                                   ) : item.loaded ? (
                                     <Badge
                                       variant="outline"
@@ -1732,6 +1752,7 @@ export const PluginsView: React.FC<Props> = ({
                             {filteredScriptedPlugins.map((item) => {
                               const selectionKey = `${SCRIPTED_PLUGIN_PREFIX}${item.id}`;
                               const isSelected = selectedPluginId === selectionKey;
+                              const display = resolveScriptedPluginDisplay(item, t);
                               return (
                                 <button
                                   key={item.id}
@@ -1750,14 +1771,14 @@ export const PluginsView: React.FC<Props> = ({
                                 >
                                   <div className="flex items-center justify-between gap-2">
                                     <span className="truncate text-xs font-semibold text-foreground">
-                                      {item.name}
+                                      {display.name}
                                     </span>
                                     <Badge variant="secondary" className="text-3xs">
                                       <span>{t('plugins.ext_scripted_badge')}</span>
                                     </Badge>
                                   </div>
                                   <span className="truncate text-2xs text-muted-foreground">
-                                    {item.description || item.id}
+                                    {display.description || item.id}
                                   </span>
                                   {item.method && (
                                     <code className="truncate font-mono text-3xs text-muted-foreground/85">
@@ -1899,6 +1920,13 @@ export const PluginsView: React.FC<Props> = ({
                             className="border-status-warn-border bg-status-warn-subtle text-status-warn-fg"
                           >
                             <span>{t('plugins.unsupported_badge')}</span>
+                          </Badge>
+                        ) : isEphemeral ? (
+                          <Badge
+                            variant="outline"
+                            className="border-status-info-border bg-status-info-subtle text-status-info-fg"
+                          >
+                            <span>{t('plugins.ephemeral_stateless_badge')}</span>
                           </Badge>
                         ) : activeLoaded ? (
                           <Badge
@@ -2297,14 +2325,20 @@ export const PluginsView: React.FC<Props> = ({
                     </>
                   )}
 
-                  <PluginActionHistoryList
-                    entries={visibleHistory}
-                    siteId={site.id}
-                    hasSelectedPlugin={Boolean(selectedPluginId)}
-                    scope={historyScope}
-                    onScopeChange={setHistoryScope}
-                    onOpenPathInFiles={onOpenPathInFiles}
-                  />
+                  {!(
+                    selectedExtension?.plugin_id === 'net.http_download' &&
+                    historyScope === 'selected' &&
+                    history.length === 0
+                  ) && (
+                    <PluginActionHistoryList
+                      entries={visibleHistory}
+                      siteId={site.id}
+                      hasSelectedPlugin={Boolean(selectedPluginId)}
+                      scope={historyScope}
+                      onScopeChange={setHistoryScope}
+                      onOpenPathInFiles={onOpenPathInFiles}
+                    />
+                  )}
                 </ScrollArea>
               </>
             ) : (
@@ -2378,7 +2412,15 @@ export const PluginsView: React.FC<Props> = ({
           <form onSubmit={handleLoadCustomSubmit} className="flex flex-col gap-4">
             <FieldGroup>
               <Field>
-                <FieldLabel htmlFor="custom-plugin-file">{t('plugins.artifact_file')}</FieldLabel>
+                <FieldLabel htmlFor="custom-plugin-file">
+                  {site.runtime === 'java'
+                    ? t('plugins.artifact_file_java')
+                    : site.runtime === 'dotnet'
+                      ? t('plugins.artifact_file_dotnet')
+                      : site.runtime === 'php'
+                        ? t('plugins.artifact_file_php')
+                        : t('plugins.artifact_file_nodejs')}
+                </FieldLabel>
                 <Input
                   id="custom-plugin-file"
                   size="sm"
@@ -2407,6 +2449,32 @@ export const PluginsView: React.FC<Props> = ({
                   </span>
                 )}
               </Field>
+              <details
+                className="rounded-lg border border-border/70 bg-muted/25 p-3 text-2xs"
+                data-testid="custom-plugin-interface-spec"
+              >
+                <summary className="cursor-pointer select-none font-medium text-foreground">
+                  {t('plugins.custom_interface_title')}
+                </summary>
+                <p className="mt-2 leading-relaxed text-muted-foreground">
+                  {site.runtime === 'java'
+                    ? t('plugins.custom_interface_hint_java')
+                    : site.runtime === 'dotnet'
+                      ? t('plugins.custom_interface_hint_dotnet')
+                      : site.runtime === 'php'
+                        ? t('plugins.custom_interface_hint_php')
+                        : t('plugins.custom_interface_hint_nodejs')}
+                </p>
+                <pre className="mt-2 whitespace-pre-wrap break-all rounded-md border border-border/60 bg-background p-2 font-mono text-3xs leading-relaxed text-foreground">
+                  {site.runtime === 'java'
+                    ? 'public Map<String, Object> run(Map<String, Object> args) {\n  return Collections.singletonMap("ok", "1");\n}'
+                    : site.runtime === 'dotnet'
+                      ? 'public class NoOnePlugin {\n  public Dictionary<string, object> Run(Dictionary<string, object> args) => new() { ["ok"] = "1" };\n}'
+                      : site.runtime === 'php'
+                        ? '<?php\nreturn function (array $args): array {\n  return ["ok" => "1", "result" => "done"];\n};'
+                        : 'module.exports = async function run(args) {\n  return { ok: "1", result: JSON.stringify(args) };\n};'}
+                </pre>
+              </details>
               <div className="grid grid-cols-2 gap-3">
                 <Field>
                   <FieldLabel htmlFor="custom-plugin-id">{t('plugins.col_id')}</FieldLabel>

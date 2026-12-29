@@ -97,8 +97,11 @@ func buildJavaConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error
 		}
 		setDefaultProp(props, "connectTimeout", strconv.Itoa(cfg.ConnectTimeoutMS))
 		setDefaultProp(props, "socketTimeout", strconv.Itoa(cfg.QueryTimeoutMS))
-		if cfg.Charset != "" {
-			setDefaultProp(props, "characterEncoding", cfg.Charset)
+		if charset := strings.TrimSpace(cfg.Charset); charset != "" {
+			if strings.EqualFold(charset, "utf8mb4") || strings.EqualFold(charset, "utf8mb3") || strings.EqualFold(charset, "utf8") {
+				charset = "UTF-8"
+			}
+			setDefaultProp(props, "characterEncoding", charset)
 		}
 		sslModeInput := cfg.SSLMode
 		if sslModeInput == "" {
@@ -117,6 +120,11 @@ func buildJavaConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error
 			}
 		} else {
 			setDefaultProp(props, "sslMode", sslMode)
+		}
+		if sslMode == "DISABLED" || sslMode == "PREFERRED" {
+			if _, exists := getPropFold(props, "allowPublicKeyRetrieval"); !exists {
+				setDefaultProp(props, "allowPublicKeyRetrieval", "true")
+			}
 		}
 		if cfg.CACertPath != "" {
 			setDefaultProp(props, "trustCertificateKeyStoreUrl", cfg.CACertPath)

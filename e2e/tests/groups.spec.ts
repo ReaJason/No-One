@@ -396,6 +396,8 @@ test('Bulk selection clears across groups, warns on filter-hidden targets, prese
     .click();
   await expect(page.getByTestId('sites-bulk-error-banner')).toBeVisible();
   await expect(page.getByTestId('sites-bulk-error-banner')).toContainText('Alpha Node Target');
+  await expect(page.getByTestId('sites-filter-archived')).toContainText('1');
+  await page.getByTestId('sites-filter-archived').click();
   await expect(page.getByTestId(`site-status-${alphaPhp}`)).toContainText(/Archived|已归档/);
 });
 

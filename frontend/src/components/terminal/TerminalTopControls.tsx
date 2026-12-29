@@ -19,6 +19,7 @@ import type { TerminalCodeOperation } from '@/components/terminal/CodeOperations
 import {
   formatBackendLabel,
   formatEncodingLabel,
+  getSupportedCmdExecBackends,
   validateCommandTemplateInput,
   validateShellPathInput,
   type CommandTemplateValidation,
@@ -58,9 +59,10 @@ import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
-import type { CmdExecBackend, SiteTerminalPreferences } from '@/types';
+import type { CmdExecBackend, RuntimeType, SiteTerminalPreferences } from '@/types';
 
 interface TerminalTopControlsProps {
+  runtime: RuntimeType;
   offlineCachedMode: boolean;
   isWindowsTarget: boolean;
   terminalMode: 'command' | 'pty';
@@ -117,6 +119,7 @@ interface TerminalTopControlsProps {
 }
 
 export const TerminalTopControls: React.FC<TerminalTopControlsProps> = ({
+  runtime,
   offlineCachedMode,
   isWindowsTarget,
   terminalMode,
@@ -173,11 +176,17 @@ export const TerminalTopControls: React.FC<TerminalTopControlsProps> = ({
 }) => {
   const { t } = useI18n();
 
+  const supportedBackends = getSupportedCmdExecBackends(runtime);
+  const showBackendSelector = supportedBackends.length > 1;
   const nonDefaultShell = shell !== 'auto';
   const nonDefaultShellPath = shellPath.trim() !== '';
   const nonDefaultCommandTemplate = commandTemplate.trim() !== '';
   const nonDefaultEncoding = encoding !== 'auto';
-  const nonDefaultBackend = terminalMode === 'command' && backend !== 'auto';
+  const nonDefaultBackend =
+    terminalMode === 'command' &&
+    showBackendSelector &&
+    backend !== 'auto' &&
+    supportedBackends.includes(backend);
   const nonDefaultTimeout = timeoutMs !== 10000;
   const hasOptionOverrides =
     nonDefaultShell ||
@@ -646,41 +655,36 @@ export const TerminalTopControls: React.FC<TerminalTopControlsProps> = ({
                 </div>
 
                 {terminalMode === 'command' ? (
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="terminal-backend-select"
-                      className="text-2xs font-medium text-muted-foreground"
-                    >
-                      {t('term.backend_label')}
-                    </label>
-                    <NativeSelect
-                      id="terminal-backend-select"
-                      size="sm"
-                      className="w-full font-mono"
-                      aria-label={t('term.backend_label')}
-                      data-testid="terminal-backend-select"
-                      value={backend}
-                      disabled={offlineCachedMode}
-                      onChange={(e) => {
-                        const nextBackend = e.target.value as CmdExecBackend;
-                        onBackendChange(nextBackend);
-                        onUpdatePreferences({ backend: nextBackend });
-                      }}
-                    >
-                      <NativeSelectOption value="auto">{t('term.backend_auto')}</NativeSelectOption>
-                      <NativeSelectOption value="process_builder">
-                        {t('term.backend_process_builder')}
-                      </NativeSelectOption>
-                      <NativeSelectOption value="fork_and_exec">
-                        {t('term.backend_fork_and_exec')}
-                      </NativeSelectOption>
-                      <NativeSelectOption value="jna">{t('term.backend_jna')}</NativeSelectOption>
-                      <NativeSelectOption value="ffm">{t('term.backend_ffm')}</NativeSelectOption>
-                      <NativeSelectOption value="native_helper">
-                        {t('term.backend_native_helper')}
-                      </NativeSelectOption>
-                    </NativeSelect>
-                  </div>
+                  showBackendSelector ? (
+                    <div className="flex flex-col gap-1">
+                      <label
+                        htmlFor="terminal-backend-select"
+                        className="text-2xs font-medium text-muted-foreground"
+                      >
+                        {t('term.backend_label')}
+                      </label>
+                      <NativeSelect
+                        id="terminal-backend-select"
+                        size="sm"
+                        className="w-full font-mono"
+                        aria-label={t('term.backend_label')}
+                        data-testid="terminal-backend-select"
+                        value={supportedBackends.includes(backend) ? backend : 'auto'}
+                        disabled={offlineCachedMode}
+                        onChange={(e) => {
+                          const nextBackend = e.target.value as CmdExecBackend;
+                          onBackendChange(nextBackend);
+                          onUpdatePreferences({ backend: nextBackend });
+                        }}
+                      >
+                        {supportedBackends.map((opt) => (
+                          <NativeSelectOption key={opt} value={opt}>
+                            {t(`term.backend_${opt}`)}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </div>
+                  ) : null
                 ) : (
                   <p
                     className="text-2xs leading-relaxed text-muted-foreground"

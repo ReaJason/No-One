@@ -1204,15 +1204,21 @@ select.appearance-none::picker-icon {
 }
 
 .noone-toast-host {
-  bottom: var(--sp-4);
+  bottom: var(--toast-bottom-offset, var(--sp-4));
   right: var(--sp-4);
   width: max-content;
   max-width: calc(100vw - var(--sp-8));
 }
 
 .noone-toast-host:popover-open {
-  bottom: var(--sp-4);
+  bottom: var(--toast-bottom-offset, var(--sp-4));
   right: var(--sp-4);
+}
+
+/* Lift bottom-right toasts above the terminal command bar so they never cover the Run button. */
+body:has([data-testid='terminal-command-card']) .noone-toast-host,
+body:has([data-testid='terminal-command-card']) .noone-toast-host:popover-open {
+  --toast-bottom-offset: calc(var(--sp-4) + 5rem);
 }
 
 .noone-toast-host-modal {

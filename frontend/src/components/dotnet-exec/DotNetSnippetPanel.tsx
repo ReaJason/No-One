@@ -4,6 +4,7 @@ import { Copy01Icon, Download01Icon, PlayIcon } from '@hugeicons/core-free-icons
 
 import { api, formatErrorHint } from '@/api';
 import { formatBytes } from '@/components/diagnostics/formatters';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Field, FieldLabel } from '@/components/ui/field';
@@ -43,6 +44,7 @@ export interface SnippetPrefill {
 interface Props {
   siteId: string;
   offlineCachedMode: boolean;
+  runtimeTier?: string;
   execStatus: DotNetExecStatusData | null;
   bundleHandles: DotNetBundleHandle[];
   onEnvelope: (env: DotNetExecEnvelope) => void;
@@ -70,9 +72,39 @@ public class Runner
     }
 }`;
 
+export function isDotNetRoslynTier(
+  runtimeTier?: string,
+  execStatus?: DotNetExecStatusData | null
+): boolean {
+  const tier = (runtimeTier || '').trim().toLowerCase();
+  if (tier) {
+    if (
+      tier.includes('net35') ||
+      tier.includes('net45') ||
+      tier.includes('net4') ||
+      tier.includes('framework')
+    ) {
+      return false;
+    }
+    if (
+      tier.includes('net8') ||
+      tier.includes('net6') ||
+      tier.includes('net7') ||
+      tier.includes('net9') ||
+      tier.includes('core')
+    ) {
+      return true;
+    }
+  }
+  if (execStatus?.codedom_available === true) return false;
+  if (execStatus?.codedom_available === false) return true;
+  return false;
+}
+
 export const DotNetSnippetPanel: React.FC<Props> = ({
   siteId,
   offlineCachedMode,
+  runtimeTier,
   execStatus,
   bundleHandles,
   onEnvelope,
@@ -275,6 +307,8 @@ export const DotNetSnippetPanel: React.FC<Props> = ({
 
   const activeCompile = runResult?.compile ?? compileResult;
   const roslynInstalled = compilerState?.installed ?? execStatus?.compiler?.installed ?? false;
+  const showRoslynCard = isDotNetRoslynTier(runtimeTier, execStatus);
+  const roslynRequiredMissing = showRoslynCard && !roslynInstalled;
 
   const handleDownloadArtifact = async () => {
     if (!activeCompile?.artifact_id) return;
@@ -291,86 +325,96 @@ export const DotNetSnippetPanel: React.FC<Props> = ({
 
   return (
     <div className="flex flex-col gap-3" data-testid="dotnet-exec-snippet-panel">
-      {/* Roslyn Pack & Compiler Status Strip */}
-      <section
-        className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
-        data-testid="dotnet-snippet-roslyn-card"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-xs font-semibold text-foreground">
-              {t('de.snippet_roslyn_title')}
-            </h3>
-            <Badge
-              variant={roslynInstalled ? 'secondary' : 'outline'}
-              data-testid="dotnet-roslyn-status-badge"
-            >
-              <span className="truncate">
-                {roslynInstalled ? t('de.status_installed') : t('de.status_not_installed')}
-              </span>
-            </Badge>
-            {(compilerState?.compiler_version || execStatus?.compiler?.compiler_version) && (
-              <Badge variant="outline" className="font-mono text-3xs">
+      {/* Roslyn Pack & Compiler Status Strip (net8+ only) */}
+      {showRoslynCard && (
+        <section
+          className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
+          data-testid="dotnet-snippet-roslyn-card"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-xs font-semibold text-foreground">
+                {t('de.snippet_roslyn_title')}
+              </h3>
+              <Badge
+                variant={roslynInstalled ? 'secondary' : 'outline'}
+                data-testid="dotnet-roslyn-status-badge"
+              >
                 <span className="truncate">
-                  {compilerState?.compiler_version || execStatus?.compiler?.compiler_version}
+                  {roslynInstalled ? t('de.status_installed') : t('de.status_not_installed')}
                 </span>
               </Badge>
-            )}
-            {compilerState?.loaded_bytes ? (
-              <span className="font-mono text-2xs text-muted-foreground">
-                {formatBytes(compilerState.loaded_bytes)}
-              </span>
-            ) : null}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="dotnet-roslyn-status-btn"
-              disabled={controlsDisabled}
-              onClick={() => void handleCompilerStatus()}
-            >
-              {t('de.snippet_roslyn_status_btn')}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              data-testid="dotnet-roslyn-install-btn"
-              disabled={controlsDisabled}
-              onClick={() => handleCompilerManage('install')}
-            >
-              {t('de.snippet_roslyn_install_btn')}
-            </Button>
-            {roslynInstalled && (
+              {(compilerState?.compiler_version || execStatus?.compiler?.compiler_version) && (
+                <Badge variant="outline" className="font-mono text-3xs">
+                  <span className="truncate">
+                    {compilerState?.compiler_version || execStatus?.compiler?.compiler_version}
+                  </span>
+                </Badge>
+              )}
+              {compilerState?.loaded_bytes ? (
+                <span className="font-mono text-2xs text-muted-foreground">
+                  {formatBytes(compilerState.loaded_bytes)}
+                </span>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
                 size="sm"
-                variant="destructive"
-                data-testid="dotnet-roslyn-uninstall-btn"
+                variant="outline"
+                data-testid="dotnet-roslyn-status-btn"
                 disabled={controlsDisabled}
-                onClick={() => handleCompilerManage('uninstall')}
+                onClick={() => void handleCompilerStatus()}
               >
-                {t('de.snippet_roslyn_uninstall_btn')}
+                {t('de.snippet_roslyn_status_btn')}
               </Button>
-            )}
+              <Button
+                type="button"
+                size="sm"
+                data-testid="dotnet-roslyn-install-btn"
+                disabled={controlsDisabled}
+                onClick={() => handleCompilerManage('install')}
+              >
+                {t('de.snippet_roslyn_install_btn')}
+              </Button>
+              {roslynInstalled && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  data-testid="dotnet-roslyn-uninstall-btn"
+                  disabled={controlsDisabled}
+                  onClick={() => handleCompilerManage('uninstall')}
+                >
+                  {t('de.snippet_roslyn_uninstall_btn')}
+                </Button>
+              )}
+            </div>
           </div>
-        </div>
-        <Field>
-          <FieldLabel htmlFor="dotnet-roslyn-pack-path">
-            {t('de.snippet_roslyn_pack_path')}
-          </FieldLabel>
-          <Input
-            id="dotnet-roslyn-pack-path"
-            size="sm"
-            className="font-mono"
-            value={packPath}
-            onChange={(e) => setPackPath(e.target.value)}
-            placeholder={t('de.snippet_roslyn_pack_ph')}
-            disabled={controlsDisabled}
-          />
-        </Field>
-      </section>
+          <Field>
+            <FieldLabel htmlFor="dotnet-roslyn-pack-path">
+              {t('de.snippet_roslyn_pack_path')}
+            </FieldLabel>
+            <Input
+              id="dotnet-roslyn-pack-path"
+              size="sm"
+              className="font-mono"
+              value={packPath}
+              onChange={(e) => setPackPath(e.target.value)}
+              placeholder={t('de.snippet_roslyn_pack_ph')}
+              disabled={controlsDisabled}
+            />
+          </Field>
+        </section>
+      )}
+
+      {roslynRequiredMissing && (
+        <Alert variant="warning" data-testid="dotnet-snippet-roslyn-missing-hint">
+          <AlertDescription className="text-xs">
+            {t('de.snippet_roslyn_required_hint')}
+          </AlertDescription>
+        </Alert>
+      )}
 
       <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">

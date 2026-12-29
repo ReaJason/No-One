@@ -4,6 +4,7 @@ import { AlertCircleIcon, CheckmarkCircle02Icon, Wifi01Icon } from '@hugeicons/c
 
 import { classifyError } from '@/api';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
+import { sanitizeConnectionTestError } from '@/components/site-config/connectionTestError';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
 import { Spinner } from '@/components/ui/spinner';
@@ -22,16 +23,28 @@ export interface ConnectionTestState {
 interface FeedbackProps {
   state: ConnectionTestState;
   runtimeLabel: string;
+  allowCachedModeHint?: boolean;
 }
 
-export const ConnectionTestFeedback: React.FC<FeedbackProps> = ({ state, runtimeLabel }) => {
+export const ConnectionTestFeedback: React.FC<FeedbackProps> = ({
+  state,
+  runtimeLabel,
+  allowCachedModeHint = true,
+}) => {
   const { t, locale } = useI18n();
   if (state.status === 'idle') return null;
 
-  const errorInfo =
+  const rawErrorInfo =
     state.status === 'error' && state.errorRaw !== undefined
       ? classifyError(state.errorRaw, locale)
       : null;
+  const errorInfo = rawErrorInfo
+    ? sanitizeConnectionTestError(
+        rawErrorInfo,
+        allowCachedModeHint,
+        t('modal.test_retry_bind_hint')
+      )
+    : null;
   const mismatchError =
     state.status === 'ok' && state.runtimeMatch === false
       ? classifyError(
@@ -111,6 +124,7 @@ interface Props {
   state: ConnectionTestState;
   runtimeLabel: string;
   disabled: boolean;
+  allowCachedModeHint?: boolean;
   onTest: () => void;
   onCancel: () => void;
 }
@@ -119,6 +133,7 @@ export const ConnectionTestBar: React.FC<Props> = ({
   state,
   runtimeLabel,
   disabled,
+  allowCachedModeHint = true,
   onTest,
   onCancel,
 }) => {
@@ -156,7 +171,11 @@ export const ConnectionTestBar: React.FC<Props> = ({
         </div>
       </div>
 
-      <ConnectionTestFeedback state={state} runtimeLabel={runtimeLabel} />
+      <ConnectionTestFeedback
+        state={state}
+        runtimeLabel={runtimeLabel}
+        allowCachedModeHint={allowCachedModeHint}
+      />
     </div>
   );
 };

@@ -240,7 +240,10 @@ while(req.readableLength>0){const raw=req.read();if(raw===null)break;const part=
 if(expected===size||req.complete&&!Number.isFinite(expected))finish(true);
 };
 const done=()=>finish(expected===size||req.complete&&!Number.isFinite(expected)),aborted=()=>finish(false),closed=()=>{if(!req.complete)finish(false);};
-if(req.readableEnded||req.destroyed&&!req.readableLength){resolve(null);return;}
+if(req.readableEnded||req.destroyed&&!req.readableLength){
+try{const p=req.rawBody??req.body,b=Buffer.isBuffer(p)?p:typeof p==='string'?Buffer.from(p):p&&typeof p==='object'?Buffer.from(JSON.stringify(p)):null;resolve(b&&b.length<=%d?b:null);}catch(_){resolve(null);}
+return;
+}
 req.on('readable',readable);req.once('end',done);req.once('aborted',aborted);req.once('error',aborted);req.once('close',closed);readable();
 });
 }
@@ -249,14 +252,14 @@ const length=Number(req.headers['content-length']);
 if(Number.isFinite(length)&&length>=0&&length>%d)return {rejected:true};
 let body;
 try{body=await nnBody(req);}catch(_){}
-`, tp.MaxEncodedRequestBytes(), tp.MaxEncodedRequestBytes())
+`, tp.MaxEncodedRequestBytes(), tp.MaxEncodedRequestBytes(), tp.MaxEncodedRequestBytes())
 		switch tp.Request.Carrier.Type {
 		case traffic.CarrierRawBody:
 			helpers.WriteString("return {body,encoded:body};\n}\n")
 		case traffic.CarrierTemplate:
 			fmt.Fprintf(&helpers, "return {body,encoded:body&&nnAnchored(body,%s,%s)};\n}\n", QuoteJSString(tp.Request.Carrier.LeftAnchor), QuoteJSString(tp.Request.Carrier.RightAnchor))
 		case traffic.CarrierFormField:
-			fmt.Fprintf(&helpers, "return {body,encoded:body&&Buffer.from(new URLSearchParams(body.toString()).get(%s)||'')};\n}\n", QuoteJSString(tp.Request.Carrier.FieldName))
+			fmt.Fprintf(&helpers, "const v=body?new URLSearchParams(body.toString()).get(%s):req.body?.[%s];return {body,encoded:typeof v==='string'&&v?Buffer.from(v):null};\n}\n", QuoteJSString(tp.Request.Carrier.FieldName), QuoteJSString(tp.Request.Carrier.FieldName))
 		case traffic.CarrierMultipartField:
 			fmt.Fprintf(&helpers, "return {body,encoded:body&&nnMultipart(body,req.headers['content-type'],%s)};\n}\n", QuoteJSString(tp.Request.Carrier.FieldName))
 		}
@@ -430,17 +433,19 @@ const server = http.createServer((req, res) => {
   res.end('ok');
 });
 noone.install(server);
-server.listen(3000, '127.0.0.1');
+server.listen(3000, '0.0.0.0'); // Use '127.0.0.1' for local-only loopback binding
 `+"```"+`
 
 #### Express
+Register `+"`app.use(noone)`"+` **before** body-parsing middleware such as `+"`express.json()`"+`, `+"`express.urlencoded()`"+`, `+"`express.raw()`"+`, or `+"`multer`"+`, so raw request streams are inspected before downstream parsers consume them.
 `+"```js"+`
 %s
 %s
 
 const app = express();
-app.use(noone);
-const server = app.listen(3000, '127.0.0.1');
+app.use(noone); // Register before express.json() / express.urlencoded() / multer
+app.use(express.json());
+const server = app.listen(3000, '0.0.0.0'); // Use '127.0.0.1' for local-only loopback binding
 noone.install(server);
 `+"```"+`
 
@@ -453,9 +458,9 @@ noone.install(server);
 const app = new Koa();
 const server = http.createServer(app.callback());
 noone.install(server);
-server.listen(3000, '127.0.0.1');
+server.listen(3000, '0.0.0.0'); // Use '127.0.0.1' for local-only loopback binding
 `+"```"+`
 
-3. Start the server (e.g. `+"`%s`"+`) and configure the Endpoint URL in NoOne Control (e.g. `+"`http://127.0.0.1:3000/`"+` or your mounted route path).`,
+3. Start the server (e.g. `+"`%s`"+`). Use `+"`0.0.0.0`"+` when running in containers or accepting remote connections, or `+"`127.0.0.1`"+` for local-only access. Then configure the Endpoint URL in NoOne (e.g. `+"`http://<host>:3000/`"+` or your mounted route path).`,
 		filename, httpImport, importLine, expressImport, importLine, httpImport, koaImport, importLine, startCmd)
 }

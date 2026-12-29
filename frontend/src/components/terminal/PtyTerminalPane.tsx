@@ -9,6 +9,10 @@ import {
 } from '@hugeicons/core-free-icons';
 
 import { api, formatErrorHint } from '@/api';
+import {
+  formatPtyErrorMessage,
+  resolvePtyOutputCharset,
+} from '@/components/terminal/terminalHelpers';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Field, FieldLabel } from '@/components/ui/field';
@@ -18,16 +22,19 @@ import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { useI18n } from '@/lib/i18n';
 import { notifyOpsecStatusChanged } from '@/lib/opsec';
-import type { PTYMessage } from '@/types';
+import type { CmdExecEncoding, PTYMessage } from '@/types';
 
 interface Props {
   siteId: string;
   shell: 'auto' | 'sh' | 'bash' | 'cmd' | 'powershell';
   cwd: string;
+  encoding?: CmdExecEncoding;
+  runtimeCharset?: string;
   disabled?: boolean;
   opsecEnabled?: boolean;
   opsecDisabling?: boolean;
   onDisableOpsec?: () => Promise<boolean>;
+  onSwitchToCommandMode?: () => void;
   siteRuntime?: string;
   hostTrack?: string;
   streamCapable?: boolean;
@@ -46,6 +53,14 @@ function encodeUtf8Base64(text: string): string {
     binary += String.fromCharCode(bytes[i]);
   }
   return btoa(binary);
+}
+
+function createSafeTextDecoder(charset: string): TextDecoder {
+  try {
+    return new TextDecoder(charset, { fatal: false });
+  } catch {
+    return new TextDecoder('utf-8', { fatal: false });
+  }
 }
 
 function decodeBase64Utf8(b64: string, decoder: TextDecoder): string {
@@ -203,10 +218,13 @@ export const PtyTerminalPane: React.FC<Props> = ({
   siteId,
   shell,
   cwd,
+  encoding = 'auto',
+  runtimeCharset,
   disabled = false,
   opsecEnabled = false,
   opsecDisabling = false,
   onDisableOpsec,
+  onSwitchToCommandMode,
   siteRuntime,
   hostTrack,
   streamCapable,
@@ -355,7 +373,8 @@ export const PtyTerminalPane: React.FC<Props> = ({
 
   const connect = useCallback(
     async (options?: { skipOpsecCheck?: boolean }) => {
-      if (disabled) return;
+      const ptyUnsupported = streamCapable === false;
+      if (disabled || ptyUnsupported) return;
       if (!options?.skipOpsecCheck && opsecEnabled) {
         setOpsecBlocked(true);
         setErrorMsg('');
@@ -416,18 +435,23 @@ export const PtyTerminalPane: React.FC<Props> = ({
         try {
           const msg = JSON.parse(String(ev.data)) as PTYMessage;
           switch (msg.type) {
-            case 'ready':
+            case 'ready': {
               readyReceivedRef.current = true;
               if (msg.pty_id) {
                 ptyIdRef.current = msg.pty_id;
                 setPtyId(msg.pty_id);
               }
-              setPtyMode(msg.pty_mode || 'pty');
+              const nextMode = msg.pty_mode || 'pty';
+              decoderRef.current = createSafeTextDecoder(
+                resolvePtyOutputCharset(nextMode, encoding, runtimeCharset)
+              );
+              setPtyMode(nextMode);
               setPtyPid(msg.pid ?? null);
               setPtyShell(msg.shell || '');
               setConnState('connected');
               terminalBoxRef.current?.focus();
               break;
+            }
             case 'output': {
               const text = msg.data_b64
                 ? decodeBase64Utf8(msg.data_b64, decoderRef.current)
@@ -463,8 +487,7 @@ export const PtyTerminalPane: React.FC<Props> = ({
                 setErrorMsg('');
               } else {
                 setErrorMsg(
-                  [msg.error_code, msg.error].filter(Boolean).join(': ') ||
-                    t('term.pty_error_generic')
+                  formatPtyErrorMessage(msg.error_code, msg.error, t('term.pty_error_generic'))
                 );
                 setConnState('error');
               }
@@ -505,7 +528,7 @@ export const PtyTerminalPane: React.FC<Props> = ({
               if (!Number.isFinite(createdMs) || Math.abs(Date.now() - createdMs) > 15_000) return;
               const rawDetailErr = latest.details?.result?.error_message;
               const detailErr = typeof rawDetailErr === 'string' ? rawDetailErr : '';
-              const diagnostic = [latest.result_code, detailErr].filter(Boolean).join(': ');
+              const diagnostic = formatPtyErrorMessage(latest.result_code, detailErr, '');
               if (diagnostic) {
                 setErrorMsg(diagnostic);
               }
@@ -540,10 +563,13 @@ export const PtyTerminalPane: React.FC<Props> = ({
       dims.cols,
       dims.rows,
       disabled,
+      encoding,
       locale,
       opsecEnabled,
+      runtimeCharset,
       shell,
       siteId,
+      streamCapable,
       t,
     ]
   );
@@ -568,6 +594,7 @@ export const PtyTerminalPane: React.FC<Props> = ({
 
   const connected = connState === 'connected';
   const connecting = connState === 'connecting';
+  const ptyUnsupported = streamCapable === false;
   const isPipeFallback = ptyMode === 'pipe' || ptyMode === 'pipe_fallback';
   const normalizedRuntime = (siteRuntime || '').toLowerCase();
 
@@ -613,8 +640,8 @@ export const PtyTerminalPane: React.FC<Props> = ({
           <Field orientation="horizontal" className="w-auto">
             <Switch
               id="pty-pipe-fallback-switch"
-              checked={allowPipeFallback}
-              disabled={disabled || connected || connecting}
+              checked={ptyUnsupported ? false : allowPipeFallback}
+              disabled={disabled || ptyUnsupported || connected || connecting}
               onCheckedChange={setAllowPipeFallback}
               data-testid="pty-pipe-fallback-switch"
             />
@@ -642,7 +669,7 @@ export const PtyTerminalPane: React.FC<Props> = ({
               type="button"
               size="sm"
               data-testid="pty-connect-btn"
-              disabled={disabled}
+              disabled={disabled || ptyUnsupported}
               onClick={() => void connect()}
             >
               <HugeiconsIcon
@@ -801,6 +828,26 @@ export const PtyTerminalPane: React.FC<Props> = ({
             >
               {buffer}
             </pre>
+          ) : ptyUnsupported ? (
+            <div
+              className="flex flex-col items-start gap-3 py-4"
+              data-testid="pty-unsupported-empty"
+            >
+              <p className="font-sans text-xs text-muted-foreground">
+                {t('term.pty_unsupported_canvas_hint')}
+              </p>
+              {onSwitchToCommandMode && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="default"
+                  data-testid="pty-switch-command-btn"
+                  onClick={onSwitchToCommandMode}
+                >
+                  {t('term.pty_switch_to_command')}
+                </Button>
+              )}
+            </div>
           ) : (
             <p className="text-xs text-muted-foreground">{t('term.pty_idle_hint')}</p>
           )}

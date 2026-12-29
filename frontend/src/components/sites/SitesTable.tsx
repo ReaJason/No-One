@@ -19,7 +19,12 @@ import { classifyError } from '@/api';
 import { SITE_DRAG_MIME } from '@/components/SiteGroupTree';
 import { ContainerBadgeIcon, OsIcon } from '@/components/sites/OsIcon';
 import { RuntimeIcon } from '@/components/sites/RuntimeIcon';
-import { renderProxyBadge, renderStatusBadge, renderTLSBadge } from '@/components/sites/siteBadges';
+import {
+  renderCustomHeadersBadge,
+  renderProxyBadge,
+  renderStatusBadge,
+  renderTLSBadge,
+} from '@/components/sites/siteBadges';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -175,7 +180,7 @@ export const SitesTable: React.FC<Props> = ({
             <TableHead align="end">{t('sites.col_activity')}</TableHead>
             <TableHead
               align="end"
-              className="pe-2 max-[900px]:sticky max-[900px]:right-0 max-[900px]:z-10 max-[900px]:bg-background max-[900px]:shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.2)]"
+              className="sticky right-0 z-10 bg-background/95 pe-2 backdrop-blur-xs shadow-[var(--shadow-sticky-col)]"
             >
               {t('sites.col_actions')}
             </TableHead>
@@ -218,7 +223,7 @@ export const SitesTable: React.FC<Props> = ({
                 data-testid={`site-row-${st.id}`}
                 data-state={isOpen || isInspected ? 'selected' : undefined}
                 className={cn(
-                  'cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50',
+                  'group cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50',
                   isOpen && 'bg-sidebar-primary/[0.03]',
                   isInspected && 'bg-muted/50'
                 )}
@@ -451,25 +456,7 @@ export const SitesTable: React.FC<Props> = ({
                         </TooltipLabel>
                       )}
                       {renderProxyBadge(st, t, allSites ?? sites)}
-                      {st.custom_header_names && st.custom_header_names.length > 0 && (
-                        <TooltipLabel
-                          content={t('sites.custom_headers_tooltip', {
-                            headers: st.custom_header_names.join(', '),
-                          })}
-                          touchBehavior="tap"
-                        >
-                          <span
-                            tabIndex={0}
-                            className="rounded-sm font-mono text-2xs tabular-nums text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
-                            data-testid={`site-headers-${st.id}`}
-                          >
-                            +{st.custom_header_names.length}{' '}
-                            {st.custom_header_names.length === 1
-                              ? t('sites.header_one')
-                              : t('sites.header_many')}
-                          </span>
-                        </TooltipLabel>
-                      )}
+                      {renderCustomHeadersBadge(st, t)}
                     </div>
                   </div>
                 </TableCell>
@@ -536,7 +523,10 @@ export const SitesTable: React.FC<Props> = ({
                 </TableCell>
                 <TableCell
                   align="end"
-                  className="pe-2 max-[900px]:sticky max-[900px]:right-0 max-[900px]:z-10 max-[900px]:bg-background max-[900px]:shadow-[-8px_0_12px_-8px_rgba(0,0,0,0.2)]"
+                  className={cn(
+                    'sticky right-0 z-10 pe-2 backdrop-blur-xs shadow-[var(--shadow-sticky-col)] transition-colors',
+                    isInspected ? 'bg-muted/95' : 'bg-background/95 group-hover:bg-muted/90'
+                  )}
                   onClick={(e) => e.stopPropagation()}
                   onDoubleClick={(e) => e.stopPropagation()}
                 >

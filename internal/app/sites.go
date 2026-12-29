@@ -192,7 +192,11 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 		}
 		if strings.TrimSpace(in.TrafficProfile.ID) == "" {
-			in.TrafficProfile.ID = newID("traffic")
+			if pid := strings.TrimSpace(in.TrafficProfileID); pid != "" {
+				in.TrafficProfile.ID = pid
+			} else {
+				in.TrafficProfile.ID = newID("traffic")
+			}
 		}
 		profile, profileErr := in.TrafficProfile.WithHash()
 		if profileErr != nil {
@@ -511,7 +515,11 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 		}
 		if strings.TrimSpace(in.TrafficProfile.ID) == "" {
-			in.TrafficProfile.ID = site.ID + "-traffic"
+			if targetProfileID != "" {
+				in.TrafficProfile.ID = targetProfileID
+			} else {
+				in.TrafficProfile.ID = site.ID + "-traffic"
+			}
 		}
 		profile, profileErr := in.TrafficProfile.WithHash()
 		if profileErr != nil {
@@ -863,6 +871,12 @@ func runtimesMatch(expected, reported string) bool {
 
 // TestDraftConnection probes a not-yet-saved site configuration using an ephemeral transport and PSK.
 func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInput) (*DraftConnectionResult, error) {
+	if in.TrafficProfile != nil && strings.TrimSpace(in.TrafficProfile.Password) == "" && strings.TrimSpace(in.TrafficProfile.PSKHex) == "" && strings.TrimSpace(in.TrafficProfileID) != "" {
+		if stored, loadErr := s.resolveTrafficProfile(ctx, in.TrafficProfileID); loadErr == nil && stored != nil {
+			in.TrafficProfile.Password = stored.Password
+			in.TrafficProfile.PSKHex = stored.PSKHex
+		}
+	}
 	if in.TrafficProfile == nil && strings.TrimSpace(in.TrafficProfileID) != "" {
 		profile, err := s.resolveTrafficProfile(ctx, in.TrafficProfileID)
 		if err != nil {
@@ -912,10 +926,10 @@ func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInp
 	}
 	trafficProfileHash := ""
 	if in.TrafficProfile != nil {
-		if strings.TrimSpace(in.TrafficProfile.Hash) != "" {
-			trafficProfileHash = in.TrafficProfile.Hash
-		} else if h, hashErr := in.TrafficProfile.ContractHash(); hashErr == nil {
+		if h, hashErr := in.TrafficProfile.ContractHash(); hashErr == nil {
 			trafficProfileHash = h
+		} else if strings.TrimSpace(in.TrafficProfile.Hash) != "" {
+			trafficProfileHash = strings.ToLower(strings.TrimSpace(in.TrafficProfile.Hash))
 		}
 	} else {
 		if defaultProf, profErr := s.resolveTrafficProfile(ctx, defaultTrafficProfileIDForEndpoint(ep)); profErr == nil && defaultProf != nil {
@@ -1193,6 +1207,15 @@ func (s *Service) CheckConnectionWithOptions(ctx context.Context, actor Actor, s
 	}
 	now := nowRFC3339()
 	_ = s.store.RecordSiteConnectionResult(context.Background(), resolved.Site.ID, resolved.Site.Endpoint, &now, "")
+	activeHash := strings.TrimSpace(resolved.Site.TrafficProfileHash)
+	if activeHash == "" && resolved.TrafficProfile != nil {
+		if h, hashErr := resolved.TrafficProfile.ContractHash(); hashErr == nil {
+			activeHash = h
+		}
+	}
+	if activeHash != "" {
+		_ = s.store.ConfirmSiteHandshakeDeployment(context.Background(), resolved.Site.ID, activeHash)
+	}
 	if capabilities != nil {
 		_ = s.store.UpdateSiteCapabilities(context.Background(), resolved.Site.ID, capabilities)
 		if strings.EqualFold(resolved.Site.Runtime, "dotnet") {

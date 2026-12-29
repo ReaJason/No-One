@@ -72,3 +72,26 @@ export function canNormalizeDubboEndpoint(raw: string): boolean {
   const normalized = normalizeDubboEndpointUrl(raw);
   return normalized !== null && normalized !== raw.trim();
 }
+
+export function endpointPlaceholderForProtocol(
+  runtimePlaceholder: string,
+  protocol: 'http' | 'ws' | 'dubbo'
+): string {
+  if (protocol === 'dubbo') {
+    return 'dubbo://127.0.0.1:20880';
+  }
+  if (protocol === 'ws') {
+    const trimmed = runtimePlaceholder.trim();
+    if (/^https:\/\//i.test(trimmed)) {
+      return trimmed.replace(/^https:\/\//i, 'wss://');
+    }
+    if (/^http:\/\//i.test(trimmed)) {
+      const wsUrl = trimmed.replace(/^http:\/\//i, 'ws://');
+      return /\/noone\.(?:jsp|jspx|php|asp|aspx|ashx|asmx)$/i.test(wsUrl)
+        ? wsUrl.replace(/\/noone\.[^/]+$/i, '/ws')
+        : wsUrl;
+    }
+    return 'ws://127.0.0.1:8080/ws';
+  }
+  return runtimePlaceholder;
+}

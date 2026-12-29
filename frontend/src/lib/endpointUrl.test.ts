@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   canNormalizeDubboEndpoint,
+  endpointPlaceholderForProtocol,
   isTlsEndpointUrl,
   normalizeDubboEndpointUrl,
   validateEndpointUrl,
@@ -97,4 +98,27 @@ test('isTlsEndpointUrl matches https and wss schemes case-insensitively', () => 
   assert.equal(isTlsEndpointUrl('WSS://example.local/ws'), true);
   assert.equal(isTlsEndpointUrl('http://127.0.0.1:8080/api'), false);
   assert.equal(isTlsEndpointUrl('ws://127.0.0.1:8080/ws'), false);
+});
+
+test('endpointPlaceholderForProtocol adapts placeholder to dubbo, ws, and http protocols', () => {
+  assert.equal(
+    endpointPlaceholderForProtocol('http://127.0.0.1:3000/', 'ws'),
+    'ws://127.0.0.1:3000/'
+  );
+  assert.equal(
+    endpointPlaceholderForProtocol('https://127.0.0.1:5001/', 'ws'),
+    'wss://127.0.0.1:5001/'
+  );
+  assert.equal(
+    endpointPlaceholderForProtocol('http://127.0.0.1:8080/noone.jsp', 'ws'),
+    'ws://127.0.0.1:8080/ws'
+  );
+  assert.equal(
+    endpointPlaceholderForProtocol('http://127.0.0.1:8080/noone.jsp', 'dubbo'),
+    'dubbo://127.0.0.1:20880'
+  );
+  assert.equal(
+    endpointPlaceholderForProtocol('http://127.0.0.1:3000/', 'http'),
+    'http://127.0.0.1:3000/'
+  );
 });

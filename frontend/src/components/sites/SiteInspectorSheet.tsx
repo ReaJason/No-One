@@ -19,7 +19,11 @@ import {
 
 import { classifyError } from '@/api';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
-import { renderStatusBadge, renderTLSBadge } from '@/components/sites/siteBadges';
+import {
+  partitionSiteCustomHeaders,
+  renderStatusBadge,
+  renderTLSBadge,
+} from '@/components/sites/siteBadges';
 import { Button } from '@/components/ui/button';
 import { PropertyItem, PropertyList } from '@/components/ui/property-list';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -309,11 +313,12 @@ export const SiteInspectorSheet: React.FC<Props> = ({
             <span className="font-medium text-foreground">
               {t('sites.inspector_transport_section')}
             </span>
-            <PropertyList className="select-text sm:grid-cols-2">
+            <PropertyList className="select-text">
               <PropertyItem
                 label={t('sites.inspector_endpoint')}
                 wide
                 stacked
+                labelClassName="whitespace-nowrap shrink-0"
                 valueClassName="flex items-center gap-1"
               >
                 <TruncatedTooltip
@@ -337,12 +342,18 @@ export const SiteInspectorSheet: React.FC<Props> = ({
                 )}
               </PropertyItem>
 
-              <PropertyItem label={t('sites.inspector_tls')}>
-                {renderTLSBadge(site, t)}
+              <PropertyItem
+                label={t('sites.inspector_tls')}
+                className="grid-cols-[minmax(6rem,auto)_minmax(0,1fr)]"
+                labelClassName="whitespace-nowrap shrink-0"
+              >
+                {renderTLSBadge(site, t, { detail: true })}
               </PropertyItem>
 
               <PropertyItem
                 label={t('sites.inspector_proxy')}
+                className="grid-cols-[minmax(6rem,auto)_minmax(0,1fr)]"
+                labelClassName="whitespace-nowrap shrink-0"
                 valueClassName="font-mono wrap-anywhere"
               >
                 {(() => {
@@ -376,17 +387,30 @@ export const SiteInspectorSheet: React.FC<Props> = ({
                 })()}
               </PropertyItem>
 
-              <PropertyItem
-                label={t('sites.inspector_headers')}
-                valueClassName="font-mono wrap-anywhere"
-              >
-                {site.custom_header_names && site.custom_header_names.length > 0
-                  ? site.custom_header_names.join(', ')
-                  : t('common.none')}
-              </PropertyItem>
+              {(() => {
+                const { userHeaders, profileGateHeaders } = partitionSiteCustomHeaders(site);
+                return (
+                  <PropertyItem
+                    label={t('sites.inspector_headers')}
+                    className="grid-cols-[minmax(6rem,auto)_minmax(0,1fr)]"
+                    labelClassName="whitespace-nowrap shrink-0"
+                    valueClassName="font-mono wrap-anywhere"
+                  >
+                    {userHeaders.length > 0
+                      ? userHeaders.join(', ')
+                      : profileGateHeaders.length > 0
+                        ? t('sites.inspector_profile_gate_only', {
+                            headers: profileGateHeaders.join(', '),
+                          })
+                        : t('common.none')}
+                  </PropertyItem>
+                );
+              })()}
 
               <PropertyItem
                 label={t('sites.inspector_query_params')}
+                className="grid-cols-[minmax(6rem,auto)_minmax(0,1fr)]"
+                labelClassName="whitespace-nowrap shrink-0"
                 valueClassName="font-mono wrap-anywhere"
               >
                 {site.custom_query_param_names && site.custom_query_param_names.length > 0
@@ -394,7 +418,11 @@ export const SiteInspectorSheet: React.FC<Props> = ({
                   : t('common.none')}
               </PropertyItem>
 
-              <PropertyItem label={t('sites.inspector_profile')}>
+              <PropertyItem
+                label={t('sites.inspector_profile')}
+                className="grid-cols-[minmax(6rem,auto)_minmax(0,1fr)]"
+                labelClassName="whitespace-nowrap shrink-0"
+              >
                 <span className="flex flex-wrap items-center gap-2">
                   <span>{site.traffic_profile?.name || t('common.none')}</span>
                   {drift && (
@@ -406,6 +434,8 @@ export const SiteInspectorSheet: React.FC<Props> = ({
               {site.traffic_profile_hash && (
                 <PropertyItem
                   label={t('sites.inspector_contract_hash')}
+                  className="grid-cols-[minmax(6rem,auto)_minmax(0,1fr)]"
+                  labelClassName="whitespace-nowrap shrink-0"
                   valueClassName="font-mono text-2xs text-muted-foreground"
                 >
                   {shortContractHash(site.traffic_profile_hash)}
@@ -419,7 +449,11 @@ export const SiteInspectorSheet: React.FC<Props> = ({
               {t('sites.inspector_activity_section')}
             </span>
             <PropertyList className="select-text sm:grid-cols-2">
-              <PropertyItem label={t('sites.inspector_last_connected')}>
+              <PropertyItem
+                label={t('sites.inspector_last_connected')}
+                className="grid-cols-[auto_minmax(0,1fr)]"
+                labelClassName="whitespace-nowrap shrink-0"
+              >
                 <TooltipLabel
                   content={
                     site.last_connected_at ? formatLocalDateTime(site.last_connected_at) : undefined
@@ -437,6 +471,8 @@ export const SiteInspectorSheet: React.FC<Props> = ({
 
               <PropertyItem
                 label={t('sites.inspector_snapshots')}
+                className="grid-cols-[auto_minmax(0,1fr)]"
+                labelClassName="whitespace-nowrap shrink-0"
                 valueClassName="font-mono tabular-nums"
               >
                 {site.snapshot_count}

@@ -68,7 +68,14 @@ import type {
   JavaInspectorTamperStatus,
 } from '@/types';
 
-import { asArray, asRecord, asStr, formatContextRef, simpleClassName } from './shared';
+import {
+  asArray,
+  asRecord,
+  asStr,
+  formatContextRef,
+  simpleClassName,
+  splitJavaClassName,
+} from './shared';
 
 export type ClassDetailTab = 'overview' | 'bytecode' | 'decompile' | 'statics' | 'tamper';
 
@@ -321,7 +328,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
   const classVirtual = useVirtualTableRows({
     items: visibleClasses,
     getItemId: (item, idx) => `${item.class_name}:${item.loader_id ?? ''}:${idx}`,
-    estimatedRowHeight: 36,
+    estimatedRowHeight: 46,
     overscan: 8,
     headerHeight: 36,
     defaultViewportHeight: 360,
@@ -917,87 +924,114 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
           viewportRef={classVirtual.viewportCallbackRef}
           viewportClassName="pe-4 pb-4"
         >
-          <Table containerClassName="overflow-visible" className="w-full table-fixed">
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t('ji.classes_col_name')}</TableHead>
-                <TableHead className="w-20">{t('ji.classes_col_source')}</TableHead>
-                <TableHead className="w-28">{t('ji.classes_col_loader')}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody ref={classVirtual.tbodyRef}>
-              {classVirtual.virtualLayout.topSpacerHeight > 0 && (
-                <TableRow aria-hidden="true">
-                  <TableCell
-                    colSpan={3}
-                    style={{ height: classVirtual.virtualLayout.topSpacerHeight, padding: 0 }}
-                  />
+          {visibleClasses.length === 0 ? (
+            <div
+              data-testid="ji-classes-empty-guidance"
+              className="flex min-h-48 flex-col items-center justify-center gap-2 p-6 text-center"
+            >
+              <HugeiconsIcon
+                icon={Search01Icon}
+                strokeWidth={1.8}
+                className="size-6 text-muted-foreground/70"
+              />
+              <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
+                {t('ji.classes_list_empty_hint')}
+              </p>
+            </div>
+          ) : (
+            <Table containerClassName="overflow-visible" className="w-full table-fixed">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t('ji.classes_col_name')}</TableHead>
+                  <TableHead className="w-16">{t('ji.classes_col_source')}</TableHead>
+                  <TableHead className="w-24">{t('ji.classes_col_loader')}</TableHead>
                 </TableRow>
-              )}
-              {visibleClasses
-                .slice(classVirtual.virtualLayout.startIndex, classVirtual.virtualLayout.endIndex)
-                .map((item, idx) => {
-                  const rawSource = asStr(asRecord(item).index_source || item.source, '-');
-                  const compactSource =
-                    rawSource === 'loaded_vector'
-                      ? 'loaded'
-                      : rawSource === 'loader_resource'
-                        ? 'classpath'
-                        : rawSource === 'fat_jar'
-                          ? 'fat-jar'
-                          : rawSource;
-                  const rawLoader =
-                    item.jar_label || item.jar_id || item.loader_class || item.loader_id || '-';
-                  const compactLoader =
-                    item.jar_label ||
-                    item.jar_id ||
-                    (item.loader_class
-                      ? simpleClassName(item.loader_class)
-                      : item.loader_id
-                        ? simpleClassName(item.loader_id.split('@')[0])
-                        : '-');
-                  return (
-                    <TableRow
-                      key={`${item.class_name}:${item.loader_id ?? ''}:${idx}`}
-                      data-testid="ji-class-row"
-                      className={cn(
-                        'cursor-pointer',
-                        selectedClass?.class_name === item.class_name &&
-                          selectedClass?.loader_id === item.loader_id &&
-                          'bg-muted/70'
-                      )}
-                      onClick={() => onSelectClass(item)}
-                    >
-                      <TableCell
-                        className="whitespace-nowrap font-mono text-xs"
-                        title={item.class_name}
+              </TableHeader>
+              <TableBody ref={classVirtual.tbodyRef}>
+                {classVirtual.virtualLayout.topSpacerHeight > 0 && (
+                  <TableRow aria-hidden="true">
+                    <TableCell
+                      colSpan={3}
+                      style={{ height: classVirtual.virtualLayout.topSpacerHeight, padding: 0 }}
+                    />
+                  </TableRow>
+                )}
+                {visibleClasses
+                  .slice(classVirtual.virtualLayout.startIndex, classVirtual.virtualLayout.endIndex)
+                  .map((item, idx) => {
+                    const rawSource = asStr(asRecord(item).index_source || item.source, '-');
+                    const compactSource =
+                      rawSource === 'loaded_vector'
+                        ? 'loaded'
+                        : rawSource === 'loader_resource'
+                          ? 'classpath'
+                          : rawSource === 'fat_jar'
+                            ? 'fat-jar'
+                            : rawSource;
+                    const rawLoader =
+                      item.jar_label || item.jar_id || item.loader_class || item.loader_id || '-';
+                    const compactLoader =
+                      item.jar_label ||
+                      item.jar_id ||
+                      (item.loader_class
+                        ? simpleClassName(item.loader_class)
+                        : item.loader_id
+                          ? simpleClassName(item.loader_id.split('@')[0])
+                          : '-');
+                    const { simpleName, packageName } = splitJavaClassName(item.class_name);
+                    return (
+                      <TableRow
+                        key={`${item.class_name}:${item.loader_id ?? ''}:${idx}`}
+                        data-testid="ji-class-row"
+                        className={cn(
+                          'cursor-pointer',
+                          selectedClass?.class_name === item.class_name &&
+                            selectedClass?.loader_id === item.loader_id &&
+                            'bg-muted/70'
+                        )}
+                        onClick={() => onSelectClass(item)}
                       >
-                        <div className="truncate">{item.class_name}</div>
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap font-mono text-2xs">
-                        <Badge variant="outline" className="max-w-full text-3xs" title={rawSource}>
-                          <span className="truncate">{compactSource}</span>
-                        </Badge>
-                      </TableCell>
-                      <TableCell
-                        className="whitespace-nowrap font-mono text-2xs text-muted-foreground"
-                        title={rawLoader}
-                      >
-                        <div className="truncate">{compactLoader}</div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              {classVirtual.virtualLayout.bottomSpacerHeight > 0 && (
-                <TableRow aria-hidden="true">
-                  <TableCell
-                    colSpan={3}
-                    style={{ height: classVirtual.virtualLayout.bottomSpacerHeight, padding: 0 }}
-                  />
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
+                        <TableCell className="font-mono text-xs" title={item.class_name}>
+                          <div className="flex min-w-0 flex-col">
+                            <span className="truncate font-semibold text-foreground">
+                              {simpleName}
+                            </span>
+                            {packageName && (
+                              <span className="truncate text-3xs text-muted-foreground">
+                                {packageName}
+                              </span>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap font-mono text-2xs">
+                          <Badge
+                            variant="outline"
+                            className="max-w-full px-2 text-3xs"
+                            title={rawSource}
+                          >
+                            <span className="truncate">{compactSource}</span>
+                          </Badge>
+                        </TableCell>
+                        <TableCell
+                          className="whitespace-nowrap font-mono text-2xs text-muted-foreground"
+                          title={rawLoader}
+                        >
+                          <div className="truncate">{compactLoader}</div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                {classVirtual.virtualLayout.bottomSpacerHeight > 0 && (
+                  <TableRow aria-hidden="true">
+                    <TableCell
+                      colSpan={3}
+                      style={{ height: classVirtual.virtualLayout.bottomSpacerHeight, padding: 0 }}
+                    />
+                  </TableRow>
+                )}
+              </TableBody>
+            </Table>
+          )}
         </ScrollArea>
       </div>
 

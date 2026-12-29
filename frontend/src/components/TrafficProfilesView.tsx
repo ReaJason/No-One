@@ -6,12 +6,12 @@ import {
   CodeIcon,
   Copy01Icon,
   Delete02Icon,
+  Download01Icon,
   Key01Icon,
   PlusSignIcon,
   RefreshIcon,
   Search01Icon,
   TestTube01Icon,
-  Upload01Icon,
   VenetianMaskIcon,
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
@@ -67,6 +67,7 @@ import { useDelayedAction, useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useI18n, type I18nKey } from '@/lib/i18n';
 import { validateJA3Input } from '@/lib/tlsFingerprint';
 import {
+  BUILTIN_TRAFFIC_PROFILE_DESC_KEYS,
   cloneTrafficProfile,
   createBlankTrafficProfile,
   effectiveTrafficProtocol,
@@ -711,11 +712,33 @@ export const TrafficProfilesView: React.FC<Props> = ({
   function openCloneDialog(source: TrafficProfile) {
     setNameDialogMode('clone');
     setCloneSource(source);
-    setDialogName(suggestCloneName(source.name, locale));
-    setDialogDesc(source.description || '');
+    setDialogName(
+      suggestCloneName(
+        source.name,
+        locale,
+        profiles.map((item) => item.name)
+      )
+    );
+    setDialogDesc(resolveProfileDescription(source));
     setDialogPassword('');
     setDialogProtocol(effectiveTrafficProtocol(source));
     setDialogError('');
+  }
+
+  function resolveProfileDescription(profile: TrafficProfile): string {
+    if (profile.builtin) {
+      const descKey = BUILTIN_TRAFFIC_PROFILE_DESC_KEYS[profile.id] as I18nKey | undefined;
+      if (locale === 'zh' && descKey) {
+        return t(descKey);
+      }
+      if (profile.description) {
+        return profile.description;
+      }
+      if (descKey) {
+        return t(descKey);
+      }
+    }
+    return profile.description || '';
   }
 
   async function handleNameDialogSubmit(e: React.FormEvent) {
@@ -856,38 +879,46 @@ export const TrafficProfilesView: React.FC<Props> = ({
           </span>
         </div>
 
-        {profile.description && (
+        {resolveProfileDescription(profile) && (
           <TruncatedTooltip
             as="p"
             focusable={false}
             className="text-2xs text-muted-foreground"
-            content={profile.description}
+            content={resolveProfileDescription(profile)}
           >
-            {profile.description}
+            {resolveProfileDescription(profile)}
           </TruncatedTooltip>
         )}
 
-        <div className="flex items-center justify-between gap-2 pt-1 font-mono text-3xs text-muted-foreground">
-          <div className="flex min-w-0 items-center gap-1">
-            <span className="shrink-0 font-semibold text-foreground">{protocolBadge}</span>
-            <span className="truncate">
-              {protocol === 'dubbo'
+        <div className="flex items-center gap-1 pt-1 font-mono text-3xs text-muted-foreground">
+          <span className="shrink-0 font-semibold text-foreground">{protocolBadge}</span>
+          <TruncatedTooltip
+            focusable={false}
+            className="min-w-0 flex-1"
+            content={
+              protocol === 'dubbo'
                 ? t('tp.dubbo_card_summary')
-                : `${profile.request.carrier.type}/${profile.request.encoding} → ${profile.response.carrier.type}/${profile.response.encoding}`}
-            </span>
-          </div>
-          {profile.hash && (
-            <TooltipLabel content={profile.hash}>
-              <span className="shrink-0 tabular-nums">#{shortContractHash(profile.hash)}</span>
-            </TooltipLabel>
-          )}
+                : `${profile.request.carrier.type}/${profile.request.encoding} → ${profile.response.carrier.type}/${profile.response.encoding}`
+            }
+          >
+            {protocol === 'dubbo'
+              ? t('tp.dubbo_card_summary')
+              : `${profile.request.carrier.type}/${profile.request.encoding} → ${profile.response.carrier.type}/${profile.response.encoding}`}
+          </TruncatedTooltip>
         </div>
 
         <div className="flex items-center justify-between gap-2 font-mono text-3xs tabular-nums text-muted-foreground">
           <span>
             ↑ {formatTrafficByteLimit(reqMax)} · ↓ {formatTrafficByteLimit(respMax)}
           </span>
-          {profile.builtin && <span className="font-sans text-3xs">{t('tp.builtin_badge')}</span>}
+          <div className="flex shrink-0 items-center gap-2">
+            {profile.hash && (
+              <TooltipLabel content={profile.hash}>
+                <span className="shrink-0 tabular-nums">#{shortContractHash(profile.hash)}</span>
+              </TooltipLabel>
+            )}
+            {profile.builtin && <span className="font-sans text-3xs">{t('tp.builtin_badge')}</span>}
+          </div>
         </div>
       </div>
     );
@@ -988,7 +1019,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                       data-testid="tp-library-import-btn"
                       onClick={() => setImportModalOpen(true)}
                     >
-                      <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} />
+                      <HugeiconsIcon icon={Download01Icon} strokeWidth={2} />
                     </Button>
                   </TooltipLabel>
                   <TooltipLabel content={t('tp.library_new_btn')} side="bottom">
@@ -1221,9 +1252,9 @@ export const TrafficProfilesView: React.FC<Props> = ({
                           </TooltipLabel>
                         )}
                       </div>
-                      {selectedProfile.builtin && selectedProfile.description && (
+                      {selectedProfile.builtin && resolveProfileDescription(selectedProfile) && (
                         <p className="max-w-prose text-2xs leading-relaxed font-prose text-muted-foreground">
-                          {selectedProfile.description}
+                          {resolveProfileDescription(selectedProfile)}
                         </p>
                       )}
                     </div>
@@ -1443,8 +1474,15 @@ export const TrafficProfilesView: React.FC<Props> = ({
                           {t('tp.password_title')}
                         </h4>
                       </div>
-                      <span className="text-2xs text-muted-foreground">
-                        {t('tp.password_desc')}
+                      <span
+                        className="text-2xs text-muted-foreground"
+                        data-testid="tp-password-desc"
+                      >
+                        {isSelectedInUse
+                          ? t('tp.password_desc_in_use', { count: selectedRefCount })
+                          : selectedProfile.builtin
+                            ? t('tp.password_desc_builtin_editable')
+                            : t('tp.password_desc')}
                       </span>
                     </div>
                     <div className="flex flex-wrap items-end gap-2">

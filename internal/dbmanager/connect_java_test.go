@@ -90,3 +90,116 @@ func TestBuildJavaConnectionSpecPreservesExplicitApplicationNameProperties(t *te
 		}
 	}
 }
+
+func TestBuildJavaConnectionSpecMySQLCharsetAndPublicKeyRetrieval(t *testing.T) {
+	for _, engine := range []string{EngineMySQL, EngineMariaDB, EngineGaussDBMySQL} {
+		for _, charset := range []string{"utf8mb4", "UTF8MB4", "utf8mb3", "utf8"} {
+			spec, err := BuildConnectionSpec("java", ConnectionConfig{
+				Name:     "mysql-charset",
+				Engine:   engine,
+				Host:     "127.0.0.1",
+				Port:     3306,
+				Database: "app",
+				Charset:  charset,
+				SSLMode:  "DISABLED",
+			})
+			if err != nil {
+				t.Fatalf("BuildConnectionSpec(%s, %s): %v", engine, charset, err)
+			}
+			if got := spec.Props["characterEncoding"]; got != "UTF-8" {
+				t.Fatalf("engine=%s charset=%s characterEncoding = %q, want UTF-8", engine, charset, got)
+			}
+			if got := spec.Props["allowPublicKeyRetrieval"]; got != "true" {
+				t.Fatalf("engine=%s SSLMode=DISABLED allowPublicKeyRetrieval = %q, want true", engine, got)
+			}
+		}
+	}
+
+	preferredSpec, err := BuildConnectionSpec("java", ConnectionConfig{
+		Name:     "mysql-preferred",
+		Engine:   EngineMySQL,
+		Host:     "127.0.0.1",
+		Port:     3306,
+		Database: "app",
+		Charset:  "latin1",
+		SSLMode:  "PREFERRED",
+	})
+	if err != nil {
+		t.Fatalf("BuildConnectionSpec(preferred): %v", err)
+	}
+	if preferredSpec.Props["characterEncoding"] != "latin1" {
+		t.Fatalf("characterEncoding = %q, want latin1", preferredSpec.Props["characterEncoding"])
+	}
+	if preferredSpec.Props["allowPublicKeyRetrieval"] != "true" {
+		t.Fatalf("SSLMode=PREFERRED allowPublicKeyRetrieval = %q, want true", preferredSpec.Props["allowPublicKeyRetrieval"])
+	}
+
+	explicitFalseSpec, err := BuildConnectionSpec("java", ConnectionConfig{
+		Name:     "mysql-explicit-false",
+		Engine:   EngineMySQL,
+		Host:     "127.0.0.1",
+		Port:     3306,
+		Database: "app",
+		Charset:  "utf8mb4",
+		SSLMode:  "DISABLED",
+		Properties: map[string]string{
+			"allowPublicKeyRetrieval": "false",
+			"characterEncoding":       "UTF-16",
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildConnectionSpec(explicit false): %v", err)
+	}
+	if explicitFalseSpec.Props["allowPublicKeyRetrieval"] != "false" {
+		t.Fatalf("explicit allowPublicKeyRetrieval overwritten: %q", explicitFalseSpec.Props["allowPublicKeyRetrieval"])
+	}
+	if explicitFalseSpec.Props["characterEncoding"] != "UTF-16" {
+		t.Fatalf("explicit characterEncoding overwritten: %q", explicitFalseSpec.Props["characterEncoding"])
+	}
+
+	requiredSSLSpec, err := BuildConnectionSpec("java", ConnectionConfig{
+		Name:     "mysql-required-ssl",
+		Engine:   EngineMySQL,
+		Host:     "127.0.0.1",
+		Port:     3306,
+		Database: "app",
+		SSLMode:  "REQUIRED",
+	})
+	if err != nil {
+		t.Fatalf("BuildConnectionSpec(required): %v", err)
+	}
+	if _, exists := requiredSSLSpec.Props["allowPublicKeyRetrieval"]; exists {
+		t.Fatalf("SSLMode=REQUIRED must not default allowPublicKeyRetrieval, got %+v", requiredSSLSpec.Props)
+	}
+}
+
+func TestClassifyErrorJDBCCharsetAndPublicKeyRetrieval(t *testing.T) {
+	errCharsetState := ClassifyError(CodeConnectFailed, "Invalid connection property", "S1009", "0")
+	if errCharsetState.Code != CodeInvalidArgument {
+		t.Fatalf("SQLSTATE S1009 code = %q, want %q", errCharsetState.Code, CodeInvalidArgument)
+	}
+
+	errCharsetMsg := ClassifyError(CodeConnectFailed, "Unsupported character encoding 'utf8mb4'", "08001", "0")
+	if errCharsetMsg.Code != CodeInvalidArgument {
+		t.Fatalf("unsupported character encoding code = %q, want %q", errCharsetMsg.Code, CodeInvalidArgument)
+	}
+
+	errPubKey := ClassifyError(CodeConnectFailed, "Public Key Retrieval is not allowed", "08001", "0")
+	if errPubKey.Code != CodeAuthFailed {
+		t.Fatalf("public key retrieval error code = %q, want %q", errPubKey.Code, CodeAuthFailed)
+	}
+}
+
+func TestNormalizeBackendsPopulatesCanonicalNames(t *testing.T) {
+	backends := []BackendInfo{
+		{Backend: "node_sqlite", Available: true, Version: "3.46.1"},
+		{Name: "mysql_wire", Available: true},
+	}
+	normalizeBackends(backends)
+	if backends[0].Name != "node_sqlite" || backends[0].Backend != "node_sqlite" {
+		t.Fatalf("backend[0] = %+v, want name/backend node_sqlite", backends[0])
+	}
+	if backends[1].Name != "mysql_wire" || backends[1].Backend != "mysql_wire" {
+		t.Fatalf("backend[1] = %+v, want name/backend mysql_wire", backends[1])
+	}
+}
