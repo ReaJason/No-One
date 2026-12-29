@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 
 import { api } from '../api.ts';
 import type { UpdateStatus } from '../types.ts';
+import { isSafeHttpUrl } from './releaseNotesMarkdown.ts';
 
 export type AppUpdatePhase =
   | 'idle'
@@ -160,7 +161,9 @@ export function applyServerUpdateStatus(status: UpdateStatus): void {
     disabledReason: status.target.self_update_disabled_reason || '',
     managedBy: status.target.managed_by || '',
     managedUpgradeCommand: status.target.managed_upgrade_command || '',
-    releaseUrl: lastCheck?.release_url || '',
+    releaseUrl: isSafeHttpUrl(lastCheck?.release_url ?? '')
+      ? (lastCheck?.release_url ?? '').trim()
+      : '',
     serverStatus: status,
   };
   emit();

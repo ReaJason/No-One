@@ -925,7 +925,7 @@ func Open(opts Options) (*Service, error) {
 	}
 	svc.tunnels = tunnelMgr
 	svc.tunnelProxies = tunnelproxy.NewManager(tunnelMgr)
-	svc.reverseTunnels = tunnelproxy.NewReverseManager(tunnelMgr)
+	svc.reverseTunnels = tunnelproxy.NewReverseManager(tunnelMgr, svc.isProtectedControlPlanePort)
 	hostAdapter := &serviceHostAdapter{svc: svc}
 	svc.privileges = privilege.NewManager(&privilegeBackend{svc: svc}, st)
 	svc.transfers = apptransfers.NewManager(hostAdapter, opts.WorkspaceDir)

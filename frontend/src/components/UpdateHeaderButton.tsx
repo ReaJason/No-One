@@ -22,7 +22,7 @@ import { pushToast } from '@/components/ui/toast';
 import { restartAppUpdate, startAppUpdateDownload, useAppUpdate } from '@/lib/appUpdateStore';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
-import { formatDisplayVersion } from '@/lib/releaseNotesMarkdown';
+import { formatDisplayVersion, isSafeHttpUrl } from '@/lib/releaseNotesMarkdown';
 import { postSyncMessage } from '@/lib/windowSync';
 
 interface Props {
@@ -242,9 +242,9 @@ export function UpdateHeaderButton({ currentVersion, beforeRestart }: Props) {
 
         <div className="flex items-center justify-between gap-3 border-t border-border/70 bg-muted/25 px-4 py-2">
           <div>
-            {update.releaseUrl && (
+            {isSafeHttpUrl(update.releaseUrl) && (
               <a
-                href={update.releaseUrl}
+                href={update.releaseUrl.trim()}
                 target="_blank"
                 rel="noreferrer"
                 data-testid="header-update-release-link"
