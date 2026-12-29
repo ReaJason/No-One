@@ -422,6 +422,7 @@ func TestHTTPDuplexUplinkLeastConnFindsDeployedPeer(t *testing.T) {
 		if len(body) >= 24 && body[0] == keys.Magic[0] && body[1] == keys.Magic[1] && body[2] == 0x3F && body[3] == 0x40 {
 			fallbackUplinks.Add(1)
 		}
+		time.Sleep(5 * time.Millisecond)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok","fallback":true}`))

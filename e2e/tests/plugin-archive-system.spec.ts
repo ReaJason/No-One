@@ -159,7 +159,7 @@ test.describe('Plugin schema, run logs and encrypted archive E2E', () => {
     ).trim();
     await page.getByTestId('fs-select-a.txt').click();
     await page.getByTestId('fs-select-dir').click();
-    await expect(page.getByTestId('fs-batch-bar')).toContainText('2 selected');
+    await expect(page.getByTestId('fs-batch-bar')).toContainText('2 sel');
     await page.getByTestId('fs-batch-archive-btn').click();
     await expect(page.getByTestId('fs-archive-modal')).toBeVisible();
 

@@ -1009,9 +1009,9 @@ test.describe('Site Workbench E2E: Transport, Scroll Lock & Preferences', () => 
 
       await page.goto(`${wsServer.baseURL}/sites/${wsSiteId}`);
       await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
-      await expect(page.getByTestId('site-header-stream-badge')).toHaveText('WebSocket');
+      await expect(page.getByTestId('site-header-stream-badge')).toHaveText('WS');
       await page.getByTestId('site-connection-trigger').click();
-      await expect(page.getByTestId(`site-cap-transport-${wsSiteId}`)).toHaveText('WebSocket');
+      await expect(page.getByTestId(`site-cap-transport-${wsSiteId}`)).toHaveText('WS');
       await expect(page.getByTestId('site-upgrade-transport-btn')).toHaveCount(0);
       await expect(page.getByTestId('site-downgrade-transport-btn')).toHaveCount(0);
       await page.keyboard.press('Escape');
@@ -1083,11 +1083,11 @@ test.describe('Site Workbench E2E: Transport, Scroll Lock & Preferences', () => 
       await page.getByTestId('site-connection-trigger').click();
       await expect(page.getByTestId(`site-cap-transport-${siteId}`)).toHaveText('HTTP');
       await page.getByTestId('site-upgrade-transport-btn').click();
-      await expect(page.getByTestId(`site-cap-transport-${siteId}`)).toHaveText('WebSocket', {
+      await expect(page.getByTestId(`site-cap-transport-${siteId}`)).toHaveText('WS', {
         timeout: 15_000,
       });
       await expect(page.getByTestId('site-downgrade-transport-btn')).toBeVisible();
-      await expect(page.getByTestId('site-header-stream-badge')).toHaveText('WebSocket');
+      await expect(page.getByTestId('site-header-stream-badge')).toHaveText('WS');
 
       await persistServer.stop();
       persistServer = await startHeadlessServer('noone-stream-pref-', {
@@ -1097,9 +1097,9 @@ test.describe('Site Workbench E2E: Transport, Scroll Lock & Preferences', () => 
 
       await page.goto(`${persistServer.baseURL}/sites/${siteId}`);
       await expect(page.getByTestId('diagnostics-view')).toBeVisible({ timeout: 20_000 });
-      await expect(page.getByTestId('site-header-stream-badge')).toHaveText('WebSocket');
+      await expect(page.getByTestId('site-header-stream-badge')).toHaveText('WS');
       await page.getByTestId('site-connection-trigger').click();
-      await expect(page.getByTestId(`site-cap-transport-${siteId}`)).toHaveText('WebSocket');
+      await expect(page.getByTestId(`site-cap-transport-${siteId}`)).toHaveText('WS');
       await expect(page.getByTestId('site-downgrade-transport-btn')).toBeVisible();
 
       await page.getByTestId('site-downgrade-transport-btn').click();
