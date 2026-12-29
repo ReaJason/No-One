@@ -402,7 +402,9 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     await expect(sitePage.getByTestId('site-connection-popover')).toBeVisible();
     await expect(sitePage.getByTestId('site-target-runtime')).toHaveText(spec.runtimeLabel);
     await expect(sitePage.getByTestId(`site-tls-${siteId}`)).toHaveCount(1);
-    await expect(sitePage.getByTestId(`site-tls-${siteId}`)).toHaveText(spec.tlsBadge);
+    await expect(sitePage.getByTestId(`site-tls-${siteId}`)).toHaveText(
+      spec.tlsBadge === 'HTTP' ? 'Disabled (Plaintext HTTP)' : spec.tlsBadge
+    );
     await expect(sitePage.getByTestId('site-target-endpoint')).toHaveText(spec.endpoint);
 
     if (spec.runtime === 'php') {
@@ -870,6 +872,8 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   });
   await page.getByTestId(`site-actions-menu-${createdSiteIds.nodejs}`).click();
   await page.getByTestId(`archive-site-${createdSiteIds.nodejs}`).click();
+  await expect(page.getByTestId('sites-filter-archived')).toContainText('1');
+  await page.getByTestId('sites-filter-archived').click();
   await expect(page.getByTestId(`site-status-${createdSiteIds.nodejs}`)).toHaveText('Archived');
 
   const [nodePage] = await Promise.all([
