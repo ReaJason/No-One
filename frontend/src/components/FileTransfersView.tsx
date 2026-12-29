@@ -749,7 +749,6 @@ export const FileTransfersView: React.FC<Props> = ({
                         data-testid="xfer-empty-state"
                         icon={{ name: 'transfer', tone: 'accent' }}
                         title={t('xfer.empty_title')}
-                        description={t('xfer.empty_desc')}
                         actions={
                           readyForTransfers
                             ? packActions(
@@ -786,7 +785,6 @@ export const FileTransfersView: React.FC<Props> = ({
                           ? t('empty.xfer_no_match_query', { query: query.trim() })
                           : t('xfer.empty_filtered')
                       }
-                      description={t('empty.xfer_filter_desc')}
                       actions={[
                         {
                           label: t('empty.clear_filters'),

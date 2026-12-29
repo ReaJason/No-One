@@ -297,7 +297,6 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
         <ToolPageHeader
           icon={Audit02Icon}
           title={t('local.audit_log')}
-          subtitle={t('local.audit_log_subtitle')}
           badges={
             <Badge variant="secondary" className="font-mono text-2xs tabular-nums">
               {t('common.total_count', { count: total })}
@@ -429,7 +428,6 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
               data-testid="activity-empty"
               icon={{ name: 'log', tone: 'neutral' }}
               title={t('local.empty')}
-              description={t('empty.local_desc')}
             />
           ) : (
             <EmptyState
@@ -442,7 +440,6 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                   ? t('empty.local_no_match_query', { query: filters.requestId.trim() })
                   : t('local.empty_filtered')
               }
-              description={t('empty.local_filter_desc')}
               actions={
                 (filters.timeRange !== 'all'
                   ? [

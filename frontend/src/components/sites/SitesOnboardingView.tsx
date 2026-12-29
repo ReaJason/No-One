@@ -30,13 +30,10 @@ export const SitesOnboardingView: React.FC<Props> = ({
       className="noone-empty-enter flex min-h-72 w-full flex-1 items-center justify-center px-4 py-8 sm:px-6"
     >
       <div className="mx-auto w-full max-w-4xl">
-        <div className="mx-auto mb-10 max-w-xl text-center">
+        <div className="mx-auto mb-8 max-w-xl text-center">
           <h2 className="font-heading text-xl font-semibold tracking-tight text-balance text-foreground">
             <ZhHeadingText>{t('onboarding.title')}</ZhHeadingText>
           </h2>
-          <p className="mt-2 text-sm leading-relaxed font-prose text-balance text-muted-foreground">
-            {t('empty.sites_desc')}
-          </p>
         </div>
 
         <section

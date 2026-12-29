@@ -78,12 +78,9 @@ export function OpsecSettingsPane(): React.JSX.Element {
 
   return (
     <section data-testid="settings-pane-opsec" className="flex max-w-settings flex-col gap-6">
-      <div className="flex flex-col gap-1">
-        <h2 className="flex min-h-7 items-center font-heading text-base font-semibold tracking-tight text-foreground">
-          <ZhHeadingText>{t('settings.opsec_title')}</ZhHeadingText>
-        </h2>
-        <p className="text-xs leading-relaxed text-muted-foreground">{t('settings.opsec_desc')}</p>
-      </div>
+      <h2 className="flex min-h-7 items-center font-heading text-base font-semibold tracking-tight text-foreground">
+        <ZhHeadingText>{t('settings.opsec_title')}</ZhHeadingText>
+      </h2>
 
       {loading && !status && (
         <div className="flex flex-col gap-6">

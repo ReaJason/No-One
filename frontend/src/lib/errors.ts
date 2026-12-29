@@ -358,21 +358,13 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     retryable: true,
     en: {
       title: 'Connection Refused',
-      summary: 'The target host actively refused the connection.',
-      nextSteps: [
-        'Verify the target web service is running and listening on the configured port.',
-        'Check the Endpoint URL host and port in Connection Settings.',
-        'Confirm local or target firewall rules allow access to this port.',
-      ],
+      summary: 'Target refused connection.',
+      nextSteps: ['Check service, port, and firewall.'],
     },
     zh: {
       title: '连接被拒绝',
-      summary: '目标主机拒绝了当前连接请求。',
-      nextSteps: [
-        '确认目标 Web 服务已启动，并正在监听配置的端口。',
-        '在连接设置中核对接入地址（Endpoint URL）的主机名与端口。',
-        '检查本机或目标侧防火墙、安全组是否已放行该端口。',
-      ],
+      summary: '目标拒绝连接。',
+      nextSteps: ['检查服务、端口与防火墙。'],
     },
   },
   dns_failed: {
@@ -380,22 +372,14 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     recommendedActions: ['open_settings', 'check_proxy', 'retry'],
     retryable: true,
     en: {
-      title: 'DNS Lookup Failed',
-      summary: 'Unable to resolve the target hostname.',
-      nextSteps: [
-        'Check the domain spelling in Endpoint URL.',
-        'Verify local DNS resolution or switch to an IP address.',
-        'If the target is on an internal network, configure an HTTP or SOCKS5h proxy.',
-      ],
+      title: 'DNS Failed',
+      summary: 'Hostname unresolved.',
+      nextSteps: ['Check host, use IP, or set proxy.'],
     },
     zh: {
-      title: 'DNS 解析失败',
-      summary: '无法解析目标接入地址中的域名。',
-      nextSteps: [
-        '核对接入地址（Endpoint URL）中的域名拼写是否正确。',
-        '检查本机 DNS 配置，或改用目标 IP 地址连接。',
-        '若目标位于内网环境，请配置 HTTP 或 SOCKS5h 代理。',
-      ],
+      title: 'DNS 失败',
+      summary: '域名无法解析。',
+      nextSteps: ['核对域名、改用 IP 或配代理。'],
     },
   },
   timeout: {
@@ -403,22 +387,14 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     recommendedActions: ['retry', 'open_settings', 'view_cached'],
     retryable: true,
     en: {
-      title: 'Connection Timed Out',
-      summary: 'The target did not respond before the request timeout.',
-      nextSteps: [
-        'Check network reachability, routing, and firewall policies between this host and the target.',
-        'Confirm whether a proxy is required to reach this environment.',
-        'Retry after verifying the target server is not overloaded.',
-      ],
+      title: 'Timed Out',
+      summary: 'Target timed out.',
+      nextSteps: ['Check network, proxy, and retry.'],
     },
     zh: {
       title: '连接超时',
-      summary: '目标服务在超时时间内未返回响应。',
-      nextSteps: [
-        '检查当前主机到目标地址的网络连通性、路由与防火墙策略。',
-        '确认访问该环境是否需要配置代理。',
-        '确认目标服务未过载后重新尝试连接。',
-      ],
+      summary: '目标响应超时。',
+      nextSteps: ['检查网络与代理后重试。'],
     },
   },
   tls_failed: {
@@ -426,22 +402,14 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     recommendedActions: ['check_tls', 'open_settings', 'retry'],
     retryable: true,
     en: {
-      title: 'TLS Verification Failed',
-      summary: 'HTTPS certificate validation or TLS handshake failed.',
-      nextSteps: [
-        'Upload the matching Custom CA Certificate (PEM) in Connection Settings.',
-        'Verify the endpoint hostname matches the certificate subject and has not expired.',
-        'For isolated self-signed targets, disable strict TLS verification in Connection Settings.',
-      ],
+      title: 'TLS Failed',
+      summary: 'Cert or TLS handshake failed.',
+      nextSteps: ['Import CA PEM or relax TLS verify.'],
     },
     zh: {
-      title: 'TLS 证书校验失败',
-      summary: 'HTTPS 证书验证或 TLS 握手未能通过。',
-      nextSteps: [
-        '在连接设置中导入对应的自定义 CA 证书（PEM）。',
-        '核对目标域名是否与证书匹配且证书未过期。',
-        '若为隔离环境的自签名证书，可在连接设置中关闭严格 TLS 校验。',
-      ],
+      title: 'TLS 失败',
+      summary: '证书或握手失败。',
+      nextSteps: ['导入 CA 或关闭严格校验。'],
     },
   },
   auth_failed: {
@@ -449,22 +417,14 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     recommendedActions: ['redeploy_script', 'open_settings', 'retry'],
     retryable: false,
     en: {
-      title: 'Authentication Failed',
+      title: 'Auth Failed',
       summary: 'The target did not complete NNEP/4.0 authentication.',
-      nextSteps: [
-        'Confirm the deployed connector script uses the current site PSK.',
-        'Check that the Traffic Profile and custom headers/query parameters match the deployed script.',
-        'Regenerate and redeploy the connector script if the key or traffic profile changed.',
-      ],
+      nextSteps: ['Check PSK/profile or redeploy.'],
     },
     zh: {
       title: '认证失败',
       summary: '目标未通过 NNEP/4.0 协议认证握手。',
-      nextSteps: [
-        '确认目标服务器部署的连接器脚本使用的是当前站点 PSK。',
-        '核对流量模板（Traffic Profile）与自定义请求头/Query 参数是否与已部署脚本一致。',
-        '若密钥或流量模板已修改，请重新生成并部署连接器脚本。',
-      ],
+      nextSteps: ['核对 PSK/模板或重部署。'],
     },
   },
   runtime_mismatch: {
@@ -473,19 +433,13 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     retryable: false,
     en: {
       title: 'Runtime Mismatch',
-      summary: 'The remote connector reported a different runtime than configured for this site.',
-      nextSteps: [
-        'Update the site Runtime setting in Connection Settings to match the reported environment.',
-        'Or redeploy the connector script matching the intended runtime.',
-      ],
+      summary: 'Reported runtime differs.',
+      nextSteps: ['Fix runtime or redeploy.'],
     },
     zh: {
-      title: '运行时不匹配',
-      summary: '目标连接器实际回报的运行时环境与站点配置不一致。',
-      nextSteps: [
-        '在连接设置中将站点「运行时环境」修改为目标实际环境。',
-        '或按预期运行时重新生成并部署对应的连接器脚本。',
-      ],
+      title: '运行时不符',
+      summary: '目标运行时与配置不符。',
+      nextSteps: ['修改运行时或重部署。'],
     },
   },
   script_not_deployed: {
@@ -493,22 +447,14 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     recommendedActions: ['redeploy_script', 'open_settings', 'retry'],
     retryable: false,
     en: {
-      title: 'Connector Script Not Deployed',
-      summary: 'The endpoint returned HTTP 404/405 and no active connector responded at this path.',
-      nextSteps: [
-        'Verify the connector script has been uploaded and loaded on the target server.',
-        'Double-check the Endpoint URL path and HTTP method in Connection Settings.',
-        'If Traffic Profile gate rules return 404 on mismatch, verify custom headers and query parameters.',
-      ],
+      title: 'Connector Missing',
+      summary: 'HTTP 404/405; no connector.',
+      nextSteps: ['Check deploy, URL, and gate.'],
     },
     zh: {
-      title: '连接器脚本未部署',
-      summary: '接入地址返回 HTTP 404/405，当前路径未检测到生效的连接器。',
-      nextSteps: [
-        '确认连接器脚本已上传至目标服务器并成功加载。',
-        '在连接设置中核对接入地址（Endpoint URL）路径及请求方法是否正确。',
-        '若流量模板门控在未命中时返回 404，请核对自定义请求头与 Query 参数。',
-      ],
+      title: '连接器未部署',
+      summary: '返回 404/405，未命中连接器。',
+      nextSteps: ['核对部署、路径与门控。'],
     },
   },
   proxy_failed: {
@@ -516,22 +462,14 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     recommendedActions: ['check_proxy', 'open_settings', 'retry'],
     retryable: true,
     en: {
-      title: 'Proxy Connection Failed',
-      summary: 'Unable to connect or authenticate through the configured proxy.',
-      nextSteps: [
-        'Verify the proxy service is running and reachable from this machine.',
-        'Check the proxy scheme (http/https/socks5/socks5h), host, port, and credentials.',
-        'Clear the proxy setting to test a direct connection if no proxy is needed.',
-      ],
+      title: 'Proxy Failed',
+      summary: 'Proxy unreachable or auth failed.',
+      nextSteps: ['Check or clear proxy settings.'],
     },
     zh: {
-      title: '代理连接失败',
-      summary: '无法连接到已配置的代理服务器，或代理认证未通过。',
-      nextSteps: [
-        '确认代理服务已启动且本机可访问该代理地址。',
-        '检查代理协议（http/https/socks5/socks5h）、主机、端口及认证凭据。',
-        '若无需代理，请在连接设置中清空代理地址后重试。',
-      ],
+      title: '代理失败',
+      summary: '代理不可达或认证失败。',
+      nextSteps: ['核对或清空代理。'],
     },
   },
   redirect_blocked: {
@@ -540,19 +478,13 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     retryable: false,
     en: {
       title: 'Redirect Blocked',
-      summary: 'The endpoint returned an HTTP redirect, which is disabled for security.',
-      nextSteps: [
-        'Update the Endpoint URL to the final destination URL (for example, HTTPS or trailing path).',
-        'Confirm no login gateway or reverse-proxy rule is redirecting connector traffic.',
-      ],
+      summary: 'HTTP redirect blocked.',
+      nextSteps: ['Use final destination URL.'],
     },
     zh: {
-      title: '重定向已拦截',
-      summary: '目标地址返回了 HTTP 重定向，平台已出于安全策略禁止自动跟随。',
-      nextSteps: [
-        '将接入地址修改为最终目标 URL（例如切换为 HTTPS 或补全完整路径）。',
-        '确认反向代理或登录网关未将连接器请求重定向至其他页面。',
-      ],
+      title: '重定向拦截',
+      summary: '已禁止 HTTP 重定向。',
+      nextSteps: ['改用最终地址。'],
     },
   },
   credential_rebind: {
@@ -560,20 +492,14 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     recommendedActions: ['confirm_credential', 'open_settings'],
     retryable: false,
     en: {
-      title: 'Credential Binding Required',
-      summary: 'The endpoint URL changed and credential rebinding has not been confirmed yet.',
-      nextSteps: [
-        'Click "Confirm Credential Binding" to authorize sending the existing PSK to the new URL.',
-        'Or rotate the site key and deploy a new connector script if moving to a different host.',
-      ],
+      title: 'Rebind Required',
+      summary: 'URL changed; PSK unconfirmed.',
+      nextSteps: ['Confirm binding or rotate key.'],
     },
     zh: {
-      title: '需确认凭证绑定',
-      summary: '站点接入地址已变更，尚未确认将现有 PSK 绑定到新地址。',
-      nextSteps: [
-        '点击「确认凭证绑定」以允许向新地址发送当前 PSK。',
-        '若已迁移至新主机，建议轮换密钥并重新部署连接器脚本。',
-      ],
+      title: '需重绑凭据',
+      summary: '地址已变，PSK 未确认。',
+      nextSteps: ['确认绑定或轮换密钥。'],
     },
   },
   site_archived: {
@@ -582,19 +508,13 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     retryable: false,
     en: {
       title: 'Site Archived',
-      summary: 'Remote operations are disabled while this site is archived.',
-      nextSteps: [
-        'Unarchive the site from the Sites list to restore live operations.',
-        'Or continue inspecting offline snapshot history in Diagnostics.',
-      ],
+      summary: 'Live ops disabled.',
+      nextSteps: ['Unarchive or view cache.'],
     },
     zh: {
       title: '站点已归档',
-      summary: '站点处于归档状态，所有远端操作均已禁用。',
-      nextSteps: [
-        '在站点列表中取消归档以恢复远端连接与操作。',
-        '或继续在系统诊断中查看离线历史快照。',
-      ],
+      summary: '已禁用远端操作。',
+      nextSteps: ['取消归档或看缓存。'],
     },
   },
   carrier_limit: {
@@ -602,20 +522,14 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     recommendedActions: ['open_settings'],
     retryable: false,
     en: {
-      title: 'Request Exceeds Carrier Limit',
-      summary: 'The encoded payload exceeds the 4 KiB limit of non-body carriers.',
-      nextSteps: [
-        'Switch the Traffic Profile request carrier to a body carrier (raw_body, template, form_field, or multipart_field).',
-        'Or use a preinstalled plugin that fits within the non-body carrier limit.',
-      ],
+      title: 'Carrier Limit',
+      summary: 'Payload > 4 KiB non-body limit.',
+      nextSteps: ['Use body carrier or preinstalled plugin.'],
     },
     zh: {
-      title: '请求超出载体上限',
-      summary: '编码后的请求数据超过非 Body 载体（Header/Cookie/Query）的 4 KiB 限制。',
-      nextSteps: [
-        '在流量模板中将请求载体切换为 Body 类型（raw_body、template、form_field 或 multipart_field）。',
-        '或改用预装插件以减少单次传输负载。',
-      ],
+      title: '超出载体上限',
+      summary: '载荷超非 Body 4 KiB 上限。',
+      nextSteps: ['改用 Body 载体或预装插件。'],
     },
   },
   invalid_config: {
@@ -623,14 +537,14 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     recommendedActions: ['open_settings'],
     retryable: false,
     en: {
-      title: 'Invalid Configuration',
-      summary: 'One or more configuration fields are invalid or conflict with current state.',
-      nextSteps: ['Review the highlighted settings and fix invalid values before retrying.'],
+      title: 'Invalid Config',
+      summary: 'Invalid or conflicting settings.',
+      nextSteps: ['Fix highlighted fields.'],
     },
     zh: {
       title: '配置无效',
-      summary: '部分配置参数不符合要求或与当前状态冲突。',
-      nextSteps: ['请检查并修正相关配置项后重试。'],
+      summary: '参数无效或冲突。',
+      nextSteps: ['修正高亮项。'],
     },
   },
   permission_denied: {
@@ -639,19 +553,13 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     retryable: false,
     en: {
       title: 'Permission Denied',
-      summary: 'The operation is not permitted by target permissions or MCP authorization policy.',
-      nextSteps: [
-        'Verify the target process has access to the requested resource or path.',
-        'If invoked via MCP, verify the site authorization scopes, allowed roots, and expiry.',
-      ],
+      summary: 'Denied by target or MCP policy.',
+      nextSteps: ['Check target perms and MCP scopes.'],
     },
     zh: {
       title: '权限不足',
-      summary: '目标主机权限或平台授权策略拒绝了此次操作。',
-      nextSteps: [
-        '确认目标进程对所访问的资源或路径具有相应权限。',
-        '若通过 MCP 调用，请检查站点授权范围、允许根目录及有效期设置。',
-      ],
+      summary: '目标权限或 MCP 策略拒绝。',
+      nextSteps: ['核对权限与 MCP 范围。'],
     },
   },
   filesystem_error: {
@@ -659,17 +567,14 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     recommendedActions: ['retry'],
     retryable: false,
     en: {
-      title: 'File Operation Failed',
-      summary: 'The remote filesystem rejected the requested operation.',
-      nextSteps: [
-        'Verify the target path exists and matches the expected file or directory type.',
-        'Refresh the directory listing and retry the operation.',
-      ],
+      title: 'File Error',
+      summary: 'Remote FS rejected action.',
+      nextSteps: ['Check path, refresh, retry.'],
     },
     zh: {
-      title: '文件操作失败',
-      summary: '远端文件系统无法完成当前操作。',
-      nextSteps: ['确认目标路径存在且文件/目录类型匹配。', '刷新目录列表后重试。'],
+      title: '文件错误',
+      summary: '远端文件系统拒绝操作。',
+      nextSteps: ['核对路径并刷新重试。'],
     },
   },
   command_error: {
@@ -678,19 +583,13 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     retryable: false,
     en: {
       title: 'Command Execution Failed',
-      summary: 'The remote command could not complete successfully.',
-      nextSteps: [
-        'Check whether command execution is permitted in this runtime environment.',
-        'Verify the working directory and command syntax, or increase the timeout.',
-      ],
+      summary: 'Remote command failed.',
+      nextSteps: ['Check perms, cwd, or timeout.'],
     },
     zh: {
       title: '命令执行失败',
-      summary: '远端命令未能正常执行完成。',
-      nextSteps: [
-        '确认当前运行时环境允许执行系统命令。',
-        '核对工作目录与命令参数，或适当调大超时时间后重试。',
-      ],
+      summary: '远端命令失败。',
+      nextSteps: ['检查权限、目录或超时。'],
     },
   },
   plugin_error: {
@@ -698,20 +597,14 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     recommendedActions: ['open_settings', 'retry'],
     retryable: false,
     en: {
-      title: 'Plugin Operation Failed',
-      summary: 'The target runtime or plugin generator could not complete this plugin action.',
-      nextSteps: [
-        'Verify the selected plugin is compatible with the target runtime.',
-        'Refresh plugin state or inspect the runtime capabilities in Diagnostics.',
-      ],
+      title: 'Plugin Failed',
+      summary: 'Plugin action failed.',
+      nextSteps: ['Check compatibility or refresh.'],
     },
     zh: {
-      title: '插件操作失败',
-      summary: '目标运行时或插件生成器未能完成此次插件操作。',
-      nextSteps: [
-        '确认所选插件与当前目标运行时环境兼容。',
-        '刷新插件状态，或在系统诊断中查看运行时能力说明。',
-      ],
+      title: '插件失败',
+      summary: '插件操作失败。',
+      nextSteps: ['核对兼容性或刷新。'],
     },
   },
   canceled: {
@@ -719,14 +612,14 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     recommendedActions: ['retry'],
     retryable: true,
     en: {
-      title: 'Operation Canceled',
-      summary: 'The operation was canceled before completion.',
-      nextSteps: ['Click Retry whenever you are ready to run it again.'],
+      title: 'Canceled',
+      summary: 'Operation canceled.',
+      nextSteps: ['Retry when ready.'],
     },
     zh: {
-      title: '操作已取消',
-      summary: '当前操作在完成前已被取消。',
-      nextSteps: ['如需继续，点击重试即可重新执行。'],
+      title: '已取消',
+      summary: '操作已中止。',
+      nextSteps: ['需要时重试。'],
     },
   },
   network_error: {
@@ -734,22 +627,14 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     recommendedActions: ['retry', 'open_settings', 'view_cached'],
     retryable: true,
     en: {
-      title: 'Network Connection Error',
-      summary: 'The network connection was interrupted or could not be established.',
-      nextSteps: [
-        'Check network connectivity between this host and the target endpoint.',
-        'Verify endpoint address, proxy settings, and firewall rules in Connection Settings.',
-        'Retry the connection or enter Cached Mode to view saved snapshots.',
-      ],
+      title: 'Network Error',
+      summary: 'Connection lost.',
+      nextSteps: ['Check network/proxy or view cache.'],
     },
     zh: {
       title: '网络连接异常',
-      summary: '网络连接中断或未能成功建立。',
-      nextSteps: [
-        '检查当前主机与目标服务之间的网络连通性。',
-        '在连接设置中核对接入地址、代理配置与防火墙策略。',
-        '稍后重试连接，或进入离线缓存模式查看历史快照。',
-      ],
+      summary: '连接中断。',
+      nextSteps: ['检查网络/代理或看缓存。'],
     },
   },
   unknown: {
@@ -758,16 +643,13 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     retryable: true,
     en: {
       title: 'Request Failed',
-      summary: 'The operation could not be completed due to an unexpected error.',
-      nextSteps: [
-        'Retry the operation.',
-        'Inspect Connection Settings or review Technical Details for diagnostics.',
-      ],
+      summary: 'Unexpected error.',
+      nextSteps: ['Retry or check details.'],
     },
     zh: {
       title: '操作失败',
-      summary: '发生未预期的异常，当前操作未能完成。',
-      nextSteps: ['请重试当前操作。', '核对连接配置，或查看技术详情中的诊断信息。'],
+      summary: '未知错误。',
+      nextSteps: ['重试或查看详情。'],
     },
   },
 };
@@ -775,882 +657,700 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
 const CODE_COPY_OVERRIDES: Record<string, { en: LocalizedCopy; zh: LocalizedCopy }> = {
   unauthorized: {
     en: {
-      title: 'Session Token Missing or Expired',
-      summary:
-        'Your NoOne desktop or dev browser session token is missing, invalid, or has expired.',
-      nextSteps: [
-        'Re-establish the dev browser session or reload from the NoOne desktop window.',
-        'If the local backend restarted, refresh the page to obtain a new session token.',
-      ],
+      title: 'Session Expired',
+      summary: 'Session token missing or expired.',
+      nextSteps: ['Reload or restart dev session.'],
     },
     zh: {
-      title: '会话令牌缺失或已过期',
-      summary: '当前 NoOne 桌面或开发浏览器会话令牌缺失、无效或已过期。',
-      nextSteps: [
-        '请重新建立开发浏览器会话，或从 NoOne 桌面窗口重新打开页面。',
-        '若本地后端已重启，请刷新页面以重新获取会话令牌。',
-      ],
+      title: '会话失效',
+      summary: '会话令牌缺失或过期。',
+      nextSteps: ['刷新或重建会话。'],
     },
   },
   forbidden_origin: {
     en: {
-      title: 'Browser Origin Rejected',
-      summary: 'The backend rejected this browser page Origin under the loopback/dev-url policy.',
-      nextSteps: [
-        'Open the page using the exact loopback origin (dev_url) printed by the backend.',
-        'Avoid mixing localhost and 127.0.0.1 or accessing through an unregistered dev port.',
-      ],
+      title: 'Origin Rejected',
+      summary: 'Page Origin blocked.',
+      nextSteps: ['Use backend loopback dev_url.'],
     },
     zh: {
-      title: '浏览器页面来源（Origin）被拒绝',
-      summary: '后端依据本机回环 / dev-url 策略拒绝了当前浏览器页面的 Origin。',
-      nextSteps: [
-        '请使用后端启动日志中输出的精确回环地址（dev_url）打开页面。',
-        '避免混用 localhost 与 127.0.0.1，或使用未登记的开发端口访问。',
-      ],
+      title: '来源被拒',
+      summary: '页面 Origin 被拒绝。',
+      nextSteps: ['改用后端回环地址。'],
     },
   },
   forbidden_host: {
     en: {
-      title: 'Non-Loopback Host Rejected',
-      summary: 'The backend rejected the HTTP Host header because only loopback hosts are allowed.',
-      nextSteps: ['Access the local control plane via 127.0.0.1, localhost, or [::1].'],
+      title: 'Host Rejected',
+      summary: 'Non-loopback Host blocked.',
+      nextSteps: ['Use 127.0.0.1, localhost, or [::1].'],
     },
     zh: {
-      title: '非回环 Host 请求被拒绝',
-      summary: '后端拒绝了当前请求的 Host 头，本地控制面仅允许回环地址访问。',
-      nextSteps: ['请通过 127.0.0.1、localhost 或 [::1] 访问本地控制面。'],
+      title: 'Host 被拒',
+      summary: '仅限回环 Host 访问。',
+      nextSteps: ['使用 127.0.0.1 / localhost。'],
     },
   },
   credential_missing: {
     en: {
-      title: 'Local Credentials Missing',
-      summary: 'The site PSK was not found in the local workspace database.',
-      nextSteps: [
-        'Open Connection Settings and rotate the site key to generate a new PSK.',
-        'Redeploy the newly generated connector script to the target server.',
-      ],
+      title: 'PSK Missing',
+      summary: 'Site PSK not in local DB.',
+      nextSteps: ['Rotate key and redeploy.'],
     },
     zh: {
-      title: '本地凭证缺失',
-      summary: '本地工作区数据库中未找到该站点的 PSK。',
-      nextSteps: [
-        '打开连接设置并执行「轮换密钥」以生成新的 PSK。',
-        '将新生成的连接器脚本重新部署至目标服务器。',
-      ],
+      title: '凭据缺失',
+      summary: '本地库缺少站点 PSK。',
+      nextSteps: ['轮换密钥并重部署。'],
     },
   },
   tunnel_proxy_listen_conflict: {
     en: {
-      title: 'Listen Port Conflict',
-      summary: 'The configured loopback listen host and port are already in use.',
-      nextSteps: [
-        'Choose another loopback port or set port to 0 for an automatic free port, then retry.',
-      ],
+      title: 'Port Conflict',
+      summary: 'Listen address in use.',
+      nextSteps: ['Change port or set 0.'],
     },
     zh: {
-      title: '监听端口冲突',
-      summary: '指定的本机回环监听地址和端口已被占用。',
-      nextSteps: ['请更换其他本机空闲端口，或将端口设为 0 自动分配空闲端口后重试。'],
+      title: '端口冲突',
+      summary: '监听端口已被占用。',
+      nextSteps: ['换端口或填 0 自动分配。'],
     },
   },
   tunnel_denied: {
     en: {
-      title: 'Blocked by Upstream Tunnel Policy',
-      summary: 'The upstream proxy hop rejected this target according to its tunnel egress policy.',
-      nextSteps: [
-        'Review the upstream hop site Tunnel Policy (allowlist/denylist target and port rules).',
-      ],
+      title: 'Tunnel Denied',
+      summary: 'Blocked by hop egress policy.',
+      nextSteps: ['Check hop allow/deny rules.'],
     },
     zh: {
-      title: '被上游隧道出口策略拒绝',
-      summary: '上游跳板站点依据其隧道出口策略拒绝了本次目标连接。',
-      nextSteps: ['请检查上游跳板站点的隧道出口策略（白名单/黑名单目标与端口规则）。'],
+      title: '出口拦截',
+      summary: '上游隧道策略拒绝。',
+      nextSteps: ['核对上游黑白名单。'],
     },
   },
   invalid_proxy: {
     en: {
-      title: 'Invalid Proxy URL',
-      summary: 'The configured proxy address format is invalid.',
-      nextSteps: [
-        'Use http://, https://, socks5://, or socks5h:// with a valid host and port.',
-        'Remove any trailing path, query string, or fragment from the proxy URL.',
-      ],
+      title: 'Invalid Proxy',
+      summary: 'Malformed proxy URL.',
+      nextSteps: ['Use http/https/socks5(h)://host:port.'],
     },
     zh: {
-      title: '代理地址格式无效',
-      summary: '配置的代理地址不符合协议或格式规范。',
-      nextSteps: [
-        '请使用 http://、https://、socks5:// 或 socks5h:// 开头并包含有效主机与端口。',
-        '确认代理地址中不包含路径、Query 参数或锚点。',
-      ],
+      title: '代理无效',
+      summary: '代理地址格式错误。',
+      nextSteps: ['填协议与主机端口。'],
     },
   },
   invalid_ca_cert: {
     en: {
-      title: 'Invalid CA Certificate',
-      summary: 'The custom CA certificate PEM could not be parsed.',
-      nextSteps: [
-        'Paste a valid PEM-encoded X.509 certificate including BEGIN/END CERTIFICATE markers.',
-        'Or clear the custom CA field to use system root certificates.',
-      ],
+      title: 'Invalid CA',
+      summary: 'Cannot parse CA PEM.',
+      nextSteps: ['Paste X.509 PEM or clear.'],
     },
     zh: {
-      title: '自定义 CA 证书无效',
-      summary: '无法解析提供的自定义 CA 证书 PEM 内容。',
-      nextSteps: [
-        '请粘贴完整的 PEM 格式 X.509 证书（包含 BEGIN/END CERTIFICATE 标记）。',
-        '或清空自定义 CA 字段以使用系统根证书。',
-      ],
+      title: 'CA 无效',
+      summary: '无法解析 CA PEM。',
+      nextSteps: ['粘贴有效 PEM 或清空。'],
     },
   },
   invalid_endpoint: {
     en: {
-      title: 'Invalid Endpoint URL',
-      summary: 'The configured Endpoint URL is missing or malformed.',
-      nextSteps: [
-        'Enter a complete URL starting with http://, https://, ws://, or wss:// in Connection Settings.',
-      ],
+      title: 'Invalid URL',
+      summary: 'Endpoint URL malformed.',
+      nextSteps: ['Use full http(s)/ws(s) URL.'],
     },
     zh: {
-      title: '接入地址无效',
-      summary: '接入地址（Endpoint URL）为空或格式不正确。',
-      nextSteps: ['请在连接设置中填写以 http://、https://、ws:// 或 wss:// 开头的完整地址。'],
+      title: '地址无效',
+      summary: '接入地址格式错误。',
+      nextSteps: ['填完整 http(s)/ws(s) 地址。'],
     },
   },
   invalid_headers: {
     en: {
-      title: 'Invalid Custom Headers or Query Params',
-      summary: 'Custom HTTP headers or query parameters contain invalid names or reserved fields.',
-      nextSteps: [
-        'Check header and parameter names for illegal characters or line breaks.',
-        'Do not override reserved headers such as Content-Type, Content-Length, or Transfer-Encoding.',
-      ],
+      title: 'Invalid Headers',
+      summary: 'Bad name or reserved header.',
+      nextSteps: ['Fix names; avoid reserved headers.'],
     },
     zh: {
-      title: '自定义请求头或参数无效',
-      summary: '自定义 HTTP 请求头或 Query 参数包含非法字符或保留字段。',
-      nextSteps: [
-        '检查请求头及参数名称是否包含非法字符或换行符。',
-        '请勿覆盖 Content-Type、Content-Length、Transfer-Encoding 等保留请求头。',
-      ],
+      title: '请求头无效',
+      summary: '含非法字符或保留头。',
+      nextSteps: ['修正名称，勿覆写保留头。'],
     },
   },
   conflict: {
     en: {
-      title: 'Resource Conflict',
-      summary: 'An item with the same name or identifier already exists.',
-      nextSteps: ['Choose a different name and submit again.'],
+      title: 'Conflict',
+      summary: 'Name already exists.',
+      nextSteps: ['Use another name.'],
     },
     zh: {
-      title: '名称或资源冲突',
-      summary: '当前层级已存在同名或冲突的资源。',
-      nextSteps: ['请更换名称后重新提交。'],
+      title: '资源冲突',
+      summary: '名称已存在。',
+      nextSteps: ['更换名称。'],
     },
   },
   already_running: {
     en: {
-      title: 'Task Already Running',
-      summary: 'Another collection task is already running for this site.',
-      nextSteps: ['Wait for the active collection run to finish, then refresh.'],
+      title: 'Already Running',
+      summary: 'Task already active.',
+      nextSteps: ['Wait and refresh.'],
     },
     zh: {
-      title: '任务正在执行中',
-      summary: '该站点已有正在进行的诊断采集任务。',
-      nextSteps: ['请等待当前任务完成后再刷新或重新采集。'],
+      title: '任务运行中',
+      summary: '已有进行中任务。',
+      nextSteps: ['完成后刷新。'],
     },
   },
   path_not_found: {
     en: {
       title: 'Path Not Found',
-      summary: 'The requested file or directory does not exist on the target host.',
-      nextSteps: ['Verify the path spelling or refresh the parent directory.'],
+      summary: 'Path does not exist.',
+      nextSteps: ['Check path or refresh.'],
     },
     zh: {
       title: '路径不存在',
-      summary: '目标主机上不存在指定的文件或目录。',
-      nextSteps: ['核对路径拼写，或刷新上级目录列表。'],
+      summary: '目标路径不存在。',
+      nextSteps: ['核对路径或刷新。'],
     },
   },
   dir_not_empty: {
     en: {
-      title: 'Directory Not Empty',
-      summary: 'The directory still contains files or subdirectories.',
-      nextSteps: ['Enable recursive deletion if you intend to remove the entire directory.'],
+      title: 'Dir Not Empty',
+      summary: 'Directory has items.',
+      nextSteps: ['Enable recursive delete.'],
     },
     zh: {
       title: '目录非空',
-      summary: '目标目录中仍包含文件或子目录。',
-      nextSteps: ['如需删除整个目录及其内容，请勾选「递归删除」后重试。'],
+      summary: '目录内仍有文件。',
+      nextSteps: ['勾选递归删除。'],
     },
   },
   not_a_file: {
     en: {
-      title: 'Target Is a Directory',
-      summary: 'The selected path is a directory, not a regular file.',
-      nextSteps: ['Open the directory instead, or select a regular file.'],
+      title: 'Is Directory',
+      summary: 'Path is a directory.',
+      nextSteps: ['Open dir or pick file.'],
     },
     zh: {
-      title: '目标是目录而非文件',
-      summary: '所选路径是一个目录，无法按文件打开或读取。',
-      nextSteps: ['请直接进入该目录，或选择普通文件。'],
+      title: '目标为目录',
+      summary: '所选路径为目录。',
+      nextSteps: ['进入目录或改选文件。'],
     },
   },
   not_a_directory: {
     en: {
-      title: 'Target Is Not a Directory',
-      summary: 'The specified path is not a directory.',
-      nextSteps: ['Enter a valid directory path or navigate to its parent directory.'],
+      title: 'Not Directory',
+      summary: 'Path is not a directory.',
+      nextSteps: ['Enter a directory path.'],
     },
     zh: {
-      title: '目标不是目录',
-      summary: '指定路径不是目录，无法列出子项。',
-      nextSteps: ['请输入有效的目录路径，或返回上级目录。'],
+      title: '目标非目录',
+      summary: '路径不是目录。',
+      nextSteps: ['输入有效目录路径。'],
     },
   },
   already_exists: {
     en: {
-      title: 'Target Already Exists',
-      summary:
-        'A file or directory already exists at the destination path and overwrite is disabled.',
-      nextSteps: ['Choose another destination path, or enable overwrite before retrying.'],
+      title: 'Already Exists',
+      summary: 'Destination exists.',
+      nextSteps: ['Change path or enable overwrite.'],
     },
     zh: {
       title: '目标已存在',
-      summary: '目标路径已存在同名文件或目录，且当前未开启覆盖选项。',
-      nextSteps: ['更换目标路径，或启用「覆盖已有目标」后重试。'],
+      summary: '目标存在且未开覆盖。',
+      nextSteps: ['改路径或启用覆盖。'],
     },
   },
   output_exists: {
     en: {
-      title: 'Archive Output Already Exists',
-      summary: 'The target archive path already exists and overwrite is disabled.',
-      nextSteps: ['Choose a different output path, or enable overwrite before retrying.'],
+      title: 'Output Exists',
+      summary: 'Archive output exists.',
+      nextSteps: ['Change path or enable overwrite.'],
     },
     zh: {
-      title: '归档输出路径已存在',
-      summary: '目标归档文件已存在，且当前未开启覆盖选项。',
-      nextSteps: ['更换输出路径，或开启「覆盖已存在的输出文件」后重试。'],
+      title: '输出已存在',
+      summary: '归档已存在且未开覆盖。',
+      nextSteps: ['改路径或启用覆盖。'],
     },
   },
   unsafe_archive_entry: {
     en: {
-      title: 'Unsafe Archive Entry Blocked',
-      summary:
-        'Pre-extraction validation detected unsafe archive entries (such as absolute paths, path traversal, symlink escape, control characters, or case conflicts) and aborted before writing to disk.',
-      nextSteps: [
-        'Inspect the archive entries to review each flagged violation.',
-        'Repackage the archive with clean relative paths before extracting.',
-      ],
+      title: 'Unsafe Archive',
+      summary: 'Unsafe entries blocked extraction.',
+      nextSteps: ['Repackage with relative paths.'],
     },
     zh: {
-      title: '归档安全预检拦截了不安全条目',
-      summary:
-        '解压前安全检查发现不安全归档条目（如绝对路径、目录穿越、符号链接逃逸、文件名控制字符或大小写冲突），已在写入磁盘前中止解压。',
-      nextSteps: ['在归档检查器中查看每条违规原因。', '重新打包为规范相对路径的归档后再执行解压。'],
+      title: '归档不安全',
+      summary: '检测到越界或非法条目。',
+      nextSteps: ['改用相对路径重打包。'],
     },
   },
   corrupt_archive: {
     en: {
-      title: 'Corrupt or Invalid Archive',
-      summary: 'The archive header, central directory, or compressed stream could not be verified.',
-      nextSteps: [
-        'Verify the file is a complete, standard ZIP archive.',
-        'Re-upload or re-create the archive and retry.',
-      ],
+      title: 'Corrupt Archive',
+      summary: 'Invalid ZIP structure.',
+      nextSteps: ['Verify or re-upload ZIP.'],
     },
     zh: {
-      title: '归档文件损坏或格式无效',
-      summary: '归档头、中央目录或压缩数据流校验失败，无法解析或解压。',
-      nextSteps: ['确认目标文件为完整标准的 ZIP 归档。', '重新上传或重新生成归档后重试。'],
+      title: '归档损坏',
+      summary: 'ZIP 校验失败。',
+      nextSteps: ['核对或重新上传。'],
     },
   },
   password_required: {
     en: {
-      title: 'Archive Password Required',
-      summary: 'This ZIP archive contains encrypted entries and requires a password to extract.',
-      nextSteps: ['Enter the archive password and retry extraction.'],
+      title: 'Password Required',
+      summary: 'Encrypted ZIP needs password.',
+      nextSteps: ['Enter password and retry.'],
     },
     zh: {
-      title: '需要输入归档密码',
-      summary: '该 ZIP 归档包含加密条目，需要提供密码后才能解压。',
-      nextSteps: ['填写归档密码后重新执行解压。'],
+      title: '需要密码',
+      summary: '加密 ZIP 需密码。',
+      nextSteps: ['输入密码后重试。'],
     },
   },
   invalid_password: {
     en: {
-      title: 'Incorrect Archive Password',
-      summary: 'The provided password failed ZipCrypto verification for one or more entries.',
-      nextSteps: ['Verify the archive password and retry extraction.'],
+      title: 'Wrong Password',
+      summary: 'ZipCrypto check failed.',
+      nextSteps: ['Check password and retry.'],
     },
     zh: {
-      title: '归档密码错误',
-      summary: '所提供的密码未通过 ZipCrypto 校验，无法解密归档条目。',
-      nextSteps: ['核对归档密码后重新尝试解压。'],
+      title: '密码错误',
+      summary: 'ZipCrypto 校验失败。',
+      nextSteps: ['核对密码重试。'],
     },
   },
   invalid_shell_path: {
     en: {
-      title: 'Invalid Custom Shell Path',
-      summary:
-        'The custom shell path must be an absolute path without control characters and at most 1024 bytes.',
-      nextSteps: ['Update or clear the custom shell path in Terminal Options and retry.'],
+      title: 'Invalid Shell Path',
+      summary: 'Need absolute path ≤ 1024 B.',
+      nextSteps: ['Fix in Terminal Options.'],
     },
     zh: {
-      title: '自定义 Shell 路径无效',
-      summary: '自定义 Shell 路径必须为不含控制字符的绝对路径，且不超过 1024 字节。',
-      nextSteps: ['在终端选项中修正或清空自定义 Shell 路径后重试。'],
+      title: 'Shell 路径无效',
+      summary: '须绝对路径且 ≤ 1024 B。',
+      nextSteps: ['在终端选项中修正。'],
     },
   },
   invalid_command_template: {
     en: {
-      title: 'Invalid Command Template',
-      summary:
-        'The command template must contain {{command}} or {{cmd}} and not exceed 8192 bytes.',
-      nextSteps: ['Update or clear the command template in Terminal Options and retry.'],
+      title: 'Invalid Template',
+      summary: 'Need {{command}}/{{cmd}} ≤ 8192 B.',
+      nextSteps: ['Fix in Terminal Options.'],
     },
     zh: {
-      title: '命令执行模板无效',
-      summary: '命令执行模板必须包含 {{command}} 或 {{cmd}} 占位符，且不超过 8192 字节。',
-      nextSteps: ['在终端选项中修正或清空命令执行模板后重试。'],
+      title: '模板无效',
+      summary: '须含 {{command}}/{{cmd}} 且 ≤ 8192 B。',
+      nextSteps: ['在终端选项中修正。'],
     },
   },
   unsupported_format: {
     en: {
-      title: 'Unsupported Archive Format',
-      summary:
-        'The archive uses an unsupported format, compression method, encryption scheme, or ZIP64 layout.',
-      nextSteps: [
-        'Use a standard ZIP archive with Store or Deflate compression (plain or traditional ZipCrypto).',
-      ],
+      title: 'Unsupported Format',
+      summary: 'Unsupported ZIP codec/layout.',
+      nextSteps: ['Use Store/Deflate ZIP.'],
     },
     zh: {
-      title: '不支持的归档格式',
-      summary: '该归档使用了不支持的格式、压缩算法、加密方案或 ZIP64 结构。',
-      nextSteps: ['请使用标准的 Store/Deflate ZIP 归档（支持明文或传统 ZipCrypto 加密）。'],
+      title: '格式不支持',
+      summary: '不支持该压缩/加密格式。',
+      nextSteps: ['改用标准 Store/Deflate ZIP。'],
     },
   },
   payload_too_large: {
     en: {
-      title: 'File Too Large for Single Write',
-      summary: 'The content exceeds the single-write size limit.',
-      nextSteps: ['Use chunked file upload instead of direct text save.'],
+      title: 'File Too Large',
+      summary: 'Exceeds single-write limit.',
+      nextSteps: ['Use chunked upload.'],
     },
     zh: {
-      title: '文件体积超过单次写入上限',
-      summary: '待写入内容超过单次保存的大小限制。',
-      nextSteps: ['请使用分片上传功能上传该文件。'],
+      title: '文件过大',
+      summary: '超出单次直写上限。',
+      nextSteps: ['改用分片上传。'],
     },
   },
   checksum_mismatch: {
     en: {
-      title: 'Checksum Verification Failed',
-      summary: 'The transferred content failed SHA-256 integrity verification and was aborted.',
-      nextSteps: ['Retry the upload or download over a stable network connection.'],
+      title: 'Checksum Mismatch',
+      summary: 'SHA-256 check failed.',
+      nextSteps: ['Retry transfer.'],
     },
     zh: {
-      title: '文件校验和不匹配',
-      summary: '传输内容的 SHA-256 完整性校验未通过，写入已中止。',
-      nextSteps: ['请检查网络稳定性后重新上传或下载。'],
+      title: '校验失败',
+      summary: 'SHA-256 校验失败。',
+      nextSteps: ['重新传输。'],
     },
   },
   exec_disabled: {
     en: {
-      title: 'Command Execution Disabled',
-      summary: 'The target runtime restricts system command execution.',
-      nextSteps: ['Use Diagnostics or File Manager, or check target runtime security policies.'],
+      title: 'Exec Disabled',
+      summary: 'Shell exec blocked.',
+      nextSteps: ['Check runtime policy.'],
     },
     zh: {
-      title: '命令执行受限',
-      summary: '目标运行时安全策略禁用了系统命令执行功能。',
-      nextSteps: ['请改用系统诊断或文件管理，或检查目标运行时的执行限制。'],
+      title: '命令受限',
+      summary: '运行时禁用命令执行。',
+      nextSteps: ['检查安全策略。'],
     },
   },
   exec_timeout: {
     en: {
-      title: 'Command Timed Out',
-      summary: 'The command exceeded the configured execution timeout.',
-      nextSteps: ['Increase the timeout value or run a shorter non-blocking command.'],
+      title: 'Command Timeout',
+      summary: 'Exceeded timeout.',
+      nextSteps: ['Raise timeout or shorten cmd.'],
     },
     zh: {
-      title: '命令执行超时',
-      summary: '远端命令超过了设定的执行超时时间。',
-      nextSteps: ['调大超时时间，或改用耗时更短的非阻塞命令。'],
+      title: '命令超时',
+      summary: '执行超出时限。',
+      nextSteps: ['调大超时或缩短命令。'],
     },
   },
   invalid_cwd: {
     en: {
-      title: 'Invalid Working Directory',
-      summary: 'The specified working directory does not exist on the target host.',
-      nextSteps: ['Switch to an existing directory (such as App Root) and run the command again.'],
+      title: 'Invalid CWD',
+      summary: 'Directory not found.',
+      nextSteps: ['Switch to valid path.'],
     },
     zh: {
-      title: '工作目录无效',
-      summary: '目标主机上不存在指定的工作目录。',
-      nextSteps: ['切换到有效目录（如应用根目录）后重新执行命令。'],
+      title: '目录无效',
+      summary: '工作目录不存在。',
+      nextSteps: ['切换有效目录。'],
     },
   },
   unsupported_runtime: {
     en: {
       title: 'Unsupported Runtime',
-      summary: 'This plugin or capability is not supported on the target runtime.',
-      nextSteps: ['Select a plugin compatible with the site runtime.'],
+      summary: 'Not supported on runtime.',
+      nextSteps: ['Pick compatible plugin.'],
     },
     zh: {
-      title: '当前运行时不支持',
-      summary: '该插件或功能暂不支持当前目标运行时环境。',
-      nextSteps: ['请选择与该站点运行时匹配的插件。'],
+      title: '运行时不支持',
+      summary: '当前运行时不支持。',
+      nextSteps: ['改选兼容插件。'],
     },
   },
   cache_unsupported: {
     en: {
-      title: 'Plugin Cache Not Supported',
-      summary:
-        'The target runtime runs in stateless ephemeral mode without persistent plugin caching.',
-      nextSteps: ['Invoke plugins directly without pre-staging them in remote memory.'],
+      title: 'Cache Unsupported',
+      summary: 'Stateless runtime has no cache.',
+      nextSteps: ['Invoke directly.'],
     },
     zh: {
-      title: '不支持常驻插件缓存',
-      summary: '目标运行时处于无状态（ephemeral）模式，不支持远端内存常驻缓存。',
-      nextSteps: ['可直接调用插件，无需预先驻留到远端内存。'],
+      title: '不支持缓存',
+      summary: '无状态运行时无常驻缓存。',
+      nextSteps: ['直接调用即可。'],
     },
   },
   javagen_unavailable: {
     en: {
-      title: 'Advanced Java Generator Unavailable',
-      summary: 'The local advanced Java generator runtime is not available.',
-      nextSteps: ['Switch to Builtin Template mode or verify the bundled JRE/javagen runtime.'],
+      title: 'JavaGen Missing',
+      summary: 'Local JavaGen unavailable.',
+      nextSteps: ['Use Builtin or check JRE.'],
     },
     zh: {
-      title: '高级 Java 生成器不可用',
-      summary: '未检测到可用的本地高级 Java 生成器运行环境。',
-      nextSteps: ['切换为「内置模板」模式，或检查本地 JRE/javagen 组件完整性。'],
+      title: 'JavaGen 不可用',
+      summary: '缺少本地 JavaGen 环境。',
+      nextSteps: ['改用内置或检查 JRE。'],
     },
   },
   invalid_ip: {
     en: {
-      title: 'Invalid Scan Target',
-      summary: 'The target IP address or hostname is empty or malformed.',
-      nextSteps: [
-        'Enter a valid IPv4, IPv6, or hostname without protocol prefix or path (for example 127.0.0.1 or 10.0.0.12).',
-      ],
+      title: 'Invalid Target',
+      summary: 'Bad IP or hostname.',
+      nextSteps: ['Enter IP/host without scheme.'],
     },
     zh: {
-      title: '目标地址无效',
-      summary: '扫描目标 IP 或主机名为空或格式不正确。',
-      nextSteps: [
-        '请输入合法的 IPv4、IPv6 或主机名，勿包含协议前缀或路径（例如 127.0.0.1 或 10.0.0.12）。',
-      ],
+      title: '目标无效',
+      summary: 'IP 或主机名无效。',
+      nextSteps: ['输入纯 IP 或主机名。'],
     },
   },
   invalid_ports: {
     en: {
-      title: 'Invalid Port Expression',
-      summary:
-        'The port list contains invalid syntax, out-of-range numbers, or exceeds the 1024-port limit.',
-      nextSteps: [
-        'Use comma-separated ports or ascending ranges between 1 and 65535 (for example 22, 80, 8000-8010) within 1024 unique ports.',
-      ],
+      title: 'Invalid Ports',
+      summary: 'Bad syntax or > 1024 ports.',
+      nextSteps: ['Use 1–65535 list (≤ 1024).'],
     },
     zh: {
-      title: '端口表达式无效',
-      summary: '端口列表中存在非法字符、越界端口号，或去重后超过 1024 个端口上限。',
-      nextSteps: [
-        '请使用逗号分隔的端口或升序区间（1-65535，例如 22, 80, 8000-8010），且总端口数不超过 1024。',
-      ],
+      title: '端口无效',
+      summary: '语法错或超 1024 端口。',
+      nextSteps: ['1–65535 区间，最多 1024 个。'],
     },
   },
   port_scan_failed: {
     en: {
-      title: 'Risk Port Scan Failed',
-      summary: 'The remote site could not complete the TCP port probe.',
-      nextSteps: [
-        'Verify the target host is reachable from the site and retry with fewer ports or lower concurrency.',
-        'Check whether host firewall rules or runtime execution limits interrupted the probe.',
-      ],
+      title: 'Scan Failed',
+      summary: 'Remote TCP probe failed.',
+      nextSteps: ['Reduce ports/concurrency and retry.'],
     },
     zh: {
-      title: '风险端口检测失败',
-      summary: '受管站点未能完成本次 TCP 端口探测。',
-      nextSteps: [
-        '确认目标主机可从该站点网络连通，并尝试缩小端口范围或降低并发数后重试。',
-        '检查目标防火墙策略或运行时单次执行上限是否中断了探测任务。',
-      ],
+      title: '扫描失败',
+      summary: 'TCP 探测失败。',
+      nextSteps: ['减少端口或并发后重试。'],
     },
   },
   traffic_profile_in_use: {
     en: {
-      title: 'Traffic Profile In Use',
-      summary:
-        'This traffic profile is referenced by existing sites and cannot be modified, rotated, or deleted.',
-      nextSteps: [
-        'Clone this profile to create a modifiable copy, or switch referencing sites to another profile first.',
-      ],
+      title: 'Profile In Use',
+      summary: 'Bound by sites; locked.',
+      nextSteps: ['Clone or rebind sites first.'],
     },
     zh: {
-      title: '流量模板已被站点引用',
-      summary: '该流量模板当前已被站点引用，配置、连接密码与删除操作均已锁定。',
-      nextSteps: ['请克隆为新的自定义模板后再修改，或先将关联站点切换至其他模板。'],
+      title: '模板使用中',
+      summary: '已被引用，操作已锁。',
+      nextSteps: ['克隆修改或先解绑站点。'],
     },
   },
   connection_lost: {
     en: {
-      title: 'Database Connection Lost',
-      summary: 'The active database connection was closed or interrupted by the remote server.',
-      nextSteps: [
-        'Click Reconnect Database to open a fresh session and reload the catalog.',
-        'Verify the database server is running and reachable from the target host.',
-      ],
+      title: 'DB Disconnected',
+      summary: 'DB session dropped.',
+      nextSteps: ['Reconnect database.'],
     },
     zh: {
-      title: '数据库连接已断开',
-      summary: '当前数据库连接已被远端关闭或网络中断。',
-      nextSteps: [
-        '点击「重新连接数据库」以重建会话并刷新目录。',
-        '确认数据库服务运行正常且受管主机可正常连通。',
-      ],
+      title: '数据库断连',
+      summary: '会话已断开。',
+      nextSteps: ['重新连接数据库。'],
     },
   },
   driver_missing: {
     en: {
-      title: 'Database Driver Missing',
-      summary: 'No matching database driver was found on the target runtime.',
-      nextSteps: [
-        'Open Driver Diagnostics to inspect detected runtimes and upload a compatible driver JAR.',
-        'Or specify explicit driver paths in the connection advanced settings.',
-      ],
+      title: 'Driver Missing',
+      summary: 'No matching DB driver.',
+      nextSteps: ['Upload JAR or set path.'],
     },
     zh: {
-      title: '缺少数据库驱动',
-      summary: '目标运行时环境中未找到匹配的数据库驱动。',
-      nextSteps: [
-        '打开「驱动诊断」查看环境检测结果并上传兼容的驱动 JAR。',
-        '或在连接高级配置中显式指定驱动路径。',
-      ],
+      title: '缺少驱动',
+      summary: '未找到匹配驱动。',
+      nextSteps: ['上传 JAR 或指定路径。'],
     },
   },
   driver_load_failed: {
     en: {
-      title: 'Database Driver Load Failed',
-      summary: 'The configured database driver JAR or class could not be loaded.',
-      nextSteps: [
-        'Verify the JAR path exists on the target host and matches the configured driver class name.',
-        'Open Driver Diagnostics to inspect JAR compatibility and upload a valid driver.',
-      ],
+      title: 'Driver Load Failed',
+      summary: 'Failed to load driver.',
+      nextSteps: ['Check JAR and class name.'],
     },
     zh: {
-      title: '数据库驱动加载失败',
-      summary: '无法加载已配置的数据库驱动 JAR 或驱动类。',
-      nextSteps: [
-        '确认目标主机上存在对应 JAR 文件且驱动类名拼写正确。',
-        '打开「驱动诊断」检查 JAR 兼容性并重新上传有效驱动。',
-      ],
+      title: '驱动加载失败',
+      summary: '无法加载驱动 JAR/类。',
+      nextSteps: ['核对 JAR 与类名。'],
     },
   },
   driver_jvm_incompatible: {
     en: {
-      title: 'Driver Incompatible with Target JVM',
-      summary:
-        'The JDBC driver bytecode version is newer than the JVM running on the target server.',
-      nextSteps: [
-        'Upload an older JDBC driver build whose class major version matches the target JVM.',
-        'Check the target JVM class major version in Driver Diagnostics.',
-      ],
+      title: 'Driver JVM Mismatch',
+      summary: 'Driver newer than target JVM.',
+      nextSteps: ['Upload older JDBC build.'],
     },
     zh: {
-      title: '驱动与目标 JVM 不兼容',
-      summary: '所选 JDBC 驱动的字节码版本高于目标服务器的 JVM 版本。',
-      nextSteps: [
-        '上传与目标 JVM 主版本号兼容的 JDBC 驱动版本。',
-        '在「驱动诊断」中核对目标 JVM 支持的最高字节码主版本。',
-      ],
+      title: 'JVM 不兼容',
+      summary: '驱动版本高于目标 JVM。',
+      nextSteps: ['换低版本驱动。'],
     },
   },
   provider_missing: {
     en: {
-      title: 'Database Provider Missing',
-      summary:
-        'The required database provider assembly or extension is not installed on the target.',
-      nextSteps: [
-        'Inspect available providers in Driver Diagnostics.',
-        'Configure an alternate provider or specify provider assembly paths in advanced settings.',
-      ],
+      title: 'Provider Missing',
+      summary: 'DB provider not installed.',
+      nextSteps: ['Check diagnostics or set path.'],
     },
     zh: {
-      title: '缺少数据库提供程序',
-      summary: '目标环境中未安装所需的数据库 Provider 程序集或扩展。',
-      nextSteps: [
-        '在「驱动诊断」中查看目标环境已检测到的可用 Provider。',
-        '更换可用 Provider 或在连接高级设置中指定程序集路径。',
-      ],
+      title: '缺少提供程序',
+      summary: '未安装所需 Provider。',
+      nextSteps: ['查看诊断或指定路径。'],
     },
   },
   cli_missing: {
     en: {
-      title: 'Database CLI Tool Missing',
-      summary: 'The required local database CLI binary was not found on the target host.',
-      nextSteps: [
-        'Specify the absolute CLI binary path in connection advanced settings.',
-        'Or switch to a driver/wire backend supported by the target runtime.',
-      ],
+      title: 'DB CLI Missing',
+      summary: 'CLI binary not found.',
+      nextSteps: ['Set path or use driver.'],
     },
     zh: {
-      title: '缺少数据库 CLI 工具',
-      summary: '目标主机上未找到所需的数据库命令行工具。',
-      nextSteps: [
-        '在连接高级设置中指定 CLI 可执行文件的绝对路径。',
-        '或改用目标运行时支持的原生协议/驱动后端。',
-      ],
+      title: '缺少 CLI',
+      summary: '未找到数据库 CLI。',
+      nextSteps: ['指定路径或改用驱动。'],
     },
   },
   constraint_violation: {
     en: {
-      title: 'Database Constraint Violation',
-      summary:
-        'The change violated a primary key, unique, foreign key, or not-null database constraint.',
-      nextSteps: [
-        'Review the highlighted row, fix conflicting or missing values, and commit again.',
-        'Inspect Technical Details for the exact SQLSTATE and vendor error code.',
-      ],
+      title: 'Constraint Error',
+      summary: 'Key/unique/not-null violated.',
+      nextSteps: ['Fix row or check SQLSTATE.'],
     },
     zh: {
-      title: '违反数据库约束',
-      summary: '本次变更违反了主键、唯一键、外键或非空等数据库约束。',
-      nextSteps: [
-        '检查高亮标记的变更行，修正冲突或缺失字段后重新提交。',
-        '在技术详情中查看具体的 SQLSTATE 与数据库错误码。',
-      ],
+      title: '违反约束',
+      summary: '违反键或非空约束。',
+      nextSteps: ['修正字段或看 SQLSTATE。'],
     },
   },
   transaction_state_error: {
     en: {
-      title: 'Session Busy or Invalid Transaction State',
-      summary:
-        'Another statement is currently running on this session, or the transaction state does not allow this operation.',
-      nextSteps: [
-        'Wait for the active statement to finish, or roll back a failed transaction before retrying.',
-        'If the session remains stuck, click Reconnect Database to open a fresh session.',
-      ],
+      title: 'Tx State Error',
+      summary: 'Session busy or bad tx state.',
+      nextSteps: ['Wait, rollback, or reconnect.'],
     },
     zh: {
-      title: '会话忙或事务状态异常',
-      summary: '当前有状态会话正在执行其他语句，或事务状态不允许执行此操作。',
-      nextSteps: [
-        '等待当前语句完成，或先回滚失败事务后再重试。',
-        '若会话持续异常，请点击「重新连接数据库」建立新会话。',
-      ],
+      title: '事务状态异常',
+      summary: '会话忙或事务异常。',
+      nextSteps: ['等待、回滚或重连。'],
     },
   },
   worker_affinity_lost: {
     en: {
-      title: 'Remote Worker Affinity Lost',
-      summary:
-        'The request was routed to a different remote worker that does not hold this session.',
-      nextSteps: [
-        'Click Reconnect Database to open a new session.',
-        'Any uncommitted interactive transaction on the previous worker has been discarded.',
-      ],
+      title: 'Affinity Lost',
+      summary: 'Hit different worker.',
+      nextSteps: ['Reconnect; pending tx dropped.'],
     },
     zh: {
-      title: '远端工作进程亲和性失效',
-      summary: '请求被路由至其他远端工作进程，原数据库会话已不可达。',
-      nextSteps: [
-        '点击「重新连接数据库」以重建新的数据库会话。',
-        '原工作进程上未提交的交互事务已失效，请确认数据状态后继续操作。',
-      ],
+      title: '亲和性失效',
+      summary: '落到其他进程。',
+      nextSteps: ['重连；未提交事务已丢弃。'],
     },
   },
   session_not_found: {
     en: {
-      title: 'Database Session Not Found',
-      summary: 'The database session no longer exists or belongs to a different connection.',
-      nextSteps: [
-        'Click Reconnect Database to establish a fresh session.',
-        'Retry the query or reload the table after reconnecting.',
-      ],
+      title: 'Session Missing',
+      summary: 'DB session closed.',
+      nextSteps: ['Reconnect and retry.'],
     },
     zh: {
-      title: '数据库会话不存在',
-      summary: '目标数据库会话已关闭、被回收或不属于当前连接。',
-      nextSteps: ['点击「重新连接数据库」以建立新的会话。', '重连后重新执行查询或刷新数据表。'],
+      title: '会话不存在',
+      summary: '会话已关闭。',
+      nextSteps: ['重连后重试。'],
     },
   },
   session_expired: {
     en: {
-      title: 'Database Session Expired',
-      summary: 'The database session timed out due to inactivity and was closed.',
-      nextSteps: ['Click Reconnect Database to open a new session and continue working.'],
+      title: 'Session Expired',
+      summary: 'Closed after idle timeout.',
+      nextSteps: ['Reconnect to continue.'],
     },
     zh: {
-      title: '数据库会话已过期',
-      summary: '数据库会话因长时间空闲已自动过期关闭。',
-      nextSteps: ['点击「重新连接数据库」建立新会话后继续操作。'],
+      title: '会话已过期',
+      summary: '空闲超时关闭。',
+      nextSteps: ['重连继续。'],
     },
   },
   read_only_violation: {
     en: {
-      title: 'Read-Only Mode Active',
-      summary: 'Write statements and row mutations are blocked on a read-only database connection.',
-      nextSteps: [
-        'Edit the connection settings and disable Read-Only mode if writes are intended.',
-      ],
+      title: 'Read-Only',
+      summary: 'Writes blocked.',
+      nextSteps: ['Disable Read-Only mode.'],
     },
     zh: {
-      title: '只读模式已阻止写入',
-      summary: '当前数据库连接处于只读模式，禁止执行写语句或行变更。',
-      nextSteps: ['如确需写入数据，请在连接设置中关闭「只读模式」。'],
+      title: '只读模式',
+      summary: '禁止写入。',
+      nextSteps: ['关闭只读模式。'],
     },
   },
   cancelled: {
     en: {
-      title: 'Operation Cancelled',
-      summary: 'The database operation was cancelled before completion.',
-      nextSteps: ['Run the statement again when ready.'],
+      title: 'DB Cancelled',
+      summary: 'Operation cancelled.',
+      nextSteps: ['Re-run when ready.'],
     },
     zh: {
-      title: '操作已取消',
-      summary: '数据库操作在完成前已被取消。',
-      nextSteps: ['需要时可重新执行该语句。'],
+      title: '已取消',
+      summary: '操作已中止。',
+      nextSteps: ['需要时重跑。'],
     },
   },
   export_cancelled: {
     en: {
       title: 'Export Cancelled',
-      summary: 'The background database export task was cancelled.',
-      nextSteps: ['Start a new export task if you still need the exported file.'],
+      summary: 'Export aborted.',
+      nextSteps: ['Start a new export.'],
     },
     zh: {
-      title: '导出任务已取消',
-      summary: '后台数据库导出任务已取消。',
-      nextSteps: ['如仍需导出数据，请重新发起导出任务。'],
+      title: '导出已取消',
+      summary: '导出已中止。',
+      nextSteps: ['重新发起导出。'],
     },
   },
   result_too_large: {
     en: {
-      title: 'Result Exceeds Size Budget',
-      summary:
-        'A single row or result payload exceeded the configured byte budget for safe transport.',
-      nextSteps: [
-        'Narrow the SELECT column list or filter rows with WHERE / LIMIT.',
-        'Avoid fetching oversized BLOB or TEXT columns in a single page.',
-      ],
+      title: 'Result Too Large',
+      summary: 'Exceeds byte budget.',
+      nextSteps: ['Add WHERE/LIMIT or fewer cols.'],
     },
     zh: {
-      title: '结果体积超出传输预算',
-      summary: '单行数据或结果集大小超过了安全传输字节上限。',
-      nextSteps: [
-        '减少 SELECT 查询列或增加 WHERE / LIMIT 条件缩小结果集。',
-        '避免在单次分页中直接读取超大 BLOB 或长文本字段。',
-      ],
+      title: '结果超限',
+      summary: '超出传输上限。',
+      nextSteps: ['加 WHERE/LIMIT 或减列。'],
     },
   },
   sql_syntax_error: {
     en: {
-      title: 'SQL Syntax or Type Error',
-      summary:
-        'The database rejected the SQL statement due to a syntax error, type mismatch, or invalid expression.',
-      nextSteps: [
-        'Review the SQL syntax, dialect keywords, and column value types near the reported position.',
-        'Inspect Technical Details for the exact SQLSTATE and database error message.',
-      ],
+      title: 'SQL Error',
+      summary: 'Invalid SQL syntax or type.',
+      nextSteps: ['Check SQL and SQLSTATE.'],
     },
     zh: {
-      title: 'SQL 语法或类型错误',
-      summary: '数据库因语法错误、类型不匹配或无效表达式拒绝了该 SQL 语句。',
-      nextSteps: [
-        '检查报错位置附近的 SQL 语法、方言关键字及字段值类型。',
-        '展开技术详情查看具体的 SQLSTATE 与数据库原始报错信息。',
-      ],
+      title: 'SQL 错误',
+      summary: '语法或类型无效。',
+      nextSteps: ['核对 SQL 与详情。'],
     },
   },
   data_type_error: {
     en: {
-      title: 'Invalid Data Type or Value',
-      summary: 'One or more values could not be converted to the target column data type.',
-      nextSteps: [
-        'Verify boolean, numeric, date/time, and JSON values match the column definition.',
-        'Inspect Technical Details for the exact column name and SQLSTATE reported by the database.',
-      ],
+      title: 'Type Error',
+      summary: 'Value type mismatch.',
+      nextSteps: ['Match column type.'],
     },
     zh: {
-      title: '数据类型或格式无效',
-      summary: '部分字段值无法转换为目标列的数据类型。',
-      nextSteps: [
-        '核对布尔值、数值、日期时间或 JSON 字段是否符合列定义要求。',
-        '展开技术详情查看数据库返回的具体列名与 SQLSTATE。',
-      ],
+      title: '类型无效',
+      summary: '值与列类型不符。',
+      nextSteps: ['核对列定义。'],
     },
   },
   object_not_found: {
     en: {
-      title: 'Database Object Not Found',
-      summary:
-        'The referenced table, view, schema, or column does not exist in the active database context.',
-      nextSteps: [
-        'Verify the active database and schema in the top context bar and refresh the catalog.',
-        'Check identifier spelling and case sensitivity for the target database dialect.',
-      ],
+      title: 'Object Missing',
+      summary: 'Table, view, or col not found.',
+      nextSteps: ['Check DB/schema and refresh.'],
     },
     zh: {
-      title: '数据库对象不存在',
-      summary: '当前数据库上下文中不存在指定的表、视图、模式或列。',
-      nextSteps: [
-        '在顶部上下文栏核对当前数据库与模式，并刷新对象目录。',
-        '检查标识符拼写以及目标数据库方言的大小写规则。',
-      ],
+      title: '对象不存在',
+      summary: '表、视图或列不存在。',
+      nextSteps: ['核对库/模式并刷新。'],
     },
   },
   capability_unsupported: {
     en: {
-      title: 'Operation Unsupported by Database Driver',
-      summary:
-        'The active database engine, driver, or session mode does not support this operation.',
-      nextSteps: [
-        'Inspect Session Capabilities in the Diagnostics panel to verify supported features.',
-        'If cancelling an active query is unsupported, reconnect or reset the database session instead.',
-      ],
+      title: 'Unsupported Op',
+      summary: 'DB driver lacks this feature.',
+      nextSteps: ['Check capabilities or reconnect.'],
     },
     zh: {
-      title: '当前数据库驱动不支持该操作',
-      summary: '当前数据库引擎、驱动或会话模式不支持执行此操作。',
-      nextSteps: [
-        '在右侧「诊断」面板中查看当前后端支持的会话能力。',
-        '若驱动不支持取消运行中的查询，请改为重新连接或重置会话。',
-      ],
+      title: '驱动不支持',
+      summary: '驱动不支持此操作。',
+      nextSteps: ['查能力或重连。'],
     },
   },
   invalid_argument: {
     en: {
-      title: 'Invalid Request Parameters',
-      summary: 'One or more request parameters or field values are missing or invalid.',
-      nextSteps: [
-        'Review the highlighted inputs or SQL parameters and correct invalid values before retrying.',
-      ],
+      title: 'Invalid Args',
+      summary: 'Parameters missing or invalid.',
+      nextSteps: ['Fix inputs and retry.'],
     },
     zh: {
-      title: '请求参数无效',
-      summary: '一个或多个请求参数或字段值缺失或不符合格式要求。',
-      nextSteps: ['请核对并修正相关输入项或 SQL 参数后重试。'],
+      title: '参数无效',
+      summary: '参数缺失或无效。',
+      nextSteps: ['修正后重试。'],
     },
   },
 };
 
 const DATABASE_EXEC_FAILED_COPY: { en: LocalizedCopy; zh: LocalizedCopy } = {
   en: {
-    title: 'Database Query Execution Failed',
-    summary: 'The database returned an error while executing the statement.',
-    nextSteps: [
-      'Review the SQL statement, target database/schema, and column values for dialect or runtime errors.',
-      'Inspect Technical Details for the vendor error code, SQLSTATE, and driver message.',
-    ],
+    title: 'DB Query Failed',
+    summary: 'Statement rejected by DB.',
+    nextSteps: ['Check SQL and details.'],
   },
   zh: {
-    title: '数据库语句执行失败',
-    summary: '数据库在执行该语句时返回了错误。',
-    nextSteps: [
-      '检查 SQL 语句、目标库/模式及字段值是否符合目标数据库方言要求。',
-      '展开技术详情查看数据库错误码、SQLSTATE 及驱动原始报错。',
-    ],
+    title: '语句失败',
+    summary: '数据库执行出错。',
+    nextSteps: ['检查 SQL 与详情。'],
   },
 };
 

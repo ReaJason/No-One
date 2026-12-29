@@ -1131,7 +1131,7 @@ export const PortScanView: React.FC<Props> = ({
             ? t('portscan.history_viewing', {
                 time: formatLocalDateTime(activeHistoryEntry.created_at),
               })
-            : t('portscan.subtitle')
+            : undefined
         }
         actions={
           <>

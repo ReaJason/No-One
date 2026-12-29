@@ -197,7 +197,7 @@ export const ReconView: React.FC<Props> = ({
 
   return (
     <div className={cn('flex min-w-0 flex-col gap-4')} data-testid="recon-view">
-      <ToolPageHeader icon={Radar01Icon} title={t('recon.title')} subtitle={t('recon.subtitle')} />
+      <ToolPageHeader icon={Radar01Icon} title={t('recon.title')} />
       <div className="rounded-3xl border border-border bg-card p-4">
         <ReconForm
           disabled={false}

@@ -83,7 +83,6 @@ export const ProcNetHeader: React.FC<ProcNetHeaderProps> = ({
     <ToolPageHeader
       icon={CpuIcon}
       title={t('procnet.title')}
-      subtitle={t('procnet.subtitle')}
       badges={
         <>
           {hasProcesses && (

@@ -713,7 +713,6 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
       <ToolPageHeader
         icon={Route01Icon}
         title={t('tunnel_proxies.title')}
-        subtitle={t('tunnel_proxies.subtitle')}
         actions={
           <>
             <Button
@@ -1041,12 +1040,9 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
         data-testid="reverse-tunnels-section"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-              <HugeiconsIcon icon={Route01Icon} strokeWidth={2} className="size-4 text-primary" />
-              <span>{t('tunnel_proxies.reverse_title')}</span>
-            </div>
-            <p className="text-xs text-muted-foreground">{t('tunnel_proxies.reverse_subtitle')}</p>
+          <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+            <HugeiconsIcon icon={Route01Icon} strokeWidth={2} className="size-4 text-primary" />
+            <span>{t('tunnel_proxies.reverse_title')}</span>
           </div>
           <Button
             type="button"

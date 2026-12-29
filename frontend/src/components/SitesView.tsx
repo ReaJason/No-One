@@ -1136,7 +1136,6 @@ export const SitesView: React.FC<Props> = ({
             title={t('sites.empty_in_group', {
               name: getGroupDisplayName(selectedGroup, defaultGroupLabel),
             })}
-            description={t('empty.group_desc')}
             actions={[
               {
                 label: t('sites.new_site'),
@@ -1168,7 +1167,6 @@ export const SitesView: React.FC<Props> = ({
                 ? t('empty.sites_no_match_query', { query: trimmedSearchQuery })
                 : t('empty.sites_no_match_filters')
             }
-            description={t('empty.sites_no_match_desc')}
             actions={filteredEmptyActions}
           />
         </ScrollArea>

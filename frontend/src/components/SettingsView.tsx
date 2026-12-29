@@ -883,11 +883,7 @@ export const SettingsView: React.FC<Props> = ({
       data-testid="settings-view"
       className="flex h-full min-h-0 flex-1 flex-col gap-4 overflow-hidden"
     >
-      <ToolPageHeader
-        icon={Settings01Icon}
-        title={t('nav.settings')}
-        subtitle={t('settings.subtitle')}
-      />
+      <ToolPageHeader icon={Settings01Icon} title={t('nav.settings')} />
       <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] gap-4 md:grid-cols-[180px_minmax(0,1fr)] md:grid-rows-1 md:gap-8">
         <ScrollArea
           orientation="both"
@@ -948,7 +944,6 @@ export const SettingsView: React.FC<Props> = ({
                 <SettingRow
                   id="settings-lang-label"
                   title={t('settings.language_title')}
-                  description={t('settings.language_desc')}
                   control={
                     <SegmentedControl
                       size="sm"
@@ -985,7 +980,6 @@ export const SettingsView: React.FC<Props> = ({
                   <SettingRow
                     id="settings-theme-label"
                     title={t('settings.theme_title')}
-                    description={t('settings.theme_desc')}
                     border={false}
                     control={
                       <SegmentedControl
@@ -1064,7 +1058,6 @@ export const SettingsView: React.FC<Props> = ({
                 <SettingRow
                   id="settings-accent-label"
                   title={t('settings.accent_title')}
-                  description={t('settings.accent_desc')}
                   control={
                     <TooltipGroup tight side="top" sideOffset={4}>
                       <div className="flex items-center gap-3 py-1">
@@ -1121,7 +1114,6 @@ export const SettingsView: React.FC<Props> = ({
                 <SettingRow
                   id="settings-ui-font-label"
                   title={t('settings.ui_font_title')}
-                  description={t('settings.ui_font_desc')}
                   control={
                     <NativeSelect
                       size="sm"
@@ -1144,7 +1136,6 @@ export const SettingsView: React.FC<Props> = ({
                 <SettingRow
                   id="settings-mono-font-label"
                   title={t('settings.mono_font_title')}
-                  description={t('settings.mono_font_desc')}
                   control={
                     <NativeSelect
                       size="sm"
@@ -1167,11 +1158,6 @@ export const SettingsView: React.FC<Props> = ({
                 <SettingRow
                   id="settings-text-size-label"
                   title={t('settings.text_size_title')}
-                  description={
-                    workspace?.desktop_mode
-                      ? t('settings.text_size_desc_desktop')
-                      : t('settings.text_size_desc_web')
-                  }
                   control={
                     <SegmentedControl
                       size="sm"
@@ -1201,7 +1187,6 @@ export const SettingsView: React.FC<Props> = ({
                 <SettingRow
                   id="settings-log-fontsize-label"
                   title={t('settings.log_font_size_title')}
-                  description={t('settings.log_font_size_desc')}
                   control={
                     <RangeSliderControl
                       value={appearance.logFontSize}
@@ -1244,7 +1229,6 @@ export const SettingsView: React.FC<Props> = ({
 
                 <SettingRow
                   title={t('settings.appearance_reset_title')}
-                  description={t('settings.appearance_reset_desc')}
                   border={false}
                   control={
                     <Button
@@ -1285,7 +1269,6 @@ export const SettingsView: React.FC<Props> = ({
 
               <SettingRow
                 title={t('xfer.settings_reset')}
-                description={t('settings.transfers_reset_desc')}
                 border={false}
                 control={
                   <Button

@@ -278,9 +278,6 @@ export const ProcessTagRulesPane: React.FC = () => {
           <h2 className="flex min-h-7 items-center font-heading text-base font-semibold tracking-tight text-foreground">
             <ZhHeadingText>{t('settings.tab_process_tags')}</ZhHeadingText>
           </h2>
-          <p className="text-xs leading-relaxed font-prose text-muted-foreground">
-            {t('settings.proc_tags_desc')}
-          </p>
           <p className="font-mono text-2xs tabular-nums text-muted-foreground/90">
             {t('settings.proc_tags_summary', {
               enabled: enabledCount,

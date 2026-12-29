@@ -699,9 +699,6 @@ export function DotNetContainerView({
               </span>
             )}
           </div>
-          <p className="max-w-prose text-xs leading-relaxed font-prose text-muted-foreground">
-            {t('dc.subtitle')}
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

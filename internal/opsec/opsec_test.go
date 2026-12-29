@@ -92,11 +92,11 @@ func TestCatalogAndRouteToolMappings(t *testing.T) {
 		t.Fatalf("database mutate route mapping = %+v, %v", op, ok)
 	}
 	if op, ok := Lookup(OperationTunnelPolicyManage); !ok || !op.NoOpsec || op.ID != "tunnel.policy" ||
-		op.Warning != "Changes outbound tunnel policy or global tunnel settings for site-proxy routing." {
+		op.Warning != "Edits outbound tunnel policy or global settings." {
 		t.Fatalf("tunnel.policy lookup = %+v, %v", op, ok)
 	}
 	if op, ok := Lookup(OperationTunnelProxyManage); !ok || !op.NoOpsec || op.ID != "tunnel.proxy" ||
-		op.Warning != "Starts, stops, or modifies a local loopback tunnel proxy listener." {
+		op.Warning != "Starts, stops, or edits local loopback proxy." {
 		t.Fatalf("tunnel.proxy lookup = %+v, %v", op, ok)
 	}
 	for _, pat := range []string{

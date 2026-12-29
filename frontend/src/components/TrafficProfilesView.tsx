@@ -1176,7 +1176,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                     ? normalizedQuery
                       ? t('tp.search_empty_desc')
                       : t('empty.tp_category_desc')
-                    : t('tp.library_subtitle')
+                    : undefined
                 }
                 actions={
                   isFiltered
@@ -1198,7 +1198,6 @@ export const TrafficProfilesView: React.FC<Props> = ({
                 size="page"
                 icon={{ name: 'puzzle', tone: 'neutral' }}
                 title={t('tp.library_select_hint')}
-                description={t('tp.library_subtitle')}
               />
             ) : (
               <>

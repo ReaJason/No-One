@@ -1474,7 +1474,6 @@ export const GeneratorView: React.FC<Props> = ({
                   )}
                 </div>
               </div>
-              <p className="truncate text-2xs text-muted-foreground">{t('gen.subtitle')}</p>
             </div>
 
             <ScrollArea
@@ -1995,7 +1994,6 @@ export const GeneratorView: React.FC<Props> = ({
                       icon={{ name: 'log', tone: 'neutral' }}
                       data-testid="generator-history-empty"
                       title={t('gen.history_empty_title')}
-                      description={t('gen.history_empty_desc')}
                     />
                   </div>
                 ) : (

@@ -1209,9 +1209,6 @@ export const PluginsView: React.FC<Props> = ({
               <span>{totalCatalogCount}</span>
             </Badge>
           </div>
-          <p className="mt-1 max-w-prose text-xs leading-relaxed font-prose text-pretty text-muted-foreground">
-            {t('plugins.ext_workbench_desc')}
-          </p>
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -1588,7 +1585,6 @@ export const PluginsView: React.FC<Props> = ({
                   data-testid="plugins-catalog-search-empty"
                   icon={{ name: 'search', tone: 'accent' }}
                   title={t('plugins.catalog_search_empty_title')}
-                  description={t('plugins.catalog_search_empty_desc')}
                   actions={[
                     {
                       label: t('common.reset_filters'),

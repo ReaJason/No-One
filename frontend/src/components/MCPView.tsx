@@ -983,7 +983,6 @@ export const MCPView: React.FC<Props> = ({
       <ToolPageHeader
         icon={McpServerIcon}
         title={t('nav.mcp')}
-        subtitle={t('mcp.subtitle')}
         badges={
           <Badge variant={status.running ? 'success' : 'secondary'}>
             {status.running ? t('nav.mcp_running') : t('nav.mcp_stopped')}

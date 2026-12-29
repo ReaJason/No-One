@@ -6,7 +6,7 @@ import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 interface ToolPageHeaderProps {
   icon: IconSvgElement;
   title: string;
-  subtitle: string;
+  subtitle?: string;
   badges?: ReactNode;
   actions?: ReactNode;
 }
@@ -22,9 +22,11 @@ export function ToolPageHeader({ icon, title, subtitle, badges, actions }: ToolP
           </h2>
           {badges}
         </div>
-        <p className="mt-1 max-w-prose text-xs leading-relaxed font-prose text-pretty text-muted-foreground">
-          {subtitle}
-        </p>
+        {subtitle && (
+          <p className="mt-1 max-w-prose text-xs leading-relaxed font-prose text-pretty text-muted-foreground">
+            {subtitle}
+          </p>
+        )}
       </div>
       {actions && (
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">{actions}</div>

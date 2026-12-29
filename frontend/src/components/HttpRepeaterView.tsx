@@ -1149,7 +1149,6 @@ export const HttpRepeaterView: React.FC<Props> = ({
       <ToolPageHeader
         icon={Globe02Icon}
         title={t('repeater.title')}
-        subtitle={t('repeater.subtitle')}
         badges={
           <>
             <Badge variant="outline" className="font-mono text-2xs">
@@ -2166,7 +2165,6 @@ export const HttpRepeaterView: React.FC<Props> = ({
                   size="card"
                   icon={{ name: 'search', tone: 'neutral' }}
                   title={t('repeater.response_empty_title')}
-                  description={t('repeater.response_empty_desc')}
                 />
               </ScrollArea>
             ) : (
