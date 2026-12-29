@@ -84,11 +84,17 @@ test.describe('Comprehensive Site Cached Mode & Replay E2E', () => {
     const siteId = ((await (await createPromise).json()) as { site: { id: string } }).site.id;
     await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
     await page.getByTestId('nav-home').click();
+    const expectedOsPattern =
+      process.platform === 'darwin'
+        ? /Darwin|macOS/
+        : process.platform === 'win32'
+          ? /Windows/
+          : /Linux/;
     const probedRuntimeCell = page.getByTestId(`site-runtime-${siteId}`);
     await expect(probedRuntimeCell).toHaveText(/^Node\.js \d+\.\d+/);
     await expect(probedRuntimeCell.locator('[data-runtime="nodejs"]')).toBeVisible();
     const probedOsCell = page.getByTestId(`site-os-${siteId}`);
-    await expect(probedOsCell).not.toHaveText(/Pending probe|待探测/);
+    await expect(probedOsCell).toContainText(expectedOsPattern);
     await expect(probedOsCell.locator('[data-os-family]')).toBeVisible();
 
     // 2. Enter live site workspace and perform real actions across all 7 tabs
