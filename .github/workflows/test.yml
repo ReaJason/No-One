@@ -161,10 +161,6 @@ jobs:
     name: go (${{ matrix.os }}${{ matrix.part && format(', {0}', matrix.part) || '' }}${{ matrix.e2e_webkit && ', webkit e2e' || '' }})
     needs: [changes, javagen-stage]
     if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.javagen-stage.result == 'success' }}
-    # actions: write 用于在主分支 push 结束时清理同前缀旧 Go 缓存，避免占满仓库 10GB 缓存配额。
-    permissions:
-      contents: read
-      actions: write
     timeout-minutes: 50
     strategy:
       fail-fast: false
@@ -507,23 +503,48 @@ jobs:
         shell: bash
         run: CGO_ENABLED=1 go test -race -timeout 20m ./cmd/... ./internal/...
 
-      - name: Drop older Go build cache
-        if: ${{ !cancelled() && runner.os != 'macOS' && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
-        continue-on-error: true
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          KEY: ${{ steps.gocache.outputs.build_key }}
-        run: |
-          gh cache list -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key "$KEY" --limit 100 --json id -q '.[].id' |
-            while read -r id; do gh cache delete -R "$GITHUB_REPOSITORY" "$id"; done
-
       - name: Save Go build cache
         if: ${{ !cancelled() && runner.os != 'macOS' && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.gocache.outputs.build }}
           key: ${{ steps.gocache.outputs.build_key }}${{ github.run_id }}
+
+  prune-go-build-cache:
+    name: prune older Go build caches
+    needs: [go]
+    if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') && (needs.go.result == 'success' || needs.go.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # 仅在默认分支 push 后隔离授予 actions: write，且不检出仓库代码，按前缀清理旧 Go 构建缓存。
+    permissions:
+      actions: write
+    steps:
+      - name: Drop older Go build caches
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          caches_json="$(gh cache list -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key "go-build-" --limit 100 --json id,key)"
+          status=0
+          while IFS= read -r id; do
+            [ -n "$id" ] || continue
+            gh cache delete -R "$GITHUB_REPOSITORY" "$id" || status=1
+          done < <(jq -r --arg run_id "$GITHUB_RUN_ID" '
+            [ .[]
+              | select(.key | test("^go-build-.+-[0-9]+$"))
+              | (.key | capture("^(?<prefix>go-build-.+-)(?<run_id>[0-9]+)$")) as $m
+              | { id: .id, prefix: $m.prefix, run_id: $m.run_id }
+            ]
+            | group_by(.prefix)[]
+            | select(any(.[]; .run_id == $run_id))
+            | .[]
+            | select(.run_id != $run_id)
+            | .id
+          ' <<<"$caches_json")
+          exit "$status"
 
   frontend-and-e2e-build:
     name: frontend & linux e2e build
@@ -921,6 +942,7 @@ jobs:
       - docs-guardrails
       - javagen-stage
       - go
+      - prune-go-build-cache
       - frontend-and-e2e-build
       - cross-compile-nogui
       - javagen
@@ -938,6 +960,7 @@ jobs:
           DOCS_GUARDRAILS_RESULT: ${{ needs.docs-guardrails.result }}
           JAVAGEN_STAGE_RESULT: ${{ needs.javagen-stage.result }}
           GO_RESULT: ${{ needs.go.result }}
+          PRUNE_GO_BUILD_CACHE_RESULT: ${{ needs.prune-go-build-cache.result }}
           FRONTEND_AND_E2E_BUILD_RESULT: ${{ needs.frontend-and-e2e-build.result }}
           CROSS_COMPILE_NOGUI_RESULT: ${{ needs.cross-compile-nogui.result }}
           JAVAGEN_RESULT: ${{ needs.javagen.result }}
@@ -968,6 +991,7 @@ jobs:
           check_job "docs-guardrails" "$DOCS_GUARDRAILS_RESULT"
           check_job "javagen-stage" "$JAVAGEN_STAGE_RESULT"
           check_job "go" "$GO_RESULT"
+          check_job "prune-go-build-cache" "$PRUNE_GO_BUILD_CACHE_RESULT"
           check_job "frontend-and-e2e-build" "$FRONTEND_AND_E2E_BUILD_RESULT"
           check_job "cross-compile-nogui" "$CROSS_COMPILE_NOGUI_RESULT"
           check_job "javagen" "$JAVAGEN_RESULT"
