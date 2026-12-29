@@ -249,93 +249,213 @@ return function ($action, $args) {
     }
 
     if ($op === 'upload') {
+        $rawPath = $argStr('path', '');
         $uploadId = $argStr('upload_id', '');
-        if (preg_match('/^[A-Za-z0-9._-]{1,64}$/', $uploadId) !== 1) return $errOut('invalid_argument', 'invalid upload_id');
-        $tmpPath = rtrim(str_replace('\\', '/', sys_get_temp_dir()), '/') . "/.upl-$uploadId.part";
-        if ($argStr('abort', '0') === '1') {
-            if (@file_exists($tmpPath) && !@is_link($tmpPath)) @unlink($tmpPath);
-            return ['ok' => '1', 'aborted' => '1'];
+        $abortUpload = ($argStr('abort', '0') === '1');
+        $probeUpload = ($argStr('probe', '0') === '1');
+        $hn = @php_uname('n');
+        if (!is_string($hn)) $hn = '';
+        $nodeId = substr(md5($hn . '|' . sys_get_temp_dir()), 0, 16);
+        $expectedNodeId = $argStr('expected_node_id', '');
+        if ($expectedNodeId !== '' && strtolower($expectedNodeId) !== $nodeId) {
+            return $errOut('node_mismatch', "upload routed to different backend node: expected $expectedNodeId, got $nodeId");
         }
-        if ($argStr('probe', '0') === '1') {
+        if (preg_match('/^[A-Za-z0-9._-]{1,64}$/', $uploadId) !== 1) return $errOut('invalid_argument', 'invalid upload_id');
+
+        $stagingMode = strtolower($argStr('staging_mode', 'system_tmp'));
+        if (!in_array($stagingMode, ['system_tmp', 'target_dir', 'custom_dir', 'in_place'], true)) {
+            return $errOut('invalid_argument', "unsupported staging_mode: $stagingMode");
+        }
+
+        $resolved = '';
+        $parentDir = '';
+        $resolvedStagingDir = '';
+        $tmpPath = '';
+        if ($stagingMode === 'system_tmp') {
+            $tmpPath = rtrim(str_replace('\\', '/', sys_get_temp_dir()), '/') . "/.upl-$uploadId.part";
+        } elseif ($stagingMode === 'target_dir' || $stagingMode === 'in_place') {
+            if ($rawPath === '') return $errOut('invalid_argument', 'path is required');
+            if ($isDanglingLink($rawPath)) return $errOut('permission_denied', 'refusing to upload through unresolved symlink');
+            $resolved = $resolvePath($rawPath);
+            if (!$isWithinRoots($resolved, $allowedRoots)) return $errOut('permission_denied', 'path outside allowed_roots');
+            $parentDir = str_replace('\\', '/', dirname($resolved));
+            if ($stagingMode === 'target_dir') {
+                $tmpPath = rtrim($parentDir, '/\\') . "/.upl-$uploadId.part";
+            }
+        } else {
+            $stagingDir = $argStr('staging_dir', '');
+            if ($stagingDir === '') return $errOut('invalid_argument', 'staging_dir is required');
+            if (in_array('..', explode('/', str_replace('\\', '/', $stagingDir)), true)) {
+                return $errOut('invalid_argument', 'staging_dir must not contain traversal segments');
+            }
+            if ($isDanglingLink($stagingDir)) return $errOut('permission_denied', 'refusing unresolved symlink staging_dir');
+            $resolvedStagingDir = $resolvePath($stagingDir);
+            if (!$isWithinRoots($resolvedStagingDir, $allowedRoots)) return $errOut('permission_denied', 'staging_dir outside allowed_roots');
+            $tmpPath = rtrim($resolvedStagingDir, '/\\') . "/.upl-$uploadId.part";
+        }
+
+        if ($abortUpload) {
+            if ($stagingMode === 'in_place') {
+                if ($argStr('abort_unlink', '0') === '1' && @file_exists($resolved) && !@is_link($resolved) && @is_file($resolved)) {
+                    @unlink($resolved);
+                }
+                return ['ok' => '1', 'aborted' => '1', 'node_id' => $nodeId];
+            }
+            if (($stagingMode === 'target_dir' && !@is_dir($parentDir)) || ($stagingMode === 'custom_dir' && !@is_dir($resolvedStagingDir))) {
+                return ['ok' => '1', 'aborted' => '1', 'node_id' => $nodeId];
+            }
+            if (@file_exists($tmpPath) && !@is_link($tmpPath)) @unlink($tmpPath);
+            return ['ok' => '1', 'aborted' => '1', 'node_id' => $nodeId];
+        }
+        if ($probeUpload) {
+            if ($stagingMode === 'in_place') {
+                clearstatcache(true, $resolved);
+                if (@is_link($resolved)) return $errOut('permission_denied', 'refusing symlink target file');
+                if (!@file_exists($resolved)) return ['ok' => '1', 'exists' => '0', 'received_bytes' => '0', 'node_id' => $nodeId];
+                if (!@is_file($resolved)) return $errOut('io_error', 'upload target path is not a regular file');
+                $curSz = @filesize($resolved);
+                if ($curSz === false) return $errOut('io_error', 'failed to stat upload target file');
+                return ['ok' => '1', 'exists' => '1', 'received_bytes' => (string) ((int) $curSz), 'node_id' => $nodeId];
+            }
+            if (($stagingMode === 'target_dir' && !@is_dir($parentDir)) || ($stagingMode === 'custom_dir' && !@is_dir($resolvedStagingDir))) {
+                return ['ok' => '1', 'exists' => '0', 'received_bytes' => '0', 'node_id' => $nodeId];
+            }
             clearstatcache(true, $tmpPath);
             if (@is_link($tmpPath)) return $errOut('permission_denied', 'refusing symlink temp file');
-            if (!@file_exists($tmpPath)) return ['ok' => '1', 'exists' => '0', 'received_bytes' => '0'];
+            if (!@file_exists($tmpPath)) return ['ok' => '1', 'exists' => '0', 'received_bytes' => '0', 'node_id' => $nodeId];
             if (!@is_file($tmpPath)) return $errOut('io_error', 'upload temp path is not a regular file');
             $curSz = @filesize($tmpPath);
             if ($curSz === false) return $errOut('io_error', 'failed to stat upload temp file');
-            return ['ok' => '1', 'exists' => '1', 'received_bytes' => (string) ((int) $curSz)];
+            return ['ok' => '1', 'exists' => '1', 'received_bytes' => (string) ((int) $curSz), 'node_id' => $nodeId];
         }
 
-        $rawPath = $argStr('path', '');
         $offset = $argInt('offset', -1);
         $chunk = $argStr('chunk', '');
+        $chunkLen = strlen($chunk);
+        $chunkLenRaw = $argStr('chunk_len', '');
+        $chunkMd5Req = $argStr('chunk_md5', '');
         $overwrite = ($argStr('overwrite', '1') !== '0');
         $createParents = ($argStr('create_parents', '0') === '1');
         if ($rawPath === '') return $errOut('invalid_argument', 'path is required');
         if ($isDanglingLink($rawPath)) return $errOut('permission_denied', 'refusing to upload through unresolved symlink');
         if ($offset < 0) return $errOut('invalid_range', 'offset must be >= 0');
-        if (strlen($chunk) > 1048576) return $errOut('payload_too_large', 'chunk exceeds 1 MiB');
+        if ($chunkLen > 1048576) return $errOut('payload_too_large', 'chunk exceeds 1 MiB');
+        if ($chunkLenRaw !== '' && (preg_match('/^[0-9]+$/', $chunkLenRaw) !== 1 || (int) $chunkLenRaw !== $chunkLen)) {
+            return $errOut('chunk_corrupted', "chunk length mismatch: expected $chunkLenRaw, got $chunkLen");
+        }
+        if ($chunkMd5Req !== '' && md5($chunk) !== strtolower($chunkMd5Req)) {
+            return $errOut('chunk_corrupted', 'chunk md5 mismatch');
+        }
 
-        $resolved = $resolvePath($rawPath);
-        if (!$isWithinRoots($resolved, $allowedRoots)) return $errOut('permission_denied', 'path outside allowed_roots');
-        if (@is_link($tmpPath)) return $errOut('permission_denied', 'refusing symlink temp file');
+        if ($resolved === '') {
+            $resolved = $resolvePath($rawPath);
+            if (!$isWithinRoots($resolved, $allowedRoots)) return $errOut('permission_denied', 'path outside allowed_roots');
+        }
+        if ($stagingMode !== 'in_place' && @is_link($tmpPath)) return $errOut('permission_denied', 'refusing symlink temp file');
 
         clearstatcache(true, $resolved);
-        if ($offset === 0) {
-            if (@is_dir($resolved)) return $errOut('not_a_file', 'target is a directory');
-            if ((@file_exists($resolved) || @is_link($resolved)) && !$overwrite) return $errOut('already_exists', 'file already exists');
-            if (!@is_dir(dirname($resolved)) && !$createParents) return $errOut('path_not_found', 'parent directory does not exist');
-            if (@file_put_contents($tmpPath, $chunk, LOCK_EX) === false) return $errOut('io_error', 'failed to write upload temp file');
+        if ($stagingMode === 'in_place') {
+            if ($offset === 0) {
+                if (@is_dir($resolved)) return $errOut('not_a_file', 'target is a directory');
+                if ((@file_exists($resolved) || @is_link($resolved)) && !$overwrite) return $errOut('already_exists', 'file already exists');
+                if (@is_link($resolved)) return $errOut('permission_denied', 'refusing symlink target file');
+                if (!@is_dir($parentDir)) {
+                    if (!$createParents) return $errOut('path_not_found', 'parent directory does not exist');
+                    if (!@mkdir($parentDir, 0777, true)) return $errOut('permission_denied', 'failed to create parent directory');
+                }
+                if (@file_put_contents($resolved, $chunk, LOCK_EX) === false) return $errOut('io_error', 'failed to write upload file');
+            } else {
+                if (@is_link($resolved)) return $errOut('permission_denied', 'refusing symlink target file');
+                if (!@file_exists($resolved)) return $errOut('invalid_range', 'upload session not found');
+                if (!@is_file($resolved)) return $errOut('io_error', 'upload target path is not a regular file');
+                $curSz = (int) @filesize($resolved);
+                if ($curSz !== $offset) return $errOut('invalid_range', "expected offset $curSz, got $offset");
+                if (@file_put_contents($resolved, $chunk, FILE_APPEND | LOCK_EX) === false) return $errOut('io_error', 'failed to append upload chunk');
+            }
         } else {
-            clearstatcache(true, $tmpPath);
-            if (!@file_exists($tmpPath)) return $errOut('invalid_range', 'upload session not found');
-            $curSz = (int) @filesize($tmpPath);
-            if ($curSz !== $offset) return $errOut('invalid_range', "expected offset $curSz, got $offset");
-            if (@file_put_contents($tmpPath, $chunk, FILE_APPEND | LOCK_EX) === false) return $errOut('io_error', 'failed to append upload chunk');
+            if ($offset === 0) {
+                if (@is_dir($resolved)) return $errOut('not_a_file', 'target is a directory');
+                if ((@file_exists($resolved) || @is_link($resolved)) && !$overwrite) return $errOut('already_exists', 'file already exists');
+                if (!@is_dir(dirname($resolved)) && !$createParents) return $errOut('path_not_found', 'parent directory does not exist');
+                if ($stagingMode === 'target_dir' && !@is_dir($parentDir)) {
+                    if (!$createParents) return $errOut('path_not_found', 'parent directory does not exist');
+                    if (!@mkdir($parentDir, 0777, true)) return $errOut('permission_denied', 'failed to create parent directory');
+                } elseif ($stagingMode === 'custom_dir') {
+                    clearstatcache(true, $resolvedStagingDir);
+                    if (@file_exists($resolvedStagingDir)) {
+                        if (!@is_dir($resolvedStagingDir)) return $errOut('not_a_directory', 'staging_dir is not a directory');
+                    } else {
+                        if (!$createParents) return $errOut('path_not_found', 'staging_dir does not exist');
+                        if (!@mkdir($resolvedStagingDir, 0777, true)) return $errOut('permission_denied', 'failed to create staging_dir');
+                    }
+                }
+                if (@file_put_contents($tmpPath, $chunk, LOCK_EX) === false) return $errOut('io_error', 'failed to write upload temp file');
+            } else {
+                clearstatcache(true, $tmpPath);
+                if (!@file_exists($tmpPath)) return $errOut('invalid_range', 'upload session not found');
+                $curSz = (int) @filesize($tmpPath);
+                if ($curSz !== $offset) return $errOut('invalid_range', "expected offset $curSz, got $offset");
+                if (@file_put_contents($tmpPath, $chunk, FILE_APPEND | LOCK_EX) === false) return $errOut('io_error', 'failed to append upload chunk');
+            }
         }
-        $received = $offset + strlen($chunk);
+        $received = $offset + $chunkLen;
         if ($argStr('is_last', '0') !== '1') {
-            return ['ok' => '1', 'resolved_path' => $resolved, 'received_bytes' => (string) $received, 'finished' => '0'];
+            return ['ok' => '1', 'resolved_path' => $resolved, 'received_bytes' => (string) $received, 'finished' => '0', 'node_id' => $nodeId];
         }
 
+        $hashPath = ($stagingMode === 'in_place') ? $resolved : $tmpPath;
         $expectedSha = strtolower($argStr('expected_sha256', ''));
         $expectedMd5 = strtolower($argStr('expected_md5', ''));
         $algo = strtolower($argStr('checksum_algo', ''));
         if ($algo === '' || ($algo === 'none' && ($expectedSha !== '' || $expectedMd5 !== ''))) {
             $algo = ($expectedMd5 !== '' && $expectedSha === '') ? 'md5' : 'sha256';
         } elseif (!in_array($algo, ['none', 'md5', 'sha256'], true)) {
-            @unlink($tmpPath);
+            @unlink($hashPath);
             return $errOut('invalid_argument', "unsupported checksum_algo: $algo");
         }
 
         $digest = '';
         if ($algo === 'sha256' || $algo === 'md5') {
-            $h = @hash_file($algo, $tmpPath);
-            if ($h === false) { @unlink($tmpPath); return $errOut('io_error', "failed to compute $algo digest"); }
+            $h = @hash_file($algo, $hashPath);
+            if ($h === false) { @unlink($hashPath); return $errOut('io_error', "failed to compute $algo digest"); }
             $digest = (string) $h;
             $expect = ($algo === 'sha256') ? $expectedSha : $expectedMd5;
-            if ($expect !== '' && $digest !== $expect) { @unlink($tmpPath); return $errOut('checksum_mismatch', "$algo mismatch"); }
+            if ($expect !== '' && $digest !== $expect) { @unlink($hashPath); return $errOut('checksum_mismatch', "$algo mismatch"); }
         }
 
-        clearstatcache(true, $resolved);
-        if (@is_dir($resolved)) { @unlink($tmpPath); return $errOut('not_a_file', 'target is a directory'); }
-        if ((@file_exists($resolved) || @is_link($resolved)) && !$overwrite) { @unlink($tmpPath); return $errOut('already_exists', 'file already exists'); }
+        if ($stagingMode !== 'in_place') {
+            clearstatcache(true, $resolved);
+            if (@is_dir($resolved)) { @unlink($tmpPath); return $errOut('not_a_file', 'target is a directory'); }
+            if ((@file_exists($resolved) || @is_link($resolved)) && !$overwrite) { @unlink($tmpPath); return $errOut('already_exists', 'file already exists'); }
 
-        $parent = dirname($resolved);
-        if (!@is_dir($parent)) {
-            if (!$createParents) { @unlink($tmpPath); return $errOut('path_not_found', 'parent directory does not exist'); }
-            if (!@mkdir($parent, 0777, true)) { @unlink($tmpPath); return $errOut('permission_denied', 'failed to create parent directory'); }
-        }
-        if (!@rename($tmpPath, $resolved)) {
-            $localTmp = "$parent/.fs-tmp-$uploadId";
-            if (!@copy($tmpPath, $localTmp) || !@rename($localTmp, $resolved)) {
-                @unlink($localTmp); @unlink($tmpPath);
-                return $errOut(@is_writable($parent) ? 'io_error' : 'permission_denied', 'failed to commit uploaded file');
+            $parent = dirname($resolved);
+            if (!@is_dir($parent)) {
+                if (!$createParents) { @unlink($tmpPath); return $errOut('path_not_found', 'parent directory does not exist'); }
+                if (!@mkdir($parent, 0777, true)) { @unlink($tmpPath); return $errOut('permission_denied', 'failed to create parent directory'); }
             }
-            @unlink($tmpPath);
+            if (!@rename($tmpPath, $resolved)) {
+                $localTmp = "$parent/.fs-tmp-$uploadId";
+                if (!@copy($tmpPath, $localTmp) || !@rename($localTmp, $resolved)) {
+                    @unlink($localTmp); @unlink($tmpPath);
+                    return $errOut(@is_writable($parent) ? 'io_error' : 'permission_denied', 'failed to commit uploaded file');
+                }
+                @unlink($tmpPath);
+            }
+        }
+
+        $mtimeRaw = $argStr('mtime', '');
+        $mtimeResp = null;
+        if ($mtimeRaw !== '') {
+            $mtimeVal = $parseAttrUint($mtimeRaw);
+            if ($mtimeVal !== null && $mtimeVal > 0 && $mtimeVal <= 253402300799) {
+                @touch($resolved, $mtimeVal);
+                clearstatcache(true, $resolved);
+                $mtimeResp = (string) ((int) @filemtime($resolved));
+            }
         }
         $real = @realpath($resolved);
-        $resp = ['ok' => '1', 'resolved_path' => $real !== false ? str_replace('\\', '/', $real) : $resolved, 'received_bytes' => (string) $received, 'finished' => '1', 'checksum_algo' => $algo];
+        $resp = ['ok' => '1', 'resolved_path' => $real !== false ? str_replace('\\', '/', $real) : $resolved, 'received_bytes' => (string) $received, 'finished' => '1', 'checksum_algo' => $algo, 'node_id' => $nodeId];
+        if ($mtimeResp !== null) $resp['mtime'] = $mtimeResp;
         if ($digest !== '') { $resp[$algo] = $digest; $resp['checksum'] = $digest; }
         return $resp;
     }
@@ -370,14 +490,18 @@ return function ($action, $args) {
         }
         fclose($fp);
 
-        $nextOffset = $offset + strlen($chunk);
+        $chunkLen = strlen($chunk);
+        $nextOffset = $offset + $chunkLen;
         $eof = ($nextOffset >= $fileSize);
         $resp = [
             'ok' => '1', 'resolved_path' => $resolved, 'file_size' => (string) $fileSize,
             'mtime' => (string) ((int) (@filemtime($resolved) ?: 0)),
             'offset' => (string) $offset, 'next_offset' => (string) $nextOffset,
-            'eof' => $eof ? '1' : '0', 'chunk' => new NoOneBytes($chunk),
+            'eof' => $eof ? '1' : '0', 'chunk_len' => (string) $chunkLen, 'chunk' => new NoOneBytes($chunk),
         ];
+        if ($argStr('with_chunk_md5', '0') === '1') {
+            $resp['chunk_md5'] = md5($chunk);
+        }
         if ($eof) {
             if ($argStr('with_sha256', '0') === '1') {
                 $h = @hash_file('sha256', $resolved);

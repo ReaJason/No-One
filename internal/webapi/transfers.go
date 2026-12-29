@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"noone/internal/app"
 	"noone/internal/fsmanager"
@@ -32,51 +33,245 @@ func parseOptionalBoolParam(raw string) (*bool, error) {
 	}
 }
 
-func resolveTransferOptionsJSON(chunkSize int, checksumAlgoRaw string, verify *bool, chunkMaxRetries *int) (fsmanager.TransferOptions, error) {
+type transferOptionsPayload struct {
+	ChunkSize                    int    `json:"chunk_size"`
+	RandomChunkSize              bool   `json:"random_chunk_size"`
+	MinChunkSize                 int    `json:"min_chunk_size"`
+	MaxChunkSize                 int    `json:"max_chunk_size"`
+	DelayEnabled                 bool   `json:"delay_enabled"`
+	MinDelayMS                   int    `json:"min_delay_ms"`
+	MaxDelayMS                   int    `json:"max_delay_ms"`
+	TransportMode                string `json:"transport_mode"`
+	MaxRateKiBps                 int    `json:"max_rate_kibps"`
+	ChunkMaxRetries              *int   `json:"chunk_max_retries"`
+	ChunkTimeoutMS               int    `json:"chunk_timeout_ms"`
+	RetryBackoffBaseMS           int    `json:"retry_backoff_base_ms"`
+	RetryBackoffMaxMS            int    `json:"retry_backoff_max_ms"`
+	RetryBackoffJitter           *bool  `json:"retry_backoff_jitter"`
+	AdaptiveChunkDowngrade       *bool  `json:"adaptive_chunk_downgrade"`
+	PinUploadEndpoint            *bool  `json:"pin_upload_endpoint"`
+	NodeAffinityRetries          *int   `json:"node_affinity_retries"`
+	RemoteStagingMode            string `json:"remote_staging_mode"`
+	RemoteTempDir                string `json:"remote_temp_dir"`
+	DirectTransferThresholdBytes int    `json:"direct_transfer_threshold_bytes"`
+	ConflictPolicy               string `json:"conflict_policy"`
+	PersistPartOnRestart         bool   `json:"persist_part_on_restart"`
+	PreserveMtime                bool   `json:"preserve_mtime"`
+	SourceMtime                  int64  `json:"source_mtime"`
+	ChecksumAlgorithm            string `json:"checksum_algorithm"`
+	VerifyChecksum               *bool  `json:"verify_checksum"`
+	VerifyPerChunk               bool   `json:"verify_per_chunk"`
+	SeparateHashThresholdBytes   int64  `json:"separate_hash_threshold_bytes"`
+}
+
+func resolveTransferOptionsPayload(in transferOptionsPayload) (fsmanager.TransferOptions, app.ConflictPolicy, error) {
+	chunkSize := in.ChunkSize
 	if chunkSize == 0 {
 		chunkSize = fsmanager.DefaultChunkSize
 	}
 	retries := fsmanager.DefaultChunkMaxRetries
-	if chunkMaxRetries != nil {
-		retries = *chunkMaxRetries
+	if in.ChunkMaxRetries != nil {
+		retries = *in.ChunkMaxRetries
 	}
-	algo, err := fsmanager.ParseChecksumAlgorithm(checksumAlgoRaw, verify)
+	algo, err := fsmanager.ParseChecksumAlgorithm(in.ChecksumAlgorithm, in.VerifyChecksum)
 	if err != nil {
-		return fsmanager.TransferOptions{}, err
+		return fsmanager.TransferOptions{}, "", err
+	}
+	conflictPolicy, err := app.ParseConflictPolicy(in.ConflictPolicy)
+	if err != nil {
+		return fsmanager.TransferOptions{}, "", err
 	}
 	opts := fsmanager.TransferOptions{
-		ChunkSize:         chunkSize,
-		ChunkMaxRetries:   retries,
-		ChecksumAlgorithm: algo,
+		ChunkSize:                    chunkSize,
+		RandomChunkSize:              in.RandomChunkSize,
+		MinChunkSizeBytes:            in.MinChunkSize,
+		MaxChunkSizeBytes:            in.MaxChunkSize,
+		DelayEnabled:                 in.DelayEnabled,
+		MinDelayMS:                   in.MinDelayMS,
+		MaxDelayMS:                   in.MaxDelayMS,
+		TransportMode:                fsmanager.TransportMode(strings.ToLower(strings.TrimSpace(in.TransportMode))),
+		MaxRateKiBps:                 in.MaxRateKiBps,
+		ChecksumAlgorithm:            algo,
+		VerifyPerChunk:               in.VerifyPerChunk,
+		SeparateHashThresholdBytes:   in.SeparateHashThresholdBytes,
+		ChunkMaxRetries:              retries,
+		ChunkTimeoutMS:               in.ChunkTimeoutMS,
+		ChunkRetryJitter:             in.RetryBackoffJitter,
+		AdaptiveChunkDowngrade:       in.AdaptiveChunkDowngrade,
+		PinUploadEndpoint:            in.PinUploadEndpoint,
+		NodeAffinityRetries:          in.NodeAffinityRetries,
+		RemoteStagingMode:            fsmanager.RemoteStagingMode(strings.ToLower(strings.TrimSpace(in.RemoteStagingMode))),
+		RemoteTempDir:                strings.TrimSpace(in.RemoteTempDir),
+		DirectTransferThresholdBytes: in.DirectTransferThresholdBytes,
+		PreserveMtime:                in.PreserveMtime,
+		SourceMtime:                  in.SourceMtime,
+	}
+	if in.RetryBackoffBaseMS != 0 {
+		if in.RetryBackoffBaseMS < fsmanager.MinRetryBackoffBaseMS || in.RetryBackoffBaseMS > fsmanager.MaxRetryBackoffBaseMS {
+			return fsmanager.TransferOptions{}, "", fmt.Errorf("retry_backoff_base_ms must be between %d and %d", fsmanager.MinRetryBackoffBaseMS, fsmanager.MaxRetryBackoffBaseMS)
+		}
+		opts.ChunkRetryBackoff = time.Duration(in.RetryBackoffBaseMS) * time.Millisecond
+	}
+	if in.RetryBackoffMaxMS != 0 {
+		if in.RetryBackoffMaxMS < fsmanager.MinRetryBackoffMaxMS || in.RetryBackoffMaxMS > fsmanager.MaxRetryBackoffMaxMS {
+			return fsmanager.TransferOptions{}, "", fmt.Errorf("retry_backoff_max_ms must be between %d and %d", fsmanager.MinRetryBackoffMaxMS, fsmanager.MaxRetryBackoffMaxMS)
+		}
+		opts.ChunkRetryMaxBackoff = time.Duration(in.RetryBackoffMaxMS) * time.Millisecond
 	}
 	if err := fsmanager.ValidateTransferOptions(opts); err != nil {
-		return fsmanager.TransferOptions{}, err
+		return fsmanager.TransferOptions{}, "", err
 	}
-	return opts, nil
+	return opts, conflictPolicy, nil
 }
 
-func parseTransferOptionsForm(chunkSizeRaw, checksumAlgoRaw, verifyRaw, chunkMaxRetriesRaw string) (fsmanager.TransferOptions, error) {
-	chunkSize := fsmanager.DefaultChunkSize
-	if clean := strings.TrimSpace(chunkSizeRaw); clean != "" {
-		cs, err := strconv.Atoi(clean)
-		if err != nil {
-			return fsmanager.TransferOptions{}, errors.New("chunk_size must be an integer")
-		}
-		chunkSize = cs
+func parseOptionalIntField(fields map[string]string, key string) (*int, error) {
+	clean := strings.TrimSpace(fields[key])
+	if clean == "" {
+		return nil, nil
 	}
-	var chunkMaxRetries *int
-	if clean := strings.TrimSpace(chunkMaxRetriesRaw); clean != "" {
-		r, err := strconv.Atoi(clean)
-		if err != nil {
-			return fsmanager.TransferOptions{}, errors.New("chunk_max_retries must be an integer")
-		}
-		chunkMaxRetries = &r
-	}
-	verify, err := parseOptionalBoolParam(verifyRaw)
+	v, err := strconv.Atoi(clean)
 	if err != nil {
-		return fsmanager.TransferOptions{}, fmt.Errorf("verify_checksum: %w", err)
+		return nil, fmt.Errorf("%s must be an integer", key)
 	}
-	return resolveTransferOptionsJSON(chunkSize, checksumAlgoRaw, verify, chunkMaxRetries)
+	return &v, nil
+}
+
+func parseOptionalInt64Field(fields map[string]string, key string) (*int64, error) {
+	clean := strings.TrimSpace(fields[key])
+	if clean == "" {
+		return nil, nil
+	}
+	v, err := strconv.ParseInt(clean, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("%s must be an integer", key)
+	}
+	return &v, nil
+}
+
+func parseTransferOptionsFields(fields map[string]string) (fsmanager.TransferOptions, transferOptionsPayload, app.ConflictPolicy, error) {
+	var p transferOptionsPayload
+	if v, err := parseOptionalIntField(fields, "chunk_size"); err != nil {
+		return fsmanager.TransferOptions{}, p, "", err
+	} else if v != nil {
+		p.ChunkSize = *v
+	}
+	if v, err := parseOptionalBoolParam(fields["random_chunk_size"]); err != nil {
+		return fsmanager.TransferOptions{}, p, "", fmt.Errorf("random_chunk_size: %w", err)
+	} else if v != nil {
+		p.RandomChunkSize = *v
+	}
+	if v, err := parseOptionalIntField(fields, "min_chunk_size"); err != nil {
+		return fsmanager.TransferOptions{}, p, "", err
+	} else if v != nil {
+		p.MinChunkSize = *v
+	}
+	if v, err := parseOptionalIntField(fields, "max_chunk_size"); err != nil {
+		return fsmanager.TransferOptions{}, p, "", err
+	} else if v != nil {
+		p.MaxChunkSize = *v
+	}
+	if v, err := parseOptionalBoolParam(fields["delay_enabled"]); err != nil {
+		return fsmanager.TransferOptions{}, p, "", fmt.Errorf("delay_enabled: %w", err)
+	} else if v != nil {
+		p.DelayEnabled = *v
+	}
+	if v, err := parseOptionalIntField(fields, "min_delay_ms"); err != nil {
+		return fsmanager.TransferOptions{}, p, "", err
+	} else if v != nil {
+		p.MinDelayMS = *v
+	}
+	if v, err := parseOptionalIntField(fields, "max_delay_ms"); err != nil {
+		return fsmanager.TransferOptions{}, p, "", err
+	} else if v != nil {
+		p.MaxDelayMS = *v
+	}
+	p.TransportMode = fields["transport_mode"]
+	if v, err := parseOptionalIntField(fields, "max_rate_kibps"); err != nil {
+		return fsmanager.TransferOptions{}, p, "", err
+	} else if v != nil {
+		p.MaxRateKiBps = *v
+	}
+	chunkMaxRetries, err := parseOptionalIntField(fields, "chunk_max_retries")
+	if err != nil {
+		return fsmanager.TransferOptions{}, p, "", err
+	}
+	p.ChunkMaxRetries = chunkMaxRetries
+	if v, err := parseOptionalIntField(fields, "chunk_timeout_ms"); err != nil {
+		return fsmanager.TransferOptions{}, p, "", err
+	} else if v != nil {
+		p.ChunkTimeoutMS = *v
+	}
+	if v, err := parseOptionalIntField(fields, "retry_backoff_base_ms"); err != nil {
+		return fsmanager.TransferOptions{}, p, "", err
+	} else if v != nil {
+		p.RetryBackoffBaseMS = *v
+	}
+	if v, err := parseOptionalIntField(fields, "retry_backoff_max_ms"); err != nil {
+		return fsmanager.TransferOptions{}, p, "", err
+	} else if v != nil {
+		p.RetryBackoffMaxMS = *v
+	}
+	retryJitter, err := parseOptionalBoolParam(fields["retry_backoff_jitter"])
+	if err != nil {
+		return fsmanager.TransferOptions{}, p, "", fmt.Errorf("retry_backoff_jitter: %w", err)
+	}
+	p.RetryBackoffJitter = retryJitter
+	adaptiveDowngrade, err := parseOptionalBoolParam(fields["adaptive_chunk_downgrade"])
+	if err != nil {
+		return fsmanager.TransferOptions{}, p, "", fmt.Errorf("adaptive_chunk_downgrade: %w", err)
+	}
+	p.AdaptiveChunkDowngrade = adaptiveDowngrade
+	pinUploadEndpoint, err := parseOptionalBoolParam(fields["pin_upload_endpoint"])
+	if err != nil {
+		return fsmanager.TransferOptions{}, p, "", fmt.Errorf("pin_upload_endpoint: %w", err)
+	}
+	p.PinUploadEndpoint = pinUploadEndpoint
+	nodeAffinityRetries, err := parseOptionalIntField(fields, "node_affinity_retries")
+	if err != nil {
+		return fsmanager.TransferOptions{}, p, "", err
+	}
+	p.NodeAffinityRetries = nodeAffinityRetries
+	p.RemoteStagingMode = fields["remote_staging_mode"]
+	p.RemoteTempDir = fields["remote_temp_dir"]
+	if v, err := parseOptionalIntField(fields, "direct_transfer_threshold_bytes"); err != nil {
+		return fsmanager.TransferOptions{}, p, "", err
+	} else if v != nil {
+		p.DirectTransferThresholdBytes = *v
+	}
+	p.ConflictPolicy = fields["conflict_policy"]
+	if v, err := parseOptionalBoolParam(fields["persist_part_on_restart"]); err != nil {
+		return fsmanager.TransferOptions{}, p, "", fmt.Errorf("persist_part_on_restart: %w", err)
+	} else if v != nil {
+		p.PersistPartOnRestart = *v
+	}
+	if v, err := parseOptionalBoolParam(fields["preserve_mtime"]); err != nil {
+		return fsmanager.TransferOptions{}, p, "", fmt.Errorf("preserve_mtime: %w", err)
+	} else if v != nil {
+		p.PreserveMtime = *v
+	}
+	if v, err := parseOptionalInt64Field(fields, "source_mtime"); err != nil {
+		return fsmanager.TransferOptions{}, p, "", err
+	} else if v != nil {
+		p.SourceMtime = *v
+	}
+	p.ChecksumAlgorithm = fields["checksum_algorithm"]
+	verifyChecksum, err := parseOptionalBoolParam(fields["verify_checksum"])
+	if err != nil {
+		return fsmanager.TransferOptions{}, p, "", fmt.Errorf("verify_checksum: %w", err)
+	}
+	p.VerifyChecksum = verifyChecksum
+	if v, err := parseOptionalBoolParam(fields["verify_per_chunk"]); err != nil {
+		return fsmanager.TransferOptions{}, p, "", fmt.Errorf("verify_per_chunk: %w", err)
+	} else if v != nil {
+		p.VerifyPerChunk = *v
+	}
+	if v, err := parseOptionalInt64Field(fields, "separate_hash_threshold_bytes"); err != nil {
+		return fsmanager.TransferOptions{}, p, "", err
+	} else if v != nil {
+		p.SeparateHashThresholdBytes = *v
+	}
+	opts, conflictPolicy, err := resolveTransferOptionsPayload(p)
+	return opts, p, conflictPolicy, err
 }
 
 func (s *Server) handleListFileTransfers(w http.ResponseWriter, r *http.Request) {
@@ -115,17 +310,14 @@ func (s *Server) handleStartFileUploadTransfer(w http.ResponseWriter, r *http.Re
 	}
 
 	var (
-		remotePath         string
-		createParents      = true
-		overwrite          = true
-		chunkSizeRaw       string
-		chunkMaxRetriesRaw string
-		checksumAlgoRaw    string
-		verifyRaw          string
-		fileName           string
-		stagedPath         string
-		stagedSize         int64
-		hasFile            bool
+		remotePath    string
+		createParents = true
+		overwrite     = true
+		formFields    = make(map[string]string)
+		fileName      string
+		stagedPath    string
+		stagedSize    int64
+		hasFile       bool
 	)
 	cleanupStaged := true
 	defer func() {
@@ -210,14 +402,8 @@ func (s *Server) handleStartFileUploadTransfer(w http.ResponseWriter, r *http.Re
 			} else if v != nil {
 				overwrite = *v
 			}
-		case "chunk_size":
-			chunkSizeRaw = val
-		case "chunk_max_retries":
-			chunkMaxRetriesRaw = val
-		case "checksum_algorithm":
-			checksumAlgoRaw = val
-		case "verify_checksum":
-			verifyRaw = val
+		default:
+			formFields[name] = val
 		}
 	}
 
@@ -229,7 +415,7 @@ func (s *Server) handleStartFileUploadTransfer(w http.ResponseWriter, r *http.Re
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", "path is required")
 		return
 	}
-	opts, err := parseTransferOptionsForm(chunkSizeRaw, checksumAlgoRaw, verifyRaw, chunkMaxRetriesRaw)
+	opts, payload, conflictPolicy, err := parseTransferOptionsFields(formFields)
 	if err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
@@ -238,15 +424,39 @@ func (s *Server) handleStartFileUploadTransfer(w http.ResponseWriter, r *http.Re
 	cleanupStaged = false
 	retries := opts.ChunkMaxRetries
 	task, err := s.app.StartFileUploadTransfer(r.Context(), app.AdminActor(), siteID, app.StartUploadTransferInput{
-		RemotePath:        remotePath,
-		FileName:          fileName,
-		StagedFilePath:    stagedPath,
-		TotalBytes:        stagedSize,
-		CreateParents:     createParents,
-		Overwrite:         overwrite,
-		ChunkSize:         opts.ChunkSize,
-		ChunkMaxRetries:   &retries,
-		ChecksumAlgorithm: opts.ChecksumAlgorithm,
+		RemotePath:                   remotePath,
+		FileName:                     fileName,
+		StagedFilePath:               stagedPath,
+		TotalBytes:                   stagedSize,
+		CreateParents:                createParents,
+		Overwrite:                    overwrite,
+		ConflictPolicy:               conflictPolicy,
+		ChunkSize:                    opts.ChunkSize,
+		RandomChunkSize:              opts.RandomChunkSize,
+		MinChunkSizeBytes:            opts.MinChunkSizeBytes,
+		MaxChunkSizeBytes:            opts.MaxChunkSizeBytes,
+		DelayEnabled:                 opts.DelayEnabled,
+		MinDelayMS:                   opts.MinDelayMS,
+		MaxDelayMS:                   opts.MaxDelayMS,
+		TransportMode:                opts.TransportMode,
+		MaxRateKiBps:                 opts.MaxRateKiBps,
+		ChunkMaxRetries:              &retries,
+		ChunkTimeoutMS:               opts.ChunkTimeoutMS,
+		RetryBackoffBaseMS:           payload.RetryBackoffBaseMS,
+		RetryBackoffMaxMS:            payload.RetryBackoffMaxMS,
+		RetryBackoffJitter:           opts.ChunkRetryJitter,
+		AdaptiveChunkDowngrade:       opts.AdaptiveChunkDowngrade,
+		PinUploadEndpoint:            opts.PinUploadEndpoint,
+		NodeAffinityRetries:          opts.NodeAffinityRetries,
+		RemoteStagingMode:            opts.RemoteStagingMode,
+		RemoteTempDir:                opts.RemoteTempDir,
+		DirectTransferThresholdBytes: opts.DirectTransferThresholdBytes,
+		PersistPartOnRestart:         payload.PersistPartOnRestart,
+		PreserveMtime:                opts.PreserveMtime,
+		SourceMtime:                  opts.SourceMtime,
+		ChecksumAlgorithm:            opts.ChecksumAlgorithm,
+		VerifyPerChunk:               opts.VerifyPerChunk,
+		SeparateHashThresholdBytes:   opts.SeparateHashThresholdBytes,
 	})
 	if err != nil {
 		writeErr(w, err)
@@ -257,13 +467,10 @@ func (s *Server) handleStartFileUploadTransfer(w http.ResponseWriter, r *http.Re
 
 func (s *Server) handleStartFileDownloadTransfer(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Path              string `json:"path"`
-		Destination       string `json:"destination"`
-		SaveAs            string `json:"save_as"`
-		ChunkSize         int    `json:"chunk_size"`
-		ChunkMaxRetries   *int   `json:"chunk_max_retries"`
-		ChecksumAlgorithm string `json:"checksum_algorithm"`
-		VerifyChecksum    *bool  `json:"verify_checksum"`
+		Path        string `json:"path"`
+		Destination string `json:"destination"`
+		SaveAs      string `json:"save_as"`
+		transferOptionsPayload
 	}
 	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
@@ -281,41 +488,106 @@ func (s *Server) handleStartFileDownloadTransfer(w http.ResponseWriter, r *http.
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", "destination must be workspace or browser")
 		return
 	}
-	opts, err := resolveTransferOptionsJSON(body.ChunkSize, body.ChecksumAlgorithm, body.VerifyChecksum, body.ChunkMaxRetries)
+	opts, conflictPolicy, err := resolveTransferOptionsPayload(body.transferOptionsPayload)
 	if err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
 	}
 	retries := opts.ChunkMaxRetries
 	task, err := s.app.StartFileDownloadTransfer(r.Context(), app.AdminActor(), r.PathValue("id"), app.StartDownloadTransferInput{
-		RemotePath:        remotePath,
-		Destination:       dest,
-		SaveAs:            body.SaveAs,
-		ChunkSize:         opts.ChunkSize,
-		ChunkMaxRetries:   &retries,
-		ChecksumAlgorithm: opts.ChecksumAlgorithm,
+		RemotePath:                 remotePath,
+		Destination:                dest,
+		SaveAs:                     body.SaveAs,
+		ConflictPolicy:             conflictPolicy,
+		ChunkSize:                  opts.ChunkSize,
+		RandomChunkSize:            opts.RandomChunkSize,
+		MinChunkSizeBytes:          opts.MinChunkSizeBytes,
+		MaxChunkSizeBytes:          opts.MaxChunkSizeBytes,
+		DelayEnabled:               opts.DelayEnabled,
+		MinDelayMS:                 opts.MinDelayMS,
+		MaxDelayMS:                 opts.MaxDelayMS,
+		TransportMode:              opts.TransportMode,
+		MaxRateKiBps:               opts.MaxRateKiBps,
+		ChunkMaxRetries:            &retries,
+		ChunkTimeoutMS:             opts.ChunkTimeoutMS,
+		RetryBackoffBaseMS:         body.RetryBackoffBaseMS,
+		RetryBackoffMaxMS:          body.RetryBackoffMaxMS,
+		RetryBackoffJitter:         opts.ChunkRetryJitter,
+		AdaptiveChunkDowngrade:     opts.AdaptiveChunkDowngrade,
+		PersistPartOnRestart:       body.PersistPartOnRestart,
+		PreserveMtime:              opts.PreserveMtime,
+		ChecksumAlgorithm:          opts.ChecksumAlgorithm,
+		VerifyPerChunk:             opts.VerifyPerChunk,
+		SeparateHashThresholdBytes: opts.SeparateHashThresholdBytes,
 	})
 	writeKeyedResult(w, http.StatusAccepted, "transfer", task, err)
 }
 
 func (s *Server) handleRetryFileTransfer(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ChunkSize         *int    `json:"chunk_size"`
-		ChunkMaxRetries   *int    `json:"chunk_max_retries"`
-		ChecksumAlgorithm *string `json:"checksum_algorithm"`
-		VerifyChecksum    *bool   `json:"verify_checksum"`
-		Restart           bool    `json:"restart"`
+		ChunkSize                    *int    `json:"chunk_size"`
+		RandomChunkSize              *bool   `json:"random_chunk_size"`
+		MinChunkSize                 *int    `json:"min_chunk_size"`
+		MaxChunkSize                 *int    `json:"max_chunk_size"`
+		DelayEnabled                 *bool   `json:"delay_enabled"`
+		MinDelayMS                   *int    `json:"min_delay_ms"`
+		MaxDelayMS                   *int    `json:"max_delay_ms"`
+		TransportMode                *string `json:"transport_mode"`
+		MaxRateKiBps                 *int    `json:"max_rate_kibps"`
+		ChunkMaxRetries              *int    `json:"chunk_max_retries"`
+		ChunkTimeoutMS               *int    `json:"chunk_timeout_ms"`
+		RetryBackoffBaseMS           *int    `json:"retry_backoff_base_ms"`
+		RetryBackoffMaxMS            *int    `json:"retry_backoff_max_ms"`
+		RetryBackoffJitter           *bool   `json:"retry_backoff_jitter"`
+		AdaptiveChunkDowngrade       *bool   `json:"adaptive_chunk_downgrade"`
+		PinUploadEndpoint            *bool   `json:"pin_upload_endpoint"`
+		NodeAffinityRetries          *int    `json:"node_affinity_retries"`
+		RemoteStagingMode            *string `json:"remote_staging_mode"`
+		RemoteTempDir                *string `json:"remote_temp_dir"`
+		DirectTransferThresholdBytes *int    `json:"direct_transfer_threshold_bytes"`
+		PersistPartOnRestart         *bool   `json:"persist_part_on_restart"`
+		PreserveMtime                *bool   `json:"preserve_mtime"`
+		ChecksumAlgorithm            *string `json:"checksum_algorithm"`
+		VerifyChecksum               *bool   `json:"verify_checksum"`
+		VerifyPerChunk               *bool   `json:"verify_per_chunk"`
+		SeparateHashThresholdBytes   *int64  `json:"separate_hash_threshold_bytes"`
+		Restart                      bool    `json:"restart"`
 	}
 	if !decodeJSONOrWriteErr(w, r, &body, decodeOptional, "") {
 		return
 	}
-	var retryIn app.RetryTransferInput
-	retryIn.Restart = body.Restart
-	if body.ChunkSize != nil {
-		retryIn.ChunkSize = body.ChunkSize
+	retryIn := app.RetryTransferInput{
+		ChunkSize:                    body.ChunkSize,
+		RandomChunkSize:              body.RandomChunkSize,
+		MinChunkSizeBytes:            body.MinChunkSize,
+		MaxChunkSizeBytes:            body.MaxChunkSize,
+		DelayEnabled:                 body.DelayEnabled,
+		MinDelayMS:                   body.MinDelayMS,
+		MaxDelayMS:                   body.MaxDelayMS,
+		MaxRateKiBps:                 body.MaxRateKiBps,
+		ChunkMaxRetries:              body.ChunkMaxRetries,
+		ChunkTimeoutMS:               body.ChunkTimeoutMS,
+		RetryBackoffBaseMS:           body.RetryBackoffBaseMS,
+		RetryBackoffMaxMS:            body.RetryBackoffMaxMS,
+		RetryBackoffJitter:           body.RetryBackoffJitter,
+		AdaptiveChunkDowngrade:       body.AdaptiveChunkDowngrade,
+		PinUploadEndpoint:            body.PinUploadEndpoint,
+		NodeAffinityRetries:          body.NodeAffinityRetries,
+		RemoteTempDir:                body.RemoteTempDir,
+		DirectTransferThresholdBytes: body.DirectTransferThresholdBytes,
+		PersistPartOnRestart:         body.PersistPartOnRestart,
+		PreserveMtime:                body.PreserveMtime,
+		VerifyPerChunk:               body.VerifyPerChunk,
+		SeparateHashThresholdBytes:   body.SeparateHashThresholdBytes,
+		Restart:                      body.Restart,
 	}
-	if body.ChunkMaxRetries != nil {
-		retryIn.ChunkMaxRetries = body.ChunkMaxRetries
+	if body.TransportMode != nil {
+		m := fsmanager.TransportMode(strings.ToLower(strings.TrimSpace(*body.TransportMode)))
+		retryIn.TransportMode = &m
+	}
+	if body.RemoteStagingMode != nil {
+		m := fsmanager.RemoteStagingMode(strings.ToLower(strings.TrimSpace(*body.RemoteStagingMode)))
+		retryIn.RemoteStagingMode = &m
 	}
 	if body.ChecksumAlgorithm != nil || body.VerifyChecksum != nil {
 		rawAlgo := ""

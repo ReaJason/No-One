@@ -7,6 +7,12 @@ import type {
 } from './core.ts';
 import type { TrafficProfile } from './traffic.ts';
 import type { SiteDatabasePreferences } from './database.ts';
+import type {
+  ChecksumAlgorithm,
+  RemoteStagingMode,
+  TransferConflictPolicy,
+  TransferTransportMode,
+} from './fs.ts';
 import type { JavaGenOptions, JavaGenProbeResult } from './java.ts';
 import type { DotNetGenOptions, DotNetTargetVersion } from './dotnet.ts';
 
@@ -337,6 +343,37 @@ export interface SiteDiagnosticsPreferences {
   active_tab?: DiagnosticsDetailTab;
 }
 
+export interface SiteTransferPreferences {
+  enabled?: boolean;
+  chunk_size_kib?: number;
+  random_chunk_size?: boolean;
+  min_chunk_size_kib?: number;
+  max_chunk_size_kib?: number;
+  delay_enabled?: boolean;
+  min_delay_ms?: number;
+  max_delay_ms?: number;
+  transport_mode?: TransferTransportMode;
+  max_rate_kibps?: number;
+  max_concurrent_transfers?: number;
+  checksum_algorithm?: ChecksumAlgorithm;
+  verify_per_chunk?: boolean;
+  separate_hash_threshold_mib?: number;
+  chunk_max_retries?: number;
+  chunk_timeout_sec?: number;
+  retry_backoff_base_ms?: number;
+  retry_backoff_max_ms?: number;
+  retry_backoff_jitter?: boolean;
+  adaptive_chunk_downgrade?: boolean;
+  pin_upload_endpoint?: boolean;
+  node_affinity_retries?: number;
+  remote_staging_mode?: RemoteStagingMode;
+  remote_temp_dir?: string;
+  direct_transfer_threshold_kib?: number;
+  conflict_policy?: TransferConflictPolicy;
+  persist_part_on_restart?: boolean;
+  preserve_mtime?: boolean;
+}
+
 export interface SiteFilesPreferences {
   tree_open?: boolean;
   sort_by?: 'name' | 'size' | 'mtime';
@@ -345,6 +382,7 @@ export interface SiteFilesPreferences {
   read_mode?: 'bytes' | 'lines';
   bytes_chunk_limit?: number;
   lines_chunk_limit?: number;
+  transfer?: SiteTransferPreferences;
 }
 
 export interface SiteTerminalPreferences {

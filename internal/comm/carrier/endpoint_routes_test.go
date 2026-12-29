@@ -127,3 +127,31 @@ func TestUnaryHTTPCarrierRoutesUploadsToUploadPool(t *testing.T) {
 		t.Fatal("upload-class requests must not hit the operation pool")
 	}
 }
+
+func TestEndpointRouteSelectorAffinityPinning(t *testing.T) {
+	selector, err := NewEndpointRouteSelector("https://primary.test/a.jsp",
+		[]string{"https://op1.test/a.jsp"},
+		[]string{"https://up1.test/a.jsp", "https://up2.test/a.jsp", "https://up3.test/a.jsp"},
+		RouteStrategyRoundRobin,
+	)
+	if err != nil {
+		t.Fatalf("NewEndpointRouteSelector: %v", err)
+	}
+	uploadCtx := WithRequestClass(context.Background(), RequestClassUpload)
+	pinnedA := WithRouteAffinityKey(uploadCtx, "upload-session-alpha")
+	first := selector.Pick(pinnedA)
+	for range 12 {
+		if got := selector.Pick(pinnedA); got != first {
+			t.Fatalf("pinned affinity pick drifted: got %q, want %q", got, first)
+		}
+	}
+
+	seen := map[string]bool{}
+	for i := range 32 {
+		key := "upload-session-" + string(rune('a'+i%26)) + "-" + string(rune('0'+i%10))
+		seen[selector.Pick(WithRouteAffinityKey(uploadCtx, key))] = true
+	}
+	if len(seen) < 2 {
+		t.Fatalf("distinct affinity keys should distribute across pool, got %v", seen)
+	}
+}

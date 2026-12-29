@@ -89,7 +89,8 @@ func isTransientDockerLayerError(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "failed to extract layer") ||
-		strings.Contains(msg, "failed to get reader from content store")
+		strings.Contains(msg, "failed to get reader from content store") ||
+		strings.Contains(msg, "container create: error response from daemon: no such image:")
 }
 
 func isTransientContainerStartError(err error) bool {

@@ -27,9 +27,7 @@ type entryRunSpec struct {
 	resumeCompletedChunks int
 	resumeFileSize        int64
 	resumeFileMtime       int64
-	chunkSize             int
-	chunkMaxRetries       int
-	checksumAlgo          fsmanager.ChecksumAlgorithm
+	opts                  fsmanager.TransferOptions
 	actor                 hostdeps.Actor
 	allowedRoots          []string
 }
@@ -53,11 +51,25 @@ func (m *Manager) snapshotEntryRunSpec(entry *transferEntry) entryRunSpec {
 		resumeCompletedChunks: entry.resumeCompletedChunks,
 		resumeFileSize:        entry.resumeFileSize,
 		resumeFileMtime:       entry.resumeFileMtime,
-		chunkSize:             entry.task.ChunkSize,
-		chunkMaxRetries:       entry.task.ChunkMaxRetries,
-		checksumAlgo:          entry.task.ChecksumAlgorithm,
+		opts:                  entry.task.ToFSManagerOptions(),
 		actor:                 entry.actor,
 		allowedRoots:          append([]string(nil), entry.allowedRoots...),
+	}
+}
+
+func (m *Manager) makeChunkEventCallback(entry *transferEntry) func(fsmanager.TransferChunkEvent) {
+	return func(ev fsmanager.TransferChunkEvent) {
+		m.mu.Lock()
+		if !entry.deleted && entry.task.Status == TransferStatusRunning {
+			entry.task.ChunkEvents = appendBoundedChunkEvent(entry.task.ChunkEvents, ev)
+			if ev.Size > 0 {
+				entry.task.EffectiveChunkSize = ev.Size
+			}
+			if ev.Status == "node_mismatch" {
+				entry.task.NodeAffinityMismatches++
+			}
+		}
+		m.mu.Unlock()
 	}
 }
 
@@ -172,6 +184,10 @@ func applyCompletedEntryLocked(entry *transferEntry, spec entryRunSpec, now stri
 		entry.task.MD5 = upResp.MD5
 		entry.task.ChecksumVerified = upResp.ChecksumVerified
 		entry.task.RetryCount = upResp.ChunkRetries
+		entry.task.NodeAffinityMismatches = upResp.NodeAffinityMismatches
+		if upResp.EffectiveChunkSize > 0 {
+			entry.task.EffectiveChunkSize = upResp.EffectiveChunkSize
+		}
 		entry.task.ArtifactAvailable = false
 		entry.task.CanRetry = false
 		deltaBytes := upResp.ReceivedBytes - upResp.ResumedFromBytes
@@ -202,6 +218,9 @@ func applyCompletedEntryLocked(entry *transferEntry, spec entryRunSpec, now stri
 		entry.task.MD5 = dlResp.MD5
 		entry.task.ChecksumVerified = dlResp.ChecksumVerified
 		entry.task.RetryCount = dlResp.ChunkRetries
+		if dlResp.EffectiveChunkSize > 0 {
+			entry.task.EffectiveChunkSize = dlResp.EffectiveChunkSize
+		}
 		entry.task.ArtifactAvailable = true
 		entry.task.CanRetry = true
 		resetEntryCheckpointLocked(entry)
@@ -266,6 +285,11 @@ func (m *Manager) applyFailedEntryLocked(entry *transferEntry, spec entryRunSpec
 			entry.hasRemoteUpload = true
 			entry.task.Resumable = true
 			entry.task.ResumeOffset = entry.resumeOffset
+			if entry.task.PersistPartOnRestart {
+				entry.task.PersistedUploadID = spec.uploadID
+				entry.task.PersistedStagedPath = entry.stagedPath
+				entry.task.PersistedResumeCompletedChunks = entry.resumeCompletedChunks
+			}
 			return nil, false
 		}
 		resetEntryCheckpointLocked(entry)
@@ -278,6 +302,13 @@ func (m *Manager) applyFailedEntryLocked(entry *transferEntry, spec entryRunSpec
 	if keepCheckpoint && entry.partPath != "" {
 		entry.task.Resumable = true
 		entry.task.ResumeOffset = entry.resumeOffset
+		if entry.task.PersistPartOnRestart {
+			entry.task.PersistedPartPath = entry.partPath
+			entry.task.PersistedStagedPath = entry.stagedPath
+			entry.task.PersistedResumeCompletedChunks = entry.resumeCompletedChunks
+			entry.task.PersistedResumeFileSize = entry.resumeFileSize
+			entry.task.PersistedResumeFileMtime = entry.resumeFileMtime
+		}
 		return nil, false
 	}
 	resetEntryCheckpointLocked(entry)
@@ -290,24 +321,59 @@ func (m *Manager) applyFailedEntryLocked(entry *transferEntry, spec entryRunSpec
 	return removeFiles, false
 }
 
+func applyInterruptedOnShutdownLocked(entry *transferEntry, spec entryRunSpec, now string) {
+	entry.task.Status = TransferStatusFailed
+	entry.task.ErrorCode = "interrupted"
+	entry.task.ErrorMessage = "transfer interrupted by application shutdown"
+	entry.task.FinishedAt = now
+	entry.task.UpdatedAt = now
+	entry.task.SpeedBytesPerSec = 0
+	entry.task.ArtifactAvailable = false
+	if spec.direction == TransferDirectionUpload {
+		entry.task.CanRetry = entry.stagedPath != ""
+		entry.task.PersistedStagedPath = entry.stagedPath
+		if entry.resumeOffset > 0 && spec.uploadID != "" {
+			entry.hasRemoteUpload = true
+			entry.task.Resumable = true
+			entry.task.ResumeOffset = entry.resumeOffset
+			entry.task.PersistedUploadID = spec.uploadID
+			entry.task.PersistedResumeCompletedChunks = entry.resumeCompletedChunks
+		}
+		return
+	}
+	entry.task.CanRetry = true
+	if entry.resumeOffset > 0 && entry.partPath != "" {
+		entry.task.Resumable = true
+		entry.task.ResumeOffset = entry.resumeOffset
+		entry.task.PersistedPartPath = entry.partPath
+		entry.task.PersistedStagedPath = entry.stagedPath
+		entry.task.PersistedResumeCompletedChunks = entry.resumeCompletedChunks
+		entry.task.PersistedResumeFileSize = entry.resumeFileSize
+		entry.task.PersistedResumeFileMtime = entry.resumeFileMtime
+	}
+}
+
 func (m *Manager) runEntry(ctx context.Context, entry *transferEntry, doneCh chan struct{}) {
 	spec := m.snapshotEntryRunSpec(entry)
-	opts := fsmanager.TransferOptions{
-		ChunkSize:             spec.chunkSize,
-		ChecksumAlgorithm:     spec.checksumAlgo,
-		UploadID:              spec.uploadID,
-		Overwrite:             &spec.overwrite,
-		DisableAutoAbort:      true,
-		ChunkMaxRetries:       spec.chunkMaxRetries,
-		ChunkRetryBackoff:     fsmanager.DefaultChunkRetryBackoff,
-		ResumeOffset:          spec.resumeOffset,
-		ResumeCompletedChunks: spec.resumeCompletedChunks,
-		PartFilePath:          spec.partPath,
-		PreservePartOnError:   true,
-		ExpectedFileSize:      spec.resumeFileSize,
-		ExpectedMtime:         spec.resumeFileMtime,
-		OnCheckpoint:          m.makeCheckpointCallback(entry, spec.direction),
+	opts := spec.opts
+	opts.UploadID = spec.uploadID
+	opts.Overwrite = &spec.overwrite
+	opts.DisableAutoAbort = true
+	if opts.ChunkRetryBackoff <= 0 {
+		opts.ChunkRetryBackoff = fsmanager.DefaultChunkRetryBackoff
 	}
+	if spec.direction == TransferDirectionUpload && (m.host.UploadPayloadSplitBytes(ctx, spec.siteID) > 0 || m.host.HasUploadURLPool(ctx, spec.siteID)) {
+		opts.ForceUnary = true
+	}
+	opts.ResumeOffset = spec.resumeOffset
+	opts.ResumeCompletedChunks = spec.resumeCompletedChunks
+	opts.PartFilePath = spec.partPath
+	opts.PreservePartOnError = true
+	opts.PreservePartOnCancel = entry.task.PersistPartOnRestart
+	opts.ExpectedFileSize = spec.resumeFileSize
+	opts.ExpectedMtime = spec.resumeFileMtime
+	opts.OnCheckpoint = m.makeCheckpointCallback(entry, spec.direction)
+	opts.OnChunkEvent = m.makeChunkEventCallback(entry)
 
 	execRes, runErr := m.executeEntryTransfer(ctx, spec, opts, m.makeProgressCallback(entry))
 	site := execRes.site
@@ -358,7 +424,7 @@ func (m *Manager) runEntry(ctx context.Context, entry *transferEntry, doneCh cha
 		close(doneCh)
 		if shouldAbortRemote && !m.IsClosed() {
 			abortCtx, abortCancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = cli.AbortUploadContext(abortCtx, spec.uploadID, spec.allowedRoots)
+			_ = cli.AbortUploadWithOptionsContext(abortCtx, spec.uploadID, spec.remotePath, spec.opts, spec.allowedRoots)
 			abortCancel()
 		}
 		return
@@ -367,6 +433,8 @@ func (m *Manager) runEntry(ctx context.Context, entry *transferEntry, doneCh cha
 	switch {
 	case runErr == nil && !wasCanceled:
 		removeFiles = append(removeFiles, applyCompletedEntryLocked(entry, spec, now, upResp, dlResp)...)
+	case m.closed && entry.task.PersistPartOnRestart:
+		applyInterruptedOnShutdownLocked(entry, spec, now)
 	case wasCanceled:
 		var rm []string
 		rm, shouldAbortRemote = applyCanceledEntryLocked(entry, spec, now, cli, uploadStarted)
@@ -393,7 +461,7 @@ func (m *Manager) runEntry(ctx context.Context, entry *transferEntry, doneCh cha
 
 	if shouldAbortRemote && !m.IsClosed() {
 		abortCtx, abortCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = cli.AbortUploadContext(abortCtx, spec.uploadID, spec.allowedRoots)
+		_ = cli.AbortUploadWithOptionsContext(abortCtx, spec.uploadID, spec.remotePath, spec.opts, spec.allowedRoots)
 		abortCancel()
 	}
 	m.abortRemoteUploads(abortTargets)

@@ -90,6 +90,66 @@ if (DIRECTORY_SEPARATOR === '/') {
 @unlink($cpDstDir . '/sub/f.txt'); @rmdir($cpDstDir . '/sub'); @rmdir($cpDstDir); @rmdir($dir . '/cp_parent');
 @unlink($cpSrcDir . '/sub/f.txt'); @rmdir($cpSrcDir . '/sub'); @rmdir($cpSrcDir);
 @unlink($copyDst);
+
+// Verify fs.manager v1.4.0 upload/download enhancements (node_id, expected_node_id, staging_mode, chunk_md5, with_chunk_md5, mtime)
+$uplTarget = $dir . '/v14_target_dir.bin';
+$uplId = 'php-v14-td-' . getmypid();
+$uplProbe0 = callPlugin($node, array('_name' => 'fs_v14_probe0', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'upload', 'upload_id' => $uplId, 'path' => $uplTarget, 'probe' => '1', 'staging_mode' => 'target_dir', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($uplProbe0['data']['ok'] === '1' && $uplProbe0['data']['exists'] === '0' && $uplProbe0['data']['received_bytes'] === '0' && isset($uplProbe0['data']['node_id']) && preg_match('/^[0-9a-f]{16}$/', $uplProbe0['data']['node_id']) === 1, 'php fs.manager v1.4 probe0 failed: ' . json_encode($uplProbe0['data']));
+$phpNodeId = $uplProbe0['data']['node_id'];
+$wrongNodeId = ($phpNodeId === '0000000000000000') ? '1111111111111111' : '0000000000000000';
+$uplNodeMismatch = callPlugin($node, array('_name' => 'fs_v14_node_mismatch', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'upload', 'upload_id' => $uplId, 'path' => $uplTarget, 'offset' => 0, 'is_last' => '0', 'staging_mode' => 'target_dir', 'expected_node_id' => $wrongNodeId, 'chunk' => new NoOneBytes('ignored'), 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($uplNodeMismatch['data']['ok'] === '0' && $uplNodeMismatch['data']['error_code'] === 'node_mismatch', 'php fs.manager v1.4 expected node_mismatch: ' . json_encode($uplNodeMismatch['data']));
+assertPlugin(!file_exists($dir . '/.upl-' . $uplId . '.part') && !file_exists($uplTarget), 'php fs.manager v1.4 node_mismatch must not touch disk');
+$v14Chunk0 = "alpha-0123456789\0\xff";
+$v14Chunk1 = "omega-9876543210\n";
+$v14Full = $v14Chunk0 . $v14Chunk1;
+$uplBadMd5 = callPlugin($node, array('_name' => 'fs_v14_chunk_bad_md5', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'upload', 'upload_id' => $uplId, 'path' => $uplTarget, 'offset' => 0, 'is_last' => '0', 'staging_mode' => 'target_dir', 'expected_node_id' => $phpNodeId, 'chunk' => new NoOneBytes($v14Chunk0), 'chunk_len' => (string) strlen($v14Chunk0), 'chunk_md5' => str_repeat('0', 32), 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($uplBadMd5['data']['ok'] === '0' && $uplBadMd5['data']['error_code'] === 'chunk_corrupted', 'php fs.manager v1.4 bad chunk_md5 expected chunk_corrupted');
+assertPlugin(!file_exists($dir . '/.upl-' . $uplId . '.part'), 'php fs.manager v1.4 chunk_corrupted must not write to disk');
+$uplBadLen = callPlugin($node, array('_name' => 'fs_v14_chunk_bad_len', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'upload', 'upload_id' => $uplId, 'path' => $uplTarget, 'offset' => 0, 'is_last' => '0', 'staging_mode' => 'target_dir', 'expected_node_id' => $phpNodeId, 'chunk' => new NoOneBytes($v14Chunk0), 'chunk_len' => '999', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($uplBadLen['data']['ok'] === '0' && $uplBadLen['data']['error_code'] === 'chunk_corrupted', 'php fs.manager v1.4 bad chunk_len expected chunk_corrupted');
+$uplC0 = callPlugin($node, array('_name' => 'fs_v14_chunk0', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'upload', 'upload_id' => $uplId, 'path' => $uplTarget, 'offset' => 0, 'is_last' => '0', 'staging_mode' => 'target_dir', 'expected_node_id' => $phpNodeId, 'chunk' => new NoOneBytes($v14Chunk0), 'chunk_len' => (string) strlen($v14Chunk0), 'chunk_md5' => md5($v14Chunk0), 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($uplC0['data']['ok'] === '1' && $uplC0['data']['finished'] === '0' && $uplC0['data']['node_id'] === $phpNodeId && file_exists($dir . '/.upl-' . $uplId . '.part'), 'php fs.manager v1.4 target_dir chunk0 failed');
+$uplProbe1 = callPlugin($node, array('_name' => 'fs_v14_probe1', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'upload', 'upload_id' => $uplId, 'path' => $uplTarget, 'probe' => '1', 'staging_mode' => 'target_dir', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($uplProbe1['data']['ok'] === '1' && $uplProbe1['data']['exists'] === '1' && $uplProbe1['data']['received_bytes'] === (string) strlen($v14Chunk0) && $uplProbe1['data']['node_id'] === $phpNodeId, 'php fs.manager v1.4 probe1 mismatch');
+$targetMtime = 1700000000;
+$uplC1 = callPlugin($node, array('_name' => 'fs_v14_chunk1', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'upload', 'upload_id' => $uplId, 'path' => $uplTarget, 'offset' => strlen($v14Chunk0), 'is_last' => '1', 'staging_mode' => 'target_dir', 'expected_node_id' => $phpNodeId, 'chunk' => new NoOneBytes($v14Chunk1), 'chunk_len' => (string) strlen($v14Chunk1), 'chunk_md5' => md5($v14Chunk1), 'expected_sha256' => hash('sha256', $v14Full), 'mtime' => (string) $targetMtime, 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($uplC1['data']['ok'] === '1' && $uplC1['data']['finished'] === '1' && $uplC1['data']['node_id'] === $phpNodeId && $uplC1['data']['mtime'] === (string) $targetMtime, 'php fs.manager v1.4 commit failed: ' . json_encode($uplC1['data']));
+clearstatcache(true, $uplTarget);
+assertPlugin(file_get_contents($uplTarget) === $v14Full && !file_exists($dir . '/.upl-' . $uplId . '.part') && filemtime($uplTarget) === $targetMtime, 'php fs.manager v1.4 committed file or mtime mismatch');
+$dlOff = 0; $dlBuf = ''; $dlChunks = 0;
+while (true) {
+    $dl = callPlugin($node, array('_name' => 'fs_v14_dl_' . $dlChunks, 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'download', 'path' => $uplTarget, 'offset' => $dlOff, 'chunk_size' => 12, 'with_chunk_md5' => '1', 'with_sha256' => '1', 'allowed_roots' => $dir)), $now, $counter);
+    assertPlugin($dl['data']['ok'] === '1', 'php fs.manager v1.4 download failed');
+    $dc = $dl['data']['chunk']->data;
+    assertPlugin($dl['data']['chunk_len'] === (string) strlen($dc) && $dl['data']['chunk_md5'] === md5($dc), 'php fs.manager v1.4 download chunk_len/chunk_md5 mismatch');
+    $dlBuf .= $dc;
+    $dlOff = (int) $dl['data']['next_offset'];
+    $dlChunks++;
+    if ($dl['data']['eof'] === '1') {
+        assertPlugin($dl['data']['sha256'] === hash('sha256', $v14Full), 'php fs.manager v1.4 download sha256 mismatch');
+        break;
+    }
+}
+assertPlugin($dlBuf === $v14Full && $dlChunks >= 2, 'php fs.manager v1.4 download reassembled payload mismatch');
+$v14StagingDir = $dir . '/custom_stage';
+$uplTrav = callPlugin($node, array('_name' => 'fs_v14_custom_trav', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'upload', 'upload_id' => $uplId . 'c', 'path' => $dir . '/custom_out.bin', 'offset' => 0, 'is_last' => '1', 'staging_mode' => 'custom_dir', 'staging_dir' => $dir . '/../escape', 'chunk' => new NoOneBytes('x'), 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($uplTrav['data']['ok'] === '0' && $uplTrav['data']['error_code'] === 'invalid_argument', 'php fs.manager v1.4 custom_dir traversal expected invalid_argument');
+$uplCustom = callPlugin($node, array('_name' => 'fs_v14_custom_ok', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'upload', 'upload_id' => $uplId . 'c', 'path' => $dir . '/custom_out.bin', 'offset' => 0, 'is_last' => '1', 'staging_mode' => 'custom_dir', 'staging_dir' => $v14StagingDir, 'create_parents' => '1', 'chunk' => new NoOneBytes('custom-ok'), 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($uplCustom['data']['ok'] === '1' && $uplCustom['data']['node_id'] === $phpNodeId && file_get_contents($dir . '/custom_out.bin') === 'custom-ok', 'php fs.manager v1.4 custom_dir failed');
+$v14InPlace = $dir . '/inplace_out.bin';
+$uplIp0 = callPlugin($node, array('_name' => 'fs_v14_inplace0', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'upload', 'upload_id' => $uplId . 'i', 'path' => $v14InPlace, 'offset' => 0, 'is_last' => '0', 'staging_mode' => 'in_place', 'chunk' => new NoOneBytes('in-'), 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($uplIp0['data']['ok'] === '1' && $uplIp0['data']['node_id'] === $phpNodeId && file_get_contents($v14InPlace) === 'in-', 'php fs.manager v1.4 in_place chunk0 failed');
+$uplIpProbe = callPlugin($node, array('_name' => 'fs_v14_inplace_probe', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'upload', 'upload_id' => $uplId . 'i', 'path' => $v14InPlace, 'probe' => '1', 'staging_mode' => 'in_place', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($uplIpProbe['data']['ok'] === '1' && $uplIpProbe['data']['exists'] === '1' && $uplIpProbe['data']['received_bytes'] === '3' && $uplIpProbe['data']['node_id'] === $phpNodeId, 'php fs.manager v1.4 in_place probe mismatch');
+$uplIp1 = callPlugin($node, array('_name' => 'fs_v14_inplace1', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'upload', 'upload_id' => $uplId . 'i', 'path' => $v14InPlace, 'offset' => 3, 'is_last' => '1', 'staging_mode' => 'in_place', 'chunk' => new NoOneBytes('place'), 'expected_md5' => md5('in-place'), 'mtime' => (string) $targetMtime, 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($uplIp1['data']['ok'] === '1' && $uplIp1['data']['finished'] === '1' && $uplIp1['data']['mtime'] === (string) $targetMtime && file_get_contents($v14InPlace) === 'in-place', 'php fs.manager v1.4 in_place commit failed');
+$uplIpAbort = callPlugin($node, array('_name' => 'fs_v14_inplace_abort', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'upload', 'upload_id' => $uplId . 'i', 'path' => $v14InPlace, 'abort' => '1', 'abort_unlink' => '1', 'staging_mode' => 'in_place', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($uplIpAbort['data']['ok'] === '1' && $uplIpAbort['data']['aborted'] === '1' && $uplIpAbort['data']['node_id'] === $phpNodeId && !file_exists($v14InPlace), 'php fs.manager v1.4 in_place abort_unlink failed');
+@unlink($uplTarget);
+@unlink($dir . '/custom_out.bin');
+@rmdir($v14StagingDir);
 $api = callPlugin($node, array('_name' => 'fs_stat_api', 'op' => 'api.call', 'method' => 'fs.stat_read', 'args' => array('path' => $path, 'offset' => 1, 'limit' => 3, 'allowed_roots' => $dir)), $now, $counter);
 assertPlugin($api['data']['content']->data === substr($content, 1, 3) && $api['data']['next_offset'] == 4, 'fs.stat_read mismatch');
 $tail = callPlugin($node, array('_name' => 'log_tail', 'op' => 'api.call', 'method' => 'log.tail', 'args' => array('path' => $path, 'offset' => 4, 'limit' => 100, 'allowed_roots' => $dir)), $now, $counter);
@@ -322,6 +382,19 @@ if (defined('PHP_VERSION_ID') && PHP_VERSION_ID >= 80000 && DIRECTORY_SEPARATOR 
     $rFs8Copy = callPlugin($php8Node, array('_name' => 'php8_fs_copy', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'copy', 'path' => $path, 'new_path' => $php8Copy, 'overwrite' => '0', 'allowed_roots' => $dir)), $now, $counter);
     assertPlugin($rFs8Copy['data']['ok'] === '1' && file_get_contents($php8Copy) === $content, 'php8 fs_manager copy mismatch');
     @unlink($php8Copy);
+    $php8Upl = $dir . '/php8_v14.bin';
+    $php8UplId = 'php8-v14-' . getmypid();
+    $rFs8Probe = callPlugin($php8Node, array('_name' => 'php8_fs_v14_probe', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'upload', 'upload_id' => $php8UplId, 'path' => $php8Upl, 'probe' => '1', 'staging_mode' => 'target_dir', 'allowed_roots' => $dir)), $now, $counter);
+    assertPlugin($rFs8Probe['data']['ok'] === '1' && $rFs8Probe['data']['node_id'] === $phpNodeId, 'php8 fs_manager v1.4 node_id mismatch');
+    $rFs8Mismatch = callPlugin($php8Node, array('_name' => 'php8_fs_v14_mismatch', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'upload', 'upload_id' => $php8UplId, 'path' => $php8Upl, 'offset' => 0, 'is_last' => '1', 'staging_mode' => 'target_dir', 'expected_node_id' => $wrongNodeId, 'chunk' => new NoOneBytes('x'), 'allowed_roots' => $dir)), $now, $counter);
+    assertPlugin($rFs8Mismatch['data']['ok'] === '0' && $rFs8Mismatch['data']['error_code'] === 'node_mismatch', 'php8 fs_manager v1.4 node_mismatch expected');
+    $rFs8BadChunk = callPlugin($php8Node, array('_name' => 'php8_fs_v14_bad_md5', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'upload', 'upload_id' => $php8UplId, 'path' => $php8Upl, 'offset' => 0, 'is_last' => '1', 'staging_mode' => 'target_dir', 'expected_node_id' => $phpNodeId, 'chunk' => new NoOneBytes('php8-data'), 'chunk_md5' => str_repeat('f', 32), 'allowed_roots' => $dir)), $now, $counter);
+    assertPlugin($rFs8BadChunk['data']['ok'] === '0' && $rFs8BadChunk['data']['error_code'] === 'chunk_corrupted', 'php8 fs_manager v1.4 chunk_corrupted expected');
+    $rFs8Upl = callPlugin($php8Node, array('_name' => 'php8_fs_v14_upl', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'upload', 'upload_id' => $php8UplId, 'path' => $php8Upl, 'offset' => 0, 'is_last' => '1', 'staging_mode' => 'target_dir', 'expected_node_id' => $phpNodeId, 'chunk' => new NoOneBytes('php8-data'), 'chunk_len' => '9', 'chunk_md5' => md5('php8-data'), 'mtime' => (string) $targetMtime, 'allowed_roots' => $dir)), $now, $counter);
+    assertPlugin($rFs8Upl['data']['ok'] === '1' && $rFs8Upl['data']['node_id'] === $phpNodeId && $rFs8Upl['data']['mtime'] === (string) $targetMtime && file_get_contents($php8Upl) === 'php8-data', 'php8 fs_manager v1.4 upload failed');
+    $rFs8Dl = callPlugin($php8Node, array('_name' => 'php8_fs_v14_dl', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'download', 'path' => $php8Upl, 'offset' => 0, 'chunk_size' => 64, 'with_chunk_md5' => '1', 'allowed_roots' => $dir)), $now, $counter);
+    assertPlugin($rFs8Dl['data']['ok'] === '1' && $rFs8Dl['data']['chunk_len'] === '9' && $rFs8Dl['data']['chunk_md5'] === md5('php8-data'), 'php8 fs_manager v1.4 download mismatch');
+    @unlink($php8Upl);
     $rCmd8 = callPlugin($php8Node, array('_name' => 'php8_cmd', 'op' => 'plugin_exec', 'plugin_id' => 'cmd.exec', 'plugin_ver' => '1.0.0', 'payload' => new NoOneBytes($cmd8), 'cache' => true, 'args' => array('cmd' => 'printf php8-ok', 'cwd' => $dir, 'timeout_ms' => 2000)), $now, $counter);
     assertPlugin($rCmd8['data']['ok'] === '1' && $rCmd8['data']['stdout'] === 'php8-ok', 'php8 cmd_exec mismatch');
     $rPn8 = callPlugin($php8Node, array('_name' => 'php8_proc_net', 'op' => 'plugin_exec', 'plugin_id' => 'sys.proc_net', 'plugin_ver' => '1.0.0', 'payload' => new NoOneBytes($pn8), 'cache' => false, 'args' => array('m' => 'proc')), $now, $counter);

@@ -1,6 +1,7 @@
 import { getRemoteBaseName } from '../components/file-manager/pathUtils.ts';
 import { ApiError } from '../lib/errors.ts';
 import type { SaveFileResult } from '../lib/saveFile.ts';
+import type { TransferWireOptions } from '../lib/transferSettings.ts';
 import type { ApiTransport } from './transport.ts';
 import type {
   CachedFSDirEntry,
@@ -196,23 +197,51 @@ export function createFilesApi(t: ApiTransport) {
         chunkMaxRetries?: number;
         checksumAlgorithm?: ChecksumAlgorithm;
         verifyChecksum?: boolean;
+        wire?: Partial<TransferWireOptions>;
       }
     ) => {
       const fd = new FormData();
       fd.append('path', remotePath);
       fd.append('create_parents', options.createParents === false ? '0' : '1');
       fd.append('overwrite', options.overwrite === false ? '0' : '1');
-      if (options.chunkSize !== undefined) {
-        fd.append('chunk_size', String(options.chunkSize));
-      }
-      if (options.chunkMaxRetries !== undefined) {
-        fd.append('chunk_max_retries', String(options.chunkMaxRetries));
-      }
-      if (options.checksumAlgorithm !== undefined) {
-        fd.append('checksum_algorithm', options.checksumAlgorithm);
-      }
-      if (options.verifyChecksum !== undefined) {
-        fd.append('verify_checksum', options.verifyChecksum ? '1' : '0');
+      const wire = options.wire;
+      const appendOpt = (key: string, val: string | number | boolean | undefined) => {
+        if (val === undefined) return;
+        if (typeof val === 'boolean') {
+          fd.append(key, val ? '1' : '0');
+          return;
+        }
+        fd.append(key, String(val));
+      };
+      appendOpt('chunk_size', wire?.chunk_size ?? options.chunkSize);
+      appendOpt('chunk_max_retries', wire?.chunk_max_retries ?? options.chunkMaxRetries);
+      appendOpt('checksum_algorithm', wire?.checksum_algorithm ?? options.checksumAlgorithm);
+      appendOpt('verify_checksum', wire?.verify_checksum ?? options.verifyChecksum);
+      if (wire) {
+        appendOpt('random_chunk_size', wire.random_chunk_size);
+        appendOpt('min_chunk_size', wire.min_chunk_size);
+        appendOpt('max_chunk_size', wire.max_chunk_size);
+        appendOpt('delay_enabled', wire.delay_enabled);
+        appendOpt('min_delay_ms', wire.min_delay_ms);
+        appendOpt('max_delay_ms', wire.max_delay_ms);
+        appendOpt('transport_mode', wire.transport_mode);
+        appendOpt('max_rate_kibps', wire.max_rate_kibps);
+        appendOpt('chunk_timeout_ms', wire.chunk_timeout_ms);
+        appendOpt('retry_backoff_base_ms', wire.retry_backoff_base_ms);
+        appendOpt('retry_backoff_max_ms', wire.retry_backoff_max_ms);
+        appendOpt('retry_backoff_jitter', wire.retry_backoff_jitter);
+        appendOpt('adaptive_chunk_downgrade', wire.adaptive_chunk_downgrade);
+        appendOpt('pin_upload_endpoint', wire.pin_upload_endpoint);
+        appendOpt('node_affinity_retries', wire.node_affinity_retries);
+        appendOpt('remote_staging_mode', wire.remote_staging_mode);
+        appendOpt('remote_temp_dir', wire.remote_temp_dir);
+        appendOpt('direct_transfer_threshold_bytes', wire.direct_transfer_threshold_bytes);
+        appendOpt('conflict_policy', wire.conflict_policy);
+        appendOpt('persist_part_on_restart', wire.persist_part_on_restart);
+        appendOpt('preserve_mtime', wire.preserve_mtime);
+        appendOpt('source_mtime', wire.source_mtime);
+        appendOpt('verify_per_chunk', wire.verify_per_chunk);
+        appendOpt('separate_hash_threshold_bytes', wire.separate_hash_threshold_bytes);
       }
       fd.append('file', file);
       return t.req<{ transfer: FileTransferTask }>(t.sitePath(siteId, '/files/transfers/upload'), {
@@ -226,11 +255,7 @@ export function createFilesApi(t: ApiTransport) {
         path: string;
         destination: Exclude<TransferDestination, 'remote'>;
         save_as?: string;
-        chunk_size?: number;
-        chunk_max_retries?: number;
-        checksum_algorithm?: ChecksumAlgorithm;
-        verify_checksum?: boolean;
-      }
+      } & Partial<TransferWireOptions>
     ) =>
       t.req<{ transfer: FileTransferTask }>(t.sitePath(siteId, '/files/transfers/download'), {
         method: 'POST',
@@ -244,11 +269,7 @@ export function createFilesApi(t: ApiTransport) {
     retryFileTransfer: (
       siteId: string,
       taskId: string,
-      body?: {
-        chunk_size?: number;
-        chunk_max_retries?: number;
-        checksum_algorithm?: ChecksumAlgorithm;
-        verify_checksum?: boolean;
+      body?: Partial<TransferWireOptions> & {
         restart?: boolean;
       }
     ) =>

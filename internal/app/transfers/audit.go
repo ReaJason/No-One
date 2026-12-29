@@ -10,14 +10,22 @@ import (
 func (m *Manager) logCompletionAudit(ctx context.Context, actor hostdeps.Actor, siteID string, task FileTransferTask, runErr error, allowedRoots []string) {
 	reqPath := hostdeps.SanitizePath(task.RemotePath)
 	params := map[string]any{
-		"transfer_id":        task.ID,
-		"requested_path":     reqPath,
-		"chunk_size":         task.ChunkSize,
-		"chunk_max_retries":  task.ChunkMaxRetries,
-		"checksum_algorithm": string(task.ChecksumAlgorithm),
-		"verify_checksum":    task.VerifyChecksum,
-		"destination":        string(task.Destination),
-		"async":              true,
+		"transfer_id":         task.ID,
+		"requested_path":      reqPath,
+		"chunk_size":          task.ChunkSize,
+		"random_chunk_size":   task.RandomChunkSize,
+		"delay_enabled":       task.DelayEnabled,
+		"transport_mode":      string(task.TransportMode),
+		"max_rate_kibps":      task.MaxRateKiBps,
+		"chunk_max_retries":   task.ChunkMaxRetries,
+		"checksum_algorithm":  string(task.ChecksumAlgorithm),
+		"verify_checksum":     task.VerifyChecksum,
+		"verify_per_chunk":    task.VerifyPerChunk,
+		"remote_staging_mode": string(task.RemoteStagingMode),
+		"conflict_policy":     string(task.ConflictPolicy),
+		"preserve_mtime":      task.PreserveMtime,
+		"destination":         string(task.Destination),
+		"async":               true,
 	}
 	if task.Direction == TransferDirectionUpload {
 		authScope := m.host.BuildActivityAuthScope(ctx, actor, siteID, hostdeps.ScopeFileWrite, allowedRoots)

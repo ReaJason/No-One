@@ -6,6 +6,7 @@ import type {
   SitePortScanPreferences,
   SiteProcNetPreferences,
   SiteTerminalPreferences,
+  SiteTransferPreferences,
   SiteWorkspacePreferences,
 } from '../../types';
 
@@ -41,10 +42,21 @@ export function mergeSiteWorkspacePreferences(
       },
     };
   }
+  let mergedFiles = mergeSection<SiteFilesPreferences>(current.files, patch.files);
+  if (mergedFiles && (current.files?.transfer || patch.files?.transfer)) {
+    const mergedTransfer = mergeSection<SiteTransferPreferences>(
+      current.files?.transfer,
+      patch.files?.transfer
+    );
+    mergedFiles = {
+      ...mergedFiles,
+      ...(mergedTransfer !== undefined ? { transfer: mergedTransfer } : {}),
+    };
+  }
   return {
     site_id: patch.site_id ?? current.site_id,
     diagnostics: mergeSection<SiteDiagnosticsPreferences>(current.diagnostics, patch.diagnostics),
-    files: mergeSection<SiteFilesPreferences>(current.files, patch.files),
+    files: mergedFiles,
     terminal: mergeSection<SiteTerminalPreferences>(current.terminal, patch.terminal),
     portscan: mergeSection<SitePortScanPreferences>(current.portscan, patch.portscan),
     procnet: mergeSection<SiteProcNetPreferences>(current.procnet, patch.procnet),
@@ -86,6 +98,29 @@ export function revertSiteWorkspacePreferences(
     previous.database,
     patch.database
   );
+  let revertedFiles = revertSection<SiteFilesPreferences>(
+    current.files,
+    previous.files,
+    patch.files
+  );
+  if (patch.files?.transfer) {
+    const revertedTransfer = revertSection<SiteTransferPreferences>(
+      current.files?.transfer,
+      previous.files?.transfer,
+      patch.files.transfer
+    );
+    if (revertedFiles) {
+      revertedFiles = { ...revertedFiles };
+      if (revertedTransfer !== undefined) {
+        revertedFiles.transfer = revertedTransfer;
+      } else {
+        delete revertedFiles.transfer;
+      }
+      if (Object.keys(revertedFiles).length === 0) {
+        revertedFiles = undefined;
+      }
+    }
+  }
   return {
     site_id: current.site_id ?? previous.site_id,
     diagnostics: revertSection<SiteDiagnosticsPreferences>(
@@ -93,7 +128,7 @@ export function revertSiteWorkspacePreferences(
       previous.diagnostics,
       patch.diagnostics
     ),
-    files: revertSection<SiteFilesPreferences>(current.files, previous.files, patch.files),
+    files: revertedFiles,
     terminal: revertSection<SiteTerminalPreferences>(
       current.terminal,
       previous.terminal,

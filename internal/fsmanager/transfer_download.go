@@ -43,7 +43,6 @@ func (c *Client) fetchRemoteDownloadDigestWithRetry(
 	onRetry func(),
 ) (string, string, error) {
 	maxRetries := max(opts.ChunkMaxRetries, 0)
-	baseBackoff := chunkRetryBaseBackoff(opts)
 	var lastErr error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		hashResp, hashErr := c.hashFileContextWithOptions(ctx, remotePath, opts.ChecksumAlgorithm, allowedRoots, forceUnary)
@@ -87,7 +86,7 @@ func (c *Client) fetchRemoteDownloadDigestWithRetry(
 		if onRetry != nil {
 			onRetry()
 		}
-		if waitErr := waitChunkRetryBackoff(ctx, baseBackoff, attempt); waitErr != nil {
+		if waitErr := waitChunkRetryBackoffWithOptions(ctx, opts, attempt); waitErr != nil {
 			return "", "", waitErr
 		}
 	}
@@ -108,20 +107,23 @@ type chunkedDownloadState struct {
 	preservePartAllowed bool
 	forceUnary          bool
 	maxRetries          int
-	baseBackoff         time.Duration
+	frameCap            int
+	adaptiveCap         int
+	adaptiveDowngrade   bool
+	separateThreshold   int64
+	startedAt           time.Time
 
-	offset             int64
-	expectedSize       int64
-	expectedMtime      int64
-	resolvedPath       string
-	resumedFrom        int64
-	effectiveChunkSize int
-	chunks             int
-	retryCount         int
-	deferSeparateHash  bool
-	resumedVerified    bool
-	remoteSha          string
-	remoteMd5          string
+	offset            int64
+	expectedSize      int64
+	expectedMtime     int64
+	resolvedPath      string
+	resumedFrom       int64
+	chunks            int
+	retryCount        int
+	deferSeparateHash bool
+	resumedVerified   bool
+	remoteSha         string
+	remoteMd5         string
 }
 
 func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePath, localDest string, opts TransferOptions, allowedRoots []string, onProgress func(TransferProgress)) (*DownloadResponse, error) {
@@ -147,9 +149,13 @@ func (c *Client) DownloadToFileWithOptionsContext(ctx context.Context, remotePat
 		return nil, err
 	}
 
-	resp, handled, fb, err := c.downloadToFileStream(ctx, remotePath, localDest, partPath, opts, allowedRoots, onProgress)
-	if handled {
-		return resp, err
+	var fb *downloadStreamFallback
+	if !opts.EffectiveForceUnary() {
+		resp, handled, streamFB, err := c.downloadToFileStream(ctx, remotePath, localDest, partPath, opts, allowedRoots, onProgress)
+		if handled {
+			return resp, err
+		}
+		fb = streamFB
 	}
 
 	d, err := c.newChunkedDownloadState(ctx, remotePath, localDest, partPath, opts, allowedRoots, onProgress, fb)
@@ -174,9 +180,9 @@ func (c *Client) newChunkedDownloadState(
 	resolvedPath := ""
 	resumedChunks := 0
 	resumedFrom := int64(0)
-	forceUnary := false
+	forceUnary := opts.EffectiveForceUnary()
 	if fb != nil {
-		forceUnary = fb.forceUnary
+		forceUnary = forceUnary || fb.forceUnary
 		if fb.offset > 0 {
 			resumeReq = fb.offset
 			expectedSize = fb.expectedSize
@@ -206,13 +212,14 @@ func (c *Client) newChunkedDownloadState(
 		resumedFrom = offset
 	}
 
-	effectiveChunkSize := effectiveDownloadChunkSize(opts.ChunkSize)
+	frameCap := effectiveDownloadChunkSize(opts.EffectiveMaxChunkBytes())
+	separateThreshold := opts.EffectiveSeparateHashThresholdBytes()
 	chunks := 0
 	if offset > 0 {
 		if resumedChunks > 0 {
 			chunks = resumedChunks
 		} else {
-			chunks = calcTotalChunks(offset, effectiveChunkSize)
+			chunks = calcTotalChunks(offset, frameCap)
 		}
 	}
 
@@ -230,27 +237,62 @@ func (c *Client) newChunkedDownloadState(
 		preservePartAllowed: opts.PreservePartOnError && strings.TrimSpace(opts.PartFilePath) != "",
 		forceUnary:          forceUnary,
 		maxRetries:          max(opts.ChunkMaxRetries, 0),
-		baseBackoff:         chunkRetryBaseBackoff(opts),
+		frameCap:            frameCap,
+		adaptiveCap:         frameCap,
+		adaptiveDowngrade:   opts.EffectiveAdaptiveDowngrade(),
+		separateThreshold:   separateThreshold,
+		startedAt:           time.Now(),
 		offset:              offset,
 		expectedSize:        expectedSize,
 		expectedMtime:       expectedMtime,
 		resolvedPath:        resolvedPath,
 		resumedFrom:         resumedFrom,
-		effectiveChunkSize:  effectiveChunkSize,
 		chunks:              chunks,
-		deferSeparateHash:   expectedSize > largeTransferSeparateHashThreshold && opts.ChecksumAlgorithm != ChecksumNone,
+		deferSeparateHash:   expectedSize > separateThreshold && opts.ChecksumAlgorithm != ChecksumNone,
 		resumedVerified:     fb != nil && fb.offset > 0,
 	}
 	if d.offset > 0 && d.expectedSize > 0 {
-		curTotal := max(calcResumedTotalChunks(d.chunks, d.expectedSize-d.offset, d.effectiveChunkSize), d.chunks)
+		curTotal := max(calcResumedTotalChunks(d.chunks, d.expectedSize-d.offset, d.nominalChunkSize()), d.chunks)
 		d.reportCheckpoint(curTotal)
 		d.reportProgress(curTotal)
+		d.emitChunkEvent(TransferChunkEvent{
+			Index:            d.chunks,
+			Offset:           d.offset,
+			Size:             0,
+			TransferredBytes: d.offset,
+			Status:           "resumed",
+			Message:          fmt.Sprintf("resumed download from offset %d", d.offset),
+		})
 	}
 	return d, nil
 }
 
+func (d *chunkedDownloadState) nominalChunkSize() int {
+	if d.opts.RandomChunkSize {
+		avg := (d.opts.MinChunkSizeBytes + d.opts.MaxChunkSizeBytes) / 2
+		return max(min(avg, d.adaptiveCap), MinChunkSize)
+	}
+	return max(min(d.opts.ChunkSize, d.adaptiveCap), MinChunkSize)
+}
+
+func (d *chunkedDownloadState) emitChunkEvent(ev TransferChunkEvent) {
+	if d.opts.OnChunkEvent != nil {
+		d.opts.OnChunkEvent(ev)
+	}
+}
+
+func (d *chunkedDownloadState) shouldPreservePart(runErr error) bool {
+	if !d.preservePartAllowed || d.offset <= 0 {
+		return false
+	}
+	if d.ctx.Err() == nil && IsResumableTransferError(runErr) {
+		return true
+	}
+	return d.opts.PreservePartOnCancel && errors.Is(d.ctx.Err(), context.Canceled)
+}
+
 func (d *chunkedDownloadState) finishOnErr(runErr error) {
-	if d.preservePartAllowed && d.ctx.Err() == nil && IsResumableTransferError(runErr) && d.offset > 0 {
+	if d.shouldPreservePart(runErr) {
 		_ = d.pf.Sync()
 		_ = d.pf.Close()
 		return
@@ -260,7 +302,7 @@ func (d *chunkedDownloadState) finishOnErr(runErr error) {
 }
 
 func (d *chunkedDownloadState) finishClosedOnErr(runErr error) {
-	if d.preservePartAllowed && d.ctx.Err() == nil && IsResumableTransferError(runErr) && d.offset > 0 {
+	if d.shouldPreservePart(runErr) {
 		return
 	}
 	_ = os.Remove(d.partPath)
@@ -295,14 +337,48 @@ func (d *chunkedDownloadState) reportCheckpoint(curTotalChunks int) {
 	})
 }
 
-func (d *chunkedDownloadState) fetchChunkWithRetry() (map[string]any, error) {
+type downloadFetchOutcome struct {
+	res        map[string]any
+	delayMS    int
+	durationMS int
+	attempts   int
+}
+
+func (d *chunkedDownloadState) execDownloadAttempt(args map[string]any, timeoutMS uint32) (map[string]any, error) {
+	callCtx := d.ctx
+	var cancel context.CancelFunc
+	if d.opts.ChunkTimeoutMS > 0 && timeoutMS < session.MaxTimeoutMS {
+		callCtx, cancel = context.WithTimeout(d.ctx, time.Duration(timeoutMS)*time.Millisecond+2*time.Second)
+		defer cancel()
+	}
+	return d.c.execContextWithOptions(callCtx, args, d.allowedRoots, timeoutMS, d.forceUnary)
+}
+
+func (d *chunkedDownloadState) fetchChunkWithRetry(chunkIndex int) (downloadFetchOutcome, error) {
+	delayMS, delayErr := waitChunkJitterDelay(d.ctx, d.opts)
+	if delayErr != nil {
+		return downloadFetchOutcome{}, delayErr
+	}
+	timeoutMS := d.opts.EffectiveChunkTimeoutMS()
+	start := time.Now()
 	var lastErr error
+	reqChunkSize := pickNextChunkSize(d.opts, d.adaptiveCap, d.frameCap)
+	if d.expectedSize > 0 && d.expectedSize > d.offset {
+		remaining := d.expectedSize - d.offset
+		if int64(reqChunkSize) > remaining {
+			reqChunkSize = max(int(remaining), 1)
+		}
+	}
+
 	for attempt := 0; attempt <= d.maxRetries; attempt++ {
 		args := map[string]any{
 			"action":     []byte("download"),
 			"path":       []byte(d.remotePath),
 			"offset":     []byte(strconv.FormatInt(d.offset, 10)),
-			"chunk_size": []byte(strconv.Itoa(d.effectiveChunkSize)),
+			"chunk_size": []byte(strconv.Itoa(reqChunkSize)),
+		}
+		if d.opts.VerifyPerChunk {
+			args["with_chunk_md5"] = []byte("1")
 		}
 		if !d.deferSeparateHash {
 			switch d.opts.ChecksumAlgorithm {
@@ -312,30 +388,94 @@ func (d *chunkedDownloadState) fetchChunkWithRetry() (map[string]any, error) {
 				args["with_md5"] = []byte("1")
 			}
 		}
-		res, chunkErr := d.c.execContextWithOptions(d.ctx, args, d.allowedRoots, 25000, d.forceUnary)
+		res, chunkErr := d.execDownloadAttempt(args, timeoutMS)
 		if chunkErr == nil {
-			return res, nil
+			chunkBytes := bytesValue(res, "chunk")
+			if rawLen := strings.TrimSpace(stringValue(res, "chunk_len")); rawLen != "" {
+				if wantLen, parseErr := strconv.Atoi(rawLen); parseErr == nil && wantLen != len(chunkBytes) {
+					chunkErr = &Error{
+						Code:    "chunk_corrupted",
+						Message: fmt.Sprintf("download chunk length mismatch: expected %d, got %d", wantLen, len(chunkBytes)),
+					}
+				}
+			}
+			if chunkErr == nil && d.opts.VerifyPerChunk {
+				if remoteChunkMd5 := strings.ToLower(strings.TrimSpace(stringValue(res, "chunk_md5"))); remoteChunkMd5 != "" {
+					actualMd5 := computeChunkMD5Hex(chunkBytes)
+					if actualMd5 != remoteChunkMd5 {
+						chunkErr = &Error{
+							Code:    "chunk_corrupted",
+							Message: fmt.Sprintf("download chunk md5 mismatch: remote=%s local=%s", remoteChunkMd5, actualMd5),
+						}
+					}
+				}
+			}
+		}
+		if chunkErr == nil {
+			return downloadFetchOutcome{
+				res:        res,
+				delayMS:    delayMS,
+				durationMS: int(time.Since(start).Milliseconds()),
+				attempts:   attempt + 1,
+			}, nil
 		}
 		lastErr = chunkErr
-		if d.ctx.Err() == nil && d.effectiveChunkSize > DefaultChunkSize && shouldDowngradeDownloadChunkSize(chunkErr) {
-			d.effectiveChunkSize = DefaultChunkSize
+		minFloor := max(MinChunkSize, MinAdaptiveChunkBytes)
+		if d.adaptiveDowngrade && d.ctx.Err() == nil && reqChunkSize > minFloor && shouldDowngradeDownloadChunkSize(chunkErr) {
+			nextCap := max(reqChunkSize/2, minFloor)
+			if reqChunkSize > DefaultChunkSize {
+				nextCap = DefaultChunkSize
+			}
+			d.adaptiveCap = nextCap
+			reqChunkSize = nextCap
+			d.emitChunkEvent(TransferChunkEvent{
+				Index:            chunkIndex,
+				Offset:           d.offset,
+				Size:             reqChunkSize,
+				TransferredBytes: d.offset,
+				Attempt:          attempt + 1,
+				Status:           "downgraded",
+				Message:          fmt.Sprintf("downgraded download chunk size to %d bytes after %v", nextCap, chunkErr),
+			})
 			attempt--
 			continue
 		}
 		if !isRetryableChunkError(d.ctx, chunkErr) || attempt >= d.maxRetries {
-			return nil, chunkErr
+			d.emitChunkEvent(TransferChunkEvent{
+				Index:            chunkIndex,
+				Offset:           d.offset,
+				Size:             reqChunkSize,
+				TransferredBytes: d.offset,
+				Attempt:          attempt + 1,
+				Status:           "failed",
+				Message:          chunkErr.Error(),
+			})
+			return downloadFetchOutcome{}, chunkErr
+		}
+		evStatus := "retry"
+		if fsErr, ok := errors.AsType[*Error](chunkErr); ok && fsErr.Code == "chunk_corrupted" {
+			evStatus = "checksum_error"
 		}
 		d.retryCount++
+		d.emitChunkEvent(TransferChunkEvent{
+			Index:            chunkIndex,
+			Offset:           d.offset,
+			Size:             reqChunkSize,
+			TransferredBytes: d.offset,
+			Attempt:          attempt + 1,
+			Status:           evStatus,
+			Message:          chunkErr.Error(),
+		})
 		curTotal := d.chunks
 		if d.expectedSize >= 0 {
-			curTotal = max(calcResumedTotalChunks(d.chunks, d.expectedSize-d.offset, d.effectiveChunkSize), d.chunks)
+			curTotal = max(calcResumedTotalChunks(d.chunks, d.expectedSize-d.offset, d.nominalChunkSize()), d.chunks)
 		}
 		d.reportProgress(curTotal)
-		if waitErr := waitChunkRetryBackoff(d.ctx, d.baseBackoff, attempt); waitErr != nil {
-			return nil, waitErr
+		if waitErr := waitChunkRetryBackoffWithOptions(d.ctx, d.opts, attempt); waitErr != nil {
+			return downloadFetchOutcome{}, waitErr
 		}
 	}
-	return nil, lastErr
+	return downloadFetchOutcome{}, lastErr
 }
 
 func (d *chunkedDownloadState) validateChunkMetadata(res map[string]any) (restarted bool, err error) {
@@ -356,7 +496,7 @@ func (d *chunkedDownloadState) validateChunkMetadata(res map[string]any) (restar
 		if err := checkResolvedAllowedRoots(d.resolvedPath, d.allowedRoots); err != nil {
 			return false, err
 		}
-		if d.expectedSize > largeTransferSeparateHashThreshold && d.opts.ChecksumAlgorithm != ChecksumNone {
+		if d.expectedSize > d.separateThreshold && d.opts.ChecksumAlgorithm != ChecksumNone {
 			d.deferSeparateHash = true
 		}
 		d.resumedVerified = true
@@ -382,7 +522,7 @@ func (d *chunkedDownloadState) validateChunkMetadata(res map[string]any) (restar
 		if err := checkResolvedAllowedRoots(d.resolvedPath, d.allowedRoots); err != nil {
 			return false, err
 		}
-		if d.expectedSize > largeTransferSeparateHashThreshold && d.opts.ChecksumAlgorithm != ChecksumNone {
+		if d.expectedSize > d.separateThreshold && d.opts.ChecksumAlgorithm != ChecksumNone {
 			d.deferSeparateHash = true
 		}
 		d.resumedVerified = true
@@ -401,11 +541,13 @@ func (d *chunkedDownloadState) run() (*DownloadResponse, error) {
 			break
 		}
 
-		res, err := d.fetchChunkWithRetry()
+		chunkIdx := d.chunks + 1
+		fetched, err := d.fetchChunkWithRetry(chunkIdx)
 		if err != nil {
 			d.finishOnErr(err)
 			return nil, err
 		}
+		res := fetched.res
 		restarted, err := d.validateChunkMetadata(res)
 		if err != nil {
 			d.finishOnErr(err)
@@ -415,6 +557,7 @@ func (d *chunkedDownloadState) run() (*DownloadResponse, error) {
 			continue
 		}
 
+		chunkStartOff := d.offset
 		chunk := bytesValue(res, "chunk")
 		if len(chunk) > 0 {
 			if _, err := d.pf.Write(chunk); err != nil {
@@ -427,9 +570,19 @@ func (d *chunkedDownloadState) run() (*DownloadResponse, error) {
 			d.offset += int64(len(chunk))
 		}
 		d.chunks++
-		curTotalChunks := max(calcResumedTotalChunks(d.chunks, d.expectedSize-d.offset, d.effectiveChunkSize), d.chunks)
+		curTotalChunks := max(calcResumedTotalChunks(d.chunks, d.expectedSize-d.offset, d.nominalChunkSize()), d.chunks)
 		d.reportCheckpoint(curTotalChunks)
 		d.reportProgress(curTotalChunks)
+		d.emitChunkEvent(TransferChunkEvent{
+			Index:            d.chunks,
+			Offset:           chunkStartOff,
+			Size:             len(chunk),
+			TransferredBytes: d.offset,
+			DelayMS:          fetched.delayMS,
+			DurationMS:       fetched.durationMS,
+			Attempt:          fetched.attempts,
+			Status:           "ok",
+		})
 		if boolValue(res, "eof") {
 			d.remoteSha = strings.ToLower(strings.TrimSpace(stringValue(res, "sha256")))
 			d.remoteMd5 = strings.ToLower(strings.TrimSpace(stringValue(res, "md5")))
@@ -439,6 +592,10 @@ func (d *chunkedDownloadState) run() (*DownloadResponse, error) {
 			err := &Error{Code: "io_error", Message: "empty non-eof download chunk"}
 			d.finishOnErr(err)
 			return nil, err
+		}
+		if rateErr := throttleTransferRate(d.ctx, d.startedAt, d.offset-d.resumedFrom, d.opts.MaxRateKiBps); rateErr != nil {
+			d.finishOnErr(rateErr)
+			return nil, rateErr
 		}
 	}
 
@@ -473,14 +630,15 @@ func (d *chunkedDownloadState) run() (*DownloadResponse, error) {
 	}
 
 	out := &DownloadResponse{
-		ResolvedPath:      d.resolvedPath,
-		LocalPath:         d.localDest,
-		FileSize:          d.expectedSize,
-		Mtime:             d.expectedMtime,
-		ChecksumAlgorithm: d.opts.ChecksumAlgorithm,
-		Chunks:            d.chunks,
-		ResumedFromBytes:  d.resumedFrom,
-		ChunkRetries:      d.retryCount,
+		ResolvedPath:       d.resolvedPath,
+		LocalPath:          d.localDest,
+		FileSize:           d.expectedSize,
+		Mtime:              d.expectedMtime,
+		ChecksumAlgorithm:  d.opts.ChecksumAlgorithm,
+		Chunks:             d.chunks,
+		ResumedFromBytes:   d.resumedFrom,
+		ChunkRetries:       d.retryCount,
+		EffectiveChunkSize: d.adaptiveCap,
 	}
 	if err := applyVerifiedDownloadChecksum(out, d.opts.ChecksumAlgorithm, d.hasher, d.remoteSha, d.remoteMd5, d.partPath); err != nil {
 		return nil, err
@@ -488,6 +646,9 @@ func (d *chunkedDownloadState) run() (*DownloadResponse, error) {
 	if err := os.Rename(d.partPath, d.localDest); err != nil {
 		_ = os.Remove(d.partPath)
 		return nil, err
+	}
+	if d.opts.PreserveMtime {
+		applyMtimeToLocalFile(d.localDest, out.Mtime)
 	}
 	return out, nil
 }

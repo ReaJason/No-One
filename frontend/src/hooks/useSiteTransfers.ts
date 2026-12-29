@@ -20,10 +20,11 @@ import {
 } from '@/lib/site/siteTransferStore';
 import {
   TRANSFER_SETTINGS_STORAGE_KEY,
-  chunkSizeBytesFromKiB,
-  clampChunkMaxRetries,
+  buildTransferWireOptions,
   effectiveChecksumAlgorithm,
+  formatChunkRange,
   formatChunkSize,
+  isEffectiveForceUnary,
 } from '@/lib/transferSettings';
 import { postSyncMessage, subscribeSyncMessages } from '@/lib/windowSync';
 import type {
@@ -31,6 +32,8 @@ import type {
   FileTransferSettings,
   FileTransferTask,
   Site,
+  SiteTransferPreferences,
+  TransferConflictPolicy,
   TransferDestination,
 } from '@/types';
 
@@ -46,6 +49,7 @@ export interface UploadQueueItem {
   remotePath: string;
   file: File;
   overwrite?: boolean;
+  conflictPolicy?: TransferConflictPolicy;
 }
 
 export interface UploadConflict {
@@ -115,14 +119,24 @@ export function formatTransferConfigSummary(
   settings: FileTransferSettings,
   t: TranslateFn
 ): string {
+  const chunkPart = settings.randomChunkSize
+    ? formatChunkRange(settings.minChunkSizeKiB * 1024, settings.maxChunkSizeKiB * 1024)
+    : formatChunkSize(settings.chunkSizeKiB * 1024);
   const retriesSummary =
     settings.chunkMaxRetries > 0
       ? t('xfer.config_retries_badge', { count: settings.chunkMaxRetries })
       : t('xfer.config_retries_off');
-  return `${formatChunkSize(settings.chunkSizeKiB * 1024)} · ${checksumLabel(
-    effectiveChecksumAlgorithm(settings),
-    t
-  )} · ${retriesSummary}`;
+  const parts = [chunkPart, checksumLabel(effectiveChecksumAlgorithm(settings), t), retriesSummary];
+  if (settings.delayEnabled) {
+    parts.push(`${settings.minDelayMs}~${settings.maxDelayMs}ms`);
+  }
+  if (isEffectiveForceUnary(settings)) {
+    parts.push('Unary');
+  }
+  if (settings.maxRateKiBps > 0) {
+    parts.push(`${settings.maxRateKiBps} KiB/s`);
+  }
+  return parts.join(' · ');
 }
 
 function formatTaskErrorHint(
@@ -139,6 +153,7 @@ export interface SiteTransfersController {
   getSnapshot: () => SiteTransferState;
   updateSettings: (patch: Partial<FileTransferSettings>) => void;
   resetSettings: () => void;
+  setSiteOverrideEnabled: (enabled: boolean) => void;
   refresh: (silent?: boolean) => Promise<void>;
   enqueueUploads: (
     items: UploadQueueItem[],
@@ -207,11 +222,18 @@ export function useSiteTransferState(
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
+export interface UseSiteTransfersOptions {
+  siteTransferPreferences?: SiteTransferPreferences;
+  payloadSplitBytes?: number;
+  onUpdateSiteTransferPreferences?: (patch: SiteTransferPreferences) => void;
+}
+
 export function useSiteTransfers(
   site: Site | null,
   offlineCachedMode: boolean,
   onOpenTransfersPage?: () => void,
-  isOnTransferSurface = true
+  isOnTransferSurface = true,
+  hookOptions?: UseSiteTransfersOptions
 ): SiteTransfersController {
   const { t, locale } = useI18n();
 
@@ -557,6 +579,18 @@ export function useSiteTransfers(
     autoExportedRef.current.clear();
   }, [siteId]);
 
+  const siteTransferPrefs = hookOptions?.siteTransferPreferences;
+  const payloadSplitBytes = hookOptions?.payloadSplitBytes ?? 0;
+  const onUpdateSiteTransferPreferences = hookOptions?.onUpdateSiteTransferPreferences;
+
+  useEffect(() => {
+    store.syncSitePreferences(
+      siteTransferPrefs,
+      payloadSplitBytes,
+      onUpdateSiteTransferPreferences
+    );
+  }, [onUpdateSiteTransferPreferences, payloadSplitBytes, siteTransferPrefs, store]);
+
   useEffect(() => {
     store.configure({
       siteId,
@@ -614,6 +648,13 @@ export function useSiteTransfers(
     store.resetSettings();
   }, [store]);
 
+  const setSiteOverrideEnabled = useCallback(
+    (enabled: boolean) => {
+      store.setSiteOverrideEnabled(enabled);
+    },
+    [store]
+  );
+
   const refresh = useCallback(
     async (silent = true) => {
       await store.refresh(silent);
@@ -647,9 +688,6 @@ export function useSiteTransfers(
       if (eligibleItems.length === 0) return [];
 
       const activeSettings = options?.overrideSettings || store.getSnapshot().settings;
-      const chunkSize = chunkSizeBytesFromKiB(activeSettings.chunkSizeKiB);
-      const chunkMaxRetries = clampChunkMaxRetries(activeSettings.chunkMaxRetries);
-      const checksumAlgorithm = effectiveChecksumAlgorithm(activeSettings);
 
       const batchId = eligibleItems.length > 1 ? `batch-${Date.now()}-${Math.random()}` : '';
       const created: FileTransferTask[] = [];
@@ -666,6 +704,16 @@ export function useSiteTransfers(
 
       for (let i = 0; i < eligibleItems.length; i++) {
         const item = eligibleItems[i];
+        const effectiveConflictPolicy: TransferConflictPolicy =
+          item.overwrite === true
+            ? 'overwrite'
+            : (item.conflictPolicy ??
+              (item.overwrite === false ? 'ask' : activeSettings.conflictPolicy));
+        const wire = buildTransferWireOptions(activeSettings, {
+          conflictPolicy: effectiveConflictPolicy,
+          sourceMtimeSec: item.file.lastModified > 0 ? item.file.lastModified / 1000 : undefined,
+          includeUploadOnly: true,
+        });
         try {
           const { transfer } = await api.startFileUploadTransfer(
             targetSiteId,
@@ -673,11 +721,8 @@ export function useSiteTransfers(
             item.file,
             {
               createParents: activeSettings.createParents,
-              overwrite: item.overwrite ?? true,
-              chunkSize,
-              chunkMaxRetries,
-              checksumAlgorithm,
-              verifyChecksum: activeSettings.verifyChecksum,
+              overwrite: effectiveConflictPolicy === 'overwrite',
+              wire,
             }
           );
           created.push(transfer);
@@ -691,7 +736,7 @@ export function useSiteTransfers(
           }
         } catch (err) {
           if (
-            !(item.overwrite ?? true) &&
+            effectiveConflictPolicy === 'ask' &&
             err instanceof ApiError &&
             err.code === 'already_exists' &&
             options?.onConflict
@@ -742,19 +787,17 @@ export function useSiteTransfers(
       const translate = tRef.current;
       if (!targetSiteId) return null;
       const activeSettings = params.overrideSettings || store.getSnapshot().settings;
-      const chunkSize = chunkSizeBytesFromKiB(activeSettings.chunkSizeKiB);
-      const chunkMaxRetries = clampChunkMaxRetries(activeSettings.chunkMaxRetries);
-      const checksumAlgorithm = effectiveChecksumAlgorithm(activeSettings);
+      const wire = buildTransferWireOptions(activeSettings, {
+        conflictPolicy: activeSettings.conflictPolicy,
+        includeUploadOnly: false,
+      });
 
       try {
         const { transfer } = await api.startFileDownloadTransfer(targetSiteId, {
           path: params.remotePath,
           destination: params.destination,
           save_as: params.saveAs,
-          chunk_size: chunkSize,
-          chunk_max_retries: chunkMaxRetries,
-          checksum_algorithm: checksumAlgorithm,
-          verify_checksum: activeSettings.verifyChecksum,
+          ...wire,
         });
         store.markTaskEnqueued(transfer);
         pushToast(translate('xfer.toast_download_started', { name: transfer.file_name }), 'info');
@@ -796,15 +839,12 @@ export function useSiteTransfers(
       const translate = tRef.current;
       if (!targetSiteId) return false;
       const activeSettings = store.getSnapshot().settings;
-      const chunkSize = chunkSizeBytesFromKiB(activeSettings.chunkSizeKiB);
-      const chunkMaxRetries = clampChunkMaxRetries(activeSettings.chunkMaxRetries);
-      const checksumAlgorithm = effectiveChecksumAlgorithm(activeSettings);
+      const wire = buildTransferWireOptions(activeSettings, {
+        includeUploadOnly: true,
+      });
       const payload = useCurrentSettings
         ? {
-            chunk_size: chunkSize,
-            chunk_max_retries: chunkMaxRetries,
-            checksum_algorithm: checksumAlgorithm,
-            verify_checksum: activeSettings.verifyChecksum,
+            ...wire,
             ...(restart ? { restart: true } : {}),
           }
         : restart
@@ -885,6 +925,7 @@ export function useSiteTransfers(
       getSnapshot: store.getSnapshot,
       updateSettings,
       resetSettings,
+      setSiteOverrideEnabled,
       refresh,
       enqueueUploads,
       enqueueDownload,
@@ -904,6 +945,7 @@ export function useSiteTransfers(
       refresh,
       resetSettings,
       retryTask,
+      setSiteOverrideEnabled,
       store,
       updateSettings,
     ]

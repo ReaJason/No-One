@@ -8,7 +8,7 @@ import (
 
 const (
 	PluginID                     = "fs.manager"
-	PluginVer                    = "1.3.0"
+	PluginVer                    = "1.4.0"
 	MinChunkSize                 = 1024
 	DefaultChunkSize             = 256 * 1024
 	MaxChunkSize                 = 1024 * 1024
@@ -29,26 +29,145 @@ const (
 	ChecksumSHA256 ChecksumAlgorithm = "sha256"
 )
 
+type TransportMode string
+
+const (
+	TransportModeAutoStream TransportMode = "auto_stream"
+	TransportModeForceUnary TransportMode = "force_unary"
+)
+
+type RemoteStagingMode string
+
+const (
+	StagingSystemTmp RemoteStagingMode = "system_tmp"
+	StagingTargetDir RemoteStagingMode = "target_dir"
+	StagingCustomDir RemoteStagingMode = "custom_dir"
+	StagingInPlace   RemoteStagingMode = "in_place"
+)
+
+type TransferChunkEvent struct {
+	Index            int    `json:"index"`
+	Offset           int64  `json:"offset"`
+	Size             int    `json:"size"`
+	TransferredBytes int64  `json:"transferred_bytes"`
+	DelayMS          int    `json:"delay_ms,omitempty"`
+	DurationMS       int    `json:"duration_ms,omitempty"`
+	Attempt          int    `json:"attempt,omitempty"`
+	Status           string `json:"status"`
+	Message          string `json:"message,omitempty"`
+}
+
 type TransferOptions struct {
-	ChunkSize             int
-	ChecksumAlgorithm     ChecksumAlgorithm
-	UploadID              string
-	Overwrite             *bool
-	DisableAutoAbort      bool
-	ChunkMaxRetries       int
-	ChunkRetryBackoff     time.Duration
-	ResumeOffset          int64
-	ResumeCompletedChunks int
-	PartFilePath          string
-	PreservePartOnError   bool
-	ExpectedFileSize      int64
-	ExpectedMtime         int64
-	ForceUnary            bool
-	OnCheckpoint          func(TransferCheckpoint)
+	ChunkSize                    int
+	RandomChunkSize              bool
+	MinChunkSizeBytes            int
+	MaxChunkSizeBytes            int
+	DelayEnabled                 bool
+	MinDelayMS                   int
+	MaxDelayMS                   int
+	TransportMode                TransportMode
+	MaxRateKiBps                 int
+	ChecksumAlgorithm            ChecksumAlgorithm
+	VerifyPerChunk               bool
+	SeparateHashThresholdBytes   int64
+	UploadID                     string
+	Overwrite                    *bool
+	DisableAutoAbort             bool
+	ChunkMaxRetries              int
+	ChunkTimeoutMS               int
+	ChunkRetryBackoff            time.Duration
+	ChunkRetryMaxBackoff         time.Duration
+	ChunkRetryJitter             *bool
+	AdaptiveChunkDowngrade       *bool
+	PinUploadEndpoint            *bool
+	NodeAffinityRetries          *int
+	RemoteStagingMode            RemoteStagingMode
+	RemoteTempDir                string
+	DirectTransferThresholdBytes int
+	PreserveMtime                bool
+	SourceMtime                  int64
+	ResumeOffset                 int64
+	ResumeCompletedChunks        int
+	PartFilePath                 string
+	PreservePartOnError          bool
+	PreservePartOnCancel         bool
+	ExpectedFileSize             int64
+	ExpectedMtime                int64
+	ForceUnary                   bool
+	OnCheckpoint                 func(TransferCheckpoint)
+	OnChunkEvent                 func(TransferChunkEvent)
 }
 
 func (o TransferOptions) overwriteEnabled() bool {
 	return o.Overwrite == nil || *o.Overwrite
+}
+
+func (o TransferOptions) EffectiveStagingMode() RemoteStagingMode {
+	switch o.RemoteStagingMode {
+	case StagingTargetDir, StagingCustomDir, StagingInPlace, StagingSystemTmp:
+		return o.RemoteStagingMode
+	default:
+		return StagingSystemTmp
+	}
+}
+
+func (o TransferOptions) EffectiveForceUnary() bool {
+	return o.ForceUnary ||
+		o.TransportMode == TransportModeForceUnary ||
+		o.RandomChunkSize ||
+		o.DelayEnabled ||
+		o.VerifyPerChunk ||
+		o.EffectiveStagingMode() != StagingSystemTmp
+}
+
+func (o TransferOptions) EffectiveMaxChunkBytes() int {
+	if o.RandomChunkSize && o.MaxChunkSizeBytes > 0 {
+		return o.MaxChunkSizeBytes
+	}
+	if o.ChunkSize > 0 {
+		return o.ChunkSize
+	}
+	return DefaultChunkSize
+}
+
+func (o TransferOptions) EffectiveChunkTimeoutMS() uint32 {
+	if o.ChunkTimeoutMS >= MinChunkTimeoutMS && o.ChunkTimeoutMS <= MaxChunkTimeoutMS {
+		return uint32(o.ChunkTimeoutMS)
+	}
+	return DefaultChunkTimeoutMS
+}
+
+func (o TransferOptions) EffectiveSeparateHashThresholdBytes() int64 {
+	if o.SeparateHashThresholdBytes > 0 {
+		return o.SeparateHashThresholdBytes
+	}
+	return largeTransferSeparateHashThreshold
+}
+
+func (o TransferOptions) EffectiveAdaptiveDowngrade() bool {
+	return o.AdaptiveChunkDowngrade == nil || *o.AdaptiveChunkDowngrade
+}
+
+func (o TransferOptions) EffectivePinUploadEndpoint() bool {
+	return o.PinUploadEndpoint == nil || *o.PinUploadEndpoint
+}
+
+func (o TransferOptions) EffectiveNodeAffinityRetries() int {
+	if o.NodeAffinityRetries == nil {
+		return DefaultNodeAffinityRetry
+	}
+	return max(*o.NodeAffinityRetries, 0)
+}
+
+func (o TransferOptions) EffectiveRetryJitter() bool {
+	return o.ChunkRetryJitter == nil || *o.ChunkRetryJitter
+}
+
+func (o TransferOptions) EffectiveRetryBackoffMax() time.Duration {
+	if o.ChunkRetryMaxBackoff > 0 {
+		return o.ChunkRetryMaxBackoff
+	}
+	return maxChunkRetryBackoff
 }
 
 type TransferProgress struct {
@@ -83,16 +202,126 @@ func ParseChecksumAlgorithm(raw string, verify *bool) (ChecksumAlgorithm, error)
 }
 
 func ValidateTransferOptions(opts TransferOptions) error {
-	if opts.ChunkSize < MinChunkSize || opts.ChunkSize > MaxChunkSize {
+	if opts.RandomChunkSize {
+		if opts.MinChunkSizeBytes < MinChunkSize || opts.MinChunkSizeBytes > MaxChunkSize {
+			return &Error{
+				Code:    "invalid_argument",
+				Message: fmt.Sprintf("min_chunk_size must be between %d and %d bytes", MinChunkSize, MaxChunkSize),
+			}
+		}
+		if opts.MaxChunkSizeBytes < MinChunkSize || opts.MaxChunkSizeBytes > MaxChunkSize {
+			return &Error{
+				Code:    "invalid_argument",
+				Message: fmt.Sprintf("max_chunk_size must be between %d and %d bytes", MinChunkSize, MaxChunkSize),
+			}
+		}
+		if opts.MinChunkSizeBytes > opts.MaxChunkSizeBytes {
+			return &Error{
+				Code:    "invalid_argument",
+				Message: "min_chunk_size must not exceed max_chunk_size",
+			}
+		}
+	} else if opts.ChunkSize < MinChunkSize || opts.ChunkSize > MaxChunkSize {
 		return &Error{
 			Code:    "invalid_argument",
 			Message: fmt.Sprintf("chunk_size must be between %d and %d bytes", MinChunkSize, MaxChunkSize),
+		}
+	}
+	if opts.DelayEnabled {
+		if opts.MinDelayMS < 0 || opts.MinDelayMS > MaxDelayMS || opts.MaxDelayMS < 0 || opts.MaxDelayMS > MaxDelayMS {
+			return &Error{
+				Code:    "invalid_argument",
+				Message: fmt.Sprintf("delay must be between 0 and %d ms", MaxDelayMS),
+			}
+		}
+		if opts.MinDelayMS > opts.MaxDelayMS {
+			return &Error{
+				Code:    "invalid_argument",
+				Message: "min_delay_ms must not exceed max_delay_ms",
+			}
+		}
+	}
+	switch opts.TransportMode {
+	case "", TransportModeAutoStream, TransportModeForceUnary:
+	default:
+		return &Error{
+			Code:    "invalid_argument",
+			Message: fmt.Sprintf("unsupported transport_mode %q", opts.TransportMode),
+		}
+	}
+	if opts.MaxRateKiBps < 0 || opts.MaxRateKiBps > MaxRateKiBpsLimit {
+		return &Error{
+			Code:    "invalid_argument",
+			Message: fmt.Sprintf("max_rate_kibps must be between 0 and %d", MaxRateKiBpsLimit),
 		}
 	}
 	if opts.ChunkMaxRetries < MinChunkMaxRetries || opts.ChunkMaxRetries > MaxChunkMaxRetries {
 		return &Error{
 			Code:    "invalid_argument",
 			Message: fmt.Sprintf("chunk_max_retries must be between %d and %d", MinChunkMaxRetries, MaxChunkMaxRetries),
+		}
+	}
+	if opts.ChunkTimeoutMS != 0 && (opts.ChunkTimeoutMS < MinChunkTimeoutMS || opts.ChunkTimeoutMS > MaxChunkTimeoutMS) {
+		return &Error{
+			Code:    "invalid_argument",
+			Message: fmt.Sprintf("chunk_timeout_ms must be between %d and %d", MinChunkTimeoutMS, MaxChunkTimeoutMS),
+		}
+	}
+	if opts.ChunkRetryBackoff != 0 && (opts.ChunkRetryBackoff < 0 || opts.ChunkRetryBackoff > MaxRetryBackoffBaseMS*time.Millisecond) {
+		return &Error{
+			Code:    "invalid_argument",
+			Message: fmt.Sprintf("retry_backoff_base_ms must be between 0 and %d", MaxRetryBackoffBaseMS),
+		}
+	}
+	if opts.ChunkRetryMaxBackoff != 0 && (opts.ChunkRetryMaxBackoff < 0 || opts.ChunkRetryMaxBackoff > MaxRetryBackoffMaxMS*time.Millisecond) {
+		return &Error{
+			Code:    "invalid_argument",
+			Message: fmt.Sprintf("retry_backoff_max_ms must be between 0 and %d", MaxRetryBackoffMaxMS),
+		}
+	}
+	if opts.ChunkRetryBackoff > 0 && opts.ChunkRetryMaxBackoff > 0 && opts.ChunkRetryBackoff > opts.ChunkRetryMaxBackoff {
+		return &Error{
+			Code:    "invalid_argument",
+			Message: "retry_backoff_base_ms must not exceed retry_backoff_max_ms",
+		}
+	}
+	if opts.SeparateHashThresholdBytes != 0 && (opts.SeparateHashThresholdBytes < MinSeparateHashMiB<<20 || opts.SeparateHashThresholdBytes > MaxSeparateHashMiB<<20) {
+		return &Error{
+			Code:    "invalid_argument",
+			Message: fmt.Sprintf("separate_hash_threshold_mib must be between %d and %d", MinSeparateHashMiB, MaxSeparateHashMiB),
+		}
+	}
+	if opts.NodeAffinityRetries != nil && (*opts.NodeAffinityRetries < 0 || *opts.NodeAffinityRetries > MaxNodeAffinityRetry) {
+		return &Error{
+			Code:    "invalid_argument",
+			Message: fmt.Sprintf("node_affinity_retries must be between 0 and %d", MaxNodeAffinityRetry),
+		}
+	}
+	switch opts.RemoteStagingMode {
+	case "", StagingSystemTmp, StagingTargetDir, StagingInPlace:
+	case StagingCustomDir:
+		dir := strings.TrimSpace(opts.RemoteTempDir)
+		if dir == "" {
+			return &Error{Code: "invalid_argument", Message: "remote_temp_dir is required when remote_staging_mode is custom_dir"}
+		}
+		for _, r := range dir {
+			if r < 0x20 || r == 0x7f {
+				return &Error{Code: "invalid_argument", Message: "remote_temp_dir must not contain control characters"}
+			}
+		}
+		if HasTraversalSegment(dir) {
+			return &Error{Code: "invalid_argument", Message: "remote_temp_dir must not contain path traversal segments (..)"}
+		}
+	default:
+		return &Error{
+			Code:    "invalid_argument",
+			Message: fmt.Sprintf("unsupported remote_staging_mode %q", opts.RemoteStagingMode),
+		}
+	}
+	if opts.DirectTransferThresholdBytes < 0 || opts.DirectTransferThresholdBytes > MaxWriteBytes {
+		return &Error{
+			Code:    "invalid_argument",
+			Message: fmt.Sprintf("direct_transfer_threshold_kib must be between 0 and %d KiB", MaxWriteBytes/1024),
 		}
 	}
 	switch opts.ChecksumAlgorithm {
@@ -209,31 +438,34 @@ type WriteResponse struct {
 }
 
 type UploadResponse struct {
-	ResolvedPath      string            `json:"resolved_path"`
-	ReceivedBytes     int64             `json:"received_bytes"`
-	SHA256            string            `json:"sha256,omitempty"`
-	MD5               string            `json:"md5,omitempty"`
-	ChecksumAlgorithm ChecksumAlgorithm `json:"checksum_algorithm"`
-	Checksum          string            `json:"checksum,omitempty"`
-	ChecksumVerified  bool              `json:"checksum_verified"`
-	Chunks            int               `json:"chunks"`
-	ResumedFromBytes  int64             `json:"resumed_from_bytes,omitempty"`
-	ChunkRetries      int               `json:"chunk_retries,omitempty"`
+	ResolvedPath           string            `json:"resolved_path"`
+	ReceivedBytes          int64             `json:"received_bytes"`
+	SHA256                 string            `json:"sha256,omitempty"`
+	MD5                    string            `json:"md5,omitempty"`
+	ChecksumAlgorithm      ChecksumAlgorithm `json:"checksum_algorithm"`
+	Checksum               string            `json:"checksum,omitempty"`
+	ChecksumVerified       bool              `json:"checksum_verified"`
+	Chunks                 int               `json:"chunks"`
+	ResumedFromBytes       int64             `json:"resumed_from_bytes,omitempty"`
+	ChunkRetries           int               `json:"chunk_retries,omitempty"`
+	NodeAffinityMismatches int               `json:"node_affinity_mismatches,omitempty"`
+	EffectiveChunkSize     int               `json:"effective_chunk_size,omitempty"`
 }
 
 type DownloadResponse struct {
-	ResolvedPath      string            `json:"resolved_path"`
-	LocalPath         string            `json:"local_path"`
-	FileSize          int64             `json:"file_size"`
-	Mtime             int64             `json:"mtime"`
-	SHA256            string            `json:"sha256,omitempty"`
-	MD5               string            `json:"md5,omitempty"`
-	ChecksumAlgorithm ChecksumAlgorithm `json:"checksum_algorithm"`
-	Checksum          string            `json:"checksum,omitempty"`
-	ChecksumVerified  bool              `json:"checksum_verified"`
-	Chunks            int               `json:"chunks"`
-	ResumedFromBytes  int64             `json:"resumed_from_bytes,omitempty"`
-	ChunkRetries      int               `json:"chunk_retries,omitempty"`
+	ResolvedPath       string            `json:"resolved_path"`
+	LocalPath          string            `json:"local_path"`
+	FileSize           int64             `json:"file_size"`
+	Mtime              int64             `json:"mtime"`
+	SHA256             string            `json:"sha256,omitempty"`
+	MD5                string            `json:"md5,omitempty"`
+	ChecksumAlgorithm  ChecksumAlgorithm `json:"checksum_algorithm"`
+	Checksum           string            `json:"checksum,omitempty"`
+	ChecksumVerified   bool              `json:"checksum_verified"`
+	Chunks             int               `json:"chunks"`
+	ResumedFromBytes   int64             `json:"resumed_from_bytes,omitempty"`
+	ChunkRetries       int               `json:"chunk_retries,omitempty"`
+	EffectiveChunkSize int               `json:"effective_chunk_size,omitempty"`
 }
 
 type HashResponse struct {

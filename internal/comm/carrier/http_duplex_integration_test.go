@@ -839,6 +839,11 @@ func TestHTTPDuplexLeastConnMultiNodeReverseProxy(t *testing.T) {
 		tiePreferA       bool
 	)
 	lb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Prevent net/http's chunkWriter.writeHeader from closing r.Body while ReverseProxy's
+		// Transport.writeLoop is still finishing its trailing EOF drain (ErrBodyReadAfterClose).
+		if rcErr := http.NewResponseController(w).EnableFullDuplex(); rcErr != nil {
+			t.Errorf("EnableFullDuplex: %v", rcErr)
+		}
 		selectMu.Lock()
 		var pickA bool
 		switch {
@@ -933,5 +938,94 @@ func TestHTTPDuplexLeastConnMultiNodeReverseProxy(t *testing.T) {
 	want := append([]byte("duplex-echo:"), payload...)
 	if !bytes.Equal(got, want) {
 		t.Fatalf("echo mismatch under least_conn: got %d bytes, want %d bytes", len(got), len(want))
+	}
+}
+
+func TestHTTPDuplexBurstContinuesOnMixedProxyFailureWithSiblingMiss(t *testing.T) {
+	keys, endpointID := testCarrierKeys(t)
+	profile := traffic.DefaultTrafficProfile()
+	downlinkHold := make(chan struct{})
+
+	nodeA := newProfileDuplexTestBackend(t, keys, endpointID, profile, func(b *profileDuplexTestBackend) {
+		b.missingChannelStatus = http.StatusForbidden
+		b.downlinkHold = downlinkHold
+	})
+	defer nodeA.Close()
+	defer close(downlinkHold)
+
+	urlA, err := url.Parse(nodeA.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyA := httputil.NewSingleHostReverseProxy(urlA)
+	proxyA.FlushInterval = -1
+
+	var seq0Hits atomic.Int32
+	lb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, readErr := io.ReadAll(r.Body)
+		if readErr != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if len(body) >= duplexUplinkHeaderSize && body[0] == keys.Magic[0] && body[1] == keys.Magic[1] && body[2] == 0x3F && body[3] == 0x40 {
+			seq := binary.BigEndian.Uint64(body[duplexChannelTokenSize:duplexUplinkHeaderSize])
+			if seq == 0 {
+				hit := seq0Hits.Add(1)
+				switch {
+				case hit == 3:
+					w.WriteHeader(http.StatusBadGateway)
+					return
+				case hit <= 1+minLBDuplexUplinkBurst:
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+			}
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.ContentLength = int64(len(body))
+		proxyA.ServeHTTP(w, r)
+	}))
+	defer lb.Close()
+
+	c, err := NewHTTPDuplexCarrier(EndpointConfig{
+		Endpoint:       lb.URL,
+		TrafficProfile: &profile,
+		Keys:           keys,
+		EndpointID:     endpointID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialed, err := c.Dial(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dialed.Transport.Close()
+
+	sess, err := mux.NewSession(dialed.Transport, mux.Config{Role: mux.RoleClient, Codec: dialed.Codec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	st, err := sess.OpenStream(ctx, "test.echo", nil)
+	if err != nil {
+		t.Fatalf("OpenStream: %v", err)
+	}
+	if _, err := st.Write([]byte("mixed-burst-ok")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := st.CloseWrite(); err != nil {
+		t.Fatalf("CloseWrite: %v", err)
+	}
+	got, err := io.ReadAll(st)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if string(got) != "duplex-echo:mixed-burst-ok" {
+		t.Fatalf("echo = %q, want %q", got, "duplex-echo:mixed-burst-ok")
 	}
 }

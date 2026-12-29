@@ -39,6 +39,7 @@ import { useI18n } from '@/lib/i18n';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
 import {
   estimateEtaSeconds,
+  formatChunkRange,
   formatChunkSize,
   formatEta,
   formatTransferDuration,
@@ -133,11 +134,15 @@ export const TransferTaskRow: React.FC<TransferTaskRowProps> = ({
           <Badge
             key="completed"
             variant="outline"
-            className="border-status-ok/40 bg-status-ok/10 text-status-ok"
+            className={
+              task.error_code === 'skipped'
+                ? 'border-status-warn/40 bg-status-warn/10 text-status-warn'
+                : 'border-status-ok/40 bg-status-ok/10 text-status-ok'
+            }
             data-testid={`xfer-status-${task.id}`}
           >
             <HugeiconsIcon icon={CheckmarkCircle02Icon} strokeWidth={2} data-icon="inline-start" />
-            {t('xfer.status_completed')}
+            {task.error_code === 'skipped' ? t('xfer.status_skipped') : t('xfer.status_completed')}
           </Badge>
         );
       case 'failed':
@@ -285,7 +290,9 @@ export const TransferTaskRow: React.FC<TransferTaskRowProps> = ({
                 className="h-5 shrink-0 px-2 font-mono text-2xs whitespace-nowrap tabular-nums"
                 data-testid={`xfer-chunk-${task.id}`}
               >
-                {formatChunkSize(task.chunk_size)}
+                {task.random_chunk_size && task.min_chunk_size && task.max_chunk_size
+                  ? formatChunkRange(task.min_chunk_size, task.max_chunk_size)
+                  : formatChunkSize(task.chunk_size)}
               </Badge>
               <Badge
                 variant="outline"

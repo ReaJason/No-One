@@ -6,6 +6,7 @@ import { cn } from 'cn';
 import { TransferSettingsFields } from '@/components/file-manager/TransferSettingsFields';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { pushToast } from '@/components/ui/toast';
 import type { SiteTransfersController } from '@/hooks/useSiteTransfers';
 import { useI18n } from '@/lib/i18n';
@@ -19,6 +20,9 @@ interface TransferSettingsPanelProps {
   onChangeSettings: SiteTransfersController['updateSettings'];
   onResetSettings: SiteTransfersController['resetSettings'];
   activeCarrier?: string;
+  siteScopeEnabled?: boolean;
+  onToggleSiteScope?: (enabled: boolean) => void;
+  payloadSplitBytes?: number;
 }
 
 export const TransferSettingsPanel: React.FC<TransferSettingsPanelProps> = ({
@@ -30,6 +34,9 @@ export const TransferSettingsPanel: React.FC<TransferSettingsPanelProps> = ({
   onChangeSettings,
   onResetSettings,
   activeCarrier,
+  siteScopeEnabled = false,
+  onToggleSiteScope,
+  payloadSplitBytes = 0,
 }) => {
   const { t } = useI18n();
 
@@ -85,13 +92,18 @@ export const TransferSettingsPanel: React.FC<TransferSettingsPanelProps> = ({
       </div>
       {expanded && (
         <div id="xfer-settings-body" className="border-t p-3">
-          <TransferSettingsFields
-            settings={settings}
-            onChange={onChangeSettings}
-            compact
-            idPrefix="xfer-page"
-            activeCarrier={activeCarrier}
-          />
+          <ScrollArea className="max-h-56" viewportClassName="pr-4">
+            <TransferSettingsFields
+              settings={settings}
+              onChange={onChangeSettings}
+              compact
+              idPrefix="xfer-page"
+              activeCarrier={activeCarrier}
+              siteScopeEnabled={siteScopeEnabled}
+              onToggleSiteScope={onToggleSiteScope}
+              payloadSplitBytes={payloadSplitBytes}
+            />
+          </ScrollArea>
         </div>
       )}
     </section>

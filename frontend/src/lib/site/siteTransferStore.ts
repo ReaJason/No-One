@@ -4,13 +4,16 @@ import {
   DEFAULT_TRANSFER_SETTINGS,
   loadTransferSettings,
   normalizeTransferSettings,
+  resolveEffectiveSiteTransferSettings,
   saveTransferSettings,
+  toSiteTransferPreferences,
 } from '../transferSettings.ts';
 import type {
   FileTransferListResponse,
   FileTransferSettings,
   FileTransferSummary,
   FileTransferTask,
+  SiteTransferPreferences,
 } from '../../types.ts';
 
 export const FILES_TAB_POLL_INTERVAL_MS = 400;
@@ -36,6 +39,9 @@ export interface SiteTransferState {
   loadError: AppError | null;
   retrying: boolean;
   settings: FileTransferSettings;
+  globalSettings: FileTransferSettings;
+  siteOverrideEnabled: boolean;
+  payloadSplitBytes: number;
   lastUploadCompletion: { dir: string; nonce: number } | null;
 }
 
@@ -55,6 +61,9 @@ export const EMPTY_TRANSFER_STATE: SiteTransferState = {
   loadError: null,
   retrying: false,
   settings: DEFAULT_TRANSFER_SETTINGS,
+  globalSettings: DEFAULT_TRANSFER_SETTINGS,
+  siteOverrideEnabled: false,
+  payloadSplitBytes: 0,
   lastUploadCompletion: null,
 };
 
@@ -107,7 +116,15 @@ export function areTransferTasksEqual(a: FileTransferTask, b: FileTransferTask):
     a.save_as === b.save_as &&
     a.create_parents === b.create_parents &&
     a.overwrite === b.overwrite &&
+    a.conflict_policy === b.conflict_policy &&
     a.chunk_size === b.chunk_size &&
+    a.random_chunk_size === b.random_chunk_size &&
+    a.min_chunk_size === b.min_chunk_size &&
+    a.max_chunk_size === b.max_chunk_size &&
+    a.effective_chunk_size === b.effective_chunk_size &&
+    a.effective_split_cap_bytes === b.effective_split_cap_bytes &&
+    a.node_affinity_mismatches === b.node_affinity_mismatches &&
+    (a.chunk_events?.length ?? 0) === (b.chunk_events?.length ?? 0) &&
     a.chunk_max_retries === b.chunk_max_retries &&
     a.checksum_algorithm === b.checksum_algorithm &&
     a.verify_checksum === b.verify_checksum &&
@@ -171,11 +188,35 @@ export function areTransferSettingsEqual(
   if (a === b) return true;
   return (
     a.chunkSizeKiB === b.chunkSizeKiB &&
+    a.randomChunkSize === b.randomChunkSize &&
+    a.minChunkSizeKiB === b.minChunkSizeKiB &&
+    a.maxChunkSizeKiB === b.maxChunkSizeKiB &&
+    a.delayEnabled === b.delayEnabled &&
+    a.minDelayMs === b.minDelayMs &&
+    a.maxDelayMs === b.maxDelayMs &&
+    a.transportMode === b.transportMode &&
+    a.maxRateKiBps === b.maxRateKiBps &&
+    a.maxConcurrentTransfers === b.maxConcurrentTransfers &&
     a.chunkMaxRetries === b.chunkMaxRetries &&
+    a.chunkTimeoutSec === b.chunkTimeoutSec &&
+    a.retryBackoffBaseMs === b.retryBackoffBaseMs &&
+    a.retryBackoffMaxMs === b.retryBackoffMaxMs &&
+    a.retryBackoffJitter === b.retryBackoffJitter &&
+    a.adaptiveChunkDowngrade === b.adaptiveChunkDowngrade &&
     a.verifyChecksum === b.verifyChecksum &&
     a.checksumAlgorithm === b.checksumAlgorithm &&
+    a.verifyPerChunk === b.verifyPerChunk &&
+    a.separateHashThresholdMiB === b.separateHashThresholdMiB &&
+    a.pinUploadEndpoint === b.pinUploadEndpoint &&
+    a.nodeAffinityRetries === b.nodeAffinityRetries &&
+    a.remoteStagingMode === b.remoteStagingMode &&
+    a.remoteTempDir === b.remoteTempDir &&
+    a.directTransferThresholdKiB === b.directTransferThresholdKiB &&
     a.createParents === b.createParents &&
-    a.autoSaveBrowserDownloads === b.autoSaveBrowserDownloads
+    a.autoSaveBrowserDownloads === b.autoSaveBrowserDownloads &&
+    a.conflictPolicy === b.conflictPolicy &&
+    a.persistPartOnRestart === b.persistPartOnRestart &&
+    a.preserveMtime === b.preserveMtime
   );
 }
 
@@ -278,6 +319,9 @@ export class SiteTransferStore {
   private readonly clearTimerFn: (id: TransferTimerHandle) => void;
   private readonly classifyErrorFn: (err: unknown, locale: LocaleMode) => AppError;
   private visibilityListenerAttached = false;
+  private globalSettings: FileTransferSettings;
+  private siteTransferPrefs: SiteTransferPreferences | null = null;
+  private onPersistSiteTransferPrefs?: (patch: SiteTransferPreferences) => void;
 
   constructor(options: SiteTransferStoreOptions) {
     this.listFileTransfers = options.listFileTransfers;
@@ -293,9 +337,12 @@ export class SiteTransferStore {
     this.clearTimerFn = options.clearTimer ?? ((id) => globalThis.clearTimeout(id));
     this.classifyErrorFn = options.classifyErrorFn ?? classifyError;
 
+    const initialGlobal = options.initialSettings ?? loadTransferSettings();
+    this.globalSettings = initialGlobal;
     this.state = {
       ...EMPTY_TRANSFER_STATE,
-      settings: options.initialSettings ?? loadTransferSettings(),
+      settings: initialGlobal,
+      globalSettings: initialGlobal,
     };
 
     this.attachVisibilityListener();
@@ -521,26 +568,113 @@ export class SiteTransferStore {
     this.patchState({ lastUploadCompletion: val });
   }
 
+  syncSitePreferences(
+    siteTransferPrefs: SiteTransferPreferences | null | undefined,
+    payloadSplitBytes: number,
+    onPersist?: (patch: SiteTransferPreferences) => void
+  ): void {
+    this.siteTransferPrefs = siteTransferPrefs ?? null;
+    this.onPersistSiteTransferPrefs = onPersist;
+    const enabled = Boolean(this.siteTransferPrefs?.enabled);
+    const effective = resolveEffectiveSiteTransferSettings(
+      this.globalSettings,
+      this.siteTransferPrefs
+    );
+    const splitBytes =
+      Number.isFinite(payloadSplitBytes) && payloadSplitBytes > 0 ? payloadSplitBytes : 0;
+    const patch: Partial<SiteTransferState> = {};
+    if (!areTransferSettingsEqual(this.state.settings, effective)) {
+      patch.settings = effective;
+    }
+    if (this.state.siteOverrideEnabled !== enabled) {
+      patch.siteOverrideEnabled = enabled;
+    }
+    if (this.state.payloadSplitBytes !== splitBytes) {
+      patch.payloadSplitBytes = splitBytes;
+    }
+    if (Object.keys(patch).length > 0) {
+      this.patchState(patch);
+    }
+  }
+
+  setSiteOverrideEnabled(enabled: boolean): void {
+    if (!this.onPersistSiteTransferPrefs) return;
+    if (enabled) {
+      const nextPrefs = toSiteTransferPreferences(this.state.settings, true);
+      this.siteTransferPrefs = nextPrefs;
+      const effective = resolveEffectiveSiteTransferSettings(this.globalSettings, nextPrefs);
+      this.patchState({
+        siteOverrideEnabled: true,
+        ...(areTransferSettingsEqual(this.state.settings, effective)
+          ? {}
+          : { settings: effective }),
+      });
+      this.onPersistSiteTransferPrefs(nextPrefs);
+      return;
+    }
+    const nextPrefs: SiteTransferPreferences = {
+      ...this.siteTransferPrefs,
+      enabled: false,
+    };
+    this.siteTransferPrefs = nextPrefs;
+    const effective = this.globalSettings;
+    this.patchState({
+      siteOverrideEnabled: false,
+      ...(areTransferSettingsEqual(this.state.settings, effective) ? {} : { settings: effective }),
+    });
+    this.onPersistSiteTransferPrefs({ enabled: false });
+  }
+
   updateSettings(patch: Partial<FileTransferSettings>): void {
-    const next = normalizeTransferSettings({ ...this.state.settings, ...patch });
+    if (this.state.siteOverrideEnabled && this.onPersistSiteTransferPrefs) {
+      const next = normalizeTransferSettings({ ...this.state.settings, ...patch });
+      const nextPrefs = toSiteTransferPreferences(next, true);
+      this.siteTransferPrefs = nextPrefs;
+      if (!areTransferSettingsEqual(this.state.settings, next)) {
+        this.patchState({ settings: next, siteOverrideEnabled: true });
+      }
+      this.onPersistSiteTransferPrefs(nextPrefs);
+      return;
+    }
+    const next = normalizeTransferSettings({ ...this.globalSettings, ...patch });
+    this.globalSettings = next;
     saveTransferSettings(next);
     if (!areTransferSettingsEqual(this.state.settings, next)) {
-      this.patchState({ settings: next });
+      this.patchState({ settings: next, globalSettings: next });
     }
   }
 
   resetSettings(): void {
     const next = { ...DEFAULT_TRANSFER_SETTINGS };
+    if (this.state.siteOverrideEnabled && this.onPersistSiteTransferPrefs) {
+      const nextPrefs = toSiteTransferPreferences(next, true);
+      this.siteTransferPrefs = nextPrefs;
+      if (!areTransferSettingsEqual(this.state.settings, next)) {
+        this.patchState({ settings: next, siteOverrideEnabled: true });
+      }
+      this.onPersistSiteTransferPrefs(nextPrefs);
+      return;
+    }
+    this.globalSettings = next;
     saveTransferSettings(next);
     if (!areTransferSettingsEqual(this.state.settings, next)) {
-      this.patchState({ settings: next });
+      this.patchState({ settings: next, globalSettings: next });
     }
   }
 
   reloadSettingsFromStorage(): void {
-    const next = loadTransferSettings();
-    if (!areTransferSettingsEqual(this.state.settings, next)) {
-      this.patchState({ settings: next });
+    const nextGlobal = loadTransferSettings();
+    this.globalSettings = nextGlobal;
+    const effective = resolveEffectiveSiteTransferSettings(nextGlobal, this.siteTransferPrefs);
+    const patch: Partial<SiteTransferState> = {};
+    if (!areTransferSettingsEqual(this.state.globalSettings, nextGlobal)) {
+      patch.globalSettings = nextGlobal;
+    }
+    if (!areTransferSettingsEqual(this.state.settings, effective)) {
+      patch.settings = effective;
+    }
+    if (Object.keys(patch).length > 0) {
+      this.patchState(patch);
     }
   }
 

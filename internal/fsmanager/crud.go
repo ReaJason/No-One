@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"noone/internal/comm/carrier"
 	"noone/internal/comm/session"
 )
 
@@ -213,24 +214,34 @@ func (c *Client) WriteContext(ctx context.Context, req WriteRequest) (*WriteResp
 }
 
 func (c *Client) AbortUploadContext(ctx context.Context, uploadID string, allowedRoots []string) error {
+	return c.AbortUploadWithOptionsContext(ctx, uploadID, "", TransferOptions{}, allowedRoots)
+}
+
+func (c *Client) AbortUploadWithOptionsContext(ctx context.Context, uploadID, remotePath string, opts TransferOptions, allowedRoots []string) error {
 	if strings.TrimSpace(uploadID) == "" {
 		return nil
 	}
-	_, err := c.execContext(ctx, map[string]any{
+	abortCtx := carrier.WithRequestClass(ctx, carrier.RequestClassUpload)
+	if opts.EffectivePinUploadEndpoint() {
+		abortCtx = carrier.WithRouteAffinityKey(abortCtx, uploadID)
+	}
+	args := map[string]any{
 		"action":    []byte("upload"),
 		"upload_id": []byte(uploadID),
 		"abort":     []byte("1"),
-	}, allowedRoots)
+	}
+	applyRemoteStagingArgs(args, remotePath, opts)
+	_, err := c.execContext(abortCtx, args, allowedRoots)
 	return err
 }
 
-func (c *Client) abortUploadBestEffort(uploadID string, allowedRoots []string) {
+func (c *Client) abortUploadBestEffortWithOptions(uploadID, remotePath string, opts TransferOptions, allowedRoots []string) {
 	if strings.TrimSpace(uploadID) == "" {
 		return
 	}
 	abortCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_ = c.AbortUploadContext(abortCtx, uploadID, allowedRoots)
+	_ = c.AbortUploadWithOptionsContext(abortCtx, uploadID, remotePath, opts, allowedRoots)
 }
 
 func (c *Client) HashFileContext(ctx context.Context, remotePath string, algo ChecksumAlgorithm, allowedRoots []string) (*HashResponse, error) {

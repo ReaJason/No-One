@@ -85,6 +85,10 @@ func (a *serviceHostAdapter) UploadPayloadSplitBytes(ctx context.Context, siteID
 	return a.svc.uploadPayloadSplitBytes(ctx, siteID)
 }
 
+func (a *serviceHostAdapter) HasUploadURLPool(ctx context.Context, siteID string) bool {
+	return len(a.svc.siteConnectionPreferences(ctx, siteID).UploadURLs) > 0
+}
+
 func (a *serviceHostAdapter) ActiveTransportForSite(siteID string) string {
 	return a.svc.ActiveTransportForSite(siteID)
 }

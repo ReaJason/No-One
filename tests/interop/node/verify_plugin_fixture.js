@@ -113,6 +113,295 @@ if (process.platform !== 'win32') {
   assert.strictEqual(fs.readFileSync(victim, 'utf8'), 'node-untouched');
   assert.strictEqual(fs.lstatSync(dstLink).isSymbolicLink(), false);
 }
+
+function verifyFsTransferV14(pluginVer, tag) {
+  const expectedNodeId = crypto.createHash('md5').update((os.hostname() || '') + '|' + os.tmpdir(), 'utf8').digest('hex').slice(0, 16);
+  const wrongNodeId = expectedNodeId === '0000000000000000' ? '1111111111111111' : '0000000000000000';
+  const execFs = (a) => request({ op: 'plugin_exec', plugin_id: 'fs.manager', plugin_ver: pluginVer, args: a }).data;
+
+  // node_id & expected_node_id (node_mismatch before touching disk)
+  const mismatchTarget = path.join(temp, `${tag}_mismatch.bin`);
+  const mismatchRes = execFs({
+    action: 'upload',
+    upload_id: `${tag}-mismatch`,
+    path: mismatchTarget,
+    offset: 0,
+    is_last: '1',
+    chunk: Buffer.from('should-not-write'),
+    expected_node_id: wrongNodeId,
+    allowed_roots: temp,
+  });
+  assert.strictEqual(mismatchRes.ok, '0');
+  assert.strictEqual(mismatchRes.error_code, 'node_mismatch');
+  assert.strictEqual(fs.existsSync(mismatchTarget), false);
+
+  // Unknown staging_mode rejected
+  const badModeRes = execFs({
+    action: 'upload',
+    upload_id: `${tag}-badmode`,
+    path: mismatchTarget,
+    staging_mode: 'bogus_mode',
+    probe: '1',
+    allowed_roots: temp,
+  });
+  assert.strictEqual(badModeRes.ok, '0');
+  assert.strictEqual(badModeRes.error_code, 'invalid_argument');
+
+  // staging_mode=target_dir + chunk_len/chunk_md5 + mtime + probe
+  const tdDir = path.join(temp, `${tag}_target_dir`, 'nested');
+  const tdDst = path.join(tdDir, 'uploaded.bin');
+  const tdUploadId = `${tag}-td-1`;
+  const tdProbeMissing = execFs({
+    action: 'upload',
+    upload_id: tdUploadId,
+    path: tdDst,
+    staging_mode: 'target_dir',
+    probe: '1',
+    allowed_roots: temp,
+  });
+  assert.strictEqual(tdProbeMissing.ok, '1');
+  assert.strictEqual(tdProbeMissing.exists, '0');
+  assert.strictEqual(tdProbeMissing.received_bytes, '0');
+  assert.strictEqual(tdProbeMissing.node_id, expectedNodeId);
+
+  const part1 = Buffer.from('hello-v14-');
+  const part2 = Buffer.from('transfer-world!');
+  const fullBuf = Buffer.concat([part1, part2]);
+  const fullSha = crypto.createHash('sha256').update(fullBuf).digest('hex');
+  const part1Md5 = crypto.createHash('md5').update(part1).digest('hex');
+  const part2Md5 = crypto.createHash('md5').update(part2).digest('hex');
+
+  const tdChunk1 = execFs({
+    action: 'upload',
+    upload_id: tdUploadId,
+    path: tdDst,
+    staging_mode: 'target_dir',
+    create_parents: '1',
+    offset: 0,
+    is_last: '0',
+    chunk: part1,
+    chunk_len: String(part1.length),
+    chunk_md5: part1Md5,
+    expected_node_id: expectedNodeId,
+    allowed_roots: temp,
+  });
+  assert.strictEqual(tdChunk1.ok, '1', tdChunk1.error_message);
+  assert.strictEqual(tdChunk1.finished, '0');
+  assert.strictEqual(tdChunk1.received_bytes, String(part1.length));
+  assert.strictEqual(tdChunk1.node_id, expectedNodeId);
+  const tdPartPath = path.join(tdDir, `.upl-${tdUploadId}.part`);
+  assert.strictEqual(fs.existsSync(tdPartPath), true);
+
+  const tdProbeMid = execFs({
+    action: 'upload',
+    upload_id: tdUploadId,
+    path: tdDst,
+    staging_mode: 'target_dir',
+    probe: '1',
+    expected_node_id: expectedNodeId,
+    allowed_roots: temp,
+  });
+  assert.strictEqual(tdProbeMid.ok, '1');
+  assert.strictEqual(tdProbeMid.exists, '1');
+  assert.strictEqual(tdProbeMid.received_bytes, String(part1.length));
+  assert.strictEqual(tdProbeMid.node_id, expectedNodeId);
+
+  // Corrupted chunk_md5 & chunk_len rejected before writing to disk
+  const badMd5Res = execFs({
+    action: 'upload',
+    upload_id: tdUploadId,
+    path: tdDst,
+    staging_mode: 'target_dir',
+    offset: part1.length,
+    is_last: '1',
+    chunk: part2,
+    chunk_md5: '00000000000000000000000000000000',
+    expected_node_id: expectedNodeId,
+    allowed_roots: temp,
+  });
+  assert.strictEqual(badMd5Res.ok, '0');
+  assert.strictEqual(badMd5Res.error_code, 'chunk_corrupted');
+  assert.strictEqual(fs.statSync(tdPartPath).size, part1.length);
+
+  const badLenRes = execFs({
+    action: 'upload',
+    upload_id: tdUploadId,
+    path: tdDst,
+    staging_mode: 'target_dir',
+    offset: part1.length,
+    is_last: '1',
+    chunk: part2,
+    chunk_len: String(part2.length + 1),
+    expected_node_id: expectedNodeId,
+    allowed_roots: temp,
+  });
+  assert.strictEqual(badLenRes.ok, '0');
+  assert.strictEqual(badLenRes.error_code, 'chunk_corrupted');
+  assert.strictEqual(fs.statSync(tdPartPath).size, part1.length);
+
+  const wantMtime = 1700000000;
+  const tdChunk2 = execFs({
+    action: 'upload',
+    upload_id: tdUploadId,
+    path: tdDst,
+    staging_mode: 'target_dir',
+    offset: part1.length,
+    is_last: '1',
+    chunk: part2,
+    chunk_len: String(part2.length),
+    chunk_md5: part2Md5,
+    expected_sha256: fullSha,
+    expected_node_id: expectedNodeId,
+    mtime: String(wantMtime),
+    allowed_roots: temp,
+  });
+  assert.strictEqual(tdChunk2.ok, '1', tdChunk2.error_message);
+  assert.strictEqual(tdChunk2.finished, '1');
+  assert.strictEqual(tdChunk2.node_id, expectedNodeId);
+  assert.strictEqual(tdChunk2.sha256, fullSha);
+  assert.strictEqual(tdChunk2.mtime, String(wantMtime));
+  assert.strictEqual(fs.existsSync(tdPartPath), false);
+  assert.deepStrictEqual(fs.readFileSync(tdDst), fullBuf);
+  assert.strictEqual(Math.floor(fs.statSync(tdDst).mtimeMs / 1000), wantMtime);
+
+  // staging_mode=custom_dir traversal + allowed_roots + round-trip
+  const cdTravRes = execFs({
+    action: 'upload',
+    upload_id: `${tag}-cd-trav`,
+    path: path.join(temp, `${tag}_cd.bin`),
+    staging_mode: 'custom_dir',
+    staging_dir: path.join(temp, '..', 'escape'),
+    probe: '1',
+    allowed_roots: temp,
+  });
+  assert.strictEqual(cdTravRes.ok, '0');
+  const cdOutsideRes = execFs({
+    action: 'upload',
+    upload_id: `${tag}-cd-out`,
+    path: path.join(temp, `${tag}_cd.bin`),
+    staging_mode: 'custom_dir',
+    staging_dir: outsideRoot,
+    probe: '1',
+    allowed_roots: temp,
+  });
+  assert.strictEqual(cdOutsideRes.ok, '0');
+  assert.strictEqual(cdOutsideRes.error_code, 'permission_denied');
+  const customDir = path.join(temp, `${tag}_staging`);
+  const cdDst = path.join(temp, `${tag}_cd_ok.bin`);
+  const cdCommit = execFs({
+    action: 'upload',
+    upload_id: `${tag}-cd-ok`,
+    path: cdDst,
+    staging_mode: 'custom_dir',
+    staging_dir: customDir,
+    create_parents: '1',
+    offset: 0,
+    is_last: '1',
+    chunk: fullBuf,
+    expected_sha256: fullSha,
+    allowed_roots: temp,
+  });
+  assert.strictEqual(cdCommit.ok, '1', cdCommit.error_message);
+  assert.strictEqual(cdCommit.node_id, expectedNodeId);
+  assert.deepStrictEqual(fs.readFileSync(cdDst), fullBuf);
+
+  // staging_mode=in_place probe, multi-chunk commit, and abort_unlink
+  const ipDst = path.join(temp, `${tag}_inplace.bin`);
+  const ipC1 = execFs({
+    action: 'upload',
+    upload_id: `${tag}-ip-1`,
+    path: ipDst,
+    staging_mode: 'in_place',
+    offset: 0,
+    is_last: '0',
+    chunk: part1,
+    allowed_roots: temp,
+  });
+  assert.strictEqual(ipC1.ok, '1', ipC1.error_message);
+  assert.strictEqual(ipC1.node_id, expectedNodeId);
+  assert.strictEqual(fs.existsSync(ipDst), true);
+  const ipProbe = execFs({
+    action: 'upload',
+    upload_id: `${tag}-ip-1`,
+    path: ipDst,
+    staging_mode: 'in_place',
+    probe: '1',
+    allowed_roots: temp,
+  });
+  assert.strictEqual(ipProbe.ok, '1');
+  assert.strictEqual(ipProbe.exists, '1');
+  assert.strictEqual(ipProbe.received_bytes, String(part1.length));
+  assert.strictEqual(ipProbe.node_id, expectedNodeId);
+  const ipC2 = execFs({
+    action: 'upload',
+    upload_id: `${tag}-ip-1`,
+    path: ipDst,
+    staging_mode: 'in_place',
+    offset: part1.length,
+    is_last: '1',
+    chunk: part2,
+    expected_sha256: fullSha,
+    mtime: String(wantMtime),
+    allowed_roots: temp,
+  });
+  assert.strictEqual(ipC2.ok, '1', ipC2.error_message);
+  assert.strictEqual(ipC2.node_id, expectedNodeId);
+  assert.strictEqual(ipC2.mtime, String(wantMtime));
+  assert.deepStrictEqual(fs.readFileSync(ipDst), fullBuf);
+
+  const ipAbortDst = path.join(temp, `${tag}_inplace_abort.bin`);
+  assert.strictEqual(execFs({
+    action: 'upload',
+    upload_id: `${tag}-ip-abort`,
+    path: ipAbortDst,
+    staging_mode: 'in_place',
+    offset: 0,
+    is_last: '0',
+    chunk: part1,
+    allowed_roots: temp,
+  }).ok, '1');
+  const ipAbortRes = execFs({
+    action: 'upload',
+    upload_id: `${tag}-ip-abort`,
+    path: ipAbortDst,
+    staging_mode: 'in_place',
+    abort: '1',
+    abort_unlink: '1',
+    allowed_roots: temp,
+  });
+  assert.strictEqual(ipAbortRes.ok, '1');
+  assert.strictEqual(ipAbortRes.aborted, '1');
+  assert.strictEqual(ipAbortRes.node_id, expectedNodeId);
+  assert.strictEqual(fs.existsSync(ipAbortDst), false);
+
+  // download with_chunk_md5 & chunk_len
+  const dlWithMd5 = execFs({
+    action: 'download',
+    path: tdDst,
+    offset: 0,
+    chunk_size: part1.length,
+    with_chunk_md5: '1',
+    allowed_roots: temp,
+  });
+  assert.strictEqual(dlWithMd5.ok, '1');
+  assert.strictEqual(dlWithMd5.chunk_len, String(part1.length));
+  assert.strictEqual(dlWithMd5.chunk_md5, part1Md5);
+  assert.deepStrictEqual(dlWithMd5.chunk, part1);
+
+  const dlNoMd5 = execFs({
+    action: 'download',
+    path: tdDst,
+    offset: part1.length,
+    chunk_size: part2.length,
+    allowed_roots: temp,
+  });
+  assert.strictEqual(dlNoMd5.ok, '1');
+  assert.strictEqual(dlNoMd5.chunk_len, String(part2.length));
+  assert.strictEqual(dlNoMd5.chunk_md5, undefined);
+  assert.deepStrictEqual(dlNoMd5.chunk, part2);
+}
+
+verifyFsTransferV14('2.0.0', 'std');
 assert.strictEqual(request({ op: 'plugin_list' }).plugins[0], 'fs.manager@2.0.0');
 const muxPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'connectors', 'node', 'mux', 'node_mux_ext.js'));
 const stage = request({ op: 'transport_stage', mux_payload: muxPayload, mux_sha256: crypto.createHash('sha256').update(muxPayload).digest() });
@@ -514,6 +803,7 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
       const fs20CopyRes = request({ op: 'plugin_exec', plugin_id: 'fs.manager', plugin_ver: '1.1.0', args: { action: 'copy', path: file, new_path: fs20CopyDst, overwrite: '0', allowed_roots: temp } });
       assert.strictEqual(fs20CopyRes.data.ok, '1');
       assert.strictEqual(fs.readFileSync(fs20CopyDst, 'utf8'), 'first\nsecond\n');
+      verifyFsTransferV14('1.1.0', 'node20');
 
       const cmd20 = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'cmd_exec', 'node', 'cmd_exec_node20_unix.js'));
       const cmd20Now = Math.floor(Date.now() / 1000);

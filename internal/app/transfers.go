@@ -10,6 +10,7 @@ type (
 	TransferDirection          = apptransfers.TransferDirection
 	TransferDestination        = apptransfers.TransferDestination
 	TransferStatus             = apptransfers.TransferStatus
+	ConflictPolicy             = apptransfers.ConflictPolicy
 	FileTransferTask           = apptransfers.FileTransferTask
 	FileTransferSummary        = apptransfers.FileTransferSummary
 	FileTransferListResponse   = apptransfers.FileTransferListResponse
@@ -32,7 +33,16 @@ const (
 	TransferStatusCompleted = apptransfers.TransferStatusCompleted
 	TransferStatusFailed    = apptransfers.TransferStatusFailed
 	TransferStatusCanceled  = apptransfers.TransferStatusCanceled
+
+	ConflictAsk       = apptransfers.ConflictAsk
+	ConflictOverwrite = apptransfers.ConflictOverwrite
+	ConflictSkip      = apptransfers.ConflictSkip
+	ConflictRename    = apptransfers.ConflictRename
 )
+
+func ParseConflictPolicy(raw string) (ConflictPolicy, error) {
+	return apptransfers.ParseConflictPolicy(raw)
+}
 
 func isTerminalTransferStatus(st TransferStatus) bool {
 	return apptransfers.IsTerminalTransferStatus(st)

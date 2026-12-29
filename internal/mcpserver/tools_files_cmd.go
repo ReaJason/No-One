@@ -209,7 +209,14 @@ func (s *Server) fileReadTools() []ToolSpec {
 					saveAs = fsmanager.RemoteBaseName(args.Path)
 				}
 				siteDownloadsDir := filepath.Join(s.app.DownloadsDir(), "mcp", filepath.Base(args.SiteID))
-				resp, err := s.app.FileDownloadToDir(ctx, actor, args.SiteID, args.Path, siteDownloadsDir, saveAs, fsmanager.DefaultChunkSize, roots)
+				opts := fsmanager.TransferOptions{
+					ChunkSize:         fsmanager.DefaultChunkSize,
+					ChunkMaxRetries:   fsmanager.DefaultChunkMaxRetries,
+					ChunkRetryBackoff: fsmanager.DefaultChunkRetryBackoff,
+					ChecksumAlgorithm: fsmanager.ChecksumSHA256,
+				}
+				s.app.ApplySiteTransferPreferencesToOptions(ctx, args.SiteID, &opts)
+				resp, err := s.app.FileDownloadToDirWithOptions(ctx, actor, args.SiteID, args.Path, siteDownloadsDir, saveAs, opts, roots)
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}
@@ -309,9 +316,12 @@ func (s *Server) fileWriteTools() []ToolSpec {
 				}
 				opts := fsmanager.TransferOptions{
 					ChunkSize:         fsmanager.DefaultChunkSize,
+					ChunkMaxRetries:   fsmanager.DefaultChunkMaxRetries,
+					ChunkRetryBackoff: fsmanager.DefaultChunkRetryBackoff,
 					ChecksumAlgorithm: fsmanager.ChecksumSHA256,
-					Overwrite:         &overwrite,
 				}
+				s.app.ApplySiteTransferPreferencesToOptions(ctx, args.SiteID, &opts)
+				opts.Overwrite = &overwrite
 				if hasLocal {
 					siteDownloadsDir := filepath.Join(s.app.DownloadsDir(), "mcp", filepath.Base(args.SiteID))
 					safeLocal, err := fsmanager.EnsureWithinLocalDir(siteDownloadsDir, args.LocalPath)

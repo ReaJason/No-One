@@ -1089,4 +1089,139 @@ test.describe('FileManager Workbench E2E', () => {
 
     expect(consoleErrors).toEqual([]);
   });
+
+  test('site transfer profile persistence, random chunks, jitter, per-chunk MD5, staging, rename conflict and chunk telemetry', async ({
+    page,
+  }) => {
+    const consoleErrors = attachConsoleErrorCollector(page);
+
+    await page.goto(`${baseURL}/sites/${createdSiteId}?tab=files&view=transfers`);
+    await expect(page.getByTestId('file-transfers-view')).toBeVisible({ timeout: 20_000 });
+
+    // 1. Enable site-specific transfer profile and configure Tier 1/2/3 options
+    await page.getByTestId('xfer-settings-toggle').click();
+    const prefSavedPromise = page.waitForResponse(
+      (res) =>
+        res.url().includes(`/api/sites/${createdSiteId}/preferences`) &&
+        res.request().method() === 'PUT' &&
+        res.ok()
+    );
+    await page.getByTestId('xfer-page-site-scope-switch').click();
+    await prefSavedPromise;
+    await expect(page.getByTestId('xfer-page-scope-badge')).toContainText('Site Profile');
+
+    await page.getByTestId('xfer-page-chunk-mode-random').click();
+    await page.getByTestId('xfer-page-min-chunk-input').fill('16');
+    await page.getByTestId('xfer-page-max-chunk-input').fill('48');
+
+    await page.getByTestId('xfer-page-delay-switch').click();
+    await page.getByTestId('xfer-page-min-delay-input').fill('10');
+    await page.getByTestId('xfer-page-max-delay-input').fill('25');
+
+    await page.getByTestId('xfer-page-transport-unary').click();
+    await page.getByTestId('xfer-page-conflict-rename').click();
+
+    await page.getByTestId('xfer-page-advanced-toggle').click();
+    await expect(page.getByTestId('xfer-page-advanced-body')).toBeVisible();
+    await page.getByTestId('xfer-page-staging-target').click();
+    await page.getByTestId('xfer-page-verify-per-chunk').click();
+    await page.getByTestId('xfer-page-preserve-mtime').click();
+    const lastPrefSaved = page.waitForResponse(
+      (res) =>
+        res.url().includes(`/api/sites/${createdSiteId}/preferences`) &&
+        res.request().method() === 'PUT' &&
+        res.ok()
+    );
+    await page.getByTestId('xfer-page-persist-restart').click();
+    await lastPrefSaved;
+
+    await expect(page.getByTestId('xfer-active-config-badge')).toContainText('16 KiB~48 KiB');
+    await expect(page.getByTestId('xfer-active-config-badge')).toContainText('Unary');
+
+    // 2. Reload and confirm SQLite-backed site transfer profile persists
+    await page.reload();
+    await expect(page.getByTestId('file-transfers-view')).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId('xfer-active-config-badge')).toContainText('16 KiB~48 KiB');
+    await page.getByTestId('xfer-settings-toggle').click();
+    await expect(page.getByTestId('xfer-page-site-scope-switch')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+    await expect(page.getByTestId('xfer-page-min-chunk-input')).toHaveValue('16');
+    await expect(page.getByTestId('xfer-page-max-chunk-input')).toHaveValue('48');
+    await assertVisibleBadgesUnclipped(page, 'transfers settings panel');
+    await page.getByTestId('xfer-settings-toggle').click();
+
+    // 3. Upload 80 KiB file with random chunks + jitter + per-chunk MD5 + target_dir staging
+    const payloadName = 'tier_enhanced_payload.bin';
+    const renamedName = 'tier_enhanced_payload_1.bin';
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-tier123-'));
+    const tmpFile = path.join(tmpDir, payloadName);
+    const payloadBuf = crypto.randomBytes(80 * 1024);
+    const payloadSha = crypto.createHash('sha256').update(payloadBuf).digest('hex');
+    fs.writeFileSync(tmpFile, payloadBuf);
+
+    try {
+      await page.getByTestId('xfer-new-upload-btn').click();
+      await expect(page.getByTestId('xfer-upload-modal')).toBeVisible();
+      await page.getByTestId('xfer-upload-dir-input').fill(sandboxDir);
+      await page.getByTestId('xfer-upload-file-input').setInputFiles(tmpFile);
+      await expect(page.getByTestId('xfer-upload-est-chunks')).toContainText('2');
+      await expect(page.getByTestId('xfer-upload-est-chunks')).toContainText('5');
+      await page.getByTestId('xfer-upload-submit-btn').click();
+      await expect(page.getByTestId('xfer-upload-modal')).toBeHidden({ timeout: 10_000 });
+
+      const firstRow = page.getByTestId(`xfer-row-${payloadName}`).first();
+      await expect(firstRow).toBeVisible({ timeout: 15_000 });
+      await expect(firstRow).toContainText('Completed', { timeout: 20_000 });
+      await expect(firstRow).toContainText('16 KiB~48 KiB');
+
+      const diskFirst = fs.readFileSync(path.join(sandboxDir, payloadName));
+      expect(crypto.createHash('sha256').update(diskFirst).digest('hex')).toBe(payloadSha);
+
+      // 4. Upload same file again under conflictPolicy=rename: auto-renames without conflict modal
+      await page.getByTestId('xfer-new-upload-btn').click();
+      await expect(page.getByTestId('xfer-upload-modal')).toBeVisible();
+      await page.getByTestId('xfer-upload-dir-input').fill(sandboxDir);
+      await page.getByTestId('xfer-upload-file-input').setInputFiles(tmpFile);
+      await page.getByTestId('xfer-upload-submit-btn').click();
+      await expect(page.getByTestId('xfer-upload-modal')).toBeHidden({ timeout: 10_000 });
+      await expect(page.getByTestId('xfer-overwrite-modal')).toHaveCount(0);
+
+      const renamedRow = page.getByTestId(`xfer-row-${renamedName}`).first();
+      await expect(renamedRow).toBeVisible({ timeout: 15_000 });
+      await expect(renamedRow).toContainText('Completed', { timeout: 20_000 });
+      const diskRenamed = fs.readFileSync(path.join(sandboxDir, renamedName));
+      expect(crypto.createHash('sha256').update(diskRenamed).digest('hex')).toBe(payloadSha);
+
+      // 5. Expand detail row and verify policy badges + chunk telemetry table
+      await firstRow.locator('[data-testid^="xfer-expand-"]').click();
+      const chunksTable = page.locator('[data-testid^="xfer-chunks-table-"]').first();
+      await expect(chunksTable).toBeVisible({ timeout: 10_000 });
+      const chunkRows = chunksTable.locator('tbody tr');
+      expect(await chunkRows.count()).toBeGreaterThanOrEqual(2);
+      await expect(chunksTable).toContainText('ok');
+
+      const policyTags = page.locator('[data-testid^="xfer-policy-tags-"]').first();
+      await expect(policyTags).toContainText('Per-Chunk MD5');
+      await expect(policyTags).toContainText('target_dir');
+      await expect(policyTags).toContainText('Preserve Mtime');
+      await assertVisibleBadgesUnclipped(page, 'transfers chunk telemetry detail');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // Restore site-scope toggle off so global default state remains clean
+    await page.getByTestId('xfer-settings-toggle').click();
+    const resetScope = page.waitForResponse(
+      (res) =>
+        res.url().includes(`/api/sites/${createdSiteId}/preferences`) &&
+        res.request().method() === 'PUT' &&
+        res.ok()
+    );
+    await page.getByTestId('xfer-page-site-scope-switch').click();
+    await resetScope;
+
+    expect(consoleErrors).toEqual([]);
+  });
 });

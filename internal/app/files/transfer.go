@@ -44,8 +44,7 @@ func (s *Service) uploadFileWithOptions(ctx context.Context, actor hostdeps.Acto
 	opts := spec.opts
 	connPrefs := s.host.SiteConnectionPreferences(ctx, siteID)
 	if connPrefs.PayloadSplitBytes > 0 {
-		opts.ChunkSize = connPrefs.PayloadSplitBytes
-		opts.ForceUnary = true
+		fsmanager.ApplyUploadPayloadSplitCap(&opts, connPrefs.PayloadSplitBytes)
 	} else if len(connPrefs.UploadURLs) > 0 {
 		opts.ForceUnary = true
 	}
@@ -85,7 +84,7 @@ func (s *Service) uploadFileWithOptions(ctx context.Context, actor hostdeps.Acto
 		return nil, err
 	}
 	defer cancel()
-	if err := s.host.ValidateTransferCarrierForSite(site, "upload", opts.ChunkSize); err != nil {
+	if err := s.host.ValidateTransferCarrierForSite(site, "upload", opts.EffectiveMaxChunkBytes()); err != nil {
 		s.host.LogActivityWithDetails(ctx, actor, "file.upload", site.ID, reqPath, "deny", s.host.ErrorCodeOf(err), &store.ActivityDetails{
 			Summary:    spec.summaryCarrier,
 			Params:     params,
@@ -195,6 +194,10 @@ func (s *Service) FileUploadLocalWithOptions(ctx context.Context, actor hostdeps
 }
 
 func (s *Service) FileDownloadToDir(ctx context.Context, actor hostdeps.Actor, siteID, remotePath, baseDir, localDest string, chunkSize int, allowedRoots []string) (*fsmanager.DownloadResponse, error) {
+	return s.FileDownloadToDirWithOptions(ctx, actor, siteID, remotePath, baseDir, localDest, defaultTransferOptions(chunkSize), allowedRoots)
+}
+
+func (s *Service) FileDownloadToDirWithOptions(ctx context.Context, actor hostdeps.Actor, siteID, remotePath, baseDir, localDest string, opts fsmanager.TransferOptions, allowedRoots []string) (*fsmanager.DownloadResponse, error) {
 	if err := os.MkdirAll(baseDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -211,7 +214,7 @@ func (s *Service) FileDownloadToDir(ctx context.Context, actor hostdeps.Actor, s
 		return nil, err
 	}
 	return s.DownloadToFile(ctx, actor, siteID, FileDownloadFileRequest{
-		RemotePath: remotePath, LocalDest: safeDest, Options: defaultTransferOptions(chunkSize), AllowedRoots: allowedRoots,
+		RemotePath: remotePath, LocalDest: safeDest, Options: opts, AllowedRoots: allowedRoots,
 	})
 }
 
@@ -275,7 +278,7 @@ func (s *Service) DownloadToFile(ctx context.Context, actor hostdeps.Actor, site
 		return nil, err
 	}
 	defer cancel()
-	if err := s.host.ValidateTransferCarrierForSite(site, "download", opts.ChunkSize); err != nil {
+	if err := s.host.ValidateTransferCarrierForSite(site, "download", opts.EffectiveMaxChunkBytes()); err != nil {
 		s.host.LogActivityWithDetails(ctx, actor, "file.download", site.ID, reqPath, "deny", s.host.ErrorCodeOf(err), &store.ActivityDetails{
 			Summary:    "File download exceeds traffic carrier limit",
 			Params:     params,

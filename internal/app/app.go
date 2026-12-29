@@ -34,6 +34,7 @@ import (
 	"noone/internal/comm/tunnel"
 	"noone/internal/dbmanager"
 	"noone/internal/diag"
+	"noone/internal/fsmanager"
 	"noone/internal/javagen"
 	"noone/internal/privilege"
 	"noone/internal/store"
@@ -734,10 +735,104 @@ func (s *Service) siteConnectionPreferences(ctx context.Context, siteID string) 
 	return *prefs.Connection
 }
 
-// uploadPayloadSplitBytes returns the configured upload chunk size, or 0 when
+// uploadPayloadSplitBytes returns the configured upload chunk size ceiling, or 0 when
 // uploads follow the transfer settings.
 func (s *Service) uploadPayloadSplitBytes(ctx context.Context, siteID string) int {
 	return s.siteConnectionPreferences(ctx, siteID).PayloadSplitBytes
+}
+
+func (s *Service) SiteTransferPreferences(ctx context.Context, siteID string) *store.SiteTransferPreferences {
+	prefs, err := s.store.GetSiteWorkspacePreferences(ctx, siteID)
+	if err != nil || prefs == nil || prefs.Files == nil || prefs.Files.Transfer == nil {
+		return nil
+	}
+	return prefs.Files.Transfer
+}
+
+func (s *Service) ApplySiteTransferPreferencesToOptions(ctx context.Context, siteID string, opts *fsmanager.TransferOptions) {
+	if opts == nil {
+		return
+	}
+	tr := s.SiteTransferPreferences(ctx, siteID)
+	if tr == nil || (tr.Enabled != nil && !*tr.Enabled) {
+		return
+	}
+	if tr.ChunkSizeKiB != nil && *tr.ChunkSizeKiB > 0 {
+		opts.ChunkSize = *tr.ChunkSizeKiB * 1024
+	}
+	if tr.RandomChunkSize != nil {
+		opts.RandomChunkSize = *tr.RandomChunkSize
+	}
+	if tr.MinChunkSizeKiB != nil && *tr.MinChunkSizeKiB > 0 {
+		opts.MinChunkSizeBytes = *tr.MinChunkSizeKiB * 1024
+	}
+	if tr.MaxChunkSizeKiB != nil && *tr.MaxChunkSizeKiB > 0 {
+		opts.MaxChunkSizeBytes = *tr.MaxChunkSizeKiB * 1024
+	}
+	if tr.DelayEnabled != nil {
+		opts.DelayEnabled = *tr.DelayEnabled
+	}
+	if tr.MinDelayMS != nil {
+		opts.MinDelayMS = *tr.MinDelayMS
+	}
+	if tr.MaxDelayMS != nil {
+		opts.MaxDelayMS = *tr.MaxDelayMS
+	}
+	if tr.TransportMode != nil {
+		opts.TransportMode = fsmanager.TransportMode(*tr.TransportMode)
+	}
+	if tr.MaxRateKiBps != nil {
+		opts.MaxRateKiBps = *tr.MaxRateKiBps
+	}
+	if tr.ChecksumAlgorithm != nil {
+		opts.ChecksumAlgorithm = fsmanager.ChecksumAlgorithm(*tr.ChecksumAlgorithm)
+	}
+	if tr.VerifyPerChunk != nil {
+		opts.VerifyPerChunk = *tr.VerifyPerChunk
+	}
+	if tr.SeparateHashThresholdMiB != nil && *tr.SeparateHashThresholdMiB > 0 {
+		opts.SeparateHashThresholdBytes = int64(*tr.SeparateHashThresholdMiB) << 20
+	}
+	if tr.ChunkMaxRetries != nil {
+		opts.ChunkMaxRetries = *tr.ChunkMaxRetries
+	}
+	if tr.ChunkTimeoutSec != nil && *tr.ChunkTimeoutSec > 0 {
+		opts.ChunkTimeoutMS = *tr.ChunkTimeoutSec * 1000
+	}
+	if tr.RetryBackoffBaseMS != nil && *tr.RetryBackoffBaseMS > 0 {
+		opts.ChunkRetryBackoff = time.Duration(*tr.RetryBackoffBaseMS) * time.Millisecond
+	}
+	if tr.RetryBackoffMaxMS != nil && *tr.RetryBackoffMaxMS > 0 {
+		opts.ChunkRetryMaxBackoff = time.Duration(*tr.RetryBackoffMaxMS) * time.Millisecond
+	}
+	if tr.RetryBackoffJitter != nil {
+		v := *tr.RetryBackoffJitter
+		opts.ChunkRetryJitter = &v
+	}
+	if tr.AdaptiveChunkDowngrade != nil {
+		v := *tr.AdaptiveChunkDowngrade
+		opts.AdaptiveChunkDowngrade = &v
+	}
+	if tr.PinUploadEndpoint != nil {
+		v := *tr.PinUploadEndpoint
+		opts.PinUploadEndpoint = &v
+	}
+	if tr.NodeAffinityRetries != nil {
+		v := *tr.NodeAffinityRetries
+		opts.NodeAffinityRetries = &v
+	}
+	if tr.RemoteStagingMode != nil {
+		opts.RemoteStagingMode = fsmanager.RemoteStagingMode(*tr.RemoteStagingMode)
+	}
+	if tr.RemoteTempDir != nil {
+		opts.RemoteTempDir = strings.TrimSpace(*tr.RemoteTempDir)
+	}
+	if tr.DirectTransferThresholdKiB != nil {
+		opts.DirectTransferThresholdBytes = *tr.DirectTransferThresholdKiB * 1024
+	}
+	if tr.PreserveMtime != nil {
+		opts.PreserveMtime = *tr.PreserveMtime
+	}
 }
 
 func (s *Service) acquireSiteSession(resolved *resolvedSiteContext, timeout time.Duration) (session.EndpointSession, error) {
@@ -929,6 +1024,11 @@ func Open(opts Options) (*Service, error) {
 	hostAdapter := &serviceHostAdapter{svc: svc}
 	svc.privileges = privilege.NewManager(&privilegeBackend{svc: svc}, st)
 	svc.transfers = apptransfers.NewManager(hostAdapter, opts.WorkspaceDir)
+	if siteConcurrencies, err := st.ListAllSiteTransferConcurrency(context.Background()); err == nil {
+		for siteID, limit := range siteConcurrencies {
+			svc.transfers.SetSiteMaxConcurrency(siteID, limit)
+		}
+	}
 	svc.filesSvc = appfiles.NewService(hostAdapter)
 	svc.dotNetExec = appdotnet.New(hostAdapter)
 	svc.javaExec = appjava.New(hostAdapter)

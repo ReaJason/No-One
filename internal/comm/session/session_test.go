@@ -425,8 +425,7 @@ func TestSessionManualUpgradeMuxUnaryReuseAndFallback(t *testing.T) {
 	var muxUnaryCalls atomic.Int32
 	var dropMux atomic.Bool
 	var channels sync.Map
-	var activeSrvMuxMu sync.Mutex
-	var activeSrvMux *mux.Session
+	srvMuxCh := make(chan *mux.Session, 8)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Upgrade") != "" {
@@ -451,9 +450,7 @@ func TestSessionManualUpgradeMuxUnaryReuseAndFallback(t *testing.T) {
 			if mErr != nil {
 				return
 			}
-			activeSrvMuxMu.Lock()
-			activeSrvMux = ms
-			activeSrvMuxMu.Unlock()
+			srvMuxCh <- ms
 			select {
 			case <-r.Context().Done():
 			case <-func() <-chan struct{} {
@@ -542,10 +539,10 @@ func TestSessionManualUpgradeMuxUnaryReuseAndFallback(t *testing.T) {
 	}
 
 	// 3. When underlying stream drops unexpectedly, CallAPI seamlessly falls back to UnaryHTTP.
-	activeSrvMuxMu.Lock()
-	srvMux := activeSrvMux
-	activeSrvMuxMu.Unlock()
-	if srvMux == nil {
+	var srvMux *mux.Session
+	select {
+	case srvMux = <-srvMuxCh:
+	case <-ctx.Done():
 		t.Fatal("expected server mux session")
 	}
 	_ = srvMux.Close()
@@ -1719,7 +1716,7 @@ func TestLimitedMuxCarrierRoutesOversizedRequestThroughUnaryChunkedFrame(t *test
 	profile := sessionLimitedHeaderProfile(t)
 
 	var channels sync.Map
-	var activeServerMux atomic.Pointer[mux.Session]
+	serverMuxReady := make(chan *mux.Session, 4)
 	var chunkMu sync.Mutex
 	chunkBuffers := make(map[[8]byte]map[uint16][]byte)
 	var chunkedFrames atomic.Int32
@@ -1753,7 +1750,7 @@ func TestLimitedMuxCarrierRoutesOversizedRequestThroughUnaryChunkedFrame(t *test
 		if sessionErr != nil {
 			return
 		}
-		activeServerMux.Store(serverMux)
+		serverMuxReady <- serverMux
 		go func() {
 			for {
 				stream, acceptErr := serverMux.AcceptStream(req.Context())
@@ -1920,7 +1917,12 @@ func TestLimitedMuxCarrierRoutesOversizedRequestThroughUnaryChunkedFrame(t *test
 	if err != nil || mode != handshake.TransportHTTPDuplex {
 		t.Fatalf("UpgradeTransport = %s, %v", mode, err)
 	}
-	if activeServerMux.Load() == nil {
+	select {
+	case srvMux := <-serverMuxReady:
+		if srvMux == nil {
+			t.Fatal("HTTPDuplex mux session was not established")
+		}
+	case <-ctx.Done():
 		t.Fatal("HTTPDuplex mux session was not established")
 	}
 	activeClientMux := sess.MuxSession()

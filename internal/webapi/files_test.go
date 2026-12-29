@@ -501,7 +501,7 @@ func TestFileCopyAndArchiveListExtractEndpointsIntegration(t *testing.T) {
 						"status":      "ok",
 						"runtime":     "java",
 						"plugin_id":   "fs.manager",
-						"plugin_ver":  "1.3.0",
+						"plugin_ver":  "1.4.0",
 						"duration_ms": int64(2),
 						"data": map[string]any{
 							"ok":            "0",
@@ -514,7 +514,7 @@ func TestFileCopyAndArchiveListExtractEndpointsIntegration(t *testing.T) {
 					"status":      "ok",
 					"runtime":     "java",
 					"plugin_id":   "fs.manager",
-					"plugin_ver":  "1.3.0",
+					"plugin_ver":  "1.4.0",
 					"duration_ms": int64(3),
 					"data": map[string]any{
 						"ok":            "1",

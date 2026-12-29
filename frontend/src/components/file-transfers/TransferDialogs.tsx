@@ -8,6 +8,7 @@ import {
   getParentRemotePath,
   getRemoteBaseName,
 } from '@/components/file-manager/pathUtils';
+import { TransferSettingsFields } from '@/components/file-manager/TransferSettingsFields';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
   AlertDialog,
@@ -34,15 +35,21 @@ import { Input } from '@/components/ui/input';
 import { RadioGroup, RadioOption } from '@/components/ui/radio-group';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
+import { Switch } from '@/components/ui/switch';
 import { pushToast } from '@/components/ui/toast';
 import type { UploadQueueItem } from '@/hooks/useSiteTransfers';
 import { useI18n } from '@/lib/i18n';
+import { estimateChunkCountRange } from '@/lib/transferSettings';
+import type { FileTransferSettings } from '@/types';
 
 import type { TransferDialogState, TransferUiAction } from './transferDialogReducer';
 
 interface TransferDialogsProps {
   dialog: TransferDialogState;
   dispatch: React.Dispatch<TransferUiAction>;
+  activeSettings: FileTransferSettings;
+  activeCarrier?: string;
+  payloadSplitBytes?: number;
   selectedFinishedCount: number;
   finishedCount: number;
   submittingUpload: boolean;
@@ -64,6 +71,9 @@ interface TransferDialogsProps {
 export const TransferDialogs: React.FC<TransferDialogsProps> = ({
   dialog,
   dispatch,
+  activeSettings,
+  activeCarrier,
+  payloadSplitBytes = 0,
   selectedFinishedCount,
   finishedCount,
   submittingUpload,
@@ -87,6 +97,14 @@ export const TransferDialogs: React.FC<TransferDialogsProps> = ({
   const deleteTarget = dialog.kind === 'delete-task' ? dialog.task : null;
   const uploadConflict = dialog.kind === 'upload-conflict' ? dialog.conflict : null;
   const conflictRemotePath = uploadConflict?.item.remotePath || '';
+  const uploadEffectiveSettings = uploadState?.overrideEnabled
+    ? uploadState.overrideSettings
+    : activeSettings;
+  const uploadTotalBytes = (uploadState?.files ?? []).reduce((sum, f) => sum + f.size, 0);
+  const uploadEst =
+    (uploadState?.files.length ?? 0) > 0
+      ? estimateChunkCountRange(uploadTotalBytes, uploadEffectiveSettings, payloadSplitBytes)
+      : null;
 
   return (
     <>
@@ -97,136 +115,193 @@ export const TransferDialogs: React.FC<TransferDialogsProps> = ({
           if (!open) dispatch({ type: 'CLOSE_DIALOG', expectedKind: 'upload' });
         }}
       >
-        <DialogContent className="sm:max-w-lg" data-testid="xfer-upload-modal">
+        <DialogContent className="sm:max-w-2xl" data-testid="xfer-upload-modal">
           <DialogHeader>
             <DialogTitle>{t('xfer.upload_dialog_title')}</DialogTitle>
           </DialogHeader>
           <form onSubmit={(e) => void onSubmitUpload(e)} className="flex flex-col gap-4">
-            <FieldGroup>
-              <Field>
-                <FieldLabel htmlFor="xfer-upload-dir-input">
-                  {t('xfer.upload_remote_dir')}
-                </FieldLabel>
-                <Input
-                  id="xfer-upload-dir-input"
-                  size="sm"
-                  className="font-mono"
-                  data-testid="xfer-upload-dir-input"
-                  value={uploadState?.targetDir ?? ''}
-                  onChange={(e) =>
-                    dispatch({ type: 'SET_UPLOAD_TARGET_DIR', value: e.target.value })
-                  }
-                  placeholder={t('xfer.upload_remote_dir_placeholder')}
-                  required
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="xfer-upload-file-input">
-                  {t('xfer.upload_pick_files')}
-                </FieldLabel>
-                <div className="flex items-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-testid="xfer-upload-pick-btn"
-                    onClick={() => dialogUploadInputRef.current?.click()}
-                  >
-                    <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} data-icon="inline-start" />
-                    {(uploadState?.files.length ?? 0) > 0
-                      ? t('xfer.add_more_files')
-                      : t('xfer.upload_pick_files')}
-                  </Button>
-                  <span className="text-xs text-muted-foreground">
-                    {(uploadState?.files.length ?? 0) > 0
-                      ? t('xfer.upload_selected_files', { count: uploadState?.files.length ?? 0 })
-                      : t('common.none')}
-                  </span>
-                  <input
-                    id="xfer-upload-file-input"
-                    ref={dialogUploadInputRef}
-                    type="file"
-                    multiple
-                    data-testid="xfer-upload-file-input"
-                    className="hidden"
-                    onChange={(e) => {
-                      const picked = Array.from(e.target.files || []);
-                      const valid: File[] = [];
-                      const rejected: string[] = [];
-                      for (const file of picked) {
-                        if (file.size > MAX_ASYNC_UPLOAD_BYTES) {
-                          rejected.push(file.name);
-                          continue;
-                        }
-                        valid.push(file);
-                      }
-                      dispatch({ type: 'MERGE_UPLOAD_FILES', valid, rejected });
-                      e.target.value = '';
-                    }}
-                  />
-                </div>
-                {(uploadState?.rejectedNames.length ?? 0) > 0 && (
-                  <Alert
-                    variant="destructive"
-                    className="mt-2"
-                    data-testid="xfer-upload-rejected-alert"
-                  >
-                    <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
-                    <AlertDescription>
-                      {t('fm.toast_upload_too_large', {
-                        name: (uploadState?.rejectedNames ?? []).join(', '),
-                      })}
-                    </AlertDescription>
-                  </Alert>
-                )}
-                {(uploadState?.files.length ?? 0) > 0 && (
-                  <ScrollArea className="mt-1 max-h-32" variant="menu">
-                    <div className="flex flex-wrap gap-1" data-testid="xfer-upload-file-list">
-                      {(uploadState?.files ?? []).map((f, idx) => (
-                        <Badge
-                          key={`${f.name}-${f.size}-${f.lastModified}-${idx}`}
-                          variant="secondary"
-                          className="max-w-full gap-1 pe-1 font-mono text-2xs"
-                          title={`${f.name} (${fmtSize(f.size, false)})`}
-                        >
-                          <span className="truncate">{f.name}</span>
-                          <span className="shrink-0">({fmtSize(f.size, false)})</span>
-                          <button
-                            type="button"
-                            aria-label={t('xfer.remove_file')}
-                            data-testid={`xfer-upload-remove-${idx}`}
-                            onClick={() => dispatch({ type: 'REMOVE_UPLOAD_FILE', index: idx })}
-                            className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-destructive focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                          >
-                            <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3" />
-                          </button>
-                        </Badge>
-                      ))}
-                    </div>
-                  </ScrollArea>
-                )}
-              </Field>
-              <Field>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="xfer-upload-overwrite-check"
-                    data-testid="xfer-upload-overwrite-check"
-                    checked={uploadState?.overwrite ?? false}
-                    onCheckedChange={(checked) =>
-                      dispatch({ type: 'SET_UPLOAD_OVERWRITE', value: checked })
-                    }
-                  />
-                  <FieldLabel htmlFor="xfer-upload-overwrite-check" className="font-normal">
-                    {t('xfer.upload_overwrite_label')}
+            <ScrollArea className="max-h-[68vh]" viewportClassName="pr-4">
+              <FieldGroup>
+                <Field>
+                  <FieldLabel htmlFor="xfer-upload-dir-input">
+                    {t('xfer.upload_remote_dir')}
                   </FieldLabel>
+                  <Input
+                    id="xfer-upload-dir-input"
+                    size="sm"
+                    className="font-mono"
+                    data-testid="xfer-upload-dir-input"
+                    value={uploadState?.targetDir ?? ''}
+                    onChange={(e) =>
+                      dispatch({ type: 'SET_UPLOAD_TARGET_DIR', value: e.target.value })
+                    }
+                    placeholder={t('xfer.upload_remote_dir_placeholder')}
+                    required
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="xfer-upload-file-input">
+                    {t('xfer.upload_pick_files')}
+                  </FieldLabel>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="xfer-upload-pick-btn"
+                      onClick={() => dialogUploadInputRef.current?.click()}
+                    >
+                      <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} data-icon="inline-start" />
+                      {(uploadState?.files.length ?? 0) > 0
+                        ? t('xfer.add_more_files')
+                        : t('xfer.upload_pick_files')}
+                    </Button>
+                    <span className="text-xs text-muted-foreground">
+                      {(uploadState?.files.length ?? 0) > 0
+                        ? t('xfer.upload_selected_files', { count: uploadState?.files.length ?? 0 })
+                        : t('common.none')}
+                    </span>
+                    <input
+                      id="xfer-upload-file-input"
+                      ref={dialogUploadInputRef}
+                      type="file"
+                      multiple
+                      data-testid="xfer-upload-file-input"
+                      className="hidden"
+                      onChange={(e) => {
+                        const picked = Array.from(e.target.files || []);
+                        const valid: File[] = [];
+                        const rejected: string[] = [];
+                        for (const file of picked) {
+                          if (file.size > MAX_ASYNC_UPLOAD_BYTES) {
+                            rejected.push(file.name);
+                            continue;
+                          }
+                          valid.push(file);
+                        }
+                        dispatch({ type: 'MERGE_UPLOAD_FILES', valid, rejected });
+                        e.target.value = '';
+                      }}
+                    />
+                  </div>
+                  {(uploadState?.rejectedNames.length ?? 0) > 0 && (
+                    <Alert
+                      variant="destructive"
+                      className="mt-2"
+                      data-testid="xfer-upload-rejected-alert"
+                    >
+                      <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
+                      <AlertDescription>
+                        {t('fm.toast_upload_too_large', {
+                          name: (uploadState?.rejectedNames ?? []).join(', '),
+                        })}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+                  {(uploadState?.files.length ?? 0) > 0 && (
+                    <ScrollArea className="mt-1 max-h-32" variant="menu">
+                      <div className="flex flex-wrap gap-1" data-testid="xfer-upload-file-list">
+                        {(uploadState?.files ?? []).map((f, idx) => (
+                          <Badge
+                            key={`${f.name}-${f.size}-${f.lastModified}-${idx}`}
+                            variant="secondary"
+                            className="max-w-full gap-1 pe-1 font-mono text-2xs"
+                            title={`${f.name} (${fmtSize(f.size, false)})`}
+                          >
+                            <span className="truncate">{f.name}</span>
+                            <span className="shrink-0">({fmtSize(f.size, false)})</span>
+                            <button
+                              type="button"
+                              aria-label={t('xfer.remove_file')}
+                              data-testid={`xfer-upload-remove-${idx}`}
+                              onClick={() => dispatch({ type: 'REMOVE_UPLOAD_FILE', index: idx })}
+                              className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-destructive focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                            >
+                              <HugeiconsIcon
+                                icon={Cancel01Icon}
+                                strokeWidth={2}
+                                className="size-3"
+                              />
+                            </button>
+                          </Badge>
+                        ))}
+                      </div>
+                    </ScrollArea>
+                  )}
+                  {uploadEst && (
+                    <div className="mt-1 flex items-center gap-2">
+                      <Badge
+                        variant="outline"
+                        className="font-mono text-2xs tabular-nums"
+                        data-testid="xfer-upload-est-chunks"
+                      >
+                        {uploadEst.minChunks === uploadEst.maxChunks
+                          ? t('xfer.est_chunks_fixed', { count: uploadEst.minChunks })
+                          : t('xfer.est_chunks_range', {
+                              min: uploadEst.minChunks,
+                              max: uploadEst.maxChunks,
+                            })}
+                      </Badge>
+                    </div>
+                  )}
+                </Field>
+                <Field>
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      id="xfer-upload-overwrite-check"
+                      data-testid="xfer-upload-overwrite-check"
+                      checked={uploadState?.overwrite ?? false}
+                      onCheckedChange={(checked) =>
+                        dispatch({ type: 'SET_UPLOAD_OVERWRITE', value: checked })
+                      }
+                    />
+                    <FieldLabel htmlFor="xfer-upload-overwrite-check" className="font-normal">
+                      {t('xfer.upload_overwrite_label')}
+                    </FieldLabel>
+                  </div>
+                  {uploadState?.overwrite && (
+                    <p
+                      className="text-2xs text-status-warn"
+                      data-testid="xfer-upload-overwrite-warn"
+                    >
+                      {t('xfer.upload_overwrite_warn')}
+                    </p>
+                  )}
+                </Field>
+                <div className="flex flex-col gap-2 rounded-md border bg-muted/20 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <FieldLabel
+                      htmlFor="xfer-upload-override-toggle"
+                      className="cursor-pointer text-xs font-medium"
+                    >
+                      {t('xfer.per_task_override_label')}
+                    </FieldLabel>
+                    <Switch
+                      id="xfer-upload-override-toggle"
+                      data-testid="xfer-upload-override-toggle"
+                      checked={uploadState?.overrideEnabled ?? false}
+                      onCheckedChange={(checked) =>
+                        dispatch({ type: 'SET_DIALOG_OVERRIDE_ENABLED', value: checked })
+                      }
+                    />
+                  </div>
+                  {uploadState?.overrideEnabled && (
+                    <div className="border-t pt-3">
+                      <TransferSettingsFields
+                        settings={uploadState.overrideSettings}
+                        onChange={(patch) =>
+                          dispatch({ type: 'PATCH_DIALOG_OVERRIDE_SETTINGS', patch })
+                        }
+                        idPrefix="xfer-task-up"
+                        activeCarrier={activeCarrier}
+                        payloadSplitBytes={payloadSplitBytes}
+                        hideConcurrency
+                      />
+                    </div>
+                  )}
                 </div>
-                {uploadState?.overwrite && (
-                  <p className="text-2xs text-status-warn" data-testid="xfer-upload-overwrite-warn">
-                    {t('xfer.upload_overwrite_warn')}
-                  </p>
-                )}
-              </Field>
-            </FieldGroup>
+              </FieldGroup>
+            </ScrollArea>
             <DialogFooter>
               <Button
                 type="button"
@@ -261,75 +336,108 @@ export const TransferDialogs: React.FC<TransferDialogsProps> = ({
           if (!open) dispatch({ type: 'CLOSE_DIALOG', expectedKind: 'download' });
         }}
       >
-        <DialogContent className="sm:max-w-lg" data-testid="xfer-download-modal">
+        <DialogContent className="sm:max-w-2xl" data-testid="xfer-download-modal">
           <DialogHeader>
             <DialogTitle>{t('xfer.download_dialog_title')}</DialogTitle>
           </DialogHeader>
           <form onSubmit={(e) => void onSubmitDownload(e)} className="flex flex-col gap-4">
-            <FieldGroup>
-              <Field>
-                <FieldLabel htmlFor="xfer-download-path-input">
-                  {t('xfer.download_remote_path')}
-                </FieldLabel>
-                <Input
-                  id="xfer-download-path-input"
-                  size="sm"
-                  className="font-mono"
-                  data-testid="xfer-download-path-input"
-                  value={downloadState?.remotePath ?? ''}
-                  onChange={(e) =>
-                    dispatch({ type: 'SET_DOWNLOAD_REMOTE_PATH', value: e.target.value })
-                  }
-                  placeholder={t('xfer.download_remote_path_placeholder')}
-                  required
-                />
-              </Field>
-              <Field>
-                <FieldLabel id="xfer-download-dest-label">
-                  {t('xfer.download_destination')}
-                </FieldLabel>
-                <RadioGroup
-                  aria-labelledby="xfer-download-dest-label"
-                  data-testid="xfer-download-dest-select"
-                  value={downloadState?.destination ?? 'workspace'}
-                  onValueChange={(val) =>
-                    dispatch({
-                      type: 'SET_DOWNLOAD_DESTINATION',
-                      value: val === 'browser' ? 'browser' : 'workspace',
-                    })
-                  }
-                >
-                  <RadioOption
-                    value="workspace"
-                    testId="xfer-download-dest-workspace"
-                    label={t('xfer.dest_workspace')}
-                    description={t('xfer.download_dest_workspace_desc')}
+            <ScrollArea className="max-h-[68vh]" viewportClassName="pr-4">
+              <FieldGroup>
+                <Field>
+                  <FieldLabel htmlFor="xfer-download-path-input">
+                    {t('xfer.download_remote_path')}
+                  </FieldLabel>
+                  <Input
+                    id="xfer-download-path-input"
+                    size="sm"
+                    className="font-mono"
+                    data-testid="xfer-download-path-input"
+                    value={downloadState?.remotePath ?? ''}
+                    onChange={(e) =>
+                      dispatch({ type: 'SET_DOWNLOAD_REMOTE_PATH', value: e.target.value })
+                    }
+                    placeholder={t('xfer.download_remote_path_placeholder')}
+                    required
                   />
-                  <RadioOption
-                    value="browser"
-                    testId="xfer-download-dest-browser"
-                    label={t('xfer.dest_browser')}
-                    description={t('xfer.download_dest_browser_desc')}
+                </Field>
+                <Field>
+                  <FieldLabel id="xfer-download-dest-label">
+                    {t('xfer.download_destination')}
+                  </FieldLabel>
+                  <RadioGroup
+                    aria-labelledby="xfer-download-dest-label"
+                    data-testid="xfer-download-dest-select"
+                    value={downloadState?.destination ?? 'workspace'}
+                    onValueChange={(val) =>
+                      dispatch({
+                        type: 'SET_DOWNLOAD_DESTINATION',
+                        value: val === 'browser' ? 'browser' : 'workspace',
+                      })
+                    }
+                  >
+                    <RadioOption
+                      value="workspace"
+                      testId="xfer-download-dest-workspace"
+                      label={t('xfer.dest_workspace')}
+                      description={t('xfer.download_dest_workspace_desc')}
+                    />
+                    <RadioOption
+                      value="browser"
+                      testId="xfer-download-dest-browser"
+                      label={t('xfer.dest_browser')}
+                      description={t('xfer.download_dest_browser_desc')}
+                    />
+                  </RadioGroup>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="xfer-download-saveas-input">
+                    {t('xfer.download_save_as')}
+                  </FieldLabel>
+                  <Input
+                    id="xfer-download-saveas-input"
+                    size="sm"
+                    className="font-mono"
+                    data-testid="xfer-download-saveas-input"
+                    value={downloadState?.saveAs ?? ''}
+                    onChange={(e) =>
+                      dispatch({ type: 'SET_DOWNLOAD_SAVE_AS', value: e.target.value })
+                    }
+                    placeholder={t('xfer.download_save_as_placeholder')}
                   />
-                </RadioGroup>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="xfer-download-saveas-input">
-                  {t('xfer.download_save_as')}
-                </FieldLabel>
-                <Input
-                  id="xfer-download-saveas-input"
-                  size="sm"
-                  className="font-mono"
-                  data-testid="xfer-download-saveas-input"
-                  value={downloadState?.saveAs ?? ''}
-                  onChange={(e) =>
-                    dispatch({ type: 'SET_DOWNLOAD_SAVE_AS', value: e.target.value })
-                  }
-                  placeholder={t('xfer.download_save_as_placeholder')}
-                />
-              </Field>
-            </FieldGroup>
+                </Field>
+                <div className="flex flex-col gap-2 rounded-md border bg-muted/20 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <FieldLabel
+                      htmlFor="xfer-download-override-toggle"
+                      className="cursor-pointer text-xs font-medium"
+                    >
+                      {t('xfer.per_task_override_label')}
+                    </FieldLabel>
+                    <Switch
+                      id="xfer-download-override-toggle"
+                      data-testid="xfer-download-override-toggle"
+                      checked={downloadState?.overrideEnabled ?? false}
+                      onCheckedChange={(checked) =>
+                        dispatch({ type: 'SET_DIALOG_OVERRIDE_ENABLED', value: checked })
+                      }
+                    />
+                  </div>
+                  {downloadState?.overrideEnabled && (
+                    <div className="border-t pt-3">
+                      <TransferSettingsFields
+                        settings={downloadState.overrideSettings}
+                        onChange={(patch) =>
+                          dispatch({ type: 'PATCH_DIALOG_OVERRIDE_SETTINGS', patch })
+                        }
+                        idPrefix="xfer-task-dl"
+                        activeCarrier={activeCarrier}
+                        hideConcurrency
+                      />
+                    </div>
+                  )}
+                </div>
+              </FieldGroup>
+            </ScrollArea>
             <DialogFooter>
               <Button
                 type="button"
@@ -540,7 +648,7 @@ export const TransferDialogs: React.FC<TransferDialogsProps> = ({
                 dispatch({ type: 'CLOSE_DIALOG', expectedKind: 'upload-conflict' });
                 if (conflict) {
                   void onQueueUploadItems([
-                    { ...conflict.item, overwrite: true },
+                    { ...conflict.item, overwrite: true, conflictPolicy: 'overwrite' },
                     ...conflict.remaining,
                   ]);
                 }
