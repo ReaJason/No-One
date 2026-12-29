@@ -465,12 +465,14 @@ test.describe('FileManager Workbench E2E', () => {
     await expect(page.getByTestId('fs-entry-batch_2.txt')).toHaveCount(0);
 
     // 7b. Pack a file into a ZIP archive via archive.pack on live Node.js target & clean up
+    await page.getByTestId('fs-more-README.md').click();
     await page.getByTestId('fs-archive-README.md').click();
     await expect(page.getByTestId('fs-archive-modal')).toBeVisible();
     await page.getByTestId('fs-archive-submit').click();
     await expect(page.getByTestId('fs-entry-README.md.zip')).toBeVisible({ timeout: 20_000 });
     const nodeZipBytes = fs.readFileSync(path.join(sandboxDir, 'README.md.zip'));
     expect(nodeZipBytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))).toBe(true);
+    await page.getByTestId('fs-more-README.md.zip').click();
     await page.getByTestId('fs-delete-README.md.zip').click();
     await expect(page.getByTestId('fs-delete-modal')).toBeVisible();
     await page.getByTestId('fs-confirm-delete-btn').click();
@@ -557,6 +559,7 @@ test.describe('FileManager Workbench E2E', () => {
     await page.getByTestId('fm-xfer-done-btn').click();
     await expect(page.getByTestId('fs-transfer-settings-btn')).toContainText('32 KiB');
 
+    await page.getByTestId(`fs-more-${asyncUploadName}`).click();
     await page.getByTestId(`fs-save-dl-${asyncUploadName}`).click();
     await expect(page.getByTestId('toast-container')).toContainText('checksum disabled', {
       timeout: 15_000,
@@ -938,6 +941,7 @@ test.describe('FileManager Workbench E2E', () => {
     await expect(page.getByTestId(`fs-entry-${copySourceName}`)).toBeVisible({ timeout: 10_000 });
 
     // 16a. Copy file via Copy Dialog
+    await page.getByTestId(`fs-more-${copySourceName}`).click();
     await page.getByTestId(`fs-copy-${copySourceName}`).click();
     await expect(page.getByTestId('fs-copy-modal')).toBeVisible();
     const copiedFileName = 'copy_e2e_cloned.txt';
@@ -993,6 +997,7 @@ test.describe('FileManager Workbench E2E', () => {
     await page.getByTestId('fs-path-input').fill(sandboxDir);
     await page.getByTestId('fs-go-btn').click();
     await expect(page.getByTestId('fs-resolved-path')).toHaveText(sandboxDir, { timeout: 10_000 });
+    await page.getByTestId(`fs-more-${copySourceName}`).click();
     await page.getByTestId(`fs-archive-${copySourceName}`).click();
     await expect(page.getByTestId('fs-archive-modal')).toBeVisible();
     const validZipName = 'e2e_valid_bundle.zip';
@@ -1000,6 +1005,7 @@ test.describe('FileManager Workbench E2E', () => {
     await page.getByTestId('fs-archive-submit').click();
     await expect(page.getByTestId(`fs-entry-${validZipName}`)).toBeVisible({ timeout: 15_000 });
 
+    await page.getByTestId(`fs-more-${validZipName}`).click();
     await page.getByTestId(`fs-inspect-archive-${validZipName}`).click();
     await expect(page.getByTestId('fs-archive-inspector-modal')).toBeVisible();
     await expect(page.getByTestId('fs-archive-safety-banner')).toHaveAttribute(
@@ -1029,6 +1035,7 @@ test.describe('FileManager Workbench E2E', () => {
     );
     await page.getByTestId('fs-refresh-btn').click();
     await expect(page.getByTestId(`fs-entry-${evilZipName}`)).toBeVisible({ timeout: 10_000 });
+    await page.getByTestId(`fs-more-${evilZipName}`).click();
     await page.getByTestId(`fs-inspect-archive-${evilZipName}`).click();
     await expect(page.getByTestId('fs-archive-inspector-modal')).toBeVisible();
     await expect(page.getByTestId('fs-archive-safety-banner')).toHaveAttribute(

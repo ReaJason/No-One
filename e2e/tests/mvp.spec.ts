@@ -402,7 +402,9 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     await expect(sitePage.getByTestId('site-connection-popover')).toBeVisible();
     await expect(sitePage.getByTestId('site-target-runtime')).toHaveText(spec.runtimeLabel);
     await expect(sitePage.getByTestId(`site-tls-${siteId}`)).toHaveCount(1);
-    await expect(sitePage.getByTestId(`site-tls-${siteId}`)).toHaveText(spec.tlsBadge);
+    await expect(sitePage.getByTestId(`site-tls-${siteId}`)).toHaveText(
+      spec.tlsBadge === 'HTTP' ? 'Disabled (Plaintext HTTP)' : spec.tlsBadge
+    );
     await expect(sitePage.getByTestId('site-target-endpoint')).toHaveText(spec.endpoint);
 
     if (spec.runtime === 'php') {
@@ -547,6 +549,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     fs.rmSync(uploadTmp, { force: true });
 
     // Chunked download to workspace downloads via GUI button
+    await sitePage.getByTestId(`fs-more-e2e_upload_${rt}.bin`).click();
     await sitePage.getByTestId(`fs-save-dl-e2e_upload_${rt}.bin`).click();
     await expect(sitePage.getByTestId('toast-container')).toContainText(
       `downloads/e2e_upload_${rt}.bin`
@@ -554,12 +557,14 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     await expect(sitePage.getByTestId('toast-container')).toContainText(bigSha.slice(0, 16));
 
     // Delete created file via confirmation modal
+    await sitePage.getByTestId(`fs-more-gui_${rt}.txt`).click();
     await sitePage.getByTestId(`fs-delete-gui_${rt}.txt`).click();
     await expect(sitePage.getByTestId('fs-delete-modal')).toBeVisible();
     await sitePage.getByTestId('fs-confirm-delete-btn').click();
     await expect(sitePage.getByTestId('toast-container')).toContainText('Deleted');
 
     // Archive packing UI: enabled across PHP and Java via archive.pack
+    await sitePage.getByTestId('fs-more-sample.png').click();
     await sitePage.getByTestId('fs-archive-sample.png').click();
     await expect(sitePage.getByTestId('fs-archive-modal')).toBeVisible();
     await sitePage.getByTestId('fs-archive-submit').click();
@@ -569,6 +574,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     const packedZipPath = path.join(REPO_ROOT, 'lab', 'runtime', rt, 'sandbox', 'sample.png.zip');
     const packedZipBytes = fs.readFileSync(packedZipPath);
     expect(packedZipBytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))).toBe(true);
+    await sitePage.getByTestId('fs-more-sample.png.zip').click();
     await sitePage.getByTestId('fs-delete-sample.png.zip').click();
     await expect(sitePage.getByTestId('fs-delete-modal')).toBeVisible();
     await sitePage.getByTestId('fs-confirm-delete-btn').click();
@@ -714,6 +720,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     await expect(extraPage.getByTestId('fs-resolved-path')).toHaveText('/sandbox', {
       timeout: 15_000,
     });
+    await extraPage.getByTestId('fs-more-sample.png').click();
     await extraPage.getByTestId('fs-archive-sample.png').click();
     await expect(extraPage.getByTestId('fs-archive-modal')).toBeVisible();
     await extraPage.getByTestId('fs-archive-submit').click();
@@ -724,6 +731,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
       path.join(REPO_ROOT, 'lab', 'runtime', extra.hostSubdir, 'sandbox', 'sample.png.zip')
     );
     expect(extraZipBytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))).toBe(true);
+    await extraPage.getByTestId('fs-more-sample.png.zip').click();
     await extraPage.getByTestId('fs-delete-sample.png.zip').click();
     await expect(extraPage.getByTestId('fs-delete-modal')).toBeVisible();
     await extraPage.getByTestId('fs-confirm-delete-btn').click();
@@ -864,6 +872,8 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   });
   await page.getByTestId(`site-actions-menu-${createdSiteIds.nodejs}`).click();
   await page.getByTestId(`archive-site-${createdSiteIds.nodejs}`).click();
+  await expect(page.getByTestId('sites-filter-archived')).toContainText('1');
+  await page.getByTestId('sites-filter-archived').click();
   await expect(page.getByTestId(`site-status-${createdSiteIds.nodejs}`)).toHaveText('Archived');
 
   const [nodePage] = await Promise.all([
@@ -1001,6 +1011,7 @@ test('UX Upgrades E2E: Draft Script & Test Connection in New Site + Connection G
   await sitePage.getByTestId('fs-mkdir-submit').click();
   await expect(sitePage.getByTestId('fs-entry-ux_folder')).toBeVisible();
 
+  await sitePage.getByTestId('fs-more-ux_folder').click();
   await sitePage.getByTestId('fs-rename-ux_folder').click();
   await expect(sitePage.getByTestId('fs-rename-modal')).toBeVisible();
   await sitePage.getByTestId('fs-rename-input').fill('ux_folder_renamed');

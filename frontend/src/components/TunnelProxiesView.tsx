@@ -78,6 +78,7 @@ import {
   DEFAULT_TUNNEL_SETTINGS,
   formatCipherSuiteLabel,
   formatListenAddress,
+  isTunnelCapableRuntime,
   isValidLoopbackListenHost,
   msToSecondsDraft,
   secondsToMs,
@@ -221,6 +222,18 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
 
   const outletCandidates = useMemo(
     () => sites.filter((site) => supportsSiteProxyOutlet(site)),
+    [sites]
+  );
+
+  const unsupportedStatelessSites = useMemo(
+    () =>
+      sites.filter(
+        (site) =>
+          !site.archived_at &&
+          site.credential_bound &&
+          Boolean(site.endpoint?.trim()) &&
+          !isTunnelCapableRuntime(site.runtime)
+      ),
     [sites]
   );
 
@@ -1492,6 +1505,19 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                 {outletCandidates.length === 0 && (
                   <FieldDescription>{t('tunnel_proxies.field_outlet_empty')}</FieldDescription>
                 )}
+                <FieldDescription data-testid="tunnel-proxy-outlet-capability-hint">
+                  {t('tunnel.outlet_capability_hint')}
+                </FieldDescription>
+                {unsupportedStatelessSites.length > 0 && (
+                  <FieldDescription
+                    className="text-status-warn"
+                    data-testid="tunnel-proxy-stateless-filtered-hint"
+                  >
+                    {t('tunnel.outlet_stateless_filtered', {
+                      count: unsupportedStatelessSites.length,
+                    })}
+                  </FieldDescription>
+                )}
               </Field>
 
               <Field>
@@ -1848,6 +1874,19 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                     ))
                   )}
                 </NativeSelect>
+                <FieldDescription data-testid="reverse-tunnel-outlet-capability-hint">
+                  {t('tunnel.outlet_capability_hint')}
+                </FieldDescription>
+                {unsupportedStatelessSites.length > 0 && (
+                  <FieldDescription
+                    className="text-status-warn"
+                    data-testid="reverse-tunnel-stateless-filtered-hint"
+                  >
+                    {t('tunnel.outlet_stateless_filtered', {
+                      count: unsupportedStatelessSites.length,
+                    })}
+                  </FieldDescription>
+                )}
               </Field>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <Field>

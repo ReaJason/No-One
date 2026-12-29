@@ -438,14 +438,21 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
             </label>
           </div>
           <div className="flex items-center gap-2">
+            <label
+              htmlFor="jna-once-staging-path"
+              className="shrink-0 whitespace-nowrap text-xs text-muted-foreground"
+            >
+              {t('je.jna_staging_label')}
+            </label>
             <Input
+              id="jna-once-staging-path"
               size="sm"
               className="w-44 font-mono"
               aria-label={t('je.jna_staging_label')}
               value={onceStagingPath}
               onChange={(e) => setOnceStagingPath(e.target.value)}
               placeholder="/tmp"
-              disabled={controlsDisabled}
+              disabled={controlsDisabled || !onceAutoInstall}
             />
           </div>
         </div>

@@ -9,6 +9,7 @@ import {
   CommandLineIcon,
   Copy01Icon,
   Copy02Icon,
+  Database01Icon,
   Delete02Icon,
   FileAddIcon,
   FolderAddIcon,
@@ -47,6 +48,7 @@ import {
 } from '@/hooks/useSiteTransfers';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
+import { formatRelativeTime } from '@/lib/time';
 import type { FileTransferSettings, FsListResponse, RuntimeType } from '@/types';
 
 interface ToolbarTransferSlice {
@@ -204,6 +206,7 @@ interface Props {
   busy: boolean;
   refreshing: boolean;
   offlineCachedMode: boolean;
+  cachedAt?: string | null;
   onOpenMkdir: () => void;
   onOpenNewFile: () => void;
   uploadInputRef: React.RefObject<HTMLInputElement | null>;
@@ -244,6 +247,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
   busy,
   refreshing,
   offlineCachedMode,
+  cachedAt = null,
   onOpenMkdir,
   onOpenNewFile,
   uploadInputRef,
@@ -271,7 +275,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
   onOpenTransfers,
   onOpenTerminalAtPath,
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const showRefreshSpin = useDelayedLoading(refreshing);
 
   return (
@@ -407,7 +411,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
 
       {/* Row 2: Breadcrumb Bar + Filter / Sort Controls */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 pb-3 text-xs">
-        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+        <div className="flex min-w-[220px] flex-1 items-center gap-2 overflow-hidden">
           {compactBreadcrumbs.length > 0 ? (
             <ScrollArea
               orientation="horizontal"
@@ -433,10 +437,10 @@ export const FileManagerToolbar: React.FC<Props> = ({
                             type="button"
                             onClick={() => onNavigate(crumb.path)}
                             className={cn(
-                              'inline-flex max-w-44 shrink-0 items-center gap-1 rounded-sm px-2 py-1 font-mono text-2xs transition-colors hover:bg-muted',
+                              'inline-flex shrink-0 items-center gap-1 rounded-sm px-2 py-1 font-mono text-2xs transition-colors hover:bg-muted',
                               isLast
-                                ? 'font-semibold text-foreground'
-                                : 'text-muted-foreground hover:text-foreground'
+                                ? 'max-w-64 font-semibold text-foreground'
+                                : 'max-w-44 text-muted-foreground hover:text-foreground'
                             )}
                           >
                             {idx === 0 && <FolderIcon className="size-3 shrink-0" />}
@@ -489,6 +493,20 @@ export const FileManagerToolbar: React.FC<Props> = ({
               {t('fm.loading_entries')}
             </span>
           ) : null}
+
+          {offlineCachedMode && (
+            <span
+              data-testid="fs-cached-notice"
+              className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-muted/60 px-2 py-1 font-mono text-2xs text-muted-foreground"
+            >
+              <HugeiconsIcon icon={Database01Icon} strokeWidth={2} className="size-3 shrink-0" />
+              <span>
+                {cachedAt
+                  ? t('fm.cached_at_hint', { time: formatRelativeTime(cachedAt, locale) })
+                  : t('fm.cached_view')}
+              </span>
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -545,7 +563,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
           >
             <NativeSelect
               size="sm"
-              className="w-24"
+              className="w-auto min-w-[6.75rem]"
               aria-label={t('fm.items_per_page_aria')}
               data-testid="fs-pagesize-select"
               value={pageSize}

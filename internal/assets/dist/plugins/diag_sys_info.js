@@ -252,7 +252,13 @@ module.exports = {
         if (process.env[key] !== undefined) snap.env[key] = String(process.env[key]);
       }
     }
-    if (incSec) snap.security_context = { sandbox_restrictions: ['node_vm_sandbox'] };
+    if (incSec) {
+      const restrictions = [];
+      if (process.permission && typeof process.permission.has === 'function') {
+        restrictions.push('node_permission_model');
+      }
+      snap.security_context = { sandbox_restrictions: restrictions };
+    }
 
     if (process.platform === 'linux' && !isHs && incCont) {
       const rl = { dockerenv: fs.existsSync('/.dockerenv') };

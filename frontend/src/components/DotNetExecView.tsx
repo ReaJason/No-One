@@ -697,6 +697,7 @@ export const DotNetExecView: React.FC<Props> = ({
           <DotNetSnippetPanel
             siteId={site.id}
             offlineCachedMode={offlineCachedMode}
+            runtimeTier={targetEnv.runtimeTier}
             execStatus={execStatus}
             bundleHandles={bundleHandles}
             onEnvelope={handlePanelEnvelope}

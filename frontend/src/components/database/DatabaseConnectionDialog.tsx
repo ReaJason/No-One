@@ -15,7 +15,10 @@ import {
 } from '@hugeicons/core-free-icons';
 
 import { api, classifyError, formatErrorHint, type AppError } from '@/api';
-import { DatabaseDiagnosticsContent } from '@/components/database/DatabaseInspectorPane';
+import {
+  DatabaseDiagnosticsContent,
+  normalizeDiagnosticLists,
+} from '@/components/database/DatabaseInspectorPane';
 import {
   DATABASE_ENGINES,
   DEFAULT_DB_CONNECT_TIMEOUT_MS,
@@ -79,11 +82,90 @@ interface Props {
   editing: DatabaseConnection | null;
   initialDraft?: Partial<DatabaseConnectionInput> | null;
   discoveredEndpoints: DiscoveredDbEndpoint[];
+  driverInspection?: DatabaseInspectionResult | null;
   offlineCachedMode: boolean;
   transfers?: SiteTransfersController;
   onSaved: (conn: DatabaseConnection) => void;
   onDeleted?: (connId: string) => void;
   onOpenSiteInspector?: () => void;
+}
+
+export function resolveDefaultCharsetForRuntime(
+  runtime: string,
+  engine: DatabaseEngine,
+  fallbackCharset: string
+): string {
+  if (
+    runtime === 'java' &&
+    (engine === 'mysql' || engine === 'mariadb' || engine === 'gaussdb_mysql')
+  ) {
+    return 'UTF-8';
+  }
+  return fallbackCharset;
+}
+
+export function buildEngineReadinessMap(
+  inspection: DatabaseInspectionResult | null,
+  presets: readonly DatabaseEngineMeta[],
+  runtime: string
+): Map<DatabaseEngine, boolean> {
+  const map = new Map<DatabaseEngine, boolean>();
+  if (!inspection) return map;
+  const { backends, candidates } = normalizeDiagnosticLists(inspection);
+  const loadedTokens = new Set<string>();
+  const availableEngines = new Set<string>();
+
+  for (const rawBe of inspection.backends ?? []) {
+    if (rawBe.available !== false) {
+      for (const eng of rawBe.engines ?? []) {
+        if (eng) availableEngines.add(eng.toLowerCase());
+      }
+    }
+  }
+  for (const be of backends) {
+    if (be.available) {
+      loadedTokens.add(be.label.toLowerCase());
+    }
+  }
+  for (const cand of candidates) {
+    if (cand.loaded) {
+      loadedTokens.add(cand.label.toLowerCase());
+    }
+  }
+
+  for (const preset of presets) {
+    if (preset.engine === 'generic') continue;
+    if (availableEngines.has(preset.engine)) {
+      map.set(preset.engine, true);
+      continue;
+    }
+    const runtimeDrivers =
+      runtime === 'java'
+        ? preset.javaDrivers
+        : runtime === 'dotnet'
+          ? preset.dotnetProviders
+          : runtime === 'php'
+            ? preset.phpBackends
+            : runtime === 'nodejs'
+              ? preset.nodeBackends
+              : runtime === 'asp'
+                ? preset.aspProviders
+                : [];
+    const matched = (runtimeDrivers ?? []).some((drv) => {
+      const lower = drv.toLowerCase();
+      if (loadedTokens.has(lower)) return true;
+      for (const tok of loadedTokens) {
+        if (tok.includes(lower) || lower.includes(tok)) return true;
+      }
+      return false;
+    });
+    if (matched) {
+      map.set(preset.engine, true);
+    } else if (backends.length > 0 || candidates.length > 0) {
+      map.set(preset.engine, false);
+    }
+  }
+  return map;
 }
 
 export const DatabaseConnectionDialog: React.FC<Props> = ({
@@ -93,6 +175,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   editing,
   initialDraft,
   discoveredEndpoints,
+  driverInspection = null,
   offlineCachedMode,
   transfers,
   onSaved,
@@ -168,6 +251,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   const [dialogInspection, setDialogInspection] = useState<DatabaseInspectionResult | null>(null);
   const [dialogInspectingDrivers, setDialogInspectingDrivers] = useState(false);
   const diagInspectSeqRef = useRef(0);
+  const userSelectedEngineRef = useRef(false);
 
   const formatPropsText = (props?: Record<string, string>) => {
     if (!props) return '';
@@ -304,9 +388,10 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   useEffect(() => {
     dialogSeqRef.current++;
     diagInspectSeqRef.current++;
+    userSelectedEngineRef.current = false;
     setDeleteConfirmOpen(false);
     setDiagnosticsOpen(false);
-    setDialogInspection(null);
+    setDialogInspection(driverInspection ?? null);
     setDialogInspectingDrivers(false);
     if (!open) {
       rollbackUnsavedTestChanges();
@@ -381,7 +466,9 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     setSchema(src?.schema ?? '');
     setUsername(src?.username ?? '');
     setPassword(src?.password ?? '');
-    setCharset(src?.charset ?? meta.defaultCharset);
+    setCharset(
+      src?.charset ?? resolveDefaultCharsetForRuntime(site.runtime, eng, meta.defaultCharset)
+    );
     setSslMode(src?.ssl_mode ?? meta.sslModes[0] ?? '');
     setSslVerify(Boolean(src?.ssl_verify));
     setCaCertPath(src?.ca_cert_path ?? '');
@@ -430,7 +517,41 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     return () => {
       seqRef.current += 1;
     };
-  }, [editing, initialDraft, open]);
+  }, [driverInspection, editing, initialDraft, open, site.runtime]);
+
+  // Silently fetch driver readiness for new connections when no cached inspection exists yet.
+  useEffect(() => {
+    if (!open || editing || offlineCachedMode || !site.id || dialogInspection) return;
+    const dSeq = dialogSeqRef.current;
+    void api
+      .inspectDatabaseDrivers(site.id, {})
+      .then((res) => {
+        if (!mountedRef.current || dSeq !== dialogSeqRef.current) return;
+        setDialogInspection(res.inspection);
+      })
+      .catch(() => {
+        // best-effort readiness hint
+      });
+  }, [dialogInspection, editing, offlineCachedMode, open, site.id]);
+
+  const effectiveInspection = dialogInspection ?? driverInspection;
+  const engineReadiness = buildEngineReadinessMap(effectiveInspection, enginePresets, site.runtime);
+
+  // For brand-new connections without an explicit draft engine, prefer the first ready engine.
+  useEffect(() => {
+    if (!open || editing || initialDraft?.engine || userSelectedEngineRef.current) return;
+    if (engineReadiness.size === 0) return;
+    if (engineReadiness.get(engine) === true) return;
+    const readyPreset = enginePresets.find((p) => engineReadiness.get(p.engine) === true);
+    if (!readyPreset || readyPreset.engine === engine) return;
+    setEngine(readyPreset.engine);
+    setPort(readyPreset.defaultPort > 0 ? String(readyPreset.defaultPort) : '');
+    setSslMode(readyPreset.sslModes[0] ?? '');
+    setCharset(
+      resolveDefaultCharsetForRuntime(site.runtime, readyPreset.engine, readyPreset.defaultCharset)
+    );
+    setDatabase(readyPreset.defaultDatabase ?? '');
+  }, [editing, engine, enginePresets, engineReadiness, initialDraft?.engine, open, site.runtime]);
 
   const engineMeta = getEngineMeta(engine, enginePresets);
   const isSqlite = engine === 'sqlite';
@@ -449,6 +570,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   const defaultAspProviderPlaceholder = engineMeta.aspProviders?.[0] || 'MSOLEDBSQL';
 
   const handleEngineChange = (nextEngine: DatabaseEngine) => {
+    userSelectedEngineRef.current = true;
     const engineChanged = nextEngine !== engine;
     const prevMeta = getEngineMeta(engine, enginePresets);
     const meta = getEngineMeta(nextEngine, enginePresets);
@@ -456,7 +578,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     if (engineChanged) {
       setPort(meta.defaultPort > 0 ? String(meta.defaultPort) : '');
       setSslMode(meta.sslModes[0] ?? '');
-      setCharset(meta.defaultCharset);
+      setCharset(resolveDefaultCharsetForRuntime(site.runtime, nextEngine, meta.defaultCharset));
       if (!database || (prevMeta.defaultDatabase && database === prevMeta.defaultDatabase)) {
         setDatabase(meta.defaultDatabase ?? '');
       }
@@ -480,6 +602,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     const targetEng = parsed.engine ?? engine;
     const meta = getEngineMeta(targetEng, enginePresets);
     if (parsed.engine) {
+      userSelectedEngineRef.current = true;
       setEngine(parsed.engine);
     }
     if (parsed.dialect_family !== undefined) setDialectFamily(parsed.dialect_family);
@@ -491,7 +614,9 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     if (parsed.username !== undefined) setUsername(parsed.username);
     if (parsed.password !== undefined) setPassword(parsed.password);
     if (parsed.charset !== undefined) setCharset(parsed.charset);
-    else if (parsed.engine) setCharset(meta.defaultCharset);
+    else if (parsed.engine) {
+      setCharset(resolveDefaultCharsetForRuntime(site.runtime, parsed.engine, meta.defaultCharset));
+    }
     if (parsed.ssl_mode !== undefined) setSslMode(parsed.ssl_mode);
     else if (parsed.engine) setSslMode(meta.sslModes[0] ?? '');
     if (parsed.ssl_verify !== undefined) setSslVerify(parsed.ssl_verify);
@@ -532,11 +657,12 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   };
 
   const handleApplyDiscovered = (ep: DiscoveredDbEndpoint) => {
+    userSelectedEngineRef.current = true;
     const meta = getEngineMeta(ep.engine, enginePresets);
     setEngine(ep.engine);
     setHost(ep.host);
     setPort(String(ep.port));
-    setCharset(meta.defaultCharset);
+    setCharset(resolveDefaultCharsetForRuntime(site.runtime, ep.engine, meta.defaultCharset));
     setSslMode(meta.sslModes[0] ?? '');
     if (meta.defaultDatabase && !database) {
       setDatabase(meta.defaultDatabase);
@@ -944,6 +1070,16 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   const sqlitePathRequired =
     !urlOverride.trim() &&
     !(editing?.connection_string_override || initialDraft?.connection_string_override);
+  const sqliteMissingPath = isSqlite && !javaBorrowFromPool && sqlitePathRequired && !dbPath.trim();
+  const nodeBackendOptions = isSqlite
+    ? (['sqlite_cli', 'cli'] as const)
+    : engineMeta.family === 'mysql'
+      ? (['mysql_wire', 'cli'] as const)
+      : engineMeta.family === 'postgresql'
+        ? (['pg_wire', 'cli'] as const)
+        : (['mysql_wire', 'pg_wire', 'sqlite_cli', 'cli'] as const);
+  const showNodeTlsVerify = !isSqlite;
+  const showNodeAllowPubKey = engineMeta.family === 'mysql' || engine === 'generic';
 
   return (
     <>
@@ -981,7 +1117,10 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
             onSubmit={handleSubmit}
             className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden"
           >
-            <ScrollArea className="min-h-0 flex-1" viewportClassName="flex flex-col gap-4 pr-4">
+            <ScrollArea
+              className="min-h-0 flex-1"
+              viewportClassName="flex flex-col gap-4 pr-4 pb-4"
+            >
               {/* One-click connection string paste parser */}
               <div
                 className="flex flex-col gap-2 rounded-lg border border-border bg-muted/20 p-3"
@@ -1087,11 +1226,21 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                       onChange={(e) => handleEngineChange(e.target.value as DatabaseEngine)}
                       data-testid="db-conn-engine-select"
                     >
-                      {enginePresets.map((item) => (
-                        <NativeSelectOption key={item.engine} value={item.engine}>
-                          {item.label}
-                        </NativeSelectOption>
-                      ))}
+                      {enginePresets.map((item) => {
+                        const ready = engineReadiness.get(item.engine);
+                        const suffix =
+                          ready === true
+                            ? ` · ${t('db.driver_ready_tag')}`
+                            : ready === false
+                              ? ` · ${t('db.driver_missing_tag')}`
+                              : '';
+                        return (
+                          <NativeSelectOption key={item.engine} value={item.engine}>
+                            {item.label}
+                            {suffix}
+                          </NativeSelectOption>
+                        );
+                      })}
                     </NativeSelect>
                   </Field>
                 </div>
@@ -1748,7 +1897,12 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                           <NativeSelect
                             id="db-conn-node-backend"
                             size="sm"
-                            value={nodeBackend}
+                            value={
+                              nodeBackend &&
+                              (nodeBackendOptions as readonly string[]).includes(nodeBackend)
+                                ? nodeBackend
+                                : ''
+                            }
                             onChange={(e) => setNodeBackend(e.target.value)}
                           >
                             <NativeSelectOption value="">
@@ -1756,39 +1910,38 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                                 ? `${t('db.conn_option_auto')} (${defaultNodeBackend})`
                                 : t('db.conn_option_auto')}
                             </NativeSelectOption>
-                            <NativeSelectOption value="mysql_wire">
-                              {'mysql_wire'}
-                            </NativeSelectOption>
-                            <NativeSelectOption value="pg_wire">{'pg_wire'}</NativeSelectOption>
-                            <NativeSelectOption value="sqlite_cli">
-                              {'sqlite_cli'}
-                            </NativeSelectOption>
-                            <NativeSelectOption value="cli">{'cli'}</NativeSelectOption>
+                            {nodeBackendOptions.map((opt) => (
+                              <NativeSelectOption key={opt} value={opt}>
+                                {opt}
+                              </NativeSelectOption>
+                            ))}
                           </NativeSelect>
                         </Field>
-                        <Field>
-                          <FieldLabel htmlFor="db-conn-node-tls-verify">
-                            {t('db.conn_node_tls_verify')}
-                          </FieldLabel>
-                          <NativeSelect
-                            id="db-conn-node-tls-verify"
-                            size="sm"
-                            value={nodeTlsVerify}
-                            onChange={(e) =>
-                              setNodeTlsVerify(e.target.value as 'auto' | 'true' | 'false')
-                            }
-                          >
-                            <NativeSelectOption value="auto">
-                              {t('db.conn_option_auto')}
-                            </NativeSelectOption>
-                            <NativeSelectOption value="true">
-                              {t('db.conn_option_enabled')}
-                            </NativeSelectOption>
-                            <NativeSelectOption value="false">
-                              {t('db.conn_option_disabled')}
-                            </NativeSelectOption>
-                          </NativeSelect>
-                        </Field>
+                        {showNodeTlsVerify && (
+                          <Field>
+                            <FieldLabel htmlFor="db-conn-node-tls-verify">
+                              {t('db.conn_node_tls_verify')}
+                            </FieldLabel>
+                            <NativeSelect
+                              id="db-conn-node-tls-verify"
+                              size="sm"
+                              value={nodeTlsVerify}
+                              onChange={(e) =>
+                                setNodeTlsVerify(e.target.value as 'auto' | 'true' | 'false')
+                              }
+                            >
+                              <NativeSelectOption value="auto">
+                                {t('db.conn_option_auto')}
+                              </NativeSelectOption>
+                              <NativeSelectOption value="true">
+                                {t('db.conn_option_enabled')}
+                              </NativeSelectOption>
+                              <NativeSelectOption value="false">
+                                {t('db.conn_option_disabled')}
+                              </NativeSelectOption>
+                            </NativeSelect>
+                          </Field>
+                        )}
                         <Field>
                           <FieldLabel htmlFor="db-conn-node-cli">
                             {t('db.conn_node_cli_path')}
@@ -1818,18 +1971,20 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                             className="font-mono"
                           />
                         </Field>
-                        <Field>
-                          <FieldLabel htmlFor="db-conn-node-pk">
-                            {t('db.conn_allow_public_key')}
-                          </FieldLabel>
-                          <div className="flex h-8 items-center gap-2">
-                            <Switch
-                              id="db-conn-node-pk"
-                              checked={nodeAllowPubKey}
-                              onCheckedChange={setNodeAllowPubKey}
-                            />
-                          </div>
-                        </Field>
+                        {showNodeAllowPubKey && (
+                          <Field>
+                            <FieldLabel htmlFor="db-conn-node-pk">
+                              {t('db.conn_allow_public_key')}
+                            </FieldLabel>
+                            <div className="flex h-8 items-center gap-2">
+                              <Switch
+                                id="db-conn-node-pk"
+                                checked={nodeAllowPubKey}
+                                onCheckedChange={setNodeAllowPubKey}
+                              />
+                            </div>
+                          </Field>
+                        )}
                       </div>
                     )}
 
@@ -2004,7 +2159,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={offlineCachedMode || busy || !name.trim()}
+                  disabled={offlineCachedMode || busy || !name.trim() || sqliteMissingPath}
                   data-testid="db-conn-test-btn"
                   onClick={() => void handleTest()}
                 >
@@ -2030,7 +2185,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                 <Button
                   type="submit"
                   size="sm"
-                  disabled={busy || !name.trim()}
+                  disabled={busy || !name.trim() || sqliteMissingPath}
                   data-testid="db-conn-save-btn"
                 >
                   {saving && <Spinner data-icon="inline-start" />}

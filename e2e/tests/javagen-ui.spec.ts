@@ -1798,7 +1798,7 @@ test.describe('Real build/javagen E2E', () => {
     );
     await ensureTrafficGateExpanded(page);
     await expect(page.getByTestId('javagen-traffic-gate-profile-override-note')).toBeVisible();
-    await expect(page.getByTestId('javagen-traffic-mode-header')).toBeEnabled();
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toBeDisabled();
     await expect(page.getByTestId('javagen-traffic-mode-req_param')).toBeDisabled();
 
     // Real generation for dubbo_exporter

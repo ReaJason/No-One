@@ -7,6 +7,11 @@ import {
   keyValueRowsToRecord,
   type KeyValueRow,
 } from '@/components/site-config/KeyValueListEditor';
+import {
+  loadSiteGeneratorPreference,
+  resolveSiteScriptDefaults,
+  saveSiteGeneratorPreference,
+} from '@/components/site-config/siteGeneratorPrefs';
 import { pushToast } from '@/components/ui/toast';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
@@ -153,6 +158,8 @@ export function useSiteScriptPreview({
 
   const siteId = site?.id;
   const siteRuntime = site?.runtime;
+  const siteRef = useRef(site);
+  siteRef.current = site;
 
   // Initialize / reset script preview on modal open/close
   useEffect(() => {
@@ -201,19 +208,27 @@ export function useSiteScriptPreview({
 
     let cancelled = false;
     setJavaGenStatus('loading');
-    api
+    const javaGenPromise = api
       .javagenStatus()
       .then((st) => {
-        if (cancelled) return;
-        setJavaGenStatus(st.available ? 'available' : 'unavailable');
-        setJavaGenPackers(st.packers ?? []);
-        setJavaGenServers(st.servers ?? []);
+        if (!cancelled) {
+          setJavaGenStatus(st.available ? 'available' : 'unavailable');
+          setJavaGenPackers(st.packers ?? []);
+          setJavaGenServers(st.servers ?? []);
+        }
+        return st;
       })
       .catch(() => {
-        if (cancelled) return;
-        setJavaGenStatus('unavailable');
-        setJavaGenPackers([]);
-        setJavaGenServers([]);
+        if (!cancelled) {
+          setJavaGenStatus('unavailable');
+          setJavaGenPackers([]);
+          setJavaGenServers([]);
+        }
+        return {
+          available: false,
+          packers: [] as JavaPackerCategory[],
+          servers: [] as JavaGenServer[],
+        };
       });
 
     const seq = ++scriptSeqRef.current;
@@ -222,30 +237,103 @@ export function useSiteScriptPreview({
       setScriptProfile('');
       setScriptLoading(true);
       setScriptErrorRaw(null);
-      api
-        .generateScript(siteId)
-        .then((gen) => {
-          if (seq === scriptSeqRef.current) {
-            setScript(gen);
+      const savedPref = loadSiteGeneratorPreference(siteId);
+      const initialSite = siteRef.current;
+      Promise.all([
+        javaGenPromise,
+        api
+          .getSite(siteId)
+          .then((res) => res.site)
+          .catch(() => initialSite),
+        savedPref
+          ? Promise.resolve([])
+          : api
+              .listGeneratorHistory(50)
+              .then((res) => res.entries || [])
+              .catch(() => []),
+      ])
+        .then(async ([javaStatus, detailSite, historyEntries]) => {
+          if (cancelled || seq !== scriptSeqRef.current) return;
+          const targetSite = detailSite || initialSite;
+          const resolved = targetSite
+            ? resolveSiteScriptDefaults(targetSite, {
+                savedPref,
+                history: historyEntries,
+                javaGenAvailable: javaStatus.available,
+              })
+            : null;
+          if (resolved) {
+            setScriptProfile(resolved.scriptProfile);
+            setDotnetTargetVersion(resolved.dotnetTargetVersion);
+            setDotnetGenMode(resolved.dotnetGenMode);
+            setDotnetOpts(resolved.dotnetOpts);
+            setJavaGenMode(resolved.javaGenMode);
+            setJavaOpts(resolved.javaOpts);
+          }
+
+          const rt = targetSite?.runtime || siteRuntime || initialRuntime;
+          if (resolved && rt === 'java' && resolved.javaGenMode === 'advanced') {
+            // Advanced Java connector compilation invokes javagen-cli (JVM); wait for explicit
+            // user generation rather than racing an automatic compile on modal open.
+            setScript(null);
             setScriptErrorRaw(null);
-            setScriptProfile(
-              gen.profile || getDefaultBuiltinProfileId(siteRuntime || initialRuntime)
+            setScriptCompiledProfileJSON(
+              targetSite?.traffic_profile ? serializeTrafficProfile(targetSite.traffic_profile) : ''
             );
+            setGeneratedJavaOptsKey(null);
+            return;
+          }
+          const reqDotNetOpts: DotNetGenOptions | undefined =
+            resolved && rt === 'dotnet'
+              ? resolved.dotnetGenMode === 'advanced'
+                ? { ...resolved.dotnetOpts, mode: 'advanced' }
+                : { target_version: resolved.dotnetTargetVersion }
+              : undefined;
+          const reqProfile =
+            resolved && reqDotNetOpts?.mode !== 'advanced'
+              ? resolved.scriptProfile || undefined
+              : undefined;
+
+          const gen = await api.generateScript(
+            siteId,
+            resolved?.explicitRequest ? rt : undefined,
+            resolved?.explicitRequest ? reqProfile : undefined,
+            undefined,
+            undefined,
+            undefined,
+            resolved?.explicitRequest ? reqDotNetOpts : undefined
+          );
+          if (cancelled || seq !== scriptSeqRef.current) return;
+          setScript(gen);
+          setScriptErrorRaw(null);
+          const compiledTrafficJSON = serializeTrafficProfile(gen.traffic_profile);
+          setScriptCompiledProfileJSON(compiledTrafficJSON);
+          if (resolved && rt === 'dotnet' && resolved.dotnetGenMode === 'advanced') {
+            setGeneratedDotNetOptsKey(
+              JSON.stringify([
+                resolved.dotnetOpts,
+                targetSite?.traffic_profile_id || targetSite?.traffic_profile?.id || '',
+                compiledTrafficJSON,
+              ])
+            );
+          } else {
+            const nextProfile =
+              (gen.profile && !gen.profile.startsWith('javagen:') ? gen.profile : undefined) ||
+              resolved?.scriptProfile ||
+              getDefaultBuiltinProfileId(rt);
+            setScriptProfile(nextProfile);
             setDotnetTargetVersion(
-              normalizeDotNetTargetVersion(
-                gen.profile || getDefaultBuiltinProfileId(siteRuntime || initialRuntime)
-              )
+              normalizeDotNetTargetVersion(nextProfile, resolved?.dotnetTargetVersion)
             );
-            setScriptCompiledProfileJSON(serializeTrafficProfile(gen.traffic_profile));
           }
         })
         .catch((err) => {
-          if (seq === scriptSeqRef.current) {
+          if (!cancelled && seq === scriptSeqRef.current) {
             setScriptErrorRaw(err);
           }
         })
         .finally(() => {
-          if (seq === scriptSeqRef.current) setScriptLoading(false);
+          if (!cancelled && seq === scriptSeqRef.current) setScriptLoading(false);
         });
     } else {
       // Create wizard waits for an explicit "Generate Artifact" click in both Builtin and Advanced modes.
@@ -431,6 +519,24 @@ export function useSiteScriptPreview({
           if (!gen.profile?.startsWith('javagen:')) {
             setScriptProfile(gen.profile || builtinProfile);
           }
+          saveSiteGeneratorPreference(localSite.id, {
+            runtime: nextRt,
+            scriptProfile:
+              !javaOptions && requestDotNetOptions?.mode !== 'advanced'
+                ? (!gen.profile?.startsWith('javagen:') ? gen.profile : undefined) || builtinProfile
+                : undefined,
+            dotnetTargetVersion: nextRt === 'dotnet' ? resolvedDotNetVersion : undefined,
+            dotnetGenMode:
+              nextRt === 'dotnet'
+                ? requestDotNetOptions?.mode === 'advanced'
+                  ? 'advanced'
+                  : 'builtin'
+                : undefined,
+            dotnetOpts:
+              requestDotNetOptions?.mode === 'advanced' ? requestDotNetOptions : undefined,
+            javaGenMode: nextRt === 'java' ? (javaOptions ? 'advanced' : 'builtin') : undefined,
+            javaOpts: javaOptions,
+          });
           if (runtimeChanged) {
             const refreshed = await api.getSite(localSite.id);
             if (seq !== scriptSeqRef.current) return;
@@ -590,6 +696,18 @@ export function useSiteScriptPreview({
       if (rotateJavaOpts || rotateDotNetOptions?.mode === 'advanced') {
         onEditConnectionPatch?.(gen.connection_patch);
       }
+      saveSiteGeneratorPreference(localSite.id, {
+        runtime,
+        scriptProfile:
+          !rawRotateJavaOpts && rotateDotNetOptions?.mode !== 'advanced'
+            ? effectiveBuiltinProfile
+            : undefined,
+        dotnetTargetVersion: runtime === 'dotnet' ? dotnetTargetVersion : undefined,
+        dotnetGenMode: runtime === 'dotnet' ? dotnetGenMode : undefined,
+        dotnetOpts: rotateDotNetOptions?.mode === 'advanced' ? rotateDotNetOptions : undefined,
+        javaGenMode: runtime === 'java' ? javaGenMode : undefined,
+        javaOpts: rawRotateJavaOpts,
+      });
       setGuideTab('deploy');
       const refreshed = await api.getSite(localSite.id);
       setLocalSite(refreshed.site);

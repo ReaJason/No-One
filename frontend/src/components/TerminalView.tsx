@@ -17,6 +17,7 @@ import { PtyTerminalPane } from '@/components/terminal/PtyTerminalPane';
 import { TerminalCommandCard } from '@/components/terminal/TerminalCommandCard';
 import {
   formatTerminalPromptContext,
+  getSupportedCmdExecBackends,
   isCursorOnFirstLine,
   isCursorOnLastLine,
   resolveCommandIdentity,
@@ -67,6 +68,8 @@ interface Props {
   initialCwdTarget?: { cwd: string; nonce: number } | null;
   osFamily?: string;
   username?: string;
+  runtimeCharset?: string;
+  isDotNetFramework?: boolean;
   onOpenPathInFiles?: (path: string) => void;
   session?: TerminalSessionState;
   onSessionChange?: (next: TerminalSessionState) => void;
@@ -95,6 +98,8 @@ export const TerminalView: React.FC<Props> = ({
   initialCwdTarget = null,
   osFamily = '',
   username = '',
+  runtimeCharset = '',
+  isDotNetFramework = false,
   onOpenPathInFiles,
   session,
   onSessionChange,
@@ -116,11 +121,21 @@ export const TerminalView: React.FC<Props> = ({
   const ptyStreamCapable = useMemo(() => {
     if (site.runtime === 'php' || site.runtime === 'asp') return false;
     const caps = site.capabilities?.capabilities;
-    if (!caps) return true;
+    if (!caps) {
+      if (site.runtime === 'dotnet' && /\.(?:aspx|asmx)(?:[?#]|$)/i.test(site.endpoint || '')) {
+        return false;
+      }
+      return true;
+    }
     if (!caps.memory_resident) return false;
     if (!caps.websocket_upgrade && !caps.http2_trailers && !caps.chunked_streaming) return false;
     return true;
-  }, [site.runtime, site.capabilities]);
+  }, [site.runtime, site.capabilities, site.endpoint]);
+
+  const supportedBackends = useMemo(
+    () => getSupportedCmdExecBackends(site.runtime),
+    [site.runtime]
+  );
 
   const [ui, dispatchUi] = useReducer(
     terminalUiReducer,
@@ -285,6 +300,8 @@ export const TerminalView: React.FC<Props> = ({
     setClearNonce((n) => n + 1);
   }, [entries.length, measureScreenHeight, setClearAnchorIndex, setClearNonce, setOutputFilter]);
 
+  const effectiveBackend = supportedBackends.includes(backend) ? backend : 'auto';
+
   const {
     running,
     showRunSpinner,
@@ -316,7 +333,7 @@ export const TerminalView: React.FC<Props> = ({
     setShellPathError,
     setTemplateError,
     encoding,
-    backend,
+    backend: effectiveBackend,
     timeoutMs,
     entries,
     setEntries,
@@ -409,17 +426,21 @@ export const TerminalView: React.FC<Props> = ({
     });
   });
 
-  const presets = useMemo(
-    () =>
-      [
-        ...(isWindowsTarget ? COMMON_WINDOWS_PRESETS : COMMON_POSIX_PRESETS),
-        ...(RUNTIME_PRESETS[site.runtime] || []),
-      ].map((preset) => ({
-        label: preset.labelKey ? t(preset.labelKey) : preset.label || preset.cmd,
-        cmd: preset.cmd,
-      })),
-    [isWindowsTarget, site.runtime, t]
-  );
+  const presets = useMemo(() => {
+    const runtimePresets = (RUNTIME_PRESETS[site.runtime] || []).filter((preset) => {
+      if (site.runtime === 'dotnet' && isDotNetFramework && preset.cmd === 'dotnet --info') {
+        return false;
+      }
+      return true;
+    });
+    return [
+      ...(isWindowsTarget ? COMMON_WINDOWS_PRESETS : COMMON_POSIX_PRESETS),
+      ...runtimePresets,
+    ].map((preset) => ({
+      label: preset.labelKey ? t(preset.labelKey) : preset.label || preset.cmd,
+      cmd: preset.cmd,
+    }));
+  }, [isDotNetFramework, isWindowsTarget, site.runtime, t]);
 
   const displayedEntries = useMemo(() => {
     const q = outputFilter.trim().toLowerCase();
@@ -675,6 +696,7 @@ export const TerminalView: React.FC<Props> = ({
       </div>
 
       <TerminalTopControls
+        runtime={site.runtime}
         offlineCachedMode={offlineCachedMode}
         isWindowsTarget={isWindowsTarget}
         terminalMode={ui.terminalMode}
@@ -718,7 +740,7 @@ export const TerminalView: React.FC<Props> = ({
         templateErrorText={templateErrorText}
         encoding={encoding}
         onEncodingChange={setEncoding}
-        backend={backend}
+        backend={effectiveBackend}
         onBackendChange={setBackend}
         timeoutMs={timeoutMs}
         onTimeoutMsChange={setTimeoutMs}
@@ -747,10 +769,13 @@ export const TerminalView: React.FC<Props> = ({
             siteId={site.id}
             shell={shell}
             cwd={cwd}
+            encoding={encoding}
+            runtimeCharset={runtimeCharset}
             disabled={offlineCachedMode || Boolean(site.archived_at)}
             opsecEnabled={ui.opsecEnabled}
             opsecDisabling={opsecDisabling}
             onDisableOpsec={() => disableOpsec(false)}
+            onSwitchToCommandMode={() => dispatchUi({ type: 'SET_TERMINAL_MODE', mode: 'command' })}
             siteRuntime={site.runtime}
             hostTrack={ptyHostTrack}
             streamCapable={ptyStreamCapable}

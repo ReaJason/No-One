@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { SiteTransfersController } from '@/hooks/useSiteTransfers';
 import { useTabActiveRef } from '@/hooks/useTabActive';
@@ -109,8 +109,20 @@ export function useFileManagerController(
     setBusy,
     setInlineNoticeError,
     loadDir: nav.loadDir,
+    onDeletedPaths: nav.markPathsDeleted,
     t,
   });
+
+  const prevActiveFilePathRef = useRef<string | null>(null);
+  const collapseTreeForCompactPreview = tree.collapseTreeForCompactPreview;
+  useEffect(() => {
+    const nextPath = viewer.activeFile?.resolved_path ?? null;
+    const prevPath = prevActiveFilePathRef.current;
+    prevActiveFilePathRef.current = nextPath;
+    if (!prevPath && nextPath && typeof window !== 'undefined' && window.innerWidth < 1440) {
+      collapseTreeForCompactPreview();
+    }
+  }, [viewer.activeFile?.resolved_path, collapseTreeForCompactPreview]);
 
   onResetSessionRef.current = () => {
     viewer.closeViewer();

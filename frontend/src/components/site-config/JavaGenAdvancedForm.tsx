@@ -44,6 +44,7 @@ import type {
   JavaGenServer,
   JavaGenOptions,
   JavaPackerCategory,
+  TrafficMatchRule,
 } from '@/types';
 
 const JAVA_COMPONENTS_BY_CONTAINER: Record<string, { id: JavaComponent; labelKey: string }[]> = {
@@ -523,6 +524,7 @@ interface Props {
   hideGenerateAction?: boolean;
   allowSuo5?: boolean;
   activeProfileMatchCount?: number;
+  activeProfileMatchRules?: TrafficMatchRule[];
   afterTrafficGate?: React.ReactNode;
   onChangeMode: (mode: 'builtin' | 'advanced') => void;
   onChangeOpts: React.Dispatch<React.SetStateAction<JavaGenOptions>>;
@@ -650,15 +652,36 @@ const JavaGenTrafficGateSection: React.FC<{
   javaOpts: JavaGenOptions;
   isStandalone: boolean;
   activeProfileMatchCount: number;
+  activeProfileMatchRules?: TrafficMatchRule[];
   onChangeOpts: React.Dispatch<React.SetStateAction<JavaGenOptions>>;
-}> = ({ javaOpts, isStandalone, activeProfileMatchCount, onChangeOpts }) => {
+}> = ({
+  javaOpts,
+  isStandalone,
+  activeProfileMatchCount,
+  activeProfileMatchRules,
+  onChangeOpts,
+}) => {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const isNativeDubbo = isNativeDubboComponent(javaOpts.component);
-  const hasProfileMatchOverride = activeProfileMatchCount > 0;
+  const effectiveMatchCount = activeProfileMatchRules?.length ?? activeProfileMatchCount;
+  const hasProfileMatchOverride = effectiveMatchCount > 0;
+  const matchRuleSummary = useMemo(() => {
+    if (!activeProfileMatchRules || activeProfileMatchRules.length === 0) return '';
+    const labels = Array.from(
+      new Set(
+        activeProfileMatchRules
+          .map((rule) => rule.name.trim() || rule.value?.trim() || rule.location)
+          .filter(Boolean)
+      )
+    );
+    return labels.slice(0, 2).join(', ');
+  }, [activeProfileMatchRules]);
   const gateMode = javaOpts.traffic_match?.mode || 'header';
   const gateSummary = hasProfileMatchOverride
-    ? t('modal.javagen_gate_profile_override_badge', { count: activeProfileMatchCount })
+    ? matchRuleSummary
+      ? t('modal.javagen_gate_profile_override_summary', { summary: matchRuleSummary })
+      : t('modal.javagen_gate_profile_override_badge', { count: effectiveMatchCount })
     : formatTrafficGateSummary(javaOpts.traffic_match, {
         header: t('modal.javagen_gate_header'),
         query: t('modal.javagen_gate_query'),
@@ -719,7 +742,7 @@ const JavaGenTrafficGateSection: React.FC<{
               className="rounded-md border border-primary/25 bg-primary/5 px-3 py-2 text-2xs leading-relaxed text-foreground"
               data-testid="javagen-traffic-gate-profile-override-note"
             >
-              {t('modal.javagen_gate_profile_override_note', { count: activeProfileMatchCount })}
+              {t('modal.javagen_gate_profile_override_note', { count: effectiveMatchCount })}
             </div>
           )}
           <FieldDescription id="javagen-traffic-gate-desc">
@@ -733,8 +756,10 @@ const JavaGenTrafficGateSection: React.FC<{
               aria-labelledby="javagen-traffic-mode-label"
               aria-describedby="javagen-traffic-gate-desc"
               data-testid="javagen-traffic-mode"
+              disabled={hasProfileMatchOverride}
               value={gateMode}
               onValueChange={(next) => {
+                if (hasProfileMatchOverride) return;
                 const mode = next;
                 if (isNativeDubbo && mode === 'req_param') return;
                 if (mode === 'none' && !isStandalone) return;
@@ -751,7 +776,11 @@ const JavaGenTrafficGateSection: React.FC<{
                 }));
               }}
             >
-              <SegmentedControlItem value="header" data-testid="javagen-traffic-mode-header">
+              <SegmentedControlItem
+                value="header"
+                data-testid="javagen-traffic-mode-header"
+                disabled={hasProfileMatchOverride}
+              >
                 {t('modal.javagen_gate_header')}
               </SegmentedControlItem>
               <DisabledTooltipWrapper
@@ -760,7 +789,7 @@ const JavaGenTrafficGateSection: React.FC<{
                 <SegmentedControlItem
                   value="req_param"
                   data-testid="javagen-traffic-mode-req_param"
-                  disabled={isNativeDubbo}
+                  disabled={hasProfileMatchOverride || isNativeDubbo}
                 >
                   {t('modal.javagen_gate_query')}
                 </SegmentedControlItem>
@@ -771,7 +800,7 @@ const JavaGenTrafficGateSection: React.FC<{
                 <SegmentedControlItem
                   value="none"
                   data-testid="javagen-traffic-mode-none"
-                  disabled={!isStandalone}
+                  disabled={hasProfileMatchOverride || !isStandalone}
                 >
                   {t('modal.javagen_gate_none')}
                 </SegmentedControlItem>
@@ -790,6 +819,8 @@ const JavaGenTrafficGateSection: React.FC<{
                   size="sm"
                   data-testid="javagen-traffic-name"
                   className="font-mono text-xs"
+                  disabled={hasProfileMatchOverride}
+                  readOnly={hasProfileMatchOverride}
                   value={javaOpts.traffic_match?.name || ''}
                   onChange={(e) => updateTrafficField('name', e.target.value)}
                 />
@@ -804,6 +835,8 @@ const JavaGenTrafficGateSection: React.FC<{
                     size="sm"
                     data-testid="javagen-traffic-value"
                     className="min-w-0 flex-1 font-mono text-xs"
+                    disabled={hasProfileMatchOverride}
+                    readOnly={hasProfileMatchOverride}
                     value={javaOpts.traffic_match?.value || ''}
                     onChange={(e) => updateTrafficField('value', e.target.value)}
                   />
@@ -815,6 +848,7 @@ const JavaGenTrafficGateSection: React.FC<{
                       className="shrink-0"
                       data-testid="javagen-regen-gate-value-btn"
                       aria-label={t('modal.javagen_regen_gate_value')}
+                      disabled={hasProfileMatchOverride}
                       onClick={() => updateTrafficField('value', randomGateToken(6))}
                     >
                       <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} className="size-4" />
@@ -1322,6 +1356,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
   hideGenerateAction = false,
   allowSuo5 = false,
   activeProfileMatchCount = 0,
+  activeProfileMatchRules,
   afterTrafficGate,
   onChangeMode,
   onChangeOpts,
@@ -1441,9 +1476,20 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
               value="noone"
               variant="compact-card"
               testId="javagen-shell-tool-noone"
+              className={
+                !isSuo5
+                  ? 'transition-none border-primary bg-primary/10 ring-1 ring-primary/30'
+                  : 'transition-none border-border bg-card ring-0'
+              }
               label={t('modal.javagen_shell_tool_noone')}
               badge={
-                <span className="shrink-0 rounded-sm bg-primary/10 px-1 py-0 font-mono text-3xs font-medium text-primary">
+                <span
+                  className={
+                    !isSuo5
+                      ? 'shrink-0 rounded-sm bg-primary/10 px-1 py-0 font-mono text-3xs font-medium text-primary'
+                      : 'shrink-0 rounded-sm bg-muted px-1 py-0 font-mono text-3xs font-medium text-muted-foreground'
+                  }
+                >
                   NNEP/4.0
                 </span>
               }
@@ -1453,9 +1499,20 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
               value="suo5"
               variant="compact-card"
               testId="javagen-shell-tool-suo5"
+              className={
+                isSuo5
+                  ? 'transition-none border-primary bg-primary/10 ring-1 ring-primary/30'
+                  : 'transition-none border-border bg-card ring-0'
+              }
               label={t('modal.javagen_shell_tool_suo5')}
               badge={
-                <span className="shrink-0 rounded-sm bg-muted px-1 py-0 font-mono text-3xs font-medium text-muted-foreground">
+                <span
+                  className={
+                    isSuo5
+                      ? 'shrink-0 rounded-sm bg-primary/10 px-1 py-0 font-mono text-3xs font-medium text-primary'
+                      : 'shrink-0 rounded-sm bg-muted px-1 py-0 font-mono text-3xs font-medium text-muted-foreground'
+                  }
+                >
                   {t('modal.javagen_shell_tool_suo5_badge')}
                 </span>
               }
@@ -1618,6 +1675,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
             javaOpts={javaOpts}
             isStandalone={isStandalone}
             activeProfileMatchCount={activeProfileMatchCount}
+            activeProfileMatchRules={activeProfileMatchRules}
             onChangeOpts={onChangeOpts}
           />
         )}

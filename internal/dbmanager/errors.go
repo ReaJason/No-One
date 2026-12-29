@@ -139,6 +139,16 @@ func ClassifyError(pluginCode, msg, sqlState, vendorCode string) *Error {
 		}
 	}
 
+	// Reclassify JDBC character encoding and RSA public key retrieval errors before knownErrorCodes short-circuit.
+	if upperState == "S1009" || strings.Contains(lowerMsg, "unsupported character encoding") {
+		out.Code = CodeInvalidArgument
+		return out
+	}
+	if strings.Contains(lowerMsg, "public key retrieval is not allowed") {
+		out.Code = CodeAuthFailed
+		return out
+	}
+
 	// Preserve specific non-generic plugin error codes directly unless SQLSTATE/vendor gives a sharper classification.
 	if knownErrorCodes[code] && code != CodeExecFailed {
 		return out

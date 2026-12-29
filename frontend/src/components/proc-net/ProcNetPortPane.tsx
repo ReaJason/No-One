@@ -254,11 +254,11 @@ export const ProcNetPortPane: React.FC<ProcNetPortPaneProps> = ({
             }
           />
         ) : (
-          <Table role="grid" containerClassName="overflow-visible">
+          <Table role="grid" className="w-full" containerClassName="overflow-visible">
             <TableHeader className="sticky top-0 z-10 bg-card shadow-[0_1px_0_var(--border)]">
               <TableRow>
                 <TableHead
-                  className="w-14 ps-3 pe-2"
+                  className="w-12 ps-2 pe-1"
                   aria-sort={
                     portSortKey === 'protocol'
                       ? portSortDir === 'asc'
@@ -358,7 +358,7 @@ export const ProcNetPortPane: React.FC<ProcNetPortPaneProps> = ({
                   </button>
                 </TableHead>
                 <TableHead
-                  className="ps-2 pe-3 text-right"
+                  className="sticky right-0 z-20 bg-card/95 ps-2 pe-3 text-right whitespace-nowrap backdrop-blur-xs shadow-[var(--shadow-sticky-col)]"
                   aria-sort={
                     portSortKey === 'pid'
                       ? portSortDir === 'asc'
@@ -487,17 +487,17 @@ export const ProcNetPortPane: React.FC<ProcNetPortPaneProps> = ({
                   >
                     <TableCell
                       role="gridcell"
-                      className="ps-3 pe-2 py-2 font-mono text-2xs uppercase text-muted-foreground"
+                      className="ps-2 pe-1 py-2 font-mono text-2xs uppercase text-muted-foreground whitespace-nowrap"
                     >
                       {port.protocol}
                     </TableCell>
                     <TableCell
                       role="gridcell"
-                      className="px-2 py-2 font-mono text-xs font-medium text-foreground"
+                      className="max-w-[140px] px-2 py-2 font-mono text-xs font-medium text-foreground @[560px]:max-w-[200px]"
                       title={localEndpoint}
                     >
-                      <div className="flex flex-col gap-1">
-                        <span className="whitespace-nowrap">{localEndpoint}</span>
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <span className="truncate whitespace-nowrap">{localEndpoint}</span>
                         {(snapshotDiff?.addedPortKeys.has(portDiffKey(port)) ||
                           (siteEndpointPort !== null && port.local_port === siteEndpointPort)) && (
                           <div className="flex flex-wrap items-center gap-1">
@@ -531,7 +531,7 @@ export const ProcNetPortPane: React.FC<ProcNetPortPaneProps> = ({
                     </TableCell>
                     <TableCell
                       role="gridcell"
-                      className="px-2 py-2 font-mono text-2xs text-muted-foreground whitespace-nowrap"
+                      className="max-w-[116px] truncate px-2 py-2 font-mono text-2xs text-muted-foreground whitespace-nowrap @[560px]:max-w-[180px]"
                       title={remoteEndpoint}
                     >
                       {remoteEndpoint}
@@ -545,7 +545,13 @@ export const ProcNetPortPane: React.FC<ProcNetPortPaneProps> = ({
                         {port.state}
                       </Badge>
                     </TableCell>
-                    <TableCell role="gridcell" className="ps-2 pe-3 py-2 text-right">
+                    <TableCell
+                      role="gridcell"
+                      className={cn(
+                        'sticky right-0 z-10 ps-2 pe-3 py-2 text-right whitespace-nowrap backdrop-blur-xs shadow-[var(--shadow-sticky-col)]',
+                        isSelected ? 'bg-primary/12' : 'bg-card/95'
+                      )}
+                    >
                       {port.pid > 0 ? (
                         <button
                           type="button"
@@ -560,7 +566,7 @@ export const ProcNetPortPane: React.FC<ProcNetPortPaneProps> = ({
                             onSelectPort(port.pid, true);
                           }}
                           className={cn(
-                            'inline-flex max-w-[136px] items-center gap-1 rounded-md border px-2 py-1 font-mono text-2xs leading-none transition-colors @[620px]:max-w-[220px]',
+                            'inline-flex max-w-[148px] items-center gap-1 rounded-md border px-2 py-1 font-mono text-2xs leading-none transition-colors @[560px]:max-w-[220px]',
                             isSelected
                               ? 'border-primary bg-primary text-primary-foreground'
                               : topPortTag &&

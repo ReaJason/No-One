@@ -89,7 +89,7 @@ function recon_connect_tcp($host, $port, $timeout_ms) {
     $errno = 0; $errstr = '';
     $fp = @stream_socket_client('tcp://' . recon_stream_target($host, $port), $errno, $errstr, max(0.1, $timeout_ms / 1000.0), STREAM_CLIENT_CONNECT, $ctx);
     if ($fp === false) {
-        $code = ($errno === 111 || $errno === 61) ? 'refused' : 'error';
+        $code = ($errno === 111 || $errno === 61 || $errno === 10061 || stripos($errstr, 'refused') !== false) ? 'refused' : 'error';
         return array(false, $code, $errstr !== '' ? $errstr : ('connect failed code ' . $errno));
     }
     stream_set_blocking($fp, false);
@@ -723,8 +723,8 @@ function recon_read_until($fp, $max_bytes, $deadline_ms, &$buf, &$truncated, &$e
     return true;
 }
 function recon_tcp_connect_failure($code, $msg) {
-    if ($code === 'refused') return array('refused', 'connection_refused', $msg);
     $lower = strtolower($msg);
+    if ($code === 'refused' || strpos($lower, 'connection refused') !== false) return array('refused', 'connection_refused', $msg);
     if (strpos($lower, 'timed out') !== false || strpos($lower, 'timeout') !== false) return array('timeout', 'timeout', $msg);
     if (strpos($lower, 'getaddrinfo') !== false || strpos($lower, 'unknown host') !== false
         || strpos($lower, 'name or service not known') !== false || strpos($lower, 'nodename nor servname') !== false
@@ -920,7 +920,12 @@ function recon_icmp_tcp_fallback($host, $timeout_ms, $overall_t0) {
     } else {
         $res['latency_ms'] = recon_now_ms() - $started;
         $failure = recon_tcp_connect_failure($conn[1], $conn[2]);
-        if ($failure[0] === 'resolve_failed') {
+        if ($failure[0] === 'refused') {
+            $res['status'] = 'reachable';
+            $res['reachable'] = true;
+            $res['method'] = 'tcp_rst';
+            $res['output'] = 'TCP port 7 returned connection refused (TCP RST), confirming host stack is reachable (' . $failure[2] . ')';
+        } elseif ($failure[0] === 'resolve_failed') {
             $res['status'] = 'resolve_failed'; $res['error_code'] = 'resolve_failed'; $res['error_message'] = $failure[2];
         } elseif ($failure[0] === 'timeout') {
             $res['status'] = 'timeout'; $res['error_code'] = 'timeout'; $res['error_message'] = $failure[2];

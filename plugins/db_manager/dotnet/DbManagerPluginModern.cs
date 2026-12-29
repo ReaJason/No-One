@@ -2112,6 +2112,14 @@ public sealed class NoOnePlugin
 
         if (dllFiles == null || dllFiles.Count == 0)
         {
+            DbProviderFactory fromDefault = TryResolveProviderFromDefaultContext(name, out Exception defaultErr);
+            if (fromDefault != null)
+            {
+                source = "default_alc";
+                return fromDefault;
+            }
+            if (defaultErr != null) loadErr ??= defaultErr;
+
             DbProviderFactory probed = TryResolveProviderFromBaseDirs(name, out Exception probeErr);
             if (probed != null)
             {
@@ -2119,6 +2127,42 @@ public sealed class NoOnePlugin
                 return probed;
             }
             if (probeErr != null) loadErr ??= probeErr;
+        }
+        return null;
+    }
+
+    private static DbProviderFactory TryResolveProviderFromDefaultContext(string name, out Exception loadErr)
+    {
+        loadErr = null;
+        List<string> asmNames = new List<string>();
+        foreach (string dllName in ExpandProviderDllNames(name))
+        {
+            string simple = dllName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                ? dllName.Substring(0, dllName.Length - 4)
+                : dllName;
+            if (!string.IsNullOrEmpty(simple)) AddUnique(asmNames, simple);
+        }
+        foreach (string asmSimpleName in asmNames)
+        {
+            try
+            {
+                Assembly asm = AssemblyLoadContext.Default.LoadFromAssemblyName(new AssemblyName(asmSimpleName));
+                if (asm == null) continue;
+                DbProviderFactory f = FindFactoryInAssemblyByName(asm, name);
+                if (f == null)
+                {
+                    foreach (Type ft in FindFactoryTypesInAssembly(asm))
+                    {
+                        f = InstantiateFactory(ft);
+                        if (f != null) break;
+                    }
+                }
+                if (f != null) return f;
+            }
+            catch (FileNotFoundException) { }
+            catch (FileLoadException ex) { loadErr ??= ex; }
+            catch (BadImageFormatException ex) { loadErr ??= ex; }
+            catch (Exception ex) { loadErr ??= ex; }
         }
         return null;
     }
@@ -2338,8 +2382,19 @@ public sealed class NoOnePlugin
         return result;
     }
 
+    private static bool IsSqliteTypeName(string typeName) =>
+        !string.IsNullOrEmpty(typeName) && typeName.Contains("Sqlite", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsSqliteCommand(DbCommand cmd) =>
+        cmd != null && (IsSqliteTypeName(cmd.GetType().FullName) || IsSqliteTypeName(cmd.Connection?.GetType().FullName));
+
+    private static bool IsSqliteReader(DbDataReader reader) =>
+        reader != null && (IsSqliteTypeName(reader.GetType().FullName) || IsSqliteTypeName(reader.GetType().Name));
+
     private static DbDataReader ExecuteReaderSafe(DbCommand cmd)
     {
+        // Microsoft.Data.Sqlite's SequentialAccess path triggers sqlite3_blob_open on PRAGMA/sqlite_master queries.
+        if (IsSqliteCommand(cmd)) return cmd.ExecuteReader();
         try { return cmd.ExecuteReader(CommandBehavior.SequentialAccess); }
         catch (NotSupportedException) { return cmd.ExecuteReader(); }
     }
@@ -2479,7 +2534,11 @@ public sealed class NoOnePlugin
     {
         int count = reader.FieldCount;
         DataTable schema = null;
-        try { schema = reader.GetSchemaTable(); } catch { }
+        // Avoid re-entering an active Microsoft.Data.Sqlite connection via GetSchemaTable().
+        if (!IsSqliteReader(reader))
+        {
+            try { schema = reader.GetSchemaTable(); } catch { }
+        }
         List<ColMeta> cols = new List<ColMeta>(count);
         for (int i = 0; i < count; i++)
         {
@@ -2644,9 +2703,15 @@ public sealed class NoOnePlugin
     private static object ReadCell(DbDataReader reader, int ordinal, ColMeta col, int previewBytes)
     {
         if (reader.IsDBNull(ordinal)) return null;
-        if (col.Kind == "binary" || col.FieldType == typeof(byte[])) return ReadBinaryCell(reader, ordinal, previewBytes);
+        bool isSqlite = IsSqliteReader(reader);
+        if (col.Kind == "binary" || col.FieldType == typeof(byte[])) return ReadBinaryCell(reader, ordinal, previewBytes, isSqlite);
         if (col.Kind == "text" && col.FieldType == typeof(string))
         {
+            if (isSqlite)
+            {
+                try { return ClipTextCell(reader.GetString(ordinal), previewBytes); }
+                catch { return NormalizeObjectCell(reader.GetValue(ordinal), previewBytes); }
+            }
             try
             {
                 char[] buf = new char[previewBytes + 1];
@@ -2665,8 +2730,12 @@ public sealed class NoOnePlugin
         return NormalizeObjectCell(reader.GetValue(ordinal), previewBytes);
     }
 
-    private static object ReadBinaryCell(DbDataReader reader, int ordinal, int previewBytes)
+    private static object ReadBinaryCell(DbDataReader reader, int ordinal, int previewBytes, bool isSqlite)
     {
+        if (isSqlite)
+        {
+            return NormalizeObjectCell(reader.GetValue(ordinal), previewBytes);
+        }
         try
         {
             long totalLen = -1L;

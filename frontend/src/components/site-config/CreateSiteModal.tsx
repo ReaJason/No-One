@@ -38,12 +38,16 @@ import { Spinner } from '@/components/ui/spinner';
 import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
 import { useDelayedAction } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
-import { canNormalizeDubboEndpoint, normalizeDubboEndpointUrl } from '@/lib/endpointUrl';
+import {
+  canNormalizeDubboEndpoint,
+  endpointPlaceholderForProtocol,
+  normalizeDubboEndpointUrl,
+} from '@/lib/endpointUrl';
 import { getRuntimeMeta, RUNTIME_ORDER } from '@/lib/runtimeMeta';
 import {
-  DUBBO_ENDPOINT_PLACEHOLDER,
   effectiveTrafficProtocol,
   isRawWebSocketComponent,
+  isRuntimeWebSocketSupported,
   isTrafficProfileCompatibleWithProtocol,
   shortContractHash,
   trafficProtocolForEndpoint,
@@ -118,12 +122,19 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
     c.runtime === 'java' &&
     c.javaGenMode === 'advanced' &&
     isRawWebSocketComponent(c.javaOpts.component);
+  const runtimeSupportsWs = isRuntimeWebSocketSupported(c.runtime);
   const desiredTrafficProtocol = trafficProtocolForEndpoint(endpoint, rawWebSocketComponent);
-  const compatibleTrafficProfiles = trafficProfiles.filter(
-    (profile) =>
+  const compatibleTrafficProfiles = trafficProfiles.filter((profile) => {
+    const proto = effectiveTrafficProtocol(profile);
+    if (!runtimeSupportsWs && proto === 'ws') return false;
+    if (c.runtime !== 'java' && proto === 'dubbo') return false;
+    return (
       profile.id === selectedTrafficProfileID ||
       isTrafficProfileCompatibleWithProtocol(profile, desiredTrafficProtocol)
-  );
+    );
+  });
+  const hasHiddenWsProfiles =
+    !runtimeSupportsWs && trafficProfiles.some((p) => effectiveTrafficProtocol(p) === 'ws');
 
   const selectedProfile = useMemo(
     () =>
@@ -141,10 +152,14 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
   const isSecureEndpoint = /^(https|wss):\/\//i.test(c.endpoint.trim());
   const showUnverifiedTLSHint = isSecureEndpoint && !c.tlsVerify && !c.caCertPem.trim();
   const showNameError = submitAttempted && !c.name.trim();
-  const endpointPlaceholder =
-    desiredTrafficProtocol === 'dubbo' || effectiveTrafficProtocol(selectedProfile) === 'dubbo'
-      ? DUBBO_ENDPOINT_PLACEHOLDER
-      : runtimeMeta.endpointPlaceholder;
+  const effectivePlaceholderProtocol =
+    endpoint.trim() && desiredTrafficProtocol !== 'http'
+      ? desiredTrafficProtocol
+      : effectiveTrafficProtocol(selectedProfile);
+  const endpointPlaceholder = endpointPlaceholderForProtocol(
+    runtimeMeta.endpointPlaceholder,
+    effectivePlaceholderProtocol
+  );
   const normalizedDubboEndpoint = normalizeDubboEndpointUrl(c.endpoint);
   const showNormalizeDubboButton = canNormalizeDubboEndpoint(c.endpoint);
 
@@ -356,7 +371,9 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                         <span className="font-mono text-muted-foreground">
                           {effectiveTrafficProtocol(selectedProfile) === 'dubbo'
                             ? t('tp.dubbo_card_summary')
-                            : `${selectedProfile.request.method} · ${selectedProfile.request.carrier.type} · ${selectedProfile.request.encoding}`}
+                            : effectiveTrafficProtocol(selectedProfile) === 'ws'
+                              ? `WS · Upgrade · ${selectedProfile.request.carrier.type} · ${selectedProfile.request.encoding}`
+                              : `${selectedProfile.request.method} · ${selectedProfile.request.carrier.type} · ${selectedProfile.request.encoding}`}
                         </span>
                         {selectedProfile.hash && (
                           <span className="font-mono text-muted-foreground">
@@ -380,6 +397,11 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                         )}
                       </div>
                     )}
+                    {hasHiddenWsProfiles && (
+                      <FieldDescription data-testid="create-site-php-ws-hint">
+                        {t('gen.php_ws_unsupported_hint')}
+                      </FieldDescription>
+                    )}
                   </Field>
                 )}
 
@@ -391,6 +413,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     id="create-site-endpoint-input"
                     size="sm"
                     data-testid="create-site-endpoint"
+                    aria-invalid={Boolean(c.endpointError || c.configurationError) || undefined}
                     className="font-mono text-xs"
                     value={c.endpoint}
                     onChange={(e) => c.setEndpoint(e.target.value)}
@@ -437,6 +460,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                       ref={nameInputRef}
                       size="sm"
                       data-testid="create-site-name"
+                      aria-invalid={showNameError || undefined}
                       value={c.name}
                       onChange={(e) => c.setName(e.target.value)}
                       placeholder={runtimeMeta.namePlaceholder}
@@ -475,6 +499,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   state={c.testState}
                   runtimeLabel={runtimeMeta.label}
                   disabled={testDisabled}
+                  allowCachedModeHint={false}
                   onTest={() => void c.handleTestConnection()}
                   onCancel={c.resetTestState}
                 />

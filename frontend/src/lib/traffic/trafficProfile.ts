@@ -1,4 +1,5 @@
 import type {
+  RuntimeType,
   Site,
   TrafficCarrier,
   TrafficCarrierType,
@@ -765,7 +766,122 @@ export function parseTrafficProfileJSON(raw: string): TrafficProfile | undefined
   return value;
 }
 
-export function suggestCloneName(baseName: string, locale: 'en' | 'zh'): string {
-  const clean = baseName.replace(/\s*\((copy|副本)\)\s*$/i, '').trim() || 'Traffic Profile';
-  return locale === 'zh' ? `${clean} 自定义` : `${clean} Custom`;
+export function isRuntimeWebSocketSupported(runtime?: RuntimeType | null): boolean {
+  return runtime !== 'php' && runtime !== 'asp';
+}
+
+export interface GeneratorTrafficProfileFilterOptions {
+  runtime: RuntimeType;
+  desiredProtocol: TrafficProfileProtocol;
+  isAsmxMode?: boolean;
+}
+
+export function isTrafficProfileCompatibleWithRuntime(
+  profile: Pick<TrafficProfile, 'protocol' | 'request' | 'response'>,
+  options: GeneratorTrafficProfileFilterOptions
+): boolean {
+  if (options.isAsmxMode) {
+    return isSoapTrafficProfileCompatible(profile);
+  }
+  const proto = effectiveTrafficProtocol(profile);
+  if (options.desiredProtocol === 'dubbo') {
+    return proto === 'dubbo';
+  }
+  if (options.desiredProtocol === 'ws') {
+    return isRuntimeWebSocketSupported(options.runtime) && proto === 'ws';
+  }
+  if (proto === 'dubbo') return false;
+  if (proto === 'ws' && !isRuntimeWebSocketSupported(options.runtime)) return false;
+  return true;
+}
+
+export function filterGeneratorTrafficProfiles(
+  profiles: readonly TrafficProfile[],
+  options: GeneratorTrafficProfileFilterOptions
+): TrafficProfile[] {
+  return profiles.filter((profile) => isTrafficProfileCompatibleWithRuntime(profile, options));
+}
+
+export type CustomizerRequestLocation = 'body' | 'query' | 'header';
+export type CustomizerResponseLocation = 'header' | 'body';
+
+export function resolveCustomizerRequestLocation(
+  carrierType?: TrafficCarrierType
+): CustomizerRequestLocation | null {
+  if (!carrierType) return null;
+  if (isBodyCarrier(carrierType)) return 'body';
+  if (carrierType === 'query') return 'query';
+  if (carrierType === 'header') return 'header';
+  return null;
+}
+
+export function resolveCustomizerResponseLocation(
+  carrierType?: TrafficCarrierType
+): CustomizerResponseLocation | null {
+  if (!carrierType) return null;
+  if (carrierType === 'header') return 'header';
+  if (carrierType === 'raw_body' || carrierType === 'template') return 'body';
+  return null;
+}
+
+export function allowedCustomizerRequestEncodings(
+  location: CustomizerRequestLocation,
+  carrierType?: TrafficCarrierType
+): TrafficEncoding[] {
+  const base: TrafficEncoding[] =
+    location === 'body'
+      ? ['raw', 'base64', 'base64url', 'hex']
+      : location === 'header'
+        ? ['base64', 'base64url', 'hex']
+        : ['base64url', 'hex'];
+  if (!carrierType) return base;
+  const filtered = base.filter((enc) => isEncodingAllowedForCarrier(carrierType, enc));
+  return filtered.length > 0 ? filtered : base;
+}
+
+export function allowedCustomizerResponseEncodings(
+  location: CustomizerResponseLocation,
+  carrierType?: TrafficCarrierType
+): TrafficEncoding[] {
+  const base: TrafficEncoding[] =
+    location === 'header' ? ['base64url', 'hex'] : ['raw', 'base64', 'base64url', 'hex'];
+  if (!carrierType) return base;
+  const filtered = base.filter((enc) => isEncodingAllowedForCarrier(carrierType, enc));
+  return filtered.length > 0 ? filtered : base;
+}
+
+export const BUILTIN_TRAFFIC_PROFILE_DESC_KEYS: Readonly<Record<string, string>> = {
+  'nnep-http-raw-v1': 'tp.builtin_desc_http_raw',
+  'nnep-json-api-v1': 'tp.builtin_desc_json_api',
+  'nnep-form-submit-v1': 'tp.builtin_desc_form_submit',
+  'nnep-multipart-upload-v1': 'tp.builtin_desc_multipart_upload',
+  'nnep-get-header-v1': 'tp.builtin_desc_get_header',
+  'nnep-soap-v1': 'tp.builtin_desc_soap',
+  'nnep-dubbo-tcp-v1': 'tp.builtin_desc_dubbo',
+  'nnep-ws-channel-v1': 'tp.builtin_desc_ws',
+};
+
+export function suggestCloneName(
+  baseName: string,
+  locale: 'en' | 'zh',
+  existingNames?: readonly string[]
+): string {
+  const clean =
+    baseName
+      .replace(/\s*(?:\((?:copy|副本)\)|(?:Copy|Custom|副本|自定义))(?:\s+\d+)?\s*$/i, '')
+      .trim() || 'Traffic Profile';
+  const suffix = locale === 'zh' ? '副本' : 'Copy';
+  const candidate = `${clean} ${suffix}`;
+  if (!existingNames || existingNames.length === 0) {
+    return candidate;
+  }
+  const taken = new Set(existingNames.map((item) => item.trim().toLowerCase()));
+  if (!taken.has(candidate.toLowerCase())) {
+    return candidate;
+  }
+  let index = 2;
+  while (taken.has(`${candidate} ${index}`.toLowerCase())) {
+    index++;
+  }
+  return `${candidate} ${index}`;
 }

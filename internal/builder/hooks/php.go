@@ -70,7 +70,7 @@ func GeneratePHPWithConnTag(pskHex, siteBaseIDHex, connTag string, prependMode b
 	profile := "standalone"
 	deployGuide := `### PHP Standalone Deployment Guide
 1. Deploy ` + "`noone.php`" + ` to your PHP web root.
-2. Configure the endpoint URL (for example ` + "`http://target/noone.php`" + `) and connection contract in NoOne Control.`
+2. Configure the endpoint URL (for example ` + "`http://target/noone.php`" + `) and connection contract in NoOne.`
 	rollbackGuide := `### PHP Standalone Rollback Guide
 1. Delete ` + "`noone.php`" + ` from the PHP web root.`
 	if prependMode {
@@ -89,11 +89,19 @@ auto_prepend_file=/var/www/html/noone-prepend.php
 ` + "```ini" + `
 auto_prepend_file = /var/www/html/noone-prepend.php
 ` + "```" + `
-   - Apache ` + "`mod_php`" + ` via ` + "`.htaccess`" + `:
+   - PHP CLI built-in server:
+` + "```bash" + `
+php -d auto_prepend_file=/var/www/html/noone-prepend.php -S 0.0.0.0:8080 -t /var/www/html
+` + "```" + `
+   - Nginx FastCGI (` + "`location ~ \\.php$`" + `):
+` + "```nginx" + `
+fastcgi_param PHP_VALUE "auto_prepend_file=/var/www/html/noone-prepend.php";
+` + "```" + `
+   - Apache ` + "`mod_php`" + ` via ` + "`.htaccess`" + ` (requires ` + "`AllowOverride Options`" + ` or ` + "`AllowOverride All`" + ` on the directory):
 ` + "```apache" + `
 php_value auto_prepend_file "/var/www/html/noone-prepend.php"
 ` + "```" + `
-3. Pair the site in NoOne Control using an existing host application ` + "`.php`" + ` endpoint URL (for example ` + "`http://target/index.php`" + `), rather than requesting ` + "`noone-prepend.php`" + ` directly.`
+3. Pair the site in NoOne using an existing host application ` + "`.php`" + ` endpoint URL (for example ` + "`http://target/index.php`" + `), rather than requesting ` + "`noone-prepend.php`" + ` directly.`
 		rollbackGuide = `### PHP Auto-Prepend Rollback Guide
 1. Remove the ` + "`auto_prepend_file`" + ` directive from ` + "`.user.ini`" + `, ` + "`php.ini`" + `, or ` + "`.htaccess`" + ` (wait for ` + "`user_ini.cache_ttl`" + ` or reload PHP-FPM / Apache).
 2. Delete ` + "`noone-prepend.php`" + `.`

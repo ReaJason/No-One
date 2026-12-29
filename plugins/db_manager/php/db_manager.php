@@ -420,10 +420,15 @@ return function ($action, $args) {
         $hasPdo = function ($name) use ($pdoDrivers) {
             return in_array($name, $pdoDrivers, true);
         };
+        $isPhp7Plus = (defined('PHP_MAJOR_VERSION') && PHP_MAJOR_VERSION >= 7) || (defined('PHP_VERSION_ID') && PHP_VERSION_ID >= 70000);
         $list = array(
             array('name' => 'mysqli', 'backend' => 'mysqli', 'available' => extension_loaded('mysqli') && function_exists('mysqli_init'), 'version' => extension_loaded('mysqli') ? (string) phpversion('mysqli') : '', 'engines' => array('mysql', 'mariadb', 'gaussdb_mysql')),
             array('name' => 'pdo_mysql', 'backend' => 'pdo_mysql', 'available' => $hasPdo('mysql'), 'version' => extension_loaded('pdo_mysql') ? (string) phpversion('pdo_mysql') : '', 'engines' => array('mysql', 'mariadb', 'gaussdb_mysql')),
-            array('name' => 'mysql', 'backend' => 'mysql', 'available' => extension_loaded('mysql') && function_exists('mysql_connect'), 'version' => extension_loaded('mysql') ? (string) phpversion('mysql') : '', 'engines' => array('mysql', 'mariadb')),
+        );
+        if (!$isPhp7Plus) {
+            $list[] = array('name' => 'mysql', 'backend' => 'mysql', 'available' => extension_loaded('mysql') && function_exists('mysql_connect'), 'version' => extension_loaded('mysql') ? (string) phpversion('mysql') : '', 'engines' => array('mysql', 'mariadb'));
+        }
+        $list = array_merge($list, array(
             array('name' => 'pgsql', 'backend' => 'pgsql', 'available' => extension_loaded('pgsql') && function_exists('pg_connect'), 'version' => extension_loaded('pgsql') ? (string) phpversion('pgsql') : '', 'engines' => array('postgresql', 'opengauss', 'gaussdb', 'kingbase')),
             array('name' => 'pdo_pgsql', 'backend' => 'pdo_pgsql', 'available' => $hasPdo('pgsql'), 'version' => extension_loaded('pdo_pgsql') ? (string) phpversion('pdo_pgsql') : '', 'engines' => array('postgresql', 'opengauss', 'gaussdb', 'kingbase')),
             array('name' => 'oci8', 'backend' => 'oci8', 'available' => extension_loaded('oci8') && function_exists('oci_connect'), 'version' => extension_loaded('oci8') ? (string) phpversion('oci8') : '', 'engines' => array('oracle')),
@@ -434,7 +439,7 @@ return function ($action, $args) {
             array('name' => 'pdo_sqlite', 'backend' => 'pdo_sqlite', 'available' => $hasPdo('sqlite'), 'version' => extension_loaded('pdo_sqlite') ? (string) phpversion('pdo_sqlite') : '', 'engines' => array('sqlite')),
             array('name' => 'pdo_odbc', 'backend' => 'pdo_odbc', 'available' => $hasPdo('odbc'), 'version' => extension_loaded('pdo_odbc') ? (string) phpversion('pdo_odbc') : '', 'engines' => array('dm', 'gaussdb', 'kingbase', 'oracle', 'sqlserver', 'postgresql', 'mysql', 'generic')),
             array('name' => 'odbc', 'backend' => 'odbc', 'available' => extension_loaded('odbc') && function_exists('odbc_connect'), 'version' => extension_loaded('odbc') ? (string) phpversion('odbc') : '', 'engines' => array('dm', 'gaussdb', 'kingbase', 'oracle', 'sqlserver', 'postgresql', 'mysql', 'generic')),
-        );
+        ));
         return array('backends' => $list, 'pdo_drivers' => $pdoDrivers);
     };
 
@@ -460,7 +465,8 @@ return function ($action, $args) {
         } elseif ($engine === 'sqlite' || $family === 'sqlite') {
             $candidates = array('sqlite3', 'pdo_sqlite');
         } elseif ($engine === 'mysql' || $engine === 'mariadb' || $engine === 'gaussdb_mysql' || $family === 'mysql') {
-            $candidates = array('mysqli', 'pdo_mysql', 'mysql', 'pdo_odbc', 'odbc');
+            $isPhp7Plus = (defined('PHP_MAJOR_VERSION') && PHP_MAJOR_VERSION >= 7) || (defined('PHP_VERSION_ID') && PHP_VERSION_ID >= 70000);
+            $candidates = $isPhp7Plus ? array('mysqli', 'pdo_mysql', 'pdo_odbc', 'odbc') : array('mysqli', 'pdo_mysql', 'mysql', 'pdo_odbc', 'odbc');
         } elseif ($engine === 'postgresql' || $engine === 'opengauss' || $engine === 'gaussdb' || $engine === 'kingbase' || $family === 'postgresql') {
             $candidates = array('pgsql', 'pdo_pgsql', 'pdo_odbc', 'odbc');
         } elseif ($engine === 'oracle') {

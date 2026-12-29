@@ -579,3 +579,32 @@ func TestProfilePasswordAndPSKDerivation(t *testing.T) {
 		t.Fatalf("WithCredentials hex-only mismatch: %+v err=%v", withHexCreds, err)
 	}
 }
+
+func TestPreviewHTTPExchangeDeduplicatesContentType(t *testing.T) {
+	p := DefaultTrafficProfile()
+	p.Response.ContentType = "application/json; charset=utf-8"
+	sampleWire := make([]byte, envelope.MinFrameSize)
+	preview, err := PreviewHTTPExchange(p, sampleWire, time.Unix(1800000000, 0))
+	if err != nil {
+		t.Fatalf("PreviewHTTPExchange: %v", err)
+	}
+	for label, raw := range map[string]string{"request": preview.RequestText, "response": preview.ResponseText} {
+		headerBlock, _, _ := strings.Cut(raw, "\r\n\r\n")
+		count := 0
+		for line := range strings.SplitSeq(headerBlock, "\r\n") {
+			if strings.HasPrefix(strings.ToLower(line), "content-type:") {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("%s preview emitted %d Content-Type headers, want 1:\n%s", label, count, headerBlock)
+		}
+	}
+
+	h := http.Header{"content-type": {"text/plain"}, "Content-Type": {"application/json"}}
+	deleteHTTPHeaderFold(h, "Content-Type")
+	h.Set("Content-Type", "application/json")
+	if len(h) != 1 || h.Get("Content-Type") != "application/json" {
+		t.Fatalf("deleteHTTPHeaderFold failed to deduplicate headers: %+v", h)
+	}
+}

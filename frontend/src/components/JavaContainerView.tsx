@@ -1428,6 +1428,11 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
     valveScopeLabel,
     visibleAnomalies,
   } = item;
+  const hasMissingCodeSource =
+    !comp.code_source ||
+    visibleAnomalies.includes('missing_code_source') ||
+    (comp.anomaly_reasons ?? []).includes('missing_code_source');
+  const showOnDiskBadge = comp.class_on_disk && !hasMissingCodeSource;
   const targetClassName = comp.instance_class || comp.class_name;
   const hasExplicitMapping =
     (comp.url_patterns?.length ?? 0) > 0 ||
@@ -1465,13 +1470,13 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
       <TableCell className="align-top">
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="break-all font-mono text-xs font-semibold text-foreground">
+            <span className="break-words [overflow-wrap:break-word] font-mono text-xs font-semibold text-foreground">
               {renderHighlightedText(displayName, searchNeedle, groupLabel)}
             </span>
             {comp.is_basic && <Badge variant="outline">{t('jc.basic_valve')}</Badge>}
             {comp.active_endpoint && <Badge variant="secondary">{t('jc.active_endpoint')}</Badge>}
           </div>
-          <span className="break-all font-mono text-xs text-muted-foreground">
+          <span className="break-words [overflow-wrap:anywhere] font-mono text-xs text-muted-foreground">
             {renderHighlightedText(displayClass, searchNeedle, groupLabel)}
           </span>
         </div>
@@ -1539,7 +1544,7 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
       <TableCell className="align-top">
         <div className="flex min-w-0 flex-col items-start gap-1">
           <div className="flex flex-wrap items-center gap-1">
-            {comp.class_on_disk ? (
+            {showOnDiskBadge ? (
               <Badge variant="outline" className="gap-1 text-xs">
                 <HugeiconsIcon
                   icon={CheckmarkCircle02Icon}
@@ -1548,12 +1553,12 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
                 />
                 {t('jc.on_disk')}
               </Badge>
-            ) : (
+            ) : !comp.class_on_disk ? (
               <Badge variant="destructive" className="gap-1 text-xs">
                 <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3" />
                 {t('jc.in_memory')}
               </Badge>
-            )}
+            ) : null}
             {visibleAnomalies.map((reason) => (
               <Badge key={reason} variant="destructive" className="text-xs">
                 {REASON_KEY_MAP[reason] ? t(REASON_KEY_MAP[reason]) : reason}

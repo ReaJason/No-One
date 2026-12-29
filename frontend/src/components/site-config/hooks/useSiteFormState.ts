@@ -7,6 +7,11 @@ import {
   stashCreateSiteDraft,
 } from '@/components/site-config/createSiteDraft';
 import {
+  consumePendingPairGeneratorPreference,
+  saveSiteGeneratorPreference,
+  stashPendingPairGeneratorPreference,
+} from '@/components/site-config/siteGeneratorPrefs';
+import {
   keyValueRowsToRecord,
   recordToKeyValueRows,
   validateKeyValueRows,
@@ -26,6 +31,7 @@ import {
 import { validateJA3Input } from '@/lib/tlsFingerprint';
 import {
   effectiveTrafficProtocol,
+  isRuntimeWebSocketSupported,
   parseTrafficProfileJSON,
   serializeTrafficProfile,
   trafficProtocolForEndpoint,
@@ -265,10 +271,20 @@ export function useSiteFormState({
     ) {
       return t('modal.dubbo_runtime_error');
     }
+    if (
+      !isRuntimeWebSocketSupported(runtime) &&
+      parsedTrafficProfile &&
+      effectiveTrafficProtocol(parsedTrafficProfile) === 'ws'
+    ) {
+      return t('modal.php_ws_runtime_error');
+    }
     if (!endpoint.trim()) return '';
     const endpointProtocol = trafficProtocolForEndpoint(endpoint);
     if (endpointProtocol === 'dubbo' && runtime !== 'java') {
       return t('modal.dubbo_runtime_error');
+    }
+    if (endpointProtocol === 'ws' && !isRuntimeWebSocketSupported(runtime)) {
+      return t('modal.php_ws_runtime_error');
     }
     if (!parsedTrafficProfile) return '';
     const profileProtocol = effectiveTrafficProtocol(parsedTrafficProfile);
@@ -868,6 +884,10 @@ export function useSiteFormState({
             createPayload.probe_token = probeToken;
           }
           const { site: created } = await api.createSite(createPayload);
+          const pendingPref = consumePendingPairGeneratorPreference(runtime);
+          if (pendingPref) {
+            saveSiteGeneratorPreference(created.id, pendingPref);
+          }
           clearCreateSiteDraft();
           onOpenChange(false);
           await onCreated?.(created, { enterAfter });
@@ -1036,6 +1056,7 @@ export function useSiteFormState({
       pendingCloseActionRef.current = null;
       if (!isEdit) {
         clearCreateSiteDraft();
+        stashPendingPairGeneratorPreference(null);
       }
       onOpenChange(false);
       afterClose?.();
@@ -1115,6 +1136,7 @@ export function useSiteFormState({
     setDiscardConfirmOpen(false);
     if (!isEdit) {
       clearCreateSiteDraft();
+      stashPendingPairGeneratorPreference(null);
     }
     onOpenChange(false);
     action?.();

@@ -1,6 +1,10 @@
 import { useMemo } from 'react';
 
-import type { PortRowItem, PortStateFilter } from '@/components/proc-net/procNetHelpers';
+import {
+  sanitizePlatformHelperIdentification,
+  type PortRowItem,
+  type PortStateFilter,
+} from '@/components/proc-net/procNetHelpers';
 import type { ProcRowItem } from '@/components/proc-net/ProcNetProcessRow';
 import {
   countAnomalousProcesses,
@@ -90,7 +94,10 @@ export function useProcNetFiltering({
     const { identifications, analysis } = analyzeProcessList(processes, metaOs);
     const map = new Map<number, ProcessIdentification>();
     for (let i = 0; i < processes.length; i++) {
-      map.set(processes[i].pid, identifications[i]);
+      map.set(
+        processes[i].pid,
+        sanitizePlatformHelperIdentification(processes[i], identifications[i])
+      );
     }
     return { identByPid: map, hostAnalysis: analysis };
   }, [metaOs, processes]);
@@ -356,7 +363,9 @@ export function useProcNetFiltering({
     const { identifications } = analyzeProcessList([selectedExitedProc], metaOs);
     const details = matchProcessTagDetails(selectedExitedProc, compiledTagRules);
     return {
-      ident: identifications[0],
+      ident: identifications[0]
+        ? sanitizePlatformHelperIdentification(selectedExitedProc, identifications[0])
+        : undefined,
       tags: details.map((d) => d.rule),
       details,
     };

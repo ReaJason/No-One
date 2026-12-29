@@ -88,6 +88,7 @@ interface Props {
   preferences?: SiteHTTPRepeaterPreferences;
   onUpdatePreferences?: (patch: SiteHTTPRepeaterPreferences) => void;
   initialTargetUrl?: { url: string; nonce: number } | null;
+  onSiteMutated?: () => Promise<void>;
   onOpenSettings?: () => void;
   onBackToDiagnostics?: () => void;
   onReconnect?: () => void;
@@ -253,6 +254,69 @@ const CLIENT_VALIDATION_ERROR_CODES = new Set([
   'invalid_argument',
 ]);
 
+const SITE_ENDPOINT_DISCONNECT_CODES = new Set([
+  'connection_refused',
+  'endpoint_unreachable',
+  'site_offline',
+  'transport_error',
+  'dial_error',
+  'network_error',
+  'connection_reset',
+  'eof',
+]);
+
+function extractUrlHostPort(rawUrl?: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const port =
+      parsed.port ||
+      (parsed.protocol === 'https:' || parsed.protocol === 'wss:'
+        ? '443'
+        : parsed.protocol === 'http:' || parsed.protocol === 'ws:'
+          ? '80'
+          : '');
+    return port ? `${parsed.hostname}:${port}`.toLowerCase() : parsed.hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+export function isSiteEndpointDisconnectError(
+  err: unknown,
+  siteEndpoint: string,
+  targetUrl?: string
+): boolean {
+  const rawMessage = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  const code = err instanceof ApiError ? (err.code || '').toLowerCase() : '';
+  const detailText =
+    err instanceof ApiError && err.details
+      ? `${rawMessage} ${JSON.stringify(err.details)}`
+      : rawMessage;
+  const lower = detailText.toLowerCase();
+  const endpointHostPort = extractUrlHostPort(siteEndpoint);
+  const targetHostPort = extractUrlHostPort(targetUrl);
+
+  const hasDisconnectSignal =
+    SITE_ENDPOINT_DISCONNECT_CODES.has(code) ||
+    /connection refused|connectex|econnrefused|econnreset|unexpected eof|broken pipe|endpoint.*unreachable/i.test(
+      lower
+    );
+  if (!hasDisconnectSignal) return false;
+
+  if (endpointHostPort && lower.includes(endpointHostPort)) {
+    return true;
+  }
+  if (targetHostPort && targetHostPort !== endpointHostPort && lower.includes(targetHostPort)) {
+    return false;
+  }
+  if (code.startsWith('http_repeater_') || code.startsWith('target_')) {
+    return false;
+  }
+  return SITE_ENDPOINT_DISCONNECT_CODES.has(code);
+}
+
 function clampRepeaterSplitPct(value: number): number {
   return Math.min(MAX_REPEATER_SPLIT_PCT, Math.max(MIN_REPEATER_SPLIT_PCT, Math.round(value)));
 }
@@ -275,6 +339,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
   preferences,
   onUpdatePreferences,
   initialTargetUrl = null,
+  onSiteMutated,
   onOpenSettings,
   onBackToDiagnostics,
   onReconnect,
@@ -420,6 +485,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
   } = useHistoryHydration();
   const [response, setResponse] = useState<HttpRepeaterSendResponse | null>(null);
   const [errorRaw, setErrorRaw] = useState<unknown>(null);
+  const [endpointDisconnected, setEndpointDisconnected] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const historyResponsesRef = useRef<Map<string, HttpRepeaterSendResponse>>(new Map());
   const [requestSplitPct, setRequestSplitPct] = useState<number>(readStoredRepeaterSplitPct);
@@ -664,10 +730,16 @@ export const HttpRepeaterView: React.FC<Props> = ({
     };
   }, []);
 
-  const error: AppError | null = useMemo(
-    () => (errorRaw ? classifyError(errorRaw, locale) : null),
-    [errorRaw, locale]
-  );
+  const error: AppError | null = useMemo(() => {
+    if (!errorRaw) return null;
+    const base = classifyError(errorRaw, locale);
+    if (!endpointDisconnected) return base;
+    return {
+      ...base,
+      title: t('repeater.site_endpoint_disconnected_title', { endpoint: site.endpoint }),
+      summary: t('repeater.site_endpoint_disconnected_desc', { endpoint: site.endpoint }),
+    };
+  }, [endpointDisconnected, errorRaw, locale, site.endpoint, t]);
 
   const jsonBodyStatus = useMemo(() => {
     if (draft.bodyType !== 'json' || !draft.bodyText.trim()) return 'empty';
@@ -917,6 +989,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
     setSending(true);
     setResponse(null);
     setErrorRaw(null);
+    setEndpointDisconnected(false);
 
     try {
       const res = await api.sendSiteHttpRequest(
@@ -949,6 +1022,17 @@ export const HttpRepeaterView: React.FC<Props> = ({
       if (abortRef.current !== ctrl || ctrl.signal.aborted) return;
       setResponse(null);
       setErrorRaw(err);
+      const disconnected = isSiteEndpointDisconnectError(err, site.endpoint, trimmedUrl);
+      setEndpointDisconnected(disconnected);
+      if (disconnected) {
+        void api
+          .checkConnection(site.id)
+          .catch(() => {})
+          .finally(() => {
+            void onSiteMutated?.();
+          });
+        return;
+      }
       const classified = classifyError(err, locale);
       const isClientValidationError =
         (err instanceof ApiError &&
@@ -976,7 +1060,9 @@ export const HttpRepeaterView: React.FC<Props> = ({
     draft,
     locale,
     offlineCachedMode,
+    onSiteMutated,
     recordHistoryEntry,
+    site.endpoint,
     site.id,
     t,
     timeoutDraft,

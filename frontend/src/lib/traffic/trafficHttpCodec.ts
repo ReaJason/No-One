@@ -62,11 +62,24 @@ function encodeQueryValueKeepingPayload(value: string): string {
 
 function formatQueryString(
   queryParams: Record<string, string> | undefined,
-  carrier: TrafficCarrier
+  carrier: TrafficCarrier,
+  match?: TrafficMatchRule[]
 ): string {
   const parts: string[] = [];
+  const seen = new Set<string>();
   for (const [key, value] of Object.entries(queryParams || {})) {
+    seen.add(key);
     parts.push(`${encodeURIComponent(key)}=${encodeQueryValueKeepingPayload(value)}`);
+  }
+  for (const rule of match || []) {
+    if (rule.location !== 'query') continue;
+    const name = rule.name.trim();
+    if (!name || seen.has(name)) continue;
+    if (carrier.type === 'query' && (carrier.field_name?.trim() || 'payload') === name) continue;
+    const value = rule.op === 'exists' ? rule.value?.trim() || '1' : (rule.value ?? '');
+    if (!value) continue;
+    seen.add(name);
+    parts.push(`${encodeURIComponent(name)}=${encodeURIComponent(value)}`);
   }
   if (carrier.type === 'query') {
     const name = carrier.field_name?.trim() || 'payload';
@@ -84,25 +97,56 @@ function getRequestPathFromMatch(match: TrafficMatchRule[] | undefined, isWS: bo
   return isWS ? '/ws' : '/';
 }
 
-function formatHeaderNameValues(headers: Record<string, string> | undefined): string[] {
+function formatHeaderNameValues(
+  headers: Record<string, string> | undefined,
+  match?: TrafficMatchRule[],
+  carrier?: TrafficCarrier
+): string[] {
   const lines: string[] = [];
+  const seenLower = new Set<string>();
   for (const [key, value] of Object.entries(headers || {})) {
     const trimmedKey = key.trim();
     if (!trimmedKey) continue;
+    seenLower.add(trimmedKey.toLowerCase());
     lines.push(`${trimmedKey}: ${value}`);
+  }
+  const carrierHeaderLower =
+    carrier?.type === 'header' ? (carrier.field_name?.trim() || 'X-Trace-Data').toLowerCase() : '';
+  for (const rule of match || []) {
+    if (rule.location !== 'header') continue;
+    const name = rule.name.trim();
+    const lower = name.toLowerCase();
+    if (!name || seenLower.has(lower) || lower === carrierHeaderLower) continue;
+    const value = rule.op === 'exists' ? rule.value?.trim() || '1' : (rule.value ?? '');
+    if (!value) continue;
+    seenLower.add(lower);
+    lines.push(`${name}: ${value}`);
   }
   return lines;
 }
 
 function formatCookies(
   cookies: Record<string, string> | undefined,
-  carrier: TrafficCarrier
+  carrier: TrafficCarrier,
+  match?: TrafficMatchRule[]
 ): string {
   const parts: string[] = [];
+  const seen = new Set<string>();
   for (const [key, value] of Object.entries(cookies || {})) {
     const trimmedKey = key.trim();
     if (!trimmedKey) continue;
+    seen.add(trimmedKey);
     parts.push(`${trimmedKey}=${value}`);
+  }
+  for (const rule of match || []) {
+    if (rule.location !== 'cookie') continue;
+    const name = rule.name.trim();
+    if (!name || seen.has(name)) continue;
+    if (carrier.type === 'cookie' && (carrier.field_name?.trim() || 'nn_req') === name) continue;
+    const value = rule.op === 'exists' ? rule.value?.trim() || '1' : (rule.value ?? '');
+    if (!value) continue;
+    seen.add(name);
+    parts.push(`${name}=${value}`);
   }
   if (carrier.type === 'cookie') {
     const name = carrier.field_name?.trim() || 'nn_req';
@@ -138,7 +182,7 @@ export function formatRawHttpRequest(profile: TrafficProfile): string {
   const req = profile.request;
   const isWS = effectiveTrafficProtocol(profile) === 'ws';
   const path = getRequestPathFromMatch(req.match, isWS);
-  const query = formatQueryString(req.query_params, req.carrier);
+  const query = formatQueryString(req.query_params, req.carrier, req.match);
 
   if (isWS) {
     const lines = [
@@ -148,7 +192,7 @@ export function formatRawHttpRequest(profile: TrafficProfile): string {
       'Connection: Upgrade',
       'Sec-WebSocket-Version: 13',
     ];
-    for (const hLine of formatHeaderNameValues(req.headers)) {
+    for (const hLine of formatHeaderNameValues(req.headers, req.match, req.carrier)) {
       const lowerName = hLine.slice(0, hLine.indexOf(':')).toLowerCase();
       if (
         lowerName === 'host' ||
@@ -161,7 +205,7 @@ export function formatRawHttpRequest(profile: TrafficProfile): string {
       }
       lines.push(hLine);
     }
-    const cookieVal = formatCookies(req.cookies, req.carrier);
+    const cookieVal = formatCookies(req.cookies, req.carrier, req.match);
     if (cookieVal) {
       lines.push(`Cookie: ${cookieVal}`);
     }
@@ -190,7 +234,7 @@ export function formatRawHttpRequest(profile: TrafficProfile): string {
     lines.push('Content-Type: application/x-www-form-urlencoded');
   }
 
-  for (const hLine of formatHeaderNameValues(req.headers)) {
+  for (const hLine of formatHeaderNameValues(req.headers, req.match, req.carrier)) {
     const lowerName = hLine.slice(0, hLine.indexOf(':')).toLowerCase();
     if (
       lowerName === 'host' ||
@@ -208,7 +252,7 @@ export function formatRawHttpRequest(profile: TrafficProfile): string {
     lines.push(`${fieldName}: ${PAYLOAD_TOKEN}`);
   }
 
-  const cookieVal = formatCookies(req.cookies, req.carrier);
+  const cookieVal = formatCookies(req.cookies, req.carrier, req.match);
   if (cookieVal) {
     lines.push(`Cookie: ${cookieVal}`);
   }

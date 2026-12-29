@@ -39,6 +39,7 @@ import type {
   JavaPackerCategory,
   RuntimeType,
   Site,
+  TrafficMatchRule,
 } from '@/types';
 
 function decodedBase64ByteLength(b64: string): number {
@@ -88,6 +89,7 @@ interface Props {
   onChangeJavaOpts: React.Dispatch<React.SetStateAction<JavaGenOptions>>;
   onGenerateJavaArtifact: () => void;
   activeProfileMatchCount?: number;
+  activeProfileMatchRules?: TrafficMatchRule[];
   /** Edit mode traffic profile sync state */
   editedProfileDirtyForScript: boolean;
   editedProfileValid: boolean;
@@ -135,6 +137,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
   onChangeJavaOpts,
   onGenerateJavaArtifact,
   activeProfileMatchCount = 0,
+  activeProfileMatchRules,
   editedProfileDirtyForScript,
   editedProfileValid,
   onRegenerateForEditedProfile,
@@ -219,6 +222,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
               size="xs"
               variant="outline"
               data-testid="create-site-copy-script"
+              title={isBinary ? t('wizard.copy_binary_disabled_hint') : undefined}
               disabled={!script || scriptLoading || isBinary}
               onClick={onCopyScript}
             >
@@ -322,6 +326,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
             onChangeOpts={onChangeJavaOpts}
             onGenerate={onGenerateJavaArtifact}
             activeProfileMatchCount={activeProfileMatchCount}
+            activeProfileMatchRules={activeProfileMatchRules}
           />
           <div className="flex items-center gap-2">
             <Badge

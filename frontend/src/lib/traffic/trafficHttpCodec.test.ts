@@ -365,3 +365,34 @@ test('persists edited request path, prunes stale carrier exists rules, rejects p
     );
   }
 });
+
+test('formatRawHttpRequest reflects header, query, and cookie match rules even when request.headers omits them', () => {
+  const importedProfile: TrafficProfile = {
+    id: 'custom-imported',
+    name: 'Custom Imported',
+    builtin: false,
+    hash: '',
+    request: {
+      method: 'POST',
+      content_type: 'application/json',
+      match: [
+        { location: 'header', name: 'X-Nodejs-Qa', op: 'exact', value: '1' },
+        { location: 'query', name: 'channel', op: 'exact', value: 'sync' },
+        { location: 'cookie', name: 'gate_ck', op: 'exact', value: 'ok' },
+      ],
+      carrier: { type: 'template', template: '{"payload":"{{payload}}"}' },
+      encoding: 'base64url',
+    },
+    response: {
+      status_code: 200,
+      content_type: 'application/json',
+      carrier: { type: 'template', template: '{"result":"{{payload}}"}' },
+      encoding: 'base64url',
+    },
+  };
+
+  const formatted = formatRawHttpRequest(importedProfile);
+  assert.match(formatted, /^POST \/\?channel=sync HTTP\/1\.1/);
+  assert.match(formatted, /^X-Nodejs-Qa: 1$/m);
+  assert.match(formatted, /^Cookie: gate_ck=ok$/m);
+});

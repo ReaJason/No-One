@@ -36,6 +36,19 @@ func (m *Manager) InspectDrivers(ctx context.Context, siteCtx *SiteContext, engi
 		}
 		normalizeBackends(insp.Backends)
 		for i := range insp.Candidates {
+			if insp.Candidates[i].Driver == "" {
+				if insp.Candidates[i].Name != "" {
+					insp.Candidates[i].Driver = insp.Candidates[i].Name
+				} else if insp.Candidates[i].Backend != "" {
+					insp.Candidates[i].Driver = insp.Candidates[i].Backend
+				}
+			}
+			if insp.Candidates[i].Name == "" {
+				insp.Candidates[i].Name = insp.Candidates[i].Driver
+			}
+			if insp.Candidates[i].Backend == "" {
+				insp.Candidates[i].Backend = insp.Candidates[i].Driver
+			}
 			if insp.Candidates[i].Notes == "" && insp.Candidates[i].Error != "" {
 				insp.Candidates[i].Notes = insp.Candidates[i].Error
 			} else if insp.Candidates[i].Error == "" && insp.Candidates[i].Notes != "" {

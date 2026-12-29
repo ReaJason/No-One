@@ -18,7 +18,11 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { formatConnectionSummary, getEngineMeta } from '@/components/database/dbUtils';
+import {
+  formatConnectionSummary,
+  getEngineMeta,
+  isSingleNamespaceDatabaseEngine,
+} from '@/components/database/dbUtils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -125,12 +129,19 @@ export const DatabaseContextBar: React.FC<Props> = ({
   const txFailed = session?.transaction === 'failed';
   const inTx = session?.transaction === 'active' || txFailed;
   const isConnected = Boolean(session);
+  const showSchemaSelect = Boolean(
+    activeConnection &&
+    schemas.length > 0 &&
+    !isSingleNamespaceDatabaseEngine(activeConnection.engine)
+  );
   const effectiveDatabase =
     databases.length > 0
       ? databases.includes(activeDatabase)
         ? activeDatabase
-        : databases[0]
-      : activeDatabase;
+        : activeConnection?.database && databases.includes(activeConnection.database)
+          ? activeConnection.database
+          : databases[0]
+      : activeDatabase || activeConnection?.database || '';
   const effectiveSchema =
     schemas.length > 0
       ? schemas.includes(activeSchema)
@@ -317,7 +328,7 @@ export const DatabaseContextBar: React.FC<Props> = ({
               </span>
             )}
 
-            {schemas.length > 0 && (
+            {showSchemaSelect && (
               <>
                 <span aria-hidden="true" className="text-muted-foreground/60">
                   /

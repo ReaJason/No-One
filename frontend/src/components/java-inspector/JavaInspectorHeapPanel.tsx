@@ -259,25 +259,25 @@ export const JavaInspectorHeapPanel: React.FC<Props> = ({
                   <div>
                     <div className="text-2xs text-muted-foreground">{t('ji.heap_used')}</div>
                     <div className="font-mono font-semibold text-foreground">
-                      {formatNumBytes(heapInfo.heap_used)}
+                      {formatNumBytes(heapInfo.heap_used, t('ji.heap_unlimited'))}
                     </div>
                   </div>
                   <div>
                     <div className="text-2xs text-muted-foreground">{t('ji.heap_committed')}</div>
                     <div className="font-mono font-semibold text-foreground">
-                      {formatNumBytes(heapInfo.heap_committed)}
+                      {formatNumBytes(heapInfo.heap_committed, t('ji.heap_unlimited'))}
                     </div>
                   </div>
                   <div>
                     <div className="text-2xs text-muted-foreground">{t('ji.heap_max')}</div>
                     <div className="font-mono font-semibold text-foreground">
-                      {formatNumBytes(heapInfo.heap_max)}
+                      {formatNumBytes(heapInfo.heap_max, t('ji.heap_unlimited'))}
                     </div>
                   </div>
                   <div>
                     <div className="text-2xs text-muted-foreground">{t('ji.heap_non_heap')}</div>
                     <div className="font-mono font-semibold text-foreground">
-                      {formatNumBytes(heapInfo.non_heap_used)}
+                      {formatNumBytes(heapInfo.non_heap_used, t('ji.heap_unlimited'))}
                     </div>
                   </div>
                 </div>
@@ -304,13 +304,13 @@ export const JavaInspectorHeapPanel: React.FC<Props> = ({
                             {asStr(p.type, '-')}
                           </TableCell>
                           <TableCell className="text-right font-mono text-xs">
-                            {formatNumBytes(p.used)}
+                            {formatNumBytes(p.used, t('ji.heap_unlimited'))}
                           </TableCell>
                           <TableCell className="text-right font-mono text-xs">
-                            {formatNumBytes(p.committed)}
+                            {formatNumBytes(p.committed, t('ji.heap_unlimited'))}
                           </TableCell>
                           <TableCell className="text-right font-mono text-xs">
-                            {formatNumBytes(p.max)}
+                            {formatNumBytes(p.max, t('ji.heap_unlimited'))}
                           </TableCell>
                         </TableRow>
                       ))}

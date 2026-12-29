@@ -14,6 +14,7 @@ import {
   Download01Icon,
   EyeIcon,
   Link01Icon,
+  MoreHorizontalIcon,
   PencilEdit01Icon,
   RefreshIcon,
   ScissorIcon,
@@ -34,6 +35,14 @@ import {
   FloatingContextMenuItem,
   FloatingContextMenuSeparator,
 } from '@/components/ui/context-menu';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { MiddleTruncate } from '@/components/ui/middle-truncate';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
@@ -112,6 +121,15 @@ function isSqlFilename(name: string): boolean {
 
 function isZipFilename(name: string): boolean {
   return /\.zip$/i.test(name);
+}
+
+function computeExtensionTailChars(name: string): number {
+  const dot = name.lastIndexOf('.');
+  if (dot > 0 && dot < name.length - 1) {
+    const extLen = name.length - dot;
+    if (extLen <= 12) return Math.max(12, extLen + 6);
+  }
+  return 12;
 }
 
 const SKELETON_NAME_WIDTHS = ['w-36', 'w-44', 'w-32', 'w-48', 'w-28', 'w-40'] as const;
@@ -239,7 +257,10 @@ export const FileEntriesTable: React.FC<Props> = ({
                       />
                     </DisabledTooltipWrapper>
                   </TableHead>
-                  <TableHead aria-sort={ariaSortFor('name')} className="w-full max-w-0">
+                  <TableHead
+                    aria-sort={ariaSortFor('name')}
+                    className="w-full min-w-[180px] max-w-0"
+                  >
                     <button
                       type="button"
                       data-testid="fs-sort-header-name"
@@ -339,7 +360,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                           onCheckedChange={(checked) => onToggleSelectEntry(entry.path, checked)}
                         />
                       </TableCell>
-                      <TableCell className="w-full max-w-0 overflow-hidden font-mono">
+                      <TableCell className="w-full min-w-[180px] max-w-0 overflow-hidden font-mono">
                         {entry.type === 'dir' ? (
                           <button
                             type="button"
@@ -348,13 +369,11 @@ export const FileEntriesTable: React.FC<Props> = ({
                           >
                             <FolderIcon className="size-4 shrink-0" />
                             <span className="sr-only">{t('fm.open_dir_sr')}</span>
-                            <TruncatedTooltip
-                              focusable={false}
-                              content={entry.name}
+                            <MiddleTruncate
+                              text={entry.name}
+                              tailChars={12}
                               className="min-w-0 font-medium"
-                            >
-                              {entry.name}
-                            </TruncatedTooltip>
+                            />
                           </button>
                         ) : (
                           <button
@@ -374,23 +393,25 @@ export const FileEntriesTable: React.FC<Props> = ({
                               <FileTypeIcon fileName={entry.name} className="size-4 shrink-0" />
                             )}
                             <span className="sr-only">{t('fm.open_file_sr')}</span>
-                            <TruncatedTooltip
-                              focusable={false}
-                              className="min-w-0"
-                              content={
-                                entry.symlink_target
-                                  ? `${entry.name} -> ${entry.symlink_target}`
-                                  : entry.name
-                              }
-                            >
-                              {entry.name}
-                              {entry.symlink_target ? (
+                            {entry.symlink_target ? (
+                              <TruncatedTooltip
+                                focusable={false}
+                                className="min-w-0"
+                                content={`${entry.name} -> ${entry.symlink_target}`}
+                              >
+                                {entry.name}
                                 <span className="text-muted-foreground">
                                   {' '}
                                   → {entry.symlink_target}
                                 </span>
-                              ) : null}
-                            </TruncatedTooltip>
+                              </TruncatedTooltip>
+                            ) : (
+                              <MiddleTruncate
+                                text={entry.name}
+                                tailChars={computeExtensionTailChars(entry.name)}
+                                className="min-w-0"
+                              />
+                            )}
                           </button>
                         )}
                       </TableCell>
@@ -463,70 +484,6 @@ export const FileEntriesTable: React.FC<Props> = ({
                                       : t('fm.view'))}
                                 </Button>
                               </TooltipLabel>
-                              {onOpenSqliteInDatabase && isSqliteFilename(entry.name) && (
-                                <TooltipLabel content={t('fm.open_in_database')}>
-                                  <Button
-                                    size="icon-xs"
-                                    variant="ghost"
-                                    aria-label={t('fm.open_in_database_aria', { name: entry.name })}
-                                    data-testid={`fs-open-db-${entry.name}`}
-                                    onClick={() => onOpenSqliteInDatabase(entry.path)}
-                                  >
-                                    <HugeiconsIcon
-                                      icon={Database02Icon}
-                                      strokeWidth={2}
-                                      className="text-primary"
-                                    />
-                                  </Button>
-                                </TooltipLabel>
-                              )}
-                              {onOpenSqlInDatabase && isSqlFilename(entry.name) && (
-                                <TooltipLabel content={t('db.open_in_database_query')}>
-                                  <Button
-                                    size="icon-xs"
-                                    variant="ghost"
-                                    aria-label={t('db.open_in_database_query')}
-                                    data-testid={`fs-open-sql-${entry.name}`}
-                                    onClick={() => onOpenSqlInDatabase(entry.path)}
-                                  >
-                                    <HugeiconsIcon
-                                      icon={Database02Icon}
-                                      strokeWidth={2}
-                                      className="text-primary"
-                                    />
-                                  </Button>
-                                </TooltipLabel>
-                              )}
-                              {onInspectArchive && isZipFilename(entry.name) && (
-                                <TooltipLabel content={t('fm.archive_inspect_action')}>
-                                  <Button
-                                    size="icon-xs"
-                                    variant="ghost"
-                                    aria-label={t('fm.archive_inspect_aria', { name: entry.name })}
-                                    data-testid={`fs-inspect-archive-${entry.name}`}
-                                    onClick={() => onInspectArchive(entry)}
-                                    disabled={busy || offlineCachedMode}
-                                  >
-                                    <HugeiconsIcon
-                                      icon={ArchiveRestoreIcon}
-                                      strokeWidth={2}
-                                      className="text-primary"
-                                    />
-                                  </Button>
-                                </TooltipLabel>
-                              )}
-                              <TooltipLabel content={t('fm.save_workspace_title')}>
-                                <Button
-                                  size="icon-xs"
-                                  variant="ghost"
-                                  aria-label={t('fm.save_workspace_aria', { name: entry.name })}
-                                  data-testid={`fs-save-dl-${entry.name}`}
-                                  onClick={() => onSaveToWorkspace(entry)}
-                                  disabled={offlineCachedMode}
-                                >
-                                  <HugeiconsIcon icon={CloudDownloadIcon} strokeWidth={2} />
-                                </Button>
-                              </TooltipLabel>
                               <TooltipLabel content={t('fm.download_browser_title')}>
                                 <Button
                                   size="icon-xs"
@@ -541,73 +498,139 @@ export const FileEntriesTable: React.FC<Props> = ({
                               </TooltipLabel>
                             </>
                           )}
-                          {onArchive && (
-                            <TooltipLabel content={t('fm.archive_action')}>
-                              <Button
-                                size="icon-xs"
-                                variant="ghost"
-                                aria-label={t('fm.archive_item_aria', { name: entry.name })}
-                                data-testid={`fs-archive-${entry.name}`}
-                                onClick={() => onArchive(entry)}
-                                disabled={busy || offlineCachedMode}
-                              >
-                                <HugeiconsIcon icon={Archive01Icon} strokeWidth={2} />
-                              </Button>
-                            </TooltipLabel>
-                          )}
-                          <TooltipLabel content={t('fm.copy_path')}>
-                            <Button
-                              size="icon-xs"
-                              variant="ghost"
-                              aria-label={t('fm.copy_path')}
-                              data-testid={`fs-copy-path-${entry.name}`}
-                              onClick={async () => {
-                                if (await copyText(entry.path)) {
-                                  pushToast(t('fm.toast_copied_path'), 'success');
+                          <DropdownMenu>
+                            <TooltipLabel content={t('fm.more_actions')}>
+                              <DropdownMenuTrigger
+                                render={
+                                  <Button
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    aria-label={t('fm.more_actions_item_aria', {
+                                      name: entry.name,
+                                    })}
+                                    data-testid={`fs-more-${entry.name}`}
+                                  />
                                 }
-                              }}
-                            >
-                              <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
-                            </Button>
-                          </TooltipLabel>
-                          {onCopy && (
-                            <TooltipLabel content={t('fm.copy_action')}>
-                              <Button
-                                size="icon-xs"
-                                variant="ghost"
-                                aria-label={t('fm.copy_item_aria', { name: entry.name })}
-                                data-testid={`fs-copy-${entry.name}`}
-                                onClick={() => onCopy(entry)}
-                                disabled={busy || offlineCachedMode}
                               >
-                                <HugeiconsIcon icon={Copy02Icon} strokeWidth={2} />
-                              </Button>
+                                <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} />
+                              </DropdownMenuTrigger>
                             </TooltipLabel>
-                          )}
-                          <TooltipLabel content={t('fm.rename_move')}>
-                            <Button
-                              size="icon-xs"
-                              variant="ghost"
-                              aria-label={t('fm.rename_item_aria', { name: entry.name })}
-                              data-testid={`fs-rename-${entry.name}`}
-                              onClick={() => onRename(entry)}
-                              disabled={busy || offlineCachedMode}
-                            >
-                              <HugeiconsIcon icon={PencilEdit01Icon} strokeWidth={2} />
-                            </Button>
-                          </TooltipLabel>
-                          <TooltipLabel content={t('common.delete')}>
-                            <Button
-                              size="icon-xs"
-                              variant="destructive-ghost"
-                              aria-label={t('fm.delete_item_aria', { name: entry.name })}
-                              data-testid={`fs-delete-${entry.name}`}
-                              onClick={() => onDelete(entry)}
-                              disabled={busy || offlineCachedMode}
-                            >
-                              <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
-                            </Button>
-                          </TooltipLabel>
+                            <DropdownMenuContent align="end" className="w-max min-w-44">
+                              {entry.type !== 'dir' &&
+                                onOpenSqliteInDatabase &&
+                                isSqliteFilename(entry.name) && (
+                                  <DropdownMenuItem
+                                    data-testid={`fs-open-db-${entry.name}`}
+                                    onClick={() => onOpenSqliteInDatabase(entry.path)}
+                                  >
+                                    <HugeiconsIcon
+                                      icon={Database02Icon}
+                                      strokeWidth={2}
+                                      className="text-primary"
+                                    />
+                                    {t('fm.open_in_database')}
+                                  </DropdownMenuItem>
+                                )}
+                              {entry.type !== 'dir' &&
+                                onOpenSqlInDatabase &&
+                                isSqlFilename(entry.name) && (
+                                  <DropdownMenuItem
+                                    data-testid={`fs-open-sql-${entry.name}`}
+                                    onClick={() => onOpenSqlInDatabase(entry.path)}
+                                  >
+                                    <HugeiconsIcon
+                                      icon={Database02Icon}
+                                      strokeWidth={2}
+                                      className="text-primary"
+                                    />
+                                    {t('db.open_in_database_query')}
+                                  </DropdownMenuItem>
+                                )}
+                              {entry.type !== 'dir' &&
+                                onInspectArchive &&
+                                isZipFilename(entry.name) && (
+                                  <DropdownMenuItem
+                                    data-testid={`fs-inspect-archive-${entry.name}`}
+                                    disabled={busy || offlineCachedMode}
+                                    onClick={() => onInspectArchive(entry)}
+                                  >
+                                    <HugeiconsIcon
+                                      icon={ArchiveRestoreIcon}
+                                      strokeWidth={2}
+                                      className="text-primary"
+                                    />
+                                    {t('fm.archive_inspect_action')}
+                                  </DropdownMenuItem>
+                                )}
+                              {entry.type !== 'dir' && (
+                                <DropdownMenuItem
+                                  data-testid={`fs-save-dl-${entry.name}`}
+                                  disabled={offlineCachedMode}
+                                  onClick={() => onSaveToWorkspace(entry)}
+                                >
+                                  <HugeiconsIcon icon={CloudDownloadIcon} strokeWidth={2} />
+                                  {t('fm.save_workspace_title')}
+                                </DropdownMenuItem>
+                              )}
+                              {onArchive && (
+                                <DropdownMenuItem
+                                  data-testid={`fs-archive-${entry.name}`}
+                                  disabled={busy || offlineCachedMode}
+                                  onClick={() => onArchive(entry)}
+                                >
+                                  <HugeiconsIcon icon={Archive01Icon} strokeWidth={2} />
+                                  {t('fm.archive_action')}
+                                </DropdownMenuItem>
+                              )}
+                              <DropdownMenuItem
+                                data-testid={`fs-copy-path-${entry.name}`}
+                                onClick={async () => {
+                                  if (await copyText(entry.path)) {
+                                    pushToast(t('fm.toast_copied_path'), 'success');
+                                  }
+                                }}
+                              >
+                                <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
+                                {t('fm.copy_path')}
+                              </DropdownMenuItem>
+                              {onCopy && (
+                                <DropdownMenuItem
+                                  data-testid={`fs-copy-${entry.name}`}
+                                  disabled={busy || offlineCachedMode}
+                                  onClick={() => onCopy(entry)}
+                                >
+                                  <HugeiconsIcon icon={Copy02Icon} strokeWidth={2} />
+                                  {t('fm.copy_action')}
+                                </DropdownMenuItem>
+                              )}
+                              <DropdownMenuItem
+                                data-testid={`fs-rename-${entry.name}`}
+                                disabled={busy || offlineCachedMode}
+                                onClick={() => onRename(entry)}
+                              >
+                                <HugeiconsIcon icon={PencilEdit01Icon} strokeWidth={2} />
+                                {t('fm.rename_move')}
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                data-testid={`fs-attr-${entry.name}`}
+                                disabled={busy || offlineCachedMode}
+                                onClick={() => onEditAttributes(entry)}
+                              >
+                                <HugeiconsIcon icon={SlidersHorizontalIcon} strokeWidth={2} />
+                                {t('fm.attr_title')}
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                variant="destructive"
+                                data-testid={`fs-delete-${entry.name}`}
+                                disabled={busy || offlineCachedMode}
+                                onClick={() => onDelete(entry)}
+                              >
+                                <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
+                                {t('common.delete')}
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
                         </TooltipGroupStrip>
                       </TableCell>
                     </TableRow>

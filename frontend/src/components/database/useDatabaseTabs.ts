@@ -88,7 +88,8 @@ export function useDatabaseTabs({
     (cell: SelectedGridCell | null) => {
       setSelectedCell(cell);
       cancelDeferredInspectorOpen();
-      if (cell && !inspectorOpen) {
+      const isCompactViewport = typeof window !== 'undefined' && window.innerWidth < 1400;
+      if (cell && !inspectorOpen && !isCompactViewport) {
         // Defer auto-open by 180ms so double-click inline editing cancels before columns shift.
         inspectorOpenTimerRef.current = window.setTimeout(() => {
           inspectorOpenTimerRef.current = null;

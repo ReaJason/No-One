@@ -70,6 +70,13 @@ const GROUP_LABEL_KEY: Record<SiteInspectorGroupKey, I18nKey> = {
   other: 'db.inspector_group_other',
 };
 
+function getGroupLabelKey(groupKey: SiteInspectorGroupKey, runtime: string): I18nKey {
+  if (groupKey === 'runtime_pool' && runtime !== 'java') {
+    return 'db.inspector_group_runtime_pool_non_java';
+  }
+  return GROUP_LABEL_KEY[groupKey];
+}
+
 function formatCandidateTarget(candidate: DiscoveredDatabaseCandidate): string {
   if (candidate.path) {
     return candidate.path;
@@ -362,7 +369,11 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                 <HugeiconsIcon icon={Radar01Icon} strokeWidth={2} className="size-4 text-primary" />
                 <span>{t('db.inspector_title')}</span>
               </DialogTitle>
-              <DialogDescription>{t('db.inspector_subtitle')}</DialogDescription>
+              <DialogDescription>
+                {site.runtime === 'java'
+                  ? t('db.inspector_subtitle')
+                  : t('db.inspector_subtitle_non_java')}
+              </DialogDescription>
             </div>
             <Button
               type="button"
@@ -485,7 +496,7 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                     >
                       <div className="flex items-center justify-between gap-2 border-b border-border/70 pb-1">
                         <h3 className="text-xs font-semibold text-foreground">
-                          {t(GROUP_LABEL_KEY[group.key])}
+                          {t(getGroupLabelKey(group.key, site.runtime))}
                         </h3>
                         <Badge variant="secondary" className="h-4 px-2 font-mono text-3xs">
                           <span>{group.candidates.length}</span>

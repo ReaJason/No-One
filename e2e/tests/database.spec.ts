@@ -562,6 +562,7 @@ test('Database Workbench E2E: connection wizard, catalog tabs, filtering, staged
   await page.getByTestId('fs-path-input').fill(sandboxDir);
   await page.getByTestId('fs-go-btn').click();
   await expect(page.getByTestId('fs-entry-linked_audit.sqlite')).toBeVisible({ timeout: 15_000 });
+  await page.getByTestId('fs-more-linked_audit.sqlite').click();
   await page.getByTestId('fs-open-db-linked_audit.sqlite').click();
 
   await expect(page.getByTestId('database-view')).toBeVisible({ timeout: 15_000 });

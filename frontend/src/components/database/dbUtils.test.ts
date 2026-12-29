@@ -23,6 +23,7 @@ import {
   getEngineMeta,
   getEngineNodeCliPlaceholder,
   isInMemorySqliteConnection,
+  isSingleNamespaceDatabaseEngine,
   normalizeDatabaseEngine,
   parseConnectionString,
   pickDefaultDatabase,
@@ -31,6 +32,16 @@ import {
   splitSqlStatements,
   tokenizeSql,
 } from './dbUtils.ts';
+
+test('isSingleNamespaceDatabaseEngine distinguishes MySQL/MariaDB/SQLite from schema-layered engines', () => {
+  assert.equal(isSingleNamespaceDatabaseEngine('mysql'), true);
+  assert.equal(isSingleNamespaceDatabaseEngine('mariadb'), true);
+  assert.equal(isSingleNamespaceDatabaseEngine('gaussdb_mysql'), true);
+  assert.equal(isSingleNamespaceDatabaseEngine('sqlite'), true);
+  assert.equal(isSingleNamespaceDatabaseEngine('postgresql'), false);
+  assert.equal(isSingleNamespaceDatabaseEngine('mssql'), false);
+  assert.equal(isSingleNamespaceDatabaseEngine('oracle'), false);
+});
 
 test('parseConnectionString parses jdbc, uri, and ADO.NET formats', () => {
   const pg = parseConnectionString(

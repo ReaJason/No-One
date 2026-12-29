@@ -1503,9 +1503,12 @@ func renderGuides(opts Options, methods []string, filename string) (string, stri
 		deploy.WriteString("` from disk immediately, then pair the site on `")
 		deploy.WriteString(firstPattern(opts))
 		deploy.WriteString("`.\n")
+		if opts.Component == ComponentMVCFilter {
+			deploy.WriteString("Note: A global MVC Filter executes only when a request matches an existing MVC Controller Action route. If you need a standalone path without an existing MVC Action, use HTTP Handler, HTTP Module, MVC Route, or MVC Controller instead.\n")
+		}
 
 		rollback := "1. Delete `" + filename + "` if it still exists on disk.\n" +
-			"2. Use `dotnet.container` in the site workbench to disable or remove `" + componentClassName(opts) + "` from memory, or recycle the IIS application pool.\n" +
+			"2. Use the site Container Components page in the site workspace to disable or remove `" + componentClassName(opts) + "` from memory, or recycle the IIS application pool.\n" +
 			"3. Confirm normal application traffic on `" + firstPattern(opts) + "` remains healthy.\n"
 		return deploy.String(), rollback
 	}
@@ -1524,6 +1527,9 @@ func renderGuides(opts Options, methods []string, filename string) (string, stri
 		deploy.WriteString("3. Start the host and verify the NNEP/4.0 handshake on `")
 		deploy.WriteString(firstPattern(opts))
 		deploy.WriteString("`.\n")
+		if opts.Component == ComponentMVCFilter {
+			deploy.WriteString("Note: A global MVC Filter executes only when a request matches an existing MVC Controller Action route. If you need a standalone path that does not match an existing MVC Action, choose Middleware, Endpoint DataSource, or MVC Controller instead.\n")
+		}
 	} else {
 		deploy.WriteString("1. Copy the single self-contained file `")
 		deploy.WriteString(filename)
@@ -1532,9 +1538,12 @@ func renderGuides(opts Options, methods []string, filename string) (string, stri
 		deploy.WriteString("3. Verify the NNEP/4.0 handshake on `")
 		deploy.WriteString(firstPattern(opts))
 		deploy.WriteString("`.\n")
+		if opts.Component == ComponentMVCFilter {
+			deploy.WriteString("Note: A global MVC Filter executes only when a request matches an existing MVC Controller Action route. If you need a standalone path that does not match an existing MVC Action, choose HTTP Module, HTTP Handler, MVC Route, or MVC Controller instead.\n")
+		}
 	}
 
-	rollback := "1. Disable or remove `" + componentClassName(opts) + "` at runtime via `dotnet.container`, or remove the host registration snippet.\n" +
+	rollback := "1. Disable or remove `" + componentClassName(opts) + "` at runtime from the site Container Components page, or remove the host registration snippet.\n" +
 		"2. Delete `" + filename + "` (and the compiled assembly if built separately) and restart or recycle the host.\n" +
 		"3. Confirm normal application requests remain healthy.\n"
 	return deploy.String(), rollback

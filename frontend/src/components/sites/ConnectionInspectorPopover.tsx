@@ -23,6 +23,7 @@ import { TooltipLabel } from '@/components/ui/tooltip';
 import { pushToast } from '@/components/ui/toast';
 import {
   formatTransportLabel,
+  isPlaintextTransportSite,
   renderStatusBadge,
   renderTLSBadge,
 } from '@/components/sites/siteBadges';
@@ -143,6 +144,15 @@ export function ConnectionInspectorPopover({
     ? t('ws.transport_changing')
     : t('ws.downgrade_transport');
   const isInsecureTls = site.tls_mode === 'https_insecure' || site.tls_mode === 'wss_insecure';
+  const isPlaintextTls = isPlaintextTransportSite(site) || site.tls_mode === 'none';
+  const cacheHintKey =
+    site.runtime === 'dotnet'
+      ? 'ws.cap_cache_hint_dotnet'
+      : site.runtime === 'nodejs'
+        ? 'ws.cap_cache_hint_nodejs'
+        : site.runtime === 'java'
+          ? 'ws.cap_cache_hint'
+          : 'ws.cap_cache_hint_generic';
   const contractHash = site.traffic_profile_hash || site.traffic_profile?.hash || '';
   const activeDriftHash = site.traffic_profile_hash || '';
   const deployedDriftHash = site.deployed_traffic_hash || '';
@@ -404,14 +414,21 @@ export function ConnectionInspectorPopover({
                   </span>
                 </PropertyItem>
 
-                <PropertyItem label={t('ws.field_tls')}>{renderTLSBadge(site, t)}</PropertyItem>
+                <PropertyItem label={t('ws.field_tls')}>
+                  {renderTLSBadge(site, t, { detail: true })}
+                </PropertyItem>
 
                 <PropertyItem label={t('ws.target_tls_fp')} wide valueClassName="font-mono">
-                  <span data-testid="site-target-tls-fp">
-                    {formatTLSFingerprintLabel(
-                      site.effective_tls_fingerprint || site.tls_fingerprint,
-                      site.effective_tls_ja3_hash
-                    )}
+                  <span
+                    data-testid="site-target-tls-fp"
+                    className={cn(isPlaintextTls && 'font-sans text-muted-foreground')}
+                  >
+                    {isPlaintextTls
+                      ? t('ws.tls_fp_disabled_plaintext')
+                      : formatTLSFingerprintLabel(
+                          site.effective_tls_fingerprint || site.tls_fingerprint,
+                          site.effective_tls_ja3_hash
+                        )}
                   </span>
                 </PropertyItem>
 
@@ -685,7 +702,7 @@ export function ConnectionInspectorPopover({
                           <span className="flex flex-col gap-1">
                             <span>{t('ws.field_cache_store')}</span>
                             <span className="text-2xs text-muted-foreground">
-                              {t('ws.cap_cache_hint')}
+                              {t(cacheHintKey)}
                             </span>
                           </span>
                         }

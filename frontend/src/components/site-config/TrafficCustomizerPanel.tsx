@@ -9,6 +9,14 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Switch } from '@/components/ui/switch';
 import { useI18n } from '@/lib/i18n';
+import {
+  allowedCustomizerRequestEncodings,
+  allowedCustomizerResponseEncodings,
+  resolveCustomizerRequestLocation,
+  resolveCustomizerResponseLocation,
+  type CustomizerRequestLocation,
+  type CustomizerResponseLocation,
+} from '@/lib/traffic/trafficProfile';
 import type { TrafficCarrierType, TrafficEncoding, TrafficProfile } from '@/types';
 
 interface Props {
@@ -17,8 +25,8 @@ interface Props {
   onChangeProfile: (next: TrafficProfile) => void;
 }
 
-type RequestLocation = 'body' | 'query' | 'header';
-type ResponseLocation = 'header' | 'body';
+type RequestLocation = CustomizerRequestLocation;
+type ResponseLocation = CustomizerResponseLocation;
 type RandomNumericField = 'query_params' | 'headers' | 'cookies' | 'name_length' | 'value_length';
 
 const DEFAULT_RANDOM_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -30,16 +38,6 @@ const RANDOM_NUMERIC_BOUNDS: Record<RandomNumericField, { min: number; max: numb
   name_length: { min: 4, max: 32 },
   value_length: { min: 1, max: 512 },
 };
-
-function allowedRequestEncodings(location: RequestLocation): TrafficEncoding[] {
-  if (location === 'body') return ['raw', 'base64', 'base64url', 'hex'];
-  if (location === 'header') return ['base64', 'base64url', 'hex'];
-  return ['base64url', 'hex'];
-}
-
-function allowedResponseEncodings(location: ResponseLocation): TrafficEncoding[] {
-  return location === 'header' ? ['base64url', 'hex'] : ['raw', 'base64', 'base64url', 'hex'];
-}
 
 function randomSpecFrom(profile: TrafficProfile) {
   const current = profile.request.random;
@@ -59,20 +57,12 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
   const { t } = useI18n();
   const hasHTTPCarrierControls = (profile.protocol || 'http') === 'http';
   const isDubboMode = profile.protocol === 'dubbo';
-  const requestLocation: RequestLocation | null =
-    profile.request.carrier.type === 'raw_body'
-      ? 'body'
-      : profile.request.carrier.type === 'query'
-        ? 'query'
-        : profile.request.carrier.type === 'header'
-          ? 'header'
-          : null;
-  const responseLocation: ResponseLocation | null =
-    profile.response.carrier.type === 'header'
-      ? 'header'
-      : profile.response.carrier.type === 'raw_body'
-        ? 'body'
-        : null;
+  const requestLocation: RequestLocation | null = resolveCustomizerRequestLocation(
+    profile.request.carrier.type
+  );
+  const responseLocation: ResponseLocation | null = resolveCustomizerResponseLocation(
+    profile.response.carrier.type
+  );
   const random = randomSpecFrom(profile);
   const numericDraftsScopeKey = `${profile.id}\0${String(random.enabled)}`;
   const [numericDraftsState, setNumericDraftsState] = useState<{
@@ -239,7 +229,7 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
                   data-testid="tp-custom-req-body"
                   disabled={readOnly}
                 >
-                  {t('tp.custom_response_body')}
+                  {t('tp.custom_request_body')}
                 </SegmentedControlItem>
                 <SegmentedControlItem
                   value="query"
@@ -299,7 +289,10 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
                   onChange={(e) => patchRequest({ encoding: e.target.value as TrafficEncoding })}
                 >
                   {(requestLocation
-                    ? allowedRequestEncodings(requestLocation)
+                    ? allowedCustomizerRequestEncodings(
+                        requestLocation,
+                        profile.request.carrier.type
+                      )
                     : [profile.request.encoding]
                   ).map((encoding) => (
                     <NativeSelectOption key={encoding} value={encoding}>
@@ -358,7 +351,7 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
                     })
                   }
                 />
-                <FieldDescription>{t('tp.custom_field_hint')}</FieldDescription>
+                <FieldDescription>{t('tp.custom_resp_field_hint')}</FieldDescription>
               </Field>
               <Field>
                 <FieldLabel htmlFor="tp-custom-resp-encoding">
@@ -373,7 +366,10 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
                   onChange={(e) => patchResponse({ encoding: e.target.value as TrafficEncoding })}
                 >
                   {(responseLocation
-                    ? allowedResponseEncodings(responseLocation)
+                    ? allowedCustomizerResponseEncodings(
+                        responseLocation,
+                        profile.response.carrier.type
+                      )
                     : [profile.response.encoding]
                   ).map((encoding) => (
                     <NativeSelectOption key={encoding} value={encoding}>

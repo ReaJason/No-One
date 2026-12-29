@@ -180,6 +180,7 @@ test.describe('Plugin schema, run logs and encrypted archive E2E', () => {
     expect(nestedCheck.names).toContain('dir/sub/b.bin');
 
     // File Manager Archive Inspector: inspect encrypted archive, verify Encrypted badge, and extract with password.
+    await page.getByTestId('fs-more-protected-bundle.zip').click();
     await page.getByTestId('fs-inspect-archive-protected-bundle.zip').click();
     await expect(page.getByTestId('fs-archive-inspector-modal')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('fs-archive-entry-encrypted').first()).toBeVisible({

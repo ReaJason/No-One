@@ -109,7 +109,11 @@ export const PluginSchemaForm: React.FC<Props> = ({
 
   function translate(text?: string): string {
     if (!text) return '';
-    return text.startsWith('plugins.') ? t(text as I18nKey) : text;
+    if (text.startsWith('plugins.')) return t(text as I18nKey);
+    if (text === '64 hexadecimal characters') {
+      return t('plugins.schema.http_download_expected_sha256_placeholder');
+    }
+    return text;
   }
 
   function fieldLabel(field: PluginArgDefinition): string {

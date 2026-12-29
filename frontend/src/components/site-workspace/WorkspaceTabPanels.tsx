@@ -252,6 +252,39 @@ export const WorkspaceTabPanels: React.FC<WorkspaceTabPanelsProps> = ({
     t,
   ]);
 
+  const effectiveDefaultFilesPath = useMemo(() => {
+    const cwd = defaultWorkingDir.trim();
+    const appRoot = latestSnapData?.filesystem?.app_root?.trim() || '';
+    if (cwd && /\\system32\\inetsrv(?:\\|$)/i.test(cwd) && appRoot) {
+      return appRoot;
+    }
+    return cwd || appRoot;
+  }, [defaultWorkingDir, latestSnapData?.filesystem?.app_root]);
+
+  const isDotNetFramework = useMemo(() => {
+    if (site.runtime !== 'dotnet') return false;
+    const dn = latestSnapData?.runtime?.details?.dotnet;
+    if (dn?.is_core === false) return true;
+    if (dn?.is_core === true) return false;
+    const fw = [
+      dn?.framework_description,
+      latestSnapData?.runtime?.framework,
+      latestSnapData?.runtime?.sapi_or_host,
+      site.runtime_info?.version,
+      site.runtime_info?.sapi_or_host,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    return /framework/i.test(fw);
+  }, [
+    latestSnapData?.runtime?.details?.dotnet,
+    latestSnapData?.runtime?.framework,
+    latestSnapData?.runtime?.sapi_or_host,
+    site.runtime,
+    site.runtime_info?.sapi_or_host,
+    site.runtime_info?.version,
+  ]);
+
   const filesPanelNode = useMemo(() => {
     if (!filesMounted) return null;
     return (
@@ -268,7 +301,7 @@ export const WorkspaceTabPanels: React.FC<WorkspaceTabPanelsProps> = ({
             preferences={sitePreferences.files}
             onUpdatePreferences={onUpdateFilesPreferences}
             initialPathTarget={fileNavTarget}
-            defaultPath={defaultWorkingDir}
+            defaultPath={effectiveDefaultFilesPath}
             lastPath={lastFileManagerPath}
             onPathChange={onLastFileManagerPathChange}
             onEditorDirtyChange={onFileEditorDirtyChange}
@@ -293,7 +326,7 @@ export const WorkspaceTabPanels: React.FC<WorkspaceTabPanelsProps> = ({
   }, [
     cachedMode,
     confirmingBind,
-    defaultWorkingDir,
+    effectiveDefaultFilesPath,
     fileNavTarget,
     fileRoots,
     filesMounted,
@@ -339,6 +372,8 @@ export const WorkspaceTabPanels: React.FC<WorkspaceTabPanelsProps> = ({
           defaultCwd={defaultTerminalCwd}
           osFamily={latestSnapData?.host?.os_family || site.host_os?.os_family}
           username={latestSnapData?.process?.user}
+          runtimeCharset={latestSnapData?.runtime?.charset}
+          isDotNetFramework={isDotNetFramework}
           onOpenPathInFiles={canUseFm ? onOpenPathInFiles : undefined}
           onOpenSettings={onOpenSettings}
           onBackToDiagnostics={onBackToDiagnostics}
@@ -353,8 +388,10 @@ export const WorkspaceTabPanels: React.FC<WorkspaceTabPanelsProps> = ({
     cachedMode,
     canUseFm,
     defaultTerminalCwd,
+    isDotNetFramework,
     latestSnapData?.host?.os_family,
     latestSnapData?.process?.user,
+    latestSnapData?.runtime?.charset,
     onBackToDiagnostics,
     onGoHomeDiagnostics,
     onOpenPathInFiles,
@@ -473,6 +510,7 @@ export const WorkspaceTabPanels: React.FC<WorkspaceTabPanelsProps> = ({
             preferences={sitePreferences.http_repeater}
             onUpdatePreferences={onUpdateHttpRepeaterPreferences}
             initialTargetUrl={httpRepeaterUrlTarget}
+            onSiteMutated={onSiteMutated}
             onOpenSettings={onOpenSettings}
             onBackToDiagnostics={onBackToDiagnostics}
             onReconnect={onReconnect}
@@ -489,6 +527,7 @@ export const WorkspaceTabPanels: React.FC<WorkspaceTabPanelsProps> = ({
     onGoHomeDiagnostics,
     onOpenSettings,
     onReconnect,
+    onSiteMutated,
     onUpdateHttpRepeaterPreferences,
     reconnecting,
     site,

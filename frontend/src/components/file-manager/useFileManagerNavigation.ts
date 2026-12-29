@@ -22,6 +22,59 @@ import {
   toggleEntrySelection,
 } from './controllerHelpers';
 
+const DELETED_CACHE_PREFIX = 'noone-fscache-deleted-v1:';
+
+function loadDeletedPathTombstones(siteId: string): Record<string, number> {
+  if (!siteId || typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(DELETED_CACHE_PREFIX + siteId);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, number>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function recordDeletedPathTombstones(siteId: string, paths: readonly string[]): void {
+  if (!siteId || paths.length === 0 || typeof localStorage === 'undefined') return;
+  try {
+    const map = loadDeletedPathTombstones(siteId);
+    const now = Date.now();
+    for (const p of paths) {
+      const key = remotePathKey(p);
+      if (key) map[key] = now;
+    }
+    const entries = Object.entries(map);
+    if (entries.length > 200) {
+      entries.sort((a, b) => b[1] - a[1]);
+      localStorage.setItem(
+        DELETED_CACHE_PREFIX + siteId,
+        JSON.stringify(Object.fromEntries(entries.slice(0, 200)))
+      );
+      return;
+    }
+    localStorage.setItem(DELETED_CACHE_PREFIX + siteId, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function filterTombstonedCachedFiles(
+  siteId: string,
+  files: readonly CachedFSFileEntry[]
+): CachedFSFileEntry[] {
+  const tombstones = loadDeletedPathTombstones(siteId);
+  if (Object.keys(tombstones).length === 0) return [...files];
+  return files.filter((file) => {
+    const deletedAt = tombstones[remotePathKey(file.resolved_path)];
+    if (!deletedAt) return true;
+    const cachedMs = file.cached_at ? Date.parse(file.cached_at) : Number.NaN;
+    if (!Number.isFinite(cachedMs)) return false;
+    return cachedMs > deletedAt;
+  });
+}
+
 export interface UseFileManagerNavigationParams {
   siteId: string;
   readyForFiles: boolean;
@@ -395,7 +448,7 @@ export function useFileManagerNavigation({
           listing: d.listing,
         }));
         setServerCachedDirs(mappedDirs);
-        setCachedFiles(filesRes.files || []);
+        setCachedFiles(filterTombstonedCachedFiles(siteId, filesRes.files || []));
         cachedDirsRef.current = mergeCachedDirListings(mappedDirs, listCachedDirs(siteId));
         setCacheLoading(false);
         const latest = latestRef.current;
@@ -468,6 +521,13 @@ export function useFileManagerNavigation({
     setSelectedPaths((prev) => toggleEntrySelection(prev, entryPath, checked));
   }
 
+  function markPathsDeleted(paths: readonly string[]) {
+    if (paths.length === 0) return;
+    recordDeletedPathTombstones(siteId, paths);
+    const deletedKeys = new Set(paths.map((p) => remotePathKey(p)));
+    setCachedFiles((prev) => prev.filter((f) => !deletedKeys.has(remotePathKey(f.resolved_path))));
+  }
+
   return {
     listing,
     listingRef,
@@ -511,5 +571,6 @@ export function useFileManagerNavigation({
     toggleSelectEntry,
     toggleHeaderSort,
     loadDir,
+    markPathsDeleted,
   };
 }

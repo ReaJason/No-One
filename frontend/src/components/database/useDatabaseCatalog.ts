@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { api, classifyError, type AppError } from '@/api';
-import { pickDefaultSchema } from '@/components/database/dbUtils';
+import { isSingleNamespaceDatabaseEngine, pickDefaultSchema } from '@/components/database/dbUtils';
 import { useI18n } from '@/lib/i18n';
 import type { DatabaseCatalogItem, DatabaseConnection, SiteDatabasePreferences } from '@/types';
 
@@ -138,40 +138,49 @@ export function useDatabaseCatalog({
       setLoadingCatalog(true);
       setCatalogError(null);
       try {
-        const schemaRes = await api
-          .loadDatabaseCatalog(
-            siteId,
-            conn.id,
-            { action: 'schemas', session_id: sessId, database: dbName || undefined, refresh },
-            ctrl.signal
-          )
-          .catch((err) => {
-            if (ctrl.signal.aborted) throw err;
-            return null;
-          });
+        const singleNamespace = isSingleNamespaceDatabaseEngine(conn.engine);
+        const effectiveDb = dbName || conn.database || '';
+        const schemaRes = singleNamespace
+          ? null
+          : await api
+              .loadDatabaseCatalog(
+                siteId,
+                conn.id,
+                {
+                  action: 'schemas',
+                  session_id: sessId,
+                  database: effectiveDb || undefined,
+                  refresh,
+                },
+                ctrl.signal
+              )
+              .catch((err) => {
+                if (ctrl.signal.aborted) throw err;
+                return null;
+              });
         if (ctrl.signal.aborted || seq !== catalogSeqRef.current) return;
 
-        const nextSchemas = schemaRes?.catalog.schemas ?? [];
+        const nextSchemas = singleNamespace ? [] : (schemaRes?.catalog.schemas ?? []);
         setSchemas(nextSchemas);
 
-        const resolvedSchema =
-          nextSchemas.length > 0
+        const resolvedSchema = singleNamespace
+          ? ''
+          : nextSchemas.length > 0
             ? pickDefaultSchema({
                 engine: conn.engine,
                 schemas: nextSchemas,
                 preferredSchema: schemaName,
                 configuredSchema: conn.schema,
+                configuredDatabase: effectiveDb,
                 username: conn.username,
                 flavor: opts?.flavor ?? schemaRes?.catalog.flavor,
                 urlHint: conn.url_override || conn.connection_string_override,
               })
-            : conn.engine === 'sqlite'
-              ? ''
-              : schemaName;
+            : schemaName;
 
         setActiveSchema(resolvedSchema);
         if (opts?.persistContext || resolvedSchema !== schemaName) {
-          persistConnectionContext(conn.id, { database: dbName, schema: resolvedSchema });
+          persistConnectionContext(conn.id, { database: effectiveDb, schema: resolvedSchema });
         }
 
         const objRes = await api.loadDatabaseCatalog(
@@ -180,7 +189,7 @@ export function useDatabaseCatalog({
           {
             action: 'objects',
             session_id: sessId,
-            database: dbName || undefined,
+            database: effectiveDb || undefined,
             schema: resolvedSchema || undefined,
             refresh,
           },

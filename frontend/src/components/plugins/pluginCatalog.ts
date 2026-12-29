@@ -1,4 +1,5 @@
-import type { I18nKey } from '@/lib/i18n';
+import type { I18nKey, TranslateFn } from '@/lib/i18n';
+import type { JavaScriptedPlugin } from '@/lib/java/javaRecipes';
 import type {
   BuiltinPluginDescriptor,
   CachedPluginInfo,
@@ -41,6 +42,7 @@ export const EXTENSION_PLUGIN_IDS = [
   'desktop.screenshot',
   'dotnet.config_audit',
   'net.http_download',
+  'linux.priv_audit',
 ] as const;
 
 export type ExtensionPluginId = (typeof EXTENSION_PLUGIN_IDS)[number];
@@ -77,7 +79,67 @@ export const EXTENSION_PLUGIN_META: Record<ExtensionPluginId, ExtensionPluginMet
     descKey: 'plugins.ext_http_download_desc',
     defaultTimeoutMS: 30000,
   },
+  'linux.priv_audit': {
+    id: 'linux.priv_audit',
+    titleKey: 'plugins.ext_linux_priv_audit_name',
+    descKey: 'plugins.ext_linux_priv_audit_desc',
+    defaultTimeoutMS: 30000,
+  },
 };
+
+export const BUILTIN_SCRIPTED_PLUGIN_I18N: Readonly<
+  Record<string, { nameKey: I18nKey; descKey: I18nKey }>
+> = {
+  recipe_code_source_locator: {
+    nameKey: 'je.recipe_code_source_name',
+    descKey: 'je.recipe_code_source_desc',
+  },
+  recipe_agent_detector: {
+    nameKey: 'je.recipe_agent_detector_name',
+    descKey: 'je.recipe_agent_detector_desc',
+  },
+  recipe_jdbc_datasource_enum: {
+    nameKey: 'je.recipe_jdbc_datasource_name',
+    descKey: 'je.recipe_jdbc_datasource_desc',
+  },
+  recipe_spring_env_reader: {
+    nameKey: 'je.recipe_spring_env_name',
+    descKey: 'je.recipe_spring_env_desc',
+  },
+  recipe_classloader_webcontext_enum: {
+    nameKey: 'je.recipe_classloader_webcontext_name',
+    descKey: 'je.recipe_classloader_webcontext_desc',
+  },
+  recipe_top_cpu_blocked_threads: {
+    nameKey: 'je.recipe_top_threads_name',
+    descKey: 'je.recipe_top_threads_desc',
+  },
+  recipe_memory_secrets_quick: {
+    nameKey: 'plugins.scripted_recipe_memory_secrets_name',
+    descKey: 'plugins.scripted_recipe_memory_secrets_desc',
+  },
+  recipe_redis_probe: {
+    nameKey: 'plugins.scripted_recipe_redis_probe_name',
+    descKey: 'plugins.scripted_recipe_redis_probe_desc',
+  },
+};
+
+export function resolveScriptedPluginDisplay(
+  plugin: Pick<JavaScriptedPlugin, 'id' | 'name' | 'description'>,
+  t: TranslateFn
+): { name: string; description: string } {
+  const mapped = BUILTIN_SCRIPTED_PLUGIN_I18N[plugin.id];
+  if (!mapped) {
+    return {
+      name: plugin.name,
+      description: plugin.description,
+    };
+  }
+  return {
+    name: t(mapped.nameKey),
+    description: t(mapped.descKey),
+  };
+}
 
 // Lightweight fallback for offline/cached snapshots saved before backend args_schema rollout.
 export const SHIRO_KEY_FALLBACK_SCHEMA: PluginArgDefinition[] = [

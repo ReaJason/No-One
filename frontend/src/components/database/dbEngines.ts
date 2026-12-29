@@ -395,6 +395,11 @@ const MYSQL_SYSTEM_DATABASES = new Set([
   'sys',
 ]);
 
+export function isSingleNamespaceDatabaseEngine(engine?: string): boolean {
+  const norm = normalizeDatabaseEngine(engine);
+  return norm === 'sqlite' || norm === 'mysql' || norm === 'mariadb' || norm === 'gaussdb_mysql';
+}
+
 export function pickDefaultDatabase(
   engine: string | undefined,
   configuredDatabase: string | undefined,
@@ -435,13 +440,34 @@ export function pickDefaultSchema(params: {
   schemas: string[];
   preferredSchema?: string;
   configuredSchema?: string;
+  configuredDatabase?: string;
   username?: string;
   flavor?: string;
   urlHint?: string;
 }): string {
-  const { engine, schemas, preferredSchema, configuredSchema, username, flavor, urlHint } = params;
+  const {
+    engine,
+    schemas,
+    preferredSchema,
+    configuredSchema,
+    configuredDatabase,
+    username,
+    flavor,
+    urlHint,
+  } = params;
   if (engine === 'sqlite') return '';
   if (schemas.length === 0) return '';
+
+  const eng = (engine || '').toLowerCase();
+  if (eng === 'mysql' || eng === 'mariadb' || eng === 'gaussdb_mysql') {
+    const dbMatch =
+      findSchemaMatch(schemas, configuredDatabase) ||
+      findSchemaMatch(schemas, preferredSchema) ||
+      findSchemaMatch(schemas, configuredSchema);
+    if (dbMatch) return dbMatch;
+    const userDb = schemas.find((s) => !MYSQL_SYSTEM_DATABASES.has(s.toLowerCase()));
+    return userDb || schemas[0] || '';
+  }
 
   const preferredMatch = findSchemaMatch(schemas, preferredSchema);
   if (preferredMatch) return preferredMatch;
@@ -449,7 +475,6 @@ export function pickDefaultSchema(params: {
   const configuredMatch = findSchemaMatch(schemas, configuredSchema);
   if (configuredMatch) return configuredMatch;
 
-  const eng = (engine || '').toLowerCase();
   const hint = `${flavor || ''} ${urlHint || ''}`.toLowerCase();
 
   if (eng === 'postgresql' || eng === 'opengauss' || eng === 'gaussdb' || eng === 'kingbase') {

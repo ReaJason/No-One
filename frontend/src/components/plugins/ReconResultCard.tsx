@@ -25,6 +25,7 @@ import { pushToast } from '@/components/ui/toast';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
 import type {
+  DNSBulkItem,
   DNSBulkResult,
   DNSQueryResult,
   DNSRecord,
@@ -68,6 +69,46 @@ function isMS17TransportFailure(result: MS17ProbeResult): boolean {
   const status = (result.status || '').trim().toLowerCase();
   if (MS17_TRANSPORT_FAILURE_STATUSES.has(status)) return true;
   return !result.smb1_negotiated && !result.pipe_probe_sent && Boolean(result.error_code);
+}
+
+export function resolveDNSBulkItemMetrics(item: DNSBulkItem): {
+  rcode: number | undefined;
+  addressCount: number | undefined;
+} {
+  const rcode =
+    item.rcode !== undefined && item.rcode !== null
+      ? item.rcode
+      : item.rcode_name?.toUpperCase() === 'NOERROR' || item.status === 'ok'
+        ? 0
+        : undefined;
+  const fallbackCount =
+    item.addresses && item.addresses.length > 0
+      ? item.addresses.length
+      : item.answers && item.answers.length > 0
+        ? item.answers.length
+        : undefined;
+  const addressCount =
+    item.address_count !== undefined && item.address_count !== null
+      ? item.address_count === 0 && fallbackCount !== undefined
+        ? fallbackCount
+        : item.address_count
+      : fallbackCount;
+  return { rcode, addressCount };
+}
+
+export function resolveDNSQueryAddressCount(result: DNSQueryResult): number | undefined {
+  const fallbackCount =
+    result.addresses && result.addresses.length > 0
+      ? result.addresses.length
+      : result.answers && result.answers.length > 0
+        ? result.answers.length
+        : undefined;
+  if (result.address_count !== undefined && result.address_count !== null) {
+    return result.address_count === 0 && fallbackCount !== undefined
+      ? fallbackCount
+      : result.address_count;
+  }
+  return fallbackCount;
 }
 
 function displayScalar(value: unknown, yes: string, no: string, empty: string): string {
@@ -274,7 +315,7 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
             {renderKV(t('plugins.recon_field_rcode'), result.rcode)}
             {renderKV(t('plugins.recon_field_rcode_name'), result.rcode_name)}
             {renderKV(t('plugins.recon_field_truncated'), result.truncated)}
-            {renderKV(t('plugins.recon_field_address_count'), result.address_count)}
+            {renderKV(t('plugins.recon_field_address_count'), resolveDNSQueryAddressCount(result))}
             {renderKV(t('plugins.recon_field_duration'), `${result.duration_ms} ms`)}
           </div>
         </Section>
@@ -317,41 +358,46 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
         </Section>
         <Section title={t('plugins.recon_section_results')}>
           <div className="flex flex-col gap-2">
-            {result.results.map((item, index) => (
-              <div
-                key={`${index}-${item.name}`}
-                className="flex flex-col gap-2 rounded-md border border-border bg-background/50 p-3"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <code className="font-mono text-xs font-semibold break-all text-foreground">
-                    {item.name}
-                  </code>
-                  <Badge
-                    variant={item.status === 'ok' ? 'secondary' : 'outline'}
-                    className="font-mono text-2xs"
-                  >
-                    {item.status}
-                  </Badge>
-                </div>
-                <div className="flex flex-col">
-                  {renderKV(t('plugins.recon_field_rcode'), item.rcode)}
-                  {renderKV(t('plugins.recon_field_rcode_name'), item.rcode_name)}
-                  {renderKV(t('plugins.recon_field_address_count'), item.address_count)}
-                  {renderKV(
-                    t('plugins.recon_field_duration'),
-                    item.duration_ms !== undefined ? `${item.duration_ms} ms` : undefined
+            {result.results.map((item, index) => {
+              const metrics = resolveDNSBulkItemMetrics(item);
+              return (
+                <div
+                  key={`${index}-${item.name}`}
+                  className="flex flex-col gap-2 rounded-md border border-border bg-background/50 p-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <code className="font-mono text-xs font-semibold break-all text-foreground">
+                      {item.name}
+                    </code>
+                    <Badge
+                      variant={item.status === 'ok' ? 'secondary' : 'outline'}
+                      className="font-mono text-2xs"
+                    >
+                      {item.status}
+                    </Badge>
+                  </div>
+                  <div className="flex flex-col">
+                    {renderKV(t('plugins.recon_field_rcode'), metrics.rcode)}
+                    {renderKV(t('plugins.recon_field_rcode_name'), item.rcode_name)}
+                    {renderKV(t('plugins.recon_field_address_count'), metrics.addressCount)}
+                    {renderKV(
+                      t('plugins.recon_field_duration'),
+                      item.duration_ms !== undefined ? `${item.duration_ms} ms` : undefined
+                    )}
+                    {renderKV(t('plugins.recon_field_error_code'), item.error_code)}
+                    {renderKV(t('plugins.recon_field_error_message'), item.error_message)}
+                  </div>
+                  {item.addresses && item.addresses.length > 0 && (
+                    <Section title={t('plugins.recon_field_addresses')}>
+                      <StringList items={item.addresses} />
+                    </Section>
                   )}
-                  {renderKV(t('plugins.recon_field_error_code'), item.error_code)}
-                  {renderKV(t('plugins.recon_field_error_message'), item.error_message)}
+                  {item.answers && item.answers.length > 0 && (
+                    <RecordsTable records={item.answers} />
+                  )}
                 </div>
-                {item.addresses && item.addresses.length > 0 && (
-                  <Section title={t('plugins.recon_field_addresses')}>
-                    <StringList items={item.addresses} />
-                  </Section>
-                )}
-                {item.answers && item.answers.length > 0 && <RecordsTable records={item.answers} />}
-              </div>
-            ))}
+              );
+            })}
           </div>
         </Section>
       </>

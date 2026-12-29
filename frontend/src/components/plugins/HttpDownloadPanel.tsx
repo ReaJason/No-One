@@ -35,6 +35,7 @@ interface Props {
   disabled: boolean;
   offlineCachedMode?: boolean;
   onOpenPathInFiles?: (dirPath: string) => void;
+  onPluginInvoked?: () => void;
 }
 
 const EMPTY_SUMMARY: HttpDownloadSummary = {
@@ -55,6 +56,7 @@ export const HttpDownloadPanel: React.FC<Props> = ({
   disabled,
   offlineCachedMode = false,
   onOpenPathInFiles,
+  onPluginInvoked,
 }) => {
   const { t } = useI18n();
   const [tasks, setTasks] = useState<HttpDownloadTask[]>([]);
@@ -204,6 +206,7 @@ export const HttpDownloadPanel: React.FC<Props> = ({
       } else {
         await loadTasks(true);
       }
+      onPluginInvoked?.();
     } catch (err) {
       const message = describeError(err);
       setActionError(message);
@@ -224,6 +227,7 @@ export const HttpDownloadPanel: React.FC<Props> = ({
       if (!mountedRef.current || seq !== probeSeqRef.current) return;
       setProbeResult(result);
       pushToast(t('httpdl.toast_probe_ok'), 'success');
+      onPluginInvoked?.();
     } catch (err) {
       if (!mountedRef.current || seq !== probeSeqRef.current) return;
       const message = describeError(err);

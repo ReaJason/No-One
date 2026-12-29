@@ -100,7 +100,111 @@ export function renderStatusBadge(site: Site, t: TranslateFn, options?: StatusBa
   }
 }
 
-export function renderTLSBadge(site: Site, t: TranslateFn) {
+export function isPlaintextTransportSite(site: Site): boolean {
+  if (site.tls_mode === 'http' || site.tls_mode === 'ws' || site.tls_mode === 'dubbo') {
+    return true;
+  }
+  if (
+    site.tls_mode === 'https_insecure' ||
+    site.tls_mode === 'https_custom_ca' ||
+    site.tls_mode === 'https_strict' ||
+    site.tls_mode === 'wss_insecure' ||
+    site.tls_mode === 'wss_custom_ca' ||
+    site.tls_mode === 'wss_strict'
+  ) {
+    return false;
+  }
+  if (site.protocol === 'http' || site.protocol === 'ws' || site.protocol === 'dubbo') {
+    return true;
+  }
+  const ep = (site.endpoint || '').trim().toLowerCase();
+  return ep.startsWith('http://') || ep.startsWith('ws://') || ep.startsWith('dubbo://');
+}
+
+export interface SiteCustomHeadersPartition {
+  userHeaders: string[];
+  profileGateHeaders: string[];
+}
+
+export function partitionSiteCustomHeaders(site: Site): SiteCustomHeadersPartition {
+  const names = site.custom_header_names || [];
+  if (names.length === 0) {
+    return { userHeaders: [], profileGateHeaders: [] };
+  }
+  const profileHeaderSet = new Set<string>();
+  const req = site.traffic_profile?.request;
+  if (req) {
+    for (const rule of req.match || []) {
+      if (rule.location === 'header' && rule.name?.trim()) {
+        profileHeaderSet.add(rule.name.trim().toLowerCase());
+      }
+    }
+    for (const key of Object.keys(req.headers || {})) {
+      if (key.trim()) {
+        profileHeaderSet.add(key.trim().toLowerCase());
+      }
+    }
+    if (req.carrier?.type === 'header' && req.carrier.field_name?.trim()) {
+      profileHeaderSet.add(req.carrier.field_name.trim().toLowerCase());
+    }
+  }
+  const userHeaders: string[] = [];
+  const profileGateHeaders: string[] = [];
+  for (const name of names) {
+    const trimmed = name.trim();
+    if (!trimmed) continue;
+    if (profileHeaderSet.has(trimmed.toLowerCase())) {
+      profileGateHeaders.push(trimmed);
+    } else {
+      userHeaders.push(trimmed);
+    }
+  }
+  return { userHeaders, profileGateHeaders };
+}
+
+export function renderCustomHeadersBadge(site: Site, t: TranslateFn) {
+  const { userHeaders, profileGateHeaders } = partitionSiteCustomHeaders(site);
+  if (userHeaders.length > 0) {
+    const tooltip =
+      profileGateHeaders.length > 0
+        ? `${t('sites.custom_headers_tooltip', { headers: userHeaders.join(', ') })} · ${t('sites.profile_gate_headers_tooltip', { headers: profileGateHeaders.join(', ') })}`
+        : t('sites.custom_headers_tooltip', { headers: userHeaders.join(', ') });
+    return (
+      <TooltipLabel content={tooltip} touchBehavior="tap">
+        <span
+          tabIndex={0}
+          className="rounded-sm font-mono text-2xs tabular-nums text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+          data-testid={`site-headers-${site.id}`}
+        >
+          +{userHeaders.length}{' '}
+          {userHeaders.length === 1 ? t('sites.header_one') : t('sites.header_many')}
+        </span>
+      </TooltipLabel>
+    );
+  }
+  if (profileGateHeaders.length > 0) {
+    return (
+      <TooltipLabel
+        content={t('sites.profile_gate_headers_tooltip', {
+          headers: profileGateHeaders.join(', '),
+        })}
+        touchBehavior="tap"
+      >
+        <span
+          tabIndex={0}
+          className="rounded-sm font-mono text-2xs text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+          data-testid={`site-profile-gate-${site.id}`}
+        >
+          {t('sites.profile_gate_badge')}
+        </span>
+      </TooltipLabel>
+    );
+  }
+  return null;
+}
+
+export function renderTLSBadge(site: Site, t: TranslateFn, options?: { detail?: boolean }) {
+  const detail = Boolean(options?.detail);
   switch (site.tls_mode) {
     case 'http':
       return (
@@ -108,7 +212,7 @@ export function renderTLSBadge(site: Site, t: TranslateFn) {
           className="font-mono text-xs text-muted-foreground"
           data-testid={`site-tls-${site.id}`}
         >
-          {t('sites.tls_http')}
+          {detail ? t('ws.tls_plaintext_http') : t('sites.tls_http')}
         </span>
       );
     case 'ws':
@@ -117,7 +221,7 @@ export function renderTLSBadge(site: Site, t: TranslateFn) {
           className="font-mono text-xs text-muted-foreground"
           data-testid={`site-tls-${site.id}`}
         >
-          {t('sites.tls_ws')}
+          {detail ? t('ws.tls_plaintext_ws') : t('sites.tls_ws')}
         </span>
       );
     case 'dubbo':
@@ -126,7 +230,7 @@ export function renderTLSBadge(site: Site, t: TranslateFn) {
           className="font-mono text-xs text-muted-foreground"
           data-testid={`site-tls-${site.id}`}
         >
-          {t('sites.tls_dubbo')}
+          {detail ? t('ws.tls_plaintext_dubbo') : t('sites.tls_dubbo')}
         </span>
       );
     case 'https_insecure':

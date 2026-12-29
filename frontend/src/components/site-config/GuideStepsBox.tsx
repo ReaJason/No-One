@@ -7,6 +7,11 @@ import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { pushToast } from '@/components/ui/toast';
 import { TooltipLabel } from '@/components/ui/tooltip';
+import {
+  localizeGuideFieldLabel,
+  localizeGuideHeading,
+  localizeGuideText,
+} from '@/components/site-config/guideLocalization';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
 
@@ -149,7 +154,7 @@ export const GuideStepsBox: React.FC<{
   maxHeightClass?: string;
   className?: string;
 }> = ({ text, testId, maxHeightClass = 'max-h-[60vh]', className }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -232,6 +237,7 @@ export const GuideStepsBox: React.FC<{
           );
         }
         if (item.kind === 'heading') {
+          const localizedHeading = localizeGuideHeading(item.text, locale);
           return (
             <h4
               key={idx}
@@ -240,30 +246,43 @@ export const GuideStepsBox: React.FC<{
                 item.level >= 4 ? 'mt-1 text-2xs' : 'text-xs'
               )}
             >
-              {item.text}
+              {renderInlineCode(
+                localizedHeading,
+                copiedSnippetMsg,
+                copyFailedMsg,
+                clickToCopyTitle
+              )}
             </h4>
           );
         }
         if (item.kind === 'step') {
+          const localizedStep = localizeGuideText(item.text, locale);
           return (
             <div key={idx} className="flex items-start gap-3">
               <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-primary/15 font-mono text-3xs font-semibold text-primary">
                 {item.number}
               </span>
               <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
-                {renderInlineCode(item.text, copiedSnippetMsg, copyFailedMsg, clickToCopyTitle)}
+                {renderInlineCode(localizedStep, copiedSnippetMsg, copyFailedMsg, clickToCopyTitle)}
               </p>
             </div>
           );
         }
         if (item.kind === 'field') {
+          const displayLabel = localizeGuideFieldLabel(item.label, locale);
+          const displayValue = item.prose ? localizeGuideText(item.value, locale) : item.value;
           const isCopied = copiedKey === item.label;
           return (
             <div key={idx} className="flex items-start justify-between gap-2">
               <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
-                <span className="font-medium text-foreground">{item.label}: </span>
+                <span className="font-medium text-foreground">{displayLabel}: </span>
                 <span className={item.prose ? undefined : 'font-mono wrap-anywhere'}>
-                  {renderInlineCode(item.value, copiedSnippetMsg, copyFailedMsg, clickToCopyTitle)}
+                  {renderInlineCode(
+                    displayValue,
+                    copiedSnippetMsg,
+                    copyFailedMsg,
+                    clickToCopyTitle
+                  )}
                 </span>
               </p>
               {item.copyable && (
@@ -275,7 +294,7 @@ export const GuideStepsBox: React.FC<{
                     className="shrink-0 text-muted-foreground hover:text-foreground"
                     aria-label={t('common.copy')}
                     data-testid={`${testId}-copy-${item.slug}`}
-                    onClick={() => void handleCopyField(item.value, item.label)}
+                    onClick={() => void handleCopyField(item.value, displayLabel, item.label)}
                   >
                     <HugeiconsIcon
                       icon={isCopied ? CheckmarkCircle02Icon : Copy01Icon}
@@ -290,7 +309,12 @@ export const GuideStepsBox: React.FC<{
         }
         return (
           <p key={idx} className="text-xs leading-relaxed text-muted-foreground">
-            {renderInlineCode(item.text, copiedSnippetMsg, copyFailedMsg, clickToCopyTitle)}
+            {renderInlineCode(
+              localizeGuideText(item.text, locale),
+              copiedSnippetMsg,
+              copyFailedMsg,
+              clickToCopyTitle
+            )}
           </p>
         );
       })}

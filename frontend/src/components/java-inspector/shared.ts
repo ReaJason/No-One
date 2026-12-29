@@ -1,4 +1,4 @@
-import { formatBytes } from '@/components/diagnostics/formatters';
+import { formatBytes } from '../diagnostics/formatters.ts';
 
 export function asRecord(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
@@ -16,9 +16,11 @@ export function asStr(v: unknown, fallback = ''): string {
   return fallback;
 }
 
-export function formatNumBytes(raw: unknown): string {
+export function formatNumBytes(raw: unknown, unlimitedLabel?: string): string {
+  if (raw === null || raw === undefined || raw === '') return '-';
   const n = Number(raw);
-  if (!Number.isFinite(n) || n < 0) return asStr(raw, '-');
+  if (!Number.isFinite(n)) return asStr(raw, '-');
+  if (n < 0) return unlimitedLabel ?? 'Unlimited';
   return formatBytes(n);
 }
 
@@ -49,4 +51,15 @@ export function simpleClassName(fqcn: string): string {
   if (!trimmed) return '-';
   const idx = trimmed.lastIndexOf('.');
   return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
+}
+
+export function splitJavaClassName(fqcn: string): { simpleName: string; packageName: string } {
+  const trimmed = fqcn.trim();
+  if (!trimmed) return { simpleName: '-', packageName: '' };
+  const idx = trimmed.lastIndexOf('.');
+  if (idx < 0) return { simpleName: trimmed, packageName: '' };
+  return {
+    simpleName: trimmed.slice(idx + 1),
+    packageName: trimmed.slice(0, idx),
+  };
 }
