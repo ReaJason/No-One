@@ -52,8 +52,8 @@ export function formatDisplayVersion(raw?: string | null): string {
 
 export function isSafeHttpUrl(raw: string): boolean {
   try {
-    const parsed = new URL(raw);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    const parsed = new URL(raw.trim());
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname !== '';
   } catch {
     return false;
   }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -222,11 +223,11 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 		assetURL = downloadBase + "/" + assetName
 	}
 
-	releaseURL := strings.TrimSpace(manifest.URL)
+	releaseURL := sanitizeHTTPURL(manifest.URL)
 	publishedAt := strings.TrimSpace(manifest.PublishedAt)
 	if relMeta != nil {
-		if relMeta.HTMLURL != "" {
-			releaseURL = relMeta.HTMLURL
+		if htmlURL := sanitizeHTTPURL(relMeta.HTMLURL); htmlURL != "" {
+			releaseURL = htmlURL
 		}
 		if relMeta.PublishedAt != "" {
 			publishedAt = relMeta.PublishedAt
@@ -289,6 +290,31 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 
 var errNoMatchingRelease = errors.New("no matching release found")
 
+func sanitizeHTTPURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	if !strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https") {
+		return ""
+	}
+	if parsed.Hostname() == "" {
+		return ""
+	}
+	return trimmed
+}
+
+func sanitizeNoteEntries(entries []ReleaseNoteEntry) []ReleaseNoteEntry {
+	for i := range entries {
+		entries[i].URL = sanitizeHTTPURL(entries[i].URL)
+	}
+	return entries
+}
+
 func releaseEntriesFromGitHubList(releases []githubRelease) []ReleaseNoteEntry {
 	entries := make([]ReleaseNoteEntry, 0, len(releases))
 	for i := range releases {
@@ -300,7 +326,7 @@ func releaseEntriesFromGitHubList(releases []githubRelease) []ReleaseNoteEntry {
 			Version:     buildinfo.NormalizeVersion(r.TagName),
 			Tag:         strings.TrimSpace(r.TagName),
 			PublishedAt: strings.TrimSpace(r.PublishedAt),
-			URL:         strings.TrimSpace(r.HTMLURL),
+			URL:         sanitizeHTTPURL(r.HTMLURL),
 			Notes:       r.Body,
 		})
 	}
@@ -334,7 +360,7 @@ func resolveFromCustomFeed(ctx context.Context, client *http.Client, feedBase, c
 	if nData, nStatus, nErr := fetchBytes(ctx, client, notesURL, "application/json"); nErr == nil && nStatus == http.StatusOK {
 		var parsed ChannelNotesFeed
 		if json.Unmarshal(nData, &parsed) == nil && len(parsed.Releases) > 0 {
-			noteEntries = parsed.Releases
+			noteEntries = sanitizeNoteEntries(parsed.Releases)
 		}
 	}
 	var relMeta *githubRelease
@@ -361,7 +387,7 @@ func resolveFromGitHub(ctx context.Context, client *http.Client, repo, channel s
 			if nData, nStatus, nErr := fetchBytes(ctx, client, notesURL, "application/json"); nErr == nil && nStatus == http.StatusOK {
 				var parsed ChannelNotesFeed
 				if json.Unmarshal(nData, &parsed) == nil && len(parsed.Releases) > 0 {
-					noteEntries = parsed.Releases
+					noteEntries = sanitizeNoteEntries(parsed.Releases)
 				}
 			}
 			var relMeta *githubRelease
@@ -435,6 +461,6 @@ func resolveFromGitHub(ctx context.Context, client *http.Client, repo, channel s
 		Tag:         best.TagName,
 		Prerelease:  best.Prerelease || buildinfo.IsPrerelease(ver),
 		PublishedAt: best.PublishedAt,
-		URL:         best.HTMLURL,
+		URL:         sanitizeHTTPURL(best.HTMLURL),
 	}, best, releaseEntriesFromGitHubList(releases), nil
 }

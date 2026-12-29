@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"noone/internal/comm/mux"
@@ -78,7 +80,8 @@ func ValidateReverseTunnelConfig(cfg ReverseTunnelConfig) error {
 }
 
 type ReverseManager struct {
-	tunnelMgr *tunnel.Manager
+	tunnelMgr       *tunnel.Manager
+	isProtectedPort func(port int) bool
 
 	mu      sync.Mutex
 	rules   map[string]*reverseInstance
@@ -86,11 +89,12 @@ type ReverseManager struct {
 	closed  bool
 }
 
-func NewReverseManager(tunnelMgr *tunnel.Manager) *ReverseManager {
+func NewReverseManager(tunnelMgr *tunnel.Manager, isProtectedPort func(port int) bool) *ReverseManager {
 	return &ReverseManager{
-		tunnelMgr: tunnelMgr,
-		rules:     make(map[string]*reverseInstance),
-		opLocks:   make(map[string]*sync.Mutex),
+		tunnelMgr:       tunnelMgr,
+		isProtectedPort: isProtectedPort,
+		rules:           make(map[string]*reverseInstance),
+		opLocks:         make(map[string]*sync.Mutex),
 	}
 }
 
@@ -282,6 +286,39 @@ func (r *reverseInstance) matches(cfg ReverseTunnelConfig) bool {
 		r.cfg.LocalTargetPort == cfg.LocalTargetPort
 }
 
+func isLocalTargetAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	unmapped := addr.WithZone("").Unmap()
+	return unmapped.IsLoopback() || unmapped.IsUnspecified()
+}
+
+func (r *reverseInstance) dialControl(_, address string, _ syscall.RawConn) error {
+	if r.mgr == nil || r.mgr.isProtectedPort == nil {
+		return nil
+	}
+	host, portStr, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("%w: invalid resolved target %q: %w", ErrInvalidConfig, address, err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		return fmt.Errorf("%w: invalid resolved target port %q: %w", ErrInvalidConfig, portStr, err)
+	}
+	if !r.mgr.isProtectedPort(port) {
+		return nil
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return fmt.Errorf("%w: invalid resolved target IP %q: %w", ErrInvalidConfig, host, err)
+	}
+	if isLocalTargetAddr(addr) {
+		return fmt.Errorf("%w: resolved local target %s targets an active NoOne control-plane port", ErrInvalidConfig, address)
+	}
+	return nil
+}
+
 func (r *reverseInstance) handleAcceptedStream(st *mux.Stream) {
 	if st == nil {
 		return
@@ -294,7 +331,11 @@ func (r *reverseInstance) handleAcceptedStream(st *mux.Stream) {
 	r.activeConns.Add(1)
 
 	targetAddr := net.JoinHostPort(r.cfg.LocalTargetHost, strconv.Itoa(r.cfg.LocalTargetPort))
-	localConn, err := net.DialTimeout("tcp", targetAddr, 10*time.Second)
+	dialer := &net.Dialer{
+		Timeout: 10 * time.Second,
+		Control: r.dialControl,
+	}
+	localConn, err := dialer.Dial("tcp", targetAddr)
 	if err != nil {
 		r.lastError.Store(fmt.Sprintf("reverse forward local dial %s failed: %v", targetAddr, err))
 		r.activeConns.Add(-1)
