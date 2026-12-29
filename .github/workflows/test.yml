@@ -41,7 +41,7 @@ jobs:
       go_matrix: ${{ steps.classify.outputs.go_matrix }}
       e2e_projects: ${{ steps.classify.outputs.e2e_projects }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: scripts/ci_classify_changes.py
           sparse-checkout-cone-mode: false
@@ -94,9 +94,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -114,7 +114,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install pinned shellcheck and actionlint
         env:
@@ -157,15 +157,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Cache shared Gradle wrapper and dependencies
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.gradle/caches/modules-2
@@ -174,7 +174,7 @@ jobs:
           restore-keys: |
             gradle-modules-v1-${{ runner.os }}-
 
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-disabled: true
 
@@ -193,7 +193,7 @@ jobs:
           done
 
       - name: Upload staged javagen payload
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-javagen-stage
           path: |
@@ -206,10 +206,6 @@ jobs:
     name: go (${{ matrix.os }}${{ matrix.part && format(', {0}', matrix.part) || '' }}${{ matrix.e2e_webkit && ', webkit e2e' || '' }})
     needs: [changes, javagen-stage]
     if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.javagen-stage.result == 'success' }}
-    # actions: write 用于在主分支 push 结束时清理同前缀旧 Go 缓存，避免占满仓库 10GB 缓存配额。
-    permissions:
-      contents: read
-      actions: write
     timeout-minutes: 50
     strategy:
       fail-fast: false
@@ -224,9 +220,9 @@ jobs:
         shell: bash
         run: git config --global core.autocrlf false
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -245,7 +241,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Cache Go modules
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.gocache.outputs.mod }}
           key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
@@ -254,7 +250,7 @@ jobs:
 
       - name: Restore Go build cache
         if: runner.os != 'macOS'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.gocache.outputs.build }}
           key: ${{ steps.gocache.outputs.build_key }}${{ github.run_id }}
@@ -265,12 +261,12 @@ jobs:
         timeout-minutes: 10
         run: go mod download
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         if: matrix.e2e_webkit
         with:
           version: 12
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: ${{ matrix.e2e_webkit && 'pnpm' || '' }}
@@ -278,7 +274,7 @@ jobs:
             frontend/pnpm-lock.yaml
             e2e/pnpm-lock.yaml
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         if: (runner.os == 'Linux' || runner.os == 'Windows') && matrix.part == ''
         with:
           distribution: temurin
@@ -286,12 +282,12 @@ jobs:
 
       - name: Download staged javagen payload (Linux & Windows)
         if: (runner.os == 'Linux' || runner.os == 'Windows') && matrix.part == ''
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: test-javagen-stage
           path: .
 
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         if: runner.os == 'Linux' && matrix.part == ''
         with:
           dotnet-version: '8.0.x'
@@ -369,7 +365,7 @@ jobs:
 
       - name: Golangci-lint
         if: runner.os == 'Linux' && matrix.part == ''
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         env:
           CGO_ENABLED: '0'
         with:
@@ -397,7 +393,7 @@ jobs:
 
       - name: Golangci-lint (interop)
         if: runner.os == 'Linux' && matrix.part == ''
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         env:
           CGO_ENABLED: '0'
         with:
@@ -490,7 +486,7 @@ jobs:
 
       - name: Upload Playwright failure artifacts
         if: failure() && matrix.e2e_webkit
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-macos-webkit-results
           path: e2e/test-results/
@@ -548,23 +544,48 @@ jobs:
         shell: bash
         run: CGO_ENABLED=1 go test -race -timeout 20m ./cmd/... ./internal/...
 
-      - name: Drop older Go build cache
+      - name: Save Go build cache
         if: ${{ !cancelled() && runner.os != 'macOS' && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.gocache.outputs.build }}
+          key: ${{ steps.gocache.outputs.build_key }}${{ github.run_id }}
+
+  prune-go-build-cache:
+    name: prune older Go build caches
+    needs: [go]
+    if: ${{ !cancelled() && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') && (needs.go.result == 'success' || needs.go.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # 仅在默认分支 push 后隔离授予 actions: write，且不检出仓库代码，按前缀清理旧 Go 构建缓存。
+    permissions:
+      actions: write
+    steps:
+      - name: Drop older Go build caches
         continue-on-error: true
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          KEY: ${{ steps.gocache.outputs.build_key }}
         run: |
-          gh cache list -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key "$KEY" --limit 100 --json id -q '.[].id' |
-            while read -r id; do gh cache delete -R "$GITHUB_REPOSITORY" "$id"; done
-
-      - name: Save Go build cache
-        if: ${{ !cancelled() && runner.os != 'macOS' && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ steps.gocache.outputs.build }}
-          key: ${{ steps.gocache.outputs.build_key }}${{ github.run_id }}
+          set -euo pipefail
+          caches_json="$(gh cache list -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key "go-build-" --limit 100 --json id,key)"
+          status=0
+          while IFS= read -r id; do
+            [ -n "$id" ] || continue
+            gh cache delete -R "$GITHUB_REPOSITORY" "$id" || status=1
+          done < <(jq -r --arg run_id "$GITHUB_RUN_ID" '
+            [ .[]
+              | select(.key | test("^go-build-.+-[0-9]+$"))
+              | (.key | capture("^(?<prefix>go-build-.+-)(?<run_id>[0-9]+)$")) as $m
+              | { id: .id, prefix: $m.prefix, run_id: $m.run_id }
+            ]
+            | group_by(.prefix)[]
+            | select(any(.[]; .run_id == $run_id))
+            | .[]
+            | select(.run_id != $run_id)
+            | .id
+          ' <<<"$caches_json")
+          exit "$status"
 
   frontend-and-e2e-build:
     name: frontend & linux e2e build
@@ -573,13 +594,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 12
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -617,7 +638,7 @@ jobs:
       - name: Typecheck e2e (tsc)
         run: pnpm --dir e2e run typecheck
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -627,7 +648,7 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/noone-desktop ./cmd/noone-desktop
 
       - name: Upload reusable Linux E2E bundle
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-e2e-bundle
           path: |
@@ -643,14 +664,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
       - name: Download reusable Linux E2E bundle
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-e2e-bundle
           path: .
@@ -712,10 +733,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download staged javagen payload
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: test-javagen-stage
           path: .
@@ -737,13 +758,13 @@ jobs:
       matrix:
         project: ${{ fromJSON(needs.changes.outputs.e2e_projects) }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 12
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -751,18 +772,18 @@ jobs:
             frontend/pnpm-lock.yaml
             e2e/pnpm-lock.yaml
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Download staged javagen payload
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: test-javagen-stage
           path: .
 
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '8.0.x'
 
@@ -788,7 +809,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends php-cli sqlite3
 
       - name: Download reusable Linux E2E bundle
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-e2e-bundle
           path: .
@@ -847,7 +868,7 @@ jobs:
 
       - name: Upload Playwright failure artifacts
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-headless-${{ matrix.project }}-results
           path: e2e/test-results/
@@ -861,24 +882,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 12
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
           cache-dependency-path: e2e/pnpm-lock.yaml
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '8.0.x'
 
@@ -893,7 +914,7 @@ jobs:
             x11-xserver-utils
 
       - name: Download reusable Linux E2E bundle
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-e2e-bundle
           path: .
@@ -921,7 +942,7 @@ jobs:
 
       - name: Upload Playwright failure artifacts
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-desktop-screenshot-graphical-results
           path: e2e/test-results/
@@ -935,9 +956,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -967,6 +988,7 @@ jobs:
       - shell-and-workflow-lint
       - javagen-stage
       - go
+      - prune-go-build-cache
       - frontend-and-e2e-build
       - cross-compile-nogui
       - javagen
@@ -985,6 +1007,7 @@ jobs:
           SHELL_AND_WORKFLOW_LINT_RESULT: ${{ needs.shell-and-workflow-lint.result }}
           JAVAGEN_STAGE_RESULT: ${{ needs.javagen-stage.result }}
           GO_RESULT: ${{ needs.go.result }}
+          PRUNE_GO_BUILD_CACHE_RESULT: ${{ needs.prune-go-build-cache.result }}
           FRONTEND_AND_E2E_BUILD_RESULT: ${{ needs.frontend-and-e2e-build.result }}
           CROSS_COMPILE_NOGUI_RESULT: ${{ needs.cross-compile-nogui.result }}
           JAVAGEN_RESULT: ${{ needs.javagen.result }}
@@ -1016,6 +1039,7 @@ jobs:
           check_job "shell-and-workflow-lint" "$SHELL_AND_WORKFLOW_LINT_RESULT"
           check_job "javagen-stage" "$JAVAGEN_STAGE_RESULT"
           check_job "go" "$GO_RESULT"
+          check_job "prune-go-build-cache" "$PRUNE_GO_BUILD_CACHE_RESULT"
           check_job "frontend-and-e2e-build" "$FRONTEND_AND_E2E_BUILD_RESULT"
           check_job "cross-compile-nogui" "$CROSS_COMPILE_NOGUI_RESULT"
           check_job "javagen" "$JAVAGEN_RESULT"

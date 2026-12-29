@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   formatDisplayVersion,
+  isSafeHttpUrl,
   parseInlineMarkdown,
   parseReleaseNotesMarkdown,
   selectReleaseNotesLocale,
@@ -103,4 +104,18 @@ test('parseReleaseNotesMarkdown skips standalone HTML comment lines', () => {
     { type: 'heading', level: 2, text: 'Features', itemCount: 1 },
     { type: 'list', ordered: false, items: ['Item A'] },
   ]);
+});
+
+test('isSafeHttpUrl allows only http and https URLs with a non-empty hostname', () => {
+  assert.equal(isSafeHttpUrl('https://github.com/ReaJason/No-One/releases/tag/v1.0.0'), true);
+  assert.equal(isSafeHttpUrl('http://127.0.0.1:8080/releases/v1.0.0'), true);
+  assert.equal(isSafeHttpUrl('  https://example.com/release  '), true);
+
+  assert.equal(isSafeHttpUrl('file:///tmp/inert-release-marker'), false);
+  assert.equal(isSafeHttpUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeHttpUrl('custom://open'), false);
+  assert.equal(isSafeHttpUrl('data:text/html,hello'), false);
+  assert.equal(isSafeHttpUrl('//example.com/release'), false);
+  assert.equal(isSafeHttpUrl('https://'), false);
+  assert.equal(isSafeHttpUrl(''), false);
 });
