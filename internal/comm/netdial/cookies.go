@@ -1,10 +1,11 @@
 package netdial
 
 import (
+	"cmp"
 	"net"
 	"net/http"
 	"net/url"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -206,11 +207,11 @@ func (s *StickyCookieStore) CookiesForRequest(reqURL *url.URL) map[string]string
 	if len(matched) == 0 {
 		return nil
 	}
-	sort.Slice(matched, func(i, j int) bool {
-		if len(matched[i].path) != len(matched[j].path) {
-			return len(matched[i].path) < len(matched[j].path)
-		}
-		return matched[i].createdAt.Before(matched[j].createdAt)
+	slices.SortFunc(matched, func(a, b cookieEntry) int {
+		return cmp.Or(
+			cmp.Compare(len(a.path), len(b.path)),
+			a.createdAt.Compare(b.createdAt),
+		)
 	})
 	out := make(map[string]string, len(matched))
 	for _, e := range matched {
@@ -262,7 +263,7 @@ func (s *StickyCookieStore) Names() []string {
 	for name := range seen {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 

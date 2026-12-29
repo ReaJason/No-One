@@ -130,6 +130,29 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Release metadata: version=$VERSION ref=$REF sha=$TARGET_SHA prerelease=$PRERELEASE include_javagen=$INCLUDE_JAVAGEN"
 
+      - name: Verify release tag matches target commit
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
+        env:
+          REF: ${{ steps.meta.outputs.ref }}
+          TARGET_SHA: ${{ steps.meta.outputs.sha }}
+        run: |
+          set -euo pipefail
+          remote_tags="$(git ls-remote --tags origin "refs/tags/${REF}" "refs/tags/${REF}^{}")"
+          tag_sha="$(awk -v ref="refs/tags/${REF}" '
+            $2 == ref "^{}" { peeled = $1 }
+            $2 == ref { direct = $1 }
+            END { if (peeled != "") print peeled; else if (direct != "") print direct }
+          ' <<<"$remote_tags")"
+          if [ -z "$tag_sha" ]; then
+            echo "::error::Tag refs/tags/${REF} does not exist on origin; push tag ${REF} pointing to ${TARGET_SHA} before running manual publish."
+            exit 1
+          fi
+          if [ "$tag_sha" != "$TARGET_SHA" ]; then
+            echo "::error::Tag refs/tags/${REF} points to ${tag_sha}, which does not match target commit ${TARGET_SHA}."
+            exit 1
+          fi
+          echo "Verified tag refs/tags/${REF} resolves to ${TARGET_SHA}."
+
   verify-ci:
     name: verify commit CI gate
     needs: prepare
@@ -166,13 +189,13 @@ jobs:
             fi
 
             bad_runs="$(jq -r '
-              def latest_by_name(wf):
+              def latest_completed(wf):
                 [.workflow_runs[]
-                 | select(.name == wf and .status == "completed" and .conclusion != "cancelled" and .conclusion != "skipped")]
+                 | select(.name == wf and .status == "completed" and .conclusion != "skipped")]
                 | sort_by(.created_at)
-                | last // empty;
-              [latest_by_name("Test"), latest_by_name("Interop & Lab Verification")]
-              | map(select(. != null and .conclusion != "success"))
+                | last // null;
+              [latest_completed("Test"), latest_completed("Interop & Lab Verification")]
+              | map(select(. != null and .conclusion != "success" and .conclusion != "cancelled"))
               | .[] | "\(.name): \(.conclusion) (\(.html_url))"
             ' <<<"$runs_json")"
             if [ -n "$bad_runs" ]; then
@@ -181,64 +204,98 @@ jobs:
               exit 1
             fi
 
-            test_ok_url="$(jq -r '
+            test_conclusion="$(jq -r '
               [.workflow_runs[]
-               | select(.name == "Test" and .status == "completed" and .conclusion == "success")]
+               | select(.name == "Test" and .status == "completed" and .conclusion != "skipped")]
               | sort_by(.created_at)
-              | last.html_url // empty
+              | (last // null) | .conclusion // ""
             ' <<<"$runs_json")"
-            if [ -n "$test_ok_url" ]; then
-              echo "Verified passing Test workflow on ${TARGET_SHA}: ${test_ok_url}"
-              echo "needs_inline=false" >> "$GITHUB_OUTPUT"
+            test_url="$(jq -r '
+              [.workflow_runs[]
+               | select(.name == "Test" and .status == "completed" and .conclusion != "skipped")]
+              | sort_by(.created_at)
+              | (last // null) | .html_url // ""
+            ' <<<"$runs_json")"
+            interop_conclusion="$(jq -r '
+              [.workflow_runs[]
+               | select(.name == "Interop & Lab Verification" and .status == "completed" and .conclusion != "skipped")]
+              | sort_by(.created_at)
+              | (last // null) | .conclusion // ""
+            ' <<<"$runs_json")"
+            interop_url="$(jq -r '
+              [.workflow_runs[]
+               | select(.name == "Interop & Lab Verification" and .status == "completed" and .conclusion != "skipped")]
+              | sort_by(.created_at)
+              | (last // null) | .html_url // ""
+            ' <<<"$runs_json")"
+
+            if [ "$test_conclusion" != "success" ]; then
+              if [ "$test_conclusion" = "cancelled" ]; then
+                echo "Latest Test workflow on ${TARGET_SHA} was cancelled (${test_url}); running inline core verification."
+              else
+                echo "No completed Test workflow found on ${TARGET_SHA}; running inline core verification."
+              fi
+              echo "inline_mode=full" >> "$GITHUB_OUTPUT"
               exit 0
             fi
 
-            echo "No completed Test workflow found on ${TARGET_SHA}; running inline core verification."
-            echo "needs_inline=true" >> "$GITHUB_OUTPUT"
+            echo "Verified passing Test workflow on ${TARGET_SHA}: ${test_url}"
+            if [ "$interop_conclusion" = "cancelled" ]; then
+              echo "Latest Interop & Lab Verification workflow on ${TARGET_SHA} was cancelled (${interop_url}); running inline 5-runtime interop verification."
+              echo "inline_mode=interop" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+
+            if [ "$interop_conclusion" = "success" ]; then
+              echo "Verified passing Interop & Lab Verification workflow on ${TARGET_SHA}: ${interop_url}"
+            else
+              echo "No completed Interop & Lab Verification workflow found on ${TARGET_SHA}; skipping inline interop."
+            fi
+            echo "inline_mode=none" >> "$GITHUB_OUTPUT"
             exit 0
           done
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.ci_gate.outputs.needs_inline == 'true'
+        if: steps.ci_gate.outputs.inline_mode == 'full' || steps.ci_gate.outputs.inline_mode == 'interop'
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.ci_gate.outputs.needs_inline == 'true'
+        if: steps.ci_gate.outputs.inline_mode == 'full' || steps.ci_gate.outputs.inline_mode == 'interop'
         with:
           go-version-file: go.mod
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        if: steps.ci_gate.outputs.needs_inline == 'true'
+        if: steps.ci_gate.outputs.inline_mode == 'full'
         with:
           version: 12
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: steps.ci_gate.outputs.needs_inline == 'true'
+        if: steps.ci_gate.outputs.inline_mode == 'full' || steps.ci_gate.outputs.inline_mode == 'interop'
         with:
           node-version: 22
-          cache: pnpm
+          cache: ${{ steps.ci_gate.outputs.inline_mode == 'full' && 'pnpm' || '' }}
           cache-dependency-path: |
             frontend/pnpm-lock.yaml
             e2e/pnpm-lock.yaml
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        if: steps.ci_gate.outputs.needs_inline == 'true'
+        if: steps.ci_gate.outputs.inline_mode == 'full' || steps.ci_gate.outputs.inline_mode == 'interop'
         with:
           distribution: temurin
           java-version: '17'
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        if: steps.ci_gate.outputs.needs_inline == 'true'
+        if: steps.ci_gate.outputs.inline_mode == 'full' || steps.ci_gate.outputs.inline_mode == 'interop'
         with:
           dotnet-version: '8.0.x'
 
-      - name: Install Mono and PHP CLI for inline core regression
-        if: steps.ci_gate.outputs.needs_inline == 'true'
+      - name: Install Mono and PHP CLI for inline verification
+        if: steps.ci_gate.outputs.inline_mode == 'full' || steps.ci_gate.outputs.inline_mode == 'interop'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mono-devel php-cli
 
       - name: Golangci-lint
-        if: steps.ci_gate.outputs.needs_inline == 'true'
+        if: steps.ci_gate.outputs.inline_mode == 'full'
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         env:
           CGO_ENABLED: '0'
@@ -247,7 +304,7 @@ jobs:
           args: ./...
 
       - name: Golangci-lint (fmt)
-        if: steps.ci_gate.outputs.needs_inline == 'true'
+        if: steps.ci_gate.outputs.inline_mode == 'full'
         run: |
           set -euo pipefail
           fmt_diff=""
@@ -265,7 +322,7 @@ jobs:
           fi
 
       - name: Golangci-lint (interop)
-        if: steps.ci_gate.outputs.needs_inline == 'true'
+        if: steps.ci_gate.outputs.inline_mode == 'full'
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         env:
           CGO_ENABLED: '0'
@@ -274,8 +331,8 @@ jobs:
           skip-cache: true
           args: --build-tags=interop ./tests/interop/...
 
-      - name: Run inline core regression (Go + Frontend + E2E static + 5-runtime interop)
-        if: steps.ci_gate.outputs.needs_inline == 'true'
+      - name: Run inline core regression (Go + Frontend + 5-runtime interop)
+        if: steps.ci_gate.outputs.inline_mode == 'full'
         run: |
           set -euo pipefail
           bash -n scripts/*.sh scripts/lib/*.sh .githooks/pre-commit
@@ -294,6 +351,12 @@ jobs:
           pnpm --dir e2e run typecheck
           ./scripts/run-interop.sh --skip-build
 
+      - name: Run inline 5-runtime interop verification
+        if: steps.ci_gate.outputs.inline_mode == 'interop'
+        run: |
+          set -euo pipefail
+          ./scripts/run-interop.sh --skip-build
+
   package:
     name: build packages
     needs: prepare
@@ -304,7 +367,17 @@ jobs:
       retention_days: 7
       sign_artifacts: true
       macos_runner: ${{ inputs.macos_runner || 'macos-15-intel' }}
-    secrets: inherit
+    secrets:
+      MAC_CERTIFICATE_P12: ${{ secrets.MAC_CERTIFICATE_P12 }}
+      MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+      APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      WINDOWS_CERTIFICATE_PFX: ${{ secrets.WINDOWS_CERTIFICATE_PFX }}
+      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
 
   publish:
     name: publish GitHub Release
