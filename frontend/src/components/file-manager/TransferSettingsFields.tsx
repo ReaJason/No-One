@@ -55,6 +55,7 @@ interface Props {
   onToggleSiteScope?: (enabled: boolean) => void;
   payloadSplitBytes?: number;
   hideConcurrency?: boolean;
+  defaultAdvancedExpanded?: boolean;
 }
 
 export const TransferSettingsFields: React.FC<Props> = ({
@@ -67,6 +68,7 @@ export const TransferSettingsFields: React.FC<Props> = ({
   onToggleSiteScope,
   payloadSplitBytes = 0,
   hideConcurrency = false,
+  defaultAdvancedExpanded = false,
 }) => {
   const { t } = useI18n();
   const checksumMode = effectiveChecksumAlgorithm(settings);
@@ -274,7 +276,10 @@ export const TransferSettingsFields: React.FC<Props> = ({
                 </div>
               </div>
               {chunkClamped && (
-                <p className="text-2xs text-status-warn" data-testid={`${idPrefix}-chunk-clamped`}>
+                <p
+                  className="text-2xs font-prose text-status-warn"
+                  data-testid={`${idPrefix}-chunk-clamped`}
+                >
                   {t('xfer.chunk_clamped_hint', {
                     min: MIN_CHUNK_SIZE_KIB,
                     max: MAX_CHUNK_SIZE_KIB,
@@ -660,7 +665,10 @@ export const TransferSettingsFields: React.FC<Props> = ({
           </div>
         </div>
         {retriesClamped && (
-          <p className="text-2xs text-status-warn" data-testid={`${idPrefix}-retries-clamped`}>
+          <p
+            className="text-2xs font-prose text-status-warn"
+            data-testid={`${idPrefix}-retries-clamped`}
+          >
             {t('xfer.retries_clamped_hint', {
               min: MIN_CHUNK_MAX_RETRIES,
               max: MAX_CHUNK_MAX_RETRIES,
@@ -714,6 +722,7 @@ export const TransferSettingsFields: React.FC<Props> = ({
         onChange={onChange}
         compact={compact}
         idPrefix={idPrefix}
+        defaultExpanded={defaultAdvancedExpanded}
       />
     </FieldGroup>
   );

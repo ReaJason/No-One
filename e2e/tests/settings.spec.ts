@@ -260,9 +260,43 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     );
     expect(storedDisabled.chunkMaxRetries).toBe(0);
 
+    await expect(page.getByTestId('settings-xfer-advanced-body')).toBeVisible();
+    await page.getByTestId('settings-xfer-chunk-mode-random').click();
+    await page.getByTestId('settings-xfer-range-preset-16-64').click();
+    await page.getByTestId('settings-xfer-delay-switch').click();
+    await page.getByTestId('settings-xfer-min-delay-input').fill('15');
+    await page.getByTestId('settings-xfer-max-delay-input').fill('45');
+    await page.getByTestId('settings-xfer-staging-target').click();
+    await page.getByTestId('settings-xfer-verify-per-chunk').click();
+    await page.getByTestId('settings-xfer-retry-jitter').click();
+
+    const storedEnhanced = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem('noone-file-transfer-settings') || '{}')
+    );
+    expect(storedEnhanced.randomChunkSize).toBe(true);
+    expect(storedEnhanced.minChunkSizeKiB).toBe(16);
+    expect(storedEnhanced.maxChunkSizeKiB).toBe(64);
+    expect(storedEnhanced.delayEnabled).toBe(true);
+    expect(storedEnhanced.minDelayMs).toBe(15);
+    expect(storedEnhanced.maxDelayMs).toBe(45);
+    expect(storedEnhanced.remoteStagingMode).toBe('target_dir');
+    expect(storedEnhanced.verifyPerChunk).toBe(true);
+    expect(storedEnhanced.retryBackoffJitter).toBe(false);
+
     await page.getByTestId('settings-xfer-reset-btn').click();
     await expect(page.getByTestId('settings-xfer-chunk-input')).toHaveValue('256');
     await expect(page.getByTestId('settings-xfer-retries-input')).toHaveValue('3');
+    await expect(page.getByTestId('settings-xfer-delay-switch')).toHaveAttribute(
+      'aria-checked',
+      'false'
+    );
+    const storedReset = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem('noone-file-transfer-settings') || '{}')
+    );
+    expect(storedReset.delayEnabled).toBe(false);
+    expect(storedReset.randomChunkSize).toBe(false);
+    expect(storedReset.verifyPerChunk).toBe(false);
+    expect(storedReset.remoteStagingMode).toBe('system_tmp');
 
     await page.getByTestId('settings-tab-portscan').click();
     await expect(page.getByTestId('settings-portscan-list')).toBeVisible();

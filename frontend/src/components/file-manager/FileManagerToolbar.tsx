@@ -124,10 +124,15 @@ const FileManagerTransferButtons: React.FC<{
             data-testid="fs-transfer-settings-btn"
             onClick={onOpenTransferSettings}
             disabled={offlineCachedMode}
-            className="font-mono text-2xs text-muted-foreground hover:text-foreground"
+            className="text-xs text-muted-foreground hover:text-foreground"
           >
             <HugeiconsIcon icon={SlidersHorizontalIcon} strokeWidth={2} data-icon="inline-start" />
-            {transferSummaryLabel || t('fm.transfer_settings')}
+            <span>{t('fm.transfer_settings')}</span>
+            {transferSummaryLabel && (
+              <span className="font-mono text-2xs text-muted-foreground">
+                {transferSummaryLabel}
+              </span>
+            )}
           </Button>
         </TooltipLabel>
       )}
