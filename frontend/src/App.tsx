@@ -1371,6 +1371,7 @@ function MainControlWindow({
                   {tab === 'mcp' && (
                     <MCPView
                       sites={sites}
+                      groups={groups}
                       initialStatus={workspace?.mcp_status}
                       onRefreshSites={() => refreshAll()}
                       onCreateSite={() => {

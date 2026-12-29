@@ -550,3 +550,190 @@ test('MCP site plugin authorization displays endpoint URLs in table and dialogs 
 
   expect(consoleErrors).toEqual([]);
 });
+
+test('MCP site plugin authorizations group tree, pagination, status pills, and search filters', async ({
+  page,
+}) => {
+  const consoleErrors = attachConsoleErrorCollector(page);
+
+  await page.goto(baseURL);
+  const client = await createSessionClient(baseURL);
+
+  const createGroup = async (name: string, parent_id?: string) => {
+    const r = await client.json<{ group: { id: string } }>('POST', '/api/groups', {
+      name,
+      parent_id: parent_id ?? null,
+    });
+    expect(r.ok).toBeTruthy();
+    return r.data.group.id;
+  };
+
+  const createSite = async (name: string, runtime: string, group_id: string, endpoint: string) => {
+    const r = await client.json<{ site: { id: string } }>('POST', '/api/sites', {
+      name,
+      runtime,
+      group_id,
+      endpoint,
+    });
+    expect(r.ok).toBeTruthy();
+    return r.data.site.id;
+  };
+
+  const parentGroupId = await createGroup('MCP Tree Cluster');
+  const childGroupId = await createGroup('MCP Tree Payment', parentGroupId);
+  const emptyGroupId = await createGroup('MCP Tree Empty');
+
+  const parentSiteId = await createSite(
+    'Cluster Gateway Java',
+    'java',
+    parentGroupId,
+    'https://cluster-gw.internal/noone.jsp'
+  );
+  const childAuthSiteId = await createSite(
+    'Payment Worker Node',
+    'nodejs',
+    childGroupId,
+    'https://pay-worker.internal/noone.js'
+  );
+  const childDeniedSiteId = await createSite(
+    'Payment Shadow PHP',
+    'php',
+    childGroupId,
+    'https://pay-shadow.internal/noone.php'
+  );
+  for (let i = 1; i <= 20; i += 1) {
+    await createSite(
+      `Payment Batch ${String(i).padStart(2, '0')}`,
+      'java',
+      childGroupId,
+      `https://pay-batch-${i}.internal/noone.jsp`
+    );
+  }
+
+  // Grant read-only scope to parent site and high-risk scope to child site
+  const permParent = await client.json('PUT', `/api/mcp/permissions/${parentSiteId}`, {
+    scopes: ['diag:read'],
+    allowed_roots: [],
+  });
+  expect(permParent.ok).toBeTruthy();
+
+  const permChild = await client.json('PUT', `/api/mcp/permissions/${childAuthSiteId}`, {
+    scopes: ['file:read', 'cmd:exec'],
+    allowed_roots: ['/srv/payment'],
+  });
+  expect(permChild.ok).toBeTruthy();
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.reload();
+  await page.getByTestId('nav-mcp').click();
+  await expect(page.getByTestId('mcp-view')).toBeVisible();
+  await expect(page.getByTestId('mcp-group-tree')).toBeVisible();
+  await expect(page.getByTestId('mcp-group-all')).toHaveCount(0);
+  await expect(page.getByTestId('mcp-site-perms-table')).toBeVisible();
+
+  const assertEqualHeightPanes = async () => {
+    const metrics = await page.evaluate(() => {
+      const left = document
+        .querySelector('[data-testid="mcp-auth-group-panel"]')
+        ?.getBoundingClientRect();
+      const right = document
+        .querySelector('[data-testid="mcp-auth-table-pane"]')
+        ?.getBoundingClientRect();
+      if (!left || !right) return null;
+      return {
+        topDiff: Math.abs(left.top - right.top),
+        bottomDiff: Math.abs(left.bottom - right.bottom),
+        heightDiff: Math.abs(left.height - right.height),
+      };
+    });
+    expect(metrics).not.toBeNull();
+    expect(metrics!.topDiff).toBeLessThanOrEqual(1);
+    expect(metrics!.bottomDiff).toBeLessThanOrEqual(1);
+    expect(metrics!.heightDiff).toBeLessThanOrEqual(1);
+  };
+
+  await assertEqualHeightPanes();
+
+  // Group tree aggregates subtree authorized/total counts (1 parent + 22 child = 23 total)
+  await expect(page.getByTestId(`mcp-group-count-${parentGroupId}`)).toHaveText('2/23');
+  await expect(page.getByTestId(`mcp-group-count-${childGroupId}`)).toHaveText('1/22');
+  await expect(page.getByTestId(`mcp-group-count-${emptyGroupId}`)).toHaveText('0');
+
+  // Selecting parent group scopes to parent + child subgroup with pagination (default 10 per page -> 3 pages)
+  await page.getByTestId(`mcp-group-node-${parentGroupId}`).click();
+  await expect(page.getByTestId('mcp-auth-page-info')).toHaveText(/1\s*(?:of|\/)\s*3.*23/);
+  await expect(page.getByTestId('mcp-site-perms-table').locator('tbody tr')).toHaveCount(10);
+  await expect(page.getByTestId('mcp-auth-prev-page')).toBeDisabled();
+  await expect(page.getByTestId('mcp-auth-next-page')).toBeEnabled();
+  await expect(page.getByTestId(`mcp-site-row-${parentSiteId}`)).toBeVisible();
+  await expect(page.getByTestId(`mcp-site-row-${childAuthSiteId}`)).toBeVisible();
+  await expect(page.getByTestId(`mcp-site-subgroup-chip-${childAuthSiteId}`)).toContainText(
+    'MCP Tree Payment'
+  );
+  await assertEqualHeightPanes();
+
+  // Navigate to page 2 and page 3 -> shows 10 rows then remaining 3 rows with equal pane height
+  await page.getByTestId('mcp-auth-next-page').click();
+  await expect(page.getByTestId('mcp-auth-page-info')).toHaveText(/2\s*(?:of|\/)\s*3.*23/);
+  await expect(page.getByTestId('mcp-site-perms-table').locator('tbody tr')).toHaveCount(10);
+  await expect(page.getByTestId('mcp-auth-prev-page')).toBeEnabled();
+  await expect(page.getByTestId('mcp-auth-next-page')).toBeEnabled();
+
+  await page.getByTestId('mcp-auth-next-page').click();
+  await expect(page.getByTestId('mcp-auth-page-info')).toHaveText(/3\s*(?:of|\/)\s*3.*23/);
+  await expect(page.getByTestId('mcp-site-perms-table').locator('tbody tr')).toHaveCount(3);
+  await expect(page.getByTestId('mcp-auth-next-page')).toBeDisabled();
+  await expect(page.getByTestId('mcp-auth-prev-page')).toBeEnabled();
+  await assertEqualHeightPanes();
+
+  // Increase page size to 50 -> resets to page 1 of 1 with all 23 rows visible
+  await page.getByTestId('mcp-auth-pagesize-select').selectOption('50');
+  await expect(page.getByTestId('mcp-auth-page-info')).toHaveText(/1\s*(?:of|\/)\s*1.*23/);
+  await expect(page.getByTestId('mcp-site-perms-table').locator('tbody tr')).toHaveCount(23);
+  await page.getByTestId('mcp-auth-pagesize-select').selectOption('10');
+
+  // Status pills filter within the selected group subtree
+  await page.getByTestId('mcp-auth-filter-high_risk').click();
+  await expect(page.getByTestId(`mcp-site-row-${childAuthSiteId}`)).toBeVisible();
+  await expect(page.getByTestId(`mcp-site-row-${parentSiteId}`)).toHaveCount(0);
+  await expect(page.getByTestId(`mcp-site-row-${childDeniedSiteId}`)).toHaveCount(0);
+
+  await page.getByTestId('mcp-auth-filter-denied').click();
+  await expect(page.getByTestId(`mcp-site-row-${childDeniedSiteId}`)).toBeVisible();
+  await expect(page.getByTestId(`mcp-site-row-${childAuthSiteId}`)).toHaveCount(0);
+
+  await page.getByTestId('mcp-auth-filter-all').click();
+
+  // Search matches allowed root path and resets cleanly
+  await page.getByTestId('mcp-auth-search-input').fill('/srv/payment');
+  await expect(page.getByTestId(`mcp-site-row-${childAuthSiteId}`)).toBeVisible();
+  await expect(page.getByTestId(`mcp-site-row-${parentSiteId}`)).toHaveCount(0);
+  await page.getByTestId('mcp-auth-reset-filters-btn').click();
+  await expect(page.getByTestId(`mcp-site-row-${parentSiteId}`)).toBeVisible();
+
+  // Clicking subgroup chip drills into child group and shows parent > child breadcrumb
+  await page.getByTestId(`mcp-site-subgroup-chip-${childAuthSiteId}`).click();
+  await expect(page.getByTestId('mcp-auth-group-breadcrumb')).toContainText('MCP Tree Cluster');
+  await expect(page.getByTestId('mcp-auth-group-breadcrumb')).toContainText('MCP Tree Payment');
+  await expect(page.getByTestId(`mcp-site-row-${childAuthSiteId}`)).toBeVisible();
+  await expect(page.getByTestId(`mcp-site-row-${parentSiteId}`)).toHaveCount(0);
+  await expect(page.getByTestId('mcp-auth-page-info')).toHaveText(/1\s*(?:of|\/)\s*3.*22/);
+
+  // Selecting empty group shows group-scoped empty state with aligned pane heights
+  await page.getByTestId(`mcp-group-node-${emptyGroupId}`).click();
+  await expect(page.getByTestId('mcp-empty-group-sites')).toBeVisible();
+  await assertEqualHeightPanes();
+  await page.getByTestId(`mcp-group-node-${parentGroupId}`).click();
+  await expect(page.getByTestId('mcp-site-perms-table')).toBeVisible();
+
+  // Expand tools catalog and verify live search filtering
+  await page.getByTestId('mcp-tools-catalog-toggle').click();
+  await expect(page.getByTestId('mcp-tools-catalog')).toBeVisible();
+  await page.getByTestId('mcp-tools-search-input').fill('exec_command');
+  await expect(page.getByTestId('mcp-tools-group-cmd:exec')).toBeVisible();
+  await expect(page.getByTestId('mcp-tools-group-diag:read')).toHaveCount(0);
+  await page.getByTestId('mcp-tools-search-clear-btn').click();
+  await expect(page.getByTestId('mcp-tools-group-diag:read')).toBeVisible();
+
+  expect(consoleErrors).toEqual([]);
+});
