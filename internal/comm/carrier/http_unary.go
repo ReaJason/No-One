@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -318,7 +318,7 @@ func mergeCookieHeaderWithSticky(stickyCookies map[string]string, siteRaw string
 		for k := range stickyCookies {
 			keys = append(keys, k)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		for _, k := range keys {
 			ordered = append(ordered, k)
 			vals[k] = stickyCookies[k]
@@ -347,7 +347,7 @@ func mergeCookieHeaderWithSticky(stickyCookies map[string]string, siteRaw string
 		for k := range profileCookies {
 			keys = append(keys, k)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 		for _, k := range keys {
 			if _, exists := vals[k]; !exists {
 				ordered = append(ordered, k)
