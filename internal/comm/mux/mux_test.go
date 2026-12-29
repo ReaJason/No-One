@@ -446,10 +446,8 @@ func TestMuxExchangeUnaryConcurrentAndIdleRefresh(t *testing.T) {
 		var wg sync.WaitGroup
 		errCh := make(chan error, 4)
 		for i := range 4 {
-			wg.Add(1)
-			go func(idx int) {
-				defer wg.Done()
-				tag := string(rune('a'+round)) + string(rune('0'+idx))
+			wg.Go(func() {
+				tag := string(rune('a'+round)) + string(rune('0'+i))
 				reqBytes := []byte{0x07, 0, 0, 0, 1, 0, 2, 'i', 'd', 0x04, 0, 0, 0, byte(len(tag))}
 				reqBytes = append(reqBytes, []byte(tag)...)
 				hdr, plain, err := client.ExchangeUnary(ctx, envelope.ModeUnaryRPC, 0, reqBytes)
@@ -464,7 +462,7 @@ func TestMuxExchangeUnaryConcurrentAndIdleRefresh(t *testing.T) {
 				if !bytes.Contains(plain, []byte(tag)) {
 					errCh <- errors.New("response payload mismatch")
 				}
-			}(i)
+			})
 		}
 		wg.Wait()
 		close(errCh)

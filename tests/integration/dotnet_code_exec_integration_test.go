@@ -1239,21 +1239,19 @@ func TestDotNetCodeExecEmpiricalProbes(t *testing.T) {
 		var wg sync.WaitGroup
 		errCh := make(chan error, 12)
 		for g := range 6 {
-			wg.Add(1)
-			go func(idx int) {
-				defer wg.Done()
-				payload := bytes.Repeat([]byte{byte(0x30 + idx)}, 300*1024)
+			wg.Go(func() {
+				payload := bytes.Repeat([]byte{byte(0x30 + g)}, 300*1024)
 				sum := sha256.Sum256(payload)
 				bid, uerr := epSess.UploadBlob(ctx, payload, sum[:], 60000)
 				if uerr != nil {
-					errCh <- fmt.Errorf("goroutine %d UploadBlob: %w", idx, uerr)
+					errCh <- fmt.Errorf("goroutine %d UploadBlob: %w", g, uerr)
 					return
 				}
 				ab, aerr := epSess.BlobAbort(ctx, bid)
 				if aerr != nil || !ab.Aborted {
-					errCh <- fmt.Errorf("goroutine %d BlobAbort: ab=%+v err=%w", idx, ab, aerr)
+					errCh <- fmt.Errorf("goroutine %d BlobAbort: ab=%+v err=%w", g, ab, aerr)
 				}
-			}(g)
+			})
 		}
 		wg.Wait()
 		close(errCh)

@@ -256,8 +256,9 @@ func NewSession(transport FrameTransport, cfg Config) (*Session, error) {
 		kaInterval = DefaultKeepaliveInterval
 	}
 	if kaInterval > 0 {
-		s.wg.Add(1)
-		go s.keepaliveLoop(kaInterval)
+		s.wg.Go(func() {
+			s.keepaliveLoop(kaInterval)
+		})
 	}
 
 	return s, nil
@@ -432,7 +433,6 @@ func (s *Session) getStream(id uint32) *Stream {
 }
 
 func (s *Session) keepaliveLoop(interval time.Duration) {
-	defer s.wg.Done()
 	checkEvery := min(interval/2, 5*time.Second)
 	if checkEvery < 10*time.Millisecond {
 		checkEvery = interval

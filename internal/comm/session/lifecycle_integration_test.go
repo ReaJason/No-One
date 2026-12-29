@@ -341,11 +341,9 @@ func TestPluginErrorMetadataAndConcurrentRegistration(t *testing.T) {
 	errs := make([]error, goroutines)
 	var wg sync.WaitGroup
 	for i := range sessions {
-		wg.Add(1)
-		go func(index int) {
-			defer wg.Done()
-			sessions[index], errs[index] = mgr.RegisterSite(spec)
-		}(i)
+		wg.Go(func() {
+			sessions[i], errs[i] = mgr.RegisterSite(spec)
+		})
 	}
 	wg.Wait()
 	for i, sess := range sessions {

@@ -418,12 +418,10 @@ func startNginxProxySuite(t *testing.T, ctx context.Context) *nginxProxySuite {
 		results := make([]startedContainer, len(tasks))
 		var wg sync.WaitGroup
 		for i, task := range tasks {
-			wg.Add(1)
-			go func(idx int, spec containerSpec) {
-				defer wg.Done()
-				ctr, runErr := testcontainers.Run(ctx, spec.image, spec.opts...)
-				results[idx] = startedContainer{name: spec.name, ctr: ctr, err: runErr}
-			}(i, task)
+			wg.Go(func() {
+				ctr, runErr := testcontainers.Run(ctx, task.image, task.opts...)
+				results[i] = startedContainer{name: task.name, ctr: ctr, err: runErr}
+			})
 		}
 		wg.Wait()
 		started := make(map[string]*testcontainers.DockerContainer, len(tasks))

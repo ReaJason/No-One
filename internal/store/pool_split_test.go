@@ -381,30 +381,28 @@ func TestVacuumIntoConcurrentlyWithReadsAndWrites(t *testing.T) {
 
 	// Concurrent readers
 	for r := range 4 {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
+		wg.Go(func() {
 			for {
 				select {
 				case <-stop:
 					return
 				default:
 					if _, err := s.CountActivityFiltered(ctx, ActivityFilter{Actor: "admin"}); err != nil {
-						errCh <- fmt.Errorf("reader %d count: %w", id, err)
+						errCh <- fmt.Errorf("reader %d count: %w", r, err)
 						return
 					}
 					if _, err := s.ListActivityFiltered(ctx, ActivityFilter{Limit: 25}); err != nil {
-						errCh <- fmt.Errorf("reader %d list: %w", id, err)
+						errCh <- fmt.Errorf("reader %d list: %w", r, err)
 						return
 					}
 					if _, err := s.GetSite(ctx, "site-vac"); err != nil {
-						errCh <- fmt.Errorf("reader %d site: %w", id, err)
+						errCh <- fmt.Errorf("reader %d site: %w", r, err)
 						return
 					}
 					readOps.Add(1)
 				}
 			}
-		}(r)
+		})
 	}
 
 	// Concurrent writer

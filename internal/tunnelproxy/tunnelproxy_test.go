@@ -1227,13 +1227,11 @@ func TestShortConnChurnZeroLeak(t *testing.T) {
 	var wg sync.WaitGroup
 
 	for i := range totalOps {
-		wg.Add(1)
 		sem <- struct{}{}
-		go func(idx int) {
-			defer wg.Done()
+		wg.Go(func() {
 			defer func() { <-sem }()
 
-			switch idx % 3 {
+			switch i % 3 {
 			case 0:
 				c, r := socks5ConnectRaw(t, st.ListenAddr, 0x01, net.ParseIP(echoHost).To4(), echoPort, nil)
 				if r != 0x00 {
@@ -1291,7 +1289,7 @@ func TestShortConnChurnZeroLeak(t *testing.T) {
 					failed.Add(1)
 				}
 			}
-		}(i)
+		})
 	}
 	wg.Wait()
 

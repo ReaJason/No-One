@@ -261,11 +261,9 @@ func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
 	var wg sync.WaitGroup
 	errCh := make(chan int, 8)
 	for i := range 6 {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			p := "/sandbox/conc_" + strconv.Itoa(idx) + ".txt"
-			b, ctype := makeMultipart(map[string]string{"path": p, "overwrite": "1"}, "c.txt", []byte("payload-"+strconv.Itoa(idx)))
+		wg.Go(func() {
+			p := "/sandbox/conc_" + strconv.Itoa(i) + ".txt"
+			b, ctype := makeMultipart(map[string]string{"path": p, "overwrite": "1"}, "c.txt", []byte("payload-"+strconv.Itoa(i)))
 			r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/sites/"+siteID+"/files/upload", b)
 			r.Header.Set("X-NoOne-Token", token)
 			r.Header.Set("Content-Type", ctype)
@@ -274,7 +272,7 @@ func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
 			if w.Code != http.StatusOK {
 				errCh <- w.Code
 			}
-		}(i)
+		})
 	}
 	wg.Wait()
 	close(errCh)

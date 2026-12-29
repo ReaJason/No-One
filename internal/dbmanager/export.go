@@ -353,8 +353,9 @@ func (m *Manager) startNextExportLocked(siteID string, siteCtx *SiteContext, con
 	}
 	st.started = true
 	m.runningExportBySite[siteID] = jobID
-	m.exportWG.Add(1)
-	go m.runExportJob(st.runCtx, st, siteCtx, conn)
+	m.exportWG.Go(func() {
+		m.runExportJob(st.runCtx, st, siteCtx, conn)
+	})
 }
 
 func (m *Manager) advanceExportQueue(siteID string) {
@@ -389,14 +390,14 @@ func (m *Manager) advanceExportQueue(siteID string) {
 		}
 		st.started = true
 		m.runningExportBySite[siteID] = nextID
-		m.exportWG.Add(1)
-		go m.runExportJob(st.runCtx, st, siteCtx, conn)
+		m.exportWG.Go(func() {
+			m.runExportJob(st.runCtx, st, siteCtx, conn)
+		})
 		return
 	}
 }
 
 func (m *Manager) runExportJob(ctx context.Context, state *activeExportState, siteCtx *SiteContext, conn *Connection) {
-	defer m.exportWG.Done()
 	defer func() {
 		m.mu.Lock()
 		state.markDoneLocked()

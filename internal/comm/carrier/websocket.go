@@ -362,8 +362,7 @@ func (t *wsFrameTransport) ReadFrameSlab(ctx context.Context) (*envelope.Slab, [
 
 func (t *wsFrameTransport) startWriter() {
 	t.writerOnce.Do(func() {
-		t.wg.Add(1)
-		go t.writeLoop()
+		t.wg.Go(t.writeLoop)
 	})
 }
 
@@ -432,7 +431,6 @@ func (t *wsFrameTransport) WriteFrame(ctx context.Context, wire []byte) error {
 }
 
 func (t *wsFrameTransport) writeLoop() {
-	defer t.wg.Done()
 	defer t.drainPending(io.ErrClosedPipe)
 
 	var (

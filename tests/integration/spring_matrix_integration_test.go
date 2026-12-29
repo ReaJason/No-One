@@ -995,13 +995,11 @@ func ensureSpringMatrixBaseImages(ctx context.Context, images ...string) error {
 	errCh := make(chan error, len(unique))
 	var wg sync.WaitGroup
 	for _, img := range unique {
-		wg.Add(1)
-		go func(image string) {
-			defer wg.Done()
-			if err := ensureSpringMatrixBaseImage(ctx, image); err != nil {
+		wg.Go(func() {
+			if err := ensureSpringMatrixBaseImage(ctx, img); err != nil {
 				errCh <- err
 			}
-		}(img)
+		})
 	}
 	wg.Wait()
 	close(errCh)

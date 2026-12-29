@@ -291,8 +291,6 @@ func (m *Manager) applyFailedEntryLocked(entry *transferEntry, spec entryRunSpec
 }
 
 func (m *Manager) runEntry(ctx context.Context, entry *transferEntry, doneCh chan struct{}) {
-	defer m.wg.Done()
-
 	spec := m.snapshotEntryRunSpec(entry)
 	opts := fsmanager.TransferOptions{
 		ChunkSize:             spec.chunkSize,

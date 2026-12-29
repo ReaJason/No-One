@@ -135,11 +135,9 @@ func BenchmarkTunnelB2_Concurrent64Mixed(b *testing.B) {
 		var wg sync.WaitGroup
 		errCh := make(chan error, 64)
 		for i := range 64 {
-			wg.Add(1)
-			go func(idx int) {
-				defer wg.Done()
+			wg.Go(func() {
 				payload := rpcPayload
-				if idx < 32 {
+				if i < 32 {
 					payload = dataPayload
 				}
 				conn, err := tm.Dial(context.Background(), tunnel.DialRequest{HopSiteID: "bench-hop", Host: echoHost, Port: echoPort})
@@ -154,9 +152,9 @@ func BenchmarkTunnelB2_Concurrent64Mixed(b *testing.B) {
 				}()
 				got, err := io.ReadAll(conn)
 				if err != nil || len(got) != len(payload) {
-					errCh <- fmt.Errorf("stream %d len=%d err=%w", idx, len(got), err)
+					errCh <- fmt.Errorf("stream %d len=%d err=%w", i, len(got), err)
 				}
-			}(i)
+			})
 		}
 		wg.Wait()
 		close(errCh)
