@@ -16,6 +16,7 @@ import (
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/netdial"
+	"noone/internal/comm/relay"
 	"noone/internal/comm/tlsfp"
 )
 
@@ -61,21 +62,26 @@ func ReadLPMFrame(r io.Reader, maxLen int) (byte, []byte, error) {
 // GRPCStreamCarrier implements native HTTP/2 bidirectional 5B LPM streaming (application/grpc+nnep)
 // as well as gRPC-Web trailer-framed streaming (application/grpc-web+nnep).
 type GRPCStreamCarrier struct {
-	cfg       EndpointConfig
-	routes    *EndpointRouteSelector
-	stack     *netdial.EndpointStack
-	ownsStack bool
-	grpcWeb   bool
+	cfg           EndpointConfig
+	routes        *EndpointRouteSelector
+	stack         *netdial.EndpointStack
+	ownsStack     bool
+	grpcWeb       bool
+	customHeaders map[string]string
+	customQuery   map[string]string
+	relayRuntime  *relay.Runtime
 }
 
 func NewGRPCStreamCarrier(cfg EndpointConfig, grpcWeb bool) (*GRPCStreamCarrier, error) {
 	if _, err := parseHTTPEndpointURL(cfg.Endpoint); err != nil {
 		return nil, err
 	}
-	if _, err := ValidateCustomHeaders(cfg.CustomHeaders); err != nil {
+	headers, err := ValidateCustomHeaders(cfg.CustomHeaders)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := ValidateCustomQueryParams(cfg.CustomQueryParams); err != nil {
+	query, err := ValidateCustomQueryParams(cfg.CustomQueryParams)
+	if err != nil {
 		return nil, err
 	}
 	routes, err := NewEndpointRouteSelector(cfg.Endpoint, cfg.OperationURLs, cfg.UploadURLs, cfg.RouteStrategy)
@@ -86,7 +92,23 @@ func NewGRPCStreamCarrier(cfg EndpointConfig, grpcWeb bool) (*GRPCStreamCarrier,
 	if err != nil {
 		return nil, err
 	}
-	return &GRPCStreamCarrier{cfg: cfg, routes: routes, stack: stack, ownsStack: owned, grpcWeb: grpcWeb}, nil
+	relayRuntime, err := buildRelayRuntime(cfg, stack, headers, query, true)
+	if err != nil {
+		if owned {
+			stack.Close()
+		}
+		return nil, err
+	}
+	return &GRPCStreamCarrier{
+		cfg:           cfg,
+		routes:        routes,
+		stack:         stack,
+		ownsStack:     owned,
+		grpcWeb:       grpcWeb,
+		customHeaders: headers,
+		customQuery:   query,
+		relayRuntime:  relayRuntime,
+	}, nil
 }
 
 func (c *GRPCStreamCarrier) Mode() handshake.TransportMode {
@@ -98,7 +120,8 @@ func (c *GRPCStreamCarrier) MaxFrameBytes() int {
 }
 
 func (c *GRPCStreamCarrier) Dial(ctx context.Context) (*DialedStream, error) {
-	u, err := parseHTTPEndpointURL(c.routes.Pick(ctx))
+	rawTarget := c.routes.Pick(ctx)
+	baseURL, err := parseHTTPEndpointURL(rawTarget)
 	if err != nil {
 		return nil, err
 	}
@@ -111,78 +134,147 @@ func (c *GRPCStreamCarrier) Dial(ctx context.Context) (*DialedStream, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	q := u.Query()
-	hdrs := http.Header{}
-	applyProfileGateHeadersAndQuery(hdrs, q, c.cfg)
-	applyStickyCookiesToHeader(hdrs, u, c.stack)
-	hdrs.Set(UpgradeAuthHeader, authVal)
-	if c.grpcWeb {
-		hdrs.Set("Content-Type", ContentTypeGRPCWeb)
-		hdrs.Set("Accept", ContentTypeGRPCWeb)
-	} else {
-		hdrs.Set("Content-Type", ContentTypeGRPC)
-		hdrs.Set("TE", "trailers")
-	}
-	u.RawQuery = q.Encode()
-
-	tlsfp.EnsureRequestUserAgent(hdrs, c.stack.UAFamily())
+	openLPM := encodeLPMFrame(LPMFlagData, openWire)
 	client := c.stack.HTTPClient(true)
 
-	pr, pw := io.Pipe()
-	bodyReader := io.MultiReader(bytes.NewReader(encodeLPMFrame(LPMFlagData, openWire)), pr)
-	reqCtx, cancel := context.WithCancel(context.Background())
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, u.String(), bodyReader)
-	if err != nil {
-		cancel()
-		_ = pw.Close()
-		return nil, err
-	}
-	req.Header = hdrs
-
-	type dialRes struct {
-		resp *http.Response
-		err  error
-	}
-	resCh := make(chan dialRes)
-	go func() {
-		resp, doErr := client.Do(req)
-		select {
-		case resCh <- dialRes{resp: resp, err: doErr}:
-		case <-reqCtx.Done():
-			if resp != nil && resp.Body != nil {
-				_ = resp.Body.Close()
+	var (
+		resp   *http.Response
+		pw     *io.PipeWriter
+		cancel context.CancelFunc
+	)
+	for relayAttempt := 0; ; relayAttempt++ {
+		var lease *relay.Lease
+		var mutation relay.RequestMutation
+		if c.relayRuntime != nil {
+			lease, err = c.relayRuntime.Acquire(ctx)
+			if err != nil {
+				return nil, classifyNetError(err)
+			}
+			rctx := relay.RequestContext{
+				TargetURL:   rawTarget,
+				Method:      http.MethodPost,
+				SiteHeaders: c.customHeaders,
+				SiteQuery:   c.customQuery,
+				Attempt:     relayAttempt,
+			}
+			prepared, bErr := c.relayRuntime.BeforeRequest(ctx, rctx)
+			if bErr != nil {
+				lease.Release()
+				return nil, bErr
+			}
+			rctx.Body = openLPM
+			mutation, bErr = c.relayRuntime.FinalizeRequest(ctx, rctx, prepared)
+			if bErr != nil {
+				lease.Release()
+				return nil, bErr
 			}
 		}
-	}()
 
-	var resp *http.Response
-	select {
-	case res := <-resCh:
-		if res.err != nil {
+		u := *baseURL
+		q := u.Query()
+		hdrs := http.Header{}
+		applyProfileGateHeadersAndQuery(hdrs, q, c.cfg)
+		applyStickyCookiesToHeader(hdrs, &u, c.stack)
+		applyRelayMutationToHeadersAndQuery(hdrs, q, mutation)
+		hdrs.Set(UpgradeAuthHeader, authVal)
+		if c.grpcWeb {
+			hdrs.Set("Content-Type", ContentTypeGRPCWeb)
+			hdrs.Set("Accept", ContentTypeGRPCWeb)
+		} else {
+			hdrs.Set("Content-Type", ContentTypeGRPC)
+			hdrs.Set("TE", "trailers")
+		}
+		u.RawQuery = q.Encode()
+
+		tlsfp.EnsureRequestUserAgent(hdrs, c.stack.UAFamily())
+
+		var pr *io.PipeReader
+		pr, pw = io.Pipe()
+		bodyReader := io.MultiReader(bytes.NewReader(openLPM), pr)
+		var reqCtx context.Context
+		reqCtx, cancel = context.WithCancel(context.Background())
+		req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodPost, u.String(), bodyReader)
+		if reqErr != nil {
 			cancel()
 			_ = pw.Close()
-			return nil, classifyNetError(res.err)
+			lease.Release()
+			return nil, reqErr
 		}
-		resp = res.resp
-	case <-ctx.Done():
-		cancel()
-		_ = pw.Close()
-		return nil, classifyNetError(ctx.Err())
-	}
+		req.Header = hdrs
 
-	if c.stack != nil && c.stack.StickyCookies() != nil {
-		c.stack.StickyCookies().ObserveResponse(req.URL, resp)
-	}
-	if resp.StatusCode != http.StatusOK {
-		cancel()
-		_ = pw.Close()
-		_ = resp.Body.Close()
-		return nil, &TransportError{
-			Code:       ErrCodeUpgradeRejected,
-			HTTPStatus: resp.StatusCode,
-			Message:    fmt.Sprintf("grpc stream rejected with HTTP %d", resp.StatusCode),
+		type dialRes struct {
+			resp *http.Response
+			err  error
 		}
+		resCh := make(chan dialRes)
+		go func() {
+			r, doErr := client.Do(req)
+			select {
+			case resCh <- dialRes{resp: r, err: doErr}:
+			case <-reqCtx.Done():
+				if r != nil && r.Body != nil {
+					_ = r.Body.Close()
+				}
+			}
+		}()
+
+		select {
+		case res := <-resCh:
+			if res.err != nil {
+				cancel()
+				_ = pw.Close()
+				lease.Release()
+				return nil, classifyNetError(res.err)
+			}
+			resp = res.resp
+		case <-ctx.Done():
+			cancel()
+			_ = pw.Close()
+			lease.Release()
+			return nil, classifyNetError(ctx.Err())
+		}
+
+		if c.stack != nil && c.stack.StickyCookies() != nil {
+			c.stack.StickyCookies().ObserveResponse(req.URL, resp)
+		}
+		var afterErr error
+		if c.relayRuntime != nil {
+			afterErr = c.relayRuntime.AfterResponse(ctx, relay.ResponseContext{
+				TargetURL:  rawTarget,
+				StatusCode: resp.StatusCode,
+				Headers:    resp.Header,
+				Cookies:    resp.Cookies(),
+			})
+		}
+		// Release serial lease immediately after response headers so streaming reads never deadlock.
+		lease.Release()
+
+		if resp.StatusCode != http.StatusOK {
+			_ = resp.Body.Close()
+			cancel()
+			_ = pw.Close()
+			if c.relayRuntime != nil {
+				if retry, backoff := c.relayRuntime.ShouldRetry(relayAttempt, resp.StatusCode, nil); retry {
+					c.relayRuntime.ResetSession()
+					if sErr := sleepWithContext(ctx, backoff); sErr != nil {
+						return nil, classifyNetError(sErr)
+					}
+					continue
+				}
+			}
+			return nil, &TransportError{
+				Code:       ErrCodeUpgradeRejected,
+				HTTPStatus: resp.StatusCode,
+				Message:    fmt.Sprintf("grpc stream rejected with HTTP %d", resp.StatusCode),
+			}
+		}
+		if afterErr != nil {
+			_ = resp.Body.Close()
+			cancel()
+			_ = pw.Close()
+			return nil, afterErr
+		}
+		break
 	}
 	if !c.grpcWeb && resp.ProtoMajor < 2 {
 		cancel()

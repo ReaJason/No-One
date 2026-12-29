@@ -29,6 +29,7 @@ import (
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/netdial"
+	"noone/internal/comm/relay"
 	"noone/internal/comm/session"
 	"noone/internal/comm/traffic"
 	"noone/internal/comm/tunnel"
@@ -425,6 +426,8 @@ func computeDraftProbeFingerprint(
 	runtime, endpoint, pskHex, trafficProfileHash, proxyNormalized, proxySiteID string,
 	tlsVerify bool, trimmedCACertPEM, normTLSFP, normTLSJA3 string,
 	customHeaders, customQueryParams map[string]string,
+	relayPipelineID, relaySpecHash string,
+	relayVars map[string]string,
 ) string {
 	h := sha256.New()
 	writeField := func(k, v string) {
@@ -461,6 +464,17 @@ func computeDraftProbeFingerprint(
 	slices.Sort(queryKeys)
 	for _, k := range queryKeys {
 		writeField("qry:"+k, customQueryParams[k])
+	}
+
+	writeField("relay_pipeline_id", strings.TrimSpace(relayPipelineID))
+	writeField("relay_pipeline_hash", strings.TrimSpace(relaySpecHash))
+	relayVarKeys := make([]string, 0, len(relayVars))
+	for k := range relayVars {
+		relayVarKeys = append(relayVarKeys, k)
+	}
+	slices.Sort(relayVarKeys)
+	for _, k := range relayVarKeys {
+		writeField("relay_var:"+k, relayVars[k])
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -892,6 +906,8 @@ func (s *Service) acquireSiteSession(resolved *resolvedSiteContext, timeout time
 		CustomHeaders:     resolved.CustomHeaders,
 		CustomQueryParams: resolved.CustomQueryParams,
 		TrafficProfile:    resolved.TrafficProfile,
+		RelayPipeline:     resolved.RelayPipeline,
+		RelayVars:         resolved.RelayVars,
 		Timeout:           timeout,
 		Runtime:           site.Runtime,
 		RuntimeFlags:      runtimeFlags,
@@ -1038,6 +1054,10 @@ func Open(opts Options) (*Service, error) {
 	if err := svc.syncBuiltinTrafficProfiles(context.Background()); err != nil {
 		_ = svc.Close()
 		return nil, fmt.Errorf("sync builtin traffic profiles: %w", err)
+	}
+	if err := svc.store.SeedBuiltinRelayPipelines(context.Background(), relay.BuiltinPipelines()); err != nil {
+		_ = svc.Close()
+		return nil, fmt.Errorf("seed builtin relay pipelines: %w", err)
 	}
 	if err := svc.ensureBuiltinJavaScriptedPlugins(context.Background()); err != nil {
 		_ = svc.Close()
@@ -1300,6 +1320,8 @@ func (s *Service) resolveActiveSiteAndKeys(ctx context.Context, siteID string) (
 		CustomHeaders:     site.CustomHeaders,
 		CustomQueryParams: site.CustomQueryParams,
 		TrafficProfile:    site.TrafficProfile,
+		RelayPipeline:     site.RelayPipeline,
+		RelayVars:         site.RelayVars,
 	}, nil
 }
 

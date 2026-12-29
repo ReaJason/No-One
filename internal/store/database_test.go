@@ -538,7 +538,7 @@ func TestEnsureSitesRuntimeSupportsASPPreservesAll34ColumnsIndexesTriggers(t *te
 	}
 	defer reopened.Close()
 
-	// Verify 34 columns exist on rebuilt sites table.
+	// Verify 36 columns exist on rebuilt sites table.
 	colRows, err := reopened.db.Query(`PRAGMA table_info(sites)`)
 	if err != nil {
 		t.Fatalf("PRAGMA table_info(sites): %v", err)
@@ -557,8 +557,8 @@ func TestEnsureSitesRuntimeSupportsASPPreservesAll34ColumnsIndexesTriggers(t *te
 	if err := colRows.Err(); err != nil {
 		t.Fatalf("rows table_info: %v", err)
 	}
-	if colCount != 34 {
-		t.Fatalf("rebuilt sites column count = %d, want 34", colCount)
+	if colCount != 36 {
+		t.Fatalf("rebuilt sites column count = %d, want 36", colCount)
 	}
 
 	// Verify all NNEP/3.0 columns and proxy_site_id survived intact.
@@ -593,7 +593,7 @@ func TestEnsureSitesRuntimeSupportsASPPreservesAll34ColumnsIndexesTriggers(t *te
 	}
 
 	// Verify all secondary indexes and triggers were recreated.
-	for _, wantIdx := range []string{"idx_sites_group", "idx_sites_site_base_id_hex", "idx_sites_proxy_site_id"} {
+	for _, wantIdx := range []string{"idx_sites_group", "idx_sites_site_base_id_hex", "idx_sites_proxy_site_id", "idx_sites_relay_pipeline_id"} {
 		var found int
 		if err := reopened.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'sites' AND name = ?`, wantIdx).Scan(&found); err != nil || found != 1 {
 			t.Fatalf("index %s missing after ASP rebuild: found=%d err=%v", wantIdx, found, err)

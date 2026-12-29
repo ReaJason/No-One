@@ -31,6 +31,11 @@ function makeSampleDraft(): CreateSiteFormDraft {
     selectedTrafficProfileID: 'custom-1',
     trafficProfileMode: 'structured',
     showTrafficProfile: true,
+    relayPipelineId: 'relay-json-token-v1',
+    relayVars: { token_path: '/api/token' },
+    relayVarsByPipeline: {
+      'relay-json-token-v1': { token_path: '/api/token' },
+    },
     showAdvanced: true,
   };
 }
@@ -47,11 +52,16 @@ describe('createSiteDraft', () => {
     // Mutating caller objects must not affect the stashed draft
     input.headerRows[0].value = 'mutated';
     input.name = 'Mutated';
+    input.relayVars!.token_path = '/mutated';
+    input.relayVarsByPipeline!['relay-json-token-v1'].token_path = '/mutated';
 
     const peeked = peekCreateSiteDraft();
     assert.ok(peeked);
     assert.equal(peeked.name, 'Lab Node Target');
     assert.equal(peeked.headerRows[0].value, 'alpha');
+    assert.equal(peeked.relayPipelineId, 'relay-json-token-v1');
+    assert.equal(peeked.relayVars?.token_path, '/api/token');
+    assert.equal(peeked.relayVarsByPipeline?.['relay-json-token-v1']?.token_path, '/api/token');
 
     const consumed = consumeCreateSiteDraft();
     assert.ok(consumed);

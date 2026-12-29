@@ -493,6 +493,10 @@ func errorCodeOf(err error) string {
 		return "not_found"
 	case errors.Is(err, store.ErrTrafficProfileInUse):
 		return "traffic_profile_in_use"
+	case errors.Is(err, store.ErrRelayPipelineInUse):
+		return "relay_pipeline_in_use"
+	case errors.Is(err, store.ErrBuiltinRelayPipeline):
+		return "access_denied"
 	case errors.Is(err, store.ErrConflict):
 		return "conflict"
 	default:

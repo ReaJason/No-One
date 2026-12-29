@@ -89,6 +89,11 @@ test.describe('Sidebar Refresh Persistence E2E', () => {
         expectedSearch: '?tab=traffic-profiles',
       },
       {
+        navTestId: 'nav-relay-pipelines',
+        viewTestId: 'relay-pipelines-view',
+        expectedSearch: '?tab=relay-pipelines',
+      },
+      {
         navTestId: 'nav-mcp',
         viewTestId: 'mcp-view',
         expectedSearch: '?tab=mcp',

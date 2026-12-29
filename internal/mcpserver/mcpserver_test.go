@@ -29,6 +29,7 @@ import (
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/ntlv"
+	"noone/internal/comm/relay"
 	"noone/internal/comm/session"
 	"noone/internal/comm/traffic"
 	"noone/internal/diag"
@@ -1741,5 +1742,110 @@ func TestMCPNetworkToolsProxyChainPermission(t *testing.T) {
 		if !res.IsError || extractText(res) != app.ErrAccessDenied.Error() {
 			t.Fatalf("%s (unknown): expected %q, got isError=%v text=%q", tc.name, app.ErrAccessDenied.Error(), res.IsError, extractText(res))
 		}
+	}
+}
+
+func TestMCPSiteRelayPipelineFields(t *testing.T) {
+	ctx := context.Background()
+	svc := openTestApp(t)
+	mcpSrv := mcpserver.New(svc)
+	st, err := mcpSrv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("start mcp server: %v", err)
+	}
+	defer func() { _ = mcpSrv.Stop(ctx) }()
+
+	issued, err := svc.RotateMCPKey(ctx)
+	if err != nil {
+		t.Fatalf("RotateMCPKey: %v", err)
+	}
+	sess := connectMCP(t, st.URL, issued.Token)
+
+	builtins := relay.BuiltinPipelines()
+	builtinID := builtins[0].ID
+
+	// 1. create_site with relay_pipeline_id & relay_vars
+	createRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "create_site",
+		Arguments: map[string]any{
+			"name":              "MCP-Relay-Site",
+			"runtime":           "php",
+			"relay_pipeline_id": builtinID,
+			"relay_vars":        map[string]string{"token_endpoint": "/csrf", "secret": "raw-relay-secret"},
+		},
+	})
+	if err != nil || createRes.IsError {
+		t.Fatalf("create_site with relay: err=%v text=%s", err, extractText(createRes))
+	}
+	var createWrap struct {
+		Site struct {
+			ID              string              `json:"id"`
+			RelayPipelineID string              `json:"relay_pipeline_id"`
+			RelayPipeline   *relay.PipelineSpec `json:"relay_pipeline"`
+			RelayVars       map[string]string   `json:"relay_vars"`
+		} `json:"site"`
+	}
+	if err := json.Unmarshal([]byte(extractText(createRes)), &createWrap); err != nil {
+		t.Fatalf("decode create_site: %v", err)
+	}
+	if createWrap.Site.RelayPipelineID != builtinID || createWrap.Site.RelayPipeline == nil || createWrap.Site.RelayVars["secret"] != "raw-relay-secret" {
+		t.Fatalf("unexpected create_site relay fields: %+v", createWrap.Site)
+	}
+	siteID := createWrap.Site.ID
+
+	// 2. get_site returns relay_pipeline_id, relay_pipeline, and plaintext relay_vars
+	getRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "get_site", Arguments: map[string]any{"site_id": siteID}})
+	if err != nil || getRes.IsError {
+		t.Fatalf("get_site: err=%v text=%s", err, extractText(getRes))
+	}
+	if !strings.Contains(extractText(getRes), "raw-relay-secret") || !strings.Contains(extractText(getRes), builtinID) {
+		t.Fatalf("get_site missing relay fields: %s", extractText(getRes))
+	}
+
+	// 3. list_sites returns relay_pipeline_id and relay_vars
+	listRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "list_sites", Arguments: map[string]any{}})
+	if err != nil || listRes.IsError {
+		t.Fatalf("list_sites: err=%v text=%s", err, extractText(listRes))
+	}
+	if !strings.Contains(extractText(listRes), "raw-relay-secret") || !strings.Contains(extractText(listRes), builtinID) {
+		t.Fatalf("list_sites missing relay fields: %s", extractText(listRes))
+	}
+
+	// 4. update_site updates relay_vars and then clears relay_pipeline_id with ""
+	updVarsRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "update_site",
+		Arguments: map[string]any{
+			"site_id":    siteID,
+			"relay_vars": map[string]string{"token_endpoint": "/csrf-v2"},
+		},
+	})
+	if err != nil || updVarsRes.IsError {
+		t.Fatalf("update_site relay_vars: err=%v text=%s", err, extractText(updVarsRes))
+	}
+	if !strings.Contains(extractText(updVarsRes), "/csrf-v2") {
+		t.Fatalf("update_site did not persist updated relay_vars: %s", extractText(updVarsRes))
+	}
+
+	clearRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "update_site",
+		Arguments: map[string]any{
+			"site_id":           siteID,
+			"relay_pipeline_id": "",
+		},
+	})
+	if err != nil || clearRes.IsError {
+		t.Fatalf("update_site clear relay: err=%v text=%s", err, extractText(clearRes))
+	}
+	var clearWrap struct {
+		Site struct {
+			RelayPipelineID string            `json:"relay_pipeline_id"`
+			RelayVars       map[string]string `json:"relay_vars"`
+		} `json:"site"`
+	}
+	if err := json.Unmarshal([]byte(extractText(clearRes)), &clearWrap); err != nil {
+		t.Fatalf("decode clear response: %v", err)
+	}
+	if clearWrap.Site.RelayPipelineID != "" || len(clearWrap.Site.RelayVars) != 0 {
+		t.Fatalf("expected cleared relay binding, got %+v", clearWrap.Site)
 	}
 }

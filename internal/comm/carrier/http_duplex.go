@@ -25,6 +25,7 @@ import (
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/netdial"
 	"noone/internal/comm/ntlv"
+	"noone/internal/comm/relay"
 	"noone/internal/comm/traffic"
 )
 
@@ -64,6 +65,7 @@ type HTTPDuplexCarrier struct {
 	customHeaders map[string]string
 	customQuery   map[string]string
 	concurrency   int
+	relayRuntime  *relay.Runtime
 }
 
 func NewHTTPDuplexCarrier(cfg EndpointConfig) (*HTTPDuplexCarrier, error) {
@@ -104,6 +106,16 @@ func NewHTTPDuplexCarrier(cfg EndpointConfig) (*HTTPDuplexCarrier, error) {
 	if conc > duplexMaxConcurrency {
 		conc = duplexMaxConcurrency
 	}
+	relayRuntime, err := buildRelayRuntime(cfg, stack, headers, query, true)
+	if err != nil {
+		if owned {
+			stack.Close()
+		}
+		return nil, err
+	}
+	if relayRuntime != nil && relayRuntime.IsSerial() {
+		conc = 1
+	}
 	return &HTTPDuplexCarrier{
 		cfg:           cfg,
 		routes:        routes,
@@ -113,6 +125,7 @@ func NewHTTPDuplexCarrier(cfg EndpointConfig) (*HTTPDuplexCarrier, error) {
 		customHeaders: headers,
 		customQuery:   query,
 		concurrency:   conc,
+		relayRuntime:  relayRuntime,
 	}, nil
 }
 
@@ -232,67 +245,31 @@ func (c *HTTPDuplexCarrier) dialOnce(ctx context.Context) (*DialedStream, bool, 
 	if c.stack != nil {
 		sticky = c.stack.StickyCookies()
 	}
-	downCtx, downCancel := context.WithCancel(context.Background())
-	req, err := newProfileHTTPRequestWithCookies(downCtx, c.routes.Pick(downCtx), c.profile, c.customHeaders, c.customQuery, sticky, openWire, time.Now())
-	if err != nil {
-		downCancel()
-		return nil, false, err
-	}
 	downClient := c.stack.HTTPClient(false)
 	upClient := c.stack.HTTPClient(true)
 	upTimeout := c.cfg.Timeout
 	if upTimeout <= 0 {
 		upTimeout = DefaultTimeout
 	}
-
-	type dialResult struct {
-		resp *http.Response
-		err  error
-	}
-	resultCh := make(chan dialResult)
-	go func() {
-		resp, doErr := downClient.Do(req)
-		select {
-		case resultCh <- dialResult{resp: resp, err: doErr}:
-		case <-downCtx.Done():
-			if resp != nil && resp.Body != nil {
-				_ = resp.Body.Close()
-			}
-		}
-	}()
-
 	dialTimeout := min(upTimeout, DefaultTimeout)
-	timer := time.NewTimer(dialTimeout)
-	defer timer.Stop()
-	var resp *http.Response
-	select {
-	case result := <-resultCh:
-		if result.err != nil {
-			downCancel()
-			return nil, false, classifyNetError(result.err)
-		}
-		resp = result.resp
-	case <-timer.C:
-		downCancel()
-		return nil, false, &TransportError{Code: ErrCodeTimeout, Message: "http duplex downlink timed out waiting for streaming response headers"}
-	case <-ctx.Done():
-		downCancel()
-		return nil, false, classifyNetError(ctx.Err())
-	}
+	targetURL := c.routes.Pick(ctx)
 
-	if sticky != nil {
-		sticky.ObserveResponse(req.URL, resp)
-	}
-	if resp.StatusCode != c.profile.Response.StatusCode && resp.StatusCode != http.StatusOK {
-		_ = resp.Body.Close()
-		downCancel()
-		retryable := resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden || resp.StatusCode == c.profile.Response.FallbackStatus
-		return nil, retryable, &TransportError{Code: ErrCodeUpgradeRejected, HTTPStatus: resp.StatusCode, Message: fmt.Sprintf("http duplex downlink rejected with HTTP %d", resp.StatusCode)}
-	}
-	if resp.ContentLength >= 0 {
-		_ = resp.Body.Close()
-		downCancel()
-		return nil, true, &TransportError{Code: ErrCodeUpgradeRejected, HTTPStatus: resp.StatusCode, Message: fmt.Sprintf("http duplex downlink was buffered to completion (Content-Length: %d)", resp.ContentLength)}
+	resp, downCancel, retryable, err := openDuplexDownlink(
+		ctx,
+		nil,
+		downClient,
+		targetURL,
+		c.profile,
+		c.customHeaders,
+		c.customQuery,
+		sticky,
+		c.relayRuntime,
+		openWire,
+		dialTimeout,
+		"http duplex downlink",
+	)
+	if err != nil {
+		return nil, retryable, err
 	}
 
 	mediaType, _, mediaErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
@@ -318,6 +295,7 @@ func (c *HTTPDuplexCarrier) dialOnce(ctx context.Context) (*DialedStream, bool, 
 		profile:        c.profile,
 		customHeaders:  c.customHeaders,
 		customQuery:    c.customQuery,
+		relayRuntime:   c.relayRuntime,
 		channelToken:   token,
 		channelID:      channelHex,
 		binaryDownlink: isBinaryStream,
@@ -460,6 +438,7 @@ type httpDuplexTransport struct {
 	profile        traffic.TrafficProfile
 	customHeaders  map[string]string
 	customQuery    map[string]string
+	relayRuntime   *relay.Runtime
 	channelToken   [duplexChannelTokenSize]byte
 	channelID      string
 	binaryDownlink bool
@@ -761,80 +740,27 @@ func (t *httpDuplexTransport) rebindOnce(ctx context.Context, sticky *netdial.St
 		return err
 	}
 
-	downCtx, downCancel := context.WithCancel(context.Background())
-	req, err := newProfileHTTPRequestWithCookies(downCtx, t.pickEndpoint(downCtx), t.profile, t.customHeaders, t.customQuery, sticky, rebindWire, time.Now())
-	if err != nil {
-		downCancel()
-		return err
-	}
-
-	type dialResult struct {
-		resp *http.Response
-		err  error
-	}
-	resultCh := make(chan dialResult)
-	go func() {
-		resp, doErr := t.downClient.Do(req)
-		select {
-		case resultCh <- dialResult{resp: resp, err: doErr}:
-		case <-downCtx.Done():
-			if resp != nil && resp.Body != nil {
-				_ = resp.Body.Close()
-			}
-		}
-	}()
-
 	dialTimeout := min(t.upTimeout, DefaultTimeout)
 	if dialTimeout <= 0 {
 		dialTimeout = DefaultTimeout
 	}
-	timer := time.NewTimer(dialTimeout)
-	defer timer.Stop()
-
-	var ctxDone <-chan struct{}
-	if ctx != nil {
-		ctxDone = ctx.Done()
-	}
-
-	var resp *http.Response
-	select {
-	case res := <-resultCh:
-		if res.err != nil {
-			downCancel()
-			return classifyNetError(res.err)
-		}
-		resp = res.resp
-	case <-timer.C:
-		downCancel()
-		return &TransportError{Code: ErrCodeTimeout, Message: "http duplex rebind timed out waiting for streaming response headers"}
-	case <-t.doneCh:
-		downCancel()
-		return io.ErrClosedPipe
-	case <-ctxDone:
-		downCancel()
-		return classifyNetError(ctx.Err())
-	}
-
-	if sticky != nil {
-		sticky.ObserveResponse(req.URL, resp)
-	}
-	if resp.StatusCode != t.profile.Response.StatusCode && resp.StatusCode != http.StatusOK {
-		_ = resp.Body.Close()
-		downCancel()
-		return &TransportError{
-			Code:       ErrCodeUpgradeRejected,
-			HTTPStatus: resp.StatusCode,
-			Message:    fmt.Sprintf("http duplex rebind rejected with HTTP %d", resp.StatusCode),
-		}
-	}
-	if resp.ContentLength >= 0 {
-		_ = resp.Body.Close()
-		downCancel()
-		return &TransportError{
-			Code:       ErrCodeUpgradeRejected,
-			HTTPStatus: resp.StatusCode,
-			Message:    fmt.Sprintf("http duplex rebind buffered to completion (Content-Length: %d)", resp.ContentLength),
-		}
+	targetURL := t.pickEndpoint(ctx)
+	resp, downCancel, _, err := openDuplexDownlink(
+		ctx,
+		t.doneCh,
+		t.downClient,
+		targetURL,
+		t.profile,
+		t.customHeaders,
+		t.customQuery,
+		sticky,
+		t.relayRuntime,
+		rebindWire,
+		dialTimeout,
+		"http duplex rebind",
+	)
+	if err != nil {
+		return err
 	}
 	mediaType, _, mediaErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	isBinaryStream := mediaErr == nil && strings.EqualFold(mediaType, "application/octet-stream")
@@ -1243,13 +1169,23 @@ func (t *httpDuplexTransport) postEncodedBatch(payload []byte) error {
 	t.lbMode.Store(true)
 	lastErr := first.err
 	for attempt := 1; attempt < maxLBDuplexUplinkAttempts; attempt++ {
-		burstN := minLBDuplexUplinkBurst
-		if attempt >= 3 {
-			burstN = maxLBDuplexUplinkBurst
+		var (
+			retryable bool
+			err       error
+		)
+		if t.relayRuntime != nil {
+			res := t.postEncodedBatchAttempt(t.upCtx, payload)
+			retryable = res.retryable
+			err = res.err
+		} else {
+			burstN := minLBDuplexUplinkBurst
+			if attempt >= 3 {
+				burstN = maxLBDuplexUplinkBurst
+			}
+			t.lbBurstMu.Lock()
+			retryable, err = t.postEncodedBatchBurst(payload, burstN)
+			t.lbBurstMu.Unlock()
 		}
-		t.lbBurstMu.Lock()
-		retryable, err := t.postEncodedBatchBurst(payload, burstN)
-		t.lbBurstMu.Unlock()
 		if err == nil {
 			return nil
 		}
@@ -1319,11 +1255,278 @@ func (t *httpDuplexTransport) executePreparedAttempt(req *http.Request) duplexUp
 func (t *httpDuplexTransport) postEncodedBatchAttempt(ctx context.Context, payload []byte) duplexUplinkAttempt {
 	reqCtx, cancelReq := context.WithTimeout(ctx, t.upTimeout)
 	defer cancelReq()
-	req, err := newProfileHTTPRequestWithCookies(reqCtx, t.pickEndpoint(reqCtx), t.profile, t.customHeaders, t.customQuery, t.stickyCookies(), payload, time.Now())
-	if err != nil {
-		return duplexUplinkAttempt{err: err}
+	targetURL := t.pickEndpoint(reqCtx)
+	if t.relayRuntime == nil {
+		req, err := newProfileHTTPRequestWithCookies(reqCtx, targetURL, t.profile, t.customHeaders, t.customQuery, t.stickyCookies(), payload, time.Now())
+		if err != nil {
+			return duplexUplinkAttempt{err: err}
+		}
+		return t.executePreparedAttempt(req)
 	}
-	return t.executePreparedAttempt(req)
+
+	for attempt := 0; ; attempt++ {
+		lease, err := t.relayRuntime.Acquire(reqCtx)
+		if err != nil {
+			return duplexUplinkAttempt{err: classifyNetError(err)}
+		}
+		res := t.executePreparedAttemptWithRelay(reqCtx, targetURL, payload, attempt)
+		lease.Release()
+		if res.attempt.err == nil && res.afterErr == nil {
+			return res.attempt
+		}
+		if res.statusCode > 0 {
+			if retry, backoff := t.relayRuntime.ShouldRetry(attempt, res.statusCode, res.body); retry {
+				t.relayRuntime.ResetSession()
+				if sErr := sleepWithContext(reqCtx, backoff); sErr != nil {
+					return duplexUplinkAttempt{err: classifyNetError(sErr)}
+				}
+				continue
+			}
+		}
+		if res.attempt.err != nil {
+			return res.attempt
+		}
+		return duplexUplinkAttempt{err: res.afterErr}
+	}
+}
+
+type relayUplinkResult struct {
+	attempt    duplexUplinkAttempt
+	statusCode int
+	body       []byte
+	afterErr   error
+}
+
+func (t *httpDuplexTransport) executePreparedAttemptWithRelay(
+	ctx context.Context,
+	targetURL string,
+	payload []byte,
+	attempt int,
+) relayUplinkResult {
+	prepared, err := t.relayRuntime.BeforeRequest(ctx, relay.RequestContext{
+		TargetURL:   targetURL,
+		Method:      t.profile.Request.Method,
+		SiteHeaders: t.customHeaders,
+		SiteQuery:   t.customQuery,
+		Attempt:     attempt,
+	})
+	if err != nil {
+		return relayUplinkResult{attempt: duplexUplinkAttempt{err: err}}
+	}
+	req, err := newProfileHTTPRequestWithDynamic(
+		ctx,
+		targetURL,
+		t.profile,
+		t.customHeaders,
+		t.customQuery,
+		t.stickyCookies(),
+		payload,
+		time.Now(),
+		prepared.Mutation,
+		func(fctx context.Context, rctx relay.RequestContext) (relay.RequestMutation, error) {
+			rctx.Attempt = attempt
+			return t.relayRuntime.FinalizeRequest(fctx, rctx, prepared)
+		},
+	)
+	if err != nil {
+		return relayUplinkResult{attempt: duplexUplinkAttempt{err: err}}
+	}
+	resp, err := t.upClient.Do(req)
+	if err != nil {
+		retryable := t.upCtx.Err() == nil && req.Context().Err() == nil && isTransientUplinkConnError(err)
+		return relayUplinkResult{attempt: duplexUplinkAttempt{err: classifyNetError(err), retryable: retryable}}
+	}
+	if sticky := t.stickyCookies(); sticky != nil {
+		sticky.ObserveResponse(req.URL, resp)
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+
+	afterErr := t.relayRuntime.AfterResponse(ctx, relay.ResponseContext{
+		TargetURL:  targetURL,
+		StatusCode: resp.StatusCode,
+		Headers:    resp.Header,
+		Cookies:    resp.Cookies(),
+		Body:       body,
+	})
+
+	validStatus := resp.StatusCode == t.profile.Response.StatusCode || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent
+	if validStatus && len(body) == 0 {
+		return relayUplinkResult{statusCode: resp.StatusCode, body: body, afterErr: afterErr}
+	}
+	isSiblingMiss := resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden ||
+		((validStatus || resp.StatusCode == t.profile.Response.FallbackStatus) && len(body) > 0)
+	msg := fmt.Sprintf("HTTPDuplex binary uplink rejected with HTTP %d", resp.StatusCode)
+	if len(body) > 0 {
+		msg = fmt.Sprintf("HTTPDuplex binary uplink returned unexpected non-empty body (%d bytes, HTTP %d)", len(body), resp.StatusCode)
+	}
+	return relayUplinkResult{
+		attempt: duplexUplinkAttempt{
+			err: &TransportError{
+				Code:       ErrCodeHTTPStatus,
+				HTTPStatus: resp.StatusCode,
+				Message:    msg,
+			},
+			retryable: isSiblingMiss,
+		},
+		statusCode: resp.StatusCode,
+		body:       body,
+		afterErr:   afterErr,
+	}
+}
+
+func openDuplexDownlink(
+	ctx context.Context,
+	doneCh <-chan struct{},
+	downClient *http.Client,
+	targetURL string,
+	profile traffic.TrafficProfile,
+	customHeaders, customQuery map[string]string,
+	sticky *netdial.StickyCookieStore,
+	relayRuntime *relay.Runtime,
+	wire []byte,
+	dialTimeout time.Duration,
+	label string,
+) (*http.Response, context.CancelFunc, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for attempt := 0; ; attempt++ {
+		var lease *relay.Lease
+		var prepared relay.PreparedRequest
+		if relayRuntime != nil {
+			var err error
+			lease, err = relayRuntime.Acquire(ctx)
+			if err != nil {
+				return nil, nil, false, classifyNetError(err)
+			}
+			prepared, err = relayRuntime.BeforeRequest(ctx, relay.RequestContext{
+				TargetURL:   targetURL,
+				Method:      profile.Request.Method,
+				SiteHeaders: customHeaders,
+				SiteQuery:   customQuery,
+				Attempt:     attempt,
+			})
+			if err != nil {
+				lease.Release()
+				return nil, nil, false, err
+			}
+		}
+
+		downCtx, downCancel := context.WithCancel(context.Background())
+		var (
+			req *http.Request
+			err error
+		)
+		if relayRuntime != nil {
+			req, err = newProfileHTTPRequestWithDynamic(
+				downCtx,
+				targetURL,
+				profile,
+				customHeaders,
+				customQuery,
+				sticky,
+				wire,
+				time.Now(),
+				prepared.Mutation,
+				func(fctx context.Context, rctx relay.RequestContext) (relay.RequestMutation, error) {
+					rctx.Attempt = attempt
+					return relayRuntime.FinalizeRequest(fctx, rctx, prepared)
+				},
+			)
+		} else {
+			req, err = newProfileHTTPRequestWithCookies(downCtx, targetURL, profile, customHeaders, customQuery, sticky, wire, time.Now())
+		}
+		if err != nil {
+			downCancel()
+			lease.Release()
+			return nil, nil, false, err
+		}
+
+		type dialResult struct {
+			resp *http.Response
+			err  error
+		}
+		resultCh := make(chan dialResult)
+		go func() {
+			resp, doErr := downClient.Do(req)
+			select {
+			case resultCh <- dialResult{resp: resp, err: doErr}:
+			case <-downCtx.Done():
+				if resp != nil && resp.Body != nil {
+					_ = resp.Body.Close()
+				}
+			}
+		}()
+
+		timer := time.NewTimer(dialTimeout)
+		var resp *http.Response
+		var waitErr error
+		select {
+		case result := <-resultCh:
+			timer.Stop()
+			if result.err != nil {
+				waitErr = classifyNetError(result.err)
+			} else {
+				resp = result.resp
+			}
+		case <-timer.C:
+			waitErr = &TransportError{Code: ErrCodeTimeout, Message: label + " timed out waiting for streaming response headers"}
+		case <-doneCh:
+			timer.Stop()
+			waitErr = io.ErrClosedPipe
+		case <-ctx.Done():
+			timer.Stop()
+			waitErr = classifyNetError(ctx.Err())
+		}
+		if waitErr != nil {
+			downCancel()
+			lease.Release()
+			return nil, nil, false, waitErr
+		}
+
+		if sticky != nil {
+			sticky.ObserveResponse(req.URL, resp)
+		}
+		var afterErr error
+		if relayRuntime != nil {
+			afterErr = relayRuntime.AfterResponse(ctx, relay.ResponseContext{
+				TargetURL:  targetURL,
+				StatusCode: resp.StatusCode,
+				Headers:    resp.Header,
+				Cookies:    resp.Cookies(),
+			})
+		}
+		// Immediately release serial lease upon response headers before any streaming body reads.
+		lease.Release()
+
+		if resp.StatusCode != profile.Response.StatusCode && resp.StatusCode != http.StatusOK {
+			_ = resp.Body.Close()
+			downCancel()
+			if relayRuntime != nil {
+				if retry, backoff := relayRuntime.ShouldRetry(attempt, resp.StatusCode, nil); retry {
+					relayRuntime.ResetSession()
+					if sErr := sleepWithContext(ctx, backoff); sErr != nil {
+						return nil, nil, false, classifyNetError(sErr)
+					}
+					continue
+				}
+			}
+			retryable := resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden || resp.StatusCode == profile.Response.FallbackStatus
+			return nil, nil, retryable, &TransportError{Code: ErrCodeUpgradeRejected, HTTPStatus: resp.StatusCode, Message: fmt.Sprintf("%s rejected with HTTP %d", label, resp.StatusCode)}
+		}
+		if afterErr != nil {
+			_ = resp.Body.Close()
+			downCancel()
+			return nil, nil, false, afterErr
+		}
+		if resp.ContentLength >= 0 {
+			_ = resp.Body.Close()
+			downCancel()
+			return nil, nil, true, &TransportError{Code: ErrCodeUpgradeRejected, HTTPStatus: resp.StatusCode, Message: fmt.Sprintf("%s was buffered to completion (Content-Length: %d)", label, resp.ContentLength)}
+		}
+		return resp, downCancel, false, nil
+	}
 }
 
 func (t *httpDuplexTransport) postEncodedBatchBurst(payload []byte, burstN int) (bool, error) {
@@ -1412,7 +1615,30 @@ func (t *httpDuplexTransport) sendCloseMarker() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 	defer cancel()
-	req, err := newProfileHTTPRequestWithCookies(ctx, t.pickEndpoint(ctx), t.profile, t.customHeaders, t.customQuery, t.stickyCookies(), marker[:], time.Now())
+	targetURL := t.pickEndpoint(ctx)
+	var req *http.Request
+	var err error
+	if t.relayRuntime != nil {
+		lease, lErr := t.relayRuntime.Acquire(ctx)
+		if lErr != nil {
+			return
+		}
+		defer lease.Release()
+		prepared, bErr := t.relayRuntime.BeforeRequest(ctx, relay.RequestContext{
+			TargetURL:   targetURL,
+			Method:      t.profile.Request.Method,
+			SiteHeaders: t.customHeaders,
+			SiteQuery:   t.customQuery,
+		})
+		if bErr != nil {
+			return
+		}
+		req, err = newProfileHTTPRequestWithDynamic(ctx, targetURL, t.profile, t.customHeaders, t.customQuery, t.stickyCookies(), marker[:], time.Now(), prepared.Mutation, func(fctx context.Context, rctx relay.RequestContext) (relay.RequestMutation, error) {
+			return t.relayRuntime.FinalizeRequest(fctx, rctx, prepared)
+		})
+	} else {
+		req, err = newProfileHTTPRequestWithCookies(ctx, targetURL, t.profile, t.customHeaders, t.customQuery, t.stickyCookies(), marker[:], time.Now())
+	}
 	if err != nil {
 		return
 	}
@@ -1420,6 +1646,14 @@ func (t *httpDuplexTransport) sendCloseMarker() {
 	if err == nil && resp != nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
 		_ = resp.Body.Close()
+		if t.relayRuntime != nil {
+			_ = t.relayRuntime.AfterResponse(ctx, relay.ResponseContext{
+				TargetURL:  targetURL,
+				StatusCode: resp.StatusCode,
+				Headers:    resp.Header,
+				Cookies:    resp.Cookies(),
+			})
+		}
 	}
 }
 

@@ -25,6 +25,7 @@ import { createHttpApi } from './api/http.ts';
 import { createJavaApi } from './api/java.ts';
 import { createPluginsApi } from './api/plugins.ts';
 import { createReconApi } from './api/recon.ts';
+import { createRelayApi } from './api/relay.ts';
 import { createSitesApi } from './api/sites.ts';
 import { createSystemApi } from './api/system.ts';
 import { createTrafficApi } from './api/traffic.ts';
@@ -383,6 +384,7 @@ export const api = {
     return ws;
   },
   ...createTrafficApi(transport),
+  ...createRelayApi(transport),
   ...createSitesApi(transport),
   ...createFilesApi(transport),
   ...createHttpApi(transport),

@@ -37,8 +37,14 @@ import {
   trafficProtocolForEndpoint,
 } from '@/lib/traffic/trafficProfile';
 import {
+  filterRelayVarsForSubmit,
+  findMissingRequiredRelayInputs,
+  resolveRelayInputVars,
+} from '@/components/relay-pipelines/relayPipelineUtils';
+import {
   DEFAULT_GROUP_ID,
   type ConnectionPatch,
+  type RelayPipelineSpec,
   type RuntimeType,
   type Site,
   type SiteGroup,
@@ -115,6 +121,13 @@ export function useSiteFormState({
   const [selectedTrafficProfileID, setSelectedTrafficProfileIDRaw] = useState('');
   const [showTrafficProfile, setShowTrafficProfile] = useState(false);
 
+  const [relayPipelines, setRelayPipelines] = useState<RelayPipelineSpec[]>([]);
+  const [relayPipelineId, setRelayPipelineIdRaw] = useState('');
+  const [initialRelayPipelineId, setInitialRelayPipelineId] = useState('');
+  const [relayVars, setRelayVarsRaw] = useState<Record<string, string>>({});
+  const [initialRelayVarsJSON, setInitialRelayVarsJSON] = useState('{}');
+  const relayVarsByPipelineRef = useRef<Record<string, Record<string, string>>>({});
+
   const [savingMode, setSavingMode] = useState<'none' | 'save' | 'enter'>('none');
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const [error, setError] = useState('');
@@ -129,6 +142,7 @@ export function useSiteFormState({
   const trafficTouchedRef = useRef(false);
   const proxyTouchedRef = useRef(false);
   const tlsTouchedRef = useRef(false);
+  const relayTouchedRef = useRef(false);
   const pendingCloseActionRef = useRef<(() => void) | null>(null);
   const lastSyncedGatePatchRef = useRef<ConnectionPatch | undefined>(undefined);
   const nextRowId = useCallback(() => rowIdRef.current++, []);
@@ -172,6 +186,52 @@ export function useSiteFormState({
     trafficTouchedRef.current = true;
     setSelectedTrafficProfileIDRaw(value);
   }, []);
+
+  const selectedRelayPipeline = useMemo(
+    () => relayPipelines.find((item) => item.id === relayPipelineId) || null,
+    [relayPipelines, relayPipelineId]
+  );
+
+  const handleSelectRelayPipeline = useCallback(
+    (nextPipelineId: string) => {
+      relayTouchedRef.current = true;
+      if (relayPipelineId) {
+        relayVarsByPipelineRef.current[relayPipelineId] = { ...relayVars };
+      }
+      setRelayPipelineIdRaw(nextPipelineId);
+      if (!nextPipelineId) {
+        setRelayVarsRaw({});
+        return;
+      }
+      const nextPipeline = relayPipelines.find((item) => item.id === nextPipelineId) || null;
+      const stashedForPipeline = relayVarsByPipelineRef.current[nextPipelineId];
+      setRelayVarsRaw(resolveRelayInputVars(nextPipeline?.inputs, stashedForPipeline));
+    },
+    [relayPipelineId, relayVars, relayPipelines]
+  );
+
+  const handleChangeRelayVar = useCallback(
+    (key: string, value: string) => {
+      relayTouchedRef.current = true;
+      setRelayVarsRaw((prev) => {
+        const next = { ...prev, [key]: value };
+        if (relayPipelineId) {
+          relayVarsByPipelineRef.current[relayPipelineId] = next;
+        }
+        return next;
+      });
+    },
+    [relayPipelineId]
+  );
+
+  const relayVarsError = useMemo(() => {
+    if (!relayPipelineId || !selectedRelayPipeline) return '';
+    const missing = findMissingRequiredRelayInputs(selectedRelayPipeline.inputs, relayVars);
+    if (missing.length === 0) return '';
+    return t('relay.input_required_error', {
+      label: missing[0].label || missing[0].key,
+    });
+  }, [relayPipelineId, selectedRelayPipeline, relayVars, t]);
 
   const endpointError = useMemo(() => {
     const err = validateEndpointUrl(endpoint);
@@ -220,6 +280,8 @@ export function useSiteFormState({
         queryParamRows.map((r) => [r.name, r.value]),
         selectedTrafficProfileID,
         trafficProfileJSON,
+        relayPipelineId,
+        relayVars,
       ]),
     [
       runtime,
@@ -235,6 +297,8 @@ export function useSiteFormState({
       queryParamRows,
       selectedTrafficProfileID,
       trafficProfileJSON,
+      relayPipelineId,
+      relayVars,
     ]
   );
 
@@ -396,6 +460,7 @@ export function useSiteFormState({
       trafficTouchedRef.current = false;
       proxyTouchedRef.current = false;
       tlsTouchedRef.current = false;
+      relayTouchedRef.current = false;
       setName('');
       setGroupId(DEFAULT_GROUP_ID);
       setRuntime(initialRuntime);
@@ -424,6 +489,12 @@ export function useSiteFormState({
       setShowTrafficProfile(false);
       setSelectedTrafficProfileIDRaw('');
       setTrafficProfileMode('structured');
+      setRelayPipelines([]);
+      setRelayPipelineIdRaw('');
+      setInitialRelayPipelineId('');
+      setRelayVarsRaw({});
+      setInitialRelayVarsJSON('{}');
+      relayVarsByPipelineRef.current = {};
       setError('');
       setSavingMode('none');
       setDiscardConfirmOpen(false);
@@ -440,6 +511,7 @@ export function useSiteFormState({
     trafficTouchedRef.current = false;
     proxyTouchedRef.current = false;
     tlsTouchedRef.current = false;
+    relayTouchedRef.current = false;
     setError('');
     setTrafficJsonError('');
     setTrafficRawHttpError(false);
@@ -454,6 +526,18 @@ export function useSiteFormState({
         }
       })
       .catch(() => {});
+    api
+      .listRelayPipelines()
+      .then((res) => {
+        if (loadSeq === detailSeqRef.current) {
+          setRelayPipelines(res.relay_pipelines || []);
+        }
+      })
+      .catch(() => {
+        if (loadSeq === detailSeqRef.current) {
+          setRelayPipelines([]);
+        }
+      });
     api
       .listTrafficProfiles()
       .then((res) => {
@@ -522,6 +606,13 @@ export function useSiteFormState({
       setSelectedTrafficProfileIDRaw(
         currentSite.traffic_profile_id || currentSite.traffic_profile?.id || ''
       );
+      const initRelayId = currentSite.relay_pipeline_id || currentSite.relay_pipeline?.id || '';
+      const initRelayVars = { ...currentSite.relay_vars };
+      setRelayPipelineIdRaw(initRelayId);
+      setInitialRelayPipelineId(initRelayId);
+      setRelayVarsRaw(initRelayVars);
+      setInitialRelayVarsJSON(JSON.stringify(initRelayVars));
+      relayVarsByPipelineRef.current = initRelayId ? { [initRelayId]: { ...initRelayVars } } : {};
 
       api
         .getSite(currentSite.id)
@@ -561,6 +652,17 @@ export function useSiteFormState({
             setSelectedTrafficProfileIDRaw(
               detail.traffic_profile_id || detail.traffic_profile?.id || ''
             );
+          }
+          const detailRelayId = detail.relay_pipeline_id || detail.relay_pipeline?.id || '';
+          const detailRelayVars = { ...detail.relay_vars };
+          setInitialRelayPipelineId(detailRelayId);
+          setInitialRelayVarsJSON(JSON.stringify(detailRelayVars));
+          if (!relayTouchedRef.current) {
+            setRelayPipelineIdRaw(detailRelayId);
+            setRelayVarsRaw(detailRelayVars);
+            relayVarsByPipelineRef.current = detailRelayId
+              ? { [detailRelayId]: { ...detailRelayVars } }
+              : {};
           }
         })
         .catch(() => {});
@@ -605,7 +707,16 @@ export function useSiteFormState({
         setQueryParamRowsRaw(restoredQuery);
         setInitialQueryParamsJSON(JSON.stringify(prefilledQuery));
         setShowCustomQueryParams(stashed.showCustomQueryParams || restoredQuery.length > 0);
-        setRestoredShowAdvanced(stashed.showAdvanced);
+        setRestoredShowAdvanced(stashed.showAdvanced || Boolean(stashed.relayPipelineId));
+        setRelayPipelineIdRaw(stashed.relayPipelineId || '');
+        setInitialRelayPipelineId('');
+        setRelayVarsRaw({ ...stashed.relayVars });
+        setInitialRelayVarsJSON('{}');
+        relayVarsByPipelineRef.current = stashed.relayVarsByPipeline
+          ? { ...stashed.relayVarsByPipeline }
+          : stashed.relayPipelineId
+            ? { [stashed.relayPipelineId]: { ...stashed.relayVars } }
+            : {};
 
         if (defaultTrafficProfile || defaultTrafficProfileId) {
           setValidTrafficProfile(defaultTrafficProfile, true);
@@ -652,6 +763,11 @@ export function useSiteFormState({
         setValidTrafficProfile(defaultTrafficProfile, true);
         setShowTrafficProfile(false);
         setSelectedTrafficProfileIDRaw(defaultTrafficProfileId || defaultTrafficProfile?.id || '');
+        setRelayPipelineIdRaw('');
+        setInitialRelayPipelineId('');
+        setRelayVarsRaw({});
+        setInitialRelayVarsJSON('{}');
+        relayVarsByPipelineRef.current = {};
         setRestoredShowAdvanced(false);
         setRestoredHasTrafficProfile(false);
       }
@@ -814,10 +930,21 @@ export function useSiteFormState({
         setError(trafficJsonError || t('tp.json_error_title'));
         return;
       }
+      if (!isDubboEndpoint && relayVarsError) {
+        setError(relayVarsError);
+        return;
+      }
       const customHeadersRec = keyValueRowsToRecord(headerRows);
       const headersDirty = JSON.stringify(customHeadersRec) !== initialHeadersJSON;
       const customQueryRec = isDubboEndpoint ? {} : keyValueRowsToRecord(queryParamRows);
       const queryDirty = JSON.stringify(customQueryRec) !== initialQueryParamsJSON;
+      const effectiveRelayId = isDubboEndpoint ? '' : relayPipelineId.trim();
+      const effectiveRelayVars = effectiveRelayId
+        ? filterRelayVarsForSubmit(selectedRelayPipeline?.inputs, relayVars)
+        : {};
+      const relayDirty =
+        effectiveRelayId !== initialRelayPipelineId ||
+        JSON.stringify(relayVars) !== initialRelayVarsJSON;
 
       const resolvedProxyUrl = proxyMode === 'external_proxy' ? proxyUrl : '';
       const resolvedProxySiteId = proxyMode === 'site_proxy' ? proxySiteId.trim() : '';
@@ -844,6 +971,10 @@ export function useSiteFormState({
           if (trafficProfileJSON !== initialTrafficProfileJSON) {
             updatePayload.traffic_profile = parsedTrafficProfile;
             updatePayload.traffic_profile_id = selectedTrafficProfileID || undefined;
+          }
+          if (relayDirty) {
+            updatePayload.relay_pipeline_id = effectiveRelayId;
+            updatePayload.relay_vars = effectiveRelayVars;
           }
           const { site: updated } = await api.updateSite(localSite.id, updatePayload);
           onOpenChange(false);
@@ -876,6 +1007,12 @@ export function useSiteFormState({
           }
           if (selectedTrafficProfileID) {
             createPayload.traffic_profile_id = selectedTrafficProfileID;
+          }
+          if (effectiveRelayId) {
+            createPayload.relay_pipeline_id = effectiveRelayId;
+            if (Object.keys(effectiveRelayVars).length > 0) {
+              createPayload.relay_vars = effectiveRelayVars;
+            }
           }
           if (draftId) {
             createPayload.draft_id = draftId;
@@ -928,6 +1065,12 @@ export function useSiteFormState({
       initialTrafficProfileJSON,
       parsedTrafficProfile,
       selectedTrafficProfileID,
+      relayPipelineId,
+      selectedRelayPipeline,
+      relayVars,
+      relayVarsError,
+      initialRelayPipelineId,
+      initialRelayVarsJSON,
       onOpenChange,
       onUpdated,
       onCreated,
@@ -954,7 +1097,9 @@ export function useSiteFormState({
         tlsJa3 !== (localSite.tls_ja3 || '') ||
         curHeaders !== initialHeadersJSON ||
         curQuery !== initialQueryParamsJSON ||
-        trafficProfileJSON !== initialTrafficProfileJSON
+        trafficProfileJSON !== initialTrafficProfileJSON ||
+        relayPipelineId !== initialRelayPipelineId ||
+        JSON.stringify(relayVars) !== initialRelayVarsJSON
       );
     }
     return (
@@ -969,7 +1114,8 @@ export function useSiteFormState({
       Boolean(tlsJa3.trim()) ||
       curHeaders !== initialHeadersJSON ||
       curQuery !== initialQueryParamsJSON ||
-      trafficProfileJSON !== initialTrafficProfileJSON
+      trafficProfileJSON !== initialTrafficProfileJSON ||
+      Boolean(relayPipelineId.trim())
     );
   }, [
     isEdit,
@@ -992,6 +1138,10 @@ export function useSiteFormState({
     initialQueryParamsJSON,
     trafficProfileJSON,
     initialTrafficProfileJSON,
+    relayPipelineId,
+    initialRelayPipelineId,
+    relayVars,
+    initialRelayVarsJSON,
     extraDirty,
   ]);
 
@@ -1027,6 +1177,7 @@ export function useSiteFormState({
     if (!hideHttpTransport) {
       const queryCount = Object.keys(keyValueRowsToRecord(queryParamRows)).length;
       if (queryCount > 0) count++;
+      if (relayPipelineId.trim()) count++;
     }
     return count;
   }, [
@@ -1041,6 +1192,7 @@ export function useSiteFormState({
     tlsJa3,
     headerRows,
     queryParamRows,
+    relayPipelineId,
   ]);
 
   const isBusy = savingMode !== 'none';
@@ -1089,6 +1241,9 @@ export function useSiteFormState({
           selectedTrafficProfileID,
           trafficProfileMode,
           showTrafficProfile,
+          relayPipelineId,
+          relayVars,
+          relayVarsByPipeline: relayVarsByPipelineRef.current,
           showAdvanced,
         });
       }
@@ -1119,6 +1274,8 @@ export function useSiteFormState({
       selectedTrafficProfileID,
       trafficProfileMode,
       showTrafficProfile,
+      relayPipelineId,
+      relayVars,
       onOpenChange,
     ]
   );
@@ -1210,6 +1367,17 @@ export function useSiteFormState({
     showTrafficProfile,
     setShowTrafficProfile,
     parsedTrafficProfile,
+    relayPipelines,
+    relayPipelineId,
+    selectedRelayPipeline,
+    initialRelayPipelineId,
+    setInitialRelayPipelineId,
+    relayVars,
+    initialRelayVarsJSON,
+    setInitialRelayVarsJSON,
+    relayVarsError,
+    handleSelectRelayPipeline,
+    handleChangeRelayVar,
     referencedSiteCount,
     lockedTrafficProfileIds,
     advancedConfiguredCount,

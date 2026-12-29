@@ -17,6 +17,7 @@ import (
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/netdial"
+	"noone/internal/comm/relay"
 	"noone/internal/comm/session"
 	"noone/internal/comm/tlsfp"
 	"noone/internal/comm/traffic"
@@ -39,6 +40,8 @@ type CreateSiteInput struct {
 	CustomQueryParams map[string]string       `json:"custom_query_params,omitempty"`
 	TrafficProfile    *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
 	TrafficProfileID  string                  `json:"traffic_profile_id,omitempty"`
+	RelayPipelineID   string                  `json:"relay_pipeline_id,omitempty"`
+	RelayVars         map[string]string       `json:"relay_vars,omitempty"`
 	DraftID           string                  `json:"draft_id,omitempty"`
 	PSKHex            string                  `json:"psk_hex,omitempty"`
 	ProbeToken        string                  `json:"probe_token,omitempty"`
@@ -218,6 +221,26 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 	if err := validateSiteEndpointProtocolContract(in.Runtime, ep, validQueryParams, in.TrafficProfile); err != nil {
 		return nil, err
 	}
+	var (
+		relayPipelineID string
+		relayPipeline   *relay.PipelineSpec
+		relaySpecHash   string
+		relayVars       map[string]string
+	)
+	if pid := strings.TrimSpace(in.RelayPipelineID); pid != "" {
+		rp, rpErr := s.store.GetRelayPipeline(ctx, pid)
+		if rpErr != nil {
+			return nil, rpErr
+		}
+		validatedVars, rvErr := relay.ValidateRelayVars(*rp, in.RelayVars)
+		if rvErr != nil {
+			return nil, rvErr
+		}
+		relayPipelineID = rp.ID
+		relayPipeline = rp
+		relaySpecHash = rp.SpecHash
+		relayVars = validatedVars
+	}
 	headerNames := carrier.SortedHeaderNames(validHeaders)
 	id := newID("site")
 	credRef := "noone:site:" + id
@@ -283,6 +306,9 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 		CredentialBound:       true,
 		CreatedAt:             nowRFC3339(),
 		TrafficProfileID:      defaultTrafficProfileIDForEndpoint(ep),
+		RelayPipelineID:       relayPipelineID,
+		RelayPipeline:         relayPipeline,
+		RelayVars:             relayVars,
 	}
 	if in.TrafficProfile != nil {
 		site.TrafficProfile = in.TrafficProfile
@@ -303,6 +329,9 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 			site.TLSJA3,
 			site.CustomHeaders,
 			site.CustomQueryParams,
+			site.RelayPipelineID,
+			relaySpecHash,
+			site.RelayVars,
 		)
 		if entry, ok := s.consumeDraftProbe(in.ProbeToken, fp); ok {
 			probedAt := entry.probedAt
@@ -351,6 +380,8 @@ type UpdateSiteInput struct {
 	CustomQueryParams *map[string]string      `json:"custom_query_params,omitempty"`
 	TrafficProfile    *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
 	TrafficProfileID  *string                 `json:"traffic_profile_id,omitempty"`
+	RelayPipelineID   *string                 `json:"relay_pipeline_id,omitempty"`
+	RelayVars         *map[string]string      `json:"relay_vars,omitempty"`
 }
 
 func (s *Service) UpdateSite(ctx context.Context, id string, in UpdateSiteInput) (*store.Site, error) {
@@ -560,6 +591,56 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 	if err := validateSiteEndpointProtocolContract(site.Runtime, site.Endpoint, site.CustomQueryParams, effectiveProfile); err != nil {
 		s.topologyWriteMu.Unlock()
 		return nil, err
+	}
+	if in.RelayPipelineID != nil {
+		nextRelayID := strings.TrimSpace(*in.RelayPipelineID)
+		if nextRelayID == "" {
+			site.RelayPipelineID = ""
+			site.RelayPipeline = nil
+			site.RelayVars = nil
+		} else {
+			rp, rpErr := s.store.GetRelayPipeline(ctx, nextRelayID)
+			if rpErr != nil {
+				s.topologyWriteMu.Unlock()
+				return nil, rpErr
+			}
+			var candidateVars map[string]string
+			switch {
+			case in.RelayVars != nil:
+				candidateVars = *in.RelayVars
+			case nextRelayID == strings.TrimSpace(originalSite.RelayPipelineID):
+				candidateVars = site.RelayVars
+			}
+			validatedVars, rvErr := relay.ValidateRelayVars(*rp, candidateVars)
+			if rvErr != nil {
+				s.topologyWriteMu.Unlock()
+				return nil, rvErr
+			}
+			site.RelayPipelineID = rp.ID
+			site.RelayPipeline = rp
+			site.RelayVars = validatedVars
+		}
+	} else if in.RelayVars != nil {
+		if strings.TrimSpace(site.RelayPipelineID) != "" {
+			rp := site.RelayPipeline
+			if rp == nil {
+				loaded, rpErr := s.store.GetRelayPipeline(ctx, site.RelayPipelineID)
+				if rpErr != nil {
+					s.topologyWriteMu.Unlock()
+					return nil, rpErr
+				}
+				rp = loaded
+			}
+			validatedVars, rvErr := relay.ValidateRelayVars(*rp, *in.RelayVars)
+			if rvErr != nil {
+				s.topologyWriteMu.Unlock()
+				return nil, rvErr
+			}
+			site.RelayPipeline = rp
+			site.RelayVars = validatedVars
+		} else {
+			site.RelayVars = nil
+		}
 	}
 	if err := s.store.UpdateSiteConfig(ctx, *site); err != nil {
 		s.topologyWriteMu.Unlock()
@@ -816,6 +897,9 @@ type DraftConnectionInput struct {
 	CustomQueryParams map[string]string       `json:"custom_query_params,omitempty"`
 	TrafficProfile    *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
 	TrafficProfileID  string                  `json:"traffic_profile_id,omitempty"`
+	RelayPipelineID   string                  `json:"relay_pipeline_id,omitempty"`
+	RelayPipeline     *relay.PipelineSpec     `json:"relay_pipeline,omitempty"`
+	RelayVars         map[string]string       `json:"relay_vars,omitempty"`
 	DraftID           string                  `json:"draft_id"`
 	PSKHex            string                  `json:"psk_hex,omitempty"`
 }
@@ -940,6 +1024,40 @@ func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInp
 	if err := validateSiteEndpointProtocolContract(in.Runtime, ep, validQueryParams, in.TrafficProfile); err != nil {
 		return nil, err
 	}
+	var (
+		relayPipelineID string
+		relayPipeline   *relay.PipelineSpec
+		relaySpecHash   string
+		relayVars       map[string]string
+	)
+	switch {
+	case in.RelayPipeline != nil:
+		p := in.RelayPipeline.WithHash()
+		if strings.TrimSpace(p.ID) == "" {
+			p.ID = "relay-draft-probe"
+		}
+		if err := p.Validate(); err != nil {
+			return nil, err
+		}
+		relayPipeline = &p
+		relayPipelineID = p.ID
+		relaySpecHash = p.SpecHash
+	case strings.TrimSpace(in.RelayPipelineID) != "":
+		loaded, rpErr := s.store.GetRelayPipeline(ctx, in.RelayPipelineID)
+		if rpErr != nil {
+			return nil, rpErr
+		}
+		relayPipeline = loaded
+		relayPipelineID = loaded.ID
+		relaySpecHash = loaded.SpecHash
+	}
+	if relayPipeline != nil {
+		validatedVars, rvErr := relay.ValidateRelayVars(*relayPipeline, in.RelayVars)
+		if rvErr != nil {
+			return nil, rvErr
+		}
+		relayVars = validatedVars
+	}
 
 	var (
 		dialContext     netdial.DialFunc
@@ -1013,6 +1131,8 @@ func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInp
 		CustomHeaders:     validHeaders,
 		CustomQueryParams: validQueryParams,
 		TrafficProfile:    in.TrafficProfile,
+		RelayPipeline:     relayPipeline,
+		RelayVars:         relayVars,
 		Timeout:           s.pingTimeout,
 		Runtime:           in.Runtime,
 	})
@@ -1061,6 +1181,9 @@ func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInp
 		normDraftJA3,
 		validHeaders,
 		validQueryParams,
+		relayPipelineID,
+		relaySpecHash,
+		relayVars,
 	)
 	probeToken := s.storeDraftProbe(fp, capabilities, nowRFC3339(), trafficProfileHash)
 	return &DraftConnectionResult{

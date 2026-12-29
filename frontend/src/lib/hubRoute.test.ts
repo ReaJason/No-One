@@ -44,6 +44,11 @@ test('parseHubRoute parses all sidebar tabs and falls back to home on invalid in
     groupId: null,
     settingsTab: 'appearance',
   });
+  assert.deepEqual(parseHubRoute('?tab=relay-pipelines'), {
+    tab: 'relay-pipelines',
+    groupId: null,
+    settingsTab: 'appearance',
+  });
   assert.deepEqual(parseHubRoute('', '/tunnel-proxies'), {
     tab: 'tunnel-proxies',
     groupId: null,
@@ -97,6 +102,10 @@ test('buildHubRouteUrl serializes canonical URLs and round-trips through parseHu
     '/?tab=traffic-profiles'
   );
   assert.equal(
+    buildHubRouteUrl({ tab: 'relay-pipelines', groupId: 'grp-1', settingsTab: 'about' }),
+    '/?tab=relay-pipelines'
+  );
+  assert.equal(
     buildHubRouteUrl({ tab: 'tunnel-proxies', groupId: null, settingsTab: 'appearance' }),
     '/tunnel-proxies'
   );
@@ -130,6 +139,7 @@ test('buildHubRouteUrl serializes canonical URLs and round-trips through parseHu
     { tab: 'sites', groupId: 'grp-nested-1', settingsTab: 'appearance' },
     { tab: 'generator', groupId: null, settingsTab: 'appearance' },
     { tab: 'traffic-profiles', groupId: null, settingsTab: 'appearance' },
+    { tab: 'relay-pipelines', groupId: null, settingsTab: 'appearance' },
     { tab: 'tunnel-proxies', groupId: null, settingsTab: 'appearance' },
     { tab: 'mcp', groupId: null, settingsTab: 'appearance' },
     { tab: 'local', groupId: null, settingsTab: 'appearance' },

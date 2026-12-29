@@ -8,11 +8,12 @@ import (
 	"strings"
 
 	"noone/internal/comm/handshake"
+	"noone/internal/comm/relay"
 	"noone/internal/comm/traffic"
 )
 
 const (
-	SchemaVersion    = 19
+	SchemaVersion    = 20
 	DefaultGroupID   = "default"
 	DefaultGroupName = "Default"
 
@@ -33,6 +34,8 @@ var (
 	ErrProxyConflict            = errors.New("proxy_url and proxy_site_id cannot both be set")
 	ErrSiteInUseAsProxy         = errors.New("site is referenced as a proxy or tunnel outlet")
 	ErrTrafficProfileInUse      = errors.New("traffic profile is referenced by existing sites")
+	ErrRelayPipelineInUse       = errors.New("relay pipeline is referenced by existing sites")
+	ErrBuiltinRelayPipeline     = errors.New("builtin relay pipeline cannot be modified or deleted")
 	ErrAlreadyRunning           = errors.New("collection already running for site")
 	ErrIdempotencyClash         = errors.New("idempotency key conflict")
 	ErrUnsupportedSchemaVersion = errors.New("database schema version is newer than supported")
@@ -82,6 +85,9 @@ type Site struct {
 	TrafficProfileHash    string                          `json:"traffic_profile_hash,omitempty"`
 	PendingTrafficHash    string                          `json:"pending_hash,omitempty"`
 	DeployedTrafficHash   string                          `json:"deployed_traffic_hash,omitempty"`
+	RelayPipelineID       string                          `json:"relay_pipeline_id,omitempty"`
+	RelayPipeline         *relay.PipelineSpec             `json:"relay_pipeline,omitempty"`
+	RelayVars             map[string]string               `json:"relay_vars,omitempty"`
 }
 
 func (s Site) DerivedStatus() string {

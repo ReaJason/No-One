@@ -14,8 +14,10 @@ import {
 } from '@/lib/site/siteProxy';
 import { trafficProtocolForEndpoint } from '@/lib/traffic/trafficProfile';
 import { postSyncMessage } from '@/lib/windowSync';
+import { filterRelayVarsForSubmit } from '@/components/relay-pipelines/relayPipelineUtils';
 import {
   DEFAULT_GROUP_ID,
+  type RelayPipelineSpec,
   type RuntimeType,
   type Site,
   type SiteProxyMode,
@@ -54,6 +56,14 @@ interface UseSiteConnectionTestParams {
   trafficRawHttpError: boolean;
   parsedTrafficProfile: TrafficProfile | undefined;
   selectedTrafficProfileID: string;
+  relayPipelineId: string;
+  selectedRelayPipeline: RelayPipelineSpec | null;
+  initialRelayPipelineId: string;
+  setInitialRelayPipelineId: (val: string) => void;
+  relayVars: Record<string, string>;
+  initialRelayVarsJSON: string;
+  setInitialRelayVarsJSON: (val: string) => void;
+  relayVarsError: string;
   draftId: string;
   setError: (err: string) => void;
   onUpdated?: (site: Site, options?: { skipAutoProbe?: boolean }) => Promise<void> | void;
@@ -91,6 +101,14 @@ export function useSiteConnectionTest({
   trafficRawHttpError,
   parsedTrafficProfile,
   selectedTrafficProfileID,
+  relayPipelineId,
+  selectedRelayPipeline,
+  initialRelayPipelineId,
+  setInitialRelayPipelineId,
+  relayVars,
+  initialRelayVarsJSON,
+  setInitialRelayVarsJSON,
+  relayVarsError,
   draftId,
   setError,
   onUpdated,
@@ -161,6 +179,15 @@ export function useSiteConnectionTest({
         });
         return;
       }
+      const isDubboEndpointPrecheck = trafficProtocolForEndpoint(endpoint) === 'dubbo';
+      if (!isDubboEndpointPrecheck && relayVarsError) {
+        setTestState({
+          status: 'error',
+          elapsedMs: 0,
+          errorText: relayVarsError,
+        });
+        return;
+      }
       testAbortRef.current?.abort();
       const ctrl = new AbortController();
       testAbortRef.current = ctrl;
@@ -175,6 +202,13 @@ export function useSiteConnectionTest({
       const headersDirty = JSON.stringify(customHeadersRec) !== initialHeadersJSON;
       const customQueryRec = isDubboEndpoint ? {} : keyValueRowsToRecord(queryParamRows);
       const queryDirty = JSON.stringify(customQueryRec) !== initialQueryParamsJSON;
+      const effectiveRelayId = isDubboEndpoint ? '' : relayPipelineId.trim();
+      const effectiveRelayVars = effectiveRelayId
+        ? filterRelayVarsForSubmit(selectedRelayPipeline?.inputs, relayVars)
+        : {};
+      const relayDirty =
+        effectiveRelayId !== initialRelayPipelineId ||
+        JSON.stringify(relayVars) !== initialRelayVarsJSON;
       const resolvedProxyUrl = proxyMode === 'external_proxy' ? proxyUrl : '';
       const resolvedProxySiteId = proxyMode === 'site_proxy' ? proxySiteId.trim() : '';
       const started = Date.now();
@@ -196,7 +230,8 @@ export function useSiteConnectionTest({
             tlsJa3 !== (localSite.tls_ja3 || '') ||
             headersDirty ||
             queryDirty ||
-            trafficProfileJSON !== initialTrafficProfileJSON;
+            trafficProfileJSON !== initialTrafficProfileJSON ||
+            relayDirty;
           let targetSite = localSite;
           if (dirty) {
             const updatePayload: Parameters<typeof api.updateSite>[1] = {
@@ -218,6 +253,10 @@ export function useSiteConnectionTest({
               updatePayload.traffic_profile = parsedTrafficProfile;
               updatePayload.traffic_profile_id = selectedTrafficProfileID || undefined;
             }
+            if (relayDirty) {
+              updatePayload.relay_pipeline_id = effectiveRelayId;
+              updatePayload.relay_vars = effectiveRelayVars;
+            }
             const { site: updated } = await api.updateSite(localSite.id, updatePayload);
             if (isStale()) return;
             targetSite = updated;
@@ -226,6 +265,10 @@ export function useSiteConnectionTest({
             if (queryDirty) setInitialQueryParamsJSON(JSON.stringify(customQueryRec));
             if (trafficProfileJSON !== initialTrafficProfileJSON) {
               setInitialTrafficProfileJSON(trafficProfileJSON);
+            }
+            if (relayDirty) {
+              setInitialRelayPipelineId(effectiveRelayId);
+              setInitialRelayVarsJSON(JSON.stringify(relayVars));
             }
             await onUpdated?.(updated);
             if (isStale()) return;
@@ -282,6 +325,12 @@ export function useSiteConnectionTest({
           }
           if (selectedTrafficProfileID) {
             testPayload.traffic_profile_id = selectedTrafficProfileID;
+          }
+          if (effectiveRelayId) {
+            testPayload.relay_pipeline_id = effectiveRelayId;
+            if (Object.keys(effectiveRelayVars).length > 0) {
+              testPayload.relay_vars = effectiveRelayVars;
+            }
           }
           const res = await api.testDraftConnection(testPayload, ctrl.signal);
           if (isStale()) return;
@@ -359,6 +408,14 @@ export function useSiteConnectionTest({
       initialTrafficProfileJSON,
       parsedTrafficProfile,
       selectedTrafficProfileID,
+      relayPipelineId,
+      selectedRelayPipeline,
+      initialRelayPipelineId,
+      setInitialRelayPipelineId,
+      relayVars,
+      initialRelayVarsJSON,
+      setInitialRelayVarsJSON,
+      relayVarsError,
       setLocalSite,
       setInitialHeadersJSON,
       setInitialQueryParamsJSON,

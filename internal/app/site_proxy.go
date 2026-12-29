@@ -721,6 +721,20 @@ func computeSiteRouteKey(st store.Site, prefs store.SiteConnectionPreferences, u
 	writePart("site_base_id_hex", strings.ToLower(strings.TrimSpace(st.SiteBaseIDHex)))
 	writePart("traffic_profile_id", st.TrafficProfileID)
 	writePart("traffic_profile_hash", st.TrafficProfileHash)
+	writePart("relay_pipeline_id", strings.TrimSpace(st.RelayPipelineID))
+	if st.RelayPipeline != nil {
+		writePart("relay_pipeline_hash", strings.TrimSpace(st.RelayPipeline.SpecHash))
+	}
+	if len(st.RelayVars) > 0 {
+		keys := make([]string, 0, len(st.RelayVars))
+		for k := range st.RelayVars {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			writePart("relay_var:"+k, st.RelayVars[k])
+		}
+	}
 	writePart("available", strconv.FormatBool(siteIsAvailableForProxy(st)))
 	writePart("op_urls", strings.Join(prefs.OperationURLs, ","))
 	writePart("upload_urls", strings.Join(prefs.UploadURLs, ","))

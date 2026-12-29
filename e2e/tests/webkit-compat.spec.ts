@@ -178,12 +178,18 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
     '#quick-switcher-option-nav\\:home',
     '#quick-switcher-option-nav\\:generator',
     '#quick-switcher-option-nav\\:traffic-profiles',
+    '#quick-switcher-option-nav\\:relay-pipelines',
     '#quick-switcher-option-nav\\:tunnel-proxies',
   ];
   for (const optionId of expectedArrowDownIds) {
     await quickInput.press('ArrowDown');
     await expect(page.locator(optionId)).toHaveAttribute('data-quick-active', 'true');
   }
+  await quickInput.press('ArrowUp');
+  await expect(page.locator('#quick-switcher-option-nav\\:relay-pipelines')).toHaveAttribute(
+    'data-quick-active',
+    'true'
+  );
   await quickInput.press('ArrowUp');
   await expect(page.locator('#quick-switcher-option-nav\\:traffic-profiles')).toHaveAttribute(
     'data-quick-active',

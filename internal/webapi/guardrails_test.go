@@ -22,6 +22,7 @@ import (
 	"noone/internal/app"
 	"noone/internal/cmdexec"
 	"noone/internal/comm/carrier"
+	"noone/internal/comm/relay"
 	"noone/internal/comm/session"
 	"noone/internal/comm/traffic"
 	"noone/internal/comm/tunnel"
@@ -277,6 +278,11 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"PATCH /api/traffic-profiles/{id}/password":                       {http.MethodPatch, "/api/traffic-profiles/missing-tp/password", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"DELETE /api/traffic-profiles/{id}":                               {http.MethodDelete, "/api/traffic-profiles/missing-tp", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/traffic-profiles/preview":                              {http.MethodPost, "/api/traffic-profiles/preview", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/relay-pipelines":                                       {http.MethodPost, "/api/relay-pipelines", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"PUT /api/relay-pipelines/{id}":                                   {http.MethodPut, "/api/relay-pipelines/missing-rp", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"DELETE /api/relay-pipelines/{id}":                                {http.MethodDelete, "/api/relay-pipelines/missing-rp", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/relay-pipelines/import":                                {http.MethodPost, "/api/relay-pipelines/import", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/relay-pipelines/test":                                  {http.MethodPost, "/api/relay-pipelines/test", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/scripts/preview":                                       {http.MethodPost, "/api/scripts/preview", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/scripts/file-to-memory":                                {http.MethodPost, "/api/scripts/file-to-memory", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/generator/history":                                      {http.MethodGet, "/api/generator/history?limit=invalid", "", "", http.StatusBadRequest, "invalid_input"},
@@ -506,6 +512,7 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/windows/main":           true,
 		"GET /api/groups":                  true,
 		"GET /api/traffic-profiles":        true,
+		"GET /api/relay-pipelines":         true,
 		"GET /api/javagen/status":          true,
 		"GET /api/dotnetgen/catalog":       true,
 		"GET /api/updates/status":          true,
@@ -617,6 +624,7 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 	var (
 		groupID         string
 		profileID       string
+		relayPipelineID string
 		siteID          string
 		shareLink       string
 		dbConnID        string
@@ -746,6 +754,37 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 			rec := send(http.MethodDelete, "/api/traffic-profiles/"+profileID, nil, "")
 			if rec.Code != http.StatusOK {
 				t.Fatalf("DELETE /api/traffic-profiles/{id} status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/relay-pipelines": func() {
+			rec := send(http.MethodPost, "/api/relay-pipelines", []byte(`{"name":"Audit Relay","concurrency":"serial"}`), "application/json")
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("POST /api/relay-pipelines status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				RelayPipeline struct {
+					ID string `json:"id"`
+				} `json:"relay_pipeline"`
+			}
+			_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+			relayPipelineID = resp.RelayPipeline.ID
+		},
+		"PUT /api/relay-pipelines/{id}": func() {
+			rec := send(http.MethodPut, "/api/relay-pipelines/"+relayPipelineID, []byte(`{"name":"Audit Relay Updated","concurrency":"independent"}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PUT /api/relay-pipelines/{id} status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/relay-pipelines/import": func() {
+			rec := send(http.MethodPost, "/api/relay-pipelines/import", []byte(`{"name":"Audit Relay Imported","concurrency":"serial"}`), "application/json")
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("POST /api/relay-pipelines/import status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"DELETE /api/relay-pipelines/{id}": func() {
+			rec := send(http.MethodDelete, "/api/relay-pipelines/"+relayPipelineID, nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("DELETE /api/relay-pipelines/{id} status = %d: %s", rec.Code, rec.Body.String())
 			}
 		},
 		"POST /api/sites": func() {
@@ -1533,6 +1572,10 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/traffic-profiles",
 		"PATCH /api/traffic-profiles/{id}",
 		"DELETE /api/traffic-profiles/{id}",
+		"POST /api/relay-pipelines",
+		"PUT /api/relay-pipelines/{id}",
+		"POST /api/relay-pipelines/import",
+		"DELETE /api/relay-pipelines/{id}",
 		"POST /api/sites",
 		"POST /api/sites/share-links",
 		"POST /api/sites/share-links/import",
@@ -1791,6 +1834,8 @@ func TestWriteErrMapsStructuredAndSentinelErrors(t *testing.T) {
 		{"context deadline exceeded", context.DeadlineExceeded, http.StatusGatewayTimeout, "timeout"},
 		{"store not found", store.ErrNotFound, http.StatusNotFound, "not_found"},
 		{"store traffic profile in use", store.ErrTrafficProfileInUse, http.StatusConflict, "traffic_profile_in_use"},
+		{"store relay pipeline in use", store.ErrRelayPipelineInUse, http.StatusConflict, "relay_pipeline_in_use"},
+		{"relay invalid pipeline", &relay.RelayError{Code: relay.ErrCodeInvalidPipeline, Message: "bad pipeline"}, http.StatusBadRequest, relay.ErrCodeInvalidPipeline},
 		{"store conflict", store.ErrConflict, http.StatusConflict, "conflict"},
 		{"store already running", store.ErrAlreadyRunning, http.StatusConflict, "already_running"},
 		{"store idempotency clash", store.ErrIdempotencyClash, http.StatusConflict, "idempotency_conflict"},

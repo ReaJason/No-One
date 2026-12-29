@@ -37,6 +37,7 @@ import type {
   MCPStatus,
   OpenWindowResult,
   OpsecStatus,
+  RelayPipelineSpec,
   ReverseTunnelInput,
   ReverseTunnelStatus,
   RuntimeType,
@@ -285,6 +286,9 @@ export function createSystemApi(t: ApiTransport) {
         custom_query_params?: Record<string, string>;
         traffic_profile?: TrafficProfile;
         traffic_profile_id?: string;
+        relay_pipeline_id?: string;
+        relay_pipeline?: RelayPipelineSpec;
+        relay_vars?: Record<string, string>;
         draft_id?: string;
       },
       signal?: AbortSignal

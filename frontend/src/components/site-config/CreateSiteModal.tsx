@@ -163,6 +163,9 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
   const normalizedDubboEndpoint = normalizeDubboEndpointUrl(c.endpoint);
   const showNormalizeDubboButton = canNormalizeDubboEndpoint(c.endpoint);
 
+  const isDubboEndpoint = trafficProtocolForEndpoint(c.endpoint) === 'dubbo';
+  const relayError = isDubboEndpoint ? '' : c.relayVarsError;
+
   const submitDisabled =
     c.isBusy ||
     Boolean(c.endpointError) ||
@@ -170,6 +173,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
     Boolean(c.proxyError) ||
     c.hasKeyValueError ||
     Boolean(c.tlsJa3Error) ||
+    Boolean(relayError) ||
     Boolean(c.trafficJsonError) ||
     c.trafficRawHttpError;
   let submitDisabledReason: string | undefined;
@@ -178,6 +182,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
   else if (c.proxyError) submitDisabledReason = c.proxyError;
   else if (c.hasKeyValueError) submitDisabledReason = t('modal.kv_empty_key_error');
   else if (c.tlsJa3Error) submitDisabledReason = c.tlsJa3Error;
+  else if (relayError) submitDisabledReason = relayError;
   else if (c.trafficJsonError || c.trafficRawHttpError)
     submitDisabledReason = t('modal.traffic_json_invalid_tooltip');
 
@@ -188,6 +193,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
     Boolean(c.proxyError) ||
     c.hasKeyValueError ||
     Boolean(c.tlsJa3Error) ||
+    Boolean(relayError) ||
     c.isBusy ||
     Boolean(c.trafficJsonError) ||
     c.trafficRawHttpError;

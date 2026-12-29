@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Activity01Icon,
+  ArrowDataTransferHorizontalIcon,
   ArrowUpRight01Icon,
   Audit02Icon,
   BinocularsIcon,
@@ -302,6 +303,11 @@ export const QuickSwitcher: React.FC<Props> = ({
       { id: 'home', label: t('nav.home'), icon: Home01Icon },
       { id: 'generator', label: t('nav.generator'), icon: TestTube01Icon },
       { id: 'traffic-profiles', label: t('nav.traffic_profiles'), icon: VenetianMaskIcon },
+      {
+        id: 'relay-pipelines',
+        label: t('nav.relay_pipelines'),
+        icon: ArrowDataTransferHorizontalIcon,
+      },
       { id: 'tunnel-proxies', label: t('nav.tunnel_proxies'), icon: Route01Icon },
       { id: 'mcp', label: t('nav.mcp'), icon: McpServerIcon },
       { id: 'local', label: t('nav.local_data'), icon: Audit02Icon },

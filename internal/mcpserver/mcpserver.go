@@ -751,6 +751,8 @@ func (s *Server) formatMCPSite(st store.Site, permInfo map[string]any) map[strin
 		"traffic_profile_hash":     st.TrafficProfileHash,
 		"pending_hash":             st.PendingTrafficHash,
 		"deployed_traffic_hash":    st.DeployedTrafficHash,
+		"relay_pipeline_id":        st.RelayPipelineID,
+		"relay_vars":               st.RelayVars,
 		"credential_bound":         st.CredentialBound,
 		"last_connected_at":        st.LastConnectedAt,
 		"last_error":               st.LastError,
@@ -760,6 +762,9 @@ func (s *Server) formatMCPSite(st store.Site, permInfo map[string]any) map[strin
 		"candidate_transports":     app.CandidateTransportsForSite(&st),
 		"preferred_stream_mode":    st.PreferredStreamMode,
 		"supported_tools":          projectedToolsForSite(st, s.app.ActiveTransportForSite(st.ID)),
+	}
+	if st.RelayPipeline != nil {
+		out["relay_pipeline"] = st.RelayPipeline
 	}
 	if st.Capabilities != nil {
 		out["capabilities"] = st.Capabilities

@@ -5,6 +5,7 @@ import {
   type KeyValuePreset,
 } from '@/components/site-config/KeyValueListEditor';
 import { SiteProxyField } from '@/components/SiteProxyField';
+import { RelayBindingSection } from '@/components/site-config/RelayBindingSection';
 import { TlsOptionsSection } from '@/components/site-config/TlsOptionsSection';
 import type { SiteConfigController } from '@/components/site-config/useSiteConfigController';
 import { useI18n } from '@/lib/i18n';
@@ -144,6 +145,17 @@ export const AdvancedOptionsFields: React.FC<Props> = ({
           rowNameTestIdPrefix="custom-query-param-name"
           rowValueTestIdPrefix="custom-query-param-value"
           rowRemoveTestIdPrefix="remove-custom-query-param"
+        />
+      )}
+
+      {!isDubboMode && (
+        <RelayBindingSection
+          idPrefix="create-site"
+          pipelines={c.relayPipelines}
+          selectedPipelineId={c.relayPipelineId}
+          relayVars={c.relayVars}
+          onSelectPipeline={c.handleSelectRelayPipeline}
+          onChangeRelayVar={c.handleChangeRelayVar}
         />
       )}
     </div>

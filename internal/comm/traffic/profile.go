@@ -539,6 +539,10 @@ func validateProfileWithoutHash(p TrafficProfile) error {
 }
 
 func (c HTTPFrameCodec) EncodeRequest(wire []byte, now time.Time) (FrameRequest, error) {
+	return c.EncodeRequestWithDynamic(wire, now, nil)
+}
+
+func (c HTTPFrameCodec) EncodeRequestWithDynamic(wire []byte, now time.Time, relayPlaceholders map[string]string) (FrameRequest, error) {
 	p := c.Profile.Normalized()
 	if err := p.Validate(); err != nil {
 		return FrameRequest{}, err
@@ -547,7 +551,7 @@ func (c HTTPFrameCodec) EncodeRequest(wire []byte, now time.Time) (FrameRequest,
 	if err != nil {
 		return FrameRequest{}, err
 	}
-	return encodeCarrier(p.Request, encoded, now)
+	return encodeCarrierWithDynamic(p.Request, encoded, now, relayPlaceholders)
 }
 
 func (c HTTPFrameCodec) DecodeResponse(resp FrameResponse) ([]byte, error) {
@@ -1044,6 +1048,14 @@ func validatePlaceholders(text string, allowPayload, allowBodySHA256, allowDynam
 			if err != nil || n < 1 || n > 256 {
 				return fmt.Errorf("invalid rand_hex length in placeholder {{%s}}", token)
 			}
+		case strings.HasPrefix(token, "relay."):
+			if !allowDynamic {
+				return fmt.Errorf("relay placeholder {{%s}} is not allowed here", token)
+			}
+			name := strings.TrimPrefix(token, "relay.")
+			if !isValidRelayPlaceholderName(name) {
+				return fmt.Errorf("invalid relay placeholder {{%s}}", token)
+			}
 		default:
 			return fmt.Errorf("unsupported placeholder {{%s}}", token)
 		}
@@ -1263,13 +1275,25 @@ func findHeaderValueFold(headers map[string]string, name string) string {
 }
 
 func encodeCarrier(spec RequestSpec, payload []byte, now time.Time) (FrameRequest, error) {
-	request := FrameRequest{Method: spec.Method, ContentType: expandTemplate(spec.ContentType, now), Headers: cloneMap(spec.Headers), Query: expandMap(spec.QueryParams, now), Cookies: expandMap(spec.Cookies, now)}
+	return encodeCarrierWithDynamic(spec, payload, now, nil)
+}
+
+func encodeCarrierWithDynamic(spec RequestSpec, payload []byte, now time.Time, relayPlaceholders map[string]string) (FrameRequest, error) {
+	request := FrameRequest{
+		Method:      spec.Method,
+		ContentType: expandTemplateWithDynamic(spec.ContentType, now, relayPlaceholders, relayEscapeHeader),
+		Headers:     cloneMap(spec.Headers),
+		Query:       expandMapWithDynamic(spec.QueryParams, now, relayPlaceholders, relayEscapeRaw),
+		Cookies:     expandMapWithDynamic(spec.Cookies, now, relayPlaceholders, relayEscapeCookie),
+	}
 	carrier := spec.Carrier
 	switch carrier.Type {
 	case CarrierRawBody:
 		request.Body = payload
 	case CarrierTemplate:
-		request.Body = []byte(expandTemplate(strings.ReplaceAll(carrier.Template, "{{payload}}", string(payload)), now))
+		escMode := templateRelayEscapeMode(spec.ContentType)
+		expanded := expandTemplateWithDynamic(carrier.Template, now, relayPlaceholders, escMode)
+		request.Body = []byte(strings.ReplaceAll(expanded, "{{payload}}", string(payload)))
 	case CarrierFormField:
 		values := url.Values{}
 		keys := make([]string, 0, len(carrier.ExtraFields)+1)
@@ -1283,7 +1307,7 @@ func encodeCarrier(spec RequestSpec, payload []byte, now time.Time) (FrameReques
 				values.Set(key, string(payload))
 				continue
 			}
-			values.Set(key, expandTemplate(carrier.ExtraFields[key], now))
+			values.Set(key, expandTemplateWithDynamic(carrier.ExtraFields[key], now, relayPlaceholders, relayEscapeRaw))
 		}
 		request.Body = []byte(values.Encode())
 		if request.ContentType == "" {
@@ -1293,7 +1317,7 @@ func encodeCarrier(spec RequestSpec, payload []byte, now time.Time) (FrameReques
 		var body bytes.Buffer
 		writer := multipart.NewWriter(&body)
 		for _, key := range sortedMapKeys(carrier.ExtraFields) {
-			if err := writer.WriteField(key, expandTemplate(carrier.ExtraFields[key], now)); err != nil {
+			if err := writer.WriteField(key, expandTemplateWithDynamic(carrier.ExtraFields[key], now, relayPlaceholders, relayEscapeRaw)); err != nil {
 				return FrameRequest{}, err
 			}
 		}
@@ -1347,7 +1371,7 @@ func encodeCarrier(spec RequestSpec, payload []byte, now time.Time) (FrameReques
 		}
 	}
 	for key, value := range request.Headers {
-		request.Headers[key] = expandTemplate(value, now)
+		request.Headers[key] = expandTemplateWithDynamic(value, now, relayPlaceholders, relayEscapeHeader)
 	}
 	for key, value := range request.Headers {
 		if strings.Contains(value, "{{body_sha256}}") {
@@ -1436,15 +1460,94 @@ func extractAnchored(body []byte, left, right string) ([]byte, error) {
 	return append([]byte(nil), body[start:start+end]...), nil
 }
 
-func expandMap(values map[string]string, now time.Time) map[string]string {
+type relayEscapeMode int
+
+const (
+	relayEscapeRaw relayEscapeMode = iota
+	relayEscapeJSON
+	relayEscapeForm
+	relayEscapeXML
+	relayEscapeHeader
+	relayEscapeCookie
+)
+
+func isValidRelayPlaceholderName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func isFormURLEncodedContentType(ct string) bool {
+	if strings.TrimSpace(ct) == "" {
+		return false
+	}
+	media, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(ct)), "application/x-www-form-urlencoded")
+	}
+	return strings.EqualFold(media, "application/x-www-form-urlencoded")
+}
+
+func templateRelayEscapeMode(contentType string) relayEscapeMode {
+	switch {
+	case isJSONContentType(contentType):
+		return relayEscapeJSON
+	case isFormURLEncodedContentType(contentType):
+		return relayEscapeForm
+	case isXMLContentType(contentType):
+		return relayEscapeXML
+	default:
+		return relayEscapeRaw
+	}
+}
+
+func escapeRelayPlaceholderValue(val string, mode relayEscapeMode) string {
+	switch mode {
+	case relayEscapeJSON:
+		b, err := json.Marshal(val)
+		if err != nil || len(b) < 2 {
+			return val
+		}
+		return string(b[1 : len(b)-1])
+	case relayEscapeForm:
+		return url.QueryEscape(val)
+	case relayEscapeXML:
+		var buf bytes.Buffer
+		_ = xml.EscapeText(&buf, []byte(val))
+		return buf.String()
+	case relayEscapeHeader:
+		val = strings.ReplaceAll(val, "\r", "")
+		return strings.ReplaceAll(val, "\n", "")
+	case relayEscapeCookie:
+		val = strings.ReplaceAll(val, "\r", "")
+		val = strings.ReplaceAll(val, "\n", "")
+		return strings.ReplaceAll(val, ";", "")
+	default:
+		return val
+	}
+}
+
+func expandMapWithDynamic(values map[string]string, now time.Time, relayPlaceholders map[string]string, escMode relayEscapeMode) map[string]string {
 	result := cloneMap(values)
 	for key, value := range result {
-		result[key] = expandTemplate(value, now)
+		result[key] = expandTemplateWithDynamic(value, now, relayPlaceholders, escMode)
 	}
 	return result
 }
 
 func expandTemplate(value string, now time.Time) string {
+	return expandTemplateWithDynamic(value, now, nil, relayEscapeRaw)
+}
+
+func expandTemplateWithDynamic(value string, now time.Time, relayPlaceholders map[string]string, escMode relayEscapeMode) string {
 	value = strings.ReplaceAll(value, "{{timestamp_ms}}", strconv.FormatInt(now.UnixNano()/int64(time.Millisecond), 10))
 	value = strings.ReplaceAll(value, "{{timestamp}}", strconv.FormatInt(now.Unix(), 10))
 	for strings.Contains(value, "{{uuid}}") {
@@ -1473,6 +1576,34 @@ func expandTemplate(value string, now time.Time) string {
 		}
 		replacement := hex.EncodeToString(buf)[:n]
 		value = value[:start] + replacement + value[end+2:]
+	}
+	if strings.Contains(value, "{{relay.") {
+		var out strings.Builder
+		out.Grow(len(value))
+		for offset := 0; offset < len(value); {
+			rel := strings.Index(value[offset:], "{{relay.")
+			if rel < 0 {
+				out.WriteString(value[offset:])
+				break
+			}
+			start := offset + rel
+			out.WriteString(value[offset:start])
+			endRel := strings.Index(value[start+8:], "}}")
+			if endRel < 0 {
+				out.WriteString(value[start:])
+				break
+			}
+			name := value[start+8 : start+8+endRel]
+			var rawVal string
+			if relayPlaceholders == nil {
+				rawVal = "relay-sample"
+			} else {
+				rawVal = relayPlaceholders[name]
+			}
+			out.WriteString(escapeRelayPlaceholderValue(rawVal, escMode))
+			offset = start + 8 + endRel + 2
+		}
+		value = out.String()
 	}
 	return value
 }
