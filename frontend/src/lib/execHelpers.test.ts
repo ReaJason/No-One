@@ -4,8 +4,10 @@ import test from 'node:test';
 import {
   asString,
   asStringArray,
+  buildInlinePayloadRequest,
   bytesToBase64,
   formatParamsForEditor,
+  isHexLike,
   normalizeArch,
   normalizeBitness,
   normalizeOsFamily,
@@ -139,4 +141,36 @@ test('asString, asStringArray, and formatParamsForEditor handle mixed values', (
   assert.equal(formatParamsForEditor({}), '');
   assert.equal(formatParamsForEditor([]), '');
   assert.equal(formatParamsForEditor(null), '');
+});
+
+test('isHexLike detects valid even-length hex strings with optional 0x prefix and whitespace', () => {
+  assert.equal(isHexLike('b82a000000c3'), true);
+  assert.equal(isHexLike('0xB8 2a\n00 00 00 c3'), true);
+  assert.equal(isHexLike(''), false);
+  assert.equal(isHexLike('   '), false);
+  assert.equal(isHexLike('abc'), false);
+  assert.equal(isHexLike('uCoAAADD'), false);
+});
+
+test('buildInlinePayloadRequest prioritizes payload_path and classifies hex vs base64', () => {
+  assert.deepEqual(buildInlinePayloadRequest(' /tmp/payload.bin ', 'b82a000000c3'), {
+    payload_path: '/tmp/payload.bin',
+    payload_hex: undefined,
+    payload_b64: undefined,
+  });
+  assert.deepEqual(buildInlinePayloadRequest('', '  b82a000000c3  '), {
+    payload_path: undefined,
+    payload_hex: 'b82a000000c3',
+    payload_b64: undefined,
+  });
+  assert.deepEqual(buildInlinePayloadRequest('  ', ' uCoAAADD '), {
+    payload_path: undefined,
+    payload_hex: undefined,
+    payload_b64: 'uCoAAADD',
+  });
+  assert.deepEqual(buildInlinePayloadRequest('', ''), {
+    payload_path: undefined,
+    payload_hex: undefined,
+    payload_b64: '',
+  });
 });
