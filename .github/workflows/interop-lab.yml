@@ -481,9 +481,11 @@ jobs:
           pnpm --dir frontend build
           CGO_ENABLED=0 go build -o bin/noone-desktop ./cmd/noone-desktop
 
-      - name: Install Playwright browser (${{ matrix.project }})
+      - name: Setup Playwright browser (${{ matrix.project }})
         timeout-minutes: 15
-        run: pnpm --dir e2e exec playwright install --with-deps ${{ matrix.project }}
+        uses: ./.github/actions/setup-playwright-browser
+        with:
+          browser: ${{ matrix.project }}
 
       - name: Start 4-runtime Docker lab
         timeout-minutes: 10

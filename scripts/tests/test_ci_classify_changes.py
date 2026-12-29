@@ -53,6 +53,7 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(out["fuzz"], "false")
         self.assertEqual(json.loads(out["go_matrix"]), [])
         self.assertEqual(json.loads(out["e2e_projects"]), [])
+        self.assertEqual(json.loads(out["e2e_headless_matrix"]), [])
 
     def test_test_workflow_docs_only_pull_request(self):
         out = run_classifier(
@@ -66,6 +67,7 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(out["fuzz"], "false")
         self.assertEqual(json.loads(out["go_matrix"]), [])
         self.assertEqual(json.loads(out["e2e_projects"]), [])
+        self.assertEqual(json.loads(out["e2e_headless_matrix"]), [])
 
     def test_test_workflow_frontend_only_runs_fast_linux_tier(self):
         out = run_classifier(
@@ -80,6 +82,14 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(out["fuzz"], "false")
         self.assertEqual(len(json.loads(out["go_matrix"])), 2)
         self.assertEqual(json.loads(out["e2e_projects"]), ["chromium", "webkit"])
+        self.assertEqual(
+            json.loads(out["e2e_headless_matrix"]),
+            [
+                {"project": "chromium", "shard": 1, "shard_total": 1},
+                {"project": "webkit", "shard": 1, "shard_total": 2},
+                {"project": "webkit", "shard": 2, "shard_total": 2},
+            ],
+        )
 
     def test_test_workflow_desktop_shell_and_screenshot_triggers_cross_os_and_xorg(self):
         out = run_classifier(
@@ -90,6 +100,14 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(out["xorg_screenshot"], "true")
         self.assertEqual(len(json.loads(out["go_matrix"])), 4)
         self.assertEqual(json.loads(out["e2e_projects"]), ["chromium", "webkit"])
+        self.assertEqual(
+            json.loads(out["e2e_headless_matrix"]),
+            [
+                {"project": "chromium", "shard": 1, "shard_total": 1},
+                {"project": "webkit", "shard": 1, "shard_total": 2},
+                {"project": "webkit", "shard": 2, "shard_total": 2},
+            ],
+        )
 
     def test_test_workflow_native_helper_and_java_code_exec_triggers_cross_os(self):
         for path in (
@@ -158,6 +176,51 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(out["fuzz"], "true")
         self.assertEqual(len(json.loads(out["go_matrix"])), 4)
         self.assertEqual(json.loads(out["e2e_projects"]), ["chromium", "webkit"])
+        self.assertEqual(
+            json.loads(out["e2e_headless_matrix"]),
+            [
+                {"project": "chromium", "shard": 1, "shard_total": 1},
+                {"project": "webkit", "shard": 1, "shard_total": 2},
+                {"project": "webkit", "shard": 2, "shard_total": 2},
+            ],
+        )
+
+    def test_test_workflow_dispatch_modes_emit_expected_e2e_headless_matrix(self):
+        default_dispatch = run_classifier(
+            [
+                "--workflow",
+                "test",
+                "--event-name",
+                "workflow_dispatch",
+                "--full-regression",
+                "false",
+            ]
+        )
+        self.assertEqual(json.loads(default_dispatch["e2e_projects"]), ["chromium"])
+        self.assertEqual(
+            json.loads(default_dispatch["e2e_headless_matrix"]),
+            [{"project": "chromium", "shard": 1, "shard_total": 1}],
+        )
+
+        full_dispatch = run_classifier(
+            [
+                "--workflow",
+                "test",
+                "--event-name",
+                "workflow_dispatch",
+                "--full-regression",
+                "true",
+            ]
+        )
+        self.assertEqual(json.loads(full_dispatch["e2e_projects"]), ["chromium", "webkit"])
+        self.assertEqual(
+            json.loads(full_dispatch["e2e_headless_matrix"]),
+            [
+                {"project": "chromium", "shard": 1, "shard_total": 1},
+                {"project": "webkit", "shard": 1, "shard_total": 2},
+                {"project": "webkit", "shard": 2, "shard_total": 2},
+            ],
+        )
 
     def test_interop_lab_skips_frontend_and_headless_specs(self):
         out = run_classifier(
@@ -428,6 +491,10 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(out["fuzz"], "false")
         self.assertEqual(len(json.loads(out["go_matrix"])), 2)
         self.assertEqual(json.loads(out["e2e_projects"]), ["chromium"])
+        self.assertEqual(
+            json.loads(out["e2e_headless_matrix"]),
+            [{"project": "chromium", "shard": 1, "shard_total": 1}],
+        )
 
     def test_e2e_helpers_triggers_webkit_and_interop_core(self):
         test_out = run_classifier(
@@ -438,6 +505,14 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(test_out["code"], "true")
         self.assertEqual(test_out["desktop_cross_os"], "false")
         self.assertEqual(json.loads(test_out["e2e_projects"]), ["chromium", "webkit"])
+        self.assertEqual(
+            json.loads(test_out["e2e_headless_matrix"]),
+            [
+                {"project": "chromium", "shard": 1, "shard_total": 1},
+                {"project": "webkit", "shard": 1, "shard_total": 2},
+                {"project": "webkit", "shard": 2, "shard_total": 2},
+            ],
+        )
 
         interop_out = run_classifier(
             ["--workflow", "interop-lab", "--event-name", "pull_request"],
@@ -447,6 +522,30 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(interop_out["need_javagen_stage"], "true")
         self.assertEqual(interop_out["run_lab_integration"], "true")
         self.assertEqual(interop_out["run_lab_e2e"], "true")
+
+    def test_setup_playwright_browser_action_triggers_all_playwright_jobs(self):
+        action_path = ".github/actions/setup-playwright-browser/action.yml"
+        test_out = run_classifier(
+            ["--workflow", "test", "--event-name", "pull_request"],
+            [action_path],
+        )
+        self.assertEqual(test_out["desktop_cross_os"], "true")
+        self.assertEqual(test_out["xorg_screenshot"], "true")
+        self.assertEqual(
+            json.loads(test_out["e2e_headless_matrix"]),
+            [
+                {"project": "chromium", "shard": 1, "shard_total": 1},
+                {"project": "webkit", "shard": 1, "shard_total": 2},
+                {"project": "webkit", "shard": 2, "shard_total": 2},
+            ],
+        )
+
+        interop_out = run_classifier(
+            ["--workflow", "interop-lab", "--event-name", "pull_request"],
+            [action_path],
+        )
+        self.assertEqual(interop_out["run_lab_e2e"], "true")
+        self.assertEqual(json.loads(interop_out["lab_e2e_projects"]), ["chromium"])
 
     def test_javagen_ui_spec_triggers_javagen_and_skips_interop_lab(self):
         test_out = run_classifier(
@@ -458,6 +557,10 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(test_out["javagen"], "true")
         self.assertEqual(test_out["desktop_cross_os"], "false")
         self.assertEqual(json.loads(test_out["e2e_projects"]), ["chromium"])
+        self.assertEqual(
+            json.loads(test_out["e2e_headless_matrix"]),
+            [{"project": "chromium", "shard": 1, "shard_total": 1}],
+        )
 
         interop_out = run_classifier(
             ["--workflow", "interop-lab", "--event-name", "pull_request"],
