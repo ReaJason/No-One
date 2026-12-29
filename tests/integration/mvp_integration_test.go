@@ -398,7 +398,7 @@ func runMVPGroupA(t *testing.T, s *mvpSuiteContext) {
 			t.Fatalf("create Java JSPX site: %v", err)
 		}
 		t.Cleanup(func() {
-			_ = svc.DeleteSite(ctx, jspxSite.ID)
+			_ = svc.DeleteSite(context.Background(), jspxSite.ID) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 			_ = os.Remove(filepath.Join(s.root, "lab", "runtime", "java", "web", "noone.jspx"))
 		})
 		genJSPX, err := svc.GenerateScriptWithRequest(ctx, app.AdminActor(), jspxSite.ID, app.GenerateScriptRequest{Profile: "jspx"})

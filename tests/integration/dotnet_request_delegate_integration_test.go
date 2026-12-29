@@ -431,7 +431,7 @@ func startDotNetRequestDelegateHost(t *testing.T, ctx context.Context, dotnetBin
 	t.Helper()
 	logs := &requestDelegateHostLogs{}
 	commandArgs := append([]string{hostDLL}, args...)
-	cmd := exec.CommandContext(ctx, dotnetBin, commandArgs...)
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), dotnetBin, commandArgs...)
 	cmd.Env = append(os.Environ(), env...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

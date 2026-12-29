@@ -90,7 +90,7 @@ func TestBuildUsesExplicitSiteBaseID(t *testing.T) {
 	_ = ln.Close()
 
 	cacheDir := t.TempDir()
-	srvCtx, stopSrv := context.WithCancel(t.Context())
+	srvCtx, stopSrv := context.WithCancel(context.Background()) //nolint:usetesting // subprocess lifecycle is managed by t.Cleanup; t.Context() cancels before t.Cleanup
 	cmd := exec.CommandContext(srvCtx, phpBin, "-d", "sys_temp_dir="+cacheDir, "-d", "apc.enable_cli=0", "-S", addr, "-t", dir)
 	cmd.Env = append(os.Environ(), "TMPDIR="+cacheDir, "TMP="+cacheDir, "TEMP="+cacheDir)
 	var stderr bytes.Buffer

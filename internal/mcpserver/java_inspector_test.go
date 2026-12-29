@@ -1,6 +1,7 @@
 package mcpserver_test
 
 import (
+	"context"
 	"encoding/json"
 	"path/filepath"
 	"slices"
@@ -27,7 +28,7 @@ func TestJavaInspectorMCPProjectionAndAuditDenials(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start mcp server: %v", err)
 	}
-	t.Cleanup(func() { _ = mcpSrv.Stop(ctx) })
+	t.Cleanup(func() { _ = mcpSrv.Stop(context.Background()) }) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 
 	javaSite, err := svc.CreateSite(ctx, app.CreateSiteInput{Name: "MCP-JI-Java", Runtime: "java"})
 	if err != nil {

@@ -297,7 +297,7 @@ func startLocalJavaHTTPDuplexHost(t *testing.T, psk []byte) *localProcessHost {
 		t.Fatal(err)
 	}
 
-	rCtx, rCancel := context.WithCancel(t.Context())
+	rCtx, rCancel := context.WithCancel(context.Background()) //nolint:usetesting // subprocess lifecycle is managed by t.Cleanup; t.Context() cancels before t.Cleanup
 	cmd := exec.CommandContext(rCtx, javaBin, "-cp", classDir, "JavaHTTPDuplexHost")
 	cmd.Dir = canonicalTempDir(t)
 	cmd.Env = append(os.Environ(),
@@ -431,7 +431,7 @@ func startLocalDotNetWebFormsHost(t *testing.T, psk []byte) *localProcessHost {
 		t.Fatal(err)
 	}
 
-	rCtx, rCancel := context.WithCancel(t.Context())
+	rCtx, rCancel := context.WithCancel(context.Background()) //nolint:usetesting // subprocess lifecycle is managed by t.Cleanup; t.Context() cancels before t.Cleanup
 	cmd := exec.CommandContext(rCtx, dotnetBin, hostDLL)
 	cmd.Dir = canonicalTempDir(t)
 	cmd.Env = append(os.Environ(),
@@ -507,7 +507,7 @@ server.listen(0, '127.0.0.1', () => {
 		t.Fatal(err)
 	}
 
-	rCtx, rCancel := context.WithCancel(t.Context())
+	rCtx, rCancel := context.WithCancel(context.Background()) //nolint:usetesting // subprocess lifecycle is managed by t.Cleanup; t.Context() cancels before t.Cleanup
 	cmd := exec.CommandContext(rCtx, nodeBin, scriptPath)
 	cmd.Dir = workDir
 	cmd.Env = append(os.Environ(),

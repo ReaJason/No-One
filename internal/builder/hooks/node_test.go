@@ -114,7 +114,7 @@ func startNodeServer(t *testing.T, source string) (string, *lockedBuffer) {
 	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second) //nolint:usetesting // subprocess lifecycle is managed by t.Cleanup; t.Context() cancels before t.Cleanup
 	cmd := exec.CommandContext(ctx, node, path)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

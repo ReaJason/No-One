@@ -161,7 +161,7 @@ public class RealNNEPServer extends ClassLoader {
 		t.Fatalf("compile RealNNEPServer failed: %v\n%s", err, string(out))
 	}
 
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(context.Background()) //nolint:usetesting // subprocess lifecycle is managed by t.Cleanup; t.Context() cancels before t.Cleanup
 	cmd := exec.CommandContext(ctx, javaBin, "-cp", tmpDir, "RealNNEPServer", connClass, hex.EncodeToString(psk))
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

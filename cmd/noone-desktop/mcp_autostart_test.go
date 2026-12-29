@@ -89,7 +89,7 @@ func TestMCPAutoStartBehavior(t *testing.T) {
 		}
 		args = append(args, extraArgs...)
 
-		ctx, cancel := context.WithCancel(t.Context())
+		ctx, cancel := context.WithCancel(context.Background()) //nolint:usetesting // subprocess lifecycle is managed by t.Cleanup; t.Context() cancels before t.Cleanup
 		cmd := exec.CommandContext(ctx, binPath, args...)
 		if err := cmd.Start(); err != nil {
 			cancel()

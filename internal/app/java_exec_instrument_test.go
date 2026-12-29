@@ -280,7 +280,7 @@ public class InstrumentTestServer extends ClassLoader {
 	}
 	jvmArgs = append(jvmArgs, "-cp", tmpDir, "InstrumentTestServer", connClass, hex.EncodeToString(psk))
 
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(context.Background()) //nolint:usetesting // subprocess lifecycle is managed by t.Cleanup; t.Context() cancels before t.Cleanup
 	cmd := exec.CommandContext(ctx, javaBin, jvmArgs...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

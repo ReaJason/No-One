@@ -64,7 +64,7 @@ func TestPhase2MCPProjectionAndNonJavaIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start mcp server: %v", err)
 	}
-	t.Cleanup(func() { _ = mcpSrv.Stop(ctx) })
+	t.Cleanup(func() { _ = mcpSrv.Stop(context.Background()) }) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 
 	phase2JavaTools := []string{
 		"inspect_java_instrumentation",
@@ -158,7 +158,7 @@ func TestPhase2MCPScopeBoundariesAndAllowedRoots(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start mcp server: %v", err)
 	}
-	t.Cleanup(func() { _ = mcpSrv.Stop(ctx) })
+	t.Cleanup(func() { _ = mcpSrv.Stop(context.Background()) }) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 	sess := connectMCP(t, st.URL, issued.Token)
 
 	// 1. codeexec:read only -> manage_java_instrumentation and exec_java_redis denied with authorization_required.
@@ -493,7 +493,7 @@ func TestPhase2MCPLiveExecutionFullVisibilityAndOPSEC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start mcp server: %v", err)
 	}
-	t.Cleanup(func() { _ = mcpSrv.Stop(ctx) })
+	t.Cleanup(func() { _ = mcpSrv.Stop(context.Background()) }) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 	sess := connectMCP(t, st.URL, issued.Token)
 
 	// 1. Instrumentation read + manage

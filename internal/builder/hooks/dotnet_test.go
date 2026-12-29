@@ -1084,7 +1084,7 @@ await app.WaitForShutdownAsync();
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("dotnet build failed: %v\n%s", err, output)
 	}
-	cmd := exec.CommandContext(ctx, dotnetBin, filepath.Join(tmpDir, "bin", "Debug", "net8.0", "Harness.dll"))
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), dotnetBin, filepath.Join(tmpDir, "bin", "Debug", "net8.0", "Harness.dll"))
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

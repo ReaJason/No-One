@@ -258,7 +258,7 @@ namespace DotNetAuditHostApp
 		t.Fatalf("DefaultSiteBaseID: %v", err)
 	}
 
-	runCtx, runCancel := context.WithCancel(t.Context())
+	runCtx, runCancel := context.WithCancel(context.Background()) //nolint:usetesting // subprocess lifecycle is managed by t.Cleanup; t.Context() cancels before t.Cleanup
 	hostDLL := filepath.Join(outDir, "DotNetAuditHost.dll")
 	cmd := exec.CommandContext(runCtx, dotnetBin, hostDLL)
 	cmd.Dir = appDir

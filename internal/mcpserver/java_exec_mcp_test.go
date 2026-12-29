@@ -87,7 +87,7 @@ func TestJavaCodeExecMCP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start mcp server: %v", err)
 	}
-	t.Cleanup(func() { _ = mcpSrv.Stop(ctx) })
+	t.Cleanup(func() { _ = mcpSrv.Stop(context.Background()) }) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 
 	// Site is intentionally unconnected (no endpoint deployed) so scoped calls that
 	// pass authorization reach the target connection error instead of access denial.
@@ -657,7 +657,7 @@ func TestJavaExecMCPAllowedRootsBytecodeTransitiveJarsAndScriptedAudit(t *testin
 	if err != nil {
 		t.Fatalf("start mcp server: %v", err)
 	}
-	t.Cleanup(func() { _ = mcpSrv.Stop(ctx) })
+	t.Cleanup(func() { _ = mcpSrv.Stop(context.Background()) }) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 	sess := connectMCP(t, st.URL, issued.Token)
 
 	minClassB64 := base64.StdEncoding.EncodeToString([]byte{0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34})

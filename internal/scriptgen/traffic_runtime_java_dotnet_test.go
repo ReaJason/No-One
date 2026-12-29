@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1543,6 +1544,23 @@ func (r *jspSSEValidationReader) Read(p []byte) (int, error) {
 	return len(line), nil
 }
 
+type lockedBytesBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBytesBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBytesBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 func TestJavaJspRealRuntimeHTTPDuplexJSONEndToEnd(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping real JSP HTTPDuplex runtime test in -short mode")
@@ -1818,7 +1836,7 @@ public final class JspHttpDuplexHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stderr bytes.Buffer
+	var stderr lockedBytesBuffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -1846,7 +1864,7 @@ public final class JspHttpDuplexHarness {
 	var invalidACK atomic.Bool
 	var sseValidated atomic.Bool
 	var sseEvents atomic.Int32
-	var observedCaps *handshake.EndpointCapabilities
+	var observedCaps atomic.Pointer[handshake.EndpointCapabilities]
 	profileJSON := func(t *testing.T, data []byte) {
 		t.Helper()
 		if !json.Valid(data) {
@@ -1898,9 +1916,10 @@ public final class JspHttpDuplexHarness {
 			bridgeSum := sha256.Sum256(bridgePayload)
 			muxAsset := "NoOneMuxEngine.class"
 			bridgeAsset := "ServletStreamBridge.class"
-			if observedCaps != nil &&
-				observedCaps.Capabilities.RuntimeTier >= handshake.RuntimeTierJava8 &&
-				observedCaps.Capabilities.RuntimeTier <= handshake.RuntimeTierJava11Plus {
+			caps := observedCaps.Load()
+			if caps != nil &&
+				caps.Capabilities.RuntimeTier >= handshake.RuntimeTierJava8 &&
+				caps.Capabilities.RuntimeTier <= handshake.RuntimeTierJava11Plus {
 				muxAsset = "NoOneMuxEngine_j8.class"
 				bridgeAsset = "ServletStreamBridge_j8.class"
 			}
@@ -1927,7 +1946,12 @@ public final class JspHttpDuplexHarness {
 		return header.TraceID[:], control
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
-	proxy.Transport = http.DefaultTransport
+	proxyTransport := &http.Transport{}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		proxyTransport = base.Clone()
+	}
+	defer proxyTransport.CloseIdleConnections()
+	proxy.Transport = proxyTransport
 	observed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		requests.Add(1)
 		requestBody, err := io.ReadAll(request.Body)
@@ -1960,6 +1984,9 @@ public final class JspHttpDuplexHarness {
 			outbound.Host = target.Host
 			response, err := proxy.Transport.RoundTrip(outbound)
 			if err != nil {
+				if request.Context().Err() != nil {
+					return
+				}
 				t.Errorf("proxy duplex_open: %v", err)
 				return
 			}
@@ -2052,6 +2079,7 @@ public final class JspHttpDuplexHarness {
 	}
 
 	manager := session.NewManager()
+	defer manager.Close()
 	sess, err := manager.RegisterSite(session.SiteSpec{
 		SiteID:         "java-jsp-json-http-duplex",
 		SiteBaseID:     keys.SiteBaseID,
@@ -2064,10 +2092,11 @@ public final class JspHttpDuplexHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	observedCaps, err = sess.Capabilities(ctx)
+	caps, err := sess.Capabilities(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	observedCaps.Store(caps)
 	mode, err := sess.UpgradeTransport(ctx, handshake.TransportHTTPDuplex)
 	if err != nil || mode != handshake.TransportHTTPDuplex || sess.ActiveTransport() != handshake.TransportHTTPDuplex {
 		t.Fatalf("UpgradeTransport = %q, active=%q, err=%v stderr=%s", mode, sess.ActiveTransport(), err, stderr.String())

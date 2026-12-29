@@ -317,7 +317,7 @@ func startLocalDotNet8AuditIntegrationHost(t *testing.T, psk []byte, imdsURL str
 		t.Fatal(err)
 	}
 
-	rCtx, rCancel := context.WithCancel(t.Context())
+	rCtx, rCancel := context.WithCancel(context.Background()) //nolint:usetesting // subprocess lifecycle is managed by t.Cleanup; t.Context() cancels before t.Cleanup
 	cmd := exec.CommandContext(rCtx, dotnetBin, hostDLL)
 	cmd.Dir = appDir
 	cmd.Env = append(os.Environ(),
@@ -429,7 +429,7 @@ func startLocalMonoHost(t *testing.T, psk []byte, imdsURL string) *localDotNetHo
 		t.Fatal(err)
 	}
 
-	rCtx, rCancel := context.WithCancel(t.Context())
+	rCtx, rCancel := context.WithCancel(context.Background()) //nolint:usetesting // subprocess lifecycle is managed by t.Cleanup; t.Context() cancels before t.Cleanup
 	cmd := exec.CommandContext(rCtx, monoBin, exePath, connCopyPath)
 	cmd.Dir = appDir
 	cmd.Env = append(os.Environ(),

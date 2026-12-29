@@ -259,7 +259,7 @@ namespace DotNetMcpHostApp
 	if err != nil {
 		t.Fatal(err)
 	}
-	rCtx, rCancel := context.WithCancel(t.Context())
+	rCtx, rCancel := context.WithCancel(context.Background()) //nolint:usetesting // subprocess lifecycle is managed by t.Cleanup; t.Context() cancels before t.Cleanup
 	cmd := exec.CommandContext(rCtx, dotnetBin, filepath.Join(outDir, "DotNetMcpHost.dll"))
 	cmd.Dir = appDir
 	cmd.Env = append(os.Environ(),
@@ -354,7 +354,7 @@ func TestDotNetMCPToolsRealHostProjectionScopeOpsecAndExecution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start MCP server: %v", err)
 	}
-	t.Cleanup(func() { _ = mcpSrv.Stop(ctx) })
+	t.Cleanup(func() { _ = mcpSrv.Stop(context.Background()) }) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 
 	dotnetSite, err := svc.CreateSite(ctx, app.CreateSiteInput{
 		Name:             "MCP-Real-DotNet8",

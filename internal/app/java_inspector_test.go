@@ -361,7 +361,7 @@ public class RealInspectorServer extends ClassLoader {
 		t.Fatalf("compile RealInspectorServer failed: %v\n%s", err, string(out))
 	}
 
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(context.Background()) //nolint:usetesting // subprocess lifecycle is managed by t.Cleanup; t.Context() cancels before t.Cleanup
 	cmd := exec.CommandContext(ctx, javaBin, "-cp", tmpDir, "RealInspectorServer", connClass, hex.EncodeToString(psk), tmpDir)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

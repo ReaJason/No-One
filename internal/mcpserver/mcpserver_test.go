@@ -1186,7 +1186,7 @@ func TestMCPMultiHopProxyAuthorizationAndDotNetDownloadScript(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mcp Start: %v", err)
 	}
-	t.Cleanup(func() { _ = mcpSrv.Stop(ctx) })
+	t.Cleanup(func() { _ = mcpSrv.Stop(context.Background()) }) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 
 	sess := connectMCP(t, st.URL, issued.Token)
 	t.Cleanup(func() { _ = sess.Close() })
@@ -1388,7 +1388,7 @@ func TestMCPConnectSiteDiagReadGate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mcp Start: %v", err)
 	}
-	t.Cleanup(func() { _ = mcpSrv.Stop(ctx) })
+	t.Cleanup(func() { _ = mcpSrv.Stop(context.Background()) }) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 
 	sess := connectMCP(t, st.URL, issued.Token)
 
@@ -1625,7 +1625,7 @@ func TestMCPNetworkToolsProxyChainPermission(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mcp Start: %v", err)
 	}
-	t.Cleanup(func() { _ = mcpSrv.Stop(ctx) })
+	t.Cleanup(func() { _ = mcpSrv.Stop(context.Background()) }) //nolint:usetesting // t.Context() is already canceled during t.Cleanup
 
 	sess := connectMCP(t, st.URL, issued.Token)
 

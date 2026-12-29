@@ -910,7 +910,7 @@ public class SecretsTestServer extends ClassLoader {
 		t.Fatalf("compile SecretsTestServer: %v\n%s", err, string(out))
 	}
 
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(context.Background()) //nolint:usetesting // subprocess lifecycle is managed by t.Cleanup; t.Context() cancels before t.Cleanup
 	cmd := exec.CommandContext(ctx, javaBin, "-cp", tmpDir, "SecretsTestServer", connClass, hex.EncodeToString(psk), strconv.Itoa(redisPort), redisPass)
 	cmd.Env = append(os.Environ(),
 		"AWS_ACCESS_KEY_ID=AKIAENVDIRECT123",
