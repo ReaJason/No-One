@@ -166,3 +166,84 @@ test('restartAppUpdate returns ok=false when not ready and aborts when beforeRes
   );
   assert.equal(getAppUpdateState().phase, 'ready');
 });
+
+test('applyServerUpdateStatus omits non-HTTP(S) release_url values and preserves valid HTTP(S) URLs', () => {
+  for (const unsafeUrl of [
+    'file:///tmp/inert-release-marker',
+    'javascript:alert(1)',
+    'custom-scheme://open',
+    'data:text/html,<script>alert(1)</script>',
+  ]) {
+    resetAppUpdateStoreForTest();
+    applyServerUpdateStatus({
+      current_version: '2026.12.0',
+      prerelease: false,
+      released: true,
+      channel: 'stable',
+      auto_check: true,
+      public_key_configured: true,
+      target: {
+        os: 'linux',
+        arch: 'amd64',
+        surface: 'standalone',
+        bundled_jre: true,
+        can_self_update: true,
+      },
+      last_check: {
+        checked_at: '2026-12-23T12:00:00Z',
+        channel: 'stable',
+        current_version: '2026.12.0',
+        latest_version: '2027.1.0',
+        latest_tag: 'v2027.1.0',
+        prerelease: false,
+        update_available: true,
+        release_url: unsafeUrl,
+        signature_checked: true,
+        signed: true,
+      },
+      progress: {
+        phase: 'available',
+        version: '2027.1.0',
+      },
+    });
+    assert.equal(getAppUpdateState().releaseUrl, '', `expected ${unsafeUrl} to be stripped`);
+  }
+
+  resetAppUpdateStoreForTest();
+  applyServerUpdateStatus({
+    current_version: '2026.12.0',
+    prerelease: false,
+    released: true,
+    channel: 'stable',
+    auto_check: true,
+    public_key_configured: true,
+    target: {
+      os: 'linux',
+      arch: 'amd64',
+      surface: 'standalone',
+      bundled_jre: true,
+      can_self_update: true,
+    },
+    last_check: {
+      checked_at: '2026-12-23T12:00:00Z',
+      channel: 'stable',
+      current_version: '2026.12.0',
+      latest_version: '2027.1.0',
+      latest_tag: 'v2027.1.0',
+      prerelease: false,
+      update_available: true,
+      release_url: '  https://github.com/ReaJason/No-One/releases/tag/v2027.1.0  ',
+      signature_checked: true,
+      signed: true,
+    },
+    progress: {
+      phase: 'available',
+      version: '2027.1.0',
+    },
+  });
+  assert.equal(
+    getAppUpdateState().releaseUrl,
+    'https://github.com/ReaJason/No-One/releases/tag/v2027.1.0'
+  );
+  resetAppUpdateStoreForTest();
+});
