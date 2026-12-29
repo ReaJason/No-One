@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -659,7 +660,7 @@ func TestSOCKS5BindTwoReplyAndBidirectionalRelay(t *testing.T) {
 
 func TestReverseManagerPersistentForwardAndStop(t *testing.T) {
 	_, tm, _ := setupLocalMuxTunnelProxy(t, "site-rev")
-	rm := tunnelproxy.NewReverseManager(tm)
+	rm := tunnelproxy.NewReverseManager(tm, nil)
 	defer rm.Close()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -807,7 +808,7 @@ func TestReverseManagerRestartsAfterSessionClosed(t *testing.T) {
 	}
 	defer tm.Close()
 
-	rm := tunnelproxy.NewReverseManager(tm)
+	rm := tunnelproxy.NewReverseManager(tm, nil)
 	defer rm.Close()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -1252,5 +1253,131 @@ func TestUDPConnDynamicPolicyAndHopInvalidation(t *testing.T) {
 	}
 	if snap := tm.MetricsSnapshot(); snap.GlobalActiveStreams != 0 {
 		t.Fatalf("GlobalActiveStreams after InvalidateHop = %d, want 0", snap.GlobalActiveStreams)
+	}
+}
+
+func TestReverseManagerDialControlBlocksProtectedControlPlanePort(t *testing.T) {
+	_, tm, _ := setupLocalMuxTunnelProxy(t, "site-rev-ctrl")
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen local target: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+	lnAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("unexpected target Addr type %T", ln.Addr())
+	}
+	targetPort := lnAddr.Port
+
+	var accepted atomic.Int32
+	go func() {
+		for {
+			c, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			accepted.Add(1)
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}(c)
+		}
+	}()
+
+	var protectPort atomic.Bool
+	protectPort.Store(true)
+	rm := tunnelproxy.NewReverseManager(tm, func(port int) bool {
+		return protectPort.Load() && port == targetPort
+	})
+	defer rm.Close()
+
+	ctx := context.Background()
+	for _, host := range []string{"127.0.0.1", "localhost", "0.0.0.0"} {
+		ruleID := "rev-ctrl-" + host
+		st, startErr := rm.Start(ctx, tunnelproxy.ReverseTunnelConfig{
+			ID:              ruleID,
+			SiteID:          "site-rev-ctrl",
+			Name:            "ctrl-" + host,
+			RemoteBindHost:  "127.0.0.1",
+			RemoteBindPort:  0,
+			LocalTargetHost: host,
+			LocalTargetPort: targetPort,
+			Enabled:         true,
+		})
+		if startErr != nil {
+			t.Fatalf("rm.Start(%s): %v", host, startErr)
+		}
+
+		remoteAddr := fmt.Sprintf("127.0.0.1:%d", st.BoundPort)
+		c, dialErr := net.DialTimeout("tcp", remoteAddr, 3*time.Second)
+		if dialErr != nil {
+			t.Fatalf("dial remote bind for %s: %v", host, dialErr)
+		}
+		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+		_, _ = c.Write([]byte("ping"))
+		if tc, ok := c.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+		got, _ := io.ReadAll(c)
+		_ = c.Close()
+		if len(got) != 0 {
+			t.Fatalf("expected no echoed bytes when %s:%d is protected, got %q", host, targetPort, string(got))
+		}
+
+		deadline := time.Now().Add(2 * time.Second)
+		var lastErr string
+		for time.Now().Before(deadline) {
+			if cur, ok := rm.Status(ruleID); ok && cur.LastError != "" {
+				lastErr = cur.LastError
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if !strings.Contains(lastErr, "control-plane port") {
+			t.Fatalf("host %s: expected LastError mentioning control-plane port, got %q", host, lastErr)
+		}
+		if err := rm.Stop(ruleID); err != nil {
+			t.Fatalf("rm.Stop(%s): %v", ruleID, err)
+		}
+	}
+
+	if got := accepted.Load(); got != 0 {
+		t.Fatalf("protected local listener accepted %d connections, want 0", got)
+	}
+
+	// Once the port is no longer protected, reverse forwarding to 127.0.0.1 must succeed.
+	protectPort.Store(false)
+	st, err := rm.Start(ctx, tunnelproxy.ReverseTunnelConfig{
+		ID:              "rev-ctrl-allowed",
+		SiteID:          "site-rev-ctrl",
+		Name:            "ctrl-allowed",
+		RemoteBindHost:  "127.0.0.1",
+		RemoteBindPort:  0,
+		LocalTargetHost: "127.0.0.1",
+		LocalTargetPort: targetPort,
+		Enabled:         true,
+	})
+	if err != nil {
+		t.Fatalf("rm.Start allowed: %v", err)
+	}
+	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", st.BoundPort), 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial allowed remote bind: %v", err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := c.Write([]byte("allowed-ping")); err != nil {
+		t.Fatalf("write allowed: %v", err)
+	}
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.CloseWrite()
+	}
+	got, err := io.ReadAll(c)
+	if err != nil || string(got) != "allowed-ping" {
+		t.Fatalf("allowed echo read %q (err=%v), want %q", string(got), err, "allowed-ping")
+	}
+	if accepted.Load() == 0 {
+		t.Fatalf("expected unprotected local listener to accept connection")
 	}
 }

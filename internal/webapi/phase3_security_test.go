@@ -590,8 +590,12 @@ func TestPhase3Security_ReverseTunnelControlPlanePortProtectionAndLocalHostValid
 		t.Fatalf("invalid local_target_host status = %d, want 400: %s", badHostRec.Code, badHostRec.Body.String())
 	}
 
-	// Reject loopback targets matching the active WebAPI control-plane port.
-	for _, host := range []string{"127.0.0.1", "localhost", "::1", "127.0.0.2"} {
+	// Reject loopback and unspecified targets matching the active WebAPI control-plane port.
+	rejectedHosts := []string{"127.0.0.1", "localhost", "::1", "127.0.0.2", "0.0.0.0", "::", "::ffff:0.0.0.0", "::ffff:127.0.0.1"}
+	if addrs, lookupErr := net.DefaultResolver.LookupNetIP(ctx, "ip", "ip6-localhost"); lookupErr == nil && len(addrs) > 0 {
+		rejectedHosts = append(rejectedHosts, "ip6-localhost")
+	}
+	for _, host := range rejectedHosts {
 		rec := sendJSON(http.MethodPost, "/api/reverse-tunnels", map[string]any{
 			"name":              "SelfPort-" + host,
 			"site_id":           site.ID,
@@ -602,7 +606,7 @@ func TestPhase3Security_ReverseTunnelControlPlanePortProtectionAndLocalHostValid
 			"enabled":           false,
 		})
 		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("loopback %s:19876 status = %d, want 400: %s", host, rec.Code, rec.Body.String())
+			t.Fatalf("local target %s:19876 status = %d, want 400: %s", host, rec.Code, rec.Body.String())
 		}
 	}
 

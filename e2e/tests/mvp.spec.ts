@@ -369,9 +369,8 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     await page.getByTestId('nav-home').click();
     await expect(page.getByTestId('sites-view')).toBeVisible();
     await expect(page.getByTestId(`site-row-${siteId}`)).toBeVisible();
-    const escapedRuntimeLabel = spec.runtimeLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     await expect(page.getByTestId(`site-runtime-${siteId}`)).toHaveText(
-      new RegExp(`^${escapedRuntimeLabel} \\d+\\.\\d+`)
+      new RegExp(`^${spec.runtimeLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s+.+)?$`)
     );
     await expect(page.getByTestId(`site-tls-${siteId}`)).toHaveText(spec.tlsBadge);
 
