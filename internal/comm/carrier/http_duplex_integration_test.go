@@ -839,6 +839,11 @@ func TestHTTPDuplexLeastConnMultiNodeReverseProxy(t *testing.T) {
 		tiePreferA       bool
 	)
 	lb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Prevent net/http's chunkWriter.writeHeader from closing r.Body while ReverseProxy's
+		// Transport.writeLoop is still finishing its trailing EOF drain (ErrBodyReadAfterClose).
+		if rcErr := http.NewResponseController(w).EnableFullDuplex(); rcErr != nil {
+			t.Errorf("EnableFullDuplex: %v", rcErr)
+		}
 		selectMu.Lock()
 		var pickA bool
 		switch {
