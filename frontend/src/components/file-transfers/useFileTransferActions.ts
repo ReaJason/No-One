@@ -5,7 +5,7 @@ import { pushToast } from '@/components/ui/toast';
 import { usePendingAction, usePendingItemActions } from '@/hooks/usePendingAction';
 import type { SiteTransfersController, UploadQueueItem } from '@/hooks/useSiteTransfers';
 import type { TranslateFn } from '@/lib/i18n';
-import type { FileTransferTask } from '@/types';
+import type { FileTransferSettings, FileTransferTask } from '@/types';
 
 import type { TransferDialogState, TransferUiAction } from './transferDialogReducer';
 
@@ -108,11 +108,15 @@ export function useFileTransferActions({
   }, [dispatch, runClearFinished, setSelectedTaskIds, transfers]);
 
   const queueUploadItems = useCallback(
-    async (items: UploadQueueItem[]): Promise<{ handled: boolean; hadConflict: boolean }> => {
+    async (
+      items: UploadQueueItem[],
+      overrideSettings?: FileTransferSettings
+    ): Promise<{ handled: boolean; hadConflict: boolean }> => {
       if (items.length === 0) return { handled: false, hadConflict: false };
       let hadConflict = false;
       const created = await runSubmitUpload(() =>
         transfers.enqueueUploads(items, {
+          overrideSettings,
           onConflict: (conflict) => {
             hadConflict = true;
             conflictHandledRef.current = false;
@@ -131,17 +135,29 @@ export function useFileTransferActions({
       if (dialog.kind !== 'upload') return;
       const dir = dialog.targetDir.trim();
       if (!dir || dialog.files.length === 0) return;
+      const effectiveSettings = dialog.overrideEnabled
+        ? dialog.overrideSettings
+        : transfers.getSnapshot().settings;
+      const policy = dialog.overwrite
+        ? 'overwrite'
+        : effectiveSettings.conflictPolicy !== 'overwrite'
+          ? effectiveSettings.conflictPolicy
+          : 'ask';
       const items: UploadQueueItem[] = dialog.files.map((file) => ({
         remotePath: joinRemotePath(dir, file.name),
         file,
-        overwrite: dialog.overwrite,
+        overwrite: policy === 'overwrite',
+        conflictPolicy: policy,
       }));
-      const { handled, hadConflict } = await queueUploadItems(items);
+      const { handled, hadConflict } = await queueUploadItems(
+        items,
+        dialog.overrideEnabled ? dialog.overrideSettings : undefined
+      );
       if (handled && !hadConflict) {
         dispatch({ type: 'CLOSE_DIALOG', expectedKind: 'upload' });
       }
     },
-    [dialog, dispatch, queueUploadItems]
+    [dialog, dispatch, queueUploadItems, transfers]
   );
 
   const handleSubmitDownload = useCallback(
@@ -155,6 +171,7 @@ export function useFileTransferActions({
           remotePath,
           destination: dialog.destination,
           saveAs: dialog.saveAs.trim() || undefined,
+          overrideSettings: dialog.overrideEnabled ? dialog.overrideSettings : undefined,
         });
         if (task) {
           dispatch({ type: 'CLOSE_DIALOG', expectedKind: 'download' });

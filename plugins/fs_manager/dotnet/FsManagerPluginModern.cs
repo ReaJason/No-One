@@ -541,42 +541,163 @@ public sealed class NoOnePlugin
     {
         string rawPath = ArgStr(args, "path", "");
         string uploadId = ArgStr(args, "upload_id", "");
+        bool abortUpload = ArgStr(args, "abort", "0") == "1";
+        bool probeUpload = ArgStr(args, "probe", "0") == "1";
         if (!IsValidUploadId(uploadId))
         {
             PutErr(output, "invalid_argument", "invalid upload_id");
             return;
         }
-        string tmpPath = Path.Combine(Path.GetTempPath(), ".upl-" + uploadId + ".part");
-        if (ArgStr(args, "abort", "0") == "1")
+
+        string nodeId = ComputeNodeId();
+        string expectedNodeId = ArgStr(args, "expected_node_id", "").Trim();
+        if (expectedNodeId.Length > 0 && !string.Equals(expectedNodeId, nodeId, StringComparison.OrdinalIgnoreCase))
         {
-            if (!IsSymlinkPath(tmpPath)) TryDelete(tmpPath);
-            PutStr(output, "ok", "1");
-            PutStr(output, "aborted", "1");
+            PutErr(output, "node_mismatch", "upload routed to different backend node: expected " + expectedNodeId + ", got " + nodeId);
             return;
         }
-        if (ArgStr(args, "probe", "0") == "1")
+
+        string stagingMode = ArgStr(args, "staging_mode", "system_tmp").Trim().ToLowerInvariant();
+        if (stagingMode.Length == 0) stagingMode = "system_tmp";
+        if (stagingMode != "system_tmp" && stagingMode != "target_dir" && stagingMode != "custom_dir" && stagingMode != "in_place")
         {
+            PutErr(output, "invalid_argument", "unsupported staging_mode: " + stagingMode);
+            return;
+        }
+        bool inPlace = stagingMode == "in_place";
+
+        string resolved = null;
+        string parent = null;
+        string resolvedStagingDir = null;
+        string tmpPath = null;
+
+        if (stagingMode == "system_tmp")
+        {
+            tmpPath = Path.Combine(Path.GetTempPath(), ".upl-" + uploadId + ".part");
+        }
+        else if (stagingMode == "target_dir" || inPlace)
+        {
+            if (string.IsNullOrEmpty(rawPath))
+            {
+                PutErr(output, "invalid_argument", "path is required");
+                return;
+            }
+            if (IsDanglingSymlink(rawPath))
+            {
+                PutErr(output, "permission_denied", "refusing to upload through unresolved symlink");
+                return;
+            }
+            resolved = ResolveRealOrParent(rawPath);
+            if (!IsWithinAllowedRoots(resolved, allowedRoots))
+            {
+                PutErr(output, "permission_denied", "path outside allowed_roots");
+                return;
+            }
+            parent = Path.GetDirectoryName(resolved);
+            if (stagingMode == "target_dir")
+            {
+                if (string.IsNullOrEmpty(parent))
+                {
+                    PutErr(output, "invalid_argument", "target path has no parent directory");
+                    return;
+                }
+                if (!IsWithinAllowedRoots(parent, allowedRoots))
+                {
+                    PutErr(output, "permission_denied", "path outside allowed_roots");
+                    return;
+                }
+                tmpPath = Path.Combine(parent, ".upl-" + uploadId + ".part");
+            }
+            else
+            {
+                tmpPath = resolved;
+            }
+        }
+        else
+        {
+            string stagingDir = ArgStr(args, "staging_dir", "");
+            if (string.IsNullOrEmpty(stagingDir))
+            {
+                PutErr(output, "invalid_argument", "staging_dir is required for custom_dir staging_mode");
+                return;
+            }
+            if (HasParentTraversalSegment(stagingDir))
+            {
+                PutErr(output, "invalid_argument", "staging_dir must not contain '..'");
+                return;
+            }
+            if (IsDanglingSymlink(stagingDir))
+            {
+                PutErr(output, "permission_denied", "refusing unresolved symlink staging_dir");
+                return;
+            }
+            resolvedStagingDir = ResolveRealOrParent(stagingDir);
+            if (!IsWithinAllowedRoots(resolvedStagingDir, allowedRoots))
+            {
+                PutErr(output, "permission_denied", "staging_dir outside allowed_roots");
+                return;
+            }
+            tmpPath = Path.Combine(resolvedStagingDir, ".upl-" + uploadId + ".part");
+        }
+
+        if (abortUpload)
+        {
+            if (inPlace)
+            {
+                if (ArgStr(args, "abort_unlink", "0") == "1"
+                    && !IsSymlinkPath(resolved)
+                    && !Directory.Exists(resolved)
+                    && File.Exists(resolved))
+                {
+                    TryDelete(resolved);
+                }
+            }
+            else
+            {
+                bool stageParentExists = true;
+                if (stagingMode == "target_dir") stageParentExists = Directory.Exists(parent);
+                else if (stagingMode == "custom_dir") stageParentExists = Directory.Exists(resolvedStagingDir);
+                if (stageParentExists && !IsSymlinkPath(tmpPath)) TryDelete(tmpPath);
+            }
+            PutStr(output, "ok", "1");
+            PutStr(output, "aborted", "1");
+            PutStr(output, "node_id", nodeId);
+            return;
+        }
+        if (probeUpload)
+        {
+            if ((stagingMode == "target_dir" && !Directory.Exists(parent))
+                || (stagingMode == "custom_dir" && !Directory.Exists(resolvedStagingDir)))
+            {
+                PutStr(output, "ok", "1");
+                PutStr(output, "exists", "0");
+                PutStr(output, "received_bytes", "0");
+                PutStr(output, "node_id", nodeId);
+                return;
+            }
             if (IsSymlinkPath(tmpPath))
             {
-                PutErr(output, "permission_denied", "refusing symlink temp file");
+                PutErr(output, "permission_denied", inPlace ? "refusing symlink target file" : "refusing symlink temp file");
                 return;
             }
             if (!File.Exists(tmpPath))
             {
                 if (Directory.Exists(tmpPath))
                 {
-                    PutErr(output, "io_error", "upload temp path is not a regular file");
+                    PutErr(output, "io_error", inPlace ? "upload target path is not a regular file" : "upload temp path is not a regular file");
                     return;
                 }
                 PutStr(output, "ok", "1");
                 PutStr(output, "exists", "0");
                 PutStr(output, "received_bytes", "0");
+                PutStr(output, "node_id", nodeId);
                 return;
             }
             FileInfo pfi = new FileInfo(tmpPath);
             PutStr(output, "ok", "1");
             PutStr(output, "exists", "1");
-            PutStr(output, "received_bytes", pfi.Length.ToString());
+            PutNum(output, "received_bytes", pfi.Length);
+            PutStr(output, "node_id", nodeId);
             return;
         }
 
@@ -589,16 +710,27 @@ public sealed class NoOnePlugin
         bool overwrite = ArgStr(args, "overwrite", "1") != "0";
         if (!args.TryGetValue("chunk", out byte[] chunk) || chunk == null) chunk = Array.Empty<byte>();
 
-        if (string.IsNullOrEmpty(rawPath))
+        if (resolved == null)
         {
-            PutErr(output, "invalid_argument", "path is required");
-            return;
+            if (string.IsNullOrEmpty(rawPath))
+            {
+                PutErr(output, "invalid_argument", "path is required");
+                return;
+            }
+            if (IsDanglingSymlink(rawPath))
+            {
+                PutErr(output, "permission_denied", "refusing to upload through unresolved symlink");
+                return;
+            }
+            resolved = ResolveRealOrParent(rawPath);
+            if (!IsWithinAllowedRoots(resolved, allowedRoots))
+            {
+                PutErr(output, "permission_denied", "path outside allowed_roots");
+                return;
+            }
+            parent = Path.GetDirectoryName(resolved);
         }
-        if (IsDanglingSymlink(rawPath))
-        {
-            PutErr(output, "permission_denied", "refusing to upload through unresolved symlink");
-            return;
-        }
+
         if (offset < 0)
         {
             PutErr(output, "invalid_range", "offset must be >= 0");
@@ -610,19 +742,33 @@ public sealed class NoOnePlugin
             return;
         }
 
-        string resolved = ResolveRealOrParent(rawPath);
-        if (!IsWithinAllowedRoots(resolved, allowedRoots))
+        string chunkLenRaw = ArgStr(args, "chunk_len", "").Trim();
+        if (chunkLenRaw.Length > 0)
         {
-            PutErr(output, "permission_denied", "path outside allowed_roots");
-            return;
+            if (!int.TryParse(chunkLenRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int expectedChunkLen)
+                || expectedChunkLen < 0 || expectedChunkLen != chunk.Length)
+            {
+                PutErr(output, "chunk_corrupted", "chunk length mismatch: expected " + chunkLenRaw + ", got " + chunk.Length);
+                return;
+            }
         }
+        string chunkMd5 = ArgStr(args, "chunk_md5", "").Trim().ToLowerInvariant();
+        if (chunkMd5.Length > 0)
+        {
+            string actualChunkMd5 = ComputeMd5Hex(chunk);
+            if (actualChunkMd5 != chunkMd5)
+            {
+                PutErr(output, "chunk_corrupted", "chunk md5 mismatch: expected " + chunkMd5 + ", got " + actualChunkMd5);
+                return;
+            }
+        }
+
         if (IsSymlinkPath(tmpPath))
         {
-            PutErr(output, "permission_denied", "refusing symlink temp file");
+            PutErr(output, "permission_denied", inPlace ? "refusing symlink target file" : "refusing symlink temp file");
             return;
         }
 
-        string parent = Path.GetDirectoryName(resolved);
         if (offset == 0)
         {
             if (Directory.Exists(resolved))
@@ -635,9 +781,61 @@ public sealed class NoOnePlugin
                 PutErr(output, "already_exists", "file already exists");
                 return;
             }
-            if (!createParents && !string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
+            if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
             {
-                PutErr(output, "path_not_found", "parent directory does not exist");
+                if (File.Exists(parent))
+                {
+                    PutErr(output, "not_a_directory", "parent directory is a file");
+                    return;
+                }
+                if (!createParents)
+                {
+                    PutErr(output, "path_not_found", "parent directory does not exist");
+                    return;
+                }
+                if (stagingMode == "target_dir" || inPlace)
+                {
+                    try { Directory.CreateDirectory(parent); }
+                    catch (Exception ex)
+                    {
+                        PutErr(output, MapErrorCode(ex), ex.Message);
+                        return;
+                    }
+                }
+            }
+            if (stagingMode == "custom_dir")
+            {
+                if (File.Exists(resolvedStagingDir))
+                {
+                    PutErr(output, "not_a_directory", "staging_dir is not a directory");
+                    return;
+                }
+                if (!Directory.Exists(resolvedStagingDir))
+                {
+                    if (!createParents)
+                    {
+                        PutErr(output, "path_not_found", "staging_dir does not exist");
+                        return;
+                    }
+                    try { Directory.CreateDirectory(resolvedStagingDir); }
+                    catch (Exception ex)
+                    {
+                        PutErr(output, MapErrorCode(ex), ex.Message);
+                        return;
+                    }
+                }
+            }
+        }
+        else
+        {
+            if (stagingMode == "custom_dir" && File.Exists(resolvedStagingDir))
+            {
+                PutErr(output, "not_a_directory", "staging_dir is not a directory");
+                return;
+            }
+            if (inPlace && Directory.Exists(resolved))
+            {
+                PutErr(output, "not_a_file", "target is a directory");
                 return;
             }
         }
@@ -646,14 +844,24 @@ public sealed class NoOnePlugin
         {
             if (offset == 0)
             {
-#if OS_UNIX
-                WritePrivateFile(tmpPath, chunk, FileMode.Create);
-#else
-                using (FileStream fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                if (inPlace)
                 {
-                    if (chunk.Length > 0) fs.Write(chunk, 0, chunk.Length);
+                    using (FileStream fs = new FileStream(resolved, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        if (chunk.Length > 0) fs.Write(chunk, 0, chunk.Length);
+                    }
                 }
+                else
+                {
+#if OS_UNIX
+                    WritePrivateFile(tmpPath, chunk, FileMode.Create);
+#else
+                    using (FileStream fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        if (chunk.Length > 0) fs.Write(chunk, 0, chunk.Length);
+                    }
 #endif
+                }
             }
             else
             {
@@ -669,7 +877,7 @@ public sealed class NoOnePlugin
                     return;
                 }
 #if OS_UNIX
-                TrySetUnixMode(tmpPath, Mode0600);
+                if (!inPlace) TrySetUnixMode(tmpPath, Mode0600);
 #endif
                 using (FileStream fs = new FileStream(tmpPath, FileMode.Append, FileAccess.Write, FileShare.None))
                 {
@@ -684,6 +892,7 @@ public sealed class NoOnePlugin
                 PutStr(output, "resolved_path", resolved);
                 PutNum(output, "received_bytes", received);
                 PutStr(output, "finished", "0");
+                PutStr(output, "node_id", nodeId);
                 return;
             }
 
@@ -712,73 +921,100 @@ public sealed class NoOnePlugin
                 }
             }
 
-            if (Directory.Exists(resolved))
+            if (!inPlace)
             {
-                TryDelete(tmpPath);
-                PutErr(output, "not_a_file", "target is a directory");
-                return;
-            }
-            bool existed = File.Exists(resolved);
-            if (!overwrite && existed)
-            {
-                TryDelete(tmpPath);
-                PutErr(output, "already_exists", "file already exists");
-                return;
-            }
-
-            if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
-            {
-                if (!createParents)
+                if (Directory.Exists(resolved))
                 {
                     TryDelete(tmpPath);
-                    PutErr(output, "path_not_found", "parent directory does not exist");
+                    PutErr(output, "not_a_file", "target is a directory");
                     return;
                 }
-                Directory.CreateDirectory(parent);
-            }
-
-#if OS_UNIX
-            UnixFileMode targetMode = GetTargetUnixMode(resolved, existed);
-#endif
-            try
-            {
-                File.Move(tmpPath, resolved, overwrite);
-            }
-            catch
-            {
-                if (!overwrite && File.Exists(resolved))
+                bool existed = File.Exists(resolved);
+                if (!overwrite && existed)
                 {
                     TryDelete(tmpPath);
                     PutErr(output, "already_exists", "file already exists");
                     return;
                 }
-                string localTmp = Path.Combine(string.IsNullOrEmpty(parent) ? "." : parent, ".fs-tmp-" + uploadId);
+
+                if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
+                {
+                    if (!createParents)
+                    {
+                        TryDelete(tmpPath);
+                        PutErr(output, "path_not_found", "parent directory does not exist");
+                        return;
+                    }
+                    Directory.CreateDirectory(parent);
+                }
+
+#if OS_UNIX
+                UnixFileMode targetMode = GetTargetUnixMode(resolved, existed);
+#endif
                 try
                 {
-                    File.Copy(tmpPath, localTmp, true);
-#if OS_UNIX
-                    TrySetUnixMode(localTmp, Mode0600);
-#endif
-                    File.Move(localTmp, resolved, overwrite);
-                    TryDelete(tmpPath);
+                    File.Move(tmpPath, resolved, overwrite);
                 }
-                catch (Exception moveEx)
+                catch
                 {
-                    TryDelete(localTmp);
-                    TryDelete(tmpPath);
-                    PutErr(output, MapErrorCode(moveEx), moveEx.Message);
-                    return;
+                    if (!overwrite && File.Exists(resolved))
+                    {
+                        TryDelete(tmpPath);
+                        PutErr(output, "already_exists", "file already exists");
+                        return;
+                    }
+                    string localTmp = Path.Combine(string.IsNullOrEmpty(parent) ? "." : parent, ".fs-tmp-" + uploadId);
+                    try
+                    {
+                        File.Copy(tmpPath, localTmp, true);
+#if OS_UNIX
+                        TrySetUnixMode(localTmp, Mode0600);
+#endif
+                        File.Move(localTmp, resolved, overwrite);
+                        TryDelete(tmpPath);
+                    }
+                    catch (Exception moveEx)
+                    {
+                        TryDelete(localTmp);
+                        TryDelete(tmpPath);
+                        PutErr(output, MapErrorCode(moveEx), moveEx.Message);
+                        return;
+                    }
+                }
+
+#if OS_UNIX
+                TrySetUnixMode(resolved, targetMode);
+#endif
+            }
+
+            long appliedMtime = 0;
+            bool hasAppliedMtime = false;
+            string mtimeRaw = ArgStr(args, "mtime", "").Trim();
+            if (mtimeRaw.Length > 0)
+            {
+                if (long.TryParse(mtimeRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsedMtime)
+                    && parsedMtime > 0 && parsedMtime <= MaxUnixSeconds)
+                {
+                    try
+                    {
+                        File.SetLastWriteTimeUtc(resolved, DateTimeOffset.FromUnixTimeSeconds(parsedMtime).UtcDateTime);
+                        appliedMtime = ToUnixSec(File.GetLastWriteTimeUtc(resolved));
+                        hasAppliedMtime = true;
+                    }
+                    catch { }
                 }
             }
 
-#if OS_UNIX
-            TrySetUnixMode(resolved, targetMode);
-#endif
             PutStr(output, "ok", "1");
             PutStr(output, "resolved_path", ResolveRealOrParent(resolved));
             PutNum(output, "received_bytes", received);
             PutStr(output, "finished", "1");
             PutStr(output, "checksum_algo", algo);
+            PutStr(output, "node_id", nodeId);
+            if (hasAppliedMtime)
+            {
+                PutNum(output, "mtime", appliedMtime);
+            }
             if (!string.IsNullOrEmpty(actualDigest))
             {
                 PutStr(output, algo, actualDigest);
@@ -787,7 +1023,7 @@ public sealed class NoOnePlugin
         }
         catch (Exception ex)
         {
-            if (isLast) TryDelete(tmpPath);
+            if (isLast && !inPlace) TryDelete(tmpPath);
             PutErr(output, MapErrorCode(ex), ex.Message);
         }
     }
@@ -799,6 +1035,7 @@ public sealed class NoOnePlugin
         int chunkSize = Math.Clamp(ArgInt(args, "chunk_size", 256 * 1024), 1, MaxChunkBytes);
         bool withSha = ArgStr(args, "with_sha256", "0") == "1";
         bool withMd5 = ArgStr(args, "with_md5", "0") == "1";
+        bool withChunkMd5 = ArgStr(args, "with_chunk_md5", "0") == "1";
 
         try
         {
@@ -820,6 +1057,8 @@ public sealed class NoOnePlugin
             PutNum(output, "offset", offset);
             PutNum(output, "next_offset", nextOffset);
             PutStr(output, "eof", eof ? "1" : "0");
+            PutNum(output, "chunk_len", chunk.Length);
+            if (withChunkMd5) PutStr(output, "chunk_md5", ComputeMd5Hex(chunk));
             output["chunk"] = chunk;
             if (eof)
             {
@@ -1707,6 +1946,34 @@ public sealed class NoOnePlugin
             if (b < 7 || (b > 13 && b < 32 && b != 27)) ctrl++;
         }
         return ((double)ctrl / n) > 0.1;
+    }
+
+    private static bool HasParentTraversalSegment(string rawPath)
+    {
+        if (string.IsNullOrEmpty(rawPath)) return false;
+        string[] parts = rawPath.Split(new[] { '/', '\\' });
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (parts[i] == "..") return true;
+        }
+        return false;
+    }
+
+    private static string ComputeMd5Hex(byte[] data) =>
+        Convert.ToHexString(MD5.HashData(data ?? Array.Empty<byte>())).ToLowerInvariant();
+
+    private static string ComputeNodeId()
+    {
+        try
+        {
+            string seed = (Environment.MachineName ?? "") + "|" + (Path.GetTempPath() ?? "");
+            string hex = ComputeMd5Hex(Encoding.UTF8.GetBytes(seed));
+            return hex.Length >= 16 ? hex.Substring(0, 16) : hex;
+        }
+        catch
+        {
+            return "";
+        }
     }
 
     private static string HashFile(string path, string algo)

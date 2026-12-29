@@ -15,7 +15,7 @@ import java.util.Map;
 import java.util.Iterator;
 
 /**
- * NoOne Official File Manager Plugin (fs.manager v1.3.0) for Java 5+ (bytecode 49.0).
+ * NoOne Official File Manager Plugin (fs.manager v1.4.0) for Java 5+ (bytecode 49.0).
  * Compiles to a SINGLE .class file with ZERO inner/anonymous classes and ZERO external dependencies.
  * Uses java.nio.file.* dynamically via reflection on Java 7+ for exact symlink & atomic move semantics,
  * with clean java.io.File fallbacks on Java 5-6.
@@ -792,32 +792,189 @@ public final class FsManagerPlugin {
         } catch (Throwable ignored) {}
     }
 
+    private static String computeNodeId() {
+        String host = "";
+        try {
+            String h = java.net.InetAddress.getLocalHost().getHostName();
+            if (h != null) host = h;
+        } catch (Throwable ignored) {}
+        String tmp = System.getProperty("java.io.tmpdir", "/tmp");
+        try {
+            MessageDigest md = MessageDigest.getInstance("MD5");
+            md.update(utf8(host + "|" + tmp));
+            String hex = hexEncode(md.digest());
+            return hex.length() >= 16 ? hex.substring(0, 16) : hex;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static boolean hasTraversalSegment(String raw) {
+        if (raw == null) return false;
+        String normalized = raw.replace('\\', '/');
+        int start = 0;
+        int len = normalized.length();
+        while (start <= len) {
+            int slash = normalized.indexOf('/', start);
+            String seg = slash < 0 ? normalized.substring(start) : normalized.substring(start, slash);
+            if ("..".equals(seg)) return true;
+            if (slash < 0) break;
+            start = slash + 1;
+        }
+        return false;
+    }
+
+    private static String md5Bytes(byte[] data) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("MD5");
+        if (data != null && data.length > 0) md.update(data);
+        return hexEncode(md.digest());
+    }
+
+    private static boolean validateChunkIntegrity(Hashtable args, byte[] chunk, Hashtable out) {
+        String chunkLenRaw = argStr(args, "chunk_len", "").trim();
+        if (chunkLenRaw.length() > 0) {
+            int expectedLen = -1;
+            try { expectedLen = Integer.parseInt(chunkLenRaw); } catch (Throwable ignored) {}
+            if (expectedLen < 0 || expectedLen != chunk.length) {
+                putErr(out, "chunk_corrupted", "chunk length mismatch: expected " + chunkLenRaw + ", got " + chunk.length);
+                return false;
+            }
+        }
+        String expectedMd5 = argStr(args, "chunk_md5", "").trim().toLowerCase();
+        if (expectedMd5.length() > 0) {
+            try {
+                String actualMd5 = md5Bytes(chunk);
+                if (!expectedMd5.equals(actualMd5)) {
+                    putErr(out, "chunk_corrupted", "chunk md5 mismatch: expected " + expectedMd5 + ", got " + actualMd5);
+                    return false;
+                }
+            } catch (Throwable t) {
+                putErr(out, "io_error", String.valueOf(t.getMessage()));
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void applyUploadMtime(Hashtable args, File target, Hashtable out) {
+        String mtimeRaw = argStr(args, "mtime", "").trim();
+        if (mtimeRaw.length() == 0) return;
+        try {
+            long reqMtime = Long.parseLong(mtimeRaw);
+            if (reqMtime > 0L && reqMtime <= MAX_TIME_SECONDS) {
+                try { target.setLastModified(reqMtime * 1000L); } catch (Throwable ignored) {}
+                putStr(out, "mtime", Long.toString(nioReadMtimeSeconds(target)));
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private static void handleUpload(Hashtable args, String allowedRoots, Hashtable out) {
         String rawPath = argStr(args, "path", "");
         String uploadId = argStr(args, "upload_id", "");
-        boolean abortUpload = "1".equals(argStr(args, "abort", "0"));
         if (!isValidUploadId(uploadId)) {
             putErr(out, "invalid_argument", "invalid upload_id");
             return;
         }
-        File tmpFile = new File(System.getProperty("java.io.tmpdir", "/tmp"), ".upl-" + uploadId + ".part");
+        String nodeId = computeNodeId();
+        String expectedNodeId = argStr(args, "expected_node_id", "").trim();
+        if (expectedNodeId.length() > 0 && !expectedNodeId.equalsIgnoreCase(nodeId)) {
+            putErr(out, "node_mismatch", "upload routed to different backend node: expected " + expectedNodeId + ", got " + nodeId);
+            return;
+        }
+
+        String stagingMode = argStr(args, "staging_mode", "system_tmp").trim().toLowerCase();
+        if (stagingMode.length() == 0) stagingMode = "system_tmp";
+        boolean isSystemTmp = "system_tmp".equals(stagingMode);
+        boolean isTargetDir = "target_dir".equals(stagingMode);
+        boolean isCustomDir = "custom_dir".equals(stagingMode);
+        boolean isInPlace = "in_place".equals(stagingMode);
+        if (!isSystemTmp && !isTargetDir && !isCustomDir && !isInPlace) {
+            putErr(out, "invalid_argument", "unsupported staging_mode: " + stagingMode);
+            return;
+        }
+
+        boolean abortUpload = "1".equals(argStr(args, "abort", "0"));
+        boolean probeUpload = "1".equals(argStr(args, "probe", "0"));
+        if (isInPlace) {
+            handleUploadInPlace(args, allowedRoots, rawPath, nodeId, abortUpload, probeUpload, out);
+            return;
+        }
+
+        File stageDir;
+        if (isSystemTmp) {
+            stageDir = new File(System.getProperty("java.io.tmpdir", "/tmp"));
+        } else if (isTargetDir) {
+            if (rawPath.length() == 0) {
+                putErr(out, "invalid_argument", "path is required");
+                return;
+            }
+            if (isDanglingSymlink(rawPath)) {
+                putErr(out, "permission_denied", "refusing to upload through unresolved symlink");
+                return;
+            }
+            String resolvedForStage = resolveRealOrParent(rawPath);
+            if (!isWithinAllowedRoots(resolvedForStage, allowedRoots)) {
+                putErr(out, "permission_denied", "path outside allowed_roots");
+                return;
+            }
+            stageDir = new File(resolvedForStage).getParentFile();
+            if (stageDir == null) {
+                putErr(out, "invalid_argument", "target path has no parent directory");
+                return;
+            }
+        } else {
+            String stagingDirRaw = argStr(args, "staging_dir", "").trim();
+            if (stagingDirRaw.length() == 0) {
+                putErr(out, "invalid_argument", "staging_dir is required for custom_dir staging_mode");
+                return;
+            }
+            if (hasTraversalSegment(stagingDirRaw)) {
+                putErr(out, "invalid_argument", "staging_dir must not contain path traversal segments (..)");
+                return;
+            }
+            if (isDanglingSymlink(stagingDirRaw)) {
+                putErr(out, "permission_denied", "refusing unresolved symlink staging_dir");
+                return;
+            }
+            String resolvedStagingDir = resolveRealOrParent(stagingDirRaw);
+            if (!isWithinAllowedRoots(resolvedStagingDir, allowedRoots)) {
+                putErr(out, "permission_denied", "staging_dir outside allowed_roots");
+                return;
+            }
+            stageDir = new File(resolvedStagingDir);
+        }
+
+        File tmpFile = new File(stageDir, ".upl-" + uploadId + ".part");
         if (abortUpload) {
-            if (!nioIsSymbolicLink(tmpFile)) {
+            if (stageDir.exists() && stageDir.isDirectory() && !nioIsSymbolicLink(tmpFile)) {
                 try { tmpFile.delete(); } catch (Throwable ignored) {}
             }
             putStr(out, "ok", "1");
             putStr(out, "aborted", "1");
+            putStr(out, "node_id", nodeId);
             return;
         }
-        if ("1".equals(argStr(args, "probe", "0"))) {
+        if (probeUpload) {
+            if ((isTargetDir || isCustomDir) && !stageDir.exists()) {
+                putStr(out, "ok", "1");
+                putStr(out, "exists", "0");
+                putStr(out, "received_bytes", "0");
+                putStr(out, "node_id", nodeId);
+                return;
+            }
+            if ((isTargetDir || isCustomDir) && !stageDir.isDirectory()) {
+                putErr(out, "not_a_directory", isCustomDir ? "staging_dir is not a directory" : "parent path is not a directory");
+                return;
+            }
             if (nioIsSymbolicLink(tmpFile)) {
                 putErr(out, "permission_denied", "refusing symlink temp file");
                 return;
             }
-            if (!tmpFile.exists()) {
+            if (!nioExistsNoFollow(tmpFile)) {
                 putStr(out, "ok", "1");
                 putStr(out, "exists", "0");
                 putStr(out, "received_bytes", "0");
+                putStr(out, "node_id", nodeId);
                 return;
             }
             if (!tmpFile.isFile()) {
@@ -827,6 +984,7 @@ public final class FsManagerPlugin {
             putStr(out, "ok", "1");
             putStr(out, "exists", "1");
             putStr(out, "received_bytes", Long.toString(tmpFile.length()));
+            putStr(out, "node_id", nodeId);
             return;
         }
 
@@ -856,14 +1014,13 @@ public final class FsManagerPlugin {
             putErr(out, "payload_too_large", "chunk exceeds 1 MiB");
             return;
         }
+        if (!validateChunkIntegrity(args, chunk, out)) {
+            return;
+        }
 
         String resolved = resolveRealOrParent(rawPath);
         if (!isWithinAllowedRoots(resolved, allowedRoots)) {
             putErr(out, "permission_denied", "path outside allowed_roots");
-            return;
-        }
-        if (nioIsSymbolicLink(tmpFile)) {
-            putErr(out, "permission_denied", "refusing symlink temp file");
             return;
         }
 
@@ -878,12 +1035,44 @@ public final class FsManagerPlugin {
                     putErr(out, "already_exists", "file already exists");
                     return;
                 }
+            } else if (nioIsSymbolicLink(preTarget) && !overwrite) {
+                putErr(out, "already_exists", "file already exists");
+                return;
             }
             File preParent = preTarget.getParentFile();
             if (preParent != null && !preParent.exists() && !createParents) {
                 putErr(out, "path_not_found", "parent directory does not exist");
                 return;
             }
+            if (isTargetDir || isCustomDir) {
+                if (!stageDir.exists()) {
+                    if (!createParents) {
+                        putErr(out, "path_not_found", isCustomDir ? "staging_dir does not exist" : "parent directory does not exist");
+                        return;
+                    }
+                    if (!stageDir.mkdirs() && !stageDir.isDirectory()) {
+                        putErr(out, "permission_denied", isCustomDir ? "failed to create staging_dir" : "failed to create parent directory");
+                        return;
+                    }
+                } else if (!stageDir.isDirectory()) {
+                    putErr(out, "not_a_directory", isCustomDir ? "staging_dir is not a directory" : "parent path is not a directory");
+                    return;
+                }
+            }
+        } else if (isTargetDir || isCustomDir) {
+            if (!stageDir.exists()) {
+                putErr(out, "invalid_range", "upload session not found");
+                return;
+            }
+            if (!stageDir.isDirectory()) {
+                putErr(out, "not_a_directory", isCustomDir ? "staging_dir is not a directory" : "parent path is not a directory");
+                return;
+            }
+        }
+
+        if (nioIsSymbolicLink(tmpFile)) {
+            putErr(out, "permission_denied", "refusing symlink temp file");
+            return;
         }
 
         FileOutputStream fos = null;
@@ -896,8 +1085,12 @@ public final class FsManagerPlugin {
                 fos.close();
                 fos = null;
             } else {
-                if (!tmpFile.exists()) {
+                if (!nioExistsNoFollow(tmpFile)) {
                     putErr(out, "invalid_range", "upload session not found");
+                    return;
+                }
+                if (!tmpFile.isFile()) {
+                    putErr(out, "io_error", "upload temp path is not a regular file");
                     return;
                 }
                 long curSz = tmpFile.length();
@@ -923,6 +1116,7 @@ public final class FsManagerPlugin {
             putStr(out, "resolved_path", resolved);
             putStr(out, "received_bytes", Long.toString(received));
             putStr(out, "finished", "0");
+            putStr(out, "node_id", nodeId);
             return;
         }
 
@@ -1009,12 +1203,14 @@ public final class FsManagerPlugin {
                 }
             }
             restoreCommittedFileMode(target);
+            applyUploadMtime(args, target, out);
             String real = resolveRealOrParent(target.getPath());
             putStr(out, "ok", "1");
             putStr(out, "resolved_path", real);
             putStr(out, "received_bytes", Long.toString(received));
             putStr(out, "finished", "1");
             putStr(out, "checksum_algo", algo);
+            putStr(out, "node_id", nodeId);
             if (actualSha.length() > 0) {
                 putStr(out, "sha256", actualSha);
                 putStr(out, "checksum", actualSha);
@@ -1024,6 +1220,202 @@ public final class FsManagerPlugin {
             }
         } catch (Throwable t) {
             tmpFile.delete();
+            putErr(out, mapExceptionCode(t), String.valueOf(t.getMessage()));
+        }
+    }
+
+    private static void handleUploadInPlace(Hashtable args, String allowedRoots, String rawPath,
+                                            String nodeId, boolean abortUpload, boolean probeUpload, Hashtable out) {
+        if (rawPath.length() == 0) {
+            putErr(out, "invalid_argument", "path is required");
+            return;
+        }
+        if (isDanglingSymlink(rawPath)) {
+            putErr(out, "permission_denied", "refusing to upload through unresolved symlink");
+            return;
+        }
+        File rawAbs = new File(normalizeAbsPath(rawPath));
+        String resolved = resolveRealOrParent(rawPath);
+        if (!isWithinAllowedRoots(resolved, allowedRoots)) {
+            putErr(out, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+        File target = new File(resolved);
+        boolean isSym = nioIsSymbolicLink(rawAbs) || nioIsSymbolicLink(target);
+        if (abortUpload) {
+            if ("1".equals(argStr(args, "abort_unlink", "0")) && !isSym && nioExistsNoFollow(target) && target.isFile()) {
+                try { target.delete(); } catch (Throwable ignored) {}
+            }
+            putStr(out, "ok", "1");
+            putStr(out, "aborted", "1");
+            putStr(out, "node_id", nodeId);
+            return;
+        }
+        if (probeUpload) {
+            if (isSym) {
+                putErr(out, "permission_denied", "refusing symlink target file");
+                return;
+            }
+            if (!nioExistsNoFollow(target)) {
+                putStr(out, "ok", "1");
+                putStr(out, "exists", "0");
+                putStr(out, "received_bytes", "0");
+                putStr(out, "node_id", nodeId);
+                return;
+            }
+            if (target.isDirectory() || !target.isFile()) {
+                putErr(out, "io_error", "upload target path is not a regular file");
+                return;
+            }
+            putStr(out, "ok", "1");
+            putStr(out, "exists", "1");
+            putStr(out, "received_bytes", Long.toString(target.length()));
+            putStr(out, "node_id", nodeId);
+            return;
+        }
+
+        long offset = argLong(args, "offset", -1L);
+        boolean isLast = "1".equals(argStr(args, "is_last", "0"));
+        String expectedSha = argStr(args, "expected_sha256", "").toLowerCase();
+        String expectedMd5 = argStr(args, "expected_md5", "").toLowerCase();
+        String checksumAlgoReq = argStr(args, "checksum_algo", "").toLowerCase();
+        boolean createParents = "1".equals(argStr(args, "create_parents", "0"));
+        boolean overwrite = !"0".equals(argStr(args, "overwrite", "1"));
+        byte[] chunk = (byte[]) args.get("chunk");
+        if (chunk == null) chunk = new byte[0];
+
+        if (offset < 0L) {
+            putErr(out, "invalid_range", "offset must be >= 0");
+            return;
+        }
+        if (chunk.length > MAX_CHUNK_BYTES) {
+            putErr(out, "payload_too_large", "chunk exceeds 1 MiB");
+            return;
+        }
+        if (!validateChunkIntegrity(args, chunk, out)) {
+            return;
+        }
+        if (isSym) {
+            putErr(out, "permission_denied", "refusing symlink target file");
+            return;
+        }
+
+        FileOutputStream fos = null;
+        try {
+            if (offset == 0L) {
+                if (target.exists()) {
+                    if (target.isDirectory()) {
+                        putErr(out, "not_a_file", "target is a directory");
+                        return;
+                    }
+                    if (!overwrite) {
+                        putErr(out, "already_exists", "file already exists");
+                        return;
+                    }
+                }
+                File parent = target.getParentFile();
+                if (parent != null && !parent.exists()) {
+                    if (!createParents) {
+                        putErr(out, "path_not_found", "parent directory does not exist");
+                        return;
+                    }
+                    if (!parent.mkdirs() && !parent.isDirectory()) {
+                        putErr(out, "permission_denied", "failed to create parent directory");
+                        return;
+                    }
+                } else if (parent != null && !parent.isDirectory()) {
+                    putErr(out, "not_a_directory", "parent path is not a directory");
+                    return;
+                }
+                fos = new FileOutputStream(target, false);
+                if (chunk.length > 0) fos.write(chunk);
+                fos.flush();
+                fos.close();
+                fos = null;
+            } else {
+                if (!nioExistsNoFollow(target)) {
+                    putErr(out, "invalid_range", "upload session not found");
+                    return;
+                }
+                if (!target.isFile()) {
+                    putErr(out, "io_error", "upload target path is not a regular file");
+                    return;
+                }
+                long curSz = target.length();
+                if (curSz != offset) {
+                    putErr(out, "invalid_range", "expected offset " + curSz + ", got " + offset);
+                    return;
+                }
+                fos = new FileOutputStream(target, true);
+                if (chunk.length > 0) fos.write(chunk);
+                fos.flush();
+                fos.close();
+                fos = null;
+            }
+        } catch (Throwable t) {
+            if (fos != null) { try { fos.close(); } catch (Throwable ignored) {} }
+            putErr(out, "io_error", String.valueOf(t.getMessage()));
+            return;
+        }
+
+        long received = offset + chunk.length;
+        if (!isLast) {
+            putStr(out, "ok", "1");
+            putStr(out, "resolved_path", resolved);
+            putStr(out, "received_bytes", Long.toString(received));
+            putStr(out, "finished", "0");
+            putStr(out, "node_id", nodeId);
+            return;
+        }
+
+        try {
+            String algo = checksumAlgoReq;
+            if (algo.length() == 0) {
+                algo = (expectedMd5.length() > 0 && expectedSha.length() == 0) ? "md5" : "sha256";
+            } else if (!"none".equals(algo) && !"md5".equals(algo) && !"sha256".equals(algo)) {
+                target.delete();
+                putErr(out, "invalid_argument", "unsupported checksum_algo: " + algo);
+                return;
+            }
+            if ("none".equals(algo) && (expectedSha.length() > 0 || expectedMd5.length() > 0)) {
+                algo = (expectedMd5.length() > 0 && expectedSha.length() == 0) ? "md5" : "sha256";
+            }
+
+            String actualSha = "";
+            String actualMd5 = "";
+            if ("sha256".equals(algo)) {
+                actualSha = hashFile(target, "SHA-256");
+                if (expectedSha.length() > 0 && !actualSha.equals(expectedSha)) {
+                    target.delete();
+                    putErr(out, "checksum_mismatch", "expected " + expectedSha + ", got " + actualSha);
+                    return;
+                }
+            } else if ("md5".equals(algo)) {
+                actualMd5 = hashFile(target, "MD5");
+                if (expectedMd5.length() > 0 && !actualMd5.equals(expectedMd5)) {
+                    target.delete();
+                    putErr(out, "checksum_mismatch", "expected " + expectedMd5 + ", got " + actualMd5);
+                    return;
+                }
+            }
+
+            applyUploadMtime(args, target, out);
+            String real = resolveRealOrParent(target.getPath());
+            putStr(out, "ok", "1");
+            putStr(out, "resolved_path", real);
+            putStr(out, "received_bytes", Long.toString(received));
+            putStr(out, "finished", "1");
+            putStr(out, "checksum_algo", algo);
+            putStr(out, "node_id", nodeId);
+            if (actualSha.length() > 0) {
+                putStr(out, "sha256", actualSha);
+                putStr(out, "checksum", actualSha);
+            } else if (actualMd5.length() > 0) {
+                putStr(out, "md5", actualMd5);
+                putStr(out, "checksum", actualMd5);
+            }
+        } catch (Throwable t) {
+            target.delete();
             putErr(out, mapExceptionCode(t), String.valueOf(t.getMessage()));
         }
     }
@@ -1042,6 +1434,7 @@ public final class FsManagerPlugin {
         int chunkSize = Math.max(1, Math.min(MAX_CHUNK_BYTES, argInt(args, "chunk_size", DEFAULT_CHUNK_BYTES)));
         boolean withSha = "1".equals(argStr(args, "with_sha256", "0"));
         boolean withMd5 = "1".equals(argStr(args, "with_md5", "0"));
+        boolean withChunkMd5 = "1".equals(argStr(args, "with_chunk_md5", "0"));
 
         String resolved = resolveRealOrParent(rawPath);
         if (!isWithinAllowedRoots(resolved, allowedRoots)) {
@@ -1098,6 +1491,10 @@ public final class FsManagerPlugin {
             putStr(out, "offset", Long.toString(offset));
             putStr(out, "next_offset", Long.toString(nextOffset));
             putStr(out, "eof", eof ? "1" : "0");
+            putStr(out, "chunk_len", Integer.toString(chunk.length));
+            if (withChunkMd5) {
+                putStr(out, "chunk_md5", md5Bytes(chunk));
+            }
             out.put("chunk", chunk);
             if (eof) {
                 if (withSha) {

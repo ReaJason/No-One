@@ -1,5 +1,9 @@
-import type { UploadConflict } from '@/hooks/useSiteTransfers';
-import type { FileTransferTask, TransferDestination } from '@/types';
+import type { UploadConflict } from '../../hooks/useSiteTransfers.ts';
+import {
+  DEFAULT_TRANSFER_SETTINGS,
+  normalizeTransferSettings,
+} from '../../lib/transferSettings.ts';
+import type { FileTransferSettings, FileTransferTask, TransferDestination } from '../../types.ts';
 
 export type TransferDialogState =
   | { kind: 'none' }
@@ -9,12 +13,16 @@ export type TransferDialogState =
       files: File[];
       rejectedNames: string[];
       overwrite: boolean;
+      overrideEnabled: boolean;
+      overrideSettings: FileTransferSettings;
     }
   | {
       kind: 'download';
       remotePath: string;
       destination: Exclude<TransferDestination, 'remote'>;
       saveAs: string;
+      overrideEnabled: boolean;
+      overrideSettings: FileTransferSettings;
     }
   | { kind: 'delete-task'; task: FileTransferTask }
   | { kind: 'delete-selected' }
@@ -28,12 +36,14 @@ export interface TransferUiState {
 
 export type TransferUiAction =
   | { type: 'TOGGLE_SETTINGS' }
-  | { type: 'OPEN_UPLOAD'; targetDir: string }
+  | { type: 'OPEN_UPLOAD'; targetDir: string; baseSettings?: FileTransferSettings }
   | { type: 'SET_UPLOAD_TARGET_DIR'; value: string }
   | { type: 'MERGE_UPLOAD_FILES'; valid: File[]; rejected: string[] }
   | { type: 'REMOVE_UPLOAD_FILE'; index: number }
   | { type: 'SET_UPLOAD_OVERWRITE'; value: boolean }
-  | { type: 'OPEN_DOWNLOAD'; remotePath: string }
+  | { type: 'SET_DIALOG_OVERRIDE_ENABLED'; value: boolean }
+  | { type: 'PATCH_DIALOG_OVERRIDE_SETTINGS'; patch: Partial<FileTransferSettings> }
+  | { type: 'OPEN_DOWNLOAD'; remotePath: string; baseSettings?: FileTransferSettings }
   | { type: 'SET_DOWNLOAD_REMOTE_PATH'; value: string }
   | { type: 'SET_DOWNLOAD_DESTINATION'; value: Exclude<TransferDestination, 'remote'> }
   | { type: 'SET_DOWNLOAD_SAVE_AS'; value: string }
@@ -56,7 +66,8 @@ export function transferUiReducer(
     case 'TOGGLE_SETTINGS':
       return { ...state, settingsExpanded: !state.settingsExpanded };
 
-    case 'OPEN_UPLOAD':
+    case 'OPEN_UPLOAD': {
+      const base = normalizeTransferSettings(action.baseSettings ?? DEFAULT_TRANSFER_SETTINGS);
       return {
         ...state,
         dialog: {
@@ -64,9 +75,12 @@ export function transferUiReducer(
           targetDir: action.targetDir,
           files: [],
           rejectedNames: [],
-          overwrite: false,
+          overwrite: base.conflictPolicy === 'overwrite',
+          overrideEnabled: false,
+          overrideSettings: base,
         },
       };
+    }
 
     case 'SET_UPLOAD_TARGET_DIR':
       if (state.dialog.kind !== 'upload') return state;
@@ -107,7 +121,25 @@ export function transferUiReducer(
       if (state.dialog.kind !== 'upload') return state;
       return { ...state, dialog: { ...state.dialog, overwrite: action.value } };
 
-    case 'OPEN_DOWNLOAD':
+    case 'SET_DIALOG_OVERRIDE_ENABLED':
+      if (state.dialog.kind !== 'upload' && state.dialog.kind !== 'download') return state;
+      return { ...state, dialog: { ...state.dialog, overrideEnabled: action.value } };
+
+    case 'PATCH_DIALOG_OVERRIDE_SETTINGS':
+      if (state.dialog.kind !== 'upload' && state.dialog.kind !== 'download') return state;
+      return {
+        ...state,
+        dialog: {
+          ...state.dialog,
+          overrideSettings: normalizeTransferSettings({
+            ...state.dialog.overrideSettings,
+            ...action.patch,
+          }),
+        },
+      };
+
+    case 'OPEN_DOWNLOAD': {
+      const base = normalizeTransferSettings(action.baseSettings ?? DEFAULT_TRANSFER_SETTINGS);
       return {
         ...state,
         dialog: {
@@ -115,8 +147,11 @@ export function transferUiReducer(
           remotePath: action.remotePath,
           destination: 'workspace',
           saveAs: '',
+          overrideEnabled: false,
+          overrideSettings: base,
         },
       };
+    }
 
     case 'SET_DOWNLOAD_REMOTE_PATH':
       if (state.dialog.kind !== 'download') return state;

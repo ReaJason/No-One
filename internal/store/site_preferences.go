@@ -13,20 +13,58 @@ import (
 	"time"
 
 	"noone/internal/cmdexec"
+	"noone/internal/fsmanager"
 )
 
 type SiteDiagnosticsPreferences struct {
 	ActiveTab *string `json:"active_tab,omitempty"`
 }
 
+type SiteTransferPreferences struct {
+	Enabled                    *bool   `json:"enabled,omitempty"`
+	ChunkSizeKiB               *int    `json:"chunk_size_kib,omitempty"`
+	RandomChunkSize            *bool   `json:"random_chunk_size,omitempty"`
+	MinChunkSizeKiB            *int    `json:"min_chunk_size_kib,omitempty"`
+	MaxChunkSizeKiB            *int    `json:"max_chunk_size_kib,omitempty"`
+	DelayEnabled               *bool   `json:"delay_enabled,omitempty"`
+	MinDelayMS                 *int    `json:"min_delay_ms,omitempty"`
+	MaxDelayMS                 *int    `json:"max_delay_ms,omitempty"`
+	TransportMode              *string `json:"transport_mode,omitempty"`
+	MaxRateKiBps               *int    `json:"max_rate_kibps,omitempty"`
+	MaxConcurrentTransfers     *int    `json:"max_concurrent_transfers,omitempty"`
+	ChecksumAlgorithm          *string `json:"checksum_algorithm,omitempty"`
+	VerifyPerChunk             *bool   `json:"verify_per_chunk,omitempty"`
+	SeparateHashThresholdMiB   *int    `json:"separate_hash_threshold_mib,omitempty"`
+	ChunkMaxRetries            *int    `json:"chunk_max_retries,omitempty"`
+	ChunkTimeoutSec            *int    `json:"chunk_timeout_sec,omitempty"`
+	RetryBackoffBaseMS         *int    `json:"retry_backoff_base_ms,omitempty"`
+	RetryBackoffMaxMS          *int    `json:"retry_backoff_max_ms,omitempty"`
+	RetryBackoffJitter         *bool   `json:"retry_backoff_jitter,omitempty"`
+	AdaptiveChunkDowngrade     *bool   `json:"adaptive_chunk_downgrade,omitempty"`
+	PinUploadEndpoint          *bool   `json:"pin_upload_endpoint,omitempty"`
+	NodeAffinityRetries        *int    `json:"node_affinity_retries,omitempty"`
+	RemoteStagingMode          *string `json:"remote_staging_mode,omitempty"`
+	RemoteTempDir              *string `json:"remote_temp_dir,omitempty"`
+	DirectTransferThresholdKiB *int    `json:"direct_transfer_threshold_kib,omitempty"`
+	ConflictPolicy             *string `json:"conflict_policy,omitempty"`
+	PersistPartOnRestart       *bool   `json:"persist_part_on_restart,omitempty"`
+	PreserveMtime              *bool   `json:"preserve_mtime,omitempty"`
+}
+
+const (
+	SiteTransferMinConcurrency = 1
+	SiteTransferMaxConcurrency = 8
+)
+
 type SiteFilesPreferences struct {
-	TreeOpen        *bool   `json:"tree_open,omitempty"`
-	SortBy          *string `json:"sort_by,omitempty"`
-	Order           *string `json:"order,omitempty"`
-	PageSize        *int    `json:"page_size,omitempty"`
-	ReadMode        *string `json:"read_mode,omitempty"`
-	BytesChunkLimit *int    `json:"bytes_chunk_limit,omitempty"`
-	LinesChunkLimit *int    `json:"lines_chunk_limit,omitempty"`
+	TreeOpen        *bool                    `json:"tree_open,omitempty"`
+	SortBy          *string                  `json:"sort_by,omitempty"`
+	Order           *string                  `json:"order,omitempty"`
+	PageSize        *int                     `json:"page_size,omitempty"`
+	ReadMode        *string                  `json:"read_mode,omitempty"`
+	BytesChunkLimit *int                     `json:"bytes_chunk_limit,omitempty"`
+	LinesChunkLimit *int                     `json:"lines_chunk_limit,omitempty"`
+	Transfer        *SiteTransferPreferences `json:"transfer,omitempty"`
 }
 
 type SiteTerminalPreferences struct {
@@ -242,6 +280,129 @@ func validateFilesPreferences(p *SiteFilesPreferences) error {
 			return err
 		}
 	}
+	if p.Transfer != nil {
+		if err := validateTransferPreferences(p.Transfer); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateTransferPreferences(p *SiteTransferPreferences) error {
+	if p.ChunkSizeKiB != nil {
+		if err := validateIntRange("files.transfer.chunk_size_kib", *p.ChunkSizeKiB, fsmanager.MinChunkSize/1024, fsmanager.MaxChunkSize/1024); err != nil {
+			return err
+		}
+	}
+	if p.MinChunkSizeKiB != nil {
+		if err := validateIntRange("files.transfer.min_chunk_size_kib", *p.MinChunkSizeKiB, fsmanager.MinChunkSize/1024, fsmanager.MaxChunkSize/1024); err != nil {
+			return err
+		}
+	}
+	if p.MaxChunkSizeKiB != nil {
+		if err := validateIntRange("files.transfer.max_chunk_size_kib", *p.MaxChunkSizeKiB, fsmanager.MinChunkSize/1024, fsmanager.MaxChunkSize/1024); err != nil {
+			return err
+		}
+	}
+	if p.MinChunkSizeKiB != nil && p.MaxChunkSizeKiB != nil && *p.MinChunkSizeKiB > *p.MaxChunkSizeKiB {
+		return fmt.Errorf("files.transfer.min_chunk_size_kib must not exceed max_chunk_size_kib")
+	}
+	if p.MinDelayMS != nil {
+		if err := validateIntRange("files.transfer.min_delay_ms", *p.MinDelayMS, 0, fsmanager.MaxDelayMS); err != nil {
+			return err
+		}
+	}
+	if p.MaxDelayMS != nil {
+		if err := validateIntRange("files.transfer.max_delay_ms", *p.MaxDelayMS, 0, fsmanager.MaxDelayMS); err != nil {
+			return err
+		}
+	}
+	if p.MinDelayMS != nil && p.MaxDelayMS != nil && *p.MinDelayMS > *p.MaxDelayMS {
+		return fmt.Errorf("files.transfer.min_delay_ms must not exceed max_delay_ms")
+	}
+	if p.TransportMode != nil {
+		if err := validateEnum("files.transfer.transport_mode", *p.TransportMode, string(fsmanager.TransportModeAutoStream), string(fsmanager.TransportModeForceUnary)); err != nil {
+			return err
+		}
+	}
+	if p.MaxRateKiBps != nil {
+		if err := validateIntRange("files.transfer.max_rate_kibps", *p.MaxRateKiBps, 0, fsmanager.MaxRateKiBpsLimit); err != nil {
+			return err
+		}
+	}
+	if p.MaxConcurrentTransfers != nil {
+		if err := validateIntRange("files.transfer.max_concurrent_transfers", *p.MaxConcurrentTransfers, SiteTransferMinConcurrency, SiteTransferMaxConcurrency); err != nil {
+			return err
+		}
+	}
+	if p.ChecksumAlgorithm != nil {
+		if err := validateEnum("files.transfer.checksum_algorithm", *p.ChecksumAlgorithm, string(fsmanager.ChecksumSHA256), string(fsmanager.ChecksumMD5), string(fsmanager.ChecksumNone)); err != nil {
+			return err
+		}
+	}
+	if p.SeparateHashThresholdMiB != nil {
+		if err := validateIntRange("files.transfer.separate_hash_threshold_mib", *p.SeparateHashThresholdMiB, fsmanager.MinSeparateHashMiB, fsmanager.MaxSeparateHashMiB); err != nil {
+			return err
+		}
+	}
+	if p.ChunkMaxRetries != nil {
+		if err := validateIntRange("files.transfer.chunk_max_retries", *p.ChunkMaxRetries, fsmanager.MinChunkMaxRetries, fsmanager.MaxChunkMaxRetries); err != nil {
+			return err
+		}
+	}
+	if p.ChunkTimeoutSec != nil {
+		if err := validateIntRange("files.transfer.chunk_timeout_sec", *p.ChunkTimeoutSec, fsmanager.MinChunkTimeoutMS/1000, fsmanager.MaxChunkTimeoutMS/1000); err != nil {
+			return err
+		}
+	}
+	if p.RetryBackoffBaseMS != nil {
+		if err := validateIntRange("files.transfer.retry_backoff_base_ms", *p.RetryBackoffBaseMS, fsmanager.MinRetryBackoffBaseMS, fsmanager.MaxRetryBackoffBaseMS); err != nil {
+			return err
+		}
+	}
+	if p.RetryBackoffMaxMS != nil {
+		if err := validateIntRange("files.transfer.retry_backoff_max_ms", *p.RetryBackoffMaxMS, fsmanager.MinRetryBackoffMaxMS, fsmanager.MaxRetryBackoffMaxMS); err != nil {
+			return err
+		}
+	}
+	if p.RetryBackoffBaseMS != nil && p.RetryBackoffMaxMS != nil && *p.RetryBackoffBaseMS > *p.RetryBackoffMaxMS {
+		return fmt.Errorf("files.transfer.retry_backoff_base_ms must not exceed retry_backoff_max_ms")
+	}
+	if p.NodeAffinityRetries != nil {
+		if err := validateIntRange("files.transfer.node_affinity_retries", *p.NodeAffinityRetries, 0, fsmanager.MaxNodeAffinityRetry); err != nil {
+			return err
+		}
+	}
+	if p.RemoteStagingMode != nil {
+		if err := validateEnum("files.transfer.remote_staging_mode", *p.RemoteStagingMode,
+			string(fsmanager.StagingSystemTmp), string(fsmanager.StagingTargetDir), string(fsmanager.StagingCustomDir), string(fsmanager.StagingInPlace)); err != nil {
+			return err
+		}
+	}
+	if p.RemoteTempDir != nil {
+		dir := strings.TrimSpace(*p.RemoteTempDir)
+		if len(dir) > 4096 {
+			return fmt.Errorf("files.transfer.remote_temp_dir exceeds maximum length")
+		}
+		for _, r := range dir {
+			if r < 0x20 || r == 0x7f {
+				return fmt.Errorf("files.transfer.remote_temp_dir must not contain control characters")
+			}
+		}
+		if dir != "" && fsmanager.HasTraversalSegment(dir) {
+			return fmt.Errorf("files.transfer.remote_temp_dir must not contain path traversal segments (..)")
+		}
+	}
+	if p.DirectTransferThresholdKiB != nil {
+		if err := validateIntRange("files.transfer.direct_transfer_threshold_kib", *p.DirectTransferThresholdKiB, 0, fsmanager.MaxWriteBytes/1024); err != nil {
+			return err
+		}
+	}
+	if p.ConflictPolicy != nil {
+		if err := validateEnum("files.transfer.conflict_policy", *p.ConflictPolicy, "ask", "overwrite", "skip", "rename"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -427,6 +588,93 @@ func validateDatabasePreferences(p *SiteDatabasePreferences) error {
 	return nil
 }
 
+func mergeSiteTransferPreferences(dst, src *SiteTransferPreferences) {
+	if src.Enabled != nil {
+		dst.Enabled = cloneBoolPtr(src.Enabled)
+	}
+	if src.ChunkSizeKiB != nil {
+		dst.ChunkSizeKiB = cloneIntPtr(src.ChunkSizeKiB)
+	}
+	if src.RandomChunkSize != nil {
+		dst.RandomChunkSize = cloneBoolPtr(src.RandomChunkSize)
+	}
+	if src.MinChunkSizeKiB != nil {
+		dst.MinChunkSizeKiB = cloneIntPtr(src.MinChunkSizeKiB)
+	}
+	if src.MaxChunkSizeKiB != nil {
+		dst.MaxChunkSizeKiB = cloneIntPtr(src.MaxChunkSizeKiB)
+	}
+	if src.DelayEnabled != nil {
+		dst.DelayEnabled = cloneBoolPtr(src.DelayEnabled)
+	}
+	if src.MinDelayMS != nil {
+		dst.MinDelayMS = cloneIntPtr(src.MinDelayMS)
+	}
+	if src.MaxDelayMS != nil {
+		dst.MaxDelayMS = cloneIntPtr(src.MaxDelayMS)
+	}
+	if src.TransportMode != nil {
+		dst.TransportMode = cloneStringPtr(src.TransportMode)
+	}
+	if src.MaxRateKiBps != nil {
+		dst.MaxRateKiBps = cloneIntPtr(src.MaxRateKiBps)
+	}
+	if src.MaxConcurrentTransfers != nil {
+		dst.MaxConcurrentTransfers = cloneIntPtr(src.MaxConcurrentTransfers)
+	}
+	if src.ChecksumAlgorithm != nil {
+		dst.ChecksumAlgorithm = cloneStringPtr(src.ChecksumAlgorithm)
+	}
+	if src.VerifyPerChunk != nil {
+		dst.VerifyPerChunk = cloneBoolPtr(src.VerifyPerChunk)
+	}
+	if src.SeparateHashThresholdMiB != nil {
+		dst.SeparateHashThresholdMiB = cloneIntPtr(src.SeparateHashThresholdMiB)
+	}
+	if src.ChunkMaxRetries != nil {
+		dst.ChunkMaxRetries = cloneIntPtr(src.ChunkMaxRetries)
+	}
+	if src.ChunkTimeoutSec != nil {
+		dst.ChunkTimeoutSec = cloneIntPtr(src.ChunkTimeoutSec)
+	}
+	if src.RetryBackoffBaseMS != nil {
+		dst.RetryBackoffBaseMS = cloneIntPtr(src.RetryBackoffBaseMS)
+	}
+	if src.RetryBackoffMaxMS != nil {
+		dst.RetryBackoffMaxMS = cloneIntPtr(src.RetryBackoffMaxMS)
+	}
+	if src.RetryBackoffJitter != nil {
+		dst.RetryBackoffJitter = cloneBoolPtr(src.RetryBackoffJitter)
+	}
+	if src.AdaptiveChunkDowngrade != nil {
+		dst.AdaptiveChunkDowngrade = cloneBoolPtr(src.AdaptiveChunkDowngrade)
+	}
+	if src.PinUploadEndpoint != nil {
+		dst.PinUploadEndpoint = cloneBoolPtr(src.PinUploadEndpoint)
+	}
+	if src.NodeAffinityRetries != nil {
+		dst.NodeAffinityRetries = cloneIntPtr(src.NodeAffinityRetries)
+	}
+	if src.RemoteStagingMode != nil {
+		dst.RemoteStagingMode = cloneStringPtr(src.RemoteStagingMode)
+	}
+	if src.RemoteTempDir != nil {
+		dst.RemoteTempDir = cloneStringPtr(src.RemoteTempDir)
+	}
+	if src.DirectTransferThresholdKiB != nil {
+		dst.DirectTransferThresholdKiB = cloneIntPtr(src.DirectTransferThresholdKiB)
+	}
+	if src.ConflictPolicy != nil {
+		dst.ConflictPolicy = cloneStringPtr(src.ConflictPolicy)
+	}
+	if src.PersistPartOnRestart != nil {
+		dst.PersistPartOnRestart = cloneBoolPtr(src.PersistPartOnRestart)
+	}
+	if src.PreserveMtime != nil {
+		dst.PreserveMtime = cloneBoolPtr(src.PreserveMtime)
+	}
+}
+
 func cloneStringPtr(v *string) *string {
 	if v == nil {
 		return nil
@@ -490,6 +738,12 @@ func mergeSiteWorkspacePreferencesPayload(dst *siteWorkspacePreferencesPayload, 
 		}
 		if patch.Files.LinesChunkLimit != nil {
 			dst.Files.LinesChunkLimit = cloneIntPtr(patch.Files.LinesChunkLimit)
+		}
+		if patch.Files.Transfer != nil {
+			if dst.Files.Transfer == nil {
+				dst.Files.Transfer = &SiteTransferPreferences{}
+			}
+			mergeSiteTransferPreferences(dst.Files.Transfer, patch.Files.Transfer)
 		}
 	}
 	if patch.Terminal != nil {
@@ -704,6 +958,52 @@ func (s *Store) GetSiteWorkspacePreferences(ctx context.Context, siteID string) 
 	}, nil
 }
 
+// ListAllSiteTransferConcurrency loads per-site max_concurrent_transfers for
+// every site whose site-level transfer profile is enabled.
+func (s *Store) ListAllSiteTransferConcurrency(ctx context.Context) (map[string]int, error) {
+	rows, err := s.reader().QueryContext(
+		ctx,
+		`SELECT site_id, preferences_json FROM site_workspace_preferences`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	result := make(map[string]int)
+	for rows.Next() {
+		var siteID, rawJSON string
+		if err := rows.Scan(&siteID, &rawJSON); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(rawJSON) == "" {
+			continue
+		}
+		var payload struct {
+			Files *struct {
+				Transfer *SiteTransferPreferences `json:"transfer,omitempty"`
+			} `json:"files,omitempty"`
+		}
+		if err := json.Unmarshal([]byte(rawJSON), &payload); err != nil {
+			continue
+		}
+		if payload.Files == nil || payload.Files.Transfer == nil {
+			continue
+		}
+		tr := payload.Files.Transfer
+		if tr.Enabled != nil && !*tr.Enabled {
+			continue
+		}
+		if tr.MaxConcurrentTransfers != nil && *tr.MaxConcurrentTransfers >= SiteTransferMinConcurrency && *tr.MaxConcurrentTransfers <= SiteTransferMaxConcurrency {
+			result[siteID] = *tr.MaxConcurrentTransfers
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 // ListAllSiteConnectionPreferences loads the connection preferences block for
 // every site in a single query. Rows with missing, empty, or malformed
 // preferences_json are skipped so callers fall back to an empty
@@ -781,6 +1081,11 @@ func (s *Store) PatchSiteWorkspacePreferences(
 	}
 
 	mergeSiteWorkspacePreferencesPayload(&payload, patch)
+	if payload.Files != nil && payload.Files.Transfer != nil {
+		if err := validateTransferPreferences(payload.Files.Transfer); err != nil {
+			return nil, err
+		}
+	}
 	if payload.Database != nil && len(payload.Database.ConnectionContexts) > maxDatabaseConnectionContexts {
 		return nil, fmt.Errorf("database.connection_contexts exceeds maximum entries (%d)", maxDatabaseConnectionContexts)
 	}

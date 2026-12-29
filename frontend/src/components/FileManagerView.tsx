@@ -38,6 +38,8 @@ const FileManagerTransferSettingsDialog: React.FC<{
   activeCarrier?: TrafficCarrierType;
 }> = ({ transfers, open, onOpenChange, activeCarrier }) => {
   const settings = useSiteTransferSelector(transfers, (state) => state.settings);
+  const siteScopeEnabled = useSiteTransferSelector(transfers, (state) => state.siteOverrideEnabled);
+  const payloadSplitBytes = useSiteTransferSelector(transfers, (state) => state.payloadSplitBytes);
   return (
     <TransferSettingsDialog
       open={open}
@@ -46,6 +48,9 @@ const FileManagerTransferSettingsDialog: React.FC<{
       onChange={transfers.updateSettings}
       onReset={transfers.resetSettings}
       activeCarrier={activeCarrier}
+      siteScopeEnabled={siteScopeEnabled}
+      onToggleSiteScope={transfers.setSiteOverrideEnabled}
+      payloadSplitBytes={payloadSplitBytes}
     />
   );
 };

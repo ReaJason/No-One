@@ -2,15 +2,24 @@ import React from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { AlertCircleIcon, Copy01Icon } from '@hugeicons/core-free-icons';
 
+import { fmtSize } from '@/components/file-manager/pathUtils';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { PropertyItem, PropertyList } from '@/components/ui/property-list';
-import { TableCell, TableRow } from '@/components/ui/table';
+import { ScrollArea } from '@/components/ui/scroll-area';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { pushToast } from '@/components/ui/toast';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
 import { formatLocalDateTime } from '@/lib/time';
-import { formatChunkSize, formatTransferDuration } from '@/lib/transferSettings';
-import { fmtSize } from '@/components/file-manager/pathUtils';
+import { formatChunkRange, formatChunkSize, formatTransferDuration } from '@/lib/transferSettings';
 import type { FileTransferTask } from '@/types';
 
 interface Props {
@@ -24,6 +33,46 @@ export const TransferTaskDetailRow: React.FC<Props> = ({ task, colSpan, algoLabe
   const remoteTarget = task.resolved_remote_path || task.remote_path;
   const duration = formatTransferDuration(task.started_at, task.finished_at);
   const fullDigest = task.checksum || task.sha256 || task.md5 || '';
+  const chunkEvents = task.chunk_events ?? [];
+
+  const chunkLabel =
+    task.random_chunk_size && task.min_chunk_size && task.max_chunk_size
+      ? formatChunkRange(task.min_chunk_size, task.max_chunk_size)
+      : formatChunkSize(task.chunk_size);
+
+  const policyTags: string[] = [];
+  if (task.transport_mode === 'force_unary') {
+    policyTags.push(t('xfer.transport_force_unary'));
+  }
+  if (task.delay_enabled && (task.max_delay_ms || 0) > 0) {
+    policyTags.push(`${task.min_delay_ms || 0}~${task.max_delay_ms || 0}ms`);
+  }
+  if ((task.max_rate_kibps || 0) > 0) {
+    policyTags.push(`${task.max_rate_kibps} KiB/s`);
+  }
+  if (task.verify_per_chunk) {
+    policyTags.push(t('xfer.badge_per_chunk_md5'));
+  }
+  if (task.remote_staging_mode && task.remote_staging_mode !== 'system_tmp') {
+    policyTags.push(task.remote_staging_mode);
+  }
+  if (task.conflict_policy && task.conflict_policy !== 'ask') {
+    policyTags.push(`${t('xfer.conflict_policy_short')}: ${task.conflict_policy}`);
+  }
+  if (task.preserve_mtime) {
+    policyTags.push(t('xfer.badge_preserve_mtime'));
+  }
+  if (task.persist_part_on_restart) {
+    policyTags.push(t('xfer.badge_persist_restart'));
+  }
+  if ((task.effective_split_cap_bytes || 0) > 0) {
+    policyTags.push(
+      t('xfer.badge_split_cap', { cap: formatChunkSize(task.effective_split_cap_bytes || 0) })
+    );
+  }
+  if ((task.node_affinity_mismatches || 0) > 0) {
+    policyTags.push(t('xfer.badge_node_mismatches', { count: task.node_affinity_mismatches || 0 }));
+  }
 
   return (
     <TableRow className="bg-muted/20 hover:bg-muted/20" data-testid={`xfer-detail-${task.id}`}>
@@ -130,7 +179,7 @@ export const TransferTaskDetailRow: React.FC<Props> = ({ task, colSpan, algoLabe
                 valueClassName="font-mono text-2xs tabular-nums"
               >
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span>{formatChunkSize(task.chunk_size)}</span>
+                  <span>{chunkLabel}</span>
                   <span aria-hidden="true" className="text-border">
                     ·
                   </span>
@@ -162,6 +211,18 @@ export const TransferTaskDetailRow: React.FC<Props> = ({ task, colSpan, algoLabe
                 </div>
               </PropertyItem>
             </PropertyList>
+            {policyTags.length > 0 && (
+              <div
+                className="flex flex-wrap items-center gap-1"
+                data-testid={`xfer-policy-tags-${task.id}`}
+              >
+                {policyTags.map((tag) => (
+                  <Badge key={tag} variant="outline" className="h-5 px-2 font-mono text-2xs">
+                    {tag}
+                  </Badge>
+                ))}
+              </div>
+            )}
           </div>
 
           {fullDigest && (
@@ -187,6 +248,70 @@ export const TransferTaskDetailRow: React.FC<Props> = ({ task, colSpan, algoLabe
                   <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
                 </Button>
               </div>
+            </div>
+          )}
+
+          {chunkEvents.length > 0 && (
+            <div className="flex flex-col gap-2 md:col-span-2">
+              <div className="text-2xs font-medium text-muted-foreground">
+                {t('xfer.detail_chunk_telemetry', { count: chunkEvents.length })}
+              </div>
+              <ScrollArea
+                className="max-h-48 rounded-md border bg-background"
+                viewportClassName="pb-4"
+              >
+                <Table
+                  data-testid={`xfer-chunks-table-${task.id}`}
+                  className="w-full"
+                  containerClassName="overflow-visible"
+                >
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead className="w-12">#</TableHead>
+                      <TableHead>{t('xfer.chunk_col_offset')}</TableHead>
+                      <TableHead align="end">{t('xfer.chunk_col_size')}</TableHead>
+                      <TableHead align="end">{t('xfer.chunk_col_delay')}</TableHead>
+                      <TableHead align="end">{t('xfer.chunk_col_duration')}</TableHead>
+                      <TableHead>{t('xfer.chunk_col_status')}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {chunkEvents.map((ev, idx) => (
+                      <TableRow key={`${ev.index}-${ev.offset}-${idx}`}>
+                        <TableCell className="font-mono text-2xs tabular-nums">
+                          {ev.index}
+                        </TableCell>
+                        <TableCell className="font-mono text-2xs tabular-nums">
+                          {fmtSize(ev.offset, false)}
+                        </TableCell>
+                        <TableCell align="end" className="font-mono text-2xs tabular-nums">
+                          {formatChunkSize(ev.size)}
+                        </TableCell>
+                        <TableCell align="end" className="font-mono text-2xs tabular-nums">
+                          {ev.delay_ms ? `${ev.delay_ms}ms` : '—'}
+                        </TableCell>
+                        <TableCell align="end" className="font-mono text-2xs tabular-nums">
+                          {ev.duration_ms !== undefined ? `${ev.duration_ms}ms` : '—'}
+                        </TableCell>
+                        <TableCell className="font-mono text-2xs">
+                          <Badge
+                            variant={
+                              ev.status === 'ok'
+                                ? 'outline'
+                                : ev.status === 'failed'
+                                  ? 'destructive'
+                                  : 'secondary'
+                            }
+                            className="h-5 px-2 font-mono text-2xs"
+                          >
+                            {ev.status}
+                          </Badge>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </ScrollArea>
             </div>
           )}
 

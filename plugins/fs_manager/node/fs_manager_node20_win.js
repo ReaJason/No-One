@@ -66,6 +66,14 @@ function isSymlinkPath(targetPath) {
   try { return fs.lstatSync(targetPath).isSymbolicLink(); } catch (_) { return false; }
 }
 
+function computeNodeId() {
+  return crypto.createHash('md5').update((os.hostname() || '') + '|' + os.tmpdir(), 'utf8').digest('hex').slice(0, 16);
+}
+
+function hasParentTraversal(rawPath) {
+  return String(rawPath || '').split(/[\\/]+/).includes('..');
+}
+
 function isDanglingSymlink(rawPath) {
   const abs = path.resolve(rawPath || process.cwd());
   try {
@@ -464,21 +472,103 @@ function handleWrite(args, allowedRoots) {
 function handleUpload(args, allowedRoots) {
   const rawPath = argStr(args, 'path', '');
   const uploadId = argStr(args, 'upload_id', '');
+  const abortUpload = argStr(args, 'abort', '0') === '1';
+  const probeUpload = argStr(args, 'probe', '0') === '1';
+  const stagingMode = argStr(args, 'staging_mode', 'system_tmp') || 'system_tmp';
+  const rawStagingDir = argStr(args, 'staging_dir', '');
   if (!RE_UPLOAD_ID.test(uploadId)) return errOut('invalid_argument', 'invalid upload_id');
-  const tmpPath = path.join(os.tmpdir(), '.upl-' + uploadId + '.part');
-  if (argStr(args, 'abort', '0') === '1') {
-    if (!isSymlinkPath(tmpPath)) safeUnlink(tmpPath);
-    return { ok: '1', aborted: '1' };
+
+  const nodeId = computeNodeId();
+  const expectedNodeId = argStr(args, 'expected_node_id', '');
+  if (expectedNodeId && expectedNodeId.toLowerCase() !== nodeId) {
+    return errOut('node_mismatch', 'upload routed to different backend node: expected ' + expectedNodeId + ', got ' + nodeId);
   }
-  if (argStr(args, 'probe', '0') === '1') {
+  if (
+    stagingMode !== 'system_tmp' &&
+    stagingMode !== 'target_dir' &&
+    stagingMode !== 'custom_dir' &&
+    stagingMode !== 'in_place'
+  ) {
+    return errOut('invalid_argument', 'unsupported staging_mode: ' + stagingMode);
+  }
+
+  let resolved = '';
+  let parentDir = '';
+  let resolvedStagingDir = '';
+  let tmpPath = '';
+
+  if (stagingMode === 'system_tmp') {
+    tmpPath = path.join(os.tmpdir(), '.upl-' + uploadId + '.part');
+  } else if (stagingMode === 'target_dir') {
+    if (!rawPath) return errOut('invalid_argument', 'path is required');
+    if (isDanglingSymlink(rawPath)) return errOut('permission_denied', 'refusing to upload through unresolved symlink');
+    resolved = resolveRealOrParent(rawPath);
+    if (!isWithinAllowedRoots(resolved, allowedRoots)) return errOut('permission_denied', 'path outside allowed_roots');
+    parentDir = path.dirname(resolved);
+    tmpPath = path.join(parentDir, '.upl-' + uploadId + '.part');
+  } else if (stagingMode === 'custom_dir') {
+    if (!rawStagingDir) return errOut('invalid_argument', 'staging_dir is required');
+    if (hasParentTraversal(rawStagingDir)) return errOut('invalid_argument', 'staging_dir must not contain traversal segments');
+    if (isDanglingSymlink(rawStagingDir)) return errOut('permission_denied', 'refusing unresolved symlink');
+    resolvedStagingDir = resolveRealOrParent(rawStagingDir);
+    if (!isWithinAllowedRoots(resolvedStagingDir, allowedRoots)) return errOut('permission_denied', 'staging_dir outside allowed_roots');
+    tmpPath = path.join(resolvedStagingDir, '.upl-' + uploadId + '.part');
+  } else if (stagingMode === 'in_place') {
+    if (!rawPath) return errOut('invalid_argument', 'path is required');
+    if (isDanglingSymlink(rawPath)) return errOut('permission_denied', 'refusing to upload through unresolved symlink');
+    resolved = resolveRealOrParent(rawPath);
+    if (!isWithinAllowedRoots(resolved, allowedRoots)) return errOut('permission_denied', 'path outside allowed_roots');
+    parentDir = path.dirname(resolved);
+    tmpPath = resolved;
+  }
+
+  if (abortUpload) {
+    if (stagingMode === 'in_place') {
+      if (argStr(args, 'abort_unlink', '0') === '1' && !isSymlinkPath(path.resolve(rawPath)) && !isSymlinkPath(resolved)) {
+        try {
+          const st = fs.lstatSync(resolved);
+          if (!st.isSymbolicLink() && st.isFile()) safeUnlink(resolved);
+        } catch (_) {}
+      }
+      return { ok: '1', aborted: '1', node_id: nodeId };
+    }
+    if (stagingMode === 'target_dir' && !fs.existsSync(parentDir)) return { ok: '1', aborted: '1', node_id: nodeId };
+    if (stagingMode === 'custom_dir' && !fs.existsSync(resolvedStagingDir)) return { ok: '1', aborted: '1', node_id: nodeId };
+    if (!isSymlinkPath(tmpPath)) safeUnlink(tmpPath);
+    return { ok: '1', aborted: '1', node_id: nodeId };
+  }
+
+  if (probeUpload) {
+    if (stagingMode === 'in_place') {
+      if (isSymlinkPath(path.resolve(rawPath)) || isSymlinkPath(resolved)) return errOut('permission_denied', 'refusing symlink upload target');
+      try {
+        const st = fs.lstatSync(resolved);
+        if (st.isSymbolicLink()) return errOut('permission_denied', 'refusing symlink upload target');
+        if (!st.isFile()) return errOut('io_error', 'upload target path is not a regular file');
+        return { ok: '1', exists: '1', received_bytes: String(st.size), node_id: nodeId };
+      } catch (e) {
+        if (e && e.code === 'ENOENT') return { ok: '1', exists: '0', received_bytes: '0', node_id: nodeId };
+        return mapFsErr(e);
+      }
+    }
+    if (stagingMode === 'target_dir' && !fs.existsSync(parentDir)) return { ok: '1', exists: '0', received_bytes: '0', node_id: nodeId };
+    if (stagingMode === 'custom_dir') {
+      if (!fs.existsSync(resolvedStagingDir)) return { ok: '1', exists: '0', received_bytes: '0', node_id: nodeId };
+      try {
+        if (!fs.statSync(resolvedStagingDir).isDirectory()) return errOut('not_a_directory', 'staging_dir is not a directory');
+      } catch (e) {
+        if (e && e.code === 'ENOENT') return { ok: '1', exists: '0', received_bytes: '0', node_id: nodeId };
+        return mapFsErr(e);
+      }
+    }
     if (isSymlinkPath(tmpPath)) return errOut('permission_denied', 'refusing symlink temp file');
     try {
       const st = fs.lstatSync(tmpPath);
       if (st.isSymbolicLink()) return errOut('permission_denied', 'refusing symlink temp file');
       if (!st.isFile()) return errOut('io_error', 'upload temp path is not a regular file');
-      return { ok: '1', exists: '1', received_bytes: String(st.size) };
+      return { ok: '1', exists: '1', received_bytes: String(st.size), node_id: nodeId };
     } catch (e) {
-      if (e && e.code === 'ENOENT') return { ok: '1', exists: '0', received_bytes: '0' };
+      if (e && e.code === 'ENOENT') return { ok: '1', exists: '0', received_bytes: '0', node_id: nodeId };
       return mapFsErr(e);
     }
   }
@@ -493,93 +583,148 @@ function handleUpload(args, allowedRoots) {
   const chunk = (args && Buffer.isBuffer(args.chunk)) ? args.chunk : Buffer.alloc(0);
 
   if (!rawPath) return errOut('invalid_argument', 'path is required');
-  if (isDanglingSymlink(rawPath)) return errOut('permission_denied', 'refusing to upload through unresolved symlink');
+  if (!resolved) {
+    if (isDanglingSymlink(rawPath)) return errOut('permission_denied', 'refusing to upload through unresolved symlink');
+    resolved = resolveRealOrParent(rawPath);
+    if (!isWithinAllowedRoots(resolved, allowedRoots)) return errOut('permission_denied', 'path outside allowed_roots');
+    parentDir = path.dirname(resolved);
+  }
   if (offset < 0) return errOut('invalid_range', 'offset must be >= 0');
   if (chunk.length > MAX_CHUNK_BYTES) return errOut('payload_too_large', 'chunk exceeds 1 MiB');
 
-  const resolved = resolveRealOrParent(rawPath);
-  if (!isWithinAllowedRoots(resolved, allowedRoots)) return errOut('permission_denied', 'path outside allowed_roots');
-  if (isSymlinkPath(tmpPath)) return errOut('permission_denied', 'refusing symlink temp file');
+  const chunkLenRaw = argStr(args, 'chunk_len', '');
+  if (chunkLenRaw !== '') {
+    if (!/^-?[0-9]+$/.test(chunkLenRaw)) return errOut('chunk_corrupted', 'invalid chunk_len: ' + chunkLenRaw);
+    const expectedChunkLen = Number(chunkLenRaw);
+    if (!Number.isFinite(expectedChunkLen) || expectedChunkLen < 0 || expectedChunkLen !== chunk.length) {
+      return errOut('chunk_corrupted', `chunk length mismatch: expected ${expectedChunkLen}, got ${chunk.length}`);
+    }
+  }
+  const chunkMd5Req = argStr(args, 'chunk_md5', '').toLowerCase();
+  if (chunkMd5Req !== '') {
+    const actualChunkMd5 = crypto.createHash('md5').update(chunk).digest('hex');
+    if (actualChunkMd5 !== chunkMd5Req) {
+      return errOut('chunk_corrupted', `chunk md5 mismatch: expected ${chunkMd5Req}, got ${actualChunkMd5}`);
+    }
+  }
 
-  const parentDir = path.dirname(resolved);
+  if (stagingMode === 'in_place') {
+    if (isSymlinkPath(path.resolve(rawPath)) || isSymlinkPath(resolved)) return errOut('permission_denied', 'refusing symlink upload target');
+  } else if (isSymlinkPath(tmpPath)) {
+    return errOut('permission_denied', 'refusing symlink temp file');
+  }
+
   if (offset === 0) {
     try {
       const targetStat = fs.lstatSync(resolved);
+      if (stagingMode === 'in_place' && targetStat.isSymbolicLink()) return errOut('permission_denied', 'refusing symlink upload target');
       if (targetStat.isDirectory()) return errOut('not_a_file', 'target is a directory');
       if (!overwrite) return errOut('already_exists', 'file already exists');
     } catch (e) {
       if (e && e.code !== 'ENOENT') return mapFsErr(e);
     }
-    if (!createParents && !fs.existsSync(parentDir)) return errOut('path_not_found', 'parent directory does not exist');
+    if (!fs.existsSync(parentDir)) {
+      if (!createParents) return errOut('path_not_found', 'parent directory does not exist');
+      if (stagingMode === 'target_dir' || stagingMode === 'in_place') {
+        try { fs.mkdirSync(parentDir, { recursive: true }); } catch (e) { return mapFsErr(e); }
+      }
+    }
+    if (stagingMode === 'custom_dir') {
+      try {
+        if (!fs.statSync(resolvedStagingDir).isDirectory()) return errOut('not_a_directory', 'staging_dir is not a directory');
+      } catch (e) {
+        if (e && e.code === 'ENOENT') {
+          if (!createParents) return errOut('path_not_found', 'staging directory does not exist');
+          try { fs.mkdirSync(resolvedStagingDir, { recursive: true }); } catch (mkErr) { return mapFsErr(mkErr); }
+        } else {
+          return mapFsErr(e);
+        }
+      }
+    }
   }
 
   let localTmp = '';
+  const writeTarget = stagingMode === 'in_place' ? resolved : tmpPath;
   try {
     if (offset === 0) {
-      const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC);
+      const fd = fs.openSync(writeTarget, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC);
       try { if (chunk.length > 0) writeBufferAll(fd, chunk); } finally { fs.closeSync(fd); }
     } else {
       let st;
-      try { st = fs.lstatSync(tmpPath); } catch (_) { return errOut('invalid_range', 'upload session not found for non-zero offset'); }
-      if (st.isSymbolicLink()) return errOut('permission_denied', 'refusing symlink temp file');
+      try { st = fs.lstatSync(writeTarget); } catch (_) { return errOut('invalid_range', 'upload session not found for non-zero offset'); }
+      if (st.isSymbolicLink()) return errOut('permission_denied', stagingMode === 'in_place' ? 'refusing symlink upload target' : 'refusing symlink temp file');
+      if (stagingMode === 'in_place' && !st.isFile()) return errOut('not_a_file', 'target is not a regular file');
       if (st.size !== offset) return errOut('invalid_range', `expected offset ${st.size}, got ${offset}`);
-      const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_APPEND);
+      const fd = fs.openSync(writeTarget, fs.constants.O_WRONLY | fs.constants.O_APPEND);
       try { if (chunk.length > 0) writeBufferAll(fd, chunk); } finally { fs.closeSync(fd); }
     }
 
     const receivedBytes = offset + chunk.length;
-    if (!isLast) return { ok: '1', resolved_path: resolved, received_bytes: String(receivedBytes), finished: '0' };
+    if (!isLast) return { ok: '1', resolved_path: resolved, received_bytes: String(receivedBytes), finished: '0', node_id: nodeId };
 
     let algo = checksumAlgoReq || ((expectedMd5 && !expectedSha) ? 'md5' : 'sha256');
     if (algo !== 'none' && algo !== 'md5' && algo !== 'sha256') {
-      safeUnlink(tmpPath);
+      safeUnlink(writeTarget);
       return errOut('invalid_argument', 'unsupported checksum_algo: ' + algo);
     }
     if (algo === 'none' && (expectedSha || expectedMd5)) algo = (expectedMd5 && !expectedSha) ? 'md5' : 'sha256';
 
     let digest = '';
     if (algo === 'sha256' || algo === 'md5') {
-      digest = hashFile(tmpPath, algo);
+      digest = hashFile(writeTarget, algo);
       const expected = algo === 'sha256' ? expectedSha : expectedMd5;
       if (expected && digest !== expected) {
-        safeUnlink(tmpPath);
+        safeUnlink(writeTarget);
         return errOut('checksum_mismatch', `expected ${expected}, got ${digest}`);
       }
     }
 
-    try {
-      const targetStat = fs.lstatSync(resolved);
-      if (targetStat.isDirectory()) { safeUnlink(tmpPath); return errOut('not_a_file', 'target is a directory'); }
-      if (!overwrite) { safeUnlink(tmpPath); return errOut('already_exists', 'file already exists'); }
-    } catch (e) {
-      if (e && e.code !== 'ENOENT') { safeUnlink(tmpPath); return mapFsErr(e); }
-    }
+    if (stagingMode !== 'in_place') {
+      try {
+        const targetStat = fs.lstatSync(resolved);
+        if (targetStat.isDirectory()) { safeUnlink(tmpPath); return errOut('not_a_file', 'target is a directory'); }
+        if (!overwrite) { safeUnlink(tmpPath); return errOut('already_exists', 'file already exists'); }
+      } catch (e) {
+        if (e && e.code !== 'ENOENT') { safeUnlink(tmpPath); return mapFsErr(e); }
+      }
 
-    if (!fs.existsSync(parentDir)) {
-      if (!createParents) { safeUnlink(tmpPath); return errOut('path_not_found', 'parent directory does not exist'); }
-      fs.mkdirSync(parentDir, { recursive: true });
-    }
+      if (!fs.existsSync(parentDir)) {
+        if (!createParents) { safeUnlink(tmpPath); return errOut('path_not_found', 'parent directory does not exist'); }
+        fs.mkdirSync(parentDir, { recursive: true });
+      }
 
-    try {
-      fs.renameSync(tmpPath, resolved);
-    } catch (e) {
-      if (e && e.code !== 'EXDEV') throw e;
-      localTmp = path.join(parentDir, '.fs-tmp-' + uploadId);
-      fs.copyFileSync(tmpPath, localTmp);
-      fs.renameSync(localTmp, resolved);
-      localTmp = '';
-      safeUnlink(tmpPath);
+      try {
+        fs.renameSync(tmpPath, resolved);
+      } catch (e) {
+        if (e && e.code !== 'EXDEV') throw e;
+        localTmp = path.join(parentDir, '.fs-tmp-' + uploadId);
+        fs.copyFileSync(tmpPath, localTmp);
+        fs.renameSync(localTmp, resolved);
+        localTmp = '';
+        safeUnlink(tmpPath);
+      }
     }
 
     const out = {
       ok: '1', resolved_path: fs.realpathSync(resolved),
       received_bytes: String(receivedBytes), finished: '1', checksum_algo: algo,
+      node_id: nodeId,
     };
     if (digest) { out[algo] = digest; out.checksum = digest; }
+    const mtimeRaw = argStr(args, 'mtime', '').trim();
+    if (mtimeRaw !== '' && /^[0-9]+$/.test(mtimeRaw)) {
+      const mtimeSec = Number(mtimeRaw);
+      if (Number.isSafeInteger(mtimeSec) && mtimeSec > 0 && mtimeSec <= MAX_ATTR_TIME_SECONDS) {
+        try {
+          fs.utimesSync(resolved, mtimeSec, mtimeSec);
+          out.mtime = String(Math.floor(fs.statSync(resolved).mtimeMs / 1000));
+        } catch (_) {}
+      }
+    }
     return out;
   } catch (e) {
     if (localTmp) safeUnlink(localTmp);
-    if (isLast) safeUnlink(tmpPath);
+    if (isLast && stagingMode !== 'in_place') safeUnlink(tmpPath);
     return mapFsErr(e);
   }
 }
@@ -612,8 +757,11 @@ function handleDownload(args, allowedRoots) {
     ok: '1', resolved_path: resolved, file_size: String(fileSize),
     mtime: String(Math.floor(st.mtimeMs / 1000)),
     offset: String(offset), next_offset: String(nextOffset),
-    eof: eof ? '1' : '0', chunk,
+    eof: eof ? '1' : '0', chunk_len: String(chunk.length), chunk,
   };
+  if (argStr(args, 'with_chunk_md5', '0') === '1') {
+    resp.chunk_md5 = crypto.createHash('md5').update(chunk).digest('hex');
+  }
   if (eof) {
     try {
       if (argStr(args, 'with_sha256', '0') === '1') resp.sha256 = hashFile(resolved, 'sha256');

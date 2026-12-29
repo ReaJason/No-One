@@ -72,45 +72,126 @@ func (m *Manager) acquireRetryEntryLocked(ctx context.Context, actor hostdeps.Ac
 	return entry, action, nil
 }
 
-func (m *Manager) validateRetryOptionsLocked(ctx context.Context, actor hostdeps.Actor, site *store.Site, entry *transferEntry, action, taskID string, in RetryTransferInput) (nextChunkSize, nextChunkMaxRetries int, nextAlgo fsmanager.ChecksumAlgorithm, err error) {
-	nextChunkSize = entry.task.ChunkSize
+func (m *Manager) validateRetryOptionsLocked(ctx context.Context, actor hostdeps.Actor, site *store.Site, entry *transferEntry, action, taskID string, in RetryTransferInput) (FileTransferTask, error) {
+	next := entry.task
 	if in.ChunkSize != nil {
-		nextChunkSize = *in.ChunkSize
+		next.ChunkSize = *in.ChunkSize
 	}
-	nextChunkMaxRetries = entry.task.ChunkMaxRetries
+	if in.RandomChunkSize != nil {
+		next.RandomChunkSize = *in.RandomChunkSize
+	}
+	if in.MinChunkSizeBytes != nil {
+		next.MinChunkSize = *in.MinChunkSizeBytes
+	}
+	if in.MaxChunkSizeBytes != nil {
+		next.MaxChunkSize = *in.MaxChunkSizeBytes
+	}
+	if in.DelayEnabled != nil {
+		next.DelayEnabled = *in.DelayEnabled
+	}
+	if in.MinDelayMS != nil {
+		next.MinDelayMS = *in.MinDelayMS
+	}
+	if in.MaxDelayMS != nil {
+		next.MaxDelayMS = *in.MaxDelayMS
+	}
+	if in.TransportMode != nil {
+		next.TransportMode = *in.TransportMode
+	}
+	if in.MaxRateKiBps != nil {
+		next.MaxRateKiBps = *in.MaxRateKiBps
+	}
 	if in.ChunkMaxRetries != nil {
-		nextChunkMaxRetries = *in.ChunkMaxRetries
+		next.ChunkMaxRetries = *in.ChunkMaxRetries
 	}
-	nextAlgo = entry.task.ChecksumAlgorithm
+	if in.ChunkTimeoutMS != nil {
+		next.ChunkTimeoutMS = *in.ChunkTimeoutMS
+	}
+	if in.RetryBackoffBaseMS != nil {
+		next.RetryBackoffBaseMS = *in.RetryBackoffBaseMS
+	}
+	if in.RetryBackoffMaxMS != nil {
+		next.RetryBackoffMaxMS = *in.RetryBackoffMaxMS
+	}
+	if in.RetryBackoffJitter != nil {
+		next.RetryBackoffJitter = cloneBoolPtr(in.RetryBackoffJitter)
+	}
+	if in.AdaptiveChunkDowngrade != nil {
+		next.AdaptiveChunkDowngrade = cloneBoolPtr(in.AdaptiveChunkDowngrade)
+	}
+	if in.PinUploadEndpoint != nil {
+		next.PinUploadEndpoint = cloneBoolPtr(in.PinUploadEndpoint)
+	}
+	if in.NodeAffinityRetries != nil {
+		next.NodeAffinityRetries = cloneIntPtr(in.NodeAffinityRetries)
+	}
+	if in.RemoteStagingMode != nil {
+		next.RemoteStagingMode = *in.RemoteStagingMode
+	}
+	if in.RemoteTempDir != nil {
+		next.RemoteTempDir = strings.TrimSpace(*in.RemoteTempDir)
+	}
+	if in.DirectTransferThresholdBytes != nil {
+		next.DirectTransferThresholdBytes = *in.DirectTransferThresholdBytes
+	}
+	if in.PersistPartOnRestart != nil {
+		next.PersistPartOnRestart = *in.PersistPartOnRestart
+	}
+	if in.PreserveMtime != nil {
+		next.PreserveMtime = *in.PreserveMtime
+	}
 	if in.ChecksumAlgorithm != nil {
-		nextAlgo = *in.ChecksumAlgorithm
+		next.ChecksumAlgorithm = *in.ChecksumAlgorithm
 	}
-	if err := fsmanager.ValidateTransferOptions(fsmanager.TransferOptions{
-		ChunkSize:         nextChunkSize,
-		ChunkMaxRetries:   nextChunkMaxRetries,
-		ChecksumAlgorithm: nextAlgo,
-	}); err != nil {
+	if in.VerifyPerChunk != nil {
+		next.VerifyPerChunk = *in.VerifyPerChunk
+	}
+	if in.SeparateHashThresholdBytes != nil {
+		next.SeparateHashThresholdBytes = *in.SeparateHashThresholdBytes
+	}
+	opts := next.ToFSManagerOptions()
+	if next.Direction == TransferDirectionUpload {
+		if split := m.host.UploadPayloadSplitBytes(ctx, site.ID); split > 0 {
+			next.EffectiveSplitCapBytes = fsmanager.ApplyUploadPayloadSplitCap(&opts, split)
+			next.ChunkSize = opts.ChunkSize
+			next.MinChunkSize = opts.MinChunkSizeBytes
+			next.MaxChunkSize = opts.MaxChunkSizeBytes
+		}
+	}
+	if err := fsmanager.ValidateTransferOptions(opts); err != nil {
 		remotePath := entry.task.RemotePath
 		m.mu.Unlock()
 		invErr := fmt.Errorf("%w: %s", hostdeps.ErrInvalidInput, err.Error())
 		m.host.LogActivityWithDetails(ctx, actor, action, site.ID, hostdeps.SanitizePath(remotePath), "deny", m.host.ErrorCodeOf(invErr), &store.ActivityDetails{
 			Summary: "Retry file transfer rejected",
-			Params:  map[string]any{"transfer_id": taskID, "chunk_size": nextChunkSize, "chunk_max_retries": nextChunkMaxRetries, "checksum_algorithm": string(nextAlgo)},
+			Params:  map[string]any{"transfer_id": taskID, "chunk_size": next.ChunkSize, "chunk_max_retries": next.ChunkMaxRetries, "checksum_algorithm": string(next.ChecksumAlgorithm)},
 			Result:  m.host.ErrorResultDetails(invErr),
 		})
-		return 0, 0, "", invErr
+		return FileTransferTask{}, invErr
 	}
-	if err := ValidateTransferCarrierForSite(site, entry.task.Direction, nextChunkSize); err != nil {
+	if next.Direction == TransferDirectionUpload && opts.EffectiveStagingMode() == fsmanager.StagingCustomDir {
+		if err := fsmanager.CheckAllowedRoots(opts.RemoteTempDir, entry.allowedRoots); err != nil {
+			remotePath := entry.task.RemotePath
+			m.mu.Unlock()
+			m.host.LogActivityWithDetails(ctx, actor, action, site.ID, hostdeps.SanitizePath(remotePath), "deny", m.host.ErrorCodeOf(err), &store.ActivityDetails{
+				Summary: "Retry file transfer custom staging dir denied",
+				Params:  map[string]any{"transfer_id": taskID},
+				Result:  m.host.ErrorResultDetails(err),
+			})
+			return FileTransferTask{}, err
+		}
+	}
+	if err := ValidateTransferCarrierForSite(site, entry.task.Direction, opts.EffectiveMaxChunkBytes()); err != nil {
 		remotePath := entry.task.RemotePath
 		m.mu.Unlock()
 		m.host.LogActivityWithDetails(ctx, actor, action, site.ID, hostdeps.SanitizePath(remotePath), "deny", m.host.ErrorCodeOf(err), &store.ActivityDetails{
 			Summary: "Retry file transfer exceeds traffic carrier limit",
-			Params:  map[string]any{"transfer_id": taskID, "chunk_size": nextChunkSize, "checksum_algorithm": string(nextAlgo)},
+			Params:  map[string]any{"transfer_id": taskID, "chunk_size": opts.EffectiveMaxChunkBytes(), "checksum_algorithm": string(next.ChecksumAlgorithm)},
 			Result:  m.host.ErrorResultDetails(err),
 		})
-		return 0, 0, "", err
+		return FileTransferTask{}, err
 	}
-	return nextChunkSize, nextChunkMaxRetries, nextAlgo, nil
+	return next, nil
 }
 
 func (m *Manager) preflightRetryUploadLocked(ctx context.Context, actor hostdeps.Actor, site *store.Site, entry *transferEntry, action, cleanTaskID, taskID string) (*transferEntry, error) {
@@ -197,11 +278,7 @@ func (m *Manager) prepareRetryCheckpointLocked(entry *transferEntry, restart boo
 
 	if restart {
 		if entry.task.Direction == TransferDirectionUpload && entry.hasRemoteUpload && entry.uploadID != "" {
-			abortTargets = append(abortTargets, remoteUploadAbortTarget{
-				siteID:       entry.task.SiteID,
-				uploadID:     entry.uploadID,
-				allowedRoots: append([]string(nil), entry.allowedRoots...),
-			})
+			abortTargets = append(abortTargets, makeAbortTargetFromEntry(entry))
 			entry.hasRemoteUpload = false
 			entry.uploadID = ""
 		}
@@ -221,16 +298,39 @@ func (m *Manager) prepareRetryCheckpointLocked(entry *transferEntry, restart boo
 	return nil, nil, nil
 }
 
-func applyRetryQueueStateLocked(entry *transferEntry, actor hostdeps.Actor, nextChunkSize, nextChunkMaxRetries int, nextAlgo fsmanager.ChecksumAlgorithm) (resuming bool, resumedOffset int64) {
+func applyRetryQueueStateLocked(entry *transferEntry, actor hostdeps.Actor, nextPolicy FileTransferTask) (resuming bool, resumedOffset int64) {
 	resuming = entry.resumeOffset > 0
 	resumedOffset = entry.resumeOffset
 
 	now := hostdeps.NowRFC3339()
 	entry.actor = actor
-	entry.task.ChunkSize = nextChunkSize
-	entry.task.ChunkMaxRetries = nextChunkMaxRetries
-	entry.task.ChecksumAlgorithm = nextAlgo
-	entry.task.VerifyChecksum = nextAlgo != fsmanager.ChecksumNone
+	entry.task.ChunkSize = nextPolicy.ChunkSize
+	entry.task.RandomChunkSize = nextPolicy.RandomChunkSize
+	entry.task.MinChunkSize = nextPolicy.MinChunkSize
+	entry.task.MaxChunkSize = nextPolicy.MaxChunkSize
+	entry.task.DelayEnabled = nextPolicy.DelayEnabled
+	entry.task.MinDelayMS = nextPolicy.MinDelayMS
+	entry.task.MaxDelayMS = nextPolicy.MaxDelayMS
+	entry.task.TransportMode = nextPolicy.TransportMode
+	entry.task.MaxRateKiBps = nextPolicy.MaxRateKiBps
+	entry.task.ChunkMaxRetries = nextPolicy.ChunkMaxRetries
+	entry.task.ChunkTimeoutMS = nextPolicy.ChunkTimeoutMS
+	entry.task.RetryBackoffBaseMS = nextPolicy.RetryBackoffBaseMS
+	entry.task.RetryBackoffMaxMS = nextPolicy.RetryBackoffMaxMS
+	entry.task.RetryBackoffJitter = cloneBoolPtr(nextPolicy.RetryBackoffJitter)
+	entry.task.AdaptiveChunkDowngrade = cloneBoolPtr(nextPolicy.AdaptiveChunkDowngrade)
+	entry.task.PinUploadEndpoint = cloneBoolPtr(nextPolicy.PinUploadEndpoint)
+	entry.task.NodeAffinityRetries = cloneIntPtr(nextPolicy.NodeAffinityRetries)
+	entry.task.RemoteStagingMode = nextPolicy.RemoteStagingMode
+	entry.task.RemoteTempDir = nextPolicy.RemoteTempDir
+	entry.task.DirectTransferThresholdBytes = nextPolicy.DirectTransferThresholdBytes
+	entry.task.PersistPartOnRestart = nextPolicy.PersistPartOnRestart
+	entry.task.PreserveMtime = nextPolicy.PreserveMtime
+	entry.task.EffectiveSplitCapBytes = nextPolicy.EffectiveSplitCapBytes
+	entry.task.ChecksumAlgorithm = nextPolicy.ChecksumAlgorithm
+	entry.task.VerifyChecksum = nextPolicy.ChecksumAlgorithm != fsmanager.ChecksumNone
+	entry.task.VerifyPerChunk = nextPolicy.VerifyPerChunk
+	entry.task.SeparateHashThresholdBytes = nextPolicy.SeparateHashThresholdBytes
 	entry.task.Status = TransferStatusQueued
 	entry.task.ErrorCode = ""
 	entry.task.ErrorMessage = ""
@@ -246,6 +346,8 @@ func applyRetryQueueStateLocked(entry *transferEntry, actor hostdeps.Actor, next
 	entry.task.CanRetry = false
 	entry.task.Resumable = false
 	entry.task.RetryCount = 0
+	entry.task.NodeAffinityMismatches = 0
+	entry.task.ChunkEvents = nil
 
 	if resuming {
 		entry.task.TransferredBytes = entry.resumeOffset
@@ -256,7 +358,7 @@ func applyRetryQueueStateLocked(entry *transferEntry, actor hostdeps.Actor, next
 			if rem == 0 {
 				entry.task.TotalChunks = max(entry.resumeCompletedChunks, 1)
 			} else {
-				entry.task.TotalChunks = entry.resumeCompletedChunks + calcTransferTotalChunks(rem, nextChunkSize)
+				entry.task.TotalChunks = entry.resumeCompletedChunks + calcTransferEstimatedChunks(rem, nextPolicy.ChunkSize, nextPolicy.RandomChunkSize, nextPolicy.MinChunkSize, nextPolicy.MaxChunkSize)
 			}
 		} else if entry.resumeFileSize > 0 {
 			entry.task.TotalBytes = entry.resumeFileSize
@@ -264,7 +366,7 @@ func applyRetryQueueStateLocked(entry *transferEntry, actor hostdeps.Actor, next
 			if rem == 0 {
 				entry.task.TotalChunks = max(entry.resumeCompletedChunks, 1)
 			} else {
-				entry.task.TotalChunks = entry.resumeCompletedChunks + calcTransferTotalChunks(rem, nextChunkSize)
+				entry.task.TotalChunks = entry.resumeCompletedChunks + calcTransferEstimatedChunks(rem, nextPolicy.ChunkSize, nextPolicy.RandomChunkSize, nextPolicy.MinChunkSize, nextPolicy.MaxChunkSize)
 			}
 		}
 		return resuming, resumedOffset
@@ -273,7 +375,7 @@ func applyRetryQueueStateLocked(entry *transferEntry, actor hostdeps.Actor, next
 	entry.task.CompletedChunks = 0
 	entry.task.ResumeOffset = 0
 	if entry.task.Direction == TransferDirectionUpload {
-		entry.task.TotalChunks = calcTransferTotalChunks(entry.task.TotalBytes, nextChunkSize)
+		entry.task.TotalChunks = calcTransferEstimatedChunks(entry.task.TotalBytes, nextPolicy.ChunkSize, nextPolicy.RandomChunkSize, nextPolicy.MinChunkSize, nextPolicy.MaxChunkSize)
 	} else {
 		entry.task.TotalBytes = 0
 		entry.task.TotalChunks = 0
@@ -306,7 +408,7 @@ func (m *Manager) RetryFileTransfer(ctx context.Context, actor hostdeps.Actor, s
 	if err != nil {
 		return nil, err
 	}
-	nextChunkSize, nextChunkMaxRetries, nextAlgo, err := m.validateRetryOptionsLocked(ctx, actor, site, entry, action, taskID, in)
+	nextPolicy, err := m.validateRetryOptionsLocked(ctx, actor, site, entry, action, taskID, in)
 	if err != nil {
 		return nil, err
 	}
@@ -321,7 +423,7 @@ func (m *Manager) RetryFileTransfer(ctx context.Context, actor hostdeps.Actor, s
 		m.mu.Unlock()
 		return nil, err
 	}
-	resuming, resumedOffset := applyRetryQueueStateLocked(entry, actor, nextChunkSize, nextChunkMaxRetries, nextAlgo)
+	resuming, resumedOffset := applyRetryQueueStateLocked(entry, actor, nextPolicy)
 	m.dispatchSiteLocked(site.ID)
 	snap, artifactPath := m.snapshotEntryNoStatLocked(entry)
 	m.mu.Unlock()

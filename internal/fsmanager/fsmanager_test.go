@@ -1443,7 +1443,7 @@ func TestFSClientStreamDownloadOverHTTPDuplexAndFallback(t *testing.T) {
 					"host_track":        "java_servlet",
 				},
 				"limits":         map[string]any{"max_payload_bytes": int32(262144)},
-				"cached_plugins": []any{"fs.manager@1.3.0"},
+				"cached_plugins": []any{"fs.manager@1.4.0"},
 				"builtin_apis":   []any{"fs.stat_read", "log.tail"},
 			}
 		case "api.call":
@@ -1658,7 +1658,7 @@ func TestFSClientDeclarativeStatReadAndFallback(t *testing.T) {
 				"runtime":          map[string]any{"language": "java"},
 				"capabilities":     map[string]any{"memory_resident": true},
 				"limits":           map[string]any{"max_payload_bytes": int32(262144)},
-				"cached_plugins":   []any{"fs.manager@1.3.0"},
+				"cached_plugins":   []any{"fs.manager@1.4.0"},
 				"builtin_apis":     []any{"fs.stat_read"},
 			}
 		case "api.call":
@@ -1971,7 +1971,7 @@ func TestFSClientStreamUploadOverHTTPDuplexAndFallback(t *testing.T) {
 					"host_track":        "java_servlet",
 				},
 				"limits":         map[string]any{"max_payload_bytes": int32(262144)},
-				"cached_plugins": []any{"fs.manager@1.3.0"},
+				"cached_plugins": []any{"fs.manager@1.4.0"},
 				"builtin_apis":   []any{"fs.stat_read"},
 			}
 		case "api.call":
@@ -2223,7 +2223,7 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 					"host_track":        "java_servlet",
 				},
 				"limits":         map[string]any{"max_payload_bytes": int32(262144)},
-				"cached_plugins": []any{"fs.manager@1.3.0"},
+				"cached_plugins": []any{"fs.manager@1.4.0"},
 				"builtin_apis":   []any{"fs.stat_read"},
 			}
 		case "api.call":

@@ -83,6 +83,10 @@ func (s *Service) FileDownloadToDir(ctx context.Context, actor Actor, siteID, re
 	return s.filesSvc.FileDownloadToDir(ctx, actor, siteID, remotePath, baseDir, localDest, chunkSize, allowedRoots)
 }
 
+func (s *Service) FileDownloadToDirWithOptions(ctx context.Context, actor Actor, siteID, remotePath, baseDir, localDest string, opts fsmanager.TransferOptions, allowedRoots []string) (*fsmanager.DownloadResponse, error) {
+	return s.filesSvc.FileDownloadToDirWithOptions(ctx, actor, siteID, remotePath, baseDir, localDest, opts, allowedRoots)
+}
+
 func (s *Service) FileDownloadToFile(ctx context.Context, actor Actor, siteID, remotePath, localDest string, chunkSize int, allowedRoots []string, enforceWorkspaceDownloads bool) (*fsmanager.DownloadResponse, error) {
 	return s.filesSvc.FileDownloadToFile(ctx, actor, siteID, remotePath, localDest, chunkSize, allowedRoots, enforceWorkspaceDownloads)
 }

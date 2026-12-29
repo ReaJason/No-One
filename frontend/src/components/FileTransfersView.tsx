@@ -286,13 +286,18 @@ export const FileTransfersView: React.FC<Props> = ({
   }
 
   function openUploadDialog() {
-    dispatch({ type: 'OPEN_UPLOAD', targetDir: defaultRemoteDir || '/tmp' });
+    dispatch({
+      type: 'OPEN_UPLOAD',
+      targetDir: defaultRemoteDir || '/tmp',
+      baseSettings: transferState.settings,
+    });
   }
 
   function openDownloadDialog() {
     dispatch({
       type: 'OPEN_DOWNLOAD',
       remotePath: defaultRemoteDir ? appendDirSeparator(defaultRemoteDir) : '',
+      baseSettings: transferState.settings,
     });
   }
 
@@ -503,6 +508,9 @@ export const FileTransfersView: React.FC<Props> = ({
         onChangeSettings={transfers.updateSettings}
         onResetSettings={transfers.resetSettings}
         activeCarrier={activeCarrier}
+        siteScopeEnabled={transferState.siteOverrideEnabled}
+        onToggleSiteScope={transfers.setSiteOverrideEnabled}
+        payloadSplitBytes={transferState.payloadSplitBytes}
       />
 
       {/* Interactive Status Strip + Filter / Sort Controls */}
@@ -802,6 +810,9 @@ export const FileTransfersView: React.FC<Props> = ({
       <TransferDialogs
         dialog={uiState.dialog}
         dispatch={dispatch}
+        activeSettings={transferState.settings}
+        activeCarrier={activeCarrier}
+        payloadSplitBytes={transferState.payloadSplitBytes}
         selectedFinishedCount={selectedFinishedIds.length}
         finishedCount={finishedCount}
         submittingUpload={actions.submittingUpload}

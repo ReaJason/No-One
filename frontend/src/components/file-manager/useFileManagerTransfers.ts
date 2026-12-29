@@ -194,7 +194,10 @@ export function useFileManagerTransfers({
           }),
           onConfirm: async () => {
             setOverwriteConfirm(null);
-            dispatchAsyncUploads([{ ...item, overwrite: true }, ...remaining]);
+            dispatchAsyncUploads([
+              { ...item, overwrite: true, conflictPolicy: 'overwrite' },
+              ...remaining,
+            ]);
           },
         });
       },
@@ -217,7 +220,19 @@ export function useFileManagerTransfers({
     }
     if (validFiles.length === 0) return;
 
+    const activeConflictPolicy = transfers?.getSnapshot().settings.conflictPolicy ?? 'ask';
     const existingNames = new Set(listing.entries.map((it) => it.name));
+    if (activeConflictPolicy !== 'ask') {
+      const items: UploadQueueItem[] = validFiles.map((file) => ({
+        remotePath: joinRemotePath(listing.resolved_path, file.name),
+        file,
+        conflictPolicy: activeConflictPolicy,
+        overwrite: activeConflictPolicy === 'overwrite',
+      }));
+      dispatchAsyncUploads(items);
+      return;
+    }
+
     const items: UploadQueueItem[] = validFiles.map((file) => ({
       remotePath: joinRemotePath(listing.resolved_path, file.name),
       file,

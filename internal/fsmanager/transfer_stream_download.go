@@ -362,8 +362,17 @@ func (c *Client) downloadToFileStream(
 	retryCount := 0
 	preservePartAllowed := opts.PreservePartOnError && strings.TrimSpace(opts.PartFilePath) != ""
 
+	shouldPreservePart := func(runErr error) bool {
+		if !preservePartAllowed || offset <= 0 {
+			return false
+		}
+		if ctx.Err() == nil && IsResumableTransferError(runErr) {
+			return true
+		}
+		return opts.PreservePartOnCancel && errors.Is(ctx.Err(), context.Canceled)
+	}
 	finishOnErr := func(runErr error) {
-		if preservePartAllowed && ctx.Err() == nil && IsResumableTransferError(runErr) && offset > 0 {
+		if shouldPreservePart(runErr) {
 			_ = pf.Sync()
 			_ = pf.Close()
 			return
@@ -372,7 +381,7 @@ func (c *Client) downloadToFileStream(
 		_ = os.Remove(partPath)
 	}
 	finishClosedOnErr := func(runErr error) {
-		if preservePartAllowed && ctx.Err() == nil && IsResumableTransferError(runErr) && offset > 0 {
+		if shouldPreservePart(runErr) {
 			return
 		}
 		_ = os.Remove(partPath)
@@ -419,6 +428,7 @@ func (c *Client) downloadToFileStream(
 		reportCheckpoint(false)
 		reportProgress(false)
 	}
+	startedAt := time.Now()
 
 	for {
 		if n > 0 {
@@ -432,6 +442,10 @@ func (c *Client) downloadToFileStream(
 			offset += int64(n)
 			reportCheckpoint(false)
 			reportProgress(false)
+			if rateErr := throttleTransferRate(ctx, startedAt, offset-resumedFrom, opts.MaxRateKiBps); rateErr != nil {
+				finishOnErr(rateErr)
+				return nil, true, nil, rateErr
+			}
 		}
 		if errors.Is(rErr, io.EOF) {
 			break
@@ -527,6 +541,9 @@ func (c *Client) downloadToFileStream(
 	if err := os.Rename(partPath, localDest); err != nil {
 		_ = os.Remove(partPath)
 		return nil, true, nil, err
+	}
+	if opts.PreserveMtime {
+		applyMtimeToLocalFile(localDest, out.Mtime)
 	}
 	return out, true, nil, nil
 }

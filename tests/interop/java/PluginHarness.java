@@ -419,6 +419,8 @@ public final class PluginHarness extends ClassLoader {
         deleteTree(srcDir);
         copiedFile.delete();
 
+        verifyFsManagerV140(fs, copyRoot, copyRootPath);
+
         Object cmd = loader.loadAnonymousPlugin(cmdPath);
         args = new java.util.LinkedHashMap();
         args.put("cmd", "printf 二维");
@@ -4264,5 +4266,218 @@ public final class PluginHarness extends ClassLoader {
         Map m = new java.util.LinkedHashMap();
         m.put("action", "probe");
         return m;
+    }
+
+    private static String md5Hex(byte[] data) throws Exception {
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
+        if (data != null && data.length > 0) md.update(data);
+        byte[] digest = md.digest();
+        char[] hex = "0123456789abcdef".toCharArray();
+        char[] out = new char[digest.length * 2];
+        for (int i = 0; i < digest.length; i++) {
+            int v = digest[i] & 0xff;
+            out[i * 2] = hex[v >>> 4];
+            out[i * 2 + 1] = hex[v & 0x0f];
+        }
+        return new String(out);
+    }
+
+    private static void verifyFsManagerV140(Object fs, java.io.File workRoot, String allowedRoot) throws Exception {
+        java.io.File v14Dir = new java.io.File(workRoot, "v14-transfer");
+        deleteTree(v14Dir);
+        try {
+            // 1. Probe with target_dir on missing parent -> exists=0, node_id present
+            java.io.File targetDirParent = new java.io.File(v14Dir, "target-stage");
+            java.io.File targetFile = new java.io.File(targetDirParent, "payload.bin");
+            String uploadId = "v14-target-" + System.nanoTime();
+            Map args = new java.util.LinkedHashMap();
+            args.put("action", "upload");
+            args.put("upload_id", uploadId);
+            args.put("path", targetFile.getAbsolutePath());
+            args.put("staging_mode", "target_dir");
+            args.put("probe", "1");
+            args.put("allowed_roots", allowedRoot);
+            Map out = new java.util.LinkedHashMap();
+            if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager v1.4 probe ABI rejected");
+            String nodeId = asStr(out.get("node_id"));
+            if (!"1".equals(asStr(out.get("ok"))) || !"0".equals(asStr(out.get("exists"))) || nodeId.length() != 16) {
+                throw new RuntimeException("fs.manager v1.4 probe expected ok=1, exists=0, 16-char node_id: " + out);
+            }
+
+            // 2. expected_node_id mismatch -> node_mismatch before touching disk
+            args = new java.util.LinkedHashMap();
+            args.put("action", "upload");
+            args.put("upload_id", uploadId);
+            args.put("path", targetFile.getAbsolutePath());
+            args.put("staging_mode", "target_dir");
+            args.put("expected_node_id", "0000000000000000".equals(nodeId) ? "ffffffffffffffff" : "0000000000000000");
+            args.put("offset", "0");
+            args.put("is_last", "0");
+            args.put("create_parents", "1");
+            args.put("chunk", "hello-".getBytes("UTF-8"));
+            args.put("allowed_roots", allowedRoot);
+            out = new java.util.LinkedHashMap();
+            if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager node_mismatch ABI rejected");
+            if (!"0".equals(asStr(out.get("ok"))) || !"node_mismatch".equals(asStr(out.get("error_code")))) {
+                throw new RuntimeException("fs.manager expected node_mismatch: " + out);
+            }
+            if (targetDirParent.exists()) {
+                throw new RuntimeException("fs.manager node_mismatch touched disk before failing");
+            }
+
+            // 3. chunk_md5 & chunk_len corruption check -> chunk_corrupted before touching disk
+            byte[] part1 = "hello-v14-".getBytes("UTF-8");
+            byte[] part2 = "transfer-world".getBytes("UTF-8");
+            String part1Md5 = md5Hex(part1);
+            String part2Md5 = md5Hex(part2);
+
+            args = new java.util.LinkedHashMap();
+            args.put("action", "upload");
+            args.put("upload_id", uploadId);
+            args.put("path", targetFile.getAbsolutePath());
+            args.put("staging_mode", "target_dir");
+            args.put("expected_node_id", nodeId);
+            args.put("offset", "0");
+            args.put("is_last", "0");
+            args.put("create_parents", "1");
+            args.put("chunk", part1);
+            args.put("chunk_len", String.valueOf(part1.length));
+            args.put("chunk_md5", "deadbeefdeadbeefdeadbeefdeadbeef");
+            args.put("allowed_roots", allowedRoot);
+            out = new java.util.LinkedHashMap();
+            if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager chunk_md5 mismatch ABI rejected");
+            if (!"0".equals(asStr(out.get("ok"))) || !"chunk_corrupted".equals(asStr(out.get("error_code")))) {
+                throw new RuntimeException("fs.manager expected chunk_corrupted on bad chunk_md5: " + out);
+            }
+            if (targetDirParent.exists()) {
+                throw new RuntimeException("fs.manager chunk_corrupted touched disk before failing");
+            }
+
+            // 4. Valid chunk 0 with staging_mode=target_dir + chunk_len + chunk_md5
+            args.put("chunk_md5", part1Md5);
+            out = new java.util.LinkedHashMap();
+            if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager chunk 0 ABI rejected");
+            if (!"1".equals(asStr(out.get("ok")))
+                    || !"0".equals(asStr(out.get("finished")))
+                    || !String.valueOf(part1.length).equals(asStr(out.get("received_bytes")))
+                    || !nodeId.equals(asStr(out.get("node_id")))) {
+                throw new RuntimeException("fs.manager target_dir chunk 0 failed: " + out);
+            }
+            java.io.File partFile = new java.io.File(targetDirParent, ".upl-" + uploadId + ".part");
+            if (!partFile.isFile() || partFile.length() != part1.length) {
+                throw new RuntimeException("fs.manager target_dir part file missing or wrong size: " + partFile);
+            }
+
+            // 5. Bad chunk_len on chunk 1 -> chunk_corrupted, part file unchanged
+            args = new java.util.LinkedHashMap();
+            args.put("action", "upload");
+            args.put("upload_id", uploadId);
+            args.put("path", targetFile.getAbsolutePath());
+            args.put("staging_mode", "target_dir");
+            args.put("expected_node_id", nodeId);
+            args.put("offset", String.valueOf(part1.length));
+            args.put("is_last", "1");
+            args.put("chunk", part2);
+            args.put("chunk_len", String.valueOf(part2.length + 1));
+            args.put("chunk_md5", part2Md5);
+            args.put("allowed_roots", allowedRoot);
+            out = new java.util.LinkedHashMap();
+            if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager chunk_len mismatch ABI rejected");
+            if (!"0".equals(asStr(out.get("ok"))) || !"chunk_corrupted".equals(asStr(out.get("error_code")))) {
+                throw new RuntimeException("fs.manager expected chunk_corrupted on bad chunk_len: " + out);
+            }
+            if (partFile.length() != part1.length) {
+                throw new RuntimeException("fs.manager chunk_len mismatch mutated part file");
+            }
+
+            // 6. Commit chunk 1 with mtime preservation
+            long targetMtime = 1700001234L;
+            args.put("chunk_len", String.valueOf(part2.length));
+            args.put("mtime", String.valueOf(targetMtime));
+            out = new java.util.LinkedHashMap();
+            if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager commit ABI rejected");
+            if (!"1".equals(asStr(out.get("ok")))
+                    || !"1".equals(asStr(out.get("finished")))
+                    || !nodeId.equals(asStr(out.get("node_id")))
+                    || !String.valueOf(targetMtime).equals(asStr(out.get("mtime")))) {
+                throw new RuntimeException("fs.manager target_dir commit with mtime failed: " + out);
+            }
+            if (partFile.exists()) {
+                throw new RuntimeException("fs.manager target_dir part file left behind after commit");
+            }
+            String expectedContent = "hello-v14-transfer-world";
+            if (!expectedContent.equals(new String(readAllBytes(targetFile.getAbsolutePath()), "UTF-8"))) {
+                throw new RuntimeException("fs.manager target_dir committed content mismatch");
+            }
+            if (targetFile.lastModified() / 1000L != targetMtime) {
+                throw new RuntimeException("fs.manager target_dir mtime not preserved: " + (targetFile.lastModified() / 1000L));
+            }
+
+            // 7. Download with with_chunk_md5=1 and verify chunk_len + chunk_md5
+            args = new java.util.LinkedHashMap();
+            args.put("action", "download");
+            args.put("path", targetFile.getAbsolutePath());
+            args.put("offset", "0");
+            args.put("chunk_size", "10");
+            args.put("with_chunk_md5", "1");
+            args.put("allowed_roots", allowedRoot);
+            out = new java.util.LinkedHashMap();
+            if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager download with_chunk_md5 ABI rejected");
+            byte[] dlChunk = (byte[]) out.get("chunk");
+            if (!"1".equals(asStr(out.get("ok")))
+                    || dlChunk == null
+                    || dlChunk.length != 10
+                    || !"10".equals(asStr(out.get("chunk_len")))
+                    || !md5Hex(dlChunk).equals(asStr(out.get("chunk_md5")))) {
+                throw new RuntimeException("fs.manager download with_chunk_md5 mismatch: " + out);
+            }
+
+            // 8. staging_mode=custom_dir traversal rejection & staging_mode=in_place roundtrip + abort_unlink
+            args = new java.util.LinkedHashMap();
+            args.put("action", "upload");
+            args.put("upload_id", "v14-custom-trav");
+            args.put("path", targetFile.getAbsolutePath());
+            args.put("staging_mode", "custom_dir");
+            args.put("staging_dir", v14Dir.getAbsolutePath() + "/../escape");
+            args.put("probe", "1");
+            args.put("allowed_roots", allowedRoot);
+            out = new java.util.LinkedHashMap();
+            if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager custom_dir traversal ABI rejected");
+            if (!"0".equals(asStr(out.get("ok"))) || !"invalid_argument".equals(asStr(out.get("error_code")))) {
+                throw new RuntimeException("fs.manager custom_dir traversal expected invalid_argument: " + out);
+            }
+
+            java.io.File inPlaceFile = new java.io.File(v14Dir, "in-place.bin");
+            args = new java.util.LinkedHashMap();
+            args.put("action", "upload");
+            args.put("upload_id", "v14-inplace");
+            args.put("path", inPlaceFile.getAbsolutePath());
+            args.put("staging_mode", "in_place");
+            args.put("offset", "0");
+            args.put("is_last", "0");
+            args.put("create_parents", "1");
+            args.put("chunk", part1);
+            args.put("allowed_roots", allowedRoot);
+            out = new java.util.LinkedHashMap();
+            if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager in_place chunk 0 ABI rejected");
+            if (!"1".equals(asStr(out.get("ok"))) || !inPlaceFile.isFile() || inPlaceFile.length() != part1.length) {
+                throw new RuntimeException("fs.manager in_place chunk 0 failed: " + out);
+            }
+            args = new java.util.LinkedHashMap();
+            args.put("action", "upload");
+            args.put("upload_id", "v14-inplace");
+            args.put("path", inPlaceFile.getAbsolutePath());
+            args.put("staging_mode", "in_place");
+            args.put("abort", "1");
+            args.put("abort_unlink", "1");
+            args.put("allowed_roots", allowedRoot);
+            out = new java.util.LinkedHashMap();
+            if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager in_place abort ABI rejected");
+            if (!"1".equals(asStr(out.get("ok"))) || !"1".equals(asStr(out.get("aborted"))) || !nodeId.equals(asStr(out.get("node_id"))) || inPlaceFile.exists()) {
+                throw new RuntimeException("fs.manager in_place abort_unlink failed: " + out);
+            }
+        } finally {
+            deleteTree(v14Dir);
+        }
     }
 }

@@ -387,7 +387,7 @@ func TestAsyncDownloadThroughBurpLikeSSEThrottlingProxyAfterStreamUpgrade(t *tes
 					"host_track":        "java_servlet",
 				},
 				"limits":         map[string]any{"max_payload_bytes": int32(262144)},
-				"cached_plugins": []any{"fs.manager@1.3.0"},
+				"cached_plugins": []any{"fs.manager@1.4.0"},
 				"builtin_apis":   []any{"fs.stat_read", "log.tail"},
 			}
 		case "transport_stage":

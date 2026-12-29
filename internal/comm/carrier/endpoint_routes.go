@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"hash/fnv"
 	"math/big"
 	"net/url"
 	"strings"
@@ -23,6 +24,7 @@ const (
 )
 
 type requestClassContextKey struct{}
+type routeAffinityContextKey struct{}
 
 // WithRequestClass marks ctx so carriers route the request to the class pool.
 func WithRequestClass(ctx context.Context, class string) context.Context {
@@ -41,6 +43,26 @@ func RequestClassFromContext(ctx context.Context) string {
 		return class
 	}
 	return RequestClassOperation
+}
+
+// WithRouteAffinityKey binds ctx to a stable key (such as an upload_id) so
+// Pick deterministically routes all chunks of a session to the same pool URL.
+func WithRouteAffinityKey(ctx context.Context, key string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, routeAffinityContextKey{}, strings.TrimSpace(key))
+}
+
+// RouteAffinityKeyFromContext returns the route affinity key, or empty if unset.
+func RouteAffinityKeyFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if key, ok := ctx.Value(routeAffinityContextKey{}).(string); ok {
+		return strings.TrimSpace(key)
+	}
+	return ""
 }
 
 // EndpointRouteSelector picks a URL from the operation or upload pool for each
@@ -137,6 +159,11 @@ func (s *EndpointRouteSelector) Pick(ctx context.Context) string {
 	}
 	if len(pool) == 1 {
 		return pool[0]
+	}
+	if key := RouteAffinityKeyFromContext(ctx); key != "" {
+		h := fnv.New64a()
+		_, _ = h.Write([]byte(key))
+		return pool[h.Sum64()%uint64(len(pool))]
 	}
 	if s.strategy == RouteStrategyRoundRobin {
 		index := s.counter.Add(1) - 1

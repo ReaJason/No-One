@@ -157,11 +157,7 @@ func (m *Manager) CancelFileTransfer(ctx context.Context, actor hostdeps.Actor, 
 			removePaths = append(removePaths, entry.partPath)
 		}
 		if entry.task.Direction == TransferDirectionUpload && entry.hasRemoteUpload && entry.uploadID != "" {
-			abortTargets = append(abortTargets, remoteUploadAbortTarget{
-				siteID:       entry.task.SiteID,
-				uploadID:     entry.uploadID,
-				allowedRoots: append([]string(nil), entry.allowedRoots...),
-			})
+			abortTargets = append(abortTargets, makeAbortTargetFromEntry(entry))
 			entry.hasRemoteUpload = false
 			entry.uploadID = ""
 		}
@@ -243,11 +239,7 @@ func (m *Manager) DeleteFileTransfer(ctx context.Context, siteID, taskID string)
 		removePaths = append(removePaths, entry.partPath)
 	}
 	if entry.task.Direction == TransferDirectionUpload && entry.hasRemoteUpload && entry.uploadID != "" {
-		abortTargets = append(abortTargets, remoteUploadAbortTarget{
-			siteID:       entry.task.SiteID,
-			uploadID:     entry.uploadID,
-			allowedRoots: append([]string(nil), entry.allowedRoots...),
-		})
+		abortTargets = append(abortTargets, makeAbortTargetFromEntry(entry))
 	}
 	delete(m.tasks, entry.task.ID)
 	kept := make([]string, 0, len(m.order))
@@ -294,11 +286,7 @@ func (m *Manager) ClearFinishedFileTransfers(ctx context.Context, siteID string)
 					removePaths = append(removePaths, entry.partPath)
 				}
 				if entry.task.Direction == TransferDirectionUpload && entry.hasRemoteUpload && entry.uploadID != "" {
-					abortTargets = append(abortTargets, remoteUploadAbortTarget{
-						siteID:       entry.task.SiteID,
-						uploadID:     entry.uploadID,
-						allowedRoots: append([]string(nil), entry.allowedRoots...),
-					})
+					abortTargets = append(abortTargets, makeAbortTargetFromEntry(entry))
 				}
 			}
 			delete(m.tasks, id)

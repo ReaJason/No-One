@@ -136,7 +136,13 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	opts, err := parseTransferOptionsForm(r.FormValue("chunk_size"), r.FormValue("checksum_algorithm"), r.FormValue("verify_checksum"), r.FormValue("chunk_max_retries"))
+	formFields := make(map[string]string, len(r.MultipartForm.Value))
+	for k, vals := range r.MultipartForm.Value {
+		if len(vals) > 0 {
+			formFields[k] = strings.TrimSpace(vals[0])
+		}
+	}
+	opts, _, _, err := parseTransferOptionsFields(formFields)
 	if err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
@@ -160,12 +166,9 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFileDownloadToWorkspace(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Path              string `json:"path"`
-		SaveAs            string `json:"save_as"`
-		ChunkSize         int    `json:"chunk_size"`
-		ChunkMaxRetries   *int   `json:"chunk_max_retries"`
-		ChecksumAlgorithm string `json:"checksum_algorithm"`
-		VerifyChecksum    *bool  `json:"verify_checksum"`
+		Path   string `json:"path"`
+		SaveAs string `json:"save_as"`
+		transferOptionsPayload
 	}
 	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
 		return
@@ -175,7 +178,7 @@ func (s *Server) handleFileDownloadToWorkspace(w http.ResponseWriter, r *http.Re
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", "path is required")
 		return
 	}
-	opts, err := resolveTransferOptionsJSON(body.ChunkSize, body.ChecksumAlgorithm, body.VerifyChecksum, body.ChunkMaxRetries)
+	opts, _, err := resolveTransferOptionsPayload(body.transferOptionsPayload)
 	if err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
@@ -195,7 +198,13 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", "path is required")
 		return
 	}
-	opts, err := parseTransferOptionsForm(q.Get("chunk_size"), q.Get("checksum_algorithm"), q.Get("verify_checksum"), q.Get("chunk_max_retries"))
+	queryFields := make(map[string]string, len(q))
+	for k, vals := range q {
+		if len(vals) > 0 {
+			queryFields[k] = strings.TrimSpace(vals[0])
+		}
+	}
+	opts, _, _, err := parseTransferOptionsFields(queryFields)
 	if err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return

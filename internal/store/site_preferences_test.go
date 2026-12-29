@@ -463,3 +463,86 @@ func TestSiteDatabasePerConnectionContextPreferences(t *testing.T) {
 		t.Fatal("expected oversized schema to fail validation")
 	}
 }
+
+func TestSiteTransferPreferencesValidationMergeAndConcurrency(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "xferprefs.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	if err := s.CreateSite(ctx, Site{
+		ID: "site-xfer-1", Name: "Xfer Site 1", Runtime: "java",
+		PSKHex: strings.Repeat("44", 32), CredentialRef: "xfer-key-1", CreatedAt: "2026-01-01T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+
+	// Valid full patch persists and merges cleanly.
+	saved, err := s.PatchSiteWorkspacePreferences(ctx, "site-xfer-1", SiteWorkspacePreferences{
+		Files: &SiteFilesPreferences{
+			Transfer: &SiteTransferPreferences{
+				Enabled:                new(true),
+				RandomChunkSize:        new(true),
+				MinChunkSizeKiB:        new(16),
+				MaxChunkSizeKiB:        new(64),
+				DelayEnabled:           new(true),
+				MinDelayMS:             new(50),
+				MaxDelayMS:             new(200),
+				TransportMode:          new("force_unary"),
+				MaxConcurrentTransfers: new(5),
+				ConflictPolicy:         new("rename"),
+				RemoteStagingMode:      new("target_dir"),
+				PreserveMtime:          new(true),
+				PersistPartOnRestart:   new(true),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PatchSiteWorkspacePreferences: %v", err)
+	}
+	if saved.Files == nil || saved.Files.Transfer == nil || *saved.Files.Transfer.MaxConcurrentTransfers != 5 {
+		t.Fatalf("unexpected saved transfer prefs: %+v", saved.Files)
+	}
+
+	// Partial merge preserves untouched fields.
+	merged, err := s.PatchSiteWorkspacePreferences(ctx, "site-xfer-1", SiteWorkspacePreferences{
+		Files: &SiteFilesPreferences{
+			Transfer: &SiteTransferPreferences{
+				VerifyPerChunk: new(true),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("partial PatchSiteWorkspacePreferences: %v", err)
+	}
+	if !*merged.Files.Transfer.VerifyPerChunk || *merged.Files.Transfer.MaxChunkSizeKiB != 64 {
+		t.Fatalf("expected merged transfer prefs to keep max_chunk_size_kib=64: %+v", merged.Files.Transfer)
+	}
+
+	// Concurrency batch query returns enabled site concurrency.
+	concMap, err := s.ListAllSiteTransferConcurrency(ctx)
+	if err != nil {
+		t.Fatalf("ListAllSiteTransferConcurrency: %v", err)
+	}
+	if concMap["site-xfer-1"] != 5 {
+		t.Fatalf("concurrency map = %+v, want site-xfer-1=5", concMap)
+	}
+
+	// Invalid bounds rejected.
+	invalidPatches := []*SiteTransferPreferences{
+		{MinChunkSizeKiB: new(128), MaxChunkSizeKiB: new(64)},
+		{MinDelayMS: new(500), MaxDelayMS: new(100)},
+		{MaxConcurrentTransfers: new(9)},
+		{RemoteTempDir: new("/tmp/../escape")},
+		{ConflictPolicy: new("invalid_mode")},
+	}
+	for i, bad := range invalidPatches {
+		if _, err := s.PatchSiteWorkspacePreferences(ctx, "site-xfer-1", SiteWorkspacePreferences{
+			Files: &SiteFilesPreferences{Transfer: bad},
+		}); err == nil {
+			t.Fatalf("invalid transfer patch %d unexpectedly succeeded", i)
+		}
+	}
+}

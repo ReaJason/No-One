@@ -10,6 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { pushToast } from '@/components/ui/toast';
 import { useI18n } from '@/lib/i18n';
 import { isDefaultTransferSettings } from '@/lib/transferSettings';
@@ -22,6 +23,9 @@ interface Props {
   onChange: (patch: Partial<FileTransferSettings>) => void;
   onReset: () => void;
   activeCarrier?: string;
+  siteScopeEnabled?: boolean;
+  onToggleSiteScope?: (enabled: boolean) => void;
+  payloadSplitBytes?: number;
 }
 
 export const TransferSettingsDialog: React.FC<Props> = ({
@@ -31,23 +35,31 @@ export const TransferSettingsDialog: React.FC<Props> = ({
   onChange,
   onReset,
   activeCarrier,
+  siteScopeEnabled = false,
+  onToggleSiteScope,
+  payloadSplitBytes = 0,
 }) => {
   const { t } = useI18n();
   const atDefaults = isDefaultTransferSettings(settings);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg" data-testid="fs-transfer-settings-modal">
+      <DialogContent className="sm:max-w-2xl" data-testid="fs-transfer-settings-modal">
         <DialogHeader>
           <DialogTitle>{t('fm.transfer_settings_title')}</DialogTitle>
           <DialogDescription>{t('fm.transfer_settings_desc')}</DialogDescription>
         </DialogHeader>
-        <TransferSettingsFields
-          settings={settings}
-          onChange={onChange}
-          idPrefix="fm-xfer"
-          activeCarrier={activeCarrier}
-        />
+        <ScrollArea className="max-h-[70vh]" viewportClassName="pr-4">
+          <TransferSettingsFields
+            settings={settings}
+            onChange={onChange}
+            idPrefix="fm-xfer"
+            activeCarrier={activeCarrier}
+            siteScopeEnabled={siteScopeEnabled}
+            onToggleSiteScope={onToggleSiteScope}
+            payloadSplitBytes={payloadSplitBytes}
+          />
+        </ScrollArea>
         <DialogFooter className="sm:justify-between">
           <Button
             type="button"

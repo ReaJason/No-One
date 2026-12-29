@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -71,6 +72,169 @@ public static class BuiltinPluginsHarness
                     argsMap = new Dictionary<string, object> { { "action", "copy" }, { "path", file }, { "new_path", "/noone-outside-dotnet/copy.bin" }, { "allowed_roots", root } };
                     output = new Dictionary<string, object>();
                     if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(output["ok"], "0") || !Equals(output["error_code"], "permission_denied")) return 51;
+
+                    // Verify fs.manager v1.4.0 upload/download enhancements (node_id, expected_node_id, staging_mode, chunk_md5, with_chunk_md5, mtime)
+                    string v14Tag = copyTag + "_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                    string v14Uid = "u_" + v14Tag;
+                    argsMap = new Dictionary<string, object> { { "action", "upload" }, { "upload_id", v14Uid }, { "probe", "1" } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(OutStr(output, "ok"), "1") || !Equals(OutStr(output, "exists"), "0"))
+                    {
+                        Console.Error.WriteLine("fs.manager v1.4.0 probe failed: " + copyTag);
+                        return 140;
+                    }
+                    string nodeId = OutStr(output, "node_id");
+                    if (nodeId.Length != 16)
+                    {
+                        Console.Error.WriteLine("fs.manager v1.4.0 invalid node_id: '" + nodeId + "'");
+                        return 141;
+                    }
+                    string wrongNodeId = (nodeId[0] == '0' ? "1" : "0") + nodeId.Substring(1);
+                    argsMap = new Dictionary<string, object> { { "action", "upload" }, { "upload_id", v14Uid }, { "probe", "1" }, { "expected_node_id", wrongNodeId } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(OutStr(output, "ok"), "0") || !Equals(OutStr(output, "error_code"), "node_mismatch"))
+                    {
+                        Console.Error.WriteLine("fs.manager v1.4.0 expected node_mismatch: " + OutStr(output, "error_code"));
+                        return 142;
+                    }
+
+                    string targetDirUplPath = Path.Combine(root, "v14_target_" + v14Tag + ".bin");
+                    string targetDirPartPath = Path.Combine(root, ".upl-" + v14Uid + ".part");
+                    byte[] c1 = Encoding.UTF8.GetBytes("hello-chunk-1-");
+                    byte[] c2 = Encoding.UTF8.GetBytes("world-chunk-2");
+                    string c1Md5 = Convert.ToHexString(MD5.HashData(c1)).ToLowerInvariant();
+                    string c2Md5 = Convert.ToHexString(MD5.HashData(c2)).ToLowerInvariant();
+
+                    // Corrupted chunk_md5 must fail before touching disk
+                    argsMap = new Dictionary<string, object>
+                    {
+                        { "action", "upload" }, { "path", targetDirUplPath }, { "upload_id", v14Uid },
+                        { "staging_mode", "target_dir" }, { "offset", 0L }, { "is_last", "0" },
+                        { "chunk", c1 }, { "chunk_len", c1.Length }, { "chunk_md5", "00000000000000000000000000000000" },
+                        { "expected_node_id", nodeId }, { "allowed_roots", root }
+                    };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(OutStr(output, "ok"), "0") || !Equals(OutStr(output, "error_code"), "chunk_corrupted") || File.Exists(targetDirPartPath))
+                    {
+                        Console.Error.WriteLine("fs.manager v1.4.0 expected chunk_corrupted without disk write");
+                        return 143;
+                    }
+
+                    // Upload chunk 1 with target_dir staging_mode and valid chunk_md5
+                    argsMap["chunk_md5"] = c1Md5;
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(OutStr(output, "ok"), "1") || !Equals(OutStr(output, "node_id"), nodeId) || !File.Exists(targetDirPartPath))
+                    {
+                        Console.Error.WriteLine("fs.manager v1.4.0 target_dir chunk1 failed: " + OutStr(output, "error_message"));
+                        return 144;
+                    }
+
+                    // Probe target_dir session
+                    argsMap = new Dictionary<string, object>
+                    {
+                        { "action", "upload" }, { "path", targetDirUplPath }, { "upload_id", v14Uid },
+                        { "staging_mode", "target_dir" }, { "probe", "1" }, { "expected_node_id", nodeId }, { "allowed_roots", root }
+                    };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(OutStr(output, "ok"), "1") || !Equals(OutStr(output, "exists"), "1") || !Equals(OutStr(output, "received_bytes"), c1.Length.ToString()) || !Equals(OutStr(output, "node_id"), nodeId))
+                    {
+                        Console.Error.WriteLine("fs.manager v1.4.0 target_dir probe failed");
+                        return 145;
+                    }
+
+                    // Upload chunk 2 (final) with preserved mtime
+                    long targetMtime = 1700000000L;
+                    argsMap = new Dictionary<string, object>
+                    {
+                        { "action", "upload" }, { "path", targetDirUplPath }, { "upload_id", v14Uid },
+                        { "staging_mode", "target_dir" }, { "offset", (long)c1.Length }, { "is_last", "1" },
+                        { "chunk", c2 }, { "chunk_len", c2.Length }, { "chunk_md5", c2Md5 },
+                        { "expected_node_id", nodeId }, { "mtime", targetMtime }, { "allowed_roots", root }
+                    };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(OutStr(output, "ok"), "1") || !Equals(OutStr(output, "finished"), "1") || !Equals(OutStr(output, "node_id"), nodeId))
+                    {
+                        Console.Error.WriteLine("fs.manager v1.4.0 target_dir final commit failed: " + OutStr(output, "error_message"));
+                        return 146;
+                    }
+                    if (!Equals(OutStr(output, "mtime"), targetMtime.ToString()) || File.Exists(targetDirPartPath))
+                    {
+                        Console.Error.WriteLine("fs.manager v1.4.0 mtime or cleanup mismatch: mtime=" + OutStr(output, "mtime"));
+                        return 147;
+                    }
+                    long actualDiskMtime = new DateTimeOffset(File.GetLastWriteTimeUtc(targetDirUplPath)).ToUnixTimeSeconds();
+                    if (actualDiskMtime != targetMtime || File.ReadAllText(targetDirUplPath, Encoding.UTF8) != "hello-chunk-1-world-chunk-2")
+                    {
+                        Console.Error.WriteLine("fs.manager v1.4.0 disk mtime/content mismatch: " + actualDiskMtime);
+                        return 148;
+                    }
+
+                    // Verify download returns chunk_len and chunk_md5 when with_chunk_md5=1
+                    byte[] fullBytes = Encoding.UTF8.GetBytes("hello-chunk-1-world-chunk-2");
+                    string expectedFullMd5 = Convert.ToHexString(MD5.HashData(fullBytes)).ToLowerInvariant();
+                    argsMap = new Dictionary<string, object>
+                    {
+                        { "action", "download" }, { "path", targetDirUplPath }, { "offset", 0L },
+                        { "chunk_size", 1024 }, { "with_chunk_md5", "1" }, { "allowed_roots", root }
+                    };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(OutStr(output, "ok"), "1")
+                        || !Equals(OutStr(output, "chunk_len"), fullBytes.Length.ToString())
+                        || !Equals(OutStr(output, "chunk_md5"), expectedFullMd5))
+                    {
+                        Console.Error.WriteLine("fs.manager v1.4.0 download chunk_len/chunk_md5 mismatch: len=" + OutStr(output, "chunk_len") + " md5=" + OutStr(output, "chunk_md5"));
+                        return 149;
+                    }
+
+                    // Verify in_place and custom_dir staging modes
+                    string inPlacePath = Path.Combine(root, "v14_inplace_" + v14Tag + ".bin");
+                    argsMap = new Dictionary<string, object>
+                    {
+                        { "action", "upload" }, { "path", inPlacePath }, { "upload_id", "ip_" + v14Tag },
+                        { "staging_mode", "in_place" }, { "offset", 0L }, { "is_last", "0" },
+                        { "chunk", c1 }, { "allowed_roots", root }
+                    };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(OutStr(output, "ok"), "1") || !File.Exists(inPlacePath))
+                    {
+                        Console.Error.WriteLine("fs.manager v1.4.0 in_place chunk1 failed");
+                        return 150;
+                    }
+                    argsMap = new Dictionary<string, object>
+                    {
+                        { "action", "upload" }, { "path", inPlacePath }, { "upload_id", "ip_" + v14Tag },
+                        { "staging_mode", "in_place" }, { "offset", (long)c1.Length }, { "is_last", "1" },
+                        { "chunk", c2 }, { "allowed_roots", root }
+                    };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(OutStr(output, "ok"), "1") || File.ReadAllText(inPlacePath, Encoding.UTF8) != "hello-chunk-1-world-chunk-2")
+                    {
+                        Console.Error.WriteLine("fs.manager v1.4.0 in_place commit failed");
+                        return 151;
+                    }
+
+                    string customStageDir = Path.Combine(root, "stage_" + v14Tag);
+                    string customDstPath = Path.Combine(root, "v14_custom_" + v14Tag + ".bin");
+                    argsMap = new Dictionary<string, object>
+                    {
+                        { "action", "upload" }, { "path", customDstPath }, { "upload_id", "cd_" + v14Tag },
+                        { "staging_mode", "custom_dir" }, { "staging_dir", Path.Combine(root, "..", "escape") },
+                        { "offset", 0L }, { "is_last", "1" }, { "chunk", c1 }, { "allowed_roots", root }
+                    };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(OutStr(output, "ok"), "0") || !Equals(OutStr(output, "error_code"), "invalid_argument"))
+                    {
+                        Console.Error.WriteLine("fs.manager v1.4.0 custom_dir traversal expected invalid_argument");
+                        return 152;
+                    }
+                    argsMap["staging_dir"] = customStageDir;
+                    argsMap["create_parents"] = "1";
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(OutStr(output, "ok"), "1") || File.ReadAllText(customDstPath, Encoding.UTF8) != "hello-chunk-1-")
+                    {
+                        Console.Error.WriteLine("fs.manager v1.4.0 custom_dir commit failed: " + OutStr(output, "error_message"));
+                        return 153;
+                    }
                 }
                 else if (path.IndexOf("Recon", StringComparison.OrdinalIgnoreCase) >= 0)
                 {

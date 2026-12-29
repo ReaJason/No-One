@@ -21,18 +21,18 @@ type Manager struct {
 	maxConcurrentPerSite int
 	maxFinishedPerSite   int
 
-	mu               sync.Mutex
-	closed           bool
-	tasks            map[string]*transferEntry
-	order            []string
-	runningBySite    map[string]int
-	activeLocalPaths map[string]string
-	wg               sync.WaitGroup
+	mu                  sync.Mutex
+	closed              bool
+	tasks               map[string]*transferEntry
+	order               []string
+	runningBySite       map[string]int
+	maxConcurrentBySite map[string]int
+	activeLocalPaths    map[string]string
+	wg                  sync.WaitGroup
 }
 
 func NewManager(host Host, workspaceDir string) *Manager {
 	stageDir := filepath.Join(workspaceDir, ".staging", "transfers")
-	_ = os.RemoveAll(stageDir)
 	m := &Manager{
 		host:                 host,
 		stagingDir:           stageDir,
@@ -40,20 +40,85 @@ func NewManager(host Host, workspaceDir string) *Manager {
 		maxFinishedPerSite:   defaultMaxFinishedTransfersPerSite,
 		tasks:                make(map[string]*transferEntry),
 		runningBySite:        make(map[string]int),
+		maxConcurrentBySite:  make(map[string]int),
 		activeLocalPaths:     make(map[string]string),
 	}
-	m.restorePersistedTransfers()
+	preserved := m.restorePersistedTransfers()
+	sweepUnreferencedStagingFiles(stageDir, preserved)
 	return m
 }
 
-func (m *Manager) restorePersistedTransfers() {
-	if m.host == nil || m.host.Store() == nil {
+func (m *Manager) SetSiteMaxConcurrency(siteID string, limit int) {
+	cleanSiteID := strings.TrimSpace(siteID)
+	if cleanSiteID == "" {
 		return
+	}
+	m.mu.Lock()
+	if limit >= 1 && limit <= 8 {
+		m.maxConcurrentBySite[cleanSiteID] = limit
+	} else {
+		delete(m.maxConcurrentBySite, cleanSiteID)
+	}
+	m.dispatchSiteLocked(cleanSiteID)
+	m.mu.Unlock()
+}
+
+func (m *Manager) siteMaxConcurrencyLocked(siteID string) int {
+	if limit, ok := m.maxConcurrentBySite[siteID]; ok && limit >= 1 && limit <= 8 {
+		return limit
+	}
+	return m.maxConcurrentPerSite
+}
+
+func isRegularNonEmptyFile(p string) bool {
+	if strings.TrimSpace(p) == "" {
+		return false
+	}
+	fi, err := os.Lstat(p)
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 || fi.IsDir() || fi.Size() <= 0 {
+		return false
+	}
+	return true
+}
+
+func isRegularFile(p string) bool {
+	if strings.TrimSpace(p) == "" {
+		return false
+	}
+	fi, err := os.Lstat(p)
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 || fi.IsDir() {
+		return false
+	}
+	return true
+}
+
+func sweepUnreferencedStagingFiles(stageDir string, preserved map[string]struct{}) {
+	if len(preserved) == 0 {
+		_ = os.RemoveAll(stageDir)
+		return
+	}
+	entries, err := os.ReadDir(stageDir)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		fullPath := filepath.Clean(filepath.Join(stageDir, ent.Name()))
+		if _, keep := preserved[fullPath]; keep {
+			continue
+		}
+		_ = os.RemoveAll(fullPath)
+	}
+}
+
+func (m *Manager) restorePersistedTransfers() map[string]struct{} {
+	preserved := make(map[string]struct{})
+	if m.host == nil || m.host.Store() == nil {
+		return preserved
 	}
 	records, err := m.host.Store().ListAllFileTransfers(context.Background())
 	if err != nil {
 		log.Printf("restorePersistedTransfers: load transfers from sqlite: %v", err)
-		return
+		return preserved
 	}
 	now := hostdeps.NowRFC3339()
 	for _, rec := range records {
@@ -64,29 +129,78 @@ func (m *Manager) restorePersistedTransfers() {
 		if task.ID == "" || task.SiteID == "" {
 			continue
 		}
-		needsPersist := normalizeRestoredTask(&task, now)
-		targetLocalPath := ""
-		if task.Direction == TransferDirectionDownload && task.Destination == TransferDestWorkspace {
-			targetLocalPath = task.LocalPath
-		}
-		if task.Destination == TransferDestBrowser {
-			// Browser transfer staging directory is recreated fresh on startup.
-			task.ArtifactAvailable = false
-		}
-		m.tasks[task.ID] = &transferEntry{
+		entry := &transferEntry{
 			task:            task,
-			targetLocalPath: targetLocalPath,
 			resumeFileSize:  -1,
 			resumeFileMtime: -1,
 		}
-		m.order = append(m.order, task.ID)
+		if task.Direction == TransferDirectionDownload && task.Destination == TransferDestWorkspace {
+			entry.targetLocalPath = task.LocalPath
+		}
+		keptCheckpoint := restoreEntryCheckpoint(entry, preserved)
+		needsPersist := normalizeRestoredTask(&entry.task, now, keptCheckpoint)
+		if entry.task.Destination == TransferDestBrowser && !keptCheckpoint {
+			entry.task.ArtifactAvailable = false
+		}
+		m.tasks[entry.task.ID] = entry
+		m.order = append(m.order, entry.task.ID)
 		if needsPersist {
-			m.host.PersistFileTransferSnapshot(task)
+			m.host.PersistFileTransferSnapshot(entry.task)
 		}
 	}
+	return preserved
 }
 
-func normalizeRestoredTask(task *FileTransferTask, now string) bool {
+func restoreEntryCheckpoint(entry *transferEntry, preserved map[string]struct{}) bool {
+	task := &entry.task
+	if !task.PersistPartOnRestart {
+		clearPersistedCheckpointFields(task)
+		return false
+	}
+	if task.Direction == TransferDirectionUpload {
+		if !isRegularFile(task.PersistedStagedPath) {
+			clearPersistedCheckpointFields(task)
+			return false
+		}
+		entry.stagedPath = task.PersistedStagedPath
+		preserved[filepath.Clean(task.PersistedStagedPath)] = struct{}{}
+		task.CanRetry = true
+		if task.ResumeOffset > 0 && strings.TrimSpace(task.PersistedUploadID) != "" {
+			entry.uploadID = task.PersistedUploadID
+			entry.hasRemoteUpload = true
+			entry.resumeOffset = task.ResumeOffset
+			entry.resumeCompletedChunks = task.PersistedResumeCompletedChunks
+			task.Resumable = true
+			return true
+		}
+		task.Resumable = false
+		task.ResumeOffset = 0
+		return true
+	}
+	if task.Direction == TransferDirectionDownload && task.ResumeOffset > 0 && isRegularNonEmptyFile(task.PersistedPartPath) {
+		entry.partPath = task.PersistedPartPath
+		preserved[filepath.Clean(task.PersistedPartPath)] = struct{}{}
+		if task.Destination == TransferDestBrowser && task.PersistedStagedPath != "" {
+			entry.stagedPath = task.PersistedStagedPath
+			preserved[filepath.Clean(task.PersistedStagedPath)] = struct{}{}
+		}
+		entry.resumeOffset = task.ResumeOffset
+		entry.resumeCompletedChunks = task.PersistedResumeCompletedChunks
+		if task.PersistedResumeFileSize > 0 {
+			entry.resumeFileSize = task.PersistedResumeFileSize
+		}
+		if task.PersistedResumeFileMtime > 0 {
+			entry.resumeFileMtime = task.PersistedResumeFileMtime
+		}
+		task.Resumable = true
+		task.CanRetry = true
+		return true
+	}
+	clearPersistedCheckpointFields(task)
+	return false
+}
+
+func normalizeRestoredTask(task *FileTransferTask, now string, keptCheckpoint bool) bool {
 	if !IsTerminalTransferStatus(task.Status) {
 		task.Status = TransferStatusFailed
 		task.ErrorCode = "interrupted"
@@ -94,15 +208,19 @@ func normalizeRestoredTask(task *FileTransferTask, now string) bool {
 		task.FinishedAt = now
 		task.UpdatedAt = now
 		task.SpeedBytesPerSec = 0
-		task.Resumable = false
-		task.ResumeOffset = 0
-		task.CanRetry = task.Direction == TransferDirectionDownload
+		if !keptCheckpoint {
+			task.Resumable = false
+			task.ResumeOffset = 0
+			task.CanRetry = task.Direction == TransferDirectionDownload
+		}
 		return true
 	}
-	task.Resumable = false
-	task.ResumeOffset = 0
-	if task.Direction == TransferDirectionUpload {
-		task.CanRetry = false
+	if !keptCheckpoint {
+		task.Resumable = false
+		task.ResumeOffset = 0
+		if task.Direction == TransferDirectionUpload {
+			task.CanRetry = false
+		}
 	}
 	return false
 }
@@ -136,7 +254,10 @@ func (m *Manager) abortRemoteUploads(targets []remoteUploadAbortTarget) {
 				return
 			}
 			defer cancelClient()
-			_ = cli.AbortUploadContext(abortCtx, t.uploadID, t.allowedRoots)
+			_ = cli.AbortUploadWithOptionsContext(abortCtx, t.uploadID, t.remotePath, fsmanager.TransferOptions{
+				RemoteStagingMode: t.stagingMode,
+				RemoteTempDir:     t.remoteTempDir,
+			}, t.allowedRoots)
 		}(target)
 	}
 }
@@ -150,22 +271,51 @@ func (m *Manager) Close() {
 	m.closed = true
 	now := hostdeps.NowRFC3339()
 	var cancels []context.CancelFunc
-	var removePaths []string
+	var persistSnaps []FileTransferTask
 	for _, entry := range m.tasks {
 		if entry.cancel != nil {
 			cancels = append(cancels, entry.cancel)
 		}
-		if entry.partPath != "" {
-			removePaths = append(removePaths, entry.partPath)
-		}
 		if entry.task.Status == TransferStatusQueued {
-			entry.task.Status = TransferStatusCanceled
-			entry.task.ErrorCode = "canceled"
-			entry.task.ErrorMessage = "transfer canceled during shutdown"
-			entry.task.FinishedAt = now
-			entry.task.UpdatedAt = now
-			entry.task.CanRetry = false
-			resetEntryCheckpointLocked(entry)
+			if entry.task.PersistPartOnRestart {
+				entry.task.Status = TransferStatusFailed
+				entry.task.ErrorCode = "interrupted"
+				entry.task.ErrorMessage = "transfer interrupted by application shutdown"
+				entry.task.FinishedAt = now
+				entry.task.UpdatedAt = now
+				entry.task.SpeedBytesPerSec = 0
+				if entry.task.Direction == TransferDirectionUpload {
+					entry.task.CanRetry = entry.stagedPath != ""
+					entry.task.PersistedStagedPath = entry.stagedPath
+					if entry.resumeOffset > 0 && entry.uploadID != "" {
+						entry.task.Resumable = true
+						entry.task.ResumeOffset = entry.resumeOffset
+						entry.task.PersistedUploadID = entry.uploadID
+						entry.task.PersistedResumeCompletedChunks = entry.resumeCompletedChunks
+					}
+				} else {
+					entry.task.CanRetry = true
+					if entry.resumeOffset > 0 && entry.partPath != "" {
+						entry.task.Resumable = true
+						entry.task.ResumeOffset = entry.resumeOffset
+						entry.task.PersistedPartPath = entry.partPath
+						entry.task.PersistedStagedPath = entry.stagedPath
+						entry.task.PersistedResumeCompletedChunks = entry.resumeCompletedChunks
+						entry.task.PersistedResumeFileSize = entry.resumeFileSize
+						entry.task.PersistedResumeFileMtime = entry.resumeFileMtime
+					}
+				}
+				snap, _ := m.snapshotEntryNoStatLocked(entry)
+				persistSnaps = append(persistSnaps, snap)
+			} else {
+				entry.task.Status = TransferStatusCanceled
+				entry.task.ErrorCode = "canceled"
+				entry.task.ErrorMessage = "transfer canceled during shutdown"
+				entry.task.FinishedAt = now
+				entry.task.UpdatedAt = now
+				entry.task.CanRetry = false
+				resetEntryCheckpointLocked(entry)
+			}
 		}
 	}
 	m.mu.Unlock()
@@ -174,10 +324,35 @@ func (m *Manager) Close() {
 		fn()
 	}
 	m.wg.Wait()
-	for _, p := range removePaths {
-		_ = os.Remove(p)
+
+	preserved := make(map[string]struct{})
+	var removePaths []string
+	m.mu.Lock()
+	for _, entry := range m.tasks {
+		if entry.task.PersistPartOnRestart && (entry.task.Resumable || (entry.task.ErrorCode == "interrupted" && entry.stagedPath != "")) {
+			if entry.partPath != "" && isRegularNonEmptyFile(entry.partPath) {
+				preserved[filepath.Clean(entry.partPath)] = struct{}{}
+			}
+			if entry.stagedPath != "" && isRegularFile(entry.stagedPath) {
+				preserved[filepath.Clean(entry.stagedPath)] = struct{}{}
+			}
+			continue
+		}
+		if entry.partPath != "" {
+			removePaths = append(removePaths, entry.partPath)
+		}
 	}
-	_ = os.RemoveAll(m.stagingDir)
+	m.mu.Unlock()
+
+	for _, snap := range persistSnaps {
+		m.host.PersistFileTransferSnapshot(snap)
+	}
+	for _, p := range removePaths {
+		if _, keep := preserved[filepath.Clean(p)]; !keep {
+			_ = os.Remove(p)
+		}
+	}
+	sweepUnreferencedStagingFiles(m.stagingDir, preserved)
 }
 
 func (m *Manager) CancelSite(siteID, reason string) {
@@ -207,11 +382,7 @@ func (m *Manager) CancelSite(siteID, reason string) {
 				removePaths = append(removePaths, entry.partPath)
 			}
 			if entry.task.Direction == TransferDirectionUpload && entry.hasRemoteUpload && entry.uploadID != "" {
-				abortTargets = append(abortTargets, remoteUploadAbortTarget{
-					siteID:       entry.task.SiteID,
-					uploadID:     entry.uploadID,
-					allowedRoots: append([]string(nil), entry.allowedRoots...),
-				})
+				abortTargets = append(abortTargets, makeAbortTargetFromEntry(entry))
 				entry.hasRemoteUpload = false
 				entry.uploadID = ""
 			}
@@ -282,6 +453,13 @@ func (m *Manager) PruneSite(siteID string) {
 func (m *Manager) snapshotEntryNoStatLocked(entry *transferEntry) (FileTransferTask, string) {
 	t := entry.task
 	t.VerifyChecksum = t.ChecksumAlgorithm != fsmanager.ChecksumNone
+	if len(t.ChunkEvents) > 0 {
+		t.ChunkEvents = append([]fsmanager.TransferChunkEvent(nil), t.ChunkEvents...)
+	}
+	t.RetryBackoffJitter = cloneBoolPtr(t.RetryBackoffJitter)
+	t.AdaptiveChunkDowngrade = cloneBoolPtr(t.AdaptiveChunkDowngrade)
+	t.PinUploadEndpoint = cloneBoolPtr(t.PinUploadEndpoint)
+	t.NodeAffinityRetries = cloneIntPtr(t.NodeAffinityRetries)
 	var artifactPath string
 	if t.Direction == TransferDirectionDownload && t.Status == TransferStatusCompleted {
 		artifactPath = entry.targetLocalPath
@@ -332,6 +510,8 @@ func (m *Manager) initEntryForDispatchLocked(next *transferEntry, cancel context
 	next.task.CanRetry = false
 	next.task.Resumable = false
 	next.task.RetryCount = 0
+	next.task.NodeAffinityMismatches = 0
+	next.task.ChunkEvents = nil
 
 	if next.resumeOffset > 0 {
 		m.initResumedDispatchLocked(next)
@@ -344,7 +524,7 @@ func (m *Manager) initEntryForDispatchLocked(next *transferEntry, cancel context
 	if next.task.Direction == TransferDirectionUpload {
 		next.uploadID = newTransferUploadID()
 		next.hasRemoteUpload = false
-		next.task.TotalChunks = calcTransferTotalChunks(next.task.TotalBytes, next.task.ChunkSize)
+		next.task.TotalChunks = calcTransferEstimatedChunks(next.task.TotalBytes, next.task.ChunkSize, next.task.RandomChunkSize, next.task.MinChunkSize, next.task.MaxChunkSize)
 		return
 	}
 	next.uploadID = ""
@@ -391,7 +571,7 @@ func (m *Manager) dispatchSiteLocked(siteID string) {
 	if m.closed {
 		return
 	}
-	for m.runningBySite[siteID] < m.maxConcurrentPerSite {
+	for m.runningBySite[siteID] < m.siteMaxConcurrencyLocked(siteID) {
 		next := m.findNextDispatchCandidateLocked(siteID)
 		if next == nil {
 			return
@@ -432,11 +612,7 @@ func (m *Manager) pruneFinishedForSiteLocked(siteID string) ([]string, []remoteU
 				removePaths = append(removePaths, e.partPath)
 			}
 			if e.task.Direction == TransferDirectionUpload && e.hasRemoteUpload && e.uploadID != "" {
-				abortTargets = append(abortTargets, remoteUploadAbortTarget{
-					siteID:       e.task.SiteID,
-					uploadID:     e.uploadID,
-					allowedRoots: append([]string(nil), e.allowedRoots...),
-				})
+				abortTargets = append(abortTargets, makeAbortTargetFromEntry(e))
 			}
 			delete(m.tasks, id)
 		}

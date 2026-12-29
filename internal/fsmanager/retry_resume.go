@@ -41,17 +41,28 @@ type UploadProbeResult struct {
 	LegacyStrictOffset bool
 	Exists             bool
 	ReceivedBytes      int64
+	NodeID             string
 }
 
 func (c *Client) QueryUploadOffsetContext(ctx context.Context, uploadID string, allowedRoots []string) (*UploadProbeResult, error) {
+	return c.QueryUploadOffsetWithOptionsContext(ctx, uploadID, "", TransferOptions{}, allowedRoots)
+}
+
+func (c *Client) QueryUploadOffsetWithOptionsContext(ctx context.Context, uploadID, remotePath string, opts TransferOptions, allowedRoots []string) (*UploadProbeResult, error) {
 	if strings.TrimSpace(uploadID) == "" {
 		return &UploadProbeResult{Supported: false}, nil
 	}
-	res, err := c.execContext(ctx, map[string]any{
+	probeCtx := carrier.WithRequestClass(ctx, carrier.RequestClassUpload)
+	if opts.EffectivePinUploadEndpoint() {
+		probeCtx = carrier.WithRouteAffinityKey(probeCtx, uploadID)
+	}
+	args := map[string]any{
 		"action":    []byte("upload"),
 		"upload_id": []byte(uploadID),
 		"probe":     []byte("1"),
-	}, allowedRoots)
+	}
+	applyRemoteStagingArgs(args, remotePath, opts)
+	res, err := c.execContext(probeCtx, args, allowedRoots)
 	if err != nil {
 		if fsErr, ok := errors.AsType[*Error](err); ok {
 			switch fsErr.Code {
@@ -73,6 +84,7 @@ func (c *Client) QueryUploadOffsetContext(ctx context.Context, uploadID string, 
 		Supported:     true,
 		Exists:        boolValue(res, "exists"),
 		ReceivedBytes: received,
+		NodeID:        strings.TrimSpace(stringValue(res, "node_id")),
 	}, nil
 }
 
@@ -112,7 +124,7 @@ func isRetryableChunkError(outerCtx context.Context, err error) bool {
 	}
 	if fsErr, ok := errors.AsType[*Error](err); ok {
 		switch fsErr.Code {
-		case "timeout", session.ErrCodeExecTimeout:
+		case "timeout", session.ErrCodeExecTimeout, "chunk_corrupted":
 			return true
 		default:
 			return false
@@ -174,20 +186,27 @@ func chunkRetryBaseBackoff(opts TransferOptions) time.Duration {
 	return DefaultChunkRetryBackoff
 }
 
-func waitChunkRetryBackoff(ctx context.Context, base time.Duration, attempt int) error {
+func waitChunkRetryBackoffWithOptions(ctx context.Context, opts TransferOptions, attempt int) error {
+	base := chunkRetryBaseBackoff(opts)
+	maxBackoff := max(opts.EffectiveRetryBackoffMax(), base)
 	delay := base
 	for range attempt {
-		if delay >= maxChunkRetryBackoff {
-			delay = maxChunkRetryBackoff
+		if delay >= maxBackoff {
+			delay = maxBackoff
 			break
 		}
 		delay *= 2
 	}
-	if delay > maxChunkRetryBackoff {
-		delay = maxChunkRetryBackoff
-	}
+	delay = min(delay, maxBackoff)
 	if delay <= 0 {
 		return ctx.Err()
+	}
+	if opts.EffectiveRetryJitter() && delay >= 4*time.Millisecond {
+		minMs := int((delay * 3 / 4) / time.Millisecond)
+		maxMs := int(delay / time.Millisecond)
+		if maxMs > minMs {
+			delay = time.Duration(secureRandIntRange(minMs, maxMs)) * time.Millisecond
+		}
 	}
 	timer := time.NewTimer(delay)
 	defer timer.Stop()

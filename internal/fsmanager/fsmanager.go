@@ -21,7 +21,7 @@ import (
 
 type ArtifactResolver func(ctx context.Context) (payload []byte, entry string, err error)
 
-// Client invokes fs.manager v1.3.0 over an NNEP/3.0 endpoint session.
+// Client invokes fs.manager v1.4.0 over an NNEP/3.0 endpoint session.
 type Client struct {
 	pc           session.EndpointSession
 	mu           sync.Mutex
@@ -90,10 +90,6 @@ func (c *Client) resolveArtifact(ctx context.Context) ([]byte, []byte, string, e
 
 func (c *Client) execContext(ctx context.Context, args map[string]any, allowedRoots []string) (map[string]any, error) {
 	return c.execContextWithOptions(ctx, args, allowedRoots, 25000, false)
-}
-
-func (c *Client) execContextWithTimeout(ctx context.Context, args map[string]any, allowedRoots []string, pluginTimeoutMS uint32) (map[string]any, error) {
-	return c.execContextWithOptions(ctx, args, allowedRoots, pluginTimeoutMS, false)
 }
 
 func (c *Client) execContextWithOptions(ctx context.Context, args map[string]any, allowedRoots []string, pluginTimeoutMS uint32, forceUnary bool) (map[string]any, error) {
@@ -361,15 +357,18 @@ func shouldDowngradeDownloadChunkSize(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
-	if fsErr, ok := errors.AsType[*Error](err); ok && fsErr.Code == "payload_too_large" {
+	if fsErr, ok := errors.AsType[*Error](err); ok && (fsErr.Code == "payload_too_large" || fsErr.Code == "timeout") {
 		return true
 	}
-	if sessErr, ok := errors.AsType[*session.SessionError](err); ok && sessErr.Code == "payload_too_large" {
+	if sessErr, ok := errors.AsType[*session.SessionError](err); ok && (sessErr.Code == "payload_too_large" || sessErr.Code == session.ErrCodeExecTimeout) {
 		return true
 	}
 	if trErr, ok := errors.AsType[*carrier.TransportError](err); ok {
 		switch trErr.Code {
-		case carrier.ErrCodeTimeout, carrier.ErrCodeHTTPStatus, carrier.ErrCodeProtocolError:
+		case carrier.ErrCodeTimeout,
+			carrier.ErrCodeHTTPStatus,
+			carrier.ErrCodeProtocolError,
+			carrier.ErrCodePayloadTooLarge:
 			return true
 		}
 	}

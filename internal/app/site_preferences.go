@@ -43,6 +43,15 @@ func (s *Service) UpdateSiteWorkspacePreferences(
 	affected := s.rebuildTopologySnapshotLocked(ctx, nil)
 	s.topologyWriteMu.Unlock()
 
+	if s.transfers != nil && updated != nil && updated.Files != nil && updated.Files.Transfer != nil {
+		tr := updated.Files.Transfer
+		if tr.Enabled != nil && !*tr.Enabled {
+			s.transfers.SetSiteMaxConcurrency(siteID, 0)
+		} else if tr.MaxConcurrentTransfers != nil {
+			s.transfers.SetSiteMaxConcurrency(siteID, *tr.MaxConcurrentTransfers)
+		}
+	}
+
 	s.invalidateAffectedTopologyBranches(ctx, affected)
 	return updated, nil
 }

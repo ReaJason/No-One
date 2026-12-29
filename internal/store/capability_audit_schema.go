@@ -151,7 +151,7 @@ func (s *Store) seedBuiltinCapabilities() error {
 			AIToolSchemaJSON:  `{"type":"object","properties":{"scope":{"type":"string"}}}`,
 		},
 		{
-			PluginID: "fs.manager", Version: "1.3.0",
+			PluginID: "fs.manager", Version: "1.4.0",
 			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs"},
 			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["list","read","write","upload","download","hash","delete","mkdir","rename","copy","setattr"]},"path":{"type":"string"},"new_path":{"type":"string"},"overwrite":{"type":"string"},"recursive":{"type":"string"},"create_parents":{"type":"string"}}}`,

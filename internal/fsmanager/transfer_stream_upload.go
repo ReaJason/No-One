@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,10 +24,8 @@ func (c *Client) ensurePluginLoadedForStream(ctx context.Context) {
 	if err != nil || caps == nil {
 		return
 	}
-	for _, cached := range caps.CachedPlugins {
-		if strings.HasPrefix(cached, PluginID+"@") {
-			return
-		}
+	if slices.Contains(caps.CachedPlugins, PluginID+"@"+PluginVer) {
+		return
 	}
 	payload, sha256Sum, entry, err := c.resolveArtifact(ctx)
 	if err != nil || len(payload) == 0 {
@@ -159,6 +158,7 @@ func (c *Client) writeUploadStream(
 	}
 	var offset int64
 	chunks := 0
+	startedAt := time.Now()
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -188,6 +188,10 @@ func (c *Client) writeUploadStream(
 					CompletedChunks:  chunks,
 					TotalChunks:      max(totalChunks, chunks),
 				})
+			}
+			if rateErr := throttleTransferRate(ctx, startedAt, offset, opts.MaxRateKiBps); rateErr != nil {
+				_ = st.Reset("canceled", rateErr.Error())
+				return offset, chunks, true, rateErr
 			}
 		}
 		if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
@@ -227,10 +231,19 @@ func (c *Client) finalizeUploadStreamWrite(ctx context.Context, st *mux.Stream, 
 
 func (c *Client) verifyStreamUpload(ctx context.Context, remotePath string, offset int64, chunks int, opts TransferOptions, allowedRoots []string, hasher interface{ Sum([]byte) []byte }) (*UploadResponse, error) {
 	out := &UploadResponse{
-		ResolvedPath:      remotePath,
-		ReceivedBytes:     offset,
-		ChecksumAlgorithm: opts.ChecksumAlgorithm,
-		Chunks:            chunks,
+		ResolvedPath:       remotePath,
+		ReceivedBytes:      offset,
+		ChecksumAlgorithm:  opts.ChecksumAlgorithm,
+		Chunks:             chunks,
+		EffectiveChunkSize: min(opts.ChunkSize, mux.MaxStreamDataChunk),
+	}
+	if opts.PreserveMtime && opts.SourceMtime > 0 && opts.SourceMtime <= MaxUnixTimestampSeconds {
+		mt := opts.SourceMtime
+		_, _ = c.SetAttributesContext(ctx, SetAttributesRequest{
+			Path:         remotePath,
+			Mtime:        &mt,
+			AllowedRoots: allowedRoots,
+		})
 	}
 	if opts.ChecksumAlgorithm != ChecksumNone {
 		localSum := hex.EncodeToString(hasher.Sum(nil))

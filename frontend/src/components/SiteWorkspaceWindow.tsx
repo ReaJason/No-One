@@ -62,6 +62,7 @@ import type {
   SiteProcNetPreferences,
   SiteTab,
   SiteTerminalPreferences,
+  SiteTransferPreferences,
 } from '@/types';
 
 export type { QuickPathBookmark };
@@ -264,11 +265,22 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const filesTooltip = fileManagerDisabledReason(site, cachedMode, t);
   const liveToolsEnabled = !gateActive && canUseLiveTools(site, cachedMode);
   const terminalEnabled = liveToolsEnabled && site?.runtime !== 'asp';
+  const handleUpdateSiteTransferPreferences = useCallback(
+    (patch: SiteTransferPreferences) => {
+      void updateSitePreferences({ files: { transfer: patch } });
+    },
+    [updateSitePreferences]
+  );
   const transfers = useSiteTransfers(
     site,
     cachedMode || gateActive,
     nav.openTransfersView,
-    nav.tab === 'files'
+    nav.tab === 'files',
+    {
+      siteTransferPreferences: sitePreferences.files?.transfer,
+      payloadSplitBytes: sitePreferences.connection?.payload_split_bytes || 0,
+      onUpdateSiteTransferPreferences: handleUpdateSiteTransferPreferences,
+    }
   );
 
   const defaultWorkingDir = useMemo(

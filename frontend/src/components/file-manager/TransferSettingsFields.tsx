@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { cn } from 'cn';
 
+import { TransferAdvancedFields } from '@/components/file-manager/TransferAdvancedFields';
+import { Badge } from '@/components/ui/badge';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import {
@@ -16,14 +18,32 @@ import {
   CHUNK_SIZE_PRESETS_KIB,
   MAX_CHUNK_MAX_RETRIES,
   MAX_CHUNK_SIZE_KIB,
+  MAX_CONCURRENT_TRANSFERS,
+  MAX_DELAY_MS,
+  MAX_RATE_KIBPS,
   MIN_CHUNK_MAX_RETRIES,
   MIN_CHUNK_SIZE_KIB,
+  MIN_CONCURRENT_TRANSFERS,
+  MIN_DELAY_MS,
   clampChunkMaxRetries,
   clampChunkSizeKiB,
+  clampDelayMs,
+  clampMaxConcurrentTransfers,
+  clampMaxRateKiBps,
   effectiveChecksumAlgorithm,
   formatChunkSize,
+  isEffectiveForceUnary,
 } from '@/lib/transferSettings';
 import type { FileTransferSettings } from '@/types';
+
+const RANDOM_RANGE_PRESETS = [
+  { min: 16, max: 64 },
+  { min: 32, max: 128 },
+  { min: 64, max: 256 },
+  { min: 128, max: 512 },
+] as const;
+
+const CONCURRENCY_PRESETS = [1, 2, 4, 8] as const;
 
 interface Props {
   settings: FileTransferSettings;
@@ -31,6 +51,10 @@ interface Props {
   compact?: boolean;
   idPrefix?: string;
   activeCarrier?: string;
+  siteScopeEnabled?: boolean;
+  onToggleSiteScope?: (enabled: boolean) => void;
+  payloadSplitBytes?: number;
+  hideConcurrency?: boolean;
 }
 
 export const TransferSettingsFields: React.FC<Props> = ({
@@ -39,11 +63,17 @@ export const TransferSettingsFields: React.FC<Props> = ({
   compact = false,
   idPrefix = 'xfer-opt',
   activeCarrier,
+  siteScopeEnabled = false,
+  onToggleSiteScope,
+  payloadSplitBytes = 0,
+  hideConcurrency = false,
 }) => {
   const { t } = useI18n();
   const checksumMode = effectiveChecksumAlgorithm(settings);
   const matchedPreset = CHUNK_SIZE_PRESETS_KIB.find((p) => p === settings.chunkSizeKiB);
   const matchedRetryPreset = CHUNK_MAX_RETRIES_PRESETS.find((p) => p === settings.chunkMaxRetries);
+  const autoUnaryEnforced =
+    settings.transportMode !== 'force_unary' && isEffectiveForceUnary(settings);
 
   const [chunkDraftState, setChunkDraftState] = useState<{ base: number; value: string } | null>(
     null
@@ -53,6 +83,7 @@ export const TransferSettingsFields: React.FC<Props> = ({
       ? chunkDraftState.value
       : String(settings.chunkSizeKiB);
   const [chunkClamped, setChunkClamped] = useState(false);
+
   const [retriesDraftState, setRetriesDraftState] = useState<{
     base: number;
     value: string;
@@ -107,84 +138,223 @@ export const TransferSettingsFields: React.FC<Props> = ({
     }
   }
 
+  const matchedRangePreset = RANDOM_RANGE_PRESETS.find(
+    (p) => p.min === settings.minChunkSizeKiB && p.max === settings.maxChunkSizeKiB
+  );
+
   return (
     <FieldGroup className={cn(compact ? 'gap-3' : 'gap-4')}>
+      {/* Site-level vs Global scope selector */}
+      {onToggleSiteScope && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/25 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <FieldLabel
+              htmlFor={`${idPrefix}-site-scope-switch`}
+              className="cursor-pointer text-xs font-medium"
+            >
+              {t('xfer.site_scope_label')}
+            </FieldLabel>
+            <Badge
+              variant={siteScopeEnabled ? 'default' : 'outline'}
+              className="font-mono text-2xs"
+              data-testid={`${idPrefix}-scope-badge`}
+            >
+              {siteScopeEnabled ? t('xfer.scope_site_badge') : t('xfer.scope_global_badge')}
+            </Badge>
+          </div>
+          <Switch
+            id={`${idPrefix}-site-scope-switch`}
+            data-testid={`${idPrefix}-site-scope-switch`}
+            checked={siteScopeEnabled}
+            onCheckedChange={onToggleSiteScope}
+          />
+        </div>
+      )}
+
+      {payloadSplitBytes > 0 && (
+        <div
+          className="rounded-md border border-status-warn/30 bg-status-warn/5 px-3 py-2 text-xs text-muted-foreground"
+          data-testid={`${idPrefix}-split-cap-notice`}
+        >
+          {t('xfer.payload_split_cap_notice', { cap: formatChunkSize(payloadSplitBytes) })}
+        </div>
+      )}
+
+      {/* Chunk Sizing Mode (Fixed vs Random Range) & Checksum */}
       <div className={cn('grid gap-3', compact ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1')}>
         <Field>
-          <FieldLabel id={`${idPrefix}-chunk-label`} htmlFor={`${idPrefix}-chunk-kib`}>
-            {t('fm.chunk_size_label')}
-          </FieldLabel>
-          <div className="flex flex-wrap items-center gap-2">
-            <SegmentedToggleGroup
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <FieldLabel id={`${idPrefix}-chunk-label`} htmlFor={`${idPrefix}-chunk-kib`}>
+              {t('fm.chunk_size_label')}
+            </FieldLabel>
+            <SegmentedControl
               size="sm"
-              aria-labelledby={`${idPrefix}-chunk-label`}
-              value={matchedPreset !== undefined ? [String(matchedPreset)] : []}
-              onValueChange={(next) => {
-                const picked = next[0];
-                if (picked) {
-                  setChunkClamped(false);
-                  onChange({ chunkSizeKiB: Number(picked) });
-                }
-              }}
+              className="w-fit"
+              data-testid={`${idPrefix}-chunk-mode`}
+              aria-label={t('xfer.chunk_mode_aria')}
+              value={settings.randomChunkSize ? 'random' : 'fixed'}
+              onValueChange={(next) => onChange({ randomChunkSize: next === 'random' })}
             >
-              {CHUNK_SIZE_PRESETS_KIB.map((preset) => (
-                <SegmentedToggleItem
-                  key={preset}
-                  value={String(preset)}
-                  data-testid={`${idPrefix}-chunk-preset-${preset}`}
-                >
-                  {formatChunkSize(preset * 1024)}
-                </SegmentedToggleItem>
-              ))}
-            </SegmentedToggleGroup>
-            <div className="flex items-center gap-2">
-              <Input
-                id={`${idPrefix}-chunk-kib`}
-                size="sm"
-                type="number"
-                min={MIN_CHUNK_SIZE_KIB}
-                max={MAX_CHUNK_SIZE_KIB}
-                step={1}
-                data-testid={`${idPrefix}-chunk-input`}
-                aria-label={t('fm.chunk_size_custom_kib')}
-                aria-describedby={`${idPrefix}-chunk-unit`}
-                className="w-24 font-mono text-xs tabular-nums"
-                value={chunkDraft}
-                onChange={(e) => {
-                  const raw = e.target.value;
-                  setChunkDraftState({ base: settings.chunkSizeKiB, value: raw });
-                  setChunkClamped(false);
-                  const trimmed = raw.trim();
-                  if (trimmed === '') return;
-                  const n = Number(trimmed);
-                  if (Number.isInteger(n) && n >= MIN_CHUNK_SIZE_KIB && n <= MAX_CHUNK_SIZE_KIB) {
-                    onChange({ chunkSizeKiB: n });
-                  }
-                }}
-                onBlur={commitChunkDraft}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    commitChunkDraft();
-                  }
-                }}
-              />
-              <span
-                id={`${idPrefix}-chunk-unit`}
-                className="font-mono text-2xs text-muted-foreground"
-              >
-                KiB
-              </span>
-            </div>
+              <SegmentedControlItem value="fixed" data-testid={`${idPrefix}-chunk-mode-fixed`}>
+                {t('xfer.chunk_mode_fixed')}
+              </SegmentedControlItem>
+              <SegmentedControlItem value="random" data-testid={`${idPrefix}-chunk-mode-random`}>
+                {t('xfer.chunk_mode_random')}
+              </SegmentedControlItem>
+            </SegmentedControl>
           </div>
-          {chunkClamped && (
-            <p className="text-2xs text-status-warn" data-testid={`${idPrefix}-chunk-clamped`}>
-              {t('xfer.chunk_clamped_hint', {
-                min: MIN_CHUNK_SIZE_KIB,
-                max: MAX_CHUNK_SIZE_KIB,
-              })}
-            </p>
+
+          {!settings.randomChunkSize ? (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <SegmentedToggleGroup
+                  size="sm"
+                  aria-labelledby={`${idPrefix}-chunk-label`}
+                  value={matchedPreset !== undefined ? [String(matchedPreset)] : []}
+                  onValueChange={(next) => {
+                    const picked = next[0];
+                    if (picked) {
+                      setChunkClamped(false);
+                      onChange({ chunkSizeKiB: Number(picked) });
+                    }
+                  }}
+                >
+                  {CHUNK_SIZE_PRESETS_KIB.map((preset) => (
+                    <SegmentedToggleItem
+                      key={preset}
+                      value={String(preset)}
+                      data-testid={`${idPrefix}-chunk-preset-${preset}`}
+                    >
+                      {formatChunkSize(preset * 1024)}
+                    </SegmentedToggleItem>
+                  ))}
+                </SegmentedToggleGroup>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id={`${idPrefix}-chunk-kib`}
+                    size="sm"
+                    type="number"
+                    min={MIN_CHUNK_SIZE_KIB}
+                    max={MAX_CHUNK_SIZE_KIB}
+                    step={1}
+                    data-testid={`${idPrefix}-chunk-input`}
+                    aria-label={t('fm.chunk_size_custom_kib')}
+                    aria-describedby={`${idPrefix}-chunk-unit`}
+                    className="w-24 font-mono text-xs tabular-nums"
+                    value={chunkDraft}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setChunkDraftState({ base: settings.chunkSizeKiB, value: raw });
+                      setChunkClamped(false);
+                      const trimmed = raw.trim();
+                      if (trimmed === '') return;
+                      const n = Number(trimmed);
+                      if (
+                        Number.isInteger(n) &&
+                        n >= MIN_CHUNK_SIZE_KIB &&
+                        n <= MAX_CHUNK_SIZE_KIB
+                      ) {
+                        onChange({ chunkSizeKiB: n });
+                      }
+                    }}
+                    onBlur={commitChunkDraft}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitChunkDraft();
+                      }
+                    }}
+                  />
+                  <span
+                    id={`${idPrefix}-chunk-unit`}
+                    className="font-mono text-2xs text-muted-foreground"
+                  >
+                    KiB
+                  </span>
+                </div>
+              </div>
+              {chunkClamped && (
+                <p className="text-2xs text-status-warn" data-testid={`${idPrefix}-chunk-clamped`}>
+                  {t('xfer.chunk_clamped_hint', {
+                    min: MIN_CHUNK_SIZE_KIB,
+                    max: MAX_CHUNK_SIZE_KIB,
+                  })}
+                </p>
+              )}
+            </>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <SegmentedToggleGroup
+                size="sm"
+                aria-label={t('xfer.random_chunk_presets_aria')}
+                value={
+                  matchedRangePreset ? [`${matchedRangePreset.min}-${matchedRangePreset.max}`] : []
+                }
+                onValueChange={(next) => {
+                  const picked = next[0];
+                  if (!picked) return;
+                  const [lo, hi] = picked.split('-').map(Number);
+                  if (Number.isFinite(lo) && Number.isFinite(hi)) {
+                    onChange({ minChunkSizeKiB: lo, maxChunkSizeKiB: hi });
+                  }
+                }}
+              >
+                {RANDOM_RANGE_PRESETS.map((preset) => (
+                  <SegmentedToggleItem
+                    key={`${preset.min}-${preset.max}`}
+                    value={`${preset.min}-${preset.max}`}
+                    data-testid={`${idPrefix}-range-preset-${preset.min}-${preset.max}`}
+                  >
+                    {`${preset.min}~${preset.max} KiB`}
+                  </SegmentedToggleItem>
+                ))}
+              </SegmentedToggleGroup>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  size="sm"
+                  type="number"
+                  min={MIN_CHUNK_SIZE_KIB}
+                  max={MAX_CHUNK_SIZE_KIB}
+                  data-testid={`${idPrefix}-min-chunk-input`}
+                  aria-label={t('xfer.min_chunk_kib_label')}
+                  className="w-24 font-mono text-xs tabular-nums"
+                  value={settings.minChunkSizeKiB}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    if (Number.isFinite(n) && n >= MIN_CHUNK_SIZE_KIB) {
+                      const clamped = clampChunkSizeKiB(n);
+                      onChange({
+                        minChunkSizeKiB: clamped,
+                        maxChunkSizeKiB: Math.max(clamped, settings.maxChunkSizeKiB),
+                      });
+                    }
+                  }}
+                />
+                <span className="font-mono text-xs text-muted-foreground">~</span>
+                <Input
+                  size="sm"
+                  type="number"
+                  min={MIN_CHUNK_SIZE_KIB}
+                  max={MAX_CHUNK_SIZE_KIB}
+                  data-testid={`${idPrefix}-max-chunk-input`}
+                  aria-label={t('xfer.max_chunk_kib_label')}
+                  className="w-24 font-mono text-xs tabular-nums"
+                  value={settings.maxChunkSizeKiB}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    if (Number.isFinite(n) && n >= MIN_CHUNK_SIZE_KIB) {
+                      const clamped = clampChunkSizeKiB(n);
+                      onChange({
+                        maxChunkSizeKiB: Math.max(settings.minChunkSizeKiB, clamped),
+                      });
+                    }
+                  }}
+                />
+                <span className="font-mono text-2xs text-muted-foreground">KiB</span>
+              </div>
+            </div>
           )}
+
           <FieldDescription>
             {t('fm.chunk_size_hint')}
             {activeCarrier ? ` ${t('xfer.carrier_context', { carrier: activeCarrier })}` : ''}
@@ -228,6 +398,196 @@ export const TransferSettingsFields: React.FC<Props> = ({
         </Field>
       </div>
 
+      {/* Transport Channel Mode & Conflict Policy */}
+      <div className={cn('grid gap-3', compact ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1')}>
+        <Field>
+          <FieldLabel id={`${idPrefix}-transport-label`}>
+            {t('xfer.transport_mode_label')}
+          </FieldLabel>
+          <SegmentedControl
+            size="sm"
+            className="w-fit"
+            value={settings.transportMode}
+            data-testid={`${idPrefix}-transport-mode`}
+            aria-labelledby={`${idPrefix}-transport-label`}
+            onValueChange={(next) => onChange({ transportMode: next })}
+          >
+            <SegmentedControlItem value="auto_stream" data-testid={`${idPrefix}-transport-auto`}>
+              {t('xfer.transport_auto_stream')}
+            </SegmentedControlItem>
+            <SegmentedControlItem value="force_unary" data-testid={`${idPrefix}-transport-unary`}>
+              {t('xfer.transport_force_unary')}
+            </SegmentedControlItem>
+          </SegmentedControl>
+          <FieldDescription>
+            {autoUnaryEnforced
+              ? t('xfer.transport_auto_unary_hint')
+              : t('xfer.transport_mode_hint')}
+          </FieldDescription>
+        </Field>
+
+        <Field>
+          <FieldLabel id={`${idPrefix}-conflict-label`}>
+            {t('xfer.conflict_policy_label')}
+          </FieldLabel>
+          <SegmentedControl
+            size="sm"
+            className="w-fit"
+            value={settings.conflictPolicy}
+            data-testid={`${idPrefix}-conflict-policy`}
+            aria-labelledby={`${idPrefix}-conflict-label`}
+            onValueChange={(next) => onChange({ conflictPolicy: next })}
+          >
+            <SegmentedControlItem value="ask" data-testid={`${idPrefix}-conflict-ask`}>
+              {t('xfer.conflict_ask')}
+            </SegmentedControlItem>
+            <SegmentedControlItem value="overwrite" data-testid={`${idPrefix}-conflict-overwrite`}>
+              {t('xfer.conflict_overwrite')}
+            </SegmentedControlItem>
+            <SegmentedControlItem value="skip" data-testid={`${idPrefix}-conflict-skip`}>
+              {t('xfer.conflict_skip')}
+            </SegmentedControlItem>
+            <SegmentedControlItem value="rename" data-testid={`${idPrefix}-conflict-rename`}>
+              {t('xfer.conflict_rename')}
+            </SegmentedControlItem>
+          </SegmentedControl>
+          <FieldDescription>{t('xfer.conflict_policy_hint')}</FieldDescription>
+        </Field>
+      </div>
+
+      {/* Jitter Delay, Rate Limit & Concurrency */}
+      <div className={cn('grid gap-3', compact ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1')}>
+        <Field>
+          <div className="flex items-center justify-between gap-2">
+            <FieldLabel htmlFor={`${idPrefix}-delay-switch`}>
+              {t('xfer.chunk_delay_label')}
+            </FieldLabel>
+            <Switch
+              id={`${idPrefix}-delay-switch`}
+              data-testid={`${idPrefix}-delay-switch`}
+              checked={settings.delayEnabled}
+              onCheckedChange={(checked) => onChange({ delayEnabled: checked })}
+            />
+          </div>
+          {settings.delayEnabled && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                size="sm"
+                type="number"
+                min={MIN_DELAY_MS}
+                max={MAX_DELAY_MS}
+                data-testid={`${idPrefix}-min-delay-input`}
+                aria-label={t('xfer.min_delay_ms_label')}
+                className="w-24 font-mono text-xs tabular-nums"
+                value={settings.minDelayMs}
+                onChange={(e) => {
+                  const n = Number(e.target.value);
+                  if (Number.isFinite(n) && n >= 0) {
+                    const clamped = clampDelayMs(n);
+                    onChange({
+                      minDelayMs: clamped,
+                      maxDelayMs: Math.max(clamped, settings.maxDelayMs),
+                    });
+                  }
+                }}
+              />
+              <span className="font-mono text-xs text-muted-foreground">~</span>
+              <Input
+                size="sm"
+                type="number"
+                min={MIN_DELAY_MS}
+                max={MAX_DELAY_MS}
+                data-testid={`${idPrefix}-max-delay-input`}
+                aria-label={t('xfer.max_delay_ms_label')}
+                className="w-24 font-mono text-xs tabular-nums"
+                value={settings.maxDelayMs}
+                onChange={(e) => {
+                  const n = Number(e.target.value);
+                  if (Number.isFinite(n) && n >= 0) {
+                    const clamped = clampDelayMs(n);
+                    onChange({ maxDelayMs: Math.max(settings.minDelayMs, clamped) });
+                  }
+                }}
+              />
+              <span className="font-mono text-2xs text-muted-foreground">ms</span>
+            </div>
+          )}
+          <FieldDescription>{t('xfer.chunk_delay_hint')}</FieldDescription>
+        </Field>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Field>
+            <FieldLabel htmlFor={`${idPrefix}-max-rate-input`}>
+              {t('xfer.max_rate_label')}
+            </FieldLabel>
+            <div className="flex items-center gap-2">
+              <Input
+                id={`${idPrefix}-max-rate-input`}
+                size="sm"
+                type="number"
+                min={0}
+                max={MAX_RATE_KIBPS}
+                data-testid={`${idPrefix}-max-rate-input`}
+                className="w-24 font-mono text-xs tabular-nums"
+                value={settings.maxRateKiBps}
+                onChange={(e) => {
+                  const n = Number(e.target.value);
+                  if (Number.isFinite(n) && n >= 0) {
+                    onChange({ maxRateKiBps: clampMaxRateKiBps(n) });
+                  }
+                }}
+              />
+              <span className="font-mono text-2xs text-muted-foreground">KiB/s</span>
+            </div>
+            <FieldDescription>{t('xfer.max_rate_hint')}</FieldDescription>
+          </Field>
+
+          {!hideConcurrency && (
+            <Field>
+              <FieldLabel id={`${idPrefix}-concurrency-label`}>
+                {t('xfer.max_concurrent_label')}
+              </FieldLabel>
+              <SegmentedToggleGroup
+                size="sm"
+                aria-labelledby={`${idPrefix}-concurrency-label`}
+                value={
+                  CONCURRENCY_PRESETS.includes(
+                    settings.maxConcurrentTransfers as (typeof CONCURRENCY_PRESETS)[number]
+                  )
+                    ? [String(settings.maxConcurrentTransfers)]
+                    : []
+                }
+                onValueChange={(next) => {
+                  const picked = next[0];
+                  if (picked) {
+                    onChange({
+                      maxConcurrentTransfers: clampMaxConcurrentTransfers(Number(picked)),
+                    });
+                  }
+                }}
+              >
+                {CONCURRENCY_PRESETS.map((n) => (
+                  <SegmentedToggleItem
+                    key={n}
+                    value={String(n)}
+                    data-testid={`${idPrefix}-concurrency-${n}`}
+                  >
+                    {String(n)}
+                  </SegmentedToggleItem>
+                ))}
+              </SegmentedToggleGroup>
+              <FieldDescription>
+                {t('xfer.max_concurrent_hint', {
+                  min: MIN_CONCURRENT_TRANSFERS,
+                  max: MAX_CONCURRENT_TRANSFERS,
+                })}
+              </FieldDescription>
+            </Field>
+          )}
+        </div>
+      </div>
+
+      {/* Chunk Max Retries */}
       <Field>
         <FieldLabel id={`${idPrefix}-retries-label`} htmlFor={`${idPrefix}-retries-input`}>
           {t('fm.chunk_max_retries_label')}
@@ -310,7 +670,13 @@ export const TransferSettingsFields: React.FC<Props> = ({
         <FieldDescription>{t('fm.chunk_max_retries_hint')}</FieldDescription>
       </Field>
 
-      <div className={cn('grid gap-3', compact ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1')}>
+      {/* Core Boolean Switches */}
+      <div
+        className={cn(
+          'grid gap-3',
+          compact ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1 sm:grid-cols-2'
+        )}
+      >
         <div className="flex items-center justify-between gap-3 rounded-md border bg-muted/25 px-3 py-2">
           <FieldLabel
             htmlFor={`${idPrefix}-create-parents`}
@@ -341,6 +707,14 @@ export const TransferSettingsFields: React.FC<Props> = ({
           />
         </div>
       </div>
+
+      {/* Collapsible Advanced Policy Section (Tier 2 + Tier 3) */}
+      <TransferAdvancedFields
+        settings={settings}
+        onChange={onChange}
+        compact={compact}
+        idPrefix={idPrefix}
+      />
     </FieldGroup>
   );
 };

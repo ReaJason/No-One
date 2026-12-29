@@ -56,13 +56,55 @@ export type TransferDestination = 'remote' | 'workspace' | 'browser';
 
 export type TransferStatus = 'queued' | 'running' | 'completed' | 'failed' | 'canceled';
 
+export type TransferTransportMode = 'auto_stream' | 'force_unary';
+
+export type RemoteStagingMode = 'system_tmp' | 'target_dir' | 'custom_dir' | 'in_place';
+
+export type TransferConflictPolicy = 'ask' | 'overwrite' | 'skip' | 'rename';
+
+export interface TransferChunkEvent {
+  index: number;
+  offset: number;
+  size: number;
+  transferred_bytes: number;
+  delay_ms?: number;
+  duration_ms?: number;
+  attempt?: number;
+  status: string;
+  message?: string;
+}
+
 export interface FileTransferSettings {
   chunkSizeKiB: number;
+  randomChunkSize: boolean;
+  minChunkSizeKiB: number;
+  maxChunkSizeKiB: number;
+  delayEnabled: boolean;
+  minDelayMs: number;
+  maxDelayMs: number;
+  transportMode: TransferTransportMode;
+  maxRateKiBps: number;
+  maxConcurrentTransfers: number;
   chunkMaxRetries: number;
+  chunkTimeoutSec: number;
+  retryBackoffBaseMs: number;
+  retryBackoffMaxMs: number;
+  retryBackoffJitter: boolean;
+  adaptiveChunkDowngrade: boolean;
   verifyChecksum: boolean;
   checksumAlgorithm: 'sha256' | 'md5';
+  verifyPerChunk: boolean;
+  separateHashThresholdMiB: number;
+  pinUploadEndpoint: boolean;
+  nodeAffinityRetries: number;
+  remoteStagingMode: RemoteStagingMode;
+  remoteTempDir: string;
+  directTransferThresholdKiB: number;
   createParents: boolean;
   autoSaveBrowserDownloads: boolean;
+  conflictPolicy: TransferConflictPolicy;
+  persistPartOnRestart: boolean;
+  preserveMtime: boolean;
 }
 
 export interface FileTransferTask {
@@ -79,10 +121,37 @@ export interface FileTransferTask {
   save_as?: string;
   create_parents?: boolean;
   overwrite?: boolean;
+  conflict_policy?: TransferConflictPolicy;
   chunk_size: number;
+  random_chunk_size?: boolean;
+  min_chunk_size?: number;
+  max_chunk_size?: number;
+  delay_enabled?: boolean;
+  min_delay_ms?: number;
+  max_delay_ms?: number;
+  transport_mode?: TransferTransportMode;
+  max_rate_kibps?: number;
   chunk_max_retries?: number;
+  chunk_timeout_ms?: number;
+  retry_backoff_base_ms?: number;
+  retry_backoff_max_ms?: number;
+  retry_backoff_jitter?: boolean;
+  adaptive_chunk_downgrade?: boolean;
+  pin_upload_endpoint?: boolean;
+  node_affinity_retries?: number;
+  remote_staging_mode?: RemoteStagingMode;
+  remote_temp_dir?: string;
+  direct_transfer_threshold_bytes?: number;
+  persist_part_on_restart?: boolean;
+  preserve_mtime?: boolean;
+  source_mtime?: number;
+  effective_split_cap_bytes?: number;
+  effective_chunk_size?: number;
+  node_affinity_mismatches?: number;
   checksum_algorithm: ChecksumAlgorithm;
   verify_checksum: boolean;
+  verify_per_chunk?: boolean;
+  separate_hash_threshold_bytes?: number;
   checksum?: string;
   sha256?: string;
   md5?: string;
@@ -99,6 +168,7 @@ export interface FileTransferTask {
   resumable?: boolean;
   resume_offset?: number;
   retry_count?: number;
+  chunk_events?: TransferChunkEvent[];
   created_at: string;
   started_at?: string;
   finished_at?: string;
