@@ -983,38 +983,17 @@ func TestClientSingleflightDialIsolatesShortTimeoutCaller(t *testing.T) {
 }
 
 func TestClientWriteCancellationInterruptsBlockedWriteAndEvictsConnection(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
+	rawClientConn, serverConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = rawClientConn.Close()
+		_ = serverConn.Close()
+	})
 
-	accepted := make(chan net.Conn, 1)
-	go func() {
-		conn, acceptErr := listener.Accept()
-		if acceptErr != nil {
-			return
-		}
-		if tcpConn, ok := conn.(*net.TCPConn); ok {
-			_ = tcpConn.SetReadBuffer(4096)
-		}
-		accepted <- conn
-	}()
-
-	rawClientConn, err := net.Dial("tcp", listener.Addr().String())
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	if tcpConn, ok := rawClientConn.(*net.TCPConn); ok {
-		_ = tcpConn.SetWriteBuffer(4096)
-	}
-	serverConn := <-accepted
-	t.Cleanup(func() { _ = serverConn.Close() })
-
+	const address = "pipe-blocked-write:20880"
 	client := testNewDubboClient(t, 5*time.Second, DefaultMaxBody)
 	conn := &clientConnection{
 		client:       client,
-		address:      listener.Addr().String(),
+		address:      address,
 		conn:         rawClientConn,
 		pending:      make(map[uint64]chan responseFrame),
 		readFinished: make(chan struct{}),
@@ -1027,7 +1006,7 @@ func TestClientWriteCancellationInterruptsBlockedWriteAndEvictsConnection(t *tes
 	cancelCtx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(80*time.Millisecond, cancel)
 
-	largeFrame := bytes.Repeat([]byte{0x41}, 4*1024*1024)
+	largeFrame := bytes.Repeat([]byte{0x41}, 64*1024)
 	start := time.Now()
 	writeErr := conn.write(cancelCtx, largeFrame)
 	elapsed := time.Since(start)

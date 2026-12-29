@@ -352,8 +352,7 @@ public final class JavaRpcContainerPlugin {
         if (ih == null) return false;
         try {
             Method method = ih.getClass().getMethod("restoreComponent", new Class[0]);
-            method.setAccessible(true);
-            Object result = method.invoke(ih, new Object[0]);
+            Object result = invokeMethod(method, ih, new Object[0]);
             if (Boolean.TRUE.equals(result)) return true;
             if (err != null) {
                 err[1] = "restoreComponent failed: returned " + result;
@@ -371,15 +370,13 @@ public final class JavaRpcContainerPlugin {
         if (ih == null) return false;
         try {
             Method method = ih.getClass().getMethod("replaceDelegateInvoker", new Class[]{Object.class});
-            method.setAccessible(true);
-            Object result = method.invoke(ih, new Object[]{replacement});
+            Object result = invokeMethod(method, ih, new Object[]{replacement});
             if (!Boolean.FALSE.equals(result)) return true;
         } catch (Throwable ignored) {
         }
         try {
             Method method = ih.getClass().getMethod("replaceOriginalService", new Class[]{Object.class});
-            method.setAccessible(true);
-            Object result = method.invoke(ih, new Object[]{replacement});
+            Object result = invokeMethod(method, ih, new Object[]{replacement});
             if (!Boolean.FALSE.equals(result)) return true;
         } catch (Throwable ignored) {
         }
@@ -1084,14 +1081,46 @@ public final class JavaRpcContainerPlugin {
         return unsafeType.getMethod("getObject", new Class[]{Object.class, Long.TYPE}).invoke(unsafe, new Object[]{base, boxedOffset});
     }
 
+    private static Object invokeMethod(Method method, Object target, Object[] args) throws Throwable {
+        try {
+            return method.invoke(target, args);
+        } catch (java.lang.reflect.InvocationTargetException ite) {
+            throw ite.getTargetException();
+        } catch (Throwable ignored) {
+        }
+        try {
+            method.setAccessible(true);
+            return method.invoke(target, args);
+        } catch (java.lang.reflect.InvocationTargetException ite) {
+            throw ite.getTargetException();
+        } catch (Throwable ignored) {
+        }
+        Class lookupCls = Class.forName("java.lang.invoke.MethodHandles$Lookup");
+        Object implLookup = unsafeAccess(null, lookupCls.getDeclaredField("IMPL_LOOKUP"), null, false);
+        Object mh = lookupCls.getMethod("unreflect", new Class[]{Method.class}).invoke(implLookup, new Object[]{method});
+        Object[] fullArgs;
+        if (Modifier.isStatic(method.getModifiers())) {
+            fullArgs = args;
+        } else {
+            fullArgs = new Object[args.length + 1];
+            fullArgs[0] = target;
+            System.arraycopy(args, 0, fullArgs, 1, args.length);
+        }
+        try {
+            return mh.getClass().getMethod("invokeWithArguments", new Class[]{Object[].class})
+                    .invoke(mh, new Object[]{fullArgs});
+        } catch (java.lang.reflect.InvocationTargetException ite) {
+            throw ite.getTargetException();
+        }
+    }
+
     private static Object inv0(Object target, String name) {
         boolean statik = target instanceof Class;
         Class type = statik ? (Class) target : target == null ? null : target.getClass();
         if (type == null) return null;
         try {
             Method method = type.getMethod(name, new Class[0]);
-            method.setAccessible(true);
-            return method.invoke(statik ? null : target, new Object[0]);
+            return invokeMethod(method, statik ? null : target, new Object[0]);
         } catch (Throwable ignored) {
             return null;
         }
@@ -1103,8 +1132,7 @@ public final class JavaRpcContainerPlugin {
         if (type == null) return null;
         try {
             Method method = type.getMethod(name, new Class[]{argType});
-            method.setAccessible(true);
-            return method.invoke(statik ? null : target, new Object[]{arg});
+            return invokeMethod(method, statik ? null : target, new Object[]{arg});
         } catch (Throwable ignored) {
             return null;
         }

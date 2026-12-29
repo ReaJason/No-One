@@ -617,8 +617,16 @@ export const GeneratorView: React.FC<Props> = ({
     if (isAsmxMode) {
       return profiles.filter((p) => isSoapTrafficProfileCompatible(p));
     }
-    return profiles.filter((p) => isTrafficProfileCompatibleWithProtocol(p, desiredProtocol));
-  }, [isAsmxMode, desiredProtocol, profiles]);
+    if (desiredProtocol === 'ws' || desiredProtocol === 'dubbo') {
+      return profiles.filter(
+        (p) =>
+          isTrafficProfileCompatibleWithProtocol(p, desiredProtocol) || p.id === selectedProfileId
+      );
+    }
+    return profiles.filter(
+      (p) => effectiveTrafficProtocol(p) !== 'dubbo' || p.id === selectedProfileId
+    );
+  }, [isAsmxMode, desiredProtocol, profiles, selectedProfileId]);
 
   const builtinKey = useMemo(
     () =>
