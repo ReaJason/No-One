@@ -49,6 +49,16 @@ except subprocess.TimeoutExpired:
 PY
 }
 
+run_priv_with_timeout() {
+  local seconds="$1"
+  shift
+  if [ -n "$SUDO_CMD" ]; then
+    run_with_timeout "$seconds" "$SUDO_CMD" "$@"
+  else
+    run_with_timeout "$seconds" "$@"
+  fi
+}
+
 detect_codename() {
   if [ -n "${NOONE_CI_APT_CODENAME:-}" ]; then
     printf '%s\n' "$NOONE_CI_APT_CODENAME"
@@ -88,10 +98,46 @@ load_mirrors() {
   awk 'NF { sub(/\r$/, ""); print }' "$MIRRORS_FILE"
 }
 
+mirror_entry_uri() {
+  local entry="$1"
+  printf '%s\n' "${entry%%[[:space:]]*}"
+}
+
 write_mirrors() {
   local tmp_file
   tmp_file="$(mktemp)"
-  printf '%s\n' "$@" >"$tmp_file"
+  local force_priority=0
+  if [ "$MIRRORS_FILE" = "/etc/apt/apt-mirrors.txt" ]; then
+    force_priority=1
+  fi
+  printf '%s\n' "$@" | awk -v force_prio="$force_priority" '
+    NF {
+      lines[++n] = $0
+      for (i = 2; i <= NF; i++) {
+        if ($i ~ /^priority:[0-9]+$/) {
+          has_prio = 1
+        }
+      }
+    }
+    END {
+      use_prio = (force_prio == 1 || has_prio == 1)
+      for (idx = 1; idx <= n; idx++) {
+        if (!use_prio) {
+          print lines[idx]
+          continue
+        }
+        m = split(lines[idx], parts, /[ \t]+/)
+        uri = parts[1]
+        extra = ""
+        for (j = 2; j <= m; j++) {
+          if (parts[j] != "" && parts[j] !~ /^priority:[0-9]+$/) {
+            extra = extra " " parts[j]
+          }
+        }
+        printf "%s\tpriority:%d%s\n", uri, idx, extra
+      }
+    }
+  ' >"$tmp_file"
   run_priv cp "$tmp_file" "$MIRRORS_FILE"
   run_priv chmod 0644 "$MIRRORS_FILE"
   rm -f "$tmp_file"
@@ -120,11 +166,12 @@ ensure_fallback_mirrors() {
   done < <(load_mirrors)
 
   local changed=0
-  local fb found item
+  local fb found item item_uri
   for fb in "${fallbacks[@]}"; do
     found=0
     for item in "${existing[@]}"; do
-      if [ "${item%/}" = "${fb%/}" ]; then
+      item_uri="$(mirror_entry_uri "$item")"
+      if [ "${item_uri%/}" = "${fb%/}" ]; then
         found=1
         break
       fi
@@ -154,11 +201,15 @@ rotate_mirrors() {
   local rotated=("${mirrors[@]:1}" "${mirrors[0]}")
   write_mirrors "${rotated[@]}"
   rm -f "$STATE_DIR/updated"
-  echo "Rotated APT mirror list; primary mirror is now ${rotated[0]}" >&2
+  local primary
+  primary="$(load_mirrors | head -n 1)"
+  echo "Rotated APT mirror list; primary mirror is now ${primary}" >&2
 }
 
 probe_mirror_speed() {
-  local mirror="${1%/}"
+  local mirror
+  mirror="$(mirror_entry_uri "$1")"
+  mirror="${mirror%/}"
   local codename="$2"
   local probe_urls=(
     "${mirror}/dists/${codename}/main/binary-amd64/Packages.xz"
@@ -230,7 +281,10 @@ apt_update_if_needed() {
   if [ "$force" != "1" ] && [ -f "$STATE_DIR/updated" ]; then
     return 0
   fi
-  run_with_timeout 120 run_priv env DEBIAN_FRONTEND=noninteractive apt-get update
+  if ! run_priv_with_timeout 120 env DEBIAN_FRONTEND=noninteractive apt-get update; then
+    rm -f "$STATE_DIR/updated"
+    return 1
+  fi
   touch "$STATE_DIR/updated"
 }
 
@@ -247,7 +301,7 @@ install_packages() {
       force_update=1
     fi
     if apt_update_if_needed "$force_update" && \
-      run_with_timeout "$INSTALL_TIMEOUT" run_priv env DEBIAN_FRONTEND=noninteractive \
+      run_priv_with_timeout "$INSTALL_TIMEOUT" env DEBIAN_FRONTEND=noninteractive \
         apt-get install -y --no-install-recommends "$@"; then
       return 0
     fi

@@ -1167,16 +1167,21 @@ func TestJavaMatrixTargetGroupingAndIsolation(t *testing.T) {
 	}
 
 	t.Run("transient_container_start_error_classification", func(t *testing.T) {
+		noSuchImageErr := `generic container: create container: container create: Error response from daemon: No such image: quay.io/wildfly/wildfly:36.0.0.Final-jdk21`
 		transientCases := []string{
 			`generic container: create container: reaper: new reaper: run container: Error response from daemon: failed to resolve reference "docker.io/testcontainers/ryuk:0.14.0": failed to authorize: failed to fetch oauth token: Post "https://auth.docker.io/token": read tcp 10.1.0.122:32918->172.64.144.78:443: read: connection reset by peer`,
 			`Error response from daemon: failed to extract layer sha256:abc: failed to get reader from content store`,
 			`pull image tomcat:9-jre9: Get "https://registry-1.docker.io/v2/": net/http: TLS handshake timeout`,
 			`failed to pull image eclipse-temurin:17: received unexpected HTTP status: 503 Service Unavailable`,
+			noSuchImageErr,
 		}
 		for _, msg := range transientCases {
 			if !isTransientContainerStartError(errors.New(msg)) {
 				t.Errorf("expected transient error classification for %q", msg)
 			}
+		}
+		if !isTransientDockerLayerError(errors.New(noSuchImageErr)) {
+			t.Errorf("expected forced re-pull layer error classification for %q", noSuchImageErr)
 		}
 		nonTransientCases := []string{
 			`container exited with code 1`,
