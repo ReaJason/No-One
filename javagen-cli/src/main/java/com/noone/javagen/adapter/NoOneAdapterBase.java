@@ -189,6 +189,32 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         return 0;
     }
 
+    protected static String cfgBridgeGroupHex() {
+        byte[] siteBaseId = resolveSiteBaseId(decodeHex(cfgPskHex(), 32), cfgSiteBaseIdHex());
+        if (siteBaseId == null) return "";
+        char[] digits = "0123456789abcdef".toCharArray();
+        StringBuilder out = new StringBuilder(24);
+        for (int i = 0; i < siteBaseId.length; i++) {
+            int value = siteBaseId[i] & 0xff;
+            out.append(digits[value >>> 4]).append(digits[value & 15]);
+        }
+        return out.toString();
+    }
+
+    private static byte[] resolveSiteBaseId(byte[] psk, String siteBaseIdHex) {
+        if (psk == null) return null;
+        if (siteBaseIdHex == null || siteBaseIdHex.length() == 0) {
+            try {
+                MessageDigest md = MessageDigest.getInstance("SHA-256");
+                md.update(utf8Bytes("NNEP2-EP"));
+                return Arrays.copyOf(md.digest(psk), 12);
+            } catch (Exception error) {
+                throw new IllegalStateException(error);
+            }
+        }
+        return decodeHex(siteBaseIdHex, 12);
+    }
+
     private static Object[] duplexFormat() {
         return null;
     }
@@ -201,19 +227,8 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         if (suite != 1 && suite != 2) return null;
         byte[] psk = decodeHex(pskHex, 32);
         if (psk == null) return null;
-        byte[] siteBaseId;
-        if (siteBaseIdHex == null || siteBaseIdHex.length() == 0) {
-            try {
-                MessageDigest md = MessageDigest.getInstance("SHA-256");
-                md.update(utf8Bytes("NNEP2-EP"));
-                siteBaseId = Arrays.copyOf(md.digest(psk), 12);
-            } catch (Exception error) {
-                throw new IllegalStateException(error);
-            }
-        } else {
-            siteBaseId = decodeHex(siteBaseIdHex, 12);
-            if (siteBaseId == null) return null;
-        }
+        byte[] siteBaseId = resolveSiteBaseId(psk, siteBaseIdHex);
+        if (siteBaseId == null) return null;
         byte[][] keys = keys(psk, siteBaseId);
         if (wire[0] != keys[0][0] || wire[1] != keys[0][1]) return null;
         for (int i = 0; i < 12; i++) {
@@ -355,19 +370,8 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         if (suite != 1 && suite != 2) return null;
         byte[] psk = decodeHex(pskHex, 32);
         if (psk == null) return null;
-        byte[] siteBaseId;
-        if (siteBaseIdHex == null || siteBaseIdHex.length() == 0) {
-            try {
-                MessageDigest md = MessageDigest.getInstance("SHA-256");
-                md.update(utf8Bytes("NNEP2-EP"));
-                siteBaseId = Arrays.copyOf(md.digest(psk), 12);
-            } catch (Exception error) {
-                throw new IllegalStateException(error);
-            }
-        } else {
-            siteBaseId = decodeHex(siteBaseIdHex, 12);
-            if (siteBaseId == null) return null;
-        }
+        byte[] siteBaseId = resolveSiteBaseId(psk, siteBaseIdHex);
+        if (siteBaseId == null) return null;
         byte[][] keys = keys(psk, siteBaseId);
         if (wire[0] != keys[0][0] || wire[1] != keys[0][1]) return null;
         for (int i = 0; i < 12; i++) {
@@ -1446,20 +1450,8 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         if (outWire == null || outWire.length < 64 || (outWire[3] & 0x20) != 0) return outWire;
         byte[] psk = decodeHex(cfgPskHex(), 32);
         if (psk == null) return outWire;
-        String siteBaseIdHex = cfgSiteBaseIdHex();
-        byte[] siteBaseId;
-        if (siteBaseIdHex == null || siteBaseIdHex.length() == 0) {
-            try {
-                MessageDigest md = MessageDigest.getInstance("SHA-256");
-                md.update(utf8Bytes("NNEP2-EP"));
-                siteBaseId = Arrays.copyOf(md.digest(psk), 12);
-            } catch (Exception ignored) {
-                return outWire;
-            }
-        } else {
-            siteBaseId = decodeHex(siteBaseIdHex, 12);
-            if (siteBaseId == null) return outWire;
-        }
+        byte[] siteBaseId = resolveSiteBaseId(psk, cfgSiteBaseIdHex());
+        if (siteBaseId == null) return outWire;
         byte[][] ks = keys(psk, siteBaseId);
         byte[] respId = new byte[8];
         new SecureRandom().nextBytes(respId);

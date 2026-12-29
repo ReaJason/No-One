@@ -208,7 +208,7 @@ func (s *Store) seedBuiltinCapabilities() error {
 			PluginID: "java.container", Version: "1.1.0",
 			RiskLevel: "critical", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java"},
-			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["list","remove"]},"context_path":{"type":"string"},"type":{"type":"string","enum":["servlet","filter","listener","valve","customizer","websocket","upgrade","handler","interceptor","controller","webflux_filter","webflux_handler_method","webflux_handler_function","scg_global_filter","netty_handler","dubbo_filter","triple_service","grpc_interceptor","grpc_service","xxljob_job_handler","quartz_job","agent","transformer"]},"scope":{"type":"string"},"name":{"type":"string"},"class_name":{"type":"string"},"force":{"type":"boolean"}}}`,
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["list","remove"]},"context_path":{"type":"string"},"type":{"type":"string","enum":["servlet","filter","listener","valve","customizer","websocket","upgrade","handler","interceptor","controller","webflux_filter","webflux_handler_method","webflux_handler_function","scg_global_filter","netty_handler","dubbo_filter","dubbo_exporter","dubbo_service","triple_service","grpc_interceptor","grpc_service","xxljob_job_handler","quartz_job","agent","transformer"]},"scope":{"type":"string"},"name":{"type":"string"},"class_name":{"type":"string"},"force":{"type":"boolean"}}}`,
 		},
 		{
 			PluginID: "dotnet.container.probe", Version: "1.0.0",

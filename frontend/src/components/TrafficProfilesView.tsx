@@ -87,6 +87,7 @@ type TrafficTaskCategory =
   | 'file-upload'
   | 'light-probe'
   | 'raw-message'
+  | 'dubbo-channel'
   | 'ws-channel';
 
 const TRAFFIC_TASK_CATEGORIES: TrafficTaskCategory[] = [
@@ -95,10 +96,12 @@ const TRAFFIC_TASK_CATEGORIES: TrafficTaskCategory[] = [
   'file-upload',
   'light-probe',
   'raw-message',
+  'dubbo-channel',
   'ws-channel',
 ];
 
 function getTrafficTaskCategory(profile: TrafficProfile): TrafficTaskCategory {
+  if (effectiveTrafficProtocol(profile) === 'dubbo') return 'dubbo-channel';
   if (effectiveTrafficProtocol(profile) === 'ws') return 'ws-channel';
   const requestCarrier = profile.request.carrier.type;
   if (requestCarrier === 'multipart_field') return 'file-upload';
@@ -114,6 +117,7 @@ const CATEGORY_LABEL_KEYS: Record<TrafficTaskCategory, I18nKey> = {
   'file-upload': 'tp.task_file_upload',
   'light-probe': 'tp.task_light_probe',
   'raw-message': 'tp.task_raw_message',
+  'dubbo-channel': 'tp.task_dubbo_channel',
   'ws-channel': 'tp.task_ws_channel',
 };
 
@@ -123,6 +127,7 @@ const CATEGORY_DESC_KEYS: Record<TrafficTaskCategory, I18nKey> = {
   'file-upload': 'tp.task_file_upload_desc',
   'light-probe': 'tp.task_light_probe_desc',
   'raw-message': 'tp.task_raw_message_desc',
+  'dubbo-channel': 'tp.task_dubbo_channel_desc',
   'ws-channel': 'tp.task_ws_channel_desc',
 };
 
@@ -292,6 +297,8 @@ export const TrafficProfilesView: React.FC<Props> = ({
   }, [rawJSON]);
   const workingProfile = parsedEditingProfile || selectedProfile;
   const workingCategory = workingProfile ? getTrafficTaskCategory(workingProfile) : null;
+  const isDubboWorkingProfile =
+    workingProfile !== undefined && effectiveTrafficProtocol(workingProfile) === 'dubbo';
   const hasProfileJA3Error =
     (workingProfile?.tls_fingerprint || '').trim().toLowerCase() === 'custom' &&
     validateJA3Input(workingProfile?.tls_ja3 || '') !== null;
@@ -695,7 +702,9 @@ export const TrafficProfilesView: React.FC<Props> = ({
     setDialogName('');
     setDialogDesc('');
     setDialogPassword('');
-    setDialogProtocol(categoryFilter === 'ws-channel' ? 'ws' : 'http');
+    setDialogProtocol(
+      categoryFilter === 'dubbo-channel' ? 'dubbo' : categoryFilter === 'ws-channel' ? 'ws' : 'http'
+    );
     setDialogError('');
   }
 
@@ -772,7 +781,9 @@ export const TrafficProfilesView: React.FC<Props> = ({
   function renderProfileCard(profile: TrafficProfile) {
     const active = profile.id === selectedId;
     const refCount = siteRefCountByProfileId.get(profile.id) || 0;
-    const isWS = effectiveTrafficProtocol(profile) === 'ws';
+    const protocol = effectiveTrafficProtocol(profile);
+    const protocolBadge =
+      protocol === 'dubbo' ? 'DUBBO' : protocol === 'ws' ? 'WS' : profile.request.method;
     const reqMax = estimateMaxEncodedBytes(
       profile.request.encoding,
       profile.request.carrier.type,
@@ -858,12 +869,11 @@ export const TrafficProfilesView: React.FC<Props> = ({
 
         <div className="flex items-center justify-between gap-2 pt-1 font-mono text-3xs text-muted-foreground">
           <div className="flex min-w-0 items-center gap-1">
-            <span className="shrink-0 font-semibold text-foreground">
-              {isWS ? 'WS' : profile.request.method}
-            </span>
+            <span className="shrink-0 font-semibold text-foreground">{protocolBadge}</span>
             <span className="truncate">
-              {profile.request.carrier.type}/{profile.request.encoding} →{' '}
-              {profile.response.carrier.type}/{profile.response.encoding}
+              {protocol === 'dubbo'
+                ? t('tp.dubbo_card_summary')
+                : `${profile.request.carrier.type}/${profile.request.encoding} → ${profile.response.carrier.type}/${profile.response.encoding}`}
             </span>
           </div>
           {profile.hash && (
@@ -1585,11 +1595,9 @@ export const TrafficProfilesView: React.FC<Props> = ({
                               {t(categoryLabelKey(workingCategory))}
                             </h4>
                             <span className="font-mono text-3xs text-muted-foreground">
-                              {effectiveTrafficProtocol(workingProfile) === 'ws'
-                                ? 'WS'
-                                : workingProfile.request.method}{' '}
-                              · {workingProfile.request.carrier.type} ·{' '}
-                              {workingProfile.request.encoding}
+                              {isDubboWorkingProfile
+                                ? t('tp.dubbo_card_summary')
+                                : `${effectiveTrafficProtocol(workingProfile) === 'ws' ? 'WS' : workingProfile.request.method} · ${workingProfile.request.carrier.type} · ${workingProfile.request.encoding}`}
                             </span>
                           </div>
                           <p className="text-xs leading-relaxed text-muted-foreground">
@@ -1611,21 +1619,23 @@ export const TrafficProfilesView: React.FC<Props> = ({
                               ? t('tp.task_check_gate_ok')
                               : t('tp.task_check_gate_missing')}
                           </span>
-                          <span
-                            className={cn(
-                              'flex items-center gap-2',
-                              workingProfile.request.method === 'GET' ||
-                                workingProfile.request.content_type
-                                ? 'text-status-ok'
-                                : 'text-status-warn'
-                            )}
-                          >
-                            <span className="size-2 rounded-full bg-current" />
-                            {workingProfile.request.method === 'GET' ||
-                            workingProfile.request.content_type
-                              ? t('tp.task_check_content_ok')
-                              : t('tp.task_check_content_missing')}
-                          </span>
+                          {!isDubboWorkingProfile && (
+                            <span
+                              className={cn(
+                                'flex items-center gap-2',
+                                workingProfile.request.method === 'GET' ||
+                                  workingProfile.request.content_type
+                                  ? 'text-status-ok'
+                                  : 'text-status-warn'
+                              )}
+                            >
+                              <span className="size-2 rounded-full bg-current" />
+                              {workingProfile.request.method === 'GET' ||
+                              workingProfile.request.content_type
+                                ? t('tp.task_check_content_ok')
+                                : t('tp.task_check_content_missing')}
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -1675,9 +1685,11 @@ export const TrafficProfilesView: React.FC<Props> = ({
                             {t('tp.task_deploy_label')}
                           </h5>
                           <p className="mt-2 text-2xs leading-relaxed text-pretty text-muted-foreground">
-                            {isNonBodyCarrier(workingProfile.request.carrier.type)
-                              ? t('tp.task_deploy_non_body')
-                              : t('tp.task_deploy_body')}
+                            {isDubboWorkingProfile
+                              ? t('tp.task_deploy_dubbo')
+                              : isNonBodyCarrier(workingProfile.request.carrier.type)
+                                ? t('tp.task_deploy_non_body')
+                                : t('tp.task_deploy_body')}
                           </p>
                         </section>
                         <section className="min-w-0">
@@ -1862,7 +1874,9 @@ export const TrafficProfilesView: React.FC<Props> = ({
                     aria-labelledby="tp-dialog-protocol-label"
                     data-testid="tp-library-dialog-protocol"
                     value={dialogProtocol}
-                    onValueChange={(next) => setDialogProtocol(next === 'ws' ? 'ws' : 'http')}
+                    onValueChange={(next) =>
+                      setDialogProtocol(next === 'ws' || next === 'dubbo' ? next : 'http')
+                    }
                   >
                     <SegmentedControlItem
                       value="http"
@@ -1872,6 +1886,12 @@ export const TrafficProfilesView: React.FC<Props> = ({
                     </SegmentedControlItem>
                     <SegmentedControlItem value="ws" data-testid="tp-library-dialog-protocol-ws">
                       {t('tp.protocol_ws')}
+                    </SegmentedControlItem>
+                    <SegmentedControlItem
+                      value="dubbo"
+                      data-testid="tp-library-dialog-protocol-dubbo"
+                    >
+                      {t('tp.protocol_dubbo')}
                     </SegmentedControlItem>
                   </SegmentedControl>
                 </Field>

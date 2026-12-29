@@ -2,6 +2,9 @@ package traffic
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -24,8 +27,8 @@ func TestBuiltinProfilesRoundTripNNEP2Envelope(t *testing.T) {
 	_ = v
 
 	profiles := BuiltinTrafficProfiles()
-	if len(profiles) != 7 {
-		t.Fatalf("expected 7 builtin profiles, got %d", len(profiles))
+	if len(profiles) != 8 {
+		t.Fatalf("expected 8 builtin profiles, got %d", len(profiles))
 	}
 
 	now := time.Unix(1800000000, 0)
@@ -324,6 +327,138 @@ func TestWebSocketTrafficProfileValidationAndPreview(t *testing.T) {
 	}
 	if err := wsTemplate.Validate(); err != nil {
 		t.Fatalf("expected valid ws template profile, got %v", err)
+	}
+}
+
+func TestDubboTrafficProfileValidationAndRequestHeaderExpansion(t *testing.T) {
+	profile := DefaultTrafficProfile()
+	profile.Hash = ""
+	profile.Protocol = ProtocolDubbo
+	profile.Request.Headers = map[string]string{
+		"X-Profile": "profile-{{body_sha256}}",
+		"X-Shared":  "profile-wins",
+	}
+	profile.Request.Match = []MatchRule{
+		{Location: "header", Name: "X-Matched", Op: "exact", Value: "matched"},
+		{Location: "header", Name: "X-Profile", Op: "exists"},
+	}
+	profile.Request.Random = &RandomTrafficSpec{
+		Enabled:     true,
+		Headers:     2,
+		NameLength:  6,
+		ValueLength: 10,
+		Alphabet:    "abcdef0123456789",
+	}
+	if err := profile.Validate(); err != nil {
+		t.Fatalf("Dubbo traffic profile validation: %v", err)
+	}
+	if got := profile.EffectiveProtocol(); got != ProtocolDubbo {
+		t.Fatalf("EffectiveProtocol() = %q, want %q", got, ProtocolDubbo)
+	}
+
+	wire := []byte("dubbo-nnep-wire")
+	now := time.Unix(1800000000, 0).UTC()
+	headers, err := profile.DubboRequestHeaders(wire, now, map[string]string{
+		"x-site":   "site-{{body_sha256}}",
+		"x-shared": "site-loses",
+		"x-time":   "{{timestamp}}",
+	})
+	if err != nil {
+		t.Fatalf("DubboRequestHeaders: %v", err)
+	}
+	bodySum := sha256.Sum256(wire)
+	bodyHash := hex.EncodeToString(bodySum[:])
+	if headers["X-Profile"] != "profile-"+bodyHash {
+		t.Fatalf("X-Profile = %q, want body hash", headers["X-Profile"])
+	}
+	if headers["X-Site"] != "site-"+bodyHash {
+		t.Fatalf("X-Site = %q, want body hash", headers["X-Site"])
+	}
+	if headers["X-Shared"] != "profile-wins" {
+		t.Fatalf("X-Shared = %q, want profile value", headers["X-Shared"])
+	}
+	if headers["X-Matched"] != "matched" {
+		t.Fatalf("X-Matched = %q", headers["X-Matched"])
+	}
+	if headers["X-Time"] != "1800000000" {
+		t.Fatalf("X-Time = %q", headers["X-Time"])
+	}
+	known := map[string]struct{}{
+		"X-Profile": {},
+		"X-Shared":  {},
+		"X-Matched": {},
+		"X-Site":    {},
+		"X-Time":    {},
+	}
+	randomHeaders := 0
+	for name := range headers {
+		if _, ok := known[name]; !ok {
+			randomHeaders++
+		}
+	}
+	if randomHeaders != 2 {
+		t.Fatalf("random Dubbo headers = %d, want 2; headers=%#v", randomHeaders, headers)
+	}
+
+	conflicting := profile
+	conflicting.Request.Match = []MatchRule{
+		{Location: "header", Name: "X-Profile", Op: "exact", Value: "ignored"},
+	}
+	if err := conflicting.Validate(); err == nil ||
+		!strings.Contains(err.Error(), "encoded request does not satisfy its match rules") {
+		t.Fatalf("conflicting Dubbo profile validation error = %v", err)
+	}
+
+	shorthand := DefaultDubboTrafficProfile()
+	shorthand.Hash = ""
+	shorthand.Request.Random = &RandomTrafficSpec{Enabled: true}
+	normalized := shorthand.Normalized()
+	if normalized.Request.Random == nil ||
+		normalized.Request.Random.Headers != 1 ||
+		normalized.Request.Random.QueryParams != 0 ||
+		normalized.Request.Random.Cookies != 0 {
+		t.Fatalf("normalized Dubbo shorthand random = %+v, want headers=1 query=0 cookies=0", normalized.Request.Random)
+	}
+	shorthandHeaders, err := normalized.DubboRequestHeaders(wire, now, nil)
+	if err != nil {
+		t.Fatalf("DubboRequestHeaders(shorthand): %v", err)
+	}
+	if len(shorthandHeaders) != 2 {
+		t.Fatalf("DubboRequestHeaders(shorthand) count = %d, want 2 (match header + 1 random header): %#v", len(shorthandHeaders), shorthandHeaders)
+	}
+}
+
+func TestDubboTrafficProfileRandomShorthandDefaultsToHeaders(t *testing.T) {
+	var random RandomTrafficSpec
+	if err := json.Unmarshal([]byte(`{"enabled":true}`), &random); err != nil {
+		t.Fatalf("unmarshal Dubbo random shorthand: %v", err)
+	}
+	profile := DefaultDubboTrafficProfile()
+	profile.Hash = ""
+	profile.Request.Random = &random
+	normalized := profile.Normalized()
+	if normalized.Request.Random == nil {
+		t.Fatal("normalized Dubbo random is nil")
+	}
+	if normalized.Request.Random.Headers != 1 ||
+		normalized.Request.Random.QueryParams != 0 ||
+		normalized.Request.Random.Cookies != 0 {
+		t.Fatalf("normalized Dubbo shorthand random = %+v, want headers=1 query=0 cookies=0", normalized.Request.Random)
+	}
+
+	var httpRandom RandomTrafficSpec
+	if err := json.Unmarshal([]byte(`{"enabled":true}`), &httpRandom); err != nil {
+		t.Fatalf("unmarshal HTTP random shorthand: %v", err)
+	}
+	httpProfile := DefaultTrafficProfile()
+	httpProfile.Hash = ""
+	httpProfile.Request.Random = &httpRandom
+	normalizedHTTP := httpProfile.Normalized()
+	if normalizedHTTP.Request.Random == nil ||
+		normalizedHTTP.Request.Random.QueryParams != 1 ||
+		normalizedHTTP.Request.Random.Headers != 0 ||
+		normalizedHTTP.Request.Random.Cookies != 0 {
+		t.Fatalf("normalized HTTP shorthand random = %+v, want headers=0 query=1 cookies=0", normalizedHTTP.Request.Random)
 	}
 }
 

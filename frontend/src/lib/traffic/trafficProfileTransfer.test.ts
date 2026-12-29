@@ -59,6 +59,58 @@ test('parseTrafficProfileTransferText parses single object, fenced code block, a
   assert.equal(envelopeRes.items[0].protocol, 'http');
   assert.equal(envelopeRes.items[1].protocol, 'ws');
   assert.equal(envelopeRes.items[1].hasPassword, false);
+
+  const dubboSample = createBlankTrafficProfile('Team Dubbo Bridge', '', 'dubbo');
+  dubboSample.request.method = 'PUT';
+  const dubboRes = parseTrafficProfileTransferText(JSON.stringify(dubboSample));
+  assert.equal(dubboRes.items[0].valid, true);
+  assert.equal(dubboRes.items[0].protocol, 'dubbo');
+  assert.equal(dubboRes.items[0].profile?.request.method, 'PUT');
+  assert.equal(dubboRes.items[0].profile?.request.match?.[0].location, 'header');
+
+  const dubboRandomOmitted = {
+    ...createBlankTrafficProfile('Dubbo Random Omitted', '', 'dubbo'),
+    request: {
+      ...createBlankTrafficProfile('Dubbo Random Omitted', '', 'dubbo').request,
+      random: { enabled: true },
+    },
+  };
+  const dubboRandomOmittedRes = parseTrafficProfileTransferText(JSON.stringify(dubboRandomOmitted));
+  assert.equal(dubboRandomOmittedRes.items[0].valid, true);
+  assert.deepEqual(dubboRandomOmittedRes.items[0].profile?.request.random, {
+    enabled: true,
+    query_params: 0,
+    headers: 1,
+    cookies: 0,
+    name_length: 8,
+    value_length: 12,
+    alphabet: undefined,
+  });
+
+  const dubboRandomZeros = {
+    ...createBlankTrafficProfile('Dubbo Random Zeros', '', 'dubbo'),
+    request: {
+      ...createBlankTrafficProfile('Dubbo Random Zeros', '', 'dubbo').request,
+      random: { enabled: true, query_params: 0, headers: 0, cookies: 0 },
+    },
+  };
+  const dubboRandomZerosRes = parseTrafficProfileTransferText(JSON.stringify(dubboRandomZeros));
+  assert.equal(dubboRandomZerosRes.items[0].valid, true);
+  assert.equal(dubboRandomZerosRes.items[0].profile?.request.random?.headers, 1);
+  assert.equal(dubboRandomZerosRes.items[0].profile?.request.random?.query_params, 0);
+  assert.equal(dubboRandomZerosRes.items[0].profile?.request.random?.cookies, 0);
+
+  const dubboRandomExplicit = {
+    ...createBlankTrafficProfile('Dubbo Random Explicit', '', 'dubbo'),
+    request: {
+      ...createBlankTrafficProfile('Dubbo Random Explicit', '', 'dubbo').request,
+      random: { enabled: true, headers: 3 },
+    },
+  };
+  const dubboRandomExplicitRes = parseTrafficProfileTransferText(
+    JSON.stringify(dubboRandomExplicit)
+  );
+  assert.equal(dubboRandomExplicitRes.items[0].profile?.request.random?.headers, 3);
 });
 
 test('parseTrafficProfileTransferText reports item structural and JA3 errors without throwing', () => {

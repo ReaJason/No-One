@@ -344,12 +344,15 @@ func TestJavaGenRawWebSocketMCPAndWebAPIWithWSAndWSSEndpoints(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			const gateHeader = "X-NoOne-Gate"
-			gateValue := "gate-" + tc.name
+			const (
+				gateHeader = "X-WS-Channel"
+				gateValue  = "live"
+			)
 
 			createOut, isErr, raw := callToolJSON(t, "create_site", map[string]any{
-				"name":    "MCP " + tc.name,
-				"runtime": "java",
+				"name":               "MCP " + tc.name,
+				"runtime":            "java",
+				"traffic_profile_id": "nnep-ws-channel-v1",
 			})
 			if isErr {
 				t.Fatalf("create_site failed: %s", raw)
@@ -377,11 +380,6 @@ func TestJavaGenRawWebSocketMCPAndWebAPIWithWSAndWSSEndpoints(t *testing.T) {
 					"target_jdk":  tc.targetJDK,
 					"packer":      "jsp",
 					"url_pattern": "/ws",
-					"traffic_match": map[string]any{
-						"mode":  "header",
-						"name":  gateHeader,
-						"value": gateValue,
-					},
 				},
 			})
 			if isErr {

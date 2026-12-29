@@ -47,17 +47,20 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { pushToast } from '@/components/ui/toast';
 import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
 import { useDelayedAction } from '@/hooks/useDelayedLoading';
+import { canNormalizeDubboEndpoint, normalizeDubboEndpointUrl } from '@/lib/endpointUrl';
 import { useI18n } from '@/lib/i18n';
 import { getRuntimeMeta, RUNTIME_ORDER } from '@/lib/runtimeMeta';
 import { generateRandomBrowserUA } from '@/lib/tlsFingerprint';
 import { formatLocalDateTime } from '@/lib/time';
 import {
+  DUBBO_ENDPOINT_PLACEHOLDER,
+  effectiveTrafficProtocol,
   hasTrafficProfileDrift,
   isRawWebSocketComponent,
   isSoapTrafficProfileCompatible,
-  isWebSocketEndpointUrl,
   serializeTrafficProfile,
   shortContractHash,
+  trafficProtocolForEndpoint,
 } from '@/lib/traffic/trafficProfile';
 import type { RuntimeType } from '@/types';
 
@@ -77,6 +80,13 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
   });
   const showSavingSpinner = useDelayedAction(c.savingMode, 'none');
   const runtimeMeta = getRuntimeMeta(c.runtime, t);
+  const isDubboEndpoint = trafficProtocolForEndpoint(c.endpoint) === 'dubbo';
+  const endpointPlaceholder =
+    isDubboEndpoint || effectiveTrafficProtocol(c.parsedTrafficProfile) === 'dubbo'
+      ? DUBBO_ENDPOINT_PLACEHOLDER
+      : runtimeMeta.endpointPlaceholder;
+  const normalizedDubboEndpoint = normalizeDubboEndpointUrl(c.endpoint);
+  const showNormalizeDubboButton = canNormalizeDubboEndpoint(c.endpoint);
 
   useEffect(() => {
     if (!open) {
@@ -90,6 +100,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
     c.isBusy ||
     !c.name.trim() ||
     Boolean(c.endpointError) ||
+    Boolean(c.configurationError) ||
     Boolean(c.proxyError) ||
     c.hasKeyValueError ||
     Boolean(c.tlsJa3Error) ||
@@ -98,6 +109,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
   let submitDisabledReason: string | undefined;
   if (!c.name.trim()) submitDisabledReason = t('modal.name_required_tooltip');
   else if (c.endpointError) submitDisabledReason = c.endpointError;
+  else if (c.configurationError) submitDisabledReason = c.configurationError;
   else if (c.proxyError) submitDisabledReason = c.proxyError;
   else if (c.hasKeyValueError) submitDisabledReason = t('modal.kv_empty_key_error');
   else if (c.tlsJa3Error) submitDisabledReason = c.tlsJa3Error;
@@ -309,12 +321,34 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                       size="sm"
                       className="font-mono"
                       data-testid="create-site-endpoint"
-                      aria-invalid={Boolean(c.endpointError) || undefined}
+                      aria-invalid={Boolean(c.endpointError || c.configurationError) || undefined}
                       value={c.endpoint}
                       onChange={(e) => c.setEndpoint(e.target.value)}
-                      placeholder={runtimeMeta.endpointPlaceholder}
+                      placeholder={endpointPlaceholder}
                     />
-                    {c.endpointError && <FieldError>{c.endpointError}</FieldError>}
+                    {showNormalizeDubboButton && normalizedDubboEndpoint && (
+                      <div>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          data-testid="create-site-endpoint-normalize"
+                          onClick={() => c.setEndpoint(normalizedDubboEndpoint)}
+                        >
+                          {t('modal.endpoint_dubbo_normalize')}
+                        </Button>
+                      </div>
+                    )}
+                    {c.endpointError && (
+                      <FieldError data-testid="create-site-endpoint-error">
+                        {c.endpointError}
+                      </FieldError>
+                    )}
+                    {!c.endpointError && c.configurationError && (
+                      <FieldError data-testid="create-site-configuration-error">
+                        {c.configurationError}
+                      </FieldError>
+                    )}
                   </Field>
 
                   <SiteProxyField
@@ -343,6 +377,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     disabled={
                       !c.endpoint.trim() ||
                       Boolean(c.endpointError) ||
+                      Boolean(c.configurationError) ||
                       Boolean(c.proxyError) ||
                       c.hasKeyValueError ||
                       Boolean(c.tlsJa3Error) ||
@@ -366,18 +401,20 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     onDirtyChange={setRoutingDirty}
                   />
                 )}
-                <TlsOptionsSection
-                  expanded={c.showAdvancedTLS}
-                  onToggleExpanded={() => c.setShowAdvancedTLS((v) => !v)}
-                  tlsVerify={c.tlsVerify}
-                  onChangeTlsVerify={c.setTlsVerify}
-                  caCertPem={c.caCertPem}
-                  onChangeCaCertPem={c.setCaCertPem}
-                  tlsFingerprint={c.tlsFingerprint}
-                  onChangeTlsFingerprint={c.setTlsFingerprint}
-                  tlsJa3={c.tlsJa3}
-                  onChangeTlsJa3={c.setTlsJa3}
-                />
+                {!isDubboEndpoint && (
+                  <TlsOptionsSection
+                    expanded={c.showAdvancedTLS}
+                    onToggleExpanded={() => c.setShowAdvancedTLS((v) => !v)}
+                    tlsVerify={c.tlsVerify}
+                    onChangeTlsVerify={c.setTlsVerify}
+                    caCertPem={c.caCertPem}
+                    onChangeCaCertPem={c.setCaCertPem}
+                    tlsFingerprint={c.tlsFingerprint}
+                    onChangeTlsFingerprint={c.setTlsFingerprint}
+                    tlsJa3={c.tlsJa3}
+                    onChangeTlsJa3={c.setTlsJa3}
+                  />
+                )}
 
                 <KeyValueListEditor
                   title={t('modal.custom_headers')}
@@ -421,9 +458,12 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   emptyTitle={t('empty.kv_headers')}
                   namePlaceholder={t('modal.header_name_placeholder')}
                   valuePlaceholder={t('modal.header_value_placeholder')}
+                  nameAriaLabel={t('modal.header_name_placeholder')}
+                  valueAriaLabel={t('modal.header_value_placeholder')}
                   removeAriaLabel={t('common.delete')}
                   toggleTestId="toggle-custom-headers-btn"
                   editorTestId="custom-headers-editor"
+                  editorId="custom-headers-editor"
                   addTestId="add-custom-header-btn"
                   rowNameTestIdPrefix="custom-header-name"
                   rowValueTestIdPrefix="custom-header-value"
@@ -431,40 +471,42 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   caseInsensitiveKeys
                 />
 
-                <KeyValueListEditor
-                  title={t('modal.custom_query_params')}
-                  expanded={c.showCustomQueryParams}
-                  onToggleExpanded={() => c.setShowCustomQueryParams((v) => !v)}
-                  rows={c.queryParamRows}
-                  onAddRow={() => {
-                    c.setShowCustomQueryParams(true);
-                    c.setQueryParamRows((prev) => [
-                      ...prev,
-                      { id: c.nextRowId(), name: '', value: '' },
-                    ]);
-                  }}
-                  onUpdateRow={(id, field, val) =>
-                    c.setQueryParamRows((prev) =>
-                      prev.map((r) => (r.id === id ? { ...r, [field]: val } : r))
-                    )
-                  }
-                  onRemoveRow={(id) =>
-                    c.setQueryParamRows((prev) => prev.filter((r) => r.id !== id))
-                  }
-                  emptyTitle={t('empty.kv_query')}
-                  namePlaceholder={t('modal.query_name_placeholder')}
-                  valuePlaceholder={t('modal.query_value_placeholder')}
-                  nameAriaLabel={t('modal.query_name_placeholder')}
-                  valueAriaLabel={t('modal.query_value_placeholder')}
-                  removeAriaLabel={t('common.delete')}
-                  toggleTestId="toggle-custom-query-params-btn"
-                  editorTestId="custom-query-params-editor"
-                  editorId="custom-query-params-editor"
-                  addTestId="add-custom-query-param-btn"
-                  rowNameTestIdPrefix="custom-query-param-name"
-                  rowValueTestIdPrefix="custom-query-param-value"
-                  rowRemoveTestIdPrefix="remove-custom-query-param"
-                />
+                {!isDubboEndpoint && (
+                  <KeyValueListEditor
+                    title={t('modal.custom_query_params')}
+                    expanded={c.showCustomQueryParams}
+                    onToggleExpanded={() => c.setShowCustomQueryParams((v) => !v)}
+                    rows={c.queryParamRows}
+                    onAddRow={() => {
+                      c.setShowCustomQueryParams(true);
+                      c.setQueryParamRows((prev) => [
+                        ...prev,
+                        { id: c.nextRowId(), name: '', value: '' },
+                      ]);
+                    }}
+                    onUpdateRow={(id, field, val) =>
+                      c.setQueryParamRows((prev) =>
+                        prev.map((r) => (r.id === id ? { ...r, [field]: val } : r))
+                      )
+                    }
+                    onRemoveRow={(id) =>
+                      c.setQueryParamRows((prev) => prev.filter((r) => r.id !== id))
+                    }
+                    emptyTitle={t('empty.kv_query')}
+                    namePlaceholder={t('modal.query_name_placeholder')}
+                    valuePlaceholder={t('modal.query_value_placeholder')}
+                    nameAriaLabel={t('modal.query_name_placeholder')}
+                    valueAriaLabel={t('modal.query_value_placeholder')}
+                    removeAriaLabel={t('common.delete')}
+                    toggleTestId="toggle-custom-query-params-btn"
+                    editorTestId="custom-query-params-editor"
+                    editorId="custom-query-params-editor"
+                    addTestId="add-custom-query-param-btn"
+                    rowNameTestIdPrefix="custom-query-param-name"
+                    rowValueTestIdPrefix="custom-query-param-value"
+                    rowRemoveTestIdPrefix="remove-custom-query-param"
+                  />
+                )}
 
                 <TrafficProfileSection
                   expanded={c.showTrafficProfile}
@@ -478,14 +520,12 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   rawJSON={c.trafficProfileJSON}
                   jsonError={c.trafficJsonError}
                   mode={c.trafficProfileMode}
-                  protocolFilter={
-                    isWebSocketEndpointUrl(c.endpoint) ||
-                    (c.runtime === 'java' &&
+                  protocolFilter={trafficProtocolForEndpoint(
+                    c.endpoint,
+                    c.runtime === 'java' &&
                       c.javaGenMode === 'advanced' &&
-                      isRawWebSocketComponent(c.javaOpts.component))
-                      ? 'ws'
-                      : 'http'
-                  }
+                      isRawWebSocketComponent(c.javaOpts.component)
+                  )}
                   profileFilter={
                     c.scriptProfile === 'iis-asmx' ? isSoapTrafficProfileCompatible : undefined
                   }
@@ -509,7 +549,13 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
               </TabsContent>
 
               <TabsContent value="tunnel" keepMounted className="mt-0 flex flex-col gap-4">
-                {c.localSite?.id && (
+                {isDubboEndpoint && (
+                  <Alert>
+                    <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+                    <AlertDescription>{t('edit_site.dubbo_tunnel_limit')}</AlertDescription>
+                  </Alert>
+                )}
+                {!isDubboEndpoint && c.localSite?.id && (
                   <SiteTunnelPolicyEditor
                     ref={tunnelPolicyRef}
                     siteId={c.localSite.id}
@@ -610,6 +656,10 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   onChangeJavaOpts={c.setJavaOpts}
                   onGenerateJavaArtifact={() =>
                     c.refreshPreviewForRuntime('java', false, undefined, c.javaOpts)
+                  }
+                  activeProfileMatchCount={
+                    (c.parsedTrafficProfile ?? c.localSite?.traffic_profile)?.request.match
+                      ?.length ?? 0
                   }
                   editedProfileDirtyForScript={c.editedProfileDirtyForScript}
                   editedProfileValid={

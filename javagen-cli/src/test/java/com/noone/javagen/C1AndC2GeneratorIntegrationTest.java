@@ -14,6 +14,7 @@ import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -92,6 +93,8 @@ class C1AndC2GeneratorIntegrationTest {
 
         Main.ServerCatalogEntry dubbo = findServer(catalog, "Dubbo");
         assertTrue(dubbo.shellTypes.contains("DubboFilter"));
+        assertTrue(dubbo.shellTypes.contains("DubboExporter"));
+        assertTrue(dubbo.shellTypes.contains("DubboService"));
         assertTrue(dubbo.shellTypes.contains("TripleService"));
 
         Main.ServerCatalogEntry grpc = findServer(catalog, "Grpc");
@@ -104,6 +107,18 @@ class C1AndC2GeneratorIntegrationTest {
 
         Main.ServerCatalogEntry quartz = findServer(catalog, "Quartz");
         assertTrue(quartz.shellTypes.contains("QuartzJob"));
+    }
+
+    @Test
+    void dubboDeployGuidesDescribeAttachmentTrafficGate() throws Exception {
+        String[] components = {"dubbo_filter", "dubbo_exporter", "dubbo_service"};
+        for (String component : components) {
+            CliResponse response = Main.generate(request("dubbo", component, 8));
+            assertTrue(response.deployGuide.contains("Dubbo Attachment"),
+                    component + " deploy guide:\n" + response.deployGuide);
+            assertFalse(response.deployGuide.contains("HTTP Header"),
+                    component + " deploy guide:\n" + response.deployGuide);
+        }
     }
 
     @Test
@@ -150,6 +165,8 @@ class C1AndC2GeneratorIntegrationTest {
     void c2ComponentsGenerateZeroDependencyBytecodeAcrossJdk8Through25() throws Exception {
         String[][] cases = {
                 {"dubbo", "dubbo_filter", "Dubbo", "DubboFilter"},
+                {"dubbo", "dubbo_exporter", "Dubbo", "DubboExporter"},
+                {"dubbo", "dubbo_service", "Dubbo", "DubboService"},
                 {"dubbo", "triple_service", "Dubbo", "TripleService"},
                 {"grpc", "grpc_interceptor", "Grpc", "GrpcInterceptor"},
                 {"grpc", "grpc_service", "Grpc", "GrpcService"},
@@ -178,6 +195,7 @@ class C1AndC2GeneratorIntegrationTest {
                 Set<String> injRefs = collectReferencedInternalTypes(new ClassReader(injectorBytes));
                 for (String ref : injRefs) {
                     assertFalse(ref.startsWith("org/apache/dubbo/"), "Forbidden direct Dubbo ref in injector: " + ref);
+                    assertFalse(ref.startsWith("com/alibaba/dubbo/"), "Forbidden direct Dubbo ref in injector: " + ref);
                     assertFalse(ref.startsWith("io/grpc/"), "Forbidden direct gRPC ref in injector: " + ref);
                     assertFalse(ref.startsWith("org/quartz/"), "Forbidden direct Quartz ref in injector: " + ref);
                     assertFalse(ref.startsWith("com/xxl/job/"), "Forbidden direct XXL-JOB ref in injector: " + ref);
@@ -211,6 +229,8 @@ class C1AndC2GeneratorIntegrationTest {
     void extendedServersRejectJdk6AndTreatZeroAsDefault() throws Exception {
         String[][] cases = {
                 {"dubbo", "dubbo_filter"},
+                {"dubbo", "dubbo_exporter"},
+                {"dubbo", "dubbo_service"},
                 {"dubbo", "triple_service"},
                 {"grpc", "grpc_interceptor"},
                 {"grpc", "grpc_service"},
@@ -230,6 +250,26 @@ class C1AndC2GeneratorIntegrationTest {
             CliRequest defaulted = request(c[0], c[1], 0);
             assertTrue(Main.generate(defaulted).artifacts.size() == 1, c[0] + "/" + c[1] + " target_jdk=0");
         }
+    }
+
+    @Test
+    void shrinkStripsInjectorSignaturesAndKeepsDefaultBase64BelowJvmConstantLimit() throws Exception {
+        CliRequest compressed = request("dubbo", "dubbo_service", 8);
+        compressed.packer = "DefaultBase64";
+        compressed.shrink = true;
+        CliResponse compressedResponse = Main.generate(compressed);
+        String compressedPayload = compressedResponse.artifacts.get(0).content;
+        byte[] strippedInjector = Base64.getDecoder().decode(compressedPayload);
+
+        assertTrue(compressedPayload.length() < 65535, "Default Base64 length: " + compressedPayload.length());
+        assertFalse(hasSignatureAttribute(strippedInjector));
+
+        CliRequest expanded = request("dubbo", "dubbo_service", 8);
+        expanded.packer = "class";
+        expanded.shrink = false;
+        CliResponse expandedResponse = Main.generate(expanded);
+        byte[] expandedInjector = Base64.getDecoder().decode(expandedResponse.artifacts.get(0).content);
+        assertTrue(hasSignatureAttribute(expandedInjector));
     }
 
     @Test
@@ -328,6 +368,39 @@ class C1AndC2GeneratorIntegrationTest {
         assertTrue((Boolean) matchWs.invoke(wsShell, hitSession));
     }
 
+    @Test
+    void dubboShellsEnforceTrafficProfileRules() throws Exception {
+        byte[] psk = new byte[32];
+        for (int i = 0; i < psk.length; i++) psk[i] = (byte) i;
+        String pskHex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+        byte[] site = Nnep2TestVectors.defaultSiteBaseId(psk);
+        String siteHex = Nnep2TestVectors.hex(site);
+        int ts = (int) (System.currentTimeMillis() / 1000L);
+        byte[] hs = Nnep2TestVectors.handshakeRequest(psk, site, ts);
+
+        Object exporterShell = instantiateShell("Dubbo", "DubboExporter", pskHex, siteHex,
+                new String[]{"header", "X-Profile-Gate", "exact", "allow"});
+        org.apache.dubbo.rpc.RpcInvocation exporterMiss = new org.apache.dubbo.rpc.RpcInvocation(
+                "echo", "svc", "", new Class[0], new Object[0]);
+        exporterMiss.setAttachment("payload", Base64.getEncoder().encodeToString(hs));
+        assertFalse(exporterShell.equals(new Object[]{"dubbo", new Object(), exporterMiss, new Object[1]}));
+        exporterMiss.setAttachment("X-Profile-Gate", "allow");
+        Object[] exporterOut = new Object[1];
+        assertTrue(exporterShell.equals(new Object[]{"dubbo", new Object(), exporterMiss, exporterOut}));
+        assertNotNull(exporterOut[0]);
+
+        Object serviceShell = instantiateShell("Dubbo", "DubboService", pskHex, siteHex,
+                new String[]{"header", "X-Profile-Gate", "exact", "allow"});
+        org.apache.dubbo.rpc.RpcInvocation serviceMiss = new org.apache.dubbo.rpc.RpcInvocation(
+                "echo", "svc", "", new Class[]{String.class}, new Object[]{"hello"});
+        serviceMiss.setAttachment("payload", Base64.getEncoder().encodeToString(hs));
+        assertFalse(serviceShell.equals(new Object[]{"dubbo_service", serviceMiss, String.class, new Object[1]}));
+        serviceMiss.setAttachment("X-Profile-Gate", "allow");
+        Object[] serviceOut = new Object[1];
+        assertTrue(serviceShell.equals(new Object[]{"dubbo_service", serviceMiss, String.class, serviceOut}));
+        assertNotNull(serviceOut[0]);
+    }
+
     private static Object instantiateShell(String server, String shellType, String pskHex,
                                            String siteHex, String[] rules) throws Exception {
         ShellConfig.ShellConfigBuilder sb = ShellConfig.builder()
@@ -409,5 +482,67 @@ class C1AndC2GeneratorIntegrationTest {
             }
         }, 0);
         return refs;
+    }
+
+    private static boolean hasSignatureAttribute(byte[] classBytes) {
+        AtomicBoolean found = new AtomicBoolean();
+        new ClassReader(classBytes).accept(new ClassVisitor(Opcodes.ASM9) {
+            @Override
+            public void visit(
+                    int version,
+                    int access,
+                    String name,
+                    String signature,
+                    String superName,
+                    String[] interfaces
+            ) {
+                if (signature != null) {
+                    found.set(true);
+                }
+            }
+
+            @Override
+            public org.objectweb.asm.FieldVisitor visitField(
+                    int access,
+                    String name,
+                    String descriptor,
+                    String signature,
+                    Object value
+            ) {
+                if (signature != null) {
+                    found.set(true);
+                }
+                return null;
+            }
+
+            @Override
+            public org.objectweb.asm.MethodVisitor visitMethod(
+                    int access,
+                    String name,
+                    String descriptor,
+                    String signature,
+                    String[] exceptions
+            ) {
+                if (signature != null) {
+                    found.set(true);
+                }
+                return new org.objectweb.asm.MethodVisitor(Opcodes.ASM9) {
+                    @Override
+                    public void visitLocalVariable(
+                            String localName,
+                            String localDescriptor,
+                            String localSignature,
+                            org.objectweb.asm.Label start,
+                            org.objectweb.asm.Label end,
+                            int index
+                    ) {
+                        if (localSignature != null) {
+                            found.set(true);
+                        }
+                    }
+                };
+            }
+        }, 0);
+        return found.get();
     }
 }

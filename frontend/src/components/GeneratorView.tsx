@@ -27,6 +27,7 @@ import { GuideStepsBox } from '@/components/site-config/GuideStepsBox';
 import {
   defaultJavaOptions,
   JavaGenAdvancedForm,
+  selectJavaContainerComponent,
 } from '@/components/site-config/JavaGenAdvancedForm';
 import {
   defaultDotNetOptions,
@@ -75,10 +76,12 @@ import { saveFileWithPicker } from '@/lib/saveFile';
 import { FileToMemoryDialog } from '@/components/FileToMemoryDialog';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
 import {
+  DEFAULT_DUBBO_TRAFFIC_PROFILE_ID,
   DEFAULT_HTTP_TRAFFIC_PROFILE_ID,
   DEFAULT_SOAP_TRAFFIC_PROFILE_ID,
   DEFAULT_WS_TRAFFIC_PROFILE_ID,
   effectiveTrafficProtocol,
+  isNativeDubboComponent,
   isRawWebSocketComponent,
   isSoapTrafficProfileCompatible,
   isTrafficProfileCompatibleWithProtocol,
@@ -302,8 +305,10 @@ export const GeneratorView: React.FC<Props> = ({
     )
   );
   const asmxRestoreRef = useRef<{ beforeId: string; appliedId: string } | null>(null);
+  const protocolRestoreRef = useRef<{ beforeId: string; appliedId: string } | null>(null);
 
   const resetConflictingModeForProfile = useCallback((targetProfile: TrafficProfile) => {
+    protocolRestoreRef.current = null;
     const mode = modeStateRef.current;
     if (
       mode.runtime === 'dotnet' &&
@@ -322,6 +327,25 @@ export const GeneratorView: React.FC<Props> = ({
       mode.javaGenMode === 'advanced' &&
       isRawWebSocketComponent(mode.javaComponent) &&
       !isTrafficProfileCompatibleWithProtocol(targetProfile, 'ws')
+    ) {
+      setJavaGenMode('builtin');
+    }
+    if (effectiveTrafficProtocol(targetProfile) === 'dubbo') {
+      setRuntime('java');
+      setJavaGenMode('advanced');
+      setJavaOpts((previous) =>
+        selectJavaContainerComponent(
+          previous,
+          'dubbo',
+          isNativeDubboComponent(previous.component) ? previous.component : 'dubbo_filter'
+        )
+      );
+      return;
+    }
+    if (
+      mode.runtime === 'java' &&
+      mode.javaGenMode === 'advanced' &&
+      isNativeDubboComponent(mode.javaComponent)
     ) {
       setJavaGenMode('builtin');
     }
@@ -474,28 +498,93 @@ export const GeneratorView: React.FC<Props> = ({
     [profiles, selectedProfileId]
   );
 
-  // Sync profile protocol when switching into/out of RawWebSocket component
   const desiredProtocol =
     runtime === 'java' && javaGenMode === 'advanced' && isRawWebSocketComponent(javaOpts.component)
       ? 'ws'
-      : 'http';
+      : runtime === 'java' &&
+          javaGenMode === 'advanced' &&
+          isNativeDubboComponent(javaOpts.component)
+        ? 'dubbo'
+        : 'http';
   const prevDesiredProtocolRef = useRef(desiredProtocol);
   useEffect(() => {
-    if (prevDesiredProtocolRef.current === desiredProtocol) return;
+    const prevProtocol = prevDesiredProtocolRef.current;
+    if (prevProtocol === desiredProtocol) return;
     prevDesiredProtocolRef.current = desiredProtocol;
     if (profiles.length === 0) return;
+
+    if (desiredProtocol === 'http') {
+      const snapshot = protocolRestoreRef.current;
+      protocolRestoreRef.current = null;
+      if (snapshot && snapshot.appliedId && selectedProfileId === snapshot.appliedId) {
+        const savedHttp = profiles.find(
+          (p) => p.id === snapshot.beforeId && isTrafficProfileCompatibleWithProtocol(p, 'http')
+        );
+        if (savedHttp) {
+          setSelectedProfileId(savedHttp.id);
+          return;
+        }
+      }
+      if (selectedProfile && effectiveTrafficProtocol(selectedProfile) === 'http') {
+        return;
+      }
+      const replacement =
+        profiles.find((p) => p.id === DEFAULT_HTTP_TRAFFIC_PROFILE_ID) ||
+        profiles.find((p) => isTrafficProfileCompatibleWithProtocol(p, 'http'));
+      if (replacement) {
+        setSelectedProfileId(replacement.id);
+      }
+      return;
+    }
+
+    if (prevProtocol === 'http') {
+      protocolRestoreRef.current =
+        selectedProfile && effectiveTrafficProtocol(selectedProfile) === 'http'
+          ? { beforeId: selectedProfile.id, appliedId: '' }
+          : null;
+    } else if (protocolRestoreRef.current) {
+      const snapshot = protocolRestoreRef.current;
+      const stillAutoApplied =
+        selectedProfileId === snapshot.appliedId ||
+        (snapshot.appliedId === '' && selectedProfileId === snapshot.beforeId);
+      if (!stillAutoApplied) {
+        protocolRestoreRef.current = null;
+      }
+    }
+
+    if (
+      !protocolRestoreRef.current &&
+      selectedProfile &&
+      effectiveTrafficProtocol(selectedProfile) === 'http'
+    ) {
+      protocolRestoreRef.current = { beforeId: selectedProfile.id, appliedId: '' };
+    }
+
     if (selectedProfile && effectiveTrafficProtocol(selectedProfile) === desiredProtocol) {
       return;
     }
+
     const preferredID =
-      desiredProtocol === 'ws' ? DEFAULT_WS_TRAFFIC_PROFILE_ID : DEFAULT_HTTP_TRAFFIC_PROFILE_ID;
+      desiredProtocol === 'dubbo'
+        ? DEFAULT_DUBBO_TRAFFIC_PROFILE_ID
+        : DEFAULT_WS_TRAFFIC_PROFILE_ID;
     const replacement =
       profiles.find((p) => p.id === preferredID) ||
       profiles.find((p) => isTrafficProfileCompatibleWithProtocol(p, desiredProtocol));
-    if (replacement) {
-      setSelectedProfileId(replacement.id);
+    if (!replacement) {
+      if (protocolRestoreRef.current && protocolRestoreRef.current.appliedId === '') {
+        protocolRestoreRef.current = null;
+      }
+      return;
     }
-  }, [desiredProtocol, profiles, selectedProfile]);
+    if (protocolRestoreRef.current) {
+      protocolRestoreRef.current = {
+        ...protocolRestoreRef.current,
+        appliedId: replacement.id,
+      };
+    }
+    setSelectedProfileId(replacement.id);
+  }, [desiredProtocol, profiles, selectedProfile, selectedProfileId]);
 
   // Auto-select SOAP 1.1 template for .NET IIS ASMX and restore previous profile when leaving
   const isAsmxMode =
@@ -528,13 +617,8 @@ export const GeneratorView: React.FC<Props> = ({
     if (isAsmxMode) {
       return profiles.filter((p) => isSoapTrafficProfileCompatible(p));
     }
-    if (desiredProtocol === 'ws') {
-      return profiles.filter(
-        (p) => isTrafficProfileCompatibleWithProtocol(p, 'ws') || p.id === selectedProfileId
-      );
-    }
-    return profiles;
-  }, [isAsmxMode, desiredProtocol, profiles, selectedProfileId]);
+    return profiles.filter((p) => isTrafficProfileCompatibleWithProtocol(p, desiredProtocol));
+  }, [isAsmxMode, desiredProtocol, profiles]);
 
   const builtinKey = useMemo(
     () =>
@@ -613,6 +697,8 @@ export const GeneratorView: React.FC<Props> = ({
     (!isSuo5Tool && !selectedProfile) ||
     (isAdvancedJava && (javaGenStatus !== 'available' || javaProbeInvalid)) ||
     (isAdvancedDotNet && !dotnetCatalogReady);
+  const generateButtonDisabledReason =
+    isAdvancedJava && javaGenStatus === 'unavailable' ? t('modal.javagen_unavailable') : undefined;
 
   const activeHistoryEntry = useMemo(
     () => (activeHistoryId ? history.find((item) => item.id === activeHistoryId) || null : null),
@@ -925,6 +1011,18 @@ export const GeneratorView: React.FC<Props> = ({
       setScriptErrorRaw(null);
 
       const entryIsSuo5 = isSuo5HistoryEntry(entry);
+      const nextIsAdvancedJava = entry.runtime === 'java' && entry.mode === 'javagen';
+      const nextIsAdvancedDotNet = entry.runtime === 'dotnet' && entry.mode === 'dotnetgen';
+      const nextJavaOpts = normalizeJavaOptionsForState(entry.java_options ?? javaOpts);
+      const targetProtocol =
+        nextIsAdvancedJava && isRawWebSocketComponent(nextJavaOpts.component)
+          ? 'ws'
+          : nextIsAdvancedJava && isNativeDubboComponent(nextJavaOpts.component)
+            ? 'dubbo'
+            : 'http';
+      const isAsmxEntry =
+        entry.runtime === 'dotnet' && entry.mode === 'builtin' && entry.profile_id === 'iis-asmx';
+
       const matchedProfile =
         !entryIsSuo5 && entry.traffic_profile_id
           ? profiles.find((p) => p.id === entry.traffic_profile_id) || null
@@ -937,10 +1035,32 @@ export const GeneratorView: React.FC<Props> = ({
           'info'
         );
       }
-      const effectiveProfile = matchedProfile ?? selectedProfile;
-      const nextIsAdvancedJava = entry.runtime === 'java' && entry.mode === 'javagen';
-      const nextIsAdvancedDotNet = entry.runtime === 'dotnet' && entry.mode === 'dotnetgen';
-      const nextJavaOpts = normalizeJavaOptionsForState(entry.java_options ?? javaOpts);
+      const matchedProfileCompatible =
+        matchedProfile !== null &&
+        (isAsmxEntry
+          ? isSoapTrafficProfileCompatible(matchedProfile)
+          : isTrafficProfileCompatibleWithProtocol(matchedProfile, targetProtocol));
+      const primaryProfile = matchedProfileCompatible ? matchedProfile : null;
+      const preferredFallbackId =
+        targetProtocol === 'dubbo'
+          ? DEFAULT_DUBBO_TRAFFIC_PROFILE_ID
+          : targetProtocol === 'ws'
+            ? DEFAULT_WS_TRAFFIC_PROFILE_ID
+            : isAsmxEntry
+              ? DEFAULT_SOAP_TRAFFIC_PROFILE_ID
+              : DEFAULT_HTTP_TRAFFIC_PROFILE_ID;
+      const fallbackProfile =
+        !entryIsSuo5 && !primaryProfile
+          ? profiles.find((p) => p.id === preferredFallbackId) ||
+            profiles.find((p) =>
+              isAsmxEntry
+                ? isSoapTrafficProfileCompatible(p)
+                : isTrafficProfileCompatibleWithProtocol(p, targetProtocol)
+            ) ||
+            null
+          : null;
+      const resolvedProfile = primaryProfile ?? fallbackProfile;
+      const effectiveProfile = resolvedProfile ?? selectedProfile;
       const nextDotNetOpts: DotNetGenOptions = nextIsAdvancedDotNet
         ? {
             ...(entry.dotnet_options || defaultDotNetOptions('advanced')),
@@ -949,14 +1069,13 @@ export const GeneratorView: React.FC<Props> = ({
           }
         : defaultDotNetOptions();
 
-      prevDesiredProtocolRef.current =
-        nextIsAdvancedJava && isRawWebSocketComponent(nextJavaOpts.component) ? 'ws' : 'http';
-      asmxHandledRef.current =
-        entry.runtime === 'dotnet' && entry.mode === 'builtin' && entry.profile_id === 'iis-asmx';
+      prevDesiredProtocolRef.current = targetProtocol;
+      protocolRestoreRef.current = null;
+      asmxHandledRef.current = isAsmxEntry;
       asmxRestoreRef.current = null;
 
-      if (matchedProfile) {
-        setSelectedProfileId(matchedProfile.id);
+      if (resolvedProfile) {
+        setSelectedProfileId(resolvedProfile.id);
       }
       if (entry.runtime !== runtime) {
         setDotnetCatalogReady(false);
@@ -1363,9 +1482,9 @@ export const GeneratorView: React.FC<Props> = ({
                             {effectiveTrafficProtocol(selectedProfile).toUpperCase()}
                           </span>
                           <span className="min-w-0 truncate">
-                            {selectedProfile.request.method} ·{' '}
-                            {selectedProfile.request.carrier.type} ·{' '}
-                            {selectedProfile.request.encoding}
+                            {effectiveTrafficProtocol(selectedProfile) === 'dubbo'
+                              ? t('tp.dubbo_card_summary')
+                              : `${selectedProfile.request.method} · ${selectedProfile.request.carrier.type} · ${selectedProfile.request.encoding}`}
                           </span>
                           {selectedProfile.hash && (
                             <span className="shrink-0">
@@ -1383,6 +1502,7 @@ export const GeneratorView: React.FC<Props> = ({
                       value={selectedProfileId}
                       onChange={(e) => {
                         asmxRestoreRef.current = null;
+                        protocolRestoreRef.current = null;
                         setSelectedProfileId(e.target.value);
                       }}
                     >
@@ -1524,6 +1644,9 @@ export const GeneratorView: React.FC<Props> = ({
                       hasGenerated={generatedJavaOptsKey !== null}
                       scriptLoading={scriptLoading}
                       generateDisabled={!isSuo5Tool && !selectedProfile}
+                      activeProfileMatchCount={
+                        isSuo5Tool ? 0 : (selectedProfile?.request.match?.length ?? 0)
+                      }
                       onChangeMode={(mode) => {
                         if (mode === javaGenMode) return;
                         abortRef.current?.abort();
@@ -1539,6 +1662,21 @@ export const GeneratorView: React.FC<Props> = ({
                       onChangeOpts={setJavaOpts}
                       onGenerate={() => void handleGenerate()}
                     />
+                    {isAdvancedJava && javaGenStatus === 'unavailable' && (
+                      <Alert
+                        className="border-status-warn/40 bg-status-warn/8"
+                        data-testid="generator-javagen-unavailable-alert"
+                      >
+                        <HugeiconsIcon
+                          icon={Alert02Icon}
+                          strokeWidth={2}
+                          className="text-status-warn"
+                        />
+                        <AlertDescription className="text-2xs leading-relaxed">
+                          {t('modal.javagen_unavailable')}
+                        </AlertDescription>
+                      </Alert>
+                    )}
                     {!isSuo5Tool && (
                       <div className="flex items-center gap-2">
                         <Badge
@@ -1642,36 +1780,38 @@ export const GeneratorView: React.FC<Props> = ({
                   {t('modal.javagen_dirty_hint')}
                 </span>
               )}
-              <Button
-                type="button"
-                size="default"
-                variant={isActiveDirty ? 'default' : 'outline'}
-                className="w-full"
-                data-testid={generateButtonTestId}
-                data-dirty={isActiveDirty ? 'true' : 'false'}
-                disabled={generateButtonDisabled}
-                onClick={() => void handleGenerate()}
-              >
-                {scriptLoading ? (
-                  <Spinner data-icon="inline-start" />
-                ) : !isActiveDirty && hasGeneratedActive ? (
-                  <HugeiconsIcon
-                    icon={CheckmarkCircle02Icon}
-                    strokeWidth={2}
-                    data-icon="inline-start"
-                    className="text-status-ok"
-                  />
-                ) : hasGeneratedActive ? (
-                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-                ) : (
-                  <HugeiconsIcon icon={TestTube01Icon} strokeWidth={2} data-icon="inline-start" />
-                )}
-                {!hasGeneratedActive
-                  ? t('modal.javagen_generate')
-                  : isActiveDirty
-                    ? t('modal.javagen_regenerate')
-                    : t('modal.javagen_generated')}
-              </Button>
+              <DisabledTooltipWrapper reason={generateButtonDisabledReason} className="w-full">
+                <Button
+                  type="button"
+                  size="default"
+                  variant={isActiveDirty ? 'default' : 'outline'}
+                  className="w-full"
+                  data-testid={generateButtonTestId}
+                  data-dirty={isActiveDirty ? 'true' : 'false'}
+                  disabled={generateButtonDisabled}
+                  onClick={() => void handleGenerate()}
+                >
+                  {scriptLoading ? (
+                    <Spinner data-icon="inline-start" />
+                  ) : !isActiveDirty && hasGeneratedActive ? (
+                    <HugeiconsIcon
+                      icon={CheckmarkCircle02Icon}
+                      strokeWidth={2}
+                      data-icon="inline-start"
+                      className="text-status-ok"
+                    />
+                  ) : hasGeneratedActive ? (
+                    <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                  ) : (
+                    <HugeiconsIcon icon={TestTube01Icon} strokeWidth={2} data-icon="inline-start" />
+                  )}
+                  {!hasGeneratedActive
+                    ? t('modal.javagen_generate')
+                    : isActiveDirty
+                      ? t('modal.javagen_regenerate')
+                      : t('modal.javagen_generated')}
+                </Button>
+              </DisabledTooltipWrapper>
             </div>
           </div>
 

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -247,16 +248,16 @@ func ValidateCustomQueryParams(params map[string]string) (map[string]string, err
 func parseEndpointURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
-		return nil, &TransportError{Code: ErrCodeInvalidEndpoint, Message: "endpoint must be a valid http, https, ws, or wss URL", Err: err}
+		return nil, &TransportError{Code: ErrCodeInvalidEndpoint, Message: "endpoint must be a valid http, https, ws, wss, or dubbo URL", Err: err}
 	}
 	scheme := strings.ToLower(u.Scheme)
 	switch scheme {
-	case "http", "https", "ws", "wss":
+	case "http", "https", "ws", "wss", "dubbo":
 	default:
-		return nil, &TransportError{Code: ErrCodeInvalidEndpoint, Message: "endpoint must be a valid http, https, ws, or wss URL"}
+		return nil, &TransportError{Code: ErrCodeInvalidEndpoint, Message: "endpoint must be a valid http, https, ws, wss, or dubbo URL"}
 	}
 	if strings.TrimSpace(u.Host) == "" || strings.TrimSpace(u.Hostname()) == "" {
-		return nil, &TransportError{Code: ErrCodeInvalidEndpoint, Message: "endpoint must be a valid http, https, ws, or wss URL"}
+		return nil, &TransportError{Code: ErrCodeInvalidEndpoint, Message: "endpoint must be a valid http, https, ws, wss, or dubbo URL"}
 	}
 	u.Scheme = scheme
 	return u, nil
@@ -268,10 +269,13 @@ func parseHTTPEndpointURL(raw string) (*url.URL, error) {
 		return nil, err
 	}
 	switch u.Scheme {
+	case "http", "https":
 	case "ws":
 		u.Scheme = "http"
 	case "wss":
 		u.Scheme = "https"
+	default:
+		return nil, &TransportError{Code: ErrCodeInvalidEndpoint, Message: "HTTP carrier endpoint must use http://, https://, ws://, or wss://"}
 	}
 	return u, nil
 }
@@ -284,6 +288,44 @@ func IsWebSocketEndpoint(raw string) bool {
 	return u.Scheme == "ws" || u.Scheme == "wss"
 }
 
+func IsDubboEndpoint(raw string) bool {
+	_, err := parseDubboEndpointURL(raw)
+	return err == nil
+}
+
+func parseDubboEndpointURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, &TransportError{Code: ErrCodeInvalidEndpoint, Message: "endpoint must be a valid dubbo://host:port URL", Err: err}
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	if u.Scheme != "dubbo" {
+		return nil, &TransportError{Code: ErrCodeInvalidEndpoint, Message: "endpoint must use dubbo://"}
+	}
+	if strings.TrimSpace(u.Hostname()) == "" {
+		return nil, &TransportError{Code: ErrCodeInvalidEndpoint, Message: "dubbo endpoint must include a host"}
+	}
+	portText := strings.TrimSpace(u.Port())
+	if portText == "" {
+		return nil, &TransportError{Code: ErrCodeInvalidEndpoint, Message: "dubbo endpoint must include an explicit port"}
+	}
+	port, parseErr := strconv.Atoi(portText)
+	if parseErr != nil || port < 1 || port > 65535 {
+		return nil, &TransportError{Code: ErrCodeInvalidEndpoint, Message: "dubbo endpoint port must be between 1 and 65535", Err: parseErr}
+	}
+	if u.User != nil {
+		return nil, &TransportError{Code: ErrCodeInvalidEndpoint, Message: "dubbo endpoint must not embed credentials"}
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, &TransportError{Code: ErrCodeInvalidEndpoint, Message: "dubbo endpoint must not include query parameters or a fragment"}
+	}
+	if u.Path != "" && u.Path != "/" {
+		return nil, &TransportError{Code: ErrCodeInvalidEndpoint, Message: "dubbo endpoint must not include a path"}
+	}
+	u.Path = ""
+	return u, nil
+}
+
 func parseWebSocketEndpointURL(raw string) (*url.URL, error) {
 	u, err := parseEndpointURL(raw)
 	if err != nil {
@@ -294,6 +336,9 @@ func parseWebSocketEndpointURL(raw string) (*url.URL, error) {
 		u.Scheme = "ws"
 	case "https":
 		u.Scheme = "wss"
+	case "ws", "wss":
+	default:
+		return nil, &TransportError{Code: ErrCodeInvalidEndpoint, Message: "WebSocket endpoint must use http://, https://, ws://, or wss://"}
 	}
 	return u, nil
 }

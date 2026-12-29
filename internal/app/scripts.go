@@ -162,6 +162,9 @@ func (s *Service) GenerateScriptWithRequest(ctx context.Context, actor Actor, si
 	if runtime == "java" && req.JavaOptions != nil {
 		options := *req.JavaOptions
 		options.TrafficProfile = trafficProfile
+		if strings.TrimSpace(options.SiteBaseIDHex) == "" && strings.TrimSpace(site.SiteBaseIDHex) != "" {
+			options.SiteBaseIDHex = strings.TrimSpace(site.SiteBaseIDHex)
+		}
 		gen, err = scriptgen.GenerateWithOptions(ctx, runtime, req.Profile, hex.EncodeToString(psk), &options)
 		if err == nil {
 			s.preserveExistingUserAgentPatch(site.ID, &options, gen)
@@ -591,6 +594,9 @@ func (s *Service) rotateSiteKeyWithRuntime(ctx context.Context, siteID, runtimeO
 	if runtime == "java" && javaOpts != nil {
 		options := *javaOpts
 		options.TrafficProfile = trafficProfile
+		if strings.TrimSpace(options.SiteBaseIDHex) == "" && strings.TrimSpace(site.SiteBaseIDHex) != "" {
+			options.SiteBaseIDHex = strings.TrimSpace(site.SiteBaseIDHex)
+		}
 		gen, err = scriptgen.GenerateWithOptions(ctx, runtime, profile, newPSKHex, &options)
 		if err == nil {
 			s.preserveExistingUserAgentPatch(site.ID, &options, gen)

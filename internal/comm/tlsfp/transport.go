@@ -55,6 +55,7 @@ type BuiltClient struct {
 	EffectivePreset string
 	JA3Hash         string
 	UAFamily        string
+	dialTunnel      func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // ResolvedTransportSpec holds pre-parsed CA, JA3, preset, proxy, and session cache state
@@ -158,6 +159,7 @@ func ResolveTransportSpec(opts ClientOptions) (*ResolvedTransportSpec, error) {
 		default:
 			return nil, fmt.Errorf("%w: unsupported scheme %q", ErrInvalidProxy, pu.Scheme)
 		}
+		pu.Scheme = strings.ToLower(pu.Scheme)
 		proxyURL = pu
 	}
 
@@ -277,7 +279,7 @@ func NewHTTPClientFromSpec(spec *ResolvedTransportSpec, opts ClientOptions) *Bui
 		},
 	}
 
-	return &BuiltClient{
+	built := &BuiltClient{
 		Client: &http.Client{
 			Transport: rt,
 			Timeout:   opts.Timeout,
@@ -288,7 +290,16 @@ func NewHTTPClientFromSpec(spec *ResolvedTransportSpec, opts ClientOptions) *Bui
 		EffectivePreset: spec.EffectivePreset,
 		JA3Hash:         spec.JA3Hash,
 		UAFamily:        spec.UAFamily,
+		dialTunnel:      rt.dialTunnel,
 	}
+	return built
+}
+
+func (b *BuiltClient) DialTunnel(ctx context.Context, network, addr string) (net.Conn, error) {
+	if b == nil || b.dialTunnel == nil {
+		return nil, errors.New("tlsfp: tunnel dialer unavailable")
+	}
+	return b.dialTunnel(ctx, network, addr)
 }
 
 type utlsRoundTripper struct {
@@ -636,10 +647,11 @@ func (rt *utlsRoundTripper) sendHTTPConnect(ctx context.Context, conn net.Conn, 
 	stopCancel := context.AfterFunc(ctx, func() {
 		_ = conn.SetDeadline(time.Now())
 	})
-	defer func() {
-		stopCancel()
+	cleanup := func() bool {
+		stopped := stopCancel()
 		_ = conn.SetDeadline(time.Time{})
-	}()
+		return stopped
+	}
 
 	var buf strings.Builder
 	fmt.Fprintf(&buf, "CONNECT %s HTTP/1.1\r\n", targetAddr)
@@ -654,6 +666,7 @@ func (rt *utlsRoundTripper) sendHTTPConnect(ctx context.Context, conn net.Conn, 
 	buf.WriteString("\r\n")
 
 	if _, err := conn.Write([]byte(buf.String())); err != nil {
+		cleanup()
 		_ = conn.Close()
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -664,6 +677,7 @@ func (rt *utlsRoundTripper) sendHTTPConnect(ctx context.Context, conn net.Conn, 
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
 	if err != nil {
+		cleanup()
 		_ = conn.Close()
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -672,8 +686,16 @@ func (rt *utlsRoundTripper) sendHTTPConnect(ctx context.Context, conn net.Conn, 
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		cleanup()
 		_ = conn.Close()
 		return nil, fmt.Errorf("proxy CONNECT %s failed with HTTP %d %s", targetAddr, resp.StatusCode, resp.Status)
+	}
+	if !cleanup() || ctx.Err() != nil {
+		_ = conn.Close()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, context.Canceled
 	}
 	if br.Buffered() > 0 {
 		return &bufferedConn{Conn: conn, r: br}, nil

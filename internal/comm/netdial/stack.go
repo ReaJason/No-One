@@ -82,6 +82,7 @@ type EndpointStack struct {
 	h2Client        *http.Client
 	h1Client        *http.Client
 	stickyCookies   *StickyCookieStore
+	dialTunnel      func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	closed    atomic.Bool
 	mu        sync.Mutex
@@ -161,6 +162,7 @@ func NewEndpointStack(cfg StackConfig) (*EndpointStack, error) {
 	stack.uaFamily = spec.UAFamily
 	stack.h2Client = h2Built.Client
 	stack.h1Client = h1Built.Client
+	stack.dialTunnel = h1Built.DialTunnel
 	return stack, nil
 }
 
@@ -183,6 +185,23 @@ func (s *EndpointStack) StickyCookies() *StickyCookieStore {
 		return nil
 	}
 	return s.stickyCookies
+}
+
+func (s *EndpointStack) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if s == nil {
+		return nil, ErrStackClosed
+	}
+	if s.closed.Load() {
+		return nil, ErrStackClosed
+	}
+	if s.dialTunnel == nil {
+		return nil, errors.New("netdial: tunnel dialer unavailable")
+	}
+	conn, err := s.dialTunnel(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	return s.trackConn(conn), nil
 }
 
 func (s *EndpointStack) CloseIdleConnections() {
@@ -218,6 +237,9 @@ func (s *EndpointStack) Close() {
 }
 
 func (s *EndpointStack) trackConn(c net.Conn) net.Conn {
+	if tracked, ok := c.(*trackedConn); ok && tracked.stack == s {
+		return tracked
+	}
 	tc := &trackedConn{Conn: c, stack: s}
 	s.mu.Lock()
 	if s.closed.Load() {

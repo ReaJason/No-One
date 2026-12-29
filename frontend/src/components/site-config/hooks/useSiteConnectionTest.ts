@@ -12,6 +12,7 @@ import {
   resolveSiteProxyMode,
   type HopUpgradeConflict,
 } from '@/lib/site/siteProxy';
+import { trafficProtocolForEndpoint } from '@/lib/traffic/trafficProfile';
 import { postSyncMessage } from '@/lib/windowSync';
 import {
   DEFAULT_GROUP_ID,
@@ -169,9 +170,10 @@ export function useSiteConnectionTest({
       setHopUpgradePrompt(null);
       setTestState({ status: 'testing', elapsedMs: 0 });
 
+      const isDubboEndpoint = trafficProtocolForEndpoint(endpoint) === 'dubbo';
       const customHeadersRec = keyValueRowsToRecord(headerRows);
       const headersDirty = JSON.stringify(customHeadersRec) !== initialHeadersJSON;
-      const customQueryRec = keyValueRowsToRecord(queryParamRows);
+      const customQueryRec = isDubboEndpoint ? {} : keyValueRowsToRecord(queryParamRows);
       const queryDirty = JSON.stringify(customQueryRec) !== initialQueryParamsJSON;
       const resolvedProxyUrl = proxyMode === 'external_proxy' ? proxyUrl : '';
       const resolvedProxySiteId = proxyMode === 'site_proxy' ? proxySiteId.trim() : '';
@@ -211,7 +213,7 @@ export function useSiteConnectionTest({
               tls_ja3: tlsJa3.trim(),
             };
             if (headersDirty) updatePayload.custom_headers = customHeadersRec;
-            if (queryDirty) updatePayload.custom_query_params = customQueryRec;
+            if (queryDirty || isDubboEndpoint) updatePayload.custom_query_params = customQueryRec;
             if (trafficProfileJSON !== initialTrafficProfileJSON) {
               updatePayload.traffic_profile = parsedTrafficProfile;
               updatePayload.traffic_profile_id = selectedTrafficProfileID || undefined;
@@ -270,7 +272,9 @@ export function useSiteConnectionTest({
           if (Object.keys(customHeadersRec).length > 0) {
             testPayload.custom_headers = customHeadersRec;
           }
-          if (Object.keys(customQueryRec).length > 0) {
+          if (isDubboEndpoint) {
+            testPayload.custom_query_params = {};
+          } else if (Object.keys(customQueryRec).length > 0) {
             testPayload.custom_query_params = customQueryRec;
           }
           if (parsedTrafficProfile) {

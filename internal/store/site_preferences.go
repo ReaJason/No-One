@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -850,6 +851,8 @@ func urlSchemeFamily(raw string) string {
 		return "http"
 	case "ws", "wss":
 		return "ws"
+	case "dubbo":
+		return "dubbo"
 	default:
 		return ""
 	}
@@ -900,19 +903,22 @@ func validateConnectionURLs(field string, urls []string) error {
 			return fmt.Errorf("%s[%d] is not a valid URL", field, index)
 		}
 		scheme := strings.ToLower(parsed.Scheme)
-		if scheme != "http" && scheme != "https" && scheme != "ws" && scheme != "wss" {
-			return fmt.Errorf("%s[%d] must use http, https, ws or wss", field, index)
+		if scheme != "http" && scheme != "https" && scheme != "ws" && scheme != "wss" && scheme != "dubbo" {
+			return fmt.Errorf("%s[%d] must use http, https, ws, wss or dubbo", field, index)
 		}
 		itemFamily := "http"
-		if scheme == "ws" || scheme == "wss" {
+		switch scheme {
+		case "ws", "wss":
 			itemFamily = "ws"
+		case "dubbo":
+			itemFamily = "dubbo"
 		}
 		if poolFamily == "" {
 			poolFamily = itemFamily
 		} else if poolFamily != itemFamily {
-			return fmt.Errorf("%s[%d] must not mix http(s) and ws(s) URLs in the same pool", field, index)
+			return fmt.Errorf("%s[%d] must not mix URL scheme families in the same pool", field, index)
 		}
-		if parsed.Host == "" {
+		if parsed.Host == "" || parsed.Hostname() == "" {
 			return fmt.Errorf("%s[%d] must include a host", field, index)
 		}
 		if parsed.User != nil {
@@ -920,6 +926,19 @@ func validateConnectionURLs(field string, urls []string) error {
 		}
 		if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
 			return fmt.Errorf("%s[%d] must not include query parameters or fragments", field, index)
+		}
+		if scheme == "dubbo" {
+			portText := parsed.Port()
+			if portText == "" {
+				return fmt.Errorf("%s[%d] must include an explicit port", field, index)
+			}
+			port, parseErr := strconv.Atoi(portText)
+			if parseErr != nil || port < 1 || port > 65535 {
+				return fmt.Errorf("%s[%d] port must be between 1 and 65535", field, index)
+			}
+			if parsed.Path != "" && parsed.Path != "/" {
+				return fmt.Errorf("%s[%d] must not include a path", field, index)
+			}
 		}
 		if _, dup := seen[trimmed]; dup {
 			return fmt.Errorf("%s[%d] duplicates an earlier URL", field, index)

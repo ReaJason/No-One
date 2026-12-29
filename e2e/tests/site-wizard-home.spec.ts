@@ -1,10 +1,15 @@
 import { expect, test } from '@playwright/test';
 
-import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
+import {
+  createSessionClient,
+  startHeadlessServer,
+  type HeadlessServerHandle,
+} from './helpers/server';
 import {
   attachConsoleErrorCollector,
   ensureAdvancedOptionsExpanded,
   openGenerator,
+  selectWizardRuntime,
   switchEditSiteTab,
 } from './helpers/siteWizard';
 
@@ -546,6 +551,176 @@ test('Home omits standalone attention card while preserving KPI attention filter
   await page.getByTestId('sites-filter-attention').click();
   await expect(page.getByTestId('sites-filter-attention')).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByTestId(`site-row-${offlineSiteId}`)).toBeVisible();
+
+  expect(consoleErrors).toEqual([]);
+});
+
+test('Dubbo site wizard normalizes registry URLs and constrains create/edit options by protocol', async ({
+  page,
+}) => {
+  const consoleErrors = attachConsoleErrorCollector(page, { ignore: ignore502 });
+  const client = await createSessionClient(baseURL);
+
+  await page.goto(baseURL);
+  await page.getByTestId('open-create-site-btn').click();
+  await expect(page.getByTestId('create-site-modal')).toBeVisible();
+  await page.getByTestId('create-site-name').fill('Dubbo Native Lab');
+  await selectWizardRuntime(page, 'php');
+  await page
+    .getByTestId('create-site-endpoint')
+    .fill('dubbo://10.0.0.1:20880/com.example.DemoService?version=1.0.0&group=blue');
+
+  await expect(page.getByTestId('create-site-endpoint-error')).toBeVisible();
+  await expect(page.getByTestId('create-site-submit')).toBeDisabled();
+  await expect(page.getByTestId('create-site-endpoint-normalize')).toBeVisible();
+  await page.getByTestId('create-site-endpoint-normalize').click();
+  await expect(page.getByTestId('create-site-endpoint')).toHaveValue('dubbo://10.0.0.1:20880');
+  await expect(page.getByTestId('create-site-endpoint-error')).toHaveCount(0);
+  await expect(page.getByTestId('create-site-configuration-error')).toBeVisible();
+  await expect(page.getByTestId('create-site-submit')).toBeDisabled();
+
+  await page.getByTestId('create-site-endpoint').fill('dubbo://operator@10.0.0.1:20880');
+  await expect(page.getByTestId('create-site-endpoint-error')).toBeVisible();
+  await expect(page.getByTestId('create-site-endpoint-normalize')).toHaveCount(0);
+  await page.getByTestId('create-site-endpoint').fill('dubbo://10.0.0.1:20880');
+  await selectWizardRuntime(page, 'java');
+  await expect(page.getByTestId('create-site-configuration-error')).toHaveCount(0);
+  await expect(page.getByTestId('create-site-profile-select')).toHaveValue('nnep-dubbo-tcp-v1');
+  await expect(page.getByTestId('create-site-submit')).toBeEnabled();
+
+  const createPromise = page.waitForResponse(
+    (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
+  );
+  await page.getByTestId('create-site-submit').click();
+  const createResp = await createPromise;
+  expect(createResp.status()).toBe(201);
+  const site = (await createResp.json()).site as {
+    id: string;
+    endpoint: string;
+    traffic_profile_id: string;
+  };
+  expect(site.endpoint).toBe('dubbo://10.0.0.1:20880');
+  expect(site.traffic_profile_id).toBe('nnep-dubbo-tcp-v1');
+  await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+  await expect(page.getByTestId(`site-tls-${site.id}`)).toHaveText('DUBBO');
+
+  const siteResp = await client.json<{
+    sites: Array<{ id: string; traffic_profile?: { id?: string } }>;
+  }>('GET', '/api/sites');
+  expect(siteResp.data.sites.find((item) => item.id === site.id)?.traffic_profile?.id).toBe(
+    'nnep-dubbo-tcp-v1'
+  );
+
+  await page.getByTestId(`site-actions-menu-${site.id}`).click();
+  await page.getByTestId(`edit-site-${site.id}`).click();
+  await expect(page.getByTestId('edit-site-modal')).toBeVisible();
+  await switchEditSiteTab(page, 'transport');
+  await expect(page.getByTestId('toggle-tls-options-btn')).toHaveCount(0);
+  await expect(page.getByTestId('toggle-custom-headers-btn')).toBeVisible();
+  await expect(page.getByTestId('toggle-custom-query-params-btn')).toHaveCount(0);
+
+  await switchEditSiteTab(page, 'tunnel');
+  await expect(page.getByTestId('edit-site-modal')).toContainText(
+    /single RPC|单次 RPC|persistent tunnel|持久隧道/i
+  );
+
+  await switchEditSiteTab(page, 'connection');
+  await page.getByTestId('create-site-endpoint').fill('http://127.0.0.1:8080/nnep.jsp');
+  await expect(page.getByTestId('create-site-configuration-error')).toBeVisible();
+  await expect(page.getByTestId('create-site-submit')).toBeDisabled();
+  await page
+    .getByTestId('create-site-endpoint')
+    .fill('dubbo://10.0.0.1:20880/com.example.DemoService?version=1.0.0');
+  await page.getByTestId('create-site-endpoint-normalize').click();
+  await expect(page.getByTestId('create-site-endpoint')).toHaveValue('dubbo://10.0.0.1:20880');
+  await expect(page.getByTestId('create-site-configuration-error')).toHaveCount(0);
+  await expect(page.getByTestId('create-site-submit')).toBeEnabled();
+
+  const updatePromise = page.waitForResponse(
+    (r) => r.url().endsWith(`/api/sites/${site.id}`) && r.request().method() === 'PATCH'
+  );
+  await page.getByTestId('create-site-submit').click();
+  const updateResp = await updatePromise;
+  expect(updateResp.ok()).toBeTruthy();
+  const updateReq = updateResp.request().postDataJSON() as { endpoint?: string };
+  expect(updateReq.endpoint).toBe('dubbo://10.0.0.1:20880');
+  const updateBody = (await updateResp.json()) as { site: { endpoint: string } };
+  expect(updateBody.site.endpoint).toBe('dubbo://10.0.0.1:20880');
+  await expect(page.getByTestId('edit-site-modal')).toHaveCount(0);
+  await expect(page.getByTestId(`site-row-${site.id}`)).toContainText('dubbo://10.0.0.1:20880');
+
+  const persistedSites = await client.json<{
+    sites: Array<{ id: string; endpoint: string }>;
+  }>('GET', '/api/sites');
+  expect(persistedSites.data.sites.find((item) => item.id === site.id)?.endpoint).toBe(
+    'dubbo://10.0.0.1:20880'
+  );
+
+  // Converting an existing HTTP site with custom query params to dubbo:// clears query params instead of deadlocking
+  const httpWithQuery = await client.json<{ site: { id: string } }>('POST', '/api/sites', {
+    name: 'HTTP Query To Dubbo',
+    runtime: 'java',
+    endpoint: 'http://127.0.0.1:8080/noone.jsp',
+    traffic_profile_id: 'nnep-http-raw-v1',
+    custom_query_params: { legacy_gate: 'http-only' },
+  });
+  expect(httpWithQuery.status).toBe(201);
+  const migratedSiteId = httpWithQuery.data.site.id;
+
+  await page.reload();
+  await expect(page.getByTestId(`site-row-${migratedSiteId}`)).toBeVisible();
+  await page.getByTestId(`site-actions-menu-${migratedSiteId}`).click();
+  const detailPromise = page.waitForResponse(
+    (r) => r.url().endsWith(`/api/sites/${migratedSiteId}`) && r.request().method() === 'GET'
+  );
+  await page.getByTestId(`edit-site-${migratedSiteId}`).click();
+  expect((await detailPromise).ok()).toBeTruthy();
+  await expect(page.getByTestId('edit-site-modal')).toBeVisible();
+
+  await switchEditSiteTab(page, 'transport');
+  await expect(page.getByTestId('custom-query-param-name-0')).toHaveValue('legacy_gate');
+  await expect(page.getByTestId('custom-query-param-value-0')).toHaveValue('http-only');
+
+  await switchEditSiteTab(page, 'connection');
+  await page.getByTestId('create-site-endpoint').fill('dubbo://127.0.0.1:20880');
+  await expect(page.getByTestId('create-site-endpoint-error')).toHaveCount(0);
+
+  await switchEditSiteTab(page, 'transport');
+  await expect(page.getByTestId('toggle-tls-options-btn')).toHaveCount(0);
+  await expect(page.getByTestId('toggle-custom-query-params-btn')).toHaveCount(0);
+  const tpToggle = page.getByTestId('toggle-traffic-profile-btn');
+  if ((await tpToggle.getAttribute('aria-expanded')) !== 'true') {
+    await tpToggle.click();
+  }
+  await page.getByTestId('traffic-profile-select').selectOption('nnep-dubbo-tcp-v1');
+
+  await switchEditSiteTab(page, 'connection');
+  await expect(page.getByTestId('create-site-configuration-error')).toHaveCount(0);
+  await expect(page.getByTestId('create-site-submit')).toBeEnabled();
+
+  const patchPromise = page.waitForResponse(
+    (r) => r.url().endsWith(`/api/sites/${migratedSiteId}`) && r.request().method() === 'PATCH'
+  );
+  await page.getByTestId('create-site-submit').click();
+  const patchResp = await patchPromise;
+  expect(patchResp.ok()).toBeTruthy();
+  const patchReq = patchResp.request().postDataJSON() as {
+    endpoint?: string;
+    custom_query_params?: Record<string, string>;
+  };
+  expect(patchReq.endpoint).toBe('dubbo://127.0.0.1:20880');
+  expect(patchReq.custom_query_params).toEqual({});
+  const patchBody = (await patchResp.json()) as {
+    site: {
+      endpoint: string;
+      traffic_profile_id: string;
+      custom_query_params?: Record<string, string>;
+    };
+  };
+  expect(patchBody.site.endpoint).toBe('dubbo://127.0.0.1:20880');
+  expect(patchBody.site.traffic_profile_id).toBe('nnep-dubbo-tcp-v1');
+  expect(patchBody.site.custom_query_params ?? {}).toEqual({});
+  await expect(page.getByTestId('edit-site-modal')).toHaveCount(0);
 
   expect(consoleErrors).toEqual([]);
 });

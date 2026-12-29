@@ -103,6 +103,7 @@ export function extractSiteEndpointPort(endpoint?: string): number | null {
     }
     if (parsed.protocol === 'https:' || parsed.protocol === 'wss:') return 443;
     if (parsed.protocol === 'http:' || parsed.protocol === 'ws:') return 80;
+    if (parsed.protocol === 'dubbo:') return null;
   } catch {
     return null;
   }

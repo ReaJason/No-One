@@ -270,7 +270,15 @@ public class Main {
             Map<String, Object> obfuscationOptions = new java.util.LinkedHashMap<>();
             obfuscationOptions.put("methodBlackList", java.util.Arrays.asList(
                     "getConnector", "handleBootstrapFrame", "defineBootstrapClass",
-                    "cfgPskHex", "cfgSiteBaseIdHex", "cfgRuntimeFlags"));
+                    "cfgPskHex", "cfgSiteBaseIdHex", "cfgBridgeGroupHex", "cfgRuntimeFlags",
+                    "getComponentType", "getComponentName", "getShellComponent",
+                    "getDelegateInvoker", "replaceDelegateInvoker",
+                    "getOriginalService", "replaceOriginalService",
+                    "restoreComponent", "deactivateComponent",
+                    "bridgeInvoke", "getBridgeRecord", "onChildRestored"));
+            obfuscationOptions.put("enableFieldName", Boolean.FALSE);
+            obfuscationOptions.put("enableControlFlow", Boolean.FALSE);
+            obfuscationOptions.put("enableTrim", Boolean.TRUE);
             shellBuilder.obfuscation(ObfuscationConfig.enabled(obfuscationOptions));
             shellBuilder.obfuscationScope(ObfuscationScope.valueOf(valueOrDefault(req.obfuscationScope, "ALL").toUpperCase(Locale.ROOT)));
         }
@@ -451,6 +459,9 @@ public class Main {
         result.setHelperSize(helperBytes.length);
         result.setHelperBytesBase64Str(Base64.getEncoder().encodeToString(helperBytes));
         result.setInjectorClassName(injectorConfig.getInjectorClassName());
+        if (shellConfig.isShrink()) {
+            injectorBytes = ClassSignatureStripper.strip(injectorBytes);
+        }
         result.setInjectorBytes(injectorBytes);
         result.setInjectorInnerClassBytes(innerClassBytes);
         result.setInjectorSize(injectorBytes.length);
@@ -832,7 +843,12 @@ public class Main {
                                                    NoOneConnectorToolConfig toolConfig) throws Exception {
         com.noone.javagen.injector.ExtendedServers.ensureRegistered();
         System.setProperty("memshell.plugins.dir", "/nonexistent-noone-disabled");
-        return new MemShellGenerator().generate(config, injectorConfig, toolConfig);
+        MemShellResult result = new MemShellGenerator().generate(config, injectorConfig, toolConfig);
+        if (config.isShrink()) {
+            result.setInjectorBytes(ClassSignatureStripper.strip(result.getInjectorBytes()));
+            result.refreshDerivedFields();
+        }
+        return result;
     }
 
     private static String mapServer(String container) {
@@ -1013,6 +1029,10 @@ public class Main {
                 return com.noone.javagen.injector.ExtendedServers.SHELL_DUBBO_FILTER;
             case "triple_service":
                 return com.noone.javagen.injector.ExtendedServers.SHELL_TRIPLE_SERVICE;
+            case "dubbo_exporter":
+                return com.noone.javagen.injector.ExtendedServers.SHELL_DUBBO_EXPORTER;
+            case "dubbo_service":
+                return com.noone.javagen.injector.ExtendedServers.SHELL_DUBBO_SERVICE;
             case "grpc_interceptor":
                 return com.noone.javagen.injector.ExtendedServers.SHELL_GRPC_INTERCEPTOR;
             case "grpc_service":
@@ -1115,6 +1135,10 @@ public class Main {
             case "tripleservice":
             case "dubbo_triple":
                 return "triple_service";
+            case "dubboexporter":
+                return "dubbo_exporter";
+            case "dubboservice":
+                return "dubbo_service";
             case "grpcinterceptor":
                 return "grpc_interceptor";
             case "grpcservice":
@@ -1149,7 +1173,9 @@ public class Main {
             return "scg_global_filter".equals(component);
         }
         if ("dubbo".equals(container)) {
-            return "dubbo_filter".equals(component) || "triple_service".equals(component);
+            return "dubbo_filter".equals(component) || "triple_service".equals(component)
+                    || "dubbo_exporter".equals(component)
+                    || "dubbo_service".equals(component);
         }
         if ("grpc".equals(container)) {
             return "grpc_interceptor".equals(component) || "grpc_service".equals(component);
@@ -1282,12 +1308,18 @@ public class Main {
     }
 
     private static void validateTrafficMatch(String component, String mode, String name) {
+        String comp = canonicalComponent(valueOrEmpty(component));
+        boolean nativeDubbo = "dubbo_filter".equals(comp) || "dubbo_exporter".equals(comp)
+                || "dubbo_service".equals(comp);
         boolean standalone = isStandaloneComponent(component);
         if ("none".equals(mode)) {
             if (!standalone) {
                 throw new IllegalArgumentException("traffic_match.mode=none is only allowed for standalone components (servlet, jakarta_servlet, spring_controller, spring_jakarta_controller)");
             }
             return;
+        }
+        if (nativeDubbo && "req_param".equals(mode)) {
+            throw new IllegalArgumentException("unsupported_combination traffic_match.mode=req_param component=" + comp);
         }
         if (!"header".equals(mode) && !"req_param".equals(mode)) {
             throw new IllegalArgumentException("unsupported traffic_match.mode: " + mode);
@@ -1443,6 +1475,9 @@ public class Main {
         if (profile.request == null || profile.response == null) {
             throw new IllegalArgumentException("invalid traffic_profile: request and response are required");
         }
+        String comp = canonicalComponent(valueOrEmpty(component));
+        boolean nativeDubbo = "dubbo_filter".equals(comp) || "dubbo_exporter".equals(comp)
+                || "dubbo_service".equals(comp);
         String method = valueOrDefault(profile.request.method, "POST").toUpperCase(Locale.ROOT);
         if (!("GET".equals(method) || "POST".equals(method) || "PUT".equals(method) || "PATCH".equals(method))) {
             throw new IllegalArgumentException("unsupported_combination request.method=" + method);
@@ -1456,6 +1491,9 @@ public class Main {
                 if (rule == null) throw new IllegalArgumentException("unsupported_combination traffic_profile.match=null");
                 String location = valueOrEmpty(rule.location).trim().toLowerCase(Locale.ROOT);
                 String op = valueOrDefault(rule.op, "exact").toLowerCase(Locale.ROOT);
+                if (nativeDubbo && !"header".equals(location)) {
+                    throw new IllegalArgumentException("unsupported_combination dubbo match.location=" + location);
+                }
                 if (!("header".equals(location) || "query".equals(location) || "cookie".equals(location)
                         || "content_type".equals(location) || "path".equals(location))) {
                     throw new IllegalArgumentException("unsupported_combination match.location=" + location);
@@ -1640,8 +1678,12 @@ public class Main {
                 || "websocket".equals(component) || "jakarta_websocket".equals(component)) {
             sb.append("URL Pattern: ").append(urlPattern).append("\n");
         }
+        boolean dubboAttachment = "dubbo_filter".equals(component)
+                || "dubbo_exporter".equals(component)
+                || "dubbo_service".equals(component);
         if ("header".equals(mode)) {
-            sb.append("Traffic Gate: HTTP Header ").append(name).append(" contains ").append(value).append("\n");
+            sb.append(dubboAttachment ? "Traffic Gate: Dubbo Attachment " : "Traffic Gate: HTTP Header ")
+                    .append(name).append(" contains ").append(value).append("\n");
         } else if ("req_param".equals(mode)) {
             sb.append("Traffic Gate: URL Query ?").append(name).append("=").append(value).append("\n");
         } else {

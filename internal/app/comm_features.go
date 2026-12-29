@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"noone/internal/app/hostdeps"
+	"noone/internal/comm/carrier"
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
@@ -24,6 +25,9 @@ type LogTailChunk struct {
 }
 
 func isNativeWebSocketSite(endpoint string, caps *handshake.EndpointCapabilities) bool {
+	if carrier.IsDubboEndpoint(endpoint) {
+		return false
+	}
 	ep := strings.ToLower(strings.TrimSpace(endpoint))
 	if strings.HasPrefix(ep, "ws://") || strings.HasPrefix(ep, "wss://") {
 		return true
@@ -50,6 +54,9 @@ type TransportStatusResult struct {
 
 func CandidateTransportsForSite(site *store.Site) []string {
 	if site == nil || site.Capabilities == nil {
+		return []string{}
+	}
+	if carrier.IsDubboEndpoint(site.Endpoint) {
 		return []string{}
 	}
 	modes := handshake.EffectiveStreamTransports(site.Capabilities.Capabilities, nil, time.Now())
@@ -103,6 +110,14 @@ func (s *Service) changeSiteTransport(ctx context.Context, actor Actor, siteID, 
 	resolved, err := s.resolveActiveSiteAndKeys(ctx, siteID)
 	if err != nil {
 		s.logActivity(ctx, actor, action, siteID, "", "deny", errorCodeOf(err))
+		return TransportStatusResult{}, err
+	}
+	if carrier.IsDubboEndpoint(resolved.Site.Endpoint) {
+		err = &session.SessionError{
+			Code:    session.ErrCodeStreamUnsupported,
+			Message: "Dubbo connections support unary requests only",
+		}
+		s.logActivity(ctx, actor, action, siteID, "", "allow", errorCodeOf(err))
 		return TransportStatusResult{}, err
 	}
 	sess, err := s.acquireSiteSession(resolved, s.fileTimeout)

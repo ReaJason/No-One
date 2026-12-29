@@ -1739,4 +1739,148 @@ test.describe('Real build/javagen E2E', () => {
 
     expect(consoleErrors).toEqual([]);
   });
+
+  test('1g. 原生 Dubbo 组件 E2E：协议模板过滤、真实生成与混淆、门控约束、Java 8+ JDK 约束与模板库反向跳转', async ({
+    page,
+  }) => {
+    const consoleErrors = attachConsoleErrorCollector(page);
+    await page.goto(server.baseURL);
+
+    await openGenerator(page);
+    await page.getByTestId('wizard-runtime-card-java').click();
+    await page.getByTestId('javagen-mode-advanced').click();
+    await expect(page.getByTestId('javagen-advanced-form')).toBeVisible();
+
+    // Verify Java 8+ containers/components disable JDK 6 and auto-upgrade JDK 6 -> JDK 8
+    const java8Targets: Array<{ container: string; component?: string }> = [
+      { container: 'dubbo', component: 'dubbo_filter' },
+      { container: 'dubbo', component: 'triple_service' },
+      { container: 'grpc' },
+      { container: 'spring_cloud_gateway' },
+      { container: 'spring_webflux', component: 'scg_global_filter' },
+      { container: 'xxljob' },
+      { container: 'quartz' },
+    ];
+    for (const target of java8Targets) {
+      await page.getByTestId('javagen-container').selectOption('tomcat');
+      await page.getByTestId('javagen-component').selectOption('filter');
+      await expect(
+        page.getByTestId('javagen-target-jdk').locator('option[value="6"]')
+      ).toBeEnabled();
+      await page.getByTestId('javagen-target-jdk').selectOption('6');
+      await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('6');
+
+      await page.getByTestId('javagen-container').selectOption(target.container);
+      if (target.component) {
+        await page.getByTestId('javagen-component').selectOption(target.component);
+      }
+      await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('8');
+      await expect(
+        page.getByTestId('javagen-target-jdk').locator('option[value="6"]')
+      ).toBeDisabled();
+    }
+
+    await page.getByTestId('javagen-container').selectOption('dubbo');
+    await page.getByTestId('javagen-component').selectOption('dubbo_filter');
+    await expect(page.getByTestId('generator-profile-select')).toHaveValue('nnep-dubbo-tcp-v1');
+    const dubboProfiles = await getSelectOptionValues(page, 'generator-profile-select');
+    expect(dubboProfiles).toContain('nnep-dubbo-tcp-v1');
+    expect(dubboProfiles).not.toContain('nnep-http-raw-v1');
+    expect(dubboProfiles).not.toContain('nnep-ws-channel-v1');
+    await expect(page.getByTestId('javagen-dubbo-protocol-hint')).toBeVisible();
+    await expect(page.getByTestId('javagen-target-jdk')).toHaveValue('8');
+    await expect(
+      page.getByTestId('javagen-target-jdk').locator('option[value="6"]')
+    ).toBeDisabled();
+
+    await expect(page.getByTestId('javagen-traffic-gate-badge')).toContainText(
+      /Profile match|以模板规则为准/
+    );
+    await ensureTrafficGateExpanded(page);
+    await expect(page.getByTestId('javagen-traffic-gate-profile-override-note')).toBeVisible();
+    await expect(page.getByTestId('javagen-traffic-mode-header')).toBeEnabled();
+    await expect(page.getByTestId('javagen-traffic-mode-req_param')).toBeDisabled();
+
+    // Real generation for dubbo_exporter
+    await page.getByTestId('javagen-component').selectOption('dubbo_exporter');
+    await expect(page.getByTestId('generator-profile-select')).toHaveValue('nnep-dubbo-tcp-v1');
+    const exporterPreviewPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('javagen-generate-btn').click();
+    const exporterResponse = await exporterPreviewPromise;
+    expect(exporterResponse.ok()).toBeTruthy();
+    const exporterReq = exporterResponse.request().postDataJSON() as {
+      traffic_profile_id?: string;
+      java_options?: { component?: string };
+    };
+    expect(exporterReq.java_options?.component).toBe('dubbo_exporter');
+    expect(exporterReq.traffic_profile_id).toBe('nnep-dubbo-tcp-v1');
+    const exporterScript = (await exporterResponse.json()).script as GeneratedJavaArtifact & {
+      traffic_profile_id?: string;
+      traffic_profile?: { id?: string };
+    };
+    expect(exporterScript.filename).toBeTruthy();
+    expect(exporterScript.content.length).toBeGreaterThan(0);
+    expect(exporterScript.traffic_profile_id).toBe('nnep-dubbo-tcp-v1');
+    expect(exporterScript.traffic_profile?.id).toBe('nnep-dubbo-tcp-v1');
+
+    // Real generation for dubbo_service with obfuscation enabled
+    const buildOptionsToggle = page.getByTestId('javagen-build-options-toggle');
+    if ((await buildOptionsToggle.getAttribute('aria-expanded')) !== 'true') {
+      await buildOptionsToggle.click();
+    }
+    await page.getByTestId('javagen-obfuscation-switch').click();
+    await expect(page.getByTestId('javagen-obfuscation-switch')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+    await page.getByTestId('javagen-component').selectOption('dubbo_service');
+    await expect(page.getByTestId('generator-profile-select')).toHaveValue('nnep-dubbo-tcp-v1');
+    const servicePreviewPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('javagen-generate-btn').click();
+    const serviceResp = await servicePreviewPromise;
+    expect(serviceResp.ok()).toBeTruthy();
+    const serviceReq = serviceResp.request().postDataJSON();
+    expect(serviceReq.java_options.component).toBe('dubbo_service');
+    expect(serviceReq.java_options.obfuscation).toEqual({ enabled: true });
+    expect(serviceReq.traffic_profile_id).toBe('nnep-dubbo-tcp-v1');
+    const serviceScript = (await serviceResp.json()).script as GeneratedJavaArtifact & {
+      traffic_profile_id?: string;
+      traffic_profile?: { id?: string };
+    };
+    expect(serviceScript.filename).toBeTruthy();
+    expect(serviceScript.content.length).toBeGreaterThan(0);
+    expect(serviceScript.traffic_profile_id).toBe('nnep-dubbo-tcp-v1');
+    expect(serviceScript.traffic_profile?.id).toBe('nnep-dubbo-tcp-v1');
+
+    await page.getByTestId('javagen-component').selectOption('triple_service');
+    await expect(page.getByTestId('javagen-triple-protocol-hint')).toBeVisible();
+    await expect(page.getByTestId('javagen-url-pattern')).toHaveValue('/noone.TripleService');
+    await expect(page.getByTestId('generator-profile-select')).toHaveValue('nnep-http-raw-v1');
+    expect(await getSelectOptionValues(page, 'generator-profile-select')).not.toContain(
+      'nnep-dubbo-tcp-v1'
+    );
+    await expect(
+      page.getByTestId('javagen-target-jdk').locator('option[value="6"]')
+    ).toBeDisabled();
+
+    await page.getByTestId('nav-traffic-profiles').click();
+    await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();
+    await page.getByTestId('traffic-profile-card-nnep-dubbo-tcp-v1').click();
+    await page.getByTestId('tp-open-generator-btn').click();
+    await expect(page.getByTestId('generator-view')).toBeVisible();
+    await expect(page.getByTestId('wizard-runtime-card-java')).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+    await expect(page.getByTestId('javagen-advanced-form')).toBeVisible();
+    await expect(page.getByTestId('javagen-container')).toHaveValue('dubbo');
+    await expect(page.getByTestId('javagen-component')).toHaveValue('dubbo_filter');
+    await expect(page.getByTestId('generator-profile-select')).toHaveValue('nnep-dubbo-tcp-v1');
+
+    expect(consoleErrors).toEqual([]);
+  });
 });

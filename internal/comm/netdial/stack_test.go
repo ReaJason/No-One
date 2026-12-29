@@ -128,3 +128,75 @@ func TestEndpointStackCloseEvictsActiveConn(t *testing.T) {
 	}
 	_ = tls.VersionTLS13
 }
+
+func TestEndpointStackDialContextUsesCustomDialerForRealTCPAndRejectsAfterClose(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	serverDone := make(chan error, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			serverDone <- acceptErr
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		buf := make([]byte, 4)
+		if _, readErr := io.ReadFull(conn, buf); readErr != nil {
+			serverDone <- readErr
+			return
+		}
+		_, writeErr := conn.Write(append([]byte("ok:"), buf...))
+		serverDone <- writeErr
+	}()
+
+	var dialCount atomic.Int32
+	var dialedAddress atomic.Value
+	stack, err := NewEndpointStack(StackConfig{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialCount.Add(1)
+			dialedAddress.Store(addr)
+			var dialer net.Dialer
+			return dialer.DialContext(ctx, network, addr)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEndpointStack: %v", err)
+	}
+	defer stack.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn, err := stack.DialContext(ctx, "tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatalf("DialContext: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatalf("write TCP payload: %v", err)
+	}
+	response := make([]byte, 7)
+	if _, err := io.ReadFull(conn, response); err != nil {
+		t.Fatalf("read TCP response: %v", err)
+	}
+	if string(response) != "ok:ping" {
+		t.Fatalf("TCP response = %q", response)
+	}
+	if err := <-serverDone; err != nil {
+		t.Fatalf("TCP test server: %v", err)
+	}
+	if dialCount.Load() != 1 {
+		t.Fatalf("custom dialer calls = %d, want 1", dialCount.Load())
+	}
+	if got, _ := dialedAddress.Load().(string); got != listener.Addr().String() {
+		t.Fatalf("dialed address = %q, want %q", got, listener.Addr().String())
+	}
+
+	stack.Close()
+	if _, err := stack.DialContext(ctx, "tcp", listener.Addr().String()); !errors.Is(err, ErrStackClosed) {
+		t.Fatalf("DialContext after Close error = %v, want ErrStackClosed", err)
+	}
+}

@@ -2,7 +2,6 @@ package com.noone.javagen.injector;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.DataOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
@@ -10,7 +9,6 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
-import java.lang.invoke.MethodHandles;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -24,13 +22,35 @@ import java.util.Map;
 import java.util.Set;
 import java.util.zip.GZIPInputStream;
 
-public class DubboTripleInjector implements InvocationHandler {
+public class DubboTripleInjector extends ClassLoader implements InvocationHandler {
+
+    private static final String COMPONENT_TYPE = "triple_service";
+    private static final String INTERNAL_SERVICE = "java.util.concurrent.Callable";
+    private static final String[] INTERNAL_SERVICE_PREFIXES = new String[]{
+            "org.apache.dubbo.metadata.",
+            "com.alibaba.dubbo.metadata.",
+            "org.apache.dubbo.metrics.",
+            "org.apache.dubbo.monitor.",
+            "com.alibaba.dubbo.monitor.",
+            "org.apache.dubbo.qos.",
+            "org.apache.dubbo.springboot.",
+            "io.grpc.health.",
+            "io.grpc.reflection.",
+            "grpc.health."
+    };
 
     private static String msg = "";
-    private static boolean ok = false;
+    private static volatile Class<?> cachedInvocationType;
+    private static volatile Method cachedAttachmentsMethod;
+    private static volatile Method cachedArgumentsMethod;
 
     private Object shell;
     private Object delegateInvoker;
+    private Object proxyObject;
+    private Object resolverMapping;
+    private Object resolverKey;
+    private Object wrapperHolder;
+    private Field wrapperField;
 
     public String getClassName() {
         return "{{className}}";
@@ -44,16 +64,36 @@ public class DubboTripleInjector implements InvocationHandler {
         return "{{urlPattern}}";
     }
 
+    public String getComponentType() {
+        return COMPONENT_TYPE;
+    }
+
+    public Object getShellComponent() {
+        return shell;
+    }
+
+    public Object getDelegateInvoker() {
+        return delegateInvoker;
+    }
+
+    public boolean replaceDelegateInvoker(Object replacement) {
+        delegateInvoker = replacement;
+        return true;
+    }
+
+    public boolean restoreComponent() {
+        shell = null;
+        restoreResolverMapping();
+        restoreWrappedInvoker();
+        return true;
+    }
+
     public DubboTripleInjector() {
-        if (ok) {
-            return;
-        }
         try {
             msg = inject() ? "[*] dubbo triple ready" : "[-] no active triple server/protocol found";
         } catch (Throwable t) {
             msg = "[-] dubbo triple inject failed: " + t.getClass().getName() + ": " + t.getMessage();
         }
-        ok = true;
     }
 
     private DubboTripleInjector(Object shell, Object delegateInvoker) {
@@ -79,16 +119,25 @@ public class DubboTripleInjector implements InvocationHandler {
         }
         if ("invoke".equals(name) && args != null && args.length == 1) {
             Object invocation = args[0];
-            Map<String, String> headers = extractHeaders(invocation);
-            byte[] raw = extractRawPayload(invocation);
-            if (raw != null) {
-                Object[] out = new Object[1];
-                if (shell != null && shell.equals(new Object[]{"triple", headers, raw, out}) && out[0] != null) {
-                    Object res = buildRpcResult(invocation, out[0]);
-                    if (res != null) {
-                        return res;
+            if (shell == null) {
+                if (delegateInvoker != null) {
+                    return forwardInvoke(method, delegateInvoker, args);
+                }
+                return buildRpcResult(invocation, null);
+            }
+            try {
+                Map<String, String> headers = extractHeaders(invocation);
+                byte[] raw = extractRawPayload(invocation);
+                if (raw != null) {
+                    Object[] out = new Object[1];
+                    if (shell.equals(new Object[]{"triple", headers, raw, out}) && out[0] != null) {
+                        Object res = buildRpcResult(invocation, out[0]);
+                        if (res != null) {
+                            return res;
+                        }
                     }
                 }
+            } catch (Throwable ignored) {
             }
             if (delegateInvoker != null) {
                 return forwardInvoke(method, delegateInvoker, args);
@@ -161,18 +210,88 @@ public class DubboTripleInjector implements InvocationHandler {
                 f.setAccessible(true);
                 Object cur = f.get(exporter);
                 if (cur == null) continue;
-                if (Proxy.isProxyClass(cur.getClass()) && Proxy.getInvocationHandler(cur) instanceof DubboTripleInjector) {
+                if (isInternalTripleTarget(exporter, cur)) {
+                    continue;
+                }
+                if (containsActiveComponent(cur)) {
                     wrapped = true;
                     continue;
                 }
-                Object proxy = Proxy.newProxyInstance(cl, new Class[]{invIface},
-                        new DubboTripleInjector(shellInstance, cur));
+                DubboTripleInjector handler = new DubboTripleInjector(shellInstance, cur);
+                Object proxy = Proxy.newProxyInstance(cl, new Class[]{invIface}, handler);
+                handler.proxyObject = proxy;
+                handler.wrapperHolder = exporter;
+                handler.wrapperField = f;
                 setFieldValue(exporter, f, proxy);
                 wrapped = true;
             } catch (Throwable ignored) {
             }
         }
         return wrapped;
+    }
+
+    private static boolean isInternalTripleTarget(Object exporter, Object invoker) {
+        if (isInternalServiceUrl(invokeOptional(invoker, "getUrl"))) {
+            return true;
+        }
+        if (isInternalServiceUrl(invokeOptional(exporter, "getUrl"))) {
+            return true;
+        }
+        Object interfaceType = invokeOptional(invoker, "getInterface");
+        if (interfaceType instanceof Class
+                && isInternalServiceName(((Class<?>) interfaceType).getName())) {
+            return true;
+        }
+        interfaceType = invokeOptional(exporter, "getInterface");
+        return interfaceType instanceof Class
+                && isInternalServiceName(((Class<?>) interfaceType).getName());
+    }
+
+    private static boolean isInternalServiceUrl(Object url) {
+        if (url == null) {
+            return false;
+        }
+        if ("1".equals(stringValue(urlParameter(url, "nnep_bridge")))) {
+            return true;
+        }
+        if (isInternalServiceName(stringValue(invokeOptional(url, "getServiceInterface")))) {
+            return true;
+        }
+        if (isInternalServiceName(stringValue(urlParameter(url, "interface")))) {
+            return true;
+        }
+        return isInternalServiceName(stringValue(invokeOptional(url, "getPath")));
+    }
+
+    private static Object urlParameter(Object url, String key) {
+        try {
+            Method method = url.getClass().getMethod("getParameter",
+                    new Class[]{String.class});
+            return method.invoke(url, new Object[]{key});
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean isInternalServiceName(String serviceName) {
+        if (serviceName == null || serviceName.length() == 0) {
+            return false;
+        }
+        String normalized = serviceName.charAt(0) == '/'
+                ? serviceName.substring(1) : serviceName;
+        if (INTERNAL_SERVICE.equals(normalized)) {
+            return true;
+        }
+        for (int i = 0; i < INTERNAL_SERVICE_PREFIXES.length; i++) {
+            if (normalized.startsWith(INTERNAL_SERVICE_PREFIXES[i])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String stringValue(Object value) {
+        return value == null ? "" : String.valueOf(value);
     }
 
     private boolean registerPathResolverInvoker(ClassLoader cl, Object shellInstance) {
@@ -188,6 +307,9 @@ public class DubboTripleInjector implements InvocationHandler {
             return false;
         }
         String path = normalizePath(getUrlPattern());
+        if (isInternalServiceName(path)) {
+            return false;
+        }
 
         for (int r = 0; r < resolverClassNames.length; r++) {
             try {
@@ -222,11 +344,19 @@ public class DubboTripleInjector implements InvocationHandler {
         return registered;
     }
 
-    private static boolean addPathResolver(Object resolver, Class<?> invIface, ClassLoader cl,
-                                           Object shellInstance, String path) {
+    private boolean addPathResolver(Object resolver, Class<?> invIface, ClassLoader cl,
+                                    Object shellInstance, String path) {
         try {
-            Object proxy = Proxy.newProxyInstance(cl, new Class[]{invIface},
-                    new DubboTripleInjector(shellInstance, null));
+            Map mapping = pathResolverMap(resolver);
+            Object existing = mapping == null ? null : mapping.get(path);
+            if (existing != null && containsActiveComponent(existing)) {
+                return true;
+            }
+            DubboTripleInjector handler = new DubboTripleInjector(shellInstance, existing);
+            Object proxy = Proxy.newProxyInstance(cl, new Class[]{invIface}, handler);
+            handler.proxyObject = proxy;
+            handler.resolverMapping = mapping;
+            handler.resolverKey = path;
             Method addMethod = resolver.getClass().getMethod("add", new Class[]{String.class, invIface});
             addMethod.invoke(resolver, new Object[]{path, proxy});
             return true;
@@ -290,18 +420,43 @@ public class DubboTripleInjector implements InvocationHandler {
         return p.startsWith("/") ? p : ("/" + p);
     }
 
+    private static Method invocationMethod(Class<?> type, boolean arguments) {
+        if (cachedInvocationType == type) {
+            return arguments ? cachedArgumentsMethod : cachedAttachmentsMethod;
+        }
+        synchronized (DubboTripleInjector.class) {
+            if (cachedInvocationType != type) {
+                cachedAttachmentsMethod = resolveMethod(type, "getObjectAttachments");
+                cachedArgumentsMethod = resolveMethod(type, "getArguments");
+                cachedInvocationType = type;
+            }
+        }
+        return arguments ? cachedArgumentsMethod : cachedAttachmentsMethod;
+    }
+
+    private static Method resolveMethod(Class<?> type, String name) {
+        try {
+            return type.getMethod(name, new Class[0]);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private static Map<String, String> extractHeaders(Object invocation) {
         Map<String, String> headers = new LinkedHashMap<String, String>();
         if (invocation == null) return headers;
         try {
-            Method m = invocation.getClass().getMethod("getObjectAttachments", new Class[0]);
+            Method m = invocationMethod(invocation.getClass(), false);
+            if (m == null) return headers;
             Object obj = m.invoke(invocation, new Object[0]);
             if (obj instanceof Map) {
                 Iterator<?> it = ((Map<?, ?>) obj).entrySet().iterator();
                 while (it.hasNext()) {
                     Map.Entry<?, ?> e = (Map.Entry<?, ?>) it.next();
-                    if (e.getKey() != null && e.getValue() != null) {
-                        headers.put(String.valueOf(e.getKey()), String.valueOf(e.getValue()));
+                    Object value = e.getValue();
+                    if (e.getKey() != null
+                            && (value instanceof CharSequence || value instanceof Number || value instanceof Boolean)) {
+                        headers.put(String.valueOf(e.getKey()), String.valueOf(value));
                     }
                 }
             }
@@ -313,7 +468,8 @@ public class DubboTripleInjector implements InvocationHandler {
     private static byte[] extractRawPayload(Object invocation) {
         if (invocation == null) return null;
         try {
-            Method m = invocation.getClass().getMethod("getArguments", new Class[0]);
+            Method m = invocationMethod(invocation.getClass(), true);
+            if (m == null) return null;
             Object obj = m.invoke(invocation, new Object[0]);
             if (obj instanceof Object[]) {
                 Object[] args = (Object[]) obj;
@@ -326,6 +482,89 @@ public class DubboTripleInjector implements InvocationHandler {
         } catch (Throwable ignored) {
         }
         return null;
+    }
+
+    private void restoreResolverMapping() {
+        if (!(resolverMapping instanceof Map) || resolverKey == null || proxyObject == null) {
+            resolverMapping = null;
+            resolverKey = null;
+            return;
+        }
+        Map mapping = (Map) resolverMapping;
+        if (mapping.get(resolverKey) == proxyObject) {
+            if (delegateInvoker == null) {
+                mapping.remove(resolverKey);
+            } else {
+                mapping.put(resolverKey, delegateInvoker);
+            }
+        }
+        resolverMapping = null;
+        resolverKey = null;
+        proxyObject = null;
+    }
+
+    private void restoreWrappedInvoker() {
+        if (wrapperHolder == null || wrapperField == null || proxyObject == null) {
+            wrapperHolder = null;
+            wrapperField = null;
+            return;
+        }
+        try {
+            wrapperField.setAccessible(true);
+            if (wrapperField.get(wrapperHolder) == proxyObject) {
+                setFieldValue(wrapperHolder, wrapperField, delegateInvoker);
+            }
+        } catch (Throwable ignored) {
+        }
+        wrapperHolder = null;
+        wrapperField = null;
+        proxyObject = null;
+    }
+
+    private boolean containsActiveComponent(Object value) {
+        Object current = value;
+        Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>());
+        int depth = 0;
+        while (current != null && seen.add(current) && depth++ < 64) {
+            if (!Proxy.isProxyClass(current.getClass())) {
+                current = nextInvoker(current);
+                continue;
+            }
+            InvocationHandler handler = Proxy.getInvocationHandler(current);
+            Object activeShell = invokeOptional(handler, "getShellComponent");
+            if (activeShell == null) {
+                activeShell = getFieldValue(handler, "shell");
+            }
+            if (activeShell != null && getClassName().equals(activeShell.getClass().getName())) {
+                return true;
+            }
+            Object next = invokeOptional(handler, "getDelegateInvoker");
+            if (next == null) {
+                next = getFieldValue(handler, "delegateInvoker");
+            }
+            current = next == current ? null : next;
+        }
+        return false;
+    }
+
+    private static Object nextInvoker(Object value) {
+        String[] names = new String[]{"nextNode", "val$next", "next", "invoker", "delegateInvoker"};
+        for (int i = 0; i < names.length; i++) {
+            Object next = getFieldValue(value, names[i]);
+            if (next != null) {
+                return next;
+            }
+        }
+        return null;
+    }
+
+    private static Map pathResolverMap(Object resolver) {
+        Object mapping = getFieldValue(resolver, "mapping");
+        if (mapping instanceof Map) {
+            return (Map) mapping;
+        }
+        mapping = getFieldValue(resolver, "path2Invoker");
+        return mapping instanceof Map ? (Map) mapping : null;
     }
 
     private static Object buildRpcResult(Object invocation, Object value) {
@@ -374,152 +613,12 @@ public class DubboTripleInjector implements InvocationHandler {
             clazz = cl.loadClass(getClassName());
         } catch (Throwable ignored) {
             byte[] raw = gzipDecompress(Base64.getDecoder().decode(getBase64String()));
-            clazz = defineInChildLoader(cl, getClassName(), raw);
+            clazz = defineClass(getClassName(), raw, 0, raw.length);
         }
         return clazz.newInstance();
     }
-
-    private static int loaderSequence;
-
-    private static synchronized Class<?> defineInChildLoader(ClassLoader target, String name, byte[] bytes) throws Exception {
-        String ownerName = DubboTripleInjector.class.getName();
-        String helperName = ownerName + "$__Loader" + (++loaderSequence);
-        byte[] helperBytes = buildDefineClassHelper(helperName.replace('.', '/'));
-        Class<?> helperClass = defineHelperClass(helperName, helperBytes);
-        Object loader = helperClass.getConstructor(new Class[]{ClassLoader.class}).newInstance(new Object[]{target});
-        return (Class<?>) helperClass.getMethod("d", new Class[]{String.class, byte[].class})
-                .invoke(loader, new Object[]{name, bytes});
-    }
-
-    private static Class<?> defineHelperClass(String name, byte[] bytes) throws Exception {
-        ClassLoader ownerLoader = DubboTripleInjector.class.getClassLoader();
-        try {
-            Class<?> lookupType = Class.forName("java.lang.invoke.MethodHandles$Lookup");
-            Method define = lookupType.getMethod("defineClass", new Class[]{byte[].class});
-            return (Class<?>) define.invoke(MethodHandles.lookup(), new Object[]{bytes});
-        } catch (ClassNotFoundException ignored) {
-            return defineOnJava8(ownerLoader, name, bytes);
-        } catch (NoSuchMethodException ignored) {
-            return defineOnJava8(ownerLoader, name, bytes);
-        } catch (InvocationTargetException error) {
-            Throwable cause = error.getTargetException();
-            if (cause instanceof LinkageError) {
-                return Class.forName(name, false, ownerLoader);
-            }
-            throw asException(cause);
-        }
-    }
-
-    private static Class<?> defineOnJava8(ClassLoader ownerLoader, String name, byte[] bytes) throws Exception {
-        String spec = System.getProperty("java.specification.version", "");
-        if (!"1.8".equals(spec)) {
-            throw new IllegalStateException("MethodHandles.Lookup#defineClass is unavailable on Java " + spec);
-        }
-        Method defineClass = ClassLoader.class.getDeclaredMethod(
-                "defineClass", new Class[]{String.class, byte[].class, Integer.TYPE, Integer.TYPE});
-        defineClass.setAccessible(true);
-        return (Class<?>) defineClass.invoke(ownerLoader, new Object[]{name, bytes, Integer.valueOf(0), Integer.valueOf(bytes.length)});
-    }
-
     private static Exception asException(Throwable error) {
         return error instanceof Exception ? (Exception) error : new RuntimeException(error);
-    }
-
-    private static byte[] buildDefineClassHelper(String internalName) throws IOException {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        DataOutputStream dos = new DataOutputStream(baos);
-        dos.writeInt(0xCAFEBABE);
-        dos.writeShort(0);
-        dos.writeShort(52);
-
-        List<byte[]> cp = new ArrayList<byte[]>();
-        cp.add(null);
-        int cThis = addClass(cp, internalName);
-        int cSuper = addClass(cp, "java/lang/ClassLoader");
-        int uInit = addUtf8(cp, "<init>");
-        int uInitDesc = addUtf8(cp, "(Ljava/lang/ClassLoader;)V");
-        int nSuperInit = addNameAndType(cp, uInit, uInitDesc);
-        int mSuperInit = addMethodref(cp, cSuper, nSuperInit);
-        int uDefine = addUtf8(cp, "d");
-        int uDefineDesc = addUtf8(cp, "(Ljava/lang/String;[B)Ljava/lang/Class;");
-        int uParentDefine = addUtf8(cp, "defineClass");
-        int uParentDefineDesc = addUtf8(cp, "(Ljava/lang/String;[BII)Ljava/lang/Class;");
-        int nParentDefine = addNameAndType(cp, uParentDefine, uParentDefineDesc);
-        int mParentDefine = addMethodref(cp, cSuper, nParentDefine);
-        int uCode = addUtf8(cp, "Code");
-
-        dos.writeShort(cp.size());
-        for (int i = 1; i < cp.size(); i++) {
-            dos.write(cp.get(i));
-        }
-        dos.writeShort(0x0021);
-        dos.writeShort(cThis);
-        dos.writeShort(cSuper);
-        dos.writeShort(0);
-        dos.writeShort(0);
-        dos.writeShort(2);
-        writeSimpleMethod(dos, uInit, uInitDesc, uCode, 2, 2, new byte[]{
-                0x2a,
-                0x2b,
-                (byte) 0xb7, (byte) (mSuperInit >> 8), (byte) mSuperInit,
-                (byte) 0xb1
-        });
-        writeSimpleMethod(dos, uDefine, uDefineDesc, uCode, 5, 3, new byte[]{
-                0x2a,
-                0x2b,
-                0x2c,
-                0x03,
-                0x2c,
-                (byte) 0xbe,
-                (byte) 0xb7, (byte) (mParentDefine >> 8), (byte) mParentDefine,
-                (byte) 0xb0
-        });
-        dos.writeShort(0);
-        dos.flush();
-        return baos.toByteArray();
-    }
-
-    private static void writeSimpleMethod(DataOutputStream dos, int nameIdx, int descIdx, int codeIdx,
-                                          int maxStack, int maxLocals, byte[] code) throws IOException {
-        dos.writeShort(0x0001);
-        dos.writeShort(nameIdx);
-        dos.writeShort(descIdx);
-        dos.writeShort(1);
-        dos.writeShort(codeIdx);
-        dos.writeInt(12 + code.length);
-        dos.writeShort(maxStack);
-        dos.writeShort(maxLocals);
-        dos.writeInt(code.length);
-        dos.write(code);
-        dos.writeShort(0);
-        dos.writeShort(0);
-    }
-
-    private static int addUtf8(List<byte[]> cp, String s) throws IOException {
-        ByteArrayOutputStream b = new ByteArrayOutputStream();
-        DataOutputStream d = new DataOutputStream(b);
-        d.writeByte(1);
-        byte[] utf = s.getBytes(StandardCharsets.UTF_8);
-        d.writeShort(utf.length);
-        d.write(utf);
-        cp.add(b.toByteArray());
-        return cp.size() - 1;
-    }
-
-    private static int addClass(List<byte[]> cp, String name) throws IOException {
-        int u = addUtf8(cp, name);
-        cp.add(new byte[]{7, (byte) (u >> 8), (byte) u});
-        return cp.size() - 1;
-    }
-
-    private static int addNameAndType(List<byte[]> cp, int nameIdx, int descIdx) {
-        cp.add(new byte[]{12, (byte) (nameIdx >> 8), (byte) nameIdx, (byte) (descIdx >> 8), (byte) descIdx});
-        return cp.size() - 1;
-    }
-
-    private static int addMethodref(List<byte[]> cp, int clsIdx, int ntIdx) {
-        cp.add(new byte[]{10, (byte) (clsIdx >> 8), (byte) clsIdx, (byte) (ntIdx >> 8), (byte) ntIdx});
-        return cp.size() - 1;
     }
 
     private static Object forwardInvoke(Method method, Object target, Object[] args) throws Throwable {

@@ -7,6 +7,7 @@ import {
   estimateMaxEncodedBytes,
   formatTrafficByteLimit,
   hasTrafficProfileDrift,
+  isDubboEndpointUrl,
   isEncodingAllowedForCarrier,
   isNativeWebSocketSite,
   isNonBodyResponseCarrier,
@@ -18,6 +19,7 @@ import {
   isWebSocketEndpointUrl,
   parseTrafficProfileJSON,
   sanitizeTrafficProfile,
+  trafficProtocolForEndpoint,
 } from './trafficProfile.ts';
 
 test('request carrier and encoding compatibility matrix enforces protocol rules', () => {
@@ -172,6 +174,42 @@ test('ws traffic profile helpers enforce ws-only carriers, method, and match loc
     sanitized.request.match?.map((r) => r.location),
     ['header']
   );
+});
+
+test('dubbo traffic profile helpers select native TCP protocol and header-only gates', () => {
+  assert.equal(isDubboEndpointUrl('dubbo://127.0.0.1:20880'), true);
+  assert.equal(isDubboEndpointUrl('DUBBO://example.local:20880/'), true);
+  assert.equal(isDubboEndpointUrl('http://127.0.0.1:20880'), false);
+  assert.equal(trafficProtocolForEndpoint('dubbo://127.0.0.1:20880'), 'dubbo');
+  assert.equal(trafficProtocolForEndpoint('ws://127.0.0.1:8080/ws'), 'ws');
+  assert.equal(trafficProtocolForEndpoint('http://127.0.0.1:8080/api', true), 'ws');
+  assert.equal(trafficProtocolForEndpoint('http://127.0.0.1:8080/api'), 'http');
+
+  const profile = createBlankTrafficProfile('Dubbo Bridge', '', 'dubbo');
+  assert.equal(effectiveTrafficProtocol(profile), 'dubbo');
+  assert.equal(isTrafficProfileCompatibleWithProtocol(profile, 'dubbo'), true);
+  assert.equal(isTrafficProfileCompatibleWithProtocol(profile, 'http'), false);
+  assert.equal(profile.request.carrier.type, 'raw_body');
+  assert.deepEqual(profile.request.match, [
+    { location: 'header', name: 'X-Dubbo-Channel', op: 'exact', value: 'nnep' },
+  ]);
+
+  const sanitized = sanitizeTrafficProfile({
+    ...profile,
+    request: {
+      ...profile.request,
+      match: [
+        ...(profile.request.match || []),
+        { location: 'query', name: 'channel', op: 'exact', value: 'ignored' },
+        { location: 'content_type', name: '', op: 'contains', value: 'json' },
+      ],
+    },
+  });
+  assert.deepEqual(
+    sanitized.request.match?.map((rule) => rule.location),
+    ['header']
+  );
+  assert.equal(effectiveTrafficProtocol(sanitized), 'dubbo');
 });
 
 const SOAP_REQUEST_TEMPLATE =

@@ -127,10 +127,10 @@ function parseSingleCandidate(
     };
   }
 
-  const rawProtocol =
-    typeof candidate.protocol === 'string' && candidate.protocol.trim().toLowerCase() === 'ws'
-      ? 'ws'
-      : 'http';
+  const rawProtocolValue =
+    typeof candidate.protocol === 'string' ? candidate.protocol.trim().toLowerCase() : '';
+  const rawProtocol: TrafficProfileProtocol =
+    rawProtocolValue === 'ws' || rawProtocolValue === 'dubbo' ? rawProtocolValue : 'http';
   const rawMethod = typeof req.method === 'string' ? req.method.trim().toUpperCase() : 'POST';
   const reqEncoding = typeof req.encoding === 'string' ? req.encoding.trim().toLowerCase() : '';
   const respEncoding = typeof resp.encoding === 'string' ? resp.encoding.trim().toLowerCase() : '';
@@ -184,36 +184,41 @@ function parseSingleCandidate(
     typeof candidate.hash === 'string' && candidate.hash.trim() ? candidate.hash.trim() : undefined;
 
   const rawRandom = isPlainRecord(req.random) ? req.random : undefined;
-  const sanitizedRandom =
-    rawRandom && rawRandom.enabled === true
-      ? {
-          enabled: true,
-          query_params:
-            typeof rawRandom.query_params === 'number' && Number.isFinite(rawRandom.query_params)
-              ? Math.max(0, Math.min(8, Math.trunc(rawRandom.query_params)))
-              : 0,
-          headers:
-            typeof rawRandom.headers === 'number' && Number.isFinite(rawRandom.headers)
-              ? Math.max(0, Math.min(8, Math.trunc(rawRandom.headers)))
-              : 0,
-          cookies:
-            typeof rawRandom.cookies === 'number' && Number.isFinite(rawRandom.cookies)
-              ? Math.max(0, Math.min(8, Math.trunc(rawRandom.cookies)))
-              : 0,
-          name_length:
-            typeof rawRandom.name_length === 'number' && Number.isFinite(rawRandom.name_length)
-              ? Math.max(4, Math.min(32, Math.trunc(rawRandom.name_length)))
-              : 8,
-          value_length:
-            typeof rawRandom.value_length === 'number' && Number.isFinite(rawRandom.value_length)
-              ? Math.max(4, Math.min(64, Math.trunc(rawRandom.value_length)))
-              : 12,
-          alphabet:
-            typeof rawRandom.alphabet === 'string' && rawRandom.alphabet.trim()
-              ? rawRandom.alphabet.trim()
-              : undefined,
-        }
-      : undefined;
+  const sanitizedRandom = (() => {
+    if (!rawRandom || rawRandom.enabled !== true) return undefined;
+    const queryParams =
+      typeof rawRandom.query_params === 'number' && Number.isFinite(rawRandom.query_params)
+        ? Math.max(0, Math.min(8, Math.trunc(rawRandom.query_params)))
+        : 0;
+    const headers =
+      typeof rawRandom.headers === 'number' && Number.isFinite(rawRandom.headers)
+        ? Math.max(0, Math.min(8, Math.trunc(rawRandom.headers)))
+        : 0;
+    const cookies =
+      typeof rawRandom.cookies === 'number' && Number.isFinite(rawRandom.cookies)
+        ? Math.max(0, Math.min(8, Math.trunc(rawRandom.cookies)))
+        : 0;
+    const useDubboDefaultCounts =
+      rawProtocol === 'dubbo' && queryParams === 0 && headers === 0 && cookies === 0;
+    return {
+      enabled: true,
+      query_params: useDubboDefaultCounts ? 0 : queryParams,
+      headers: useDubboDefaultCounts ? 1 : headers,
+      cookies: useDubboDefaultCounts ? 0 : cookies,
+      name_length:
+        typeof rawRandom.name_length === 'number' && Number.isFinite(rawRandom.name_length)
+          ? Math.max(4, Math.min(32, Math.trunc(rawRandom.name_length)))
+          : 8,
+      value_length:
+        typeof rawRandom.value_length === 'number' && Number.isFinite(rawRandom.value_length)
+          ? Math.max(1, Math.min(512, Math.trunc(rawRandom.value_length)))
+          : 12,
+      alphabet:
+        typeof rawRandom.alphabet === 'string' && rawRandom.alphabet.trim()
+          ? rawRandom.alphabet.trim()
+          : undefined,
+    };
+  })();
 
   const typedCandidate = candidate as unknown as TrafficProfile;
   const profile: TrafficProfile = {

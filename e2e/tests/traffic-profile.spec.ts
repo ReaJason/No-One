@@ -619,6 +619,97 @@ test('WebSocket Traffic Profile preset, protocol-aware editor options, and RawWe
   expect(consoleErrors).toEqual([]);
 });
 
+test('Dubbo Traffic Profile supports logical attachments, random headers, wire preview and persistence', async ({
+  page,
+}) => {
+  const consoleErrors = attachConsoleErrorCollector(page);
+  const client = await createSessionClient(server!.baseURL);
+
+  await page.goto(server!.baseURL);
+  await page.getByTestId('nav-traffic-profiles').click();
+  await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();
+
+  const dubboCard = page.getByTestId('traffic-profile-card-nnep-dubbo-tcp-v1');
+  await expect(dubboCard).toBeVisible();
+  expect(await getSelectOptionValues(page, 'tp-task-filter-select')).toContain('dubbo-channel');
+
+  await dubboCard.click();
+  await expect(page.getByTestId('tp-dubbo-mode-notice')).toBeVisible();
+  await expect(page.getByTestId('tp-req-method')).toHaveCount(0);
+  await expect(page.getByTestId('tp-req-carrier')).toHaveCount(0);
+  await expect(page.getByTestId('tp-dubbo-logical-header-name-0')).toHaveValue('X-Dubbo-Channel');
+  await expect(page.getByTestId('tp-dubbo-logical-header-value-0')).toHaveValue('nnep');
+
+  const previewPromise = page.waitForResponse(
+    (r) => r.url().endsWith('/api/traffic-profiles/preview') && r.request().method() === 'POST'
+  );
+  await page.getByTestId('tp-dubbo-preview-btn').click();
+  expect((await previewPromise).ok()).toBeTruthy();
+  await expect(page.getByTestId('traffic-profile-preview-box')).toBeVisible();
+  await expect(page.getByTestId('traffic-preview-request')).toContainText('DUBBO TCP BRIDGE');
+  await expect(page.getByTestId('traffic-preview-request')).toContainText(
+    'Attachment __nnep_frame:'
+  );
+  await expect(page.getByTestId('traffic-preview-response')).toContainText('DUBBO TCP RESPONSE');
+
+  await page.getByTestId('tp-library-new-btn').click();
+  await expect(page.getByTestId('tp-library-name-dialog')).toBeVisible();
+  await page.getByTestId('tp-library-dialog-name').fill('Custom Dubbo Bridge');
+  await page.getByTestId('tp-library-dialog-protocol-dubbo').click();
+  const createPromise = page.waitForResponse(
+    (r) => r.url().endsWith('/api/traffic-profiles') && r.request().method() === 'POST'
+  );
+  await page.getByTestId('tp-library-dialog-submit').click();
+  const createResp = await createPromise;
+  expect(createResp.ok()).toBeTruthy();
+  const created = (await createResp.json()).traffic_profile as {
+    id: string;
+    protocol: string;
+  };
+  expect(created.protocol).toBe('dubbo');
+  await expect(page.getByTestId('tp-library-name-dialog')).toHaveCount(0);
+
+  await page.getByTestId('tp-dubbo-logical-headers-add').click();
+  await page.getByTestId('tp-dubbo-logical-header-name-1').fill('X-Dubbo-Review');
+  await page.getByTestId('tp-dubbo-logical-header-value-1').fill('visible-value');
+  await page.getByTestId('tp-custom-random-toggle').click();
+  await expect(page.getByTestId('tp-custom-random-header')).toHaveValue('1');
+  await expect(page.getByTestId('tp-custom-random-query')).toHaveCount(0);
+  await expect(page.getByTestId('tp-custom-random-cookie')).toHaveCount(0);
+
+  const savePromise = page.waitForResponse(
+    (r) =>
+      r.url().endsWith(`/api/traffic-profiles/${encodeURIComponent(created.id)}`) &&
+      r.request().method() === 'PATCH'
+  );
+  await page.getByTestId('tp-library-save-btn').click();
+  expect((await savePromise).ok()).toBeTruthy();
+
+  const profilesResp = await client.json<{
+    traffic_profiles: Array<{
+      id: string;
+      protocol: string;
+      request: {
+        headers?: Record<string, string>;
+        match?: Array<{ location: string }>;
+        random?: { enabled: boolean; headers: number; query_params: number; cookies: number };
+      };
+    }>;
+  }>('GET', '/api/traffic-profiles');
+  const persisted = profilesResp.data.traffic_profiles.find((p) => p.id === created.id);
+  expect(persisted?.protocol).toBe('dubbo');
+  expect(persisted?.request.headers).toEqual({
+    'X-Dubbo-Channel': 'nnep',
+    'X-Dubbo-Review': 'visible-value',
+  });
+  expect(persisted?.request.match?.every((rule) => rule.location === 'header')).toBe(true);
+  expect(persisted?.request.random).toMatchObject({ enabled: true, headers: 1 });
+  expect(persisted?.request.random?.query_params ?? 0).toBe(0);
+  expect(persisted?.request.random?.cookies ?? 0).toBe(0);
+
+  expect(consoleErrors).toEqual([]);
+});
+
 test('Traffic Profiles regressions: Generate Script inherits selected profile and empty filter clears stale detail pane', async ({
   page,
 }) => {

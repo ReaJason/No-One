@@ -1429,6 +1429,14 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
     visibleAnomalies,
   } = item;
   const targetClassName = comp.instance_class || comp.class_name;
+  const hasExplicitMapping =
+    (comp.url_patterns?.length ?? 0) > 0 ||
+    (comp.servlet_names?.length ?? 0) > 0 ||
+    comp.type === 'listener' ||
+    comp.type === 'valve';
+  const fallbackMappingLabel = hasExplicitMapping
+    ? ''
+    : comp.detail || (comp.name && comp.name !== displayName ? comp.name : comp.name) || '';
 
   return (
     <TableRow
@@ -1512,6 +1520,17 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
             >
               <span className="truncate">
                 {renderHighlightedText(valveScopeLabel, searchNeedle, groupLabel)}
+              </span>
+            </Badge>
+          )}
+          {fallbackMappingLabel && (
+            <Badge
+              variant="outline"
+              className="max-w-full font-mono text-xs"
+              title={fallbackMappingLabel}
+            >
+              <span className="truncate">
+                {renderHighlightedText(fallbackMappingLabel, searchNeedle, groupLabel)}
               </span>
             </Badge>
           )}

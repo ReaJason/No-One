@@ -112,6 +112,7 @@ test('Dotnet ASPX and ASMX profiles: SOAP auto-selection, filtered templates, ge
     'nnep-multipart-upload-v1',
     'nnep-get-header-v1',
     'nnep-ws-channel-v1',
+    'nnep-dubbo-tcp-v1',
   ]) {
     expect(asmxProfileOptions).not.toContain(nonSoap);
   }

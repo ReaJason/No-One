@@ -24,7 +24,12 @@ import {
   resolveSiteProxyMode,
 } from '@/lib/site/siteProxy';
 import { validateJA3Input } from '@/lib/tlsFingerprint';
-import { parseTrafficProfileJSON, serializeTrafficProfile } from '@/lib/traffic/trafficProfile';
+import {
+  effectiveTrafficProtocol,
+  parseTrafficProfileJSON,
+  serializeTrafficProfile,
+  trafficProtocolForEndpoint,
+} from '@/lib/traffic/trafficProfile';
 import {
   DEFAULT_GROUP_ID,
   type ConnectionPatch,
@@ -167,16 +172,19 @@ export function useSiteFormState({
     if (err === 'protocol') return t('modal.endpoint_protocol_error');
     if (err === 'credentials') return t('modal.endpoint_credentials_error');
     if (err === 'query') return t('modal.endpoint_query_error');
+    if (err === 'dubbo') return t('modal.endpoint_dubbo_error');
     if (err === 'invalid') return t('modal.endpoint_invalid_error');
     return '';
   }, [endpoint, t]);
 
+  const isDubboEndpoint = trafficProtocolForEndpoint(endpoint) === 'dubbo';
   const headerValidation = useMemo(() => validateKeyValueRows(headerRows, true), [headerRows]);
   const queryParamValidation = useMemo(
     () => validateKeyValueRows(queryParamRows, false),
     [queryParamRows]
   );
-  const hasKeyValueError = headerValidation.hasEmptyKey || queryParamValidation.hasEmptyKey;
+  const hasKeyValueError =
+    headerValidation.hasEmptyKey || (!isDubboEndpoint && queryParamValidation.hasEmptyKey);
 
   const proxyError = useMemo(() => {
     if (proxyMode !== 'site_proxy') return '';
@@ -248,6 +256,28 @@ export function useSiteFormState({
       return undefined;
     }
   }, [trafficProfileJSON]);
+
+  const configurationError = useMemo(() => {
+    if (
+      parsedTrafficProfile &&
+      effectiveTrafficProtocol(parsedTrafficProfile) === 'dubbo' &&
+      runtime !== 'java'
+    ) {
+      return t('modal.dubbo_runtime_error');
+    }
+    if (!endpoint.trim()) return '';
+    const endpointProtocol = trafficProtocolForEndpoint(endpoint);
+    if (endpointProtocol === 'dubbo' && runtime !== 'java') {
+      return t('modal.dubbo_runtime_error');
+    }
+    if (!parsedTrafficProfile) return '';
+    const profileProtocol = effectiveTrafficProtocol(parsedTrafficProfile);
+    if (profileProtocol === endpointProtocol) return '';
+    return t('modal.traffic_protocol_mismatch', {
+      endpoint: endpointProtocol.toUpperCase(),
+      profile: profileProtocol.toUpperCase(),
+    });
+  }, [endpoint, runtime, parsedTrafficProfile, t]);
 
   const tlsJa3Error = useMemo(() => {
     const mapCode = (code: ReturnType<typeof validateJA3Input>): string => {
@@ -748,6 +778,10 @@ export function useSiteFormState({
         setError(endpointError);
         return;
       }
+      if (configurationError) {
+        setError(configurationError);
+        return;
+      }
       if (proxyError) {
         setError(proxyError);
         return;
@@ -766,7 +800,7 @@ export function useSiteFormState({
       }
       const customHeadersRec = keyValueRowsToRecord(headerRows);
       const headersDirty = JSON.stringify(customHeadersRec) !== initialHeadersJSON;
-      const customQueryRec = keyValueRowsToRecord(queryParamRows);
+      const customQueryRec = isDubboEndpoint ? {} : keyValueRowsToRecord(queryParamRows);
       const queryDirty = JSON.stringify(customQueryRec) !== initialQueryParamsJSON;
 
       const resolvedProxyUrl = proxyMode === 'external_proxy' ? proxyUrl : '';
@@ -790,7 +824,7 @@ export function useSiteFormState({
             tls_ja3: tlsJa3.trim(),
           };
           if (headersDirty) updatePayload.custom_headers = customHeadersRec;
-          if (queryDirty) updatePayload.custom_query_params = customQueryRec;
+          if (queryDirty || isDubboEndpoint) updatePayload.custom_query_params = customQueryRec;
           if (trafficProfileJSON !== initialTrafficProfileJSON) {
             updatePayload.traffic_profile = parsedTrafficProfile;
             updatePayload.traffic_profile_id = selectedTrafficProfileID || undefined;
@@ -816,7 +850,9 @@ export function useSiteFormState({
           if (Object.keys(customHeadersRec).length > 0) {
             createPayload.custom_headers = customHeadersRec;
           }
-          if (Object.keys(customQueryRec).length > 0) {
+          if (isDubboEndpoint) {
+            createPayload.custom_query_params = {};
+          } else if (Object.keys(customQueryRec).length > 0) {
             createPayload.custom_query_params = customQueryRec;
           }
           if (parsedTrafficProfile) {
@@ -845,6 +881,7 @@ export function useSiteFormState({
     [
       name,
       endpointError,
+      configurationError,
       proxyError,
       hasKeyValueError,
       tlsJa3Error,
@@ -852,6 +889,7 @@ export function useSiteFormState({
       trafficRawHttpError,
       headerRows,
       initialHeadersJSON,
+      isDubboEndpoint,
       queryParamRows,
       initialQueryParamsJSON,
       isEdit,
@@ -880,7 +918,7 @@ export function useSiteFormState({
   const hasUnsavedChanges = useMemo(() => {
     if (extraDirty) return true;
     const curHeaders = JSON.stringify(keyValueRowsToRecord(headerRows));
-    const curQuery = JSON.stringify(keyValueRowsToRecord(queryParamRows));
+    const curQuery = JSON.stringify(isDubboEndpoint ? {} : keyValueRowsToRecord(queryParamRows));
     if (isEdit && localSite) {
       return (
         name !== localSite.name ||
@@ -928,6 +966,7 @@ export function useSiteFormState({
     tlsFingerprint,
     tlsJa3,
     headerRows,
+    isDubboEndpoint,
     queryParamRows,
     initialHeadersJSON,
     initialQueryParamsJSON,
@@ -953,15 +992,27 @@ export function useSiteFormState({
   }, [allSites]);
 
   const advancedConfiguredCount = useMemo(() => {
+    const hideHttpTransport =
+      isDubboEndpoint ||
+      (!endpoint.trim() && effectiveTrafficProtocol(parsedTrafficProfile) === 'dubbo');
     let count = 0;
     if (proxyUrl.trim() || proxySiteId.trim()) count++;
-    if (tlsVerify || caCertPem.trim() || tlsFingerprint.trim() || tlsJa3.trim()) count++;
+    if (
+      !hideHttpTransport &&
+      (tlsVerify || caCertPem.trim() || tlsFingerprint.trim() || tlsJa3.trim())
+    )
+      count++;
     const headerCount = Object.keys(keyValueRowsToRecord(headerRows)).length;
     if (headerCount > 0) count++;
-    const queryCount = Object.keys(keyValueRowsToRecord(queryParamRows)).length;
-    if (queryCount > 0) count++;
+    if (!hideHttpTransport) {
+      const queryCount = Object.keys(keyValueRowsToRecord(queryParamRows)).length;
+      if (queryCount > 0) count++;
+    }
     return count;
   }, [
+    isDubboEndpoint,
+    endpoint,
+    parsedTrafficProfile,
     proxyUrl,
     proxySiteId,
     tlsVerify,
@@ -1084,6 +1135,7 @@ export function useSiteFormState({
     endpoint,
     setEndpoint,
     endpointError,
+    configurationError,
     proxyMode,
     setProxyMode,
     proxyUrl,

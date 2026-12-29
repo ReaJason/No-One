@@ -2,7 +2,7 @@ import { cn } from 'cn';
 
 import type { TranslateFn } from '@/lib/i18n';
 import { computeSiteProxyChain } from '@/lib/site/siteProxy';
-import { isNativeWebSocketSite } from '@/lib/traffic/trafficProfile';
+import { isDubboEndpointUrl, isNativeWebSocketSite } from '@/lib/traffic/trafficProfile';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import type { Site } from '@/types';
 
@@ -120,6 +120,15 @@ export function renderTLSBadge(site: Site, t: TranslateFn) {
           {t('sites.tls_ws')}
         </span>
       );
+    case 'dubbo':
+      return (
+        <span
+          className="font-mono text-xs text-muted-foreground"
+          data-testid={`site-tls-${site.id}`}
+        >
+          {t('sites.tls_dubbo')}
+        </span>
+      );
     case 'https_insecure':
       return (
         <span className="font-mono text-xs text-status-warn" data-testid={`site-tls-${site.id}`}>
@@ -216,6 +225,8 @@ export function formatTransportLabel(transport: string | undefined, t: Translate
       return t('sites.transport_grpc_stream');
     case 'http_duplex':
       return t('sites.transport_http_duplex');
+    case 'dubbo_unary':
+      return t('sites.transport_dubbo');
     default:
       return t('sites.transport_unary_http');
   }
@@ -227,8 +238,9 @@ export function renderCapabilityBadges(site: Site, t: TranslateFn) {
   const resident = cap.capabilities.memory_resident;
   const cacheStore = cap.capabilities.local_cache_store;
   const reactive = Boolean(cap.runtime.reactive);
-  const transport =
-    site.active_transport || (isNativeWebSocketSite(site) ? 'websocket' : 'unary_http');
+  const transport = isDubboEndpointUrl(site.endpoint)
+    ? 'dubbo_unary'
+    : site.active_transport || (isNativeWebSocketSite(site) ? 'websocket' : 'unary_http');
 
   return (
     <span className="inline-flex items-center gap-1" data-testid={`site-capabilities-${site.id}`}>

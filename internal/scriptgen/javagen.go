@@ -61,7 +61,8 @@ func generateJavaCLI(ctx context.Context, pskHex string, opts javagen.JavaOption
 
 	primary := artifacts[0]
 	var patch *ConnectionPatch
-	if !isSuo5 && opts.TrafficMatch != nil {
+	hasProfileMatch := opts.TrafficProfile != nil && len(opts.TrafficProfile.Request.Match) > 0
+	if !isSuo5 && !hasProfileMatch && opts.TrafficMatch != nil {
 		mode := strings.ToLower(strings.TrimSpace(opts.TrafficMatch.Mode))
 		name := strings.TrimSpace(opts.TrafficMatch.Name)
 		val := strings.TrimSpace(opts.TrafficMatch.Value)
@@ -117,9 +118,22 @@ func generateJavaCLI(ctx context.Context, pskHex string, opts javagen.JavaOption
 	if err != nil {
 		return nil, err
 	}
-	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
-	if err != nil {
-		return nil, err
+	var siteBaseID [envelope.SiteBaseIDSize]byte
+	if explicit := strings.ToLower(strings.TrimSpace(opts.SiteBaseIDHex)); explicit != "" {
+		decoded, decodeErr := hex.DecodeString(explicit)
+		if decodeErr == nil && len(decoded) == envelope.SiteBaseIDSize {
+			copy(siteBaseID[:], decoded)
+		} else {
+			siteBaseID, err = envelope.DefaultSiteBaseID(psk)
+			if err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		siteBaseID, err = envelope.DefaultSiteBaseID(psk)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	var probe *ProbeResult

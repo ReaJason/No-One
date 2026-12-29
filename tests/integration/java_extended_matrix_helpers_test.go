@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,7 +33,10 @@ import (
 	"noone/internal/app"
 	"noone/internal/assets"
 	"noone/internal/comm/bootstrap"
+	"noone/internal/comm/carrier"
+	"noone/internal/comm/dubbo"
 	"noone/internal/comm/envelope"
+	"noone/internal/comm/traffic"
 	"noone/internal/diag"
 	"noone/internal/javacontainer"
 	"noone/internal/javagen"
@@ -40,6 +45,7 @@ import (
 
 const (
 	extendedMatrixControlPort      = "18080/tcp"
+	extendedMatrixDubboPort        = "20880/tcp"
 	extendedMatrixGatewayPort      = "8080/tcp"
 	extendedMatrixConcurrencyEnv   = "NOONE_EXTENDED_MATRIX_CONCURRENCY"
 	extendedMatrixFilterEnv        = "NOONE_EXTENDED_MATRIX_FILTER"
@@ -72,6 +78,7 @@ type extendedMatrixContainer struct {
 	ctr        *testcontainers.DockerContainer
 	controlURL string
 	gatewayURL string
+	dubboURL   string
 }
 
 type extendedMatrixBuildSpec struct {
@@ -202,6 +209,9 @@ func extendedMatrixEndpoint(c *extendedMatrixContainer, server, component string
 	if server == "xxljob" && component == "xxljob_netty_handler" {
 		return c.gatewayURL + "/run"
 	}
+	if server == "dubbo" && (component == "dubbo_filter" || component == "dubbo_exporter" || component == "dubbo_service") {
+		return c.dubboURL
+	}
 	return c.controlURL + "/wire"
 }
 
@@ -297,12 +307,18 @@ func runExtendedMatrixCase(t *testing.T, ctx context.Context, ctr *extendedMatri
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
 	}
+	if target.server == "dubbo" {
+		assertExtendedDubboBusiness(t, ctx, ctr, "before injection")
+	}
 	injector := generateExtendedInjector(t, ctx, env, site.ID, target, component, className, urlPattern, gate)
 	assertExtendedClassMajor(t, injector, target.jdk)
 	copyExtendedInjector(t, ctx, ctr, injector, target.server, component)
 	assertExtendedInjection(t, ctr, target.server, component)
+	if target.server == "dubbo" {
+		assertExtendedDubboBusiness(t, ctx, ctr, "after injection")
+	}
 	assertExtendedUnmatchedBusiness(t, ctr)
-	assertExtendedChallenge(t, ctx, site, endpoint, headers)
+	assertExtendedChallenge(t, ctx, ctr, site, endpoint, headers)
 	assertExtendedUnmatchedBusiness(t, ctr)
 
 	result, err := env.svc.ConnectSite(ctx, app.AdminActor(), site.ID)
@@ -311,8 +327,17 @@ func runExtendedMatrixCase(t *testing.T, ctx context.Context, ctr *extendedMatri
 	}
 	assertExtendedDiagnostics(t, ctx, env, site.ID, target, result)
 	assertExtendedJavaContainer(t, ctx, env, ctr, site.ID, target, component, className)
+	if target.server == "dubbo" {
+		assertExtendedDubboBusiness(t, ctx, ctr, "after diagnostics")
+	}
 	assertExtendedUnmatchedBusiness(t, ctr)
 	assertExtendedDisposableRemoval(t, ctx, env, ctr, site.ID, target, component, endpoint)
+	if target.server == "dubbo" && (component == "dubbo_filter" || component == "dubbo_exporter" || component == "dubbo_service") {
+		assertExtendedFinalRemoval(t, ctx, env, ctr, site, target, component, endpoint, headers)
+	}
+	if target.server == "dubbo" {
+		assertExtendedDubboBusiness(t, ctx, ctr, "after disposable removal")
+	}
 }
 
 func generateExtendedInjector(
@@ -364,8 +389,19 @@ func assertExtendedClassMajor(t *testing.T, injector []byte, jdk int) {
 
 func copyExtendedInjector(t *testing.T, ctx context.Context, ctr *extendedMatrixContainer, injector []byte, server, component string) {
 	t.Helper()
-	if err := ctr.ctr.CopyToContainer(ctx, injector, "/tmp/noone-extended-injector.class", 0o600); err != nil {
+	staged := fmt.Sprintf("/tmp/noone-extended-injector-%s-%s-%d.class",
+		server, component, time.Now().UnixNano())
+	if err := ctr.ctr.CopyToContainer(ctx, injector, staged, 0o600); err != nil {
 		t.Fatalf("copy %s/%s injector: %v", server, component, err)
+	}
+	code, output, err := ctr.ctr.Exec(ctx,
+		[]string{"mv", "-f", staged, "/tmp/noone-extended-injector.class"},
+		tcexec.Multiplexed())
+	if output != nil {
+		_, _ = io.Copy(io.Discard, output)
+	}
+	if err != nil || code != 0 {
+		t.Fatalf("activate %s/%s injector: exit=%d err=%v", server, component, code, err)
 	}
 }
 
@@ -408,13 +444,103 @@ func assertExtendedUnmatchedBusiness(t *testing.T, ctr *extendedMatrixContainer)
 	check("/verify")
 }
 
+func assertExtendedDubboBusiness(
+	t *testing.T,
+	ctx context.Context,
+	ctr *extendedMatrixContainer,
+	stage string,
+) {
+	t.Helper()
+	parsed, err := url.Parse(ctr.dubboURL)
+	if err != nil {
+		t.Fatalf("parse Dubbo endpoint %q: %v", ctr.dubboURL, err)
+	}
+	client, err := dubbo.NewClient(dubbo.ClientConfig{
+		DialContext:  (&net.Dialer{}).DialContext,
+		Timeout:      carrier.DefaultTimeout,
+		MaxBodyBytes: dubbo.DefaultMaxBody,
+		IdleTimeout:  time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("create Dubbo client: %v", err)
+	}
+	address := net.JoinHostPort(parsed.Hostname(), parsed.Port())
+	response, err := client.Call(ctx, address, dubbo.Request{
+		Service:       "DubboFixture$EchoDubboService",
+		Method:        "echo",
+		ParameterDesc: "Ljava/lang/String;",
+		Arguments:     []any{"matrix"},
+	})
+	if err != nil {
+		t.Fatalf("Dubbo business call %s via %s: %v\n%s",
+			stage, address, err, readContainerLogs(ctr.ctr))
+	}
+	if response.Value != "pong:matrix" {
+		t.Fatalf("Dubbo business call %s = %#v, want pong:matrix", stage, response.Value)
+	}
+}
+
 func assertExtendedChallenge(
 	t *testing.T,
 	ctx context.Context,
+	ctr *extendedMatrixContainer,
 	site *store.Site,
 	endpoint string,
 	headers map[string]string,
 ) {
+	t.Helper()
+	keys, wire, now := extendedChallengeInputs(t, site)
+	resp, err := exchangeExtendedChallenge(ctx, endpoint, headers, wire, keys, site.TrafficProfile)
+	if err != nil {
+		t.Fatalf("challenge exchange to %s: %v\n%s", endpoint, err, readContainerLogs(ctr.ctr))
+	}
+	hdr, plain, err := envelope.UnpackFrame(keys, resp, envelope.UnpackOptions{
+		ExpectResponse: true,
+		NowUnix:        now,
+	})
+	if err != nil {
+		t.Fatalf("UnpackFrame(%s): %v response=%x\n%s",
+			endpoint, err, resp, readContainerLogs(ctr.ctr))
+	}
+	if hdr.Mode != envelope.ModeUnaryRPC || hdr.Flags&envelope.FlagBootstrap == 0 {
+		t.Fatalf("response header = %+v, want bootstrap challenge\n%s", hdr, readContainerLogs(ctr.ctr))
+	}
+	challenge, ok := bootstrap.ParseChallenge(plain)
+	if !ok || challenge.RuntimeCode != bootstrap.RuntimeJava {
+		t.Fatalf("response plaintext is not a Java bootstrap challenge: %x\n%s", plain, readContainerLogs(ctr.ctr))
+	}
+}
+
+func assertExtendedChallengeRejected(
+	t *testing.T,
+	ctx context.Context,
+	ctr *extendedMatrixContainer,
+	site *store.Site,
+	endpoint string,
+	headers map[string]string,
+) {
+	t.Helper()
+	keys, wire, now := extendedChallengeInputs(t, site)
+	resp, err := exchangeExtendedChallenge(ctx, endpoint, headers, wire, keys, site.TrafficProfile)
+	if err != nil {
+		return
+	}
+	hdr, plain, unpackErr := envelope.UnpackFrame(keys, resp, envelope.UnpackOptions{
+		ExpectResponse: true,
+		NowUnix:        now,
+	})
+	if unpackErr != nil {
+		return
+	}
+	challenge, ok := bootstrap.ParseChallenge(plain)
+	if hdr.Mode == envelope.ModeUnaryRPC && hdr.Flags&envelope.FlagBootstrap != 0 &&
+		ok && challenge.RuntimeCode == bootstrap.RuntimeJava {
+		t.Fatalf("challenge to %s was accepted after bridge removal\n%s",
+			endpoint, readContainerLogs(ctr.ctr))
+	}
+}
+
+func extendedChallengeInputs(t *testing.T, site *store.Site) (envelope.DerivedKeys, []byte, uint32) {
 	t.Helper()
 	psk, err := hex.DecodeString(site.PSKHex)
 	if err != nil {
@@ -449,28 +575,92 @@ func assertExtendedChallenge(
 	if err != nil {
 		t.Fatalf("PackFrame: %v", err)
 	}
-	resp := postExtendedHTTP(t, ctx, endpoint, headers, wire)
-	hdr, plain, err := envelope.UnpackFrame(keys, resp, envelope.UnpackOptions{
-		ExpectResponse: true,
-		NowUnix:        now,
-	})
-	if err != nil {
-		t.Fatalf("UnpackFrame(%s): %v response=%x", endpoint, err, resp)
-	}
-	if hdr.Mode != envelope.ModeUnaryRPC || hdr.Flags&envelope.FlagBootstrap == 0 {
-		t.Fatalf("response header = %+v, want bootstrap challenge", hdr)
-	}
-	challenge, ok := bootstrap.ParseChallenge(plain)
-	if !ok || challenge.RuntimeCode != bootstrap.RuntimeJava {
-		t.Fatalf("response plaintext is not a Java bootstrap challenge: %x", plain)
-	}
+	return keys, wire, now
 }
 
-func postExtendedHTTP(t *testing.T, ctx context.Context, endpoint string, headers map[string]string, body []byte) []byte {
-	t.Helper()
+func exchangeExtendedChallenge(
+	ctx context.Context,
+	endpoint string,
+	headers map[string]string,
+	wire []byte,
+	keys envelope.DerivedKeys,
+	profile *traffic.TrafficProfile,
+) ([]byte, error) {
+	if carrier.IsDubboEndpoint(endpoint) {
+		return exchangeExtendedDubboChallenge(ctx, endpoint, headers, wire, keys, profile)
+	}
+	return exchangeExtendedHTTPChallenge(ctx, endpoint, headers, wire)
+}
+
+func exchangeExtendedDubboChallenge(
+	ctx context.Context,
+	endpoint string,
+	headers map[string]string,
+	wire []byte,
+	keys envelope.DerivedKeys,
+	profile *traffic.TrafficProfile,
+) ([]byte, error) {
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("parse Dubbo endpoint: %w", err)
+	}
+	client, err := dubbo.NewClient(dubbo.ClientConfig{
+		DialContext:  (&net.Dialer{}).DialContext,
+		Timeout:      carrier.DefaultTimeout,
+		MaxBodyBytes: dubbo.DefaultMaxBody,
+		IdleTimeout:  time.Minute,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create Dubbo client: %w", err)
+	}
+	effectiveProfile := traffic.DefaultDubboTrafficProfile()
+	if profile != nil {
+		effectiveProfile = *profile
+	}
+	requestHeaders, err := effectiveProfile.DubboRequestHeaders(
+		wire, time.Now(), headers)
+	if err != nil {
+		return nil, fmt.Errorf("build Dubbo request headers: %w", err)
+	}
+	attachments := map[string]any{
+		"__nnep_frame": wire,
+		"path":         "java.util.concurrent.Callable",
+		"interface":    "java.util.concurrent.Callable",
+		"version":      "",
+	}
+	names := make([]string, 0, len(requestHeaders))
+	for name := range requestHeaders {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		key := "__nnep_header_" + base64.RawURLEncoding.EncodeToString([]byte(name))
+		attachments[key] = requestHeaders[name]
+	}
+	address := net.JoinHostPort(parsed.Hostname(), parsed.Port())
+	response, err := client.CallBridge(ctx, address,
+		hex.EncodeToString(keys.SiteBaseID[:]),
+		dubbo.Request{
+			Service:       "java.util.concurrent.Callable",
+			Method:        "call",
+			ParameterDesc: "",
+			Attachments:   attachments,
+		})
+	if err != nil {
+		return nil, fmt.Errorf("Dubbo bridge call to %s: %w", address, err)
+	}
+	return response, nil
+}
+
+func exchangeExtendedHTTPChallenge(
+	ctx context.Context,
+	endpoint string,
+	headers map[string]string,
+	body []byte,
+) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		t.Fatalf("new request %s: %v", endpoint, err)
+		return nil, fmt.Errorf("new request %s: %w", endpoint, err)
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
 	for key, value := range headers {
@@ -478,17 +668,17 @@ func postExtendedHTTP(t *testing.T, ctx context.Context, endpoint string, header
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("POST %s: %v", endpoint, err)
+		return nil, fmt.Errorf("POST %s: %w", endpoint, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatalf("read POST %s: %v", endpoint, err)
+		return nil, fmt.Errorf("read POST %s: %w", endpoint, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("POST %s status=%d body=%s", endpoint, resp.StatusCode, raw)
+		return nil, fmt.Errorf("POST %s status=%d body=%s", endpoint, resp.StatusCode, raw)
 	}
-	return raw
+	return raw, nil
 }
 
 func assertExtendedDiagnostics(
@@ -618,10 +808,19 @@ func assertExtendedDisposableRemoval(
 	if err != nil {
 		t.Fatalf("CreateSite(disposable): %v", err)
 	}
+	nativeBridge := target.server == "dubbo" &&
+		(component == "dubbo_filter" || component == "dubbo_exporter" || component == "dubbo_service")
+	if nativeBridge {
+		assertExtendedChallengeRejected(t, ctx, ctr, disposableSite, endpoint, headers)
+	}
 	injector := generateExtendedInjector(t, ctx, env, disposableSite.ID, target, component,
 		disposableClass, urlPattern, gate)
 	copyExtendedInjector(t, ctx, ctr, injector, target.server, component+"_disposable")
 	assertExtendedInjection(t, ctr, target.server, component+"_disposable")
+	if nativeBridge {
+		assertExtendedChallenge(t, ctx, ctr, disposableSite, endpoint, headers)
+		assertExtendedDubboBusiness(t, ctx, ctr, "while disposable bridge is active")
+	}
 
 	afterInject, err := env.svc.InspectJavaContainer(ctx, app.AdminActor(), siteID, javacontainer.InspectRequest{})
 	if err != nil {
@@ -651,6 +850,52 @@ func assertExtendedDisposableRemoval(
 		extendedMatrixExpectedComponentType(target.server, component), disposableClass); stillPresent != nil {
 		t.Fatalf("disposable component still present after removal: %+v\n%s",
 			*stillPresent, readContainerLogs(ctr.ctr))
+	}
+	if nativeBridge {
+		assertExtendedChallengeRejected(t, ctx, ctr, disposableSite, endpoint, headers)
+		if _, checkErr := env.svc.CheckConnection(ctx, app.AdminActor(), siteID); checkErr != nil {
+			t.Fatalf("CheckConnection after disposable bridge removal: %v", checkErr)
+		}
+	}
+}
+
+func assertExtendedFinalRemoval(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	ctr *extendedMatrixContainer,
+	site *store.Site,
+	target extendedMatrixTarget,
+	component string,
+	endpoint string,
+	headers map[string]string,
+) {
+	t.Helper()
+	siteID := site.ID
+	className := extendedMatrixClassName(target.server, component, false)
+	snap, err := env.svc.InspectJavaContainer(ctx, app.AdminActor(), siteID, javacontainer.InspectRequest{})
+	if err != nil {
+		t.Fatalf("InspectJavaContainer(before final remove): %v", err)
+	}
+	active := findExtendedComponent(snap.Components,
+		extendedMatrixExpectedComponentType(target.server, component), className)
+	if active == nil {
+		t.Fatalf("main component %s missing before final removal: %+v", className, snap.Components)
+	}
+	removed, err := env.svc.RemoveJavaComponent(ctx, app.AdminActor(), siteID, javacontainer.RemoveRequest{
+		Type:        active.Type,
+		ContextPath: active.ContextPath,
+		Scope:       active.Scope,
+		Name:        active.Name,
+		ClassName:   active.ClassName,
+		Force:       true,
+	})
+	if err != nil || !removed.Removed {
+		t.Fatalf("RemoveJavaComponent(final %s): result=%+v err=%v", className, removed, err)
+	}
+	assertExtendedChallengeRejected(t, ctx, ctr, site, endpoint, headers)
+	if _, checkErr := env.svc.CheckConnection(ctx, app.AdminActor(), siteID); checkErr == nil {
+		t.Fatalf("CheckConnection succeeded after final bridge removal\n%s", readContainerLogs(ctr.ctr))
 	}
 }
 
@@ -757,6 +1002,9 @@ func startExtendedMatrixContainer(
 		return nil, err
 	}
 	portList := []string{extendedMatrixControlPort}
+	if target.server == "dubbo" {
+		portList = append(portList, extendedMatrixDubboPort)
+	}
 	if target.server == "scg" || (target.server == "xxljob" && slices.Contains(target.components, "xxljob_netty_handler")) {
 		portList = append(portList, extendedMatrixGatewayPort)
 	}
@@ -785,7 +1033,7 @@ func startExtendedMatrixContainer(
 	}
 	if target.jdk >= 9 {
 		opts = append(opts, testcontainers.WithEnv(map[string]string{
-			"JAVA_TOOL_OPTIONS": "--add-opens=java.base/java.lang=ALL-UNNAMED",
+			"JAVA_TOOL_OPTIONS": "--add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.math=ALL-UNNAMED",
 		}))
 	}
 	runtimeCtr, err := testcontainers.Run(ctx, image, opts...)
@@ -796,10 +1044,41 @@ func startExtendedMatrixContainer(
 	}
 	controlURL := containerHTTPBaseURL(t, ctx, runtimeCtr, extendedMatrixControlPort)
 	gatewayURL := controlURL
-	if len(portList) > 1 {
+	if target.server == "scg" || (target.server == "xxljob" && slices.Contains(target.components, "xxljob_netty_handler")) {
 		gatewayURL = containerHTTPBaseURL(t, ctx, runtimeCtr, extendedMatrixGatewayPort)
 	}
-	return &extendedMatrixContainer{ctr: runtimeCtr, controlURL: controlURL, gatewayURL: gatewayURL}, nil
+	dubboURL := ""
+	if target.server == "dubbo" {
+		dubboURL = containerTCPURL(t, ctx, runtimeCtr, extendedMatrixDubboPort, "dubbo")
+	}
+	return &extendedMatrixContainer{
+		ctr:        runtimeCtr,
+		controlURL: controlURL,
+		gatewayURL: gatewayURL,
+		dubboURL:   dubboURL,
+	}, nil
+}
+
+func containerTCPURL(
+	t *testing.T,
+	ctx context.Context,
+	ctr *testcontainers.DockerContainer,
+	portSpec string,
+	scheme string,
+) string {
+	t.Helper()
+	host, err := ctr.Host(ctx)
+	if err != nil {
+		t.Fatalf("resolve container host: %v", err)
+	}
+	if host == "localhost" {
+		host = "127.0.0.1"
+	}
+	mappedPort, err := ctr.MappedPort(ctx, portSpec)
+	if err != nil {
+		t.Fatalf("resolve container mapped port %s: %v", portSpec, err)
+	}
+	return scheme + "://" + net.JoinHostPort(host, mappedPort.Port())
 }
 
 func prepareExtendedMatrixBuildSpec(
@@ -848,12 +1127,21 @@ func prepareExtendedMatrixBuildSpec(
 	if dependencyGroup == "" {
 		dependencyGroup = "org.apache.dubbo"
 	}
+	extraDependencies := ""
+	if dependencyGroup == "com.alibaba" && target.version == "2.6.12" {
+		extraDependencies = `    <dependency>
+      <groupId>io.netty</groupId>
+      <artifactId>netty-all</artifactId>
+      <version>4.1.25.Final</version>
+    </dependency>`
+	}
 	replacer := strings.NewReplacer(
 		"@JAVA_RELEASE@", strconv.Itoa(target.jdk),
 		"@VERSION@", target.version,
 		"@BOOT_VERSION@", target.bootVersion,
 		"@GATEWAY_ARTIFACT@", gatewayArtifact,
 		"@DEPENDENCY_GROUP@", dependencyGroup,
+		"@EXTRA_DEPENDENCIES@", extraDependencies,
 	)
 	pomXML := []byte(replacer.Replace(string(pomRaw)))
 	settingsXML := bytes.ReplaceAll(settingsRaw, []byte("@MAVEN_REPO_URL@"), []byte(mavenRepoURL))

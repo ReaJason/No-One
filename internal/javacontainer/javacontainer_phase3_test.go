@@ -34,6 +34,8 @@ func TestPhase3InternalPluginIDsAndVariantMappings(t *testing.T) {
 		{"handler", "java5-jetty-ext", InternalJettyExtID},
 		{"scg_global_filter", "java5-spring-webflux", InternalWebFluxID},
 		{"dubbo_filter", "java5-rpc", InternalRpcID},
+		{"dubbo_exporter", "java5-rpc", InternalRpcID},
+		{"dubbo_service", "java5-rpc", InternalRpcID},
 		{"triple_service", "java5-rpc", InternalRpcID},
 		{"grpc_interceptor", "java5-rpc", InternalRpcID},
 		{"grpc_service", "java5-rpc", InternalRpcID},
@@ -81,6 +83,8 @@ func TestPhase3SummaryCountsAndMultiLayerMerge(t *testing.T) {
 		ContainerType: "rpc",
 		Components: []ComponentEntry{
 			{Type: "dubbo_filter", ContextPath: "/", Scope: "application", Name: "nooneFilter", ClassName: "com.probe.DubboShell", ClassOnDisk: false},
+			{Type: "dubbo_exporter", ContextPath: "/", Scope: "application", Name: "nooneDubboExporter", ClassName: "com.probe.DubboExporterShell", ClassOnDisk: false},
+			{Type: "dubbo_service", ContextPath: "/", Scope: "application", Name: "nooneDubboService", ClassName: "com.probe.DubboServiceShell", ClassOnDisk: false},
 			{Type: "triple_service", ContextPath: "/", Scope: "application", Name: "triSvc", ClassName: "org.apache.dubbo.rpc.protocol.tri.StandardTriple", ClassOnDisk: true, CodeSource: "file:/dubbo.jar"},
 			{Type: "grpc_interceptor", ContextPath: "/", Scope: "application", Name: "grpcIc", ClassName: "com.probe.GrpcShell", ClassOnDisk: false},
 			{Type: "grpc_service", ContextPath: "/", Scope: "application", Name: "grpcSvc", ClassName: "io.grpc.health.HealthService", ClassOnDisk: true, CodeSource: "file:/grpc.jar"},
@@ -101,11 +105,13 @@ func TestPhase3SummaryCountsAndMultiLayerMerge(t *testing.T) {
 	}
 
 	merged := MergeSnapshots(tomcatExt, jettyExt, rpc, scheduler, scg)
-	if merged.Summary.TotalCount != 10 ||
+	if merged.Summary.TotalCount != 12 ||
 		merged.Summary.UpgradeCount != 1 ||
 		merged.Summary.WebSocketCount != 1 ||
 		merged.Summary.HandlerCount != 1 ||
 		merged.Summary.DubboFilterCount != 1 ||
+		merged.Summary.DubboExporterCount != 1 ||
+		merged.Summary.DubboServiceCount != 1 ||
 		merged.Summary.TripleServiceCount != 1 ||
 		merged.Summary.GrpcInterceptorCount != 1 ||
 		merged.Summary.GrpcServiceCount != 1 ||
@@ -114,8 +120,8 @@ func TestPhase3SummaryCountsAndMultiLayerMerge(t *testing.T) {
 		merged.Summary.ScgGlobalFilterCount != 1 {
 		t.Fatalf("unexpected phase3 summary: %+v", merged.Summary)
 	}
-	// Disk-backed standard triple_service, grpc_service, quartz_job must NOT be suspicious (3 clean, 7 suspicious)
-	if merged.Summary.SuspiciousCount != 7 {
-		t.Fatalf("suspicious_count = %d, want 7", merged.Summary.SuspiciousCount)
+	// Disk-backed standard triple_service, grpc_service, quartz_job must NOT be suspicious (3 clean, 9 suspicious)
+	if merged.Summary.SuspiciousCount != 9 {
+		t.Fatalf("suspicious_count = %d, want 9", merged.Summary.SuspiciousCount)
 	}
 }

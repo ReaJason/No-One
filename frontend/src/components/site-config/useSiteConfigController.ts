@@ -4,6 +4,7 @@ import { useSiteConnectionTest } from '@/components/site-config/hooks/useSiteCon
 import { useSiteFormState } from '@/components/site-config/hooks/useSiteFormState';
 import { useSiteScriptPreview } from '@/components/site-config/hooks/useSiteScriptPreview';
 import {
+  DEFAULT_DUBBO_TRAFFIC_PROFILE_ID,
   DEFAULT_HTTP_TRAFFIC_PROFILE_ID,
   DEFAULT_SOAP_TRAFFIC_PROFILE_ID,
   DEFAULT_WS_TRAFFIC_PROFILE_ID,
@@ -12,6 +13,7 @@ import {
   isSoapTrafficProfileCompatible,
   isTrafficProfileCompatibleWithProtocol,
   serializeTrafficProfile,
+  trafficProtocolForEndpoint,
 } from '@/lib/traffic/trafficProfile';
 import type { ConnectionPatch, RuntimeType, Site, SiteGroup, TrafficProfile } from '@/types';
 
@@ -147,16 +149,16 @@ export function useSiteConfigController(
     }
   }, [form.connectionParamsKey, testState.status, probeToken, resetTestState]);
 
-  const desiredTrafficProtocol =
+  const desiredTrafficProtocol = trafficProtocolForEndpoint(
+    form.endpoint,
     form.runtime === 'java' &&
-    preview.javaGenMode === 'advanced' &&
-    isRawWebSocketComponent(preview.javaOpts.component)
-      ? 'ws'
-      : 'http';
+      preview.javaGenMode === 'advanced' &&
+      isRawWebSocketComponent(preview.javaOpts.component)
+  );
 
   const prevDesiredProtocolRef = useRef(desiredTrafficProtocol);
   useEffect(() => {
-    if (!open || form.isEdit) {
+    if (!open || form.isEdit || props.hideTrafficProfileSelector) {
       prevDesiredProtocolRef.current = desiredTrafficProtocol;
       return;
     }
@@ -171,7 +173,9 @@ export function useSiteConfigController(
     const preferredID =
       desiredTrafficProtocol === 'ws'
         ? DEFAULT_WS_TRAFFIC_PROFILE_ID
-        : DEFAULT_HTTP_TRAFFIC_PROFILE_ID;
+        : desiredTrafficProtocol === 'dubbo'
+          ? DEFAULT_DUBBO_TRAFFIC_PROFILE_ID
+          : DEFAULT_HTTP_TRAFFIC_PROFILE_ID;
     const replacement =
       form.trafficProfiles.find((item) => item.id === preferredID) ||
       form.trafficProfiles.find((item) =>
@@ -184,6 +188,7 @@ export function useSiteConfigController(
   }, [
     open,
     form.isEdit,
+    props.hideTrafficProfileSelector,
     desiredTrafficProtocol,
     form.trafficProfiles,
     form.parsedTrafficProfile,
@@ -286,6 +291,7 @@ export function useSiteConfigController(
     endpoint: form.endpoint,
     setEndpoint: form.setEndpoint,
     endpointError: form.endpointError,
+    configurationError: form.configurationError,
     proxyMode: form.proxyMode,
     setProxyMode: form.setProxyMode,
     proxyUrl: form.proxyUrl,

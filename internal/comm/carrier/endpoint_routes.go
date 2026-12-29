@@ -88,6 +88,8 @@ func routeSchemeFamily(raw string) string {
 		return "http"
 	case "ws", "wss":
 		return "ws"
+	case "dubbo":
+		return "dubbo"
 	default:
 		return ""
 	}

@@ -119,8 +119,8 @@ func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 type siteView struct {
 	store.Site
 	GroupName               string                 `json:"group_name"`
-	Protocol                string                 `json:"protocol"` // none | http | https | ws | wss
-	TLSMode                 string                 `json:"tls_mode"` // none | http | https_insecure | https_custom_ca | https_strict | ws | wss_insecure | wss_custom_ca | wss_strict
+	Protocol                string                 `json:"protocol"` // none | http | https | ws | wss | dubbo
+	TLSMode                 string                 `json:"tls_mode"` // none | http | https_insecure | https_custom_ca | https_strict | ws | wss_insecure | wss_custom_ca | wss_strict | dubbo
 	ProxyMode               string                 `json:"proxy_mode,omitempty"`
 	ProxyChainDepth         int                    `json:"proxy_chain_depth"`
 	ProxyChainIDs           []string               `json:"proxy_chain_ids,omitempty"`
@@ -289,6 +289,9 @@ func (s *Server) buildSiteView(st store.Site, groupName string, stat store.SiteS
 	case strings.HasPrefix(ep, "ws://"):
 		v.Protocol = "ws"
 		v.TLSMode = "ws"
+	case strings.HasPrefix(ep, "dubbo://"):
+		v.Protocol = "dubbo"
+		v.TLSMode = "dubbo"
 	default:
 		v.Protocol = "none"
 		v.TLSMode = "none"

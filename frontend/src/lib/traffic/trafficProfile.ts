@@ -13,6 +13,8 @@ import type {
 export const DEFAULT_HTTP_TRAFFIC_PROFILE_ID = 'nnep-http-raw-v1';
 export const DEFAULT_SOAP_TRAFFIC_PROFILE_ID = 'nnep-soap-v1';
 export const DEFAULT_WS_TRAFFIC_PROFILE_ID = 'nnep-ws-channel-v1';
+export const DEFAULT_DUBBO_TRAFFIC_PROFILE_ID = 'nnep-dubbo-tcp-v1';
+export const DUBBO_ENDPOINT_PLACEHOLDER = 'dubbo://127.0.0.1:20880';
 
 export const REQUEST_METHODS: Array<TrafficRequestSpec['method']> = ['POST', 'PUT', 'PATCH', 'GET'];
 
@@ -43,19 +45,41 @@ export const MATCH_LOCATIONS: TrafficMatchLocation[] = [
 ];
 
 export const WS_MATCH_LOCATIONS: TrafficMatchLocation[] = ['header', 'query', 'cookie', 'path'];
+export const DUBBO_MATCH_LOCATIONS: TrafficMatchLocation[] = ['header'];
 
 export function effectiveTrafficProtocol(
   profile?: Pick<TrafficProfile, 'protocol'> | null
 ): TrafficProfileProtocol {
-  return profile?.protocol === 'ws' ? 'ws' : 'http';
+  if (profile?.protocol === 'ws') return 'ws';
+  if (profile?.protocol === 'dubbo') return 'dubbo';
+  return 'http';
 }
 
 export function isRawWebSocketComponent(component?: string): boolean {
   return component === 'raw_websocket' || component === 'jakarta_raw_websocket';
 }
 
+export function isNativeDubboComponent(component?: string): boolean {
+  return (
+    component === 'dubbo_filter' || component === 'dubbo_exporter' || component === 'dubbo_service'
+  );
+}
+
 export function isWebSocketEndpointUrl(endpoint?: string): boolean {
   return /^wss?:\/\//i.test((endpoint || '').trim());
+}
+
+export function isDubboEndpointUrl(endpoint?: string): boolean {
+  return /^dubbo:\/\//i.test((endpoint || '').trim());
+}
+
+export function trafficProtocolForEndpoint(
+  endpoint?: string,
+  rawWebSocketComponent = false
+): TrafficProfileProtocol {
+  if (isDubboEndpointUrl(endpoint)) return 'dubbo';
+  if (isWebSocketEndpointUrl(endpoint) || rawWebSocketComponent) return 'ws';
+  return 'http';
 }
 
 export function isNativeWebSocketSite(
@@ -454,6 +478,7 @@ function defaultCarrierFields(carrier: TrafficCarrier, isRequest: boolean): Traf
 
 export function sanitizeTrafficProfile(profile: TrafficProfile): TrafficProfile {
   const isWS = effectiveTrafficProtocol(profile) === 'ws';
+  const isDubbo = effectiveTrafficProtocol(profile) === 'dubbo';
   const method = isWS ? 'POST' : profile.request.method;
 
   let reqCarrierType = profile.request.carrier.type;
@@ -490,9 +515,12 @@ export function sanitizeTrafficProfile(profile: TrafficProfile): TrafficProfile 
     false
   );
 
-  const matchRules = isWS
-    ? (profile.request.match || []).filter((rule) => rule.location !== 'content_type')
-    : profile.request.match;
+  let matchRules = profile.request.match;
+  if (isWS) {
+    matchRules = (profile.request.match || []).filter((rule) => rule.location !== 'content_type');
+  } else if (isDubbo) {
+    matchRules = (profile.request.match || []).filter((rule) => rule.location === 'header');
+  }
 
   return {
     ...profile,
@@ -606,6 +634,37 @@ export function createBlankTrafficProfile(
         },
         encoding: 'raw',
         match: [{ location: 'header', name: 'X-WS-Channel', op: 'exact', value: 'live' }],
+      },
+      response: {
+        status_code: 200,
+        content_type: 'application/octet-stream',
+        carrier: {
+          type: 'raw_body',
+        },
+        encoding: 'raw',
+        fallback_status: 200,
+        fallback_content_type: 'application/json',
+        fallback_body: '{"status":"ok"}',
+      },
+    };
+  }
+  if (protocol === 'dubbo') {
+    return {
+      id: '',
+      name: name.trim(),
+      description: description.trim() || undefined,
+      protocol: 'dubbo',
+      builtin: false,
+      hash: '',
+      request: {
+        method: 'POST',
+        content_type: 'application/octet-stream',
+        headers: { 'X-Dubbo-Channel': 'nnep' },
+        carrier: {
+          type: 'raw_body',
+        },
+        encoding: 'raw',
+        match: [{ location: 'header', name: 'X-Dubbo-Channel', op: 'exact', value: 'nnep' }],
       },
       response: {
         status_code: 200,

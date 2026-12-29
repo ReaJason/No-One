@@ -602,6 +602,9 @@ func ValidateOptions(opts JavaOptions) error {
 				return fmt.Errorf("%w: traffic_match.mode=none is only allowed for standalone components (servlet, jakarta_servlet, spring_controller, spring_jakarta_controller)", ErrInvalidInput)
 			}
 		case "header", "req_param":
+			if mode == "req_param" && isNativeDubboComponent(comp) {
+				return fmt.Errorf("%w: unsupported_combination traffic_match.mode=req_param component=%s", ErrInvalidInput, comp)
+			}
 			if strings.TrimSpace(opts.TrafficMatch.Name) == "" {
 				return fmt.Errorf("%w: traffic_match.name is required for mode %s", ErrInvalidInput, mode)
 			}
@@ -639,6 +642,10 @@ func canonicalContainer(value string) string {
 	}
 }
 
+func isNativeDubboComponent(component string) bool {
+	return component == "dubbo_filter" || component == "dubbo_exporter" || component == "dubbo_service"
+}
+
 func validateJavaTrafficProfile(profile traffic.TrafficProfile, component string) error {
 	isRawWS := component == "raw_websocket" || component == "jakarta_raw_websocket"
 	if isRawWS {
@@ -647,6 +654,14 @@ func validateJavaTrafficProfile(profile traffic.TrafficProfile, component string
 		p.Hash = ""
 		if err := p.Validate(); err != nil {
 			return fmt.Errorf("unsupported_combination raw_websocket: %w", err)
+		}
+	}
+	if isNativeDubboComponent(component) {
+		p := profile.Normalized()
+		p.Protocol = traffic.ProtocolDubbo
+		p.Hash = ""
+		if err := p.Validate(); err != nil {
+			return fmt.Errorf("unsupported_combination dubbo: %w", err)
 		}
 	}
 	for _, rule := range profile.Request.Match {
@@ -746,6 +761,8 @@ var componentAliases = map[string]string{
 	"proxyvalve":                  "proxy_valve",
 	"jakartaproxyvalve":           "jakarta_proxy_valve",
 	"dubbofilter":                 "dubbo_filter",
+	"dubboexporter":               "dubbo_exporter",
+	"dubboservice":                "dubbo_service",
 	"tripleservice":               "triple_service",
 	"dubbotriple":                 "triple_service",
 	"grpcinterceptor":             "grpc_interceptor",
@@ -881,6 +898,8 @@ var supportedContainerComponents = map[string]map[string]bool{
 	},
 	"dubbo": {
 		"dubbo_filter":   true,
+		"dubbo_exporter": true,
+		"dubbo_service":  true,
 		"triple_service": true,
 	},
 	"grpc": {

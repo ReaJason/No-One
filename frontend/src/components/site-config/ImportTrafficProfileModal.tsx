@@ -482,7 +482,11 @@ export const ImportTrafficProfileModal: React.FC<ImportTrafficProfileModalProps>
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex min-w-0 items-center gap-2">
                               <span className="shrink-0 rounded-sm bg-primary/10 px-1 py-0 font-mono text-3xs leading-4 font-semibold text-primary">
-                                {item.protocol === 'ws' ? 'WS' : p.request.method}
+                                {item.protocol === 'dubbo'
+                                  ? 'DUBBO'
+                                  : item.protocol === 'ws'
+                                    ? 'WS'
+                                    : p.request.method}
                               </span>
                               <TruncatedTooltip
                                 className="font-medium text-foreground"
@@ -526,8 +530,9 @@ export const ImportTrafficProfileModal: React.FC<ImportTrafficProfileModalProps>
 
                           <div className="flex flex-wrap items-center gap-2 font-mono text-2xs text-muted-foreground">
                             <span className="text-foreground">
-                              {p.request.carrier.type}/{p.request.encoding} →{' '}
-                              {p.response.carrier.type}/{p.response.encoding}
+                              {item.protocol === 'dubbo'
+                                ? t('tp.dubbo_card_summary')
+                                : `${p.request.carrier.type}/${p.request.encoding} → ${p.response.carrier.type}/${p.response.encoding}`}
                             </span>
                             {contractHash && <span>#{shortContractHash(contractHash)}</span>}
                             {p.tls_fingerprint && <span>TLS: {p.tls_fingerprint}</span>}
