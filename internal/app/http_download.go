@@ -55,9 +55,11 @@ type httpDownloadManager struct {
 
 	mu          sync.Mutex
 	closed      bool
-	storeClosed bool
 	tasks       map[string]*httpDownloadRuntime
 	sems        map[string]chan struct{}
+	wg          sync.WaitGroup
+	storeMu     sync.RWMutex
+	storeClosed bool
 }
 
 func newHTTPDownloadManager(svc *Service) *httpDownloadManager {
@@ -127,12 +129,6 @@ func (m *httpDownloadManager) persist(state httpdownload.TaskState) {
 	if m.svc == nil || m.svc.store == nil {
 		return
 	}
-	m.mu.Lock()
-	closed := m.storeClosed
-	m.mu.Unlock()
-	if closed {
-		return
-	}
 	state.PopulateDerivedFields()
 	raw, err := json.Marshal(state)
 	if err != nil {
@@ -141,6 +137,11 @@ func (m *httpDownloadManager) persist(state httpdownload.TaskState) {
 	rec := store.HTTPDownloadTaskRecord{
 		ID: state.ID, SiteID: state.SiteID, Status: state.Status, DestPath: state.Request.DestPath,
 		CreatedAt: state.CreatedAt, UpdatedAt: state.UpdatedAt, Task: raw,
+	}
+	m.storeMu.RLock()
+	defer m.storeMu.RUnlock()
+	if m.storeClosed {
+		return
 	}
 	_ = m.svc.store.UpsertHTTPDownloadTask(context.Background(), rec, store.DefaultHTTPDownloadTaskLimit)
 }
@@ -324,6 +325,7 @@ func (s *Service) StartHTTPDownload(ctx context.Context, actor Actor, siteID str
 	}
 	rt.ctx, rt.cancel = context.WithCancel(m.ctx)
 	m.tasks[httpDownloadTaskKey(site.ID, taskID)] = rt
+	m.wg.Add(1)
 	m.mu.Unlock()
 	m.persistRuntime(rt)
 	m.enqueue(rt)
@@ -400,6 +402,7 @@ func (m *httpDownloadManager) enqueue(rt *httpDownloadRuntime) {
 }
 
 func (m *httpDownloadManager) runTask(rt *httpDownloadRuntime) {
+	defer m.wg.Done()
 	defer func() {
 		rt.cancel()
 		close(rt.done)
@@ -523,6 +526,8 @@ func (m *httpDownloadManager) finishTask(rt *httpDownloadRuntime, status, code, 
 	m.persist(finalState)
 	rt.persistMu.Unlock()
 
+	m.logTerminalActivity(rt, code, finalState)
+
 	m.mu.Lock()
 	rt.state = finalState
 	key := httpDownloadTaskKey(finalState.SiteID, finalState.ID)
@@ -530,15 +535,12 @@ func (m *httpDownloadManager) finishTask(rt *httpDownloadRuntime, status, code, 
 		delete(m.tasks, key)
 	}
 	m.mu.Unlock()
-
-	m.logTerminalActivity(rt, code, finalState)
 }
 
 func (m *httpDownloadManager) logTerminalActivity(rt *httpDownloadRuntime, code string, state httpdownload.TaskState) {
-	m.mu.Lock()
-	closed := m.storeClosed
-	m.mu.Unlock()
-	if closed {
+	m.storeMu.RLock()
+	defer m.storeMu.RUnlock()
+	if m.storeClosed {
 		return
 	}
 	m.svc.logHTTPDownloadActivity(context.Background(), rt.actor, state.SiteID, "net.http_download", state.Request.DestPath, "allow", code, state, ScopeFileWrite)
@@ -995,6 +997,8 @@ func (m *httpDownloadManager) finishTaskSuccess(rt *httpDownloadRuntime) {
 	m.persist(finalState)
 	rt.persistMu.Unlock()
 
+	m.logTerminalActivity(rt, "completed", finalState)
+
 	m.mu.Lock()
 	rt.state = finalState
 	key := httpDownloadTaskKey(finalState.SiteID, finalState.ID)
@@ -1002,8 +1006,6 @@ func (m *httpDownloadManager) finishTaskSuccess(rt *httpDownloadRuntime) {
 		delete(m.tasks, key)
 	}
 	m.mu.Unlock()
-
-	m.logTerminalActivity(rt, "completed", finalState)
 }
 
 func (m *httpDownloadManager) handlePluginFailure(rt *httpDownloadRuntime, resp httpdownload.PluginResponse) {
@@ -1252,6 +1254,7 @@ func (s *Service) RetryHTTPDownload(ctx context.Context, actor Actor, siteID, ta
 	}
 	rt.ctx, rt.cancel = context.WithCancel(m.ctx)
 	m.tasks[httpDownloadTaskKey(site.ID, taskID)] = rt
+	m.wg.Add(1)
 	m.mu.Unlock()
 	m.persistRuntime(rt)
 	m.enqueue(rt)
@@ -1268,32 +1271,30 @@ func (m *httpDownloadManager) close() {
 	m.closed = true
 	var runtimes []*httpDownloadRuntime
 	for _, rt := range m.tasks {
-		if httpdownload.IsActiveStatus(rt.state.Status) {
-			runtimes = append(runtimes, rt)
-		}
+		runtimes = append(runtimes, rt)
 	}
 	m.mu.Unlock()
 	m.cancel()
-	deadline := time.Now().Add(3 * time.Second)
-	for _, rt := range runtimes {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			break
-		}
-		select {
-		case <-rt.done:
-		case <-time.After(remaining):
-		}
+
+	doneCh := make(chan struct{})
+	go func() {
+		m.wg.Wait()
+		close(doneCh)
+	}()
+	select {
+	case <-doneCh:
+	case <-time.After(5 * time.Second):
 	}
+
 	for _, rt := range runtimes {
 		if !httpdownload.IsActiveStatus(m.taskSnapshot(rt).Status) {
 			continue
 		}
 		m.finishTask(rt, httpdownload.StatusFailed, httpdownload.CodeInterrupted, "download interrupted during shutdown", true)
 	}
-	m.mu.Lock()
+	m.storeMu.Lock()
 	m.storeClosed = true
-	m.mu.Unlock()
+	m.storeMu.Unlock()
 }
 
 func (s *Service) ListHTTPDownloads(ctx context.Context, siteID, status string, limit, offset int) (*httpdownload.TaskListResponse, error) {

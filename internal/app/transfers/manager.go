@@ -28,11 +28,14 @@ type Manager struct {
 	runningBySite       map[string]int
 	maxConcurrentBySite map[string]int
 	activeLocalPaths    map[string]string
+	closeCtx            context.Context
+	closeCancel         context.CancelFunc
 	wg                  sync.WaitGroup
 }
 
 func NewManager(host Host, workspaceDir string) *Manager {
 	stageDir := filepath.Join(workspaceDir, ".staging", "transfers")
+	closeCtx, closeCancel := context.WithCancel(context.Background())
 	m := &Manager{
 		host:                 host,
 		stagingDir:           stageDir,
@@ -42,6 +45,8 @@ func NewManager(host Host, workspaceDir string) *Manager {
 		runningBySite:        make(map[string]int),
 		maxConcurrentBySite:  make(map[string]int),
 		activeLocalPaths:     make(map[string]string),
+		closeCtx:             closeCtx,
+		closeCancel:          closeCancel,
 	}
 	preserved := m.restorePersistedTransfers()
 	sweepUnreferencedStagingFiles(stageDir, preserved)
@@ -239,15 +244,27 @@ func (m *Manager) IsClosed() bool {
 }
 
 func (m *Manager) abortRemoteUploads(targets []remoteUploadAbortTarget) {
-	if len(targets) == 0 || m.IsClosed() {
+	if len(targets) == 0 {
 		return
 	}
 	for _, target := range targets {
 		if strings.TrimSpace(target.uploadID) == "" || strings.TrimSpace(target.siteID) == "" {
 			continue
 		}
-		go func(t remoteUploadAbortTarget) {
-			abortCtx, abortCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		m.mu.Lock()
+		if m.closed {
+			m.mu.Unlock()
+			return
+		}
+		m.wg.Add(1)
+		baseCtx := m.closeCtx
+		m.mu.Unlock()
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		go func(t remoteUploadAbortTarget, parentCtx context.Context) {
+			defer m.wg.Done()
+			abortCtx, abortCancel := context.WithTimeout(parentCtx, 2*time.Second)
 			defer abortCancel()
 			_, cli, cancelClient, err := m.host.NewFSClient(abortCtx, t.siteID)
 			if err != nil {
@@ -258,7 +275,7 @@ func (m *Manager) abortRemoteUploads(targets []remoteUploadAbortTarget) {
 				RemoteStagingMode: t.stagingMode,
 				RemoteTempDir:     t.remoteTempDir,
 			}, t.allowedRoots)
-		}(target)
+		}(target, baseCtx)
 	}
 }
 
@@ -320,6 +337,9 @@ func (m *Manager) Close() {
 	}
 	m.mu.Unlock()
 
+	if m.closeCancel != nil {
+		m.closeCancel()
+	}
 	for _, fn := range cancels {
 		fn()
 	}

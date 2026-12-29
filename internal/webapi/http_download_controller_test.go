@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -428,4 +429,49 @@ func TestHTTPDownloadCustomTaskIDQueuedCancelProbeLocationAndRestartRequired(t *
 	close(release)
 	waitHTTPDownloadStatus(t, h, token, siteID, "slot_a", httpdownload.StatusCompleted)
 	waitHTTPDownloadStatus(t, h, token, siteID, "slot_b", httpdownload.StatusCompleted)
+}
+
+func TestHTTPDownloadConcurrentCompletionAndImmediateCloseRemovesWorkspaceDir(t *testing.T) {
+	wsDir := t.TempDir()
+
+	srv, svc, token := newHTTPDownloadTestServer(t, wsDir)
+	h := srv.Handler()
+	entered := make(chan string, 2)
+	release := make(chan struct{})
+
+	siteID := newHTTPDownloadTestSite(t, svc, "nodejs", "20.0.0", func(_ context.Context, args map[string]string) (map[string]string, error) {
+		taskID := args["task_id"]
+		entered <- taskID
+		<-release
+		return httpDownloadStatePluginResult(httpdownload.TaskState{
+			ID: taskID, Status: httpdownload.StatusCompleted, Mode: httpdownload.ModeBackground,
+			BytesDownloaded: 16, TotalBytes: 16, TotalBytesKnown: true, NextOffset: 16, HTTPStatus: 200,
+		})
+	})
+
+	for _, id := range []string{"close_a", "close_b"} {
+		rec := doAuthedJSON(t, h, token, http.MethodPost, "/api/sites/"+siteID+"/http-downloads", map[string]any{
+			"task_id": id, "url": "http://artifacts.internal/" + id, "dest_path": "/sandbox/" + id,
+		})
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("start %s = %d body=%s", id, rec.Code, rec.Body.String())
+		}
+	}
+	for range 2 {
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("downloads did not enter plugin")
+		}
+	}
+	close(release)
+	waitHTTPDownloadStatus(t, h, token, siteID, "close_a", httpdownload.StatusCompleted)
+	waitHTTPDownloadStatus(t, h, token, siteID, "close_b", httpdownload.StatusCompleted)
+
+	if err := svc.Close(); err != nil {
+		t.Fatalf("svc.Close: %v", err)
+	}
+	if err := os.RemoveAll(wsDir); err != nil {
+		t.Fatalf("RemoveAll workspace after svc.Close: %v", err)
+	}
 }
