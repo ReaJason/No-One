@@ -273,7 +273,9 @@ jobs:
         with:
           node-version: 22
           cache: ${{ steps.ci_gate.outputs.inline_mode == 'full' && 'pnpm' || '' }}
-          cache-dependency-path: frontend/pnpm-lock.yaml
+          cache-dependency-path: |
+            frontend/pnpm-lock.yaml
+            e2e/pnpm-lock.yaml
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         if: steps.ci_gate.outputs.inline_mode == 'full' || steps.ci_gate.outputs.inline_mode == 'interop'
@@ -292,16 +294,49 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mono-devel php-cli
 
+      - name: Golangci-lint
+        if: steps.ci_gate.outputs.inline_mode == 'full'
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        env:
+          CGO_ENABLED: '0'
+        with:
+          version: v2.16.0
+          args: ./...
+
+      - name: Golangci-lint (fmt)
+        if: steps.ci_gate.outputs.inline_mode == 'full'
+        run: |
+          set -euo pipefail
+          fmt_diff=""
+          if ! fmt_diff="$(CGO_ENABLED=0 golangci-lint fmt --diff ./...)"; then
+            if [ -n "$fmt_diff" ]; then
+              echo "$fmt_diff"
+            fi
+            echo "::error::Unformatted Go files detected (run: just fmt)."
+            exit 1
+          fi
+          if [ -n "$fmt_diff" ]; then
+            echo "$fmt_diff"
+            echo "::error::Unformatted Go files detected (run: just fmt)."
+            exit 1
+          fi
+
+      - name: Golangci-lint (interop)
+        if: steps.ci_gate.outputs.inline_mode == 'full'
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        env:
+          CGO_ENABLED: '0'
+        with:
+          install-mode: none
+          skip-cache: true
+          args: --build-tags=interop ./tests/interop/...
+
       - name: Run inline core regression (Go + Frontend + 5-runtime interop)
         if: steps.ci_gate.outputs.inline_mode == 'full'
         run: |
           set -euo pipefail
-          out="$(gofmt -l $(git ls-files '*.go'))"
-          if [ -n "$out" ]; then
-            echo "::error::Unformatted Go files: $out"
-            exit 1
-          fi
-          bash -n scripts/*.sh scripts/lib/*.sh
+          bash -n scripts/*.sh scripts/lib/*.sh .githooks/pre-commit
+          python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
           CGO_ENABLED=0 go vet ./...
           CGO_ENABLED=0 go test -timeout 15m ./cmd/... ./internal/... ./scripts/tools/...
           pnpm --dir frontend install --frozen-lockfile
@@ -310,6 +345,10 @@ jobs:
           pnpm --dir frontend test
           pnpm --dir frontend run check:i18n
           pnpm --dir frontend build
+          pnpm --dir e2e install --frozen-lockfile
+          pnpm --dir e2e run fmt:check
+          pnpm --dir e2e run lint
+          pnpm --dir e2e run typecheck
           ./scripts/run-interop.sh --skip-build
 
       - name: Run inline 5-runtime interop verification
