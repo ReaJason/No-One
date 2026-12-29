@@ -218,7 +218,7 @@ func BuildChangelogBetween(entries []ReleaseNoteEntry, afterVersion, uptoVersion
 			Version:     ver,
 			Tag:         tag,
 			PublishedAt: strings.TrimSpace(entry.PublishedAt),
-			URL:         strings.TrimSpace(entry.URL),
+			URL:         sanitizeHTTPURL(entry.URL),
 			Notes:       cleaned,
 		})
 	}

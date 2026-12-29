@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/netip"
 	"strings"
+	"time"
 
 	"noone/internal/store"
 	"noone/internal/tunnelproxy"
@@ -53,21 +55,63 @@ func (s *Service) mergeReverseTunnelStatus(rt store.ReverseTunnel, lastErr strin
 	return status
 }
 
-func isLoopbackTargetHost(host string) bool {
+const reverseTunnelLookupTimeout = 2 * time.Second
+
+var reverseTunnelLookupNetIP = func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	return net.DefaultResolver.LookupNetIP(ctx, network, host)
+}
+
+func normalizeTargetHost(host string) string {
 	h := strings.TrimSpace(host)
-	h = strings.TrimSuffix(strings.Trim(h, "[]"), ".")
+	return strings.TrimSuffix(strings.Trim(h, "[]"), ".")
+}
+
+func isLocalTargetAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	unmapped := addr.WithZone("").Unmap()
+	return unmapped.IsLoopback() || unmapped.IsUnspecified()
+}
+
+func isLoopbackTargetHost(host string) bool {
+	h := normalizeTargetHost(host)
 	if strings.EqualFold(h, "localhost") || strings.HasSuffix(strings.ToLower(h), ".localhost") {
 		return true
 	}
-	if ip := net.ParseIP(h); ip != nil {
-		return ip.IsLoopback()
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return isLocalTargetAddr(addr)
 	}
 	return false
 }
 
-func (s *Service) validateReverseTunnelLocalTarget(localHost string, localPort int) error {
-	if isLoopbackTargetHost(localHost) && s.isProtectedControlPlanePort(localPort) {
+func (s *Service) validateReverseTunnelLocalTarget(ctx context.Context, localHost string, localPort int) error {
+	if !s.isProtectedControlPlanePort(localPort) {
+		return nil
+	}
+	if isLoopbackTargetHost(localHost) {
 		return fmt.Errorf("%w: local target %s:%d targets an active NoOne control-plane port", tunnelproxy.ErrInvalidConfig, strings.TrimSpace(localHost), localPort)
+	}
+	h := normalizeTargetHost(localHost)
+	if h == "" {
+		return nil
+	}
+	if _, err := netip.ParseAddr(h); err == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, reverseTunnelLookupTimeout)
+	defer cancel()
+	addrs, err := reverseTunnelLookupNetIP(lookupCtx, "ip", h)
+	if err != nil {
+		return nil
+	}
+	for _, addr := range addrs {
+		if isLocalTargetAddr(addr) {
+			return fmt.Errorf("%w: local target %s:%d resolves to local address %s targeting an active NoOne control-plane port", tunnelproxy.ErrInvalidConfig, strings.TrimSpace(localHost), localPort, addr.WithZone("").Unmap())
+		}
 	}
 	return nil
 }
@@ -115,7 +159,7 @@ func (s *Service) CreateReverseTunnel(ctx context.Context, actor Actor, in Rever
 		s.logActivity(ctx, actor, actName, cfg.SiteID, "", "deny", errorCodeOf(err))
 		return nil, err
 	}
-	if err := s.validateReverseTunnelLocalTarget(cfg.LocalTargetHost, cfg.LocalTargetPort); err != nil {
+	if err := s.validateReverseTunnelLocalTarget(ctx, cfg.LocalTargetHost, cfg.LocalTargetPort); err != nil {
 		s.logActivity(ctx, actor, actName, cfg.SiteID, "", "deny", errorCodeOf(err))
 		return nil, err
 	}
@@ -207,7 +251,7 @@ func (s *Service) StartReverseTunnel(ctx context.Context, actor Actor, id string
 		s.logActivity(ctx, actor, actName, "", trimmedID, "deny", errorCodeOf(err))
 		return nil, err
 	}
-	if err := s.validateReverseTunnelLocalTarget(cfg.LocalTargetHost, cfg.LocalTargetPort); err != nil {
+	if err := s.validateReverseTunnelLocalTarget(ctx, cfg.LocalTargetHost, cfg.LocalTargetPort); err != nil {
 		s.logActivity(ctx, actor, actName, cfg.SiteID, trimmedID, "deny", errorCodeOf(err))
 		return nil, err
 	}
@@ -285,7 +329,7 @@ func (s *Service) autoStartReverseTunnels(ctx context.Context) {
 		if !cfg.Enabled {
 			continue
 		}
-		if err := s.validateReverseTunnelLocalTarget(cfg.LocalTargetHost, cfg.LocalTargetPort); err != nil {
+		if err := s.validateReverseTunnelLocalTarget(ctx, cfg.LocalTargetHost, cfg.LocalTargetPort); err != nil {
 			log.Printf("reverse tunnel auto-start skipped for %s (%s): %v", cfg.ID, cfg.Name, err)
 			continue
 		}
