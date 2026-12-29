@@ -1226,8 +1226,7 @@ func TestPTYAndPhase3MuxIntegration(t *testing.T) {
 			if openErr == nil {
 				t.Fatal("expected OpenTerminalPTY on unary-only dotnet_webforms to fail")
 			}
-			var sessErr *session.SessionError
-			if !errors.As(openErr, &sessErr) || sessErr.Code != session.ErrCodeStreamUnsupported {
+			if sessErr, ok := errors.AsType[*session.SessionError](openErr); !ok || sessErr.Code != session.ErrCodeStreamUnsupported {
 				t.Fatalf("expected SessionError code=%q, got %T: %v", session.ErrCodeStreamUnsupported, openErr, openErr)
 			}
 

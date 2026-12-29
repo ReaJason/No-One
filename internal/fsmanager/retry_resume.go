@@ -125,8 +125,8 @@ func isRetryableChunkError(outerCtx context.Context, err error) bool {
 		errors.Is(err, mux.ErrSessionClosed) {
 		return true
 	}
-	var netErr net.Error
-	return errors.As(err, &netErr)
+	_, ok := errors.AsType[net.Error](err)
+	return ok
 }
 
 func IsResumableTransferError(err error) bool {

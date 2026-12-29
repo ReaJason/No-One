@@ -37,8 +37,7 @@ func TestNormalizeApplicationPath(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := NormalizeApplicationPath(tc.raw)
 			if tc.wantErr {
-				var containerErr *Error
-				if !errors.As(err, &containerErr) || containerErr.Code != "invalid_input" {
+				if containerErr, ok := errors.AsType[*Error](err); !ok || containerErr.Code != "invalid_input" {
 					t.Fatalf("NormalizeApplicationPath(%q) error = %v, want invalid_input", tc.raw, err)
 				}
 				return
@@ -633,8 +632,8 @@ func TestDecodeResponseDataOversizedGzipReturnsPayloadTooLarge(t *testing.T) {
 }
 
 func hasContainerCode(err error, code string) bool {
-	var containerErr *Error
-	return errors.As(err, &containerErr) && containerErr.Code == code
+	containerErr, ok := errors.AsType[*Error](err)
+	return ok && containerErr.Code == code
 }
 
 func findComponent(components []ComponentEntry, name string) ComponentEntry {

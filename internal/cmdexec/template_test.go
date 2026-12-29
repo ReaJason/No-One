@@ -101,8 +101,7 @@ func TestPrepareExecCommandTemplateAndCustomShell(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			gotCmd, gotShell, err := PrepareExecCommand(tc.cmd, tc.shell, tc.shellPath, tc.template)
 			if tc.wantErrCode != "" {
-				var execErr *Error
-				if !errors.As(err, &execErr) || execErr.Code != tc.wantErrCode {
+				if execErr, ok := errors.AsType[*Error](err); !ok || execErr.Code != tc.wantErrCode {
 					t.Fatalf("err = %v, want cmdexec code %q", err, tc.wantErrCode)
 				}
 				return

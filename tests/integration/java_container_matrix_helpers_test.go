@@ -288,8 +288,7 @@ func assertJavaMatrixComponentCollected(
 		Name:        activeMatch.Name,
 		ClassName:   activeMatch.ClassName,
 	})
-	var jce *javacontainer.Error
-	if !errors.As(err, &jce) || jce.Code != "cannot_remove_active_endpoint" {
+	if jce, ok := errors.AsType[*javacontainer.Error](err); !ok || jce.Code != "cannot_remove_active_endpoint" {
 		t.Fatalf("expected cannot_remove_active_endpoint removing active %s %s on %s %s, got %v",
 			activeMatch.Type, activeMatch.Name, effectiveContainer, tc.target.version, err)
 	}

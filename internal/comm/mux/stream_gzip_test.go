@@ -129,8 +129,7 @@ func TestMuxDispatchGzipWindowViolationAndMalformed(t *testing.T) {
 		for time.Now().Before(deadline) {
 			_, err := cStream.Read(buf)
 			if err != nil {
-				var resetErr *StreamResetError
-				if !errors.As(err, &resetErr) || resetErr.CodeUint16 != ResetCodeWindowViolation {
+				if resetErr, ok := errors.AsType[*StreamResetError](err); !ok || resetErr.CodeUint16 != ResetCodeWindowViolation {
 					t.Fatalf("client Read err = %v, want StreamResetError(WindowViolation)", err)
 				}
 				return
@@ -166,8 +165,7 @@ func TestMuxDispatchGzipWindowViolationAndMalformed(t *testing.T) {
 
 		buf := make([]byte, 64)
 		_, err = cStream.Read(buf)
-		var resetErr *StreamResetError
-		if !errors.As(err, &resetErr) || resetErr.CodeUint16 != ResetCodeProtocolError {
+		if resetErr, ok := errors.AsType[*StreamResetError](err); !ok || resetErr.CodeUint16 != ResetCodeProtocolError {
 			t.Fatalf("client Read err = %v, want StreamResetError(ProtocolError)", err)
 		}
 	})

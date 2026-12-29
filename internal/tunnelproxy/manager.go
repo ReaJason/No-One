@@ -471,8 +471,7 @@ func isAddrInUse(err error) bool {
 	if errors.Is(err, syscall.EADDRINUSE) {
 		return true
 	}
-	var errno syscall.Errno
-	if errors.As(err, &errno) && (errno == syscall.EADDRINUSE || errno == errnoWindowsAddrInUse) {
+	if errno, ok := errors.AsType[syscall.Errno](err); ok && (errno == syscall.EADDRINUSE || errno == errnoWindowsAddrInUse) {
 		return true
 	}
 	msg := strings.ToLower(err.Error())

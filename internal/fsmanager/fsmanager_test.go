@@ -42,8 +42,7 @@ func TestCheckAllowedRootsRejectsTraversalAndMixedSeparators(t *testing.T) {
 		"relative/file",
 	} {
 		err := CheckAllowedRoots(target, []string{"/srv/app"})
-		var boundary *Error
-		if !errors.As(err, &boundary) || boundary.Code != "permission_denied" {
+		if boundary, ok := errors.AsType[*Error](err); !ok || boundary.Code != "permission_denied" {
 			t.Fatalf("path %q error = %v, want permission_denied", target, err)
 		}
 	}
@@ -359,8 +358,7 @@ func TestFSClientCoreOperationsAndTransfers(t *testing.T) {
 	badDest := filepath.Join(dlDir, "bad_sha.bin")
 	_, err = client.DownloadToFileContext(context.Background(), "/sandbox/up.bin", badDest, 1024, []string{"/sandbox"}, nil)
 	corruptDownloadSHA = false
-	var fsErr *Error
-	if !errors.As(err, &fsErr) || fsErr.Code != "checksum_mismatch" {
+	if fsErr, ok := errors.AsType[*Error](err); !ok || fsErr.Code != "checksum_mismatch" {
 		t.Fatalf("expected checksum_mismatch, got %v", err)
 	}
 	entries, _ := os.ReadDir(dlDir)
@@ -466,8 +464,7 @@ func TestFSClientPerChunkTimeoutAndMidRequestCancellation(t *testing.T) {
 		t.Fatal("expected canceled ListContext to fail")
 	}
 	if !errors.Is(err, context.Canceled) {
-		var te *carrier.TransportError
-		if !errors.As(err, &te) || !errors.Is(te.Err, context.Canceled) {
+		if te, ok := errors.AsType[*carrier.TransportError](err); !ok || !errors.Is(te.Err, context.Canceled) {
 			t.Fatalf("expected context.Canceled error, got %T: %v", err, err)
 		}
 	}
@@ -648,8 +645,7 @@ func TestFSClientTransferOptionsMD5AndDisabledChecksum(t *testing.T) {
 		ChecksumAlgorithm: ChecksumMD5,
 	}, []string{"/sandbox"}, nil)
 	corruptMD5 = false
-	var fsErr *Error
-	if !errors.As(err, &fsErr) || fsErr.Code != "checksum_mismatch" {
+	if fsErr, ok := errors.AsType[*Error](err); !ok || fsErr.Code != "checksum_mismatch" {
 		t.Fatalf("expected checksum_mismatch on corrupt MD5, got %v", err)
 	}
 
@@ -789,8 +785,7 @@ func TestFSClientPostExecutionResolvedPathGuardAndMetadataValidation(t *testing.
 	roots := []string{"/sandbox"}
 	expectDenied := func(name string, err error) {
 		t.Helper()
-		var fe *Error
-		if !errors.As(err, &fe) || fe.Code != "permission_denied" {
+		if fe, ok := errors.AsType[*Error](err); !ok || fe.Code != "permission_denied" {
 			t.Fatalf("%s error = %v, want permission_denied", name, err)
 		}
 	}
@@ -817,14 +812,13 @@ func TestFSClientPostExecutionResolvedPathGuardAndMetadataValidation(t *testing.
 
 	mode = "bad_size"
 	_, err = client.DownloadToFileWithOptionsContext(context.Background(), "/sandbox/file.bin", filepath.Join(dlDir, "bad_size.bin"), TransferOptions{ChunkSize: 1024, ChecksumAlgorithm: ChecksumNone}, roots, nil)
-	var fe *Error
-	if !errors.As(err, &fe) || fe.Code != "io_error" {
+	if fe, ok := errors.AsType[*Error](err); !ok || fe.Code != "io_error" {
 		t.Fatalf("invalid file_size error = %v, want io_error", err)
 	}
 
 	mode = "bad_mtime"
 	_, err = client.DownloadToFileWithOptionsContext(context.Background(), "/sandbox/file.bin", filepath.Join(dlDir, "bad_mtime.bin"), TransferOptions{ChunkSize: 1024, ChecksumAlgorithm: ChecksumNone}, roots, nil)
-	if !errors.As(err, &fe) || fe.Code != "io_error" {
+	if fe, ok := errors.AsType[*Error](err); !ok || fe.Code != "io_error" {
 		t.Fatalf("invalid mtime error = %v, want io_error", err)
 	}
 }
@@ -964,8 +958,7 @@ func TestFSClientOverwritePropagationAutoAbortAndLargeTwoPhaseTransfer(t *testin
 		ChecksumAlgorithm: ChecksumSHA256,
 		Overwrite:         &noOverwrite,
 	}, []string{"/sandbox"}, nil)
-	var fe *Error
-	if !errors.As(err, &fe) || fe.Code != "already_exists" {
+	if fe, ok := errors.AsType[*Error](err); !ok || fe.Code != "already_exists" {
 		t.Fatalf("overwrite=false error = %v, want already_exists", err)
 	}
 	if len(seenOverwriteFlags) == 0 || seenOverwriteFlags[0] != "0" {
@@ -1903,8 +1896,7 @@ func TestFSClientDeclarativeStatReadAndFallback(t *testing.T) {
 	if _, err := client.ReadContext(ctx, ReadRequest{Path: "/sandbox", Mode: "bytes", Limit: 1024, AllowedRoots: []string{"/sandbox"}}); err == nil {
 		t.Fatal("expected not_a_file when reading a directory")
 	} else {
-		var fsErr *Error
-		if !errors.As(err, &fsErr) || fsErr.Code != "not_a_file" {
+		if fsErr, ok := errors.AsType[*Error](err); !ok || fsErr.Code != "not_a_file" {
 			t.Fatalf("expected not_a_file error, got %v", err)
 		}
 	}
@@ -2147,8 +2139,7 @@ func TestFSClientStreamUploadOverHTTPDuplexAndFallback(t *testing.T) {
 		ChecksumAlgorithm: ChecksumNone,
 		Overwrite:         &overwriteFalse,
 	}, []string{"/sandbox"}, nil)
-	var fsErr *Error
-	if !errors.As(err, &fsErr) || fsErr.Code != "already_exists" {
+	if fsErr, ok := errors.AsType[*Error](err); !ok || fsErr.Code != "already_exists" {
 		t.Fatalf("expected already_exists from stream reset, got %v", err)
 	}
 	if unaryUploadCalls.Load() != 0 {
@@ -2568,8 +2559,7 @@ func TestWriteOperationsRejectTraversalSegments(t *testing.T) {
 
 	assertInvalidArg := func(name string, err error) {
 		t.Helper()
-		var fsErr *Error
-		if !errors.As(err, &fsErr) || fsErr.Code != "invalid_argument" {
+		if fsErr, ok := errors.AsType[*Error](err); !ok || fsErr.Code != "invalid_argument" {
 			t.Fatalf("%s err = %v, want invalid_argument", name, err)
 		}
 	}

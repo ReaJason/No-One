@@ -445,8 +445,10 @@ func errorCodeOf(err error) string {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "timeout"
 	}
-	var coded interface{ ErrorCode() string }
-	if errors.As(err, &coded) {
+	if coded, ok := errors.AsType[interface {
+		error
+		ErrorCode() string
+	}](err); ok {
 		if code := strings.TrimSpace(coded.ErrorCode()); code != "" {
 			return code
 		}

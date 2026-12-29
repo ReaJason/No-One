@@ -83,8 +83,8 @@ func matrixTargetTimeout(base, perUnit time.Duration, count int) time.Duration {
 }
 
 func isFSErrorCode(err error, wantCode string) bool {
-	var fe *fsmanager.Error
-	return errors.As(err, &fe) && fe.Code == wantCode
+	fe, ok := errors.AsType[*fsmanager.Error](err)
+	return ok && fe.Code == wantCode
 }
 
 func assertFullPluginVariantsCoverRuntime(
@@ -706,8 +706,7 @@ func assertMatrixCmdExecAllActions(
 			Cwd:   "/tmp",
 			Shell: "bash",
 		})
-		var cmdErr *cmdexec.Error
-		if !errors.As(err, &cmdErr) || cmdErr.Code != "exec_failed" {
+		if cmdErr, ok := errors.AsType[*cmdexec.Error](err); !ok || cmdErr.Code != "exec_failed" {
 			t.Fatalf("ExecCommand(bash without bash) got %v, want exec_failed", err)
 		}
 	}
@@ -763,8 +762,7 @@ func assertMatrixCmdExecAllActions(
 		Cmd: "echo hi",
 		Cwd: "/noone-invalid-cwd-xyz",
 	})
-	var cmdErr *cmdexec.Error
-	if !errors.As(err, &cmdErr) || cmdErr.Code != "invalid_cwd" {
+	if cmdErr, ok := errors.AsType[*cmdexec.Error](err); !ok || cmdErr.Code != "invalid_cwd" {
 		t.Fatalf("ExecCommand(invalid_cwd) got %v, want invalid_cwd", err)
 	}
 }
@@ -1173,8 +1171,7 @@ func assertMatrixHTTPRepeaterCommon(
 		InsecureTLS:  new(false),
 		MaxBodyBytes: httprepeater.DefaultMaxBodyBytes,
 	})
-	var repErr *httprepeater.Error
-	if !errors.As(err, &repErr) || repErr.Code == "" {
+	if repErr, ok := errors.AsType[*httprepeater.Error](err); !ok || repErr.Code == "" {
 		t.Fatalf("SendHTTPRequest(closed port) got %v, want *httprepeater.Error", err)
 	}
 }

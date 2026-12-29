@@ -689,8 +689,7 @@ func TestAppReconValidationRejectsWithoutPluginCall(t *testing.T) {
 	counts := map[string]int{}
 	for _, tc := range cases {
 		err := tc.call()
-		var rErr *recon.Error
-		if !errors.As(err, &rErr) || rErr.Code != tc.wantCode {
+		if rErr, ok := errors.AsType[*recon.Error](err); !ok || rErr.Code != tc.wantCode {
 			t.Fatalf("%s: err=%v, want recon.Error code %s", tc.name, err, tc.wantCode)
 		}
 		counts[tc.opID]++
@@ -800,8 +799,8 @@ func TestAppReconPluginFailuresAndActivity(t *testing.T) {
 	}
 	for _, tc := range calls {
 		err := tc.call()
-		var rErr *recon.Error
-		if !errors.As(err, &rErr) || rErr.Code != tc.wantCode {
+		rErr, ok := errors.AsType[*recon.Error](err)
+		if !ok || rErr.Code != tc.wantCode {
 			t.Fatalf("%s err=%v, want recon.Error code %s", tc.opID, err, tc.wantCode)
 		}
 		if tc.wantMsg != "" && rErr.Message != tc.wantMsg && !strings.Contains(rErr.Message, tc.wantMsg) {
@@ -895,8 +894,7 @@ func TestAppReconUnsupportedRuntimeAndMissingSite(t *testing.T) {
 	}
 	for _, tc := range unsupportedCalls {
 		callErr := tc.call()
-		var rErr *recon.Error
-		if !errors.As(callErr, &rErr) || rErr.Code != "unsupported_runtime" ||
+		if rErr, ok := errors.AsType[*recon.Error](callErr); !ok || rErr.Code != "unsupported_runtime" ||
 			!strings.Contains(rErr.Message, `runtime "ruby"`) {
 			t.Fatalf("%s unsupported runtime err=%v", tc.opID, callErr)
 		}

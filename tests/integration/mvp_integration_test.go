@@ -481,8 +481,7 @@ func runMVPGroupA(t *testing.T, s *mvpSuiteContext) {
 		bizEp := "http://127.0.0.1:28089/business-only"
 		sBiz, _ := svc.CreateSite(ctx, app.CreateSiteInput{Name: "BizOnly", Runtime: "php", Endpoint: bizEp})
 		_, err := svc.CheckConnection(ctx, app.AdminActor(), sBiz.ID)
-		var te *carrier.TransportError
-		if !errors.As(err, &te) || te.Code != carrier.TransportErrUnauthenticated {
+		if te, ok := errors.AsType[*carrier.TransportError](err); !ok || te.Code != carrier.TransportErrUnauthenticated {
 			t.Fatalf("expected unauthenticated_response for plain HTTP 200, got %v", err)
 		}
 
@@ -493,7 +492,7 @@ func runMVPGroupA(t *testing.T, s *mvpSuiteContext) {
 		jSite, _ := svc.GetSite(ctx, s.siteJ.ID)
 		_ = svc.SetSitePSKHex(ctx, sBadCA.ID, jSite.PSKHex)
 		_, err = svc.CheckConnection(ctx, app.AdminActor(), sBadCA.ID)
-		if !errors.As(err, &te) || te.Code != carrier.TransportErrTLSVerifyFailed {
+		if te, ok := errors.AsType[*carrier.TransportError](err); !ok || te.Code != carrier.TransportErrTLSVerifyFailed {
 			t.Fatalf("expected tls_verify_failed with mismatched CA, got %v", err)
 		}
 		_, _ = svc.UpdateSite(ctx, sBadCA.ID, app.UpdateSiteInput{CACertPEM: &s.caCertPEM})
@@ -513,7 +512,7 @@ func runMVPGroupA(t *testing.T, s *mvpSuiteContext) {
 		defer redirSrv.Close()
 		sRedir, _ := svc.CreateSite(ctx, app.CreateSiteInput{Name: "Redir", Runtime: "php", Endpoint: redirSrv.URL})
 		_, err = svc.CheckConnection(ctx, app.AdminActor(), sRedir.ID)
-		if !errors.As(err, &te) || te.Code != carrier.TransportErrRedirectBlocked {
+		if te, ok := errors.AsType[*carrier.TransportError](err); !ok || te.Code != carrier.TransportErrRedirectBlocked {
 			t.Fatalf("expected redirect_blocked, got %v", err)
 		}
 		if targetHits.Load() != 0 {
@@ -532,7 +531,7 @@ func runMVPGroupA(t *testing.T, s *mvpSuiteContext) {
 		defer func() { _ = fastSvc.Close() }()
 		sSlow, _ := fastSvc.CreateSite(ctx, app.CreateSiteInput{Name: "Slow", Runtime: "php", Endpoint: slowSrv.URL})
 		_, _, err = fastSvc.CollectSnapshot(ctx, app.AdminActor(), sSlow.ID, "")
-		if !errors.As(err, &te) || te.Code != carrier.TransportErrTimeout {
+		if te, ok := errors.AsType[*carrier.TransportError](err); !ok || te.Code != carrier.TransportErrTimeout {
 			t.Fatalf("expected timeout error, got %v", err)
 		}
 		runs, _ := fastSvc.ListRuns(ctx, sSlow.ID, 5)

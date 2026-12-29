@@ -224,8 +224,10 @@ func (s *Server) verifyMCPProxyChain(ctx context.Context, actor app.Actor, toolN
 	}
 	if chainErr := s.app.VerifyMCPProxyChainPermission(ctx, proxySiteID); chainErr != nil {
 		code := "mcp_proxy_site_unauthorized"
-		var coded interface{ ErrorCode() string }
-		if errors.As(chainErr, &coded) {
+		if coded, ok := errors.AsType[interface {
+			error
+			ErrorCode() string
+		}](chainErr); ok {
 			if errCode := strings.TrimSpace(coded.ErrorCode()); errCode != "" {
 				code = errCode
 			}
@@ -963,8 +965,10 @@ func (s *Server) targetToolkitTools() []ToolSpec {
 
 func mcpProxyChainErrorCode(err error) string {
 	code := "mcp_proxy_site_unauthorized"
-	var coded interface{ ErrorCode() string }
-	if errors.As(err, &coded) {
+	if coded, ok := errors.AsType[interface {
+		error
+		ErrorCode() string
+	}](err); ok {
 		if errCode := strings.TrimSpace(coded.ErrorCode()); errCode != "" {
 			code = errCode
 		}

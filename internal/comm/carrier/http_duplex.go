@@ -660,8 +660,7 @@ func (t *httpDuplexTransport) shouldRebind(ctx context.Context, err error) bool 
 		return false
 	default:
 	}
-	var te *TransportError
-	if errors.As(err, &te) && te.Code == ErrCodeProtocolError {
+	if te, ok := errors.AsType[*TransportError](err); ok && te.Code == ErrCodeProtocolError {
 		return false
 	}
 	return true

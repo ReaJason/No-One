@@ -195,8 +195,7 @@ func executePSAppLocalScan(ip string, args map[string]any, ports []int) map[stri
 					Port: port, Banner: string(raw), RawHex: hex.EncodeToString(raw), BytesRead: n, DurationMS: 2,
 				})
 			} else if readErr != nil {
-				var netErr net.Error
-				if errors.As(readErr, &netErr) && netErr.Timeout() {
+				if netErr, ok := errors.AsType[net.Error](readErr); ok && netErr.Timeout() {
 					banners = append(banners, portscan.BannerCapture{Port: port, ErrorCode: "banner_timeout", ErrorMessage: readErr.Error(), DurationMS: 2})
 				}
 			}
@@ -487,12 +486,11 @@ func TestAppScanPortsValidationAndFailureHistory(t *testing.T) {
 	site := createPSAppSite(t, svc, "nodejs", handler)
 
 	_, err := svc.ScanPorts(ctx, AdminActor(), site.ID, portscan.ScanRequest{IP: "127.0.0.1", Ports: []int{99999}})
-	var psErr *portscan.Error
-	if !errors.As(err, &psErr) || psErr.Code != "invalid_ports" {
+	if psErr, ok := errors.AsType[*portscan.Error](err); !ok || psErr.Code != "invalid_ports" {
 		t.Fatalf("invalid ports err=%v, want invalid_ports", err)
 	}
 	_, err = svc.ScanPorts(ctx, AdminActor(), site.ID, portscan.ScanRequest{IP: "127.0.0.1", Ports: []int{80}, UDPPayloadHex: "00"})
-	if !errors.As(err, &psErr) || psErr.Code != "udp_payload_requires_ports" {
+	if psErr, ok := errors.AsType[*portscan.Error](err); !ok || psErr.Code != "udp_payload_requires_ports" {
 		t.Fatalf("payload without ports err=%v, want udp_payload_requires_ports", err)
 	}
 	mu.Lock()
@@ -515,7 +513,7 @@ func TestAppScanPortsValidationAndFailureHistory(t *testing.T) {
 	}
 
 	_, err = svc.ScanPorts(ctx, AdminActor(), site.ID, portscan.ScanRequest{IP: "127.0.0.1", Ports: []int{80}, TimeoutMS: 300})
-	if !errors.As(err, &psErr) || psErr.Code != "probe_failed" || psErr.Message != "plugin refused" {
+	if psErr, ok := errors.AsType[*portscan.Error](err); !ok || psErr.Code != "probe_failed" || psErr.Message != "plugin refused" {
 		t.Fatalf("plugin failure err=%v, want probe_failed", err)
 	}
 	history, err = svc.ListPortScanHistory(ctx, site.ID, 10)
@@ -823,8 +821,7 @@ func TestAppPortScanCIDRValidationDefaultsAndCancel(t *testing.T) {
 	}
 	for _, tc := range invalidCases {
 		_, err := svc.StartPortScanCIDRTask(ctx, AdminActor(), site.ID, tc.req)
-		var psErr *portscan.Error
-		if !errors.As(err, &psErr) || psErr.Code != tc.code {
+		if psErr, ok := errors.AsType[*portscan.Error](err); !ok || psErr.Code != tc.code {
 			t.Fatalf("Start %+v err=%v, want %s", tc.req, err, tc.code)
 		}
 	}
@@ -1205,8 +1202,7 @@ func TestAppUnsupportedRuntimeErrorsAndHistory(t *testing.T) {
 		t.Fatalf("close raw sqlite: %v", err)
 	}
 	_, err = svc.ScanPorts(ctx, AdminActor(), site.ID, portscan.ScanRequest{IP: "127.0.0.1", Ports: []int{80}, TimeoutMS: 300})
-	var psErr *portscan.Error
-	if !errors.As(err, &psErr) || psErr.Code != "unsupported_runtime" {
+	if psErr, ok := errors.AsType[*portscan.Error](err); !ok || psErr.Code != "unsupported_runtime" {
 		t.Fatalf("ScanPorts unsupported runtime err=%v, want unsupported_runtime", err)
 	}
 	history, err := svc.ListPortScanHistory(ctx, site.ID, 10)

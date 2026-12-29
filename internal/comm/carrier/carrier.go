@@ -550,14 +550,16 @@ func classifyNetError(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return &TransportError{Code: ErrCodeTimeout, Message: "request timed out", Err: err}
 	}
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
+	if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
 		return &TransportError{Code: ErrCodeTimeout, Message: "network timeout", Err: err}
 	}
-	var x509Err x509.UnknownAuthorityError
-	var hostErr x509.HostnameError
-	var certErr x509.CertificateInvalidError
-	if errors.As(err, &x509Err) || errors.As(err, &hostErr) || errors.As(err, &certErr) {
+	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
+		return &TransportError{Code: ErrCodeTLSError, Message: err.Error(), Err: err}
+	}
+	if _, ok := errors.AsType[x509.HostnameError](err); ok {
+		return &TransportError{Code: ErrCodeTLSError, Message: err.Error(), Err: err}
+	}
+	if _, ok := errors.AsType[x509.CertificateInvalidError](err); ok {
 		return &TransportError{Code: ErrCodeTLSError, Message: err.Error(), Err: err}
 	}
 	return &TransportError{Code: ErrCodeNetworkError, Message: err.Error(), Err: err}

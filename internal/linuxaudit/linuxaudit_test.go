@@ -250,8 +250,7 @@ func TestAuditClientNNEPIntegrationAndGzip(t *testing.T) {
 	if _, err := NormalizeAuditRequest(AuditRequest{Action: "bad"}); err == nil {
 		t.Fatal("expected invalid_action error")
 	} else {
-		var ae *Error
-		if !errors.As(err, &ae) || ae.Code != "invalid_action" {
+		if ae, ok := errors.AsType[*Error](err); !ok || ae.Code != "invalid_action" {
 			t.Fatalf("got %v, want invalid_action", err)
 		}
 	}
@@ -284,8 +283,7 @@ func TestDecodeResponseDataOversizedGzipReturnsPayloadTooLarge(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected payload_too_large error for >32 MiB gzip payload")
 	}
-	var ae *Error
-	if !errors.As(err, &ae) || ae.Code != "payload_too_large" {
+	if ae, ok := errors.AsType[*Error](err); !ok || ae.Code != "payload_too_large" {
 		t.Fatalf("got error %v, want *Error with Code=payload_too_large", err)
 	}
 }

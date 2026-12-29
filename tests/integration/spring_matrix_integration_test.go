@@ -472,8 +472,7 @@ func assertSpringJavaContainer(t *testing.T, ctx context.Context, env *testEnv, 
 		Name:        activeComp.Name,
 		ClassName:   activeComp.ClassName,
 	})
-	var jce *javacontainer.Error
-	if !errors.As(err, &jce) || jce.Code != "cannot_remove_active_endpoint" {
+	if jce, ok := errors.AsType[*javacontainer.Error](err); !ok || jce.Code != "cannot_remove_active_endpoint" {
 		t.Fatalf("expected cannot_remove_active_endpoint removing active Spring %s %s, got %v", activeComp.Type, activeComp.Name, err)
 	}
 

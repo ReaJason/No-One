@@ -417,8 +417,8 @@ func TestDotNetContainerAspNetCoreHostIntegration(t *testing.T) {
 		ApplicationPath: "/",
 		RoutePattern:    "api/mutable",
 	})
-	var activeErr *dotnetcontainer.Error
-	if !errors.As(err, &activeErr) || activeErr.Code != "active_connector_component" {
+	activeErr, ok := errors.AsType[*dotnetcontainer.Error](err)
+	if !ok || activeErr.Code != "active_connector_component" {
 		t.Fatalf("active endpoint removal without force = %v, want active_connector_component", err)
 	}
 	if strings.TrimSpace(activeErr.RollbackGuide) == "" {
@@ -429,7 +429,7 @@ func TestDotNetContainerAspNetCoreHostIntegration(t *testing.T) {
 		ApplicationPath: "/",
 		Name:            "DotNetGeneratedMiddleware",
 	})
-	if !errors.As(err, &activeErr) || activeErr.Code != "active_connector_component" {
+	if activeErr, ok := errors.AsType[*dotnetcontainer.Error](err); !ok || activeErr.Code != "active_connector_component" {
 		t.Fatalf("active generated middleware removal without force = %v, want active_connector_component", err)
 	}
 
@@ -492,8 +492,8 @@ func TestDotNetContainerAspNetCoreHostIntegration(t *testing.T) {
 		ApplicationPath: "/",
 		ClassName:       "DotNetContainerHostApp.LabController",
 	})
-	var immutableErr *dotnetcontainer.Error
-	if !errors.As(err, &immutableErr) || immutableErr.Code != "immutable_component" {
+	immutableErr, ok := errors.AsType[*dotnetcontainer.Error](err)
+	if !ok || immutableErr.Code != "immutable_component" {
 		t.Fatalf("MVC controller removal = %v, want immutable_component", err)
 	}
 	if strings.TrimSpace(immutableErr.RollbackGuide) == "" {
@@ -505,7 +505,7 @@ func TestDotNetContainerAspNetCoreHostIntegration(t *testing.T) {
 		ApplicationPath: "/",
 		ClassName:       "DotNetContainerHostApp.LabStartupFilter",
 	})
-	if !errors.As(err, &immutableErr) || immutableErr.Code != "immutable_component" {
+	if immutableErr, ok := errors.AsType[*dotnetcontainer.Error](err); !ok || immutableErr.Code != "immutable_component" {
 		t.Fatalf("startup filter removal = %v, want immutable_component", err)
 	}
 
@@ -763,8 +763,7 @@ func TestDotNetContainerMonoFrameworkHostIntegration(t *testing.T) {
 		ApplicationPath: "/",
 		Name:            "MonoGeneratedHandler",
 	})
-	var activeErr *dotnetcontainer.Error
-	if !errors.As(err, &activeErr) || activeErr.Code != "active_connector_component" {
+	if activeErr, ok := errors.AsType[*dotnetcontainer.Error](err); !ok || activeErr.Code != "active_connector_component" {
 		t.Fatalf("active Mono handler removal without force = %v, want active_connector_component", err)
 	}
 

@@ -39,8 +39,7 @@ func TestExpandCIDRIPv4AndIPv6(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			network, hosts, err := ExpandCIDR(tc.raw)
 			if tc.wantErrCode != "" {
-				var pErr *Error
-				if !errors.As(err, &pErr) || pErr.Code != tc.wantErrCode {
+				if pErr, ok := errors.AsType[*Error](err); !ok || pErr.Code != tc.wantErrCode {
 					t.Fatalf("ExpandCIDR(%q) err=%v, want code %q", tc.raw, err, tc.wantErrCode)
 				}
 				return

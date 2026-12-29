@@ -361,12 +361,10 @@ func shouldDowngradeDownloadChunkSize(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
-	var fsErr *Error
-	if errors.As(err, &fsErr) && fsErr.Code == "payload_too_large" {
+	if fsErr, ok := errors.AsType[*Error](err); ok && fsErr.Code == "payload_too_large" {
 		return true
 	}
-	var sessErr *session.SessionError
-	if errors.As(err, &sessErr) && sessErr.Code == "payload_too_large" {
+	if sessErr, ok := errors.AsType[*session.SessionError](err); ok && sessErr.Code == "payload_too_large" {
 		return true
 	}
 	if trErr, ok := errors.AsType[*carrier.TransportError](err); ok {

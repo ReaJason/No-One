@@ -63,8 +63,7 @@ func TestStringListJSONAndSplitNames(t *testing.T) {
 
 func assertCode(t *testing.T, err error, want string) {
 	t.Helper()
-	var rErr *Error
-	if !errors.As(err, &rErr) || rErr.Code != want {
+	if rErr, ok := errors.AsType[*Error](err); !ok || rErr.Code != want {
 		t.Fatalf("err=%v, want code %q", err, want)
 	}
 }

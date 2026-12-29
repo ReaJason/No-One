@@ -251,8 +251,7 @@ func TestClientCollectRejectsMalformedEndpointPayload(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected decode_failed error for %s, got nil", tc.name)
 			}
-			var pe *Error
-			if !errors.As(err, &pe) || pe.Code != "decode_failed" {
+			if pe, ok := errors.AsType[*Error](err); !ok || pe.Code != "decode_failed" {
 				t.Fatalf("got err=%v, want decode_failed", err)
 			}
 		})

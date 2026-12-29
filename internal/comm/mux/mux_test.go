@@ -422,8 +422,7 @@ func TestMuxResetPropagatesBinaryStructuredError(t *testing.T) {
 	}
 
 	_, err = io.ReadAll(cStream)
-	var resetErr *StreamResetError
-	if !errors.As(err, &resetErr) || resetErr.CodeUint16 != ResetCodeDenied || resetErr.Code != "tunnel_denied" || resetErr.Message != "blocked by policy" {
+	if resetErr, ok := errors.AsType[*StreamResetError](err); !ok || resetErr.CodeUint16 != ResetCodeDenied || resetErr.Code != "tunnel_denied" || resetErr.Message != "blocked by policy" {
 		t.Fatalf("expected StreamResetError(0x0004/tunnel_denied), got %v", err)
 	}
 }

@@ -23,8 +23,7 @@ import (
 
 func requireDotNetContainerCode(t *testing.T, err error, code string) {
 	t.Helper()
-	var containerErr *dotnetcontainer.Error
-	if !errors.As(err, &containerErr) || containerErr.Code != code {
+	if containerErr, ok := errors.AsType[*dotnetcontainer.Error](err); !ok || containerErr.Code != code {
 		t.Fatalf("error = %v, want dotnet.container error code %q", err, code)
 	}
 }

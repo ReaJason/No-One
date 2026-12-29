@@ -514,8 +514,7 @@ func (m *Manager) Dial(ctx context.Context, req DialRequest) (*Conn, error) {
 
 	st, err := m.openAndWaitConnected(dialCtx, muxSess, openReq, req.Optimistic)
 	if err != nil {
-		var re *mux.StreamResetError
-		if errors.As(err, &re) && re.CodeUint16 == mux.ResetCodePolicyEpochMismatch {
+		if re, ok := errors.AsType[*mux.StreamResetError](err); ok && re.CodeUint16 == mux.ResetCodePolicyEpochMismatch {
 			// PolicyEpoch mismatch: resync POLICY_SYNC and retry ONCE.
 			if _, syncErr := muxSess.SendPolicySync(dialCtx, policy.BinaryPayload); syncErr == nil {
 				st, err = m.openAndWaitConnected(dialCtx, muxSess, openReq, req.Optimistic)

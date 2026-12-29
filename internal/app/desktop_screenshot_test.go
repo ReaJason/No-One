@@ -239,8 +239,7 @@ func TestDesktopScreenshotPreflightRejectsUnsupportedTargetsWithoutDispatch(t *t
 				BuiltinID: assets.PluginIDDesktopScreenshot,
 				Args:      map[string]string{"action": "probe"},
 			})
-			var target *desktopscreenshot.Error
-			if !errors.As(err, &target) || target.Code != tc.wantCode {
+			if target, ok := errors.AsType[*desktopscreenshot.Error](err); !ok || target.Code != tc.wantCode {
 				t.Fatalf("ExecSitePlugin error = %v, want %s", err, tc.wantCode)
 			}
 			if fixture.requests.Load() != 0 || fixture.execs.Load() != 0 {
@@ -297,8 +296,7 @@ func TestDesktopScreenshotAllowedRootsRejectedBeforeDispatchAndAudited(t *testin
 					"allowed_roots": root,
 				},
 			})
-			var target *desktopscreenshot.Error
-			if !errors.As(err, &target) ||
+			if target, ok := errors.AsType[*desktopscreenshot.Error](err); !ok ||
 				target.Code != desktopscreenshot.CodePermissionDenied ||
 				target.ReasonCode != tc.wantReason {
 				t.Fatalf("ExecSitePlugin error = %v, want permission_denied/%s", err, tc.wantReason)
@@ -567,8 +565,7 @@ func TestDesktopScreenshotLoadSitePluginPreflightRejectsWithoutDispatch(t *testi
 			svc := newTestService(t)
 			fixture := newDesktopConnectorFixture(t, svc, tc.runtime, tc.osName, tc.pathSep, tc.version)
 			_, err := svc.LoadSitePlugin(context.Background(), AdminActor(), fixture.siteID, tc.input)
-			var target *desktopscreenshot.Error
-			if !errors.As(err, &target) || target.Code != tc.wantCode {
+			if target, ok := errors.AsType[*desktopscreenshot.Error](err); !ok || target.Code != tc.wantCode {
 				t.Fatalf("LoadSitePlugin error = %v, want %s", err, tc.wantCode)
 			}
 			if fixture.requests.Load() != 0 {

@@ -10,8 +10,8 @@ func normalizeTransportError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var transport *carrier.TransportError
-	if !errors.As(err, &transport) {
+	transport, ok := errors.AsType[*carrier.TransportError](err)
+	if !ok {
 		return err
 	}
 	code, msg := carrier.NormalizeErrorCode(transport)
