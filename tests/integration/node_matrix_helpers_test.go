@@ -451,7 +451,7 @@ func startNodeMatrixContainer(t *testing.T, ctx context.Context, target nodeMatr
 		withLoopbackPortBindings(nodeMatrixPort),
 	}
 
-	ctr, err := testcontainers.Run(ctx, target.image, opts...)
+	ctr, err := runContainerWithRetry(ctx, target.image, opts...)
 	testcontainers.CleanupContainer(t, ctr)
 	if err != nil {
 		t.Fatalf("start %s: %v\n%s", target.image, err, readContainerLogs(ctr))

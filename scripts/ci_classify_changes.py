@@ -68,6 +68,7 @@ DESKTOP_CROSS_OS_EXACT = {
     "go.sum",
     ".github/workflows/test.yml",
     ".github/actions/setup-playwright-browser/action.yml",
+    "scripts/ci-apt-install.sh",
     "scripts/ci_classify_changes.py",
 }
 
@@ -82,6 +83,7 @@ WEBKIT_E2E_EXACT = {
     "e2e/playwright.headless.config.ts",
     ".github/workflows/test.yml",
     ".github/actions/setup-playwright-browser/action.yml",
+    "scripts/ci-apt-install.sh",
     "scripts/ci_classify_changes.py",
 }
 
@@ -111,6 +113,7 @@ XORG_SCREENSHOT_EXACT = {
     "e2e/tests/desktop-screenshot.spec.ts",
     ".github/workflows/test.yml",
     ".github/actions/setup-playwright-browser/action.yml",
+    "scripts/ci-apt-install.sh",
     "scripts/ci_classify_changes.py",
 }
 

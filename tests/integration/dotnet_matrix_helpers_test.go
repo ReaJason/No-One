@@ -133,7 +133,7 @@ func startDotNetMatrixContainer(
 		testcontainers.CustomizeRequest(testcontainers.GenericContainerRequest{ContainerRequest: req}),
 		withLoopbackPortBindings(dotnetMatrixPort),
 	}
-	ctr, err := testcontainers.Run(ctx, "", opts...)
+	ctr, err := runContainerWithRetry(ctx, "", opts...)
 	testcontainers.CleanupContainer(t, ctr)
 	if err != nil {
 		t.Fatalf("start %s: %v\n%s", label, err, readContainerLogs(ctr))

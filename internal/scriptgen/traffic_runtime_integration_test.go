@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,23 @@ import (
 	"noone/internal/comm/session"
 	"noone/internal/comm/traffic"
 )
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 func runtimeTestIdentity(t *testing.T, pskHex string) ([]byte, envelope.DerivedKeys) {
 	t.Helper()
@@ -315,7 +333,7 @@ server.listen(0, '127.0.0.1', () => {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var stderr bytes.Buffer
+				var stderr lockedBuffer
 				cmd.Stderr = &stderr
 				if err := cmd.Start(); err != nil {
 					t.Fatalf("start node server: %v", err)
@@ -448,7 +466,7 @@ server.listen(0, '127.0.0.1', () => {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var stderr bytes.Buffer
+			var stderr lockedBuffer
 			cmd.Stderr = &stderr
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
@@ -559,7 +577,7 @@ func TestPHPTrafficProfileRealRuntime(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, phpBin, "-d", `sys_temp_dir="`+filepath.ToSlash(tmpDir)+`"`, "-d", "enable_post_data_reading=On", "-d", "upload_max_filesize=16M", "-d", "post_max_size=16M", "-S", addr, "-t", tmpDir)
 	cmd.Env = append(os.Environ(), "TMPDIR="+tmpDir, "TMP="+tmpDir, "TEMP="+tmpDir)
-	var stderr bytes.Buffer
+	var stderr lockedBuffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start php -S: %v", err)

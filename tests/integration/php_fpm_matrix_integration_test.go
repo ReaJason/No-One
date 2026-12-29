@@ -124,7 +124,7 @@ func startPHPFPMMatrixContainer(t *testing.T, ctx context.Context, target phpMat
 	if target.platform != "" {
 		fpmOpts = append(fpmOpts, testcontainers.WithImagePlatform(target.platform))
 	}
-	fpmCtr, err := testcontainers.Run(ctx, target.image, fpmOpts...)
+	fpmCtr, err := runContainerWithRetry(ctx, target.image, fpmOpts...)
 	testcontainers.CleanupContainer(t, fpmCtr)
 	if err != nil {
 		t.Fatalf("start php-fpm %s: %v\n%s", target.image, err, readContainerLogs(fpmCtr))
@@ -151,7 +151,7 @@ func startPHPFPMMatrixContainer(t *testing.T, ctx context.Context, target phpMat
 		testcontainers.WithLogger(tclog.TestLogger(t)),
 		withLoopbackPortBindings(phpMatrixPort),
 	}
-	nginxCtr, err := testcontainers.Run(ctx, phpFPMNginxImage, nginxOpts...)
+	nginxCtr, err := runContainerWithRetry(ctx, phpFPMNginxImage, nginxOpts...)
 	testcontainers.CleanupContainer(t, nginxCtr)
 	if err != nil {
 		t.Fatalf("start nginx for %s: %v\nnginx:\n%s\nphp-fpm:\n%s",

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -80,6 +81,151 @@ func matrixTargetTimeout(base, perUnit time.Duration, count int) time.Duration {
 		return base
 	}
 	return base + time.Duration(count-1)*perUnit
+}
+
+func isTransientDockerLayerError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "failed to extract layer") ||
+		strings.Contains(msg, "failed to get reader from content store")
+}
+
+func isTransientContainerStartError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isTransientDockerLayerError(err) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, direct := range []string{
+		"failed to fetch oauth token",
+		"failed to authorize",
+		"tls handshake timeout",
+		"net/http: request canceled while waiting for connection",
+	} {
+		if strings.Contains(msg, direct) {
+			return true
+		}
+	}
+	isPullContext := strings.Contains(msg, "pull") ||
+		strings.Contains(msg, "resolve reference") ||
+		strings.Contains(msg, "reaper: new reaper") ||
+		strings.Contains(msg, "auth.docker.io") ||
+		strings.Contains(msg, "registry-1.docker.io") ||
+		strings.Contains(msg, "ghcr.io")
+	if !isPullContext {
+		return false
+	}
+	for _, netErr := range []string{
+		"connection reset by peer",
+		"unexpected eof",
+		"eof",
+		"i/o timeout",
+		"temporary failure in name resolution",
+		"502 bad gateway",
+		"503 service unavailable",
+		"504 gateway timeout",
+		"429 too many requests",
+		"toomanyrequests",
+	} {
+		if strings.Contains(msg, netErr) {
+			return true
+		}
+	}
+	return false
+}
+
+func resetContainerRequestReaders() testcontainers.ContainerCustomizer {
+	return testcontainers.CustomizeRequestOption(func(req *testcontainers.GenericContainerRequest) error {
+		for i := range req.Files {
+			if seeker, ok := req.Files[i].Reader.(io.Seeker); ok {
+				if _, err := seeker.Seek(0, io.SeekStart); err != nil {
+					return err
+				}
+			}
+		}
+		if seeker, ok := req.ContextArchive.(io.Seeker); ok {
+			if _, err := seeker.Seek(0, io.SeekStart); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func runContainerWithRetry(
+	ctx context.Context,
+	image string,
+	opts ...testcontainers.ContainerCustomizer,
+) (*testcontainers.DockerContainer, error) {
+	const maxAttempts = 3
+	var (
+		ctr   *testcontainers.DockerContainer
+		err   error
+		force bool
+	)
+	for attempt := range maxAttempts {
+		runOpts := make([]testcontainers.ContainerCustomizer, 0, len(opts)+2)
+		runOpts = append(runOpts, opts...)
+		if attempt > 0 {
+			runOpts = append(runOpts, resetContainerRequestReaders())
+			if force {
+				runOpts = append(runOpts, testcontainers.WithAlwaysPull())
+			}
+		}
+		ctr, err = testcontainers.Run(ctx, image, runOpts...)
+		if err == nil {
+			return ctr, nil
+		}
+		if attempt+1 >= maxAttempts || ctx.Err() != nil || !isTransientContainerStartError(err) {
+			return ctr, err
+		}
+		force = isTransientDockerLayerError(err)
+		if ctr != nil {
+			_ = testcontainers.TerminateContainer(ctr)
+			ctr = nil
+		}
+		backoff := time.Duration(attempt+1) * 2 * time.Second
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, err
+		case <-timer.C:
+		}
+	}
+	return ctr, err
+}
+
+func pullImageWithRetry(
+	ctx context.Context,
+	provider *testcontainers.DockerProvider,
+	image string,
+	opts ...testcontainers.PullImageOption,
+) error {
+	const maxAttempts = 3
+	var err error
+	for attempt := range maxAttempts {
+		err = provider.PullImageWithOpts(ctx, image, opts...)
+		if err == nil {
+			return nil
+		}
+		if attempt+1 >= maxAttempts || ctx.Err() != nil || !isTransientContainerStartError(err) {
+			return err
+		}
+		backoff := time.Duration(attempt+1) * 2 * time.Second
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return err
+		case <-timer.C:
+		}
+	}
+	return err
 }
 
 func isFSErrorCode(err error, wantCode string) bool {

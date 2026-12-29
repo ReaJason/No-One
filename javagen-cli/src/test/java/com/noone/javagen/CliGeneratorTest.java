@@ -386,6 +386,63 @@ class CliGeneratorTest {
         assertEquals(52, ((helper[6] & 0xff) << 8) | (helper[7] & 0xff));
     }
 
+    @Test
+    void jettyRawWebSocketEmbedsDualBufferHelperAcrossTargetJdksAndModes() throws Exception {
+        System.setProperty("memshell.plugins.dir", "/nonexistent-noone-disabled");
+
+        CliRequest jdk6Req = baseRequest("jetty", "raw_websocket", "class");
+        jdk6Req.urlPattern = "/ws";
+        jdk6Req.targetJdk = 6;
+        CliResponse jdk6Resp = Main.generate(jdk6Req);
+        String jdk6Adapter = extractGuideClass(jdk6Resp.deployGuide, CONNECTOR_CLASS_LINE);
+        byte[] jdk6Injector = Base64.getDecoder().decode(jdk6Resp.artifacts.get(0).content);
+        byte[] jdk6Helper = extractEmbeddedHelper(jdk6Injector);
+        assertNotNull(jdk6Helper, "Jetty raw_websocket injector must embed its RawWsHelper");
+        assertEquals(jdk6Adapter + "$RawWsHelper", className(jdk6Helper));
+        assertTrue((((jdk6Helper[6] & 0xff) << 8) | (jdk6Helper[7] & 0xff)) <= 50,
+                "Jetty JDK 6 RawWsHelper bytecode major must be <= 50");
+        java.util.Set<String> jdk6Fields = classFieldNames(jdk6Helper);
+        assertTrue(jdk6Fields.contains("nativeReadBuffer"), "missing nativeReadBuffer: " + jdk6Fields);
+        assertTrue(jdk6Fields.contains("nativeWriteBuffer"), "missing nativeWriteBuffer: " + jdk6Fields);
+        assertFalse(jdk6Fields.contains("nativeBuffer"), "shared nativeBuffer must not remain: " + jdk6Fields);
+
+        CliRequest probeObfReq = baseRequest("jetty", "jakarta_raw_websocket", "class");
+        probeObfReq.urlPattern = "/ws";
+        probeObfReq.targetJdk = 17;
+        probeObfReq.obfuscation = new CliRequest.ObfuscationOptions();
+        probeObfReq.obfuscation.enabled = true;
+        probeObfReq.obfuscationScope = "MEMSHELL";
+        probeObfReq.probe = probeOptions(true, "ResponseHeader", "X-Jetty-Probe");
+        CliResponse probeObfResp = Main.generate(probeObfReq);
+        String probeAdapter = extractGuideClass(probeObfResp.deployGuide, CONNECTOR_CLASS_LINE);
+        String wrapperName = extractGuideClass(probeObfResp.deployGuide, INJECTOR_CLASS_LINE);
+        byte[] wrapper = Base64.getDecoder().decode(probeObfResp.artifacts.get(0).content);
+        byte[] innerInjector = findEmbeddedClass(wrapper, name -> name.equals(originalInjectorName(wrapperName)));
+        assertNotNull(innerInjector, "probe wrapper must embed regenerated Jetty injector");
+        byte[] helper = extractEmbeddedHelper(innerInjector);
+        assertNotNull(helper, "obfuscated Jetty injector must embed RawWsHelper");
+        assertEquals(probeAdapter + "$RawWsHelper", className(helper));
+        assertEquals(61, ((helper[6] & 0xff) << 8) | (helper[7] & 0xff));
+        java.util.Set<String> probeFields = classFieldNames(helper);
+        assertTrue(probeFields.contains("nativeReadBuffer"), "missing nativeReadBuffer: " + probeFields);
+        assertTrue(probeFields.contains("nativeWriteBuffer"), "missing nativeWriteBuffer: " + probeFields);
+    }
+
+    private static java.util.Set<String> classFieldNames(byte[] classBytes) {
+        java.util.Set<String> fields = new java.util.LinkedHashSet<>();
+        new org.objectweb.asm.ClassReader(classBytes).accept(
+                new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                    @Override
+                    public org.objectweb.asm.FieldVisitor visitField(int access, String name, String descriptor,
+                                                                     String signature, Object value) {
+                        fields.add(name);
+                        return null;
+                    }
+                },
+                org.objectweb.asm.ClassReader.SKIP_CODE | org.objectweb.asm.ClassReader.SKIP_DEBUG);
+        return fields;
+    }
+
     private static byte[] extractEmbeddedHelper(byte[] injector) {
         return findEmbeddedClass(injector, name -> name.endsWith("$RawWsHelper"));
     }

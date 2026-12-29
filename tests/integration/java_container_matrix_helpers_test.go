@@ -625,7 +625,7 @@ func startJavaMatrixContainer(
 	}
 	opts = append(opts, spec.extraOpts...)
 
-	ctr, err := testcontainers.Run(ctx, target.image, opts...)
+	ctr, err := runContainerWithRetry(ctx, target.image, opts...)
 	testcontainers.CleanupContainer(t, ctr)
 	if err != nil {
 		t.Fatalf("start %s: %v\n%s", target.image, err, readContainerLogs(ctr))
@@ -1165,6 +1165,31 @@ func TestJavaMatrixTargetGroupingAndIsolation(t *testing.T) {
 	if got := javaMatrixTargetTimeout(4); got != javaMatrixTargetBaseTimeout+3*javaMatrixPerComponentBuffer {
 		t.Fatalf("javaMatrixTargetTimeout(4) = %v, want %v", got, javaMatrixTargetBaseTimeout+3*javaMatrixPerComponentBuffer)
 	}
+
+	t.Run("transient_container_start_error_classification", func(t *testing.T) {
+		transientCases := []string{
+			`generic container: create container: reaper: new reaper: run container: Error response from daemon: failed to resolve reference "docker.io/testcontainers/ryuk:0.14.0": failed to authorize: failed to fetch oauth token: Post "https://auth.docker.io/token": read tcp 10.1.0.122:32918->172.64.144.78:443: read: connection reset by peer`,
+			`Error response from daemon: failed to extract layer sha256:abc: failed to get reader from content store`,
+			`pull image tomcat:9-jre9: Get "https://registry-1.docker.io/v2/": net/http: TLS handshake timeout`,
+			`failed to pull image eclipse-temurin:17: received unexpected HTTP status: 503 Service Unavailable`,
+		}
+		for _, msg := range transientCases {
+			if !isTransientContainerStartError(errors.New(msg)) {
+				t.Errorf("expected transient error classification for %q", msg)
+			}
+		}
+		nonTransientCases := []string{
+			`container exited with code 1`,
+			`wait until ready: HTTP GET /noone-business.jsp timed out after 240s`,
+			`Error response from daemon: manifest unknown`,
+			`connection refused`,
+		}
+		for _, msg := range nonTransientCases {
+			if isTransientContainerStartError(errors.New(msg)) {
+				t.Errorf("expected non-transient error classification for %q", msg)
+			}
+		}
+	})
 
 	fullPluginTargets := make(map[string]map[string]string)
 	for _, target := range tomcatTargets {

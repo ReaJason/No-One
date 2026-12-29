@@ -543,7 +543,7 @@ public class StagedBridge {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stderr bytes.Buffer
+	var stderr lockedBuffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start JspHarness: %v", err)
@@ -924,7 +924,7 @@ public interface JspPage {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stderr bytes.Buffer
+	var stderr lockedBuffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start StateHarness: %v", err)
@@ -1818,7 +1818,7 @@ public final class JspHttpDuplexHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stderr bytes.Buffer
+	var stderr lockedBuffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -1844,6 +1844,7 @@ public final class JspHttpDuplexHarness {
 	var invalidBody atomic.Bool
 	var invalidSSE atomic.Bool
 	var invalidACK atomic.Bool
+	var closing atomic.Bool
 	var sseValidated atomic.Bool
 	var sseEvents atomic.Int32
 	var observedCaps *handshake.EndpointCapabilities
@@ -1998,7 +1999,8 @@ public final class JspHttpDuplexHarness {
 		response := recorder.Result()
 		responseBody, err := io.ReadAll(response.Body)
 		response.Body.Close()
-		if err != nil || response.StatusCode != http.StatusOK || len(responseBody) != 0 {
+		clientAbortedDuringClose := closing.Load() && request.Context().Err() != nil && response.StatusCode == http.StatusBadGateway
+		if !clientAbortedDuringClose && (err != nil || response.StatusCode != http.StatusOK || len(responseBody) != 0) {
 			invalidACK.Store(true)
 		}
 		for name, values := range response.Header {
@@ -2090,9 +2092,15 @@ public final class JspHttpDuplexHarness {
 	if err := stream.Close(); err != nil {
 		t.Fatal(err)
 	}
-	manager.Close()
 	if !duplexDown.Load() || !duplexUp.Load() || !sseValidated.Load() || sseEvents.Load() == 0 || requests.Load() < 3 || invalidHeaders.Load() || invalidBody.Load() || invalidSSE.Load() || invalidACK.Load() {
-		t.Fatalf("wire assertions: requests=%d down=%t up=%t events=%d validated=%t headers=%t body=%t sse=%t ack=%t stderr=%s",
+		t.Fatalf("wire assertions before close: requests=%d down=%t up=%t events=%d validated=%t headers=%t body=%t sse=%t ack=%t stderr=%s",
+			requests.Load(), duplexDown.Load(), duplexUp.Load(), sseEvents.Load(), sseValidated.Load(), invalidHeaders.Load(), invalidBody.Load(), invalidSSE.Load(), invalidACK.Load(), stderr.String())
+	}
+	closing.Store(true)
+	manager.Close()
+	observed.Close()
+	if invalidHeaders.Load() || invalidBody.Load() || invalidSSE.Load() || invalidACK.Load() {
+		t.Fatalf("wire assertions after close: requests=%d down=%t up=%t events=%d validated=%t headers=%t body=%t sse=%t ack=%t stderr=%s",
 			requests.Load(), duplexDown.Load(), duplexUp.Load(), sseEvents.Load(), sseValidated.Load(), invalidHeaders.Load(), invalidBody.Load(), invalidSSE.Load(), invalidACK.Load(), stderr.String())
 	}
 }
@@ -2205,7 +2213,7 @@ await app.WaitForShutdownAsync();
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stderr bytes.Buffer
+	var stderr lockedBuffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start dotnet Kestrel harness: %v", err)

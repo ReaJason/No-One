@@ -419,7 +419,7 @@ func startNginxProxySuite(t *testing.T, ctx context.Context) *nginxProxySuite {
 		var wg sync.WaitGroup
 		for i, task := range tasks {
 			wg.Go(func() {
-				ctr, runErr := testcontainers.Run(ctx, task.image, task.opts...)
+				ctr, runErr := runContainerWithRetry(ctx, task.image, task.opts...)
 				results[i] = startedContainer{name: task.name, ctr: ctr, err: runErr}
 			})
 		}
@@ -566,7 +566,7 @@ func startNginxProxySuite(t *testing.T, ctx context.Context) *nginxProxySuite {
 		testcontainers.WithLogger(tclog.TestLogger(t)),
 		withLoopbackPortBindings(exposed...),
 	}
-	nginx, err := testcontainers.Run(ctx, nginxProxyImage, nginxOpts...)
+	nginx, err := runContainerWithRetry(ctx, nginxProxyImage, nginxOpts...)
 	testcontainers.CleanupContainer(t, nginx)
 	if err != nil {
 		t.Fatalf("start nginx: %v\nnginx:\n%s\nnginx-l2-a:\n%s\nnginx-l2-b:\n%s\nnode-a:\n%s\nnode-b:\n%s\nphp-a:\n%s\nphp-b:\n%s",

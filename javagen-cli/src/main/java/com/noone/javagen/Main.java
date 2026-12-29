@@ -362,10 +362,15 @@ public class Main {
             toolConfig.setFallbackBody(valueOrDefault(responseSpec.fallbackBody, "{\"status\":\"ok\"}"));
         }
         MemShellResult result = generateConnector(config, injectorConfig, toolConfig);
-        if ("websphere".equals(server.toLowerCase(Locale.ROOT))
+        String serverLower = server.toLowerCase(Locale.ROOT);
+        boolean isRawWebSocket = ShellType.RAW_WEBSOCKET.equals(componentType)
+                || ShellType.JAKARTA_RAW_WEBSOCKET.equals(componentType);
+        if ("websphere".equals(serverLower)
                 && req.serverVersion != null && req.serverVersion.toLowerCase(Locale.ROOT).contains("liberty")
-                && (ShellType.RAW_WEBSOCKET.equals(componentType) || ShellType.JAKARTA_RAW_WEBSOCKET.equals(componentType))) {
-            applyLibertyRawWsHelper(result);
+                && isRawWebSocket) {
+            applyCustomRawWsHelper(result, LibertyRawWsHelper.class);
+        } else if ("jetty".equals(serverLower) && isRawWebSocket) {
+            applyCustomRawWsHelper(result, JettyRawWsHelper.class);
         }
 
         CliResponse resp = new CliResponse();
@@ -383,7 +388,7 @@ public class Main {
         return resp;
     }
 
-    private static void applyLibertyRawWsHelper(MemShellResult result) throws Exception {
+    private static void applyCustomRawWsHelper(MemShellResult result, Class<?> helperTemplateClass) throws Exception {
         ShellConfig shellConfig = result.getShellConfig();
         InjectorConfig injectorConfig = result.getInjectorConfig();
         ProbeConfig probeConfig = shellConfig.getProbe();
@@ -397,7 +402,7 @@ public class Main {
             injectorClassName = injectorClassName.substring(0, injectorClassName.length() - wrapperSuffix.length());
         }
         String helperClassName = result.getShellClassName() + "$RawWsHelper";
-        byte[] helperBytes = LibertyRawWsHelperGenerator.getBytes(helperClassName, shellConfig);
+        byte[] helperBytes = LibertyRawWsHelperGenerator.getBytes(helperTemplateClass, helperClassName, shellConfig);
         boolean obfuscationEnabled = shellConfig.isObfuscationEnabled();
         ObfuscationScope scope = shellConfig.getObfuscationScope();
         if (obfuscationEnabled && scope.includesMemshell() && scope.includesHelperAndWrapper()) {

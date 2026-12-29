@@ -107,7 +107,7 @@ func startDatabaseLabStack(t *testing.T, ctx context.Context) *dbLabStack {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		pgCtr, pgErr = testcontainers.Run(ctx, dbLabPGImage,
+		pgCtr, pgErr = runContainerWithRetry(ctx, dbLabPGImage,
 			testcontainers.WithLogger(logger),
 			tcnetwork.WithNetwork([]string{dbLabPGHost}, netw),
 			testcontainers.WithEnv(map[string]string{
@@ -137,7 +137,7 @@ func startDatabaseLabStack(t *testing.T, ctx context.Context) *dbLabStack {
 	}()
 	go func() {
 		defer wg.Done()
-		mysqlCtr, mysqlErr = testcontainers.Run(ctx, dbLabMySQLImage,
+		mysqlCtr, mysqlErr = runContainerWithRetry(ctx, dbLabMySQLImage,
 			testcontainers.WithLogger(logger),
 			tcnetwork.WithNetwork([]string{dbLabMySQLHost}, netw),
 			testcontainers.WithEnv(map[string]string{
@@ -374,7 +374,7 @@ func startTomcatDBContainer(t *testing.T, ctx context.Context, image string, net
 <web-app xmlns="http://xmlns.jcp.org/xml/javaee" version="3.1"></web-app>
 `
 	}
-	ctr, err := testcontainers.Run(ctx, image,
+	ctr, err := runContainerWithRetry(ctx, image,
 		testcontainers.WithLogger(tclog.TestLogger(t)),
 		tcnetwork.WithNetwork(nil, netw),
 		testcontainers.WithExposedPorts("8080/tcp"),
@@ -472,7 +472,7 @@ func startNodeDBLabContainer(
 	if len(extraEnv) > 0 {
 		opts = append(opts, testcontainers.WithEnv(extraEnv))
 	}
-	ctr, err := testcontainers.Run(ctx, dbLabNodeImage, opts...)
+	ctr, err := runContainerWithRetry(ctx, dbLabNodeImage, opts...)
 	testcontainers.CleanupContainer(t, ctr)
 	if err != nil {
 		t.Fatalf("start node container (%s): %v\n%s", dbLabNodeImage, err, readContainerLogs(ctr))

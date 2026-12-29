@@ -120,7 +120,7 @@ func startNextJSRSCContainer(t *testing.T, ctx context.Context) *nodeMatrixConta
 		withLoopbackPortBindings(nextJSRSCPort),
 	}
 
-	ctr, err := testcontainers.Run(ctx, nextJSRSCImage, opts...)
+	ctr, err := runContainerWithRetry(ctx, nextJSRSCImage, opts...)
 	testcontainers.CleanupContainer(t, ctr)
 	if err != nil {
 		t.Fatalf("start %s: %v\n%s", nextJSRSCImage, err, readContainerLogs(ctr))

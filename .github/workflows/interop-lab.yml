@@ -16,6 +16,7 @@ on:
       - 'e2e/**'
       - 'go.mod'
       - 'go.sum'
+      - '.github/actions/**'
       - '.github/workflows/interop-lab.yml'
   pull_request:
   schedule:
@@ -195,8 +196,7 @@ jobs:
 
       - name: Install Mono runtime, Maven, and PHP CLI (for .NET Framework 3.5 & PHP interop)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          ./scripts/ci-apt-install.sh packages \
             mono-devel \
             maven \
             php-cli \
@@ -342,9 +342,7 @@ jobs:
           node-version: 22
 
       - name: Install Mono and PHP CLI (for multi-runtime plugin integration tests)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mono-devel php-cli
+        run: ./scripts/ci-apt-install.sh packages mono-devel php-cli
 
       - name: Download staged javagen bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

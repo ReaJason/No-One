@@ -49,7 +49,7 @@ const (
 	extendedMatrixGatewayPort      = "8080/tcp"
 	extendedMatrixConcurrencyEnv   = "NOONE_EXTENDED_MATRIX_CONCURRENCY"
 	extendedMatrixFilterEnv        = "NOONE_EXTENDED_MATRIX_FILTER"
-	extendedMatrixMavenCacheVolume = "noone-extended-matrix-m2"
+	extendedMatrixMavenCacheVolume = "noone-extended-matrix-m2-repo"
 	extendedMatrixArtifactVolume   = "noone-extended-matrix-artifacts"
 	extendedMatrixGateValue        = "extended-matrix-gate"
 	extendedMatrixRouteHeader      = "X-Matrix-Route"
@@ -1036,7 +1036,7 @@ func startExtendedMatrixContainer(
 			"JAVA_TOOL_OPTIONS": "--add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.math=ALL-UNNAMED",
 		}))
 	}
-	runtimeCtr, err := testcontainers.Run(ctx, image, opts...)
+	runtimeCtr, err := runContainerWithRetry(ctx, image, opts...)
 	testcontainers.CleanupContainer(t, runtimeCtr)
 	if err != nil {
 		return nil, fmt.Errorf("start %s %s JDK %d: %w\n%s",
@@ -1202,7 +1202,7 @@ func buildExtendedMatrixArtifact(
 	spec extendedMatrixBuildSpec,
 ) error {
 	t.Helper()
-	builder, err := testcontainers.Run(ctx, spec.mavenImage,
+	builder, err := runContainerWithRetry(ctx, spec.mavenImage,
 		testcontainers.WithLogger(tclog.TestLogger(t)),
 		testcontainers.WithImagePlatform("linux/amd64"),
 		testcontainers.WithLabels(map[string]string{"org.noone.test.scope": "java-extended-matrix-builder"}),
@@ -1214,7 +1214,7 @@ func buildExtendedMatrixArtifact(
 		),
 		testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
 			hc.Mounts = append(hc.Mounts,
-				mount.Mount{Type: mount.TypeVolume, Source: extendedMatrixMavenCacheVolume, Target: "/root/.m2"},
+				mount.Mount{Type: mount.TypeVolume, Source: extendedMatrixMavenCacheVolume, Target: "/root/.m2/repository"},
 				mount.Mount{Type: mount.TypeVolume, Source: extendedMatrixArtifactVolume, Target: "/opt/matrix/out"},
 			)
 		}),

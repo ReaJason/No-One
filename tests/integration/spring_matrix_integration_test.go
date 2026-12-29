@@ -45,7 +45,7 @@ const (
 	springMatrixFilterEnv          = "NOONE_SPRING_MATRIX_FILTER"
 	springMatrixMavenRepoEnv       = "NOONE_SPRING_MATRIX_MAVEN_REPO"
 	springMatrixDefaultMavenRepo   = "https://maven.aliyun.com/repository/central"
-	springMatrixMavenCacheVolume   = "noone-spring-matrix-m2"
+	springMatrixMavenCacheVolume   = "noone-spring-matrix-m2-repo"
 	springMatrixArtifactVolume     = "noone-spring-matrix-artifacts"
 	springMatrixSelectionHelperEnv = "NOONE_SPRING_MATRIX_SELECTION_HELPER"
 	springMatrixSelectionSuiteEnv  = "NOONE_SPRING_MATRIX_SELECTION_SUITE"
@@ -871,7 +871,7 @@ mv -f "$TMP" "$OUT"
 
 func buildSpringMatrixArtifact(t *testing.T, ctx context.Context, target springMatrixTarget, spec springMatrixBuildSpec) error {
 	t.Helper()
-	builder, err := testcontainers.Run(ctx, spec.mavenImage,
+	builder, err := runContainerWithRetry(ctx, spec.mavenImage,
 		testcontainers.WithLogger(tclog.TestLogger(t)),
 		testcontainers.WithImagePlatform("linux/amd64"),
 		testcontainers.WithLabels(map[string]string{"org.noone.test.scope": "spring-matrix-builder"}),
@@ -894,7 +894,7 @@ func buildSpringMatrixArtifact(t *testing.T, ctx context.Context, target springM
 		),
 		testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
 			hc.Mounts = append(hc.Mounts,
-				mount.Mount{Type: mount.TypeVolume, Source: springMatrixMavenCacheVolume, Target: "/root/.m2"},
+				mount.Mount{Type: mount.TypeVolume, Source: springMatrixMavenCacheVolume, Target: "/root/.m2/repository"},
 				mount.Mount{Type: mount.TypeVolume, Source: springMatrixArtifactVolume, Target: "/opt/noone-spring/out"},
 			)
 		}),
@@ -954,7 +954,7 @@ func startSpringMatrixContainer(t *testing.T, ctx context.Context, target spring
 		}),
 		withLoopbackPortBindings(springMatrixPort),
 	}
-	ctr, err := testcontainers.Run(ctx, target.image, opts...)
+	ctr, err := runContainerWithRetry(ctx, target.image, opts...)
 	testcontainers.CleanupContainer(t, ctr)
 	if err != nil {
 		return nil, fmt.Errorf("start Spring %s: %w\n%s", target.frameworkVersion, err, readContainerLogs(ctr))
@@ -1029,7 +1029,7 @@ func ensureSpringMatrixBaseImage(ctx context.Context, image string) error {
 		state.done = true
 		return nil
 	}
-	if err := provider.PullImageWithOpts(ctx, image, testcontainers.PullDockerImageWithPlatform(specs.Platform{
+	if err := pullImageWithRetry(ctx, provider, image, testcontainers.PullDockerImageWithPlatform(specs.Platform{
 		OS:           "linux",
 		Architecture: "amd64",
 	})); err != nil {

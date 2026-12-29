@@ -290,9 +290,7 @@ jobs:
 
       - name: Install Mono and PHP CLI for inline verification
         if: steps.ci_gate.outputs.inline_mode == 'full' || steps.ci_gate.outputs.inline_mode == 'interop'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mono-devel php-cli
+        run: ./scripts/ci-apt-install.sh packages mono-devel php-cli
 
       - name: Golangci-lint
         if: steps.ci_gate.outputs.inline_mode == 'full'

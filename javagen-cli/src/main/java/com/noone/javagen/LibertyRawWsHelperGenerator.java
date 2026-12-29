@@ -18,16 +18,20 @@ final class LibertyRawWsHelperGenerator {
     }
 
     static byte[] getBytes(String helperClassName, ShellConfig shellConfig) throws Exception {
+        return getBytes(LibertyRawWsHelper.class, helperClassName, shellConfig);
+    }
+
+    static byte[] getBytes(Class<?> helperTemplateClass, String helperClassName, ShellConfig shellConfig) throws Exception {
         byte[] template;
         try (DynamicType.Unloaded<?> unloaded = new ByteBuddy()
-                .redefine(LibertyRawWsHelper.class)
+                .redefine(helperTemplateClass)
                 .name(helperClassName)
                 .visit(new TargetJreVersionVisitorWrapper(shellConfig.getTargetJreVersion()))
                 .make()) {
             template = unloaded.getBytes();
         }
         Map<String, String> strings = new HashMap<>();
-        String sourceName = LibertyRawWsHelper.class.getName();
+        String sourceName = helperTemplateClass.getName();
         strings.put(sourceName, helperClassName);
         strings.put(sourceName.replace('.', '/'), helperClassName.replace('.', '/'));
         ClassReader reader = new ClassReader(template);

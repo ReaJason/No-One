@@ -547,6 +547,31 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(interop_out["run_lab_e2e"], "true")
         self.assertEqual(json.loads(interop_out["lab_e2e_projects"]), ["chromium"])
 
+    def test_ci_apt_install_script_triggers_all_linux_apt_and_playwright_jobs(self):
+        script_path = "scripts/ci-apt-install.sh"
+        test_out = run_classifier(
+            ["--workflow", "test", "--event-name", "pull_request"],
+            [script_path],
+        )
+        self.assertEqual(test_out["desktop_cross_os"], "true")
+        self.assertEqual(test_out["xorg_screenshot"], "true")
+        self.assertEqual(
+            json.loads(test_out["e2e_headless_matrix"]),
+            [
+                {"project": "chromium", "shard": 1, "shard_total": 1},
+                {"project": "webkit", "shard": 1, "shard_total": 2},
+                {"project": "webkit", "shard": 2, "shard_total": 2},
+            ],
+        )
+
+        interop_out = run_classifier(
+            ["--workflow", "interop-lab", "--event-name", "pull_request"],
+            [script_path],
+        )
+        self.assertEqual(interop_out["run_interop"], "true")
+        self.assertEqual(interop_out["run_lab_integration"], "true")
+        self.assertEqual(interop_out["run_lab_e2e"], "true")
+
     def test_javagen_ui_spec_triggers_javagen_and_skips_interop_lab(self):
         test_out = run_classifier(
             ["--workflow", "test", "--event-name", "pull_request"],

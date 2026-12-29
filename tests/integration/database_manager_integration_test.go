@@ -513,7 +513,7 @@ func runDatabaseLabPHPSuite(t *testing.T, ctx context.Context, stack *dbLabStack
 		t.Fatalf("GenerateScriptWithRequest(php): %v", err)
 	}
 
-	phpCtr, err := testcontainers.Run(ctx, dbLabPHPImage,
+	phpCtr, err := runContainerWithRetry(ctx, dbLabPHPImage,
 		testcontainers.WithLogger(tclog.TestLogger(t)),
 		tcnetwork.WithNetwork(nil, stack.netw),
 		testcontainers.WithExposedPorts("80/tcp"),
@@ -731,7 +731,7 @@ func runDatabaseLabDotNetSuite(t *testing.T, ctx context.Context, stack *dbLabSt
 		Labels: map[string]string{"org.noone.test.scope": "database-integration"},
 	}
 
-	ctr, err := testcontainers.Run(ctx, "",
+	ctr, err := runContainerWithRetry(ctx, "",
 		testcontainers.WithLogger(tclog.TestLogger(t)),
 		testcontainers.CustomizeRequest(testcontainers.GenericContainerRequest{ContainerRequest: req}),
 		withLoopbackPortBindings(dotnetMatrixPort),

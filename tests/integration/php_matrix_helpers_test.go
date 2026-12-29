@@ -365,36 +365,12 @@ func runPHPContainerWithLayerRetry(
 	opts []testcontainers.ContainerCustomizer,
 ) *testcontainers.DockerContainer {
 	t.Helper()
-	var ctr *testcontainers.DockerContainer
-	var err error
-	for attempt := range 2 {
-		runOpts := opts
-		if attempt > 0 {
-			runOpts = append(append([]testcontainers.ContainerCustomizer(nil), opts...), testcontainers.WithAlwaysPull())
-		}
-		ctr, err = testcontainers.Run(ctx, image, runOpts...)
-		if err == nil {
-			testcontainers.CleanupContainer(t, ctr)
-			return ctr
-		}
-		testcontainers.CleanupContainer(t, ctr)
-		if !isTransientDockerLayerError(err) || attempt == 1 || ctx.Err() != nil {
-			break
-		}
-		t.Logf("transient Docker layer error starting %s (attempt %d): %v; retrying with fresh pull", image, attempt+1, err)
-		time.Sleep(2 * time.Second)
+	ctr, err := runContainerWithRetry(ctx, image, opts...)
+	testcontainers.CleanupContainer(t, ctr)
+	if err != nil {
+		t.Fatalf("start %s: %v\n%s", image, err, readContainerLogs(ctr))
 	}
-	t.Fatalf("start %s: %v\n%s", image, err, readContainerLogs(ctr))
-	return nil
-}
-
-func isTransientDockerLayerError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "failed to extract layer") ||
-		strings.Contains(msg, "failed to get reader from content store")
+	return ctr
 }
 
 func generatePHPMatrixScript(

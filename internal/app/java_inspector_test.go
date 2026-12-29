@@ -368,8 +368,8 @@ public class RealInspectorServer extends ClassLoader {
 		cancel()
 		t.Fatal(err)
 	}
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
+	stderrBuf := &lockedLogBuffer{}
+	cmd.Stderr = stderrBuf
 	if err := cmd.Start(); err != nil {
 		cancel()
 		t.Fatal(err)

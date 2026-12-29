@@ -1401,7 +1401,11 @@ func (t *httpDuplexTransport) sendCloseMarker() {
 	copy(marker[:duplexChannelTokenSize], t.channelToken[:])
 	binary.BigEndian.PutUint64(marker[duplexChannelTokenSize:duplexUplinkHeaderSize], duplexCloseBatchSeq)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	closeTimeout := time.Second
+	if t.upTimeout > 0 && t.upTimeout < closeTimeout {
+		closeTimeout = t.upTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 	defer cancel()
 	req, err := newProfileHTTPRequestWithCookies(ctx, t.pickEndpoint(ctx), t.profile, t.customHeaders, t.customQuery, t.stickyCookies(), marker[:], time.Now())
 	if err != nil {
@@ -1420,7 +1424,7 @@ func (t *httpDuplexTransport) Close() error {
 		if t.upCancel != nil {
 			t.upCancel()
 		}
-		go t.sendCloseMarker()
+		t.wg.Go(t.sendCloseMarker)
 		t.respMu.Lock()
 		downCancel := t.downCancel
 		resp := t.resp

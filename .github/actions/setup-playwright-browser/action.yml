@@ -21,14 +21,14 @@ runs:
       shell: bash
       env:
         BROWSER: ${{ inputs.browser }}
-      run: pnpm --dir e2e exec playwright install-deps "$BROWSER"
+      run: '"$GITHUB_WORKSPACE/scripts/ci-apt-install.sh" command 300 pnpm --dir e2e exec playwright install-deps "$BROWSER"'
 
     - name: Install Playwright browser and OS dependencies on Linux cache miss (${{ inputs.browser }})
       if: runner.os == 'Linux' && steps.playwright-cache.outputs.cache-hit != 'true'
       shell: bash
       env:
         BROWSER: ${{ inputs.browser }}
-      run: pnpm --dir e2e exec playwright install --with-deps "$BROWSER"
+      run: '"$GITHUB_WORKSPACE/scripts/ci-apt-install.sh" command 420 pnpm --dir e2e exec playwright install --with-deps "$BROWSER"'
 
     - name: Install Playwright browser on macOS cache miss (${{ inputs.browser }})
       if: runner.os == 'macOS' && steps.playwright-cache.outputs.cache-hit != 'true'

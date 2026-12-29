@@ -2,7 +2,6 @@ package scriptgen
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -603,7 +602,7 @@ public sealed class MonoAshxRouterHost
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stderr bytes.Buffer
+	var stderr lockedBuffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start mono iis-ashx router: %v", err)

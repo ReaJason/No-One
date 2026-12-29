@@ -26,6 +26,23 @@ import (
 	"noone/internal/store"
 )
 
+type lockedStderrBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedStderrBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedStderrBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 func setupM4CompiledLayerOverrides(t *testing.T, jdk8Home string) map[string][]byte {
 	t.Helper()
 	if jdk8Home == "" {
@@ -924,8 +941,8 @@ public class SecretsTestServer extends ClassLoader {
 		cancel()
 		t.Fatal(err)
 	}
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
+	stderrBuf := &lockedStderrBuffer{}
+	cmd.Stderr = stderrBuf
 	if err := cmd.Start(); err != nil {
 		cancel()
 		t.Fatal(err)
