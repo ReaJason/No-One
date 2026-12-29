@@ -1109,3 +1109,173 @@ func TestArchiveExtractionEnforcesSizeAndEntryCaps(t *testing.T) {
 		t.Fatalf("expected extractZipWithLimits to reject archive exceeding entry cap")
 	}
 }
+
+func TestSanitizeHTTPURL(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "https url", raw: "https://github.com/ReaJason/No-One/releases/tag/v1.0.0", want: "https://github.com/ReaJason/No-One/releases/tag/v1.0.0"},
+		{name: "http url with whitespace", raw: "  http://127.0.0.1:8080/releases/v1.0.0  ", want: "http://127.0.0.1:8080/releases/v1.0.0"},
+		{name: "uppercase scheme", raw: "HTTPS://example.com/release", want: "HTTPS://example.com/release"},
+		{name: "ipv6 host", raw: "http://[::1]:8080/release", want: "http://[::1]:8080/release"},
+		{name: "file scheme", raw: "file:///tmp/inert-release-marker", want: ""},
+		{name: "javascript scheme", raw: "javascript:alert(1)", want: ""},
+		{name: "custom scheme", raw: "noone-custom://open/release", want: ""},
+		{name: "data scheme", raw: "data:text/html,<script>alert(1)</script>", want: ""},
+		{name: "scheme relative", raw: "//example.com/release", want: ""},
+		{name: "empty host", raw: "https:///path-only", want: ""},
+		{name: "port without host", raw: "https://:443/path", want: ""},
+		{name: "empty string", raw: "   ", want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sanitizeHTTPURL(tc.raw); got != tc.want {
+				t.Fatalf("sanitizeHTTPURL(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckRejectsNonHTTPReleaseAndNoteURLs(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+
+	ver := "2027.2.0"
+	asset := "noone-" + ver + "-linux-amd64.tar.gz"
+	sumBytes := sha256.Sum256([]byte("payload"))
+	sums := hex.EncodeToString(sumBytes[:]) + "  " + asset + "\n"
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, SignedSumsMessage(ver, sums)))
+
+	cases := []struct {
+		name           string
+		manifestURL    string
+		relMetaHTMLURL string
+		noteURL        string
+		wantReleaseURL string
+		wantNoteURL    string
+	}{
+		{
+			name:           "file scheme in manifest and notes stripped",
+			manifestURL:    "file:///tmp/inert-release-marker",
+			relMetaHTMLURL: "file:///etc/passwd",
+			noteURL:        "file:///tmp/note-marker",
+			wantReleaseURL: "",
+			wantNoteURL:    "",
+		},
+		{
+			name:           "javascript scheme stripped",
+			manifestURL:    "javascript:alert(1)",
+			relMetaHTMLURL: "",
+			noteURL:        "javascript:void(0)",
+			wantReleaseURL: "",
+			wantNoteURL:    "",
+		},
+		{
+			name:           "custom scheme stripped",
+			manifestURL:    "custom-app://open?x=1",
+			relMetaHTMLURL: "smb://attacker/share",
+			noteURL:        "vscode://file/tmp/a",
+			wantReleaseURL: "",
+			wantNoteURL:    "",
+		},
+		{
+			name:           "valid https manifest url preserved even when relMeta html_url is invalid",
+			manifestURL:    "https://github.com/ReaJason/No-One/releases/tag/v" + ver,
+			relMetaHTMLURL: "file:///tmp/override-attempt",
+			noteURL:        "https://github.com/ReaJason/No-One/releases/tag/v" + ver,
+			wantReleaseURL: "https://github.com/ReaJason/No-One/releases/tag/v" + ver,
+			wantNoteURL:    "https://github.com/ReaJason/No-One/releases/tag/v" + ver,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/channels/stable.json":
+					_ = json.NewEncoder(w).Encode(ChannelManifest{
+						Channel: ChannelStable,
+						Version: ver,
+						Tag:     "v" + ver,
+						URL:     tc.manifestURL,
+					})
+				case "/channels/notes-stable.json":
+					_ = json.NewEncoder(w).Encode(ChannelNotesFeed{
+						Channel: ChannelStable,
+						Releases: []ReleaseNoteEntry{
+							{
+								Version: ver,
+								Tag:     "v" + ver,
+								URL:     tc.noteURL,
+								Notes:   "### Fixes\n- Validate release URL schemes.",
+							},
+						},
+					})
+				case "/releases/v" + ver + ".json":
+					_ = json.NewEncoder(w).Encode(githubRelease{
+						TagName: "v" + ver,
+						Body:    "### Fixes\n- Validate release URL schemes.",
+						HTMLURL: tc.relMetaHTMLURL,
+					})
+				case "/download/v" + ver + "/SHA256SUMS.txt":
+					_, _ = w.Write([]byte(sums))
+				case "/download/v" + ver + "/SHA256SUMS.txt.sig":
+					_, _ = w.Write([]byte(sig + "\n"))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			res, err := Check(context.Background(), CheckOptions{
+				CurrentVersion: "2026.12.0",
+				Channel:        ChannelStable,
+				FeedOverride:   srv.URL,
+				PublicKey:      pubB64,
+				Target: InstallTarget{
+					OS:         "linux",
+					Arch:       "amd64",
+					Surface:    SurfaceStandalone,
+					BundledJRE: true,
+				},
+			})
+			if err != nil {
+				t.Fatalf("Check failed: %v", err)
+			}
+			if !res.Signed || !res.SignatureChecked || res.AssetName != asset || res.AssetSHA256 == "" {
+				t.Fatalf("expected signed asset metadata to remain intact, got %+v", res)
+			}
+			if res.ReleaseURL != tc.wantReleaseURL {
+				t.Fatalf("ReleaseURL = %q, want %q", res.ReleaseURL, tc.wantReleaseURL)
+			}
+			if len(res.ChangelogEntries) != 1 || res.ChangelogEntries[0].URL != tc.wantNoteURL {
+				t.Fatalf("ChangelogEntries = %+v, want single entry with URL %q", res.ChangelogEntries, tc.wantNoteURL)
+			}
+		})
+	}
+}
+
+func TestReleaseEntriesFromGitHubListSanitizesHTMLURL(t *testing.T) {
+	entries := releaseEntriesFromGitHubList([]githubRelease{
+		{TagName: "v2027.1.0", HTMLURL: "https://github.com/ReaJason/No-One/releases/tag/v2027.1.0", Body: "ok"},
+		{TagName: "v2027.1.1", HTMLURL: "file:///tmp/evil", Body: "bad file"},
+		{TagName: "v2027.1.2", HTMLURL: "javascript:alert(1)", Body: "bad js"},
+		{TagName: "v2027.1.3", HTMLURL: "custom://open", Body: "bad custom"},
+	})
+	if len(entries) != 4 {
+		t.Fatalf("expected 4 entries, got %d", len(entries))
+	}
+	if entries[0].URL != "https://github.com/ReaJason/No-One/releases/tag/v2027.1.0" {
+		t.Fatalf("entries[0].URL = %q, want valid https URL", entries[0].URL)
+	}
+	for i := 1; i < len(entries); i++ {
+		if entries[i].URL != "" {
+			t.Fatalf("entries[%d].URL = %q, want empty string", i, entries[i].URL)
+		}
+	}
+}
