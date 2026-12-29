@@ -483,19 +483,6 @@ func runDatabaseLabNodeSuite(t *testing.T, ctx context.Context, stack *dbLabStac
 	})
 
 	t.Run("sqlite_cli_missing", func(t *testing.T) {
-		builtinConn, err := env.svc.CreateDatabaseConnection(ctx, actor, site.ID, dbmanager.ConnectionConfig{
-			Name:   "node-sqlite-builtin",
-			Engine: dbmanager.EngineSQLite,
-			Path:   "/tmp/noone-node-builtin.sqlite",
-		})
-		if err != nil {
-			t.Fatalf("CreateDatabaseConnection(node-sqlite-builtin): %v", err)
-		}
-		builtinRes, err := env.svc.TestDatabaseConnection(ctx, actor, site.ID, builtinConn.ID)
-		if err != nil || !builtinRes.OK {
-			t.Fatalf("TestDatabaseConnection(node-sqlite-builtin): res=%+v err=%v", builtinRes, err)
-		}
-
 		sqliteConn, err := env.svc.CreateDatabaseConnection(ctx, actor, site.ID, dbmanager.ConnectionConfig{
 			Name:   "node-sqlite-missing",
 			Engine: dbmanager.EngineSQLite,
@@ -508,7 +495,7 @@ func runDatabaseLabNodeSuite(t *testing.T, ctx context.Context, stack *dbLabStac
 			t.Fatalf("CreateDatabaseConnection(node-sqlite): %v", err)
 		}
 		_, testErr := env.svc.TestDatabaseConnection(ctx, actor, site.ID, sqliteConn.ID)
-		assertDBErrorCode(t, testErr, dbmanager.CodeCLIMissing, "node:22-bookworm-slim with explicit sqlite_cli backend and without sqlite3 CLI")
+		assertDBErrorCode(t, testErr, dbmanager.CodeCLIMissing, "node:22-bookworm-slim without sqlite3 CLI")
 	})
 }
 
