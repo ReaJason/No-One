@@ -949,7 +949,12 @@ function MainControlWindow({
   const isSettingsView = tab === 'settings' && !initialLoading && !initialError;
   const isTrafficProfilesView = tab === 'traffic-profiles' && !initialLoading && !initialError;
   const isGeneratorView = tab === 'generator' && !initialLoading && !initialError;
-  const isViewportLockedView = isSettingsView || isTrafficProfilesView || isGeneratorView;
+  const isSitesFleetView =
+    ((tab === 'home' && sites.length > 0) || (tab === 'sites' && Boolean(selectedGroupId))) &&
+    !initialLoading &&
+    !initialError;
+  const isViewportLockedView =
+    isSettingsView || isTrafficProfilesView || isGeneratorView || isSitesFleetView;
 
   const openWindowCount = openSiteIds.size;
 
@@ -1118,7 +1123,7 @@ function MainControlWindow({
         )}
       >
         <PageScrollBar enabled={!isViewportLockedView} topOffset={48} />
-        <header className="window-drag titlebar-inset-when-collapsed sticky top-0 z-10 flex h-12 shrink-0 items-center justify-between gap-3 border-b bg-background/95 px-4 backdrop-blur-xs transition-[padding] duration-250 ease-(--nav-ease)">
+        <header className="window-drag titlebar-inset-when-collapsed sticky top-0 z-20 flex h-12 shrink-0 items-center justify-between gap-3 border-b bg-background/95 px-4 backdrop-blur-xs transition-[padding] duration-250 ease-(--nav-ease)">
           <div className="flex min-w-0 items-center gap-3">
             <SidebarTrigger />
             <h1
@@ -1210,7 +1215,9 @@ function MainControlWindow({
               ? 'overflow-hidden pt-4 pb-0'
               : isSettingsView
                 ? 'overflow-hidden pt-6 pb-0'
-                : 'py-6'
+                : isSitesFleetView
+                  ? 'overflow-hidden pt-6 pb-4'
+                  : 'py-6'
           )}
         >
           {initialLoading ? (

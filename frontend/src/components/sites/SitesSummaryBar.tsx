@@ -75,7 +75,7 @@ export const SitesSummaryBar: React.FC<Props> = ({
   ];
 
   return (
-    <div className="flex flex-col gap-3" data-testid="sites-summary-bar">
+    <div className="flex shrink-0 flex-col gap-3" data-testid="sites-summary-bar">
       <RadioGroupPrimitive
         value={statusFilter}
         onValueChange={(next) => onChangeStatusFilter(next)}

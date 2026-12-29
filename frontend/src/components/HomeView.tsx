@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { cn } from 'cn';
 
 import { DeferredImportSiteModal as ImportSiteModal } from '@/components/DeferredImportSiteModal';
 import { DeferredSiteConfigModal as SiteConfigModal } from '@/components/DeferredSiteConfigModal';
@@ -98,7 +99,10 @@ export const HomeView: React.FC<Props> = ({
   }
 
   return (
-    <div className="flex flex-col gap-6" data-testid="home-view">
+    <div
+      className={cn('flex flex-col gap-6', sites.length > 0 && 'min-h-0 flex-1 overflow-hidden')}
+      data-testid="home-view"
+    >
       {sites.length === 0 ? (
         <SitesOnboardingView
           onStartWizard={openCreateModal}
@@ -108,7 +112,10 @@ export const HomeView: React.FC<Props> = ({
           onOpenMcpAccess={onOpenMcpAccess}
         />
       ) : (
-        <section className="flex flex-col" data-testid="home-fleet-section">
+        <section
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          data-testid="home-fleet-section"
+        >
           <SitesView
             sites={sites}
             groups={groups}

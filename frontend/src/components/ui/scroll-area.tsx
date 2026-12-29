@@ -1074,6 +1074,7 @@ export interface ScrollAreaProps extends Omit<React.HTMLAttributes<HTMLDivElemen
   viewportProps?: React.HTMLAttributes<HTMLElement> & Record<string, unknown>;
   scrollPaddingTop?: string;
   padContent?: boolean;
+  padRight?: boolean;
   searchMatches?: ScrollSearchMatch[];
   landmarks?: ScrollLandmark[];
   groupSelector?: string;
@@ -1104,6 +1105,7 @@ export function ScrollArea({
   viewportProps,
   scrollPaddingTop,
   padContent = true,
+  padRight = true,
   searchMatches,
   landmarks,
   groupSelector,
@@ -1134,8 +1136,10 @@ export function ScrollArea({
         : orientation === 'horizontal'
           ? 'noone-scroll-pad-x'
           : orientation === 'both'
-            ? 'noone-scroll-pad-y noone-scroll-pad-x'
-            : 'noone-scroll-pad-y';
+            ? cn(padRight && 'noone-scroll-pad-y', 'noone-scroll-pad-x')
+            : padRight
+              ? 'noone-scroll-pad-y'
+              : '';
 
   const sharedViewportClass = cn(
     'noone-scroll-viewport min-h-0 min-w-0 flex-1',

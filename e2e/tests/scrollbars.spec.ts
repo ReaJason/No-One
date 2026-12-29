@@ -159,7 +159,7 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
     await page.goto(baseURL);
     await expect(page.getByTestId('home-view')).toBeVisible();
 
-    // Seed enough sites via API so QuickSwitcher overflows and SitesTable is both tall and wide
+    // Seed enough sites via API so pagination, QuickSwitcher, SitesTable, and MCP table all overflow
     const seeded = await page.evaluate(async () => {
       const metaToken =
         document.querySelector('meta[name="noone-token"]')?.getAttribute('content')?.trim() || '';
@@ -172,7 +172,7 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
       if (token) headers['X-NoOne-Token'] = token;
 
       const createdIds: string[] = [];
-      for (let i = 1; i <= 14; i += 1) {
+      for (let i = 1; i <= 25; i += 1) {
         const res = await fetch('/api/sites', {
           method: 'POST',
           headers,
@@ -189,17 +189,146 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
       }
       return createdIds.length;
     });
-    expect(seeded).toBeGreaterThanOrEqual(10);
+    expect(seeded).toBe(25);
 
     await page.reload();
     await expect(page.getByTestId('sites-table')).toBeVisible();
+    await expect(page.getByTestId('sites-pagination')).toBeVisible();
+    await expect(page.getByTestId('sites-page-info')).toHaveText(/1\s*(?:of|\/)\s*2.*25/);
+    await expect(page.getByTestId('sites-table').locator('tbody tr')).toHaveCount(20);
     await flushBrowserTasks(page);
 
-    // Verify sticky horizontal scrollbar on SitesTable when table is wider & taller than viewport
+    const sitesScrollViewport = page.getByTestId('sites-table-scroll');
+    const sitesScrollArea = sitesScrollViewport.locator(
+      'xpath=ancestor::*[@data-slot="scroll-area"][1]'
+    );
+    await expect(
+      sitesScrollArea.locator('[data-slot="scroll-bar"][data-axis="y"]')
+    ).toHaveAttribute('data-scrollable', 'true');
+    await expect(
+      sitesScrollArea.locator('[data-slot="scroll-bar"][data-axis="x"]')
+    ).toHaveAttribute('data-scrollable', 'true');
+
+    // Scroll inside SitesTable both vertically and horizontally and verify Actions stays confined inside the table
+    await sitesScrollViewport.evaluate((el) => {
+      el.scrollTop = 180;
+      el.scrollLeft = 100;
+    });
+    await flushBrowserTasks(page);
+
+    const sitesContainment = await page.evaluate(() => {
+      const docEl = document.scrollingElement ?? document.documentElement;
+      const appHeader = document.querySelector('header') as HTMLElement;
+      const quickTrigger = document.querySelector(
+        '[data-testid="quick-switcher-trigger"]'
+      ) as HTMLElement;
+      const viewport = document.querySelector('[data-testid="sites-table-scroll"]') as HTMLElement;
+      const scrollArea = viewport.closest('[data-slot="scroll-area"]') as HTMLElement;
+      const pagination = document.querySelector('[data-testid="sites-pagination"]') as HTMLElement;
+      const thead = viewport.querySelector('thead') as HTMLElement;
+      const actionsHeader = viewport.querySelector('thead th:last-child') as HTMLElement;
+      const actionCells = Array.from(viewport.querySelectorAll<HTMLElement>('tbody td:last-child'));
+
+      const appHeaderRect = appHeader.getBoundingClientRect();
+      const quickRect = quickTrigger.getBoundingClientRect();
+      const scrollAreaRect = scrollArea.getBoundingClientRect();
+      const paginationRect = pagination.getBoundingClientRect();
+      const theadRect = thead.getBoundingClientRect();
+      const actionsHeaderRect = actionsHeader.getBoundingClientRect();
+      const visibleActionRects = actionCells
+        .map((cell) => ({ cell, rect: cell.getBoundingClientRect() }))
+        .filter(
+          ({ rect }) => rect.bottom > theadRect.bottom + 2 && rect.top < scrollAreaRect.bottom - 2
+        );
+      const visibleActionRights = visibleActionRects.map(({ rect }) => rect.right);
+
+      const topAtQuickTrigger = document.elementFromPoint(
+        quickRect.left + quickRect.width / 2,
+        quickRect.top + quickRect.height / 2
+      );
+      const firstVisibleAction = visibleActionRects[0];
+      const topAtRightEdge = firstVisibleAction
+        ? document.elementFromPoint(
+            scrollAreaRect.right - 6,
+            firstVisibleAction.rect.top + firstVisibleAction.rect.height / 2
+          )
+        : null;
+      const rightEdgeOccludedByActions = Boolean(
+        firstVisibleAction &&
+        topAtRightEdge &&
+        (firstVisibleAction.cell.contains(topAtRightEdge) ||
+          topAtRightEdge.closest('[data-slot="scroll-bar"]') !== null)
+      );
+
+      return {
+        pageCustomScroll: document.documentElement.classList.contains('noone-page-scroll-custom'),
+        docScrollableOverflow: docEl.scrollHeight - window.innerHeight,
+        viewportScrollbarWidth: window.getComputedStyle(viewport).scrollbarWidth,
+        viewportWidthLoss: viewport.offsetWidth - viewport.clientWidth,
+        scrollAreaOverflow: window.getComputedStyle(scrollArea).overflow,
+        theadPosition: window.getComputedStyle(thead).position,
+        scrollAreaTopDelta: scrollAreaRect.top - appHeaderRect.bottom,
+        scrollAreaBottomDelta: paginationRect.top - scrollAreaRect.bottom,
+        theadTopDelta: theadRect.top - appHeaderRect.bottom,
+        actionsHeaderTopDelta: actionsHeaderRect.top - appHeaderRect.bottom,
+        actionsHeaderRightDelta: scrollAreaRect.right - actionsHeaderRect.right,
+        maxActionRightGap:
+          visibleActionRights.length > 0
+            ? Math.max(
+                ...visibleActionRights.map((right) => Math.abs(scrollAreaRect.right - right))
+              )
+            : 999,
+        rightEdgeOccludedByActions,
+        quickTriggerUnobscured: Boolean(
+          topAtQuickTrigger &&
+          (quickTrigger.contains(topAtQuickTrigger) || appHeader.contains(topAtQuickTrigger))
+        ),
+      };
+    });
+
+    expect(sitesContainment.pageCustomScroll).toBe(false);
+    expect(sitesContainment.docScrollableOverflow).toBeLessThanOrEqual(1);
+    expect(sitesContainment.viewportScrollbarWidth).toBe('none');
+    expect(sitesContainment.viewportWidthLoss).toBe(0);
+    expect(sitesContainment.scrollAreaOverflow).toBe('hidden');
+    expect(sitesContainment.theadPosition).toBe('sticky');
+    expect(sitesContainment.scrollAreaTopDelta).toBeGreaterThanOrEqual(-1);
+    expect(sitesContainment.scrollAreaBottomDelta).toBeGreaterThanOrEqual(-1);
+    expect(sitesContainment.theadTopDelta).toBeGreaterThanOrEqual(-1);
+    expect(sitesContainment.actionsHeaderTopDelta).toBeGreaterThanOrEqual(-1);
+    expect(Math.abs(sitesContainment.actionsHeaderRightDelta)).toBeLessThanOrEqual(1);
+    expect(sitesContainment.maxActionRightGap).toBeLessThanOrEqual(1);
+    expect(sitesContainment.rightEdgeOccludedByActions).toBe(true);
+    expect(sitesContainment.quickTriggerUnobscured).toBe(true);
+
+    // Header select-all selects only the current page's 20 visible rows
+    await page.getByTestId('sites-select-all').click();
+    await expect(page.getByTestId('sites-bulk-toolbar')).toContainText('20');
+    await page.getByTestId('sites-select-all').click();
+    await expect(page.getByTestId('sites-bulk-toolbar')).toHaveCount(0);
+
+    // Navigate to page 2 -> renders remaining 5 rows and resets table scrollTop to 0
+    await page.getByTestId('sites-next-page').click();
+    await expect(page.getByTestId('sites-page-info')).toHaveText(/2\s*(?:of|\/)\s*2.*25/);
+    await expect(page.getByTestId('sites-table').locator('tbody tr')).toHaveCount(5);
+    await expect(page.getByTestId('sites-next-page')).toBeDisabled();
+    await expect(page.getByTestId('sites-prev-page')).toBeEnabled();
+    await expect.poll(() => sitesScrollViewport.evaluate((el) => el.scrollTop)).toBe(0);
+
+    // Increase page size to 50 -> resets to page 1 of 1 with all 25 rows visible
+    await page.getByTestId('sites-pagesize-select').selectOption('50');
+    await expect(page.getByTestId('sites-page-info')).toHaveText(/1\s*(?:of|\/)\s*1.*25/);
+    await expect(page.getByTestId('sites-table').locator('tbody tr')).toHaveCount(25);
+
+    // Verify sticky horizontal scrollbar on document-scrolled wide tables (MCP site permissions table)
+    await page.getByTestId('nav-mcp').click();
+    await expect(page.getByTestId('mcp-site-perms-table')).toBeVisible();
+    await flushBrowserTasks(page);
+
     await expect
       .poll(() =>
         page.evaluate(() => {
-          const table = document.querySelector<HTMLElement>('[data-testid="sites-table"]');
+          const table = document.querySelector<HTMLElement>('[data-testid="mcp-site-perms-table"]');
           const host = table?.closest<HTMLElement>('[data-slot="table-host"]');
           const rail = host?.querySelector<HTMLElement>('.noone-scroll-sticky-rail');
           return Boolean(host && rail);
@@ -207,7 +336,7 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
       )
       .toBe(true);
     const tableMetrics = await page.evaluate(() => {
-      const table = document.querySelector('[data-testid="sites-table"]') as HTMLElement;
+      const table = document.querySelector('[data-testid="mcp-site-perms-table"]') as HTMLElement;
       const host = table?.closest('[data-slot="table-host"]') as HTMLElement;
       const container = host?.querySelector('[data-slot="table-container"]') as HTMLElement;
       const rail = host?.querySelector('.noone-scroll-sticky-rail') as HTMLElement;

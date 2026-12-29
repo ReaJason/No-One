@@ -231,9 +231,10 @@ export const ProcNetPortPane: React.FC<ProcNetPortPaneProps> = ({
 
       <ScrollArea
         orientation="both"
+        padRight={false}
         className="min-h-0 flex-1"
         viewportRef={portViewportCallbackRef}
-        viewportClassName="pr-4 pb-4"
+        viewportClassName="pb-4"
         viewportProps={{ 'data-testid': 'procnet-port-scroll' }}
       >
         {portTableItemsCount === 0 ? (
@@ -255,7 +256,7 @@ export const ProcNetPortPane: React.FC<ProcNetPortPaneProps> = ({
           />
         ) : (
           <Table role="grid" className="w-full" containerClassName="overflow-visible">
-            <TableHeader className="sticky top-0 z-10 bg-card shadow-[0_1px_0_var(--border)]">
+            <TableHeader className="sticky top-0 z-20 bg-card shadow-[0_1px_0_var(--border)]">
               <TableRow>
                 <TableHead
                   className="w-12 ps-2 pe-1"
@@ -358,7 +359,7 @@ export const ProcNetPortPane: React.FC<ProcNetPortPaneProps> = ({
                   </button>
                 </TableHead>
                 <TableHead
-                  className="sticky right-0 z-20 bg-card/95 ps-2 pe-3 text-right whitespace-nowrap backdrop-blur-xs shadow-[var(--shadow-sticky-col)]"
+                  className="sticky top-0 right-0 z-20 bg-card ps-2 pe-4 text-right whitespace-nowrap shadow-[var(--shadow-sticky-col)]"
                   aria-sort={
                     portSortKey === 'pid'
                       ? portSortDir === 'asc'
@@ -435,7 +436,7 @@ export const ProcNetPortPane: React.FC<ProcNetPortPaneProps> = ({
                       <TableCell className="px-2 py-2 font-mono text-2xs line-through">
                         {port.state}
                       </TableCell>
-                      <TableCell className="ps-2 pe-3 py-2 text-right font-mono text-2xs line-through">
+                      <TableCell className="sticky right-0 z-10 bg-card ps-2 pe-4 py-2 text-right font-mono text-2xs line-through shadow-[var(--shadow-sticky-col)]">
                         {port.pid > 0
                           ? `${port.pid}${port.process ? ` · ${port.process}` : ''}`
                           : t('procnet.unknown_pid')}
@@ -548,8 +549,10 @@ export const ProcNetPortPane: React.FC<ProcNetPortPaneProps> = ({
                     <TableCell
                       role="gridcell"
                       className={cn(
-                        'sticky right-0 z-10 ps-2 pe-3 py-2 text-right whitespace-nowrap backdrop-blur-xs shadow-[var(--shadow-sticky-col)]',
-                        isSelected ? 'bg-primary/12' : 'bg-card/95'
+                        'sticky right-0 z-10 ps-2 pe-4 py-2 text-right whitespace-nowrap shadow-[var(--shadow-sticky-col)]',
+                        isSelected
+                          ? 'bg-[color-mix(in_oklab,var(--primary)_12%,var(--card))]'
+                          : 'bg-card'
                       )}
                     >
                       {port.pid > 0 ? (

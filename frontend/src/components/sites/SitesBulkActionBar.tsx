@@ -63,7 +63,7 @@ export const SitesBulkActionBar: React.FC<Props> = ({
 
   return (
     <div
-      className="flex flex-wrap items-center gap-2 rounded-xl border border-primary/30 bg-primary/5 p-2"
+      className="flex shrink-0 flex-wrap items-center gap-2 rounded-xl border border-primary/30 bg-primary/5 p-2"
       data-testid="sites-bulk-toolbar"
     >
       <span className="text-xs font-medium text-foreground">

@@ -1,5 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Download01Icon, PlusSignIcon } from '@hugeicons/core-free-icons';
+import { HugeiconsIcon } from '@hugeicons/react';
+import {
+  ArrowLeft01Icon,
+  ArrowRight01Icon,
+  Download01Icon,
+  PlusSignIcon,
+} from '@hugeicons/core-free-icons';
 
 import { api, formatErrorHint } from '@/api';
 import { DeferredImportSiteModal as ImportSiteModal } from '@/components/DeferredImportSiteModal';
@@ -27,6 +33,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -55,6 +62,16 @@ import { resolveSiteOsDisplay } from '@/lib/site/siteOs';
 import { extractSiteInUseConflict, type SiteInUseConflict } from '@/lib/site/siteProxy';
 import { resolveSiteRuntimeDisplay } from '@/lib/site/siteRuntime';
 import { copySiteShareLinks, finalizeSiteShareImport } from '@/lib/site/siteShare';
+import {
+  computeSitesPagination,
+  DEFAULT_SITE_PAGE_SIZE,
+  loadStoredSitePageSize,
+  normalizeSitePageSize,
+  saveStoredSitePageSize,
+  SITE_PAGE_SIZE_OPTIONS,
+  SITE_PAGE_SIZE_STORAGE_KEY,
+  type SitePageSize,
+} from '@/lib/site/sitesPagination';
 import { postSyncMessage } from '@/lib/windowSync';
 import {
   DEFAULT_GROUP_ID,
@@ -143,6 +160,13 @@ export const SitesView: React.FC<Props> = ({
   const [runtimeFilter, setRuntimeFilter] = useState<'' | RuntimeType>('');
   const [statusFilter, setStatusFilter] = useState<SitesStatusFilter>(initialStatusFilter ?? 'all');
   const [activityFilter, setActivityFilter] = useState<ActivityFilter>('');
+  const [pageSize, setPageSize] = useState<SitePageSize>(() =>
+    loadStoredSitePageSize(
+      typeof window !== 'undefined' ? window.localStorage : null,
+      SITE_PAGE_SIZE_STORAGE_KEY,
+      DEFAULT_SITE_PAGE_SIZE
+    )
+  );
 
   useEffect(() => {
     if (initialStatusFilter) {
@@ -313,6 +337,37 @@ export const SitesView: React.FC<Props> = ({
       return true;
     });
   }, [sitesBeforeStatusFilter, statusFilter]);
+
+  const filterScopeKey = `${selectedGroupId ?? ''}\0${searchQuery}\0${runtimeFilter}\0${statusFilter}\0${activityFilter}\0${pageSize}`;
+  const [pageState, setPageState] = useState<{ scopeKey: string; page: number }>(() => ({
+    scopeKey: filterScopeKey,
+    page: 1,
+  }));
+  const requestedPage = pageState.scopeKey === filterScopeKey ? pageState.page : 1;
+  const {
+    currentPage,
+    totalPages,
+    totalItems: totalFilteredSites,
+    pagedItems: pagedSites,
+  } = useMemo(
+    () => computeSitesPagination(filteredSites, requestedPage, pageSize),
+    [filteredSites, requestedPage, pageSize]
+  );
+  const setPage = useCallback(
+    (next: number | ((prev: number) => number)) => {
+      setPageState((prev) => {
+        const base =
+          prev.scopeKey === filterScopeKey ? Math.min(Math.max(1, prev.page), totalPages) : 1;
+        const resolved = typeof next === 'function' ? next(base) : next;
+        const clamped = Math.min(Math.max(1, resolved), totalPages);
+        if (prev.scopeKey === filterScopeKey && prev.page === clamped) {
+          return prev;
+        }
+        return { scopeKey: filterScopeKey, page: clamped };
+      });
+    },
+    [filterScopeKey, totalPages]
+  );
 
   const inspectedSite = useMemo(
     () => (inspectedSiteId ? sites.find((s) => s.id === inspectedSiteId) || null : null),
@@ -865,13 +920,12 @@ export const SitesView: React.FC<Props> = ({
   const checkableCount = scopedSites.filter(
     (s) => !s.archived_at && Boolean(s.endpoint) && s.credential_bound
   ).length;
-  const filteredSiteIds = useMemo(() => filteredSites.map((site) => site.id), [filteredSites]);
+  const pagedSiteIds = useMemo(() => pagedSites.map((site) => site.id), [pagedSites]);
   const selectedVisibleCount = useMemo(
-    () => filteredSiteIds.filter((id) => selectedSiteIds.has(id)).length,
-    [filteredSiteIds, selectedSiteIds]
+    () => pagedSiteIds.filter((id) => selectedSiteIds.has(id)).length,
+    [pagedSiteIds, selectedSiteIds]
   );
-  const allVisibleSelected =
-    filteredSites.length > 0 && selectedVisibleCount === filteredSites.length;
+  const allVisibleSelected = pagedSites.length > 0 && selectedVisibleCount === pagedSites.length;
   const someVisibleSelected = selectedVisibleCount > 0 && !allVisibleSelected;
   const allArchivedSelected =
     selectedSites.length > 0 && selectedSites.every((site) => Boolean(site.archived_at));
@@ -899,7 +953,7 @@ export const SitesView: React.FC<Props> = ({
   function toggleVisibleSelection(checked: boolean) {
     updateSelectedSiteIds((prev) => {
       const next = new Set(prev);
-      for (const site of filteredSites) {
+      for (const site of pagedSites) {
         if (checked) next.add(site.id);
         else next.delete(site.id);
       }
@@ -980,7 +1034,10 @@ export const SitesView: React.FC<Props> = ({
       : [clearFiltersAction];
 
   return (
-    <div className="flex flex-col gap-4" data-testid="sites-view">
+    <div
+      className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-hidden"
+      data-testid="sites-view"
+    >
       <SitesToolbar
         hasScopedSites={scopedSites.length > 0}
         breadcrumbGroups={breadcrumbGroups}
@@ -1040,7 +1097,7 @@ export const SitesView: React.FC<Props> = ({
       />
 
       {bulkFailures.length > 0 && (
-        <Alert variant="destructive" data-testid="sites-bulk-error-banner">
+        <Alert variant="destructive" className="shrink-0" data-testid="sites-bulk-error-banner">
           <AlertTitle>{t('sites.bulk_failed_title', { count: bulkFailures.length })}</AlertTitle>
           <AlertDescription className="flex flex-col gap-1">
             {bulkFailures.map((item, idx) => (
@@ -1058,88 +1115,159 @@ export const SitesView: React.FC<Props> = ({
       )}
 
       {scopedSites.length === 0 && !selectedGroup && (
-        <EmptyState
-          size="page"
-          data-testid="empty-sites-hint"
-          picture={<SitesWireframe accent locked={false} />}
-          title={t('sites.empty')}
-          description={t('empty.sites_desc')}
-          actions={emptySitesActions}
-        />
+        <ScrollArea className="min-h-0 flex-1">
+          <EmptyState
+            size="page"
+            data-testid="empty-sites-hint"
+            picture={<SitesWireframe accent locked={false} />}
+            title={t('sites.empty')}
+            description={t('empty.sites_desc')}
+            actions={emptySitesActions}
+          />
+        </ScrollArea>
       )}
 
       {scopedSites.length === 0 && selectedGroup && (
-        <EmptyState
-          size="page"
-          data-testid="empty-group-hint"
-          picture={<SitesWireframe accent locked={false} />}
-          title={t('sites.empty_in_group', {
-            name: getGroupDisplayName(selectedGroup, defaultGroupLabel),
-          })}
-          description={t('empty.group_desc')}
-          actions={[
-            {
-              label: t('sites.new_site'),
-              onClick: () => openCreateModal(),
-              variant: 'primary',
-              icon: PlusSignIcon,
-            },
-            {
-              label: t('import_site.open_btn'),
-              onClick: () => setImportModalOpen(true),
-              variant: 'secondary',
-              icon: Download01Icon,
-              testId: 'open-import-site-btn',
-            },
-          ]}
-        />
+        <ScrollArea className="min-h-0 flex-1">
+          <EmptyState
+            size="page"
+            data-testid="empty-group-hint"
+            picture={<SitesWireframe accent locked={false} />}
+            title={t('sites.empty_in_group', {
+              name: getGroupDisplayName(selectedGroup, defaultGroupLabel),
+            })}
+            description={t('empty.group_desc')}
+            actions={[
+              {
+                label: t('sites.new_site'),
+                onClick: () => openCreateModal(),
+                variant: 'primary',
+                icon: PlusSignIcon,
+              },
+              {
+                label: t('import_site.open_btn'),
+                onClick: () => setImportModalOpen(true),
+                variant: 'secondary',
+                icon: Download01Icon,
+                testId: 'open-import-site-btn',
+              },
+            ]}
+          />
+        </ScrollArea>
       )}
 
       {scopedSites.length > 0 && filteredSites.length === 0 && (
-        <EmptyState
-          size="page"
-          data-testid="empty-filtered-sites-hint"
-          announce
-          icon={{ name: 'search', tone: 'accent' }}
-          title={
-            trimmedSearchQuery
-              ? t('empty.sites_no_match_query', { query: trimmedSearchQuery })
-              : t('empty.sites_no_match_filters')
-          }
-          description={t('empty.sites_no_match_desc')}
-          actions={filteredEmptyActions}
-        />
+        <ScrollArea className="min-h-0 flex-1">
+          <EmptyState
+            size="page"
+            data-testid="empty-filtered-sites-hint"
+            announce
+            icon={{ name: 'search', tone: 'accent' }}
+            title={
+              trimmedSearchQuery
+                ? t('empty.sites_no_match_query', { query: trimmedSearchQuery })
+                : t('empty.sites_no_match_filters')
+            }
+            description={t('empty.sites_no_match_desc')}
+            actions={filteredEmptyActions}
+          />
+        </ScrollArea>
       )}
 
       {filteredSites.length > 0 && (
-        <SitesTable
-          sites={filteredSites}
-          allSites={sites}
-          openSiteIds={openSiteIds}
-          selectedSiteIds={selectedSiteIds}
-          inspectedSiteId={inspectedSiteId}
-          allVisibleSelected={allVisibleSelected}
-          someVisibleSelected={someVisibleSelected}
-          pingingIds={pingingIds}
-          showPingingSpinner={showPingingSpinner}
-          siteRttMs={siteRttMs}
-          busySiteId={busySiteId}
-          deleting={deleting}
-          showGroupBadgeInRows={showGroupBadgeInRows}
-          groupPathById={groupPathById}
-          onToggleVisibleSelection={toggleVisibleSelection}
-          onToggleSiteSelection={toggleSiteSelection}
-          onInspectSite={(site) => setInspectedSiteId(site.id)}
-          onEnterSite={(site) => void onEnterSite(site)}
-          onEnterSiteCached={(site) => void onEnterSite(site, undefined, 'cached')}
-          onSelectGroup={(gid) => onSelectGroup(gid)}
-          onCopyEndpoint={(ep) => void handleCopyEndpoint(ep)}
-          onPingSite={(site) => void handlePingSite(site)}
-          onShareSite={(site) => void copySiteShareLinks([site], t)}
-          onEditSite={openEditModal}
-          onArchiveToggle={(site) => void handleArchiveToggle(site)}
-          onRequestDelete={setDeleteTarget}
-        />
+        <>
+          <SitesTable
+            sites={pagedSites}
+            allSites={sites}
+            scrollResetKey={`${filterScopeKey}\0${currentPage}`}
+            openSiteIds={openSiteIds}
+            selectedSiteIds={selectedSiteIds}
+            inspectedSiteId={inspectedSiteId}
+            allVisibleSelected={allVisibleSelected}
+            someVisibleSelected={someVisibleSelected}
+            pingingIds={pingingIds}
+            showPingingSpinner={showPingingSpinner}
+            siteRttMs={siteRttMs}
+            busySiteId={busySiteId}
+            deleting={deleting}
+            showGroupBadgeInRows={showGroupBadgeInRows}
+            groupPathById={groupPathById}
+            onToggleVisibleSelection={toggleVisibleSelection}
+            onToggleSiteSelection={toggleSiteSelection}
+            onInspectSite={(site) => setInspectedSiteId(site.id)}
+            onEnterSite={(site) => void onEnterSite(site)}
+            onEnterSiteCached={(site) => void onEnterSite(site, undefined, 'cached')}
+            onSelectGroup={(gid) => onSelectGroup(gid)}
+            onCopyEndpoint={(ep) => void handleCopyEndpoint(ep)}
+            onPingSite={(site) => void handlePingSite(site)}
+            onShareSite={(site) => void copySiteShareLinks([site], t)}
+            onEditSite={openEditModal}
+            onArchiveToggle={(site) => void handleArchiveToggle(site)}
+            onRequestDelete={setDeleteTarget}
+          />
+
+          <div
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3"
+            data-testid="sites-pagination"
+          >
+            <span
+              className="font-mono text-2xs tabular-nums text-muted-foreground"
+              data-testid="sites-page-info"
+            >
+              {t('common.page_of_total', {
+                page: currentPage,
+                totalPages,
+                total: totalFilteredSites,
+              })}
+            </span>
+            <div className="flex items-center gap-2">
+              <NativeSelect
+                size="sm"
+                className="w-28"
+                aria-label={t('common.records_per_page')}
+                data-testid="sites-pagesize-select"
+                value={pageSize}
+                onChange={(e) => {
+                  const nextSize = normalizeSitePageSize(e.target.value, DEFAULT_SITE_PAGE_SIZE);
+                  setPageSize(nextSize);
+                  saveStoredSitePageSize(
+                    typeof window !== 'undefined' ? window.localStorage : null,
+                    SITE_PAGE_SIZE_STORAGE_KEY,
+                    nextSize
+                  );
+                }}
+              >
+                {SITE_PAGE_SIZE_OPTIONS.map((size) => (
+                  <NativeSelectOption key={size} value={size}>
+                    {t('common.per_page_count', { count: size })}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+              <div className="flex items-center gap-1">
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  data-testid="sites-prev-page"
+                  disabled={currentPage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} data-icon="inline-start" />
+                  {t('common.previous')}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  data-testid="sites-next-page"
+                  disabled={currentPage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  {t('common.next')}
+                  <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} data-icon="inline-end" />
+                </Button>
+              </div>
+            </div>
+          </div>
+        </>
       )}
 
       <SiteInspectorSheet

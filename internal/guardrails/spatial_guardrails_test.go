@@ -527,14 +527,21 @@ func TestFrontendThinOverlayScrollbarGuardrail(t *testing.T) {
 			hasY := !strings.Contains(tag.raw, `orientation="horizontal"`)
 			hasX := strings.Contains(tag.raw, `orientation="horizontal"`) || strings.Contains(tag.raw, `orientation="both"`)
 			padDisabled := strings.Contains(tag.raw, `padContent={false}`)
+			padRightDisabled := strings.Contains(tag.raw, `padRight={false}`)
 
 			if hasY {
-				if reSmallPadRight.MatchString(vp) ||
-					(reSmallPadAllOrX.MatchString(vp) && !reSafePadRight.MatchString(vp)) {
-					t.Errorf("%s:%d <ScrollArea> viewportClassName=%q reduces vertical scrollbar hit-zone clearance below 16px (use pr-4/pe-4/p-4)", relSlash, tag.line, vp)
-				}
-				if padDisabled && !reSafePadRight.MatchString(vp) {
-					t.Errorf("%s:%d <ScrollArea padContent={false}> lacks >=16px right padding in viewportClassName=%q", relSlash, tag.line, vp)
+				if padRightDisabled {
+					if !strings.Contains(src, "sticky") || !strings.Contains(src, "right-0") || !reSafePadRight.MatchString(src) {
+						t.Errorf("%s:%d <ScrollArea padRight={false}> requires a sticky right-0 column with >=16px right padding (pe-4/pr-4)", relSlash, tag.line)
+					}
+				} else {
+					if reSmallPadRight.MatchString(vp) ||
+						(reSmallPadAllOrX.MatchString(vp) && !reSafePadRight.MatchString(vp)) {
+						t.Errorf("%s:%d <ScrollArea> viewportClassName=%q reduces vertical scrollbar hit-zone clearance below 16px (use pr-4/pe-4/p-4)", relSlash, tag.line, vp)
+					}
+					if padDisabled && !reSafePadRight.MatchString(vp) {
+						t.Errorf("%s:%d <ScrollArea padContent={false}> lacks >=16px right padding in viewportClassName=%q", relSlash, tag.line, vp)
+					}
 				}
 			}
 			if hasX {

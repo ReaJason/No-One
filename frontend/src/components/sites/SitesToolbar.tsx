@@ -88,7 +88,7 @@ export const SitesToolbar: React.FC<Props> = ({
   );
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex shrink-0 flex-col gap-3">
       {breadcrumbGroups.length > 0 && (
         <div
           className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground"
