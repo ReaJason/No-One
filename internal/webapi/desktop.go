@@ -1,6 +1,7 @@
 package webapi
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"noone/internal/buildinfo"
 	"noone/internal/fsmanager"
@@ -25,23 +27,25 @@ func (s *Server) handleGetWorkspace(w http.ResponseWriter, r *http.Request) {
 	devMode := s.devOrigin != ""
 	appVersion := buildinfo.EffectiveVersion()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"workspace_dir":      s.app.WorkspaceDir(),
-		"db_path":            s.app.DBPath(),
-		"downloads_dir":      s.app.DownloadsDir(),
-		"user_version":       uv,
-		"app_version":        appVersion,
-		"git_commit":         buildinfo.EffectiveCommit(),
-		"prerelease":         buildinfo.IsPrerelease(appVersion),
-		"released":           buildinfo.IsReleased(appVersion),
-		"mcp_status":         s.mcp.Status(),
-		"desktop_mode":       s.windowMgr != nil,
-		"native_save_dialog": s.fileSaver != nil,
-		"open_site_windows":  openSiteIDs,
-		"api_url":            s.effectiveAPIURL(r),
-		"dev_mode":           devMode,
-		"dev_url":            s.devOrigin,
-		"dev_browser_entry":  devMode,
-		"authenticated":      s.validSession(r),
+		"workspace_dir":        s.app.WorkspaceDir(),
+		"db_path":              s.app.DBPath(),
+		"downloads_dir":        s.app.DownloadsDir(),
+		"user_version":         uv,
+		"app_version":          appVersion,
+		"git_commit":           buildinfo.EffectiveCommit(),
+		"prerelease":           buildinfo.IsPrerelease(appVersion),
+		"released":             buildinfo.IsReleased(appVersion),
+		"mcp_status":           s.mcp.Status(),
+		"desktop_mode":         s.windowMgr != nil,
+		"native_save_dialog":   s.fileSaver != nil,
+		"native_clipboard":     s.clipboard != nil,
+		"native_notifications": s.notifier != nil && s.notifier.NotificationsSupported(),
+		"open_site_windows":    openSiteIDs,
+		"api_url":              s.effectiveAPIURL(r),
+		"dev_mode":             devMode,
+		"dev_url":              s.devOrigin,
+		"dev_browser_entry":    devMode,
+		"authenticated":        s.validSession(r),
 	})
 }
 
@@ -183,6 +187,122 @@ func (s *Server) handleSaveDesktopFile(w http.ResponseWriter, r *http.Request) {
 		"saved":    !canceled,
 		"canceled": canceled,
 		"path":     savedPath,
+	})
+}
+
+const maxDesktopClipboardBytes = 16 << 20
+
+func (s *Server) handleReadDesktopClipboard(w http.ResponseWriter, _ *http.Request) {
+	if s.clipboard == nil {
+		writeErrCode(w, http.StatusNotImplemented, "desktop_unavailable", "native clipboard is only available in desktop mode")
+		return
+	}
+	text, err := s.clipboard.ReadClipboardText()
+	if err != nil {
+		writeErrCode(w, http.StatusInternalServerError, "io_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"text": text,
+	})
+}
+
+func (s *Server) handleWriteDesktopClipboard(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Text *string `json:"text"`
+	}
+	if !decodeJSONOrWriteErr(w, r, &body, jsonDecodeOptions{maxBytes: maxDesktopClipboardBytes}, "") {
+		return
+	}
+	if body.Text == nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "text is required")
+		return
+	}
+	if s.clipboard == nil {
+		writeErrCode(w, http.StatusNotImplemented, "desktop_unavailable", "native clipboard is only available in desktop mode")
+		return
+	}
+	if err := s.clipboard.WriteClipboardText(*body.Text); err != nil {
+		writeErrCode(w, http.StatusInternalServerError, "io_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true,
+	})
+}
+
+func (s *Server) handleSendDesktopNotification(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID     string `json:"id"`
+		Title  string `json:"title"`
+		Body   string `json:"body"`
+		SiteID string `json:"site_id"`
+	}
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
+		return
+	}
+	title := strings.TrimSpace(body.Title)
+	if title == "" {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "title is required")
+		return
+	}
+	if s.notifier == nil {
+		writeErrCode(w, http.StatusNotImplemented, "desktop_unavailable", "native notifications are only available in desktop mode")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	status, err := s.notifier.SendNotification(ctx, DesktopNotificationInput{
+		ID:     strings.TrimSpace(body.ID),
+		Title:  title,
+		Body:   strings.TrimSpace(body.Body),
+		SiteID: strings.TrimSpace(body.SiteID),
+	})
+	if err != nil {
+		writeErrCode(w, http.StatusInternalServerError, "io_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"delivered": status == DesktopNotificationDelivered,
+		"status":    string(status),
+	})
+}
+
+func (s *Server) handleSetSiteWindowCloseGuard(w http.ResponseWriter, r *http.Request) {
+	siteID := strings.TrimSpace(r.PathValue("id"))
+	if siteID == "" {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "site id is required")
+		return
+	}
+	var body struct {
+		Dirty        *bool  `json:"dirty"`
+		Title        string `json:"title"`
+		Detail       string `json:"detail"`
+		KeepLabel    string `json:"keep_label"`
+		DiscardLabel string `json:"discard_label"`
+	}
+	if !decodeJSONOrWriteErr(w, r, &body, decodeStandard, "") {
+		return
+	}
+	if body.Dirty == nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "dirty is required")
+		return
+	}
+	mode := "browser"
+	if s.closeGuardCtrl != nil {
+		mode = "desktop"
+		s.closeGuardCtrl.SetSiteWindowCloseGuard(siteID, WindowCloseGuard{
+			Dirty:        *body.Dirty,
+			Title:        strings.TrimSpace(body.Title),
+			Detail:       strings.TrimSpace(body.Detail),
+			KeepLabel:    strings.TrimSpace(body.KeepLabel),
+			DiscardLabel: strings.TrimSpace(body.DiscardLabel),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"mode":  mode,
+		"dirty": *body.Dirty,
 	})
 }
 

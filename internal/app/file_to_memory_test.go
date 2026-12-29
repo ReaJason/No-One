@@ -32,7 +32,7 @@ func TestConvertFileToMemoryValidatesInput(t *testing.T) {
 	if _, err := svc.ConvertFileToMemory(t.Context(), "java", "", source, nil, nil); err == nil {
 		t.Fatal("missing java_options must be rejected")
 	}
-	if _, err := svc.ConvertFileToMemory(t.Context(), "java", "", "not a file shell", nil, nil); err == nil {
+	if _, err := svc.ConvertFileToMemory(t.Context(), "java", "", "not a deployment script", nil, nil); err == nil {
 		t.Fatal("missing source identity must be rejected")
 	}
 }

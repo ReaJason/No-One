@@ -396,6 +396,8 @@ test('supports phase 3 extended Java container component types in counts, pills,
       makeComponent({ id: 'h1', type: 'handler' }),
       makeComponent({ id: 'scg1', type: 'scg_global_filter', suspicious: true }),
       makeComponent({ id: 'df1', type: 'dubbo_filter' }),
+      makeComponent({ id: 'de1', type: 'dubbo_exporter' }),
+      makeComponent({ id: 'ds1', type: 'dubbo_service' }),
       makeComponent({ id: 'ts1', type: 'triple_service' }),
       makeComponent({ id: 'gi1', type: 'grpc_interceptor' }),
       makeComponent({ id: 'gs1', type: 'grpc_service' }),
@@ -404,7 +406,7 @@ test('supports phase 3 extended Java container component types in counts, pills,
     ],
     summary: {
       context_count: 1,
-      total_count: 9,
+      total_count: 11,
       servlet_count: 0,
       filter_count: 0,
       listener_count: 0,
@@ -413,6 +415,8 @@ test('supports phase 3 extended Java container component types in counts, pills,
       handler_count: 1,
       scg_global_filter_count: 1,
       dubbo_filter_count: 1,
+      dubbo_exporter_count: 1,
+      dubbo_service_count: 1,
       triple_service_count: 1,
       grpc_interceptor_count: 1,
       grpc_service_count: 1,
@@ -427,6 +431,8 @@ test('supports phase 3 extended Java container component types in counts, pills,
   assert.equal(counts.byType.handler, 1);
   assert.equal(counts.byType.scg_global_filter, 1);
   assert.equal(counts.byType.dubbo_filter, 1);
+  assert.equal(counts.byType.dubbo_exporter, 1);
+  assert.equal(counts.byType.dubbo_service, 1);
   assert.equal(counts.byType.triple_service, 1);
   assert.equal(counts.byType.grpc_interceptor, 1);
   assert.equal(counts.byType.grpc_service, 1);
@@ -439,6 +445,8 @@ test('supports phase 3 extended Java container component types in counts, pills,
     'handler',
     'scg_global_filter',
     'dubbo_filter',
+    'dubbo_exporter',
+    'dubbo_service',
     'triple_service',
     'grpc_interceptor',
     'grpc_service',
@@ -452,11 +460,129 @@ test('supports phase 3 extended Java container component types in counts, pills,
 
   assert.equal(isOrderedPipelineComponent('scg_global_filter'), true);
   assert.equal(isOrderedPipelineComponent('dubbo_filter'), true);
+  assert.equal(isOrderedPipelineComponent('dubbo_exporter'), true);
+  assert.equal(isOrderedPipelineComponent('dubbo_service'), false);
   assert.equal(isOrderedPipelineComponent('grpc_interceptor'), true);
   assert.equal(isOrderedPipelineComponent('handler'), true);
   assert.equal(isOrderedPipelineComponent('quartz_job'), false);
   assert.equal(
     componentMatchesEndpointPath(makeComponent({ type: 'dubbo_filter' }), 'http://127.0.0.1/api'),
+    false
+  );
+  assert.equal(
+    componentMatchesEndpointPath(makeComponent({ type: 'dubbo_exporter' }), 'http://127.0.0.1/api'),
+    false
+  );
+  assert.equal(
+    componentMatchesEndpointPath(makeComponent({ type: 'dubbo_service' }), 'http://127.0.0.1/api'),
+    false
+  );
+  assert.equal(
+    componentMatchesEndpointPath(
+      makeComponent({ type: 'dubbo_service' }),
+      'dubbo://127.0.0.1:20880'
+    ),
     true
+  );
+  assert.equal(
+    componentMatchesEndpointPath(
+      makeComponent({ type: 'triple_service', name: '/noone.TripleService' }),
+      'http://127.0.0.1:8080/noone.TripleService'
+    ),
+    true
+  );
+  assert.equal(
+    componentMatchesEndpointPath(
+      makeComponent({
+        type: 'triple_service',
+        name: 'TripleService',
+        url_patterns: ['/custom.TripleService/*'],
+      }),
+      'http://127.0.0.1:8080/custom.TripleService/invoke'
+    ),
+    true
+  );
+  assert.equal(
+    componentMatchesEndpointPath(
+      makeComponent({
+        type: 'triple_service',
+        name: 'TripleService',
+        url_patterns: ['/other.TripleService'],
+      }),
+      'http://127.0.0.1:8080/noone.TripleService'
+    ),
+    false
+  );
+  assert.equal(
+    componentMatchesEndpointPath(
+      makeComponent({ type: 'grpc_interceptor', active_endpoint: false }),
+      'http://127.0.0.1:8080/api'
+    ),
+    false
+  );
+  assert.equal(
+    componentMatchesEndpointPath(
+      makeComponent({ type: 'grpc_interceptor', active_endpoint: true }),
+      'http://127.0.0.1:8080/api'
+    ),
+    true
+  );
+
+  const indexedWithDetail = indexJavaContainerComponents([
+    makeComponent({
+      id: 'ds-detail',
+      type: 'dubbo_service',
+      name: 'com.example.DemoService',
+      detail: 'dubbo://0.0.0.0:20880/com.example.DemoService',
+    }),
+  ]);
+  assert.equal(
+    filterIndexedJavaContainerComponents(indexedWithDetail, 'all', false, '20880').length,
+    1
+  );
+});
+
+test('componentMatchesEndpointPath ignores grpc interceptors on Dubbo/WebSocket endpoints and resolves bare Triple names', () => {
+  assert.equal(
+    componentMatchesEndpointPath(
+      makeComponent({ type: 'grpc_interceptor', active_endpoint: true }),
+      'dubbo://127.0.0.1:20880'
+    ),
+    false
+  );
+  assert.equal(
+    componentMatchesEndpointPath(
+      makeComponent({ type: 'grpc_interceptor', active_endpoint: true }),
+      'ws://127.0.0.1:8080/ws'
+    ),
+    false
+  );
+  assert.equal(
+    componentMatchesEndpointPath(
+      makeComponent({ type: 'grpc_interceptor', active_endpoint: true }),
+      'wss://127.0.0.1:8443/ws'
+    ),
+    false
+  );
+  assert.equal(
+    componentMatchesEndpointPath(
+      makeComponent({ type: 'triple_service', name: 'EchoService' }),
+      'http://127.0.0.1:8080/EchoService'
+    ),
+    true
+  );
+  assert.equal(
+    componentMatchesEndpointPath(
+      makeComponent({ type: 'triple_service', name: 'EchoService' }),
+      'http://127.0.0.1:8080/other'
+    ),
+    false
+  );
+  assert.equal(
+    componentMatchesEndpointPath(
+      makeComponent({ type: 'triple_service', name: 'host:20880' }),
+      'http://127.0.0.1:8080/host:20880'
+    ),
+    false
   );
 });

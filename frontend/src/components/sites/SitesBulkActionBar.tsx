@@ -125,7 +125,13 @@ export const SitesBulkActionBar: React.FC<Props> = ({
         <HugeiconsIcon icon={Link01Icon} strokeWidth={2} data-icon="inline-start" />
         {t('share.bulk_copy_links')}
       </Button>
-      <Button size="xs" variant="outline" disabled={bulkBusy} onClick={onExport}>
+      <Button
+        size="xs"
+        variant="outline"
+        disabled={bulkBusy}
+        data-testid="sites-bulk-export-btn"
+        onClick={onExport}
+      >
         <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
         {t('sites.bulk_export')}
       </Button>

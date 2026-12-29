@@ -16,6 +16,7 @@
       <artifactId>dubbo</artifactId>
       <version>${matrix.version}</version>
     </dependency>
+@EXTRA_DEPENDENCIES@
   </dependencies>
   <build>
     <plugins>

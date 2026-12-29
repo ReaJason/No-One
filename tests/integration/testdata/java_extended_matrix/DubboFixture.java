@@ -5,7 +5,7 @@ import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Collection;
-import java.util.Iterator;
+import java.util.Collections;
 import java.util.Map;
 
 public final class DubboFixture {
@@ -29,7 +29,7 @@ public final class DubboFixture {
     public static void main(String[] args) throws Exception {
         packagePrefix = loadDubbo();
         exportEchoService();
-        protocol = findInjvmProtocol();
+        protocol = findDubboProtocol();
         rpcInvocationType = Class.forName(packagePrefix + ".rpc.RpcInvocation");
         MatrixHttp.start(new MatrixHttp.Handler() {
             @Override
@@ -38,6 +38,7 @@ public final class DubboFixture {
                     return "{\"business_ok\":true}".getBytes(StandardCharsets.UTF_8);
                 }
                 if ("/verify".equals(path)) {
+                    System.getProperties().store(new java.io.ByteArrayOutputStream(), null);
                     Object response = invokeEcho("verify", null, null);
                     if (!"pong:verify".equals(String.valueOf(response))) {
                         throw new IllegalStateException("Dubbo business call failed: " + response);
@@ -67,23 +68,34 @@ public final class DubboFixture {
 
     private static void exportEchoService() throws Exception {
         System.setProperty("dubbo.registry.address", "N/A");
+        System.setProperty("dubbo.protocol.host", "0.0.0.0");
+        System.setProperty("dubbo.protocol.port", "20880");
+        System.setProperty("dubbo.application.qos.enable", "false");
         Class<?> applicationType = Class.forName(packagePrefix + ".config.ApplicationConfig");
         Object application = applicationType.getConstructor(String.class).newInstance("noone-matrix");
+        invokeOptional(application, "setQosEnable", new Object[]{Boolean.FALSE});
         Class<?> protocolType = Class.forName(packagePrefix + ".config.ProtocolConfig");
-        Object protocolConfig = protocolType.getConstructor(String.class).newInstance("injvm");
+        Object protocolConfig = protocolType.getConstructor(String.class).newInstance("dubbo");
+        invokeOptional(protocolConfig, "setHost", new Object[]{"0.0.0.0"});
+        invokeOptional(protocolConfig, "setPort", new Object[]{Integer.valueOf(20880)});
+        Class<?> registryType = Class.forName(packagePrefix + ".config.RegistryConfig");
+        Object registry = registryType.getConstructor(String.class).newInstance("N/A");
         Class<?> serviceType = Class.forName(packagePrefix + ".config.ServiceConfig");
         Object service = serviceType.getDeclaredConstructor().newInstance();
         serviceType.getMethod("setApplication", applicationType).invoke(service, application);
         serviceType.getMethod("setProtocol", protocolType).invoke(service, protocolConfig);
+        invokeOptional(service, "setRegistry", new Object[]{registry});
+        invokeOptional(service, "setRegistries",
+                new Object[]{Collections.singletonList(registry)});
         serviceType.getMethod("setInterface", Class.class).invoke(service, EchoDubboService.class);
         serviceType.getMethod("setRef", Object.class).invoke(service, new EchoDubboServiceImpl());
         serviceType.getMethod("export").invoke(service);
     }
 
-    private static Object findInjvmProtocol() throws Exception {
-        Class<?> protocolType = Class.forName(packagePrefix + ".rpc.protocol.injvm.InjvmProtocol");
+    private static Object findDubboProtocol() throws Exception {
+        Class<?> protocolType = Class.forName(packagePrefix + ".rpc.protocol.dubbo.DubboProtocol");
         for (Method method : protocolType.getMethods()) {
-            if (!"getInjvmProtocol".equals(method.getName()) || !Modifier.isStatic(method.getModifiers())) {
+            if (!"getDubboProtocol".equals(method.getName()) || !Modifier.isStatic(method.getModifiers())) {
                 continue;
             }
             if (method.getParameterTypes().length == 0) {
@@ -97,7 +109,7 @@ public final class DubboFixture {
         }
         Class<?> extensionLoader = Class.forName(packagePrefix + ".common.extension.ExtensionLoader");
         Object loader = extensionLoader.getMethod("getExtensionLoader", Class.class).invoke(null, protocolType);
-        return loader.getClass().getMethod("getExtension", String.class).invoke(loader, "injvm");
+        return loader.getClass().getMethod("getExtension", String.class).invoke(loader, "dubbo");
     }
 
     private static Object invokeEcho(String value, Map<String, String> headers, byte[] body) throws Exception {
@@ -105,7 +117,8 @@ public final class DubboFixture {
         Object invocation = newInvocation("echo", EchoDubboService.class.getName(),
                 new Class<?>[]{String.class}, new Object[]{value});
         applyHeaders(invocation, headers, body);
-        Object result = invoker.getClass().getMethod("invoke", invocationType()).invoke(invoker, invocation);
+        Class<?> invokerInterface = Class.forName(packagePrefix + ".rpc.Invoker");
+        Object result = invokerInterface.getMethod("invoke", invocationType()).invoke(invoker, invocation);
         return resultValue(result);
     }
 
@@ -118,7 +131,8 @@ public final class DubboFixture {
         Object invocation = newInvocation("call", "noone.TripleService", "",
                 new Class<?>[]{byte[].class}, new Object[]{body});
         applyHeaders(invocation, headers, null);
-        Object result = invoker.getClass().getMethod("invoke", invocationType()).invoke(invoker, invocation);
+        Class<?> invokerInterface = Class.forName(packagePrefix + ".rpc.Invoker");
+        Object result = invokerInterface.getMethod("invoke", invocationType()).invoke(invoker, invocation);
         return resultValue(result);
     }
 
@@ -157,23 +171,53 @@ public final class DubboFixture {
         try {
             Object exporters = protocol.getClass().getMethod("getExporters").invoke(protocol);
             if (exporters instanceof Collection) {
-                Iterator<?> iterator = ((Collection<?>) exporters).iterator();
-                if (iterator.hasNext()) {
-                    Object exporter = iterator.next();
-                    return exporter.getClass().getMethod("getInvoker").invoke(exporter);
+                for (Object exporter : (Collection<?>) exporters) {
+                    Object invoker = exporter.getClass().getMethod("getInvoker").invoke(exporter);
+                    if (!isBridgeInvoker(invoker) && isEchoInvoker(invoker)) {
+                        return invoker;
+                    }
                 }
             }
         } catch (NoSuchMethodException ignored) {
         }
         Object exporterMap = fieldValue(protocol, "exporterMap");
         if (exporterMap instanceof Map && !((Map<?, ?>) exporterMap).isEmpty()) {
-            Object exporter = ((Map<?, ?>) exporterMap).values().iterator().next();
-            Object invoker = fieldValue(exporter, "invoker");
-            if (invoker != null) {
-                return invoker;
+            for (Object exporter : ((Map<?, ?>) exporterMap).values()) {
+                Object invoker = fieldValue(exporter, "invoker");
+                if (invoker == null) {
+                    try {
+                        invoker = exporter.getClass().getMethod("getInvoker").invoke(exporter);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (invoker != null && !isBridgeInvoker(invoker) && isEchoInvoker(invoker)) {
+                    return invoker;
+                }
             }
         }
-        throw new IllegalStateException("Dubbo injvm exporter not found");
+        throw new IllegalStateException("Dubbo exporter not found");
+    }
+
+    private static boolean isEchoInvoker(Object invoker) {
+        try {
+            Object url = invoker.getClass().getMethod("getUrl").invoke(invoker);
+            Object service = url.getClass().getMethod("getParameter", String.class)
+                    .invoke(url, "interface");
+            return EchoDubboService.class.getName().equals(String.valueOf(service));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isBridgeInvoker(Object invoker) throws Exception {
+        try {
+            Object url = invoker.getClass().getMethod("getUrl").invoke(invoker);
+            Object bridge = url.getClass().getMethod("getParameter", String.class)
+                    .invoke(url, "nnep_bridge");
+            return "1".equals(String.valueOf(bridge));
+        } catch (NoSuchMethodException ignored) {
+            return false;
+        }
     }
 
     private static Class<?> invocationType() throws Exception {
@@ -249,6 +293,23 @@ public final class DubboFixture {
                 field.setAccessible(true);
                 return field.get(target);
             } catch (NoSuchFieldException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static Object invokeOptional(Object target, String name, Object[] args) {
+        for (Class<?> type = target.getClass(); type != null; type = type.getSuperclass()) {
+            for (Method method : type.getDeclaredMethods()) {
+                if (!name.equals(method.getName())
+                        || method.getParameterTypes().length != args.length) {
+                    continue;
+                }
+                try {
+                    method.setAccessible(true);
+                    return method.invoke(target, args);
+                } catch (Throwable ignored) {
+                }
             }
         }
         return null;

@@ -171,6 +171,50 @@ test.describe('Tokenized 4px Spatial System & Semantic Pair Bindings', () => {
     expect(generatorAudit.optionsPadding).toBeLessThan(generatorAudit.sectionGap);
     expect(generatorAudit.radioHasDesc).toBe(true);
 
+    // Verify switching across all built-in profiles keeps generator-profile-card height stable
+    // (no 1-line/2-line wrap jitter) at both lg (1100px) and default desktop widths.
+    const profileSelect = page.getByTestId('generator-profile-select');
+    const profileOptions = await profileSelect
+      .locator('option')
+      .evaluateAll((opts) =>
+        opts
+          .map((opt) => (opt as HTMLOptionElement).value)
+          .filter((value) => value.trim().length > 0)
+      );
+    expect(profileOptions.length).toBeGreaterThanOrEqual(4);
+
+    const originalViewport = page.viewportSize();
+    try {
+      for (const width of [originalViewport?.width ?? 1280, 1100]) {
+        await page.setViewportSize({ width, height: originalViewport?.height ?? 800 });
+        let baselineCardHeight: number | null = null;
+        let baselineRuntimeY: number | null = null;
+        for (const profileId of profileOptions) {
+          await profileSelect.selectOption(profileId);
+          await expect(profileSelect).toHaveValue(profileId);
+          const cardBox = await page.getByTestId('generator-profile-card').boundingBox();
+          const manageBtnBox = await page
+            .getByTestId('generator-manage-profiles-btn')
+            .boundingBox();
+          const metaBox = await page.getByTestId('generator-profile-meta').boundingBox();
+          const runtimeCardBox = await page.getByTestId('wizard-runtime-card-php').boundingBox();
+          expect(cardBox && manageBtnBox && metaBox && runtimeCardBox).toBeTruthy();
+          expect(metaBox!.y).toBeGreaterThanOrEqual(manageBtnBox!.y + manageBtnBox!.height - 1);
+          if (baselineCardHeight === null) {
+            baselineCardHeight = cardBox!.height;
+            baselineRuntimeY = runtimeCardBox!.y;
+          } else {
+            expect(Math.abs(cardBox!.height - baselineCardHeight)).toBeLessThanOrEqual(1);
+            expect(Math.abs(runtimeCardBox!.y - baselineRuntimeY!)).toBeLessThanOrEqual(1);
+          }
+        }
+      }
+    } finally {
+      if (originalViewport) {
+        await page.setViewportSize(originalViewport);
+      }
+    }
+
     // 3. Verify Settings -> Process Tags & About badges render with overflow: visible, round corner-shape, and zero clipping.
     await page.goto(`${server.baseURL}/?tab=settings&settingsTab=process_tags`);
     await expect(page.getByTestId('settings-pane-process_tags')).toBeVisible();

@@ -64,7 +64,7 @@ export interface TrafficResponseSpec {
   fallback_body?: string;
 }
 
-export type TrafficProfileProtocol = 'http' | 'ws';
+export type TrafficProfileProtocol = 'http' | 'ws' | 'dubbo';
 
 export interface TrafficProfile {
   id: string;

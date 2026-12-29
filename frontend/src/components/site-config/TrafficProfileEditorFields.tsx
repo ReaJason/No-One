@@ -21,6 +21,12 @@ import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
 import { ja3ErrorMessage } from '@/components/site-config/TlsOptionsSection';
 import { TrafficCustomizerPanel } from '@/components/site-config/TrafficCustomizerPanel';
+import {
+  KeyValueListEditor,
+  keyValueRowsToRecord,
+  recordToKeyValueRows,
+  type KeyValueRow,
+} from '@/components/site-config/KeyValueListEditor';
 import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
@@ -39,6 +45,7 @@ import {
   type RawHttpResponseError,
 } from '@/lib/traffic/trafficHttpCodec';
 import {
+  DUBBO_MATCH_LOCATIONS,
   MATCH_LOCATIONS,
   MATCH_OPS,
   REQUEST_CARRIERS,
@@ -172,12 +179,45 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
   );
   const [reqHttpErr, setReqHttpErr] = useState<RawHttpRequestError | null>(null);
   const [respHttpErr, setRespHttpErr] = useState<RawHttpResponseError | null>(null);
+  const [statusCodeDraft, setStatusCodeDraft] = useState(() =>
+    profile ? String(profile.response.status_code || 200) : '200'
+  );
+  const [fallbackStatusDraft, setFallbackStatusDraft] = useState(() =>
+    profile ? String(profile.response.fallback_status ?? 200) : '200'
+  );
   const reqFocusedRef = useRef(false);
   const respFocusedRef = useRef(false);
+  const statusCodeFocusedRef = useRef(false);
+  const statusCodeProfileIdRef = useRef<string | undefined>(profile?.id);
+  const fallbackStatusFocusedRef = useRef(false);
+  const fallbackStatusProfileIdRef = useRef<string | undefined>(profile?.id);
+  const matchRuleKeySeqRef = useRef(0);
   const reqTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const respTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const previewBoxRef = useRef<HTMLDivElement | null>(null);
   const prevPreviewRef = useRef<TrafficProfilePreview | null>(preview);
+  const [matchRuleKeys, setMatchRuleKeys] = useState<string[]>(() =>
+    (profile?.request.match || []).map(() => `tp-match-rule-${++matchRuleKeySeqRef.current}`)
+  );
+  const logicalHeaderIdRef = useRef(1);
+  const logicalHeaderProfileIdRef = useRef(profile?.id);
+  const lastLogicalHeadersRef = useRef(JSON.stringify(profile?.request.headers || {}));
+  const [logicalHeaderRows, setLogicalHeaderRows] = useState<KeyValueRow[]>(() =>
+    recordToKeyValueRows(profile?.request.headers, () => logicalHeaderIdRef.current++)
+  );
+  const [logicalHeadersOpen, setLogicalHeadersOpen] = useState(true);
+  const effectiveProtocol: TrafficProfileProtocol =
+    protocolMode || effectiveTrafficProtocol(profile);
+  const isWSMode = effectiveProtocol === 'ws';
+  const isDubboMode = effectiveProtocol === 'dubbo';
+  const prevDubboModeRef = useRef(isDubboMode);
+  const matchRuleCount = profile?.request.match?.length ?? 0;
+  const currentStatusCode = profile ? String(profile.response.status_code || 200) : '200';
+  const currentFallbackStatus = profile ? String(profile.response.fallback_status ?? 200) : '200';
+  const hasDubboHeaderRowError =
+    isDubboMode &&
+    mode === 'structured' &&
+    logicalHeaderRows.some((row) => row.name.trim() === '' && row.value.trim() !== '');
 
   useEffect(() => {
     if (!profile) {
@@ -203,15 +243,62 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
     if (preview && !prev) {
       setHttpTab('preview');
       previewBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      previewBoxRef.current?.focus({ preventScroll: true });
     } else if (!preview && prev) {
       setHttpTab('edit');
     }
   }, [preview]);
 
   useEffect(() => {
-    onRawHttpValidityChange?.(Boolean(reqHttpErr || respHttpErr));
-  }, [reqHttpErr, respHttpErr, onRawHttpValidityChange]);
+    const profileChanged = statusCodeProfileIdRef.current !== profile?.id;
+    statusCodeProfileIdRef.current = profile?.id;
+    if (!profileChanged && statusCodeFocusedRef.current) return;
+    setStatusCodeDraft(currentStatusCode);
+  }, [profile?.id, currentStatusCode]);
+
+  useEffect(() => {
+    const profileChanged = fallbackStatusProfileIdRef.current !== profile?.id;
+    fallbackStatusProfileIdRef.current = profile?.id;
+    if (!profileChanged && fallbackStatusFocusedRef.current) return;
+    setFallbackStatusDraft(currentFallbackStatus);
+  }, [profile?.id, currentFallbackStatus]);
+
+  useEffect(() => {
+    setMatchRuleKeys((keys) => {
+      if (keys.length === matchRuleCount) return keys;
+      if (keys.length > matchRuleCount) return keys.slice(0, matchRuleCount);
+      const added = Array.from(
+        { length: matchRuleCount - keys.length },
+        () => `tp-match-rule-${++matchRuleKeySeqRef.current}`
+      );
+      return [...keys, ...added];
+    });
+  }, [matchRuleCount]);
+
+  useEffect(() => {
+    const prevDubboMode = prevDubboModeRef.current;
+    prevDubboModeRef.current = isDubboMode;
+    const profileChanged = logicalHeaderProfileIdRef.current !== profile?.id;
+    logicalHeaderProfileIdRef.current = profile?.id;
+    const serialized = JSON.stringify(profile?.request.headers || {});
+    const leftDubboMode = prevDubboMode && !isDubboMode;
+    if (!profileChanged && !leftDubboMode && serialized === lastLogicalHeadersRef.current) return;
+    lastLogicalHeadersRef.current = serialized;
+    setLogicalHeaderRows(
+      recordToKeyValueRows(profile?.request.headers, () => logicalHeaderIdRef.current++)
+    );
+  }, [isDubboMode, profile?.id, profile?.request.headers]);
+
+  useEffect(() => {
+    onRawHttpValidityChange?.(Boolean(reqHttpErr || respHttpErr || hasDubboHeaderRowError));
+  }, [reqHttpErr, respHttpErr, hasDubboHeaderRowError, onRawHttpValidityChange]);
+
+  useEffect(() => {
+    if (!isDubboMode) return;
+    reqFocusedRef.current = false;
+    respFocusedRef.current = false;
+    setReqHttpErr(null);
+    setRespHttpErr(null);
+  }, [isDubboMode]);
 
   useEffect(() => {
     return () => {
@@ -293,12 +380,13 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
     });
   }
 
-  const effectiveProtocol: TrafficProfileProtocol =
-    protocolMode || effectiveTrafficProtocol(profile);
-  const isWSMode = effectiveProtocol === 'ws';
   const availableRequestCarriers = isWSMode ? WS_REQUEST_CARRIERS : REQUEST_CARRIERS;
   const availableResponseCarriers = isWSMode ? WS_RESPONSE_CARRIERS : RESPONSE_CARRIERS;
-  const availableMatchLocations = isWSMode ? WS_MATCH_LOCATIONS : MATCH_LOCATIONS;
+  const availableMatchLocations = isDubboMode
+    ? DUBBO_MATCH_LOCATIONS
+    : isWSMode
+      ? WS_MATCH_LOCATIONS
+      : MATCH_LOCATIONS;
 
   const reqCarrierType = profile?.request.carrier.type || 'raw_body';
   const respCarrierType = profile?.response.carrier.type || 'raw_body';
@@ -308,6 +396,106 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
   function updateStructured(updater: (current: TrafficProfile) => TrafficProfile) {
     if (!profile || readOnly) return;
     onChangeProfile(sanitizeTrafficProfile(updater(profile)));
+  }
+
+  function handleStatusCodeChange(raw: string) {
+    setStatusCodeDraft(raw);
+    if (!profile || readOnly) return;
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return;
+    const parsed = Number.parseInt(trimmed, 10);
+    if (parsed < 100 || parsed > 599) return;
+    updateStructured((current) => ({
+      ...current,
+      response: { ...current.response, status_code: parsed },
+    }));
+  }
+
+  function handleStatusCodeBlur() {
+    statusCodeFocusedRef.current = false;
+    if (!profile) {
+      setStatusCodeDraft('200');
+      return;
+    }
+    const current = profile.response.status_code || 200;
+    const trimmed = statusCodeDraft.trim();
+    const parsed = /^\d+$/.test(trimmed) ? Number.parseInt(trimmed, 10) : Number.NaN;
+    if (!Number.isFinite(parsed)) {
+      setStatusCodeDraft(String(current));
+      return;
+    }
+    const clamped = Math.min(599, Math.max(100, parsed));
+    if (clamped !== current) {
+      updateStructured((cur) => ({
+        ...cur,
+        response: { ...cur.response, status_code: clamped },
+      }));
+    }
+    setStatusCodeDraft(String(clamped));
+  }
+
+  function handleFallbackStatusChange(raw: string) {
+    setFallbackStatusDraft(raw);
+    if (!profile || readOnly) return;
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return;
+    const parsed = Number.parseInt(trimmed, 10);
+    if (parsed < 100 || parsed > 599) return;
+    updateStructured((current) => ({
+      ...current,
+      response: { ...current.response, fallback_status: parsed },
+    }));
+  }
+
+  function handleFallbackStatusBlur() {
+    fallbackStatusFocusedRef.current = false;
+    if (!profile) {
+      setFallbackStatusDraft('200');
+      return;
+    }
+    const current = profile.response.fallback_status ?? 200;
+    const trimmed = fallbackStatusDraft.trim();
+    const parsed = /^\d+$/.test(trimmed) ? Number.parseInt(trimmed, 10) : Number.NaN;
+    if (!Number.isFinite(parsed)) {
+      setFallbackStatusDraft(String(current));
+      return;
+    }
+    const clamped = Math.min(599, Math.max(100, parsed));
+    if (clamped !== current) {
+      updateStructured((cur) => ({
+        ...cur,
+        response: { ...cur.response, fallback_status: clamped },
+      }));
+    }
+    setFallbackStatusDraft(String(clamped));
+  }
+
+  function commitLogicalHeaderRows(next: KeyValueRow[]) {
+    setLogicalHeaderRows(next);
+    const headers = keyValueRowsToRecord(next);
+    const normalized = Object.keys(headers).length > 0 ? headers : undefined;
+    lastLogicalHeadersRef.current = JSON.stringify(normalized || {});
+    updateStructured((cur) => ({
+      ...cur,
+      request: { ...cur.request, headers: normalized },
+    }));
+  }
+
+  function addLogicalHeaderRow() {
+    commitLogicalHeaderRows([
+      ...logicalHeaderRows,
+      { id: logicalHeaderIdRef.current++, name: '', value: '' },
+    ]);
+  }
+
+  function updateLogicalHeaderRow(id: number, field: 'name' | 'value', value: string) {
+    commitLogicalHeaderRows(
+      logicalHeaderRows.map((row) => (row.id === id ? { ...row, [field]: value } : row))
+    );
+  }
+
+  function removeLogicalHeaderRow(id: number) {
+    commitLogicalHeaderRows(logicalHeaderRows.filter((row) => row.id !== id));
   }
 
   function updateMatchRule(index: number, patch: Partial<TrafficMatchRule>) {
@@ -325,6 +513,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
   }
 
   function addMatchRule() {
+    setMatchRuleKeys((keys) => [...keys, `tp-match-rule-${++matchRuleKeySeqRef.current}`]);
     updateStructured((current) => ({
       ...current,
       request: {
@@ -338,6 +527,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
   }
 
   function removeMatchRule(index: number) {
+    setMatchRuleKeys((keys) => keys.filter((_, idx) => idx !== index));
     updateStructured((current) => ({
       ...current,
       request: {
@@ -372,43 +562,60 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/25 px-3 py-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-semibold text-foreground">{t('tp.burp_title')}</span>
-              <SegmentedControl
-                size="sm"
-                value={httpTab}
-                onValueChange={(next) => {
-                  const target = next === 'preview' ? 'preview' : 'edit';
-                  setHttpTab(target);
-                  if (target === 'preview' && !preview && onRequestPreview) {
-                    onRequestPreview();
-                  }
-                }}
-              >
-                <SegmentedControlItem value="edit" data-testid="tp-http-tab-edit">
-                  {t('tp.burp_tab_edit')}
-                </SegmentedControlItem>
-                <SegmentedControlItem value="preview" data-testid="tp-http-tab-preview">
-                  {t('tp.burp_tab_preview')}
-                </SegmentedControlItem>
-              </SegmentedControl>
+              <span className="text-xs font-semibold text-foreground">
+                {isDubboMode ? t('tp.dubbo_workbench_title') : t('tp.burp_title')}
+              </span>
+              {!isDubboMode && (
+                <SegmentedControl
+                  size="sm"
+                  value={httpTab}
+                  onValueChange={(next) => {
+                    const target = next === 'preview' ? 'preview' : 'edit';
+                    setHttpTab(target);
+                    if (target === 'preview' && !preview && onRequestPreview) {
+                      onRequestPreview();
+                    }
+                  }}
+                >
+                  <SegmentedControlItem value="edit" data-testid="tp-http-tab-edit">
+                    {t('tp.burp_tab_edit')}
+                  </SegmentedControlItem>
+                  <SegmentedControlItem value="preview" data-testid="tp-http-tab-preview">
+                    {t('tp.burp_tab_preview')}
+                  </SegmentedControlItem>
+                </SegmentedControl>
+              )}
             </div>
-            {readOnly && onRequestClone && (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                data-testid="tp-burp-clone-btn"
-                onClick={onRequestClone}
-              >
-                <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
-                {t('tp.burp_clone_to_edit')}
-              </Button>
-            )}
+            <div className="flex items-center gap-1">
+              {isDubboMode && onRequestPreview && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid="tp-dubbo-preview-btn"
+                  onClick={onRequestPreview}
+                >
+                  {t('tp.preview_wire')}
+                </Button>
+              )}
+              {readOnly && onRequestClone && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid="tp-burp-clone-btn"
+                  onClick={onRequestClone}
+                >
+                  <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
+                  {t('tp.burp_clone_to_edit')}
+                </Button>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 bg-muted/10 px-3 py-2">
             <p className="min-w-[min(100%,24rem)] flex-1 text-2xs text-muted-foreground">
-              {t('tp.burp_hint')}
+              {isDubboMode ? t('tp.dubbo_workbench_hint') : t('tp.burp_hint')}
             </p>
             {onChangePreviewSample && (
               <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
@@ -431,7 +638,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
             )}
           </div>
 
-          {httpTab === 'edit' ? (
+          {!isDubboMode && httpTab === 'edit' ? (
             <div className="grid grid-cols-1 divide-y divide-border/70 lg:grid-cols-2 lg:divide-x lg:divide-y-0">
               <div className="flex min-w-0 flex-col gap-2 p-3" data-testid="tp-http-request-pane">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -620,7 +827,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                 <div className="flex min-w-0 flex-col gap-2 p-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-2xs font-semibold text-foreground">
-                      {t('tp.burp_req_pane')}
+                      {isDubboMode ? t('tp.dubbo_preview_request') : t('tp.burp_req_pane')}
                     </span>
                     <Button
                       type="button"
@@ -631,7 +838,11 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                         void copyText(preview.request_text).then((ok) => {
                           if (ok) {
                             pushToast(
-                              t('common.copied_item', { label: t('tp.burp_req_pane') }),
+                              t('common.copied_item', {
+                                label: isDubboMode
+                                  ? t('tp.dubbo_preview_request')
+                                  : t('tp.burp_req_pane'),
+                              }),
                               'success'
                             );
                           }
@@ -655,7 +866,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                 <div className="flex min-w-0 flex-col gap-2 p-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-2xs font-semibold text-foreground">
-                      {t('tp.burp_resp_pane')}
+                      {isDubboMode ? t('tp.dubbo_preview_response') : t('tp.burp_resp_pane')}
                     </span>
                     <Button
                       type="button"
@@ -666,7 +877,11 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                         void copyText(preview.response_text).then((ok) => {
                           if (ok) {
                             pushToast(
-                              t('common.copied_item', { label: t('tp.burp_resp_pane') }),
+                              t('common.copied_item', {
+                                label: isDubboMode
+                                  ? t('tp.dubbo_preview_response')
+                                  : t('tp.burp_resp_pane'),
+                              }),
                               'success'
                             );
                           }
@@ -693,7 +908,8 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
             <div className="p-3">
               <EmptyState
                 size="row"
-                title={t('tp.task_trial_run')}
+                title={isDubboMode ? t('tp.dubbo_preview_empty_title') : t('tp.task_trial_run')}
+                description={isDubboMode ? t('tp.dubbo_preview_empty_desc') : undefined}
                 actions={
                   onRequestPreview
                     ? [
@@ -749,9 +965,9 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
         </div>
         {profile && (
           <span className="font-mono text-3xs text-muted-foreground">
-            {isWSMode ? 'WS' : profile.request.method} · {profile.request.carrier.type} (
-            {profile.request.encoding}) → {profile.response.carrier.type} (
-            {profile.response.encoding})
+            {isDubboMode
+              ? t('tp.dubbo_card_summary')
+              : `${isWSMode ? 'WS' : profile.request.method} · ${profile.request.carrier.type} (${profile.request.encoding}) → ${profile.response.carrier.type} (${profile.response.encoding})`}
           </span>
         )}
       </div>
@@ -766,507 +982,575 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
               {t('tp.ws_mode_notice')}
             </div>
           )}
+          {isDubboMode && (
+            <div
+              className="rounded-xl border border-primary/25 bg-primary/5 px-3 py-2 text-2xs leading-relaxed text-muted-foreground"
+              data-testid="tp-dubbo-mode-notice"
+            >
+              {t('tp.dubbo_mode_notice')}
+            </div>
+          )}
 
-          {/* Request Spec */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {!isWSMode && (
-              <Field>
-                <FieldLabel id="tp-req-method-label">{t('tp.req_method')}</FieldLabel>
-                <SegmentedControl
-                  size="sm"
-                  aria-labelledby="tp-req-method-label"
-                  data-testid="tp-req-method"
-                  disabled={readOnly}
-                  value={reqMethod}
-                  onValueChange={(next) =>
-                    updateStructured((cur) => ({
-                      ...cur,
-                      request: {
-                        ...cur.request,
-                        method: next,
-                      },
-                    }))
-                  }
-                >
-                  {REQUEST_METHODS.map((m) => (
-                    <SegmentedControlItem
-                      key={m}
-                      value={m}
-                      data-testid={`tp-req-method-${m}`}
-                      className="font-mono"
-                    >
-                      {m}
-                    </SegmentedControlItem>
-                  ))}
-                </SegmentedControl>
-              </Field>
-            )}
-
-            <Field>
-              <FieldLabel htmlFor="tp-req-carrier-select">
-                {isWSMode ? t('tp.ws_bootstrap_req_carrier') : t('tp.req_carrier')}
-              </FieldLabel>
-              <NativeSelect
-                id="tp-req-carrier-select"
-                size="sm"
-                className="w-full"
-                data-testid="tp-req-carrier"
-                disabled={readOnly}
-                value={reqCarrierType}
-                onChange={(e) =>
-                  updateStructured((cur) => ({
-                    ...cur,
-                    request: {
-                      ...cur.request,
-                      carrier: {
-                        ...cur.request.carrier,
-                        type: e.target.value as TrafficCarrierType,
-                      },
-                    },
-                  }))
-                }
-              >
-                {availableRequestCarriers.map((carrier) => (
-                  <NativeSelectOption
-                    key={carrier}
-                    value={carrier}
-                    disabled={!isWSMode && !isRequestCarrierAllowed(reqMethod, carrier)}
-                  >
-                    {carrier}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-              {!isWSMode && reqMethod === 'GET' && (
-                <FieldDescription>{t('tp.req_carrier_get_hint')}</FieldDescription>
-              )}
-            </Field>
-
-            <Field>
-              <FieldLabel id="tp-req-encoding-label">{t('tp.req_encoding')}</FieldLabel>
-              <SegmentedControl
-                size="sm"
-                aria-labelledby="tp-req-encoding-label"
-                data-testid="tp-req-encoding"
-                disabled={readOnly}
-                value={profile.request.encoding}
-                onValueChange={(next) =>
-                  updateStructured((cur) => ({
-                    ...cur,
-                    request: {
-                      ...cur.request,
-                      encoding: next,
-                    },
-                  }))
-                }
-              >
-                {TRAFFIC_ENCODINGS.map((enc) => {
-                  const allowed = isEncodingAllowedForCarrier(reqCarrierType, enc);
-                  return (
-                    <DisabledTooltipWrapper
-                      key={enc}
-                      reason={
-                        !allowed
-                          ? t('tp.encoding_disabled_for_carrier', { carrier: reqCarrierType })
-                          : undefined
+          {!isDubboMode && (
+            <>
+              {/* Request Spec */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {!isWSMode && (
+                  <Field>
+                    <FieldLabel id="tp-req-method-label">{t('tp.req_method')}</FieldLabel>
+                    <SegmentedControl
+                      size="sm"
+                      aria-labelledby="tp-req-method-label"
+                      data-testid="tp-req-method"
+                      disabled={readOnly}
+                      value={reqMethod}
+                      onValueChange={(next) =>
+                        updateStructured((cur) => ({
+                          ...cur,
+                          request: {
+                            ...cur.request,
+                            method: next,
+                          },
+                        }))
                       }
                     >
-                      <SegmentedControlItem
-                        value={enc}
-                        data-testid={`tp-req-encoding-${enc}`}
-                        disabled={readOnly || !allowed}
-                        className="font-mono"
+                      {REQUEST_METHODS.map((m) => (
+                        <SegmentedControlItem
+                          key={m}
+                          value={m}
+                          data-testid={`tp-req-method-${m}`}
+                          className="font-mono"
+                        >
+                          {m}
+                        </SegmentedControlItem>
+                      ))}
+                    </SegmentedControl>
+                  </Field>
+                )}
+
+                <Field>
+                  <FieldLabel htmlFor="tp-req-carrier-select">
+                    {isWSMode ? t('tp.ws_bootstrap_req_carrier') : t('tp.req_carrier')}
+                  </FieldLabel>
+                  <NativeSelect
+                    id="tp-req-carrier-select"
+                    size="sm"
+                    className="w-full"
+                    data-testid="tp-req-carrier"
+                    disabled={readOnly}
+                    value={reqCarrierType}
+                    onChange={(e) =>
+                      updateStructured((cur) => ({
+                        ...cur,
+                        request: {
+                          ...cur.request,
+                          carrier: {
+                            ...cur.request.carrier,
+                            type: e.target.value as TrafficCarrierType,
+                          },
+                        },
+                      }))
+                    }
+                  >
+                    {availableRequestCarriers.map((carrier) => (
+                      <NativeSelectOption
+                        key={carrier}
+                        value={carrier}
+                        disabled={!isWSMode && !isRequestCarrierAllowed(reqMethod, carrier)}
                       >
-                        {enc}
-                      </SegmentedControlItem>
-                    </DisabledTooltipWrapper>
-                  );
-                })}
-              </SegmentedControl>
-            </Field>
+                        {carrier}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                  {!isWSMode && reqMethod === 'GET' && (
+                    <FieldDescription>{t('tp.req_carrier_get_hint')}</FieldDescription>
+                  )}
+                </Field>
 
-            <Field>
-              <FieldLabel>{t('tp.req_content_type')}</FieldLabel>
-              <Input
-                size="sm"
-                data-testid="tp-req-content-type"
-                className="font-mono text-xs"
-                disabled={readOnly}
-                value={profile.request.content_type || ''}
-                onChange={(e) =>
-                  updateStructured((cur) => ({
-                    ...cur,
-                    request: { ...cur.request, content_type: e.target.value },
-                  }))
-                }
-                placeholder="application/json"
-              />
-            </Field>
+                <Field>
+                  <FieldLabel id="tp-req-encoding-label">{t('tp.req_encoding')}</FieldLabel>
+                  <SegmentedControl
+                    size="sm"
+                    aria-labelledby="tp-req-encoding-label"
+                    data-testid="tp-req-encoding"
+                    disabled={readOnly}
+                    value={profile.request.encoding}
+                    onValueChange={(next) =>
+                      updateStructured((cur) => ({
+                        ...cur,
+                        request: {
+                          ...cur.request,
+                          encoding: next,
+                        },
+                      }))
+                    }
+                  >
+                    {TRAFFIC_ENCODINGS.map((enc) => {
+                      const allowed = isEncodingAllowedForCarrier(reqCarrierType, enc);
+                      return (
+                        <DisabledTooltipWrapper
+                          key={enc}
+                          reason={
+                            !allowed
+                              ? t('tp.encoding_disabled_for_carrier', { carrier: reqCarrierType })
+                              : undefined
+                          }
+                        >
+                          <SegmentedControlItem
+                            value={enc}
+                            data-testid={`tp-req-encoding-${enc}`}
+                            disabled={readOnly || !allowed}
+                            className="font-mono"
+                          >
+                            {enc}
+                          </SegmentedControlItem>
+                        </DisabledTooltipWrapper>
+                      );
+                    })}
+                  </SegmentedControl>
+                </Field>
 
-            {carrierNeedsFieldName(reqCarrierType) && (
-              <Field>
-                <FieldLabel>{t('tp.req_field_name')}</FieldLabel>
-                <Input
-                  size="sm"
-                  data-testid="tp-req-field-name"
-                  className="font-mono text-xs"
-                  disabled={readOnly}
-                  value={profile.request.carrier.field_name || ''}
-                  onChange={(e) =>
-                    updateStructured((cur) => ({
-                      ...cur,
-                      request: {
-                        ...cur.request,
-                        carrier: { ...cur.request.carrier, field_name: e.target.value },
-                      },
-                    }))
-                  }
-                />
-              </Field>
-            )}
+                <Field>
+                  <FieldLabel htmlFor="tp-req-content-type">{t('tp.req_content_type')}</FieldLabel>
+                  <Input
+                    id="tp-req-content-type"
+                    size="sm"
+                    data-testid="tp-req-content-type"
+                    className="font-mono text-xs"
+                    disabled={readOnly}
+                    value={profile.request.content_type || ''}
+                    onChange={(e) =>
+                      updateStructured((cur) => ({
+                        ...cur,
+                        request: { ...cur.request, content_type: e.target.value },
+                      }))
+                    }
+                    placeholder="application/json"
+                  />
+                </Field>
 
-            {reqCarrierType === 'multipart_field' && (
-              <Field>
-                <FieldLabel>{t('tp.req_file_name')}</FieldLabel>
-                <Input
-                  size="sm"
-                  data-testid="tp-req-file-name"
-                  className="font-mono text-xs"
-                  disabled={readOnly}
-                  value={profile.request.carrier.file_name || ''}
-                  onChange={(e) =>
-                    updateStructured((cur) => ({
-                      ...cur,
-                      request: {
-                        ...cur.request,
-                        carrier: { ...cur.request.carrier, file_name: e.target.value },
-                      },
-                    }))
-                  }
-                  placeholder="blob.bin"
-                />
-              </Field>
-            )}
-          </div>
-
-          {reqCarrierType === 'template' &&
-            (() => {
-              const reqTplCheck = validateTemplateCarrier(
-                profile.request.carrier.template,
-                profile.request.carrier.left_anchor,
-                profile.request.carrier.right_anchor
-              );
-              return (
-                <div className="flex flex-col gap-2 rounded-xl border border-border/60 bg-background/50 p-2">
+                {carrierNeedsFieldName(reqCarrierType) && (
                   <Field>
-                    <FieldLabel>{t('tp.req_template')}</FieldLabel>
-                    <Textarea
-                      data-testid="tp-req-template"
-                      className="min-h-16 font-mono text-2xs"
+                    <FieldLabel htmlFor="tp-req-field-name">{t('tp.req_field_name')}</FieldLabel>
+                    <Input
+                      id="tp-req-field-name"
+                      size="sm"
+                      data-testid="tp-req-field-name"
+                      className="font-mono text-xs"
                       disabled={readOnly}
-                      aria-invalid={reqTplCheck.templateErr || undefined}
-                      value={profile.request.carrier.template || ''}
+                      value={profile.request.carrier.field_name || ''}
                       onChange={(e) =>
                         updateStructured((cur) => ({
                           ...cur,
                           request: {
                             ...cur.request,
-                            carrier: updateTemplateWithAnchorSync(
-                              cur.request.carrier,
-                              e.target.value
-                            ),
+                            carrier: { ...cur.request.carrier, field_name: e.target.value },
                           },
                         }))
                       }
-                      placeholder='{"payload":"{{payload}}"}'
                     />
-                    {reqTplCheck.templateErr ? (
-                      <FieldError>{t('tp.template_placeholder_error')}</FieldError>
-                    ) : (
-                      <span className="text-3xs text-muted-foreground">
-                        {t('tp.template_hint')}
-                      </span>
-                    )}
                   </Field>
-                  <div className="grid grid-cols-2 gap-2">
-                    <Field>
-                      <FieldLabel>{t('tp.left_anchor')}</FieldLabel>
-                      <Input
-                        size="sm"
-                        data-testid="tp-req-left-anchor"
-                        className="font-mono text-2xs"
-                        disabled={readOnly}
-                        aria-invalid={reqTplCheck.leftErr || undefined}
-                        value={profile.request.carrier.left_anchor || ''}
-                        onChange={(e) =>
-                          updateStructured((cur) => ({
-                            ...cur,
-                            request: {
-                              ...cur.request,
-                              carrier: { ...cur.request.carrier, left_anchor: e.target.value },
-                            },
-                          }))
-                        }
-                      />
-                      {reqTplCheck.leftErr && (
-                        <FieldError>{t('tp.anchor_mismatch_error')}</FieldError>
-                      )}
-                    </Field>
-                    <Field>
-                      <FieldLabel>{t('tp.right_anchor')}</FieldLabel>
-                      <Input
-                        size="sm"
-                        data-testid="tp-req-right-anchor"
-                        className="font-mono text-2xs"
-                        disabled={readOnly}
-                        aria-invalid={reqTplCheck.rightErr || undefined}
-                        value={profile.request.carrier.right_anchor || ''}
-                        onChange={(e) =>
-                          updateStructured((cur) => ({
-                            ...cur,
-                            request: {
-                              ...cur.request,
-                              carrier: { ...cur.request.carrier, right_anchor: e.target.value },
-                            },
-                          }))
-                        }
-                      />
-                      {reqTplCheck.rightErr && (
-                        <FieldError>{t('tp.anchor_mismatch_error')}</FieldError>
-                      )}
-                    </Field>
-                  </div>
-                </div>
-              );
-            })()}
+                )}
 
-          {/* Response Spec */}
-          <div className="grid grid-cols-1 gap-3 border-t border-border/50 pt-2 sm:grid-cols-2">
-            <Field>
-              <FieldLabel id="tp-resp-carrier-label">{t('tp.resp_carrier')}</FieldLabel>
-              <SegmentedControl
-                size="sm"
-                aria-labelledby="tp-resp-carrier-label"
-                data-testid="tp-resp-carrier"
-                disabled={readOnly}
-                value={respCarrierType}
-                onValueChange={(next) =>
-                  updateStructured((cur) => ({
-                    ...cur,
-                    response: {
-                      ...cur.response,
-                      carrier: {
-                        ...cur.response.carrier,
-                        type: next,
-                      },
-                    },
-                  }))
-                }
-              >
-                {availableResponseCarriers.map((carrier) => (
-                  <SegmentedControlItem
-                    key={carrier}
-                    value={carrier}
-                    data-testid={`tp-resp-carrier-${carrier}`}
-                    className="font-mono"
-                  >
-                    {carrier}
-                  </SegmentedControlItem>
-                ))}
-              </SegmentedControl>
-            </Field>
-
-            <Field>
-              <FieldLabel id="tp-resp-encoding-label">{t('tp.resp_encoding')}</FieldLabel>
-              <SegmentedControl
-                size="sm"
-                aria-labelledby="tp-resp-encoding-label"
-                data-testid="tp-resp-encoding"
-                disabled={readOnly}
-                value={profile.response.encoding}
-                onValueChange={(next) =>
-                  updateStructured((cur) => ({
-                    ...cur,
-                    response: {
-                      ...cur.response,
-                      encoding: next,
-                    },
-                  }))
-                }
-              >
-                {TRAFFIC_ENCODINGS.map((enc) => {
-                  const allowed = isEncodingAllowedForCarrier(respCarrierType, enc);
-                  return (
-                    <DisabledTooltipWrapper
-                      key={enc}
-                      reason={
-                        !allowed
-                          ? t('tp.encoding_disabled_for_carrier', { carrier: respCarrierType })
-                          : undefined
+                {reqCarrierType === 'multipart_field' && (
+                  <Field>
+                    <FieldLabel htmlFor="tp-req-file-name">{t('tp.req_file_name')}</FieldLabel>
+                    <Input
+                      id="tp-req-file-name"
+                      size="sm"
+                      data-testid="tp-req-file-name"
+                      className="font-mono text-xs"
+                      disabled={readOnly}
+                      value={profile.request.carrier.file_name || ''}
+                      onChange={(e) =>
+                        updateStructured((cur) => ({
+                          ...cur,
+                          request: {
+                            ...cur.request,
+                            carrier: { ...cur.request.carrier, file_name: e.target.value },
+                          },
+                        }))
                       }
-                    >
+                      placeholder="blob.bin"
+                    />
+                  </Field>
+                )}
+              </div>
+
+              {reqCarrierType === 'template' &&
+                (() => {
+                  const reqTplCheck = validateTemplateCarrier(
+                    profile.request.carrier.template,
+                    profile.request.carrier.left_anchor,
+                    profile.request.carrier.right_anchor
+                  );
+                  return (
+                    <div className="flex flex-col gap-2 rounded-xl border border-border/60 bg-background/50 p-2">
+                      <Field>
+                        <FieldLabel htmlFor="tp-req-template">{t('tp.req_template')}</FieldLabel>
+                        <Textarea
+                          id="tp-req-template"
+                          data-testid="tp-req-template"
+                          className="min-h-16 font-mono text-2xs"
+                          disabled={readOnly}
+                          aria-invalid={reqTplCheck.templateErr || undefined}
+                          value={profile.request.carrier.template || ''}
+                          onChange={(e) =>
+                            updateStructured((cur) => ({
+                              ...cur,
+                              request: {
+                                ...cur.request,
+                                carrier: updateTemplateWithAnchorSync(
+                                  cur.request.carrier,
+                                  e.target.value
+                                ),
+                              },
+                            }))
+                          }
+                          placeholder='{"payload":"{{payload}}"}'
+                        />
+                        {reqTplCheck.templateErr ? (
+                          <FieldError>{t('tp.template_placeholder_error')}</FieldError>
+                        ) : (
+                          <span className="text-3xs text-muted-foreground">
+                            {t('tp.template_hint')}
+                          </span>
+                        )}
+                      </Field>
+                      <div className="grid grid-cols-2 gap-2">
+                        <Field>
+                          <FieldLabel htmlFor="tp-req-left-anchor">
+                            {t('tp.left_anchor')}
+                          </FieldLabel>
+                          <Input
+                            id="tp-req-left-anchor"
+                            size="sm"
+                            data-testid="tp-req-left-anchor"
+                            className="font-mono text-2xs"
+                            disabled={readOnly}
+                            aria-invalid={reqTplCheck.leftErr || undefined}
+                            value={profile.request.carrier.left_anchor || ''}
+                            onChange={(e) =>
+                              updateStructured((cur) => ({
+                                ...cur,
+                                request: {
+                                  ...cur.request,
+                                  carrier: { ...cur.request.carrier, left_anchor: e.target.value },
+                                },
+                              }))
+                            }
+                          />
+                          {reqTplCheck.leftErr && (
+                            <FieldError>{t('tp.anchor_mismatch_error')}</FieldError>
+                          )}
+                        </Field>
+                        <Field>
+                          <FieldLabel htmlFor="tp-req-right-anchor">
+                            {t('tp.right_anchor')}
+                          </FieldLabel>
+                          <Input
+                            id="tp-req-right-anchor"
+                            size="sm"
+                            data-testid="tp-req-right-anchor"
+                            className="font-mono text-2xs"
+                            disabled={readOnly}
+                            aria-invalid={reqTplCheck.rightErr || undefined}
+                            value={profile.request.carrier.right_anchor || ''}
+                            onChange={(e) =>
+                              updateStructured((cur) => ({
+                                ...cur,
+                                request: {
+                                  ...cur.request,
+                                  carrier: { ...cur.request.carrier, right_anchor: e.target.value },
+                                },
+                              }))
+                            }
+                          />
+                          {reqTplCheck.rightErr && (
+                            <FieldError>{t('tp.anchor_mismatch_error')}</FieldError>
+                          )}
+                        </Field>
+                      </div>
+                    </div>
+                  );
+                })()}
+            </>
+          )}
+
+          {!isDubboMode && (
+            <>
+              {/* Response Spec */}
+              <div className="grid grid-cols-1 gap-3 border-t border-border/50 pt-2 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel id="tp-resp-carrier-label">{t('tp.resp_carrier')}</FieldLabel>
+                  <SegmentedControl
+                    size="sm"
+                    aria-labelledby="tp-resp-carrier-label"
+                    data-testid="tp-resp-carrier"
+                    disabled={readOnly}
+                    value={respCarrierType}
+                    onValueChange={(next) =>
+                      updateStructured((cur) => ({
+                        ...cur,
+                        response: {
+                          ...cur.response,
+                          carrier: {
+                            ...cur.response.carrier,
+                            type: next,
+                          },
+                        },
+                      }))
+                    }
+                  >
+                    {availableResponseCarriers.map((carrier) => (
                       <SegmentedControlItem
-                        value={enc}
-                        data-testid={`tp-resp-encoding-${enc}`}
-                        disabled={readOnly || !allowed}
+                        key={carrier}
+                        value={carrier}
+                        data-testid={`tp-resp-carrier-${carrier}`}
                         className="font-mono"
                       >
-                        {enc}
+                        {carrier}
                       </SegmentedControlItem>
-                    </DisabledTooltipWrapper>
-                  );
-                })}
-              </SegmentedControl>
-            </Field>
+                    ))}
+                  </SegmentedControl>
+                </Field>
 
-            <Field>
-              <FieldLabel>{t('tp.resp_content_type')}</FieldLabel>
-              <Input
-                size="sm"
-                data-testid="tp-resp-content-type"
-                className="font-mono text-xs"
-                disabled={readOnly}
-                value={profile.response.content_type || ''}
-                onChange={(e) =>
-                  updateStructured((cur) => ({
-                    ...cur,
-                    response: { ...cur.response, content_type: e.target.value },
-                  }))
-                }
-              />
-            </Field>
+                <Field>
+                  <FieldLabel id="tp-resp-encoding-label">{t('tp.resp_encoding')}</FieldLabel>
+                  <SegmentedControl
+                    size="sm"
+                    aria-labelledby="tp-resp-encoding-label"
+                    data-testid="tp-resp-encoding"
+                    disabled={readOnly}
+                    value={profile.response.encoding}
+                    onValueChange={(next) =>
+                      updateStructured((cur) => ({
+                        ...cur,
+                        response: {
+                          ...cur.response,
+                          encoding: next,
+                        },
+                      }))
+                    }
+                  >
+                    {TRAFFIC_ENCODINGS.map((enc) => {
+                      const allowed = isEncodingAllowedForCarrier(respCarrierType, enc);
+                      return (
+                        <DisabledTooltipWrapper
+                          key={enc}
+                          reason={
+                            !allowed
+                              ? t('tp.encoding_disabled_for_carrier', { carrier: respCarrierType })
+                              : undefined
+                          }
+                        >
+                          <SegmentedControlItem
+                            value={enc}
+                            data-testid={`tp-resp-encoding-${enc}`}
+                            disabled={readOnly || !allowed}
+                            className="font-mono"
+                          >
+                            {enc}
+                          </SegmentedControlItem>
+                        </DisabledTooltipWrapper>
+                      );
+                    })}
+                  </SegmentedControl>
+                </Field>
 
-            <Field>
-              <FieldLabel>{t('tp.resp_status_code')}</FieldLabel>
-              <Input
-                size="sm"
-                data-testid="tp-resp-status-code"
-                type="number"
-                min={100}
-                max={599}
-                disabled={readOnly}
-                value={profile.response.status_code || 200}
-                onChange={(e) =>
-                  updateStructured((cur) => ({
-                    ...cur,
-                    response: { ...cur.response, status_code: Number(e.target.value) || 200 },
-                  }))
-                }
-              />
-            </Field>
+                <Field>
+                  <FieldLabel htmlFor="tp-resp-content-type">
+                    {t('tp.resp_content_type')}
+                  </FieldLabel>
+                  <Input
+                    id="tp-resp-content-type"
+                    size="sm"
+                    data-testid="tp-resp-content-type"
+                    className="font-mono text-xs"
+                    disabled={readOnly}
+                    value={profile.response.content_type || ''}
+                    onChange={(e) =>
+                      updateStructured((cur) => ({
+                        ...cur,
+                        response: { ...cur.response, content_type: e.target.value },
+                      }))
+                    }
+                  />
+                </Field>
 
-            {carrierNeedsFieldName(respCarrierType) && (
-              <Field className="col-span-2">
-                <FieldLabel>{t('tp.resp_field_name')}</FieldLabel>
-                <Input
-                  size="sm"
-                  data-testid="tp-resp-field-name"
-                  className="font-mono text-xs"
-                  disabled={readOnly}
-                  value={profile.response.carrier.field_name || ''}
-                  onChange={(e) =>
-                    updateStructured((cur) => ({
-                      ...cur,
-                      response: {
-                        ...cur.response,
-                        carrier: { ...cur.response.carrier, field_name: e.target.value },
-                      },
-                    }))
-                  }
-                />
-              </Field>
-            )}
-          </div>
+                <Field>
+                  <FieldLabel htmlFor="tp-resp-status-code">{t('tp.resp_status_code')}</FieldLabel>
+                  <Input
+                    id="tp-resp-status-code"
+                    size="sm"
+                    data-testid="tp-resp-status-code"
+                    type="number"
+                    min={100}
+                    max={599}
+                    disabled={readOnly}
+                    value={statusCodeDraft}
+                    onFocus={() => {
+                      statusCodeFocusedRef.current = true;
+                    }}
+                    onBlur={handleStatusCodeBlur}
+                    onChange={(e) => handleStatusCodeChange(e.target.value)}
+                  />
+                </Field>
 
-          {respCarrierType === 'template' &&
-            (() => {
-              const respTplCheck = validateTemplateCarrier(
-                profile.response.carrier.template,
-                profile.response.carrier.left_anchor,
-                profile.response.carrier.right_anchor
-              );
-              return (
-                <div className="flex flex-col gap-2 rounded-xl border border-border/60 bg-background/50 p-2">
-                  <Field>
-                    <FieldLabel>{t('tp.resp_template')}</FieldLabel>
-                    <Textarea
-                      data-testid="tp-resp-template"
-                      className="min-h-16 font-mono text-2xs"
+                {carrierNeedsFieldName(respCarrierType) && (
+                  <Field className="col-span-2">
+                    <FieldLabel htmlFor="tp-resp-field-name">{t('tp.resp_field_name')}</FieldLabel>
+                    <Input
+                      id="tp-resp-field-name"
+                      size="sm"
+                      data-testid="tp-resp-field-name"
+                      className="font-mono text-xs"
                       disabled={readOnly}
-                      aria-invalid={respTplCheck.templateErr || undefined}
-                      value={profile.response.carrier.template || ''}
+                      value={profile.response.carrier.field_name || ''}
                       onChange={(e) =>
                         updateStructured((cur) => ({
                           ...cur,
                           response: {
                             ...cur.response,
-                            carrier: updateTemplateWithAnchorSync(
-                              cur.response.carrier,
-                              e.target.value
-                            ),
+                            carrier: { ...cur.response.carrier, field_name: e.target.value },
                           },
                         }))
                       }
-                      placeholder='{"result":"{{payload}}"}'
                     />
-                    {respTplCheck.templateErr ? (
-                      <FieldError>{t('tp.template_placeholder_error')}</FieldError>
-                    ) : (
-                      <span className="text-3xs text-muted-foreground">
-                        {t('tp.template_hint')}
-                      </span>
-                    )}
                   </Field>
-                  <div className="grid grid-cols-2 gap-2">
-                    <Field>
-                      <FieldLabel>{t('tp.left_anchor')}</FieldLabel>
-                      <Input
-                        size="sm"
-                        data-testid="tp-resp-left-anchor"
-                        className="font-mono text-2xs"
-                        disabled={readOnly}
-                        aria-invalid={respTplCheck.leftErr || undefined}
-                        value={profile.response.carrier.left_anchor || ''}
-                        onChange={(e) =>
-                          updateStructured((cur) => ({
-                            ...cur,
-                            response: {
-                              ...cur.response,
-                              carrier: { ...cur.response.carrier, left_anchor: e.target.value },
-                            },
-                          }))
-                        }
-                      />
-                      {respTplCheck.leftErr && (
-                        <FieldError>{t('tp.anchor_mismatch_error')}</FieldError>
-                      )}
-                    </Field>
-                    <Field>
-                      <FieldLabel>{t('tp.right_anchor')}</FieldLabel>
-                      <Input
-                        size="sm"
-                        data-testid="tp-resp-right-anchor"
-                        className="font-mono text-2xs"
-                        disabled={readOnly}
-                        aria-invalid={respTplCheck.rightErr || undefined}
-                        value={profile.response.carrier.right_anchor || ''}
-                        onChange={(e) =>
-                          updateStructured((cur) => ({
-                            ...cur,
-                            response: {
-                              ...cur.response,
-                              carrier: { ...cur.response.carrier, right_anchor: e.target.value },
-                            },
-                          }))
-                        }
-                      />
-                      {respTplCheck.rightErr && (
-                        <FieldError>{t('tp.anchor_mismatch_error')}</FieldError>
-                      )}
-                    </Field>
-                  </div>
-                </div>
-              );
-            })()}
+                )}
+              </div>
+
+              {respCarrierType === 'template' &&
+                (() => {
+                  const respTplCheck = validateTemplateCarrier(
+                    profile.response.carrier.template,
+                    profile.response.carrier.left_anchor,
+                    profile.response.carrier.right_anchor
+                  );
+                  return (
+                    <div className="flex flex-col gap-2 rounded-xl border border-border/60 bg-background/50 p-2">
+                      <Field>
+                        <FieldLabel htmlFor="tp-resp-template">{t('tp.resp_template')}</FieldLabel>
+                        <Textarea
+                          id="tp-resp-template"
+                          data-testid="tp-resp-template"
+                          className="min-h-16 font-mono text-2xs"
+                          disabled={readOnly}
+                          aria-invalid={respTplCheck.templateErr || undefined}
+                          value={profile.response.carrier.template || ''}
+                          onChange={(e) =>
+                            updateStructured((cur) => ({
+                              ...cur,
+                              response: {
+                                ...cur.response,
+                                carrier: updateTemplateWithAnchorSync(
+                                  cur.response.carrier,
+                                  e.target.value
+                                ),
+                              },
+                            }))
+                          }
+                          placeholder='{"result":"{{payload}}"}'
+                        />
+                        {respTplCheck.templateErr ? (
+                          <FieldError>{t('tp.template_placeholder_error')}</FieldError>
+                        ) : (
+                          <span className="text-3xs text-muted-foreground">
+                            {t('tp.template_hint')}
+                          </span>
+                        )}
+                      </Field>
+                      <div className="grid grid-cols-2 gap-2">
+                        <Field>
+                          <FieldLabel htmlFor="tp-resp-left-anchor">
+                            {t('tp.left_anchor')}
+                          </FieldLabel>
+                          <Input
+                            id="tp-resp-left-anchor"
+                            size="sm"
+                            data-testid="tp-resp-left-anchor"
+                            className="font-mono text-2xs"
+                            disabled={readOnly}
+                            aria-invalid={respTplCheck.leftErr || undefined}
+                            value={profile.response.carrier.left_anchor || ''}
+                            onChange={(e) =>
+                              updateStructured((cur) => ({
+                                ...cur,
+                                response: {
+                                  ...cur.response,
+                                  carrier: { ...cur.response.carrier, left_anchor: e.target.value },
+                                },
+                              }))
+                            }
+                          />
+                          {respTplCheck.leftErr && (
+                            <FieldError>{t('tp.anchor_mismatch_error')}</FieldError>
+                          )}
+                        </Field>
+                        <Field>
+                          <FieldLabel htmlFor="tp-resp-right-anchor">
+                            {t('tp.right_anchor')}
+                          </FieldLabel>
+                          <Input
+                            id="tp-resp-right-anchor"
+                            size="sm"
+                            data-testid="tp-resp-right-anchor"
+                            className="font-mono text-2xs"
+                            disabled={readOnly}
+                            aria-invalid={respTplCheck.rightErr || undefined}
+                            value={profile.response.carrier.right_anchor || ''}
+                            onChange={(e) =>
+                              updateStructured((cur) => ({
+                                ...cur,
+                                response: {
+                                  ...cur.response,
+                                  carrier: {
+                                    ...cur.response.carrier,
+                                    right_anchor: e.target.value,
+                                  },
+                                },
+                              }))
+                            }
+                          />
+                          {respTplCheck.rightErr && (
+                            <FieldError>{t('tp.anchor_mismatch_error')}</FieldError>
+                          )}
+                        </Field>
+                      </div>
+                    </div>
+                  );
+                })()}
+            </>
+          )}
+
+          {isDubboMode && (
+            <KeyValueListEditor
+              title={t('tp.dubbo_logical_headers')}
+              expanded={logicalHeadersOpen}
+              onToggleExpanded={() => setLogicalHeadersOpen((v) => !v)}
+              readOnly={readOnly}
+              rows={logicalHeaderRows}
+              onAddRow={addLogicalHeaderRow}
+              onUpdateRow={updateLogicalHeaderRow}
+              onRemoveRow={removeLogicalHeaderRow}
+              emptyTitle={t('tp.dubbo_logical_headers_empty')}
+              helperNote={t('tp.dubbo_logical_headers_hint')}
+              namePlaceholder={t('tp.dubbo_logical_headers_name')}
+              valuePlaceholder={t('tp.dubbo_logical_headers_value')}
+              nameAriaLabel={t('tp.dubbo_logical_headers_name')}
+              valueAriaLabel={t('tp.dubbo_logical_headers_value')}
+              removeAriaLabel={t('common.delete')}
+              toggleTestId="tp-dubbo-logical-headers-toggle"
+              editorTestId="tp-dubbo-logical-headers-editor"
+              editorId="tp-dubbo-logical-headers-editor"
+              addTestId="tp-dubbo-logical-headers-add"
+              rowNameTestIdPrefix="tp-dubbo-logical-header-name"
+              rowValueTestIdPrefix="tp-dubbo-logical-header-value"
+              rowRemoveTestIdPrefix="tp-dubbo-logical-header-remove"
+              caseInsensitiveKeys
+            />
+          )}
 
           {/* Entry Gate Rules (Match Rules) */}
           <div className="flex flex-col gap-2 border-t border-border/50 pt-2">
@@ -1295,7 +1579,10 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                   <span className="col-span-3">{t('tp.match_value')}</span>
                 </div>
                 {matchRules.map((rule, idx) => (
-                  <div key={idx} className="grid grid-cols-12 items-center gap-1">
+                  <div
+                    key={matchRuleKeys[idx] ?? `tp-match-rule-fallback-${idx}`}
+                    className="grid grid-cols-12 items-center gap-1"
+                  >
                     <NativeSelect
                       size="sm"
                       className="col-span-3 w-full text-2xs"
@@ -1371,80 +1658,85 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
           </div>
 
           {/* Collapsible Fallback Response */}
-          <div className="flex flex-col gap-2 border-t border-border/50 pt-2">
-            <button
-              type="button"
-              data-testid="tp-toggle-fallback-btn"
-              aria-expanded={showFallback}
-              className="flex cursor-pointer items-center justify-between text-left text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-              onClick={() => setShowFallback((v) => !v)}
-            >
-              <span className="flex items-center gap-2">
-                <HugeiconsIcon
-                  icon={showFallback ? ArrowDown01Icon : ArrowRight01Icon}
-                  strokeWidth={2}
-                  className="size-3 shrink-0"
-                />
-                <span>{t('tp.fallback_section')}</span>
-              </span>
-              <span className="font-mono text-3xs">{profile.response.fallback_status ?? 200}</span>
-            </button>
-            {showFallback && (
-              <div className="grid grid-cols-2 gap-2" data-testid="tp-fallback-editor">
-                <Field>
-                  <FieldLabel>{t('tp.fallback_status')}</FieldLabel>
-                  <Input
-                    size="sm"
-                    type="number"
-                    min={100}
-                    max={599}
-                    disabled={readOnly}
-                    value={profile.response.fallback_status ?? 200}
-                    onChange={(e) =>
-                      updateStructured((cur) => ({
-                        ...cur,
-                        response: {
-                          ...cur.response,
-                          fallback_status: Number(e.target.value) || 200,
-                        },
-                      }))
-                    }
+          {!isDubboMode && (
+            <div className="flex flex-col gap-2 border-t border-border/50 pt-2">
+              <button
+                type="button"
+                data-testid="tp-toggle-fallback-btn"
+                aria-expanded={showFallback}
+                className="flex cursor-pointer items-center justify-between text-left text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                onClick={() => setShowFallback((v) => !v)}
+              >
+                <span className="flex items-center gap-2">
+                  <HugeiconsIcon
+                    icon={showFallback ? ArrowDown01Icon : ArrowRight01Icon}
+                    strokeWidth={2}
+                    className="size-3 shrink-0"
                   />
-                </Field>
-                <Field>
-                  <FieldLabel>{t('tp.fallback_content_type')}</FieldLabel>
-                  <Input
-                    size="sm"
-                    className="font-mono text-xs"
-                    disabled={readOnly}
-                    value={profile.response.fallback_content_type || ''}
-                    onChange={(e) =>
-                      updateStructured((cur) => ({
-                        ...cur,
-                        response: { ...cur.response, fallback_content_type: e.target.value },
-                      }))
-                    }
-                    placeholder="application/json"
-                  />
-                </Field>
-                <Field className="col-span-2">
-                  <FieldLabel>{t('tp.fallback_body')}</FieldLabel>
-                  <Textarea
-                    className="min-h-16 font-mono text-2xs"
-                    disabled={readOnly}
-                    value={profile.response.fallback_body || ''}
-                    onChange={(e) =>
-                      updateStructured((cur) => ({
-                        ...cur,
-                        response: { ...cur.response, fallback_body: e.target.value },
-                      }))
-                    }
-                    placeholder='{"status":"ok"}'
-                  />
-                </Field>
-              </div>
-            )}
-          </div>
+                  <span>{t('tp.fallback_section')}</span>
+                </span>
+                <span className="font-mono text-3xs">
+                  {profile.response.fallback_status ?? 200}
+                </span>
+              </button>
+              {showFallback && (
+                <div className="grid grid-cols-2 gap-2" data-testid="tp-fallback-editor">
+                  <Field>
+                    <FieldLabel htmlFor="tp-fallback-status">{t('tp.fallback_status')}</FieldLabel>
+                    <Input
+                      id="tp-fallback-status"
+                      size="sm"
+                      type="number"
+                      min={100}
+                      max={599}
+                      disabled={readOnly}
+                      value={fallbackStatusDraft}
+                      onFocus={() => {
+                        fallbackStatusFocusedRef.current = true;
+                      }}
+                      onBlur={handleFallbackStatusBlur}
+                      onChange={(e) => handleFallbackStatusChange(e.target.value)}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="tp-fallback-content-type">
+                      {t('tp.fallback_content_type')}
+                    </FieldLabel>
+                    <Input
+                      id="tp-fallback-content-type"
+                      size="sm"
+                      className="font-mono text-xs"
+                      disabled={readOnly}
+                      value={profile.response.fallback_content_type || ''}
+                      onChange={(e) =>
+                        updateStructured((cur) => ({
+                          ...cur,
+                          response: { ...cur.response, fallback_content_type: e.target.value },
+                        }))
+                      }
+                      placeholder="application/json"
+                    />
+                  </Field>
+                  <Field className="col-span-2">
+                    <FieldLabel htmlFor="tp-fallback-body">{t('tp.fallback_body')}</FieldLabel>
+                    <Textarea
+                      id="tp-fallback-body"
+                      className="min-h-16 font-mono text-2xs"
+                      disabled={readOnly}
+                      value={profile.response.fallback_body || ''}
+                      onChange={(e) =>
+                        updateStructured((cur) => ({
+                          ...cur,
+                          response: { ...cur.response, fallback_body: e.target.value },
+                        }))
+                      }
+                      placeholder='{"status":"ok"}'
+                    />
+                  </Field>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         <div className="flex flex-col gap-1">
@@ -1490,7 +1782,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
       )}
 
       {/* Client TLS / JA3 override (excluded from ContractHash) */}
-      {profile && (
+      {profile && !isDubboMode && (
         <section
           className="flex flex-col gap-2 rounded-lg border border-border/70 bg-muted/20 p-3"
           data-testid="tp-tls-fp-section"
@@ -1576,17 +1868,18 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
         </section>
       )}
 
-      {/* Warnings */}
-      <div className="flex flex-col gap-1 text-2xs text-muted-foreground">
-        {isNonBodyCarrier(reqCarrierType) && (
-          <span className="text-status-warn">{t('tp.non_body_warning')}</span>
-        )}
-        {isBodyCarrier(reqCarrierType) && !hasNonBodyGate && (
-          <span className={muteDefaultGateWarning ? 'text-muted-foreground' : 'text-status-warn'}>
-            {t('tp.body_gate_warning')}
-          </span>
-        )}
-      </div>
+      {!isDubboMode && (
+        <div className="flex flex-col gap-1 text-2xs text-muted-foreground">
+          {isNonBodyCarrier(reqCarrierType) && (
+            <span className="text-status-warn">{t('tp.non_body_warning')}</span>
+          )}
+          {isBodyCarrier(reqCarrierType) && !hasNonBodyGate && (
+            <span className={muteDefaultGateWarning ? 'text-muted-foreground' : 'text-status-warn'}>
+              {t('tp.body_gate_warning')}
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 };

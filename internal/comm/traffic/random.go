@@ -35,11 +35,19 @@ type RandomTrafficSpec struct {
 // Normalized fills deterministic defaults for an enabled spec and collapses
 // disabled/empty specs to nil-compatible zero values.
 func (s *RandomTrafficSpec) Normalized() {
+	s.NormalizedForProtocol(ProtocolHTTP)
+}
+
+func (s *RandomTrafficSpec) NormalizedForProtocol(protocol string) *RandomTrafficSpec {
 	if s == nil || !s.Enabled {
-		return
+		return s
 	}
 	if s.QueryParams == 0 && s.Headers == 0 && s.Cookies == 0 {
-		s.QueryParams = 1
+		if protocol == ProtocolDubbo {
+			s.Headers = 1
+		} else {
+			s.QueryParams = 1
+		}
 	}
 	if s.NameLength == 0 {
 		s.NameLength = DefaultRandomNameLen
@@ -50,6 +58,7 @@ func (s *RandomTrafficSpec) Normalized() {
 	if strings.TrimSpace(s.Alphabet) == "" {
 		s.Alphabet = DefaultRandomAlphabet
 	}
+	return s
 }
 
 func (s *RandomTrafficSpec) Validate() error {
@@ -128,24 +137,36 @@ func randomSymbols(alphabet []byte, length int) (string, error) {
 
 // Generate samples fresh random parameters for one exchange.
 func (s *RandomTrafficSpec) Generate() (GeneratedNoise, error) {
+	if s == nil || !s.Enabled {
+		return emptyGeneratedNoise(), nil
+	}
+	normalized := *s
+	normalized.Normalized()
+	if err := normalized.Validate(); err != nil {
+		return emptyGeneratedNoise(), fmt.Errorf("traffic random noise: %w", err)
+	}
+	return normalized.generateNormalized()
+}
+
+func emptyGeneratedNoise() GeneratedNoise {
 	noise := GeneratedNoise{
 		Query:   map[string]string{},
 		Headers: map[string]string{},
 		Cookies: map[string]string{},
 	}
+	return noise
+}
+
+func (s *RandomTrafficSpec) generateNormalized() (GeneratedNoise, error) {
+	noise := emptyGeneratedNoise()
 	if s == nil || !s.Enabled {
 		return noise, nil
 	}
-	normalized := *s
-	normalized.Normalized()
-	if err := normalized.Validate(); err != nil {
-		return noise, fmt.Errorf("traffic random noise: %w", err)
-	}
-	alphabet := []byte(normalized.Alphabet)
+	alphabet := []byte(s.Alphabet)
 	reserved := map[string]struct{}{}
 	nextPair := func() (string, string, error) {
 		for range 32 {
-			name, err := randomSymbols(alphabet, normalized.NameLength)
+			name, err := randomSymbols(alphabet, s.NameLength)
 			if err != nil {
 				return "", "", err
 			}
@@ -155,7 +176,7 @@ func (s *RandomTrafficSpec) Generate() (GeneratedNoise, error) {
 			if _, dup := reserved[key]; dup {
 				continue
 			}
-			value, err := randomSymbols(alphabet, normalized.ValueLength)
+			value, err := randomSymbols(alphabet, s.ValueLength)
 			if err != nil {
 				return "", "", err
 			}
@@ -164,7 +185,7 @@ func (s *RandomTrafficSpec) Generate() (GeneratedNoise, error) {
 		}
 		return "", "", errors.New("traffic random noise: unable to sample unique parameter name")
 	}
-	for location, count := range map[string]int{"query": normalized.QueryParams, "header": normalized.Headers, "cookie": normalized.Cookies} {
+	for location, count := range map[string]int{"query": s.QueryParams, "header": s.Headers, "cookie": s.Cookies} {
 		for range count {
 			name, value, err := nextPair()
 			if err != nil {

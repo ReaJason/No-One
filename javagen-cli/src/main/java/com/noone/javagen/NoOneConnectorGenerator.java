@@ -168,6 +168,7 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
             flags = RUNTIME_FLAG_REACTIVE | RUNTIME_FLAG_WEBFLUX;
         } else if (templateClassName.endsWith("NoOneDubboFilterAdapter")
                 || templateClassName.endsWith("NoOneDubboTripleAdapter")
+                || templateClassName.endsWith("NoOneDubboServiceAdapter")
                 || templateClassName.endsWith("NoOneGrpcAdapter")
                 || templateClassName.endsWith("NoOneXxlJobHandlerAdapter")
                 || templateClassName.endsWith("NoOneQuartzJobAdapter")) {
@@ -263,6 +264,10 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         for (MethodNode m : childNode.methods) {
             existingMethods.add(m.name + m.desc);
             childMethods.add(m.name + m.desc);
+        }
+        if (templateClassName.endsWith("NoOneDubboFilterAdapter")
+                || templateClassName.endsWith("NoOneDubboServiceAdapter")) {
+            childMethods.add("cfgBridgeGroupHex()Ljava/lang/String;");
         }
         for (MethodNode m : baseNode.methods) {
             if ("<init>".equals(m.name)) continue;

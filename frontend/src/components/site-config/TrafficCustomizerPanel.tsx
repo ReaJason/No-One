@@ -43,10 +43,11 @@ function allowedResponseEncodings(location: ResponseLocation): TrafficEncoding[]
 
 function randomSpecFrom(profile: TrafficProfile) {
   const current = profile.request.random;
+  const isDubbo = profile.protocol === 'dubbo';
   return {
     enabled: current?.enabled ?? false,
-    query_params: current?.query_params ?? 1,
-    headers: current?.headers ?? 0,
+    query_params: current?.query_params ?? (isDubbo ? 0 : 1),
+    headers: current?.headers ?? (isDubbo ? 1 : 0),
     cookies: current?.cookies ?? 0,
     name_length: current?.name_length ?? 8,
     value_length: current?.value_length ?? 12,
@@ -56,7 +57,8 @@ function randomSpecFrom(profile: TrafficProfile) {
 
 export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onChangeProfile }) => {
   const { t } = useI18n();
-  const isWS = profile.protocol === 'ws';
+  const hasHTTPCarrierControls = (profile.protocol || 'http') === 'http';
+  const isDubboMode = profile.protocol === 'dubbo';
   const requestLocation: RequestLocation | null =
     profile.request.carrier.type === 'raw_body'
       ? 'body'
@@ -190,7 +192,7 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
     });
   }
 
-  if (isWS) return null;
+  if (!hasHTTPCarrierControls && !isDubboMode) return null;
 
   return (
     <section
@@ -209,162 +211,182 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
         <span className="text-2xs text-muted-foreground">{t('tp.custom_subtitle')}</span>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        <div className="flex flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3">
-          <span className="text-2xs font-semibold text-foreground">
-            {t('tp.custom_request_location')}
-          </span>
-          <SegmentedControl
-            size="sm"
-            value={requestLocation ?? ''}
-            onValueChange={(next) => {
-              if (!readOnly) {
-                applyRequestLocation(
-                  next === 'header' ? 'header' : next === 'body' ? 'body' : 'query'
-                );
-              }
-            }}
-          >
-            <SegmentedControlItem value="body" data-testid="tp-custom-req-body" disabled={readOnly}>
-              {t('tp.custom_response_body')}
-            </SegmentedControlItem>
-            <SegmentedControlItem
-              value="query"
-              data-testid="tp-custom-req-query"
-              disabled={readOnly}
-            >
-              {t('tp.custom_request_query')}
-            </SegmentedControlItem>
-            <SegmentedControlItem
-              value="header"
-              data-testid="tp-custom-req-header"
-              disabled={readOnly}
-            >
-              {t('tp.custom_request_header')}
-            </SegmentedControlItem>
-          </SegmentedControl>
-          <Field>
-            <FieldLabel htmlFor="tp-custom-req-field">{t('tp.custom_field_name')}</FieldLabel>
-            <Input
-              id="tp-custom-req-field"
-              size="sm"
-              className="font-mono"
-              data-testid="tp-custom-req-field"
-              readOnly={readOnly || !requestLocation || requestLocation === 'body'}
-              value={
-                requestLocation && requestLocation !== 'body'
-                  ? profile.request.carrier.field_name || ''
-                  : ''
-              }
-              onChange={(e) => {
-                if (!requestLocation || requestLocation === 'body') return;
-                const field = e.target.value;
-                patchRequest({
-                  carrier: { ...profile.request.carrier, field_name: field },
-                  match: mergeCarrierMatch(
-                    profile.request.match,
-                    requestLocation,
-                    profile.request.carrier.field_name,
-                    requestLocation,
-                    field
-                  ),
-                });
-              }}
-            />
-            <FieldDescription>{t('tp.custom_field_hint')}</FieldDescription>
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="tp-custom-req-encoding">
-              {t('tp.custom_request_format')}
-            </FieldLabel>
-            <NativeSelect
-              id="tp-custom-req-encoding"
-              size="sm"
-              data-testid="tp-custom-req-encoding"
-              disabled={readOnly}
-              value={profile.request.encoding}
-              onChange={(e) => patchRequest({ encoding: e.target.value as TrafficEncoding })}
-            >
-              {(requestLocation
-                ? allowedRequestEncodings(requestLocation)
-                : [profile.request.encoding]
-              ).map((encoding) => (
-                <NativeSelectOption key={encoding} value={encoding}>
-                  {t(`tp.custom_encoding_${encoding}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </Field>
-        </div>
+      {hasHTTPCarrierControls && (
+        <>
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <div className="flex flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3">
+              <span
+                id="tp-custom-req-location-label"
+                className="text-2xs font-semibold text-foreground"
+              >
+                {t('tp.custom_request_location')}
+              </span>
+              <SegmentedControl
+                id="tp-custom-req-location"
+                aria-labelledby="tp-custom-req-location-label"
+                size="sm"
+                value={requestLocation ?? ''}
+                onValueChange={(next) => {
+                  if (!readOnly) {
+                    applyRequestLocation(
+                      next === 'header' ? 'header' : next === 'body' ? 'body' : 'query'
+                    );
+                  }
+                }}
+              >
+                <SegmentedControlItem
+                  value="body"
+                  data-testid="tp-custom-req-body"
+                  disabled={readOnly}
+                >
+                  {t('tp.custom_response_body')}
+                </SegmentedControlItem>
+                <SegmentedControlItem
+                  value="query"
+                  data-testid="tp-custom-req-query"
+                  disabled={readOnly}
+                >
+                  {t('tp.custom_request_query')}
+                </SegmentedControlItem>
+                <SegmentedControlItem
+                  value="header"
+                  data-testid="tp-custom-req-header"
+                  disabled={readOnly}
+                >
+                  {t('tp.custom_request_header')}
+                </SegmentedControlItem>
+              </SegmentedControl>
+              <Field>
+                <FieldLabel htmlFor="tp-custom-req-field">{t('tp.custom_field_name')}</FieldLabel>
+                <Input
+                  id="tp-custom-req-field"
+                  size="sm"
+                  className="font-mono"
+                  data-testid="tp-custom-req-field"
+                  readOnly={readOnly || !requestLocation || requestLocation === 'body'}
+                  value={
+                    requestLocation && requestLocation !== 'body'
+                      ? profile.request.carrier.field_name || ''
+                      : ''
+                  }
+                  onChange={(e) => {
+                    if (!requestLocation || requestLocation === 'body') return;
+                    const field = e.target.value;
+                    patchRequest({
+                      carrier: { ...profile.request.carrier, field_name: field },
+                      match: mergeCarrierMatch(
+                        profile.request.match,
+                        requestLocation,
+                        profile.request.carrier.field_name,
+                        requestLocation,
+                        field
+                      ),
+                    });
+                  }}
+                />
+                <FieldDescription>{t('tp.custom_field_hint')}</FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="tp-custom-req-encoding">
+                  {t('tp.custom_request_format')}
+                </FieldLabel>
+                <NativeSelect
+                  id="tp-custom-req-encoding"
+                  size="sm"
+                  data-testid="tp-custom-req-encoding"
+                  disabled={readOnly}
+                  value={profile.request.encoding}
+                  onChange={(e) => patchRequest({ encoding: e.target.value as TrafficEncoding })}
+                >
+                  {(requestLocation
+                    ? allowedRequestEncodings(requestLocation)
+                    : [profile.request.encoding]
+                  ).map((encoding) => (
+                    <NativeSelectOption key={encoding} value={encoding}>
+                      {t(`tp.custom_encoding_${encoding}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </Field>
+            </div>
 
-        <div className="flex flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3">
-          <span className="text-2xs font-semibold text-foreground">
-            {t('tp.custom_response_location')}
-          </span>
-          <SegmentedControl
-            size="sm"
-            value={responseLocation ?? ''}
-            onValueChange={(next) => {
-              if (!readOnly) applyResponseLocation(next === 'header' ? 'header' : 'body');
-            }}
-          >
-            <SegmentedControlItem
-              value="header"
-              data-testid="tp-custom-resp-header"
-              disabled={readOnly}
-            >
-              {t('tp.custom_response_header')}
-            </SegmentedControlItem>
-            <SegmentedControlItem
-              value="body"
-              data-testid="tp-custom-resp-body"
-              disabled={readOnly}
-            >
-              {t('tp.custom_response_body')}
-            </SegmentedControlItem>
-          </SegmentedControl>
-          <Field>
-            <FieldLabel htmlFor="tp-custom-resp-field">{t('tp.custom_field_name')}</FieldLabel>
-            <Input
-              id="tp-custom-resp-field"
-              size="sm"
-              className="font-mono"
-              data-testid="tp-custom-resp-field"
-              readOnly={readOnly || responseLocation !== 'header'}
-              value={responseLocation === 'header' ? profile.response.carrier.field_name || '' : ''}
-              onChange={(e) =>
-                patchResponse({
-                  carrier: { ...profile.response.carrier, field_name: e.target.value },
-                })
-              }
-            />
-            <FieldDescription>{t('tp.custom_field_hint')}</FieldDescription>
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="tp-custom-resp-encoding">
-              {t('tp.custom_response_format')}
-            </FieldLabel>
-            <NativeSelect
-              id="tp-custom-resp-encoding"
-              size="sm"
-              data-testid="tp-custom-resp-encoding"
-              disabled={readOnly}
-              value={profile.response.encoding}
-              onChange={(e) => patchResponse({ encoding: e.target.value as TrafficEncoding })}
-            >
-              {(responseLocation
-                ? allowedResponseEncodings(responseLocation)
-                : [profile.response.encoding]
-              ).map((encoding) => (
-                <NativeSelectOption key={encoding} value={encoding}>
-                  {t(`tp.custom_encoding_${encoding}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </Field>
-        </div>
-      </div>
-      <p className="text-2xs text-muted-foreground">{t('tp.custom_format_hint')}</p>
+            <div className="flex flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3">
+              <span
+                id="tp-custom-resp-location-label"
+                className="text-2xs font-semibold text-foreground"
+              >
+                {t('tp.custom_response_location')}
+              </span>
+              <SegmentedControl
+                id="tp-custom-resp-location"
+                aria-labelledby="tp-custom-resp-location-label"
+                size="sm"
+                value={responseLocation ?? ''}
+                onValueChange={(next) => {
+                  if (!readOnly) applyResponseLocation(next === 'header' ? 'header' : 'body');
+                }}
+              >
+                <SegmentedControlItem
+                  value="header"
+                  data-testid="tp-custom-resp-header"
+                  disabled={readOnly}
+                >
+                  {t('tp.custom_response_header')}
+                </SegmentedControlItem>
+                <SegmentedControlItem
+                  value="body"
+                  data-testid="tp-custom-resp-body"
+                  disabled={readOnly}
+                >
+                  {t('tp.custom_response_body')}
+                </SegmentedControlItem>
+              </SegmentedControl>
+              <Field>
+                <FieldLabel htmlFor="tp-custom-resp-field">{t('tp.custom_field_name')}</FieldLabel>
+                <Input
+                  id="tp-custom-resp-field"
+                  size="sm"
+                  className="font-mono"
+                  data-testid="tp-custom-resp-field"
+                  readOnly={readOnly || responseLocation !== 'header'}
+                  value={
+                    responseLocation === 'header' ? profile.response.carrier.field_name || '' : ''
+                  }
+                  onChange={(e) =>
+                    patchResponse({
+                      carrier: { ...profile.response.carrier, field_name: e.target.value },
+                    })
+                  }
+                />
+                <FieldDescription>{t('tp.custom_field_hint')}</FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="tp-custom-resp-encoding">
+                  {t('tp.custom_response_format')}
+                </FieldLabel>
+                <NativeSelect
+                  id="tp-custom-resp-encoding"
+                  size="sm"
+                  data-testid="tp-custom-resp-encoding"
+                  disabled={readOnly}
+                  value={profile.response.encoding}
+                  onChange={(e) => patchResponse({ encoding: e.target.value as TrafficEncoding })}
+                >
+                  {(responseLocation
+                    ? allowedResponseEncodings(responseLocation)
+                    : [profile.response.encoding]
+                  ).map((encoding) => (
+                    <NativeSelectOption key={encoding} value={encoding}>
+                      {t(`tp.custom_encoding_${encoding}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </Field>
+            </div>
+          </div>
+          <p className="text-2xs text-muted-foreground">{t('tp.custom_format_hint')}</p>
+        </>
+      )}
 
       <div className="flex flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3">
         <div className="flex flex-row items-center justify-between gap-3">
@@ -372,35 +394,45 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
             <span className="text-2xs font-semibold text-foreground">
               {t('tp.custom_random_title')}
             </span>
-            <span className="text-2xs text-muted-foreground">{t('tp.custom_random_desc')}</span>
+            <span className="text-2xs text-muted-foreground">
+              {isDubboMode ? t('tp.custom_dubbo_random_desc') : t('tp.custom_random_desc')}
+            </span>
           </div>
           <Switch
             data-testid="tp-custom-random-toggle"
             aria-label={t('tp.custom_random_title')}
             checked={random.enabled}
             disabled={readOnly}
-            onCheckedChange={(checked) => patchRandom({ enabled: checked })}
+            onCheckedChange={(checked) => {
+              if (checked && isDubboMode && random.headers === 0) {
+                patchRandom({ enabled: true, query_params: 0, headers: 1, cookies: 0 });
+                return;
+              }
+              patchRandom({ enabled: checked });
+            }}
           />
         </div>
         {random.enabled && (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-            <Field>
-              <FieldLabel htmlFor="tp-custom-random-query">
-                {t('tp.custom_random_query')}
-              </FieldLabel>
-              <Input
-                id="tp-custom-random-query"
-                size="sm"
-                type="number"
-                min={0}
-                max={8}
-                data-testid="tp-custom-random-query"
-                readOnly={readOnly}
-                value={numericDrafts.query_params ?? String(random.query_params)}
-                onChange={(e) => handleRandomNumericChange('query_params', e.target.value)}
-                onBlur={() => handleRandomNumericBlur('query_params')}
-              />
-            </Field>
+            {!isDubboMode && (
+              <Field>
+                <FieldLabel htmlFor="tp-custom-random-query">
+                  {t('tp.custom_random_query')}
+                </FieldLabel>
+                <Input
+                  id="tp-custom-random-query"
+                  size="sm"
+                  type="number"
+                  min={0}
+                  max={8}
+                  data-testid="tp-custom-random-query"
+                  readOnly={readOnly}
+                  value={numericDrafts.query_params ?? String(random.query_params)}
+                  onChange={(e) => handleRandomNumericChange('query_params', e.target.value)}
+                  onBlur={() => handleRandomNumericBlur('query_params')}
+                />
+              </Field>
+            )}
             <Field>
               <FieldLabel htmlFor="tp-custom-random-header">
                 {t('tp.custom_random_header')}
@@ -418,23 +450,25 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
                 onBlur={() => handleRandomNumericBlur('headers')}
               />
             </Field>
-            <Field>
-              <FieldLabel htmlFor="tp-custom-random-cookie">
-                {t('tp.custom_random_cookie')}
-              </FieldLabel>
-              <Input
-                id="tp-custom-random-cookie"
-                size="sm"
-                type="number"
-                min={0}
-                max={8}
-                data-testid="tp-custom-random-cookie"
-                readOnly={readOnly}
-                value={numericDrafts.cookies ?? String(random.cookies)}
-                onChange={(e) => handleRandomNumericChange('cookies', e.target.value)}
-                onBlur={() => handleRandomNumericBlur('cookies')}
-              />
-            </Field>
+            {!isDubboMode && (
+              <Field>
+                <FieldLabel htmlFor="tp-custom-random-cookie">
+                  {t('tp.custom_random_cookie')}
+                </FieldLabel>
+                <Input
+                  id="tp-custom-random-cookie"
+                  size="sm"
+                  type="number"
+                  min={0}
+                  max={8}
+                  data-testid="tp-custom-random-cookie"
+                  readOnly={readOnly}
+                  value={numericDrafts.cookies ?? String(random.cookies)}
+                  onChange={(e) => handleRandomNumericChange('cookies', e.target.value)}
+                  onBlur={() => handleRandomNumericBlur('cookies')}
+                />
+              </Field>
+            )}
             <Field>
               <FieldLabel htmlFor="tp-custom-random-name">
                 {t('tp.custom_random_name_length')}

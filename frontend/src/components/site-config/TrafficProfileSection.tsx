@@ -342,8 +342,9 @@ export const TrafficProfileSection: React.FC<Props> = ({
         </span>
         {currentProfile && (
           <span className="shrink-0 font-mono text-3xs font-normal text-muted-foreground">
-            {activeProtocol === 'ws' ? 'WS' : currentProfile.request.method} ·{' '}
-            {currentProfile.request.carrier.type}
+            {activeProtocol === 'dubbo'
+              ? t('tp.dubbo_card_summary')
+              : `${activeProtocol === 'ws' ? 'WS' : currentProfile.request.method} · ${currentProfile.request.carrier.type}`}
           </span>
         )}
       </button>
@@ -554,9 +555,9 @@ export const TrafficProfileSection: React.FC<Props> = ({
             {!fieldEditorVisible && currentProfile && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm bg-background/60 px-3 py-2 font-mono text-3xs text-muted-foreground">
                 <span>
-                  {currentProfile.request.method} · {currentProfile.request.carrier.type} (
-                  {currentProfile.request.encoding}) → {currentProfile.response.carrier.type} (
-                  {currentProfile.response.encoding})
+                  {activeProtocol === 'dubbo'
+                    ? t('tp.dubbo_card_summary')
+                    : `${currentProfile.request.method} · ${currentProfile.request.carrier.type} (${currentProfile.request.encoding}) → ${currentProfile.response.carrier.type} (${currentProfile.response.encoding})`}
                 </span>
                 {currentProfile.description && (
                   <span className="truncate font-sans text-2xs">{currentProfile.description}</span>

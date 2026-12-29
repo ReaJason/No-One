@@ -1,5 +1,6 @@
 import type { I18nKey } from '@/lib/i18n';
 import { clamp, extractMatchSnippet } from '../scrollManager.ts';
+import { isDubboEndpointUrl, isWebSocketEndpointUrl } from '../traffic/trafficProfile.ts';
 export {
   computeVirtualRowLayout,
   type VirtualRowLayout,
@@ -33,6 +34,8 @@ export const EXTENDED_JAVA_COMPONENT_TYPES: JavaContainerComponentType[] = [
   'scg_global_filter',
   'netty_handler',
   'dubbo_filter',
+  'dubbo_exporter',
+  'dubbo_service',
   'triple_service',
   'grpc_interceptor',
   'grpc_service',
@@ -121,6 +124,10 @@ export function javaContainerFilterLabelKey(filter: JavaContainerTypeFilter): I1
       return 'jc.filter_netty_handler';
     case 'dubbo_filter':
       return 'jc.filter_dubbo_filter';
+    case 'dubbo_exporter':
+      return 'jc.filter_dubbo_exporter';
+    case 'dubbo_service':
+      return 'jc.filter_dubbo_service';
     case 'triple_service':
       return 'jc.filter_triple_service';
     case 'grpc_interceptor':
@@ -157,6 +164,8 @@ export function buildJavaContainerTabCounts(
     scg_global_filter: 0,
     netty_handler: 0,
     dubbo_filter: 0,
+    dubbo_exporter: 0,
+    dubbo_service: 0,
     triple_service: 0,
     grpc_interceptor: 0,
     grpc_service: 0,
@@ -185,6 +194,8 @@ export function buildJavaContainerTabCounts(
     scg_global_filter: 0,
     netty_handler: 0,
     dubbo_filter: 0,
+    dubbo_exporter: 0,
+    dubbo_service: 0,
     triple_service: 0,
     grpc_interceptor: 0,
     grpc_service: 0,
@@ -218,6 +229,8 @@ export function buildJavaContainerTabCounts(
   byType.scg_global_filter = summary.scg_global_filter_count ?? componentCounts.scg_global_filter;
   byType.netty_handler = summary.netty_handler_count ?? componentCounts.netty_handler;
   byType.dubbo_filter = summary.dubbo_filter_count ?? componentCounts.dubbo_filter;
+  byType.dubbo_exporter = summary.dubbo_exporter_count ?? componentCounts.dubbo_exporter;
+  byType.dubbo_service = summary.dubbo_service_count ?? componentCounts.dubbo_service;
   byType.triple_service = summary.triple_service_count ?? componentCounts.triple_service;
   byType.grpc_interceptor = summary.grpc_interceptor_count ?? componentCounts.grpc_interceptor;
   byType.grpc_service = summary.grpc_service_count ?? componentCounts.grpc_service;
@@ -236,14 +249,23 @@ export function componentMatchesEndpointPath(
   comp: JavaContainerComponent,
   endpoint?: string
 ): boolean {
+  if (
+    comp.type === 'dubbo_filter' ||
+    comp.type === 'dubbo_exporter' ||
+    comp.type === 'dubbo_service'
+  ) {
+    return isDubboEndpointUrl(endpoint);
+  }
+  if (comp.type === 'grpc_interceptor') {
+    if (isDubboEndpointUrl(endpoint) || isWebSocketEndpointUrl(endpoint)) return false;
+    return Boolean(comp.active_endpoint);
+  }
   if (comp.active_endpoint) return true;
   if (
     comp.type === 'customizer' ||
     comp.type === 'netty_handler' ||
     comp.type === 'webflux_filter' ||
     comp.type === 'scg_global_filter' ||
-    comp.type === 'dubbo_filter' ||
-    comp.type === 'grpc_interceptor' ||
     comp.type === 'agent'
   ) {
     return true;
@@ -270,7 +292,19 @@ export function componentMatchesEndpointPath(
   ) {
     return !ctxPrefix || epPath === ctxPrefix || epPath.startsWith(`${ctxPrefix}/`);
   }
-  if (!comp.url_patterns || comp.url_patterns.length === 0) return false;
+  const tripleNamePatterns =
+    comp.type === 'triple_service'
+      ? comp.name.startsWith('/')
+        ? [comp.name]
+        : comp.name.length > 0 && !comp.name.includes(':')
+          ? [`/${comp.name}`]
+          : []
+      : [];
+  const urlPatterns =
+    comp.type === 'triple_service'
+      ? [...(comp.url_patterns ?? []), ...tripleNamePatterns]
+      : (comp.url_patterns ?? []);
+  if (urlPatterns.length === 0) return false;
   let relPath = epPath;
   if (ctxPrefix) {
     if (epPath === ctxPrefix) {
@@ -281,7 +315,7 @@ export function componentMatchesEndpointPath(
       return false;
     }
   }
-  return comp.url_patterns.some((raw) => {
+  return urlPatterns.some((raw) => {
     const p = raw.trim();
     if (p === '/*' || p === '/**' || p === '/' || p === '*') return true;
     if (p.endsWith('/**')) {
@@ -307,6 +341,7 @@ export function typeBadgeVariant(
     case 'webflux_filter':
     case 'scg_global_filter':
     case 'dubbo_filter':
+    case 'dubbo_exporter':
     case 'grpc_interceptor':
     case 'interceptor':
       return 'default';
@@ -323,6 +358,7 @@ export function typeBadgeVariant(
     case 'netty_handler':
     case 'servlet':
     case 'controller':
+    case 'dubbo_service':
     case 'triple_service':
     case 'grpc_service':
     case 'webflux_handler_method':
@@ -341,6 +377,7 @@ export function isOrderedPipelineComponent(type: JavaContainerComponentType): bo
     type === 'webflux_filter' ||
     type === 'scg_global_filter' ||
     type === 'dubbo_filter' ||
+    type === 'dubbo_exporter' ||
     type === 'grpc_interceptor' ||
     type === 'netty_handler'
   );
@@ -409,6 +446,9 @@ export function indexJavaContainerComponents(
         : EMPTY_STRING_LIST;
 
     const previewParts: string[] = [groupLabel, displayName, displayClass];
+    if (comp.detail) {
+      previewParts.push(comp.detail);
+    }
     if (comp.url_patterns?.length) {
       previewParts.push(...comp.url_patterns);
     }
@@ -431,6 +471,7 @@ export function indexJavaContainerComponents(
 
     const extraParts: string[] = [
       comp.name,
+      comp.detail ?? '',
       comp.class_name,
       comp.instance_class ?? '',
       comp.context_path,

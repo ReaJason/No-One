@@ -258,6 +258,45 @@ func TestSiteConnectionPreferencesValidationAndRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSiteConnectionPreferencesDubboURLValidationAndFamilyBinding(t *testing.T) {
+	valid := SiteConnectionPreferences{
+		OperationURLs: []string{
+			"dubbo://127.0.0.1:20880",
+			"dubbo://[::1]:20881/",
+		},
+		UploadURLs: []string{"dubbo://127.0.0.1:20882"},
+		Strategy:   SiteConnectionStrategyRoundRob,
+	}
+	if err := ValidateSiteConnectionPreferences(valid); err != nil {
+		t.Fatalf("valid Dubbo connection preferences rejected: %v", err)
+	}
+	if err := ValidateSiteConnectionPreferencesForEndpoint(valid, "dubbo://127.0.0.1:20880"); err != nil {
+		t.Fatalf("Dubbo endpoint rejected matching Dubbo pool: %v", err)
+	}
+	if err := ValidateSiteConnectionPreferencesForEndpoint(
+		SiteConnectionPreferences{OperationURLs: []string{"http://127.0.0.1:20880"}},
+		"dubbo://127.0.0.1:20880",
+	); err == nil {
+		t.Fatal("Dubbo endpoint accepted HTTP pool")
+	}
+
+	invalid := []SiteConnectionPreferences{
+		{OperationURLs: []string{"http://127.0.0.1:20880", "dubbo://127.0.0.1:20881"}},
+		{OperationURLs: []string{"dubbo://127.0.0.1"}},
+		{OperationURLs: []string{"dubbo://127.0.0.1:0"}},
+		{OperationURLs: []string{"dubbo://127.0.0.1:65536"}},
+		{OperationURLs: []string{"dubbo://127.0.0.1:20880/service"}},
+		{OperationURLs: []string{"dubbo://127.0.0.1:20880?group=a"}},
+		{OperationURLs: []string{"dubbo://127.0.0.1:20880#fragment"}},
+		{OperationURLs: []string{"dubbo://user:pass@127.0.0.1:20880"}},
+	}
+	for index, preferences := range invalid {
+		if err := ValidateSiteConnectionPreferences(preferences); err == nil {
+			t.Fatalf("invalid Dubbo connection case %d accepted: %+v", index, preferences)
+		}
+	}
+}
+
 func TestListAllSiteConnectionPreferences(t *testing.T) {
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "batch-prefs.db"))

@@ -203,7 +203,11 @@ func siteIsAvailableForProxy(site store.Site) bool {
 	if !site.CredentialBound {
 		return false
 	}
-	return strings.TrimSpace(site.Endpoint) != ""
+	ep := strings.TrimSpace(site.Endpoint)
+	if ep == "" || carrier.IsDubboEndpoint(ep) {
+		return false
+	}
+	return true
 }
 
 func runtimeFlagsFromSite(site store.Site) uint32 {
@@ -864,6 +868,9 @@ func (s *Service) validateProxySiteTarget(snap *TopologySnapshot, selfSiteID, pr
 	if !isTunnelCapableRuntime(hopNode.Runtime) {
 		return &tunnel.Error{Code: tunnel.CodeProxySiteUnsupported, Message: fmt.Sprintf("runtime %q cannot act as a tunnel proxy hop", hopNode.Runtime)}
 	}
+	if carrier.IsDubboEndpoint(hopNode.Endpoint) {
+		return &tunnel.Error{Code: tunnel.CodeProxySiteUnsupported, Message: "dubbo:// endpoints support unary requests only and cannot act as a tunnel proxy hop"}
+	}
 	if !hopNode.Available {
 		return &tunnel.Error{Code: tunnel.CodeProxySiteUnavailable, Message: fmt.Sprintf("proxy site %q is unavailable", proxySiteID)}
 	}
@@ -888,6 +895,17 @@ func (s *Service) validateProxySiteTarget(snap *TopologySnapshot, selfSiteID, pr
 		node := snap.Nodes[cursor]
 		if node == nil {
 			return &tunnel.Error{Code: tunnel.CodeProxySiteNotFound, Message: fmt.Sprintf("upstream proxy site %q not found", cursor)}
+		}
+		if cursor != proxySiteID {
+			if !isTunnelCapableRuntime(node.Runtime) {
+				return &tunnel.Error{Code: tunnel.CodeProxySiteUnsupported, Message: fmt.Sprintf("upstream proxy runtime %q cannot act as a tunnel proxy hop", node.Runtime)}
+			}
+			if carrier.IsDubboEndpoint(node.Endpoint) {
+				return &tunnel.Error{Code: tunnel.CodeProxySiteUnsupported, Message: "dubbo:// endpoints support unary requests only and cannot act as a tunnel proxy hop"}
+			}
+			if !node.Available {
+				return &tunnel.Error{Code: tunnel.CodeProxySiteUnavailable, Message: fmt.Sprintf("upstream proxy site %q is unavailable", cursor)}
+			}
 		}
 		upstreamDepth++
 		if upstreamDepth > maxDepth {

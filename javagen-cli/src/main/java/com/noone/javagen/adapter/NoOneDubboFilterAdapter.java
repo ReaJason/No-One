@@ -1,9 +1,16 @@
 package com.noone.javagen.adapter;
 
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Map;
 
 public class NoOneDubboFilterAdapter extends NoOneAdapterBase {
+
+    private static final String FRAME_ATTACHMENT = "__nnep_frame";
+    private static final String HEADER_ATTACHMENT_PREFIX = "__nnep_header_";
+    private static volatile Object[] cachedAtt;
 
     public NoOneDubboFilterAdapter() {
         super();
@@ -14,6 +21,11 @@ public class NoOneDubboFilterAdapter extends NoOneAdapterBase {
         if (bootstrapConnectorCommand(value)) return true;
         if (!(value instanceof Object[])) return false;
         Object[] args = (Object[]) value;
+        if (args.length >= 3 && "dubbo_bridge".equals(args[0])) {
+            Object[] outputHolder = args[2] instanceof Object[] ? (Object[]) args[2] : null;
+            return args[1] != null && outputHolder != null && outputHolder.length > 0
+                    && handleBridgeInvocation(args[1], outputHolder);
+        }
         if (args.length < 4 || !"dubbo".equals(args[0])) return false;
         Object invocation = args[2];
         Object[] resultHolder = (args[3] instanceof Object[]) ? (Object[]) args[3] : null;
@@ -21,60 +33,102 @@ public class NoOneDubboFilterAdapter extends NoOneAdapterBase {
         return handleDubboInvocation(invocation, resultHolder);
     }
 
-    private boolean handleDubboInvocation(Object invocation, Object[] resultHolder) {
-        Map attachments = extractAttachments(invocation);
-        if (!matchesDubboTraffic(attachments)) {
-            return false;
-        }
-        byte[] wire = extractDubboWire(invocation, attachments);
-        if (wire == null || wire.length < NN_MIN_FRAME_SIZE) {
-            return false;
-        }
-        byte[][] outHolder = new byte[1][];
+    private byte[] dispatchDubboWire(Object invocation) {
         try {
-            Object conn = getConnector();
-            if (conn == null || (wire[3] & 0x20) != 0) {
-                outHolder[0] = handleBootstrapFrame(wire, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
+            Map attachments = extractAttachments(invocation);
+            if (!matchesDubboTraffic(attachments)) {
+                return null;
+            }
+            byte[] wire = extractDubboWire(invocation, attachments);
+            if (wire == null || wire.length < NN_MIN_FRAME_SIZE) {
+                return null;
+            }
+            byte[][] response = new byte[1][];
+            Object connector = getConnector();
+            if (connector == null || (wire[3] & 0x20) != 0) {
+                response[0] = handleBootstrapFrame(wire, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
             } else {
-                conn.equals(new Object[]{"frame", wire, outHolder,
+                connector.equals(new Object[]{"frame", wire, response,
                         Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
             }
-        } catch (Exception ignored) {
+            return response[0];
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private boolean handleDubboInvocation(Object invocation, Object[] resultHolder) {
+        try {
+            byte[] response = dispatchDubboWire(invocation);
+            if (response == null) {
+                return false;
+            }
+            Object encodedResp = encodeDubboResponse(response);
+            Object rpcResult = buildDubboResult(invocation, encodedResp);
+            if (rpcResult == null) {
+                return false;
+            }
+            resultHolder[0] = rpcResult;
+            return true;
+        } catch (Throwable ignored) {
             return false;
         }
-        if (outHolder[0] == null) {
+    }
+
+    private boolean handleBridgeInvocation(Object invocation, Object[] outputHolder) {
+        byte[] response = dispatchDubboWire(invocation);
+        if (response == null) {
             return false;
         }
-        Object encodedResp = encodeDubboResponse(outHolder[0]);
-        Object rpcResult = buildDubboResult(invocation, encodedResp);
-        if (rpcResult == null) {
-            return false;
-        }
-        resultHolder[0] = rpcResult;
+        outputHolder[0] = response;
         return true;
     }
 
     private static Map extractAttachments(Object invocation) {
+        if (invocation == null) {
+            return null;
+        }
+        Class invType = invocation.getClass();
+        Object[] snap = cachedAtt;
+        Method method;
+        if (snap != null && snap[0] == invType) {
+            method = (Method) snap[1];
+        } else {
+            method = resolveAttachmentMethod(invType);
+            cachedAtt = new Object[]{invType, method};
+        }
+        if (method == null) {
+            return null;
+        }
         try {
-            Method m = invocation.getClass().getMethod("getObjectAttachments", new Class[0]);
-            Object v = m.invoke(invocation, new Object[0]);
-            if (v instanceof Map) return (Map) v;
+            Object value = method.invoke(invocation, new Object[0]);
+            return value instanceof Map ? (Map) value : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Method resolveAttachmentMethod(Class invType) {
+        try {
+            return invType.getMethod("getObjectAttachments", new Class[0]);
         } catch (Throwable ignored) {
         }
         try {
-            Method m = invocation.getClass().getMethod("getAttachments", new Class[0]);
-            Object v = m.invoke(invocation, new Object[0]);
-            if (v instanceof Map) return (Map) v;
+            return invType.getMethod("getAttachments", new Class[0]);
         } catch (Throwable ignored) {
+            return null;
         }
-        return null;
     }
 
     private boolean matchesDubboTraffic(Map attachments) {
-        return matchesMapTraffic(attachments);
+        return matchesMapTraffic(logicalDubboHeaders(attachments));
     }
 
     private byte[] extractDubboWire(Object invocation, Map attachments) {
+        Object frame = lookupMapIgnoreCase(attachments, FRAME_ATTACHMENT);
+        if (frame != null) {
+            return decodeAttachmentBytes(frame);
+        }
         String field = cfgRequestFieldName;
         if (field == null || field.length() == 0) field = "payload";
         Object raw = lookupMapIgnoreCase(attachments, field);
@@ -104,6 +158,40 @@ public class NoOneDubboFilterAdapter extends NoOneAdapterBase {
             if (decoded != null && decoded.length >= NN_MIN_FRAME_SIZE) return decoded;
         }
         return null;
+    }
+
+    private static byte[] decodeAttachmentBytes(Object raw) {
+        if (raw instanceof byte[]) {
+            return (byte[]) raw;
+        }
+        if (raw instanceof String) {
+            return decodeBase64(((String) raw).trim());
+        }
+        return null;
+    }
+
+    private static Map logicalDubboHeaders(Map attachments) {
+        if (attachments == null || attachments.isEmpty()) {
+            return attachments;
+        }
+        Map headers = null;
+        Iterator entries = attachments.entrySet().iterator();
+        while (entries.hasNext()) {
+            Map.Entry entry = (Map.Entry) entries.next();
+            String key = entry.getKey() == null ? "" : String.valueOf(entry.getKey());
+            if (!key.startsWith(HEADER_ATTACHMENT_PREFIX)) {
+                continue;
+            }
+            byte[] rawName = decodeBase64Url(key.substring(HEADER_ATTACHMENT_PREFIX.length()));
+            if (rawName == null || rawName.length == 0) {
+                continue;
+            }
+            if (headers == null) {
+                headers = new HashMap();
+            }
+            headers.put(new String(rawName, StandardCharsets.UTF_8), entry.getValue());
+        }
+        return headers == null ? attachments : headers;
     }
 
     private Object encodeDubboResponse(byte[] raw) {

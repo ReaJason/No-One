@@ -9,6 +9,7 @@ import { TlsOptionsSection } from '@/components/site-config/TlsOptionsSection';
 import type { SiteConfigController } from '@/components/site-config/useSiteConfigController';
 import { useI18n } from '@/lib/i18n';
 import { generateRandomBrowserUA } from '@/lib/tlsFingerprint';
+import { effectiveTrafficProtocol, trafficProtocolForEndpoint } from '@/lib/traffic/trafficProfile';
 
 export const HEADER_PRESETS: KeyValuePreset[] = [
   {
@@ -30,6 +31,13 @@ export const AdvancedOptionsFields: React.FC<Props> = ({
   onOpenProxyPresetsSettings,
 }) => {
   const { t } = useI18n();
+  const selectedProfile =
+    c.parsedTrafficProfile ||
+    c.trafficProfiles.find((p) => p.id === c.selectedTrafficProfileID) ||
+    null;
+  const isDubboMode =
+    trafficProtocolForEndpoint(c.endpoint) === 'dubbo' ||
+    (!c.endpoint.trim() && effectiveTrafficProtocol(selectedProfile) === 'dubbo');
 
   return (
     <div className="flex flex-col gap-3" data-testid="advanced-options-content">
@@ -47,18 +55,20 @@ export const AdvancedOptionsFields: React.FC<Props> = ({
         onManagePresets={onOpenProxyPresetsSettings}
       />
 
-      <TlsOptionsSection
-        expanded={c.showAdvancedTLS}
-        onToggleExpanded={() => c.setShowAdvancedTLS((v) => !v)}
-        tlsVerify={c.tlsVerify}
-        onChangeTlsVerify={c.setTlsVerify}
-        caCertPem={c.caCertPem}
-        onChangeCaCertPem={c.setCaCertPem}
-        tlsFingerprint={c.tlsFingerprint}
-        onChangeTlsFingerprint={c.setTlsFingerprint}
-        tlsJa3={c.tlsJa3}
-        onChangeTlsJa3={c.setTlsJa3}
-      />
+      {!isDubboMode && (
+        <TlsOptionsSection
+          expanded={c.showAdvancedTLS}
+          onToggleExpanded={() => c.setShowAdvancedTLS((v) => !v)}
+          tlsVerify={c.tlsVerify}
+          onChangeTlsVerify={c.setTlsVerify}
+          caCertPem={c.caCertPem}
+          onChangeCaCertPem={c.setCaCertPem}
+          tlsFingerprint={c.tlsFingerprint}
+          onChangeTlsFingerprint={c.setTlsFingerprint}
+          tlsJa3={c.tlsJa3}
+          onChangeTlsJa3={c.setTlsJa3}
+        />
+      )}
 
       <KeyValueListEditor
         title={t('modal.custom_headers')}
@@ -92,9 +102,12 @@ export const AdvancedOptionsFields: React.FC<Props> = ({
         emptyTitle={t('empty.kv_headers')}
         namePlaceholder={t('modal.header_name_placeholder')}
         valuePlaceholder={t('modal.header_value_placeholder')}
+        nameAriaLabel={t('modal.header_name_placeholder')}
+        valueAriaLabel={t('modal.header_value_placeholder')}
         removeAriaLabel={t('common.delete')}
         toggleTestId="toggle-custom-headers-btn"
         editorTestId="custom-headers-editor"
+        editorId="custom-headers-editor"
         addTestId="add-custom-header-btn"
         rowNameTestIdPrefix="custom-header-name"
         rowValueTestIdPrefix="custom-header-value"
@@ -102,33 +115,37 @@ export const AdvancedOptionsFields: React.FC<Props> = ({
         caseInsensitiveKeys
       />
 
-      <KeyValueListEditor
-        title={t('modal.custom_query_params')}
-        expanded={c.showCustomQueryParams}
-        onToggleExpanded={() => c.setShowCustomQueryParams((v) => !v)}
-        rows={c.queryParamRows}
-        onAddRow={() => {
-          c.setShowCustomQueryParams(true);
-          c.setQueryParamRows((prev) => [...prev, { id: c.nextRowId(), name: '', value: '' }]);
-        }}
-        onUpdateRow={(id, field, val) =>
-          c.setQueryParamRows((prev) => prev.map((r) => (r.id === id ? { ...r, [field]: val } : r)))
-        }
-        onRemoveRow={(id) => c.setQueryParamRows((prev) => prev.filter((r) => r.id !== id))}
-        emptyTitle={t('empty.kv_query')}
-        namePlaceholder={t('modal.query_name_placeholder')}
-        valuePlaceholder={t('modal.query_value_placeholder')}
-        nameAriaLabel={t('modal.query_name_placeholder')}
-        valueAriaLabel={t('modal.query_value_placeholder')}
-        removeAriaLabel={t('common.delete')}
-        toggleTestId="toggle-custom-query-params-btn"
-        editorTestId="custom-query-params-editor"
-        editorId="custom-query-params-editor"
-        addTestId="add-custom-query-param-btn"
-        rowNameTestIdPrefix="custom-query-param-name"
-        rowValueTestIdPrefix="custom-query-param-value"
-        rowRemoveTestIdPrefix="remove-custom-query-param"
-      />
+      {!isDubboMode && (
+        <KeyValueListEditor
+          title={t('modal.custom_query_params')}
+          expanded={c.showCustomQueryParams}
+          onToggleExpanded={() => c.setShowCustomQueryParams((v) => !v)}
+          rows={c.queryParamRows}
+          onAddRow={() => {
+            c.setShowCustomQueryParams(true);
+            c.setQueryParamRows((prev) => [...prev, { id: c.nextRowId(), name: '', value: '' }]);
+          }}
+          onUpdateRow={(id, field, val) =>
+            c.setQueryParamRows((prev) =>
+              prev.map((r) => (r.id === id ? { ...r, [field]: val } : r))
+            )
+          }
+          onRemoveRow={(id) => c.setQueryParamRows((prev) => prev.filter((r) => r.id !== id))}
+          emptyTitle={t('empty.kv_query')}
+          namePlaceholder={t('modal.query_name_placeholder')}
+          valuePlaceholder={t('modal.query_value_placeholder')}
+          nameAriaLabel={t('modal.query_name_placeholder')}
+          valueAriaLabel={t('modal.query_value_placeholder')}
+          removeAriaLabel={t('common.delete')}
+          toggleTestId="toggle-custom-query-params-btn"
+          editorTestId="custom-query-params-editor"
+          editorId="custom-query-params-editor"
+          addTestId="add-custom-query-param-btn"
+          rowNameTestIdPrefix="custom-query-param-name"
+          rowValueTestIdPrefix="custom-query-param-value"
+          rowRemoveTestIdPrefix="remove-custom-query-param"
+        />
+      )}
     </div>
   );
 };

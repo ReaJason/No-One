@@ -3,14 +3,14 @@ package integration_test
 import "testing"
 
 var dubboExtendedMatrixTargets = []extendedMatrixTarget{
-	{server: "dubbo", version: "2.5.10", jdk: 8, dependencyGroup: "com.alibaba", components: []string{"dubbo_filter"}},
-	{server: "dubbo", version: "2.6.12", jdk: 8, dependencyGroup: "com.alibaba", components: []string{"dubbo_filter"}},
-	{server: "dubbo", version: "2.7.23", jdk: 8, dependencyGroup: "org.apache.dubbo", components: []string{"dubbo_filter"}},
-	{server: "dubbo", version: "2.7.23", jdk: 17, dependencyGroup: "org.apache.dubbo", components: []string{"dubbo_filter"}},
-	{server: "dubbo", version: "3.0.15", jdk: 8, dependencyGroup: "org.apache.dubbo", components: []string{"dubbo_filter", "triple_service"}},
-	{server: "dubbo", version: "3.1.11", jdk: 17, dependencyGroup: "org.apache.dubbo", components: []string{"dubbo_filter", "triple_service"}},
-	{server: "dubbo", version: "3.2.20", jdk: 17, dependencyGroup: "org.apache.dubbo", components: []string{"dubbo_filter", "triple_service"}},
-	{server: "dubbo", version: "3.3.8", jdk: 21, dependencyGroup: "org.apache.dubbo", components: []string{"dubbo_filter", "triple_service"}},
+	{server: "dubbo", version: "2.5.10", jdk: 8, dependencyGroup: "com.alibaba", components: []string{"dubbo_filter", "dubbo_exporter", "dubbo_service"}},
+	{server: "dubbo", version: "2.6.12", jdk: 8, dependencyGroup: "com.alibaba", components: []string{"dubbo_filter", "dubbo_exporter", "dubbo_service"}},
+	{server: "dubbo", version: "2.7.23", jdk: 8, dependencyGroup: "org.apache.dubbo", components: []string{"dubbo_filter", "dubbo_exporter", "dubbo_service"}},
+	{server: "dubbo", version: "2.7.23", jdk: 17, dependencyGroup: "org.apache.dubbo", components: []string{"dubbo_filter", "dubbo_exporter", "dubbo_service"}},
+	{server: "dubbo", version: "3.0.15", jdk: 8, dependencyGroup: "org.apache.dubbo", components: []string{"dubbo_filter", "dubbo_exporter", "dubbo_service", "triple_service"}},
+	{server: "dubbo", version: "3.1.11", jdk: 17, dependencyGroup: "org.apache.dubbo", components: []string{"dubbo_filter", "dubbo_exporter", "dubbo_service", "triple_service"}},
+	{server: "dubbo", version: "3.2.20", jdk: 17, dependencyGroup: "org.apache.dubbo", components: []string{"dubbo_filter", "dubbo_exporter", "dubbo_service", "triple_service"}},
+	{server: "dubbo", version: "3.3.8", jdk: 21, dependencyGroup: "org.apache.dubbo", components: []string{"dubbo_filter", "dubbo_exporter", "dubbo_service", "triple_service"}},
 }
 
 var grpcExtendedMatrixTargets = []extendedMatrixTarget{

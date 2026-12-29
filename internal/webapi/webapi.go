@@ -57,6 +57,43 @@ type FilePathSaver interface {
 	SaveFileFromPath(filename, srcPath string) (savedPath string, canceled bool, err error)
 }
 
+type Clipboard interface {
+	ReadClipboardText() (string, error)
+	WriteClipboardText(text string) error
+}
+
+type DesktopNotificationStatus string
+
+const (
+	DesktopNotificationDelivered   DesktopNotificationStatus = "delivered"
+	DesktopNotificationDenied      DesktopNotificationStatus = "denied"
+	DesktopNotificationUnsupported DesktopNotificationStatus = "unsupported"
+)
+
+type DesktopNotificationInput struct {
+	ID     string
+	Title  string
+	Body   string
+	SiteID string
+}
+
+type DesktopNotifier interface {
+	NotificationsSupported() bool
+	SendNotification(ctx context.Context, input DesktopNotificationInput) (DesktopNotificationStatus, error)
+}
+
+type WindowCloseGuard struct {
+	Dirty        bool
+	Title        string
+	Detail       string
+	KeepLabel    string
+	DiscardLabel string
+}
+
+type WindowCloseGuardController interface {
+	SetSiteWindowCloseGuard(siteID string, guard WindowCloseGuard)
+}
+
 type Server struct {
 	app               *app.Service
 	mcp               *mcpserver.Server
@@ -69,6 +106,9 @@ type Server struct {
 	themeCtrl         ThemeController
 	zoomCtrl          ZoomController
 	fileSaver         FileSaver
+	clipboard         Clipboard
+	notifier          DesktopNotifier
+	closeGuardCtrl    WindowCloseGuardController
 	portMu            sync.Mutex
 	registeredAPIPort int
 }
@@ -147,6 +187,14 @@ func (s *Server) SetThemeController(tc ThemeController) { s.themeCtrl = tc }
 func (s *Server) SetZoomController(zc ZoomController) { s.zoomCtrl = zc }
 
 func (s *Server) SetFileSaver(saver FileSaver) { s.fileSaver = saver }
+
+func (s *Server) SetClipboard(clipboard Clipboard) { s.clipboard = clipboard }
+
+func (s *Server) SetDesktopNotifier(notifier DesktopNotifier) { s.notifier = notifier }
+
+func (s *Server) SetWindowCloseGuardController(ctrl WindowCloseGuardController) {
+	s.closeGuardCtrl = ctrl
+}
 
 func (s *Server) NotifySiteWindowClosed(siteID string) {
 	if s.app == nil || strings.TrimSpace(siteID) == "" {

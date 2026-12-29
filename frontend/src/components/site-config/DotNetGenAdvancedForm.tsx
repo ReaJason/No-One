@@ -310,6 +310,8 @@ interface Props {
   scriptLoading: boolean;
   generateDisabled?: boolean;
   hideModeHeader?: boolean;
+  hideGenerateAction?: boolean;
+  onCatalogReadyChange?: (ready: boolean) => void;
   onChangeMode: (mode: DotNetGenMode) => void;
   onChangeOpts: React.Dispatch<React.SetStateAction<DotNetGenOptions>>;
   onGenerate: () => void;
@@ -323,6 +325,8 @@ export const DotNetGenAdvancedForm: React.FC<Props> = ({
   scriptLoading,
   generateDisabled = false,
   hideModeHeader = false,
+  hideGenerateAction = false,
+  onCatalogReadyChange,
   onChangeMode,
   onChangeOpts,
   onGenerate,
@@ -332,6 +336,11 @@ export const DotNetGenAdvancedForm: React.FC<Props> = ({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const catalogReady = Boolean(catalog && !loading && !loadError);
+
+  useEffect(() => {
+    onCatalogReadyChange?.(catalogReady);
+  }, [catalogReady, onCatalogReadyChange]);
 
   const loadCatalog = useCallback(() => {
     setReloadNonce((value) => value + 1);
@@ -732,68 +741,76 @@ export const DotNetGenAdvancedForm: React.FC<Props> = ({
                 </RadioGroup>
               </div>
 
-              <div className="flex flex-col gap-2">
-                {isDirty && hasGenerated && (
-                  <span className="text-2xs text-status-warn" data-testid="dotnetgen-dirty-hint">
-                    {t('modal.javagen_dirty_hint')}
-                  </span>
-                )}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {selectedVersion && (
-                      <>
-                        <Badge
-                          variant={selectedVersion.fallback ? 'secondary' : 'default'}
-                          data-testid="dotnetgen-tier-badge"
-                        >
-                          {t(`gen.tier_badge_${selectedVersion.target_tier}`)}
-                        </Badge>
-                        <Badge variant="outline">
-                          {formatCipherSuiteLabel(selectedVersion.preferred_cipher_suite)}
-                        </Badge>
-                        {selectedVersion.fallback && (
-                          <Badge variant="destructive" data-testid="dotnetgen-fallback-badge">
-                            {t('gen.dotnet_version_fallback_badge')}
+              {(!hideGenerateAction || selectedVersion) && (
+                <div className="flex flex-col gap-2">
+                  {!hideGenerateAction && isDirty && hasGenerated && (
+                    <span className="text-2xs text-status-warn" data-testid="dotnetgen-dirty-hint">
+                      {t('modal.javagen_dirty_hint')}
+                    </span>
+                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {selectedVersion && (
+                        <>
+                          <Badge
+                            variant={selectedVersion.fallback ? 'secondary' : 'default'}
+                            data-testid="dotnetgen-tier-badge"
+                          >
+                            {t(`gen.tier_badge_${selectedVersion.target_tier}`)}
                           </Badge>
+                          <Badge variant="outline">
+                            {formatCipherSuiteLabel(selectedVersion.preferred_cipher_suite)}
+                          </Badge>
+                          {selectedVersion.fallback && (
+                            <Badge variant="destructive" data-testid="dotnetgen-fallback-badge">
+                              {t('gen.dotnet_version_fallback_badge')}
+                            </Badge>
+                          )}
+                        </>
+                      )}
+                    </div>
+                    {!hideGenerateAction && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={isDirty ? 'default' : 'outline'}
+                        data-testid="dotnetgen-generate-btn"
+                        data-dirty={isDirty ? 'true' : 'false'}
+                        disabled={scriptLoading || generateDisabled}
+                        onClick={onGenerate}
+                      >
+                        {scriptLoading ? (
+                          <Spinner data-icon="inline-start" />
+                        ) : !isDirty && hasGenerated ? (
+                          <HugeiconsIcon
+                            icon={CheckmarkCircle02Icon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                            className="text-status-ok"
+                          />
+                        ) : hasGenerated ? (
+                          <HugeiconsIcon
+                            icon={RefreshIcon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
+                        ) : (
+                          <HugeiconsIcon
+                            icon={TestTube01Icon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
                         )}
-                      </>
+                        {!hasGenerated
+                          ? t('modal.javagen_generate')
+                          : isDirty
+                            ? t('modal.javagen_regenerate')
+                            : t('modal.javagen_generated')}
+                      </Button>
                     )}
                   </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={isDirty ? 'default' : 'outline'}
-                    data-testid="dotnetgen-generate-btn"
-                    data-dirty={isDirty ? 'true' : 'false'}
-                    disabled={scriptLoading || generateDisabled}
-                    onClick={onGenerate}
-                  >
-                    {scriptLoading ? (
-                      <Spinner data-icon="inline-start" />
-                    ) : !isDirty && hasGenerated ? (
-                      <HugeiconsIcon
-                        icon={CheckmarkCircle02Icon}
-                        strokeWidth={2}
-                        data-icon="inline-start"
-                        className="text-status-ok"
-                      />
-                    ) : hasGenerated ? (
-                      <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-                    ) : (
-                      <HugeiconsIcon
-                        icon={TestTube01Icon}
-                        strokeWidth={2}
-                        data-icon="inline-start"
-                      />
-                    )}
-                    {!hasGenerated
-                      ? t('modal.javagen_generate')
-                      : isDirty
-                        ? t('modal.javagen_regenerate')
-                        : t('modal.javagen_generated')}
-                  </Button>
                 </div>
-              </div>
+              )}
             </div>
           )}
         </>

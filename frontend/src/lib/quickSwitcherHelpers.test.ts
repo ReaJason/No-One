@@ -99,6 +99,9 @@ test('matchesSiteToolQuery matches localized labels and canonical tool names', (
     true
   );
   assert.equal(matchesSiteToolQuery('container', 'Container', 'Open Container', 'Container'), true);
+  assert.equal(matchesSiteToolQuery('container', 'Container', 'Open Container', 'component'), true);
+  assert.equal(matchesSiteToolQuery('container', 'Container', 'Open Container', 'connector'), true);
+  assert.equal(matchesSiteToolQuery('container', 'Container', 'Open Container', 'memshell'), false);
   assert.equal(matchesSiteToolQuery('plugins', 'Plugins', 'Open Plugins', 'Plugins'), true);
   assert.equal(matchesSiteToolQuery('plugins', 'Plugins', 'Open Plugins', 'database'), false);
 });

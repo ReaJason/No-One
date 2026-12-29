@@ -391,6 +391,62 @@
     },
     {
       "container": "dubbo",
+      "component": "dubbo_exporter",
+      "target_jdk": 8,
+      "packer": "class",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "dubbo_exporter_valid",
+      "expect_valid": true
+    },
+    {
+      "container": "dubbo",
+      "component": "dubbo_service",
+      "target_jdk": 8,
+      "packer": "class",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "dubbo_service_valid",
+      "expect_valid": true
+    },
+    {
+      "container": "dubbo",
+      "component": "dubbo_exporter",
+      "target_jdk": 6,
+      "packer": "class",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "dubbo_exporter_jdk6_rejected",
+      "expect_valid": false
+    },
+    {
+      "container": "dubbo",
+      "component": "dubbo_service",
+      "target_jdk": 6,
+      "packer": "class",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "dubbo_service_jdk6_rejected",
+      "expect_valid": false
+    },
+    {
+      "container": "dubbo",
       "component": "triple_service",
       "target_jdk": 6,
       "packer": "class",
@@ -516,6 +572,34 @@
       "expect_valid": true
     },
     {
+      "container": "dubbo",
+      "component": "dubbo_exporter",
+      "target_jdk": 0,
+      "packer": "base64",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "dubbo_exporter_target_jdk0_default_valid",
+      "expect_valid": true
+    },
+    {
+      "container": "dubbo",
+      "component": "dubbo_service",
+      "target_jdk": 0,
+      "packer": "base64",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "dubbo_service_target_jdk0_default_valid",
+      "expect_valid": true
+    },
+    {
       "container": "spring_webflux",
       "component": "scg_global_filter",
       "target_jdk": 0,
@@ -528,6 +612,48 @@
       },
       "name": "webflux_scg_target_jdk0_default_valid",
       "expect_valid": true
+    },
+    {
+      "container": "dubbo",
+      "component": "dubbo_filter",
+      "target_jdk": 8,
+      "packer": "class",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "req_param",
+        "name": "nn_gate",
+        "value": "sync"
+      },
+      "name": "dubbo_filter_req_param_rejected",
+      "expect_valid": false
+    },
+    {
+      "container": "dubbo",
+      "component": "dubbo_exporter",
+      "target_jdk": 8,
+      "packer": "class",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "req_param",
+        "name": "nn_gate",
+        "value": "sync"
+      },
+      "name": "dubbo_exporter_req_param_rejected",
+      "expect_valid": false
+    },
+    {
+      "container": "dubbo",
+      "component": "dubbo_service",
+      "target_jdk": 8,
+      "packer": "class",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "req_param",
+        "name": "nn_gate",
+        "value": "sync"
+      },
+      "name": "dubbo_service_req_param_rejected",
+      "expect_valid": false
     }
   ]
 }

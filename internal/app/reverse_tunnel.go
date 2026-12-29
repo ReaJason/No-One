@@ -168,11 +168,14 @@ func (s *Service) CreateReverseTunnel(ctx context.Context, actor Actor, in Rever
 		s.logActivity(ctx, actor, actName, cfg.SiteID, "", "deny", errorCodeOf(vErr))
 		return nil, vErr
 	}
+	s.topologyWriteMu.Lock()
 	if err := s.validateProxySiteTarget(s.topology.Load(), "", cfg.SiteID); err != nil {
+		s.topologyWriteMu.Unlock()
 		s.logActivity(ctx, actor, actName, cfg.SiteID, "", "deny", errorCodeOf(err))
 		return nil, err
 	}
 	created, err := s.store.CreateReverseTunnel(ctx, cfg)
+	s.topologyWriteMu.Unlock()
 	if err != nil {
 		s.logActivity(ctx, actor, actName, cfg.SiteID, "", "deny", errorCodeOf(err))
 		return nil, err

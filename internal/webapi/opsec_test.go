@@ -72,7 +72,7 @@ func TestOpsecModeDefaultWarningsAndToggle(t *testing.T) {
 	}
 
 	// Test opsecResponseWriter via an actual executed NO OPSEC route (unreachable endpoint returns 502/500 after dispatch).
-	createRec := send(http.MethodPost, "/api/sites", `{"name":"opsec-test","runtime":"php","endpoint":"http://127.0.0.1:1/shell.php"}`)
+	createRec := send(http.MethodPost, "/api/sites", `{"name":"opsec-test","runtime":"php","endpoint":"http://127.0.0.1:1/noone.php"}`)
 	if createRec.Code != http.StatusCreated {
 		t.Fatalf("create site status = %d, body=%s", createRec.Code, createRec.Body.String())
 	}

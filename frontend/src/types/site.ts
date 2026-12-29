@@ -127,7 +127,7 @@ export interface Site {
   last_error?: string;
   created_at: string;
   archived_at?: string;
-  protocol: 'none' | 'http' | 'https' | 'ws' | 'wss';
+  protocol: 'none' | 'http' | 'https' | 'ws' | 'wss' | 'dubbo';
   tls_mode:
     | 'none'
     | 'http'
@@ -137,7 +137,8 @@ export interface Site {
     | 'ws'
     | 'wss_insecure'
     | 'wss_custom_ca'
-    | 'wss_strict';
+    | 'wss_strict'
+    | 'dubbo';
   status: 'pending_deploy' | 'connected' | 'offline' | 'archived' | 'credential_unbound';
   latest_snapshot_at?: string;
   latest_run_status?: string;

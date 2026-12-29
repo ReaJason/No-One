@@ -57,6 +57,8 @@ var SupportedComponentTypes = []string{
 	"scg_global_filter",
 	"netty_handler",
 	"dubbo_filter",
+	"dubbo_exporter",
+	"dubbo_service",
 	"triple_service",
 	"grpc_interceptor",
 	"grpc_service",
@@ -135,6 +137,8 @@ type Summary struct {
 	ScgGlobalFilterCount int `json:"scg_global_filter_count,omitempty"`
 	NettyHandlerCount    int `json:"netty_handler_count,omitempty"`
 	DubboFilterCount     int `json:"dubbo_filter_count,omitempty"`
+	DubboExporterCount   int `json:"dubbo_exporter_count,omitempty"`
+	DubboServiceCount    int `json:"dubbo_service_count,omitempty"`
 	TripleServiceCount   int `json:"triple_service_count,omitempty"`
 	GrpcInterceptorCount int `json:"grpc_interceptor_count,omitempty"`
 	GrpcServiceCount     int `json:"grpc_service_count,omitempty"`
@@ -226,7 +230,7 @@ func OwningVariantForComponentType(compType string) (variantID, internalPluginID
 		return "java5-spring-webflux", InternalWebFluxID
 	case "netty_handler":
 		return "java5-netty", InternalNettyID
-	case "dubbo_filter", "triple_service", "grpc_interceptor", "grpc_service":
+	case "dubbo_filter", "dubbo_exporter", "dubbo_service", "triple_service", "grpc_interceptor", "grpc_service":
 		return "java5-rpc", InternalRpcID
 	case "xxljob_job_handler", "quartz_job":
 		return "java5-scheduler", InternalSchedulerID
@@ -405,18 +409,22 @@ func typeSortRank(t string) int {
 		return 16
 	case "dubbo_filter":
 		return 17
-	case "triple_service":
+	case "dubbo_exporter":
 		return 18
-	case "grpc_interceptor":
+	case "dubbo_service":
 		return 19
-	case "grpc_service":
+	case "triple_service":
 		return 20
-	case "xxljob_job_handler":
+	case "grpc_interceptor":
 		return 21
-	case "quartz_job":
+	case "grpc_service":
 		return 22
-	default:
+	case "xxljob_job_handler":
 		return 23
+	case "quartz_job":
+		return 24
+	default:
+		return 25
 	}
 }
 
@@ -529,6 +537,10 @@ func AnalyzeAndSummarize(raw *SnapshotResponse) *SnapshotResponse {
 			sum.NettyHandlerCount++
 		case "dubbo_filter":
 			sum.DubboFilterCount++
+		case "dubbo_exporter":
+			sum.DubboExporterCount++
+		case "dubbo_service":
+			sum.DubboServiceCount++
 		case "triple_service":
 			sum.TripleServiceCount++
 		case "grpc_interceptor":

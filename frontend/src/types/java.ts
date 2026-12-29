@@ -62,6 +62,8 @@ export type JavaComponent =
   | 'xxljob_netty_handler'
   | 'xxljob_job_handler'
   | 'dubbo_filter'
+  | 'dubbo_exporter'
+  | 'dubbo_service'
   | 'triple_service'
   | 'grpc_interceptor'
   | 'grpc_service'
@@ -980,6 +982,8 @@ export type JavaContainerComponentType =
   | 'scg_global_filter'
   | 'netty_handler'
   | 'dubbo_filter'
+  | 'dubbo_exporter'
+  | 'dubbo_service'
   | 'triple_service'
   | 'grpc_interceptor'
   | 'grpc_service'
@@ -1005,6 +1009,7 @@ export interface JavaContainerComponent {
   context_path: string;
   scope: string;
   name: string;
+  detail?: string;
   class_name: string;
   instance_class?: string;
   order: number;
@@ -1047,6 +1052,8 @@ export interface JavaContainerSummary {
   scg_global_filter_count?: number;
   netty_handler_count?: number;
   dubbo_filter_count?: number;
+  dubbo_exporter_count?: number;
+  dubbo_service_count?: number;
   triple_service_count?: number;
   grpc_interceptor_count?: number;
   grpc_service_count?: number;

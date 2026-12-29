@@ -256,7 +256,7 @@ test('classifies database-specific error codes with bilingual titles, next steps
   }
 });
 
-test('database SQL, object, capability, and exec errors never show remote shell or plugin generator copy', () => {
+test('database SQL, object, capability, and exec errors never show remote command or plugin generator copy', () => {
   const dbCases: Array<{ err: ApiError; forbidden: RegExp }> = [
     {
       err: new ApiError('sql_syntax_error', 'syntax error at or near "FRM"', 400, {

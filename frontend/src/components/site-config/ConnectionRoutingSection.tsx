@@ -178,7 +178,7 @@ export function ConnectionRoutingSection({ siteId, primaryEndpoint, onDirtyChang
               data-testid="routing-operation-urls"
               className="min-h-20 font-mono text-xs"
               spellCheck={false}
-              placeholder={primaryEndpoint || 'https://host/path/shell.jsp'}
+              placeholder={primaryEndpoint || 'https://host/path/noone.jsp'}
               value={operationText}
               onChange={(e) => setOperationText(e.target.value)}
             />

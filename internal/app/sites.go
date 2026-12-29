@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,16 +51,16 @@ func validateEndpointURL(raw string) (string, error) {
 	}
 	u, err := url.Parse(ep)
 	if err != nil {
-		return "", fmt.Errorf("%w: endpoint must be a valid http://, https://, ws://, or wss:// URL", ErrInvalidInput)
+		return "", fmt.Errorf("%w: endpoint must be a valid http://, https://, ws://, wss://, or dubbo:// URL", ErrInvalidInput)
 	}
 	scheme := strings.ToLower(u.Scheme)
 	switch scheme {
-	case "http", "https", "ws", "wss":
+	case "http", "https", "ws", "wss", "dubbo":
 	default:
-		return "", fmt.Errorf("%w: endpoint must be a valid http://, https://, ws://, or wss:// URL", ErrInvalidInput)
+		return "", fmt.Errorf("%w: endpoint must be a valid http://, https://, ws://, wss://, or dubbo:// URL", ErrInvalidInput)
 	}
 	if strings.TrimSpace(u.Host) == "" || strings.TrimSpace(u.Hostname()) == "" {
-		return "", fmt.Errorf("%w: endpoint must be a valid http://, https://, ws://, or wss:// URL", ErrInvalidInput)
+		return "", fmt.Errorf("%w: endpoint must be a valid http://, https://, ws://, wss://, or dubbo:// URL", ErrInvalidInput)
 	}
 	if u.User != nil {
 		return "", fmt.Errorf("%w: endpoint URL must not embed credentials", ErrInvalidInput)
@@ -67,8 +68,82 @@ func validateEndpointURL(raw string) (string, error) {
 	if u.RawQuery != "" {
 		return "", fmt.Errorf("%w: endpoint URL must not include query parameters", ErrInvalidInput)
 	}
+	if scheme == "dubbo" {
+		portText := strings.TrimSpace(u.Port())
+		if portText == "" {
+			return "", fmt.Errorf("%w: dubbo endpoint must include an explicit port", ErrInvalidInput)
+		}
+		port, parseErr := strconv.Atoi(portText)
+		if parseErr != nil || port < 1 || port > 65535 {
+			return "", fmt.Errorf("%w: dubbo endpoint port must be between 1 and 65535", ErrInvalidInput)
+		}
+		if u.ForceQuery || u.Fragment != "" {
+			return "", fmt.Errorf("%w: dubbo endpoint must not include query parameters or a fragment", ErrInvalidInput)
+		}
+		if u.Path != "" && u.Path != "/" {
+			return "", fmt.Errorf("%w: dubbo endpoint must not include a path", ErrInvalidInput)
+		}
+		u.Path = ""
+	}
 	u.Scheme = scheme
 	return u.String(), nil
+}
+
+func defaultTrafficProfileIDForEndpoint(endpoint string) string {
+	if carrier.IsDubboEndpoint(endpoint) {
+		return "nnep-dubbo-tcp-v1"
+	}
+	if carrier.IsWebSocketEndpoint(endpoint) {
+		return "nnep-ws-channel-v1"
+	}
+	return "nnep-http-raw-v1"
+}
+
+func validateSiteEndpointProtocolContract(
+	runtime, endpoint string,
+	queryParams map[string]string,
+	profile *traffic.TrafficProfile,
+) error {
+	ep := strings.TrimSpace(endpoint)
+	if carrier.IsDubboEndpoint(ep) {
+		if !strings.EqualFold(strings.TrimSpace(runtime), "java") {
+			return fmt.Errorf("%w: dubbo:// endpoints are only supported for java runtime", ErrInvalidInput)
+		}
+		if len(queryParams) > 0 {
+			return fmt.Errorf("%w: dubbo:// endpoints do not support custom query parameters", ErrInvalidInput)
+		}
+		if profile != nil {
+			if strings.TrimSpace(profile.Protocol) != "" && profile.EffectiveProtocol() != traffic.ProtocolDubbo {
+				return fmt.Errorf("%w: dubbo:// endpoint requires a dubbo traffic profile", ErrInvalidInput)
+			}
+			check := profile.Normalized()
+			check.Protocol = traffic.ProtocolDubbo
+			check.Hash = ""
+			if err := check.Validate(); err != nil {
+				return fmt.Errorf("%w: %w", ErrInvalidInput, err)
+			}
+		}
+		return nil
+	}
+	if profile != nil && profile.EffectiveProtocol() == traffic.ProtocolDubbo {
+		if !strings.EqualFold(strings.TrimSpace(runtime), "java") {
+			return fmt.Errorf("%w: dubbo traffic profile is only supported for java runtime", ErrInvalidInput)
+		}
+		if ep != "" {
+			return fmt.Errorf("%w: dubbo traffic profile requires a dubbo:// endpoint", ErrInvalidInput)
+		}
+		return nil
+	}
+	if ep != "" && profile != nil {
+		if carrier.IsWebSocketEndpoint(ep) {
+			if profile.EffectiveProtocol() != traffic.ProtocolWS {
+				return fmt.Errorf("%w: ws:// or wss:// endpoint requires a ws traffic profile", ErrInvalidInput)
+			}
+		} else if profile.EffectiveProtocol() == traffic.ProtocolWS {
+			return fmt.Errorf("%w: ws traffic profile requires a ws:// or wss:// endpoint", ErrInvalidInput)
+		}
+	}
+	return nil
 }
 
 func (s *Service) CreateSite(ctx context.Context, in CreateSiteInput) (*store.Site, error) {
@@ -128,13 +203,16 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 	if in.TrafficProfile == nil {
 		profileID := strings.TrimSpace(in.TrafficProfileID)
 		if profileID == "" {
-			profileID = "nnep-http-raw-v1"
+			profileID = defaultTrafficProfileIDForEndpoint(ep)
 		}
 		profile, profileErr := s.resolveTrafficProfile(ctx, profileID)
 		if profileErr != nil {
 			return nil, profileErr
 		}
 		in.TrafficProfile = profile
+	}
+	if err := validateSiteEndpointProtocolContract(in.Runtime, ep, validQueryParams, in.TrafficProfile); err != nil {
+		return nil, err
 	}
 	headerNames := carrier.SortedHeaderNames(validHeaders)
 	id := newID("site")
@@ -200,7 +278,7 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 		CredentialRef:         credRef,
 		CredentialBound:       true,
 		CreatedAt:             nowRFC3339(),
-		TrafficProfileID:      "nnep-http-raw-v1",
+		TrafficProfileID:      defaultTrafficProfileIDForEndpoint(ep),
 	}
 	if in.TrafficProfile != nil {
 		site.TrafficProfile = in.TrafficProfile
@@ -320,6 +398,23 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 		if err != nil {
 			s.topologyWriteMu.Unlock()
 			return nil, err
+		}
+		if carrier.IsDubboEndpoint(newEP) && !carrier.IsDubboEndpoint(originalSite.Endpoint) {
+			if refErr := s.checkSiteInUseAsProxyLocked(ctx, site.ID); refErr != nil {
+				s.topologyWriteMu.Unlock()
+				return nil, refErr
+			}
+			rtuns, rtErr := s.store.ListReverseTunnels(ctx)
+			if rtErr != nil {
+				s.topologyWriteMu.Unlock()
+				return nil, rtErr
+			}
+			for _, rt := range rtuns {
+				if strings.TrimSpace(rt.SiteID) == site.ID {
+					s.topologyWriteMu.Unlock()
+					return nil, fmt.Errorf("%w: site %q has reverse tunnels and cannot switch to a dubbo:// endpoint", ErrInvalidInput, site.ID)
+				}
+			}
 		}
 		if site.Endpoint != "" && newEP != site.Endpoint {
 			// Endpoint changed: require explicit credential rebinding before sending PSK to new address!
@@ -447,6 +542,16 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 		if _, hexKey, pskErr := profile.ResolvePSK(); pskErr == nil {
 			nextSitePSKHex = hexKey
 		}
+	}
+	effectiveProfile := site.TrafficProfile
+	if effectiveProfile == nil && strings.TrimSpace(site.TrafficProfileID) != "" {
+		if loaded, loadErr := s.resolveTrafficProfile(ctx, site.TrafficProfileID); loadErr == nil {
+			effectiveProfile = loaded
+		}
+	}
+	if err := validateSiteEndpointProtocolContract(site.Runtime, site.Endpoint, site.CustomQueryParams, effectiveProfile); err != nil {
+		s.topologyWriteMu.Unlock()
+		return nil, err
 	}
 	if err := s.store.UpdateSiteConfig(ctx, *site); err != nil {
 		s.topologyWriteMu.Unlock()
@@ -813,9 +918,13 @@ func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInp
 			trafficProfileHash = h
 		}
 	} else {
-		if defaultProf, profErr := s.resolveTrafficProfile(ctx, "nnep-http-raw-v1"); profErr == nil && defaultProf != nil {
+		if defaultProf, profErr := s.resolveTrafficProfile(ctx, defaultTrafficProfileIDForEndpoint(ep)); profErr == nil && defaultProf != nil {
+			in.TrafficProfile = defaultProf
 			trafficProfileHash = defaultProf.Hash
 		}
+	}
+	if err := validateSiteEndpointProtocolContract(in.Runtime, ep, validQueryParams, in.TrafficProfile); err != nil {
+		return nil, err
 	}
 
 	var (
@@ -1069,6 +1178,7 @@ func (s *Service) CheckConnectionWithOptions(ctx context.Context, actor Actor, s
 			}
 		}
 	} else if preferred := strings.TrimSpace(resolved.Site.PreferredStreamMode); preferred != "" &&
+		!carrier.IsDubboEndpoint(resolved.Site.Endpoint) &&
 		capabilities != nil &&
 		capabilities.Capabilities.MemoryResident &&
 		len(handshake.EffectiveStreamTransports(capabilities.Capabilities, nil, time.Now())) > 0 {

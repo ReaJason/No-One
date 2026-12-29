@@ -87,6 +87,7 @@ interface Props {
   onChangeJavaMode: (mode: 'builtin' | 'advanced') => void;
   onChangeJavaOpts: React.Dispatch<React.SetStateAction<JavaGenOptions>>;
   onGenerateJavaArtifact: () => void;
+  activeProfileMatchCount?: number;
   /** Edit mode traffic profile sync state */
   editedProfileDirtyForScript: boolean;
   editedProfileValid: boolean;
@@ -133,6 +134,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
   onChangeJavaMode,
   onChangeJavaOpts,
   onGenerateJavaArtifact,
+  activeProfileMatchCount = 0,
   editedProfileDirtyForScript,
   editedProfileValid,
   onRegenerateForEditedProfile,
@@ -319,6 +321,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
             onChangeMode={onChangeJavaMode}
             onChangeOpts={onChangeJavaOpts}
             onGenerate={onGenerateJavaArtifact}
+            activeProfileMatchCount={activeProfileMatchCount}
           />
           <div className="flex items-center gap-2">
             <Badge

@@ -2,6 +2,7 @@ package tlsfp
 
 import (
 	"bufio"
+	"context"
 	"crypto/md5"
 	"crypto/tls"
 	"crypto/x509"
@@ -599,6 +600,120 @@ func TestReconcileRandomizedCipherSuites(t *testing.T) {
 			if spec.CipherSuites[i] != orig[i] {
 				t.Fatalf("index %d: got 0x%x, want 0x%x", i, spec.CipherSuites[i], orig[i])
 			}
+		}
+	})
+}
+
+func TestResolveTransportSpecNormalizesProxyScheme(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{raw: "SOCKS5://127.0.0.1:1080", want: "socks5"},
+		{raw: "SOCKS5H://127.0.0.1:1080", want: "socks5h"},
+		{raw: "HTTP://127.0.0.1:8080", want: "http"},
+		{raw: "HTTPS://127.0.0.1:8443", want: "https"},
+	}
+	for _, tc := range cases {
+		spec, err := ResolveTransportSpec(ClientOptions{ProxyURL: tc.raw})
+		if err != nil {
+			t.Fatalf("ResolveTransportSpec(%q): %v", tc.raw, err)
+		}
+		if spec.ProxyURL == nil || spec.ProxyURL.Scheme != tc.want {
+			t.Fatalf("ResolveTransportSpec(%q) scheme = %v, want %q", tc.raw, spec.ProxyURL, tc.want)
+		}
+	}
+}
+
+func TestSendHTTPConnectCancelClosesConnAndReturnsContextCanceled(t *testing.T) {
+	t.Run("cancel during CONNECT read", func(t *testing.T) {
+		proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer proxyLn.Close()
+
+		reqSeen := make(chan struct{})
+		connClosed := make(chan struct{})
+		go func() {
+			cli, err := proxyLn.Accept()
+			if err != nil {
+				return
+			}
+			defer cli.Close()
+			br := bufio.NewReader(cli)
+			if _, err := http.ReadRequest(br); err != nil {
+				return
+			}
+			close(reqSeen)
+			buf := make([]byte, 1)
+			_, _ = cli.Read(buf)
+			close(connClosed)
+		}()
+
+		built, err := NewHTTPClient(ClientOptions{
+			ProxyURL:       "http://" + proxyLn.Addr().String(),
+			HandshakeLimit: 5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() {
+			conn, dialErr := built.DialTunnel(ctx, "tcp", "127.0.0.1:20880")
+			if conn != nil {
+				_ = conn.Close()
+			}
+			errCh <- dialErr
+		}()
+
+		<-reqSeen
+		cancel()
+
+		select {
+		case dialErr := <-errCh:
+			if !errors.Is(dialErr, context.Canceled) {
+				t.Fatalf("DialTunnel error = %v, want context.Canceled", dialErr)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for canceled DialTunnel to return")
+		}
+
+		select {
+		case <-connClosed:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for proxy connection to be closed on cancel")
+		}
+	})
+
+	t.Run("already canceled context before sendHTTPConnect returns error and closes conn", func(t *testing.T) {
+		clientConn, serverConn := net.Pipe()
+		defer serverConn.Close()
+
+		go func() {
+			br := bufio.NewReader(serverConn)
+			if _, err := http.ReadRequest(br); err != nil {
+				return
+			}
+			_, _ = serverConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+		}()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		rt := &utlsRoundTripper{
+			uaFamily:       "chrome",
+			handshakeLimit: 2 * time.Second,
+		}
+		conn, err := rt.sendHTTPConnect(ctx, clientConn, "127.0.0.1:20880")
+		if conn != nil {
+			_ = conn.Close()
+			t.Fatal("expected nil conn when context is already canceled")
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("sendHTTPConnect error = %v, want context.Canceled", err)
 		}
 	})
 }

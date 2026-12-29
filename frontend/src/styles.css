@@ -738,16 +738,18 @@
   max-width: var(--measure-settings);
 }
 
+/* Keep outline transparent and limit the HCM outline to forced-colors so
+   transition-colors never flashes outline-ring -> transparent on focus. */
 @utility focus-ring {
-  @apply outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-transparent;
+  @apply outline-none outline-transparent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden;
 }
 
 @utility focus-ring-destructive {
-  @apply outline-none focus-visible:ring-2 focus-visible:ring-destructive focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-transparent;
+  @apply outline-none outline-transparent focus-visible:ring-2 focus-visible:ring-destructive focus-visible:outline-hidden;
 }
 
 @utility focus-ring-none {
-  @apply outline-none focus-visible:ring-0 focus-visible:outline-none;
+  @apply outline-none outline-transparent focus-visible:ring-0 focus-visible:outline-none;
 }
 
 /* ---- NativeSelect: suppress duplicate ::picker-icon & theme Chromium base-select popups ---- */

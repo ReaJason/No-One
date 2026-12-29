@@ -37,6 +37,7 @@ import {
   javaProbeValidationErrorKey,
   normalizeJavaProbeState,
 } from '@/lib/java/javaProbe';
+import { isNativeDubboComponent } from '@/lib/traffic/trafficProfile';
 import type {
   JavaComponent,
   JavaContainer,
@@ -160,6 +161,14 @@ const JAVA_COMPONENTS_BY_CONTAINER: Record<string, { id: JavaComponent; labelKey
   ],
   dubbo: [
     { id: 'dubbo_filter', labelKey: 'modal.javagen_component_dubbo_filter' },
+    {
+      id: 'dubbo_exporter',
+      labelKey: 'modal.javagen_component_dubbo_exporter',
+    },
+    {
+      id: 'dubbo_service',
+      labelKey: 'modal.javagen_component_dubbo_service',
+    },
     { id: 'triple_service', labelKey: 'modal.javagen_component_triple_service' },
   ],
   grpc: [
@@ -259,6 +268,8 @@ function componentIdForShellType(container: JavaContainer, shellType: string): J
     ScgGlobalFilter: 'scg_global_filter',
     GlobalFilter: 'scg_global_filter',
     DubboFilter: 'dubbo_filter',
+    DubboExporter: 'dubbo_exporter',
+    DubboService: 'dubbo_service',
     TripleService: 'triple_service',
     GrpcInterceptor: 'grpc_interceptor',
     GrpcService: 'grpc_service',
@@ -313,6 +324,8 @@ function labelKeyForComponent(component: JavaComponent): string {
     xxljob_netty_handler: 'modal.javagen_component_netty_handler',
     xxljob_job_handler: 'modal.javagen_component_xxljob_job_handler',
     dubbo_filter: 'modal.javagen_component_dubbo_filter',
+    dubbo_exporter: 'modal.javagen_component_dubbo_exporter',
+    dubbo_service: 'modal.javagen_component_dubbo_service',
     triple_service: 'modal.javagen_component_triple_service',
     grpc_interceptor: 'modal.javagen_component_grpc_interceptor',
     grpc_service: 'modal.javagen_component_grpc_service',
@@ -361,6 +374,9 @@ function componentUrlPattern(component: JavaComponent): string | undefined {
   ) {
     return '/*';
   }
+  if (component === 'triple_service') {
+    return '/noone.TripleService';
+  }
   return undefined;
 }
 
@@ -389,6 +405,17 @@ function isAgentPacker(name: string): boolean {
   return name.startsWith('Agent') || name === 'FilelessAgent';
 }
 
+export function requiresJava8Runtime(container: JavaContainer, component: JavaComponent): boolean {
+  return (
+    container === 'dubbo' ||
+    container === 'grpc' ||
+    container === 'spring_cloud_gateway' ||
+    container === 'xxljob' ||
+    container === 'quartz' ||
+    component === 'scg_global_filter'
+  );
+}
+
 const DEFAULT_HEADER_GATE_NAME = 'User-Agent';
 const GATE_TOKEN_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 
@@ -399,25 +426,46 @@ function resetTrafficForComponent(
   if (isStandaloneComponent(component)) {
     return { mode: 'none' };
   }
+  const mode =
+    isNativeDubboComponent(component) || previous.traffic_match?.mode !== 'req_param'
+      ? 'header'
+      : 'req_param';
+  const prevName = previous.traffic_match?.name;
+  const name =
+    mode === 'header' && previous.traffic_match?.mode === 'req_param' && prevName === 'nn_gate'
+      ? DEFAULT_HEADER_GATE_NAME
+      : prevName || DEFAULT_HEADER_GATE_NAME;
   return {
-    mode: previous.traffic_match?.mode === 'req_param' ? 'req_param' : 'header',
-    name: previous.traffic_match?.name || DEFAULT_HEADER_GATE_NAME,
+    mode,
+    name,
     value: previous.traffic_match?.value || randomGateToken(6),
   };
 }
 
-function applyComponentSelection(
+export function applyJavaComponentSelection(
   previous: JavaGenOptions,
   component: JavaComponent
 ): JavaGenOptions {
   const jakartaChanged = isJakartaComponent(component) !== isJakartaComponent(previous.component);
+  const targetJdk =
+    requiresJava8Runtime(previous.container, component) && previous.target_jdk < 8
+      ? 8
+      : previous.target_jdk;
   return {
     ...previous,
     component,
-    ...(jakartaChanged ? { target_jdk: isJakartaComponent(component) ? 17 : 8 } : {}),
+    target_jdk: jakartaChanged ? (isJakartaComponent(component) ? 17 : 8) : targetJdk,
     url_pattern: componentUrlPattern(component),
     traffic_match: resetTrafficForComponent(previous, component),
   };
+}
+
+export function selectJavaContainerComponent(
+  previous: JavaGenOptions,
+  container: JavaContainer,
+  component: JavaComponent
+): JavaGenOptions {
+  return applyJavaComponentSelection({ ...previous, container }, component);
 }
 
 function randomGateToken(length = 6): string {
@@ -472,7 +520,9 @@ interface Props {
   scriptLoading: boolean;
   generateDisabled?: boolean;
   hideModeHeader?: boolean;
+  hideGenerateAction?: boolean;
   allowSuo5?: boolean;
+  activeProfileMatchCount?: number;
   afterTrafficGate?: React.ReactNode;
   onChangeMode: (mode: 'builtin' | 'advanced') => void;
   onChangeOpts: React.Dispatch<React.SetStateAction<JavaGenOptions>>;
@@ -599,16 +649,26 @@ function formatTrafficGateSummary(
 const JavaGenTrafficGateSection: React.FC<{
   javaOpts: JavaGenOptions;
   isStandalone: boolean;
+  activeProfileMatchCount: number;
   onChangeOpts: React.Dispatch<React.SetStateAction<JavaGenOptions>>;
-}> = ({ javaOpts, isStandalone, onChangeOpts }) => {
+}> = ({ javaOpts, isStandalone, activeProfileMatchCount, onChangeOpts }) => {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const isNativeDubbo = isNativeDubboComponent(javaOpts.component);
+  const hasProfileMatchOverride = activeProfileMatchCount > 0;
   const gateMode = javaOpts.traffic_match?.mode || 'header';
-  const gateSummary = formatTrafficGateSummary(javaOpts.traffic_match, {
-    header: t('modal.javagen_gate_header'),
-    query: t('modal.javagen_gate_query'),
-    none: t('modal.javagen_gate_none'),
-  });
+  const gateSummary = hasProfileMatchOverride
+    ? t('modal.javagen_gate_profile_override_badge', { count: activeProfileMatchCount })
+    : formatTrafficGateSummary(javaOpts.traffic_match, {
+        header: t('modal.javagen_gate_header'),
+        query: t('modal.javagen_gate_query'),
+        none: t('modal.javagen_gate_none'),
+      });
+
+  useEffect(() => {
+    if (!isNativeDubbo || javaOpts.traffic_match?.mode !== 'req_param') return;
+    onChangeOpts((prev) => applyJavaComponentSelection(prev, prev.component));
+  }, [isNativeDubbo, javaOpts.traffic_match?.mode, onChangeOpts]);
 
   function updateTrafficField(field: 'name' | 'value', nextValue: string) {
     onChangeOpts((prev) => ({
@@ -654,6 +714,14 @@ const JavaGenTrafficGateSection: React.FC<{
           className="flex flex-col gap-3 border-t border-border/70 p-4"
           data-testid="javagen-traffic-gate-content"
         >
+          {hasProfileMatchOverride && (
+            <div
+              className="rounded-md border border-primary/25 bg-primary/5 px-3 py-2 text-2xs leading-relaxed text-foreground"
+              data-testid="javagen-traffic-gate-profile-override-note"
+            >
+              {t('modal.javagen_gate_profile_override_note', { count: activeProfileMatchCount })}
+            </div>
+          )}
           <FieldDescription id="javagen-traffic-gate-desc">
             {t('modal.javagen_traffic_gate_desc')} {t('modal.gate_precedence_note')}
           </FieldDescription>
@@ -668,6 +736,7 @@ const JavaGenTrafficGateSection: React.FC<{
               value={gateMode}
               onValueChange={(next) => {
                 const mode = next;
+                if (isNativeDubbo && mode === 'req_param') return;
                 if (mode === 'none' && !isStandalone) return;
                 onChangeOpts((prev) => ({
                   ...prev,
@@ -685,9 +754,17 @@ const JavaGenTrafficGateSection: React.FC<{
               <SegmentedControlItem value="header" data-testid="javagen-traffic-mode-header">
                 {t('modal.javagen_gate_header')}
               </SegmentedControlItem>
-              <SegmentedControlItem value="req_param" data-testid="javagen-traffic-mode-req_param">
-                {t('modal.javagen_gate_query')}
-              </SegmentedControlItem>
+              <DisabledTooltipWrapper
+                reason={isNativeDubbo ? t('modal.javagen_gate_query_disabled') : undefined}
+              >
+                <SegmentedControlItem
+                  value="req_param"
+                  data-testid="javagen-traffic-mode-req_param"
+                  disabled={isNativeDubbo}
+                >
+                  {t('modal.javagen_gate_query')}
+                </SegmentedControlItem>
+              </DisabledTooltipWrapper>
               <DisabledTooltipWrapper
                 reason={!isStandalone ? t('modal.javagen_gate_none_disabled') : undefined}
               >
@@ -1242,7 +1319,9 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
   scriptLoading,
   generateDisabled = false,
   hideModeHeader = false,
+  hideGenerateAction = false,
   allowSuo5 = false,
+  activeProfileMatchCount = 0,
   afterTrafficGate,
   onChangeMode,
   onChangeOpts,
@@ -1255,6 +1334,8 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
 
   const hasUrlPattern = supportsUrlPattern(javaOpts.component);
   const isStandalone = isStandaloneComponent(javaOpts.component);
+  const isNativeDubbo = isNativeDubboComponent(javaOpts.component);
+  const needsJava8 = requiresJava8Runtime(javaOpts.container, javaOpts.component);
   const isWebFlux =
     javaOpts.container === 'spring_webflux' || javaOpts.component === 'xxljob_netty_handler';
   const probeInvalid =
@@ -1309,14 +1390,13 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
     if (availableEntries.length === 0) return;
     if (availableComponents.length === 0) {
       const [nextContainer, nextComps] = availableEntries[0];
-      onChangeOpts((prev) => ({
-        ...applyComponentSelection(prev, nextComps[0].id),
-        container: nextContainer as JavaContainer,
-      }));
+      onChangeOpts((prev) =>
+        selectJavaContainerComponent(prev, nextContainer as JavaContainer, nextComps[0].id)
+      );
       return;
     }
     if (!availableComponents.some((c) => c.id === javaOpts.component)) {
-      onChangeOpts((prev) => applyComponentSelection(prev, availableComponents[0].id));
+      onChangeOpts((prev) => applyJavaComponentSelection(prev, availableComponents[0].id));
     }
   }, [
     availableComponents,
@@ -1326,6 +1406,15 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
     javaOpts.component,
     onChangeOpts,
   ]);
+
+  useEffect(() => {
+    if (!needsJava8 || javaOpts.target_jdk >= 8) return;
+    onChangeOpts((prev) =>
+      requiresJava8Runtime(prev.container, prev.component) && prev.target_jdk < 8
+        ? { ...prev, target_jdk: 8 }
+        : prev
+    );
+  }, [needsJava8, javaOpts.target_jdk, onChangeOpts]);
 
   const urlPatternHint = isWebFlux
     ? t('modal.javagen_url_pattern_webflux')
@@ -1394,10 +1483,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
               const nextContainer = e.target.value as JavaContainer;
               const comps = componentsByContainer[nextContainer] || [];
               const nextComp = comps[0].id;
-              onChangeOpts((prev) => ({
-                ...applyComponentSelection(prev, nextComp),
-                container: nextContainer,
-              }));
+              onChangeOpts((prev) => selectJavaContainerComponent(prev, nextContainer, nextComp));
             }}
           >
             {serverOptions.map(({ value, label }) => (
@@ -1444,7 +1530,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
             aria-required="true"
             onChange={(e) => {
               const nextComp = e.target.value as JavaComponent;
-              onChangeOpts((prev) => applyComponentSelection(prev, nextComp));
+              onChangeOpts((prev) => applyJavaComponentSelection(prev, nextComp));
             }}
           >
             {availableComponents.map((c) => (
@@ -1469,7 +1555,9 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
               onChangeOpts((prev) => ({ ...prev, target_jdk: Number(e.target.value) }))
             }
           >
-            <NativeSelectOption value="6">{t('modal.javagen_jdk_6')}</NativeSelectOption>
+            <NativeSelectOption value="6" disabled={needsJava8}>
+              {t('modal.javagen_jdk_6')}
+            </NativeSelectOption>
             <NativeSelectOption value="8">{t('modal.javagen_jdk_8')}</NativeSelectOption>
             <NativeSelectOption value="11">{t('modal.javagen_jdk_11')}</NativeSelectOption>
             <NativeSelectOption value="17">{t('modal.javagen_jdk_17')}</NativeSelectOption>
@@ -1509,6 +1597,17 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
         )}
       </div>
 
+      {isNativeDubbo && (
+        <FieldDescription data-testid="javagen-dubbo-protocol-hint">
+          {t('modal.javagen_protocol_dubbo_native')}
+        </FieldDescription>
+      )}
+      {javaOpts.component === 'triple_service' && (
+        <FieldDescription data-testid="javagen-triple-protocol-hint">
+          {t('modal.javagen_protocol_dubbo_triple')}
+        </FieldDescription>
+      )}
+
       <Separator />
 
       <div className="flex flex-col gap-2">
@@ -1518,6 +1617,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
           <JavaGenTrafficGateSection
             javaOpts={javaOpts}
             isStandalone={isStandalone}
+            activeProfileMatchCount={activeProfileMatchCount}
             onChangeOpts={onChangeOpts}
           />
         )}
@@ -1529,23 +1629,23 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
 
       <Separator />
 
-      <div className="flex flex-col gap-3">
-        <div className="flex flex-col gap-3" data-testid="javagen-packaging-section">
-          <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-            <HugeiconsIcon
-              icon={PackageIcon}
-              strokeWidth={2}
-              className="size-4 shrink-0 text-muted-foreground"
-            />
-            <span>{t('modal.javagen_section_packaging')}</span>
-          </div>
-          <PackerSelector
-            categories={packerCategories}
-            value={javaOpts.packer}
-            onChange={(packer) => onChangeOpts((prev) => ({ ...prev, packer }))}
+      <div className="flex flex-col gap-3" data-testid="javagen-packaging-section">
+        <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+          <HugeiconsIcon
+            icon={PackageIcon}
+            strokeWidth={2}
+            className="size-4 shrink-0 text-muted-foreground"
           />
+          <span>{t('modal.javagen_section_packaging')}</span>
         </div>
+        <PackerSelector
+          categories={packerCategories}
+          value={javaOpts.packer}
+          onChange={(packer) => onChangeOpts((prev) => ({ ...prev, packer }))}
+        />
+      </div>
 
+      {!hideGenerateAction && (
         <div className="flex flex-col gap-2">
           {isDirty && hasGenerated && (
             <span className="text-2xs text-status-warn" data-testid="javagen-dirty-hint">
@@ -1584,7 +1684,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
             </Button>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 

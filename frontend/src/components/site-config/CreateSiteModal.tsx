@@ -38,13 +38,15 @@ import { Spinner } from '@/components/ui/spinner';
 import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
 import { useDelayedAction } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
+import { canNormalizeDubboEndpoint, normalizeDubboEndpointUrl } from '@/lib/endpointUrl';
 import { getRuntimeMeta, RUNTIME_ORDER } from '@/lib/runtimeMeta';
 import {
-  DEFAULT_WS_TRAFFIC_PROFILE_ID,
+  DUBBO_ENDPOINT_PLACEHOLDER,
   effectiveTrafficProtocol,
+  isRawWebSocketComponent,
   isTrafficProfileCompatibleWithProtocol,
-  isWebSocketEndpointUrl,
   shortContractHash,
+  trafficProtocolForEndpoint,
 } from '@/lib/traffic/trafficProfile';
 
 export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
@@ -64,17 +66,17 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
 
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [selectorAutoRevealed, setSelectorAutoRevealed] = useState(false);
   const [opsecEnabled, setOpsecEnabled] = useState(false);
   const [opsecStatusLoaded, setOpsecStatusLoaded] = useState(false);
-  const profileManuallySelectedRef = useRef(false);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) {
       setSubmitAttempted(false);
       setShowAdvanced(false);
+      setSelectorAutoRevealed(false);
       setOpsecStatusLoaded(false);
-      profileManuallySelectedRef.current = false;
       return;
     }
     let active = true;
@@ -106,40 +108,22 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
   }, [open, c.restoredShowAdvanced]);
 
   useEffect(() => {
-    if (open && c.restoredHasTrafficProfile) {
-      profileManuallySelectedRef.current = true;
+    if (open && hideTrafficProfileSelector && c.configurationError) {
+      setSelectorAutoRevealed(true);
     }
-  }, [open, c.restoredHasTrafficProfile]);
+  }, [open, hideTrafficProfileSelector, c.configurationError]);
 
-  const { endpoint, trafficProfiles, selectedTrafficProfileID, handleSelectTrafficProfile } = c;
-
-  // Auto-select WS profile when user enters a ws:// or wss:// endpoint URL without manual override
-  useEffect(() => {
-    if (
-      !open ||
-      hideTrafficProfileSelector ||
-      profileManuallySelectedRef.current ||
-      trafficProfiles.length === 0
-    ) {
-      return;
-    }
-    if (!isWebSocketEndpointUrl(endpoint)) return;
-    const current = trafficProfiles.find((p) => p.id === selectedTrafficProfileID);
-    if (current && effectiveTrafficProtocol(current) === 'ws') return;
-    const wsProfile =
-      trafficProfiles.find((p) => p.id === DEFAULT_WS_TRAFFIC_PROFILE_ID) ||
-      trafficProfiles.find((p) => isTrafficProfileCompatibleWithProtocol(p, 'ws'));
-    if (wsProfile) {
-      handleSelectTrafficProfile(wsProfile);
-    }
-  }, [
-    open,
-    hideTrafficProfileSelector,
-    endpoint,
-    trafficProfiles,
-    selectedTrafficProfileID,
-    handleSelectTrafficProfile,
-  ]);
+  const { endpoint, trafficProfiles, selectedTrafficProfileID } = c;
+  const rawWebSocketComponent =
+    c.runtime === 'java' &&
+    c.javaGenMode === 'advanced' &&
+    isRawWebSocketComponent(c.javaOpts.component);
+  const desiredTrafficProtocol = trafficProtocolForEndpoint(endpoint, rawWebSocketComponent);
+  const compatibleTrafficProfiles = trafficProfiles.filter(
+    (profile) =>
+      profile.id === selectedTrafficProfileID ||
+      isTrafficProfileCompatibleWithProtocol(profile, desiredTrafficProtocol)
+  );
 
   const selectedProfile = useMemo(
     () =>
@@ -149,14 +133,25 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
     [c.trafficProfiles, c.selectedTrafficProfileID, c.parsedTrafficProfile]
   );
 
+  const showTrafficProfileSelector = !hideTrafficProfileSelector || selectorAutoRevealed;
+  const disableNonJavaRuntime =
+    hideTrafficProfileSelector && effectiveTrafficProtocol(selectedProfile) === 'dubbo';
+
   const runtimeMeta = getRuntimeMeta(c.runtime, t);
   const isSecureEndpoint = /^(https|wss):\/\//i.test(c.endpoint.trim());
   const showUnverifiedTLSHint = isSecureEndpoint && !c.tlsVerify && !c.caCertPem.trim();
   const showNameError = submitAttempted && !c.name.trim();
+  const endpointPlaceholder =
+    desiredTrafficProtocol === 'dubbo' || effectiveTrafficProtocol(selectedProfile) === 'dubbo'
+      ? DUBBO_ENDPOINT_PLACEHOLDER
+      : runtimeMeta.endpointPlaceholder;
+  const normalizedDubboEndpoint = normalizeDubboEndpointUrl(c.endpoint);
+  const showNormalizeDubboButton = canNormalizeDubboEndpoint(c.endpoint);
 
   const submitDisabled =
     c.isBusy ||
     Boolean(c.endpointError) ||
+    Boolean(c.configurationError) ||
     Boolean(c.proxyError) ||
     c.hasKeyValueError ||
     Boolean(c.tlsJa3Error) ||
@@ -164,6 +159,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
     c.trafficRawHttpError;
   let submitDisabledReason: string | undefined;
   if (c.endpointError) submitDisabledReason = c.endpointError;
+  else if (c.configurationError) submitDisabledReason = c.configurationError;
   else if (c.proxyError) submitDisabledReason = c.proxyError;
   else if (c.hasKeyValueError) submitDisabledReason = t('modal.kv_empty_key_error');
   else if (c.tlsJa3Error) submitDisabledReason = c.tlsJa3Error;
@@ -173,6 +169,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
   const testDisabled =
     !c.endpoint.trim() ||
     Boolean(c.endpointError) ||
+    Boolean(c.configurationError) ||
     Boolean(c.proxyError) ||
     c.hasKeyValueError ||
     Boolean(c.tlsJa3Error) ||
@@ -263,6 +260,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                           key={rt}
                           value={rt}
                           variant="card"
+                          disabled={disableNonJavaRuntime && rt !== 'java'}
                           testId={`wizard-runtime-card-${rt}`}
                           label={meta.optionLabel}
                           className="p-3"
@@ -275,7 +273,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
 
               {/* Profile + Target URL pairing */}
               <FieldGroup className="gap-3">
-                {!hideTrafficProfileSelector && (
+                {showTrafficProfileSelector && (
                   <Field>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <FieldLabel htmlFor="create-site-profile-select">
@@ -333,18 +331,17 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                       data-testid="create-site-profile-select"
                       value={c.selectedTrafficProfileID}
                       onChange={(e) => {
-                        profileManuallySelectedRef.current = true;
                         const found =
                           c.trafficProfiles.find((p) => p.id === e.target.value) || null;
                         c.handleSelectTrafficProfile(found);
                       }}
                     >
-                      {c.trafficProfiles.length === 0 ? (
+                      {compatibleTrafficProfiles.length === 0 ? (
                         <NativeSelectOption value="">
                           {t('create_site.profile_empty')}
                         </NativeSelectOption>
                       ) : (
-                        c.trafficProfiles.map((p) => (
+                        compatibleTrafficProfiles.map((p) => (
                           <NativeSelectOption key={p.id} value={p.id}>
                             {p.name} ({effectiveTrafficProtocol(p).toUpperCase()})
                           </NativeSelectOption>
@@ -357,8 +354,9 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                         data-testid="create-site-profile-summary"
                       >
                         <span className="font-mono text-muted-foreground">
-                          {selectedProfile.request.method} · {selectedProfile.request.carrier.type}{' '}
-                          · {selectedProfile.request.encoding}
+                          {effectiveTrafficProtocol(selectedProfile) === 'dubbo'
+                            ? t('tp.dubbo_card_summary')
+                            : `${selectedProfile.request.method} · ${selectedProfile.request.carrier.type} · ${selectedProfile.request.encoding}`}
                         </span>
                         {selectedProfile.hash && (
                           <span className="font-mono text-muted-foreground">
@@ -396,14 +394,32 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     className="font-mono text-xs"
                     value={c.endpoint}
                     onChange={(e) => c.setEndpoint(e.target.value)}
-                    placeholder={runtimeMeta.endpointPlaceholder}
+                    placeholder={endpointPlaceholder}
                   />
+                  {showNormalizeDubboButton && normalizedDubboEndpoint && (
+                    <div>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        data-testid="create-site-endpoint-normalize"
+                        onClick={() => c.setEndpoint(normalizedDubboEndpoint)}
+                      >
+                        {t('modal.endpoint_dubbo_normalize')}
+                      </Button>
+                    </div>
+                  )}
                   {c.endpointError && (
                     <FieldError data-testid="create-site-endpoint-error">
                       {c.endpointError}
                     </FieldError>
                   )}
-                  {showUnverifiedTLSHint && !c.endpointError && (
+                  {!c.endpointError && c.configurationError && (
+                    <FieldError data-testid="create-site-configuration-error">
+                      {c.configurationError}
+                    </FieldError>
+                  )}
+                  {showUnverifiedTLSHint && !c.endpointError && !c.configurationError && (
                     <FieldDescription
                       id="wizard-https-unverified-hint"
                       data-testid="wizard-https-unverified-hint"

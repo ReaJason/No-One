@@ -13,6 +13,13 @@ import {
   setDevBrowserSessionToken,
   setUnauthorizedHandler,
 } from './api.ts';
+import { copyText, readClipboardText } from './lib/clipboard.ts';
+import {
+  getDesktopNotificationPermissionState,
+  resetDesktopNotificationStateForTest,
+  sendDesktopSystemNotification,
+  subscribeDesktopNotificationState,
+} from './lib/desktopNotifications.ts';
 
 function createMemoryStorage(): Storage {
   const data = new Map<string, string>();
@@ -1447,4 +1454,363 @@ test('setUnauthorizedHandler triggers on 401 unauthorized except /api/dev/sessio
   assert.equal(captured.length, 1);
   assert.equal(captured[0].code, 'unauthorized');
   assert.equal(captured[0].status, 401);
+});
+
+test('readClipboardText and copyText use /api/desktop/clipboard in desktop runtime and fall back only when unavailable', async (t) => {
+  let serverMode: 'ok' | 'unavailable' | 'io_error' = 'ok';
+  let readHits = 0;
+  let writeHits = 0;
+  let lastToken = '';
+  let storedDesktopClipboard = 'noone://site/v1/desktop-paste';
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      if (req.url === '/api/desktop/clipboard' && req.method === 'GET') {
+        readHits += 1;
+        lastToken = String(req.headers['x-noone-token'] || '');
+        res.setHeader('Content-Type', 'application/json');
+        if (serverMode === 'ok') {
+          res.statusCode = 200;
+          res.end(JSON.stringify({ text: storedDesktopClipboard }));
+          return;
+        }
+        if (serverMode === 'unavailable') {
+          res.statusCode = 501;
+          res.end(
+            JSON.stringify({
+              error_code: 'desktop_unavailable',
+              error_message: 'native clipboard is only available in desktop mode',
+            })
+          );
+          return;
+        }
+        res.statusCode = 500;
+        res.end(JSON.stringify({ error_code: 'io_error', error_message: 'pasteboard busy' }));
+        return;
+      }
+      if (req.url === '/api/desktop/clipboard' && req.method === 'POST') {
+        writeHits += 1;
+        lastToken = String(req.headers['x-noone-token'] || '');
+        res.setHeader('Content-Type', 'application/json');
+        if (serverMode === 'ok') {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { text?: string };
+          storedDesktopClipboard = parsed.text ?? '';
+          res.statusCode = 200;
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        if (serverMode === 'unavailable') {
+          res.statusCode = 501;
+          res.end(
+            JSON.stringify({
+              error_code: 'desktop_unavailable',
+              error_message: 'native clipboard is only available in desktop mode',
+            })
+          );
+          return;
+        }
+        res.statusCode = 500;
+        res.end(JSON.stringify({ error_code: 'io_error', error_message: 'pasteboard locked' }));
+        return;
+      }
+      res.statusCode = 404;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ error_code: 'not_found', error_message: 'not found' }));
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  const apiBaseURL = `http://127.0.0.1:${port}`;
+
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevNavigator = (globalThis as { navigator?: unknown }).navigator;
+  let browserReadHits = 0;
+  let browserWriteHits = 0;
+  let browserClipboard = 'noone://site/v1/browser-paste';
+
+  const fakeWindow: {
+    location: { hostname: string; hash: string; pathname: string; search: string };
+    history: { replaceState: () => void };
+    __NOONE__?: { apiBaseURL: string; token: string };
+  } = {
+    location: { hostname: '127.0.0.1', hash: '', pathname: '/', search: '' },
+    history: { replaceState: () => {} },
+    __NOONE__: { apiBaseURL, token: 'tok-clip' },
+  };
+
+  Object.defineProperty(globalThis, 'window', {
+    value: fakeWindow,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'navigator', {
+    value: {
+      clipboard: {
+        readText: async () => {
+          browserReadHits += 1;
+          return browserClipboard;
+        },
+        writeText: async (text: string) => {
+          browserWriteHits += 1;
+          browserClipboard = text;
+        },
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  t.after(async () => {
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else
+      Object.defineProperty(globalThis, 'window', {
+        value: prevWindow,
+        configurable: true,
+        writable: true,
+      });
+    if (prevNavigator === undefined) delete (globalThis as { navigator?: unknown }).navigator;
+    else
+      Object.defineProperty(globalThis, 'navigator', {
+        value: prevNavigator,
+        configurable: true,
+        writable: true,
+      });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  assert.equal(await readClipboardText(), 'noone://site/v1/desktop-paste');
+  assert.equal(await copyText('noone://site/v1/written-from-desktop'), true);
+  assert.equal(await readClipboardText(), 'noone://site/v1/written-from-desktop');
+  assert.equal(readHits, 2);
+  assert.equal(writeHits, 1);
+  assert.equal(lastToken, 'tok-clip');
+  assert.equal(browserReadHits, 0);
+  assert.equal(browserWriteHits, 0);
+
+  serverMode = 'io_error';
+  assert.equal(await readClipboardText(), null);
+  assert.equal(await copyText('fail'), false);
+  assert.equal(readHits, 3);
+  assert.equal(writeHits, 2);
+  assert.equal(browserReadHits, 0);
+  assert.equal(browserWriteHits, 0);
+
+  serverMode = 'unavailable';
+  assert.equal(await readClipboardText(), 'noone://site/v1/browser-paste');
+  assert.equal(await copyText('fallback-browser-write'), true);
+  assert.equal(browserClipboard, 'fallback-browser-write');
+  assert.equal(readHits, 4);
+  assert.equal(writeHits, 3);
+  assert.equal(browserReadHits, 1);
+  assert.equal(browserWriteHits, 1);
+
+  delete fakeWindow.__NOONE__;
+  assert.equal(await readClipboardText(), 'fallback-browser-write');
+  assert.equal(await copyText('direct-browser-write'), true);
+  assert.equal(browserClipboard, 'direct-browser-write');
+  assert.equal(readHits, 4);
+  assert.equal(writeHits, 3);
+  assert.equal(browserReadHits, 2);
+  assert.equal(browserWriteHits, 2);
+});
+
+test('desktop notifications bridge and site window close-guard API sync workspace state cleanly', async (t) => {
+  let nativeNotifications = false;
+  let notifyMode: 'delivered' | 'denied' | 'unavailable' = 'delivered';
+  const receivedNotifications: Array<{
+    id?: string;
+    title: string;
+    body: string;
+    site_id?: string;
+  }> = [];
+  const receivedCloseGuards: Array<{
+    siteId: string;
+    dirty: boolean;
+    title?: string;
+    detail?: string;
+    keep_label?: string;
+    discard_label?: string;
+  }> = [];
+
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/api/workspace' && req.method === 'GET') {
+        res.statusCode = 200;
+        res.end(
+          JSON.stringify({
+            workspace_dir: '/tmp/ws',
+            db_path: '/tmp/ws/noone.db',
+            downloads_dir: '/tmp/ws/downloads',
+            user_version: 1,
+            mcp_status: { running: false, address: '', url: '' },
+            desktop_mode: true,
+            native_notifications: nativeNotifications,
+          })
+        );
+        return;
+      }
+      if (req.url === '/api/desktop/notifications' && req.method === 'POST') {
+        if (notifyMode === 'unavailable') {
+          res.statusCode = 501;
+          res.end(
+            JSON.stringify({
+              error_code: 'desktop_unavailable',
+              error_message: 'native notifications are only available in desktop mode',
+            })
+          );
+          return;
+        }
+        const body = JSON.parse(rawBody) as {
+          id?: string;
+          title: string;
+          body: string;
+          site_id?: string;
+        };
+        receivedNotifications.push(body);
+        res.statusCode = 200;
+        res.end(
+          JSON.stringify({
+            delivered: notifyMode === 'delivered',
+            status: notifyMode,
+          })
+        );
+        return;
+      }
+      const closeGuardMatch = req.url?.match(/^\/api\/windows\/site\/([^/]+)\/close-guard$/);
+      if (closeGuardMatch && req.method === 'PUT') {
+        const body = JSON.parse(rawBody) as {
+          dirty: boolean;
+          title?: string;
+          detail?: string;
+          keep_label?: string;
+          discard_label?: string;
+        };
+        receivedCloseGuards.push({
+          siteId: decodeURIComponent(closeGuardMatch[1]),
+          ...body,
+        });
+        res.statusCode = 200;
+        res.end(JSON.stringify({ ok: true, mode: 'desktop', dirty: body.dirty }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error_code: 'not_found', error_message: 'not found' }));
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  const apiBaseURL = `http://127.0.0.1:${port}`;
+  const prevWindow = (globalThis as { window?: unknown }).window;
+
+  const fakeWindow: {
+    location: { hostname: string; hash: string; pathname: string; search: string };
+    history: { replaceState: () => void };
+    __NOONE__?: { apiBaseURL: string; token: string };
+  } = {
+    location: { hostname: '127.0.0.1', hash: '', pathname: '/sites/site_1', search: '' },
+    history: { replaceState: () => {} },
+    __NOONE__: { apiBaseURL, token: 'tok-desktop' },
+  };
+  Object.defineProperty(globalThis, 'window', {
+    value: fakeWindow,
+    configurable: true,
+    writable: true,
+  });
+
+  let stateChanges = 0;
+  const unsubscribe = subscribeDesktopNotificationState(() => {
+    stateChanges += 1;
+  });
+
+  t.after(async () => {
+    unsubscribe();
+    resetDesktopNotificationStateForTest();
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else
+      Object.defineProperty(globalThis, 'window', {
+        value: prevWindow,
+        configurable: true,
+        writable: true,
+      });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  resetDesktopNotificationStateForTest();
+  await api.getWorkspace();
+  assert.equal(getDesktopNotificationPermissionState(), 'unsupported');
+  assert.equal(
+    await sendDesktopSystemNotification({ id: 'n0', title: 'Ignored', body: 'unpackaged' }),
+    'handled'
+  );
+  assert.equal(receivedNotifications.length, 0);
+
+  nativeNotifications = true;
+  await api.getWorkspace();
+  assert.equal(getDesktopNotificationPermissionState(), 'granted');
+
+  assert.equal(
+    await sendDesktopSystemNotification({
+      id: 'n1',
+      title: 'Transfer done',
+      body: 'archive.tar.gz',
+      siteId: 'site_1',
+    }),
+    'handled'
+  );
+  assert.deepEqual(receivedNotifications[0], {
+    id: 'n1',
+    title: 'Transfer done',
+    body: 'archive.tar.gz',
+    site_id: 'site_1',
+  });
+
+  notifyMode = 'denied';
+  assert.equal(
+    await sendDesktopSystemNotification({ id: 'n2', title: 'Blocked', body: 'os denied' }),
+    'handled'
+  );
+  assert.equal(getDesktopNotificationPermissionState(), 'denied');
+  assert.ok(stateChanges >= 2);
+
+  notifyMode = 'unavailable';
+  assert.equal(
+    await sendDesktopSystemNotification({ id: 'n3', title: 'Fallback', body: 'headless' }),
+    'fallback'
+  );
+
+  const setRes = await api.setSiteWindowCloseGuard('site_1', {
+    dirty: true,
+    title: 'Discard?',
+    detail: '/tmp/a.txt',
+    keep_label: 'Keep',
+    discard_label: 'Discard',
+  });
+  assert.deepEqual(setRes, { ok: true, mode: 'desktop', dirty: true });
+  const clearRes = await api.setSiteWindowCloseGuard('site_1', { dirty: false });
+  assert.deepEqual(clearRes, { ok: true, mode: 'desktop', dirty: false });
+  assert.deepEqual(receivedCloseGuards, [
+    {
+      siteId: 'site_1',
+      dirty: true,
+      title: 'Discard?',
+      detail: '/tmp/a.txt',
+      keep_label: 'Keep',
+      discard_label: 'Discard',
+    },
+    { siteId: 'site_1', dirty: false },
+  ]);
+
+  delete fakeWindow.__NOONE__;
+  assert.equal(getDesktopNotificationPermissionState(), null);
+  assert.equal(
+    await sendDesktopSystemNotification({ id: 'n4', title: 'Browser', body: 'web mode' }),
+    'fallback'
+  );
 });

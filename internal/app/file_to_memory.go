@@ -12,7 +12,7 @@ import (
 	"noone/internal/store"
 )
 
-// MaxFileShellSourceBytes bounds the pasted/uploaded file-based shell content.
+// MaxFileShellSourceBytes bounds the pasted/uploaded deployment script content.
 const MaxFileShellSourceBytes = 4 * 1024 * 1024
 
 var (
@@ -21,19 +21,19 @@ var (
 )
 
 // FileShellIdentity is the embedded connection identity extracted from a
-// generated file-based NoOne Java JSP shell.
+// generated NoOne Java JSP deployment script.
 type FileShellIdentity struct {
 	PSKHex        string `json:"psk_hex"`
 	SiteBaseIDHex string `json:"site_base_id_hex"`
 }
 
 // ExtractFileShellIdentity parses the compiled NN_PSK_HEX and
-// NN_SITE_BASE_ID_HEX constants from a file-based NoOne Java JSP script.
+// NN_SITE_BASE_ID_HEX constants from a NoOne Java JSP deployment script.
 func ExtractFileShellIdentity(source string) (*FileShellIdentity, error) {
 	pskMatch := fileShellPSKPattern.FindStringSubmatch(source)
 	siteMatch := fileShellSiteBaseIDPattern.FindStringSubmatch(source)
 	if len(pskMatch) < 2 || len(siteMatch) < 2 {
-		return nil, fmt.Errorf("%w: source is not a NoOne Java file-based shell (missing NN_PSK_HEX or NN_SITE_BASE_ID_HEX)", ErrInvalidInput)
+		return nil, fmt.Errorf("%w: source is not a NoOne Java deployment script (missing NN_PSK_HEX or NN_SITE_BASE_ID_HEX)", ErrInvalidInput)
 	}
 	return &FileShellIdentity{
 		PSKHex:        strings.ToLower(pskMatch[1]),
@@ -41,14 +41,14 @@ func ExtractFileShellIdentity(source string) (*FileShellIdentity, error) {
 	}, nil
 }
 
-// ConvertFileToMemory regenerates a file-based NoOne Java shell as an in-memory
-// Java memory-shell injector using the same PSK/site identity and the selected
-// TrafficProfile contract. The generated artifact is still an injector payload;
-// injecting it into the target JVM and removing the original file stays an
-// explicit operator action described by the generated guides.
+// ConvertFileToMemory regenerates a NoOne Java JSP deployment script as an in-memory
+// Java connector component using the same PSK/site identity and the selected
+// TrafficProfile contract. Loading the generated component into the target JVM
+// and removing the original deployment script stays an explicit operator action
+// described by the generated guides.
 func (s *Service) ConvertFileToMemory(ctx context.Context, runtime, profile, sourceScript string, javaOpts *javagen.JavaOptions, trafficProfile *traffic.TrafficProfile) (*PreviewScriptResult, error) {
 	if strings.ToLower(strings.TrimSpace(runtime)) != "java" {
-		return nil, fmt.Errorf("%w: file-to-memory conversion supports generated Java JSP file shells only", ErrInvalidInput)
+		return nil, fmt.Errorf("%w: file-to-memory conversion supports generated Java JSP deployment scripts only", ErrInvalidInput)
 	}
 	if strings.TrimSpace(sourceScript) == "" {
 		return nil, fmt.Errorf("%w: source_script is required", ErrInvalidInput)

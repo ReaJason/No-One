@@ -355,3 +355,94 @@ func TestGenerateWithOptionsSuo5OmitsTrafficProfileAndPatch(t *testing.T) {
 		t.Fatalf("expected nil ConnectionPatch for suo5, got %+v", generated.ConnectionPatch)
 	}
 }
+
+func TestGenerateWithOptionsPreservesSiteBaseIDAndSkipsTrafficMatchWhenProfileMatches(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("controlled subprocess script requires POSIX")
+	}
+	dir := t.TempDir()
+	libDir := filepath.Join(dir, "lib")
+	javaDir := filepath.Join(dir, "jre", "bin")
+	for _, path := range []string{libDir, javaDir} {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "javagen-cli.jar"), []byte("stub-cli"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(libDir, "dependency.jar"), []byte("stub-library"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dubboProfile := traffic.DefaultDubboTrafficProfile()
+	content := "dubbo artifact"
+	sum := sha256.Sum256([]byte(content))
+	resp := javagen.Response{
+		SchemaVersion:      javagen.SchemaVersion,
+		Protocol:           javagen.ProtocolName,
+		ConnectorSHA256:    expectedConnectorSHA256(t),
+		TrafficProfileID:   dubboProfile.ID,
+		TrafficProfileHash: dubboProfile.Hash,
+		Artifacts: []javagen.Artifact{{
+			Filename: "NoOne.class", ContentType: "application/octet-stream",
+			Encoding: "utf8", Content: content, SHA256: hex.EncodeToString(sum[:]),
+		}},
+		DeployGuide: "deploy dubbo",
+	}
+	rawResp, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '" + string(rawResp) + "'\n"
+	if err := os.WriteFile(filepath.Join(javaDir, "java"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shaFile := func(name string) string {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(data)
+		return hex.EncodeToString(sum[:])
+	}
+	manifest, err := json.Marshal(javagen.Manifest{
+		SchemaVersion:   javagen.SchemaVersion,
+		JarSHA256:       shaFile("javagen-cli.jar"),
+		ConnectorSHA256: resp.ConnectorSHA256,
+		LibsSHA256:      map[string]string{"dependency.jar": shaFile("lib/dependency.jar")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), manifest, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NOONE_JAVAGEN_DIR", dir)
+
+	const customSiteBaseID = "00112233445566778899aabb"
+	opts := javagen.JavaOptions{
+		Container:      "tomcat",
+		Component:      "filter",
+		TargetJDK:      8,
+		Packer:         "jsp",
+		SiteBaseIDHex:  customSiteBaseID,
+		TrafficProfile: &dubboProfile,
+		TrafficMatch:   &javagen.TrafficMatch{Mode: "header", Name: "X-Legacy-Gate", Value: "legacy"},
+	}
+	generated, err := GenerateWithOptions(context.Background(), "java", "jsp", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", &opts)
+	if err != nil {
+		t.Fatalf("GenerateWithOptions failed: %v", err)
+	}
+	if generated.SiteBaseIDHex != customSiteBaseID {
+		t.Fatalf("SiteBaseIDHex = %q, want %q", generated.SiteBaseIDHex, customSiteBaseID)
+	}
+	if generated.ConnectionPatch == nil {
+		t.Fatal("expected ConnectionPatch from TrafficProfile.Request.Match")
+	}
+	if _, leaked := generated.ConnectionPatch.SuggestedHeaders["X-Legacy-Gate"]; leaked {
+		t.Fatalf("opts.TrafficMatch leaked into SuggestedHeaders: %+v", generated.ConnectionPatch.SuggestedHeaders)
+	}
+	if got := generated.ConnectionPatch.SuggestedHeaders["X-Dubbo-Channel"]; got != "nnep" {
+		t.Fatalf("SuggestedHeaders[X-Dubbo-Channel] = %q, want nnep", got)
+	}
+}

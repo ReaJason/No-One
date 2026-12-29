@@ -115,6 +115,7 @@ interface Props {
   rowValueTestIdPrefix: string;
   rowRemoveTestIdPrefix: string;
   caseInsensitiveKeys?: boolean;
+  readOnly?: boolean;
 }
 
 export const KeyValueListEditor: React.FC<Props> = ({
@@ -143,6 +144,7 @@ export const KeyValueListEditor: React.FC<Props> = ({
   rowValueTestIdPrefix,
   rowRemoveTestIdPrefix,
   caseInsensitiveKeys = false,
+  readOnly = false,
 }) => {
   const { t } = useI18n();
   const baseId = useId();
@@ -187,6 +189,7 @@ export const KeyValueListEditor: React.FC<Props> = ({
             type="button"
             className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-2xs font-medium text-primary hover:underline"
             data-testid={addTestId}
+            disabled={readOnly}
             onClick={onAddRow}
           >
             <HugeiconsIcon icon={Add01Icon} strokeWidth={2} className="size-3" />
@@ -241,6 +244,7 @@ export const KeyValueListEditor: React.FC<Props> = ({
                       )}
                       placeholder={namePlaceholder}
                       value={row.name}
+                      disabled={readOnly}
                       onChange={(e) => onUpdateRow(row.id, 'name', e.target.value)}
                     />
                     <Input
@@ -251,6 +255,7 @@ export const KeyValueListEditor: React.FC<Props> = ({
                       aria-describedby={helperNote ? helperId : undefined}
                       placeholder={valuePlaceholder}
                       value={row.value}
+                      disabled={readOnly}
                       onChange={(e) => onUpdateRow(row.id, 'value', e.target.value)}
                     />
                     <Button
@@ -259,6 +264,7 @@ export const KeyValueListEditor: React.FC<Props> = ({
                       variant="ghost"
                       data-testid={`${rowRemoveTestIdPrefix}-${idx}`}
                       aria-label={removeAriaLabel}
+                      disabled={readOnly}
                       onClick={() => onRemoveRow(row.id)}
                     >
                       <HugeiconsIcon

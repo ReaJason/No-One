@@ -64,6 +64,8 @@ public class NoOneConnectorToolProvider implements ShellToolProvider {
                 .addShellClass(ShellType.JAKARTA_HANDLER, NoOneJettyHandlerAdapter.class.getName())
                 .addShellClass(com.noone.javagen.injector.ExtendedServers.SHELL_DUBBO_FILTER, com.noone.javagen.adapter.NoOneDubboFilterAdapter.class.getName())
                 .addShellClass(com.noone.javagen.injector.ExtendedServers.SHELL_TRIPLE_SERVICE, com.noone.javagen.adapter.NoOneDubboTripleAdapter.class.getName())
+                .addShellClass(com.noone.javagen.injector.ExtendedServers.SHELL_DUBBO_EXPORTER, com.noone.javagen.adapter.NoOneDubboFilterAdapter.class.getName())
+                .addShellClass(com.noone.javagen.injector.ExtendedServers.SHELL_DUBBO_SERVICE, com.noone.javagen.adapter.NoOneDubboServiceAdapter.class.getName())
                 .addShellClass(com.noone.javagen.injector.ExtendedServers.SHELL_GRPC_INTERCEPTOR, com.noone.javagen.adapter.NoOneGrpcAdapter.class.getName())
                 .addShellClass(com.noone.javagen.injector.ExtendedServers.SHELL_GRPC_SERVICE, com.noone.javagen.adapter.NoOneGrpcAdapter.class.getName())
                 .addShellClass(com.noone.javagen.injector.ExtendedServers.SHELL_SCG_GLOBAL_FILTER, com.noone.javagen.adapter.NoOneScgFilterAdapter.class.getName())

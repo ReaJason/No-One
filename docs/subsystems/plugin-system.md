@@ -51,7 +51,7 @@
 - **`java.container` 分拆插件族**：按中间件与框架拆分为单类 Java 1.5（major `49`）内部插件并由 [`javacontainer.go`](../../internal/javacontainer/javacontainer.go) 统一路由（拒绝通用插件 API 直接装载或执行）。除基础 Servlet/Spring/WebFlux/Netty/Agent 探测层外，新增 4 个独立扩展容器插件：
   - [`TomcatExtContainerPlugin.java`](../../plugins/java_container/java/TomcatExtContainerPlugin.java)（变体 `java5-tomcat-ext`，内部 ID `java.container.tomcat_ext`，覆盖 Tomcat Upgrade 等扩展组件）；
   - [`JettyExtContainerPlugin.java`](../../plugins/java_container/java/JettyExtContainerPlugin.java)（变体 `java5-jetty-ext`，内部 ID `java.container.jetty_ext`，覆盖 Jetty Handler 等扩展组件）；
-  - [`JavaRpcContainerPlugin.java`](../../plugins/java_container/java/JavaRpcContainerPlugin.java)（变体 `java5-rpc`，内部 ID `java.container.rpc`，覆盖 Dubbo Filter、Triple Service、gRPC Interceptor/Service）；
+  - [`JavaRpcContainerPlugin.java`](../../plugins/java_container/java/JavaRpcContainerPlugin.java)（变体 `java5-rpc`，内部 ID `java.container.rpc`，覆盖 Dubbo Filter、Dubbo Exporter、Dubbo Service、Triple Service、gRPC Interceptor/Service）；
   - [`JavaSchedulerContainerPlugin.java`](../../plugins/java_container/java/JavaSchedulerContainerPlugin.java)（变体 `java5-scheduler`，内部 ID `java.container.scheduler`，覆盖 XXL-JOB Handler 与 Quartz Job）。
 - **`priv.core` 内部提权运行时（含 Java Windows 变体）**：[`variants.go`](../../internal/assets/variants.go) 为 `priv.core` 提供三个 Windows 专属变体——Java 基线变体 `java5-windows`（[`PrivCorePlugin.java`](../../plugins/priv_core/java/PrivCorePlugin.java)，bytecode major `49`，单顶层类，经持久化 RTHP v2 协议拉起暂存的 `native_helper.exe` 的 `HLP_MODE_PRIV_BROKER` 模式 `6`）以及 .NET 变体 `net35-universal` 与 `net8-windows`。`priv.core` 同样受内部插件隔离保护，仅可通过 `/api/sites/{id}/privilege/*`、MCP `elevate_site`/`unelevate_site` 与站点提权面板访问。
 

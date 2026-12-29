@@ -133,7 +133,7 @@ func (s *Service) inspectJavaContainerAllLayers(ctx context.Context, site *store
 	}
 
 	var extras []*javacontainer.SnapshotResponse
-	ctxFilter := strings.TrimSpace(req.ContextPath)
+	ctxFilter := normalizeContainerContextFilter(req.ContextPath)
 	for _, layer := range target.JavaLayers {
 		var variantID, slotID string
 		switch layer {
@@ -174,7 +174,8 @@ func (s *Service) inspectJavaContainerAllLayers(ctx context.Context, site *store
 			continue
 		}
 		layerCli := javacontainer.NewLayerClient(pc, slotID, layerPayload, layerEntry, true)
-		if layerSnap, lerr := layerCli.Inspect(ctx, req); lerr == nil && layerSnap != nil && len(layerSnap.Components) > 0 {
+		layerSnap, lerr := layerCli.Inspect(ctx, req)
+		if lerr == nil && layerSnap != nil && len(layerSnap.Components) > 0 {
 			extras = append(extras, layerSnap)
 		}
 	}
@@ -186,6 +187,13 @@ func (s *Service) inspectJavaContainerAllLayers(ctx context.Context, site *store
 		base = s.MergeJavaContainerWithInstrumentTransformers(ctx, site, keys, pc, base)
 	}
 	return base, nil
+}
+
+func normalizeContainerContextFilter(raw string) string {
+	if strings.TrimSpace(raw) == "/" {
+		return ""
+	}
+	return strings.TrimSpace(raw)
 }
 
 // siteConnectionPreferences loads classified endpoint routing for a site.

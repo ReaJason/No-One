@@ -1,9 +1,16 @@
-export type EndpointValidationError = '' | 'protocol' | 'invalid' | 'credentials' | 'query';
+export type EndpointValidationError =
+  | ''
+  | 'protocol'
+  | 'invalid'
+  | 'credentials'
+  | 'query'
+  | 'dubbo';
 
-const SUPPORTED_ENDPOINT_PROTOCOL_RE = /^(https?|wss?):\/\//i;
-const EMPTY_AUTHORITY_RE = /^(https?|wss?):\/\/\//i;
-const EMBEDDED_USERINFO_RE = /^(?:https?|wss?):\/\/[^/?#]*@/i;
+const SUPPORTED_ENDPOINT_PROTOCOL_RE = /^(https?|wss?|dubbo):\/\//i;
+const EMPTY_AUTHORITY_RE = /^(https?|wss?|dubbo):\/\/\//i;
+const EMBEDDED_USERINFO_RE = /^(?:https?|wss?|dubbo):\/\/[^/?#]*@/i;
 const TLS_ENDPOINT_PROTOCOL_RE = /^(https|wss):\/\//i;
+const DUBBO_ENDPOINT_PROTOCOL_RE = /^dubbo:\/\//i;
 
 export function validateEndpointUrl(raw: string): EndpointValidationError {
   const trimmed = raw.trim();
@@ -20,6 +27,20 @@ export function validateEndpointUrl(raw: string): EndpointValidationError {
     if (parsed.username || parsed.password || EMBEDDED_USERINFO_RE.test(trimmed)) {
       return 'credentials';
     }
+    const isDubbo = DUBBO_ENDPOINT_PROTOCOL_RE.test(trimmed);
+    if (isDubbo) {
+      if (!parsed.port) {
+        return 'invalid';
+      }
+      if (
+        (parsed.pathname !== '' && parsed.pathname !== '/') ||
+        trimmed.includes('?') ||
+        trimmed.includes('#')
+      ) {
+        return 'dubbo';
+      }
+      return '';
+    }
     if (parsed.search.length > 1) {
       return 'query';
     }
@@ -31,4 +52,23 @@ export function validateEndpointUrl(raw: string): EndpointValidationError {
 
 export function isTlsEndpointUrl(raw: string): boolean {
   return TLS_ENDPOINT_PROTOCOL_RE.test(raw.trim());
+}
+
+export function normalizeDubboEndpointUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!DUBBO_ENDPOINT_PROTOCOL_RE.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (!parsed.hostname || !parsed.port) return null;
+    if (parsed.username || parsed.password || EMBEDDED_USERINFO_RE.test(trimmed)) return null;
+    return `dubbo://${parsed.host}`;
+  } catch {
+    return null;
+  }
+}
+
+export function canNormalizeDubboEndpoint(raw: string): boolean {
+  if (validateEndpointUrl(raw) === '') return false;
+  const normalized = normalizeDubboEndpointUrl(raw);
+  return normalized !== null && normalized !== raw.trim();
 }

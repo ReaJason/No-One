@@ -227,9 +227,12 @@ func (m *Manager) RegisterSite(spec SiteSpec) (EndpointSession, error) {
 
 	var unary carrier.UnaryCarrier
 	if spec.Endpoint != "" {
-		if carrier.IsWebSocketEndpoint(spec.Endpoint) {
+		switch {
+		case carrier.IsDubboEndpoint(spec.Endpoint):
+			unary, err = carrier.NewUnaryDubboCarrier(cfg)
+		case carrier.IsWebSocketEndpoint(spec.Endpoint):
 			unary, err = carrier.NewUnaryWebSocketCarrier(cfg)
-		} else {
+		default:
 			unary, err = carrier.NewUnaryHTTPCarrier(cfg)
 		}
 		if err != nil {
@@ -254,6 +257,7 @@ func (m *Manager) RegisterSite(spec SiteSpec) (EndpointSession, error) {
 		cfg:             cfg,
 		stack:           stack,
 		unary:           unary,
+		dubboOnly:       carrier.IsDubboEndpoint(spec.Endpoint),
 		endpointID:      epID,
 		replay:          envelope.NewReplayCache(),
 		instances:       NewInstanceCache(MaxTrackedInstancesPerSite),
@@ -397,6 +401,7 @@ type endpointSession struct {
 	cfg             carrier.EndpointConfig
 	stack           *netdial.EndpointStack
 	unary           carrier.UnaryCarrier
+	dubboOnly       bool
 	replay          *envelope.ReplayCache
 	instances       *InstanceCache
 	preferredSuites []envelope.CipherSuite
@@ -685,6 +690,9 @@ func (s *endpointSession) OpenStream(ctx context.Context, target string, args ma
 	if s.isRevoked() {
 		return nil, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
 	}
+	if s.dubboOnly {
+		return nil, dubboStreamUnsupportedError()
+	}
 
 	s.mu.Lock()
 	existing := s.muxSess
@@ -728,6 +736,9 @@ func (s *endpointSession) OpenStream(ctx context.Context, target string, args ma
 func (s *endpointSession) EnsureStreamSession(ctx context.Context, opts EnsureStreamOptions) (*mux.Session, handshake.TransportMode, error) {
 	if s.isRevoked() {
 		return nil, handshake.TransportUnaryHTTP, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
+	}
+	if s.dubboOnly {
+		return nil, handshake.TransportUnaryHTTP, dubboStreamUnsupportedError()
 	}
 	if err := validatePreferredStreamMode(opts.PreferredMode); err != nil {
 		return nil, handshake.TransportUnaryHTTP, err
@@ -1027,6 +1038,9 @@ func hasLocalStreamBundle(hostTrack string, runtimeTier uint8) bool {
 }
 
 func (s *endpointSession) stageStreamExtensionLocked(ctx context.Context, caps *handshake.EndpointCapabilities) (*handshake.EndpointCapabilities, error) {
+	if s.dubboOnly {
+		return nil, dubboStreamUnsupportedError()
+	}
 	if s.unary == nil {
 		return nil, &SessionError{Code: ErrCodeStreamUnsupported, Message: "transport staging requires a unary HTTP carrier"}
 	}
@@ -1080,6 +1094,9 @@ func (s *endpointSession) stageStreamExtensionLocked(ctx context.Context, caps *
 }
 
 func (s *endpointSession) refreshStreamExtensionLocked(ctx context.Context, caps *handshake.EndpointCapabilities) (*handshake.EndpointCapabilities, error) {
+	if s.dubboOnly {
+		return nil, dubboStreamUnsupportedError()
+	}
 	s.closeMux()
 	respHdr, response, err := s.transportRPC(ctx, map[string]any{"op": "transport_unstage"})
 	if err != nil {
@@ -1104,6 +1121,9 @@ func (s *endpointSession) refreshStreamExtensionLocked(ctx context.Context, caps
 func (s *endpointSession) DowngradeTransport(ctx context.Context) error {
 	if s.isRevoked() {
 		return &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
+	}
+	if s.dubboOnly {
+		return dubboStreamUnsupportedError()
 	}
 	s.upgradeMu.Lock()
 	defer s.upgradeMu.Unlock()
@@ -1133,6 +1153,13 @@ func (s *endpointSession) DowngradeTransport(ctx context.Context) error {
 	}
 	s.mu.Unlock()
 	return nil
+}
+
+func dubboStreamUnsupportedError() *SessionError {
+	return &SessionError{
+		Code:    ErrCodeStreamUnsupported,
+		Message: "Dubbo connections support unary requests only",
+	}
 }
 
 func (s *endpointSession) transportRPC(ctx context.Context, args map[string]any) (envelope.Header, map[string]any, error) {

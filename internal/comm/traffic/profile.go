@@ -50,8 +50,9 @@ const (
 )
 
 const (
-	ProtocolHTTP = "http"
-	ProtocolWS   = "ws"
+	ProtocolHTTP  = "http"
+	ProtocolWS    = "ws"
+	ProtocolDubbo = "dubbo"
 )
 
 type TrafficProfile struct {
@@ -160,10 +161,14 @@ func (p TrafficProfile) WithCredentials(defaultPassword string) (TrafficProfile,
 }
 
 func (p TrafficProfile) EffectiveProtocol() string {
-	if strings.EqualFold(strings.TrimSpace(p.Protocol), ProtocolWS) {
+	switch strings.ToLower(strings.TrimSpace(p.Protocol)) {
+	case ProtocolWS:
 		return ProtocolWS
+	case ProtocolDubbo:
+		return ProtocolDubbo
+	default:
+		return ProtocolHTTP
 	}
-	return ProtocolHTTP
 }
 
 type MatchRule struct {
@@ -240,6 +245,35 @@ func DefaultTrafficProfile() TrafficProfile {
 	return profile
 }
 
+func DefaultDubboTrafficProfile() TrafficProfile {
+	profile := TrafficProfile{
+		ID:          "nnep-dubbo-tcp-v1",
+		Name:        "Dubbo TCP Bridge",
+		Description: "Native Dubbo TCP bridge for Dubbo Exporter, Dubbo Service, and Dubbo Filter components.",
+		Protocol:    ProtocolDubbo,
+		Builtin:     true,
+		Request: RequestSpec{
+			Method:      http.MethodPost,
+			ContentType: "application/octet-stream",
+			Match:       []MatchRule{{Location: "header", Name: "X-Dubbo-Channel", Op: "exact", Value: "nnep"}},
+			Headers:     map[string]string{"X-Dubbo-Channel": "nnep"},
+			Carrier:     CarrierSpec{Type: CarrierRawBody},
+			Encoding:    EncodingRaw,
+		},
+		Response: ResponseSpec{
+			StatusCode:  http.StatusOK,
+			ContentType: "application/octet-stream",
+			Carrier:     CarrierSpec{Type: CarrierRawBody},
+			Encoding:    EncodingRaw,
+		},
+	}
+	withHash, err := profile.WithHash()
+	if err == nil {
+		return withHash
+	}
+	return profile
+}
+
 func (p TrafficProfile) Normalized() TrafficProfile {
 	if proto := strings.ToLower(strings.TrimSpace(p.Protocol)); proto != "" {
 		p.Protocol = proto
@@ -302,7 +336,9 @@ func (p TrafficProfile) Normalized() TrafficProfile {
 		if !p.Request.Random.Enabled {
 			p.Request.Random = nil
 		} else {
-			p.Request.Random.Normalized()
+			random := *p.Request.Random
+			random.NormalizedForProtocol(p.EffectiveProtocol())
+			p.Request.Random = &random
 		}
 	}
 	if len(p.Request.Match) == 0 {
@@ -326,7 +362,7 @@ func (p TrafficProfile) Validate() error {
 			return err
 		}
 	}
-	if p.Protocol != "" && p.Protocol != ProtocolHTTP && p.Protocol != ProtocolWS {
+	if p.Protocol != "" && p.Protocol != ProtocolHTTP && p.Protocol != ProtocolWS && p.Protocol != ProtocolDubbo {
 		return fmt.Errorf("traffic profile: unsupported protocol %q", p.Protocol)
 	}
 	if _, _, _, err := tlsfp.ValidateConfig(p.TLSFingerprint, p.TLSJA3); err != nil {
@@ -375,6 +411,13 @@ func (p TrafficProfile) Validate() error {
 		for _, rule := range p.Request.Match {
 			if strings.EqualFold(strings.TrimSpace(rule.Location), "content_type") {
 				return errors.New("traffic profile ws: content_type match rule is incompatible with WebSocket upgrade")
+			}
+		}
+	}
+	if p.EffectiveProtocol() == ProtocolDubbo {
+		for _, rule := range p.Request.Match {
+			if !strings.EqualFold(strings.TrimSpace(rule.Location), "header") {
+				return fmt.Errorf("traffic profile dubbo: match location %q is not supported", rule.Location)
 			}
 		}
 	}
@@ -776,6 +819,23 @@ func validateProfileSelfMatch(p TrafficProfile) error {
 	if len(p.Request.Match) == 0 {
 		return nil
 	}
+	if p.EffectiveProtocol() == ProtocolDubbo {
+		headers, err := buildDubboRequestHeaders(
+			p,
+			[]byte("traffic-profile-self-check"),
+			time.Unix(1700000000, 0),
+			nil,
+		)
+		if err != nil {
+			return fmt.Errorf("traffic profile request self-check: %w", err)
+		}
+		for _, rule := range p.Request.Match {
+			if !matchValue(findHeaderValueFold(headers, rule.Name), rule.Op, rule.Value) {
+				return errors.New("traffic profile request self-check: encoded request does not satisfy its match rules")
+			}
+		}
+		return nil
+	}
 	payload, err := EncodePayload([]byte("traffic-profile-self-check"), p.Request.Encoding)
 	if err != nil {
 		return fmt.Errorf("traffic profile request self-check: %w", err)
@@ -1097,6 +1157,111 @@ func (c HTTPFrameCodec) MaxEncodedResponseBodyBytes() int {
 	return c.Profile.MaxEncodedResponseBodyBytes()
 }
 
+func (p TrafficProfile) DubboRequestHeaders(
+	wire []byte,
+	now time.Time,
+	siteHeaders map[string]string,
+) (map[string]string, error) {
+	builder, err := p.PrepareDubboRequestHeaders(siteHeaders)
+	if err != nil {
+		return nil, err
+	}
+	return builder.Build(wire, now)
+}
+
+type DubboRequestHeaderBuilder struct {
+	headers map[string]string
+	random  *RandomTrafficSpec
+}
+
+func (p TrafficProfile) PrepareDubboRequestHeaders(siteHeaders map[string]string) (DubboRequestHeaderBuilder, error) {
+	p = p.Normalized()
+	if err := p.Validate(); err != nil {
+		return DubboRequestHeaderBuilder{}, err
+	}
+	return newDubboRequestHeaderBuilder(p, siteHeaders), nil
+}
+
+func newDubboRequestHeaderBuilder(p TrafficProfile, siteHeaders map[string]string) DubboRequestHeaderBuilder {
+	profileHeaders := cloneMap(p.Request.Headers)
+	if profileHeaders == nil {
+		profileHeaders = make(map[string]string)
+	}
+	for _, rule := range p.Request.Match {
+		if !strings.EqualFold(strings.TrimSpace(rule.Location), "header") ||
+			!strings.EqualFold(strings.TrimSpace(rule.Op), "exact") ||
+			rule.Value == "" ||
+			hasHeaderFold(profileHeaders, rule.Name) {
+			continue
+		}
+		profileHeaders[http.CanonicalHeaderKey(strings.TrimSpace(rule.Name))] = rule.Value
+	}
+	headers := normalizeHeaderMap(siteHeaders)
+	if headers == nil {
+		headers = make(map[string]string)
+	}
+	for name, value := range profileHeaders {
+		headers[http.CanonicalHeaderKey(name)] = value
+	}
+	var random *RandomTrafficSpec
+	if p.Request.Random != nil {
+		normalized := *p.Request.Random
+		normalized.NormalizedForProtocol(ProtocolDubbo)
+		random = &normalized
+	}
+	return DubboRequestHeaderBuilder{headers: headers, random: random}
+}
+
+func (b DubboRequestHeaderBuilder) Build(wire []byte, now time.Time) (map[string]string, error) {
+	headers := cloneMap(b.headers)
+	if headers == nil {
+		headers = make(map[string]string)
+	}
+	var bodyHash string
+	bodyHashComputed := false
+	for name, value := range headers {
+		value = expandTemplate(value, now)
+		if strings.Contains(value, "{{body_sha256}}") {
+			if !bodyHashComputed {
+				bodySum := sha256.Sum256(wire)
+				bodyHash = hex.EncodeToString(bodySum[:])
+				bodyHashComputed = true
+			}
+			value = strings.ReplaceAll(value, "{{body_sha256}}", bodyHash)
+		}
+		headers[name] = value
+	}
+	noise, err := b.random.generateNormalized()
+	if err != nil {
+		return nil, err
+	}
+	for name, value := range noise.Headers {
+		canonical := http.CanonicalHeaderKey(name)
+		if _, exists := headers[canonical]; !exists {
+			headers[canonical] = value
+		}
+	}
+	return headers, nil
+}
+
+func buildDubboRequestHeaders(
+	p TrafficProfile,
+	wire []byte,
+	now time.Time,
+	siteHeaders map[string]string,
+) (map[string]string, error) {
+	return newDubboRequestHeaderBuilder(p, siteHeaders).Build(wire, now)
+}
+
+func findHeaderValueFold(headers map[string]string, name string) string {
+	for headerName, value := range headers {
+		if strings.EqualFold(headerName, name) {
+			return value
+		}
+	}
+	return ""
+}
+
 func encodeCarrier(spec RequestSpec, payload []byte, now time.Time) (FrameRequest, error) {
 	request := FrameRequest{Method: spec.Method, ContentType: expandTemplate(spec.ContentType, now), Headers: cloneMap(spec.Headers), Query: expandMap(spec.QueryParams, now), Cookies: expandMap(spec.Cookies, now)}
 	carrier := spec.Carrier
@@ -1410,6 +1575,7 @@ func BuiltinTrafficProfiles() []TrafficProfile {
 				FallbackBody:        `<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><ExecuteResponse xmlns="http://tempuri.org/"><ExecuteResult>ok</ExecuteResult></ExecuteResponse></soap:Body></soap:Envelope>`,
 			},
 		},
+		DefaultDubboTrafficProfile(),
 		{
 			ID:          "nnep-ws-channel-v1",
 			Name:        "WebSocket Realtime Channel",
@@ -1606,6 +1772,32 @@ func PreviewHTTPExchange(profile TrafficProfile, sampleWire []byte, now time.Tim
 		fmt.Fprintf(&req, "\r\n<binary NNEP/4.0 bootstrap & mux frames>")
 		fmt.Fprintf(&resp, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n<binary NNEP/4.0 bootstrap & mux frames>")
 		return HTTPExchangePreview{RequestText: req.String(), ResponseText: resp.String(), ContractHash: withHash.Hash, MaxEncodedRequestBytes: withHash.MaxEncodedRequestBytes(), MaxEncodedResponseBytes: withHash.MaxEncodedResponseBytes(), JSONValid: false}, nil
+	}
+	if withHash.EffectiveProtocol() == ProtocolDubbo {
+		headers, err := buildDubboRequestHeaders(withHash, sampleWire, now, nil)
+		if err != nil {
+			return HTTPExchangePreview{}, err
+		}
+		fmt.Fprintf(&req, "DUBBO TCP BRIDGE\n")
+		fmt.Fprintf(&req, "Service: java.util.concurrent.Callable\n")
+		fmt.Fprintf(&req, "Method: call\n")
+		fmt.Fprintf(&req, "Group: <hex site base ID>\n")
+		fmt.Fprintf(&req, "Attachment path: java.util.concurrent.Callable\n")
+		fmt.Fprintf(&req, "Attachment interface: java.util.concurrent.Callable\n")
+		fmt.Fprintf(&req, "Attachment __nnep_frame: %s\n", base64.StdEncoding.EncodeToString(sampleWire))
+		for _, key := range sortedMapKeys(headers) {
+			fmt.Fprintf(&req, "Attachment __nnep_header_%s: %s\n",
+				base64.RawURLEncoding.EncodeToString([]byte(key)), headers[key])
+		}
+		fmt.Fprintf(&resp, "DUBBO TCP RESPONSE\nStatus: OK\nBody: NNEP/4.0 frame returned by the bridge (%d bytes)\n", len(sampleWire))
+		return HTTPExchangePreview{
+			RequestText:             req.String(),
+			ResponseText:            resp.String(),
+			ContractHash:            withHash.Hash,
+			MaxEncodedRequestBytes:  withHash.MaxEncodedRequestBytes(),
+			MaxEncodedResponseBytes: withHash.MaxEncodedResponseBytes(),
+			JSONValid:               false,
+		}, nil
 	}
 	fmt.Fprintf(&req, "%s %s HTTP/1.1\r\n", request.Method, requestTarget)
 	if request.ContentType != "" {

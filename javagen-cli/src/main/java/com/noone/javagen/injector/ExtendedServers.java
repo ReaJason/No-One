@@ -28,6 +28,8 @@ public final class ExtendedServers {
 
     public static final String SHELL_DUBBO_FILTER = "DubboFilter";
     public static final String SHELL_TRIPLE_SERVICE = "TripleService";
+    public static final String SHELL_DUBBO_EXPORTER = "DubboExporter";
+    public static final String SHELL_DUBBO_SERVICE = "DubboService";
     public static final String SHELL_GRPC_INTERCEPTOR = "GrpcInterceptor";
     public static final String SHELL_GRPC_SERVICE = "GrpcService";
     public static final String SHELL_SCG_GLOBAL_FILTER = "ScgGlobalFilter";
@@ -107,10 +109,48 @@ public final class ExtendedServers {
     }
 
     public static final class DubboServer extends AbstractServer {
+        private static final Set<String> SHELL_FIELD_CONTRACTS = Collections.unmodifiableSet(
+                new LinkedHashSet<String>(Arrays.asList(
+                        "COMPONENT_TYPE",
+                        "shell",
+                        "state",
+                        "delegateInvoker",
+                        "delegateService",
+                        "dubboClassLoader",
+                        "invocationCapture",
+                        "proxy",
+                        "message",
+                        "invokerInterface",
+                        "msg",
+                        "bridgeRecord",
+                        "bridgeShell",
+                        "bridgeOwner",
+                        "childHandlers"
+                )));
+
         private static final InjectorMapping MAPPING = InjectorMapping.builder()
                 .addInjector(SHELL_DUBBO_FILTER, DubboFilterInjector.class.getName())
                 .addInjector(SHELL_TRIPLE_SERVICE, DubboTripleInjector.class.getName())
+                .addInjector(SHELL_DUBBO_EXPORTER, DubboExporterInjector.class.getName())
+                .addInjector(SHELL_DUBBO_SERVICE, DubboServiceInjector.class.getName())
                 .build();
+
+        private static final Set<MethodSignature> INJECTOR_METHOD_CONTRACTS = Collections.unmodifiableSet(
+                new LinkedHashSet<MethodSignature>(Arrays.asList(
+                        MethodSignature.of("getClassName", "()Ljava/lang/String;"),
+                        MethodSignature.of("getBase64String", "()Ljava/lang/String;"),
+                        MethodSignature.of("getUrlPattern", "()Ljava/lang/String;"),
+                        MethodSignature.of("getComponentType", "()Ljava/lang/String;"),
+                        MethodSignature.of("getShellComponent", "()Ljava/lang/Object;"),
+                        MethodSignature.of("getDelegateInvoker", "()Ljava/lang/Object;"),
+                        MethodSignature.of("replaceDelegateInvoker", "(Ljava/lang/Object;)Z"),
+                        MethodSignature.of("getOriginalService", "()Ljava/lang/Object;"),
+                        MethodSignature.of("replaceOriginalService", "(Ljava/lang/Object;)Z"),
+                        MethodSignature.of("restoreComponent", "()Z"),
+                        MethodSignature.of("onChildRestored", "(Ljava/lang/Object;)V"),
+                        MethodSignature.of("bridgeInvoke", "(Ljava/lang/Object;)[B"),
+                        MethodSignature.of("getBridgeRecord", "()Ljava/lang/Object;")
+                )));
 
         @Override
         public int getMinimumTargetJreVersion() {
@@ -125,6 +165,16 @@ public final class ExtendedServers {
         @Override
         public String getShellPackageName(String serverName) {
             return "org.apache.dubbo.rpc.filter";
+        }
+
+        @Override
+        public Set<String> getShellFieldContracts(String shellType) {
+            return SHELL_FIELD_CONTRACTS;
+        }
+
+        @Override
+        public Set<MethodSignature> getInjectorMethodContracts(String shellType) {
+            return INJECTOR_METHOD_CONTRACTS;
         }
     }
 

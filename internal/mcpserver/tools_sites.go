@@ -874,7 +874,7 @@ func (s *Server) authorizeBuiltinExecPlugin(
 	if op.ID == opsec.OperationCommandExec && s.opsecEnabled(ctx) {
 		blockedErr := &cmdexec.Error{
 			Code:    cmdexec.CodeOpsecBlocked,
-			Message: "OPSEC mode blocked command execution; disable OPSEC in the warning or while creating the shell connection to continue",
+			Message: "OPSEC mode blocked command execution; disable OPSEC in the warning or while creating the site connection to continue",
 		}
 		scopes, effectiveRoots, expiresAt, expired := s.app.EffectiveSitePluginPermission(ctx, siteID)
 		authScope := &store.ActivityAuthScope{
