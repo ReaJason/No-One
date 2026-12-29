@@ -84,7 +84,7 @@ class TestCIClassifyChanges(unittest.TestCase):
     def test_test_workflow_desktop_shell_and_screenshot_triggers_cross_os_and_xorg(self):
         out = run_classifier(
             ["--workflow", "test", "--event-name", "push"],
-            ["cmd/noone-desktop/main.go", "plugins/java/DesktopScreenshotPlugin.java"],
+            ["cmd/noone-desktop/main.go", "plugins/desktop_screenshot/java/DesktopScreenshotPlugin.java"],
         )
         self.assertEqual(out["desktop_cross_os"], "true")
         self.assertEqual(out["xorg_screenshot"], "true")
@@ -278,7 +278,7 @@ class TestCIClassifyChanges(unittest.TestCase):
     def test_interop_lab_php_connector_triggers_php_matrix_only(self):
         out = run_classifier(
             ["--workflow", "interop-lab", "--event-name", "pull_request"],
-            ["connectors/php/connector.php"],
+            ["connectors/php/NoOneConnector.php"],
         )
         self.assertEqual(out["run_interop"], "true")
         self.assertEqual(out["run_db_matrix"], "true")
@@ -287,6 +287,78 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(out["run_java_matrix"], "false")
         self.assertEqual(out["run_node_matrix"], "false")
         self.assertEqual(out["run_dotnet_matrix"], "false")
+
+    def test_interop_lab_node_connector_triggers_node_matrix_only(self):
+        out = run_classifier(
+            ["--workflow", "interop-lab", "--event-name", "pull_request"],
+            ["connectors/node/NoOneConnector.js"],
+        )
+        self.assertEqual(out["run_interop"], "true")
+        self.assertEqual(out["run_db_matrix"], "true")
+        self.assertEqual(out["run_nginx_matrix"], "true")
+        self.assertEqual(out["run_node_matrix"], "true")
+        self.assertEqual(out["run_java_matrix"], "false")
+        self.assertEqual(out["run_dotnet_matrix"], "false")
+        self.assertEqual(out["run_php_matrix"], "false")
+
+    def test_interop_lab_nested_plugin_runtimes_route_to_intended_matrix_only(self):
+        classifier = load_classifier_module()
+        runtime_to_key = {
+            "java": "run_java_matrix",
+            "node": "run_node_matrix",
+            "dotnet": "run_dotnet_matrix",
+            "php": "run_php_matrix",
+        }
+        plugins_root = REPO_ROOT / "plugins"
+        checked_dirs = 0
+        for feature_dir in sorted(p for p in plugins_root.iterdir() if p.is_dir()):
+            for runtime_dir in sorted(p for p in feature_dir.iterdir() if p.is_dir()):
+                runtime = runtime_dir.name
+                sample_files = sorted(f for f in runtime_dir.rglob("*") if f.is_file())
+                self.assertTrue(sample_files, f"expected at least one file under {runtime_dir}")
+                rel_path = sample_files[0].relative_to(REPO_ROOT).as_posix()
+                out = classifier.classify_interop_lab("pull_request", [rel_path])
+                self.assertEqual(out["run_interop"], "true", rel_path)
+                if runtime in runtime_to_key:
+                    checked_dirs += 1
+                    expected_key = runtime_to_key[runtime]
+                    for key in runtime_to_key.values():
+                        expected = "true" if key == expected_key else "false"
+                        self.assertEqual(out[key], expected, f"{rel_path}: {key}")
+                else:
+                    for key in runtime_to_key.values():
+                        self.assertEqual(out[key], "false", f"{rel_path}: {key}")
+        self.assertGreater(checked_dirs, 0)
+
+    def test_interop_lab_priv_core_dotnet_and_dotnet_shared_route_to_dotnet_only(self):
+        for path in (
+            "plugins/priv_core/dotnet/PrivCorePlugin.cs",
+            "plugins/dotnet_shared/DotNetExecCommon.cs",
+        ):
+            out = run_classifier(
+                ["--workflow", "interop-lab", "--event-name", "pull_request"],
+                [path],
+            )
+            self.assertEqual(out["run_interop"], "true", path)
+            self.assertEqual(out["run_dotnet_matrix"], "true", path)
+            self.assertEqual(out["run_java_matrix"], "false", path)
+            self.assertEqual(out["run_node_matrix"], "false", path)
+            self.assertEqual(out["run_php_matrix"], "false", path)
+
+    def test_interop_lab_asp_and_windows_plugins_do_not_trigger_linux_matrices(self):
+        for path in (
+            "plugins/db_manager/asp/db_manager.asp.js",
+            "plugins/priv_chains/windows/AppxChain.cs",
+        ):
+            out = run_classifier(
+                ["--workflow", "interop-lab", "--event-name", "pull_request"],
+                [path],
+            )
+            self.assertEqual(out["run_interop"], "true", path)
+            self.assertEqual(out["run_java_matrix"], "false", path)
+            self.assertEqual(out["run_node_matrix"], "false", path)
+            self.assertEqual(out["run_dotnet_matrix"], "false", path)
+            self.assertEqual(out["run_php_matrix"], "false", path)
 
     def test_interop_lab_shared_matrix_helper_triggers_all_four_matrices(self):
         out = run_classifier(
@@ -425,6 +497,8 @@ class TestCIClassifyChanges(unittest.TestCase):
             "JAVAGEN_EXACT",
             "XORG_SCREENSHOT_EXACT",
             "INTEROP_CORE_EXACT",
+            "INTEROP_WORKFLOW_EXACT",
+            "DOTNET_MATRIX_EXACT",
         )
         for const_name in exact_path_constants:
             paths = getattr(classifier, const_name)
@@ -434,6 +508,49 @@ class TestCIClassifyChanges(unittest.TestCase):
                     target.is_file(),
                     f"{const_name} entry {rel_path!r} does not resolve to an existing file ({target})",
                 )
+
+        matrix_prefix_constants = (
+            "JAVA_MATRIX_PREFIXES",
+            "NODE_MATRIX_PREFIXES",
+            "DOTNET_MATRIX_PREFIXES",
+            "PHP_MATRIX_PREFIXES",
+            "DB_MATRIX_PREFIXES",
+            "NGINX_MATRIX_PREFIXES",
+            "JAVA_MATRIX_TEST_PREFIXES",
+            "DOTNET_MATRIX_TEST_PREFIXES",
+            "PHP_MATRIX_TEST_PREFIXES",
+            "NODE_MATRIX_TEST_PREFIXES",
+            "STANDALONE_MATRIX_TEST_PREFIXES",
+        )
+        for const_name in matrix_prefix_constants:
+            prefixes = getattr(classifier, const_name)
+            for prefix in prefixes:
+                if prefix.endswith("/"):
+                    target = REPO_ROOT / prefix.rstrip("/")
+                    self.assertTrue(
+                        target.is_dir(),
+                        f"{const_name} entry {prefix!r} does not resolve to an existing directory ({target})",
+                    )
+                else:
+                    self.assertTrue(
+                        prefix.startswith("tests/integration/"),
+                        f"{const_name} file-name prefix {prefix!r} must start with 'tests/integration/'",
+                    )
+                    parent = (REPO_ROOT / prefix).parent
+                    name_prefix = Path(prefix).name
+                    matches = (
+                        [
+                            entry
+                            for entry in parent.iterdir()
+                            if entry.is_file() and entry.name.startswith(name_prefix)
+                        ]
+                        if parent.is_dir()
+                        else []
+                    )
+                    self.assertTrue(
+                        matches,
+                        f"{const_name} entry {prefix!r} does not match any existing file under {parent}",
+                    )
 
     def test_isolated_single_file_checkout_runs_under_python_dash_i(self):
         with tempfile.TemporaryDirectory(prefix="ci-classify-isolated-") as temp_dir:
@@ -452,7 +569,7 @@ class TestCIClassifyChanges(unittest.TestCase):
                     "--github-output",
                     str(out_file),
                 ],
-                input="connectors/php/connector.php\n",
+                input="connectors/php/NoOneConnector.php\n",
                 text=True,
                 capture_output=True,
                 check=True,
