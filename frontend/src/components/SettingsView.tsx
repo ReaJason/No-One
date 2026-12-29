@@ -30,6 +30,7 @@ import {
   type SessionSource,
 } from '@/api';
 import { formatBytes } from '@/components/diagnostics/formatters';
+import { TransferSettingsFields } from '@/components/file-manager/TransferSettingsFields';
 import { OpsecSettingsPane } from '@/components/settings/OpsecSettingsPane';
 import { ProcessTagRulesPane } from '@/components/settings/ProcessTagRulesPane';
 import { ProxyPresetsPane } from '@/components/settings/ProxyPresetsPane';
@@ -42,12 +43,7 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Progress } from '@/components/ui/progress';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import {
-  SegmentedControl,
-  SegmentedControlItem,
-  SegmentedToggleGroup,
-  SegmentedToggleItem,
-} from '@/components/ui/segmented-control';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { RangeSlider } from '@/components/ui/slider';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
@@ -92,19 +88,12 @@ import type { SettingsTab } from '@/lib/settingsTabs';
 import { formatRelativeTime } from '@/lib/time';
 import { exportWorkspaceDatabase } from '@/lib/workspaceExport';
 import {
-  CHUNK_MAX_RETRIES_PRESETS,
-  CHUNK_SIZE_PRESETS_KIB,
   DEFAULT_TRANSFER_SETTINGS,
-  MAX_CHUNK_MAX_RETRIES,
-  MAX_CHUNK_SIZE_KIB,
-  MIN_CHUNK_MAX_RETRIES,
-  MIN_CHUNK_SIZE_KIB,
+  TRANSFER_SETTINGS_CHANGED_EVENT,
   TRANSFER_SETTINGS_STORAGE_KEY,
-  clampChunkMaxRetries,
-  clampChunkSizeKiB,
-  effectiveChecksumAlgorithm,
-  formatChunkSize,
+  isDefaultTransferSettings,
   loadTransferSettings,
+  normalizeTransferSettings,
   saveTransferSettings,
 } from '@/lib/transferSettings';
 import { postSyncMessage, type ThemeMode } from '@/lib/windowSync';
@@ -674,29 +663,28 @@ export const SettingsView: React.FC<Props> = ({
   }, [appUpdate.serverStatus]);
 
   useEffect(() => {
+    const syncFromStorage = () => {
+      const loaded = loadTransferSettings();
+      setTransferSettings((prev) =>
+        JSON.stringify(prev) === JSON.stringify(loaded) ? prev : loaded
+      );
+    };
     const onStorage = (ev: StorageEvent) => {
       if (ev.key === TRANSFER_SETTINGS_STORAGE_KEY) {
-        setTransferSettings(loadTransferSettings());
+        syncFromStorage();
       }
     };
     window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
+    window.addEventListener(TRANSFER_SETTINGS_CHANGED_EVENT, syncFromStorage);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener(TRANSFER_SETTINGS_CHANGED_EVENT, syncFromStorage);
+    };
   }, []);
 
   function updateTransferSettings(patch: Partial<FileTransferSettings>) {
     setTransferSettings((prev) => {
-      const next: FileTransferSettings = {
-        ...prev,
-        ...patch,
-        chunkSizeKiB:
-          patch.chunkSizeKiB !== undefined
-            ? clampChunkSizeKiB(patch.chunkSizeKiB)
-            : prev.chunkSizeKiB,
-        chunkMaxRetries:
-          patch.chunkMaxRetries !== undefined
-            ? clampChunkMaxRetries(patch.chunkMaxRetries)
-            : prev.chunkMaxRetries,
-      };
+      const next = normalizeTransferSettings({ ...prev, ...patch });
       saveTransferSettings(next);
       return next;
     });
@@ -853,19 +841,7 @@ export const SettingsView: React.FC<Props> = ({
     { id: 'about', label: t('settings.tab_about'), icon: InformationCircleIcon },
   ];
 
-  const checksumMode = effectiveChecksumAlgorithm(transferSettings);
-  const matchedPreset = CHUNK_SIZE_PRESETS_KIB.find((p) => p === transferSettings.chunkSizeKiB);
-  const matchedRetryPreset = CHUNK_MAX_RETRIES_PRESETS.find(
-    (p) => p === transferSettings.chunkMaxRetries
-  );
-  const isDefaultTransfers =
-    transferSettings.chunkSizeKiB === DEFAULT_TRANSFER_SETTINGS.chunkSizeKiB &&
-    transferSettings.chunkMaxRetries === DEFAULT_TRANSFER_SETTINGS.chunkMaxRetries &&
-    transferSettings.verifyChecksum === DEFAULT_TRANSFER_SETTINGS.verifyChecksum &&
-    transferSettings.checksumAlgorithm === DEFAULT_TRANSFER_SETTINGS.checksumAlgorithm &&
-    transferSettings.createParents === DEFAULT_TRANSFER_SETTINGS.createParents &&
-    transferSettings.autoSaveBrowserDownloads ===
-      DEFAULT_TRANSFER_SETTINGS.autoSaveBrowserDownloads;
+  const isDefaultTransfers = isDefaultTransferSettings(transferSettings);
 
   const isDefaultAppearance = isDefaultAppearanceSettings(appearance);
   const availableInterfaceFonts = useMemo(() => getAvailableInterfaceFonts(), []);
@@ -1300,224 +1276,31 @@ export const SettingsView: React.FC<Props> = ({
                 <ZhHeadingText>{t('settings.tab_transfers')}</ZhHeadingText>
               </h2>
 
-              <div className="flex flex-col gap-6">
-                <div className="flex flex-col gap-3">
-                  <div className="flex flex-col gap-1">
-                    <div
-                      id="settings-xfer-chunk-label"
-                      className="text-1xs font-medium text-foreground"
-                    >
-                      {t('fm.chunk_size_label')}
-                    </div>
-                    <p className="text-xs leading-relaxed font-prose text-muted-foreground">
-                      {t('fm.chunk_size_hint')}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <SegmentedToggleGroup
-                      size="sm"
-                      aria-labelledby="settings-xfer-chunk-label"
-                      value={matchedPreset !== undefined ? [String(matchedPreset)] : []}
-                      onValueChange={(next) => {
-                        const picked = next[0];
-                        if (picked) {
-                          updateTransferSettings({ chunkSizeKiB: Number(picked) });
-                        }
-                      }}
-                    >
-                      {CHUNK_SIZE_PRESETS_KIB.map((preset) => (
-                        <SegmentedToggleItem
-                          key={preset}
-                          value={String(preset)}
-                          data-testid={`settings-xfer-chunk-preset-${preset}`}
-                        >
-                          {formatChunkSize(preset * 1024)}
-                        </SegmentedToggleItem>
-                      ))}
-                    </SegmentedToggleGroup>
-                    <div className="flex items-center gap-2">
-                      <Input
-                        id="settings-xfer-chunk-kib"
-                        size="sm"
-                        type="number"
-                        min={MIN_CHUNK_SIZE_KIB}
-                        max={MAX_CHUNK_SIZE_KIB}
-                        step={1}
-                        data-testid="settings-xfer-chunk-input"
-                        aria-label={t('fm.chunk_size_custom_kib')}
-                        className="w-24 font-mono text-xs tabular-nums"
-                        value={transferSettings.chunkSizeKiB}
-                        onChange={(e) => {
-                          const n = Number(e.target.value);
-                          if (Number.isFinite(n) && n > 0) {
-                            updateTransferSettings({ chunkSizeKiB: clampChunkSizeKiB(n) });
-                          }
-                        }}
-                      />
-                      <span className="font-mono text-2xs text-muted-foreground">KiB</span>
-                    </div>
-                  </div>
-                </div>
+              <TransferSettingsFields
+                settings={transferSettings}
+                onChange={updateTransferSettings}
+                idPrefix="settings-xfer"
+                defaultAdvancedExpanded
+              />
 
-                <div className="flex flex-col gap-3">
-                  <div className="flex flex-col gap-1">
-                    <div
-                      id="settings-xfer-retries-label"
-                      className="text-1xs font-medium text-foreground"
-                    >
-                      {t('fm.chunk_max_retries_label')}
-                    </div>
-                    <p className="text-xs leading-relaxed font-prose text-muted-foreground">
-                      {t('fm.chunk_max_retries_hint')}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <SegmentedToggleGroup
-                      size="sm"
-                      aria-labelledby="settings-xfer-retries-label"
-                      value={matchedRetryPreset !== undefined ? [String(matchedRetryPreset)] : []}
-                      onValueChange={(next) => {
-                        const picked = next[0];
-                        if (picked !== undefined) {
-                          updateTransferSettings({
-                            chunkMaxRetries: clampChunkMaxRetries(Number(picked)),
-                          });
-                        }
-                      }}
-                    >
-                      {CHUNK_MAX_RETRIES_PRESETS.map((preset) => (
-                        <SegmentedToggleItem
-                          key={preset}
-                          value={String(preset)}
-                          data-testid={`settings-xfer-retries-preset-${preset}`}
-                        >
-                          {preset === 0 ? t('fm.chunk_max_retries_off') : String(preset)}
-                        </SegmentedToggleItem>
-                      ))}
-                    </SegmentedToggleGroup>
-                    <div className="flex items-center gap-2">
-                      <Input
-                        id="settings-xfer-retries-input"
-                        size="sm"
-                        type="number"
-                        min={MIN_CHUNK_MAX_RETRIES}
-                        max={MAX_CHUNK_MAX_RETRIES}
-                        step={1}
-                        data-testid="settings-xfer-retries-input"
-                        aria-label={t('fm.chunk_max_retries_custom')}
-                        className="w-20 font-mono text-xs tabular-nums"
-                        value={transferSettings.chunkMaxRetries}
-                        onChange={(e) => {
-                          const raw = e.target.value.trim();
-                          if (raw === '') return;
-                          const n = Number(raw);
-                          if (Number.isFinite(n) && n >= MIN_CHUNK_MAX_RETRIES) {
-                            updateTransferSettings({ chunkMaxRetries: clampChunkMaxRetries(n) });
-                          }
-                        }}
-                      />
-                      <span className="font-mono text-2xs text-muted-foreground">
-                        {t('fm.chunk_max_retries_unit')}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <SettingRow
-                  id="settings-xfer-checksum-label"
-                  title={t('fm.verify_checksum_label')}
-                  description={t('fm.verify_checksum_hint')}
-                  control={
-                    <SegmentedControl
-                      size="sm"
-                      value={checksumMode}
-                      data-testid="settings-xfer-checksum"
-                      aria-labelledby="settings-xfer-checksum-label"
-                      onValueChange={(next) => {
-                        if (next === 'none') {
-                          updateTransferSettings({ verifyChecksum: false });
-                        } else if (next === 'md5') {
-                          updateTransferSettings({
-                            verifyChecksum: true,
-                            checksumAlgorithm: 'md5',
-                          });
-                        } else if (next === 'sha256') {
-                          updateTransferSettings({
-                            verifyChecksum: true,
-                            checksumAlgorithm: 'sha256',
-                          });
-                        }
-                      }}
-                    >
-                      <SegmentedControlItem value="none" data-testid="settings-xfer-checksum-none">
-                        {t('fm.checksum_off')}
-                      </SegmentedControlItem>
-                      <SegmentedControlItem value="md5" data-testid="settings-xfer-checksum-md5">
-                        {t('fm.checksum_md5')}
-                      </SegmentedControlItem>
-                      <SegmentedControlItem
-                        value="sha256"
-                        data-testid="settings-xfer-checksum-sha256"
-                      >
-                        {t('fm.checksum_sha256')}
-                      </SegmentedControlItem>
-                    </SegmentedControl>
-                  }
-                />
-
-                <SettingRow
-                  id="settings-xfer-parents-label"
-                  title={t('fm.create_parents_upload_label')}
-                  description={t('settings.transfers_create_parents_desc')}
-                  control={
-                    <Switch
-                      id="settings-xfer-create-parents"
-                      data-testid="settings-xfer-create-parents"
-                      aria-labelledby="settings-xfer-parents-label"
-                      checked={transferSettings.createParents}
-                      onCheckedChange={(checked) =>
-                        updateTransferSettings({ createParents: checked })
-                      }
-                    />
-                  }
-                />
-
-                <SettingRow
-                  id="settings-xfer-autosave-label"
-                  title={t('fm.auto_save_browser_dl_label')}
-                  description={t('settings.transfers_autosave_desc')}
-                  control={
-                    <Switch
-                      id="settings-xfer-auto-save"
-                      data-testid="settings-xfer-auto-save"
-                      aria-labelledby="settings-xfer-autosave-label"
-                      checked={transferSettings.autoSaveBrowserDownloads}
-                      onCheckedChange={(checked) =>
-                        updateTransferSettings({ autoSaveBrowserDownloads: checked })
-                      }
-                    />
-                  }
-                />
-
-                <SettingRow
-                  title={t('xfer.settings_reset')}
-                  description={t('settings.transfers_reset_desc')}
-                  border={false}
-                  control={
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      data-testid="settings-xfer-reset-btn"
-                      disabled={isDefaultTransfers}
-                      onClick={resetTransferSettings}
-                    >
-                      <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-                      {t('xfer.settings_reset')}
-                    </Button>
-                  }
-                />
-              </div>
+              <SettingRow
+                title={t('xfer.settings_reset')}
+                description={t('settings.transfers_reset_desc')}
+                border={false}
+                control={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="settings-xfer-reset-btn"
+                    disabled={isDefaultTransfers}
+                    onClick={resetTransferSettings}
+                  >
+                    <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                    {t('xfer.settings_reset')}
+                  </Button>
+                }
+              />
             </section>
           )}
 

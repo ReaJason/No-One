@@ -35,6 +35,7 @@ interface TransferAdvancedFieldsProps {
   onChange: (patch: Partial<FileTransferSettings>) => void;
   compact?: boolean;
   idPrefix: string;
+  defaultExpanded?: boolean;
 }
 
 export const TransferAdvancedFields: React.FC<TransferAdvancedFieldsProps> = ({
@@ -42,9 +43,10 @@ export const TransferAdvancedFields: React.FC<TransferAdvancedFieldsProps> = ({
   onChange,
   compact = false,
   idPrefix,
+  defaultExpanded = false,
 }) => {
   const { t } = useI18n();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
 
   return (
     <div className="flex flex-col gap-2 rounded-md border bg-muted/20 p-3">

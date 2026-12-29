@@ -19,6 +19,7 @@ import {
   type TransferBadgeCounts,
 } from '@/lib/site/siteTransferStore';
 import {
+  TRANSFER_SETTINGS_CHANGED_EVENT,
   TRANSFER_SETTINGS_STORAGE_KEY,
   buildTransferWireOptions,
   effectiveChecksumAlgorithm,
@@ -606,13 +607,20 @@ export function useSiteTransfers(
   }, [canLoadHistory, siteId, store]);
 
   useEffect(() => {
+    const onChanged = () => {
+      store.reloadSettingsFromStorage();
+    };
     const onStorage = (ev: StorageEvent) => {
       if (ev.key === TRANSFER_SETTINGS_STORAGE_KEY) {
-        store.reloadSettingsFromStorage();
+        onChanged();
       }
     };
     window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
+    window.addEventListener(TRANSFER_SETTINGS_CHANGED_EVENT, onChanged);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener(TRANSFER_SETTINGS_CHANGED_EVENT, onChanged);
+    };
   }, [store]);
 
   useEffect(() => {

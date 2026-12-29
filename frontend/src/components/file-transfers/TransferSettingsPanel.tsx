@@ -92,7 +92,7 @@ export const TransferSettingsPanel: React.FC<TransferSettingsPanelProps> = ({
       </div>
       {expanded && (
         <div id="xfer-settings-body" className="border-t p-3">
-          <ScrollArea className="max-h-56" viewportClassName="pr-4">
+          <ScrollArea className="max-h-[min(50vh,28rem)]" viewportClassName="pr-4">
             <TransferSettingsFields
               settings={settings}
               onChange={onChangeSettings}

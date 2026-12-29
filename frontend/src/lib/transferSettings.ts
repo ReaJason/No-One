@@ -48,6 +48,7 @@ export const MIN_DIRECT_THRESHOLD_KIB = 0;
 export const MAX_DIRECT_THRESHOLD_KIB = 512;
 
 export const TRANSFER_SETTINGS_STORAGE_KEY = 'noone-file-transfer-settings';
+export const TRANSFER_SETTINGS_CHANGED_EVENT = 'noone:transfer-settings-changed';
 
 export const DEFAULT_TRANSFER_SETTINGS: FileTransferSettings = {
   chunkSizeKiB: DEFAULT_CHUNK_SIZE_KIB,
@@ -575,6 +576,9 @@ export function saveTransferSettings(settings: FileTransferSettings): void {
       TRANSFER_SETTINGS_STORAGE_KEY,
       JSON.stringify(normalizeTransferSettings(settings))
     );
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new Event(TRANSFER_SETTINGS_CHANGED_EVENT));
+    }
   } catch {
     // ignore storage errors
   }
