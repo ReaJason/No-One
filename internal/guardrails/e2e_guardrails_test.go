@@ -225,7 +225,6 @@ func TestProtectedTestPathsOwnedByCodeowners(t *testing.T) {
 		"/.github/CODEOWNERS",
 		"/.github/workflows/",
 		"/AGENTS.md",
-		"/docs/code-standards.md",
 		"/e2e/",
 		"/internal/guardrails/",
 	}

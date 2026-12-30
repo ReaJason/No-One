@@ -1,6 +1,7 @@
 package guardrails
 
 import (
+	"archive/zip"
 	"bufio"
 	"bytes"
 	"crypto/sha256"
@@ -22,7 +23,9 @@ import (
 
 	"noone/internal/assets"
 	"noone/internal/builder"
+	"noone/internal/builder/hooks"
 	"noone/internal/comm/traffic"
+	"noone/internal/dotnetgen"
 	"noone/internal/javaclass"
 	"noone/internal/scriptgen"
 	"noone/internal/update"
@@ -1607,5 +1610,366 @@ func TestClassicASPES3SyntaxCompatibility(t *testing.T) {
 	}
 	if err := checkClassicASPES3Source("generated asp/standalone", generated.Content, false); err != nil {
 		t.Error(err)
+	}
+}
+
+func stripCSharpCommentsAndStrings(src string) string {
+	var b strings.Builder
+	b.Grow(len(src))
+	for i := 0; i < len(src); {
+		c := src[i]
+		if c == '/' && i+1 < len(src) && src[i+1] == '/' {
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '*' {
+			i += 2
+			for i+1 < len(src) && (src[i] != '*' || src[i+1] != '/') {
+				if src[i] == '\n' {
+					b.WriteByte('\n')
+				}
+				i++
+			}
+			if i+1 < len(src) {
+				i += 2
+			}
+			continue
+		}
+		if (c == '@' || c == '$') && i+1 < len(src) && src[i+1] == '"' {
+			isVerbatim := c == '@'
+			b.WriteString(`""`)
+			i += 2
+			for i < len(src) {
+				if isVerbatim {
+					if src[i] == '"' {
+						if i+1 < len(src) && src[i+1] == '"' {
+							i += 2
+							continue
+						}
+						i++
+						break
+					}
+				} else {
+					if src[i] == '\\' && i+1 < len(src) {
+						i += 2
+						continue
+					}
+					if src[i] == '"' {
+						i++
+						break
+					}
+				}
+				if src[i] == '\n' {
+					b.WriteByte('\n')
+				}
+				i++
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote := c
+			b.WriteString(`""`)
+			i++
+			for i < len(src) {
+				if src[i] == '\\' && i+1 < len(src) {
+					i += 2
+					continue
+				}
+				if src[i] == quote {
+					i++
+					break
+				}
+				if src[i] == '\n' {
+					b.WriteByte('\n')
+				}
+				i++
+			}
+			continue
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String()
+}
+
+func checkDotNetConnectorSource(path, src string) error {
+	clean := stripCSharpCommentsAndStrings(src)
+	checks := []struct {
+		pattern *regexp.Regexp
+		reason  string
+	}{
+		{regexp.MustCompile(`=>`), "C# lambda expression (=>)"},
+		{regexp.MustCompile(`\bdelegate\s*\(`), "anonymous delegate closure"},
+		{regexp.MustCompile(`\byield\s+(?:return|break)\b`), "yield iterator state machine"},
+		{regexp.MustCompile(`\bnew\s*\{`), "anonymous type allocation"},
+	}
+	for _, chk := range checks {
+		if loc := chk.pattern.FindString(clean); loc != "" {
+			return fmt.Errorf("%s contains %s (%q); avoid compiler-generated classes to keep NoOneConnector.dll within 43 KiB budget", path, chk.reason, strings.TrimSpace(loc))
+		}
+	}
+	return nil
+}
+
+func TestDotNetConnectorSizeBudgetConstructsGuardrail(t *testing.T) {
+	root := repoRoot(t)
+	rel := "connectors/dotnet/NoOneConnector.cs"
+	raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatalf("read %s: %v", rel, err)
+	}
+	if err := checkDotNetConnectorSource(rel, string(raw)); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestJavaInspectorZeroStaticUnsafeAndZeroClinitGuardrail(t *testing.T) {
+	root := repoRoot(t)
+	inspDir := filepath.Join(root, "plugins", "java_inspector", "java")
+	entries, err := os.ReadDir(inspDir)
+	if err != nil {
+		t.Fatalf("read %s: %v", inspDir, err)
+	}
+	reForName := regexp.MustCompile(`Class\.forName\s*\(([^)]*)\)`)
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".java") {
+			continue
+		}
+		rel := filepath.ToSlash(filepath.Join("plugins", "java_inspector", "java", entry.Name()))
+		raw, readErr := os.ReadFile(filepath.Join(inspDir, entry.Name()))
+		if readErr != nil {
+			t.Fatalf("read %s: %v", rel, readErr)
+		}
+		clean := stripJavaCommentsAndStrings(string(raw))
+		for _, forbidden := range []string{"sun.misc.Unsafe", "jdk.internal.misc.Unsafe", "--add-opens"} {
+			if strings.Contains(clean, forbidden) {
+				t.Errorf("%s statically references %q outside string literals", rel, forbidden)
+			}
+		}
+		if entry.Name() == "JavaInspectorClassesPlugin.java" ||
+			entry.Name() == "JavaInspectorObjectsPlugin.java" ||
+			entry.Name() == "JavaInspectorClassloadersPlugin.java" {
+			for _, m := range reForName.FindAllStringSubmatch(clean, -1) {
+				args := strings.Split(m[1], ",")
+				if len(args) != 3 || strings.TrimSpace(args[1]) != "false" {
+					t.Errorf("%s calls Class.forName(%s); must pass initialize=false to avoid triggering <clinit>", rel, strings.TrimSpace(m[1]))
+				}
+			}
+		}
+	}
+}
+
+func TestSlimJNAAssetsPlatformCompletenessAndPurity(t *testing.T) {
+	root := repoRoot(t)
+	sourcesRaw, err := os.ReadFile(filepath.Join(root, "internal", "assets", "dist", "sources.sha256"))
+	if err != nil {
+		t.Fatalf("read sources.sha256: %v", err)
+	}
+	recorded := make(map[string]string)
+	for line := range strings.SplitSeq(strings.TrimSpace(string(sourcesRaw)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 {
+			recorded[fields[1]] = strings.ToLower(fields[0])
+		}
+	}
+
+	platforms := []struct {
+		osName string
+		osArch string
+		wantID string
+	}{
+		{"Linux", "amd64", "linux-x86-64"},
+		{"Linux", "aarch64", "linux-aarch64"},
+		{"Linux", "x86", "linux-x86"},
+		{"Mac OS X", "aarch64", "darwin-aarch64"},
+		{"Mac OS X", "x86_64", "darwin-x86-64"},
+		{"Windows 11", "amd64", "win32-x86-64"},
+		{"Windows 11", "x86", "win32-x86"},
+		{"Windows 11", "aarch64", "win32-aarch64"},
+	}
+
+	for _, tc := range platforms {
+		t.Run(tc.wantID, func(t *testing.T) {
+			jarBytes, platID, shaHex, resolveErr := assets.ResolveSlimJNAJar(tc.osName, tc.osArch)
+			if resolveErr != nil {
+				t.Fatalf("ResolveSlimJNAJar(%s, %s): %v", tc.osName, tc.osArch, resolveErr)
+			}
+			if platID != tc.wantID {
+				t.Fatalf("platformID = %q, want %q", platID, tc.wantID)
+			}
+			relPath := "internal/assets/dist/codeexec/jna/jna-" + tc.wantID + ".jar"
+			if !strings.EqualFold(recorded[relPath], shaHex) {
+				t.Errorf("%s sha256 in sources.sha256 = %q, actual = %q", relPath, recorded[relPath], shaHex)
+			}
+			zr, zipErr := zip.NewReader(bytes.NewReader(jarBytes), int64(len(jarBytes)))
+			if zipErr != nil {
+				t.Fatalf("open slim JNA zip %s: %v", relPath, zipErr)
+			}
+			hasNativeClass := false
+			hasDispatch := false
+			for _, f := range zr.File {
+				if f.Name == "com/sun/jna/Native.class" {
+					hasNativeClass = true
+				}
+				if strings.Contains(strings.ToLower(f.Name), "jnidispatch") {
+					hasDispatch = true
+				}
+				if strings.HasPrefix(f.Name, "com/sun/jna/platform/") {
+					t.Errorf("%s must exclude jna-platform entry %q", relPath, f.Name)
+				}
+			}
+			if !hasNativeClass {
+				t.Errorf("%s missing com/sun/jna/Native.class", relPath)
+			}
+			if !hasDispatch {
+				t.Errorf("%s missing jnidispatch native library", relPath)
+			}
+		})
+	}
+}
+
+func TestDotNetGenSingleArtifactAndZeroSubprocessGuardrail(t *testing.T) {
+	root := repoRoot(t)
+	fset := token.NewFileSet()
+	genDir := filepath.Join(root, "internal", "dotnetgen")
+	entries, err := os.ReadDir(genDir)
+	if err != nil {
+		t.Fatalf("read %s: %v", genDir, err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		f, parseErr := parser.ParseFile(fset, filepath.Join(genDir, entry.Name()), nil, parser.ImportsOnly)
+		if parseErr != nil {
+			t.Fatalf("parse internal/dotnetgen/%s: %v", entry.Name(), parseErr)
+		}
+		for _, imp := range f.Imports {
+			if strings.Trim(imp.Path.Value, `"`) == "os/exec" {
+				t.Errorf("internal/dotnetgen/%s imports os/exec; dotnetgen must render templates purely in Go without external compiler subprocesses", entry.Name())
+			}
+		}
+	}
+
+	catalog := dotnetgen.Catalog()
+	if len(catalog.Templates) == 0 {
+		t.Fatal("dotnetgen.Catalog() returned 0 templates")
+	}
+	profile := traffic.DefaultTrafficProfile()
+	for _, tmpl := range catalog.Templates {
+		for _, tv := range tmpl.TargetVersions {
+			for _, pk := range tmpl.Packers {
+				opts := &hooks.DotNetOptions{
+					Mode:          dotnetgen.ModeAdvanced,
+					Container:     tmpl.Container,
+					Component:     tmpl.Component,
+					TargetVersion: tv.Version,
+					Packer:        pk.ID,
+				}
+				switch tmpl.Component {
+				case dotnetgen.ComponentMVCRoute, dotnetgen.ComponentMVCController, dotnetgen.ComponentEndpoint:
+					opts.RoutePattern = "api/healthz"
+				default:
+					opts.URLPattern = "/healthz"
+				}
+				res, genErr := dotnetgen.Generate(dotnetgen.GenerateRequest{
+					PSKHex:         strings.Repeat("11", 32),
+					KeyTag:         "123456789abc",
+					SiteBaseIDHex:  strings.Repeat("22", 12),
+					TrafficProfile: profile,
+					Options:        opts,
+				})
+				if genErr != nil {
+					t.Errorf("dotnetgen.Generate(%s/%s/%s/%s): %v", tmpl.Container, tmpl.Component, tv.Version, pk.ID, genErr)
+					continue
+				}
+				if len(res.Artifacts) != 1 {
+					t.Errorf("dotnetgen.Generate(%s/%s/%s/%s) artifacts = %d, want 1", tmpl.Container, tmpl.Component, tv.Version, pk.ID, len(res.Artifacts))
+					continue
+				}
+				art := res.Artifacts[0]
+				if res.Filename != art.Filename || res.Content != art.Content || res.SHA256 != art.SHA256 {
+					t.Errorf("dotnetgen.Generate(%s/%s/%s/%s) top-level fields mismatch artifacts[0]", tmpl.Container, tmpl.Component, tv.Version, pk.ID)
+				}
+				if strings.TrimSpace(res.DeployGuide) == "" || strings.TrimSpace(res.RollbackGuide) == "" {
+					t.Errorf("dotnetgen.Generate(%s/%s/%s/%s) missing deploy_guide or rollback_guide", tmpl.Container, tmpl.Component, tv.Version, pk.ID)
+				}
+			}
+		}
+	}
+}
+
+func TestJustfileDesloppifyAndNoMockUnitTestsGuardrail(t *testing.T) {
+	root := repoRoot(t)
+	justRaw, err := os.ReadFile(filepath.Join(root, "justfile"))
+	if err != nil {
+		t.Fatalf("read justfile: %v", err)
+	}
+	initBody := extractJustfileRecipeBody(t, string(justRaw), "desloppify-init")
+	for _, excluded := range []string{
+		"build", "bin", "frontend/dist", "frontend/node_modules", "e2e/node_modules",
+		"internal/uiassets/dist", "internal/assets", "javagen-cli", "connectors", "plugins",
+		"lab", "packaging", "native", "No-Redaction",
+	} {
+		if !strings.Contains(initBody, excluded) {
+			t.Errorf("justfile desloppify-init missing required exclusion/directive token %q", excluded)
+		}
+	}
+
+	for _, manifest := range []struct {
+		rel       string
+		forbidden []string
+	}{
+		{"go.mod", []string{"github.com/golang/mock", "go.uber.org/mock", "github.com/stretchr/testify/mock", "github.com/DATA-DOG/go-sqlmock"}},
+		{"frontend/package.json", []string{`"msw"`, `"nock"`, `"sinon"`, `"jest-mock"`}},
+		{"e2e/package.json", []string{`"msw"`, `"nock"`, `"sinon"`, `"jest-mock"`}},
+	} {
+		raw, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(manifest.rel)))
+		if readErr != nil {
+			t.Fatalf("read %s: %v", manifest.rel, readErr)
+		}
+		text := string(raw)
+		for _, dep := range manifest.forbidden {
+			if strings.Contains(text, dep) {
+				t.Errorf("%s introduces forbidden mock framework %s", manifest.rel, dep)
+			}
+		}
+	}
+
+	reForbiddenMockCall := regexp.MustCompile(`\b(?:vi\.mock|jest\.mock|mock\.module|mock\.method|mock\.fn)\s*\(`)
+	if err := filepath.WalkDir(filepath.Join(root, "frontend", "src"), func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		if !strings.HasSuffix(path, ".test.ts") && !strings.HasSuffix(path, ".test.tsx") {
+			return nil
+		}
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		if loc := reForbiddenMockCall.FindString(string(raw)); loc != "" {
+			rel, _ := filepath.Rel(root, path)
+			t.Errorf("%s calls forbidden mock helper %q (only deterministic t.mock.timers is permitted)", filepath.ToSlash(rel), loc)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk frontend/src tests: %v", err)
+	}
+}
+
+func TestFrontendViteChunkBudgetGuardrail(t *testing.T) {
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "frontend", "vite.config.ts"))
+	if err != nil {
+		t.Fatalf("read frontend/vite.config.ts: %v", err)
+	}
+	src := string(raw)
+	for _, want := range []string{"i18n-en", "i18n-zh", "generateBundle", "500 * 1024"} {
+		if !strings.Contains(src, want) {
+			t.Errorf("frontend/vite.config.ts missing required chunk split or 500 KiB budget token %q", want)
+		}
 	}
 }

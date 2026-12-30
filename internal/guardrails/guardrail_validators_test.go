@@ -315,4 +315,46 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
 			t.Fatalf("expected 2 duplicate aria-live violations, got %v", vs)
 		}
 	})
+
+	t.Run("frontend_mcp_desc_catalog_parity", func(t *testing.T) {
+		okDesc := "export const MCP_TOOL_DESC_KEYS: Readonly<Record<string, I18nKey>> = {\n  list_sites: 'mcp.tool.list_sites',\n};\n"
+		beTools := []mcpserver.ToolSpec{{Name: "list_sites", Category: "site_onboarding"}}
+		en := map[string]string{"mcp.tool.list_sites": "List sites"}
+		zh := map[string]string{"mcp.tool.list_sites": "列出站点"}
+		if vs := validateFrontendMCPDescCatalogParity(okDesc, beTools, en, zh); len(vs) > 0 {
+			t.Fatalf("unexpected desc catalog violations: %v", vs)
+		}
+		badDesc := "export const MCP_TOOL_DESC_KEYS: Readonly<Record<string, I18nKey>> = {\n  orphan_tool: 'mcp.tool.missing',\n};\n"
+		if vs := validateFrontendMCPDescCatalogParity(badDesc, beTools, en, zh); len(vs) < 2 {
+			t.Fatalf("expected missing & orphan tool violations, got %v", vs)
+		}
+	})
+}
+
+func TestDotNetConnectorSourceValidatorPositiveAndNegative(t *testing.T) {
+	okSrc := `// x => x + 1; yield return 1; new { a = 1 }; delegate() {}
+public sealed class NoOneConnector {
+    private const string S = "a => b; new { x = 1 }";
+    private const string V = @"yield return 0; delegate() {}";
+    public int Add(int a, int b) { return a + b; }
+}`
+	if err := checkDotNetConnectorSource("ok.cs", okSrc); err != nil {
+		t.Fatalf("unexpected violation on valid C# 3.0 source: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		src  string
+	}{
+		{"lambda", `class C { void F() { Action a = () => {}; } }`},
+		{"anon_delegate", `class C { void F() { Action a = delegate() {}; } }`},
+		{"yield_return", `class C { IEnumerable F() { yield return 1; } }`},
+		{"yield_break", `class C { IEnumerable F() { yield break; } }`},
+		{"anon_type", `class C { object F() { return new { Id = 1 }; } }`},
+	} {
+		t.Run("fail_"+tc.name, func(t *testing.T) {
+			if err := checkDotNetConnectorSource(tc.name+".cs", tc.src); err == nil {
+				t.Fatalf("expected violation for %s, got nil", tc.src)
+			}
+		})
+	}
 }

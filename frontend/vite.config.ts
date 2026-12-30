@@ -1,12 +1,33 @@
 import path from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+
+const MAX_JS_CHUNK_BYTES = 500 * 1024;
+
+function enforceJsChunkBudget(maxBytes: number = MAX_JS_CHUNK_BYTES): Plugin {
+  return {
+    name: 'noone-js-chunk-budget',
+    generateBundle(_options, bundle) {
+      const oversized: string[] = [];
+      for (const item of Object.values(bundle)) {
+        if (item.type !== 'chunk' || !item.fileName.endsWith('.js')) continue;
+        const size = Buffer.byteLength(item.code, 'utf8');
+        if (size > maxBytes) {
+          oversized.push(`${item.fileName} (${size} bytes > ${maxBytes} bytes)`);
+        }
+      }
+      if (oversized.length > 0) {
+        throw new Error(`JS chunk budget exceeded: ${oversized.join(', ')}`);
+      }
+    },
+  };
+}
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), 'NOONE_');
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), enforceJsChunkBudget()],
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, './src'),

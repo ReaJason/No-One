@@ -1,6 +1,7 @@
 package guardrails
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -1393,4 +1394,95 @@ func extractStepScalarField(stepLines []string, key string) string {
 		}
 	}
 	return ""
+}
+
+func TestReleaseStagedConcurrencySigningAndChannelRefreshGuardrail(t *testing.T) {
+	root := repoRoot(t)
+
+	mygoRaw, err := os.ReadFile(filepath.Join(root, "mygo.json"))
+	if err != nil {
+		t.Fatalf("read mygo.json: %v", err)
+	}
+	var mygoCfg struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(mygoRaw, &mygoCfg); err != nil {
+		t.Fatalf("unmarshal mygo.json: %v", err)
+	}
+	reCalVer := regexp.MustCompile(`^20[2-9][0-9]\.(?:[1-9]|1[0-2])\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta|rc)\.(?:0|[1-9][0-9]*))?$`)
+	if !reCalVer.MatchString(mygoCfg.Version) {
+		t.Errorf("mygo.json version %q does not match bare CalVer YYYY.MM.MICRO[-pre.N]", mygoCfg.Version)
+	}
+
+	releaseRaw, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatalf("read release.yml: %v", err)
+	}
+	releaseContent := string(releaseRaw)
+	beforeJobs, _, ok := strings.Cut(releaseContent, "\njobs:")
+	if !ok {
+		t.Fatal("release.yml missing top-level jobs section")
+	}
+	for _, want := range []string{
+		"concurrency:",
+		"group: release-",
+		"cancel-in-progress: false",
+		"permissions:\n  contents: read",
+	} {
+		if !strings.Contains(beforeJobs, want) {
+			t.Errorf("release.yml top-level header missing %q", want)
+		}
+	}
+
+	prepareBlock := strings.Join(extractYAMLJobLines(releaseContent, "prepare"), "\n")
+	if !strings.Contains(prepareBlock, "update-validate-key") {
+		t.Errorf("release.yml prepare job must validate NOONE_UPDATE_SIGNING_KEY via update-validate-key")
+	}
+
+	publishBlock := strings.Join(extractYAMLJobLines(releaseContent, "publish"), "\n")
+	for _, want := range []string{
+		"group: release-publish",
+		"cancel-in-progress: false",
+		"update-sign",
+		"update-verify",
+		"dist/SHA256SUMS.txt.sig",
+		"--draft",
+		"--draft=false",
+	} {
+		if !strings.Contains(publishBlock, want) {
+			t.Errorf("release.yml publish job missing required release safety snippet %q", want)
+		}
+	}
+
+	updateChannelsBlock := strings.Join(extractYAMLJobLines(releaseContent, "update-channels"), "\n")
+	if !strings.Contains(updateChannelsBlock, "uses: ./.github/workflows/channels.yml") {
+		t.Errorf("release.yml update-channels job must reuse ./.github/workflows/channels.yml")
+	}
+
+	channelsRaw, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "channels.yml"))
+	if err != nil {
+		t.Fatalf("read channels.yml: %v", err)
+	}
+	channelsBlock := strings.Join(extractYAMLJobLines(string(channelsRaw), "channels"), "\n")
+	for _, want := range []string{"group: update-channels", "cancel-in-progress: false"} {
+		if !strings.Contains(channelsBlock, want) {
+			t.Errorf("channels.yml channels job missing %q", want)
+		}
+	}
+
+	updateScriptRaw, err := os.ReadFile(filepath.Join(root, "scripts", "update-channels.sh"))
+	if err != nil {
+		t.Fatalf("read scripts/update-channels.sh: %v", err)
+	}
+	updateScript := string(updateScriptRaw)
+	if !strings.Contains(updateScript, "gh api --paginate --slurp") || !strings.Contains(updateScript, "channel-manifests") {
+		t.Errorf("scripts/update-channels.sh must fetch releases with gh api --paginate --slurp and run channel-manifests")
+	}
+	_, retryLoop, foundLoop := strings.Cut(updateScript, "for attempt in")
+	if !foundLoop {
+		t.Fatal("scripts/update-channels.sh missing push conflict retry loop")
+	}
+	if !strings.Contains(retryLoop, "generate_manifests") {
+		t.Errorf("scripts/update-channels.sh must invoke generate_manifests inside the retry loop to prevent stale overwrites")
+	}
 }

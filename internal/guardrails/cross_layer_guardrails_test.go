@@ -23,6 +23,10 @@ import (
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/sessiontest"
+	"noone/internal/dotnetcontainer"
+	"noone/internal/javacontainer"
+	"noone/internal/javaexec"
+	"noone/internal/javainspector"
 	"noone/internal/mcpserver"
 	"noone/internal/opsec"
 	"noone/internal/store"
@@ -491,6 +495,53 @@ func validateFrontendMCPParity(mcpViewSrc string, backendTools []mcpserver.ToolS
 	return violations
 }
 
+func validateFrontendMCPDescCatalogParity(descCatalogSrc string, backendTools []mcpserver.ToolSpec, en, zh map[string]string) []string {
+	_, rest, ok := strings.Cut(descCatalogSrc, "export const MCP_TOOL_DESC_KEYS")
+	if !ok {
+		return []string{"mcpToolCatalog.ts missing MCP_TOOL_DESC_KEYS declaration"}
+	}
+	_, body, ok := strings.Cut(rest, "= {")
+	if !ok {
+		return []string{"mcpToolCatalog.ts malformed MCP_TOOL_DESC_KEYS object"}
+	}
+	block, _, ok := strings.Cut(body, "};")
+	if !ok {
+		return []string{"mcpToolCatalog.ts unterminated MCP_TOOL_DESC_KEYS object"}
+	}
+	reEntry := regexp.MustCompile(`(?m)^\s*'?([a-z0-9_]+)'?\s*:\s*'([a-z0-9_.]+)'\s*,?\s*$`)
+	descKeys := make(map[string]string)
+	var violations []string
+	for _, m := range reEntry.FindAllStringSubmatch(block, -1) {
+		toolName, i18nKey := m[1], m[2]
+		if _, dup := descKeys[toolName]; dup {
+			violations = append(violations, fmt.Sprintf("mcpToolCatalog.ts duplicates MCP_TOOL_DESC_KEYS[%q]", toolName))
+		}
+		descKeys[toolName] = i18nKey
+	}
+	beSet := make(map[string]bool, len(backendTools))
+	for _, bt := range backendTools {
+		beSet[bt.Name] = true
+		key, ok := descKeys[bt.Name]
+		if !ok {
+			violations = append(violations, fmt.Sprintf("mcpToolCatalog.ts MCP_TOOL_DESC_KEYS missing backend tool %q", bt.Name))
+			continue
+		}
+		if _, ok := en[key]; !ok {
+			violations = append(violations, fmt.Sprintf("EN_MESSAGES missing MCP tool description key %q for %q", key, bt.Name))
+		}
+		if _, ok := zh[key]; !ok {
+			violations = append(violations, fmt.Sprintf("ZH_MESSAGES missing MCP tool description key %q for %q", key, bt.Name))
+		}
+	}
+	for toolName := range descKeys {
+		if !beSet[toolName] {
+			violations = append(violations, fmt.Sprintf("mcpToolCatalog.ts MCP_TOOL_DESC_KEYS has orphan tool %q not in mcpserver", toolName))
+		}
+	}
+	slices.Sort(violations)
+	return violations
+}
+
 func TestFrontendMCPCatalogAndScopesMatchBackend(t *testing.T) {
 	root := repoRoot(t)
 	raw, err := os.ReadFile(filepath.Join(root, "frontend", "src", "components", "MCPView.tsx"))
@@ -500,6 +551,15 @@ func TestFrontendMCPCatalogAndScopesMatchBackend(t *testing.T) {
 	mcpSrv := mcpserver.New(nil)
 	violations := validateFrontendMCPParity(string(raw), mcpSrv.Tools(), app.AllMCPPluginScopes(), app.IsHighRiskMCPScope)
 	for _, v := range violations {
+		t.Error(v)
+	}
+
+	descRaw, err := os.ReadFile(filepath.Join(root, "frontend", "src", "components", "mcp", "mcpToolCatalog.ts"))
+	if err != nil {
+		t.Fatalf("read mcpToolCatalog.ts: %v", err)
+	}
+	en, zh := loadI18nCatalogs(t, root)
+	for _, v := range validateFrontendMCPDescCatalogParity(string(descRaw), mcpSrv.Tools(), en, zh) {
 		t.Error(v)
 	}
 }
@@ -993,5 +1053,323 @@ func TestFrontendEmptyStateNoDuplicateLiveRegions(t *testing.T) {
 	}
 	for _, v := range validateFrontendEmptyStateLiveRegions(files) {
 		t.Error(v)
+	}
+}
+
+func TestInternalPluginFamiliesIsolatedAcrossAppAPI(t *testing.T) {
+	ctx := context.Background()
+	svc, err := app.Open(app.Options{WorkspaceDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("app.Open: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	internalIDSet := map[string]bool{
+		assets.PluginIDPrivCore:                   true,
+		dotnetcontainer.PluginID:                  true,
+		dotnetcontainer.InternalProbePluginID:     true,
+		dotnetcontainer.InternalAspNetFrameworkID: true,
+		dotnetcontainer.InternalMVCID:             true,
+		dotnetcontainer.InternalAspNetCoreID:      true,
+		assets.PluginIDJavaCodeExecHost:           true,
+		assets.PluginIDJavaCodeExecSnippetRunner:  true,
+		assets.PluginIDJavaCodeExecJarHost:        true,
+		assets.PluginIDJavaCodeExecJnaAdapter:     true,
+		assets.PluginIDJavaCodeExecFfmAdapter:     true,
+		assets.PluginIDJavaCodeExecInstrument:     true,
+		assets.PluginIDJavaCodeExecSecrets:        true,
+		assets.PluginIDNativeLoaderHelper:         true,
+		"java.inspector.threads":                  true,
+		"java.inspector.objects":                  true,
+		"java.inspector.classes":                  true,
+		"java.inspector.classloaders":             true,
+		assets.PluginIDDotNetNativeLoader:         true,
+		assets.PluginIDDotNetNativeHelper:         true,
+	}
+	for _, spec := range assets.AllPluginVariants() {
+		if javacontainer.IsInternalPluginID(spec.PluginID) ||
+			dotnetcontainer.IsInternalPluginID(spec.PluginID) ||
+			javaexec.IsInternalPluginID(spec.PluginID) ||
+			javainspector.IsInternalPluginID(spec.PluginID) {
+			internalIDSet[spec.PluginID] = true
+		}
+	}
+	allInternalIDs := sortedMapKeys(internalIDSet)
+
+	// Top-level cascade unload aliases are intentionally allowed on UnloadSitePlugin.
+	cascadeUnloadAllowed := map[string]bool{
+		assets.PluginIDDotNetNativeLoader: true,
+	}
+
+	for _, runtimeName := range []string{"java", "dotnet"} {
+		t.Run(runtimeName, func(t *testing.T) {
+			site, createErr := svc.CreateSite(ctx, app.CreateSiteInput{Name: "InternalIso-" + runtimeName, Runtime: runtimeName})
+			if createErr != nil {
+				t.Fatalf("CreateSite: %v", createErr)
+			}
+			psk := make([]byte, 32)
+			if _, scanErr := fmt.Sscanf(site.PSKHex, "%x", &psk); scanErr != nil {
+				t.Fatalf("decode PSKHex: %v", scanErr)
+			}
+			remoteLoadOrExecHits := 0
+			mockPlugins := make([]any, 0, len(allInternalIDs)+1)
+			var totalMockBytes int64
+			for _, id := range allInternalIDs {
+				if id == dotnetcontainer.PluginID {
+					continue
+				}
+				mockPlugins = append(mockPlugins, map[string]any{"plugin_id": id, "plugin_ver": "1.0.0", "size_bytes": int64(1024)})
+				totalMockBytes += 1024
+			}
+			mockPlugins = append(mockPlugins, map[string]any{"plugin_id": "custom.visible", "plugin_ver": "1.0.0", "size_bytes": int64(512)})
+			totalMockBytes += 512
+
+			srv, _ := sessiontest.NewServer(t, psk, func(_ context.Context, req map[string]any) map[string]any {
+				switch req["op"] {
+				case "plugin_list":
+					return map[string]any{
+						"status":          "ok",
+						"cache_mode":      "collectible_loader",
+						"cache_count":     len(mockPlugins),
+						"cache_cap":       16,
+						"cache_bytes":     totalMockBytes,
+						"cache_max_bytes": int64(2097152),
+						"plugins":         mockPlugins,
+					}
+				case "plugin_load", "plugin_exec":
+					remoteLoadOrExecHits++
+					return map[string]any{"status": "ok"}
+				default:
+					return map[string]any{"status": "error", "error_code": "unexpected_op"}
+				}
+			})
+			if _, updErr := svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &srv.URL}); updErr != nil {
+				t.Fatalf("UpdateSite: %v", updErr)
+			}
+
+			listed, listErr := svc.ListSitePlugins(ctx, app.AdminActor(), site.ID)
+			if listErr != nil {
+				t.Fatalf("ListSitePlugins: %v", listErr)
+			}
+			if len(listed.Plugins) != 1 || listed.Plugins[0].PluginID != "custom.visible" {
+				t.Errorf("ListSitePlugins leaked internal cached plugins: got %+v, want only custom.visible", listed.Plugins)
+			}
+			if listed.CacheCount != 1 || listed.CacheBytes != 512 {
+				t.Errorf("ListSitePlugins cache accounting = (count=%d, bytes=%d), want (1, 512)", listed.CacheCount, listed.CacheBytes)
+			}
+			for _, b := range listed.Builtins {
+				if b.PluginID != dotnetcontainer.PluginID && internalIDSet[b.PluginID] {
+					t.Errorf("ListSitePlugins.Builtins exposed internal plugin %q", b.PluginID)
+				}
+			}
+
+			for _, id := range allInternalIDs {
+				if _, loadErr := svc.LoadSitePlugin(ctx, app.AdminActor(), site.ID, app.LoadSitePluginInput{BuiltinID: id}); loadErr == nil {
+					t.Errorf("LoadSitePlugin(BuiltinID=%q) succeeded, want rejection", id)
+				}
+				if _, loadErr := svc.LoadSitePlugin(ctx, app.AdminActor(), site.ID, app.LoadSitePluginInput{PluginID: id}); loadErr == nil {
+					t.Errorf("LoadSitePlugin(PluginID=%q) succeeded, want rejection", id)
+				}
+				if _, execErr := svc.ExecSitePlugin(ctx, app.AdminActor(), site.ID, app.ExecSitePluginInput{PluginID: id}); execErr == nil {
+					t.Errorf("ExecSitePlugin(PluginID=%q) succeeded, want rejection", id)
+				}
+				if !cascadeUnloadAllowed[id] {
+					if _, unloadErr := svc.UnloadSitePlugin(ctx, app.AdminActor(), site.ID, id); unloadErr == nil {
+						t.Errorf("UnloadSitePlugin(%q) succeeded, want rejection", id)
+					}
+				}
+			}
+			if remoteLoadOrExecHits != 0 {
+				t.Errorf("rejected internal plugin calls sent %d remote plugin_load/plugin_exec requests, want 0", remoteLoadOrExecHits)
+			}
+		})
+	}
+}
+
+func parseTSStringList(src, marker, closeDelim string) (map[string]bool, error) {
+	_, rest, ok := strings.Cut(src, marker)
+	if !ok {
+		return nil, fmt.Errorf("missing marker %q", marker)
+	}
+	block, _, ok := strings.Cut(rest, closeDelim)
+	if !ok {
+		return nil, fmt.Errorf("unterminated block after %q", marker)
+	}
+	out := make(map[string]bool)
+	for _, m := range regexp.MustCompile(`'([a-z0-9_.]+)'`).FindAllStringSubmatch(block, -1) {
+		out[m[1]] = true
+	}
+	return out, nil
+}
+
+func TestFrontendPluginCatalogAndArgsSchemaParity(t *testing.T) {
+	ctx := context.Background()
+	root := repoRoot(t)
+	en, zh := loadI18nCatalogs(t, root)
+
+	svc, err := app.Open(app.Options{WorkspaceDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("app.Open: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	site, err := svc.CreateSite(ctx, app.CreateSiteInput{Name: "CatalogParity", Runtime: "java"})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	psk := make([]byte, 32)
+	if _, err := fmt.Sscanf(site.PSKHex, "%x", &psk); err != nil {
+		t.Fatalf("decode PSKHex: %v", err)
+	}
+	srv, _ := sessiontest.NewServer(t, psk, func(_ context.Context, req map[string]any) map[string]any {
+		if req["op"] == "plugin_list" {
+			return map[string]any{"status": "ok", "cache_mode": "collectible_loader", "plugins": []any{}}
+		}
+		return map[string]any{"status": "error", "error_code": "unexpected_op"}
+	})
+	if _, err := svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &srv.URL}); err != nil {
+		t.Fatalf("UpdateSite: %v", err)
+	}
+	listed, err := svc.ListSitePlugins(ctx, app.AdminActor(), site.ID)
+	if err != nil {
+		t.Fatalf("ListSitePlugins: %v", err)
+	}
+
+	validTypes := map[string]bool{
+		app.PluginArgTypeString:   true,
+		app.PluginArgTypeTextarea: true,
+		app.PluginArgTypeSelect:   true,
+		app.PluginArgTypeNumber:   true,
+		app.PluginArgTypeBoolean:  true,
+	}
+	checkI18nKey := func(contextLabel, key string) {
+		if _, ok := en[key]; !ok {
+			t.Errorf("%s references missing EN_MESSAGES key %q", contextLabel, key)
+		}
+		if _, ok := zh[key]; !ok {
+			t.Errorf("%s references missing ZH_MESSAGES key %q", contextLabel, key)
+		}
+	}
+
+	schemaPluginCount := 0
+	for _, b := range listed.Builtins {
+		if len(b.ArgsSchema) == 0 {
+			continue
+		}
+		schemaPluginCount++
+		fieldKeys := make(map[string]bool, len(b.ArgsSchema))
+		for _, f := range b.ArgsSchema {
+			if strings.TrimSpace(f.Key) == "" {
+				t.Errorf("plugin %q args_schema contains empty field key", b.PluginID)
+				continue
+			}
+			if fieldKeys[f.Key] {
+				t.Errorf("plugin %q args_schema duplicates field key %q", b.PluginID, f.Key)
+			}
+			fieldKeys[f.Key] = true
+			if !validTypes[f.Type] {
+				t.Errorf("plugin %q field %q has invalid type %q", b.PluginID, f.Key, f.Type)
+			}
+			checkI18nKey(fmt.Sprintf("%s.%s.label", b.PluginID, f.Key), f.Label)
+			if f.Description != "" {
+				checkI18nKey(fmt.Sprintf("%s.%s.description", b.PluginID, f.Key), f.Description)
+			}
+			if strings.HasPrefix(f.Placeholder, "plugins.") {
+				checkI18nKey(fmt.Sprintf("%s.%s.placeholder", b.PluginID, f.Key), f.Placeholder)
+			}
+			for _, opt := range f.Options {
+				if opt.Label != "" {
+					checkI18nKey(fmt.Sprintf("%s.%s.option[%s]", b.PluginID, f.Key, opt.Value), opt.Label)
+				}
+			}
+			if f.Minimum != nil && f.Maximum != nil && *f.Minimum > *f.Maximum {
+				t.Errorf("plugin %q field %q minimum %v > maximum %v", b.PluginID, f.Key, *f.Minimum, *f.Maximum)
+			}
+		}
+		for _, f := range b.ArgsSchema {
+			for _, cond := range f.VisibleWhen {
+				if !fieldKeys[cond.Key] {
+					t.Errorf("plugin %q field %q visible_when references undeclared key %q", b.PluginID, f.Key, cond.Key)
+				}
+			}
+		}
+	}
+	if schemaPluginCount < 6 {
+		t.Errorf("expected at least 6 schema-driven builtin plugins, got %d", schemaPluginCount)
+	}
+
+	catalogRaw, err := os.ReadFile(filepath.Join(root, "frontend", "src", "components", "plugins", "pluginCatalog.ts"))
+	if err != nil {
+		t.Fatalf("read pluginCatalog.ts: %v", err)
+	}
+	catalogSrc := string(catalogRaw)
+
+	sidebarIDs, err := parseTSStringList(catalogSrc, "export const BUILTIN_SIDEBAR_PLUGIN_IDS = new Set<string>([", "]);")
+	if err != nil {
+		t.Fatalf("parse BUILTIN_SIDEBAR_PLUGIN_IDS: %v", err)
+	}
+	extensionIDs, err := parseTSStringList(catalogSrc, "export const EXTENSION_PLUGIN_IDS = [", "] as const;")
+	if err != nil {
+		t.Fatalf("parse EXTENSION_PLUGIN_IDS: %v", err)
+	}
+
+	_, restOwners, ok := strings.Cut(catalogSrc, "export const WORKBENCH_PLUGIN_OWNERS = {")
+	if !ok {
+		t.Fatal("missing WORKBENCH_PLUGIN_OWNERS in pluginCatalog.ts")
+	}
+	ownersBlock, _, ok := strings.Cut(restOwners, "} as const;")
+	if !ok {
+		t.Fatal("unterminated WORKBENCH_PLUGIN_OWNERS in pluginCatalog.ts")
+	}
+	workbenchOwned := make(map[string]bool)
+	for _, m := range regexp.MustCompile(`(?m)^\s*'([a-z0-9_.]+)'\s*:\s*'([a-z0-9_]+)'`).FindAllStringSubmatch(ownersBlock, -1) {
+		workbenchOwned[m[1]] = true
+	}
+
+	for id := range sidebarIDs {
+		if workbenchOwned[id] || extensionIDs[id] {
+			t.Errorf("pluginCatalog.ts duplicates %q across sidebar/workbench/extension sets", id)
+		}
+	}
+	for id := range workbenchOwned {
+		if extensionIDs[id] {
+			t.Errorf("pluginCatalog.ts duplicates %q across workbench and extension sets", id)
+		}
+	}
+
+	for _, b := range listed.Builtins {
+		if b.Category == app.PluginCategoryExtension {
+			if !workbenchOwned[b.PluginID] && !extensionIDs[b.PluginID] {
+				t.Errorf("extension builtin %q missing from WORKBENCH_PLUGIN_OWNERS or EXTENSION_PLUGIN_IDS in pluginCatalog.ts", b.PluginID)
+			}
+			continue
+		}
+		if b.PluginID == dotnetcontainer.PluginID {
+			continue
+		}
+		if !sidebarIDs[b.PluginID] && !workbenchOwned[b.PluginID] {
+			t.Errorf("builtin plugin %q missing from BUILTIN_SIDEBAR_PLUGIN_IDS or WORKBENCH_PLUGIN_OWNERS in pluginCatalog.ts", b.PluginID)
+		}
+	}
+
+	for _, blockSpec := range []struct {
+		name   string
+		marker string
+		end    string
+	}{
+		{"EXTENSION_PLUGIN_META", "export const EXTENSION_PLUGIN_META", "};"},
+		{"BUILTIN_SCRIPTED_PLUGIN_I18N", "export const BUILTIN_SCRIPTED_PLUGIN_I18N", "};"},
+	} {
+		_, rest, found := strings.Cut(catalogSrc, blockSpec.marker)
+		if !found {
+			t.Fatalf("pluginCatalog.ts missing %s", blockSpec.name)
+		}
+		blk, _, found := strings.Cut(rest, blockSpec.end)
+		if !found {
+			t.Fatalf("pluginCatalog.ts unterminated %s", blockSpec.name)
+		}
+		for _, m := range regexp.MustCompile(`(?:titleKey|descKey|nameKey):\s*'([a-z0-9_.]+)'`).FindAllStringSubmatch(blk, -1) {
+			checkI18nKey(blockSpec.name, m[1])
+		}
 	}
 }
