@@ -41,6 +41,8 @@ from common import (
 
 BRAIN_DIR = Path.home() / ".gemini" / "antigravity-cli" / "brain"
 
+RE_SUBAGENT_CONV_ID = re.compile(r'\\?"conversationId\\?"\s*:\s*\\?"([0-9a-fA-F-]{8,})\\?"')
+
 
 def default_leak_patterns() -> list[str]:
     configured = os.environ.get("NOONE_ABLATION_LEAK_PATTERNS", "").strip()
@@ -48,6 +50,7 @@ def default_leak_patterns() -> list[str]:
         return [item.strip() for item in configured.split(os.pathsep) if item.strip()]
     return [
         str(REPO_ROOT),
+        ".claude/worktrees",
         ".worktrees/agent-docs-audit",
     ]
 
@@ -55,12 +58,17 @@ def default_leak_patterns() -> list[str]:
 LEAK_PATTERNS = default_leak_patterns()
 
 
-def build_condition_archives(base_commit: str, out_dir: Path) -> dict[str, Path]:
+def build_condition_archives(
+    base_commit: str,
+    out_dir: Path,
+    *,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     archives: dict[str, Path] = {}
     base_tar = out_dir / "archive-A.tar"
     run_command(
-        ["git", "-C", str(REPO_ROOT), "archive", "--format=tar", "-o", str(base_tar), base_commit],
+        ["git", "-C", str(repo_root), "archive", "--format=tar", "-o", str(base_tar), base_commit],
         check=True,
         timeout=GIT_DIFF_TIMEOUT_SECONDS,
     )
@@ -77,12 +85,19 @@ def build_condition_archives(base_commit: str, out_dir: Path) -> dict[str, Path]
 
         with tarfile.open(base_tar, "r") as src, tarfile.open(dst_tar, "w") as dst:
             for member in src.getmembers():
-                name = member.name.lstrip("./")
+                name = member.name.removeprefix("./")
                 if name in overlay_files:
                     continue
-                if cond in ("B", "C") and name == "docs/code-standards.md":
-                    continue
-                if cond == "C" and (name == "docs/subsystems" or name.startswith("docs/subsystems/")):
+                if cond in ("B", "C"):
+                    if name == ".agents" or name.startswith(".agents/"):
+                        continue
+                    if name == "docs/archive" or name.startswith("docs/archive/"):
+                        continue
+                    if name == "docs/code-standards.md":
+                        continue
+                    if name == "docs/subsystems" or name.startswith("docs/subsystems/"):
+                        continue
+                if cond == "C" and (name == "docs" or name.startswith("docs/")):
                     continue
                 if member.isfile():
                     extracted = src.extractfile(member)
@@ -155,6 +170,13 @@ def verify_baselines(archives: dict[str, Path]) -> dict[str, dict]:
             init_clean_repo(tar_path, d, install_e2e=False)
             dirs[cond] = d
 
+        allowed_diff_re = re.compile(
+            r"/(?:AGENTS\.md|README\.md|docs/code-standards\.md)(?:\s|$)"
+            r"|/docs(?:/(?:subsystems|archive))?\b"
+            r"|/\.agents\b"
+            r"|(?:docs|subsystems):\s+(?:code-standards\.md|subsystems|archive|[A-Za-z0-9._-]+\.md)$"
+            r"|:\s+(?:\.agents|docs)$"
+        )
         for other in ("B", "C"):
             diff_proc = run_command(
                 ["diff", "-rq", "--exclude=.git", "--exclude=node_modules", str(dirs["A"]), str(dirs[other])],
@@ -167,20 +189,30 @@ def verify_baselines(archives: dict[str, Path]) -> dict[str, dict]:
             for line in diff_proc.stdout.splitlines():
                 if not line.strip():
                     continue
-                if re.search(
-                    r"/(?:AGENTS\.md|README\.md|docs/code-standards\.md)(?:\s|$)|/docs/subsystems\b|docs:\s+(?:code-standards\.md|subsystems)$",
-                    line,
-                ):
+                if allowed_diff_re.search(line):
                     continue
                 non_md_diffs.append(line)
             if non_md_diffs:
                 raise RuntimeError(f"Non-markdown diff between A and {other}: {non_md_diffs}")
 
         for cond, d in sorted(dirs.items()):
-            md_bytes = {}
-            for p in [d / "AGENTS.md", d / "README.md", *sorted((d / "docs").rglob("*.md"))]:
+            md_bytes: dict[str, int] = {}
+            candidates = [d / "AGENTS.md", d / "README.md"]
+            if (d / "docs").is_dir():
+                candidates.extend(sorted((d / "docs").rglob("*.md")))
+            if (d / ".agents").is_dir():
+                candidates.extend(sorted((d / ".agents").rglob("*.md")))
+            for p in candidates:
                 if p.is_file():
                     md_bytes[p.relative_to(d).as_posix()] = p.stat().st_size
+            if cond in ("B", "C"):
+                if (d / ".agents").exists() or any(k.startswith(".agents/") for k in md_bytes):
+                    raise RuntimeError(f"Condition {cond} must not contain .agents/ skills: {sorted(md_bytes)}")
+                if (d / "docs" / "archive").exists() or any(k.startswith("docs/archive/") for k in md_bytes):
+                    raise RuntimeError(f"Condition {cond} must not contain docs/archive/: {sorted(md_bytes)}")
+            if cond == "C":
+                if (d / "docs").exists() or set(md_bytes.keys()) != {"AGENTS.md", "README.md"}:
+                    raise RuntimeError(f"Condition C must contain only AGENTS.md and README.md, got: {sorted(md_bytes)}")
             proc = run_command(
                 ["just", "check"],
                 cwd=d,
@@ -192,42 +224,84 @@ def verify_baselines(archives: dict[str, Path]) -> dict[str, dict]:
             if proc.returncode != 0:
                 raise RuntimeError(f"Baseline condition {cond} failed `just check`:\n{proc.stdout[-3000:]}")
             summary[cond] = {"just_check_exit": proc.returncode, "md_files": md_bytes}
-            print(f"[verify] Condition {cond} passed just check ({len(md_bytes)} md files)")
+            print(f"[verify] Condition {cond} passed just check ({len(md_bytes)} md/skill files, {sum(md_bytes.values())} B)")
         return summary
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)
 
 
+def _record_path_if_in_run(val: str, run_dir: Path, run_prefix: str, files_opened: set[str]) -> None:
+    if not isinstance(val, str) or not val.startswith("/"):
+        return
+    try:
+        resolved_val = str(Path(val).resolve())
+    except OSError:
+        return
+    if resolved_val.startswith(run_prefix + "/"):
+        rel = Path(resolved_val).relative_to(run_dir.resolve()).as_posix()
+        files_opened.add(rel)
+
+
+def _normalize_args(obj: object) -> object:
+    if isinstance(obj, str):
+        if len(obj) >= 2 and obj[0] == '"' and obj[-1] == '"':
+            try:
+                decoded = json.loads(obj)
+                if isinstance(decoded, str):
+                    return decoded
+            except json.JSONDecodeError:
+                pass
+        return obj
+    if isinstance(obj, list):
+        return [_normalize_args(item) for item in obj]
+    if isinstance(obj, dict):
+        return {k: _normalize_args(v) for k, v in obj.items()}
+    return obj
+
+
+def _extract_subagent_ids(raw_obj: object) -> list[str]:
+    if raw_obj is None:
+        return []
+    if isinstance(raw_obj, str):
+        return RE_SUBAGENT_CONV_ID.findall(raw_obj)
+    return RE_SUBAGENT_CONV_ID.findall(json.dumps(raw_obj, ensure_ascii=False))
+
+
 def _record_tool_call(
     tname: str,
     args_obj: object,
-    step_idx: int | None,
+    step_key: tuple[str, str] | None,
     *,
     run_dir: Path,
     run_prefix: str,
     all_tracked_docs: set[str],
-    tool_steps_seen: set[int],
+    tool_steps_seen: set[tuple[str, str]],
     files_opened: set[str],
     external_leaks: list[str],
     leak_patterns: list[str],
 ) -> bool:
-    if step_idx is not None:
-        if step_idx in tool_steps_seen:
+    if step_key is not None:
+        if step_key in tool_steps_seen:
             return False
-        tool_steps_seen.add(step_idx)
-    args_str = json.dumps(args_obj, ensure_ascii=False) if args_obj is not None else ""
+        tool_steps_seen.add(step_key)
+    norm_args = _normalize_args(args_obj)
+    args_str = json.dumps(norm_args, ensure_ascii=False) if norm_args is not None else ""
     for pat in leak_patterns:
         if pat and pat in args_str:
-            external_leaks.append(f"{tname}: {pat}")
-    if isinstance(args_obj, dict):
-        for key in ("Path", "AbsolutePath", "SearchPath", "path"):
-            val = args_obj.get(key)
-            if isinstance(val, str) and val.startswith("/"):
-                resolved_val = str(Path(val).resolve())
-                if resolved_val.startswith(run_prefix + "/"):
-                    rel = Path(resolved_val).relative_to(run_dir.resolve()).as_posix()
-                    files_opened.add(rel)
-        cmd = args_obj.get("CommandLine")
+            entry = f"{tname}: {pat}"
+            if entry not in external_leaks:
+                external_leaks.append(entry)
+    if isinstance(norm_args, dict):
+        for key in ("Path", "AbsolutePath", "SearchPath", "DirectoryPath", "path"):
+            val = norm_args.get(key)
+            if isinstance(val, str):
+                _record_path_if_in_run(val, run_dir, run_prefix, files_opened)
+        paths_val = norm_args.get("paths")
+        if isinstance(paths_val, list):
+            for item in paths_val:
+                if isinstance(item, str):
+                    _record_path_if_in_run(item, run_dir, run_prefix, files_opened)
+        cmd = norm_args.get("CommandLine")
         if isinstance(cmd, str):
             for doc in all_tracked_docs:
                 if doc in cmd:
@@ -235,20 +309,25 @@ def _record_tool_call(
     return True
 
 
-def _parse_transcript_fallback(
+def _parse_transcript_file(
     transcript_path: Path,
+    conv_scope: str,
     *,
+    count_tools: bool,
     run_dir: Path,
     run_prefix: str,
     all_tracked_docs: set[str],
-    tool_steps_seen: set[int],
+    tool_steps_seen: set[tuple[str, str]],
     files_opened: set[str],
     external_leaks: list[str],
     leak_patterns: list[str],
+    brain_dir: Path,
+    visited_convs: set[str],
 ) -> int:
     if not transcript_path.is_file():
         return 0
     tool_calls = 0
+    child_convs: set[str] = set()
     for line_no, raw in enumerate(
         transcript_path.read_text(encoding="utf-8", errors="replace").splitlines(),
         start=1,
@@ -260,12 +339,40 @@ def _parse_transcript_fallback(
         except json.JSONDecodeError as exc:
             warn_malformed_jsonl(transcript_path, line_no, exc)
             continue
-        if step.get("type") == "GENERIC" or step.get("tool"):
+        step_type = step.get("type") or ""
+        step_idx = step.get("step_index")
+        if step_idx is None:
+            step_idx = step.get("index")
+        if step_idx is None:
+            step_idx = line_no
+
+        tc_list = step.get("tool_calls")
+        if isinstance(tc_list, list):
+            for call_i, call in enumerate(tc_list):
+                if not isinstance(call, dict):
+                    continue
+                tname = call.get("name") or ""
+                if tname and _record_tool_call(
+                    tname,
+                    call.get("args"),
+                    (conv_scope, f"tc:{step_idx}:{call_i}"),
+                    run_dir=run_dir,
+                    run_prefix=run_prefix,
+                    all_tracked_docs=all_tracked_docs,
+                    tool_steps_seen=tool_steps_seen,
+                    files_opened=files_opened,
+                    external_leaks=external_leaks,
+                    leak_patterns=leak_patterns,
+                ):
+                    if count_tools:
+                        tool_calls += 1
+
+        if step.get("tool"):
             tname = step.get("tool") or ""
             if tname and _record_tool_call(
                 tname,
                 step.get("args"),
-                step.get("index"),
+                (conv_scope, f"legacy:{step_idx}"),
                 run_dir=run_dir,
                 run_prefix=run_prefix,
                 all_tracked_docs=all_tracked_docs,
@@ -274,7 +381,37 @@ def _parse_transcript_fallback(
                 external_leaks=external_leaks,
                 leak_patterns=leak_patterns,
             ):
-                tool_calls += 1
+                if count_tools:
+                    tool_calls += 1
+            if tname == "invoke_subagent":
+                for cid in _extract_subagent_ids(step.get("output")):
+                    if cid not in visited_convs:
+                        child_convs.add(cid)
+
+        if step_type == "GENERIC":
+            content = step.get("content")
+            if isinstance(content, str) and "conversationId" in content:
+                for cid in _extract_subagent_ids(content):
+                    if cid not in visited_convs:
+                        child_convs.add(cid)
+
+    for cid in sorted(child_convs):
+        visited_convs.add(cid)
+        child_path = brain_dir / cid / ".system_generated" / "logs" / "transcript.jsonl"
+        tool_calls += _parse_transcript_file(
+            child_path,
+            cid,
+            count_tools=True,
+            run_dir=run_dir,
+            run_prefix=run_prefix,
+            all_tracked_docs=all_tracked_docs,
+            tool_steps_seen=tool_steps_seen,
+            files_opened=files_opened,
+            external_leaks=external_leaks,
+            leak_patterns=leak_patterns,
+            brain_dir=brain_dir,
+            visited_convs=visited_convs,
+        )
     return tool_calls
 
 
@@ -284,7 +421,7 @@ def _parse_stream_events(
     run_dir: Path,
     run_prefix: str,
     all_tracked_docs: set[str],
-    tool_steps_seen: set[int],
+    tool_steps_seen: set[tuple[str, str]],
     files_opened: set[str],
     external_leaks: list[str],
     leak_patterns: list[str],
@@ -314,10 +451,12 @@ def _parse_stream_events(
             if su.get("step_type") == "tool" and su.get("state") == "DONE":
                 tinfo = su.get("tool_info") or {}
                 tname = su.get("tool_name") or tinfo.get("name") or ""
+                idx = su.get("step_index")
+                step_key = ("main", f"stream:{idx}") if idx is not None else None
                 if _record_tool_call(
                     tname,
                     tinfo.get("parameters"),
-                    su.get("step_index"),
+                    step_key,
                     run_dir=run_dir,
                     run_prefix=run_prefix,
                     all_tracked_docs=all_tracked_docs,
@@ -346,14 +485,14 @@ def parse_stream_and_transcript(
     brain_dir: Path | None = None,
     leak_patterns: list[str] | None = None,
 ) -> dict:
-    tool_steps_seen: set[int] = set()
+    tool_steps_seen: set[tuple[str, str]] = set()
     files_opened: set[str] = set()
     external_leaks: list[str] = []
     run_prefix = str(run_dir.resolve())
     all_tracked_docs = in_scope_docs | out_scope_docs
     active_leak_patterns = LEAK_PATTERNS if leak_patterns is None else leak_patterns
 
-    conv_id, status, duration_seconds, num_turns, usage, tool_calls = _parse_stream_events(
+    conv_id, status, duration_seconds, num_turns, usage, stream_tool_calls = _parse_stream_events(
         stream_path,
         run_dir=run_dir,
         run_prefix=run_prefix,
@@ -363,12 +502,16 @@ def parse_stream_and_transcript(
         external_leaks=external_leaks,
         leak_patterns=active_leak_patterns,
     )
+    tool_calls = stream_tool_calls
 
-    if tool_calls == 0 and conv_id:
+    if conv_id:
         active_brain_dir = BRAIN_DIR if brain_dir is None else brain_dir
         transcript_path = active_brain_dir / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
-        tool_calls += _parse_transcript_fallback(
+        visited: set[str] = {conv_id}
+        tool_calls += _parse_transcript_file(
             transcript_path,
+            "main",
+            count_tools=(stream_tool_calls == 0),
             run_dir=run_dir,
             run_prefix=run_prefix,
             all_tracked_docs=all_tracked_docs,
@@ -376,6 +519,8 @@ def parse_stream_and_transcript(
             files_opened=files_opened,
             external_leaks=external_leaks,
             leak_patterns=active_leak_patterns,
+            brain_dir=active_brain_dir,
+            visited_convs=visited,
         )
 
     return {
@@ -471,7 +616,8 @@ def run_single(run_spec: dict, protocol: dict, archive_path: Path, runs_root: Pa
     print(
         f"[run] {run_id} exit={exit_code} timeout={timed_out} wall={wall_s}s "
         f"turns={audit['num_turns']} tools={audit['tool_calls']} diff={meta['code_diff_bytes']}B "
-        f"leaks={len(audit['external_leaks'])}"
+        f"opened={audit['opened_in_scope']} leaks={len(audit['external_leaks'])}",
+        flush=True,
     )
     return meta
 
@@ -520,7 +666,7 @@ def main() -> int:
 
     all_meta: list[dict] = []
     for wave_idx, wave in enumerate(protocol["waves"], start=1):
-        print(f"[wave {wave_idx}/{len(protocol['waves'])}] launching {wave}")
+        print(f"[wave {wave_idx}/{len(protocol['waves'])}] launching {wave}", flush=True)
         specs = [
             {
                 "run_id": f"{task}_{cond}_r{rep}",
@@ -539,7 +685,7 @@ def main() -> int:
 
     total_leaks = sum(len(m["external_leaks"]) for m in all_meta)
     total_timeouts = sum(1 for m in all_meta if m["timed_out"])
-    print(f"[done] {len(all_meta)} runs completed | timeouts={total_timeouts} | external_leaks={total_leaks}")
+    print(f"[done] {len(all_meta)} runs completed | timeouts={total_timeouts} | external_leaks={total_leaks}", flush=True)
     return 0
 
 

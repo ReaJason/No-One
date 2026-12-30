@@ -113,7 +113,19 @@ def collect_git_diffs(work_dir: Path) -> tuple[str, str]:
     )
     base_sha = root_commit_sha(work_dir)
     code_diff = run_command(
-        ["git", "-C", str(work_dir), "diff", base_sha, "--", ".", ":!AGENTS.md", ":!README.md", ":!docs"],
+        [
+            "git",
+            "-C",
+            str(work_dir),
+            "diff",
+            base_sha,
+            "--",
+            ".",
+            ":!AGENTS.md",
+            ":!README.md",
+            ":!docs",
+            ":!.agents",
+        ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

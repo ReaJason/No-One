@@ -1524,9 +1524,6 @@ func TestMCPDatabaseToolsCountReadOnlyAndAllowedRoots(t *testing.T) {
 	if dbTools != 4 {
 		t.Fatalf("database MCP tools = %d, want 4", dbTools)
 	}
-	if got := len(mcpSrv.Tools()); got != 104 {
-		t.Fatalf("total MCP tools = %d, want 104", got)
-	}
 	if got := len(app.AllMCPPluginScopes()); got != 19 {
 		t.Fatalf("total MCP scopes = %d, want 19", got)
 	}

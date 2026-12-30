@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -327,6 +328,28 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
 		badDesc := "export const MCP_TOOL_DESC_KEYS: Readonly<Record<string, I18nKey>> = {\n  orphan_tool: 'mcp.tool.missing',\n};\n"
 		if vs := validateFrontendMCPDescCatalogParity(badDesc, beTools, en, zh); len(vs) < 2 {
 			t.Fatalf("expected missing & orphan tool violations, got %v", vs)
+		}
+	})
+
+	t.Run("frontend_mcp_category_canonicalization", func(t *testing.T) {
+		mcpViewStub := `const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
+  { name: 'list_sites', description: '', category: 'site_onboarding' },
+];
+const PLUGIN_SCOPES = [
+  { id: 'file:read', labelKey: 'mcp.scope_file_read', highRisk: false },
+];
+const HIGH_RISK_SCOPES = new Set([]);
+`
+		okTools := []mcpserver.ToolSpec{{Name: "list_sites", Category: "site_onboarding"}}
+		if vs := validateFrontendMCPParity(mcpViewStub, okTools, []string{"file:read"}, func(string) bool { return false }); len(vs) > 0 {
+			t.Fatalf("unexpected parity violations: %v", vs)
+		}
+		for _, badCat := range []string{"", " site_onboarding ", "plugin-manage", "Database"} {
+			badTools := []mcpserver.ToolSpec{{Name: "list_sites", Category: badCat}}
+			vs := validateFrontendMCPParity(mcpViewStub, badTools, []string{"file:read"}, func(string) bool { return false })
+			if !slices.ContainsFunc(vs, func(s string) bool { return strings.Contains(s, "non-canonical snake_case category") }) {
+				t.Fatalf("expected non-canonical category violation for %q, got %v", badCat, vs)
+			}
 		}
 	})
 }

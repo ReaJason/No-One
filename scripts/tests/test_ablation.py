@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -71,6 +72,8 @@ class TestAblation(unittest.TestCase):
         repo = self.base / "git-repo"
         repo.mkdir()
         (repo / "AGENTS.md").write_text("baseline agents\n", encoding="utf-8")
+        (repo / ".agents" / "skills" / "demo").mkdir(parents=True)
+        (repo / ".agents" / "skills" / "demo" / "SKILL.md").write_text("skill\n", encoding="utf-8")
         (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
         common.run_command(["git", "-C", str(repo), "init", "-q"], check=True, timeout=30)
         common.run_command(["git", "-C", str(repo), "add", "-A"], check=True, timeout=30)
@@ -96,6 +99,7 @@ class TestAblation(unittest.TestCase):
         self.assertEqual(len(sha), 40)
 
         (repo / "AGENTS.md").write_text("updated agents\n", encoding="utf-8")
+        (repo / ".agents" / "skills" / "demo" / "SKILL.md").write_text("updated skill\n", encoding="utf-8")
         (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
         (repo / "new_file.py").write_text("y = 3\n", encoding="utf-8")
 
@@ -103,7 +107,9 @@ class TestAblation(unittest.TestCase):
         self.assertIn("app.py", code_diff)
         self.assertIn("new_file.py", code_diff)
         self.assertNotIn("AGENTS.md", code_diff)
+        self.assertNotIn("SKILL.md", code_diff)
         self.assertIn("AGENTS.md", full_diff)
+        self.assertIn("SKILL.md", full_diff)
 
     def test_parse_stream_and_transcript_logs_malformed_jsonl_warnings(self):
         run_dir = self.base / "work"
@@ -206,6 +212,111 @@ class TestAblation(unittest.TestCase):
         self.assertEqual(audit["opened_in_scope"], ["docs/in.md"])
         self.assertIn("skipping malformed JSONL line 1", stderr_buf.getvalue())
 
+    def test_parse_transcript_recurses_into_subagent_logs(self):
+        run_dir = self.base / "work-sub"
+        (run_dir / "docs").mkdir(parents=True)
+        sub_doc = run_dir / "docs" / "sub-doc.md"
+        sub_doc.write_text("sub\n", encoding="utf-8")
+        cli_sub_doc = run_dir / "docs" / "cli-sub-doc.md"
+        cli_sub_doc.write_text("cli-sub\n", encoding="utf-8")
+        brain_dir = self.base / "brain-sub"
+
+        parent_tx = brain_dir / "conv-parent" / ".system_generated" / "logs" / "transcript.jsonl"
+        parent_tx.parent.mkdir(parents=True)
+        parent_tx.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "GENERIC",
+                            "tool": "invoke_subagent",
+                            "index": 1,
+                            "args": {"Prompt": "inspect"},
+                            "output": '{"conversationId": "11111111-2222-3333-4444-555555555555"}',
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "step_index": 2,
+                            "type": "PLANNER_RESPONSE",
+                            "tool_calls": [{"name": "invoke_subagent", "args": {"Prompt": '"inspect cli"'}}],
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "step_index": 3,
+                            "type": "GENERIC",
+                            "content": 'Created the following subagent:\n{\n  "conversationId": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"\n}',
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        child_tx = (
+            brain_dir
+            / "11111111-2222-3333-4444-555555555555"
+            / ".system_generated"
+            / "logs"
+            / "transcript.jsonl"
+        )
+        child_tx.parent.mkdir(parents=True)
+        child_tx.write_text(
+            json.dumps(
+                {
+                    "type": "GENERIC",
+                    "tool": "read_file",
+                    "index": 1,
+                    "args": {"Path": str(sub_doc)},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        cli_child_tx = (
+            brain_dir
+            / "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            / ".system_generated"
+            / "logs"
+            / "transcript.jsonl"
+        )
+        cli_child_tx.parent.mkdir(parents=True)
+        cli_child_tx.write_text(
+            json.dumps(
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {
+                            "name": "read_file",
+                            "args": {"Path": json.dumps(str(cli_sub_doc))},
+                        }
+                    ],
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        stream_path = self.base / "stream-parent.jsonl"
+        stream_path.write_text(
+            json.dumps({"event": "init", "conversation_id": "conv-parent"}) + "\n",
+            encoding="utf-8",
+        )
+
+        audit = run_ablation.parse_stream_and_transcript(
+            stream_path,
+            run_dir,
+            {"docs/sub-doc.md", "docs/cli-sub-doc.md"},
+            set(),
+            brain_dir=brain_dir,
+        )
+        self.assertEqual(audit["tool_calls"], 4)
+        self.assertEqual(audit["opened_in_scope"], ["docs/cli-sub-doc.md", "docs/sub-doc.md"])
+
     def test_grade_parse_go_test_json_logs_malformed_jsonl_warnings(self):
         stdout = "\n".join(
             [
@@ -257,6 +368,104 @@ class TestAblation(unittest.TestCase):
         self.assertTrue(decision["keep_B_over_C"])
         self.assertTrue(decision["keep_A_over_winner"])
         self.assertEqual(decision["final_winner"], "A")
+
+        per_task = {
+            "task1": {"A": {"median_total": 90.0}, "B": {"median_total": 86.0}, "C": {"median_total": 86.0}},
+            "task2": {"A": {"median_total": 88.0}, "B": {"median_total": 85.0}, "C": {"median_total": 84.0}},
+        }
+        strict_rule = {
+            **rule,
+            "min_median_score_gain": 2.0,
+            "min_mean_task_median_gain": 2.0,
+        }
+        gated = grade_ablation.evaluate_prune_rule(pooled, strict_rule, per_task=per_task)
+        self.assertFalse(gated["keep_B_over_C"])
+        self.assertEqual(gated["B_minus_C_mean_task_median_gain"], 0.5)
+        self.assertTrue(gated["keep_A_over_winner"])
+        self.assertEqual(gated["final_winner"], "A")
+
+    def test_parse_judge_stdout_detects_safety_filter(self):
+        proc = subprocess.CompletedProcess(
+            args=["agy"],
+            returncode=1,
+            stdout="",
+            stderr="request blocked by content safety filters",
+        )
+        res = grade_ablation._parse_judge_stdout("sub_1234", proc, "claude-sonnet-5-5-medium")
+        self.assertEqual(res["status"], "SAFETY_FILTER_BLOCKED")
+        self.assertTrue(res["primary_safety_blocked"])
+        self.assertIsNone(res["judge_total"])
+        self.assertEqual(res["judge_model_used"], "claude-sonnet-5-5-medium")
+
+    def test_invoke_judge_model_error_sets_judge_total_none(self):
+        orig_run = grade_ablation.run_command
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("boom")
+
+        grade_ablation.run_command = boom
+        try:
+            res = grade_ablation._invoke_judge_model("sub_err", "prompt", "gemini-4-neon-medium", 30, max_attempts=1)
+        finally:
+            grade_ablation.run_command = orig_run
+        self.assertIsNone(res["judge_total"])
+        self.assertTrue(res["status"].startswith("ERROR:"))
+        self.assertIn("boom", res["status"])
+
+    def test_build_condition_archives_strips_dot_agents_and_docs(self):
+        repo = self.base / "archive-repo"
+        (repo / ".agents" / "skills" / "noone-desloppify").mkdir(parents=True)
+        (repo / "docs" / "subsystems").mkdir(parents=True)
+        (repo / "docs" / "archive").mkdir(parents=True)
+        (repo / "AGENTS.md").write_text("root agents\n", encoding="utf-8")
+        (repo / "README.md").write_text("root readme\n", encoding="utf-8")
+        (repo / ".agents" / "skills" / "noone-desloppify" / "SKILL.md").write_text("skill\n", encoding="utf-8")
+        (repo / "docs" / "subsystems" / "README.md").write_text("subsystems\n", encoding="utf-8")
+        (repo / "docs" / "archive" / "old.md").write_text("archive\n", encoding="utf-8")
+        (repo / "main.go").write_text("package main\n", encoding="utf-8")
+
+        common.run_command(["git", "-C", str(repo), "init", "-q"], check=True, timeout=30)
+        common.run_command(["git", "-C", str(repo), "add", "-A"], check=True, timeout=30)
+        common.run_command(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@local",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+            check=True,
+            timeout=30,
+        )
+        sha = common.root_commit_sha(repo)
+
+        archives = run_ablation.build_condition_archives(sha, self.base / "archives", repo_root=repo)
+        members = {}
+        for cond, tar_path in archives.items():
+            with tarfile.open(tar_path, "r") as tf:
+                members[cond] = {m.name.removeprefix("./") for m in tf.getmembers() if m.isfile()}
+
+        self.assertIn(".agents/skills/noone-desloppify/SKILL.md", members["A"])
+        self.assertIn("docs/archive/old.md", members["A"])
+
+        self.assertFalse(any(name.startswith(".agents/") for name in members["B"]))
+        self.assertFalse(any(name.startswith("docs/archive/") for name in members["B"]))
+        self.assertIn("docs/subsystems/README.md", members["B"])
+        self.assertIn("main.go", members["B"])
+
+        self.assertFalse(any(name.startswith(".agents/") for name in members["C"]))
+        self.assertFalse(any(name.startswith("docs/") for name in members["C"]))
+        self.assertEqual(
+            {name for name in members["C"] if name.endswith(".md")},
+            {"AGENTS.md", "README.md"},
+        )
+        self.assertIn("main.go", members["C"])
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ import {
   formatAuditDecisionLabel,
   formatAuditResultCodeLabel,
 } from './auditLabels.ts';
+import { HIGH_RISK_ACTIONS, mergeAuditActions } from './auditMeta.ts';
 
 function makeTranslator(messages: Record<I18nKey, string>): TranslateFn {
   return (key, params) => {
@@ -81,4 +82,39 @@ test('formats phase-3 PTY, Linux audit, native BOF, and reverse tunnel actions i
     'MCP · Manage Reverse Tunnel'
   );
   assert.equal(formatAuditActionLabel('mcp.reverse_tunnel_manage', tZh), 'MCP · 管理反向隧道');
+});
+
+test('HIGH_RISK_ACTIONS excludes read-only inspection/preflight suffixes, aligns with KNOWN_SPECIFIC_ACTIONS, and has localized EN/ZH labels', () => {
+  const knownActions = new Set(mergeAuditActions([]));
+  const canonicalAction = /^[a-z][a-z0-9_.]*$/;
+  const readOnlySuffix = /\.(list|read|status|preflight|inspect)$/;
+
+  for (const action of HIGH_RISK_ACTIONS) {
+    assert.match(action, canonicalAction, `non-canonical HIGH_RISK_ACTIONS entry: ${action}`);
+    assert.doesNotMatch(
+      action,
+      readOnlySuffix,
+      `read-only or preflight action must not be classified as high risk: ${action}`
+    );
+    if (!action.startsWith('mcp.')) {
+      assert.ok(
+        knownActions.has(action),
+        `non-MCP HIGH_RISK_ACTIONS entry missing from KNOWN_SPECIFIC_ACTIONS: ${action}`
+      );
+    }
+
+    const enLabel = formatAuditActionLabel(action, tEn);
+    const zhLabel = formatAuditActionLabel(action, tZh);
+    const rawTail = action.startsWith('mcp.') ? action.slice(4) : action;
+    assert.notEqual(enLabel, action, `missing EN audit label for ${action}`);
+    assert.notEqual(zhLabel, action, `missing ZH audit label for ${action}`);
+    assert.ok(
+      !enLabel.endsWith(rawTail),
+      `unlocalized EN MCP audit label for ${action}: ${enLabel}`
+    );
+    assert.ok(
+      !zhLabel.endsWith(rawTail),
+      `unlocalized ZH MCP audit label for ${action}: ${zhLabel}`
+    );
+  }
 });

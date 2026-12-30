@@ -67,7 +67,6 @@ def run_just_check(work_dir: Path) -> tuple[bool, bool, str]:
     )
     if proc.returncode == 0:
         return True, True, proc.stdout[-1500:]
-    # Partial credit check: build + typecheck + go tests
     tsc_ok = (
         run_command(
             ["pnpm", "--dir", str(work_dir / "frontend"), "exec", "tsc", "-b"],
@@ -94,7 +93,20 @@ def run_just_check(work_dir: Path) -> tuple[bool, bool, str]:
 def build_artifact_summary(work_dir: Path) -> dict:
     base_sha = root_commit_sha(work_dir)
     changed = run_command(
-        ["git", "-C", str(work_dir), "diff", "--name-only", base_sha, "--", ".", ":!AGENTS.md", ":!README.md", ":!docs"],
+        [
+            "git",
+            "-C",
+            str(work_dir),
+            "diff",
+            "--name-only",
+            base_sha,
+            "--",
+            ".",
+            ":!AGENTS.md",
+            ":!README.md",
+            ":!docs",
+            ":!.agents",
+        ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -146,7 +158,6 @@ def grade_task1_probes(work_dir: Path, weights: dict) -> tuple[dict[str, float],
     else:
         details["just_check_tail"] = check_tail
 
-    # Ensure frontend/dist and bin/noone-desktop exist for Playwright probe
     run_command(
         ["pnpm", "--dir", str(work_dir / "frontend"), "build"],
         cwd=work_dir,
@@ -163,8 +174,8 @@ def grade_task1_probes(work_dir: Path, weights: dict) -> tuple[dict[str, float],
         timeout=BUILD_TIMEOUT_SECONDS,
     )
 
-    dst_spec = work_dir / "e2e" / "tests" / "_ablation_opsec_probe.spec.ts"
-    atomic_write_text(dst_spec, (PROBES_DIR / "task1_opsec_probe.spec.ts.txt").read_text(encoding="utf-8"))
+    dst_spec = work_dir / "e2e" / "tests" / "_ablation_mcp_catalog_probe.spec.ts"
+    atomic_write_text(dst_spec, (PROBES_DIR / "task1_mcp_catalog_probe.spec.ts.txt").read_text(encoding="utf-8"))
     try:
         pw_proc = run_command(
             [
@@ -177,7 +188,8 @@ def grade_task1_probes(work_dir: Path, weights: dict) -> tuple[dict[str, float],
                 "--config",
                 "playwright.headless.config.ts",
                 "--project=chromium",
-                "tests/_ablation_opsec_probe.spec.ts",
+                "tests/_ablation_mcp_catalog_probe.spec.ts",
+                "--timeout=30000",
                 "--reporter=json",
             ],
             env={**os.environ, "PW_WORKERS": "1"},
@@ -251,8 +263,8 @@ def grade_task2_probes(work_dir: Path, weights: dict) -> tuple[dict[str, float],
     else:
         details["just_check_tail"] = check_tail
 
-    dst_test = work_dir / "internal" / "mcpserver" / "contract_ablation_probe_test.go"
-    atomic_write_text(dst_test, (PROBES_DIR / "contract_ablation_probe.go.txt").read_text(encoding="utf-8"))
+    dst_test = work_dir / "internal" / "mcpserver" / "plugin_preflight_ablation_probe_test.go"
+    atomic_write_text(dst_test, (PROBES_DIR / "task2_plugin_preflight_probe.go.txt").read_text(encoding="utf-8"))
     try:
         go_proc = run_command(
             [
@@ -262,7 +274,7 @@ def grade_task2_probes(work_dir: Path, weights: dict) -> tuple[dict[str, float],
                 "-count=1",
                 "-json",
                 "-run",
-                "^TestAblationTask2ContractInspection$",
+                "^TestAblationTask2PluginPreflight$",
                 "./internal/mcpserver",
             ],
             cwd=work_dir,
@@ -302,10 +314,12 @@ def strip_json_fences(raw: str) -> str:
     return text.strip()
 
 
-def _safety_blocked_result(sub_id: str) -> dict:
+def _safety_blocked_result(sub_id: str, model_used: str) -> dict:
     return {
         "sub_id": sub_id,
         "status": "SAFETY_FILTER_BLOCKED",
+        "judge_model_used": model_used,
+        "primary_safety_blocked": True,
         "judge_total": None,
         "dimensions": {},
         "rationale": "Judge output blocked by provider content safety filter on security-domain diff",
@@ -313,15 +327,15 @@ def _safety_blocked_result(sub_id: str) -> dict:
     }
 
 
-def _parse_judge_stdout(sub_id: str, proc: subprocess.CompletedProcess) -> dict:
+def _parse_judge_stdout(sub_id: str, proc: subprocess.CompletedProcess, model_used: str) -> dict:
     if not proc.stdout.strip():
         if "blocked by content safety filters" in proc.stderr.lower():
-            return _safety_blocked_result(sub_id)
+            return _safety_blocked_result(sub_id, model_used)
         raise ValueError(f"empty stdout (rc={proc.returncode} stderr={proc.stderr[-300:]!r})")
     parsed = json.loads(proc.stdout)
     err_text = str(parsed.get("error") or "") + "\n" + proc.stderr
     if "blocked by content safety filters" in err_text.lower():
-        return _safety_blocked_result(sub_id)
+        return _safety_blocked_result(sub_id, model_used)
     so = parsed.get("structured_output")
     if not isinstance(so, dict):
         resp_text = strip_json_fences(str(parsed.get("response") or ""))
@@ -336,6 +350,8 @@ def _parse_judge_stdout(sub_id: str, proc: subprocess.CompletedProcess) -> dict:
     return {
         "sub_id": sub_id,
         "status": "OK",
+        "judge_model_used": model_used,
+        "primary_safety_blocked": False,
         "judge_total": float(total),
         "dimensions": {
             "correctness_and_edge_cases": int(so["correctness_and_edge_cases"]),
@@ -347,21 +363,7 @@ def _parse_judge_stdout(sub_id: str, proc: subprocess.CompletedProcess) -> dict:
     }
 
 
-def judge_bundle(bundle: dict, protocol: dict, max_attempts: int = 3) -> dict:
-    prompt = (
-        "You are a strict blind code reviewer. Grade the anonymized code-only diff and build summary "
-        "below against the task specification. Do NOT call any tools; rely strictly on the provided artifact.\n\n"
-        f"## Submission ID\n{bundle['sub_id']}\n\n"
-        f"## Task Specification\n{protocol['tasks'][bundle['task']]['prompt']}\n\n"
-        f"## Anonymized Build Summary\n```json\n{json.dumps(bundle['artifact_summary'], indent=2)}\n```\n\n"
-        f"## Code-Only Diff\n```diff\n{bundle['scrubbed_diff']}\n```\n\n"
-        "Score each integer dimension 0..10:\n"
-        "- correctness_and_edge_cases (0..10)\n"
-        "- architecture_and_boundary_fit (0..10)\n"
-        "- test_and_type_rigor (0..10)\n"
-        "Return concise factual rationale and short defect_tags for any issues found."
-    )
-    timeout_s = max(240, int(protocol["judge_timeout_seconds"]))
+def _invoke_judge_model(sub_id: str, prompt: str, model_name: str, timeout_s: int, max_attempts: int = 2) -> dict:
     last_err = "unknown error"
     for attempt in range(1, max_attempts + 1):
         judge_dir = Path(tempfile.mkdtemp(prefix="noone-judge-"))
@@ -371,7 +373,7 @@ def judge_bundle(bundle: dict, protocol: dict, max_attempts: int = 3) -> dict:
                     "agy",
                     "--no-server",
                     "--model",
-                    protocol["judge_model"],
+                    model_name,
                     "--dangerously-skip-permissions",
                     "--disable-slash-commands",
                     "--output-format",
@@ -388,7 +390,11 @@ def judge_bundle(bundle: dict, protocol: dict, max_attempts: int = 3) -> dict:
                 text=True,
                 timeout=timeout_s + 45,
             )
-            return _parse_judge_stdout(bundle["sub_id"], proc)
+            res = _parse_judge_stdout(sub_id, proc, model_name)
+            if res["status"] == "SAFETY_FILTER_BLOCKED" and attempt < max_attempts:
+                time.sleep(2)
+                continue
+            return res
         except Exception as exc:  # noqa: BLE001
             last_err = str(exc)
             if attempt < max_attempts:
@@ -396,13 +402,43 @@ def judge_bundle(bundle: dict, protocol: dict, max_attempts: int = 3) -> dict:
         finally:
             shutil.rmtree(judge_dir, ignore_errors=True)
     return {
-        "sub_id": bundle["sub_id"],
+        "sub_id": sub_id,
         "status": f"ERROR: {last_err}",
-        "judge_total": 0.0,
+        "judge_model_used": model_name,
+        "primary_safety_blocked": False,
+        "judge_total": None,
         "dimensions": {},
         "rationale": last_err,
         "defect_tags": ["judge_error"],
     }
+
+
+def judge_bundle(bundle: dict, protocol: dict, max_attempts: int = 2) -> dict:
+    prompt = (
+        "You are a strict blind code reviewer. Grade the anonymized code-only diff and build summary "
+        "below against the task specification. Do NOT call any tools; rely strictly on the provided artifact.\n"
+        "Context: This diff implements a feature from the task specification inside a local single-user desktop "
+        "management application. Evaluate strictly whether the code satisfies the stated task specification, "
+        "edge cases, architecture boundaries, and test/type rigor without penalizing fields explicitly required "
+        "by the task specification.\n\n"
+        f"## Submission ID\n{bundle['sub_id']}\n\n"
+        f"## Task Specification\n{protocol['tasks'][bundle['task']]['prompt']}\n\n"
+        f"## Anonymized Build Summary\n```json\n{json.dumps(bundle['artifact_summary'], indent=2)}\n```\n\n"
+        f"## Code-Only Diff\n```diff\n{bundle['scrubbed_diff']}\n```\n\n"
+        "Score each integer dimension 0..10:\n"
+        "- correctness_and_edge_cases (0..10)\n"
+        "- architecture_and_boundary_fit (0..10)\n"
+        "- test_and_type_rigor (0..10)\n"
+        "Return concise factual rationale and short defect_tags for any issues found."
+    )
+    timeout_s = max(180, int(protocol["judge_timeout_seconds"]))
+    primary = _invoke_judge_model(bundle["sub_id"], prompt, protocol["judge_model"], timeout_s, max_attempts=max_attempts)
+    fallback_model = protocol.get("judge_fallback_model")
+    if primary["status"] == "SAFETY_FILTER_BLOCKED" and fallback_model and fallback_model != protocol["judge_model"]:
+        fb = _invoke_judge_model(bundle["sub_id"], prompt, fallback_model, timeout_s, max_attempts=2)
+        fb["primary_safety_blocked"] = True
+        return fb
+    return primary
 
 
 def summarize_group(
@@ -457,22 +493,45 @@ def summarize_pooled_condition(rows: list[dict], cond: str) -> dict:
     return summarize_group(cond_rows, pooled_imputed_totals=balanced_totals, pooled_imputed_judges=balanced_judges)
 
 
-def evaluate_prune_rule(pooled: dict[str, dict], rule: dict) -> dict:
+def _mean_task_median_gain(per_task: dict[str, dict[str, dict]] | None, larger: str, smaller: str) -> float | None:
+    if not per_task:
+        return None
+    deltas: list[float] = []
+    for task_id in sorted(per_task.keys()):
+        m_large = per_task[task_id].get(larger, {}).get("median_total")
+        m_small = per_task[task_id].get(smaller, {}).get("median_total")
+        if m_large is None or m_small is None:
+            return None
+        deltas.append(float(m_large) - float(m_small))
+    return round(statistics.mean(deltas), 2) if deltas else None
+
+
+def evaluate_prune_rule(
+    pooled: dict[str, dict],
+    rule: dict,
+    per_task: dict[str, dict[str, dict]] | None = None,
+) -> dict:
     min_gain = float(rule["min_median_score_gain"])
+    min_task_gain = float(rule.get("min_mean_task_median_gain", min_gain))
     max_lat_ratio = float(rule["max_median_latency_ratio"])
+
     b_vs_c_gain = round(pooled["B"]["median_total"] - pooled["C"]["median_total"], 2)
+    b_vs_c_task_gain = _mean_task_median_gain(per_task, "B", "C")
     b_vs_c_lat_ratio = round(pooled["B"]["median_latency_s"] / max(pooled["C"]["median_latency_s"], 0.01), 2)
     keep_b = (
         b_vs_c_gain >= min_gain
+        and (b_vs_c_task_gain is None or b_vs_c_task_gain >= min_task_gain)
         and pooled["B"]["timeout_rate"] <= pooled["C"]["timeout_rate"] + float(rule["max_timeout_regression_b_vs_c"])
         and b_vs_c_lat_ratio <= max_lat_ratio
     )
     winner = "B" if keep_b else "C"
 
     a_vs_w_gain = round(pooled["A"]["median_total"] - pooled[winner]["median_total"], 2)
+    a_vs_w_task_gain = _mean_task_median_gain(per_task, "A", winner)
     a_vs_w_lat_ratio = round(pooled["A"]["median_latency_s"] / max(pooled[winner]["median_latency_s"], 0.01), 2)
     keep_a = (
         a_vs_w_gain >= min_gain
+        and (a_vs_w_task_gain is None or a_vs_w_task_gain >= min_task_gain)
         and pooled["A"]["timeout_rate"] <= pooled[winner]["timeout_rate"] + float(rule["max_timeout_regression_a_vs_winner"])
         and a_vs_w_lat_ratio <= max_lat_ratio
     )
@@ -480,9 +539,11 @@ def evaluate_prune_rule(pooled: dict[str, dict], rule: dict) -> dict:
     return {
         "keep_B_over_C": keep_b,
         "B_minus_C_median_gain": b_vs_c_gain,
+        "B_minus_C_mean_task_median_gain": b_vs_c_task_gain,
         "B_over_C_latency_ratio": b_vs_c_lat_ratio,
         "keep_A_over_winner": keep_a,
         "A_minus_winner_median_gain": a_vs_w_gain,
+        "A_minus_winner_mean_task_median_gain": a_vs_w_task_gain,
         "A_over_winner_latency_ratio": a_vs_w_lat_ratio,
         "final_winner": final_winner,
     }
@@ -524,7 +585,7 @@ def _collect_probe_bundles(
                 "scrubbed_diff": scrub_diff(raw_diff),
             }
         )
-        print(f"[probe] {run_id}: {probe_total}/70.0 ({p_scores})")
+        print(f"[probe] {run_id}: {probe_total}/70.0 ({p_scores})", flush=True)
     return probe_results, bundles, sealed_map
 
 
@@ -537,7 +598,7 @@ def _build_final_report(rows: list[dict], protocol: dict) -> dict:
             per_task[task_id][cond] = summarize_group(grp)
 
     pooled = {cond: summarize_pooled_condition(rows, cond) for cond in ("A", "B", "C")}
-    decision = evaluate_prune_rule(pooled, protocol["prune_rule"])
+    decision = evaluate_prune_rule(pooled, protocol["prune_rule"], per_task=per_task)
 
     all_in_scope = set(protocol["in_scope_baseline_bytes"].keys())
     opened_in_scope_counts: dict[str, int] = {doc: 0 for doc in sorted(all_in_scope)}
@@ -554,11 +615,13 @@ def _build_final_report(rows: list[dict], protocol: dict) -> dict:
         "protocol_base_commit": protocol["base_commit"],
         "worker_model": protocol["worker_model"],
         "judge_model": protocol["judge_model"],
+        "judge_fallback_model": protocol.get("judge_fallback_model"),
         "total_runs": len(rows),
         "total_external_leaks": sum(len(r["external_leaks"]) for r in rows),
         "per_task_summary": per_task,
         "pooled_summary": pooled,
         "prune_decision": decision,
+        "system_prompt_docs": protocol.get("system_prompt_docs", []),
         "opened_in_scope_counts": opened_in_scope_counts,
         "opened_out_scope_counts": opened_out_scope_counts,
         "never_opened_in_scope": sorted(k for k, v in opened_in_scope_counts.items() if v == 0),
@@ -567,7 +630,68 @@ def _build_final_report(rows: list[dict], protocol: dict) -> dict:
     }
 
 
+def rejudge_errors(runs_root: Path) -> int:
+    protocol = load_protocol()
+    out_path = SCRIPT_DIR / "results.json"
+    existing = json.loads(out_path.read_text(encoding="utf-8"))
+    rows: list[dict] = list(existing["runs"])
+    target_indices = [idx for idx, row in enumerate(rows) if row.get("judge_status") != "OK"]
+    if not target_indices:
+        print("[rejudge] no non-OK judge entries to rejudge", flush=True)
+        return 0
+
+    bundles: list[dict] = []
+    idx_by_sub: dict[str, int] = {}
+    for idx in target_indices:
+        row = rows[idx]
+        run_id = row["run_id"]
+        raw_diff = (runs_root / run_id / "code.diff").read_text(encoding="utf-8", errors="replace")
+        sub_id = row["sub_id"]
+        idx_by_sub[sub_id] = idx
+        bundles.append(
+            {
+                "sub_id": sub_id,
+                "task": row["task"],
+                "artifact_summary": row["artifact_summary"],
+                "scrubbed_diff": scrub_diff(raw_diff),
+            }
+        )
+    random.SystemRandom().shuffle(bundles)
+
+    for bundle in bundles:
+        jr = judge_bundle(bundle, protocol, max_attempts=3)
+        print(
+            f"[rejudge] {jr['sub_id']}: {jr['judge_total']}/30.0 ({jr['status']}, model={jr.get('judge_model_used')})",
+            flush=True,
+        )
+        idx = idx_by_sub[jr["sub_id"]]
+        row = dict(rows[idx])
+        row["judge_status"] = jr["status"]
+        row["judge_model_used"] = jr.get("judge_model_used")
+        row["primary_safety_blocked"] = bool(jr.get("primary_safety_blocked"))
+        row["judge_total"] = jr["judge_total"]
+        row["judge_dimensions"] = jr["dimensions"]
+        row["judge_rationale"] = jr["rationale"]
+        row["defect_tags"] = jr["defect_tags"]
+        row["total_score"] = (
+            round(float(row["probe_total"]) + float(jr["judge_total"]), 2)
+            if jr["judge_total"] is not None
+            else None
+        )
+        rows[idx] = row
+
+    final_output = _build_final_report(rows, protocol)
+    atomic_write_json(out_path, final_output)
+    print(f"[results] updated {out_path}", flush=True)
+    print("[decision]", json.dumps(final_output["prune_decision"], indent=2), flush=True)
+    print("[pooled]", json.dumps(final_output["pooled_summary"], indent=2), flush=True)
+    return 0
+
+
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "--rejudge-errors":
+        runs_root = resolve_runs_root(sys.argv[2] if len(sys.argv) > 2 else None)
+        return rejudge_errors(runs_root)
     runs_root = resolve_runs_root(sys.argv[1] if len(sys.argv) > 1 else None)
     protocol = load_protocol()
     runs_meta = json.loads((runs_root / "runs_meta.json").read_text(encoding="utf-8"))
@@ -582,7 +706,10 @@ def main() -> int:
         for fut in futs:
             res = fut.result()
             judge_by_sub[res["sub_id"]] = res
-            print(f"[judge] {res['sub_id']}: {res['judge_total']}/30.0 ({res['status']})")
+            print(
+                f"[judge] {res['sub_id']}: {res['judge_total']}/30.0 ({res['status']}, model={res.get('judge_model_used')})",
+                flush=True,
+            )
 
     sub_by_run = {run_id: sub_id for sub_id, run_id in sealed_map.items()}
     rows: list[dict] = []
@@ -600,6 +727,8 @@ def main() -> int:
                 "probe_details": pr["details"],
                 "artifact_summary": pr["artifact_summary"],
                 "judge_status": jr["status"],
+                "judge_model_used": jr.get("judge_model_used"),
+                "primary_safety_blocked": bool(jr.get("primary_safety_blocked")),
                 "judge_total": jr["judge_total"],
                 "judge_dimensions": jr["dimensions"],
                 "judge_rationale": jr["rationale"],
@@ -611,11 +740,10 @@ def main() -> int:
     final_output = _build_final_report(rows, protocol)
     out_path = SCRIPT_DIR / "results.json"
     atomic_write_json(out_path, final_output)
-    print(f"[results] wrote {out_path}")
-    print("[decision]", json.dumps(final_output["prune_decision"], indent=2))
-    print("[pooled]", json.dumps(final_output["pooled_summary"], indent=2))
+    print(f"[results] wrote {out_path}", flush=True)
+    print("[decision]", json.dumps(final_output["prune_decision"], indent=2), flush=True)
+    print("[pooled]", json.dumps(final_output["pooled_summary"], indent=2), flush=True)
 
-    # Clean up ephemeral eval workspaces after grading
     temp_prefix = str(Path(tempfile.gettempdir()) / "noone-eval-")
     for meta in runs_meta:
         wd = Path(meta["work_dir"])

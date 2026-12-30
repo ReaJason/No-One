@@ -440,9 +440,16 @@ func validateFrontendMCPParity(mcpViewSrc string, backendTools []mcpserver.ToolS
 		}
 		feToolByName[ft.name] = ft
 	}
+	reCanonicalMCPIdent := regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	beToolByName := make(map[string]mcpserver.ToolSpec, len(backendTools))
 	for _, bt := range backendTools {
 		beToolByName[bt.Name] = bt
+		if !reCanonicalMCPIdent.MatchString(bt.Name) {
+			violations = append(violations, fmt.Sprintf("mcpserver tool %q has non-canonical snake_case name", bt.Name))
+		}
+		if !reCanonicalMCPIdent.MatchString(bt.Category) {
+			violations = append(violations, fmt.Sprintf("mcpserver tool %q has non-canonical snake_case category %q", bt.Name, bt.Category))
+		}
 		ft, ok := feToolByName[bt.Name]
 		if !ok {
 			violations = append(violations, fmt.Sprintf("MCPView.tsx FALLBACK_MCP_TOOLS missing backend tool %q", bt.Name))
