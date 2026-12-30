@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -178,30 +179,55 @@ func TestAppPortScanCIDRCancelAndShutdownPersistCompletedHosts(t *testing.T) {
 		svc.cidrFlushBatch = 100 // Ensure completed hosts are buffered in memory until finalization.
 		svc.cidrFlushInterval = time.Hour
 
+		const totalHosts = 6 // 10.30.0.0/29: .1 .. .6
 		fastHosts := map[string]bool{
 			"10.30.0.1": true,
 			"10.30.0.3": true,
 		}
-		var fastDone atomic.Int32
-		allFastDone := make(chan struct{})
-		slowStarted := make(chan struct{}, 8)
+		const totalSlowHosts = totalHosts - 2 // Matches svc.cidrHostConcurrency so all workers park on slow hosts once both fast hosts enqueue results.
+
+		thirdSlowStarted := make(chan struct{})
+		allSlowStarted := make(chan struct{})
+		releaseSlow := make(chan struct{})
+		var releaseOnce sync.Once
+		releaseSlowWorkers := func() {
+			releaseOnce.Do(func() { close(releaseSlow) })
+		}
+		t.Cleanup(releaseSlowWorkers)
+
+		var slowMu sync.Mutex
+		seenSlow := make(map[string]bool, totalSlowHosts)
 
 		handler := newPSAppPortScanHandler(func(rctx context.Context, ip string, _ map[string]any, ports []int) map[string]any {
 			if fastHosts[ip] {
 				if ip == "10.30.0.1" {
-					// Finish .3 before .1 to verify deterministic compaction on cancel/shutdown.
-					time.Sleep(15 * time.Millisecond)
-				}
-				if fastDone.Add(1) == int32(len(fastHosts)) {
-					close(allFastDone)
+					// Wait until the worker that completed .3 loops to the 3rd slow host,
+					// ensuring .3 enters doneCh before .1 to test deterministic compaction order.
+					select {
+					case <-thirdSlowStarted:
+					case <-releaseSlow:
+					case <-rctx.Done():
+					}
 				}
 				return psAppScanPluginOK([]int{80}, len(ports), nil, nil, nil)
 			}
-			select {
-			case slowStarted <- struct{}{}:
-			default:
+			if ip != "" {
+				slowMu.Lock()
+				if !seenSlow[ip] {
+					seenSlow[ip] = true
+					if len(seenSlow) == 3 {
+						close(thirdSlowStarted)
+					}
+					if len(seenSlow) == totalSlowHosts {
+						close(allSlowStarted)
+					}
+				}
+				slowMu.Unlock()
 			}
-			<-rctx.Done()
+			select {
+			case <-releaseSlow:
+			case <-rctx.Done():
+			}
 			return map[string]any{"status": "error", "error_code": "request_cancelled", "error_message": "cancelled"}
 		})
 		site := createPSAppSite(t, svc, "nodejs", handler)
@@ -217,21 +243,15 @@ func TestAppPortScanCIDRCancelAndShutdownPersistCompletedHosts(t *testing.T) {
 		}
 
 		select {
-		case <-allFastDone:
+		case <-allSlowStarted:
 		case <-time.After(5 * time.Second):
-			t.Fatal("timed out waiting for fast hosts to complete")
+			t.Fatal("timed out waiting for all slow host workers to start")
 		}
-		select {
-		case <-slowStarted:
-		case <-time.After(5 * time.Second):
-			t.Fatal("timed out waiting for slow host worker to start")
-		}
-		// Give the collector goroutine a moment to receive the fast host results before cancelling.
-		time.Sleep(25 * time.Millisecond)
 
 		var finalTask *store.PortScanCIDRTask
 		if triggerShutdown {
 			svc.closePortScanCIDRTasks(5 * time.Second)
+			releaseSlowWorkers()
 			finalTask, err = svc.GetPortScanCIDRTask(ctx, site.ID, created.ID)
 			if err != nil {
 				t.Fatalf("GetPortScanCIDRTask after shutdown: %v", err)
@@ -241,6 +261,7 @@ func TestAppPortScanCIDRCancelAndShutdownPersistCompletedHosts(t *testing.T) {
 			}
 		} else {
 			finalTask, err = svc.CancelPortScanCIDRTask(ctx, AdminActor(), site.ID, created.ID)
+			releaseSlowWorkers()
 			if err != nil {
 				t.Fatalf("CancelPortScanCIDRTask: %v", err)
 			}

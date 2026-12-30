@@ -475,7 +475,7 @@ func (s *Service) runPortScanCIDRTask(rt *portScanCIDRTaskRuntime, task store.Po
 					host := rt.hosts[idx]
 					hostReq := rt.template.toScanRequest(host)
 					resp, scanErr := s.scanHost(rt.ctx, rt.actor, task.SiteID, hostReq, rt.catalog, map[string]any{}, nil, false, false)
-					if rt.ctx.Err() != nil {
+					if scanErr != nil && rt.ctx.Err() != nil {
 						return
 					}
 					doneCh <- indexedCIDRHostResult{
