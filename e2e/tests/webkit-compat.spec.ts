@@ -121,13 +121,7 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
     '[data-testid^="wizard-runtime-card-"] span.font-heading'
   );
   const runtimeCardLabels = await runtimeLabelLocator.allTextContents();
-  expect(runtimeCardLabels.map((s) => s.trim())).toEqual([
-    'Java',
-    '.NET',
-    'Node.js',
-    'PHP',
-    'Classic ASP',
-  ]);
+  expect(runtimeCardLabels.map((s) => s.trim())).toEqual(['Java', '.NET', 'Node.js', 'PHP', 'ASP']);
   const truncatedRuntimeCards = await runtimeLabelLocator.evaluateAll((els) =>
     els.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent?.trim() || '')
   );
@@ -154,11 +148,11 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
       })
     );
   expect(generatorRuntimeCards).toEqual([
-    { title: 'Java', desc: 'JDK 1.5+', truncated: false },
+    { title: 'Java', desc: 'JDK 5+', truncated: false },
     { title: '.NET', desc: '.NET 3.5+', truncated: false },
     { title: 'Node.js', desc: 'Node 16+', truncated: false },
     { title: 'PHP', desc: 'PHP 5.3+', truncated: false },
-    { title: 'Classic ASP', desc: 'JScript 5+', truncated: false },
+    { title: 'ASP', desc: 'JScript 5+', truncated: false },
   ]);
   await page.getByTestId('builtin-generate-btn').click();
   await expect(page.getByTestId('create-site-copy-script')).toBeVisible();
@@ -178,12 +172,18 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
     '#quick-switcher-option-nav\\:home',
     '#quick-switcher-option-nav\\:generator',
     '#quick-switcher-option-nav\\:traffic-profiles',
+    '#quick-switcher-option-nav\\:relay-pipelines',
     '#quick-switcher-option-nav\\:tunnel-proxies',
   ];
   for (const optionId of expectedArrowDownIds) {
     await quickInput.press('ArrowDown');
     await expect(page.locator(optionId)).toHaveAttribute('data-quick-active', 'true');
   }
+  await quickInput.press('ArrowUp');
+  await expect(page.locator('#quick-switcher-option-nav\\:relay-pipelines')).toHaveAttribute(
+    'data-quick-active',
+    'true'
+  );
   await quickInput.press('ArrowUp');
   await expect(page.locator('#quick-switcher-option-nav\\:traffic-profiles')).toHaveAttribute(
     'data-quick-active',
@@ -234,7 +234,7 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
     { text: '.NET', truncated: false },
     { text: 'Node.js', truncated: false },
     { text: 'PHP', truncated: false },
-    { text: '经典ASP', truncated: false },
+    { text: 'ASP', truncated: false },
   ]);
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('create-site-modal')).toHaveCount(0);

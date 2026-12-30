@@ -61,6 +61,11 @@ test.describe('Accessibility (WCAG 2.2 ARIA Primitives & Axe Regression)', () =>
         name: 'traffic-profiles',
       },
       {
+        navTestId: 'nav-relay-pipelines',
+        viewTestId: 'relay-pipelines-view',
+        name: 'relay-pipelines',
+      },
+      {
         navTestId: 'nav-tunnel-proxies',
         viewTestId: 'tunnel-proxies-view',
         name: 'tunnel-proxies',

@@ -11,6 +11,7 @@ import type {
   ImportSiteShareResponse,
   JavaGenOptions,
   ParseSiteShareLinksResponse,
+  RelayPipelineSpec,
   RuntimeType,
   Site,
   SiteCacheSummary,
@@ -83,6 +84,9 @@ export function createSitesApi(t: ApiTransport) {
         custom_query_params?: Record<string, string>;
         traffic_profile?: TrafficProfile;
         traffic_profile_id?: string;
+        relay_pipeline_id?: string;
+        relay_pipeline?: RelayPipelineSpec;
+        relay_vars?: Record<string, string>;
       }
     ) => t.req<{ site: Site }>(t.sitePath(id), { method: 'PATCH', body: JSON.stringify(body) }),
     archiveSite: (id: string) =>

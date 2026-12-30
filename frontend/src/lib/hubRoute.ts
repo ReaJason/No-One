@@ -5,6 +5,7 @@ export type HubTab =
   | 'sites'
   | 'generator'
   | 'traffic-profiles'
+  | 'relay-pipelines'
   | 'tunnel-proxies'
   | 'mcp'
   | 'local'
@@ -50,6 +51,7 @@ export function parseHubRoute(search: string, pathname = '/'): HubRouteState {
   if (
     rawTab === 'generator' ||
     rawTab === 'traffic-profiles' ||
+    rawTab === 'relay-pipelines' ||
     rawTab === 'tunnel-proxies' ||
     rawTab === 'mcp' ||
     rawTab === 'local'
@@ -98,6 +100,7 @@ export function buildHubRouteUrl(
   } else if (
     route.tab === 'generator' ||
     route.tab === 'traffic-profiles' ||
+    route.tab === 'relay-pipelines' ||
     route.tab === 'tunnel-proxies' ||
     route.tab === 'mcp' ||
     route.tab === 'local'

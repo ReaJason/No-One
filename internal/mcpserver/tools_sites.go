@@ -44,6 +44,8 @@ type createSiteArgs struct {
 	CustomQueryParams map[string]string       `json:"custom_query_params,omitempty" jsonschema:"Optional custom URL query parameters appended to every NNEP request (e.g. traffic gate params from download_script connection_patch.suggested_query_params)"`
 	TrafficProfile    *traffic.TrafficProfile `json:"traffic_profile,omitempty" jsonschema:"Optional versioned HTTP traffic profile controlling method, carrier, encoding, and response wrapper"`
 	TrafficProfileID  string                  `json:"traffic_profile_id,omitempty" jsonschema:"Optional ID of a traffic profile from the template library"`
+	RelayPipelineID   string                  `json:"relay_pipeline_id,omitempty" jsonschema:"Optional ID of a relay pipeline for pre-request token fetch, cookie sync, or request signing"`
+	RelayVars         map[string]string       `json:"relay_vars,omitempty" jsonschema:"Optional key-value input variables for the bound relay pipeline"`
 }
 
 type updateSiteArgs struct {
@@ -63,6 +65,8 @@ type updateSiteArgs struct {
 	CustomQueryParams map[string]string       `json:"custom_query_params,omitempty" jsonschema:"Optional custom URL query parameters appended to every NNEP request (pass {} to clear; omit to preserve existing)"`
 	TrafficProfile    *traffic.TrafficProfile `json:"traffic_profile,omitempty" jsonschema:"Updated versioned HTTP traffic profile"`
 	TrafficProfileID  *string                 `json:"traffic_profile_id,omitempty" jsonschema:"Optional traffic profile library ID"`
+	RelayPipelineID   *string                 `json:"relay_pipeline_id,omitempty" jsonschema:"Optional relay pipeline library ID (empty string clears binding; omit to preserve existing)"`
+	RelayVars         map[string]string       `json:"relay_vars,omitempty" jsonschema:"Optional relay pipeline input variables (pass {} to clear; omit to preserve existing)"`
 }
 
 type downloadScriptArgs struct {
@@ -224,6 +228,8 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 					CustomQueryParams: args.CustomQueryParams,
 					TrafficProfile:    args.TrafficProfile,
 					TrafficProfileID:  args.TrafficProfileID,
+					RelayPipelineID:   args.RelayPipelineID,
+					RelayVars:         args.RelayVars,
 				})
 				if err != nil {
 					return errToolResult(err), nil, nil
@@ -282,6 +288,11 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 				}
 				in.TrafficProfile = args.TrafficProfile
 				in.TrafficProfileID = args.TrafficProfileID
+				in.RelayPipelineID = args.RelayPipelineID
+				if args.RelayVars != nil {
+					rv := args.RelayVars
+					in.RelayVars = &rv
+				}
 				site, err := s.app.UpdateSiteAs(ctx, actor, args.SiteID, in)
 				if err != nil {
 					return mapToolError(err), nil, nil

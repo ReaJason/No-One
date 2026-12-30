@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -22,6 +23,7 @@ import (
 	"noone/internal/comm/mux"
 	"noone/internal/comm/netdial"
 	"noone/internal/comm/ntlv"
+	"noone/internal/comm/relay"
 	"noone/internal/comm/tlsfp"
 	"noone/internal/comm/traffic"
 )
@@ -89,6 +91,8 @@ type SiteSpec struct {
 	CustomHeaders     map[string]string
 	CustomQueryParams map[string]string
 	TrafficProfile    *traffic.TrafficProfile
+	RelayPipeline     *relay.PipelineSpec
+	RelayVars         map[string]string
 	Timeout           time.Duration
 	Runtime           string
 	RuntimeFlags      uint32
@@ -199,6 +203,16 @@ func (m *Manager) RegisterSite(spec SiteSpec) (EndpointSession, error) {
 		}
 	}
 
+	var relayPipeline *relay.PipelineSpec
+	if spec.RelayPipeline != nil {
+		norm := spec.RelayPipeline.WithHash()
+		relayPipeline = &norm
+	}
+	var relayVars map[string]string
+	if len(spec.RelayVars) > 0 {
+		relayVars = maps.Clone(spec.RelayVars)
+	}
+
 	var registeredSess *endpointSession
 	cfg := carrier.EndpointConfig{
 		Endpoint:          spec.Endpoint,
@@ -215,6 +229,8 @@ func (m *Manager) RegisterSite(spec SiteSpec) (EndpointSession, error) {
 		CustomHeaders:     spec.CustomHeaders,
 		CustomQueryParams: spec.CustomQueryParams,
 		TrafficProfile:    spec.TrafficProfile,
+		RelayPipeline:     relayPipeline,
+		RelayVars:         relayVars,
 		Timeout:           spec.Timeout,
 		Keys:              keys,
 		EndpointID:        epID,
@@ -433,7 +449,19 @@ func (s *endpointSession) matches(spec SiteSpec, keys envelope.DerivedKeys) bool
 		s.cfg.TLSFingerprint == spec.TLSFingerprint && s.cfg.TLSJA3 == spec.TLSJA3 &&
 		reflect.DeepEqual(s.cfg.CustomHeaders, spec.CustomHeaders) &&
 		reflect.DeepEqual(s.cfg.CustomQueryParams, spec.CustomQueryParams) &&
-		reflect.DeepEqual(s.cfg.TrafficProfile, spec.TrafficProfile)
+		reflect.DeepEqual(s.cfg.TrafficProfile, spec.TrafficProfile) &&
+		relayPipelineMatches(s.cfg.RelayPipeline, spec.RelayPipeline) &&
+		maps.Equal(s.cfg.RelayVars, spec.RelayVars)
+}
+
+func relayPipelineMatches(a, b *relay.PipelineSpec) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Normalized().ID == b.Normalized().ID && a.SpecHashValue() == b.SpecHashValue()
 }
 
 func (s *endpointSession) isRevoked() bool {

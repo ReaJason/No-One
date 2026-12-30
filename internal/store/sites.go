@@ -69,13 +69,13 @@ func (s *Store) CreateSite(ctx context.Context, site Site) error {
 		}
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO sites (id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status, proxy_site_id)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO sites (id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status, proxy_site_id, relay_pipeline_id, relay_vars_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		site.ID, groupID, site.Name, site.Runtime, site.Endpoint, site.ProxyURL, boolToInt(site.ProxyHasAuth), boolToInt(site.TLSVerify), site.CACertPEM, site.TLSFingerprint, site.TLSJA3,
 		encodeStringSliceJSON(site.CustomHeaderNames), encodeStringSliceJSON(site.CustomQueryParamNames),
 		encodeStringMapJSON(site.CustomHeaders), encodeStringMapJSON(site.CustomQueryParams), strings.ToLower(strings.TrimSpace(site.PSKHex)),
 		site.CredentialRef, boolToInt(site.CredentialBound), site.LastConnectedAt, site.LastError, site.CreatedAt, site.ArchivedAt, site.TrafficProfileID, profileJSON, site.TrafficProfileHash, site.PendingTrafficHash, site.DeployedTrafficHash,
-		siteBaseIDHex, site.MountType, capsJSON, preferredStreamMode, encodeStringSliceJSON(site.EnvTags), lifecycleStatus, nullableForeignID(site.ProxySiteID),
+		siteBaseIDHex, site.MountType, capsJSON, preferredStreamMode, encodeStringSliceJSON(site.EnvTags), lifecycleStatus, nullableForeignID(site.ProxySiteID), nullableForeignID(site.RelayPipelineID), encodeStringMapJSON(site.RelayVars),
 	)
 	return err
 }
@@ -99,10 +99,10 @@ func (s *Store) UpdateSiteConfig(ctx context.Context, site Site) error {
 		site.TrafficProfileID = "nnep-http-raw-v1"
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE sites SET group_id = ?, name = ?, runtime = ?, endpoint = ?, proxy_url = ?, proxy_has_auth = ?, proxy_site_id = ?, tls_verify = ?, ca_cert_pem = ?, tls_fingerprint = ?, tls_ja3 = ?, custom_header_names = ?, custom_query_param_names = ?, custom_headers_json = ?, custom_query_params_json = ?, credential_bound = ?, traffic_profile_id = ?, traffic_profile_json = ?, traffic_profile_hash = ?, pending_hash = ?, deployed_traffic_hash = ?
+		`UPDATE sites SET group_id = ?, name = ?, runtime = ?, endpoint = ?, proxy_url = ?, proxy_has_auth = ?, proxy_site_id = ?, tls_verify = ?, ca_cert_pem = ?, tls_fingerprint = ?, tls_ja3 = ?, custom_header_names = ?, custom_query_param_names = ?, custom_headers_json = ?, custom_query_params_json = ?, credential_bound = ?, traffic_profile_id = ?, traffic_profile_json = ?, traffic_profile_hash = ?, pending_hash = ?, deployed_traffic_hash = ?, relay_pipeline_id = ?, relay_vars_json = ?
 		 WHERE id = ?`,
 		groupID, site.Name, site.Runtime, site.Endpoint, site.ProxyURL, boolToInt(site.ProxyHasAuth), nullableForeignID(site.ProxySiteID),
-		boolToInt(site.TLSVerify), site.CACertPEM, site.TLSFingerprint, site.TLSJA3, encodeStringSliceJSON(site.CustomHeaderNames), encodeStringSliceJSON(site.CustomQueryParamNames), encodeStringMapJSON(site.CustomHeaders), encodeStringMapJSON(site.CustomQueryParams), boolToInt(site.CredentialBound), site.TrafficProfileID, trafficProfileJSON(site.TrafficProfile), site.TrafficProfileHash, site.PendingTrafficHash, site.DeployedTrafficHash, site.ID,
+		boolToInt(site.TLSVerify), site.CACertPEM, site.TLSFingerprint, site.TLSJA3, encodeStringSliceJSON(site.CustomHeaderNames), encodeStringSliceJSON(site.CustomQueryParamNames), encodeStringMapJSON(site.CustomHeaders), encodeStringMapJSON(site.CustomQueryParams), boolToInt(site.CredentialBound), site.TrafficProfileID, trafficProfileJSON(site.TrafficProfile), site.TrafficProfileHash, site.PendingTrafficHash, site.DeployedTrafficHash, nullableForeignID(site.RelayPipelineID), encodeStringMapJSON(site.RelayVars), site.ID,
 	)
 	if err != nil {
 		return err
@@ -135,7 +135,7 @@ func (s *Store) UpdateSiteFromImport(ctx context.Context, site Site, clearArchiv
 		return err
 	}
 	siteBaseIDHex := strings.ToLower(strings.TrimSpace(site.SiteBaseIDHex))
-	query := `UPDATE sites SET group_id = ?, name = ?, runtime = ?, endpoint = ?, proxy_url = ?, proxy_has_auth = ?, proxy_site_id = ?, tls_verify = ?, ca_cert_pem = ?, tls_fingerprint = ?, tls_ja3 = ?, custom_header_names = ?, custom_query_param_names = ?, custom_headers_json = ?, custom_query_params_json = ?, psk_hex = ?, credential_bound = 1, traffic_profile_id = ?, traffic_profile_json = ?, traffic_profile_hash = ?, pending_hash = '', deployed_traffic_hash = ?, site_base_id_hex = ?, preferred_stream_mode = ?, env_tags_json = ?`
+	query := `UPDATE sites SET group_id = ?, name = ?, runtime = ?, endpoint = ?, proxy_url = ?, proxy_has_auth = ?, proxy_site_id = ?, tls_verify = ?, ca_cert_pem = ?, tls_fingerprint = ?, tls_ja3 = ?, custom_header_names = ?, custom_query_param_names = ?, custom_headers_json = ?, custom_query_params_json = ?, psk_hex = ?, credential_bound = 1, traffic_profile_id = ?, traffic_profile_json = ?, traffic_profile_hash = ?, pending_hash = '', deployed_traffic_hash = ?, site_base_id_hex = ?, preferred_stream_mode = ?, env_tags_json = ?, relay_pipeline_id = ?, relay_vars_json = ?`
 	if clearArchived {
 		query += `, archived_at = NULL, status = 'active'`
 	}
@@ -148,7 +148,7 @@ func (s *Store) UpdateSiteFromImport(ctx context.Context, site Site, clearArchiv
 		encodeStringMapJSON(site.CustomHeaders), encodeStringMapJSON(site.CustomQueryParams),
 		strings.ToLower(strings.TrimSpace(site.PSKHex)),
 		site.TrafficProfileID, trafficProfileJSON(site.TrafficProfile), site.TrafficProfileHash, site.DeployedTrafficHash,
-		siteBaseIDHex, preferredStreamMode, encodeStringSliceJSON(site.EnvTags), site.ID,
+		siteBaseIDHex, preferredStreamMode, encodeStringSliceJSON(site.EnvTags), nullableForeignID(site.RelayPipelineID), encodeStringMapJSON(site.RelayVars), site.ID,
 	)
 	if err != nil {
 		return err
@@ -425,10 +425,14 @@ func (s *Store) GetAllSiteLatestRuns(ctx context.Context, filter ...SiteListFilt
 	return out, rows.Err()
 }
 
+const siteSelectColumns = `s.id, s.group_id, s.name, s.runtime, s.endpoint, s.proxy_url, s.proxy_has_auth, s.proxy_site_id, s.tls_verify, s.ca_cert_pem, s.tls_fingerprint, s.tls_ja3, s.custom_header_names, s.custom_query_param_names, s.custom_headers_json, s.custom_query_params_json, s.psk_hex, s.credential_ref, s.credential_bound, s.last_connected_at, s.last_error, s.created_at, s.archived_at, s.traffic_profile_id, s.traffic_profile_json, s.traffic_profile_hash, s.pending_hash, s.deployed_traffic_hash, s.site_base_id_hex, s.mount_type, s.capabilities_json, s.preferred_stream_mode, s.env_tags_json, s.status, s.relay_pipeline_id, s.relay_vars_json, rp.id, rp.name, rp.description, rp.version, rp.is_builtin, rp.spec_hash, rp.spec_json, rp.created_at, rp.updated_at`
+
 func (s *Store) GetSite(ctx context.Context, id string) (*Site, error) {
 	row := s.reader().QueryRowContext(ctx,
-		`SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, proxy_site_id, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status
-		 FROM sites WHERE id = ?`, id)
+		`SELECT `+siteSelectColumns+`
+		 FROM sites s
+		 LEFT JOIN relay_pipelines rp ON rp.id = s.relay_pipeline_id
+		 WHERE s.id = ?`, id)
 	return scanSite(row)
 }
 
@@ -438,8 +442,8 @@ func (s *Store) ListSites(ctx context.Context, includeArchived bool) ([]Site, er
 
 func (s *Store) ListSitesFiltered(ctx context.Context, filter SiteListFilter) ([]Site, error) {
 	f := resolveSiteListFilter([]SiteListFilter{filter})
-	where, args := buildSiteWhereClause("", f)
-	q := `SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, proxy_site_id, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status FROM sites` + where + ` ORDER BY created_at ASC, id ASC`
+	where, args := buildSiteWhereClause("s", f)
+	q := `SELECT ` + siteSelectColumns + ` FROM sites s LEFT JOIN relay_pipelines rp ON rp.id = s.relay_pipeline_id` + where + ` ORDER BY s.created_at ASC, s.id ASC`
 	rows, err := s.reader().QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -464,10 +468,16 @@ func scanSite(sc rowScanner) (*Site, error) {
 	var trafficProfileJSONRaw string
 	var capabilitiesJSONRaw, envTagsJSONRaw string
 	var proxySiteID, lastConn, archived sql.NullString
+	var relayPipelineID sql.NullString
+	var relayVarsJSON string
+	var rpID, rpName, rpDesc, rpSpecHash, rpSpecJSON, rpCreatedAt, rpUpdatedAt sql.NullString
+	var rpVersion, rpIsBuiltin sql.NullInt64
 	err := sc.Scan(
 		&st.ID, &st.GroupID, &st.Name, &st.Runtime, &st.Endpoint, &st.ProxyURL, &proxyAuth, &proxySiteID, &tlsV, &st.CACertPEM, &st.TLSFingerprint, &st.TLSJA3,
 		&customHeaderNamesJSON, &customQueryParamNamesJSON, &customHeadersMapJSON, &customQueryParamsMapJSON, &st.PSKHex, &st.CredentialRef, &credB, &lastConn, &st.LastError, &st.CreatedAt, &archived, &st.TrafficProfileID, &trafficProfileJSONRaw, &st.TrafficProfileHash, &st.PendingTrafficHash, &st.DeployedTrafficHash,
 		&st.SiteBaseIDHex, &st.MountType, &capabilitiesJSONRaw, &st.PreferredStreamMode, &envTagsJSONRaw, &st.LifecycleStatus,
+		&relayPipelineID, &relayVarsJSON,
+		&rpID, &rpName, &rpDesc, &rpVersion, &rpIsBuiltin, &rpSpecHash, &rpSpecJSON, &rpCreatedAt, &rpUpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -480,6 +490,25 @@ func scanSite(sc rowScanner) (*Site, error) {
 	}
 	if proxySiteID.Valid {
 		st.ProxySiteID = strings.TrimSpace(proxySiteID.String)
+	}
+	if relayPipelineID.Valid {
+		st.RelayPipelineID = strings.TrimSpace(relayPipelineID.String)
+	}
+	st.RelayVars = decodeStringMapJSON(relayVarsJSON)
+	if rpID.Valid && strings.TrimSpace(rpID.String) != "" {
+		hydrated := decodeRelayPipelineRow(
+			rpID.String,
+			rpName.String,
+			rpDesc.String,
+			int(rpVersion.Int64),
+			int(rpIsBuiltin.Int64),
+			rpSpecHash.String,
+			rpSpecJSON.String,
+			rpCreatedAt.String,
+			rpUpdatedAt.String,
+			0,
+		)
+		st.RelayPipeline = &hydrated
 	}
 	st.CustomHeaderNames = decodeStringSliceJSON(customHeaderNamesJSON)
 	st.CustomQueryParamNames = decodeStringSliceJSON(customQueryParamNamesJSON)

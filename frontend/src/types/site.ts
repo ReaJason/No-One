@@ -6,6 +6,7 @@ import type {
   TunnelPolicyRule,
 } from './core.ts';
 import type { TrafficProfile } from './traffic.ts';
+import type { RelayPipelineSpec } from './relay.ts';
 import type { SiteDatabasePreferences } from './database.ts';
 import type {
   ChecksumAlgorithm,
@@ -118,6 +119,9 @@ export interface Site {
   traffic_profile?: TrafficProfile;
   traffic_profile_id?: string;
   traffic_profile_hash?: string;
+  relay_pipeline_id?: string;
+  relay_pipeline?: RelayPipelineSpec;
+  relay_vars?: Record<string, string>;
   pending_hash?: string;
   deployed_traffic_hash?: string;
   credential_ref: string;
@@ -188,6 +192,9 @@ export interface GeneratedScript {
   traffic_profile?: TrafficProfile;
   traffic_profile_id?: string;
   traffic_profile_hash?: string;
+  relay_pipeline_id?: string;
+  relay_pipeline?: RelayPipelineSpec;
+  relay_vars?: Record<string, string>;
   probe?: JavaGenProbeResult;
   available_profiles?: ScriptProfile[];
   target_tier?: ScriptTargetTier;
@@ -318,6 +325,9 @@ export interface CreateSiteInput {
   custom_query_params?: Record<string, string>;
   traffic_profile?: TrafficProfile;
   traffic_profile_id?: string;
+  relay_pipeline_id?: string;
+  relay_pipeline?: RelayPipelineSpec;
+  relay_vars?: Record<string, string>;
   draft_id?: string;
   probe_token?: string;
 }

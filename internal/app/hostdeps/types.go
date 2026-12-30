@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"noone/internal/comm/envelope"
+	"noone/internal/comm/relay"
 	"noone/internal/comm/session"
 	"noone/internal/comm/traffic"
 	"noone/internal/store"
@@ -67,6 +68,8 @@ type ResolvedSiteContext struct {
 	CustomHeaders     map[string]string
 	CustomQueryParams map[string]string
 	TrafficProfile    *traffic.TrafficProfile
+	RelayPipeline     *relay.PipelineSpec
+	RelayVars         map[string]string
 }
 
 type RemotePluginCall struct {

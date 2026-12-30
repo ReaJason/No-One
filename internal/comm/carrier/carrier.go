@@ -19,6 +19,7 @@ import (
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/mux"
 	"noone/internal/comm/netdial"
+	"noone/internal/comm/relay"
 	"noone/internal/comm/tlsfp"
 	"noone/internal/comm/traffic"
 )
@@ -95,6 +96,8 @@ type EndpointConfig struct {
 	CustomHeaders      map[string]string
 	CustomQueryParams  map[string]string
 	TrafficProfile     *traffic.TrafficProfile
+	RelayPipeline      *relay.PipelineSpec
+	RelayVars          map[string]string
 	Timeout            time.Duration
 	Keys               envelope.DerivedKeys
 	EndpointID         [envelope.EndpointIDSize]byte
@@ -582,6 +585,122 @@ func applyStickyCookiesToHeader(hdrs http.Header, reqURL *url.URL, stack *netdia
 	merged := mergeCookieHeaderWithSticky(sticky, hdrs.Get("Cookie"), nil)
 	if merged != "" {
 		hdrs.Set("Cookie", merged)
+	}
+}
+
+type stickyCookieJar struct {
+	store *netdial.StickyCookieStore
+}
+
+func (j stickyCookieJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
+	if j.store != nil {
+		j.store.SetCookies(u, cookies)
+	}
+}
+
+func (j stickyCookieJar) Cookies(u *url.URL) []*http.Cookie {
+	if j.store == nil {
+		return nil
+	}
+	m := j.store.CookiesForRequest(u)
+	if len(m) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	out := make([]*http.Cookie, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, &http.Cookie{Name: k, Value: m[k]})
+	}
+	return out
+}
+
+func buildRelayRuntime(
+	cfg EndpointConfig,
+	stack *netdial.EndpointStack,
+	customHeaders, customQuery map[string]string,
+	enableHTTP2 bool,
+) (*relay.Runtime, error) {
+	if cfg.RelayPipeline == nil {
+		return nil, nil
+	}
+	var client *http.Client
+	var jar http.CookieJar
+	if stack != nil {
+		client = stack.HTTPClient(enableHTTP2)
+		if stack.StickyCookies() != nil {
+			jar = stickyCookieJar{store: stack.StickyCookies()}
+		}
+	}
+	return relay.NewRuntime(relay.RuntimeOptions{
+		Spec:        *cfg.RelayPipeline,
+		RelayVars:   cfg.RelayVars,
+		Client:      client,
+		CookieJar:   jar,
+		SiteHeaders: customHeaders,
+		SiteQuery:   customQuery,
+		Timeout:     cfg.Timeout,
+	})
+}
+
+func httpURLForRelayTarget(raw string) string {
+	u, err := parseHTTPEndpointURL(raw)
+	if err != nil {
+		return raw
+	}
+	return u.String()
+}
+
+func applyRelayMutationToHeadersAndQuery(hdrs http.Header, query url.Values, mutation relay.RequestMutation) {
+	if mutation.Empty() {
+		return
+	}
+	for k, v := range mutation.Query {
+		if strings.TrimSpace(k) != "" {
+			query.Set(k, v)
+		}
+	}
+	var headerCookies string
+	for k, v := range mutation.Headers {
+		if strings.TrimSpace(k) == "" {
+			continue
+		}
+		if strings.EqualFold(k, "Cookie") {
+			headerCookies = v
+			continue
+		}
+		hdrs.Set(k, v)
+	}
+	if headerCookies != "" || len(mutation.Cookies) > 0 {
+		existing := hdrs.Get("Cookie")
+		if headerCookies != "" {
+			if existing != "" {
+				existing = existing + "; " + headerCookies
+			} else {
+				existing = headerCookies
+			}
+		}
+		merged := mergeCookieHeaderWithSticky(nil, existing, mutation.Cookies)
+		if merged != "" {
+			hdrs.Set("Cookie", merged)
+		}
+	}
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/mux"
 	"noone/internal/comm/netdial"
+	"noone/internal/comm/relay"
 	"noone/internal/comm/tlsfp"
 )
 
@@ -28,20 +30,25 @@ const (
 )
 
 type WebSocketCarrier struct {
-	cfg       EndpointConfig
-	routes    *EndpointRouteSelector
-	stack     *netdial.EndpointStack
-	ownsStack bool
+	cfg           EndpointConfig
+	routes        *EndpointRouteSelector
+	stack         *netdial.EndpointStack
+	ownsStack     bool
+	customHeaders map[string]string
+	customQuery   map[string]string
+	relayRuntime  *relay.Runtime
 }
 
 func NewWebSocketCarrier(cfg EndpointConfig) (*WebSocketCarrier, error) {
 	if _, err := parseWebSocketEndpointURL(cfg.Endpoint); err != nil {
 		return nil, err
 	}
-	if _, err := ValidateCustomHeaders(cfg.CustomHeaders); err != nil {
+	headers, err := ValidateCustomHeaders(cfg.CustomHeaders)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := ValidateCustomQueryParams(cfg.CustomQueryParams); err != nil {
+	query, err := ValidateCustomQueryParams(cfg.CustomQueryParams)
+	if err != nil {
 		return nil, err
 	}
 	routes, err := NewEndpointRouteSelector(cfg.Endpoint, cfg.OperationURLs, cfg.UploadURLs, cfg.RouteStrategy)
@@ -52,7 +59,22 @@ func NewWebSocketCarrier(cfg EndpointConfig) (*WebSocketCarrier, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &WebSocketCarrier{cfg: cfg, routes: routes, stack: stack, ownsStack: owned}, nil
+	relayRuntime, err := buildRelayRuntime(cfg, stack, headers, query, false)
+	if err != nil {
+		if owned {
+			stack.Close()
+		}
+		return nil, err
+	}
+	return &WebSocketCarrier{
+		cfg:           cfg,
+		routes:        routes,
+		stack:         stack,
+		ownsStack:     owned,
+		customHeaders: headers,
+		customQuery:   query,
+		relayRuntime:  relayRuntime,
+	}, nil
 }
 
 func (c *WebSocketCarrier) Mode() handshake.TransportMode {
@@ -90,58 +112,166 @@ func (c *WebSocketCarrier) dialRawWithSuite(ctx context.Context, suite envelope.
 
 	var lastErr error
 	for attempt := range maxLBWebSocketDialAttempts {
-		u, err := parseWebSocketEndpointURL(c.routes.Pick(ctx))
+		rawTarget := c.routes.Pick(ctx)
+		u, err := parseWebSocketEndpointURL(rawTarget)
 		if err != nil {
 			return nil, err
 		}
-		authVal, err := buildUpgradeAuthValue(c.cfg.Keys, c.cfg.EndpointID, suite, time.Now())
-		if err != nil {
-			return nil, err
-		}
+		relayTarget := httpURLForRelayTarget(rawTarget)
 
-		q := u.Query()
-		hdrs := http.Header{}
-		applyProfileGateHeadersAndQuery(hdrs, q, c.cfg)
-		applyStickyCookiesToHeader(hdrs, u, c.stack)
-		hdrs.Set(UpgradeAuthHeader, authVal)
-		u.RawQuery = q.Encode()
-
-		tlsfp.EnsureRequestUserAgent(hdrs, c.stack.UAFamily())
-
-		conn, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
-			HTTPClient: client,
-			HTTPHeader: hdrs,
-		})
-		if resp != nil {
-			if c.stack != nil && c.stack.StickyCookies() != nil {
-				c.stack.StickyCookies().ObserveResponse(u, resp)
-			}
-			if resp.Body != nil {
-				_ = resp.Body.Close()
-			}
-		}
-		if err == nil {
+		conn, statusCode, dialErr := c.dialWebSocketAttempt(ctx, client, u, relayTarget, suite)
+		if dialErr == nil {
 			var onClose func()
 			if c.ownsStack {
 				onClose = c.stack.CloseIdleConnections
 			}
 			return newWebSocketFrameTransport(conn, "session closed", onClose), nil
 		}
-		if resp != nil && resp.StatusCode != http.StatusSwitchingProtocols {
+		if _, isRelayErr := errors.AsType[*relay.RelayError](dialErr); isRelayErr {
+			return nil, dialErr
+		}
+		if statusCode != 0 && statusCode != http.StatusSwitchingProtocols {
 			lastErr = &TransportError{
 				Code:       ErrCodeUpgradeRejected,
-				HTTPStatus: resp.StatusCode,
-				Message:    fmt.Sprintf("websocket upgrade rejected with HTTP %d", resp.StatusCode),
-				Err:        err,
+				HTTPStatus: statusCode,
+				Message:    fmt.Sprintf("websocket upgrade rejected with HTTP %d", statusCode),
+				Err:        dialErr,
 			}
-			if ctx.Err() == nil && c.isLoadBalancerDialMiss(resp.StatusCode) && attempt+1 < maxLBWebSocketDialAttempts {
+			if ctx.Err() == nil && c.isLoadBalancerDialMiss(statusCode) && attempt+1 < maxLBWebSocketDialAttempts {
 				continue
 			}
 			return nil, lastErr
 		}
-		return nil, classifyNetError(err)
+		return nil, classifyNetError(dialErr)
 	}
 	return nil, lastErr
+}
+
+func (c *WebSocketCarrier) dialWebSocketAttempt(
+	ctx context.Context,
+	client *http.Client,
+	baseURL *url.URL,
+	relayTarget string,
+	suite envelope.CipherSuite,
+) (*websocket.Conn, int, error) {
+	if c.relayRuntime == nil {
+		u := *baseURL
+		authVal, err := buildUpgradeAuthValue(c.cfg.Keys, c.cfg.EndpointID, suite, time.Now())
+		if err != nil {
+			return nil, 0, err
+		}
+		q := u.Query()
+		hdrs := http.Header{}
+		applyProfileGateHeadersAndQuery(hdrs, q, c.cfg)
+		applyStickyCookiesToHeader(hdrs, &u, c.stack)
+		hdrs.Set(UpgradeAuthHeader, authVal)
+		u.RawQuery = q.Encode()
+		tlsfp.EnsureRequestUserAgent(hdrs, c.stack.UAFamily())
+		conn, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
+			HTTPClient: client,
+			HTTPHeader: hdrs,
+		})
+		statusCode := 0
+		if resp != nil {
+			statusCode = resp.StatusCode
+			if c.stack != nil && c.stack.StickyCookies() != nil {
+				c.stack.StickyCookies().ObserveResponse(&u, resp)
+			}
+			if resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+		}
+		return conn, statusCode, err
+	}
+
+	for relayAttempt := 0; ; relayAttempt++ {
+		lease, err := c.relayRuntime.Acquire(ctx)
+		if err != nil {
+			return nil, 0, err
+		}
+		conn, statusCode, dialErr, afterErr := c.dialWebSocketOnceWithRelay(ctx, client, baseURL, relayTarget, suite, relayAttempt)
+		lease.Release()
+		if dialErr == nil && afterErr == nil {
+			return conn, statusCode, nil
+		}
+		if dialErr == nil && conn != nil {
+			_ = conn.CloseNow()
+		}
+		if statusCode != 0 && statusCode != http.StatusSwitchingProtocols {
+			if retry, backoff := c.relayRuntime.ShouldRetry(relayAttempt, statusCode, nil); retry {
+				c.relayRuntime.ResetSession()
+				if sErr := sleepWithContext(ctx, backoff); sErr != nil {
+					return nil, statusCode, sErr
+				}
+				continue
+			}
+		}
+		if dialErr != nil {
+			return nil, statusCode, dialErr
+		}
+		return nil, statusCode, afterErr
+	}
+}
+
+func (c *WebSocketCarrier) dialWebSocketOnceWithRelay(
+	ctx context.Context,
+	client *http.Client,
+	baseURL *url.URL,
+	relayTarget string,
+	suite envelope.CipherSuite,
+	relayAttempt int,
+) (*websocket.Conn, int, error, error) {
+	reqCtx := relay.RequestContext{
+		TargetURL:   relayTarget,
+		Method:      http.MethodGet,
+		SiteHeaders: c.customHeaders,
+		SiteQuery:   c.customQuery,
+		Attempt:     relayAttempt,
+	}
+	prepared, err := c.relayRuntime.BeforeRequest(ctx, reqCtx)
+	if err != nil {
+		return nil, 0, err, nil
+	}
+	mutation, err := c.relayRuntime.FinalizeRequest(ctx, reqCtx, prepared)
+	if err != nil {
+		return nil, 0, err, nil
+	}
+	authVal, err := buildUpgradeAuthValue(c.cfg.Keys, c.cfg.EndpointID, suite, time.Now())
+	if err != nil {
+		return nil, 0, err, nil
+	}
+	u := *baseURL
+	q := u.Query()
+	hdrs := http.Header{}
+	applyProfileGateHeadersAndQuery(hdrs, q, c.cfg)
+	applyStickyCookiesToHeader(hdrs, &u, c.stack)
+	applyRelayMutationToHeadersAndQuery(hdrs, q, mutation)
+	hdrs.Set(UpgradeAuthHeader, authVal)
+	u.RawQuery = q.Encode()
+	tlsfp.EnsureRequestUserAgent(hdrs, c.stack.UAFamily())
+
+	conn, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
+		HTTPClient: client,
+		HTTPHeader: hdrs,
+	})
+	statusCode := 0
+	var afterErr error
+	if resp != nil {
+		statusCode = resp.StatusCode
+		if c.stack != nil && c.stack.StickyCookies() != nil {
+			c.stack.StickyCookies().ObserveResponse(&u, resp)
+		}
+		afterErr = c.relayRuntime.AfterResponse(ctx, relay.ResponseContext{
+			TargetURL:  relayTarget,
+			StatusCode: resp.StatusCode,
+			Headers:    resp.Header,
+			Cookies:    resp.Cookies(),
+		})
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+	}
+	return conn, statusCode, err, afterErr
 }
 
 func (c *WebSocketCarrier) Dial(ctx context.Context) (*DialedStream, error) {

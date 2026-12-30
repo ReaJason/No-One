@@ -809,6 +809,7 @@ jobs:
             tests/javagen-ui.spec.ts \
             tests/plugin-archive-system.spec.ts \
             tests/process-tags.spec.ts \
+            tests/relay-pipelines.spec.ts \
             tests/scrollbars.spec.ts \
             tests/settings.spec.ts \
             tests/sidebar-refresh.spec.ts \

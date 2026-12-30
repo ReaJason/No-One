@@ -9,6 +9,7 @@ import (
 	"noone/internal/app"
 	"noone/internal/cmdexec"
 	"noone/internal/comm/carrier"
+	"noone/internal/comm/relay"
 	"noone/internal/comm/session"
 	"noone/internal/comm/tunnel"
 	"noone/internal/dbmanager"
@@ -88,7 +89,26 @@ func writeCoreDomainErr(w http.ResponseWriter, err error) bool {
 		writeCarrierTransportErr(w, te)
 		return true
 	}
+	if re, ok := errors.AsType[*relay.RelayError](err); ok {
+		writeRelayErr(w, re)
+		return true
+	}
 	return false
+}
+
+func writeRelayErr(w http.ResponseWriter, re *relay.RelayError) {
+	status := http.StatusBadGateway
+	switch re.Code {
+	case relay.ErrCodeInvalidPipeline:
+		status = http.StatusBadRequest
+	case relay.ErrCodeResponseTooLarge:
+		status = http.StatusRequestEntityTooLarge
+	}
+	code := re.ErrorCode()
+	if code == "" {
+		code = relay.ErrCodeStepFailed
+	}
+	writeErrCode(w, status, code, re.Error())
 }
 
 func writeTunnelErr(w http.ResponseWriter, te *tunnel.Error) {
@@ -514,6 +534,10 @@ func writeSentinelErr(w http.ResponseWriter, err error) {
 		writeErrCode(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, store.ErrTrafficProfileInUse):
 		writeErrCode(w, http.StatusConflict, "traffic_profile_in_use", err.Error())
+	case errors.Is(err, store.ErrRelayPipelineInUse):
+		writeErrCode(w, http.StatusConflict, "relay_pipeline_in_use", err.Error())
+	case errors.Is(err, store.ErrBuiltinRelayPipeline):
+		writeErrCode(w, http.StatusForbidden, "access_denied", err.Error())
 	case errors.Is(err, store.ErrConflict):
 		writeErrCode(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, app.ErrSiteArchived):

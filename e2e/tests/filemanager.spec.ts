@@ -257,36 +257,36 @@ test.describe('FileManager Workbench E2E', () => {
     await expect(page.getByTestId('fs-resolved-path')).toHaveText(path.join(sandboxDir, 'logs'));
     await page.getByTestId('fs-name-btn-large_paged.log').click();
     await expect(page.getByTestId('fs-viewer-pagination')).toBeVisible();
-    await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 1 / 4');
+    await expect(page.getByTestId('fs-chunk-info')).toContainText('1/4');
     await expect(page.getByTestId('fs-read-prev-btn')).toBeDisabled();
     await expect(page.getByTestId('fs-read-first-btn')).toBeDisabled();
     await expect(page.getByTestId('fs-read-next-btn')).toBeEnabled();
     await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0001');
 
     await page.getByTestId('fs-read-next-btn').click();
-    await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 2 / 4');
+    await expect(page.getByTestId('fs-chunk-info')).toContainText('2/4');
     await expect(page.getByTestId('fs-read-prev-btn')).toBeEnabled();
     await expect(page.getByTestId('fs-file-content')).not.toContainText('LINE=0001');
     await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0250');
 
     await page.getByTestId('fs-read-next-btn').click();
-    await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 3 / 4');
+    await expect(page.getByTestId('fs-chunk-info')).toContainText('3/4');
     await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0450');
 
     await page.getByTestId('fs-read-prev-btn').click();
-    await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 2 / 4');
+    await expect(page.getByTestId('fs-chunk-info')).toContainText('2/4');
     await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0250');
 
     await page.getByTestId('fs-chunk-jump-input').fill('4');
     await page.getByTestId('fs-chunk-jump-btn').click();
-    await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 4 / 4');
+    await expect(page.getByTestId('fs-chunk-info')).toContainText('4/4');
     await expect(page.getByTestId('fs-chunk-info')).toContainText('EOF');
     await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0650');
     await expect(page.getByTestId('fs-read-next-btn')).toBeDisabled();
     await expect(page.getByTestId('fs-read-prev-btn')).toBeEnabled();
 
     await page.getByTestId('fs-read-first-btn').click();
-    await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 1 / 4');
+    await expect(page.getByTestId('fs-chunk-info')).toContainText('1/4');
     await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0001');
 
     await page.getByTestId('fs-tail-btn').click();
@@ -301,7 +301,7 @@ test.describe('FileManager Workbench E2E', () => {
 
     // Switch bytes chunk size to 128 KiB and verify actual backend re-read with limit=131072, then back to 64 KiB
     await page.getByTestId('fs-read-first-btn').click();
-    await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 1 / 4');
+    await expect(page.getByTestId('fs-chunk-info')).toContainText('1/4');
     await expect(page.getByTestId('fs-viewer-meta')).toContainText('0→65536');
     const text128RespPromise = page.waitForResponse(
       (r) =>
@@ -312,7 +312,7 @@ test.describe('FileManager Workbench E2E', () => {
     await page.getByTestId('fs-chunk-size-select').selectOption('131072');
     const text128Resp = await text128RespPromise;
     expect(text128Resp.ok()).toBeTruthy();
-    await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 1 / 2');
+    await expect(page.getByTestId('fs-chunk-info')).toContainText('1/2');
     await expect(page.getByTestId('fs-viewer-meta')).toContainText('0→131072');
     const text64RespPromise = page.waitForResponse(
       (r) =>
@@ -323,39 +323,39 @@ test.describe('FileManager Workbench E2E', () => {
     await page.getByTestId('fs-chunk-size-select').selectOption('65536');
     const text64Resp = await text64RespPromise;
     expect(text64Resp.ok()).toBeTruthy();
-    await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 1 / 4');
+    await expect(page.getByTestId('fs-chunk-info')).toContainText('1/4');
     await expect(page.getByTestId('fs-viewer-meta')).toContainText('0→65536');
 
     // Lines mode: next -> prev -> line jump -> prev from jump -> out-of-range recovery -> line chunk size change
     await page.getByTestId('fs-mode-lines').click();
-    await expect(page.getByTestId('fs-chunk-info')).toContainText('Lines 1–200');
+    await expect(page.getByTestId('fs-chunk-info')).toContainText('L1–200');
     await expect(page.getByTestId('fs-read-prev-btn')).toBeDisabled();
     await expect(page.getByTestId('fs-read-next-btn')).toBeEnabled();
     await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0001');
     await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0200');
 
     await page.getByTestId('fs-read-next-btn').click();
-    await expect(page.getByTestId('fs-chunk-info')).toContainText('Lines 201–400');
+    await expect(page.getByTestId('fs-chunk-info')).toContainText('L201–400');
     await expect(page.getByTestId('fs-read-prev-btn')).toBeEnabled();
     await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0201');
     await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0400');
     await expect(page.getByTestId('fs-file-content').locator('span').first()).toHaveText('201');
 
     await page.getByTestId('fs-read-prev-btn').click();
-    await expect(page.getByTestId('fs-chunk-info')).toContainText('Lines 1–200');
+    await expect(page.getByTestId('fs-chunk-info')).toContainText('L1–200');
     await expect(page.getByTestId('fs-read-prev-btn')).toBeDisabled();
     await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0001');
 
     await page.getByTestId('fs-chunk-jump-input').fill('550');
     await page.getByTestId('fs-chunk-jump-btn').click();
-    await expect(page.getByTestId('fs-chunk-info')).toContainText('Lines 550–650');
+    await expect(page.getByTestId('fs-chunk-info')).toContainText('L550–650');
     await expect(page.getByTestId('fs-chunk-info')).toContainText('EOF');
     await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0550');
     await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0650');
     await expect(page.getByTestId('fs-read-next-btn')).toBeDisabled();
 
     await page.getByTestId('fs-read-prev-btn').click();
-    await expect(page.getByTestId('fs-chunk-info')).toContainText('Lines 350–549');
+    await expect(page.getByTestId('fs-chunk-info')).toContainText('L350–549');
     await expect(page.getByTestId('fs-file-content')).toContainText('LINE=0350');
     await expect(page.getByTestId('fs-read-next-btn')).toBeEnabled();
 
@@ -364,15 +364,15 @@ test.describe('FileManager Workbench E2E', () => {
     await expect(page.getByTestId('fs-file-content')).toContainText('past EOF');
     await expect(page.getByTestId('fs-read-first-btn')).toBeEnabled();
     await page.getByTestId('fs-read-first-btn').click();
-    await expect(page.getByTestId('fs-chunk-info')).toContainText('Lines 1–200');
+    await expect(page.getByTestId('fs-chunk-info')).toContainText('L1–200');
 
     await page.getByTestId('fs-chunk-size-select').selectOption('500');
-    await expect(page.getByTestId('fs-chunk-info')).toContainText('Lines 1–500');
+    await expect(page.getByTestId('fs-chunk-info')).toContainText('L1–500');
     await page.getByTestId('fs-read-next-btn').click();
-    await expect(page.getByTestId('fs-chunk-info')).toContainText('Lines 501–650');
+    await expect(page.getByTestId('fs-chunk-info')).toContainText('L501–650');
     await expect(page.getByTestId('fs-read-next-btn')).toBeDisabled();
     await page.getByTestId('fs-read-prev-btn').click();
-    await expect(page.getByTestId('fs-chunk-info')).toContainText('Lines 1–500');
+    await expect(page.getByTestId('fs-chunk-info')).toContainText('L1–500');
 
     // 5c. Large binary file hex dump chunk pagination (prev/next, chunk-size re-read with full hex dump, lines mode disabled)
     await page
@@ -403,7 +403,7 @@ test.describe('FileManager Workbench E2E', () => {
     const bin128Resp = await bin128RespPromise;
     expect(bin128Resp.ok()).toBeTruthy();
     await expect(page.getByTestId('fs-viewer-meta')).toContainText('0→131072');
-    await expect(page.getByTestId('fs-chunk-info')).toContainText('Chunk 1 / 2');
+    await expect(page.getByTestId('fs-chunk-info')).toContainText('1/2');
     await expect(page.getByTestId('fs-hex-dump')).toContainText('CHUNK0MK');
     await expect(page.getByTestId('fs-hex-dump')).toContainText('CHUNK1MK');
     await expect(page.getByTestId('fs-hex-dump')).toContainText('0001fff8');
@@ -456,11 +456,11 @@ test.describe('FileManager Workbench E2E', () => {
 
     await page.getByTestId('fs-select-batch_1.txt').click();
     await page.getByTestId('fs-select-batch_2.txt').click();
-    await expect(page.getByTestId('fs-batch-bar')).toContainText('2 selected');
+    await expect(page.getByTestId('fs-batch-bar')).toContainText('2 sel');
     await page.getByTestId('fs-batch-delete-btn').click();
     await expect(page.getByTestId('fs-batch-delete-modal')).toBeVisible();
     await page.getByTestId('fs-confirm-batch-delete-btn').click();
-    await expect(page.getByTestId('toast-container')).toContainText('Deleted 2 selected item(s)');
+    await expect(page.getByTestId('toast-container')).toContainText('Deleted 2 (2)');
     await expect(page.getByTestId('fs-entry-batch_1.txt')).toHaveCount(0);
     await expect(page.getByTestId('fs-entry-batch_2.txt')).toHaveCount(0);
 
@@ -519,7 +519,7 @@ test.describe('FileManager Workbench E2E', () => {
       await expect(uploadToast).toBeVisible({ timeout: 5_000 });
       await expect(uploadToast).toHaveAttribute('data-toast-kind', 'status');
       await expect(uploadToast).toHaveAttribute('data-toast-tone', 'info');
-      await expect(uploadToast).toContainText(`Started uploading ${asyncUploadName}.`);
+      await expect(uploadToast).toContainText(`Uploading ${asyncUploadName}`);
       await expect(page.getByTestId('fs-transfer-active-banner')).toBeVisible({ timeout: 10_000 });
 
       // While upload is actively transferring in the background, navigate into /app and view server.ts without blocking
@@ -616,7 +616,7 @@ test.describe('FileManager Workbench E2E', () => {
       await expect(downloadToast).toBeVisible({ timeout: 5_000 });
       await expect(downloadToast).toHaveAttribute('data-toast-kind', 'status');
       await expect(downloadToast).toHaveAttribute('data-toast-tone', 'info');
-      await expect(downloadToast).toContainText(`Started downloading ${asyncUploadName}.`);
+      await expect(downloadToast).toContainText(`Downloading ${asyncUploadName}`);
 
       const cancelBtn = page.locator('[data-testid^="xfer-cancel-"]').first();
       await expect(cancelBtn).toBeVisible({ timeout: 10_000 });

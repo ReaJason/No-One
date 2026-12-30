@@ -3,6 +3,7 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
   AppWindowIcon,
+  ArrowDataTransferHorizontalIcon,
   ArrowRight01Icon,
   Audit02Icon,
   Key01Icon,
@@ -144,6 +145,11 @@ const GeneratorView = lazy(() =>
 const TrafficProfilesView = lazy(() =>
   import('@/components/TrafficProfilesView').then((module) => ({
     default: module.TrafficProfilesView,
+  }))
+);
+const RelayPipelinesView = lazy(() =>
+  import('@/components/RelayPipelinesView').then((module) => ({
+    default: module.RelayPipelinesView,
   }))
 );
 const TunnelProxiesView = lazy(() =>
@@ -921,6 +927,7 @@ function MainControlWindow({
     sites: selectedGroupPath || t('nav.home'),
     generator: t('nav.generator'),
     'traffic-profiles': t('nav.traffic_profiles'),
+    'relay-pipelines': t('nav.relay_pipelines'),
     'tunnel-proxies': t('nav.tunnel_proxies'),
     mcp: t('nav.mcp'),
     local: t('nav.local_data'),
@@ -948,13 +955,18 @@ function MainControlWindow({
 
   const isSettingsView = tab === 'settings' && !initialLoading && !initialError;
   const isTrafficProfilesView = tab === 'traffic-profiles' && !initialLoading && !initialError;
+  const isRelayPipelinesView = tab === 'relay-pipelines' && !initialLoading && !initialError;
   const isGeneratorView = tab === 'generator' && !initialLoading && !initialError;
   const isSitesFleetView =
     ((tab === 'home' && sites.length > 0) || (tab === 'sites' && Boolean(selectedGroupId))) &&
     !initialLoading &&
     !initialError;
   const isViewportLockedView =
-    isSettingsView || isTrafficProfilesView || isGeneratorView || isSitesFleetView;
+    isSettingsView ||
+    isTrafficProfilesView ||
+    isRelayPipelinesView ||
+    isGeneratorView ||
+    isSitesFleetView;
 
   const openWindowCount = openSiteIds.size;
 
@@ -1023,6 +1035,18 @@ function MainControlWindow({
                   >
                     <HugeiconsIcon icon={VenetianMaskIcon} strokeWidth={2} />
                     <span>{t('nav.traffic_profiles')}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    isActive={tab === 'relay-pipelines'}
+                    aria-current={tab === 'relay-pipelines' ? 'page' : undefined}
+                    tooltip={t('nav.relay_pipelines')}
+                    data-testid="nav-relay-pipelines"
+                    onClick={() => switchHubTab('relay-pipelines')}
+                  >
+                    <HugeiconsIcon icon={ArrowDataTransferHorizontalIcon} strokeWidth={2} />
+                    <span>{t('nav.relay_pipelines')}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
                 <SidebarMenuItem>
@@ -1211,7 +1235,7 @@ function MainControlWindow({
         <SidebarMain
           className={cn(
             'mx-auto w-full max-w-[1440px] gap-6 px-6',
-            isTrafficProfilesView || isGeneratorView
+            isTrafficProfilesView || isRelayPipelinesView || isGeneratorView
               ? 'overflow-hidden pt-4 pb-0'
               : isSettingsView
                 ? 'overflow-hidden pt-6 pb-0'
@@ -1366,6 +1390,9 @@ function MainControlWindow({
                       onRefreshSites={() => refreshAll()}
                       onOpenGenerator={openGeneratorWithProfile}
                     />
+                  )}
+                  {tab === 'relay-pipelines' && (
+                    <RelayPipelinesView sites={sites} onRefreshSites={() => refreshAll()} />
                   )}
                   {tab === 'tunnel-proxies' && <TunnelProxiesView sites={sites} />}
                   {tab === 'mcp' && (

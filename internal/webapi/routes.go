@@ -105,6 +105,13 @@ func (s *Server) Routes() []RouteSpec {
 		})},
 		{Method: http.MethodPost, Path: "/api/traffic-profiles/preview", Category: "traffic_profiles", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handlePreviewTrafficProfile},
 
+		{Method: http.MethodGet, Path: "/api/relay-pipelines", Category: "relay_pipelines", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListRelayPipelines},
+		{Method: http.MethodPost, Path: "/api/relay-pipelines", Category: "relay_pipelines", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"relay_pipeline.create"}, Handler: s.handleCreateRelayPipeline},
+		{Method: http.MethodPut, Path: "/api/relay-pipelines/{id}", Category: "relay_pipelines", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"relay_pipeline.update"}, Handler: s.handleUpdateRelayPipeline},
+		{Method: http.MethodDelete, Path: "/api/relay-pipelines/{id}", Category: "relay_pipelines", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"relay_pipeline.delete"}, Handler: s.handleDeleteRelayPipeline},
+		{Method: http.MethodPost, Path: "/api/relay-pipelines/import", Category: "relay_pipelines", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"relay_pipeline.import"}, Handler: s.handleImportRelayPipeline},
+		{Method: http.MethodPost, Path: "/api/relay-pipelines/test", Category: "relay_pipelines", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleTestRelayPipeline},
+
 		{Method: http.MethodGet, Path: "/api/javagen/status", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleJavaGenStatus},
 		{Method: http.MethodPut, Path: "/api/javagen/config", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"settings.javagen.update"}, Handler: s.handleUpdateJavaGenConfig},
 		{Method: http.MethodGet, Path: "/api/dotnetgen/catalog", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleDotNetGenCatalog},

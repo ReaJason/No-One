@@ -17,6 +17,7 @@ import {
   type SiteTunnelPolicyEditorHandle,
 } from '@/components/SiteTunnelPolicyEditor';
 import { ScriptPreviewPanel } from '@/components/site-config/ScriptPreviewPanel';
+import { RelayBindingSection } from '@/components/site-config/RelayBindingSection';
 import { SiteConfigConfirmDialogs } from '@/components/site-config/SiteConfigConfirmDialogs';
 import { TlsOptionsSection } from '@/components/site-config/TlsOptionsSection';
 import { TrafficProfileSection } from '@/components/site-config/TrafficProfileSection';
@@ -104,6 +105,8 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
     }
   }, [open]);
 
+  const relayError = isDubboEndpoint ? '' : c.relayVarsError;
+
   const submitDisabled =
     c.isBusy ||
     !c.name.trim() ||
@@ -112,6 +115,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
     Boolean(c.proxyError) ||
     c.hasKeyValueError ||
     Boolean(c.tlsJa3Error) ||
+    Boolean(relayError) ||
     Boolean(c.trafficJsonError) ||
     c.trafficRawHttpError;
   let submitDisabledReason: string | undefined;
@@ -121,6 +125,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
   else if (c.proxyError) submitDisabledReason = c.proxyError;
   else if (c.hasKeyValueError) submitDisabledReason = t('modal.kv_empty_key_error');
   else if (c.tlsJa3Error) submitDisabledReason = c.tlsJa3Error;
+  else if (relayError) submitDisabledReason = relayError;
   else if (c.trafficJsonError || c.trafficRawHttpError)
     submitDisabledReason = t('modal.traffic_json_invalid_tooltip');
 
@@ -389,6 +394,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                       Boolean(c.proxyError) ||
                       c.hasKeyValueError ||
                       Boolean(c.tlsJa3Error) ||
+                      Boolean(relayError) ||
                       c.isBusy ||
                       c.scriptLoading ||
                       Boolean(c.trafficJsonError) ||
@@ -513,6 +519,17 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     rowNameTestIdPrefix="custom-query-param-name"
                     rowValueTestIdPrefix="custom-query-param-value"
                     rowRemoveTestIdPrefix="remove-custom-query-param"
+                  />
+                )}
+
+                {!isDubboEndpoint && (
+                  <RelayBindingSection
+                    idPrefix="edit-site"
+                    pipelines={c.relayPipelines}
+                    selectedPipelineId={c.relayPipelineId}
+                    relayVars={c.relayVars}
+                    onSelectPipeline={c.handleSelectRelayPipeline}
+                    onChangeRelayVar={c.handleChangeRelayVar}
                   />
                 )}
 

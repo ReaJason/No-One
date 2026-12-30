@@ -18,6 +18,7 @@ import (
 
 	"noone/internal/comm/carrier"
 	"noone/internal/comm/envelope"
+	"noone/internal/comm/relay"
 	"noone/internal/comm/tlsfp"
 	"noone/internal/comm/traffic"
 	"noone/internal/store"
@@ -62,6 +63,8 @@ type SiteSharePayload struct {
 	PreferredStreamMode string                 `json:"preferred_stream_mode,omitempty"`
 	GroupPath           []string               `json:"group_path,omitempty"`
 	EnvTags             []string               `json:"env_tags,omitempty"`
+	RelayPipeline       *relay.PipelineSpec    `json:"relay_pipeline,omitempty"`
+	RelayVars           map[string]string      `json:"relay_vars,omitempty"`
 }
 
 type CreateSiteShareLinksInput struct {
@@ -434,6 +437,27 @@ func DecodeAndValidateSiteShareLink(rawLink string) (*SiteSharePayload, string, 
 	payload.GroupPath = cleanedGroupPath
 
 	payload.EnvTags = sanitizeShareEnvTags(payload.EnvTags)
+	if payload.RelayPipeline != nil {
+		rp := payload.RelayPipeline.WithHash()
+		if strings.TrimSpace(rp.Name) == "" {
+			rp.Name = "Shared Relay Pipeline"
+		}
+		if strings.TrimSpace(rp.ID) == "" {
+			rp.ID = "shared-relay"
+		}
+		rp.SiteCount = 0
+		if err := rp.Validate(); err != nil {
+			return nil, "invalid_input", fmt.Errorf("%w: invalid relay pipeline: %w", ErrInvalidInput, err)
+		}
+		validatedVars, rvErr := relay.ValidateRelayVars(rp, payload.RelayVars)
+		if rvErr != nil {
+			return nil, "invalid_input", fmt.Errorf("%w: invalid relay vars: %w", ErrInvalidInput, rvErr)
+		}
+		payload.RelayPipeline = &rp
+		payload.RelayVars = validatedVars
+	} else {
+		payload.RelayVars = nil
+	}
 	return &payload, "", nil
 }
 
@@ -598,6 +622,22 @@ func (s *Service) BuildSiteShareLinksAs(ctx context.Context, actor Actor, in Cre
 			proxyURL = strings.TrimSpace(site.ProxyURL)
 		}
 
+		var sharedRelay *relay.PipelineSpec
+		var sharedRelayVars map[string]string
+		if site.RelayPipeline != nil {
+			rp := site.RelayPipeline.WithHash()
+			rp.SiteCount = 0
+			sharedRelay = &rp
+			sharedRelayVars = site.RelayVars
+		} else if strings.TrimSpace(site.RelayPipelineID) != "" {
+			if loaded, loadErr := s.store.GetRelayPipeline(ctx, site.RelayPipelineID); loadErr == nil && loaded != nil {
+				rp := loaded.WithHash()
+				rp.SiteCount = 0
+				sharedRelay = &rp
+				sharedRelayVars = site.RelayVars
+			}
+		}
+
 		payload := SiteSharePayload{
 			Version:             SiteShareFormatVersion,
 			Name:                site.Name,
@@ -617,6 +657,8 @@ func (s *Service) BuildSiteShareLinksAs(ctx context.Context, actor Actor, in Cre
 			PreferredStreamMode: strings.TrimSpace(site.PreferredStreamMode),
 			GroupPath:           buildSiteGroupPath(groupByID, site.GroupID),
 			EnvTags:             site.EnvTags,
+			RelayPipeline:       sharedRelay,
+			RelayVars:           sharedRelayVars,
 		}
 		link, encErr := EncodeSiteShareLink(payload)
 		if encErr != nil {
@@ -917,6 +959,10 @@ func (s *Service) ImportSiteShareLinksAs(ctx context.Context, actor Actor, in Im
 			if deployedHash == "" {
 				deployedHash = siteProfile.Hash
 			}
+			importedRelay, importedRelayID, relayErr := s.resolveImportedRelayPipeline(ctx, payload.RelayPipeline)
+			if relayErr != nil {
+				return nil, relayErr
+			}
 
 			updatedCandidate := existing
 			updatedCandidate.GroupID = targetGroupID
@@ -943,6 +989,9 @@ func (s *Service) ImportSiteShareLinksAs(ctx context.Context, actor Actor, in Im
 			updatedCandidate.TrafficProfileHash = siteProfile.Hash
 			updatedCandidate.PendingTrafficHash = ""
 			updatedCandidate.DeployedTrafficHash = deployedHash
+			updatedCandidate.RelayPipelineID = importedRelayID
+			updatedCandidate.RelayPipeline = importedRelay
+			updatedCandidate.RelayVars = payload.RelayVars
 			if payload.PreferredStreamMode != "" {
 				updatedCandidate.PreferredStreamMode = payload.PreferredStreamMode
 			}
@@ -1007,6 +1056,10 @@ func (s *Service) ImportSiteShareLinksAs(ctx context.Context, actor Actor, in Im
 		if deployedHash == "" {
 			deployedHash = siteProfile.Hash
 		}
+		importedRelay, importedRelayID, relayErr := s.resolveImportedRelayPipeline(ctx, payload.RelayPipeline)
+		if relayErr != nil {
+			return nil, relayErr
+		}
 
 		newSite := store.Site{
 			ID:                    newSiteID,
@@ -1035,6 +1088,9 @@ func (s *Service) ImportSiteShareLinksAs(ctx context.Context, actor Actor, in Im
 			TrafficProfile:        &siteProfile,
 			TrafficProfileHash:    siteProfile.Hash,
 			DeployedTrafficHash:   deployedHash,
+			RelayPipelineID:       importedRelayID,
+			RelayPipeline:         importedRelay,
+			RelayVars:             payload.RelayVars,
 		}
 		s.topologyWriteMu.Lock()
 		if err := s.store.CreateSite(ctx, newSite); err != nil {
@@ -1073,6 +1129,34 @@ func (s *Service) ImportSiteShareLinksAs(ctx context.Context, actor Actor, in Im
 	}
 
 	return result, nil
+}
+
+func (s *Service) resolveImportedRelayPipeline(ctx context.Context, shared *relay.PipelineSpec) (*relay.PipelineSpec, string, error) {
+	if shared == nil {
+		return nil, "", nil
+	}
+	norm := shared.WithHash()
+	if norm.ID != "" {
+		if existing, err := s.store.GetRelayPipeline(ctx, norm.ID); err == nil && existing != nil && existing.IsBuiltin && strings.EqualFold(existing.SpecHash, norm.SpecHash) {
+			return existing, existing.ID, nil
+		}
+	}
+	if matched, err := s.store.FindRelayPipelineByHash(ctx, norm.SpecHash); err == nil && matched != nil {
+		return matched, matched.ID, nil
+	}
+	toCreate := norm
+	toCreate.IsBuiltin = false
+	toCreate.SiteCount = 0
+	if strings.TrimSpace(toCreate.ID) == "" {
+		toCreate.ID = newID("relay")
+	} else if _, err := s.store.GetRelayPipeline(ctx, toCreate.ID); err == nil {
+		toCreate.ID = newID("relay")
+	}
+	created, err := s.store.CreateRelayPipeline(ctx, toCreate)
+	if err != nil {
+		return nil, "", err
+	}
+	return created, created.ID, nil
 }
 
 func prepareImportedSiteTrafficProfile(localProfiles []store.TrafficProfileRecord, shared traffic.TrafficProfile, sitePSKHex, siteID string) (traffic.TrafficProfile, string) {

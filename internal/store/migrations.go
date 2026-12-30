@@ -52,6 +52,17 @@ func coreSchemaStatements() []string {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_site_groups_parent
 			ON site_groups(parent_id, sort_order ASC, created_at ASC, id ASC);`,
+		`CREATE TABLE IF NOT EXISTS relay_pipelines (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			version INTEGER NOT NULL DEFAULT 1,
+			is_builtin INTEGER NOT NULL DEFAULT 0,
+			spec_hash TEXT NOT NULL,
+			spec_json TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);`,
 		`CREATE TABLE IF NOT EXISTS sites (
 			id TEXT PRIMARY KEY,
 			group_id TEXT NOT NULL DEFAULT 'default',
@@ -86,7 +97,9 @@ func coreSchemaStatements() []string {
 			preferred_stream_mode TEXT NOT NULL DEFAULT '',
 			env_tags_json TEXT NOT NULL DEFAULT '[]',
 			status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','revoked','maintenance','archived')),
-			proxy_site_id TEXT DEFAULT NULL REFERENCES sites(id) ON DELETE RESTRICT
+			proxy_site_id TEXT DEFAULT NULL REFERENCES sites(id) ON DELETE RESTRICT,
+			relay_pipeline_id TEXT DEFAULT NULL REFERENCES relay_pipelines(id) ON DELETE RESTRICT,
+			relay_vars_json TEXT NOT NULL DEFAULT '{}'
 		);`,
 		`CREATE TABLE IF NOT EXISTS traffic_profiles (
 			id TEXT PRIMARY KEY,
@@ -277,6 +290,8 @@ func (s *Store) ensureCoreColumns() error {
 		{"cmd_exec_history", "privilege_json", `TEXT NOT NULL DEFAULT '{}'`},
 		{"site_privileges", "chain_id", `TEXT NOT NULL DEFAULT ''`},
 		{"sites", "proxy_site_id", `TEXT DEFAULT NULL REFERENCES sites(id) ON DELETE RESTRICT`},
+		{"sites", "relay_pipeline_id", `TEXT DEFAULT NULL REFERENCES relay_pipelines(id) ON DELETE RESTRICT`},
+		{"sites", "relay_vars_json", `TEXT NOT NULL DEFAULT '{}'`},
 	}
 	for _, col := range postQueryParamCols {
 		if err := s.ensureColumn(col[0], col[1], col[2]); err != nil {
@@ -285,6 +300,9 @@ func (s *Store) ensureCoreColumns() error {
 	}
 	if _, err := s.db.Exec(`UPDATE sites SET proxy_site_id = NULL WHERE TRIM(COALESCE(proxy_site_id, '')) = ''`); err != nil {
 		return fmt.Errorf("normalize sites.proxy_site_id: %w", err)
+	}
+	if _, err := s.db.Exec(`UPDATE sites SET relay_pipeline_id = NULL WHERE TRIM(COALESCE(relay_pipeline_id, '')) = ''`); err != nil {
+		return fmt.Errorf("normalize sites.relay_pipeline_id: %w", err)
 	}
 	if err := s.ensureColumn("traffic_profiles", "password", `TEXT NOT NULL DEFAULT ''`); err != nil {
 		return err
@@ -342,6 +360,9 @@ func (s *Store) finalizeCoreMigration() error {
 	}
 	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_sites_proxy_site_id ON sites(proxy_site_id)`); err != nil {
 		return fmt.Errorf("create idx_sites_proxy_site_id: %w", err)
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_sites_relay_pipeline_id ON sites(relay_pipeline_id)`); err != nil {
+		return fmt.Errorf("create idx_sites_relay_pipeline_id: %w", err)
 	}
 	if err := s.migrateSiteSnapshotSummaries(); err != nil {
 		return err
@@ -466,7 +487,9 @@ func (s *Store) ensureSitesRuntimeSupportsASP() error {
 			preferred_stream_mode TEXT NOT NULL DEFAULT '',
 			env_tags_json TEXT NOT NULL DEFAULT '[]',
 			status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','revoked','maintenance','archived')),
-			proxy_site_id TEXT DEFAULT NULL REFERENCES sites(id) ON DELETE RESTRICT
+			proxy_site_id TEXT DEFAULT NULL REFERENCES sites(id) ON DELETE RESTRICT,
+			relay_pipeline_id TEXT DEFAULT NULL REFERENCES relay_pipelines(id) ON DELETE RESTRICT,
+			relay_vars_json TEXT NOT NULL DEFAULT '{}'
 		);`,
 		`INSERT INTO sites_new (
 			id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify,
@@ -475,7 +498,7 @@ func (s *Store) ensureSitesRuntimeSupportsASP() error {
 			last_connected_at, last_error, created_at, archived_at, traffic_profile_id,
 			traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash,
 			site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode,
-			env_tags_json, status, proxy_site_id
+			env_tags_json, status, proxy_site_id, relay_pipeline_id, relay_vars_json
 		)
 		SELECT
 			id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify,
@@ -485,13 +508,16 @@ func (s *Store) ensureSitesRuntimeSupportsASP() error {
 			traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash,
 			site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode,
 			env_tags_json, status,
-			CASE WHEN TRIM(COALESCE(proxy_site_id, '')) = '' THEN NULL ELSE TRIM(proxy_site_id) END
+			CASE WHEN TRIM(COALESCE(proxy_site_id, '')) = '' THEN NULL ELSE TRIM(proxy_site_id) END,
+			CASE WHEN TRIM(COALESCE(relay_pipeline_id, '')) = '' THEN NULL ELSE TRIM(relay_pipeline_id) END,
+			COALESCE(relay_vars_json, '{}')
 		FROM sites;`,
 		`DROP TABLE sites;`,
 		`ALTER TABLE sites_new RENAME TO sites;`,
 		`CREATE INDEX IF NOT EXISTS idx_sites_group ON sites(group_id, created_at ASC, id ASC);`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_sites_site_base_id_hex ON sites(site_base_id_hex) WHERE site_base_id_hex <> '';`,
 		`CREATE INDEX IF NOT EXISTS idx_sites_proxy_site_id ON sites(proxy_site_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_sites_relay_pipeline_id ON sites(relay_pipeline_id);`,
 		`CREATE TRIGGER IF NOT EXISTS trg_sites_status_insert
 			BEFORE INSERT ON sites
 			WHEN NEW.status NOT IN ('active','revoked','maintenance','archived')

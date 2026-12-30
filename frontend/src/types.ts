@@ -1,5 +1,6 @@
 export * from './types/core.ts';
 export * from './types/traffic.ts';
+export * from './types/relay.ts';
 export * from './types/site.ts';
 export * from './types/fs.ts';
 export * from './types/http.ts';

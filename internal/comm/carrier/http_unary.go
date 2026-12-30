@@ -15,6 +15,7 @@ import (
 	"noone/internal/comm/bootstrap"
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/netdial"
+	"noone/internal/comm/relay"
 	"noone/internal/comm/traffic"
 )
 
@@ -29,6 +30,7 @@ type UnaryHTTPCarrier struct {
 	profile       traffic.TrafficProfile
 	customHeaders map[string]string
 	customQuery   map[string]string
+	relayRuntime  *relay.Runtime
 }
 
 func NewUnaryHTTPCarrier(cfg EndpointConfig) (*UnaryHTTPCarrier, error) {
@@ -62,6 +64,13 @@ func NewUnaryHTTPCarrier(cfg EndpointConfig) (*UnaryHTTPCarrier, error) {
 	if err != nil {
 		return nil, err
 	}
+	relayRuntime, err := buildRelayRuntime(cfg, stack, headers, query, true)
+	if err != nil {
+		if owned {
+			stack.Close()
+		}
+		return nil, err
+	}
 	return &UnaryHTTPCarrier{
 		cfg:           cfg,
 		routes:        routes,
@@ -71,6 +80,7 @@ func NewUnaryHTTPCarrier(cfg EndpointConfig) (*UnaryHTTPCarrier, error) {
 		profile:       profile,
 		customHeaders: headers,
 		customQuery:   query,
+		relayRuntime:  relayRuntime,
 	}, nil
 }
 
@@ -244,12 +254,54 @@ func notifyBootstrap(onBootstrap func([envelope.EndpointIDSize]byte, [8]byte), t
 }
 
 func (c *UnaryHTTPCarrier) exchangeOnce(ctx context.Context, wire []byte) ([]byte, error) {
+	targetURL := c.routes.Pick(ctx)
+	if c.relayRuntime == nil {
+		return c.exchangeOnceAttempt(ctx, targetURL, wire, 0, nil)
+	}
+	lease, err := c.relayRuntime.Acquire(ctx)
+	if err != nil {
+		return nil, classifyNetError(err)
+	}
+	defer lease.Release()
+
+	for attempt := 0; ; attempt++ {
+		prepared, err := c.relayRuntime.BeforeRequest(ctx, relay.RequestContext{
+			TargetURL:   targetURL,
+			Method:      c.profile.Request.Method,
+			SiteHeaders: c.customHeaders,
+			SiteQuery:   c.customQuery,
+			Attempt:     attempt,
+		})
+		if err != nil {
+			return nil, err
+		}
+		wireResp, statusCode, respBody, afterErr, err := c.exchangeOnceWithRelay(ctx, targetURL, wire, attempt, prepared)
+		if err == nil && afterErr == nil {
+			return wireResp, nil
+		}
+		if statusCode > 0 {
+			if retry, backoff := c.relayRuntime.ShouldRetry(attempt, statusCode, respBody); retry {
+				c.relayRuntime.ResetSession()
+				if sErr := sleepWithContext(ctx, backoff); sErr != nil {
+					return nil, classifyNetError(sErr)
+				}
+				continue
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		return nil, afterErr
+	}
+}
+
+func (c *UnaryHTTPCarrier) exchangeOnceAttempt(ctx context.Context, targetURL string, wire []byte, _ int, _ *relay.PreparedRequest) ([]byte, error) {
 	codec := traffic.HTTPFrameCodec{Profile: c.profile}
 	var sticky *netdial.StickyCookieStore
 	if c.stack != nil {
 		sticky = c.stack.StickyCookies()
 	}
-	req, err := newProfileHTTPRequestWithCookies(ctx, c.routes.Pick(ctx), c.profile, c.customHeaders, c.customQuery, sticky, wire, time.Now())
+	req, err := newProfileHTTPRequestWithCookies(ctx, targetURL, c.profile, c.customHeaders, c.customQuery, sticky, wire, time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -266,6 +318,78 @@ func (c *UnaryHTTPCarrier) exchangeOnce(ctx context.Context, wire []byte) ([]byt
 		return nil, &TransportError{Code: ErrCodeRedirectBlocked, HTTPStatus: resp.StatusCode, Message: "endpoint redirects are not allowed"}
 	}
 
+	limited, err := c.readUnaryResponseBody(codec, resp)
+	if err != nil {
+		return nil, err
+	}
+	return c.decodeUnaryResponse(codec, resp, limited)
+}
+
+func (c *UnaryHTTPCarrier) exchangeOnceWithRelay(
+	ctx context.Context,
+	targetURL string,
+	wire []byte,
+	attempt int,
+	prepared relay.PreparedRequest,
+) ([]byte, int, []byte, error, error) {
+	codec := traffic.HTTPFrameCodec{Profile: c.profile}
+	var sticky *netdial.StickyCookieStore
+	if c.stack != nil {
+		sticky = c.stack.StickyCookies()
+	}
+	req, err := newProfileHTTPRequestWithDynamic(
+		ctx,
+		targetURL,
+		c.profile,
+		c.customHeaders,
+		c.customQuery,
+		sticky,
+		wire,
+		time.Now(),
+		prepared.Mutation,
+		func(fctx context.Context, rctx relay.RequestContext) (relay.RequestMutation, error) {
+			rctx.Attempt = attempt
+			return c.relayRuntime.FinalizeRequest(fctx, rctx, prepared)
+		},
+	)
+	if err != nil {
+		return nil, 0, nil, nil, err
+	}
+
+	resp, err := c.stack.HTTPClient(true).Do(req)
+	if err != nil {
+		return nil, 0, nil, nil, classifyNetError(err)
+	}
+	defer resp.Body.Close()
+	if sticky != nil {
+		sticky.ObserveResponse(req.URL, resp)
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		afterErr := c.relayRuntime.AfterResponse(ctx, relay.ResponseContext{
+			TargetURL:  targetURL,
+			StatusCode: resp.StatusCode,
+			Headers:    resp.Header,
+			Cookies:    resp.Cookies(),
+		})
+		return nil, resp.StatusCode, nil, afterErr, &TransportError{Code: ErrCodeRedirectBlocked, HTTPStatus: resp.StatusCode, Message: "endpoint redirects are not allowed"}
+	}
+
+	limited, readErr := c.readUnaryResponseBody(codec, resp)
+	if readErr != nil {
+		return nil, resp.StatusCode, nil, nil, readErr
+	}
+	afterErr := c.relayRuntime.AfterResponse(ctx, relay.ResponseContext{
+		TargetURL:  targetURL,
+		StatusCode: resp.StatusCode,
+		Headers:    resp.Header,
+		Cookies:    resp.Cookies(),
+		Body:       limited,
+	})
+	wireResp, decErr := c.decodeUnaryResponse(codec, resp, limited)
+	return wireResp, resp.StatusCode, limited, afterErr, decErr
+}
+
+func (c *UnaryHTTPCarrier) readUnaryResponseBody(codec traffic.HTTPFrameCodec, resp *http.Response) ([]byte, error) {
 	maxBody := codec.MaxEncodedResponseBodyBytes()
 	var bodyStream io.Reader = resp.Body
 	if strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Encoding")), "gzip") {
@@ -284,7 +408,10 @@ func (c *UnaryHTTPCarrier) exchangeOnce(ctx context.Context, wire []byte) ([]byt
 	if len(limited) > maxBody {
 		return nil, &TransportError{Code: ErrCodeResponseTooLarge, HTTPStatus: resp.StatusCode, Message: "response exceeds configured carrier limit"}
 	}
+	return limited, nil
+}
 
+func (c *UnaryHTTPCarrier) decodeUnaryResponse(codec traffic.HTTPFrameCodec, resp *http.Response, limited []byte) ([]byte, error) {
 	wireResp, err := codec.DecodeResponse(traffic.FrameResponse{
 		StatusCode: resp.StatusCode,
 		Headers:    resp.Header,
