@@ -748,8 +748,96 @@ return function ($action, $args) {
         $usedBytes += $itemBytes;
     };
 
-    $buildPdoDsn = function () use ($backend, $dsn, $connstr, $host, $port, $database, $props, $propStr) {
+    $normalizeMysqlCharset = function ($raw) {
+        $cs = trim((string) $raw);
+        if ($cs === '') {
+            return 'utf8mb4';
+        }
+        $low = strtolower($cs);
+        if ($low === 'utf-8' || $low === 'utf_8' || $low === 'utf8mb4') {
+            return 'utf8mb4';
+        }
+        if ($low === 'cp1252' || $low === 'windows-1252' || $low === 'iso-8859-1' || $low === 'iso8859_1' || $low === 'iso8859-1') {
+            return 'latin1';
+        }
+        if ($low === 'us-ascii') {
+            return 'ascii';
+        }
+        if ($low === 'iso-8859-2' || $low === 'iso8859_2') {
+            return 'latin2';
+        }
+        if ($low === 'iso-8859-9' || $low === 'iso8859_9') {
+            return 'latin5';
+        }
+        if ($low === 'iso-8859-13' || $low === 'iso8859_13') {
+            return 'latin7';
+        }
+        if ($low === 'iso-8859-7' || $low === 'iso8859_7') {
+            return 'greek';
+        }
+        if ($low === 'iso-8859-8' || $low === 'iso8859_8') {
+            return 'hebrew';
+        }
+        if ($low === 'euc_cn' || $low === 'euc-cn') {
+            return 'gb2312';
+        }
+        if ($low === 'shift_jis') {
+            return 'sjis';
+        }
+        if ($low === 'ms932' || $low === 'windows-31j') {
+            return 'cp932';
+        }
+        if ($low === 'euc_jp' || $low === 'euc-jp') {
+            return 'ujis';
+        }
+        if ($low === 'euc_kr' || $low === 'euc-kr') {
+            return 'euckr';
+        }
+        if ($low === 'koi8_r' || $low === 'koi8-r') {
+            return 'koi8r';
+        }
+        if ($low === 'koi8_u' || $low === 'koi8-u') {
+            return 'koi8u';
+        }
+        if ($low === 'utf-16' || $low === 'utf_16') {
+            return 'utf16';
+        }
+        if ($low === 'utf-16le' || $low === 'utf_16le') {
+            return 'utf16le';
+        }
+        if ($low === 'utf-32' || $low === 'utf_32') {
+            return 'utf32';
+        }
+        return $cs;
+    };
+
+    $buildPdoDsn = function () use ($backend, $dsn, $connstr, $host, $port, $database, $props, $propStr, $normalizeMysqlCharset) {
         if ($dsn !== '') {
+            if ($backend === 'pdo_mysql' && stripos($dsn, 'mysql:') === 0) {
+                $prefix = substr($dsn, 0, 6);
+                $body = substr($dsn, 6);
+                $segs = explode(';', $body);
+                $changed = false;
+                for ($i = 0; $i < count($segs); $i++) {
+                    $eq = strpos($segs[$i], '=');
+                    if ($eq === false) {
+                        continue;
+                    }
+                    $k = substr($segs[$i], 0, $eq);
+                    if (strtolower(trim($k)) !== 'charset') {
+                        continue;
+                    }
+                    $v = trim(substr($segs[$i], $eq + 1));
+                    $norm = $normalizeMysqlCharset($v);
+                    if ($norm !== '' && $norm !== $v) {
+                        $segs[$i] = $k . '=' . $norm;
+                        $changed = true;
+                    }
+                }
+                if ($changed) {
+                    return $prefix . implode(';', $segs);
+                }
+            }
             return $dsn;
         }
         if ($backend === 'pdo_sqlite') {
@@ -757,7 +845,7 @@ return function ($action, $args) {
         }
         if ($backend === 'pdo_mysql') {
             $p = $port > 0 ? $port : 3306;
-            $cs = $propStr($props, array('charset', 'characterEncoding'), 'utf8mb4');
+            $cs = $normalizeMysqlCharset($propStr($props, array('charset', 'characterEncoding'), 'utf8mb4'));
             $out = 'mysql:host=' . $host . ';port=' . $p;
             if ($database !== '') {
                 $out .= ';dbname=' . $database;
@@ -1604,7 +1692,7 @@ return function ($action, $args) {
     $runMysqli = function () use (
         $host, $port, $database, $user, $pass, $props, $connectTimeoutMs, $queryTimeoutMs, $readOnly, $after,
         $subAction, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic, $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes,
-        $t0, $capabilities, $sessionInfo, $propStr, $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8,
+        $t0, $capabilities, $sessionInfo, $propStr, $normalizeMysqlCharset, $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8,
         $encodeBinaryCell, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError, $appendBatchResult
     ) {
         if (function_exists('mysqli_report')) {
@@ -1642,7 +1730,7 @@ return function ($action, $args) {
             @mysqli_close($mysqli);
             return $packError($classifyError($err, '', (string) $errno, 'connect_failed'), $err, '', (string) $errno);
         }
-        $cs = $propStr($props, array('charset', 'characterEncoding'), 'utf8mb4');
+        $cs = $normalizeMysqlCharset($propStr($props, array('charset', 'characterEncoding'), 'utf8mb4'));
         if (!@mysqli_set_charset($mysqli, $cs)) {
             @mysqli_set_charset($mysqli, 'utf8');
         }

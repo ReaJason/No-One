@@ -25,8 +25,15 @@ func buildPHPConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error)
 		backend = strings.Join(backendOrder, ",")
 	}
 	family := cfg.EffectiveDialectFamily()
+	if family == FamilyMySQL {
+		normalizeMySQLNativeCharsetProps(props, "charset", "characterencoding")
+	}
 	if cfg.Charset != "" {
-		props["charset"] = cfg.Charset
+		cs := cfg.Charset
+		if family == FamilyMySQL {
+			cs = normalizeMySQLNativeCharset(cs)
+		}
+		props["charset"] = cs
 	}
 	if cfg.SSLVerify {
 		props["ssl_verify"] = "true"
@@ -79,6 +86,9 @@ func buildPHPConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error)
 	if dsn == "" && cfg.URLOverride != "" {
 		dsn = cfg.URLOverride
 	}
+	if dsn != "" && family == FamilyMySQL {
+		dsn = normalizeMySQLPDODSNCharset(dsn)
+	}
 	var after []string
 
 	if dsn == "" {
@@ -90,7 +100,14 @@ func buildPHPConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error)
 		default:
 			switch cfg.Engine {
 			case EngineMySQL, EngineMariaDB, EngineGaussDBMySQL:
-				cs := cfg.Charset
+				cs := normalizeMySQLNativeCharset(cfg.Charset)
+				if cs == "" {
+					if v, ok := getPropFold(props, "charset"); ok && strings.TrimSpace(v) != "" {
+						cs = normalizeMySQLNativeCharset(v)
+					} else if v, ok := getPropFold(props, "characterEncoding"); ok && strings.TrimSpace(v) != "" {
+						cs = normalizeMySQLNativeCharset(v)
+					}
+				}
 				if cs == "" {
 					cs = "utf8mb4"
 				}

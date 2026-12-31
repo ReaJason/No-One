@@ -127,8 +127,8 @@ func TestBuildJavaConnectionSpecMySQLCharsetAndPublicKeyRetrieval(t *testing.T) 
 	if err != nil {
 		t.Fatalf("BuildConnectionSpec(preferred): %v", err)
 	}
-	if preferredSpec.Props["characterEncoding"] != "latin1" {
-		t.Fatalf("characterEncoding = %q, want latin1", preferredSpec.Props["characterEncoding"])
+	if preferredSpec.Props["characterEncoding"] != "Cp1252" {
+		t.Fatalf("characterEncoding = %q, want Cp1252", preferredSpec.Props["characterEncoding"])
 	}
 	if preferredSpec.Props["allowPublicKeyRetrieval"] != "true" {
 		t.Fatalf("SSLMode=PREFERRED allowPublicKeyRetrieval = %q, want true", preferredSpec.Props["allowPublicKeyRetrieval"])

@@ -1871,6 +1871,7 @@ public final class DbManagerPlugin extends ClassLoader implements Runnable {
         int connectTimeoutMs = clamp(argInt(c, "connect_timeout_ms", 10000), 500, MAX_TIMEOUT_MS);
         int loginTimeoutSec = (connectTimeoutMs + 999) / 1000;
         applyConnectTimeoutProperties(props, engine, url, connectTimeoutMs, loginTimeoutSec);
+        url = normalizeMySQLCharsetConfig(props, engine, url);
 
         ClassLoader libsLoader = null;
         List serviceDrivers = new ArrayList();
@@ -6069,6 +6070,208 @@ public final class DbManagerPlugin extends ClassLoader implements Runnable {
                 props.setProperty("connectTimeout", msStr);
             }
         }
+    }
+
+    private static String normalizeMySQLJavaCharset(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String trimmed = raw.trim();
+        if (trimmed.length() == 0) {
+            return "";
+        }
+        String low = trimmed.toLowerCase(Locale.ENGLISH);
+        if ("utf8mb4".equals(low) || "utf8mb3".equals(low) || "utf8".equals(low) || "utf-8".equals(low) || "utf_8".equals(low)) {
+            return "UTF-8";
+        }
+        if ("utf16".equals(low) || "utf-16".equals(low) || "utf_16".equals(low)) {
+            return "UTF-16";
+        }
+        if ("utf16le".equals(low) || "utf-16le".equals(low) || "utf_16le".equals(low)) {
+            return "UTF-16LE";
+        }
+        if ("utf32".equals(low) || "utf-32".equals(low) || "utf_32".equals(low)) {
+            return "UTF-32";
+        }
+        if ("latin1".equals(low)) {
+            return "Cp1252";
+        }
+        if ("latin2".equals(low)) {
+            return "ISO-8859-2";
+        }
+        if ("latin5".equals(low)) {
+            return "ISO-8859-9";
+        }
+        if ("latin7".equals(low)) {
+            return "ISO-8859-13";
+        }
+        if ("ascii".equals(low)) {
+            return "US-ASCII";
+        }
+        if ("gbk".equals(low)) {
+            return "GBK";
+        }
+        if ("gb2312".equals(low)) {
+            return "GB2312";
+        }
+        if ("gb18030".equals(low)) {
+            return "GB18030";
+        }
+        if ("big5".equals(low)) {
+            return "Big5";
+        }
+        if ("sjis".equals(low)) {
+            return "SJIS";
+        }
+        if ("cp932".equals(low)) {
+            return "MS932";
+        }
+        if ("ujis".equals(low)) {
+            return "EUC_JP";
+        }
+        if ("eucjpms".equals(low)) {
+            return "EUC_JP_Solaris";
+        }
+        if ("euckr".equals(low)) {
+            return "EUC_KR";
+        }
+        if ("koi8r".equals(low)) {
+            return "KOI8_R";
+        }
+        if ("koi8u".equals(low)) {
+            return "KOI8_U";
+        }
+        if ("tis620".equals(low)) {
+            return "TIS620";
+        }
+        if ("greek".equals(low)) {
+            return "ISO-8859-7";
+        }
+        if ("hebrew".equals(low)) {
+            return "ISO-8859-8";
+        }
+        if ("macce".equals(low)) {
+            return "MacCentralEurope";
+        }
+        if ("macroman".equals(low)) {
+            return "MacRoman";
+        }
+        if ("cp850".equals(low)) {
+            return "Cp850";
+        }
+        if ("cp852".equals(low)) {
+            return "Cp852";
+        }
+        if ("cp866".equals(low)) {
+            return "Cp866";
+        }
+        if ("cp1250".equals(low)) {
+            return "Cp1250";
+        }
+        if ("cp1251".equals(low)) {
+            return "Cp1251";
+        }
+        if ("cp1256".equals(low)) {
+            return "Cp1256";
+        }
+        if ("cp1257".equals(low)) {
+            return "Cp1257";
+        }
+        if ("binary".equals(low)) {
+            return "ISO-8859-1";
+        }
+        return trimmed;
+    }
+
+    private static String normalizeMySQLCharsetConfig(Properties props, String engine, String url) {
+        String eng = engine != null ? engine.toLowerCase(Locale.ENGLISH) : "";
+        String urlLow = url != null ? url.toLowerCase(Locale.ENGLISH) : "";
+        boolean isMysql = "mysql".equals(eng) || "mariadb".equals(eng) || "gaussdb_mysql".equals(eng)
+            || urlLow.startsWith("jdbc:mysql:") || urlLow.startsWith("jdbc:mariadb:");
+        if (!isMysql) {
+            return url;
+        }
+        if (props != null) {
+            String explicitVal = null;
+            boolean hasCanonical = false;
+            List removeKeys = new ArrayList();
+            for (Enumeration en = props.propertyNames(); en.hasMoreElements();) {
+                String k = String.valueOf(en.nextElement());
+                if (!"characterencoding".equals(k.toLowerCase(Locale.ENGLISH))) {
+                    continue;
+                }
+                String v = props.getProperty(k);
+                String trimmed = v != null ? v.trim() : "";
+                if ("characterEncoding".equals(k)) {
+                    if (trimmed.length() > 0) {
+                        explicitVal = trimmed;
+                        hasCanonical = true;
+                    }
+                } else {
+                    removeKeys.add(k);
+                    if (!hasCanonical && trimmed.length() > 0) {
+                        explicitVal = trimmed;
+                    }
+                }
+            }
+            for (int i = 0; i < removeKeys.size(); i++) {
+                props.remove(removeKeys.get(i));
+            }
+            if (explicitVal != null && explicitVal.length() > 0) {
+                props.setProperty("characterEncoding", normalizeMySQLJavaCharset(explicitVal));
+            }
+        }
+        if (url == null || !(urlLow.startsWith("jdbc:mysql:") || urlLow.startsWith("jdbc:mariadb:"))) {
+            return url;
+        }
+        int qIdx = url.indexOf('?');
+        if (qIdx < 0) {
+            return url;
+        }
+        String prefix = url.substring(0, qIdx + 1);
+        String rest = url.substring(qIdx + 1);
+        String fragment = "";
+        int fIdx = rest.indexOf('#');
+        if (fIdx >= 0) {
+            fragment = rest.substring(fIdx);
+            rest = rest.substring(0, fIdx);
+        }
+        if (rest.length() == 0) {
+            return url;
+        }
+        String[] parts = rest.split("&", -1);
+        boolean changed = false;
+        for (int i = 0; i < parts.length; i++) {
+            String part = parts[i];
+            int eq = part.indexOf('=');
+            if (eq <= 0) {
+                continue;
+            }
+            String k = part.substring(0, eq);
+            String v = part.substring(eq + 1);
+            String kDec = urlDecodeSafe(k);
+            if (!"characterencoding".equals(kDec.trim().toLowerCase(Locale.ENGLISH))) {
+                continue;
+            }
+            String vDec = urlDecodeSafe(v);
+            String norm = normalizeMySQLJavaCharset(vDec);
+            if (norm.length() > 0 && !norm.equals(vDec)) {
+                parts[i] = k + "=" + norm;
+                changed = true;
+            }
+        }
+        if (!changed) {
+            return url;
+        }
+        StringBuffer sb = new StringBuffer(prefix);
+        for (int i = 0; i < parts.length; i++) {
+            if (i > 0) {
+                sb.append('&');
+            }
+            sb.append(parts[i]);
+        }
+        sb.append(fragment);
+        return sb.toString();
     }
 
     private static boolean isIgnoredDriverClass(String cls) {

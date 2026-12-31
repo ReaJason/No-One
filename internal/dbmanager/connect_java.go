@@ -91,18 +91,13 @@ func buildJavaConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error
 			scheme = "jdbc:mariadb://"
 		}
 		if cfg.URLOverride != "" {
-			out.URL = cfg.URLOverride
+			out.URL = normalizeJavaMySQLJDBCURL(cfg.URLOverride)
 		} else {
 			out.URL = fmt.Sprintf("%s%s:%d/%s", scheme, cfg.Host, cfg.Port, cfg.Database)
 		}
 		setDefaultProp(props, "connectTimeout", strconv.Itoa(cfg.ConnectTimeoutMS))
 		setDefaultProp(props, "socketTimeout", strconv.Itoa(cfg.QueryTimeoutMS))
-		if charset := strings.TrimSpace(cfg.Charset); charset != "" {
-			if strings.EqualFold(charset, "utf8mb4") || strings.EqualFold(charset, "utf8mb3") || strings.EqualFold(charset, "utf8") {
-				charset = "UTF-8"
-			}
-			setDefaultProp(props, "characterEncoding", charset)
-		}
+		normalizeJavaMySQLCharsetProps(props, cfg.Charset)
 		sslModeInput := cfg.SSLMode
 		if sslModeInput == "" {
 			if useSSL, ok := getPropFold(props, "useSSL"); ok && strings.EqualFold(strings.TrimSpace(useSSL), "false") {
@@ -229,6 +224,10 @@ func buildJavaConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error
 			out.URL = cfg.URLOverride
 		} else if cfg.ConnectionStringOverride != "" {
 			out.URL = cfg.ConnectionStringOverride
+		}
+		if isJavaMySQLURL(out.URL) || out.Family == FamilyMySQL {
+			out.URL = normalizeJavaMySQLJDBCURL(out.URL)
+			normalizeJavaMySQLCharsetProps(props, cfg.Charset)
 		}
 	}
 

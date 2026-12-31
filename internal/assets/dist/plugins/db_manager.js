@@ -459,18 +459,27 @@ function loadTlsCaCert(props) {
 }
 
 function mysqlCollationForCharset(charsetRaw) {
-  const cs = String(charsetRaw || '').trim().toLowerCase().replace(/-/g, '');
+  const raw = String(charsetRaw || '').trim().toLowerCase();
+  if (raw === '' || raw === 'utf-8' || raw === 'utf_8' || raw === 'utf8mb4') {
+    return 45; // utf8mb4_general_ci
+  }
+  const cs = raw.replace(/[-_]/g, '');
   switch (cs) {
     case 'utf8':
     case 'utf8mb3':
       return 33; // utf8_general_ci
     case 'latin1':
+    case 'cp1252':
+    case 'windows1252':
+    case 'iso88591':
       return 8; // latin1_swedish_ci
     case 'gbk':
       return 28; // gbk_chinese_ci
     case 'gb2312':
+    case 'euccn':
       return 24; // gb2312_chinese_ci
     case 'ascii':
+    case 'usascii':
       return 11; // ascii_general_ci
     case 'binary':
       return 63; // binary

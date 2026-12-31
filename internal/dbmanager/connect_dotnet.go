@@ -24,9 +24,17 @@ func buildDotNetConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, err
 	connectSec := max(1, (cfg.ConnectTimeoutMS+999)/1000)
 	querySec := max(1, (cfg.QueryTimeoutMS+999)/1000)
 
+	family := cfg.EffectiveDialectFamily()
+	if family == FamilyMySQL {
+		normalizeMySQLNativeCharsetProps(props, "charset", "character set", "characterset")
+	}
+
 	connStr := cfg.ConnectionStringOverride
 	if connStr == "" && cfg.URLOverride != "" {
 		connStr = cfg.URLOverride
+	}
+	if connStr != "" && family == FamilyMySQL {
+		connStr = normalizeMySQLSemicolonCharset(connStr, "charset", "character set", "characterset")
 	}
 	var after []string
 
@@ -49,8 +57,10 @@ func buildDotNetConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, err
 			sslMode := dotnetMySQLSSLMode(cfg.SSLMode, cfg.SSLVerify)
 			connStr = fmt.Sprintf("Server=%s;Port=%d;Database=%s;Uid=%s;Pwd=%s;SslMode=%s;ConnectionTimeout=%d;DefaultCommandTimeout=%d",
 				cfg.Host, cfg.Port, cfg.Database, escapeConnVal(cfg.Username), escapeConnVal(cfg.Password), sslMode, connectSec, querySec)
-			if cfg.Charset != "" {
-				connStr += ";CharSet=" + cfg.Charset
+			if !hasNormalizedKey(props, "charset", "character set", "characterset") {
+				if cs := normalizeMySQLNativeCharset(cfg.Charset); cs != "" {
+					connStr += ";CharSet=" + cs
+				}
 			}
 			if cfg.CACertPath != "" {
 				connStr += ";SslCa=" + escapeConnVal(cfg.CACertPath)
@@ -115,7 +125,7 @@ func buildDotNetConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, err
 			}
 		}
 
-		for k, v := range cfg.Properties {
+		for k, v := range props {
 			if strings.TrimSpace(k) != "" {
 				connStr += fmt.Sprintf(";%s=%s", k, escapeConnVal(v))
 			}

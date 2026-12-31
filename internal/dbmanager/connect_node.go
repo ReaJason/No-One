@@ -119,6 +119,10 @@ func buildNodeConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error
 	if caCertPath != "" {
 		props["ca_cert_path"] = caCertPath
 	}
+	if family == FamilyMySQL {
+		normalizeMySQLNativeCharsetProps(props, "charset", "characterencoding")
+		charset = normalizeMySQLNativeCharset(charset)
+	}
 	if charset != "" {
 		props["charset"] = charset
 	}
