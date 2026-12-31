@@ -931,3 +931,157 @@ func newBootstrapProfileServer(t *testing.T, profile traffic.TrafficProfile, han
 	}
 	return srv, exchange
 }
+
+func TestChunkDelayHonorsBoundsSkipsFinalChunkAndCancelsOnContext(t *testing.T) {
+	t.Run("sample_bounds", func(t *testing.T) {
+		profile := traffic.DefaultTrafficProfile()
+		profile.Request.ChunkDelayMinMS = 15
+		profile.Request.ChunkDelayMaxMS = 35
+		seen := make(map[time.Duration]bool)
+		for range 64 {
+			d := sampleChunkDelay(profile)
+			if d < 15*time.Millisecond || d > 35*time.Millisecond {
+				t.Fatalf("sampled delay %v outside [15ms, 35ms]", d)
+			}
+			seen[d] = true
+		}
+		if len(seen) < 2 {
+			t.Fatalf("expected varied sampled delays, got %v", seen)
+		}
+	})
+
+	t.Run("wait_cancels_immediately", func(t *testing.T) {
+		profile := traffic.DefaultTrafficProfile()
+		profile.Request.ChunkDelayMinMS = 2000
+		profile.Request.ChunkDelayMaxMS = 2000
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		start := time.Now()
+		err := waitChunkDelay(ctx, profile)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("waitChunkDelay err = %v, want context.Canceled", err)
+		}
+		if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+			t.Fatalf("waitChunkDelay took %v after cancel", elapsed)
+		}
+	})
+
+	t.Run("exchange_chunked_frame_delays_between_non_final_chunks", func(t *testing.T) {
+		keys, epID := bootstrapTestIdentity(t)
+		profile := bootstrapHeaderTestProfile(t)
+		profile.Request.ChunkDelayMinMS = 15
+		profile.Request.ChunkDelayMaxMS = 25
+		requestHdr := bootstrapTestHeader(t, keys, epID)
+		// 3 chunks in header carrier
+		capBytes := ComputeMaxChunkPayload(profile, MaxFrameTransferBytes, 0)
+		plain := bytes.Repeat([]byte("chunk-delay-"), (capBytes*2+100)/12+1)
+		wire, err := envelope.PackFrame(keys, requestHdr, plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var timestamps []time.Time
+		exchange := func(_ context.Context, reqWire []byte) ([]byte, error) {
+			timestamps = append(timestamps, time.Now())
+			hdr, p, err := envelope.UnpackFrame(keys, reqWire, envelope.UnpackOptions{
+				ExpectResponse: false,
+				NowUnix:        uint32(time.Now().Unix()),
+			})
+			if err != nil {
+				return nil, err
+			}
+			index := int(binary.BigEndian.Uint16(p[16:18]))
+			total := int(binary.BigEndian.Uint16(p[18:20]))
+			if index+1 == total {
+				return sealTestResponseFlags(t, keys, epID, hdr, envelope.FlagResponse, []byte("done")), nil
+			}
+			ack := []byte("NNBS\x05\x00\x00\x00")
+			binary.BigEndian.PutUint16(ack[6:8], uint16(index+1))
+			return sealTestResponseFlags(t, keys, epID, hdr, FlagStageAck, ack), nil
+		}
+
+		doneAtStart := time.Now()
+		resp, err := ExchangeChunkedFrame(t.Context(), ChunkedFrameRequest{
+			Exchange:   exchange,
+			Keys:       keys,
+			EndpointID: epID,
+			Profile:    profile,
+			Wire:       wire,
+			Now:        time.Now,
+		})
+		finishElapsedAfterLastChunk := time.Since(timestamps[len(timestamps)-1])
+		if err != nil {
+			t.Fatalf("ExchangeChunkedFrame: %v", err)
+		}
+		if len(resp) == 0 || len(timestamps) < 3 {
+			t.Fatalf("expected >= 3 chunks, got %d (total elapsed %v)", len(timestamps), time.Since(doneAtStart))
+		}
+		for i := 1; i < len(timestamps); i++ {
+			gap := timestamps[i].Sub(timestamps[i-1])
+			if gap < 12*time.Millisecond {
+				t.Fatalf("gap between chunk %d and %d = %v, want >= 12ms", i-1, i, gap)
+			}
+		}
+		if finishElapsedAfterLastChunk > 15*time.Millisecond {
+			t.Fatalf("unexpected delay after final chunk: %v", finishElapsedAfterLastChunk)
+		}
+	})
+
+	t.Run("pull_response_delays_between_non_final_pulls", func(t *testing.T) {
+		keys, epID := bootstrapTestIdentity(t)
+		profile := bootstrapHeaderTestProfile(t)
+		profile.Request.ChunkDelayMinMS = 15
+		profile.Request.ChunkDelayMaxMS = 25
+		requestHdr := bootstrapTestHeader(t, keys, epID)
+		responsePlain := bytes.Repeat([]byte("pull-delay-slice-"), 320)
+		fullResponseWire := sealTestResponseFlags(t, keys, epID, requestHdr, envelope.FlagResponse, responsePlain)
+		respID := [8]byte{1, 2, 3, 4, 5, 6, 7, 8}
+		firstSlice := fullResponseWire[:MaxResponseSliceBytes]
+		initialPlain := make([]byte, PullResponseHeadSize+len(firstSlice))
+		copy(initialPlain[:5], BootstrapMagic)
+		initialPlain[5] = OpPullResponse
+		copy(initialPlain[6:14], respID[:])
+		binary.BigEndian.PutUint32(initialPlain[14:18], uint32(len(fullResponseWire)))
+		binary.BigEndian.PutUint32(initialPlain[18:22], 0)
+		copy(initialPlain[22:], firstSlice)
+		initialWire := sealTestResponseFlags(t, keys, epID, requestHdr, FlagStageAck, initialPlain)
+
+		var pullTimes []time.Time
+		exchange := func(_ context.Context, wire []byte) ([]byte, error) {
+			pullTimes = append(pullTimes, time.Now())
+			outerHdr, plain, err := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{
+				ExpectResponse: false,
+				NowUnix:        uint32(time.Now().Unix()),
+			})
+			if err != nil {
+				return nil, err
+			}
+			offset := int(binary.BigEndian.Uint32(plain[14:18]))
+			end := min(offset+MaxResponseSliceBytes, len(fullResponseWire))
+			slice := fullResponseWire[offset:end]
+			respPlain := make([]byte, PullResponseHeadSize+len(slice))
+			copy(respPlain[:5], BootstrapMagic)
+			respPlain[5] = OpPullResponse
+			copy(respPlain[6:14], respID[:])
+			binary.BigEndian.PutUint32(respPlain[14:18], uint32(len(fullResponseWire)))
+			binary.BigEndian.PutUint32(respPlain[18:22], uint32(offset))
+			copy(respPlain[22:], slice)
+			return sealTestResponseFlags(t, keys, epID, outerHdr, FlagStageAck, respPlain), nil
+		}
+
+		got, err := MaybePullChunkedResponseWithProfile(t.Context(), keys, requestHdr, profile, initialWire, exchange, time.Now)
+		if err != nil {
+			t.Fatalf("MaybePullChunkedResponseWithProfile: %v", err)
+		}
+		if !bytes.Equal(got, fullResponseWire) {
+			t.Fatalf("pulled frame mismatch")
+		}
+		if len(pullTimes) < 2 {
+			t.Fatalf("expected >= 2 pull calls, got %d", len(pullTimes))
+		}
+		for i := 1; i < len(pullTimes); i++ {
+			if gap := pullTimes[i].Sub(pullTimes[i-1]); gap < 12*time.Millisecond {
+				t.Fatalf("gap between pull %d and %d = %v, want >= 12ms", i-1, i, gap)
+			}
+		}
+	})
+}

@@ -732,6 +732,7 @@ export function cloneTrafficProfile(
       headers: profile.request.headers ? { ...profile.request.headers } : undefined,
       query_params: profile.request.query_params ? { ...profile.request.query_params } : undefined,
       cookies: profile.request.cookies ? { ...profile.request.cookies } : undefined,
+      random: profile.request.random ? { ...profile.request.random } : undefined,
       carrier: {
         ...profile.request.carrier,
         extra_fields: profile.request.carrier.extra_fields
@@ -853,6 +854,7 @@ export function allowedCustomizerResponseEncodings(
 export const BUILTIN_TRAFFIC_PROFILE_DESC_KEYS: Readonly<Record<string, string>> = {
   'nnep-http-raw-v1': 'tp.builtin_desc_http_raw',
   'nnep-json-api-v1': 'tp.builtin_desc_json_api',
+  'nnep-json-stealth-v1': 'tp.builtin_desc_json_stealth',
   'nnep-form-submit-v1': 'tp.builtin_desc_form_submit',
   'nnep-multipart-upload-v1': 'tp.builtin_desc_multipart_upload',
   'nnep-get-header-v1': 'tp.builtin_desc_get_header',

@@ -2,7 +2,9 @@ package carrier
 
 import (
 	"context"
+	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +13,8 @@ import (
 
 func TestProfileHTTPRequestAddsFreshRandomNoise(t *testing.T) {
 	profile := traffic.DefaultTrafficProfile()
+	profile.Hash = ""
+	profile.Request.Headers = nil
 	profile.Request.Random = &traffic.RandomTrafficSpec{
 		Enabled: true, QueryParams: 1, Headers: 1, Cookies: 1,
 		NameLength: 10, ValueLength: 14, Alphabet: "abcdef0123456789",
@@ -64,7 +68,26 @@ func TestProfileHTTPRequestAddsFreshRandomNoise(t *testing.T) {
 	if first.Header.Get("Cookie") == second.Header.Get("Cookie") || first.Header.Get("Cookie") == "" {
 		t.Fatalf("expected fresh random cookie in both requests: %q / %q", first.Header.Get("Cookie"), second.Header.Get("Cookie"))
 	}
-	if first.Header.Get("Cookie") == second.Header.Get("Cookie") {
-		t.Fatal("random cookies must differ per request")
+}
+
+func TestApplyProfileGateHeadersAndQueryExpandsDynamicPlaceholders(t *testing.T) {
+	wsProfile := builtinTrafficProfileForTest(t, "nnep-ws-channel-v1")
+	hdrs1, q1 := http.Header{}, url.Values{}
+	hdrs2, q2 := http.Header{}, url.Values{}
+	cfg := EndpointConfig{TrafficProfile: &wsProfile}
+
+	applyProfileGateHeadersAndQuery(hdrs1, q1, cfg)
+	applyProfileGateHeadersAndQuery(hdrs2, q2, cfg)
+
+	if hdrs1.Get("X-Ws-Channel") != "live" || hdrs2.Get("X-Ws-Channel") != "live" {
+		t.Fatalf("missing WS gate header: %v / %v", hdrs1, hdrs2)
+	}
+	reqID1, reqID2 := hdrs1.Get("X-Request-Id"), hdrs2.Get("X-Request-Id")
+	if reqID1 == "" || strings.Contains(reqID1, "{{") || reqID1 == reqID2 {
+		t.Fatalf("expected distinct expanded X-Request-Id values, got %q and %q", reqID1, reqID2)
+	}
+	nonce1, nonce2 := q1.Get("nonce"), q2.Get("nonce")
+	if len(nonce1) < 12 || len(nonce1) > 24 || strings.Contains(nonce1, "{{") || nonce1 == nonce2 {
+		t.Fatalf("expected distinct expanded nonce query values in [12,24], got %q and %q", nonce1, nonce2)
 	}
 }

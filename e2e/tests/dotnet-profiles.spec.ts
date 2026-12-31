@@ -108,6 +108,7 @@ test('Dotnet ASPX and ASMX profiles: SOAP auto-selection, filtered templates, ge
   for (const nonSoap of [
     'nnep-http-raw-v1',
     'nnep-json-api-v1',
+    'nnep-json-stealth-v1',
     'nnep-form-submit-v1',
     'nnep-multipart-upload-v1',
     'nnep-get-header-v1',

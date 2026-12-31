@@ -55,9 +55,11 @@ function countOccurrences(text: string, needle: string): number {
   }
 }
 
-function encodeQueryValueKeepingPayload(value: string): string {
-  if (value === PAYLOAD_TOKEN) return PAYLOAD_TOKEN;
-  return value.split(PAYLOAD_TOKEN).map(encodeURIComponent).join(PAYLOAD_TOKEN);
+function encodeValueKeepingPlaceholders(value: string): string {
+  return value
+    .split(/(\{\{[^}]+\}\})/g)
+    .map((part) => (part.startsWith('{{') && part.endsWith('}}') ? part : encodeURIComponent(part)))
+    .join('');
 }
 
 function formatQueryString(
@@ -69,7 +71,7 @@ function formatQueryString(
   const seen = new Set<string>();
   for (const [key, value] of Object.entries(queryParams || {})) {
     seen.add(key);
-    parts.push(`${encodeURIComponent(key)}=${encodeQueryValueKeepingPayload(value)}`);
+    parts.push(`${encodeURIComponent(key)}=${encodeValueKeepingPlaceholders(value)}`);
   }
   for (const rule of match || []) {
     if (rule.location !== 'query') continue;
@@ -275,7 +277,7 @@ export function formatRawHttpRequest(profile: TrafficProfile): string {
   } else if (req.carrier.type === 'form_field') {
     const parts: string[] = [];
     for (const [k, v] of Object.entries(req.carrier.extra_fields || {})) {
-      parts.push(`${encodeURIComponent(k)}=${encodeURIComponent(v)}`);
+      parts.push(`${encodeURIComponent(k)}=${encodeValueKeepingPlaceholders(v)}`);
     }
     const fieldName = req.carrier.field_name?.trim() || 'payload';
     parts.push(`${encodeURIComponent(fieldName)}=${PAYLOAD_TOKEN}`);

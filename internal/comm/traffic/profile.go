@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/big"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -40,6 +41,7 @@ const (
 	MaxNonBodyCarrierBytes      = 4 * 1024
 	maxNonBodyResponseBodyBytes = 1 * 1024 * 1024
 	maxEncodedBodyHardLimit     = 12 * 1024 * 1024
+	MaxChunkDelayMS             = 5000
 )
 
 const (
@@ -179,15 +181,17 @@ type MatchRule struct {
 }
 
 type RequestSpec struct {
-	Method      string             `json:"method"`
-	ContentType string             `json:"content_type,omitempty"`
-	Match       []MatchRule        `json:"match,omitempty"`
-	Carrier     CarrierSpec        `json:"carrier"`
-	Encoding    string             `json:"encoding"`
-	Headers     map[string]string  `json:"headers,omitempty"`
-	QueryParams map[string]string  `json:"query_params,omitempty"`
-	Cookies     map[string]string  `json:"cookies,omitempty"`
-	Random      *RandomTrafficSpec `json:"random,omitempty"`
+	Method          string             `json:"method"`
+	ContentType     string             `json:"content_type,omitempty"`
+	Match           []MatchRule        `json:"match,omitempty"`
+	Carrier         CarrierSpec        `json:"carrier"`
+	Encoding        string             `json:"encoding"`
+	Headers         map[string]string  `json:"headers,omitempty"`
+	QueryParams     map[string]string  `json:"query_params,omitempty"`
+	Cookies         map[string]string  `json:"cookies,omitempty"`
+	Random          *RandomTrafficSpec `json:"random,omitempty"`
+	ChunkDelayMinMS int                `json:"chunk_delay_min_ms,omitempty"`
+	ChunkDelayMaxMS int                `json:"chunk_delay_max_ms,omitempty"`
 }
 
 type ResponseSpec struct {
@@ -235,7 +239,13 @@ type HTTPFrameCodec struct {
 func DefaultTrafficProfile() TrafficProfile {
 	profile := TrafficProfile{
 		ID: "nnep-http-raw-v1", Name: "NNEP HTTP raw body", Builtin: true,
-		Request:  RequestSpec{Method: http.MethodPost, ContentType: "application/octet-stream", Carrier: CarrierSpec{Type: CarrierRawBody}, Encoding: EncodingRaw},
+		Request: RequestSpec{
+			Method:      http.MethodPost,
+			ContentType: "application/octet-stream",
+			Headers:     map[string]string{"X-Request-Id": "{{uuid}}", "X-Trace-Nonce": "{{rand_hex:12-24}}"},
+			Carrier:     CarrierSpec{Type: CarrierRawBody},
+			Encoding:    EncodingRaw,
+		},
 		Response: ResponseSpec{StatusCode: http.StatusOK, ContentType: "application/octet-stream", Carrier: CarrierSpec{Type: CarrierRawBody}, Encoding: EncodingRaw},
 	}
 	withHash, err := profile.WithHash()
@@ -256,7 +266,7 @@ func DefaultDubboTrafficProfile() TrafficProfile {
 			Method:      http.MethodPost,
 			ContentType: "application/octet-stream",
 			Match:       []MatchRule{{Location: "header", Name: "X-Dubbo-Channel", Op: "exact", Value: "nnep"}},
-			Headers:     map[string]string{"X-Dubbo-Channel": "nnep"},
+			Headers:     map[string]string{"X-Dubbo-Channel": "nnep", "X-Request-Id": "{{uuid}}", "X-Trace-Nonce": "{{rand_hex:12-24}}"},
 			Carrier:     CarrierSpec{Type: CarrierRawBody},
 			Encoding:    EncodingRaw,
 		},
@@ -441,6 +451,9 @@ func (p TrafficProfile) Validate() error {
 	if err := p.Request.Random.Validate(); err != nil {
 		return fmt.Errorf("traffic profile request random: %w", err)
 	}
+	if err := validateChunkDelay(p.Request.ChunkDelayMinMS, p.Request.ChunkDelayMaxMS); err != nil {
+		return fmt.Errorf("traffic profile request: %w", err)
+	}
 	if err := validateRequestPlaceholders(p.Request); err != nil {
 		return fmt.Errorf("traffic profile request: %w", err)
 	}
@@ -504,6 +517,8 @@ func (p TrafficProfile) ContractHash() (string, error) {
 	}
 	reqForHash := p.Request
 	reqForHash.Random = nil
+	reqForHash.ChunkDelayMinMS = 0
+	reqForHash.ChunkDelayMaxMS = 0
 	canonical, err := json.Marshal(struct {
 		Request  RequestSpec  `json:"request"`
 		Response ResponseSpec `json:"response"`
@@ -1044,8 +1059,7 @@ func validatePlaceholders(text string, allowPayload, allowBodySHA256, allowDynam
 			if !allowDynamic {
 				return fmt.Errorf("dynamic placeholder {{%s}} is not allowed here", token)
 			}
-			n, err := parseDecimal(strings.TrimPrefix(token, "rand_hex:"))
-			if err != nil || n < 1 || n > 256 {
+			if _, _, err := parseRandHexRange(strings.TrimPrefix(token, "rand_hex:")); err != nil {
 				return fmt.Errorf("invalid rand_hex length in placeholder {{%s}}", token)
 			}
 		case strings.HasPrefix(token, "relay."):
@@ -1543,6 +1557,10 @@ func expandMapWithDynamic(values map[string]string, now time.Time, relayPlacehol
 	return result
 }
 
+func ExpandTemplate(value string, now time.Time) string {
+	return expandTemplate(value, now)
+}
+
 func expandTemplate(value string, now time.Time) string {
 	return expandTemplateWithDynamic(value, now, nil, relayEscapeRaw)
 }
@@ -1560,14 +1578,22 @@ func expandTemplateWithDynamic(value string, now time.Time, relayPlaceholders ma
 		uuid := fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", random[0:4], random[4:6], random[6:8], random[8:10], random[10:16])
 		value = strings.Replace(value, "{{uuid}}", uuid, 1)
 	}
-	for start := strings.Index(value, "{{rand_hex:"); start >= 0; {
+	for {
+		start := strings.Index(value, "{{rand_hex:")
+		if start < 0 {
+			break
+		}
 		end := strings.Index(value[start:], "}}")
 		if end < 0 {
 			break
 		}
 		end += start
-		n, err := parseDecimal(value[start+11 : end])
-		if err != nil || n < 1 || n > 256 {
+		minLen, maxLen, err := parseRandHexRange(value[start+11 : end])
+		if err != nil {
+			break
+		}
+		n, err := sampleRandHexLength(minLen, maxLen)
+		if err != nil {
 			break
 		}
 		buf := make([]byte, (n+1)/2)
@@ -1658,27 +1684,115 @@ func parseDecimal(value string) (int, error) {
 	return result, nil
 }
 
+func parseRandHexRange(raw string) (int, int, error) {
+	if minPart, maxPart, hasRange := strings.Cut(raw, "-"); hasRange {
+		minLen, err := parseDecimal(minPart)
+		if err != nil || minLen < 1 || minLen > 256 {
+			return 0, 0, fmt.Errorf("invalid rand_hex min %q", minPart)
+		}
+		maxLen, err := parseDecimal(maxPart)
+		if err != nil || maxLen < minLen || maxLen > 256 {
+			return 0, 0, fmt.Errorf("invalid rand_hex max %q", maxPart)
+		}
+		return minLen, maxLen, nil
+	}
+	n, err := parseDecimal(raw)
+	if err != nil || n < 1 || n > 256 {
+		return 0, 0, fmt.Errorf("invalid rand_hex length %q", raw)
+	}
+	return n, n, nil
+}
+
+func sampleRandHexLength(minLen, maxLen int) (int, error) {
+	if maxLen <= minLen {
+		return minLen, nil
+	}
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(maxLen-minLen+1)))
+	if err != nil {
+		return 0, err
+	}
+	return minLen + int(n.Int64()), nil
+}
+
+func validateChunkDelay(minMS, maxMS int) error {
+	if minMS < 0 || maxMS < 0 {
+		return errors.New("chunk delay must be non-negative")
+	}
+	if minMS > MaxChunkDelayMS || maxMS > MaxChunkDelayMS {
+		return fmt.Errorf("chunk delay must not exceed %d ms", MaxChunkDelayMS)
+	}
+	if minMS > maxMS {
+		return errors.New("chunk_delay_min_ms must not exceed chunk_delay_max_ms")
+	}
+	return nil
+}
+
 func BuiltinTrafficProfiles() []TrafficProfile {
 	profiles := []TrafficProfile{
 		DefaultTrafficProfile(),
 		{
 			ID: "nnep-json-api-v1", Name: "JSON REST API Envelope", Builtin: true,
-			Request:  RequestSpec{Method: http.MethodPost, ContentType: "application/json", Match: []MatchRule{{Location: "header", Name: "X-Api-Channel", Op: "exact", Value: "sync"}}, Headers: map[string]string{"X-Api-Channel": "sync"}, Carrier: CarrierSpec{Type: CarrierTemplate, Template: `{"meta":{"ts":"{{timestamp}}","reqId":"{{uuid}}"},"data":"{{payload}}"}`}, Encoding: EncodingBase64URL},
+			Request: RequestSpec{
+				Method:      http.MethodPost,
+				ContentType: "application/json",
+				Match:       []MatchRule{{Location: "header", Name: "X-Api-Channel", Op: "exact", Value: "sync"}},
+				Headers:     map[string]string{"X-Api-Channel": "sync", "X-Request-Id": "{{uuid}}"},
+				Carrier:     CarrierSpec{Type: CarrierTemplate, Template: `{"meta":{"ts":"{{timestamp_ms}}","reqId":"{{uuid}}","nonce":"{{rand_hex:12-24}}"},"data":"{{payload}}"}`},
+				Encoding:    EncodingBase64URL,
+			},
+			Response: ResponseSpec{StatusCode: http.StatusOK, ContentType: "application/json", Carrier: CarrierSpec{Type: CarrierTemplate, Template: `{"code":0,"msg":"ok","data":"{{payload}}"}`}, Encoding: EncodingBase64URL, FallbackBody: `{"code":0,"msg":"ok","data":null}`},
+		},
+		{
+			ID:          "nnep-json-stealth-v1",
+			Name:        "JSON Stealth Envelope",
+			Description: "Variable-length JSON envelope with randomized request metadata and chunk timing jitter over NNEP/5.0.",
+			Builtin:     true,
+			Request: RequestSpec{
+				Method:          http.MethodPost,
+				ContentType:     "application/json",
+				Match:           []MatchRule{{Location: "header", Name: "X-Api-Channel", Op: "exact", Value: "sync"}},
+				Headers:         map[string]string{"X-Api-Channel": "sync", "X-Request-Id": "{{uuid}}", "X-Correlation-Id": "{{rand_hex:12-24}}"},
+				Carrier:         CarrierSpec{Type: CarrierTemplate, Template: `{"meta":{"ts":"{{timestamp_ms}}","reqId":"{{uuid}}","nonce":"{{rand_hex:12-24}}"},"data":"{{payload}}","pad":"{{rand_hex:16-64}}"}`},
+				Encoding:        EncodingBase64URL,
+				ChunkDelayMinMS: 10,
+				ChunkDelayMaxMS: 60,
+			},
 			Response: ResponseSpec{StatusCode: http.StatusOK, ContentType: "application/json", Carrier: CarrierSpec{Type: CarrierTemplate, Template: `{"code":0,"msg":"ok","data":"{{payload}}"}`}, Encoding: EncodingBase64URL, FallbackBody: `{"code":0,"msg":"ok","data":null}`},
 		},
 		{
 			ID: "nnep-form-submit-v1", Name: "Form URL-Encoded Submit", Builtin: true,
-			Request:  RequestSpec{Method: http.MethodPost, ContentType: "application/x-www-form-urlencoded", Match: []MatchRule{{Location: "header", Name: "X-Requested-With", Op: "exact", Value: "XMLHttpRequest"}}, Headers: map[string]string{"X-Requested-With": "XMLHttpRequest"}, Carrier: CarrierSpec{Type: CarrierFormField, FieldName: "payload", ExtraFields: map[string]string{"action": "submit"}}, Encoding: EncodingBase64URL},
+			Request: RequestSpec{
+				Method:      http.MethodPost,
+				ContentType: "application/x-www-form-urlencoded",
+				Match:       []MatchRule{{Location: "header", Name: "X-Requested-With", Op: "exact", Value: "XMLHttpRequest"}},
+				Headers:     map[string]string{"X-Requested-With": "XMLHttpRequest", "X-Request-Id": "{{uuid}}"},
+				Carrier:     CarrierSpec{Type: CarrierFormField, FieldName: "payload", ExtraFields: map[string]string{"action": "submit", "nonce": "{{rand_hex:12-24}}", "ts": "{{timestamp_ms}}"}},
+				Encoding:    EncodingBase64URL,
+			},
 			Response: ResponseSpec{StatusCode: http.StatusOK, ContentType: "application/json", Carrier: CarrierSpec{Type: CarrierTemplate, Template: `{"ok":true,"result":"{{payload}}"}`}, Encoding: EncodingBase64URL},
 		},
 		{
 			ID: "nnep-multipart-upload-v1", Name: "Multipart File Upload", Builtin: true,
-			Request:  RequestSpec{Method: http.MethodPost, ContentType: "multipart/form-data", Match: []MatchRule{{Location: "header", Name: "X-Upload-Mode", Op: "exact", Value: "chunk"}}, Headers: map[string]string{"X-Upload-Mode": "chunk"}, Carrier: CarrierSpec{Type: CarrierMultipartField, FieldName: "file", FileName: "blob.bin", PartContentType: "application/octet-stream"}, Encoding: EncodingRaw},
+			Request: RequestSpec{
+				Method:      http.MethodPost,
+				ContentType: "multipart/form-data",
+				Match:       []MatchRule{{Location: "header", Name: "X-Upload-Mode", Op: "exact", Value: "chunk"}},
+				Headers:     map[string]string{"X-Upload-Mode": "chunk", "X-Request-Id": "{{uuid}}"},
+				Carrier:     CarrierSpec{Type: CarrierMultipartField, FieldName: "file", FileName: "blob.bin", PartContentType: "application/octet-stream", ExtraFields: map[string]string{"nonce": "{{rand_hex:12-24}}", "ts": "{{timestamp_ms}}"}},
+				Encoding:    EncodingRaw,
+			},
 			Response: ResponseSpec{StatusCode: http.StatusOK, ContentType: "application/json", Carrier: CarrierSpec{Type: CarrierTemplate, Template: `{"uploaded":true,"token":"{{payload}}"}`}, Encoding: EncodingBase64URL},
 		},
 		{
 			ID: "nnep-get-header-v1", Name: "GET Header/Cookie Probe", Builtin: true,
-			Request:  RequestSpec{Method: http.MethodGet, Carrier: CarrierSpec{Type: CarrierHeader, FieldName: "X-Trace-Data"}, Encoding: EncodingBase64URL, Match: []MatchRule{{Location: "header", Name: "X-Trace-Data", Op: "exists"}}},
+			Request: RequestSpec{
+				Method:      http.MethodGet,
+				Headers:     map[string]string{"X-Request-Id": "{{uuid}}"},
+				QueryParams: map[string]string{"_": "{{rand_hex:8-16}}"},
+				Carrier:     CarrierSpec{Type: CarrierHeader, FieldName: "X-Trace-Data"},
+				Encoding:    EncodingBase64URL,
+				Match:       []MatchRule{{Location: "header", Name: "X-Trace-Data", Op: "exists"}},
+			},
 			Response: ResponseSpec{StatusCode: http.StatusOK, ContentType: "text/plain; charset=utf-8", Carrier: CarrierSpec{Type: CarrierHeader, FieldName: "X-Trace-Ack"}, Encoding: EncodingBase64URL},
 		},
 		{
@@ -1690,10 +1804,10 @@ func BuiltinTrafficProfiles() []TrafficProfile {
 				Method:      http.MethodPost,
 				ContentType: "text/xml; charset=utf-8",
 				Match:       []MatchRule{{Location: "header", Name: "SOAPAction", Op: "exact", Value: `"http://tempuri.org/Execute"`}},
-				Headers:     map[string]string{"SOAPAction": `"http://tempuri.org/Execute"`},
+				Headers:     map[string]string{"SOAPAction": `"http://tempuri.org/Execute"`, "X-Request-Id": "{{uuid}}"},
 				Carrier: CarrierSpec{
 					Type:     CarrierTemplate,
-					Template: `<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><Execute xmlns="http://tempuri.org/"><payload>{{payload}}</payload></Execute></soap:Body></soap:Envelope>`,
+					Template: `<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><Execute xmlns="http://tempuri.org/"><nonce>{{rand_hex:12-24}}</nonce><payload>{{payload}}</payload></Execute></soap:Body></soap:Envelope>`,
 				},
 				Encoding: EncodingBase64URL,
 			},
@@ -1717,7 +1831,8 @@ func BuiltinTrafficProfiles() []TrafficProfile {
 				Method:      http.MethodPost,
 				ContentType: "application/octet-stream",
 				Match:       []MatchRule{{Location: "header", Name: "X-WS-Channel", Op: "exact", Value: "live"}},
-				Headers:     map[string]string{"X-WS-Channel": "live"},
+				Headers:     map[string]string{"X-WS-Channel": "live", "X-Request-Id": "{{uuid}}"},
+				QueryParams: map[string]string{"nonce": "{{rand_hex:12-24}}"},
 				Carrier:     CarrierSpec{Type: CarrierRawBody},
 				Encoding:    EncodingRaw,
 			},

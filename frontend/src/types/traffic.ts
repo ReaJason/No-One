@@ -51,6 +51,8 @@ export interface TrafficRequestSpec {
   query_params?: Record<string, string>;
   cookies?: Record<string, string>;
   random?: TrafficRandomSpec;
+  chunk_delay_min_ms?: number;
+  chunk_delay_max_ms?: number;
 }
 
 export interface TrafficResponseSpec {

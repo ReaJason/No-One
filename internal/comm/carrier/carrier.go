@@ -522,20 +522,23 @@ func applyProfileGateHeadersAndQuery(hdrs http.Header, query url.Values, cfg End
 		return
 	}
 	p := cfg.TrafficProfile.Normalized()
+	now := time.Now()
 	cookies := make([]string, 0, len(p.Request.Cookies)+len(p.Request.Match))
 	for k, v := range p.Request.Headers {
 		if hdrs.Get(k) == "" {
-			hdrs.Set(k, v)
+			expanded := strings.NewReplacer("\r", "", "\n", "").Replace(traffic.ExpandTemplate(v, now))
+			hdrs.Set(k, expanded)
 		}
 	}
 	for k, v := range p.Request.QueryParams {
 		if !query.Has(k) {
-			query.Set(k, v)
+			query.Set(k, traffic.ExpandTemplate(v, now))
 		}
 	}
 	cookieSeen := make(map[string]bool, len(p.Request.Cookies)+len(p.Request.Match))
 	for k, v := range p.Request.Cookies {
-		cookies = append(cookies, k+"="+v)
+		expanded := strings.NewReplacer("\r", "", "\n", "", ";", "").Replace(traffic.ExpandTemplate(v, now))
+		cookies = append(cookies, k+"="+expanded)
 		cookieSeen[k] = true
 	}
 	for _, rule := range p.Request.Match {

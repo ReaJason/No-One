@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math/big"
 	"strings"
 	"time"
 
@@ -268,6 +269,11 @@ func stageBundleChunks(ctx context.Context, req StageRequest, bundle ConnectorBu
 		if completed {
 			earlyCompleted = index+1 < totalChunks
 			break
+		}
+		if index+1 < totalChunks {
+			if err := waitChunkDelay(ctx, req.Profile); err != nil {
+				return false, err
+			}
 		}
 	}
 	return earlyCompleted, nil
@@ -554,7 +560,7 @@ func ExchangeChunkedFrame(ctx context.Context, req ChunkedFrameRequest) ([]byte,
 				}
 				if index+1 == totalChunks {
 					if respHdr.Flags == FlagStageAck {
-						finalResp, chunkErr = MaybePullChunkedResponse(ctx, req.Keys, innerHdr, respWire, req.Exchange, req.Now)
+						finalResp, chunkErr = MaybePullChunkedResponseWithProfile(ctx, req.Keys, innerHdr, req.Profile, respWire, req.Exchange, req.Now)
 						if chunkErr != nil {
 							return nil, chunkErr
 						}
@@ -608,6 +614,9 @@ func ExchangeChunkedFrame(ctx context.Context, req ChunkedFrameRequest) ([]byte,
 			if index+1 == totalChunks {
 				return finalResp, nil
 			}
+			if err := waitChunkDelay(ctx, req.Profile); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return nil, ErrBootstrapRetryRejected
@@ -616,6 +625,12 @@ func ExchangeChunkedFrame(ctx context.Context, req ChunkedFrameRequest) ([]byte,
 // MaybePullChunkedResponse inspects respWire and, if it is an OpPullResponse (0x04)
 // initial slice, pulls all remaining slices from the stub and returns the reassembled frame.
 func MaybePullChunkedResponse(ctx context.Context, keys envelope.DerivedKeys, reqHdr envelope.Header, respWire []byte, exchange ExchangeFunc, nowFunc func() time.Time) ([]byte, error) {
+	return MaybePullChunkedResponseWithProfile(ctx, keys, reqHdr, traffic.TrafficProfile{}, respWire, exchange, nowFunc)
+}
+
+// MaybePullChunkedResponseWithProfile pulls remaining OpPullResponse slices while
+// honoring client-side chunk timing jitter from profile between non-final pulls.
+func MaybePullChunkedResponseWithProfile(ctx context.Context, keys envelope.DerivedKeys, reqHdr envelope.Header, profile traffic.TrafficProfile, respWire []byte, exchange ExchangeFunc, nowFunc func() time.Time) ([]byte, error) {
 	if !hasFrameFlag(keys, respWire, FlagStageAck) {
 		return respWire, nil
 	}
@@ -698,8 +713,44 @@ func MaybePullChunkedResponse(ctx context.Context, keys envelope.DerivedKeys, re
 			return nil, lastErr
 		}
 		out = append(out, nextSlice...)
+		if len(out) < totalLen {
+			if err := waitChunkDelay(ctx, profile); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return out, nil
+}
+
+func sampleChunkDelay(profile traffic.TrafficProfile) time.Duration {
+	minMS := profile.Request.ChunkDelayMinMS
+	maxMS := profile.Request.ChunkDelayMaxMS
+	if maxMS <= 0 || minMS < 0 || minMS > maxMS {
+		return 0
+	}
+	ms := minMS
+	if maxMS > minMS {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(maxMS-minMS+1)))
+		if err == nil {
+			ms = minMS + int(n.Int64())
+		}
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+func waitChunkDelay(ctx context.Context, profile traffic.TrafficProfile) error {
+	delay := sampleChunkDelay(profile)
+	if delay <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func encodeStageRequest(operation uint8, bundle ConnectorBundle, transferID [8]byte, index, total int, payload []byte) []byte {

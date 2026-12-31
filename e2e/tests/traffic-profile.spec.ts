@@ -183,6 +183,21 @@ test('Traffic Profile full workflow: library CRUD, live Node.js connector handsh
   await expect(page.getByTestId('traffic-profile-preview-box')).toContainText('4 KiB');
   await expect(page.getByTestId('traffic-preview-json-badge')).toHaveCount(0);
 
+  await page.getByTestId('traffic-profile-card-nnep-json-stealth-v1').click();
+  await expect(page.getByTestId('tp-custom-chunk-delay-toggle')).toHaveAttribute(
+    'aria-checked',
+    'true'
+  );
+  await expect(page.getByTestId('tp-custom-chunk-delay-min')).toHaveValue('10');
+  await expect(page.getByTestId('tp-custom-chunk-delay-max')).toHaveValue('60');
+  await page.getByTestId('tp-library-preview-btn').click();
+  await expect(page.getByTestId('traffic-preview-json-badge')).toBeVisible();
+  const stealthPreviewText =
+    (await page.getByTestId('traffic-preview-request').textContent()) ?? '';
+  expect(stealthPreviewText).toContain('"pad"');
+  expect(stealthPreviewText).toContain('"nonce"');
+  expect(stealthPreviewText).not.toContain('{{');
+
   await jsonBuiltinCard.click();
   await page.getByTestId('tp-burp-clone-btn').click();
   await expect(page.getByTestId('tp-library-name-dialog')).toBeVisible();
@@ -235,8 +250,23 @@ test('Traffic Profile full workflow: library CRUD, live Node.js connector handsh
 
   await expect(page.getByTestId('tp-library-edit-name')).toHaveValue('Blue Team Custom JSON');
   await page.getByTestId('tp-library-edit-name').fill('Blue Team JSON v2');
+  await page.getByTestId('tp-custom-chunk-delay-toggle').click();
+  await page.getByTestId('tp-custom-chunk-delay-min').fill('25');
+  await page.getByTestId('tp-custom-chunk-delay-max').fill('90');
+  await page.getByTestId('tp-custom-chunk-delay-max').blur();
   await page.getByTestId('tp-library-save-btn').click();
   await expect(page.getByTestId('traffic-profiles-view')).toContainText('Blue Team JSON v2');
+  const savedProfiles = await client.json<{
+    traffic_profiles: Array<{
+      name: string;
+      request: { chunk_delay_min_ms?: number; chunk_delay_max_ms?: number };
+    }>;
+  }>('GET', '/api/traffic-profiles');
+  const savedCustom = savedProfiles.data.traffic_profiles.find(
+    (item) => item.name === 'Blue Team JSON v2'
+  );
+  expect(savedCustom?.request.chunk_delay_min_ms).toBe(25);
+  expect(savedCustom?.request.chunk_delay_max_ms).toBe(90);
 
   await page.getByTestId('tp-req-carrier').selectOption('form_field');
   await expect(page.getByTestId('tp-req-encoding-base64')).toBeDisabled();

@@ -175,7 +175,7 @@ func exchangeWithBootstrap(ctx context.Context, cfg EndpointConfig, profile traf
 	}
 	respHdr, ok := isBootstrapChallenge(cfg.Keys, wire, respWire)
 	if !ok {
-		return maybePullResponseFrame(ctx, cfg.Keys, wire, respWire, exchange)
+		return maybePullResponseFrame(ctx, cfg.Keys, profile, wire, respWire, exchange)
 	}
 	challenge, unpackedReqHdr, originalPlain, err := parseBootstrapChallenge(cfg.Keys, wire, respWire)
 	if err != nil {
@@ -196,10 +196,10 @@ func exchangeWithBootstrap(ctx context.Context, cfg EndpointConfig, profile traf
 		return nil, &TransportError{Code: ErrCodeProtocolError, Message: "connector bootstrap failed", Err: err}
 	}
 	notifyBootstrap(cfg.OnBootstrap, targetEndpointID, respHdr.EndpointID, challenge.StubBootID)
-	return maybePullResponseFrame(ctx, cfg.Keys, wire, staged, exchange)
+	return maybePullResponseFrame(ctx, cfg.Keys, profile, wire, staged, exchange)
 }
 
-func maybePullResponseFrame(ctx context.Context, keys envelope.DerivedKeys, reqWire, respWire []byte, exchange bootstrap.ExchangeFunc) ([]byte, error) {
+func maybePullResponseFrame(ctx context.Context, keys envelope.DerivedKeys, profile traffic.TrafficProfile, reqWire, respWire []byte, exchange bootstrap.ExchangeFunc) ([]byte, error) {
 	if !hasFrameFlag(keys, respWire, bootstrap.FlagStageAck) {
 		return respWire, nil
 	}
@@ -207,7 +207,7 @@ func maybePullResponseFrame(ctx context.Context, keys envelope.DerivedKeys, reqW
 	if !ok {
 		return respWire, nil
 	}
-	full, err := bootstrap.MaybePullChunkedResponse(ctx, keys, reqHdr, respWire, exchange, time.Now)
+	full, err := bootstrap.MaybePullChunkedResponseWithProfile(ctx, keys, reqHdr, profile, respWire, exchange, time.Now)
 	if err != nil {
 		if _, ok := errors.AsType[*TransportError](err); ok {
 			return nil, err

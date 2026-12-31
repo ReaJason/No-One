@@ -28,8 +28,12 @@ interface Props {
 type RequestLocation = CustomizerRequestLocation;
 type ResponseLocation = CustomizerResponseLocation;
 type RandomNumericField = 'query_params' | 'headers' | 'cookies' | 'name_length' | 'value_length';
+type ChunkDelayField = 'chunk_delay_min_ms' | 'chunk_delay_max_ms';
 
 const DEFAULT_RANDOM_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
+const DEFAULT_CHUNK_DELAY_MIN_MS = 10;
+const DEFAULT_CHUNK_DELAY_MAX_MS = 60;
+const MAX_CHUNK_DELAY_MS = 5000;
 
 const RANDOM_NUMERIC_BOUNDS: Record<RandomNumericField, { min: number; max: number }> = {
   query_params: { min: 0, max: 8 },
@@ -64,10 +68,13 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
     profile.response.carrier.type
   );
   const random = randomSpecFrom(profile);
-  const numericDraftsScopeKey = `${profile.id}\0${String(random.enabled)}`;
+  const chunkDelayMin = profile.request.chunk_delay_min_ms ?? 0;
+  const chunkDelayMax = profile.request.chunk_delay_max_ms ?? 0;
+  const chunkDelayEnabled = chunkDelayMax > 0 || chunkDelayMin > 0;
+  const numericDraftsScopeKey = `${profile.id}\0${String(random.enabled)}\0${String(chunkDelayEnabled)}`;
   const [numericDraftsState, setNumericDraftsState] = useState<{
     key: string;
-    drafts: Partial<Record<RandomNumericField, string>>;
+    drafts: Partial<Record<RandomNumericField | ChunkDelayField, string>>;
   }>({ key: numericDraftsScopeKey, drafts: {} });
   const numericDrafts =
     numericDraftsState.key === numericDraftsScopeKey ? numericDraftsState.drafts : {};
@@ -81,6 +88,65 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
   function patchRandom(patch: Partial<ReturnType<typeof randomSpecFrom>>) {
     const next = { ...random, ...patch };
     patchRequest({ random: next.enabled ? next : undefined });
+  }
+
+  function handleChunkDelayToggle(enabled: boolean) {
+    if (!enabled) {
+      patchRequest({ chunk_delay_min_ms: undefined, chunk_delay_max_ms: undefined });
+      return;
+    }
+    const minMs = chunkDelayMin > 0 ? chunkDelayMin : DEFAULT_CHUNK_DELAY_MIN_MS;
+    const maxMs = Math.max(minMs, chunkDelayMax > 0 ? chunkDelayMax : DEFAULT_CHUNK_DELAY_MAX_MS);
+    patchRequest({ chunk_delay_min_ms: minMs, chunk_delay_max_ms: maxMs });
+  }
+
+  function handleChunkDelayChange(field: ChunkDelayField, raw: string) {
+    setNumericDraftsState((prev) => {
+      const current = prev.key === numericDraftsScopeKey ? prev.drafts : {};
+      return { key: numericDraftsScopeKey, drafts: { ...current, [field]: raw } };
+    });
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return;
+    const parsed = Number.parseInt(trimmed, 10);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > MAX_CHUNK_DELAY_MS) return;
+    if (field === 'chunk_delay_min_ms') {
+      patchRequest({
+        chunk_delay_min_ms: parsed,
+        chunk_delay_max_ms: Math.max(parsed, chunkDelayMax),
+      });
+    } else {
+      patchRequest({
+        chunk_delay_min_ms: Math.min(chunkDelayMin, parsed),
+        chunk_delay_max_ms: parsed,
+      });
+    }
+  }
+
+  function handleChunkDelayBlur(field: ChunkDelayField) {
+    const raw = numericDrafts[field];
+    setNumericDraftsState((prev) => {
+      if (prev.key !== numericDraftsScopeKey || !(field in prev.drafts)) return prev;
+      const next = { ...prev.drafts };
+      delete next[field];
+      return { key: numericDraftsScopeKey, drafts: next };
+    });
+    if (raw === undefined) return;
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const parsed = Number.parseInt(trimmed, 10);
+    if (!Number.isFinite(parsed)) return;
+    const clamped = Math.min(MAX_CHUNK_DELAY_MS, Math.max(0, parsed));
+    if (field === 'chunk_delay_min_ms') {
+      patchRequest({
+        chunk_delay_min_ms: clamped,
+        chunk_delay_max_ms: Math.max(clamped, chunkDelayMax),
+      });
+    } else {
+      patchRequest({
+        chunk_delay_min_ms: Math.min(chunkDelayMin, clamped),
+        chunk_delay_max_ms: clamped,
+      });
+    }
   }
 
   function handleRandomNumericChange(field: RandomNumericField, raw: string) {
@@ -533,6 +599,67 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
         )}
         <p className="text-2xs text-muted-foreground">{t('tp.custom_random_fresh_hint')}</p>
       </div>
+
+      {hasHTTPCarrierControls && (
+        <div className="flex flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3">
+          <div className="flex flex-row items-center justify-between gap-3">
+            <div className="flex flex-col gap-1">
+              <span className="text-2xs font-semibold text-foreground">
+                {t('tp.custom_chunk_delay_title')}
+              </span>
+              <span className="text-2xs text-muted-foreground">
+                {t('tp.custom_chunk_delay_desc')}
+              </span>
+            </div>
+            <Switch
+              data-testid="tp-custom-chunk-delay-toggle"
+              aria-label={t('tp.custom_chunk_delay_title')}
+              checked={chunkDelayEnabled}
+              disabled={readOnly}
+              onCheckedChange={handleChunkDelayToggle}
+            />
+          </div>
+          {chunkDelayEnabled && (
+            <div className="grid grid-cols-2 gap-3 sm:max-w-xs">
+              <Field>
+                <FieldLabel htmlFor="tp-custom-chunk-delay-min">
+                  {t('tp.custom_chunk_delay_min')}
+                </FieldLabel>
+                <Input
+                  id="tp-custom-chunk-delay-min"
+                  size="sm"
+                  type="number"
+                  min={0}
+                  max={MAX_CHUNK_DELAY_MS}
+                  data-testid="tp-custom-chunk-delay-min"
+                  readOnly={readOnly}
+                  value={numericDrafts.chunk_delay_min_ms ?? String(chunkDelayMin)}
+                  onChange={(e) => handleChunkDelayChange('chunk_delay_min_ms', e.target.value)}
+                  onBlur={() => handleChunkDelayBlur('chunk_delay_min_ms')}
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="tp-custom-chunk-delay-max">
+                  {t('tp.custom_chunk_delay_max')}
+                </FieldLabel>
+                <Input
+                  id="tp-custom-chunk-delay-max"
+                  size="sm"
+                  type="number"
+                  min={0}
+                  max={MAX_CHUNK_DELAY_MS}
+                  data-testid="tp-custom-chunk-delay-max"
+                  readOnly={readOnly}
+                  value={numericDrafts.chunk_delay_max_ms ?? String(chunkDelayMax)}
+                  onChange={(e) => handleChunkDelayChange('chunk_delay_max_ms', e.target.value)}
+                  onBlur={() => handleChunkDelayBlur('chunk_delay_max_ms')}
+                />
+              </Field>
+            </div>
+          )}
+          <p className="text-2xs text-muted-foreground">{t('tp.custom_chunk_delay_hint')}</p>
+        </div>
+      )}
     </section>
   );
 };

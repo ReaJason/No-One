@@ -37,12 +37,44 @@ const BUILTIN_FIXTURES: TrafficProfile[] = [
       method: 'POST',
       content_type: 'application/json',
       match: [{ location: 'header', name: 'X-Api-Channel', op: 'exact', value: 'sync' }],
-      headers: { 'X-Api-Channel': 'sync' },
+      headers: { 'X-Api-Channel': 'sync', 'X-Request-Id': '{{uuid}}' },
       carrier: {
         type: 'template',
-        template: '{"meta":{"ts":"{{timestamp}}","reqId":"{{uuid}}"},"data":"{{payload}}"}',
+        template:
+          '{"meta":{"ts":"{{timestamp_ms}}","reqId":"{{uuid}}","nonce":"{{rand_hex:12-24}}"},"data":"{{payload}}"}',
       },
       encoding: 'base64url',
+    },
+    response: {
+      status_code: 200,
+      content_type: 'application/json',
+      carrier: { type: 'template', template: '{"code":0,"msg":"ok","data":"{{payload}}"}' },
+      encoding: 'base64url',
+      fallback_body: '{"code":0,"msg":"ok","data":null}',
+    },
+  },
+  {
+    id: 'nnep-json-stealth-v1',
+    name: 'JSON Stealth Envelope',
+    builtin: true,
+    hash: 'h2s',
+    request: {
+      method: 'POST',
+      content_type: 'application/json',
+      match: [{ location: 'header', name: 'X-Api-Channel', op: 'exact', value: 'sync' }],
+      headers: {
+        'X-Api-Channel': 'sync',
+        'X-Request-Id': '{{uuid}}',
+        'X-Correlation-Id': '{{rand_hex:12-24}}',
+      },
+      carrier: {
+        type: 'template',
+        template:
+          '{"meta":{"ts":"{{timestamp_ms}}","reqId":"{{uuid}}","nonce":"{{rand_hex:12-24}}"},"data":"{{payload}}","pad":"{{rand_hex:16-64}}"}',
+      },
+      encoding: 'base64url',
+      chunk_delay_min_ms: 10,
+      chunk_delay_max_ms: 60,
     },
     response: {
       status_code: 200,
@@ -63,11 +95,11 @@ const BUILTIN_FIXTURES: TrafficProfile[] = [
       match: [
         { location: 'header', name: 'X-Requested-With', op: 'exact', value: 'XMLHttpRequest' },
       ],
-      headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      headers: { 'X-Requested-With': 'XMLHttpRequest', 'X-Request-Id': '{{uuid}}' },
       carrier: {
         type: 'form_field',
         field_name: 'payload',
-        extra_fields: { action: 'submit' },
+        extra_fields: { action: 'submit', nonce: '{{rand_hex:12-24}}', ts: '{{timestamp_ms}}' },
       },
       encoding: 'base64url',
     },
@@ -87,12 +119,13 @@ const BUILTIN_FIXTURES: TrafficProfile[] = [
       method: 'POST',
       content_type: 'multipart/form-data',
       match: [{ location: 'header', name: 'X-Upload-Mode', op: 'exact', value: 'chunk' }],
-      headers: { 'X-Upload-Mode': 'chunk' },
+      headers: { 'X-Upload-Mode': 'chunk', 'X-Request-Id': '{{uuid}}' },
       carrier: {
         type: 'multipart_field',
         field_name: 'file',
         file_name: 'blob.bin',
         part_content_type: 'application/octet-stream',
+        extra_fields: { nonce: '{{rand_hex:12-24}}', ts: '{{timestamp_ms}}' },
       },
       encoding: 'raw',
     },
@@ -110,6 +143,8 @@ const BUILTIN_FIXTURES: TrafficProfile[] = [
     hash: 'h5',
     request: {
       method: 'GET',
+      headers: { 'X-Request-Id': '{{uuid}}' },
+      query_params: { _: '{{rand_hex:8-16}}' },
       match: [{ location: 'header', name: 'X-Trace-Data', op: 'exists' }],
       carrier: { type: 'header', field_name: 'X-Trace-Data' },
       encoding: 'base64url',
@@ -131,7 +166,8 @@ const BUILTIN_FIXTURES: TrafficProfile[] = [
       method: 'POST',
       content_type: 'application/octet-stream',
       match: [{ location: 'header', name: 'X-WS-Channel', op: 'exact', value: 'live' }],
-      headers: { 'X-WS-Channel': 'live' },
+      headers: { 'X-WS-Channel': 'live', 'X-Request-Id': '{{uuid}}' },
+      query_params: { nonce: '{{rand_hex:12-24}}' },
       carrier: { type: 'raw_body' },
       encoding: 'raw',
     },
@@ -144,9 +180,21 @@ const BUILTIN_FIXTURES: TrafficProfile[] = [
   },
 ];
 
-test('round-trips all 6 builtin traffic profiles through raw HTTP format and parse', () => {
+function fixtureById(id: string): TrafficProfile {
+  const found = BUILTIN_FIXTURES.find((item) => item.id === id);
+  assert.ok(found, `fixture ${id} not found`);
+  return found;
+}
+
+test('round-trips builtin traffic profiles with random placeholders through raw HTTP format and parse', () => {
   for (const fixture of BUILTIN_FIXTURES) {
     const rawReq = formatRawHttpRequest(fixture);
+    if (fixture.id === 'nnep-get-header-v1') {
+      assert.ok(rawReq.includes('_={{rand_hex:8-16}}'), rawReq);
+    }
+    if (fixture.id === 'nnep-form-submit-v1') {
+      assert.ok(rawReq.includes('nonce={{rand_hex:12-24}}'), rawReq);
+    }
     const parsedReq = parseRawHttpRequestToProfile(rawReq, fixture);
     assert.equal(parsedReq.ok, true, `${fixture.id} req parse failed`);
     if (parsedReq.ok) {
@@ -203,7 +251,7 @@ test('round-trips all 6 builtin traffic profiles through raw HTTP format and par
 });
 
 test('syncs gate header match rule, derives template anchors, and switches carriers when editing raw HTTP', () => {
-  const jsonProfile = BUILTIN_FIXTURES[1];
+  const jsonProfile = fixtureById('nnep-json-api-v1');
   const editedReq = [
     'POST /api/v2/sync HTTP/1.1',
     'Host: target.example',
@@ -239,7 +287,7 @@ test('syncs gate header match rule, derives template anchors, and switches carri
 
   const querySwitched = parseRawHttpRequestToProfile(
     'GET /probe?sig={{payload}} HTTP/1.1\nHost: target.example\n\n',
-    BUILTIN_FIXTURES[4]
+    fixtureById('nnep-get-header-v1')
   );
   assert.equal(querySwitched.ok, true);
   if (querySwitched.ok) {
@@ -264,7 +312,7 @@ test('syncs gate header match rule, derives template anchors, and switches carri
 
 test('persists edited request path, prunes stale carrier exists rules, rejects partial field payloads, and preserves custom anchors', () => {
   // 1. Path edit on a profile with no initial match rules creates a path match rule and resets when reverted to /
-  const rawProfile = BUILTIN_FIXTURES[0];
+  const rawProfile = fixtureById('nnep-http-raw-v1');
   const withCustomPath = parseRawHttpRequestToProfile(
     'POST /api/v2/upload HTTP/1.1\nHost: target.example\nContent-Type: application/octet-stream\n\n{{payload}}',
     rawProfile
@@ -289,7 +337,7 @@ test('persists edited request path, prunes stale carrier exists rules, rejects p
   }
 
   // 2. Switching GET header carrier to POST body template prunes stale X-Trace-Data exists rule
-  const headerProbe = BUILTIN_FIXTURES[4];
+  const headerProbe = fixtureById('nnep-get-header-v1');
   const bodySwitched = parseRawHttpRequestToProfile(
     'POST / HTTP/1.1\nHost: target.example\nContent-Type: application/json\n\n{"p":"{{payload}}"}',
     headerProbe
@@ -311,10 +359,11 @@ test('persists edited request path, prunes stale carrier exists rules, rejects p
   assert.deepEqual(partialHeader, { ok: false, error: 'partial_field_payload' });
 
   // 4. Custom template anchors survive header/status edits when body template stays compatible
+  const jsonBase = fixtureById('nnep-json-api-v1');
   const customAnchorBase: TrafficProfile = {
-    ...BUILTIN_FIXTURES[1],
+    ...jsonBase,
     request: {
-      ...BUILTIN_FIXTURES[1].request,
+      ...jsonBase.request,
       carrier: {
         type: 'template',
         template: '{"outer":{"inner":"{{payload}}"}}',
@@ -352,7 +401,7 @@ test('persists edited request path, prunes stale carrier exists rules, rejects p
       '{{payload}}',
       '--CustomBound123--',
     ].join('\n'),
-    BUILTIN_FIXTURES[3]
+    fixtureById('nnep-multipart-upload-v1')
   );
   assert.equal(mpRes.ok, true);
   if (mpRes.ok) {

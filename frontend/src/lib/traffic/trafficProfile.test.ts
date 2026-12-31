@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  BUILTIN_TRAFFIC_PROFILE_DESC_KEYS,
   allowedCustomizerRequestEncodings,
   allowedCustomizerResponseEncodings,
+  cloneTrafficProfile,
   createBlankTrafficProfile,
   effectiveTrafficProtocol,
   estimateMaxEncodedBytes,
@@ -458,4 +460,21 @@ test('suggestCloneName uses Copy / 副本 suffix and avoids duplicate stacking',
     suggestCloneName('JSON API Copy', 'en', ['JSON API', 'JSON API Copy', 'JSON API Copy 2']),
     'JSON API Copy 3'
   );
+});
+
+test('builtin stealth profile description key and cloneTrafficProfile preserve chunk delay and random', () => {
+  assert.equal(
+    BUILTIN_TRAFFIC_PROFILE_DESC_KEYS['nnep-json-stealth-v1'],
+    'tp.builtin_desc_json_stealth'
+  );
+  const base = createBlankTrafficProfile('Stealth');
+  base.request.chunk_delay_min_ms = 10;
+  base.request.chunk_delay_max_ms = 60;
+  base.request.random = { enabled: true, query_params: 1, name_length: 8, value_length: 12 };
+
+  const cloned = cloneTrafficProfile(base, 'Stealth Copy');
+  assert.equal(cloned.request.chunk_delay_min_ms, 10);
+  assert.equal(cloned.request.chunk_delay_max_ms, 60);
+  assert.deepEqual(cloned.request.random, base.request.random);
+  assert.notEqual(cloned.request.random, base.request.random);
 });

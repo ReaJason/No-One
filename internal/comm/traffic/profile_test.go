@@ -27,8 +27,8 @@ func TestBuiltinProfilesRoundTripNNEP2Envelope(t *testing.T) {
 	_ = v
 
 	profiles := BuiltinTrafficProfiles()
-	if len(profiles) != 8 {
-		t.Fatalf("expected 8 builtin profiles, got %d", len(profiles))
+	if len(profiles) != 9 {
+		t.Fatalf("expected 9 builtin profiles, got %d", len(profiles))
 	}
 
 	now := time.Unix(1800000000, 0)
@@ -423,8 +423,9 @@ func TestDubboTrafficProfileValidationAndRequestHeaderExpansion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DubboRequestHeaders(shorthand): %v", err)
 	}
-	if len(shorthandHeaders) != 2 {
-		t.Fatalf("DubboRequestHeaders(shorthand) count = %d, want 2 (match header + 1 random header): %#v", len(shorthandHeaders), shorthandHeaders)
+	wantShorthandCount := len(DefaultDubboTrafficProfile().Request.Headers) + 1
+	if len(shorthandHeaders) != wantShorthandCount {
+		t.Fatalf("DubboRequestHeaders(shorthand) count = %d, want %d (builtin headers + 1 random header): %#v", len(shorthandHeaders), wantShorthandCount, shorthandHeaders)
 	}
 }
 
@@ -606,5 +607,184 @@ func TestPreviewHTTPExchangeDeduplicatesContentType(t *testing.T) {
 	h.Set("Content-Type", "application/json")
 	if len(h) != 1 || h.Get("Content-Type") != "application/json" {
 		t.Fatalf("deleteHTTPHeaderFold failed to deduplicate headers: %+v", h)
+	}
+}
+
+func TestRandHexRangePlaceholderValidationAndExpansion(t *testing.T) {
+	validCases := []string{
+		"{{rand_hex:1}}",
+		"{{rand_hex:16}}",
+		"{{rand_hex:256}}",
+		"{{rand_hex:8-8}}",
+		"{{rand_hex:8-64}}",
+		"{{rand_hex:1-256}}",
+	}
+	for _, tpl := range validCases {
+		if err := validatePlaceholders(tpl, false, false, true); err != nil {
+			t.Fatalf("validatePlaceholders(%q) unexpected error: %v", tpl, err)
+		}
+	}
+
+	invalidCases := []string{
+		"{{rand_hex:0}}",
+		"{{rand_hex:257}}",
+		"{{rand_hex:0-16}}",
+		"{{rand_hex:16-8}}",
+		"{{rand_hex:8-257}}",
+		"{{rand_hex:-8}}",
+		"{{rand_hex:8-}}",
+		"{{rand_hex:8-16-24}}",
+		"{{rand_hex:abc}}",
+	}
+	for _, tpl := range invalidCases {
+		if err := validatePlaceholders(tpl, false, false, true); err == nil {
+			t.Fatalf("validatePlaceholders(%q) expected error, got nil", tpl)
+		}
+	}
+
+	if err := validatePlaceholders("{{rand_hex:8-16}}", false, false, false); err == nil {
+		t.Fatal("expected response dynamic rand_hex range placeholder to be rejected")
+	}
+
+	now := time.Unix(1800000000, 123000000)
+	seenLengths := make(map[int]bool)
+	seenValues := make(map[string]bool)
+	for range 64 {
+		expanded := ExpandTemplate("{{rand_hex:8-32}}", now)
+		if len(expanded) < 8 || len(expanded) > 32 {
+			t.Fatalf("expanded length %d outside [8,32]: %q", len(expanded), expanded)
+		}
+		for i := range len(expanded) {
+			c := expanded[i]
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+				t.Fatalf("expanded char %q is not lowercase hex in %q", c, expanded)
+			}
+		}
+		seenLengths[len(expanded)] = true
+		seenValues[expanded] = true
+	}
+	if len(seenLengths) < 2 {
+		t.Fatalf("expected variable lengths across 64 samples, got %v", seenLengths)
+	}
+	if len(seenValues) < 60 {
+		t.Fatalf("expected high uniqueness across 64 samples, got %d unique values", len(seenValues))
+	}
+
+	multi := ExpandTemplate("a={{rand_hex:8-12}}&b={{rand_hex:16-24}}", now)
+	if strings.Contains(multi, "{{") {
+		t.Fatalf("multi rand_hex expansion left unexpanded placeholder: %q", multi)
+	}
+	parts := strings.Split(multi, "&")
+	if len(parts) != 2 || len(strings.TrimPrefix(parts[0], "a=")) < 8 || len(strings.TrimPrefix(parts[0], "a=")) > 12 ||
+		len(strings.TrimPrefix(parts[1], "b=")) < 16 || len(strings.TrimPrefix(parts[1], "b=")) > 24 {
+		t.Fatalf("unexpected multi rand_hex expansion: %q", multi)
+	}
+}
+
+func TestChunkDelayValidationAndContractHashInvariance(t *testing.T) {
+	base := DefaultTrafficProfile()
+	baseHash, err := base.ContractHash()
+	if err != nil {
+		t.Fatalf("base ContractHash: %v", err)
+	}
+
+	withDelay := base
+	withDelay.Hash = ""
+	withDelay.Request.ChunkDelayMinMS = 10
+	withDelay.Request.ChunkDelayMaxMS = 60
+	if err := withDelay.Validate(); err != nil {
+		t.Fatalf("valid chunk delay failed Validate: %v", err)
+	}
+	delayHash, err := withDelay.ContractHash()
+	if err != nil || delayHash != baseHash {
+		t.Fatalf("chunk delay drifted ContractHash: got %q want %q err=%v", delayHash, baseHash, err)
+	}
+
+	equalDelay := base
+	equalDelay.Hash = ""
+	equalDelay.Request.ChunkDelayMinMS = 25
+	equalDelay.Request.ChunkDelayMaxMS = 25
+	if err := equalDelay.Validate(); err != nil {
+		t.Fatalf("equal chunk delay failed Validate: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		minMS int
+		maxMS int
+	}{
+		{name: "negative_min", minMS: -1, maxMS: 10},
+		{name: "negative_max", minMS: 0, maxMS: -1},
+		{name: "min_gt_max", minMS: 50, maxMS: 10},
+		{name: "min_without_max", minMS: 20, maxMS: 0},
+		{name: "exceeds_cap", minMS: 0, maxMS: MaxChunkDelayMS + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := base
+			p.Hash = ""
+			p.Request.ChunkDelayMinMS = tc.minMS
+			p.Request.ChunkDelayMaxMS = tc.maxMS
+			if err := p.Validate(); err == nil {
+				t.Fatalf("expected chunk delay (%d..%d) to fail Validate", tc.minMS, tc.maxMS)
+			}
+		})
+	}
+}
+
+func TestAllBuiltinProfilesEmitDynamicRandomValues(t *testing.T) {
+	wire := make([]byte, envelope.MinFrameSize+16)
+	now := time.Unix(1800000000, 456000000)
+
+	var foundStealth bool
+	for _, p := range BuiltinTrafficProfiles() {
+		if p.ID == "nnep-json-stealth-v1" {
+			foundStealth = true
+			if p.Request.ChunkDelayMinMS != 10 || p.Request.ChunkDelayMaxMS != 60 {
+				t.Fatalf("unexpected stealth chunk delay: %d..%d", p.Request.ChunkDelayMinMS, p.Request.ChunkDelayMaxMS)
+			}
+		}
+
+		codec := HTTPFrameCodec{Profile: p}
+		first, err := codec.EncodeRequest(wire, now)
+		if err != nil {
+			t.Fatalf("%s first EncodeRequest: %v", p.ID, err)
+		}
+		second, err := codec.EncodeRequest(wire, now)
+		if err != nil {
+			t.Fatalf("%s second EncodeRequest: %v", p.ID, err)
+		}
+
+		firstDump, _ := json.Marshal(first)
+		secondDump, _ := json.Marshal(second)
+		if strings.Contains(string(firstDump), "{{") || strings.Contains(string(first.Body), "{{") ||
+			strings.Contains(string(secondDump), "{{") || strings.Contains(string(second.Body), "{{") {
+			t.Fatalf("%s left unexpanded placeholder in encoded request: body=%q meta=%s", p.ID, first.Body, firstDump)
+		}
+		if bytes.Equal(firstDump, secondDump) {
+			t.Fatalf("%s produced identical requests across two calls; expected template random values", p.ID)
+		}
+		if p.Request.Carrier.Type == CarrierTemplate && isJSONContentType(p.Request.ContentType) {
+			if !json.Valid(first.Body) || !json.Valid(second.Body) {
+				t.Fatalf("%s produced invalid JSON body: %s", p.ID, first.Body)
+			}
+		}
+		if p.EffectiveProtocol() == ProtocolDubbo {
+			h1, err := p.DubboRequestHeaders(wire, now, nil)
+			if err != nil {
+				t.Fatalf("%s DubboRequestHeaders 1: %v", p.ID, err)
+			}
+			h2, err := p.DubboRequestHeaders(wire, now, nil)
+			if err != nil {
+				t.Fatalf("%s DubboRequestHeaders 2: %v", p.ID, err)
+			}
+			d1, _ := json.Marshal(h1)
+			d2, _ := json.Marshal(h2)
+			if strings.Contains(string(d1), "{{") || bytes.Equal(d1, d2) {
+				t.Fatalf("%s DubboRequestHeaders did not emit fresh random values: %s vs %s", p.ID, d1, d2)
+			}
+		}
+	}
+	if !foundStealth {
+		t.Fatal("builtin profile nnep-json-stealth-v1 not found")
 	}
 }
